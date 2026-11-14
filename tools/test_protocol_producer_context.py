@@ -13,15 +13,47 @@ PIN = CATALOG['source_revisions']['server-certification']['commit']
 CANDIDATE = {'server_sha': PIN, 'image_digest': 'sha256:' + 'b' * 64, 'cut_at': '2026-10-13T00:00:00Z'}
 
 
-def test_context_preserves_exact_governed_fields_and_candidate():
-    value = json.loads(context(CATALOG, PRODUCER, CANDIDATE, PIN))
+@pytest.mark.parametrize('name', ['honua-server-cite', 'honua-server-cng'])
+def test_context_preserves_exact_governed_fields_and_candidate(name):
+    producer = next(row for row in CATALOG['production']['producers'] if row['producer'] == name)
+    value = json.loads(context(CATALOG, producer, CANDIDATE, PIN))
     assert value['requirements_revision'] == CATALOG['revision']
     assert value['producer_source_sha'] == PIN
     assert value['candidate'] == {'source_sha': PIN, 'image_digest': CANDIDATE['image_digest'], 'cut_at': CANDIDATE['cut_at']}
-    assert len(value['requirements']) == PRODUCER['cells']
+    assert len(value['requirements']) == producer['cells']
+    assert {row['client_lane'] for row in value['requirements']} <= set(producer['client_lanes'])
     for row in value['requirements']:
         original = next(r for r in CATALOG['requirements'] if all(r[k] == row[k] for k in ('surface', 'operation', 'canonical_client', 'client_version', 'deployment_target')))
         assert row == {key: original[key] for key in row}
+
+
+def test_cng_context_is_preflighted_at_candidate_pin_before_any_dispatch(monkeypatch):
+    import nightly_receipts
+    catalog = copy.deepcopy(CATALOG)
+    producer = next(row for row in catalog['production']['producers'] if row['producer'] == 'honua-server-cng')
+    catalog['production']['producers'] = [producer]
+    candidate = {**CANDIDATE, 'server_image': 'ghcr.io/honua-io/honua-server@' + CANDIDATE['image_digest']}
+    monkeypatch.setattr(nightly_receipts, 'protocol_candidate', lambda _: candidate)
+    contracts = []
+
+    def contract(*args):
+        _api, repository, workflow, pin, inputs = args
+        contracts.append((repository, workflow, pin, inputs))
+        return ['workflow does not accept requirements_context']
+
+    def refuse_api(*_args):
+        pytest.fail('dispatch must not reach GitHub before every input contract passes')
+
+    monkeypatch.setattr(nightly_receipts, 'input_contract_problems', contract)
+    with pytest.raises(LookupError, match='nothing was dispatched'):
+        nightly_receipts.dispatch_protocol(refuse_api, catalog, {}, 'night-context-test')
+    assert len(contracts) == 1
+    repository, workflow, pin, inputs = contracts[0]
+    assert (repository, workflow, pin) == ('honua-io/honua-server', 'cng-conformance.yml', PIN)
+    value = json.loads(inputs['requirements_context'])
+    assert value['producer'] == 'honua-server-cng'
+    assert value['candidate']['source_sha'] == PIN
+    assert len(value['requirements']) == producer['cells']
 
 
 @pytest.mark.parametrize('mutation', ['duplicate', 'missing', 'wrong-workflow', 'unknown-tier', 'oversize'])

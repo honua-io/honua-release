@@ -12,6 +12,7 @@ KEYS = ('capability_key', 'surface', 'operation', 'canonical_client', 'client_ve
         'client_lane', 'deployment_target', 'fixture_revision', 'contract_revision',
         'auth_policy_revision', 'scenario_facets', 'maturity', 'required_tier')
 PRODUCERS = {
+    'honua-server-cng': ('honua-io/honua-server', 'cng-conformance.yml'),
     'honua-server-cite': ('honua-io/honua-server', 'cite-certification.yml'),
     'server-protocol-harness': ('honua-io/honua-server', 'protocol-harness-certification.yml'),
     'honua-sdk-js': ('honua-io/honua-sdk-js', 'integration.yml'),

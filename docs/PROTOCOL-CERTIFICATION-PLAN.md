@@ -13,6 +13,22 @@ Honua uses two release claims:
 
 Protocol/API certification is necessary but not sufficient for platform release promotion. Experimental, preview, roadmap, deprecated, and internal surfaces are reported but do not silently enter the supported denominator.
 
+## Governed CNG dispatch context
+
+The nightly dispatcher sends `honua-server-cng` the bounded, data-only
+`requirements_context` projected from the pinned requirements catalog. It preserves
+the governed cells, client versions, facets, fixture revisions, maturity and tier,
+and binds them to the server candidate and producer source commit. Preview rows
+retain their maturity; a dispatch context does not promote a capability or replace
+measured evidence with a passing result.
+
+Land the server receiver before enabling this dispatcher and refresh the candidate
+and catalog pins together. The pinned CNG workflow must declare the context input;
+the dispatcher checks every producer's input contract before starting any producer.
+Stale client versions or fixture assignments must be corrected in the governed
+catalog rather than accepted by loosening producer admission. Migration completion
+requires a recorded candidate-bound live run with receipt v2 evidence.
+
 ## Capability maturity policy
 
 | State | Public claim | Required gates | Transition rule |
