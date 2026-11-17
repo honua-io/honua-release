@@ -5,9 +5,12 @@
 
 name: resolver-dry-run
 
+# Dispatch-only since 2026-11-17. The release redesign retires the resolver (RELEASE-REDESIGN,
+# #181/#482 close): the stage-1 candidate binds the Console by its trunk CI bundle, and
+# honua-console has published no SHA-bound image since it became a static SPA (honua-console
+# 47cba9a3, 2026-11-10). Every scheduled run could only re-report that true refusal
+# (runs 44013848235, 44122830557). Dispatch still runs the full read-only resolution.
 on:
-  schedule:
-    - cron: "17 */3 * * *"
   workflow_dispatch:
 
 permissions:
