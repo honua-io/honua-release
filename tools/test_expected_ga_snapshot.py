@@ -166,7 +166,7 @@ def test_the_reviewed_policy_binds_both_the_frozen_pin_and_post_rename_candidate
     current = "format.read.geoservicesjson"
     legacy = ego.legacy_ids(policy)[current]
     ids = {c["id"] for c in pinned["capabilities"]}
-    # The frozen pin carries exactly one of the two ids; the policy must admit the other one too.
+    # The pin carries exactly one of the two ids (532565bc the neutral one); the policy must admit the other too.
     assert (legacy in ids) != (current in ids)
     present, other = (legacy, current) if legacy in ids else (current, legacy)
     swapped = copy.deepcopy(pinned)
