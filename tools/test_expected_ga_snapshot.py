@@ -163,13 +163,17 @@ def test_the_reviewed_policy_binds_both_the_frozen_pin_and_post_rename_candidate
     policy = ego.load_json(ego.POLICY_PATH)
     pinned = ego.load_json(ego.OBSERVATION_PATH)
     assert ego.policy_errors(policy, pinned) == []
-    legacy = ego.legacy_ids(policy)["format.read.geoservicesjson"]
-    assert legacy in {c["id"] for c in pinned["capabilities"]}
-    renamed = copy.deepcopy(pinned)
-    for cap in renamed["capabilities"]:
-        if cap["id"] == legacy:
-            cap["id"] = "format.read.geoservicesjson"
-    assert ego.policy_errors(policy, renamed) == []
+    current = "format.read.geoservicesjson"
+    legacy = ego.legacy_ids(policy)[current]
+    ids = {c["id"] for c in pinned["capabilities"]}
+    # The frozen pin carries exactly one of the two ids; the policy must admit the other one too.
+    assert (legacy in ids) != (current in ids)
+    present, other = (legacy, current) if legacy in ids else (current, legacy)
+    swapped = copy.deepcopy(pinned)
+    for cap in swapped["capabilities"]:
+        if cap["id"] == present:
+            cap["id"] = other
+    assert ego.policy_errors(policy, swapped) == []
 
 
 def test_an_observed_entry_without_an_id_is_a_clean_refusal_not_a_crash():
