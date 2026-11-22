@@ -2,8 +2,8 @@
 """Prior/candidate pair and receipt for the Docker Compose upgrade lane (gate-upgrade.yml `compose-upgrade`).
 
 Docker Compose on-prem is a GA topology for 2026.1 (founder re-tier 2026-10-25,
-https://github.com/honua-io/honua-release/issues/376#issuecomment-6407009748), so its upgrade and
-rollback path is the REQUIRED runtime fragment of the upgrade gate (founder decision D9, 2026-10-26,
+https://github.com/honua-io/honua-release/issues/376#issuecomment-6407009748), so its forward upgrade and
+idempotent candidate restart are the REQUIRED runtime fragment of the upgrade gate (founder decision D9, 2026-10-26,
 honua-release#950). Helm on kind is Preview evidence.
 
 For a 2026.1.0 GA candidate, the only prior is the published 2026.1.0-rc.2 release
@@ -65,6 +65,7 @@ import yaml
 from upgrade_trunk_pair import DIGEST, PairError, server_identity
 from digests import sha256_digest
 from platform_version import artifact_version
+from compose_upgrade_forward import forward_evidence
 from compose_upgrade_credentials import credential_evidence
 from compose_upgrade_maps import map_evidence
 from compose_upgrade_services import service_evidence
@@ -337,6 +338,7 @@ def build_receipt(pair: dict, *, scenario: str, status: str, why: str, observed:
     credentials = credential_evidence(pair, observed)
     maps = map_evidence(pair, observed)
     services = service_evidence(pair, observed)
+    forward = forward_evidence(pair, observed, phases)
     if scenario == "normal" and status == "pass" and version["status"] == "fail":
         status = "fail"
         why = f"candidate version refused: {version['why']}. {why}".strip()
@@ -349,6 +351,9 @@ def build_receipt(pair: dict, *, scenario: str, status: str, why: str, observed:
     if scenario == "normal" and status == "pass" and services["status"] == "fail":
         status = "fail"
         why = f"published service preservation refused: {services['why']}. {why}".strip()
+    if scenario == "normal" and status == "pass" and forward["status"] == "fail":
+        status = "fail"
+        why = f"forward upgrade refused: {forward['why']}. {why}".strip()
     return {
         "schema": SCHEMA,
         "topology": "docker-compose",
@@ -380,6 +385,7 @@ def build_receipt(pair: dict, *, scenario: str, status: str, why: str, observed:
         "credentialEvidence": credentials,
         "mapEvidence": maps,
         "serviceEvidence": services,
+        "forwardEvidence": forward,
         "phases": phases,
         "workflow": {"run": run, "commit": commit},
     }
@@ -534,7 +540,7 @@ def main(argv=None) -> int:
         return 0
 
     phases = {phase: _load_json(args.phase_dir / f"compose-{phase}-identity.json", None)
-              for phase in ("install", "candidate", "rollback")}
+              for phase in ("install", "candidate", "restart")}
     receipt = build_receipt(_load_json(args.pair, {}), scenario=args.scenario, status=args.status, why=args.why,
                             observed=_load_json(args.observed, {}),
                             phases={k: v for k, v in phases.items() if v is not None},
