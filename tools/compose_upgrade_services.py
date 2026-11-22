@@ -4,8 +4,8 @@ from __future__ import annotations
 import re
 from urllib.parse import quote, urlencode
 
-from compose_upgrade_credentials import Api, ProbeError, run_probe, selected_fields
-from compose_upgrade_maps import snapshot_hash
+from compose_upgrade_credentials import Api, ProbeError, preservation_evidence, run_probe, selected_fields
+from compose_upgrade_maps import snapshot_hash, snapshot_hash_fields
 
 
 LAYER_FIELDS = ("id", "name", "type", "geometryType", "spatialReference", "fields", "objectIdField")
@@ -87,22 +87,15 @@ def verify(api: Api, state: dict) -> dict:
             "featuresSnapshotSha256": snapshot_hash(after["features"])}
 
 
+def service_fields(value: dict) -> dict:
+    if type(value.get("featureCount")) is not int or value["featureCount"] != EXPECTED_COUNT:
+        raise ProbeError("published feature count does not match the populated seed")
+    return {**source_identity(value), "featureCount": EXPECTED_COUNT,
+            **snapshot_hash_fields(value, HASH_FIELDS)}
+
+
 def service_evidence(pair: dict, observed: dict) -> dict:
-    if pair.get("candidate_version") != "2026.1.0":
-        return {"status": "not-applicable", "why": "pair is not the GA upgrade"}
-    value = observed.get("services")
-    try:
-        if (not isinstance(value, dict) or value.get("schema") != 1 or value.get("status") != "pass"
-                or type(value.get("featureCount")) is not int or value["featureCount"] != EXPECTED_COUNT
-                or not isinstance(value.get("checks"), dict)
-                or any(value["checks"].get(check) is not True for check in CHECKS)
-                or any(not isinstance(value.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", value[field])
-                       for field in HASH_FIELDS)):
-            raise ProbeError("published service preservation proof is missing or incomplete")
-        return {"status": "pass", **source_identity(value), "featureCount": EXPECTED_COUNT,
-                "checks": dict.fromkeys(CHECKS, True), **{field: value[field] for field in HASH_FIELDS}}
-    except ProbeError as error:
-        return {"status": "fail", "why": str(error)}
+    return preservation_evidence(pair, observed, {"key": "services", "checks": CHECKS, "fields": service_fields})
 
 
 def main() -> int:
