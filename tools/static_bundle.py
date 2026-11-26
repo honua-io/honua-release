@@ -11,6 +11,8 @@ import base64
 import hashlib
 import io
 import json
+import os
+from pathlib import Path
 import re
 import subprocess
 from typing import NamedTuple
@@ -170,3 +172,34 @@ def published_bytes(artifact: dict, github) -> bytes:
 def gh_bytes(path: str) -> bytes:
     """Authenticated binary `gh api` read (artifact downloads redirect to blob storage)."""
     return subprocess.run(['gh', 'api', path], capture_output=True, check=True).stdout
+
+
+def load_bound_console_bundle(component, *, github=None):
+    """Fetch and hash-verify the static Console bundle bytes the manifest binds."""
+    name = artifact_name(component)
+    expected = component.get('artifactSha256')
+    revision = component.get('artifactSourceRevision') or component.get('sha')
+    repo_url = str(component.get('repository') or '')
+    match = re.fullmatch(r'https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?', repo_url)
+    if not name or not match or not isinstance(expected, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', expected):
+        raise ValueError('release manifest honua-console static bundle metadata is incomplete')
+    if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}', revision):
+        raise ValueError('release manifest honua-console static bundle source revision is invalid')
+    override_path = os.environ.get('HONUA_CONSOLE_BUNDLE_PATH', '').strip()
+    if override_path:
+        raw = Path(override_path).read_bytes()
+    else:
+        if github is None:
+            from resolve_trunk_candidate import GitHub
+            github = GitHub()
+        artifact = {
+            'kind': KIND,
+            'coordinate': coordinate(match.group(1), name),
+            'sourceRevision': revision,
+            'sha256': expected,
+        }
+        raw = published_bytes(artifact, github)
+    actual = 'sha256:' + hashlib.sha256(raw).hexdigest()
+    if actual != expected:
+        raise ValueError(f'bound Console static bundle digest {actual} differs from manifest {expected}')
+    return raw

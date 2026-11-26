@@ -1,4 +1,4 @@
-"""Loopback static-bundle Console edge for agent e2e Studio cases (#1530).
+"""Loopback static-bundle Console edge for agent e2e Studio cases.
 
 Serves the manifest-bound `honua-console` static bundle zip at `/console/` and
 reverse-proxies every non-Console path to the case stack's loopback server.
@@ -21,6 +21,7 @@ import stat
 import tempfile
 import threading
 import zipfile
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -28,6 +29,7 @@ from urllib.parse import unquote, urlsplit
 MAX_BUNDLE_FILES = 5000
 MAX_BUNDLE_UNCOMPRESSED = 256 * 1024 * 1024
 MAX_PROXY_BODY = 16 * 1024 * 1024
+PROXY_CHUNK_SIZE = 64 * 1024
 REQUIRED_ENTRYPOINTS = ('index.html', 'config.json', '_framework/blazor.webassembly.js')
 LOOPBACK_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
 HOP_BY_HOP = frozenset({
@@ -49,6 +51,22 @@ EXTRA_MIME_TYPES = {
     '.dat': 'application/octet-stream',
     '.blat': 'application/octet-stream',
 }
+
+
+@dataclass(frozen=True)
+class ConsoleBundleBinding:
+    artifact_sha256: str
+    source_revision: str
+    artifact_version: str | None = None
+    edge_secret: str | None = None
+
+
+@dataclass(frozen=True)
+class _BytesResponse:
+    status: int
+    body: bytes
+    content_type: str
+    cache_control: str = 'no-cache'
 
 
 def validated_loopback_upstream(base_url: str) -> tuple[str, str, int]:
@@ -216,6 +234,8 @@ def _resolve_static_response(edge: 'CaseConsoleBundle', path: str) -> tuple | No
         return ('bytes', 200, edge._config_bytes, 'application/json; charset=utf-8', 'no-store')
     if path in ('/console/version.json', '/version.json'):
         return ('bytes', 200, edge._version_bytes, 'application/json; charset=utf-8', 'no-store')
+    if path.startswith('/_studio/'):
+        path = '/console' + path
     if not path.startswith('/console/'):
         return None
     rel = path.removeprefix('/console/')
@@ -235,17 +255,20 @@ class _BundleEdgeHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def _send_bytes(self, status: int, body: bytes, content_type: str, *,
-                    cache_control: str = 'no-cache', head_only: bool = False):
-        self.send_response(status)
-        self.send_header('Content-Type', content_type)
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', cache_control)
+    def _send_bytes(self, response: _BytesResponse):
+        self.send_response(response.status)
+        self.send_header('Content-Type', response.content_type)
+        self.send_header('Content-Length', str(len(response.body)))
+        self.send_header('Cache-Control', response.cache_control)
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.end_headers()
-        if not head_only and body:
+        self._write_body(response.body)
+
+    def _write_body(self, body: bytes):
+        if self.command != 'HEAD' and body:
             self.wfile.write(body)
+            self.wfile.flush()
 
     def _send_redirect(self, status: int, location: str):
         self.send_response(status)
@@ -255,7 +278,7 @@ class _BundleEdgeHandler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         self.end_headers()
 
-    def _serve_static(self, head_only: bool) -> bool:
+    def _serve_static(self) -> bool:
         outcome = _resolve_static_response(self.edge, urlsplit(self.path).path)
         if outcome is None:
             return False
@@ -263,43 +286,52 @@ class _BundleEdgeHandler(BaseHTTPRequestHandler):
             self._send_redirect(outcome[1], outcome[2])
         else:
             _, status, body, content_type, cache_control = outcome
-            self._send_bytes(status, body, content_type, cache_control=cache_control, head_only=head_only)
+            self._send_bytes(_BytesResponse(status, body, content_type, cache_control))
         return True
 
     def _proxy(self):
         body, error_status = _read_bounded_body(self.rfile, self.headers)
         if error_status is not None:
-            self._send_bytes(error_status, b'invalid request body', 'text/plain; charset=utf-8')
+            self._send_bytes(_BytesResponse(error_status, b'invalid request body', 'text/plain; charset=utf-8'))
             return
         outbound = _build_outbound_headers(self.headers, self.edge._edge_secret)
         scheme, host, port = self.edge._upstream
         conn_cls = http.client.HTTPSConnection if scheme == 'https' else http.client.HTTPConnection
         conn = conn_cls(host, port, timeout=30)
+        headers_sent = False
         try:
             conn.request(self.command, self.path, body=body if body else None, headers=outbound)
             resp = conn.getresponse()
-            raw = resp.read()
-            resp_hop = _connection_hop_headers(resp.headers)
-            self.send_response(resp.status, resp.reason)
-            for key, value in resp.getheaders():
-                if key.lower() not in resp_hop and key.lower() != 'content-length':
-                    self.send_header(key, value)
-            self.send_header('Content-Length', str(len(raw)))
-            self.end_headers()
-            if self.command != 'HEAD' and raw:
-                self.wfile.write(raw)
-        except OSError:
-            self._send_bytes(502, b'upstream unavailable', 'text/plain; charset=utf-8',
-                             cache_control='no-store', head_only=self.command == 'HEAD')
+            self._forward_headers(resp)
+            headers_sent = True
+            if self.command != 'HEAD':
+                while chunk := resp.read1(PROXY_CHUNK_SIZE):
+                    self._write_body(chunk)
+        except (OSError, http.client.HTTPException):
+            if not headers_sent:
+                self._send_bytes(_BytesResponse(502, b'upstream unavailable',
+                                                'text/plain; charset=utf-8', 'no-store'))
+            self.close_connection = True
         finally:
             conn.close()
 
+    def _forward_headers(self, response):
+        hop = _connection_hop_headers(response.headers)
+        self.send_response(response.status, response.reason)
+        for key, value in response.getheaders():
+            if key.lower() not in hop:
+                self.send_header(key, value)
+        # Closing the downstream connection frames decoded chunked and EOF-delimited bodies.
+        self.send_header('Connection', 'close')
+        self.close_connection = True
+        self.end_headers()
+
     def do_GET(self):
-        if not self._serve_static(head_only=False):
+        if not self._serve_static():
             self._proxy()
 
     def do_HEAD(self):
-        if not self._serve_static(head_only=True):
+        if not self._serve_static():
             self._proxy()
 
     def do_POST(self):
@@ -321,8 +353,9 @@ class _BundleEdgeHandler(BaseHTTPRequestHandler):
 class CaseConsoleBundle:
     """Loopback case edge serving the manifest-bound static Console bundle at `/console/`."""
 
-    def __init__(self, stack, bundle_bytes: bytes, *, artifact_sha256: str, source_revision: str,
-                 artifact_version: str | None = None, edge_secret: str | None = None):
+    def __init__(self, stack, bundle_bytes: bytes, binding: ConsoleBundleBinding):
+        artifact_sha256, source_revision = binding.artifact_sha256, binding.source_revision
+        artifact_version, edge_secret = binding.artifact_version, binding.edge_secret
         if not isinstance(source_revision, str) or not re.fullmatch(r'[0-9a-f]{40}', source_revision):
             raise ValueError('invalid bound Console sourceRevision')
         if edge_secret is not None and (not isinstance(edge_secret, str) or len(edge_secret) < 32):

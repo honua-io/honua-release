@@ -47,6 +47,7 @@ from agent_e2e_local_api import API_VERSION, Observation, RunRecord, Stack  # no
 from agent_e2e_local_faults import validate_fault_plan  # noqa: E402
 from agent_e2e_local_recorder import (ControllerRecorder, ProjectionError, Unverifiable, action_bytes,  # noqa: E402,F401
                                       read_logged_action, write_private)
+from static_bundle import load_bound_console_bundle
 import agent_e2e_local_projections as projections  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location('local_corpus_oracle', ROOT / 'certification/agent-e2e/corpus/oracle.py')
@@ -1420,38 +1421,6 @@ def unexercised_bundle(component):
     return bound_bundle_custody(component, exercised=False)
 
 
-def load_bound_console_bundle(component, *, github=None):
-    """Fetch and hash-verify the static Console bundle bytes the manifest binds."""
-    import static_bundle
-    name = static_bundle.artifact_name(component)
-    expected = component.get('artifactSha256')
-    revision = component.get('artifactSourceRevision') or component.get('sha')
-    repo_url = str(component.get('repository') or '')
-    match = re.fullmatch(r'https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?', repo_url)
-    if not name or not match or not isinstance(expected, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', expected):
-        raise ValueError('release manifest honua-console static bundle metadata is incomplete')
-    if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}', revision):
-        raise ValueError('release manifest honua-console static bundle source revision is invalid')
-    override_path = os.environ.get('HONUA_CONSOLE_BUNDLE_PATH', '').strip()
-    if override_path:
-        raw = Path(override_path).read_bytes()
-    else:
-        if github is None:
-            from resolve_trunk_candidate import GitHub
-            github = GitHub()
-        artifact = {
-            'kind': static_bundle.KIND,
-            'coordinate': static_bundle.coordinate(match.group(1), name),
-            'sourceRevision': revision,
-            'sha256': expected,
-        }
-        raw = static_bundle.published_bytes(artifact, github)
-    actual = 'sha256:' + hashlib.sha256(raw).hexdigest()
-    if actual != expected:
-        raise ValueError(f'bound Console static bundle digest {actual} differs from manifest {expected}')
-    return raw
-
-
 class LocalRuntime:
     """Fresh per-case Compose stack through live_driver.py, plus case custody and transport."""
 
@@ -1832,6 +1801,7 @@ class LocalRuntime:
         import yaml
         import static_bundle
         from agent_browser_studio import CaseConsole, CaseConsoleBundle, studio_console_image
+        from agent_console_bundle_edge import ConsoleBundleBinding
         manifest = yaml.safe_load((self.root / 'platform-manifest.yaml').read_text(encoding='utf-8'))
         component = manifest['components']['honua-console']
         identity = self._console_identities.get(stack.compose_project)
@@ -1843,10 +1813,8 @@ class LocalRuntime:
             bundle_bytes = loader(component)
             console = CaseConsoleBundle(
                 stack, bundle_bytes,
-                artifact_sha256=component['artifactSha256'],
-                source_revision=component['sha'],
-                artifact_version=component.get('artifactVersion'),
-                edge_secret=identity['edgeSecret'],
+                ConsoleBundleBinding(component['artifactSha256'], component['sha'],
+                                     component.get('artifactVersion'), identity['edgeSecret']),
             )
             try:
                 self.attest(stack, 'studioConsoleBoundBundle', bound_bundle_custody(component, exercised=True), [])

@@ -237,13 +237,36 @@ def test_a_studio_case_serves_the_bound_static_bundle_instead_of_the_frozen_imag
         stack.extra['_caseConsole'].close()
 
 
+def _assert_static_bundle_routes(edge, bundle_sha):
+    import urllib.error
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(edge.url + '/console/studio', timeout=5) as resp:
+        assert resp.status == 200
+        assert b'<base href="/console/">' in resp.read()
+    for prefix in ('/console', ''):
+        with opener.open(edge.url + prefix + '/_studio/app.mjs', timeout=5) as resp:
+            assert resp.status == 200
+            assert resp.headers.get_content_type() == 'text/javascript'
+            assert resp.read() == b'export const studio = 1;'
+    with opener.open(edge.url + '/console/config.json', timeout=5) as resp:
+        cfg = json.loads(resp.read())
+        assert cfg['apiBaseUrl'] == '/' and cfg['v4Enabled'] is True
+    with opener.open(edge.url + '/version.json', timeout=5) as resp:
+        ver = json.loads(resp.read())
+        assert ver['artifactSha256'] == bundle_sha and ver['mode'] == 'static-bundle'
+    with pytest.raises(urllib.error.HTTPError) as missing:
+        opener.open(edge.url + '/console/missing.js', timeout=5)
+    assert missing.value.code == 404
+
+
 def test_case_console_bundle_serves_static_spa_and_proxies_api_without_admin_key(tmp_path):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
     import urllib.error
     import urllib.request
     from types import SimpleNamespace
-    from agent_console_bundle_edge import CaseConsoleBundle
+    from agent_console_bundle_edge import CaseConsoleBundle, ConsoleBundleBinding
 
     seen = []
 
@@ -269,27 +292,12 @@ def test_case_console_bundle_serves_static_spa_and_proxies_api_without_admin_key
     bundle_sha = 'sha256:' + hashlib.sha256(bundle_zip).hexdigest()
     edge_secret = 'e' * 40
     stack = SimpleNamespace(base_url=f'http://127.0.0.1:{backend.server_address[1]}', admin_key='never-forward-me')
-    edge = CaseConsoleBundle(stack, bundle_zip, artifact_sha256=bundle_sha, source_revision=BUNDLED,
-                             artifact_version='0.0.0-trunk.' + BUNDLED[:12], edge_secret=edge_secret)
+    edge = CaseConsoleBundle(stack, bundle_zip, ConsoleBundleBinding(
+        bundle_sha, BUNDLED, '0.0.0-trunk.' + BUNDLED[:12], edge_secret))
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     temp_dir = edge._temp_dir
     try:
-        with opener.open(edge.url + '/console/studio', timeout=5) as resp:
-            assert resp.status == 200
-            assert b'<base href="/console/">' in resp.read()
-        with opener.open(edge.url + '/console/_studio/app.mjs', timeout=5) as resp:
-            assert resp.status == 200
-            assert resp.headers.get_content_type() == 'text/javascript'
-            assert resp.read() == b'export const studio = 1;'
-        with opener.open(edge.url + '/console/config.json', timeout=5) as resp:
-            cfg = json.loads(resp.read())
-            assert cfg['apiBaseUrl'] == '/' and cfg['v4Enabled'] is True
-        with opener.open(edge.url + '/version.json', timeout=5) as resp:
-            ver = json.loads(resp.read())
-            assert ver['artifactSha256'] == bundle_sha and ver['mode'] == 'static-bundle'
-        with pytest.raises(urllib.error.HTTPError) as missing:
-            opener.open(edge.url + '/console/missing.js', timeout=5)
-        assert missing.value.code == 404
+        _assert_static_bundle_routes(edge, bundle_sha)
         req = urllib.request.Request(
             edge.url + '/api/v1/studio/package-drafts',
             data=b'{"packageKey":"map-1"}',
@@ -316,7 +324,7 @@ def test_case_console_bundle_serves_static_spa_and_proxies_api_without_admin_key
 
 def test_case_console_bundle_fails_closed_on_tampered_or_unsafe_bundles(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from agent_console_bundle_edge import CaseConsoleBundle
+    from agent_console_bundle_edge import CaseConsoleBundle, ConsoleBundleBinding
     from agent_e2e_local_runner import load_bound_console_bundle
 
     good = _valid_static_bundle_zip()
@@ -324,21 +332,21 @@ def test_case_console_bundle_fails_closed_on_tampered_or_unsafe_bundles(tmp_path
     stack = SimpleNamespace(base_url='http://127.0.0.1:18080')
 
     with pytest.raises(ValueError, match='differs from bound'):
-        CaseConsoleBundle(stack, good, artifact_sha256='sha256:' + '0' * 64, source_revision=BUNDLED)
+        CaseConsoleBundle(stack, good, ConsoleBundleBinding('sha256:' + '0' * 64, BUNDLED))
 
     with pytest.raises(ValueError, match='loopback'):
         CaseConsoleBundle(SimpleNamespace(base_url='https://example.com'), good,
-                          artifact_sha256=good_sha, source_revision=BUNDLED)
+                          ConsoleBundleBinding(good_sha, BUNDLED))
 
     bad_base = _valid_static_bundle_zip(index_html='<!doctype html><base href="/">')
     with pytest.raises(ValueError, match='base href'):
-        CaseConsoleBundle(stack, bad_base, artifact_sha256='sha256:' + hashlib.sha256(bad_base).hexdigest(),
-                          source_revision=BUNDLED)
+        CaseConsoleBundle(stack, bad_base, ConsoleBundleBinding(
+            'sha256:' + hashlib.sha256(bad_base).hexdigest(), BUNDLED))
 
     traversal = _valid_static_bundle_zip(extra_files={'../escape.txt': 'nope'})
     with pytest.raises(ValueError, match='unsafe static bundle path'):
-        CaseConsoleBundle(stack, traversal, artifact_sha256='sha256:' + hashlib.sha256(traversal).hexdigest(),
-                          source_revision=BUNDLED)
+        CaseConsoleBundle(stack, traversal, ConsoleBundleBinding(
+            'sha256:' + hashlib.sha256(traversal).hexdigest(), BUNDLED))
 
     local_zip = tmp_path / 'console.zip'
     local_zip.write_bytes(good)
