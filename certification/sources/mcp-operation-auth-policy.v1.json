@@ -70,13 +70,13 @@
     },
     {
       "kind": "tool",
-      "operation": "tools/call:create_app_package",
+      "operation": "tools/call:create_app",
       "auth_policy_revision": "mcp-protected-operation-v1",
       "rationale": "The server authenticates every tool call before dispatch and argument/name validation; this exact tool must still execute its own positive and anonymous-negative probes."
     },
     {
       "kind": "tool",
-      "operation": "tools/call:create_map_package",
+      "operation": "tools/call:create_map",
       "auth_policy_revision": "mcp-protected-operation-v1",
       "rationale": "The server authenticates every tool call before dispatch and argument/name validation; this exact tool must still execute its own positive and anonymous-negative probes."
     },
@@ -232,7 +232,7 @@
     },
     {
       "kind": "resource",
-      "operation": "resources/read:App package",
+      "operation": "resources/read:App",
       "auth_policy_revision": "mcp-protected-operation-v1",
       "rationale": "The server authenticates every resource read before URI parsing and lookup; read the actual resource with the authorized caller and prove a separate anonymous refusal."
     },
@@ -244,7 +244,7 @@
     },
     {
       "kind": "resource",
-      "operation": "resources/read:Map package",
+      "operation": "resources/read:Map",
       "auth_policy_revision": "mcp-protected-operation-v1",
       "rationale": "The server authenticates every resource read before URI parsing and lookup; read the actual resource with the authorized caller and prove a separate anonymous refusal."
     },

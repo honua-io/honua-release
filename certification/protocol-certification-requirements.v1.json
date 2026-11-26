@@ -14120,7 +14120,7 @@
     {
       "capability_key": "mcp.resource",
       "surface": "mcp",
-      "operation": "resources/read:App package",
+      "operation": "resources/read:App",
       "maturity": "supported",
       "canonical_client": "MCP Inspector",
       "client_lane": "mcp-inspector",
@@ -14145,7 +14145,7 @@
     {
       "capability_key": "mcp.resource",
       "surface": "mcp",
-      "operation": "resources/read:App package",
+      "operation": "resources/read:App",
       "maturity": "supported",
       "canonical_client": "Official MCP TypeScript SDK",
       "client_lane": "mcp-typescript-sdk",
@@ -14220,7 +14220,7 @@
     {
       "capability_key": "mcp.resource",
       "surface": "mcp",
-      "operation": "resources/read:Map package",
+      "operation": "resources/read:Map",
       "maturity": "supported",
       "canonical_client": "MCP Inspector",
       "client_lane": "mcp-inspector",
@@ -14245,7 +14245,7 @@
     {
       "capability_key": "mcp.resource",
       "surface": "mcp",
-      "operation": "resources/read:Map package",
+      "operation": "resources/read:Map",
       "maturity": "supported",
       "canonical_client": "Official MCP TypeScript SDK",
       "client_lane": "mcp-typescript-sdk",
@@ -14670,7 +14670,7 @@
     {
       "capability_key": "mcp.tool",
       "surface": "mcp",
-      "operation": "tools/call:create_app_package",
+      "operation": "tools/call:create_app",
       "maturity": "supported",
       "canonical_client": "MCP Inspector",
       "client_lane": "mcp-inspector",
@@ -14695,7 +14695,7 @@
     {
       "capability_key": "mcp.tool",
       "surface": "mcp",
-      "operation": "tools/call:create_app_package",
+      "operation": "tools/call:create_app",
       "maturity": "supported",
       "canonical_client": "Official MCP TypeScript SDK",
       "client_lane": "mcp-typescript-sdk",
@@ -14720,7 +14720,7 @@
     {
       "capability_key": "mcp.tool",
       "surface": "mcp",
-      "operation": "tools/call:create_map_package",
+      "operation": "tools/call:create_map",
       "maturity": "supported",
       "canonical_client": "MCP Inspector",
       "client_lane": "mcp-inspector",
@@ -14745,7 +14745,7 @@
     {
       "capability_key": "mcp.tool",
       "surface": "mcp",
-      "operation": "tools/call:create_map_package",
+      "operation": "tools/call:create_map",
       "maturity": "supported",
       "canonical_client": "Official MCP TypeScript SDK",
       "client_lane": "mcp-typescript-sdk",
