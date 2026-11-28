@@ -1969,11 +1969,11 @@
       "id": "honua-server-docs-get-started-first-dataset",
       "repo": "honua-io/honua-server",
       "path": "docs/get-started/first-dataset.md",
-      "revision": "88dd0670f663bdfbe100f4a876e9b715dc0b3fdc",
+      "revision": "ac2e1304179c6f730711076e9a2632eca900967c",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-server/blob/88dd0670f663bdfbe100f4a876e9b715dc0b3fdc/docs/get-started/first-dataset.md",
+      "url": "https://github.com/honua-io/honua-server/blob/ac2e1304179c6f730711076e9a2632eca900967c/docs/get-started/first-dataset.md",
       "runtime": "python",
       "docker": true,
       "session": "server-get-started",
@@ -2009,7 +2009,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "34c372fba91ce9e09e5dee9df45d886a96473ce6483cf22d931a26ff7394c065",
+          "sha256": "e8ce9bc04f1f6ed627fcd73136f85c556b009d6ceeb6c0e149524954b5c3776d",
           "expectedOutput": "{\"success\": true, \"tableName\": \"hawaii_cities\", \"featureCount\": 2, \"schema\": \"honua_data\", \"physicalTableName\": \"imported_hawaii_cities\"}"
         },
         {
@@ -2047,7 +2047,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "335cb89d9beac5b7c3771c74dd5152ea760360176ca440bc014ccae0fb9e5f49"
+          "sha256": "72bc229fb962c01d761c77f46d5f9be3a12df8a1c1729d833a785e7eb89263cd"
         },
         {
           "index": 7,
@@ -2056,7 +2056,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "cf0bf8189f15b3928208994314552b52c2935d79b4a2dfde0d85a44909d8f6f6"
+          "sha256": "cd1c8e83c6c63cefa2dfaac9747dd966e09080717e69f02bf8bf92daf8e3e775"
         }
       ]
     },
@@ -2064,11 +2064,11 @@
       "id": "honua-server-docs-get-started-first-map",
       "repo": "honua-io/honua-server",
       "path": "docs/get-started/first-map.md",
-      "revision": "88dd0670f663bdfbe100f4a876e9b715dc0b3fdc",
+      "revision": "ac2e1304179c6f730711076e9a2632eca900967c",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-server/blob/88dd0670f663bdfbe100f4a876e9b715dc0b3fdc/docs/get-started/first-map.md",
+      "url": "https://github.com/honua-io/honua-server/blob/ac2e1304179c6f730711076e9a2632eca900967c/docs/get-started/first-map.md",
       "runtime": "python",
       "docker": true,
       "session": "server-get-started",
@@ -2081,7 +2081,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "304449fd9899fce9759dcf48b47bbc8647780609ca3427eaf31b115a1ae2b01f"
+          "sha256": "0acdfda0af6aa446fddfdbb775db55fff620ad7cbf4007b58080882ab4e8ad9d"
         },
         {
           "index": 1,
@@ -2293,11 +2293,11 @@
       "id": "honua-server-docs-sdks-javascript-javascript-getting-started",
       "repo": "honua-io/honua-server",
       "path": "docs/sdks/javascript/javascript-getting-started.md",
-      "revision": "039aa109b1aef6a7e41ffdec679f61278e230950",
+      "revision": "ac2e1304179c6f730711076e9a2632eca900967c",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-server/blob/039aa109b1aef6a7e41ffdec679f61278e230950/docs/sdks/javascript/javascript-getting-started.md",
+      "url": "https://github.com/honua-io/honua-server/blob/ac2e1304179c6f730711076e9a2632eca900967c/docs/sdks/javascript/javascript-getting-started.md",
       "runtime": "node",
       "docker": false,
       "session": null,
@@ -2310,7 +2310,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "89aa435cbc012688f9cf3ed34de5ac38046fa38ba3db0e411b8593a894a65d8f"
+          "sha256": "0359573916512b91b636d5d8cacecd773ba7b9ed5cc71825869fe12e15a8a34e"
         },
         {
           "index": 1,
@@ -2319,7 +2319,7 @@
           "infoString": "html",
           "intent": "illustrative",
           "intentSource": "heuristic",
-          "sha256": "9884963f29e0b34114abed8fcf01e0e907db89b65e540d6df64bff5bab266f2a",
+          "sha256": "482aa59ef95a1efe4769ea9af375d2440a601c76e88ed73f454515db0b14e06e",
           "reason": "html block is not executable by this gate"
         },
         {
@@ -2832,11 +2832,11 @@
       "id": "honua-site-docs",
       "repo": "honua-io/honua-site",
       "path": "docs.html",
-      "revision": "98a93793cb243bd87c67ca2e08c921a3399b6f1d",
+      "revision": "a11adb494824bec38a06d5f6baf5f88dc36b7035",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-site/blob/98a93793cb243bd87c67ca2e08c921a3399b6f1d/docs.html",
+      "url": "https://github.com/honua-io/honua-site/blob/a11adb494824bec38a06d5f6baf5f88dc36b7035/docs.html",
       "runtime": "python",
       "docker": true,
       "session": null,
@@ -2867,11 +2867,11 @@
       "id": "honua-site-docs-playbooks-install-with-docker-index",
       "repo": "honua-io/honua-site",
       "path": "docs/playbooks/install-with-docker/index.md",
-      "revision": "98a93793cb243bd87c67ca2e08c921a3399b6f1d",
+      "revision": "a11adb494824bec38a06d5f6baf5f88dc36b7035",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-site/blob/98a93793cb243bd87c67ca2e08c921a3399b6f1d/docs/playbooks/install-with-docker/index.md",
+      "url": "https://github.com/honua-io/honua-site/blob/a11adb494824bec38a06d5f6baf5f88dc36b7035/docs/playbooks/install-with-docker/index.md",
       "runtime": "python",
       "docker": true,
       "session": null,
@@ -2949,7 +2949,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "c20ae5bc6bfd7bad985c4e25dc88f053c331f6efcae431fd6bdfbfd3441b9823"
+          "sha256": "8692a1f68ba6d207f62aa78d4af666a0cc915fd42f7bee6bc2d967c094157ac1"
         },
         {
           "index": 7,
@@ -3008,11 +3008,11 @@
       "id": "honua-site-docs-playbooks-publish-a-service-index",
       "repo": "honua-io/honua-site",
       "path": "docs/playbooks/publish-a-service/index.md",
-      "revision": "98a93793cb243bd87c67ca2e08c921a3399b6f1d",
+      "revision": "a11adb494824bec38a06d5f6baf5f88dc36b7035",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-site/blob/98a93793cb243bd87c67ca2e08c921a3399b6f1d/docs/playbooks/publish-a-service/index.md",
+      "url": "https://github.com/honua-io/honua-site/blob/a11adb494824bec38a06d5f6baf5f88dc36b7035/docs/playbooks/publish-a-service/index.md",
       "runtime": "python",
       "docker": false,
       "session": null,
@@ -3104,7 +3104,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "2364602fc47d89ffee7e874599ac740c272d0d76b7ef95bd91ebf7321b25496b"
+          "sha256": "3a7853e8b1f0537e101816ff26c6cc7334dd2ec1ab0e01e8150f0bd6494e2ec2"
         }
       ]
     },
@@ -3188,11 +3188,11 @@
       "id": "honua-site-docs-geoprocessing-index",
       "repo": "honua-io/honua-site",
       "path": "docs/geoprocessing/index.md",
-      "revision": "98a93793cb243bd87c67ca2e08c921a3399b6f1d",
+      "revision": "a11adb494824bec38a06d5f6baf5f88dc36b7035",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-site/blob/98a93793cb243bd87c67ca2e08c921a3399b6f1d/docs/geoprocessing/index.md",
+      "url": "https://github.com/honua-io/honua-site/blob/a11adb494824bec38a06d5f6baf5f88dc36b7035/docs/geoprocessing/index.md",
       "runtime": "node",
       "docker": false,
       "session": null,
@@ -3205,7 +3205,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "c125af079e0414d9a1f702bc134ba2b7c3dedbd2287f6257033f7da00ddaa748"
+          "sha256": "7ab51b75937d2a9d4bb47507b032636b3d84bdb7b30118dcd77d2ee2113fe398"
         },
         {
           "index": 1,
