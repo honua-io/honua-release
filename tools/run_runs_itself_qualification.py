@@ -26,7 +26,7 @@ from run_launch_stack_qualification import (
 )
 from runs_itself_aws import (
     MetricPendingError, make_aws_client, restore_stack_safety,
-    verify_row_notifications, verify_stack_candidate_binding,
+    verify_row_channels_healthy, verify_row_notifications, verify_stack_candidate_binding,
 )
 
 DEFAULT_REGION = 'us-east-1'
@@ -78,6 +78,7 @@ class RunsItselfDeps:
     verify_notifications: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict]
     utc_now: Callable[[], dt.datetime]
     sleep: Callable[[float], None] = time.sleep
+    verify_channels_healthy: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict] = verify_row_channels_healthy
 
 
 def validate_config(config: RunsItselfConfig) -> None:
@@ -194,6 +195,18 @@ def _wait_fresh_metric_minute(stack_name: str, last_end: dict[str, dt.datetime],
     return now
 
 
+def _is_row1_sub_alarm_recovery(row: int, receipt: dict) -> bool:
+    return (row == 1
+            and receipt.get('result') == 'OBSERVED_SUB_ALARM_RECOVERY'
+            and _has_observation(receipt.get('observations') or [], 'recovered_before_alarm'))
+
+
+def _format_gate_failure(row: int, completed: subprocess.CompletedProcess) -> str:
+    tail = (getattr(completed, 'stderr', None) or '').strip()[-400:]
+    base = f'Gate harness failed on row {row} with exit code {completed.returncode}'
+    return f'{base}: {tail}' if tail else base
+
+
 def _execute_row(
     row: int, config: RunsItselfConfig, deps: RunsItselfDeps,
 ) -> tuple[dict, dict, tuple[str, dt.datetime]]:
@@ -208,10 +221,14 @@ def _execute_row(
     window_start = deps.utc_now()
     completed = deps.run_gate(command)
     window_end = deps.utc_now()
-    require(completed.returncode == 0, f'Gate harness failed on row {row} with exit code {completed.returncode}')
+    require(completed.returncode == 0, _format_gate_failure(row, completed))
     receipt = _load_single_receipt(row, stack_name, row_dir)
     recovery_minutes = validate_row_receipt(row, receipt)
-    evidence = _poll_row_notifications(stack_name, (window_start, window_end), deps)
+    window = (window_start, window_end)
+    if _is_row1_sub_alarm_recovery(row, receipt):
+        evidence = deps.verify_channels_healthy(deps.aws, stack_name, window)
+    else:
+        evidence = _poll_row_notifications(stack_name, window, deps)
     require(evidence.get('notificationVerified') is True and evidence.get('inboxVerified') is True,
             f'Row {row} failed programmatic SNS/ops-inbox confirmation')
     entry = {
