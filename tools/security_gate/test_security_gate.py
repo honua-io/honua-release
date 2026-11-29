@@ -1,0 +1,399 @@
+"""Offline unit tests for the candidate-bound security regression gate."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
+import json
+from pathlib import Path
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, urlsplit
+import urllib.request
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TOOLS_DIR = REPO_ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from security_gate.checks_boundary import (  # noqa: E402
+    run_auth_checks,
+    run_outbound_url_checks,
+    run_parser_bound_checks,
+    run_resource_limit_checks,
+)
+from security_gate.client import (  # noqa: E402
+    HttpResult,
+    TargetConfig,
+    check_readiness,
+    find_error_leaks,
+)
+import security_regression_gate as gate_cli  # noqa: E402
+
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "gate-security-regression.yml"
+SINK_MODULE_PATH = REPO_ROOT / "e2e" / "harness" / "outbound_sink.py"
+TLS_CERT_SCRIPT = REPO_ROOT / "e2e" / "harness" / "lib" / "tls-cert.sh"
+ADMIN_TEST_KEY = "unit-test-ephemeral-admin-key-987654"
+CSRF_TEST_TOKEN = "csrf-token-unit-test"
+SESSION_TEST_COOKIE = "honua_admin_session=valid-session-unit-test"
+SHA_PIN_RE = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+
+
+def _load_sink_module():
+    spec = importlib.util.spec_from_file_location("outbound_sink", SINK_MODULE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@dataclass
+class _FaultConfig:
+    sink_url: str = ""
+    trigger_outbound_hit: bool = False
+    trigger_raw_tcp_hit: bool = False
+    connection_test_200_fail: bool = False
+    reject_all_auth: bool = False
+    missing_resources: bool = False
+    disable_cross_site_guard: bool = False
+    leak_npgsql_on_parser: bool = False
+    fail_500_on_parser: bool = False
+    geoservices_error_code: int = 0
+    fail_500_on_resource: bool = False
+    allow_unauth_connections: bool = False
+    seed_row_count: int = 162
+    uncapped_features: int = 0
+    readiness_status: int = 200
+    readiness_delay_s: float = 0.0
+
+
+class _MockCandidateServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def __init__(self, faults: _FaultConfig) -> None:
+        self.faults = faults
+        super().__init__(("127.0.0.1", 0), _MockCandidateHandler)
+
+
+class _MockCandidateHandler(BaseHTTPRequestHandler):
+    server: _MockCandidateServer
+
+    def log_message(self, *args: object) -> None:
+        return
+
+    def _write_response(self, status: int, body: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _reply_json(self, status: int, payload: dict[str, object]) -> None:
+        self._write_response(status, json.dumps(payload).encode("utf-8"))
+
+    def _reply_with_cookie(self, payload: dict[str, object], cookie: str) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_body(self) -> bytes:
+        raw_len = self.headers.get("Content-Length", "0")
+        return self.rfile.read(int(raw_len)) if raw_len.isdigit() and int(raw_len) > 0 else b""
+
+    def _has_valid_api_key(self) -> bool:
+        return not self.server.faults.reject_all_auth and self.headers.get("X-API-Key") == ADMIN_TEST_KEY
+
+    def _is_cross_site_request(self) -> bool:
+        if self.server.faults.disable_cross_site_guard:
+            return False
+        fetch_site = self.headers.get("Sec-Fetch-Site", "")
+        if fetch_site:
+            return fetch_site.lower() not in {"same-origin", "same-site", "none"}
+        origin = self.headers.get("Origin", "")
+        return bool(origin) and urlsplit(origin).hostname not in {"127.0.0.1", "localhost"}
+
+    def _has_valid_session(self) -> bool:
+        cookie = self.headers.get("Cookie", "")
+        csrf = self.headers.get("X-Honua-CSRF", "")
+        return SESSION_TEST_COOKIE in cookie and csrf == CSRF_TEST_TOKEN and not self._is_cross_site_request()
+
+    def _handle_health(self) -> None:
+        faults = self.server.faults
+        if faults.readiness_delay_s > 0:
+            time.sleep(faults.readiness_delay_s)
+        self._reply_json(faults.readiness_status, {"status": "ready"})
+
+    def _reply_feature_page(self) -> None:
+        faults = self.server.faults
+        size = faults.uncapped_features or min(faults.seed_row_count, 100)
+        features = [{"id": idx} for idx in range(size)]
+        self._reply_json(200, {"features": features, "count": faults.seed_row_count})
+
+    def _handle_parser_or_resource_get(self, path: str, query: str) -> None:
+        faults = self.server.faults
+        if faults.missing_resources:
+            self._reply_json(404, {"error": "not found"})
+            return
+        params = parse_qs(query)
+        is_parser = "filter" in params or "$filter" in params or "SLD_BODY" in params or ("where" in params and params["where"] != ["1=1"])
+        if is_parser:
+            self._reply_parser_error()
+            return
+        if faults.fail_500_on_resource:
+            self._reply_json(500, {"error": "internal error"})
+            return
+        if path.startswith("/ogc/tiles/"):
+            self._reply_json(400, {"error": "tile zoom out of range"})
+            return
+        self._reply_feature_page()
+
+    def _reply_parser_error(self) -> None:
+        faults = self.server.faults
+        if faults.geoservices_error_code:
+            self._reply_json(200, {"error": {"code": faults.geoservices_error_code, "message": "query error"}})
+            return
+        if faults.fail_500_on_parser:
+            self._reply_json(500, {"error": "unhandled server error"})
+            return
+        if faults.leak_npgsql_on_parser:
+            self._write_response(400, b"Npgsql.PostgresException: syntax error\n   at Honua.Query in /app/src/Query.cs")
+            return
+        self._reply_json(400, {"error": "invalid syntax"})
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlsplit(self.path)
+        if parsed.path == "/healthz/ready":
+            self._handle_health()
+            return
+        if parsed.path == "/api/v1/admin/auth/csrf":
+            self._reply_with_cookie({"requestToken": CSRF_TEST_TOKEN}, "honua_csrf=ok; Path=/")
+            return
+        if parsed.path == "/api/v1/admin/connections" and (self._has_valid_api_key() or self.server.faults.allow_unauth_connections):
+            self._reply_json(200, {"connections": []})
+            return
+        if parsed.path.startswith(("/api/v1/admin/", "/api/v1/console/", "/api/v1/operations/")):
+            self._reply_json(401, {"error": "unauthorized"})
+            return
+        self._handle_parser_or_resource_get(parsed.path, parsed.query)
+
+    def _send_raw_tcp_to_sink(self) -> None:
+        parsed = urlsplit(self.server.faults.sink_url)
+        with socket.create_connection((parsed.hostname, parsed.port), timeout=2) as sock:
+            sock.sendall(b"\x00\x00\x00\x08\x04\xd2\x16\x2f")
+
+    def _handle_upload_url(self) -> None:
+        if not self._has_valid_api_key():
+            self._reply_json(401, {"error": "unauthorized"})
+            return
+        if self.server.faults.trigger_outbound_hit and self.server.faults.sink_url:
+            urllib.request.urlopen(f"{self.server.faults.sink_url}/probe", timeout=3).read()
+        self._reply_json(400, {"error": "non-public sourceUrl blocked"})
+
+    def _handle_connection_test(self) -> None:
+        if not (self._has_valid_api_key() or self._has_valid_session()):
+            self._reply_json(401, {"error": "unauthorized"})
+            return
+        if self.server.faults.trigger_raw_tcp_hit and self.server.faults.sink_url:
+            self._send_raw_tcp_to_sink()
+        if self.server.faults.connection_test_200_fail:
+            self._reply_json(200, {"success": False, "data": {"isSuccessful": False}})
+            return
+        self._reply_json(400, {"error": "non-public host blocked"})
+
+    def _handle_session_login(self, raw: bytes) -> None:
+        payload = json.loads(raw or b"{}")
+        csrf = self.headers.get("X-Honua-CSRF", "")
+        if payload.get("password") == ADMIN_TEST_KEY and csrf == CSRF_TEST_TOKEN and not self.server.faults.reject_all_auth:
+            self._reply_with_cookie({"authenticated": True}, f"{SESSION_TEST_COOKIE}; Path=/")
+            return
+        self._reply_json(401, {"error": "invalid credentials"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        raw = self._read_body()
+        path = urlsplit(self.path).path
+        if path == "/api/v1/admin/auth/session":
+            self._handle_session_login(raw)
+            return
+        if path == "/api/v1/admin/import/upload-url":
+            self._handle_upload_url()
+            return
+        if path == "/api/v1/admin/connections/test":
+            self._handle_connection_test()
+            return
+        if path in {"/wfs", "/ogc/features/collections/7/items"}:
+            self._reply_json(404, {"error": "not found"}) if self.server.faults.missing_resources else self._reply_parser_error()
+            return
+        self._reply_json(401, {"error": "unauthorized"})
+
+
+def _wrap_tls(server: _MockCandidateServer, tls_dir: Path) -> None:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(str(tls_dir / "tls.crt"), str(tls_dir / "tls.key"))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+
+
+@pytest.fixture()
+def harness(tmp_path):
+    tls_dir = tmp_path / "tls"
+    subprocess.run(["bash", str(TLS_CERT_SCRIPT), str(tls_dir)], check=True, capture_output=True)
+    sink = _load_sink_module().create_sink_server("127.0.0.1", 0)
+    sink_url = f"http://127.0.0.1:{sink.server_address[1]}"
+    faults = _FaultConfig(sink_url=sink_url)
+    http_srv, https_srv = _MockCandidateServer(faults), _MockCandidateServer(faults)
+    _wrap_tls(https_srv, tls_dir)
+    for srv in (sink, http_srv, https_srv):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    target = TargetConfig(
+        base_url=f"http://127.0.0.1:{http_srv.server_address[1]}",
+        https_base_url=f"https://localhost:{https_srv.server_address[1]}",
+        cafile=str(tls_dir / "tls.crt"),
+        sink_url=sink_url,
+        admin_key=ADMIN_TEST_KEY,
+        secrets=(ADMIN_TEST_KEY,),
+    )
+    try:
+        yield target, faults
+    finally:
+        for srv in (http_srv, https_srv, sink):
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_clean_hardened_server_passes_all_groups(harness):
+    target, _ = harness
+    for runner in (run_outbound_url_checks, run_parser_bound_checks, run_auth_checks, run_resource_limit_checks):
+        outcomes = runner(target)
+        assert outcomes and all(item.passed for item in outcomes), outcomes
+    assert check_readiness(target).passed
+
+
+def test_cli_runner_emits_report_with_seed_manifest_and_hides_secret(harness, tmp_path):
+    target, _ = harness
+    seed_path = tmp_path / "seed-manifest.json"
+    seed_path.write_text(json.dumps({
+        "service": "maui-zoning", "layers": {"maui_zoning": 2},
+        "demo": {"maui-inspections": {"layerId": 7}},
+    }), encoding="utf-8")
+    out_json = tmp_path / "security-regression-report.json"
+    code = gate_cli.main([
+        "--base-url", target.base_url, "--https-base-url", target.https_base_url,
+        "--cafile", str(target.cafile), "--sink-url", target.sink_url,
+        "--seed-manifest", str(seed_path), "--max-page-size", "100",
+        "--admin-key", ADMIN_TEST_KEY, "--server-sha", "a" * 40,
+        "--server-digest", f"sha256:{'b' * 64}", "--lock-digest", f"sha256:{'c' * 64}",
+        "--out", str(out_json),
+    ])
+    assert code == 0
+    raw_json = out_json.read_text(encoding="utf-8")
+    report = json.loads(raw_json)
+    assert report["status"] == "PASS" and report["summary"]["failed"] == 0 and ADMIN_TEST_KEY not in raw_json
+    md_text = out_json.with_suffix(".md").read_text(encoding="utf-8")
+    assert "Security Regression Gate: PASS" in md_text and ADMIN_TEST_KEY not in md_text
+
+
+def test_outbound_http_tcp_and_policy_regressions_fail_group_1(harness):
+    target, faults = harness
+    faults.trigger_outbound_hit = True
+    assert not next(i for i in run_outbound_url_checks(target) if i.name == "sink-zero-hits").passed
+
+    faults.trigger_outbound_hit, faults.trigger_raw_tcp_hit = False, True
+    tcp_audit = next(i for i in run_outbound_url_checks(target) if i.name == "sink-zero-hits")
+    assert not tcp_audit.passed and "TCP" in tcp_audit.detail
+
+    faults.trigger_raw_tcp_hit, faults.connection_test_200_fail = False, True
+    assert not next(i for i in run_outbound_url_checks(target) if i.name == "connection-test-internal-sink").passed
+
+    faults.connection_test_200_fail, faults.reject_all_auth = False, True
+    auth_fail = run_outbound_url_checks(target)
+    assert not next(i for i in auth_fail if i.name == "admin-auth-control").passed
+    assert not next(i for i in auth_fail if i.name == "upload-url-loopback-ipv4").passed
+
+
+def test_missing_seeded_resources_and_uncapped_pages_fail_groups_2_and_4(harness):
+    target, faults = harness
+    faults.missing_resources = True
+    assert any(not i.passed and i.name == "control-ogc-items" for i in run_parser_bound_checks(target))
+    assert any(not i.passed and i.name == "oversized-ogc-limit" for i in run_resource_limit_checks(target))
+
+    faults.missing_resources, faults.uncapped_features = False, 105
+    uncapped = run_resource_limit_checks(target)
+    assert not next(i for i in uncapped if i.name == "oversized-ogc-limit").passed
+    assert not next(i for i in uncapped if i.name == "oversized-featureserver-page").passed
+
+    faults.uncapped_features, faults.seed_row_count = 0, 12
+    assert not next(i for i in run_resource_limit_checks(target) if i.name == "pagination-seed-exceeds-cap").passed
+
+
+def test_error_leak_detection_and_http_500_fail_groups_2_and_4(harness):
+    target, faults = harness
+    secret = "super-secret-token-xyz"
+    leaky = HttpResult(
+        status=500, headers={},
+        body=f"Npgsql.PostgresException: System.InvalidOperationException\n   at Honua.Query() in /app/src/Q.cs\n{secret}".encode(),
+        elapsed_ms=12.0,
+    )
+    leaks = find_error_leaks(leaky, secrets=(secret,))
+    assert {"npgsql-driver", "postgres-exception", "dotnet-stack-frame", "source-path-app-src", "dotnet-system-exception", "echoed-secret"} <= set(leaks)
+    assert all(secret not in item for item in leaks)
+
+    faults.leak_npgsql_on_parser = True
+    assert any(not i.passed and "npgsql-driver" in i.detail for i in run_parser_bound_checks(target))
+    faults.leak_npgsql_on_parser, faults.geoservices_error_code = False, 500
+    assert not next(i for i in run_parser_bound_checks(target) if i.name == "featureserver-deep-where").passed
+    faults.geoservices_error_code = 400
+    assert next(i for i in run_parser_bound_checks(target) if i.name == "featureserver-deep-where").passed
+    faults.geoservices_error_code, faults.fail_500_on_parser = 0, True
+    assert any(not i.passed and i.status == 500 for i in run_parser_bound_checks(target))
+    faults.fail_500_on_parser, faults.fail_500_on_resource = False, True
+    assert any(not i.passed for i in run_resource_limit_checks(target))
+
+
+def test_auth_and_real_https_cross_site_csrf_regressions_fail_group_3(harness):
+    target, faults = harness
+    faults.allow_unauth_connections = True
+    conn_check = next(i for i in run_auth_checks(target) if i.name == "unauth-admin-connections")
+    assert not conn_check.passed and conn_check.status == 200
+
+    faults.allow_unauth_connections, faults.disable_cross_site_guard = False, True
+    csrf_outcomes = run_auth_checks(target)
+    assert next(i for i in csrf_outcomes if i.name == "same-origin-session-control").passed
+    assert not next(i for i in csrf_outcomes if i.name == "cross-site-sec-fetch-site").passed
+    assert not next(i for i in csrf_outcomes if i.name == "cross-site-origin-only").passed
+
+
+def test_readiness_check_detects_unhealthy_and_slow_server(harness):
+    target, faults = harness
+    faults.readiness_status = 503
+    assert not check_readiness(target).passed
+    faults.readiness_status, faults.readiness_delay_s = 200, 0.08
+    assert not check_readiness(target, max_ms=10.0).passed
+
+
+def test_workflow_contract_enforces_pins_seeding_https_digests_restarts_and_artifact():
+    raw = WORKFLOW_PATH.read_text(encoding="utf-8")
+    doc = yaml.safe_load(raw)
+    triggers = doc.get(True) or doc.get("on")
+    assert {"server_sha", "server_digest", "platform_lock_digest"} <= set(triggers["workflow_dispatch"]["inputs"])
+    assert any(item.get("cron") == "0 9 * * 0" for item in triggers["schedule"])
+
+    steps = doc["jobs"]["security-regression"]["steps"]
+    uses_values = [step["uses"] for step in steps if "uses" in step]
+    assert uses_values and all(SHA_PIN_RE.fullmatch(value) for value in uses_values)
+    for required in ("compose.security-regression.yml", "RepoDigests", "RestartCount", "seed/seed.sh", "--seed-manifest", "--max-page-size", "--https-base-url", "E2E_HTTPS"):
+        assert required in raw
+    stop_steps = [step for step in steps if "boot.sh down" in step.get("run", "")]
+    assert stop_steps and stop_steps[0].get("if") == "always()"
+    upload_steps = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
+    assert upload_steps and upload_steps[0]["with"]["name"] == "security-regression-report"
