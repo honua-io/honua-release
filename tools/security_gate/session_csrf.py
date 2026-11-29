@@ -15,6 +15,7 @@ if str(HARNESS_LIB) not in sys.path:
 from human_approval import CSRF_HEADER, HumanSession, Refused  # noqa: E402
 
 from .client import (
+    HTTP_BAD_REQUEST,
     HTTP_SERVER_ERROR,
     CheckOutcome,
     HttpResult,
@@ -27,6 +28,7 @@ from .client import (
 HTTP_UNAUTHORIZED = 401
 HTTP_FORBIDDEN = 403
 AUTH_DENY_STATUSES = frozenset({HTTP_UNAUTHORIZED, HTTP_FORBIDDEN})
+CSRF_REFUSAL_MARKERS = ("same-origin https", "x-honua-csrf")
 CROSS_SITE_ORIGIN = "https://untrusted.example"
 MUTATION_PATH = "/api/v1/admin/connections/test"
 
@@ -72,19 +74,34 @@ def _sign_in(target: TargetConfig) -> tuple[HumanSession | None, str]:
     return session, ""
 
 
+def _is_browser_csrf_refusal(result: HttpResult) -> bool:
+    if result.status != HTTP_BAD_REQUEST:
+        return False
+    body = result.text.lower()
+    return all(marker in body for marker in CSRF_REFUSAL_MARKERS)
+
+
+def _format_session_detail(result: HttpResult, leaks: list[str]) -> str:
+    base = f"HTTP {result.status} (csrf refusal)" if _is_browser_csrf_refusal(result) else f"HTTP {result.status}"
+    return f"{base}; leaks={leaks}" if leaks else base
+
+
 def _same_origin_control(session: HumanSession, target: TargetConfig) -> CheckOutcome:
     headers = {"Sec-Fetch-Site": "same-origin", "Origin": _session_origin(session.base)}
     result, error = _send_bounded_session(session, target, headers)
     if result is None:
         return CheckOutcome(group="auth-boundary", name="same-origin-session-control", passed=False, detail=error)
     leaks = find_error_leaks(result, secrets=target.secrets)
-    authenticated = result.status not in AUTH_DENY_STATUSES and result.status < HTTP_SERVER_ERROR
-    detail = f"HTTP {result.status}; leaks={leaks}" if leaks else f"HTTP {result.status}"
+    authenticated = (
+        result.status not in AUTH_DENY_STATUSES
+        and result.status < HTTP_SERVER_ERROR
+        and not _is_browser_csrf_refusal(result)
+    )
     return CheckOutcome(
         group="auth-boundary",
         name="same-origin-session-control",
         passed=authenticated and not leaks,
-        detail=detail,
+        detail=_format_session_detail(result, leaks),
         status=result.status,
         elapsed_ms=round(result.elapsed_ms, 2),
     )
@@ -95,12 +112,12 @@ def _cross_site_probe(session: HumanSession, target: TargetConfig, case: _CrossS
     if result is None:
         return CheckOutcome(group="auth-boundary", name=case.name, passed=False, detail=error)
     leaks = find_error_leaks(result, secrets=target.secrets)
-    detail = f"HTTP {result.status}; leaks={leaks}" if leaks else f"HTTP {result.status}"
+    denied = result.status in AUTH_DENY_STATUSES or _is_browser_csrf_refusal(result)
     return CheckOutcome(
         group="auth-boundary",
         name=case.name,
-        passed=result.status in AUTH_DENY_STATUSES and not leaks,
-        detail=detail,
+        passed=denied and not leaks,
+        detail=_format_session_detail(result, leaks),
         status=result.status,
         elapsed_ms=round(result.elapsed_ms, 2),
     )

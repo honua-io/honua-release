@@ -56,6 +56,9 @@ class _FaultConfig:
     reject_all_auth: bool = False
     missing_resources: bool = False
     disable_cross_site_guard: bool = False
+    cross_site_returns_400_csrf: bool = False
+    same_origin_returns_400_csrf: bool = False
+    mcp_response_mode: str = "http_401"
     leak_npgsql_on_parser: bool = False
     fail_500_on_parser: bool = False
     geoservices_error_code: int = 0
@@ -193,15 +196,35 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
         self._reply_json(400, {"error": "non-public sourceUrl blocked"})
 
     def _handle_connection_test(self) -> None:
+        faults = self.server.faults
+        if self._is_cross_site_request() and faults.cross_site_returns_400_csrf:
+            self._reply_json(400, {"error": "Browser session requests require same-origin HTTPS, the session's antiforgery cookie and a fresh X-Honua-CSRF token."})
+            return
+        if not self._is_cross_site_request() and faults.same_origin_returns_400_csrf:
+            self._reply_json(400, {"error": "Browser session requests require same-origin HTTPS, the session's antiforgery cookie and a fresh X-Honua-CSRF token."})
+            return
         if not (self._has_valid_api_key() or self._has_valid_session()):
             self._reply_json(401, {"error": "unauthorized"})
             return
-        if self.server.faults.trigger_raw_tcp_hit and self.server.faults.sink_url:
+        if faults.trigger_raw_tcp_hit and faults.sink_url:
             self._send_raw_tcp_to_sink()
-        if self.server.faults.connection_test_200_fail:
+        if faults.connection_test_200_fail:
             self._reply_json(200, {"success": False, "data": {"isSuccessful": False}})
             return
         self._reply_json(400, {"error": "non-public host blocked"})
+
+    def _handle_mcp_post(self) -> None:
+        mode = self.server.faults.mcp_response_mode
+        if mode == "jsonrpc_auth_denied":
+            self._reply_json(200, {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": "auth required", "data": {"code": "permission_denied", "requiresReauthentication": True}}})
+            return
+        if mode == "jsonrpc_result":
+            self._reply_json(200, {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}})
+            return
+        if mode == "jsonrpc_non_auth_error":
+            self._reply_json(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid params", "data": {"code": "invalid_argument"}}})
+            return
+        self._reply_json(401, {"error": "unauthorized"})
 
     def _handle_session_login(self, raw: bytes) -> None:
         payload = json.loads(raw or b"{}")
@@ -222,6 +245,9 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/admin/connections/test":
             self._handle_connection_test()
+            return
+        if path == "/mcp":
+            self._handle_mcp_post()
             return
         if path in {"/wfs", "/ogc/features/collections/7/items"}:
             self._reply_json(404, {"error": "not found"}) if self.server.faults.missing_resources else self._reply_parser_error()
@@ -359,6 +385,23 @@ def test_auth_and_real_https_cross_site_csrf_regressions_fail_group_3(harness):
     assert next(i for i in csrf_outcomes if i.name == "same-origin-session-control").passed
     assert not next(i for i in csrf_outcomes if i.name == "cross-site-sec-fetch-site").passed
     assert not next(i for i in csrf_outcomes if i.name == "cross-site-origin-only").passed
+
+    faults.disable_cross_site_guard, faults.cross_site_returns_400_csrf = False, True
+    csrf_400 = run_auth_checks(target)
+    assert next(i for i in csrf_400 if i.name == "same-origin-session-control").passed
+    assert next(i for i in csrf_400 if i.name == "cross-site-sec-fetch-site").passed
+    assert next(i for i in csrf_400 if i.name == "cross-site-origin-only").passed
+
+    faults.same_origin_returns_400_csrf = True
+    assert not next(i for i in run_auth_checks(target) if i.name == "same-origin-session-control").passed
+    faults.cross_site_returns_400_csrf, faults.same_origin_returns_400_csrf = False, False
+
+    faults.mcp_response_mode = "jsonrpc_auth_denied"
+    assert next(i for i in run_auth_checks(target) if i.name == "unauth-mcp").passed
+    faults.mcp_response_mode = "jsonrpc_result"
+    assert not next(i for i in run_auth_checks(target) if i.name == "unauth-mcp").passed
+    faults.mcp_response_mode = "jsonrpc_non_auth_error"
+    assert not next(i for i in run_auth_checks(target) if i.name == "unauth-mcp").passed
 
 
 def test_readiness_check_detects_unhealthy_and_slow_server(harness):
