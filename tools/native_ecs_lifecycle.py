@@ -74,9 +74,12 @@ def cleanup_stack(aws, owned, stack):
 
 def verify_installation(installation, image, platform_digests):
     require(installation['declaredImage'] == image, 'Installed image differs from candidate image')
+    index_digest = image.split('@', 1)[1] if isinstance(image, str) and image.count('@') == 1 else None
+    require(index_digest is not None and DIGEST_RE.fullmatch(index_digest) is not None,
+            'Invalid candidate image pin')
     architecture = {'X86_64': 'amd64', 'ARM64': 'arm64'}.get(installation['cpuArchitecture'])
     expected = platform_digests.get(architecture)
-    require(expected is not None and installation['observedPlatformImageDigest'] == expected,
+    require(expected is not None and installation['observedPlatformImageDigest'] in (expected, index_digest),
             'Running platform digest differs from candidate pin')
     return {**installation, 'resolvedPlatformImageDigest': expected}
 

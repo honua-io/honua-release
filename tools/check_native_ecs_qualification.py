@@ -97,12 +97,13 @@ def verify_installation(envelope, run, server):
         server.get("platformDigests"), index_digest=server["digest"], architectures=server.get("architectures")
     )
     expected_digest = platform_digests.get(architecture)
-    server_image = server["image"].split("@", 1)[0] + "@" + server["digest"]
+    candidate_index_digest = server["digest"]
+    server_image = server["image"].split("@", 1)[0] + "@" + candidate_index_digest
     if (observation["stackName"] != stack.split("/")[1]
         or observation["declaredImage"] != server_image
         or expected_digest is None
         or observation["resolvedPlatformImageDigest"] != expected_digest
-        or observation["observedPlatformImageDigest"] != observation["resolvedPlatformImageDigest"]
+        or observation["observedPlatformImageDigest"] not in (expected_digest, candidate_index_digest)
         or type(observation["healthyTaskCount"]) is not int or observation["healthyTaskCount"] < 1
         or timestamp(observation["completedAt"]) != installed
         or not start <= timestamp(observation["startedAt"]) <= installed):

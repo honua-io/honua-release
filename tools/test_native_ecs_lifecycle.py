@@ -6,7 +6,7 @@ import pytest
 
 from launch_stack_observations import ObservationError
 from native_ecs_attempt import StackAttempt, open_attempt
-from native_ecs_lifecycle import qualify_installation
+from native_ecs_lifecycle import qualify_installation, verify_installation
 from test_launch_stack_observations import DIGEST, IMAGE, STACK, FakeAws
 
 STACK_ID = f'arn:aws:cloudformation:us-east-1:000000000000:stack/{STACK}/00000000-0000-0000-0000-000000000001'
@@ -100,6 +100,40 @@ def test_returns_matching_platform_and_cleanup_evidence(attempt):
     assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE'
     assert result['cleanup']['remainingResources'] == []
     assert aws.delete_count == 1
+
+
+@pytest.mark.parametrize('observed', [DIGEST, CANDIDATE['imageDigest']])
+def test_qualify_accepts_child_or_pinned_index_digest(attempt, observed):
+    aws = LifecycleAws()
+    aws.data['describe-tasks']['tasks'][0]['containers'][0]['imageDigest'] = observed
+    result = qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+    assert result['installation']['observedPlatformImageDigest'] == observed
+    assert result['installation']['resolvedPlatformImageDigest'] == DIGEST
+    assert aws.delete_count == 1
+
+
+@pytest.mark.parametrize('arch,observed,expected', [
+    ('X86_64', CANDIDATE['platformDigests']['amd64'], CANDIDATE['platformDigests']['amd64']),
+    ('X86_64', CANDIDATE['imageDigest'], CANDIDATE['platformDigests']['amd64']),
+    ('ARM64', CANDIDATE['platformDigests']['arm64'], CANDIDATE['platformDigests']['arm64']),
+    ('ARM64', CANDIDATE['imageDigest'], CANDIDATE['platformDigests']['arm64']),
+])
+def test_verify_installation_accepts_child_or_index_digest(arch, observed, expected):
+    installation = {'declaredImage': IMAGE, 'cpuArchitecture': arch, 'observedPlatformImageDigest': observed}
+    verified = verify_installation(installation, IMAGE, CANDIDATE['platformDigests'])
+    assert verified['resolvedPlatformImageDigest'] == expected
+
+
+@pytest.mark.parametrize('arch,observed', [
+    ('X86_64', CANDIDATE['platformDigests']['arm64']),
+    ('X86_64', 'sha256:' + 'f' * 64),
+    ('ARM64', CANDIDATE['platformDigests']['amd64']),
+    ('ARM64', 'sha256:' + 'f' * 64),
+])
+def test_verify_installation_rejects_wrong_arch_or_unrelated_digest(arch, observed):
+    installation = {'declaredImage': IMAGE, 'cpuArchitecture': arch, 'observedPlatformImageDigest': observed}
+    with pytest.raises(ObservationError, match='platform digest'):
+        verify_installation(installation, IMAGE, CANDIDATE['platformDigests'])
 
 
 def test_failed_journey_deletes_on_first_attempt_and_keeps_original_error(attempt):

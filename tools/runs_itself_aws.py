@@ -55,7 +55,7 @@ def verify_stack_candidate_binding(aws: Any, stack_name: str, candidate: dict) -
     require(len(tasks) == service['desiredCount'],
             f'Stack {stack_name} running task count differs from desired capacity')
     digests = {item['digest'] for item in task_snapshot(tasks, ecs_res).values()}
-    require(digests == {expected_platform},
+    require(len(digests) == 1 and next(iter(digests)) in (expected_platform, expected_digest),
             f'Stack {stack_name} running tasks do not match candidate platform digest')
     return {'stackName': stack_name, 'cpuArchitecture': definition['cpuArchitecture'],
             'resolvedPlatformImageDigest': expected_platform}
