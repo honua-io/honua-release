@@ -1,5 +1,6 @@
 """Exercise the ECS lifecycle with CloudFormation and ECS fixtures."""
 import copy
+import json
 
 import pytest
 
@@ -23,6 +24,8 @@ class LifecycleAws(FakeAws):
         self.stack['StackId'] = STACK_ID
         self.delete_count = 0
         self.retained = False
+        self.skipped_resources = set()
+        self.resource_statuses = {}
         self.drop_deleted_resource = False
         self.describe_failures = 0
         self.wait_interrupted = False
@@ -38,6 +41,13 @@ class LifecycleAws(FakeAws):
         self.creates += 1
         self.stack['Tags'].extend(attempt.tags)
         return STACK_ID
+
+    def _delete_status(self, logical_id):
+        if logical_id in self.resource_statuses:
+            return self.resource_statuses[logical_id]
+        if self.retained or logical_id in self.skipped_resources:
+            return 'DELETE_SKIPPED'
+        return 'DELETE_COMPLETE'
 
     def __call__(self, service, operation, *args):
         if operation == 'list-stack-resources' and self.paginate_inventory:
@@ -61,7 +71,7 @@ class LifecycleAws(FakeAws):
             self.delete_count += 1
             self.stack['StackStatus'] = 'DELETE_COMPLETE'
             for resource in self.data['list-stack-resources']['StackResourceSummaries']:
-                resource['ResourceStatus'] = 'DELETE_SKIPPED' if self.retained else 'DELETE_COMPLETE'
+                resource['ResourceStatus'] = self._delete_status(resource['LogicalResourceId'])
             if self.drop_deleted_resource:
                 self.data['list-stack-resources']['StackResourceSummaries'].pop()
             return {}
@@ -266,3 +276,121 @@ def test_install_and_cleanup_follow_paginated_resource_inventory(attempt):
                              run_journey=fail_journey)
     assert aws.delete_count == 1
     assert aws.inventory_continuations == 3
+
+
+RETAINED_TEMPLATE_DICT = {
+    'Resources': {
+        'Cluster': {'Type': 'AWS::ECS::Cluster'},
+        'Service': {'Type': 'AWS::ECS::Service'},
+        'ServerTask': {'Type': 'AWS::ECS::TaskDefinition', 'DeletionPolicy': 'Delete'},
+        'Targets': {'Type': 'AWS::ElasticLoadBalancingV2::TargetGroup'},
+        'AuditLogs': {'Type': 'AWS::Logs::LogGroup', 'DeletionPolicy': 'Retain'},
+        'ProtectionTrail': {'Type': 'AWS::CloudTrail::Trail', 'DeletionPolicy': 'RetainExceptOnCreate'},
+        'Database': {'Type': 'AWS::RDS::DBInstance', 'DeletionPolicy': 'Snapshot'},
+    },
+}
+
+RETAINED_TEMPLATE_YAML = (
+    "Description: |\n  Resources:\n    Service:\n      DeletionPolicy: Retain\n"
+    "Resources:\n"
+    "  Cluster:\n    Type: AWS::ECS::Cluster\n"
+    "  Service:\n    Type: AWS::ECS::Service\n    Properties:\n"
+    "      Cluster: !Ref Cluster\n      Code:\n        ZipFile: !Sub |\n"
+    "          DeletionPolicy: Retain\n      Nested:\n        DeletionPolicy: Retain\n"
+    "  ServerTask:\n    Type: AWS::ECS::TaskDefinition\n    DeletionPolicy: Delete\n"
+    "  Targets:\n    Type: AWS::ElasticLoadBalancingV2::TargetGroup\n"
+    "  AuditLogs:\n    Type: AWS::Logs::LogGroup\n    DeletionPolicy: 'Retain' # audit\n"
+    "  ProtectionTrail:\n    Type: AWS::CloudTrail::Trail\n    DeletionPolicy: RetainExceptOnCreate\n"
+    "  Database:\n    Type: AWS::RDS::DBInstance\n    DeletionPolicy: Snapshot\n"
+    "Outputs:\n  StackId:\n    Value: !Ref AWS::StackId\n"
+)
+
+EXTRA_RESOURCES = (
+    ('AuditLogs', 'AWS::Logs::LogGroup', 'audit-logs'),
+    ('ProtectionTrail', 'AWS::CloudTrail::Trail', 'protection-trail'),
+    ('Database', 'AWS::RDS::DBInstance', 'db-1'),
+)
+
+
+def _aws_with_extra_resources(template_body):
+    aws = LifecycleAws()
+    aws.data['list-stack-resources']['StackResourceSummaries'].extend([
+        {'LogicalResourceId': logical, 'ResourceType': kind, 'PhysicalResourceId': physical}
+        for logical, kind, physical in EXTRA_RESOURCES
+    ])
+    aws.data['get-template'] = {'TemplateBody': template_body}
+    return aws
+
+
+def test_prepare_delete_removals_before_inventory_succeed_cleanup(attempt):
+    aws = LifecycleAws()
+    removed_ids = {'ProtectionRuntimeEndpoint', 'VpcFlowLog'}
+    aws.data['list-stack-resources']['StackResourceSummaries'].extend([
+        {'LogicalResourceId': 'ProtectionRuntimeEndpoint',
+         'ResourceType': 'AWS::EC2::VPCEndpoint', 'PhysicalResourceId': 'vpce-1'},
+        {'LogicalResourceId': 'VpcFlowLog',
+         'ResourceType': 'AWS::EC2::FlowLog', 'PhysicalResourceId': 'fl-1'},
+    ])
+
+    def prepare_delete(stack_id):
+        assert stack_id == STACK_ID
+        aws.calls.append(('cloudformation', 'update-stack', ('--stack-name', stack_id)))
+        summaries = aws.data['list-stack-resources']['StackResourceSummaries']
+        aws.data['list-stack-resources']['StackResourceSummaries'] = [
+            item for item in summaries if item['LogicalResourceId'] not in removed_ids
+        ]
+
+    aws.prepare_delete = prepare_delete
+    result = qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+    assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE'
+    assert result['cleanup']['remainingResources'] == []
+    operations = [call[1] for call in aws.calls]
+    assert operations[operations.index('update-stack') + 1] == 'list-stack-resources'
+    assert operations[operations.index('delete-stack') - 1] == 'list-stack-resources'
+
+
+@pytest.mark.parametrize('template_body', [
+    RETAINED_TEMPLATE_DICT, json.dumps(RETAINED_TEMPLATE_DICT), RETAINED_TEMPLATE_YAML,
+])
+def test_template_retained_delete_skipped_resources_succeed_cleanup(attempt, template_body):
+    aws = _aws_with_extra_resources(template_body)
+    aws.skipped_resources = {'AuditLogs', 'ProtectionTrail'}
+    result = qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+    assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE'
+    assert result['cleanup']['remainingResources'] == []
+    assert aws.delete_count == 1
+
+
+@pytest.mark.parametrize('template_body,skipped', [
+    (RETAINED_TEMPLATE_DICT, {'AuditLogs', 'Service'}),
+    (RETAINED_TEMPLATE_DICT, {'Database'}),
+    (RETAINED_TEMPLATE_DICT, {'ServerTask'}),
+    (RETAINED_TEMPLATE_YAML, {'Service'}),
+    (RETAINED_TEMPLATE_YAML, {'Database'}),
+])
+def test_non_retained_delete_skipped_resource_fails_cleanup(attempt, template_body, skipped):
+    aws = _aws_with_extra_resources(template_body)
+    aws.skipped_resources = skipped
+    with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
+        qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+    assert aws.delete_count == 1
+
+
+def test_retained_resource_with_delete_failed_status_fails_cleanup(attempt):
+    aws = _aws_with_extra_resources(RETAINED_TEMPLATE_DICT)
+    aws.resource_statuses = {'AuditLogs': 'DELETE_FAILED'}
+    with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
+        qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+    assert aws.delete_count == 1
+
+
+@pytest.mark.parametrize('bad_template', [
+    None, '', '{invalid-json', {}, 'AWSTemplateFormatVersion: "2010-09-09"\nOutputs: {}\n',
+])
+def test_invalid_template_fails_cleanup_when_delete_skipped(attempt, bad_template):
+    aws = LifecycleAws()
+    aws.data['get-template'] = {'TemplateBody': bad_template}
+    aws.skipped_resources = {'Service'}
+    with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
+        qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+    assert aws.delete_count == 1

@@ -48,6 +48,12 @@ def responses():
         'describe-target-groups': {'TargetGroups': [{'TargetGroupArn': 'targets', 'TargetType': 'ip',
             'Port': 8080, 'Protocol': 'HTTP', 'HealthCheckEnabled': True, 'HealthCheckPath': '/healthz/ready',
             'HealthCheckProtocol': 'HTTP', 'HealthCheckPort': 'traffic-port', 'Matcher': {'HttpCode': '200'}}]},
+        'get-template': {'TemplateBody': {'Resources': {
+            'Cluster': {'Type': 'AWS::ECS::Cluster'},
+            'Service': {'Type': 'AWS::ECS::Service'},
+            'ServerTask': {'Type': 'AWS::ECS::TaskDefinition'},
+            'Targets': {'Type': 'AWS::ElasticLoadBalancingV2::TargetGroup'},
+        }}},
     }
 
 
@@ -59,6 +65,7 @@ class FakeAws:
     def __call__(self, service, operation, *args):
         self.calls.append((service, operation, args))
         expected = {'describe-stacks': 'cloudformation', 'list-stack-resources': 'cloudformation',
+                    'get-template': 'cloudformation',
                     'describe-target-health': 'elbv2', 'describe-target-groups': 'elbv2'}
         assert service == expected.get(operation, 'ecs')
         return copy.deepcopy(self.data[operation])
