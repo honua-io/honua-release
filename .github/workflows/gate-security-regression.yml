@@ -131,7 +131,14 @@ jobs:
           E2E_OUT: ${{ runner.temp }}/security-regression
           E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
           E2E_PSQL: docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.https.yml -f e2e/harness/compose.security-regression.yml exec -T db psql -U honua -d honua
-        run: bash e2e/harness/seed/seed.sh
+        run: |
+          bash e2e/harness/seed/seed.sh
+          $E2E_PSQL -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO honua_data.maui_zoning (zone_code, zone_dist, cp_area, island, zone_name, geom)
+          SELECT '999', 'SEC-REG', 'LIMIT-CHECK', 'Maui', 'Pagination Cap Row',
+                 ST_SetSRID(ST_MakeEnvelope(-156.50 + (g * 0.0002), 20.80, -156.50 + (g * 0.0002) + 0.0001, 20.8001), 4326)
+          FROM generate_series(1, 150) AS g;
+          SQL
 
       - name: Run defensive-controls regression gate
         env:
@@ -144,6 +151,7 @@ jobs:
             --https-base-url https://localhost:8444 \
             --cafile "${{ runner.temp }}/honua-e2e-tls/tls.crt" \
             --seed-manifest "${{ runner.temp }}/security-regression/seed-manifest.json" \
+            --max-page-size 100 \
             --sink-url http://127.0.0.1:18089 \
             --admin-key "$E2E_API_KEY" \
             --server-sha "$SERVER_SHA" \

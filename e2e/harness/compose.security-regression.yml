@@ -1,6 +1,7 @@
 # gate-security-regression: run the candidate server in Production mode with rate limiting,
-# a bounded memory ceiling, ephemeral non-placeholder credentials, and a local outbound probe sink
-# on the candidate network to assert zero server-side outbound hits to private/internal targets.
+# a bounded memory ceiling, an explicit query page cap, ephemeral non-placeholder credentials,
+# and a local outbound probe sink on the candidate network to assert zero server-side outbound
+# hits to private/internal targets.
 services:
   db:
     environment:
@@ -14,6 +15,8 @@ services:
       Security__ConnectionEncryption__MasterKey: "${E2E_MASTER_KEY:-sec-reg-ephemeral-master-key-0123456789abcdef}"
       RateLimiting__Enabled: "true"
       RateLimiting__GlobalRequestsPerMinute: "600"
+      Limits__Query__MaxRecordCount: "100"
+      Limits__Query__DefaultRecordCount: "100"
 
   outbound-sink:
     image: python:3.12-slim

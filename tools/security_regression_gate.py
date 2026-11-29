@@ -21,7 +21,12 @@ from security_gate.checks_boundary import (  # noqa: E402
     run_parser_bound_checks,
     run_resource_limit_checks,
 )
-from security_gate.client import CheckOutcome, TargetConfig, check_readiness  # noqa: E402
+from security_gate.client import (  # noqa: E402
+    DEFAULT_MAX_PAGE_SIZE,
+    CheckOutcome,
+    TargetConfig,
+    check_readiness,
+)
 
 SCHEMA_VERSION = "honua.security-regression-report/v1"
 DEFAULT_BASE_URL = "http://localhost:8080"
@@ -43,6 +48,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sink-url", default=os.environ.get("E2E_SINK_URL", DEFAULT_SINK_URL))
     parser.add_argument("--admin-key", default=os.environ.get("E2E_API_KEY", ""))
     parser.add_argument("--seed-manifest", type=Path, default=None)
+    parser.add_argument("--max-page-size", type=int, default=DEFAULT_MAX_PAGE_SIZE)
     parser.add_argument("--server-sha", default=os.environ.get("SERVER_SHA", ""))
     parser.add_argument("--server-digest", default=os.environ.get("SERVER_DIGEST", ""))
     parser.add_argument("--lock-digest", default=os.environ.get("LOCK_DIGEST", ""))
@@ -160,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         service_name=service_name,
         layer_id=layer_id,
         write_layer_id=write_layer_id,
+        max_page_size=args.max_page_size,
     )
     candidate = {
         "serverSha": args.server_sha,

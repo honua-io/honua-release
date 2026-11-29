@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 DEFAULT_TIMEOUT_S = 15.0
 DEFAULT_READINESS_MS = 5000.0
+DEFAULT_MAX_PAGE_SIZE = 100
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MS_PER_SECOND = 1000.0
 HTTP_OK = 200
@@ -44,6 +45,7 @@ class TargetConfig:
     service_name: str = "maui-zoning"
     layer_id: str = "2"
     write_layer_id: str = "7"
+    max_page_size: int = DEFAULT_MAX_PAGE_SIZE
 
 
 @dataclass(frozen=True)

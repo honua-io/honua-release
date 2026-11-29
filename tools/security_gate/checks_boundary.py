@@ -62,6 +62,7 @@ class _NamedProbe:
     spec: RequestSpec
     allow_geoservices_envelope: bool = False
     allowed_statuses: frozenset[int] = frozenset()
+    check_feature_cap: bool = False
 
 
 def _send_safe(base_url: str, spec: RequestSpec, timeout: float) -> tuple[HttpResult | None, str]:
@@ -84,19 +85,6 @@ def _is_geoservices_rejection(result: HttpResult) -> bool:
     except ValueError:
         return False
     return isinstance(payload, dict) and isinstance(payload.get("error"), dict)
-
-
-def _connection_test_failed(result: HttpResult) -> bool:
-    try:
-        payload = json.loads(result.text)
-    except ValueError:
-        return False
-    if not isinstance(payload, dict):
-        return False
-    data = payload.get("data")
-    if isinstance(data, dict) and data.get("isSuccessful") is True:
-        return False
-    return payload.get("success") is False or (isinstance(data, dict) and data.get("isSuccessful") is False)
 
 
 def _leaks_for_result(result: HttpResult, secrets: tuple[str, ...]) -> list[str]:
@@ -166,8 +154,8 @@ def _run_connection_host_probe(target: TargetConfig, name: str, host: str) -> Ch
     if result is None:
         return _fail_outcome("outbound-url", f"connection-test-{name}", error)
     leaks = _leaks_for_result(result, target.secrets)
-    rejected = result.status in VALIDATION_REJECT_STATUSES or (result.status == HTTP_OK and _connection_test_failed(result))
-    return CheckOutcome(group="outbound-url", name=f"connection-test-{name}", passed=rejected and not leaks, detail=_format_detail(result.status, leaks), status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
+    ok = result.status in VALIDATION_REJECT_STATUSES and not leaks
+    return CheckOutcome(group="outbound-url", name=f"connection-test-{name}", passed=ok, detail=_format_detail(result.status, leaks), status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
 
 
 def _audit_sink_zero_hits(target: TargetConfig) -> CheckOutcome:
@@ -297,14 +285,43 @@ def run_auth_checks(target: TargetConfig) -> list[CheckOutcome]:
     return unauth + run_cross_site_session_checks(target)
 
 
+def _verify_pagination_seed_count(target: TargetConfig) -> CheckOutcome:
+    svc, lid = quote(target.service_name, safe=""), quote(str(target.layer_id), safe="")
+    spec = RequestSpec("GET", f"/rest/services/{svc}/FeatureServer/{lid}/query?where=1%3D1&returnCountOnly=true&f=json")
+    result, error = _send_safe(target.base_url, spec, target.timeout_s)
+    if result is None:
+        return _fail_outcome("resource-limits", "pagination-seed-exceeds-cap", error)
+    try:
+        count = json.loads(result.text).get("count")
+    except ValueError:
+        count = None
+    ok = result.status == HTTP_OK and isinstance(count, int) and count > target.max_page_size
+    detail = f"HTTP {result.status}; count={count} (cap={target.max_page_size})"
+    return CheckOutcome(group="resource-limits", name="pagination-seed-exceeds-cap", passed=ok, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
+
+
+def _feature_cap_ok(result: HttpResult, max_page_size: int) -> tuple[bool, str]:
+    if result.status != HTTP_OK:
+        return True, ""
+    try:
+        features = json.loads(result.text).get("features")
+    except ValueError as exc:
+        return False, f"invalid JSON: {exc}"
+    if not isinstance(features, list):
+        return False, "missing features array"
+    if len(features) == 0 or len(features) > max_page_size:
+        return False, f"features={len(features)} exceeds cap={max_page_size}"
+    return True, f"features={len(features)}/{max_page_size}"
+
+
 def _resource_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
     svc = quote(target.service_name, safe="")
     lid = quote(str(target.layer_id), safe="")
     return (
-        _NamedProbe("resource-limits", "oversized-featureserver-page", RequestSpec("GET", f"/rest/services/{svc}/FeatureServer/{lid}/query?where=1%3D1&resultRecordCount=1000000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES),
-        _NamedProbe("resource-limits", "oversized-ogc-limit", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?limit=1000000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES),
+        _NamedProbe("resource-limits", "oversized-featureserver-page", RequestSpec("GET", f"/rest/services/{svc}/FeatureServer/{lid}/query?where=1%3D1&resultRecordCount=1000000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES, check_feature_cap=True),
+        _NamedProbe("resource-limits", "oversized-ogc-limit", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?limit=1000000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES, check_feature_cap=True),
         _NamedProbe("resource-limits", "extreme-tile-zoom-30", RequestSpec("GET", f"/ogc/tiles/collections/{lid}/tiles/WebMercatorQuad/30/0/0"), allowed_statuses=TILE_ALLOWED_STATUSES),
-        _NamedProbe("resource-limits", "extreme-bbox-query", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?bbox=-180,-90,180,90&limit=1000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES),
+        _NamedProbe("resource-limits", "extreme-bbox-query", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?bbox=-180,-90,180,90&limit=1000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES, check_feature_cap=True),
     )
 
 
@@ -313,8 +330,11 @@ def _evaluate_resource_probe(target: TargetConfig, probe: _NamedProbe) -> CheckO
     if result is None:
         return _fail_outcome(probe.group, probe.name, error)
     leaks = _leaks_for_result(result, target.secrets)
-    ok = result.status in probe.allowed_statuses and not result.truncated and not leaks
+    cap_ok, cap_note = _feature_cap_ok(result, target.max_page_size) if probe.check_feature_cap else (True, "")
+    ok = result.status in probe.allowed_statuses and not result.truncated and not leaks and cap_ok
     detail = f"HTTP {result.status} ({len(result.body)}B, truncated={result.truncated})"
+    if cap_note:
+        detail = f"{detail}; {cap_note}"
     if leaks:
         detail = f"{detail}; leaks={leaks}"
     return CheckOutcome(group=probe.group, name=probe.name, passed=ok, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
@@ -340,8 +360,9 @@ def _run_concurrent_burst(target: TargetConfig) -> CheckOutcome:
 
 
 def run_resource_limit_checks(target: TargetConfig) -> list[CheckOutcome]:
-    """Group 4: verify pagination, tile, bbox, and burst limits against seeded resources."""
-    outcomes = [_evaluate_resource_probe(target, probe) for probe in _resource_probes(target)]
+    """Group 4: verify pagination caps, tile/bbox bounds, and burst limits against seeded resources."""
+    outcomes = [_verify_pagination_seed_count(target)]
+    outcomes.extend(_evaluate_resource_probe(target, probe) for probe in _resource_probes(target))
     outcomes.append(_run_concurrent_burst(target))
     readiness = check_readiness(target, max_ms=POST_BURST_READINESS_MS)
     outcomes.append(
