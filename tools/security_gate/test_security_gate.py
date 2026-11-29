@@ -218,8 +218,14 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
         if mode == "jsonrpc_auth_denied":
             self._reply_json(200, {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": "auth required", "data": {"code": "permission_denied", "requiresReauthentication": True}}})
             return
+        if mode == "mcp_tool_error_auth_denied":
+            self._reply_json(200, {"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "structuredContent": {"status": "error", "code": "unauthenticated", "requiresReauthentication": True}, "content": [{"type": "text", "text": "auth required"}]}})
+            return
+        if mode == "mcp_tool_error_non_auth":
+            self._reply_json(200, {"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "structuredContent": {"status": "error", "code": "invalid_argument"}}})
+            return
         if mode == "jsonrpc_result":
-            self._reply_json(200, {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}})
+            self._reply_json(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "ok"}]}})
             return
         if mode == "jsonrpc_non_auth_error":
             self._reply_json(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid params", "data": {"code": "invalid_argument"}}})
@@ -398,6 +404,10 @@ def test_auth_and_real_https_cross_site_csrf_regressions_fail_group_3(harness):
 
     faults.mcp_response_mode = "jsonrpc_auth_denied"
     assert next(i for i in run_auth_checks(target) if i.name == "unauth-mcp").passed
+    faults.mcp_response_mode = "mcp_tool_error_auth_denied"
+    assert next(i for i in run_auth_checks(target) if i.name == "unauth-mcp").passed
+    faults.mcp_response_mode = "mcp_tool_error_non_auth"
+    assert not next(i for i in run_auth_checks(target) if i.name == "unauth-mcp").passed
     faults.mcp_response_mode = "jsonrpc_result"
     assert not next(i for i in run_auth_checks(target) if i.name == "unauth-mcp").passed
     faults.mcp_response_mode = "jsonrpc_non_auth_error"
