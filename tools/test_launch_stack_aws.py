@@ -249,6 +249,12 @@ def test_disable_deletion_protection_skips_non_updatable_stacks(status):
     assert calls == ['describe-stacks']
 
 
+@pytest.mark.parametrize('status', ['ROLLBACK_FAILED', 'DELETE_FAILED', 'UPDATE_ROLLBACK_FAILED'])
+def test_disable_deletion_protection_fails_closed_on_protected_failed_stacks(status):
+    with pytest.raises(ObservationError, match=status):
+        disable_deletion_protection(lambda _s, _op, *_a: _stack_doc(status=status), STACK_ID, sleep=lambda _s: None)
+
+
 def test_disable_deletion_protection_skips_already_unprotected_stack():
     calls: list[str] = []
     unprotected_params = [

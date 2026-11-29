@@ -25,17 +25,11 @@ IDENTITY_PROVIDERS = frozenset({DEFAULT_IDENTITY_PROVIDER, EXTERNAL_IDENTITY_PRO
 ELASTICACHE_PREFIX = 'AWS::ElastiCache::'
 REDIS_TOKEN = 'redis'
 COMPLETE_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE'})
-UPDATABLE_STACK_STATUSES = frozenset({
-    'CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE',
-})
-UPDATE_IN_PROGRESS_STATUSES = frozenset({
-    'UPDATE_IN_PROGRESS', 'UPDATE_COMPLETE_CLEANUP_IN_PROGRESS',
-})
+UPDATABLE_STACK_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'})
+UPDATE_IN_PROGRESS_STATUSES = frozenset({'UPDATE_IN_PROGRESS', 'UPDATE_COMPLETE_CLEANUP_IN_PROGRESS'})
+SKIP_UNPROTECT_STATUSES = frozenset({'ROLLBACK_COMPLETE', 'CREATE_FAILED', 'DELETE_IN_PROGRESS', 'DELETE_COMPLETE'})
 STACK_CAPABILITIES = ('CAPABILITY_IAM', 'CAPABILITY_NAMED_IAM', 'CAPABILITY_AUTO_EXPAND')
-UNPROTECT_OVERRIDES = {
-    'Protection': 'Watch',
-    'DatabaseDeletionProtection': 'false',
-}
+UNPROTECT_OVERRIDES = {'Protection': 'Watch', 'DatabaseDeletionProtection': 'false'}
 NO_UPDATES_MESSAGE = 'no updates are to be performed'
 PROTECTED_STAGES = frozenset({'Contain', 'Strict'})
 AWS_ERROR_CODE_RE = re.compile(r'An error occurred \(([^)]+)\)')
@@ -377,8 +371,12 @@ def disable_deletion_protection(
     if status in UPDATE_IN_PROGRESS_STATUSES:
         stack = _wait_for_unprotect_update(aws, stack_id, wait_fn)
         status = str(stack.get('StackStatus', ''))
-    if status not in UPDATABLE_STACK_STATUSES or _is_unprotected(stack):
+    if status in SKIP_UNPROTECT_STATUSES or _is_unprotected(stack):
         return
+    require(
+        status in UPDATABLE_STACK_STATUSES,
+        f'Cannot disable deletion protection via CloudFormation update while stack is in {status or "unknown"}',
+    )
     try:
         aws(
             'cloudformation', 'update-stack',
