@@ -293,12 +293,16 @@ RETAINED_TEMPLATE_DICT = {
 RETAINED_TEMPLATE_YAML = (
     "Description: |\n  Resources:\n    Service:\n      DeletionPolicy: Retain\n"
     "Resources:\n"
-    "  Cluster:\n    Type: AWS::ECS::Cluster\n"
-    "  Service:\n    Type: AWS::ECS::Service\n    Properties:\n"
+    "  Cluster:\n    Type: AWS::ECS::Cluster\n    Metadata:\n"
+    "      note: 'don''t\n    DeletionPolicy: Retain\n    keep'\n"
+    "  Service:\n    Type: AWS::ECS::Service\n    Metadata:\n"
+    "      note: \"hello\n    DeletionPolicy: Retain\n    world\"\n"
+    "    Properties:\n"
     "      Cluster: !Ref Cluster\n      Code:\n        ZipFile: !Sub |\n"
     "          DeletionPolicy: Retain\n      Nested:\n        DeletionPolicy: Retain\n"
     "  ServerTask:\n    Type: AWS::ECS::TaskDefinition\n    DeletionPolicy: Delete\n"
     "  Targets:\n    Type: AWS::ElasticLoadBalancingV2::TargetGroup\n"
+    "    Metadata: {\n    DeletionPolicy: Retain\n    }\n"
     "  AuditLogs:\n    Type: AWS::Logs::LogGroup\n    DeletionPolicy: 'Retain' # audit\n"
     "  ProtectionTrail:\n    Type: AWS::CloudTrail::Trail\n    DeletionPolicy: RetainExceptOnCreate\n"
     "  Database:\n    Type: AWS::RDS::DBInstance\n    DeletionPolicy: Snapshot\n"
@@ -363,10 +367,9 @@ def test_template_retained_delete_skipped_resources_succeed_cleanup(attempt, tem
 
 @pytest.mark.parametrize('template_body,skipped', [
     (RETAINED_TEMPLATE_DICT, {'AuditLogs', 'Service'}),
-    (RETAINED_TEMPLATE_DICT, {'Database'}),
-    (RETAINED_TEMPLATE_DICT, {'ServerTask'}),
-    (RETAINED_TEMPLATE_YAML, {'Service'}),
-    (RETAINED_TEMPLATE_YAML, {'Database'}),
+    (RETAINED_TEMPLATE_DICT, {'Database'}), (RETAINED_TEMPLATE_DICT, {'ServerTask'}),
+    (RETAINED_TEMPLATE_YAML, {'Cluster'}), (RETAINED_TEMPLATE_YAML, {'Service'}),
+    (RETAINED_TEMPLATE_YAML, {'Targets'}), (RETAINED_TEMPLATE_YAML, {'Database'}),
 ])
 def test_non_retained_delete_skipped_resource_fails_cleanup(attempt, template_body, skipped):
     aws = _aws_with_extra_resources(template_body)
@@ -385,7 +388,7 @@ def test_retained_resource_with_delete_failed_status_fails_cleanup(attempt):
 
 
 @pytest.mark.parametrize('bad_template', [
-    None, '', '{invalid-json', {}, 'AWSTemplateFormatVersion: "2010-09-09"\nOutputs: {}\n',
+    None, '', '{invalid-json', {}, 'Outputs: {}\n', 'Resources:\n  Service:\n    Metadata: "unclosed\n',
 ])
 def test_invalid_template_fails_cleanup_when_delete_skipped(attempt, bad_template):
     aws = LifecycleAws()

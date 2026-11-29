@@ -11,6 +11,7 @@ from native_ecs_attempt import AmbiguousStackCreate, describe_with_retry, open_a
 RETAINED_DELETION_POLICIES = frozenset({'Retain', 'RetainExceptOnCreate'})
 BLOCK_SCALAR_RE = re.compile(r'^(?:!\S+\s+)?[|>](?:[+-][1-9]?|[1-9][+-]?)?$')
 YAML_MAPPING_RE = re.compile(r'^(?:"([^"\\]+)"|\'([^\']+)\'|([A-Za-z0-9_.-]+))\s*:(?:\s+(.*)|\s*)$')
+YAML_VALUE_OPENERS = frozenset(' \t[{,:')
 
 
 def resource_identities(resources):
@@ -44,8 +45,40 @@ def _starts_block_scalar(stripped):
     return key is not None and bool(BLOCK_SCALAR_RE.fullmatch(_strip_yaml_comment(raw_value)))
 
 
+def _advance_quoted(text, idx, quote):
+    ch = text[idx]
+    if quote == "'":
+        if ch == "'" and idx + 1 < len(text) and text[idx + 1] == "'":
+            return idx + 2, quote
+        return idx + 1, (None if ch == "'" else quote)
+    if ch == '\\':
+        return idx + 2, quote
+    return idx + 1, (None if ch == '"' else quote)
+
+
+def _scan_yaml_line(text, quote, flow_depth):
+    idx = 0
+    while idx < len(text):
+        if quote is not None:
+            idx, quote = _advance_quoted(text, idx, quote)
+            continue
+        ch = text[idx]
+        if ch == '#' and (idx == 0 or text[idx - 1] in ' \t'):
+            break
+        at_opener = idx == 0 or text[idx - 1] in YAML_VALUE_OPENERS
+        if ch in ('"', "'") and at_opener:
+            quote = ch
+        elif ch in '{[' and (at_opener or flow_depth > 0):
+            flow_depth += 1
+        elif ch in '}]' and flow_depth > 0:
+            flow_depth -= 1
+        idx += 1
+    return quote, flow_depth
+
+
 def _iter_yaml_lines(text):
     block_indent = None
+    quote, flow_depth = None, 0
     for raw_line in text.lstrip('\ufeff').splitlines():
         if not raw_line.strip():
             continue
@@ -53,14 +86,20 @@ def _iter_yaml_lines(text):
         stripped = raw_line[indent:]
         require(not stripped.startswith('\t'),
                 'Stack resource deletion was not confirmed: invalid stack template')
+        if quote is not None or flow_depth > 0:
+            quote, flow_depth = _scan_yaml_line(stripped, quote, flow_depth)
+            continue
         if block_indent is not None and indent > block_indent:
             continue
         block_indent = None
         if stripped.startswith('#'):
             continue
         yield indent, stripped
-        if _starts_block_scalar(stripped):
+        quote, flow_depth = _scan_yaml_line(stripped, quote, flow_depth)
+        if quote is None and flow_depth == 0 and _starts_block_scalar(stripped):
             block_indent = indent
+    require(quote is None and flow_depth == 0,
+            'Stack resource deletion was not confirmed: invalid stack template')
 
 
 def _retained_ids_from_yaml(text):
