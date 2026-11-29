@@ -1,0 +1,162 @@
+# Release gate - candidate-bound HTTP defensive-controls regression.
+#
+# Boots the exact manifest-pinned honua-server image@digest in Production mode with rate limiting,
+# a bounded memory ceiling, and a local outbound probe sink, then verifies outbound URL blocking,
+# parser bounds, auth/CSRF/header boundaries, pagination/tile/burst limits, zero container restarts,
+# and sanitized production error responses.
+name: gate-security-regression
+run-name: "Security regression ${{ inputs.server_sha || 'scheduled' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_sha:
+        description: "Optional 40-char honua-server commit SHA (must match platform-manifest.yaml when set)"
+        required: false
+        type: string
+        default: ""
+      server_digest:
+        description: "Optional honua-server sha256 image digest (must match platform-manifest.yaml when set)"
+        required: false
+        type: string
+        default: ""
+      platform_lock_digest:
+        description: "Optional platform lock digest carried into the report"
+        required: false
+        type: string
+        default: ""
+  schedule:
+    - cron: "0 9 * * 0"
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: gate-security-regression-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  security-regression:
+    if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install YAML dependency
+        run: python -m pip install PyYAML
+
+      - name: Resolve the candidate image@digest
+        id: image
+        env:
+          SERVER_SHA: ${{ inputs.server_sha }}
+          SERVER_DIGEST: ${{ inputs.server_digest }}
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, re, yaml
+
+          server = yaml.safe_load(open("platform-manifest.yaml", encoding="utf-8"))["components"]["honua-server"]
+          manifest_sha = str(server.get("sha") or "")
+          image = str(server.get("image") or "")
+          digest = str(server.get("digest") or "")
+
+          wanted_sha = os.environ.get("SERVER_SHA", "").strip()
+          wanted_digest = os.environ.get("SERVER_DIGEST", "").strip()
+          lock_digest = os.environ.get("LOCK_DIGEST", "").strip()
+
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+              raise SystemExit("platform-manifest.yaml honua-server digest is invalid")
+          if wanted_digest and (not re.fullmatch(r"sha256:[0-9a-f]{64}", wanted_digest) or digest != wanted_digest):
+              raise SystemExit("server_digest is not the platform-manifest.yaml honua-server digest")
+          if wanted_sha and (not re.fullmatch(r"[0-9a-f]{40}", wanted_sha) or manifest_sha != wanted_sha):
+              raise SystemExit("server_sha is not the platform-manifest.yaml honua-server sha")
+
+          repo = image.split("@", 1)[0]
+          repo = repo.rsplit(":", 1)[0] if ":" in repo.rsplit("/", 1)[-1] else repo
+          print(f"ref={repo}@{digest}")
+          print(f"server_sha={wanted_sha or manifest_sha}")
+          print(f"server_digest={digest}")
+          print(f"lock_digest={lock_digest}")
+          PY
+
+      - name: Generate ephemeral run credentials
+        run: |
+          python3 - <<'PY'
+          import os, secrets
+
+          env_file = os.environ["GITHUB_ENV"]
+          values = {
+              "E2E_API_KEY": secrets.token_hex(24),
+              "E2E_DB_PASSWORD": secrets.token_hex(24),
+              "E2E_MASTER_KEY": secrets.token_hex(32),
+          }
+          with open(env_file, "a", encoding="utf-8") as handle:
+              for key, val in values.items():
+                  print(f"::add-mask::{val}")
+                  handle.write(f"{key}={val}\n")
+          PY
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Boot the exact candidate
+        env:
+          HONUA_SERVER_IMAGE: ${{ steps.image.outputs.ref }}
+          E2E_OUT: ${{ runner.temp }}/security-regression
+          E2E_COMPOSE_EXTRA: e2e/harness/compose.security-regression.yml
+        run: |
+          bash e2e/harness/boot.sh up
+          cid="$(docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.security-regression.yml ps -q server | head -1)"
+          repo="${HONUA_SERVER_IMAGE%%@*}"
+          docker image inspect --format '{{join .RepoDigests "\n"}}' "$(docker inspect --format '{{.Image}}' "$cid")" \
+            | grep -qxF "${repo}@${HONUA_SERVER_IMAGE##*@}" || { echo "the running server is not ${HONUA_SERVER_IMAGE}" >&2; exit 1; }
+          curl -fsS http://127.0.0.1:18089/audit > /dev/null
+
+      - name: Run defensive-controls regression gate
+        env:
+          SERVER_SHA: ${{ steps.image.outputs.server_sha }}
+          SERVER_DIGEST: ${{ steps.image.outputs.server_digest }}
+          LOCK_DIGEST: ${{ steps.image.outputs.lock_digest }}
+        run: |
+          python3 tools/security_regression_gate.py \
+            --base-url http://localhost:8080 \
+            --sink-url http://127.0.0.1:18089 \
+            --admin-key "$E2E_API_KEY" \
+            --server-sha "$SERVER_SHA" \
+            --server-digest "$SERVER_DIGEST" \
+            --lock-digest "$LOCK_DIGEST" \
+            --out security-regression-report.json
+
+      - name: Verify zero server container restarts
+        run: |
+          cid="$(docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.security-regression.yml ps -q server | head -1)"
+          restarts="$(docker inspect --format '{{.RestartCount}}' "$cid")"
+          echo "Server container RestartCount=${restarts}"
+          test "$restarts" -eq 0
+
+      - name: Stop the candidate
+        if: always()
+        env:
+          E2E_COMPOSE_EXTRA: e2e/harness/compose.security-regression.yml
+        run: bash e2e/harness/boot.sh down || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: security-regression-report
+          path: |
+            security-regression-report.json
+            security-regression-report.md
+          if-no-files-found: ignore
+          retention-days: 7

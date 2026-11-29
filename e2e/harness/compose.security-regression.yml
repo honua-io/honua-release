@@ -1,0 +1,29 @@
+# gate-security-regression: run the candidate server in Production mode with rate limiting,
+# a bounded memory ceiling, ephemeral non-placeholder credentials, and a local outbound probe sink
+# on the candidate network to assert zero server-side outbound hits to private/internal targets.
+services:
+  db:
+    environment:
+      POSTGRES_PASSWORD: "${E2E_DB_PASSWORD:-sec-reg-ephemeral-db-password}"
+
+  server:
+    mem_limit: 1024m
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=honua;Username=honua;Password=${E2E_DB_PASSWORD:-sec-reg-ephemeral-db-password}"
+      Security__ConnectionEncryption__MasterKey: "${E2E_MASTER_KEY:-sec-reg-ephemeral-master-key-0123456789abcdef}"
+      RateLimiting__Enabled: "true"
+      RateLimiting__GlobalRequestsPerMinute: "600"
+
+  outbound-sink:
+    image: python:3.12-slim
+    command: ["python3", "/app/outbound_sink.py", "--host", "0.0.0.0", "--port", "8089"]
+    volumes:
+      - ./outbound_sink.py:/app/outbound_sink.py:ro
+    ports:
+      - "127.0.0.1:${E2E_SINK_PORT:-18089}:8089"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8089/audit', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20

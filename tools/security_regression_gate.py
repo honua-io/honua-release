@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Run candidate-bound HTTP defensive-controls regression checks and emit a report."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sys
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from security_gate.checks_boundary import (  # noqa: E402
+    run_auth_checks,
+    run_outbound_url_checks,
+    run_parser_bound_checks,
+    run_resource_limit_checks,
+)
+from security_gate.client import CheckOutcome, TargetConfig, check_readiness  # noqa: E402
+
+SCHEMA_VERSION = "honua.security-regression-report/v1"
+DEFAULT_BASE_URL = "http://localhost:8080"
+DEFAULT_SINK_URL = "http://127.0.0.1:18089"
+DEFAULT_OUT_PATH = Path("security-regression-report.json")
+CHECK_GROUPS = (
+    ("outbound-url", run_outbound_url_checks),
+    ("parser-bounds", run_parser_bound_checks),
+    ("auth-boundary", run_auth_checks),
+    ("resource-limits", run_resource_limit_checks),
+)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Candidate-bound HTTP defensive-controls regression gate.")
+    parser.add_argument("--base-url", default=os.environ.get("E2E_BASE", DEFAULT_BASE_URL))
+    parser.add_argument("--sink-url", default=os.environ.get("E2E_SINK_URL", DEFAULT_SINK_URL))
+    parser.add_argument("--admin-key", default=os.environ.get("E2E_API_KEY", ""))
+    parser.add_argument("--server-sha", default=os.environ.get("SERVER_SHA", ""))
+    parser.add_argument("--server-digest", default=os.environ.get("SERVER_DIGEST", ""))
+    parser.add_argument("--lock-digest", default=os.environ.get("LOCK_DIGEST", ""))
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT_PATH)
+    return parser.parse_args(argv)
+
+
+def _group_readiness(target: TargetConfig, group_name: str) -> CheckOutcome:
+    outcome = check_readiness(target)
+    return CheckOutcome(
+        group="readiness",
+        name=f"readiness-after-{group_name}",
+        passed=outcome.passed,
+        detail=outcome.detail,
+        status=outcome.status,
+        elapsed_ms=outcome.elapsed_ms,
+    )
+
+
+def run_all_checks(target: TargetConfig) -> list[CheckOutcome]:
+    """Execute all four defensive-control groups with a readiness check after each."""
+    outcomes: list[CheckOutcome] = []
+    for group_name, runner in CHECK_GROUPS:
+        outcomes.extend(runner(target))
+        outcomes.append(_group_readiness(target, group_name))
+    return outcomes
+
+
+def _summarize_groups(outcomes: list[CheckOutcome]) -> dict[str, dict[str, object]]:
+    groups: dict[str, dict[str, object]] = {}
+    for outcome in outcomes:
+        entry = groups.setdefault(outcome.group, {"passed": 0, "failed": 0, "status": "PASS"})
+        key = "passed" if outcome.passed else "failed"
+        entry[key] = int(entry[key]) + 1
+        if not outcome.passed:
+            entry["status"] = "FAIL"
+    return groups
+
+
+def build_report(candidate: dict[str, str], outcomes: list[CheckOutcome]) -> dict[str, object]:
+    """Assemble the machine-readable security regression gate report."""
+    passed_count = sum(1 for item in outcomes if item.passed)
+    failed_count = len(outcomes) - passed_count
+    return {
+        "schema": SCHEMA_VERSION,
+        "status": "PASS" if failed_count == 0 else "FAIL",
+        "generatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "candidate": candidate,
+        "summary": {
+            "total": len(outcomes),
+            "passed": passed_count,
+            "failed": failed_count,
+        },
+        "groups": _summarize_groups(outcomes),
+        "outcomes": [asdict(item) for item in outcomes],
+    }
+
+
+def render_markdown(report: dict[str, object]) -> str:
+    """Render a concise Markdown summary suitable for stdout and GitHub step summaries."""
+    candidate = report["candidate"]
+    summary = report["summary"]
+    lines = [
+        f"## Security Regression Gate: {report['status']}",
+        "",
+        f"- Server SHA: `{candidate.get('serverSha') or 'unspecified'}`",
+        f"- Server Digest: `{candidate.get('serverDigest') or 'unspecified'}`",
+        f"- Platform Lock Digest: `{candidate.get('platformLockDigest') or 'unspecified'}`",
+        f"- Checks: {summary['passed']}/{summary['total']} passed ({summary['failed']} failed)",
+        "",
+        "| Group | Check | Result | Detail |",
+        "| --- | --- | --- | --- |",
+    ]
+    for item in report["outcomes"]:
+        verdict = "PASS" if item["passed"] else "FAIL"
+        detail = str(item["detail"]).replace("|", "/")
+        lines.append(f"| {item['group']} | `{item['name']}` | {verdict} | {detail} |")
+    return "\n".join(lines) + "\n"
+
+
+def _write_outputs(out_path: Path, report: dict[str, object], markdown: str) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    out_path.with_suffix(".md").write_text(markdown, encoding="utf-8")
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        with Path(step_summary).open("a", encoding="utf-8") as handle:
+            handle.write(markdown)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    secrets = (args.admin_key,) if args.admin_key else ()
+    target = TargetConfig(
+        base_url=args.base_url,
+        sink_url=args.sink_url,
+        admin_key=args.admin_key,
+        secrets=secrets,
+    )
+    candidate = {
+        "serverSha": args.server_sha,
+        "serverDigest": args.server_digest,
+        "platformLockDigest": args.lock_digest,
+    }
+    outcomes = run_all_checks(target)
+    report = build_report(candidate, outcomes)
+    markdown = render_markdown(report)
+    _write_outputs(args.out, report, markdown)
+    print(markdown)
+    return 0 if report["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
