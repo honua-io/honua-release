@@ -12,7 +12,7 @@ import pytest
 import emit_live_promise_receipts as emitter
 from launch_stack_aws import IdentityProviderConfig, disable_deletion_protection
 from launch_stack_https import HttpsObservationError, observe_hardened_https
-from launch_stack_observations import ObservationError
+from launch_stack_observations import ObservationError, ReadinessPendingError
 import run_launch_stack_qualification as driver
 from test_launch_stack_observations import FakeAws
 
@@ -432,3 +432,53 @@ def test_round_trip_accepts_hardened_console_waf_403_with_cloudfront_headers(tmp
     deps = _deps(aws, probe_https=lambda origin: observe_hardened_https(fake_transport, origin))
     proof = driver.run_qualification(_config(tmp_path), deps)
     assert proof['protectionProfile'] == 'Hardened' and aws.delete_count == 1
+
+
+def test_round_trip_waits_for_transient_readiness_alarm_to_clear(tmp_path):
+    class TransientAlarmAws(FakeQualificationAws):
+        def __init__(self) -> None:
+            super().__init__()
+            self.alarm_reads = 0
+
+        def __call__(self, *command: str) -> dict:
+            result = super().__call__(*command)
+            if command[1] == 'describe-alarms':
+                self.alarm_reads += 1
+                if self.alarm_reads == 1:
+                    result['MetricAlarms'][0]['StateValue'] = 'ALARM'
+            return result
+
+    aws = TransientAlarmAws()
+    sleeps: list[float] = []
+    proof = driver.run_qualification(_config(tmp_path), _deps(aws, sleep=sleeps.append))
+    assert proof['cleanup'] == {'stackStatus': 'DELETE_COMPLETE', 'remainingResources': []}
+    assert aws.alarm_reads == 2
+    assert sleeps == [driver.READINESS_WAIT_POLL_SECONDS]
+    assert aws.delete_count == 1
+
+
+def test_persistent_readiness_alarm_exhausts_driver_wait_and_tears_down(tmp_path):
+    aws = FakeQualificationAws()
+    aws.data['describe-alarms']['MetricAlarms'][0]['StateValue'] = 'ALARM'
+    sleeps: list[float] = []
+    config = _config(tmp_path)
+    with pytest.raises(ReadinessPendingError, match='ALARM state'):
+        driver.run_qualification(config, _deps(aws, sleep=sleeps.append))
+    assert sum(op == 'describe-alarms' for _, op, _ in aws.calls) == driver.READINESS_WAIT_ATTEMPTS
+    assert sleeps == [driver.READINESS_WAIT_POLL_SECONDS] * (driver.READINESS_WAIT_ATTEMPTS - 1)
+    assert aws.delete_count == 1
+    assert not (config.output_dir / 'launch-stack-proof.json').exists()
+
+
+def test_structural_readiness_mismatch_fails_without_driver_retries(tmp_path):
+    aws = FakeQualificationAws()
+    aws.data['describe-alarms']['MetricAlarms'][0]['Dimensions'][1]['Value'] = 'other-targets'
+    sleeps: list[float] = []
+    config = _config(tmp_path)
+    with pytest.raises(ObservationError, match='do not match stack target group') as exc_info:
+        driver.run_qualification(config, _deps(aws, sleep=sleeps.append))
+    assert not isinstance(exc_info.value, ReadinessPendingError)
+    assert sleeps == []
+    assert sum(op == 'describe-alarms' for _, op, _ in aws.calls) == 1
+    assert aws.delete_count == 1
+    assert not (config.output_dir / 'launch-stack-proof.json').exists()

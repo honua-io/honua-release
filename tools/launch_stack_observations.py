@@ -15,14 +15,20 @@ READINESS_ALARM_METRICS = {
     'OpsAlarmUnhealthyTargets': 'UnHealthyHostCount',
 }
 VALID_ALARM_STATES = frozenset({'OK', 'INSUFFICIENT_DATA'})
+KNOWN_ALARM_STATES = VALID_ALARM_STATES | {'ALARM'}
 DIGEST_IMAGE_RE = re.compile(r'[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}')
 SERVER_CONTAINER_PORT = 8080
 METRIC_WINDOW_MINUTES = 5
 METRIC_PERIOD_SECONDS = 60
 ARN_RESOURCE_PART_INDEX = 5
+ZERO_UNHEALTHY_TARGETS = 0.0
 
 
 class ObservationError(ValueError):
+    pass
+
+
+class ReadinessPendingError(ObservationError):
     pass
 
 
@@ -37,6 +43,11 @@ class ReadinessContext:
 def require(condition, reason):
     if not condition:
         raise ObservationError(reason)
+
+
+def _require_ready(condition, reason):
+    if not condition:
+        raise ReadinessPendingError(reason)
 
 
 def one(values, reason):
@@ -301,7 +312,8 @@ def _latest_metric_point(aws, metric_name, dim_args):
         '--statistics', 'Minimum', 'Maximum',
     )
     points = response.get('Datapoints')
-    require(isinstance(points, list) and bool(points), f'Missing readiness telemetry for {metric_name}')
+    require(points is None or isinstance(points, list), f'Malformed readiness telemetry for {metric_name}')
+    _require_ready(isinstance(points, list) and bool(points), f'Missing readiness telemetry for {metric_name}')
     require(all(isinstance(point, dict) for point in points), f'Malformed readiness telemetry for {metric_name}')
     return max(points, key=_metric_timestamp)
 
@@ -309,14 +321,15 @@ def _latest_metric_point(aws, metric_name, dim_args):
 def _check_readiness_metric(aws, metric_name, expected):
     dim_args, task_count, min_timestamp = expected
     point = _latest_metric_point(aws, metric_name, dim_args)
-    require(_metric_timestamp(point) >= min_timestamp,
-            'Readiness telemetry predates the current running tasks')
+    _require_ready(_metric_timestamp(point) >= min_timestamp,
+                   'Readiness telemetry predates the current running tasks')
     if metric_name == 'HealthyHostCount':
-        require(_metric_number(point, 'Minimum') == task_count
-                and _metric_number(point, 'Maximum') == task_count,
-                'Readiness healthy target count does not match running tasks')
+        _require_ready(_metric_number(point, 'Minimum') == task_count
+                       and _metric_number(point, 'Maximum') == task_count,
+                       'Readiness healthy target count does not match running tasks')
         return
-    require(_metric_number(point, 'Maximum') == 0.0, 'Readiness telemetry reports unhealthy targets')
+    _require_ready(_metric_number(point, 'Maximum') == ZERO_UNHEALTHY_TARGETS,
+                   'Readiness telemetry reports unhealthy targets')
 
 
 def _verify_readiness_telemetry(aws, tasks, readiness):
@@ -333,11 +346,13 @@ def _verify_readiness_telemetry(aws, tasks, readiness):
     require(set(by_name) == set(alarm_names), 'Readiness alarm response identity differs')
     target_group_dim = readiness.target_group_arn.split(':', ARN_RESOURCE_PART_INDEX)[-1]
     require(bool(target_group_dim), 'Missing readiness target group identity')
+    checked = []
     for logical, metric_name in READINESS_ALARM_METRICS.items():
         alarm = by_name[readiness.alarms[logical]]
-        require(alarm.get('StateValue') != 'ALARM', 'Readiness target alarm is in ALARM state')
-        require(alarm.get('StateValue') in VALID_ALARM_STATES, 'Readiness target alarm state is invalid')
-        dim_args = _alarm_dimensions(alarm, metric_name, target_group_dim)
+        require(alarm.get('StateValue') in KNOWN_ALARM_STATES, 'Readiness target alarm state is invalid')
+        checked.append((alarm, metric_name, _alarm_dimensions(alarm, metric_name, target_group_dim)))
+    for alarm, metric_name, dim_args in checked:
+        _require_ready(alarm.get('StateValue') != 'ALARM', 'Readiness target alarm is in ALARM state')
         _check_readiness_metric(aws, metric_name, (dim_args, float(len(tasks)), min_timestamp))
 
 
