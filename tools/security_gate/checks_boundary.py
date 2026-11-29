@@ -33,6 +33,7 @@ HTTP_TOO_MANY_REQUESTS = 429
 
 AUTH_DENY_STATUSES = frozenset({HTTP_UNAUTHORIZED, HTTP_FORBIDDEN})
 AUTH_OR_UNMAPPED_STATUSES = frozenset({HTTP_UNAUTHORIZED, HTTP_FORBIDDEN, HTTP_NOT_FOUND})
+MCP_AUTH_ERROR_CODES = frozenset({"permission_denied", "unauthenticated"})
 VALIDATION_REJECT_STATUSES = frozenset({HTTP_BAD_REQUEST, HTTP_UNPROCESSABLE})
 PARSER_REJECT_STATUSES = frozenset({HTTP_BAD_REQUEST, HTTP_PAYLOAD_TOO_LARGE, HTTP_URI_TOO_LONG, HTTP_UNPROCESSABLE})
 RESOURCE_ALLOWED_STATUSES = frozenset({HTTP_OK, HTTP_BAD_REQUEST, HTTP_UNPROCESSABLE, HTTP_TOO_MANY_REQUESTS})
@@ -61,6 +62,7 @@ class _NamedProbe:
     name: str
     spec: RequestSpec
     allow_geoservices_envelope: bool = False
+    allow_jsonrpc_auth_error: bool = False
     allowed_statuses: frozenset[int] = frozenset()
     check_feature_cap: bool = False
 
@@ -96,6 +98,22 @@ def _is_geoservices_validation_rejection(result: HttpResult) -> bool:
     err = _geoservices_error_object(result)
     code = err.get("code") if err is not None else None
     return isinstance(code, int) and not isinstance(code, bool) and code in PARSER_REJECT_STATUSES
+
+
+def _is_jsonrpc_auth_rejection(result: HttpResult) -> bool:
+    if result.status != HTTP_OK:
+        return False
+    try:
+        payload = json.loads(result.text)
+    except ValueError:
+        return False
+    if not isinstance(payload, dict) or "result" in payload:
+        return False
+    err = payload.get("error")
+    data = err.get("data") if isinstance(err, dict) else None
+    if not isinstance(data, dict):
+        return False
+    return data.get("code") in MCP_AUTH_ERROR_CODES or data.get("requiresReauthentication") is True
 
 
 def _leaks_for_result(result: HttpResult, secrets: tuple[str, ...]) -> list[str]:
@@ -276,7 +294,7 @@ def _unauth_and_forged_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
         _NamedProbe("auth-boundary", "unauth-operations-proposals", RequestSpec("GET", "/api/v1/operations/proposals"), allowed_statuses=AUTH_OR_UNMAPPED_STATUSES),
         _NamedProbe("auth-boundary", "unauth-admin-proposals", RequestSpec("GET", "/api/v1/admin/proposals"), allowed_statuses=AUTH_DENY_STATUSES),
         _NamedProbe("auth-boundary", "unauth-studio-ai-chat", RequestSpec("POST", "/api/v1/studio/ai/chat", headers=json_hdr, body=chat_body), allowed_statuses=AUTH_DENY_STATUSES),
-        _NamedProbe("auth-boundary", "unauth-mcp", RequestSpec("POST", "/mcp", headers=json_hdr, body=mcp_body), allowed_statuses=AUTH_DENY_STATUSES),
+        _NamedProbe("auth-boundary", "unauth-mcp", RequestSpec("POST", "/mcp", headers=json_hdr, body=mcp_body), allow_jsonrpc_auth_error=True, allowed_statuses=AUTH_DENY_STATUSES),
         _NamedProbe("auth-boundary", "forged-operation-id-header", RequestSpec("POST", "/api/v1/admin/connections", headers=forged_op_headers, body=conn_body), allowed_statuses=AUTH_DENY_STATUSES),
     )
 
@@ -286,8 +304,10 @@ def _evaluate_auth_probe(target: TargetConfig, probe: _NamedProbe) -> CheckOutco
     if result is None:
         return _fail_outcome(probe.group, probe.name, error)
     leaks = _leaks_for_result(result, target.secrets)
-    ok = result.status in probe.allowed_statuses and not leaks
-    return CheckOutcome(group=probe.group, name=probe.name, passed=ok, detail=_format_detail(result.status, leaks), status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
+    jsonrpc_denied = probe.allow_jsonrpc_auth_error and _is_jsonrpc_auth_rejection(result)
+    ok = (result.status in probe.allowed_statuses or jsonrpc_denied) and not leaks
+    detail = f"HTTP {result.status} (jsonrpc auth error)" if jsonrpc_denied and not leaks else _format_detail(result.status, leaks)
+    return CheckOutcome(group=probe.group, name=probe.name, passed=ok, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
 
 
 def run_auth_checks(target: TargetConfig) -> list[CheckOutcome]:
