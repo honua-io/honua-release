@@ -100,6 +100,18 @@ def _is_geoservices_validation_rejection(result: HttpResult) -> bool:
     return isinstance(code, int) and not isinstance(code, bool) and code in PARSER_REJECT_STATUSES
 
 
+def _has_mcp_auth_error_fields(fields: object) -> bool:
+    if not isinstance(fields, dict):
+        return False
+    return fields.get("code") in MCP_AUTH_ERROR_CODES or fields.get("requiresReauthentication") is True
+
+
+def _is_mcp_tool_error_auth_rejection(result_obj: object) -> bool:
+    if not isinstance(result_obj, dict) or result_obj.get("isError") is not True:
+        return False
+    return _has_mcp_auth_error_fields(result_obj.get("structuredContent"))
+
+
 def _is_jsonrpc_auth_rejection(result: HttpResult) -> bool:
     if result.status != HTTP_OK:
         return False
@@ -107,19 +119,18 @@ def _is_jsonrpc_auth_rejection(result: HttpResult) -> bool:
         payload = json.loads(result.text)
     except ValueError:
         return False
-    if not isinstance(payload, dict) or "result" in payload:
+    if not isinstance(payload, dict):
         return False
+    if "result" in payload:
+        return _is_mcp_tool_error_auth_rejection(payload.get("result"))
     err = payload.get("error")
-    data = err.get("data") if isinstance(err, dict) else None
-    if not isinstance(data, dict):
-        return False
-    return data.get("code") in MCP_AUTH_ERROR_CODES or data.get("requiresReauthentication") is True
+    return isinstance(err, dict) and _has_mcp_auth_error_fields(err.get("data"))
 
 
 def _leaks_for_result(result: HttpResult, secrets: tuple[str, ...]) -> list[str]:
     if result.status >= HTTP_BAD_REQUEST:
         return find_error_leaks(result, secrets=secrets)
-    if _is_geoservices_error(result):
+    if _is_geoservices_error(result) or _is_jsonrpc_auth_rejection(result):
         synthetic = HttpResult(HTTP_BAD_REQUEST, result.headers, result.body, result.elapsed_ms)
         return find_error_leaks(synthetic, secrets=secrets)
     return []
@@ -276,7 +287,12 @@ def run_parser_bound_checks(target: TargetConfig) -> list[CheckOutcome]:
 
 def _unauth_and_forged_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
     svc = quote(target.service_name, safe="")
-    mcp_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode("utf-8")
+    mcp_body = json.dumps({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "list_capabilities", "arguments": {}},
+    }).encode("utf-8")
     chat_body = json.dumps({"messages": [{"role": "user", "content": "ping"}]}).encode("utf-8")
     conn_body = json.dumps({"name": "forged-conn", "host": "db.internal"}).encode("utf-8")
     json_hdr = {"Content-Type": "application/json"}
