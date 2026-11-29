@@ -10,12 +10,12 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from launch_stack_observations import one, require, resource_summaries, server_container
-from native_ecs_attempt import AmbiguousStackCreate, OwnedAttempt, RetryableStackRead
+from launch_stack_observations import ObservationError, one, require, server_container
+from native_ecs_attempt import AmbiguousStackCreate, OwnedAttempt, RetryableStackRead, describe_with_retry
 
 AWS_CMD_TIMEOUT_SECONDS = 3600
-RDS_UNPROTECT_ATTEMPTS = 12
-RDS_UNPROTECT_POLL_SECONDS = 15
+UNPROTECT_WAIT_ATTEMPTS = 60
+UNPROTECT_POLL_SECONDS = 15
 REQUIRED_PROTECTION = 'Contain'
 REQUIRED_WATCHDOG_MODE = 'NotifyOnly'
 REQUIRED_GATE_PREFIX = 'honua-gate'
@@ -25,6 +25,12 @@ IDENTITY_PROVIDERS = frozenset({DEFAULT_IDENTITY_PROVIDER, EXTERNAL_IDENTITY_PRO
 ELASTICACHE_PREFIX = 'AWS::ElastiCache::'
 REDIS_TOKEN = 'redis'
 COMPLETE_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE'})
+UPDATABLE_STACK_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'})
+UPDATE_IN_PROGRESS_STATUSES = frozenset({'UPDATE_IN_PROGRESS', 'UPDATE_COMPLETE_CLEANUP_IN_PROGRESS'})
+SKIP_UNPROTECT_STATUSES = frozenset({'ROLLBACK_COMPLETE', 'CREATE_FAILED', 'DELETE_IN_PROGRESS', 'DELETE_COMPLETE'})
+STACK_CAPABILITIES = ('CAPABILITY_IAM', 'CAPABILITY_NAMED_IAM', 'CAPABILITY_AUTO_EXPAND')
+UNPROTECT_OVERRIDES = {'Protection': 'Watch', 'DatabaseDeletionProtection': 'false'}
+NO_UPDATES_MESSAGE = 'no updates are to be performed'
 PROTECTED_STAGES = frozenset({'Contain', 'Strict'})
 AWS_ERROR_CODE_RE = re.compile(r'An error occurred \(([^)]+)\)')
 ACCOUNT_ID_RE = re.compile(r'^[0-9]{12}$')
@@ -34,7 +40,6 @@ OIDC_SECRET_ARN_RE = re.compile(
     r'^arn:aws:secretsmanager:([a-z0-9-]+):[0-9]{12}:secret:[^\s,\x00-\x1f]+$',
 )
 RETRYABLE_AWS_CODES = frozenset({'Throttling', 'ThrottlingException', 'RequestLimitExceeded'})
-NOT_FOUND_AWS_CODES = frozenset({'DBInstanceNotFound', 'LoadBalancerNotFound'})
 
 
 @dataclass(frozen=True)
@@ -98,6 +103,10 @@ class AwsCommandError(RuntimeError):
         self.error_code = error_code
 
 
+class NoStackUpdatesNeeded(AwsCommandError):
+    """Sanitized CloudFormation signal that an UpdateStack request was a no-op."""
+
+
 def parse_aws_error_code(stderr: str) -> str:
     match = AWS_ERROR_CODE_RE.search(stderr)
     return match.group(1) if match else ''
@@ -134,6 +143,16 @@ def _raise_aws_error(service: str, operation: str, stderr: str) -> None:
     code = parse_aws_error_code(stderr)
     if operation == 'describe-stacks' and code in RETRYABLE_AWS_CODES:
         raise RetryableStackRead(f'aws {service} {operation} transient error ({code})')
+    is_noop_update = (
+        service == 'cloudformation'
+        and operation == 'update-stack'
+        and code == 'ValidationError'
+        and NO_UPDATES_MESSAGE in stderr.lower()
+    )
+    if is_noop_update:
+        raise NoStackUpdatesNeeded(
+            'aws cloudformation update-stack had no updates to perform', error_code=code,
+        )
     detail = f' ({code})' if code else ''
     raise AwsCommandError(f'aws {service} {operation} failed{detail}', error_code=code)
 
@@ -191,7 +210,7 @@ class AwsCliAdapter:
                 '--stack-name', owned.stack_name,
                 '--template-url', self._config.template_url,
                 '--role-arn', self._config.cfn_role_arn,
-                '--capabilities', 'CAPABILITY_IAM', 'CAPABILITY_NAMED_IAM', 'CAPABILITY_AUTO_EXPAND',
+                '--capabilities', *STACK_CAPABILITIES,
                 '--client-request-token', owned.token,
                 '--tags', *tag_args,
                 '--parameters', *stack_parameters(self._config, image),
@@ -202,14 +221,17 @@ class AwsCliAdapter:
         require(isinstance(stack_id, str) and bool(stack_id), 'CreateStack returned no StackId')
         return stack_id
 
-    def _delete_role_args(self, service: str, operation: str, args: tuple[str, ...]) -> list[str]:
-        needs_role = (service == 'cloudformation' and operation == 'delete-stack'
-                      and '--role-arn' not in args)
+    def _cfn_role_args(self, service: str, operation: str, args: tuple[str, ...]) -> list[str]:
+        needs_role = (
+            service == 'cloudformation'
+            and operation in ('delete-stack', 'update-stack')
+            and '--role-arn' not in args
+        )
         return ['--role-arn', self._config.cfn_role_arn] if needs_role else []
 
     def __call__(self, *command: str) -> dict:
         service, operation, *args = command
-        extra = self._delete_role_args(service, operation, tuple(args))
+        extra = self._cfn_role_args(service, operation, tuple(args))
         return self._transport(service, operation, *args, *extra)
 
 
@@ -285,49 +307,85 @@ def extract_frontend_origin(stack: dict) -> str:
     return f'{parsed.scheme}://{parsed.netloc}'
 
 
-def _unprotect_load_balancer(aws: Any, alb_arn: str) -> None:
-    try:
-        aws('elbv2', 'modify-load-balancer-attributes', '--load-balancer-arn', alb_arn,
-            '--attributes', 'Key=deletion_protection.enabled,Value=false')
-    except AwsCommandError as error:
-        if error.error_code not in NOT_FOUND_AWS_CODES:
-            raise
+def _describe_stack(aws: Any, stack_id: str) -> dict:
+    response = describe_with_retry(aws, stack_id)
+    return one(response.get('Stacks'), 'Missing or ambiguous stack while disabling deletion protection')
 
 
-def _try_unprotect_database_once(aws: Any, db_id: str) -> str:
-    try:
-        aws('rds', 'modify-db-instance', '--db-instance-identifier', db_id, '--no-deletion-protection')
-        return 'done'
-    except AwsCommandError as error:
-        if error.error_code in NOT_FOUND_AWS_CODES:
-            return 'done'
-        if error.error_code == 'InvalidDBInstanceState':
-            return 'retry'
-        raise
+def _is_unprotected(stack: dict) -> bool:
+    params = {p.get('ParameterKey'): p.get('ParameterValue') for p in (stack.get('Parameters') or [])}
+    return all(params.get(key) == value for key, value in UNPROTECT_OVERRIDES.items())
 
 
-def _unprotect_database(aws: Any, db_id: str, sleep: Callable[[float], None]) -> None:
-    for attempt in range(1, RDS_UNPROTECT_ATTEMPTS + 1):
-        if _try_unprotect_database_once(aws, db_id) == 'done':
-            return
-        require(attempt < RDS_UNPROTECT_ATTEMPTS,
-                'RDS database remained busy while disabling deletion protection')
-        sleep(RDS_UNPROTECT_POLL_SECONDS)
+def _unprotect_parameters(stack: dict) -> list[str]:
+    seen: set[str] = set()
+    args: list[str] = []
+    for param in (stack.get('Parameters') or []):
+        key = str(param.get('ParameterKey', ''))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        entry = (
+            f'ParameterKey={key},ParameterValue={UNPROTECT_OVERRIDES[key]}'
+            if key in UNPROTECT_OVERRIDES
+            else f'ParameterKey={key},UsePreviousValue=true'
+        )
+        args.append(entry)
+    for key, value in UNPROTECT_OVERRIDES.items():
+        if key not in seen:
+            args.append(f'ParameterKey={key},ParameterValue={value}')
+    return args
 
 
-def _unprotect_resource(aws: Any, item: dict, sleep: Callable[[float], None]) -> None:
-    physical = item.get('PhysicalResourceId')
-    if not physical:
-        return
-    kind = item.get('ResourceType')
-    if kind == 'AWS::ElasticLoadBalancingV2::LoadBalancer':
-        _unprotect_load_balancer(aws, physical)
-    if kind == 'AWS::RDS::DBInstance':
-        _unprotect_database(aws, physical, sleep)
+def _unprotect_tags(stack: dict) -> list[str]:
+    tags: dict[str, str] = {}
+    for item in (stack.get('Tags') or []):
+        key = str(item.get('Key', ''))
+        if key and not key.startswith('aws:'):
+            tags[key] = str(item.get('Value', ''))
+    tags['HonuaGate'] = 'true'
+    return [f'Key={key},Value={value}' for key, value in tags.items()]
+
+
+def _wait_for_unprotect_update(aws: Any, stack_id: str, sleep: Callable[[float], None]) -> dict:
+    for attempt in range(1, UNPROTECT_WAIT_ATTEMPTS + 1):
+        stack = _describe_stack(aws, stack_id)
+        status = str(stack.get('StackStatus', ''))
+        if status == 'UPDATE_COMPLETE':
+            return stack
+        require(
+            status in UPDATE_IN_PROGRESS_STATUSES,
+            f'Stack update to disable deletion protection failed ({status or "unknown"})',
+        )
+        if attempt < UNPROTECT_WAIT_ATTEMPTS:
+            sleep(UNPROTECT_POLL_SECONDS)
+    raise ObservationError('Timed out waiting for stack update to disable deletion protection')
 
 
 def disable_deletion_protection(
-    aws: Any, stack_id: str, sleep: Callable[[float], None] = time.sleep,
+    aws: Any, stack_id: str, sleep: Callable[[float], None] | None = None,
 ) -> None:
-    for item in resource_summaries(aws, stack_id):
-        _unprotect_resource(aws, item, sleep)
+    wait_fn = time.sleep if sleep is None else sleep
+    stack = _describe_stack(aws, stack_id)
+    status = str(stack.get('StackStatus', ''))
+    if status in UPDATE_IN_PROGRESS_STATUSES:
+        stack = _wait_for_unprotect_update(aws, stack_id, wait_fn)
+        status = str(stack.get('StackStatus', ''))
+    if status in SKIP_UNPROTECT_STATUSES or _is_unprotected(stack):
+        return
+    require(
+        status in UPDATABLE_STACK_STATUSES,
+        f'Cannot disable deletion protection via CloudFormation update while stack is in {status or "unknown"}',
+    )
+    try:
+        aws(
+            'cloudformation', 'update-stack',
+            '--stack-name', stack_id,
+            '--use-previous-template',
+            '--capabilities', *STACK_CAPABILITIES,
+            '--tags', *_unprotect_tags(stack),
+            '--parameters', *_unprotect_parameters(stack),
+        )
+    except NoStackUpdatesNeeded:
+        return
+    _wait_for_unprotect_update(aws, stack_id, wait_fn)
