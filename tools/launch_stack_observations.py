@@ -3,17 +3,23 @@
 The caller supplies a region-bound AWS JSON client, credentials and run lifecycle.
 These observations do not certify AOT, security controls or candidate provenance.
 """
-from dataclasses import dataclass
-import re
-from datetime import datetime, timezone
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from ipaddress import IPv4Address
+import re
 
 from cfn_template import TemplateContext, TemplateError, parse_template_body
 
-READINESS_ALARM_LOGICAL_IDS = ('OpsAlarmNoHealthyTargets', 'OpsAlarmUnhealthyTargets')
+READINESS_ALARM_METRICS = {
+    'OpsAlarmNoHealthyTargets': 'HealthyHostCount',
+    'OpsAlarmUnhealthyTargets': 'UnHealthyHostCount',
+}
 VALID_ALARM_STATES = frozenset({'OK', 'INSUFFICIENT_DATA'})
 DIGEST_IMAGE_RE = re.compile(r'[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}')
 SERVER_CONTAINER_PORT = 8080
+METRIC_WINDOW_MINUTES = 5
+METRIC_PERIOD_SECONDS = 60
+ARN_RESOURCE_PART_INDEX = 5
 
 
 class ObservationError(ValueError):
@@ -24,7 +30,8 @@ class ObservationError(ValueError):
 class ReadinessContext:
     template: dict
     stack: dict | None = None
-    alarm_names: tuple[str, ...] = ()
+    target_group_arn: str = ''
+    alarms: dict[str, str] = field(default_factory=dict)
 
 
 def require(condition, reason):
@@ -89,16 +96,14 @@ def stack_resources(aws, stack_name):
 
 
 def readiness_alarm_names(summaries):
-    names = []
-    for logical in READINESS_ALARM_LOGICAL_IDS:
-        matches = [r for r in summaries if r.get('LogicalResourceId') == logical]
-        if not matches:
-            continue
-        alarm = one(matches, f'Ambiguous readiness alarm resource {logical}')
+    alarms = {}
+    for logical in READINESS_ALARM_METRICS:
+        alarm = one([r for r in summaries if r.get('LogicalResourceId') == logical],
+                    f'Missing readiness alarm resource {logical}')
         require(alarm.get('ResourceType') == 'AWS::CloudWatch::Alarm' and alarm.get('PhysicalResourceId'),
                 f'Invalid readiness alarm resource {logical}')
-        names.append(alarm['PhysicalResourceId'])
-    return tuple(names)
+        alarms[logical] = alarm['PhysicalResourceId']
+    return alarms
 
 
 def stack_template(aws, stack_identity):
@@ -240,25 +245,91 @@ def _verify_task_addresses(tasks):
     require(len(set(addresses)) == len(tasks), 'Duplicate server network identities')
 
 
-def _verify_readiness_alarms(aws, alarm_names):
-    if not alarm_names:
+def _alarm_dimensions(alarm, expected_metric, target_group_dim):
+    require(alarm.get('Namespace') == 'AWS/ApplicationELB'
+            and alarm.get('MetricName') == expected_metric,
+            'Readiness alarm metric definition differs')
+    raw_dims = alarm.get('Dimensions')
+    require(isinstance(raw_dims, list), 'Missing readiness alarm dimensions')
+    dims = {item.get('Name'): item.get('Value') for item in raw_dims if isinstance(item, dict)}
+    lb_name = dims.get('LoadBalancer')
+    require(dims.get('TargetGroup') == target_group_dim
+            and isinstance(lb_name, str) and bool(lb_name),
+            'Readiness alarm dimensions do not match stack target group')
+    return (f'Name=LoadBalancer,Value={lb_name}', f'Name=TargetGroup,Value={target_group_dim}')
+
+
+def _metric_number(point, key):
+    value = point.get(key)
+    require(isinstance(value, (int, float)) and not isinstance(value, bool),
+            f'Malformed readiness telemetry value for {key}')
+    return float(value)
+
+
+def _metric_timestamp(point):
+    raw = point.get('Timestamp')
+    require(isinstance(raw, str) and bool(raw), 'Malformed readiness telemetry timestamp')
+    try:
+        return datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    except ValueError:
+        raise ObservationError('Malformed readiness telemetry timestamp') from None
+
+
+def _latest_metric_point(aws, metric_name, dim_args):
+    end = datetime.now(timezone.utc).replace(microsecond=0)
+    start = end - timedelta(minutes=METRIC_WINDOW_MINUTES)
+    response = aws(
+        'cloudwatch', 'get-metric-statistics',
+        '--namespace', 'AWS/ApplicationELB',
+        '--metric-name', metric_name,
+        '--dimensions', *dim_args,
+        '--start-time', start.isoformat().replace('+00:00', 'Z'),
+        '--end-time', end.isoformat().replace('+00:00', 'Z'),
+        '--period', str(METRIC_PERIOD_SECONDS),
+        '--statistics', 'Minimum', 'Maximum',
+    )
+    points = response.get('Datapoints')
+    require(isinstance(points, list) and bool(points), f'Missing readiness telemetry for {metric_name}')
+    require(all(isinstance(point, dict) for point in points), f'Malformed readiness telemetry for {metric_name}')
+    return max(points, key=_metric_timestamp)
+
+
+def _check_readiness_metric(aws, metric_name, expected):
+    dim_args, task_count = expected
+    point = _latest_metric_point(aws, metric_name, dim_args)
+    if metric_name == 'HealthyHostCount':
+        require(_metric_number(point, 'Minimum') == task_count
+                and _metric_number(point, 'Maximum') == task_count,
+                'Readiness healthy target count does not match running tasks')
         return
+    require(_metric_number(point, 'Maximum') == 0.0, 'Readiness telemetry reports unhealthy targets')
+
+
+def _verify_readiness_telemetry(aws, tasks, readiness):
+    require(set(readiness.alarms) == set(READINESS_ALARM_METRICS)
+            and all(isinstance(name, str) and name for name in readiness.alarms.values()),
+            'Missing required readiness alarm bindings')
+    alarm_names = tuple(readiness.alarms[logical] for logical in READINESS_ALARM_METRICS)
     response = aws('cloudwatch', 'describe-alarms', '--alarm-names', *alarm_names, '--alarm-types', 'MetricAlarm')
     alarms = response.get('MetricAlarms')
     require(isinstance(alarms, list) and len(alarms) == len(alarm_names),
             'Incomplete readiness alarm response')
-    require({alarm.get('AlarmName') for alarm in alarms} == set(alarm_names),
-            'Readiness alarm response identity differs')
-    require(all(alarm.get('StateValue') != 'ALARM' for alarm in alarms),
-            'Readiness target alarm is in ALARM state')
-    require(all(alarm.get('StateValue') in VALID_ALARM_STATES for alarm in alarms),
-            'Readiness target alarm state is invalid')
+    by_name = {alarm.get('AlarmName'): alarm for alarm in alarms if isinstance(alarm, dict)}
+    require(set(by_name) == set(alarm_names), 'Readiness alarm response identity differs')
+    target_group_dim = readiness.target_group_arn.split(':', ARN_RESOURCE_PART_INDEX)[-1]
+    require(bool(target_group_dim), 'Missing readiness target group identity')
+    for logical, metric_name in READINESS_ALARM_METRICS.items():
+        alarm = by_name[readiness.alarms[logical]]
+        require(alarm.get('StateValue') != 'ALARM', 'Readiness target alarm is in ALARM state')
+        require(alarm.get('StateValue') in VALID_ALARM_STATES, 'Readiness target alarm state is invalid')
+        dim_args = _alarm_dimensions(alarm, metric_name, target_group_dim)
+        _check_readiness_metric(aws, metric_name, (dim_args, float(len(tasks))))
 
 
 def ready_targets(aws, tasks, readiness):
     readiness_group(readiness.template, readiness.stack)
     _verify_task_addresses(tasks)
-    _verify_readiness_alarms(aws, readiness.alarm_names)
+    _verify_readiness_telemetry(aws, tasks, readiness)
     readiness_group(readiness.template, readiness.stack)
 
 
@@ -278,7 +349,7 @@ def observe_stack(aws, stack_name, *, stack_id=None, describe=None):
     snapshot = task_snapshot(tasks, resources)
     digests = {task['digest'] for task in snapshot.values()}
     require(len(digests) == 1, 'Running tasks have mixed image digests')
-    readiness = ReadinessContext(template, stack, readiness_alarm_names(summaries))
+    readiness = ReadinessContext(template, stack, resources['Targets'], readiness_alarm_names(summaries))
     ready_targets(aws, tasks, readiness)
     require(task_snapshot(running_tasks(aws, resources), resources) == snapshot,
             'Tasks changed during readiness observation')

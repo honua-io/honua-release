@@ -59,16 +59,18 @@ def parse_template_body(body: Any, error_message: str = 'Invalid stack template'
     return document
 
 
-def _add_pseudo_parameters(params: dict[str, Any], stack: dict) -> None:
+def _pseudo_parameters(stack: dict) -> dict[str, str]:
+    pseudo: dict[str, str] = {}
     if isinstance(stack.get('StackName'), str):
-        params['AWS::StackName'] = stack['StackName']
+        pseudo['AWS::StackName'] = stack['StackName']
     stack_id = stack.get('StackId')
     if not isinstance(stack_id, str) or not stack_id:
-        return
-    params['AWS::StackId'] = stack_id
+        return pseudo
+    pseudo['AWS::StackId'] = stack_id
     parts = stack_id.split(':')
     if stack_id.startswith('arn:') and len(parts) >= MIN_ARN_PARTS and parts[ARN_REGION_INDEX]:
-        params['AWS::Region'] = parts[ARN_REGION_INDEX]
+        pseudo['AWS::Region'] = parts[ARN_REGION_INDEX]
+    return pseudo
 
 
 def _stack_parameters(template: dict, stack: dict | None) -> dict[str, Any]:
@@ -82,7 +84,7 @@ def _stack_parameters(template: dict, stack: dict | None) -> dict[str, Any]:
         key = item.get('ParameterKey')
         if isinstance(key, str) and 'ParameterValue' in item:
             params[key] = item['ParameterValue']
-    _add_pseudo_parameters(params, stack)
+    params.update(_pseudo_parameters(stack))
     return params
 
 

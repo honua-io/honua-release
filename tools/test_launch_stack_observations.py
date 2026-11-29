@@ -99,9 +99,21 @@ def responses():
                                                      'networkInterfaces': [{'privateIpv4Address': '10.0.0.7'}],
                                                      'healthStatus': 'UNKNOWN', 'imageDigest': DIGEST}]}]},
         'describe-alarms': {'MetricAlarms': [
-            {'AlarmName': NO_HEALTHY_ALARM, 'StateValue': 'OK'},
-            {'AlarmName': UNHEALTHY_ALARM, 'StateValue': 'OK'},
+            {
+                'AlarmName': NO_HEALTHY_ALARM, 'StateValue': 'OK',
+                'Namespace': 'AWS/ApplicationELB', 'MetricName': 'HealthyHostCount',
+                'Dimensions': [{'Name': 'LoadBalancer', 'Value': 'app/alb/1'}, {'Name': 'TargetGroup', 'Value': 'targets'}],
+            },
+            {
+                'AlarmName': UNHEALTHY_ALARM, 'StateValue': 'OK',
+                'Namespace': 'AWS/ApplicationELB', 'MetricName': 'UnHealthyHostCount',
+                'Dimensions': [{'Name': 'LoadBalancer', 'Value': 'app/alb/1'}, {'Name': 'TargetGroup', 'Value': 'targets'}],
+            },
         ]},
+        'get-metric-statistics': {
+            'HealthyHostCount': {'Datapoints': [{'Timestamp': '2026-11-29T06:00:00Z', 'Minimum': 1.0, 'Maximum': 1.0}]},
+            'UnHealthyHostCount': {'Datapoints': [{'Timestamp': '2026-11-29T06:00:00Z', 'Minimum': 0.0, 'Maximum': 0.0}]},
+        },
         'get-template': {'TemplateBody': base_template()},
     }
 
@@ -118,9 +130,13 @@ class FakeAws:
             'list-stack-resources': 'cloudformation',
             'get-template': 'cloudformation',
             'describe-alarms': 'cloudwatch',
+            'get-metric-statistics': 'cloudwatch',
         }
         assert service == expected.get(operation, 'ecs')
         assert operation != 'describe-task-definition'
+        if operation == 'get-metric-statistics':
+            metric = args[args.index('--metric-name') + 1]
+            return copy.deepcopy(self.data[operation][metric])
         return copy.deepcopy(self.data[operation])
 
 
@@ -135,8 +151,7 @@ def test_observes_platform_digest_without_leaking_raw_responses_or_claiming_cert
     assert result['healthyTaskCount'] == 1
     assert result['startedAt'] <= result['completedAt']
     assert 'secret' not in str(result)
-    assert all(operation.startswith(('describe-', 'list-')) or operation == 'get-template'
-               for _, operation, _ in aws.calls)
+    assert all(operation.startswith(('describe-', 'list-', 'get-')) for _, operation, _ in aws.calls)
     assert all(service not in ('elbv2', 'rds', 'cloudfront') for service, _, _ in aws.calls)
     assert all((service, op) != ('ecs', 'describe-task-definition') for service, op, _ in aws.calls)
 
@@ -308,6 +323,8 @@ def test_describes_more_than_one_hundred_tasks_in_bounded_batches():
         task['containers'][0]['networkInterfaces'][0]['privateIpv4Address'] = f'10.0.0.{number + 1}'
         tasks.append(task)
     aws.data['list-tasks']['taskArns'] = [t['taskArn'] for t in tasks]
+    aws.data['get-metric-statistics']['HealthyHostCount']['Datapoints'][0]['Minimum'] = 101.0
+    aws.data['get-metric-statistics']['HealthyHostCount']['Datapoints'][0]['Maximum'] = 101.0
     service = aws.data['describe-services']['services'][0]
     service['desiredCount'] = service['runningCount'] = len(tasks)
 

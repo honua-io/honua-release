@@ -251,19 +251,46 @@ def test_verify_hardened_profile_accepts_imported_web_acl_outside_us_east_1():
     verify_hardened_profile(stack, _hardened_resources(), tpl)
 
 
-def test_ready_targets_skips_alarms_when_absent_and_accepts_insufficient_data():
+def _readiness_stub(state: str = 'OK', healthy: float = 1.0, unhealthy: float = 0.0):
+    def stub(_service, operation, *args):
+        if operation == 'describe-alarms':
+            return {'MetricAlarms': [
+                {'AlarmName': 'a-no', 'StateValue': state, 'Namespace': 'AWS/ApplicationELB',
+                 'MetricName': 'HealthyHostCount',
+                 'Dimensions': [{'Name': 'LoadBalancer', 'Value': 'app/alb/1'},
+                                {'Name': 'TargetGroup', 'Value': 'targetgroup/tg/1'}]},
+                {'AlarmName': 'a-un', 'StateValue': state, 'Namespace': 'AWS/ApplicationELB',
+                 'MetricName': 'UnHealthyHostCount',
+                 'Dimensions': [{'Name': 'LoadBalancer', 'Value': 'app/alb/1'},
+                                {'Name': 'TargetGroup', 'Value': 'targetgroup/tg/1'}]},
+            ]}
+        metric = args[args.index('--metric-name') + 1]
+        val = healthy if metric == 'HealthyHostCount' else unhealthy
+        return {'Datapoints': [{'Timestamp': '2026-11-29T06:00:00Z', 'Minimum': val, 'Maximum': val}]}
+
+    return stub
+
+
+def test_ready_targets_requires_alarms_and_positive_alb_metrics():
     tpl = hardened_template()
     tasks = [{'containers': [{'name': 'honua', 'networkInterfaces': [{'privateIpv4Address': '10.0.0.5'}]}]}]
-    calls = []
-
-    def stub(*command):
-        calls.append(command)
-        return {'MetricAlarms': [{'AlarmName': 'a1', 'StateValue': 'INSUFFICIENT_DATA'}]}
-
-    ready_targets(stub, tasks, ReadinessContext(tpl, _base_stack(), ()))
-    assert not calls
-    ready_targets(stub, tasks, ReadinessContext(tpl, _base_stack(), ('a1',)))
-    assert len(calls) == 1 and calls[0][:2] == ('cloudwatch', 'describe-alarms')
+    tg_arn = 'arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/tg/1'
+    alarms = {'OpsAlarmNoHealthyTargets': 'a-no', 'OpsAlarmUnhealthyTargets': 'a-un'}
+    with pytest.raises(ObservationError, match='Missing required readiness alarm'):
+        ready_targets(_readiness_stub(), tasks, ReadinessContext(tpl, _base_stack(), tg_arn, {}))
+    ready_targets(_readiness_stub(state='INSUFFICIENT_DATA', healthy=1.0, unhealthy=0.0),
+                  tasks, ReadinessContext(tpl, _base_stack(), tg_arn, alarms))
+    with pytest.raises(ObservationError, match='healthy target count'):
+        ready_targets(_readiness_stub(healthy=0.0), tasks, ReadinessContext(tpl, _base_stack(), tg_arn, alarms))
+    with pytest.raises(ObservationError, match='unhealthy targets'):
+        ready_targets(_readiness_stub(unhealthy=1.0), tasks, ReadinessContext(tpl, _base_stack(), tg_arn, alarms))
+    with pytest.raises(ObservationError, match='Missing readiness telemetry'):
+        ready_targets(lambda s, op, *a: {'Datapoints': []} if op == 'get-metric-statistics'
+                      else _readiness_stub()(s, op, *a),
+                      tasks, ReadinessContext(tpl, _base_stack(), tg_arn, alarms))
+    with pytest.raises(ObservationError, match='do not match stack target group'):
+        ready_targets(_readiness_stub(), tasks,
+                      ReadinessContext(tpl, _base_stack(), 'arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/other/2', alarms))
 
 
 def test_ready_targets_rejects_duplicate_and_invalid_task_ips():

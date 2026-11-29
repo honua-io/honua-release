@@ -78,8 +78,16 @@ class FakeQualificationAws(FakeAws):
         self.data['list-stack-resources'] = {'StackResourceSummaries': _hardened_resources()}
         self.data['get-template'] = {'TemplateBody': hardened_template()}
         self.data['describe-alarms'] = {'MetricAlarms': [
-            {'AlarmName': NO_HEALTHY_ALARM, 'StateValue': 'OK'},
-            {'AlarmName': UNHEALTHY_ALARM, 'StateValue': 'OK'},
+            {
+                'AlarmName': NO_HEALTHY_ALARM, 'StateValue': 'OK',
+                'Namespace': 'AWS/ApplicationELB', 'MetricName': 'HealthyHostCount',
+                'Dimensions': [{'Name': 'LoadBalancer', 'Value': 'app/alb/1'}, {'Name': 'TargetGroup', 'Value': 'targets'}],
+            },
+            {
+                'AlarmName': UNHEALTHY_ALARM, 'StateValue': 'OK',
+                'Namespace': 'AWS/ApplicationELB', 'MetricName': 'UnHealthyHostCount',
+                'Dimensions': [{'Name': 'LoadBalancer', 'Value': 'app/alb/1'}, {'Name': 'TargetGroup', 'Value': 'targets'}],
+            },
         ]}
         self.data['describe-tasks']['tasks'][0]['containers'][0]['imageDigest'] = ARM64_DIGEST
         self.db_protected = True
@@ -147,6 +155,9 @@ class FakeQualificationAws(FakeAws):
         result = self._handle_mutation(operation, tuple(args))
         if result is not None:
             return result
+        if operation == 'get-metric-statistics':
+            metric = args[args.index('--metric-name') + 1]
+            return copy.deepcopy(self.data[operation][metric])
         return copy.deepcopy(self.data[operation])
 
 
