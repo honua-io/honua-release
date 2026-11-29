@@ -18,6 +18,7 @@ RDS_UNPROTECT_ATTEMPTS = 12
 RDS_UNPROTECT_POLL_SECONDS = 15
 REQUIRED_PROTECTION = 'Contain'
 REQUIRED_WATCHDOG_MODE = 'NotifyOnly'
+REQUIRED_GATE_PREFIX = 'honua-gate'
 DEFAULT_IDENTITY_PROVIDER = 'Cognito'
 EXTERNAL_IDENTITY_PROVIDER = 'External'
 IDENTITY_PROVIDERS = frozenset({DEFAULT_IDENTITY_PROVIDER, EXTERNAL_IDENTITY_PROVIDER})
@@ -118,6 +119,8 @@ def stack_parameters(config: Any, image: str) -> list[str]:
     params = [
         f'ParameterKey=Protection,ParameterValue={REQUIRED_PROTECTION}',
         f'ParameterKey=WatchdogMode,ParameterValue={REQUIRED_WATCHDOG_MODE}',
+        f'ParameterKey=NamePrefix,ParameterValue={REQUIRED_GATE_PREFIX}',
+        f'ParameterKey=BucketNamePrefix,ParameterValue={REQUIRED_GATE_PREFIX}',
         f'ParameterKey=ServerImageUri,ParameterValue={image}',
         f'ParameterKey=AdminEmail,ParameterValue={config.admin_email}',
     ]
