@@ -114,14 +114,24 @@ jobs:
         env:
           HONUA_SERVER_IMAGE: ${{ steps.image.outputs.ref }}
           E2E_OUT: ${{ runner.temp }}/security-regression
+          E2E_HTTPS: on
+          E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
           E2E_COMPOSE_EXTRA: e2e/harness/compose.security-regression.yml
         run: |
           bash e2e/harness/boot.sh up
-          cid="$(docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.security-regression.yml ps -q server | head -1)"
+          cid="$(docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.https.yml -f e2e/harness/compose.security-regression.yml ps -q server | head -1)"
           repo="${HONUA_SERVER_IMAGE%%@*}"
           docker image inspect --format '{{join .RepoDigests "\n"}}' "$(docker inspect --format '{{.Image}}' "$cid")" \
             | grep -qxF "${repo}@${HONUA_SERVER_IMAGE##*@}" || { echo "the running server is not ${HONUA_SERVER_IMAGE}" >&2; exit 1; }
           curl -fsS http://127.0.0.1:18089/audit > /dev/null
+
+      - name: Seed candidate fixtures
+        env:
+          E2E_BASE: http://localhost:8080
+          E2E_OUT: ${{ runner.temp }}/security-regression
+          E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
+          E2E_PSQL: docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.https.yml -f e2e/harness/compose.security-regression.yml exec -T db psql -U honua -d honua
+        run: bash e2e/harness/seed/seed.sh
 
       - name: Run defensive-controls regression gate
         env:
@@ -131,6 +141,9 @@ jobs:
         run: |
           python3 tools/security_regression_gate.py \
             --base-url http://localhost:8080 \
+            --https-base-url https://localhost:8444 \
+            --cafile "${{ runner.temp }}/honua-e2e-tls/tls.crt" \
+            --seed-manifest "${{ runner.temp }}/security-regression/seed-manifest.json" \
             --sink-url http://127.0.0.1:18089 \
             --admin-key "$E2E_API_KEY" \
             --server-sha "$SERVER_SHA" \
@@ -139,8 +152,10 @@ jobs:
             --out security-regression-report.json
 
       - name: Verify zero server container restarts
+        env:
+          E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
         run: |
-          cid="$(docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.security-regression.yml ps -q server | head -1)"
+          cid="$(docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.https.yml -f e2e/harness/compose.security-regression.yml ps -q server | head -1)"
           restarts="$(docker inspect --format '{{.RestartCount}}' "$cid")"
           echo "Server container RestartCount=${restarts}"
           test "$restarts" -eq 0
@@ -148,6 +163,8 @@ jobs:
       - name: Stop the candidate
         if: always()
         env:
+          E2E_HTTPS: on
+          E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
           E2E_COMPOSE_EXTRA: e2e/harness/compose.security-regression.yml
         run: bash e2e/harness/boot.sh down || true
 

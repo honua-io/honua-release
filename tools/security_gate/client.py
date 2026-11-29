@@ -5,12 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import http.client
 import re
+import ssl
 import time
 from urllib.parse import urlsplit
 
 DEFAULT_TIMEOUT_S = 15.0
 DEFAULT_READINESS_MS = 5000.0
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MS_PER_SECOND = 1000.0
 HTTP_OK = 200
 HTTP_BAD_REQUEST = 400
 HTTP_SERVER_ERROR = 500
@@ -30,13 +32,18 @@ DOTNET_EXCEPTION_RE = re.compile(r"\bSystem\.[A-Za-z0-9_.]*Exception\b")
 
 @dataclass(frozen=True)
 class TargetConfig:
-    """Target server and outbound-sink coordinates for a security regression run."""
+    """Target server, seeded resource identifiers, and outbound-sink coordinates."""
 
     base_url: str
     sink_url: str
     admin_key: str
     timeout_s: float = DEFAULT_TIMEOUT_S
     secrets: tuple[str, ...] = ()
+    https_base_url: str = ""
+    cafile: str | None = None
+    service_name: str = "maui-zoning"
+    layer_id: str = "2"
+    write_layer_id: str = "7"
 
 
 @dataclass(frozen=True)
@@ -47,6 +54,7 @@ class RequestSpec:
     path: str
     headers: dict[str, str] = field(default_factory=dict)
     body: bytes | None = None
+    cafile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +66,7 @@ class HttpResult:
     body: bytes
     elapsed_ms: float
     truncated: bool = False
+    set_cookies: tuple[str, ...] = ()
 
     @property
     def text(self) -> str:
@@ -76,13 +85,16 @@ class CheckOutcome:
     elapsed_ms: float | None = None
 
 
-def _open_connection(base_url: str, timeout: float) -> tuple[http.client.HTTPConnection, str]:
+def _open_connection(
+    base_url: str, timeout: float, cafile: str | None = None
+) -> tuple[http.client.HTTPConnection, str]:
     parsed = urlsplit(base_url)
     host = parsed.hostname
     if not host:
         raise ValueError(f"invalid base URL: {base_url!r}")
     if parsed.scheme == "https":
-        conn: http.client.HTTPConnection = http.client.HTTPSConnection(host, parsed.port, timeout=timeout)
+        ctx = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
+        conn: http.client.HTTPConnection = http.client.HTTPSConnection(host, parsed.port, timeout=timeout, context=ctx)
     elif parsed.scheme == "http":
         conn = http.client.HTTPConnection(host, parsed.port, timeout=timeout)
     else:
@@ -99,21 +111,24 @@ def _read_bounded(response: http.client.HTTPResponse) -> tuple[bytes, bool]:
 
 def send_http(base_url: str, spec: RequestSpec, timeout: float = DEFAULT_TIMEOUT_S) -> HttpResult:
     """Execute one HTTP request without following redirects and cap the response body."""
-    conn, prefix = _open_connection(base_url, timeout)
+    conn, prefix = _open_connection(base_url, timeout, spec.cafile)
     target_path = f"{prefix}{spec.path}" if spec.path.startswith("/") else f"{prefix}/{spec.path}"
     started = time.perf_counter()
     try:
         conn.request(spec.method.upper(), target_path, body=spec.body, headers=dict(spec.headers))
         response = conn.getresponse()
         body, truncated = _read_bounded(response)
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        headers = {key.lower(): value for key, value in response.getheaders()}
+        elapsed_ms = (time.perf_counter() - started) * MS_PER_SECOND
+        raw_headers = response.getheaders()
+        headers = {key.lower(): value for key, value in raw_headers}
+        cookies = tuple(value for key, value in raw_headers if key.lower() == "set-cookie")
         return HttpResult(
             status=response.status,
             headers=headers,
             body=body,
             elapsed_ms=elapsed_ms,
             truncated=truncated,
+            set_cookies=cookies,
         )
     finally:
         conn.close()

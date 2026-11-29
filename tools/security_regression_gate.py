@@ -38,13 +38,29 @@ CHECK_GROUPS = (
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Candidate-bound HTTP defensive-controls regression gate.")
     parser.add_argument("--base-url", default=os.environ.get("E2E_BASE", DEFAULT_BASE_URL))
+    parser.add_argument("--https-base-url", default=os.environ.get("E2E_HTTPS_BASE", ""))
+    parser.add_argument("--cafile", default=os.environ.get("E2E_TLS_CAFILE", ""))
     parser.add_argument("--sink-url", default=os.environ.get("E2E_SINK_URL", DEFAULT_SINK_URL))
     parser.add_argument("--admin-key", default=os.environ.get("E2E_API_KEY", ""))
+    parser.add_argument("--seed-manifest", type=Path, default=None)
     parser.add_argument("--server-sha", default=os.environ.get("SERVER_SHA", ""))
     parser.add_argument("--server-digest", default=os.environ.get("SERVER_DIGEST", ""))
     parser.add_argument("--lock-digest", default=os.environ.get("LOCK_DIGEST", ""))
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_PATH)
     return parser.parse_args(argv)
+
+
+def _load_seed_targets(seed_manifest: Path | None) -> tuple[str, str, str]:
+    if seed_manifest is None:
+        return "maui-zoning", "2", "7"
+    data = json.loads(seed_manifest.read_text(encoding="utf-8"))
+    service = str(data.get("service") or "maui-zoning")
+    layers = data.get("layers") or {}
+    layer_id = str(layers.get("maui_zoning") or "2")
+    demo = data.get("demo") or {}
+    write_entry = demo.get("maui-inspections") or {}
+    write_layer_id = str(write_entry.get("layerId") or layer_id)
+    return service, layer_id, write_layer_id
 
 
 def _group_readiness(target: TargetConfig, group_name: str) -> CheckOutcome:
@@ -132,12 +148,18 @@ def _write_outputs(out_path: Path, report: dict[str, object], markdown: str) -> 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    service_name, layer_id, write_layer_id = _load_seed_targets(args.seed_manifest)
     secrets = (args.admin_key,) if args.admin_key else ()
     target = TargetConfig(
         base_url=args.base_url,
         sink_url=args.sink_url,
         admin_key=args.admin_key,
         secrets=secrets,
+        https_base_url=args.https_base_url,
+        cafile=args.cafile or None,
+        service_name=service_name,
+        layer_id=layer_id,
+        write_layer_id=write_layer_id,
     )
     candidate = {
         "serverSha": args.server_sha,
