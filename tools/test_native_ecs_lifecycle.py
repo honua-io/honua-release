@@ -280,8 +280,7 @@ def test_install_and_cleanup_follow_paginated_resource_inventory(attempt):
 
 RETAINED_TEMPLATE_DICT = {
     'Resources': {
-        'Cluster': {'Type': 'AWS::ECS::Cluster'},
-        'Service': {'Type': 'AWS::ECS::Service'},
+        'Cluster': {'Type': 'AWS::ECS::Cluster'}, 'Service': {'Type': 'AWS::ECS::Service'},
         'ServerTask': {'Type': 'AWS::ECS::TaskDefinition', 'DeletionPolicy': 'Delete'},
         'Targets': {'Type': 'AWS::ElasticLoadBalancingV2::TargetGroup'},
         'AuditLogs': {'Type': 'AWS::Logs::LogGroup', 'DeletionPolicy': 'Retain'},
@@ -297,18 +296,21 @@ RETAINED_TEMPLATE_YAML = (
     "      note: 'don''t\n    DeletionPolicy: Retain\n    keep'\n"
     "  Service:\n    Type: AWS::ECS::Service\n    Metadata:\n"
     "      note: \"hello\n    DeletionPolicy: Retain\n    world\"\n"
-    "    Properties:\n"
-    "      Cluster: !Ref Cluster\n      Code:\n        ZipFile: !Sub |\n"
-    "          DeletionPolicy: Retain\n      Nested:\n        DeletionPolicy: Retain\n"
+    "    Properties:\n      Cluster: !Ref Cluster\n      Code:\n"
+    "        ZipFile: !Sub |\n          DeletionPolicy: Retain\n      Nested:\n        DeletionPolicy: Retain\n"
     "  ServerTask:\n    Type: AWS::ECS::TaskDefinition\n    DeletionPolicy: Delete\n"
-    "  Targets:\n    Type: AWS::ElasticLoadBalancingV2::TargetGroup\n"
-    "    Metadata: {\n    DeletionPolicy: Retain\n    }\n"
+    "  Targets:\n    Type: AWS::ElasticLoadBalancingV2::TargetGroup\n    Metadata: {\n    DeletionPolicy: Retain\n    }\n"
     "  AuditLogs:\n    Type: AWS::Logs::LogGroup\n    DeletionPolicy: 'Retain' # audit\n"
     "  ProtectionTrail:\n    Type: AWS::CloudTrail::Trail\n    DeletionPolicy: RetainExceptOnCreate\n"
     "  Database:\n    Type: AWS::RDS::DBInstance\n    DeletionPolicy: Snapshot\n"
     "Outputs:\n  StackId:\n    Value: !Ref AWS::StackId\n"
 )
-
+RETAINED_TEMPLATE_FLOW_YAML = (
+    "Resources:\n"
+    "  AuditLogs: {Type: AWS::Logs::LogGroup, DeletionPolicy: Retain}\n"
+    "  ProtectionTrail: {Type: AWS::CloudTrail::Trail, DeletionPolicy: RetainExceptOnCreate}\n"
+    "  Database: {Type: AWS::RDS::DBInstance, DeletionPolicy: Snapshot}\n"
+)
 EXTRA_RESOURCES = (
     ('AuditLogs', 'AWS::Logs::LogGroup', 'audit-logs'),
     ('ProtectionTrail', 'AWS::CloudTrail::Trail', 'protection-trail'),
@@ -330,10 +332,9 @@ def test_prepare_delete_removals_before_inventory_succeed_cleanup(attempt):
     aws = LifecycleAws()
     removed_ids = {'ProtectionRuntimeEndpoint', 'VpcFlowLog'}
     aws.data['list-stack-resources']['StackResourceSummaries'].extend([
-        {'LogicalResourceId': 'ProtectionRuntimeEndpoint',
-         'ResourceType': 'AWS::EC2::VPCEndpoint', 'PhysicalResourceId': 'vpce-1'},
-        {'LogicalResourceId': 'VpcFlowLog',
-         'ResourceType': 'AWS::EC2::FlowLog', 'PhysicalResourceId': 'fl-1'},
+        {'LogicalResourceId': 'ProtectionRuntimeEndpoint', 'ResourceType': 'AWS::EC2::VPCEndpoint',
+         'PhysicalResourceId': 'vpce-1'},
+        {'LogicalResourceId': 'VpcFlowLog', 'ResourceType': 'AWS::EC2::FlowLog', 'PhysicalResourceId': 'fl-1'},
     ])
 
     def prepare_delete(stack_id):
@@ -346,22 +347,21 @@ def test_prepare_delete_removals_before_inventory_succeed_cleanup(attempt):
 
     aws.prepare_delete = prepare_delete
     result = qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
-    assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE'
-    assert result['cleanup']['remainingResources'] == []
+    assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE' and result['cleanup']['remainingResources'] == []
     operations = [call[1] for call in aws.calls]
     assert operations[operations.index('update-stack') + 1] == 'list-stack-resources'
     assert operations[operations.index('delete-stack') - 1] == 'list-stack-resources'
 
 
 @pytest.mark.parametrize('template_body', [
-    RETAINED_TEMPLATE_DICT, json.dumps(RETAINED_TEMPLATE_DICT), RETAINED_TEMPLATE_YAML,
+    RETAINED_TEMPLATE_DICT, json.dumps(RETAINED_TEMPLATE_DICT),
+    RETAINED_TEMPLATE_YAML, RETAINED_TEMPLATE_FLOW_YAML,
 ])
 def test_template_retained_delete_skipped_resources_succeed_cleanup(attempt, template_body):
     aws = _aws_with_extra_resources(template_body)
     aws.skipped_resources = {'AuditLogs', 'ProtectionTrail'}
     result = qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
-    assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE'
-    assert result['cleanup']['remainingResources'] == []
+    assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE' and result['cleanup']['remainingResources'] == []
     assert aws.delete_count == 1
 
 
