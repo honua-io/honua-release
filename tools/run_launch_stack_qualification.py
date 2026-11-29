@@ -27,7 +27,7 @@ from launch_stack_aws import (
     AwsCliAdapter, AwsCommandError, IdentityProviderConfig, extract_frontend_origin,
     identity_provider_from_env, resolve_identity_provider, verify_hardened_profile, verify_redis_off,
 )
-from launch_stack_https import HttpsObservationError, observe_https
+from launch_stack_https import HttpsObservationError, observe_hardened_https
 from launch_stack_observations import ObservationError, one, require, resource_summaries, stack_template
 from native_ecs_attempt import OwnedAttempt, StackAttempt, describe_with_retry, open_attempt
 from native_ecs_lifecycle import cleanup_stack, qualify_installation
@@ -372,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
         deps = QualificationDeps(
             aws=AwsCliAdapter(config),
             inspect_image=inspect_ghcr_image,
-            probe_https=lambda origin: observe_https(transport, origin, allow_console_waf_block=True),
+            probe_https=lambda origin: observe_hardened_https(transport, origin),
             clock=time.monotonic,
             utc_now=lambda: dt.datetime.now(dt.timezone.utc),
             sleep=time.sleep,

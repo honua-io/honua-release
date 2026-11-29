@@ -111,6 +111,10 @@ def _observe_ok_route(request, origin, path):
     return {'path': path, 'status': status, 'hstsMaxAge': age}
 
 
+def _observe_console_ok_route(request, origin):
+    return _observe_ok_route(request, origin, CONSOLE_PATH)
+
+
 def _observe_console_waf_route(request, origin):
     status, header_map, age = _fetch_response(request, origin + CONSOLE_PATH)
     if status == HTTP_FORBIDDEN:
@@ -120,7 +124,19 @@ def _observe_console_waf_route(request, origin):
     return {'path': CONSOLE_PATH, 'status': status, 'hstsMaxAge': age}
 
 
-def observe_https(request, origin, *, allow_console_waf_block=False):
+def _observe_routes(request, origin, observe_console):
+    origin = checked_origin(origin)
+    started = datetime.now(timezone.utc).isoformat()
+    console_obs = observe_console(request, origin)
+    api_obs = _observe_ok_route(request, origin, READINESS_PATH)
+    return {
+        'startedAt': started,
+        'completedAt': datetime.now(timezone.utc).isoformat(),
+        'responses': [console_obs, api_obs],
+    }
+
+
+def observe_https(request, origin):
     """Request Console/API without redirects using the producer's bound TLS client.
 
     request(url, follow_redirects=False) must verify certificates and hostname,
@@ -128,17 +144,13 @@ def observe_https(request, origin, *, allow_console_waf_block=False):
     Do not supply a transport that disables TLS validation or follows redirects.
     Transport errors propagate; bodies, cookies and header values are not emitted.
     """
-    require(type(allow_console_waf_block) is bool, 'allow_console_waf_block must be a boolean')
-    origin = checked_origin(origin)
-    started = datetime.now(timezone.utc).isoformat()
-    console_obs = (
-        _observe_console_waf_route(request, origin)
-        if allow_console_waf_block
-        else _observe_ok_route(request, origin, CONSOLE_PATH)
-    )
-    api_obs = _observe_ok_route(request, origin, READINESS_PATH)
-    return {
-        'startedAt': started,
-        'completedAt': datetime.now(timezone.utc).isoformat(),
-        'responses': [console_obs, api_obs],
-    }
+    return _observe_routes(request, origin, _observe_console_ok_route)
+
+
+def observe_hardened_https(request, origin):
+    """Request Console/API on a hardened stack where WAF BotControl may block /console/.
+
+    Accepts HTTP 200 or CloudFront HTTP 403 carrying the Console security headers policy
+    on /console/, while /healthz/ready always requires HTTP 200 and hardened HSTS.
+    """
+    return _observe_routes(request, origin, _observe_console_waf_route)

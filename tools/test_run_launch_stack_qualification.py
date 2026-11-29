@@ -11,7 +11,7 @@ import pytest
 
 import emit_live_promise_receipts as emitter
 from launch_stack_aws import IdentityProviderConfig, disable_deletion_protection
-from launch_stack_https import HttpsObservationError, observe_https
+from launch_stack_https import HttpsObservationError, observe_hardened_https
 from launch_stack_observations import ObservationError
 import run_launch_stack_qualification as driver
 from test_launch_stack_observations import FakeAws
@@ -429,6 +429,6 @@ def test_round_trip_accepts_hardened_console_waf_403_with_cloudfront_headers(tmp
             return {'url': url, 'status': 403, 'redirected': False, 'headers': console_headers}
         return {'url': url, 'status': 200, 'redirected': False, 'headers': [hsts]}
 
-    deps = _deps(aws, probe_https=lambda origin: observe_https(fake_transport, origin, allow_console_waf_block=True))
+    deps = _deps(aws, probe_https=lambda origin: observe_hardened_https(fake_transport, origin))
     proof = driver.run_qualification(_config(tmp_path), deps)
     assert proof['protectionProfile'] == 'Hardened' and aws.delete_count == 1

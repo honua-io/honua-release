@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from launch_stack_https import HttpsObservationError, observe_https
+from launch_stack_https import HttpsObservationError, observe_hardened_https, observe_https
 
 
 POLICY = 'max-age=31536000; includeSubDomains; preload'
@@ -157,7 +157,7 @@ def test_default_mode_still_rejects_cloudfront_403_on_console():
 
 def test_waf_block_mode_accepts_cloudfront_403_on_console_with_security_headers():
     request, calls = _route_transport((403, CONSOLE_WAF_HEADERS))
-    result = observe_https(request, ORIGIN, allow_console_waf_block=True)
+    result = observe_hardened_https(request, ORIGIN)
     assert calls == [(ORIGIN + '/console/', False), (ORIGIN + '/healthz/ready', False)]
     assert result['responses'] == [
         {'path': '/console/', 'status': 403, 'hstsMaxAge': 31536000},
@@ -177,18 +177,18 @@ def test_waf_block_mode_accepts_case_insensitive_cloudfront_server_and_200_conso
         ('content-security-policy', "default-src 'self'"),
     ]
     request_403, _ = _route_transport((403, mixed_headers))
-    res_403 = observe_https(request_403, ORIGIN, allow_console_waf_block=True)
+    res_403 = observe_hardened_https(request_403, ORIGIN)
     assert res_403['responses'][0] == {'path': '/console/', 'status': 403, 'hstsMaxAge': 31536000}
 
     request_200, _ = _route_transport((200, [('Strict-Transport-Security', POLICY)]))
-    res_200 = observe_https(request_200, ORIGIN, allow_console_waf_block=True)
+    res_200 = observe_hardened_https(request_200, ORIGIN)
     assert res_200['responses'][0] == {'path': '/console/', 'status': 200, 'hstsMaxAge': 31536000}
 
 
 def test_waf_block_mode_always_rejects_403_on_healthz_ready():
     request, _ = _route_transport((403, CONSOLE_WAF_HEADERS), api=(403, CONSOLE_WAF_HEADERS))
     with pytest.raises(HttpsObservationError):
-        observe_https(request, ORIGIN, allow_console_waf_block=True)
+        observe_hardened_https(request, ORIGIN)
 
 
 @pytest.mark.parametrize('headers', [
@@ -218,11 +218,11 @@ def test_waf_block_mode_always_rejects_403_on_healthz_ready():
 def test_waf_block_mode_rejects_console_403_without_complete_cloudfront_security_headers(headers):
     request, _ = _route_transport((403, headers))
     with pytest.raises(HttpsObservationError):
-        observe_https(request, ORIGIN, allow_console_waf_block=True)
+        observe_hardened_https(request, ORIGIN)
 
 
 @pytest.mark.parametrize('status', [302, 401, 404, 500, 503])
 def test_waf_block_mode_rejects_other_error_or_redirect_statuses_on_console(status):
     request, _ = _route_transport((status, CONSOLE_WAF_HEADERS))
     with pytest.raises(HttpsObservationError):
-        observe_https(request, ORIGIN, allow_console_waf_block=True)
+        observe_hardened_https(request, ORIGIN)
