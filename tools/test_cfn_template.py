@@ -188,7 +188,10 @@ def test_task_definition_fails_closed(mutation):
         task_definition(tpl, _base_stack())
 
 
-@pytest.mark.parametrize('location', ['env-direct', 'env-conditional', 'secrets-direct', 'secrets-conditional'])
+@pytest.mark.parametrize('location', [
+    'env-direct', 'env-conditional', 'env-param-ref', 'env-unresolved-ref',
+    'secrets-direct', 'secrets-conditional',
+])
 def test_verify_redis_off_catches_env_and_secret_variants(location):
     tpl = hardened_template()
     container = tpl['Resources']['ServerTask']['Properties']['ContainerDefinitions'][0]
@@ -198,12 +201,18 @@ def test_verify_redis_off_catches_env_and_secret_variants(location):
         container['Environment'].append(entry)
     elif location == 'env-conditional':
         container['Environment'].append(wrapped)
+    elif location == 'env-param-ref':
+        tpl['Parameters']['ConnectionSettingName'] = {'Type': 'String', 'Default': 'Redis__ConnectionString'}
+        container['Environment'].append({'Name': {'Ref': 'ConnectionSettingName'}, 'Value': 'x'})
+    elif location == 'env-unresolved-ref':
+        container['Environment'].append({'Name': {'Ref': 'UnknownParam'}, 'Value': 'x'})
     elif location == 'secrets-direct':
         container['Secrets'] = [{'Name': 'Redis__Password', 'ValueFrom': 'arn'}]
     else:
         container['Secrets'] = [{'Fn::If': ['ProtectionWatch', {'Name': 'REDIS_SECRET'}, {'Ref': 'AWS::NoValue'}]}]
-    with pytest.raises(ObservationError, match='Redis'):
-        verify_redis_off(_hardened_resources(), tpl)
+    pattern = 'Unresolved' if location == 'env-unresolved-ref' else 'Redis'
+    with pytest.raises(ObservationError, match=pattern):
+        verify_redis_off(_hardened_resources(), tpl, _base_stack())
 
 
 def _mutate_hardened_case(mutation: str, tpl: dict) -> tuple[dict, list[dict]]:
@@ -273,7 +282,8 @@ def _readiness_stub(state: str = 'OK', healthy: float = 1.0, unhealthy: float = 
 
 def test_ready_targets_requires_alarms_and_positive_alb_metrics():
     tpl = hardened_template()
-    tasks = [{'containers': [{'name': 'honua', 'networkInterfaces': [{'privateIpv4Address': '10.0.0.5'}]}]}]
+    tasks = [{'startedAt': '2026-11-29T05:55:00Z',
+              'containers': [{'name': 'honua', 'networkInterfaces': [{'privateIpv4Address': '10.0.0.5'}]}]}]
     tg_arn = 'arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/tg/1'
     alarms = {'OpsAlarmNoHealthyTargets': 'a-no', 'OpsAlarmUnhealthyTargets': 'a-un'}
     with pytest.raises(ObservationError, match='Missing required readiness alarm'):
@@ -291,6 +301,13 @@ def test_ready_targets_requires_alarms_and_positive_alb_metrics():
     with pytest.raises(ObservationError, match='do not match stack target group'):
         ready_targets(_readiness_stub(), tasks,
                       ReadinessContext(tpl, _base_stack(), 'arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/other/2', alarms))
+    fresh_tasks = [{'startedAt': '2026-11-29T06:01:00Z',
+                    'containers': [{'name': 'honua', 'networkInterfaces': [{'privateIpv4Address': '10.0.0.5'}]}]}]
+    with pytest.raises(ObservationError, match='predates the current running tasks'):
+        ready_targets(_readiness_stub(), fresh_tasks, ReadinessContext(tpl, _base_stack(), tg_arn, alarms))
+    no_start_tasks = [{'containers': [{'name': 'honua', 'networkInterfaces': [{'privateIpv4Address': '10.0.0.5'}]}]}]
+    with pytest.raises(ObservationError, match='start timestamp'):
+        ready_targets(_readiness_stub(), no_start_tasks, ReadinessContext(tpl, _base_stack(), tg_arn, alarms))
 
 
 def test_ready_targets_rejects_duplicate_and_invalid_task_ips():

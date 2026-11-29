@@ -226,7 +226,7 @@ def _verify_launch_stack_journey(stack_id: str, started: float, deps: Qualificat
     stack = one(response.get('Stacks'), 'Missing or ambiguous qualified stack')
     summaries = resource_summaries(deps.aws, stack_id)
     template = stack_template(deps.aws, stack_id)
-    verify_redis_off(summaries, template)
+    verify_redis_off(summaries, template, stack)
     verify_hardened_profile(stack, summaries, template)
     _probe_console_ready(extract_frontend_origin(stack), deps)
     elapsed_seconds = deps.clock() - started

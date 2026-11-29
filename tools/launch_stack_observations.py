@@ -266,13 +266,25 @@ def _metric_number(point, key):
     return float(value)
 
 
-def _metric_timestamp(point):
-    raw = point.get('Timestamp')
-    require(isinstance(raw, str) and bool(raw), 'Malformed readiness telemetry timestamp')
+def _parse_utc_timestamp(raw, reason):
+    require(isinstance(raw, str) and bool(raw), reason)
     try:
-        return datetime.fromisoformat(raw.replace('Z', '+00:00'))
+        stamp = datetime.fromisoformat(raw.replace('Z', '+00:00'))
     except ValueError:
-        raise ObservationError('Malformed readiness telemetry timestamp') from None
+        raise ObservationError(reason) from None
+    require(stamp.tzinfo is not None, reason)
+    return stamp
+
+
+def _latest_task_start(tasks):
+    return max(
+        _parse_utc_timestamp(task.get('startedAt'), 'Missing running task start timestamp')
+        for task in tasks
+    )
+
+
+def _metric_timestamp(point):
+    return _parse_utc_timestamp(point.get('Timestamp'), 'Malformed readiness telemetry timestamp')
 
 
 def _latest_metric_point(aws, metric_name, dim_args):
@@ -295,8 +307,10 @@ def _latest_metric_point(aws, metric_name, dim_args):
 
 
 def _check_readiness_metric(aws, metric_name, expected):
-    dim_args, task_count = expected
+    dim_args, task_count, min_timestamp = expected
     point = _latest_metric_point(aws, metric_name, dim_args)
+    require(_metric_timestamp(point) >= min_timestamp,
+            'Readiness telemetry predates the current running tasks')
     if metric_name == 'HealthyHostCount':
         require(_metric_number(point, 'Minimum') == task_count
                 and _metric_number(point, 'Maximum') == task_count,
@@ -309,6 +323,7 @@ def _verify_readiness_telemetry(aws, tasks, readiness):
     require(set(readiness.alarms) == set(READINESS_ALARM_METRICS)
             and all(isinstance(name, str) and name for name in readiness.alarms.values()),
             'Missing required readiness alarm bindings')
+    min_timestamp = _latest_task_start(tasks)
     alarm_names = tuple(readiness.alarms[logical] for logical in READINESS_ALARM_METRICS)
     response = aws('cloudwatch', 'describe-alarms', '--alarm-names', *alarm_names, '--alarm-types', 'MetricAlarm')
     alarms = response.get('MetricAlarms')
@@ -323,7 +338,7 @@ def _verify_readiness_telemetry(aws, tasks, readiness):
         require(alarm.get('StateValue') != 'ALARM', 'Readiness target alarm is in ALARM state')
         require(alarm.get('StateValue') in VALID_ALARM_STATES, 'Readiness target alarm state is invalid')
         dim_args = _alarm_dimensions(alarm, metric_name, target_group_dim)
-        _check_readiness_metric(aws, metric_name, (dim_args, float(len(tasks))))
+        _check_readiness_metric(aws, metric_name, (dim_args, float(len(tasks)), min_timestamp))
 
 
 def ready_targets(aws, tasks, readiness):

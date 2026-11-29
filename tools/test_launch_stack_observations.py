@@ -95,6 +95,7 @@ def responses():
         'describe-tasks': {'tasks': [{'taskArn': 'task-1', 'taskDefinitionArn': REVISION,
                                      'launchType': 'FARGATE', 'lastStatus': 'RUNNING',
                                      'desiredStatus': 'RUNNING', 'healthStatus': 'UNKNOWN',
+                                     'startedAt': '2026-11-29T05:55:00Z',
                                      'containers': [{'name': 'honua', 'lastStatus': 'RUNNING',
                                                      'networkInterfaces': [{'privateIpv4Address': '10.0.0.7'}],
                                                      'healthStatus': 'UNKNOWN', 'imageDigest': DIGEST}]}]},

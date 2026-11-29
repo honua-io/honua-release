@@ -21,7 +21,22 @@ def _raw_server_container(template: dict) -> dict:
     return server_container(props.get('ContainerDefinitions', []))
 
 
-def verify_redis_off(summaries: list[dict], template: dict) -> None:
+def _resolved_entry_names(container: dict) -> list[str]:
+    names: list[str] = []
+    for section in ('Environment', 'Secrets'):
+        entries = container.get(section)
+        if entries is None:
+            continue
+        require(isinstance(entries, list), f'Invalid ECS server container {section} definition')
+        for entry in entries:
+            name = entry.get('Name') if isinstance(entry, dict) else None
+            require(isinstance(name, str) and bool(name.strip()),
+                    'Unresolved ECS server container environment or secret name')
+            names.append(name)
+    return names
+
+
+def verify_redis_off(summaries: list[dict], template: dict, stack: dict | None = None) -> None:
     for item in summaries:
         kind = str(item.get('ResourceType', ''))
         logical = str(item.get('LogicalResourceId', ''))
@@ -29,8 +44,12 @@ def verify_redis_off(summaries: list[dict], template: dict) -> None:
                 'Redis resource detected in stack; Launch Stack must be Redis-off')
     one([r for r in summaries if r.get('LogicalResourceId') == 'ServerTask'],
         'Missing ServerTask stack resource')
-    container = _raw_server_container(template)
-    names = collect_nested_names(container.get('Environment')) + collect_nested_names(container.get('Secrets'))
+    raw_container = _raw_server_container(template)
+    resolved_props = _resolved_props(TemplateContext(template, stack), 'ServerTask', 'AWS::ECS::TaskDefinition')
+    resolved_container = server_container(resolved_props.get('ContainerDefinitions', []))
+    names = _resolved_entry_names(resolved_container)
+    names.extend(collect_nested_names(raw_container.get('Environment')))
+    names.extend(collect_nested_names(raw_container.get('Secrets')))
     require(all(REDIS_TOKEN not in name.lower() for name in names),
             'Redis configuration detected in ECS server task definition')
 
