@@ -11,7 +11,14 @@ services:
     mem_limit: 1024m
     environment:
       ASPNETCORE_ENVIRONMENT: Production
+      AllowedHosts: "localhost;127.0.0.1;server"
+      HostValidation__AllowedHosts: ""
+      HostValidation__AllowedHosts__0: "localhost"
+      HostValidation__AllowedHosts__1: "127.0.0.1"
+      HostValidation__AllowedHosts__2: "server"
       ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=honua;Username=honua;Password=${E2E_DB_PASSWORD:-sec-reg-ephemeral-db-password}"
+      Operations__SecretChannel__KeyRingSecret: "${E2E_KEYRING_SECRET:?set ephemeral keyring secret}"
+      Security__ConnectionAllowlist__AllowedHosts__0: "db"
       Security__ConnectionEncryption__MasterKey: "${E2E_MASTER_KEY:-sec-reg-ephemeral-master-key-0123456789abcdef}"
       RateLimiting__Enabled: "true"
       RateLimiting__GlobalRequestsPerMinute: "600"

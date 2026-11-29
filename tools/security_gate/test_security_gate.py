@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -25,21 +26,12 @@ TOOLS_DIR = REPO_ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from security_gate.checks_boundary import (  # noqa: E402
-    run_auth_checks,
-    run_outbound_url_checks,
-    run_parser_bound_checks,
-    run_resource_limit_checks,
-)
-from security_gate.client import (  # noqa: E402
-    HttpResult,
-    TargetConfig,
-    check_readiness,
-    find_error_leaks,
-)
+from security_gate.checks_boundary import run_auth_checks, run_outbound_url_checks, run_parser_bound_checks, run_resource_limit_checks  # noqa: E402
+from security_gate.client import HttpResult, TargetConfig, check_readiness, find_error_leaks  # noqa: E402
 import security_regression_gate as gate_cli  # noqa: E402
 
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "gate-security-regression.yml"
+COMPOSE_OVERLAY_PATH = REPO_ROOT / "e2e" / "harness" / "compose.security-regression.yml"
 SINK_MODULE_PATH = REPO_ROOT / "e2e" / "harness" / "outbound_sink.py"
 TLS_CERT_SCRIPT = REPO_ROOT / "e2e" / "harness" / "lib" / "tls-cert.sh"
 ADMIN_TEST_KEY = "unit-test-ephemeral-admin-key-987654"
@@ -256,12 +248,8 @@ def harness(tmp_path):
     for srv in (sink, http_srv, https_srv):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     target = TargetConfig(
-        base_url=f"http://127.0.0.1:{http_srv.server_address[1]}",
-        https_base_url=f"https://localhost:{https_srv.server_address[1]}",
-        cafile=str(tls_dir / "tls.crt"),
-        sink_url=sink_url,
-        admin_key=ADMIN_TEST_KEY,
-        secrets=(ADMIN_TEST_KEY,),
+        base_url=f"http://127.0.0.1:{http_srv.server_address[1]}", https_base_url=f"https://localhost:{https_srv.server_address[1]}",
+        cafile=str(tls_dir / "tls.crt"), sink_url=sink_url, admin_key=ADMIN_TEST_KEY, secrets=(ADMIN_TEST_KEY,),
     )
     try:
         yield target, faults
@@ -381,19 +369,32 @@ def test_readiness_check_detects_unhealthy_and_slow_server(harness):
     assert not check_readiness(target, max_ms=10.0).passed
 
 
-def test_workflow_contract_enforces_pins_seeding_https_digests_restarts_and_artifact():
+def test_workflow_contract_enforces_pins_seeding_https_digests_restarts_and_artifact(tmp_path):
     raw = WORKFLOW_PATH.read_text(encoding="utf-8")
     doc = yaml.safe_load(raw)
     triggers = doc.get(True) or doc.get("on")
     assert {"server_sha", "server_digest", "platform_lock_digest"} <= set(triggers["workflow_dispatch"]["inputs"])
     assert any(item.get("cron") == "0 9 * * 0" for item in triggers["schedule"])
-
     steps = doc["jobs"]["security-regression"]["steps"]
     uses_values = [step["uses"] for step in steps if "uses" in step]
     assert uses_values and all(SHA_PIN_RE.fullmatch(value) for value in uses_values)
-    for required in ("compose.security-regression.yml", "RepoDigests", "RestartCount", "seed/seed.sh", "--seed-manifest", "--max-page-size", "--https-base-url", "E2E_HTTPS"):
+    for required in ("compose.security-regression.yml", "RepoDigests", "RestartCount", "seed/seed.sh", "--seed-manifest", "--max-page-size", "--https-base-url", "E2E_HTTPS", "E2E_KEYRING_SECRET"):
         assert required in raw
+    boot_step = next(step for step in steps if step.get("name") == "Boot the exact candidate")
+    assert "E2E_KEYRING_SECRET" in boot_step["env"]
     stop_steps = [step for step in steps if "boot.sh down" in step.get("run", "")]
     assert stop_steps and stop_steps[0].get("if") == "always()"
     upload_steps = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
     assert upload_steps and upload_steps[0]["with"]["name"] == "security-regression-report"
+    env = yaml.safe_load(COMPOSE_OVERLAY_PATH.read_text(encoding="utf-8"))["services"]["server"]["environment"]
+    assert env["ASPNETCORE_ENVIRONMENT"] == "Production" and env["Operations__SecretChannel__KeyRingSecret"].startswith("${E2E_KEYRING_SECRET:?")
+    assert env["AllowedHosts"] == "localhost;127.0.0.1;server" and env["HostValidation__AllowedHosts"] == ""
+    assert [env[f"HostValidation__AllowedHosts__{i}"] for i in range(3)] == ["localhost", "127.0.0.1", "server"]
+    assert env["Security__ConnectionAllowlist__AllowedHosts__0"] == "db"
+    cred_step = next(step for step in steps if step.get("name") == "Generate ephemeral run credentials")
+    env_file = tmp_path / "github.env"
+    proc = subprocess.run(["bash", "-euo", "pipefail", "-c", cred_step["run"]], env={**os.environ, "GITHUB_ENV": str(env_file)}, check=True, capture_output=True, text=True)
+    generated = dict(line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines())
+    api_key, keyring = generated["E2E_API_KEY"], generated["E2E_KEYRING_SECRET"]
+    assert len(api_key) >= 16 and any(c.isupper() for c in api_key) and any(c.islower() for c in api_key) and any(c.isdigit() for c in api_key) and any(not c.isalnum() for c in api_key)
+    assert len(keyring) >= 43 and len(set(keyring)) >= 10 and all(f"::add-mask::{val}" in proc.stdout for val in generated.values())
