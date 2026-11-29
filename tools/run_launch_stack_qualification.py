@@ -28,7 +28,7 @@ from launch_stack_aws import (
     identity_provider_from_env, resolve_identity_provider, verify_hardened_profile, verify_redis_off,
 )
 from launch_stack_https import HttpsObservationError, observe_https
-from launch_stack_observations import ObservationError, one, require, resource_summaries
+from launch_stack_observations import ObservationError, one, require, resource_summaries, stack_template
 from native_ecs_attempt import OwnedAttempt, StackAttempt, describe_with_retry, open_attempt
 from native_ecs_lifecycle import cleanup_stack, qualify_installation
 
@@ -225,8 +225,9 @@ def _verify_launch_stack_journey(stack_id: str, started: float, deps: Qualificat
     response = describe_with_retry(deps.aws, stack_id)
     stack = one(response.get('Stacks'), 'Missing or ambiguous qualified stack')
     summaries = resource_summaries(deps.aws, stack_id)
-    verify_redis_off(deps.aws, summaries)
-    verify_hardened_profile(deps.aws, stack, summaries)
+    template = stack_template(deps.aws, stack_id)
+    verify_redis_off(summaries, template, stack)
+    verify_hardened_profile(stack, summaries, template)
     _probe_console_ready(extract_frontend_origin(stack), deps)
     elapsed_seconds = deps.clock() - started
     require(elapsed_seconds >= 0, 'Clock moved backwards during Launch Stack installation')

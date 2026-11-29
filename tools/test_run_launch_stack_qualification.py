@@ -29,6 +29,8 @@ TEMPLATE_URL = 'https://templates.example.test/deploy.yaml'
 CFN_ROLE_ARN = 'arn:aws:iam::000000000000:role/honua-gate-cfn'
 FRONTEND_ORIGIN = 'https://d111111abcdef8.cloudfront.net'
 REVISION = 'arn:aws:ecs:us-east-1:000000000000:task-definition/server:3'
+NO_HEALTHY_ALARM = f'{STACK}-ops-NoHealthyTargets'
+UNHEALTHY_ALARM = f'{STACK}-ops-UnhealthyTargets'
 
 
 def _hardened_resources() -> list[dict]:
@@ -41,7 +43,10 @@ def _hardened_resources() -> list[dict]:
         ('Distribution', 'AWS::CloudFront::Distribution', 'dist-1'),
         ('Database', 'AWS::RDS::DBInstance', 'db-honua-1'),
         ('Alb', 'AWS::ElasticLoadBalancingV2::LoadBalancer', 'alb-arn-1'),
+        ('InstallProtection', 'Custom::InstallProtection', 'install-protection-1'),
         ('LogsEndpoint', 'AWS::EC2::VPCEndpoint', 'vpce-1'),
+        ('OpsAlarmNoHealthyTargets', 'AWS::CloudWatch::Alarm', NO_HEALTHY_ALARM),
+        ('OpsAlarmUnhealthyTargets', 'AWS::CloudWatch::Alarm', UNHEALTHY_ALARM),
     )
     return [{'LogicalResourceId': logical, 'ResourceType': kind,
              'PhysicalResourceId': physical, 'ResourceStatus': 'CREATE_COMPLETE'}
@@ -52,14 +57,18 @@ class FakeQualificationAws(FakeAws):
     """In-memory AWS control-plane fixture covering create, observe, unprotect, and delete."""
 
     def __init__(self) -> None:
+        from test_cfn_template import hardened_template
         super().__init__()
         stack = self.data['describe-stacks']['Stacks'][0]
         stack['StackName'] = STACK
         stack['StackId'] = STACK_ID
         stack['Parameters'] = [
             {'ParameterKey': 'Protection', 'ParameterValue': 'Contain'},
+            {'ParameterKey': 'DatabaseDeletionProtection', 'ParameterValue': 'true'},
             {'ParameterKey': 'WatchdogMode', 'ParameterValue': 'NotifyOnly'},
+            {'ParameterKey': 'CpuArchitecture', 'ParameterValue': 'ARM64'},
             {'ParameterKey': 'ServerImageUri', 'ParameterValue': IMAGE_REF},
+            {'ParameterKey': 'WebAclArn', 'ParameterValue': ''},
         ]
         stack['Outputs'] = [
             {'OutputKey': 'ProtectionStage', 'OutputValue': 'Contain'},
@@ -67,14 +76,22 @@ class FakeQualificationAws(FakeAws):
             {'OutputKey': 'ConsoleUrl', 'OutputValue': f'{FRONTEND_ORIGIN}/console/'},
         ]
         self.data['list-stack-resources'] = {'StackResourceSummaries': _hardened_resources()}
-        td = self.data['describe-task-definition']['taskDefinition']
-        td['containerDefinitions'][0]['image'] = IMAGE_REF
-        td['containerDefinitions'][0]['environment'] = [{'name': 'ASPNETCORE_ENVIRONMENT', 'value': 'Production'}]
+        self.data['get-template'] = {'TemplateBody': hardened_template()}
+        self.data['describe-alarms'] = {'MetricAlarms': [
+            {
+                'AlarmName': NO_HEALTHY_ALARM, 'StateValue': 'OK',
+                'Namespace': 'AWS/ApplicationELB', 'MetricName': 'HealthyHostCount',
+                'Dimensions': [{'Name': 'LoadBalancer', 'Value': 'app/alb/1'}, {'Name': 'TargetGroup', 'Value': 'targets'}],
+            },
+            {
+                'AlarmName': UNHEALTHY_ALARM, 'StateValue': 'OK',
+                'Namespace': 'AWS/ApplicationELB', 'MetricName': 'UnHealthyHostCount',
+                'Dimensions': [{'Name': 'LoadBalancer', 'Value': 'app/alb/1'}, {'Name': 'TargetGroup', 'Value': 'targets'}],
+            },
+        ]}
         self.data['describe-tasks']['tasks'][0]['containers'][0]['imageDigest'] = ARM64_DIGEST
         self.db_protected = True
         self.alb_protected = True
-        self.alb_scheme = 'internal'
-        self.web_acl_id = 'web-acl-1'
         self.retained = False
         self.delete_count = 0
         self.create_count = 0
@@ -130,26 +147,17 @@ class FakeQualificationAws(FakeAws):
             return self._delete_stack()
         return None
 
-    def _handle_hardened_read(self, operation: str) -> dict | None:
-        readers = {
-            'describe-db-instances': lambda: {'DBInstances': [{'DeletionProtection': self.db_protected}]},
-            'describe-load-balancers': lambda: {'LoadBalancers': [{'Scheme': self.alb_scheme}]},
-            'describe-load-balancer-attributes': lambda: {'Attributes': [
-                {'Key': 'deletion_protection.enabled', 'Value': 'true' if self.alb_protected else 'false'}]},
-            'get-distribution': lambda: {'Distribution': {
-                'DistributionConfig': {'Enabled': True, 'WebACLId': self.web_acl_id}}},
-        }
-        return readers[operation]() if operation in readers else None
-
     def __call__(self, *command: str) -> dict:
         service, operation, *args = command
         self.calls.append((service, operation, tuple(args)))
+        assert service not in ('elbv2', 'rds', 'cloudfront')
+        assert (service, operation) != ('ecs', 'describe-task-definition')
         result = self._handle_mutation(operation, tuple(args))
         if result is not None:
             return result
-        result = self._handle_hardened_read(operation)
-        if result is not None:
-            return result
+        if operation == 'get-metric-statistics':
+            metric = args[args.index('--metric-name') + 1]
+            return copy.deepcopy(self.data[operation][metric])
         return copy.deepcopy(self.data[operation])
 
 
@@ -239,7 +247,7 @@ def test_teardown_runs_when_running_task_digest_mismatches_candidate(tmp_path):
     assert not (config.output_dir / 'launch-stack-proof.json').exists()
 
 
-@pytest.mark.parametrize('mode', ['elasticache', 'task-env'])
+@pytest.mark.parametrize('mode', ['elasticache', 'task-env', 'task-env-conditional'])
 def test_redis_detected_fails_closed_and_tears_down_stack(tmp_path, mode):
     aws = FakeQualificationAws()
     if mode == 'elasticache':
@@ -248,8 +256,11 @@ def test_redis_detected_fails_closed_and_tears_down_stack(tmp_path, mode):
             'PhysicalResourceId': 'cache-1', 'ResourceStatus': 'CREATE_COMPLETE',
         })
     else:
-        env = aws.data['describe-task-definition']['taskDefinition']['containerDefinitions'][0]['environment']
-        env.append({'name': 'ConnectionStrings__Redis', 'value': 'redis://internal:6379'})
+        env = aws.data['get-template']['TemplateBody']['Resources']['ServerTask']['Properties'][
+            'ContainerDefinitions'][0]['Environment']
+        entry = {'Name': 'ConnectionStrings__Redis', 'Value': 'redis://internal:6379'}
+        env.append({'Fn::If': ['ProtectionWatch', entry, {'Ref': 'AWS::NoValue'}]}
+                   if mode == 'task-env-conditional' else entry)
     config = _config(tmp_path)
 
     with pytest.raises(ObservationError, match='Redis'):
@@ -324,22 +335,23 @@ def test_inspect_ghcr_image_validates_both_amd64_and_arm64_variants(tmp_path):
 
 
 def _break_hardened_control(aws: FakeQualificationAws, control: str) -> None:
-    def drop_vpce() -> None:
-        items = aws.data['list-stack-resources']['StackResourceSummaries']
+    tpl_res = aws.data['get-template']['TemplateBody']['Resources']
+    items = aws.data['list-stack-resources']['StackResourceSummaries']
+    if control == 'db-unprotected':
+        tpl_res['InstallProtection']['Properties']['ProtectDatabase'] = 'false'
+    elif control == 'alb-unprotected':
+        tpl_res['InstallProtection']['Properties']['ProtectLoadBalancer'] = 'false'
+    elif control == 'alb-public':
+        tpl_res['Alb']['Properties']['Scheme'] = 'internet-facing'
+    elif control == 'no-waf-on-cf':
+        tpl_res['Distribution']['Properties']['DistributionConfig']['WebACLId'] = {'Ref': 'AWS::NoValue'}
+    elif control == 'no-vpce':
         aws.data['list-stack-resources']['StackResourceSummaries'] = [
             r for r in items if r['ResourceType'] != 'AWS::EC2::VPCEndpoint'
         ]
 
-    breakers = {
-        'db-unprotected': lambda: setattr(aws, 'db_protected', False),
-        'alb-public': lambda: setattr(aws, 'alb_scheme', 'internet-facing'),
-        'no-waf-on-cf': lambda: setattr(aws, 'web_acl_id', ''),
-        'no-vpce': drop_vpce,
-    }
-    breakers[control]()
 
-
-@pytest.mark.parametrize('control', ['db-unprotected', 'alb-public', 'no-waf-on-cf', 'no-vpce'])
+@pytest.mark.parametrize('control', ['db-unprotected', 'alb-unprotected', 'alb-public', 'no-waf-on-cf', 'no-vpce'])
 def test_missing_hardened_control_fails_closed_and_tears_down(tmp_path, control):
     aws = FakeQualificationAws()
     _break_hardened_control(aws, control)

@@ -1,8 +1,7 @@
 """Lifecycle core for a disposable native ECS qualification stack."""
 from datetime import datetime, timezone
 
-import yaml
-
+from cfn_template import TemplateError, parse_template_body
 from image_platforms import DIGEST_RE, image_platform_digests
 from launch_stack_observations import ObservationError, observe_stack, one, require, resource_summaries
 
@@ -11,47 +10,19 @@ from native_ecs_attempt import AmbiguousStackCreate, describe_with_retry, open_a
 RETAINED_DELETION_POLICIES = frozenset({'Retain', 'RetainExceptOnCreate'})
 
 
-class _CfnTemplateLoader(yaml.SafeLoader):
-    pass
-
-
-def _construct_cfn_tag(loader, tag_suffix, node):
-    if isinstance(node, yaml.ScalarNode):
-        return {tag_suffix: loader.construct_scalar(node)}
-    if isinstance(node, yaml.SequenceNode):
-        return {tag_suffix: loader.construct_sequence(node)}
-    if isinstance(node, yaml.MappingNode):
-        return {tag_suffix: loader.construct_mapping(node)}
-    return None
-
-
-_CfnTemplateLoader.add_multi_constructor('!', _construct_cfn_tag)
-
-
 def resource_identities(resources):
     return {(resource['LogicalResourceId'], resource.get('PhysicalResourceId')) for resource in resources}
-
-
-def _parse_template_body(body):
-    if isinstance(body, dict):
-        return body
-    require(isinstance(body, str) and bool(body.strip()),
-            'Stack resource deletion was not confirmed: missing stack template')
-    try:
-        return yaml.load(body, Loader=_CfnTemplateLoader)
-    except yaml.YAMLError:
-        raise ObservationError('Stack resource deletion was not confirmed: invalid stack template') from None
 
 
 def _template_retained_ids(aws, stack_id):
     response = aws('cloudformation', 'get-template', '--stack-name', stack_id)
     body = response.get('TemplateBody') if isinstance(response, dict) else None
-    document = _parse_template_body(body)
-    require(isinstance(document, dict), 'Stack resource deletion was not confirmed: invalid stack template')
-    resources = document.get('Resources')
-    require(isinstance(resources, dict), 'Stack resource deletion was not confirmed: missing template Resources')
+    try:
+        document = parse_template_body(body, 'Stack resource deletion was not confirmed: invalid stack template')
+    except TemplateError as error:
+        raise ObservationError(str(error)) from None
     return {
-        logical_id for logical_id, definition in resources.items()
+        logical_id for logical_id, definition in document['Resources'].items()
         if isinstance(logical_id, str)
         and isinstance(definition, dict)
         and definition.get('DeletionPolicy') in RETAINED_DELETION_POLICIES

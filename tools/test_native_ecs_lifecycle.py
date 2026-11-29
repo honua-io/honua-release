@@ -10,6 +10,7 @@ from native_ecs_lifecycle import qualify_installation
 from test_launch_stack_observations import DIGEST, IMAGE, STACK, FakeAws
 
 STACK_ID = f'arn:aws:cloudformation:us-east-1:000000000000:stack/{STACK}/00000000-0000-0000-0000-000000000001'
+_UNSET = object()
 CANDIDATE = {
     'serverImage': IMAGE,
     'imageDigest': IMAGE.split('@')[1],
@@ -32,6 +33,7 @@ class LifecycleAws(FakeAws):
         self.creates = 0
         self.paginate_inventory = False
         self.inventory_continuations = 0
+        self.cleanup_template = _UNSET
 
     def scope(self):
         return '000000000000', 'us-east-1'
@@ -48,6 +50,15 @@ class LifecycleAws(FakeAws):
         if self.retained or logical_id in self.skipped_resources:
             return 'DELETE_SKIPPED'
         return 'DELETE_COMPLETE'
+
+    def _delete_stack(self):
+        self.delete_count += 1
+        self.stack['StackStatus'] = 'DELETE_COMPLETE'
+        for resource in self.data['list-stack-resources']['StackResourceSummaries']:
+            resource['ResourceStatus'] = self._delete_status(resource['LogicalResourceId'])
+        if self.drop_deleted_resource:
+            self.data['list-stack-resources']['StackResourceSummaries'].pop()
+        return {}
 
     def __call__(self, service, operation, *args):
         if operation == 'list-stack-resources' and self.paginate_inventory:
@@ -68,13 +79,10 @@ class LifecycleAws(FakeAws):
             return {}
         if operation == 'delete-stack':
             self.calls.append((service, operation, args))
-            self.delete_count += 1
-            self.stack['StackStatus'] = 'DELETE_COMPLETE'
-            for resource in self.data['list-stack-resources']['StackResourceSummaries']:
-                resource['ResourceStatus'] = self._delete_status(resource['LogicalResourceId'])
-            if self.drop_deleted_resource:
-                self.data['list-stack-resources']['StackResourceSummaries'].pop()
-            return {}
+            return self._delete_stack()
+        if operation == 'get-template' and self.delete_count > 0 and self.cleanup_template is not _UNSET:
+            self.calls.append((service, operation, args))
+            return {'TemplateBody': copy.deepcopy(self.cleanup_template)}
         return super().__call__(service, operation, *args)
 
 
@@ -324,7 +332,7 @@ def _aws_with_extra_resources(template_body):
         {'LogicalResourceId': logical, 'ResourceType': kind, 'PhysicalResourceId': physical}
         for logical, kind, physical in EXTRA_RESOURCES
     ])
-    aws.data['get-template'] = {'TemplateBody': template_body}
+    aws.cleanup_template = template_body
     return aws
 
 
@@ -392,7 +400,7 @@ def test_retained_resource_with_delete_failed_status_fails_cleanup(attempt):
 ])
 def test_invalid_template_fails_cleanup_when_delete_skipped(attempt, bad_template):
     aws = LifecycleAws()
-    aws.data['get-template'] = {'TemplateBody': bad_template}
+    aws.cleanup_template = bad_template
     aws.skipped_resources = {'Service'}
     with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
         qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)

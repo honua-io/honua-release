@@ -113,10 +113,18 @@ class FakeRunsItselfAws:
         if operation == 'describe-stacks':
             if stack == self.fail_describe_stack:
                 raise AwsCommandError('aws cloudformation describe-stacks failed (AccessDenied)', 'AccessDenied')
-            return {'Stacks': [{'Parameters': [
+            return {'Stacks': [{'StackName': stack, 'Parameters': [
                 {'ParameterKey': 'WatchdogMode', 'ParameterValue': self.watchdog_mode[stack]},
                 {'ParameterKey': 'QualificationFault', 'ParameterValue': self.fault[stack]},
+                {'ParameterKey': 'CpuArchitecture', 'ParameterValue': 'ARM64'},
+                {'ParameterKey': 'ServerImageUri', 'ParameterValue': self.declared_image[stack]},
             ]}]}
+        if operation == 'get-template':
+            return {'TemplateBody': {'Resources': {'ServerTask': {'Type': 'AWS::ECS::TaskDefinition', 'Properties': {
+                'RequiresCompatibilities': ['FARGATE'], 'NetworkMode': 'awsvpc',
+                'RuntimePlatform': {'CpuArchitecture': {'Ref': 'CpuArchitecture'}, 'OperatingSystemFamily': 'LINUX'},
+                'ContainerDefinitions': [{'Name': 'honua', 'Essential': True, 'Image': {'Ref': 'ServerImageUri'}}],
+            }}}}}
         if operation == 'create-change-set':
             self._apply_change_set_params(stack, args[args.index('--parameters') + 1])
         return {}
@@ -131,18 +139,10 @@ class FakeRunsItselfAws:
                 'loadBalancers': [{'targetGroupArn': f'targets-{stack}', 'containerName': 'honua', 'containerPort': 8080}],
                 'deployments': [{'status': 'PRIMARY', 'rolloutState': 'COMPLETED', 'taskDefinition': td}],
             }]}
-        if operation == 'describe-task-definition':
-            td = args[args.index('--task-definition') + 1]
-            stack = td.removeprefix(f'{TASK_DEF_ARN}-')
-            return {'taskDefinition': {
-                'taskDefinitionArn': td, 'status': 'ACTIVE', 'requiresCompatibilities': ['FARGATE'],
-                'networkMode': 'awsvpc',
-                'runtimePlatform': {'cpuArchitecture': 'ARM64', 'operatingSystemFamily': 'LINUX'},
-                'containerDefinitions': [{'name': 'honua', 'essential': True, 'image': self.declared_image[stack]}],
-            }}
         if operation == 'list-tasks':
             stack = args[args.index('--cluster') + 1].removeprefix('cluster-')
             return {'taskArns': [f'task-{stack}-1']}
+        assert operation != 'describe-task-definition'
         stack = args[args.index('--cluster') + 1].removeprefix('cluster-')
         return {'tasks': [{
             'taskArn': f'task-{stack}-1', 'taskDefinitionArn': f'{TASK_DEF_ARN}-{stack}',
