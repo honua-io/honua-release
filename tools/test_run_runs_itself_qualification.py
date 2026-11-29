@@ -384,14 +384,30 @@ def test_workflow_contract_and_preflight_fail_closed(tmp_path):
     assert job['if'] == "github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'"
     assert job['environment'] == 'gate'
     preflight = next(s for s in job['steps'] if s.get('id') == 'preflight')
+    assert preflight['env']['HONUA_GATE_RUNS_ITSELF_ROLE_ARN'] == '${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}'
+    out_file = tmp_path / 'gh_output'
     base_env = {
-        'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(tmp_path / 'gh_output'),
-        'HONUA_GATE_RELEASE_ROLE_ARN': '', 'HONUA_GATE_LANE_ROLE_ARN': '',
+        'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(out_file),
+        'HONUA_GATE_RUNS_ITSELF_ROLE_ARN': '', 'HONUA_GATE_RELEASE_ROLE_ARN': '', 'HONUA_GATE_LANE_ROLE_ARN': '',
         'STACK_NAME': '', 'BUDGET_STACK_NAME': '', 'MARKETPLACE_REF': 'trunk',
         'SERVER_SHA': SHA, 'SERVER_DIGEST': DIGEST, 'LOCK_DIGEST': LOCK,
     }
     res = subprocess.run(['bash', '-c', preflight['run']], env=base_env, capture_output=True, text=True, check=False)
-    assert res.returncode == 1 and 'HONUA_GATE_RELEASE_ROLE_ARN' in res.stdout and 'STACK_NAME' in res.stdout
+    required = ('HONUA_GATE_RUNS_ITSELF_ROLE_ARN', 'HONUA_GATE_RELEASE_ROLE_ARN', 'HONUA_GATE_LANE_ROLE_ARN', 'STACK_NAME')
+    assert res.returncode == 1 and all(name in res.stdout for name in required)
+    direct = {**base_env, 'HONUA_GATE_RUNS_ITSELF_ROLE_ARN': 'arn:aws:iam::000000000000:role/Direct', 'STACK_NAME': STACK}
+    res_direct = subprocess.run(['bash', '-c', preflight['run']], env=direct, capture_output=True, text=True, check=False)
+    assert res_direct.returncode == 0 and 'use_direct_role=true' in out_file.read_text(encoding='utf-8').splitlines()
+    out_file.unlink()
+    legacy = {**base_env, 'HONUA_GATE_RELEASE_ROLE_ARN': 'arn:aws:iam::000000000000:role/Rel',
+              'HONUA_GATE_LANE_ROLE_ARN': 'arn:aws:iam::000000000000:role/Lane', 'STACK_NAME': STACK}
+    res_legacy = subprocess.run(['bash', '-c', preflight['run']], env=legacy, capture_output=True, text=True, check=False)
+    assert res_legacy.returncode == 0 and 'use_direct_role=false' in out_file.read_text(encoding='utf-8').splitlines()
+    auth = [s for s in job['steps'] if str(s.get('uses', '')).startswith('aws-actions/configure-aws-credentials@')]
+    assert len(auth) == 3 and auth[0]['if'] == "steps.preflight.outputs.use_direct_role == 'true'"
+    assert auth[0]['with']['role-to-assume'] == '${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}'
+    assert auth[0]['with']['role-duration-seconds'] == 14400
+    assert all(s['if'] == "steps.preflight.outputs.use_direct_role != 'true'" for s in auth[1:])
     assert 'always()' in str(next(s for s in job['steps'] if '--cleanup-only' in str(s.get('run', ''))).get('if', ''))
     assert next(s for s in job['steps'] if 'emit_live_promise_receipts.py runs-itself' in str(s.get('run', '')))
     upload = next(s for s in job['steps'] if str(s.get('uses', '')).startswith('actions/upload-artifact@'))

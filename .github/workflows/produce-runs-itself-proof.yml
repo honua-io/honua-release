@@ -61,6 +61,7 @@ jobs:
       - name: Validate gate environment variables and dispatch inputs
         id: preflight
         env:
+          HONUA_GATE_RUNS_ITSELF_ROLE_ARN: ${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}
           HONUA_GATE_RELEASE_ROLE_ARN: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
           HONUA_GATE_LANE_ROLE_ARN: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
           STACK_NAME: ${{ inputs.stack_name || vars.HONUA_GATE_RUNS_ITSELF_STACK }}
@@ -72,11 +73,23 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for name in HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN STACK_NAME; do
-            if [[ -z "${!name:-}" ]]; then
-              missing+=("$name")
+          use_direct_role=false
+          if [[ -n "${HONUA_GATE_RUNS_ITSELF_ROLE_ARN:-}" ]]; then
+            use_direct_role=true
+          else
+            missing_legacy=()
+            for name in HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN; do
+              if [[ -z "${!name:-}" ]]; then
+                missing_legacy+=("$name")
+              fi
+            done
+            if (( ${#missing_legacy[@]} > 0 )); then
+              missing+=(HONUA_GATE_RUNS_ITSELF_ROLE_ARN "${missing_legacy[@]}")
             fi
-          done
+          fi
+          if [[ -z "${STACK_NAME:-}" ]]; then
+            missing+=(STACK_NAME)
+          fi
           if (( ${#missing[@]} > 0 )); then
             echo "::error::Missing required gate environment configuration: ${missing[*]}"
             exit 1
@@ -96,6 +109,7 @@ jobs:
             echo "::error::marketplace_ref must be a safe Git ref"
             exit 1
           fi
+          echo "use_direct_role=$use_direct_role" >> "$GITHUB_OUTPUT"
           echo "stack_name=$STACK_NAME" >> "$GITHUB_OUTPUT"
           echo "budget_stack_name=$BUDGET_STACK_NAME" >> "$GITHUB_OUTPUT"
 
@@ -108,7 +122,18 @@ jobs:
           token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
           persist-credentials: false
 
+      - name: Assume Runs-Itself direct OIDC role
+        if: steps.preflight.outputs.use_direct_role == 'true'
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}
+          role-duration-seconds: 14400
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-runs-itself-${{ github.run_id }}
+
       - name: Assume release gate OIDC role
+        if: steps.preflight.outputs.use_direct_role != 'true'
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
@@ -117,6 +142,7 @@ jobs:
           role-session-name: honua-gate-release-${{ github.run_id }}
 
       - name: Assume Runs-Itself qualification lane role
+        if: steps.preflight.outputs.use_direct_role != 'true'
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
