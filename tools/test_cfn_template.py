@@ -17,6 +17,25 @@ from test_run_launch_stack_qualification import (
 )
 
 
+def _bot_control_rule() -> dict:
+    return {
+        'Fn::If': [
+            'ProtectionEnforcing',
+            {
+                'Name': 'BotControl',
+                'OverrideAction': {'None': {}},
+                'Statement': {
+                    'ManagedRuleGroupStatement': {
+                        'VendorName': 'AWS',
+                        'Name': 'AWSManagedRulesBotControlRuleSet',
+                    },
+                },
+            },
+            {'Ref': 'AWS::NoValue'},
+        ],
+    }
+
+
 def hardened_template() -> dict:
     tpl = base_template()
     tpl['Parameters'].update({
@@ -58,7 +77,7 @@ def hardened_template() -> dict:
                 'ProtectLoadBalancer': {'Fn::If': ['ProtectionEnforcing', 'true', 'false']},
             },
         },
-        'WebAcl': {'Type': 'AWS::WAFv2::WebACL', 'Properties': {}},
+        'WebAcl': {'Type': 'AWS::WAFv2::WebACL', 'Properties': {'Rules': [_bot_control_rule()]}},
         'Distribution': {
             'Type': 'AWS::CloudFront::Distribution',
             'Properties': {'DistributionConfig': {
@@ -126,6 +145,8 @@ def _base_stack(**param_overrides: str) -> dict:
         'Outputs': [
             {'OutputKey': 'ProtectionStage', 'OutputValue': 'Contain'},
             {'OutputKey': 'HonuaUrl', 'OutputValue': FRONTEND_ORIGIN},
+            {'OutputKey': 'ConsoleUrl', 'OutputValue': f'{FRONTEND_ORIGIN}/console/'},
+            {'OutputKey': 'ConsoleObjectPrefix', 'OutputValue': 'console/2026.1-rc.2/console/'},
         ],
     }
 
@@ -215,9 +236,17 @@ def test_verify_redis_off_catches_env_and_secret_variants(location):
         verify_redis_off(_hardened_resources(), tpl, _base_stack())
 
 
+def _set_output(stack: dict, key: str, value: str | None) -> None:
+    filtered = [o for o in stack['Outputs'] if o['OutputKey'] != key]
+    if value is not None:
+        filtered.append({'OutputKey': key, 'OutputValue': value})
+    stack['Outputs'] = filtered
+
+
 def _mutate_hardened_case(mutation: str, tpl: dict) -> tuple[dict, list[dict]]:
     stack, summaries = _base_stack(), _hardened_resources()
     res = tpl['Resources']
+    bot_rule = res['WebAcl']['Properties']['Rules'][0]['Fn::If'][1]
     mutators = {
         'db-public': lambda: res['Database']['Properties'].__setitem__('PubliclyAccessible', True),
         'db-unencrypted': lambda: res['Database']['Properties'].__setitem__('StorageEncrypted', False),
@@ -228,6 +257,12 @@ def _mutate_hardened_case(mutation: str, tpl: dict) -> tuple[dict, list[dict]]:
         'protect-alb-false': lambda: res['InstallProtection']['Properties'].__setitem__('ProtectLoadBalancer', 'false'),
         'dist-disabled': lambda: res['Distribution']['Properties']['DistributionConfig'].__setitem__('Enabled', False),
         'no-waf-west-region': lambda: stack.__setitem__('StackId', STACK_ID.replace(':us-east-1:', ':us-west-2:')),
+        'missing-bot-control': lambda: res['WebAcl']['Properties'].__setitem__('Rules', []),
+        'count-only-bot-control': lambda: bot_rule.__setitem__('OverrideAction', {'Count': {}}),
+        'missing-console-url': lambda: _set_output(stack, 'ConsoleUrl', None),
+        'http-console-url': lambda: _set_output(stack, 'ConsoleUrl', 'http://x/console/'),
+        'missing-console-prefix': lambda: _set_output(stack, 'ConsoleObjectPrefix', None),
+        'empty-console-prefix': lambda: _set_output(stack, 'ConsoleObjectPrefix', '   '),
     }
     if mutation in mutators:
         mutators[mutation]()
@@ -238,6 +273,13 @@ def _mutate_hardened_case(mutation: str, tpl: dict) -> tuple[dict, list[dict]]:
         stack['Parameters'] = [p for p in stack['Parameters'] if p['ParameterKey'] != 'DatabaseDeletionProtection']
         tpl['Parameters']['DatabaseDeletionProtection']['Default'] = 'false'
         return stack, summaries
+    if mutation == 'missing-console-bundle':
+        return stack, [s for s in summaries if s['ResourceType'] != 'Custom::VerifiedConsoleBundle']
+    if mutation == 'incomplete-console-bundle':
+        return stack, [
+            {**s, 'ResourceStatus': 'CREATE_IN_PROGRESS'} if s['LogicalResourceId'] == 'ConsoleBundle' else s
+            for s in summaries
+        ]
     return stack, [s for s in summaries if s['ResourceType'] != 'Custom::InstallProtection']
 
 
@@ -245,6 +287,9 @@ def _mutate_hardened_case(mutation: str, tpl: dict) -> tuple[dict, list[dict]]:
     'db-public', 'db-unencrypted', 'db-param-false', 'db-default-false',
     'alb-public', 'missing-install-protection', 'wrong-db-ref', 'wrong-alb-ref',
     'protect-db-false', 'protect-alb-false', 'dist-disabled', 'no-waf-west-region',
+    'missing-bot-control', 'count-only-bot-control', 'missing-console-url',
+    'http-console-url', 'missing-console-prefix', 'empty-console-prefix',
+    'missing-console-bundle', 'incomplete-console-bundle',
 ])
 def test_verify_hardened_profile_fails_closed(mutation):
     tpl = hardened_template()

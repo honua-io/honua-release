@@ -11,7 +11,7 @@ import pytest
 
 import emit_live_promise_receipts as emitter
 from launch_stack_aws import IdentityProviderConfig, disable_deletion_protection
-from launch_stack_https import HttpsObservationError
+from launch_stack_https import HttpsObservationError, observe_hardened_https
 from launch_stack_observations import ObservationError
 import run_launch_stack_qualification as driver
 from test_launch_stack_observations import FakeAws
@@ -44,6 +44,7 @@ def _hardened_resources() -> list[dict]:
         ('Database', 'AWS::RDS::DBInstance', 'db-honua-1'),
         ('Alb', 'AWS::ElasticLoadBalancingV2::LoadBalancer', 'alb-arn-1'),
         ('InstallProtection', 'Custom::InstallProtection', 'install-protection-1'),
+        ('ConsoleBundle', 'Custom::VerifiedConsoleBundle', 'console-bundle-1'),
         ('LogsEndpoint', 'AWS::EC2::VPCEndpoint', 'vpce-1'),
         ('OpsAlarmNoHealthyTargets', 'AWS::CloudWatch::Alarm', NO_HEALTHY_ALARM),
         ('OpsAlarmUnhealthyTargets', 'AWS::CloudWatch::Alarm', UNHEALTHY_ALARM),
@@ -74,6 +75,7 @@ class FakeQualificationAws(FakeAws):
             {'OutputKey': 'ProtectionStage', 'OutputValue': 'Contain'},
             {'OutputKey': 'HonuaUrl', 'OutputValue': FRONTEND_ORIGIN},
             {'OutputKey': 'ConsoleUrl', 'OutputValue': f'{FRONTEND_ORIGIN}/console/'},
+            {'OutputKey': 'ConsoleObjectPrefix', 'OutputValue': 'console/2026.1-rc.2/console/'},
         ]
         self.data['list-stack-resources'] = {'StackResourceSummaries': _hardened_resources()}
         self.data['get-template'] = {'TemplateBody': hardened_template()}
@@ -337,21 +339,32 @@ def test_inspect_ghcr_image_validates_both_amd64_and_arm64_variants(tmp_path):
 def _break_hardened_control(aws: FakeQualificationAws, control: str) -> None:
     tpl_res = aws.data['get-template']['TemplateBody']['Resources']
     items = aws.data['list-stack-resources']['StackResourceSummaries']
-    if control == 'db-unprotected':
-        tpl_res['InstallProtection']['Properties']['ProtectDatabase'] = 'false'
-    elif control == 'alb-unprotected':
-        tpl_res['InstallProtection']['Properties']['ProtectLoadBalancer'] = 'false'
-    elif control == 'alb-public':
-        tpl_res['Alb']['Properties']['Scheme'] = 'internet-facing'
-    elif control == 'no-waf-on-cf':
-        tpl_res['Distribution']['Properties']['DistributionConfig']['WebACLId'] = {'Ref': 'AWS::NoValue'}
-    elif control == 'no-vpce':
-        aws.data['list-stack-resources']['StackResourceSummaries'] = [
-            r for r in items if r['ResourceType'] != 'AWS::EC2::VPCEndpoint'
-        ]
+    stack = aws.data['describe-stacks']['Stacks'][0]
+    breakers = {
+        'db-unprotected': lambda: tpl_res['InstallProtection']['Properties'].__setitem__('ProtectDatabase', 'false'),
+        'alb-unprotected': lambda: tpl_res['InstallProtection']['Properties'].__setitem__('ProtectLoadBalancer', 'false'),
+        'alb-public': lambda: tpl_res['Alb']['Properties'].__setitem__('Scheme', 'internet-facing'),
+        'no-waf-on-cf': lambda: tpl_res['Distribution']['Properties']['DistributionConfig'].__setitem__(
+            'WebACLId', {'Ref': 'AWS::NoValue'},
+        ),
+        'no-bot-control': lambda: tpl_res['WebAcl']['Properties'].__setitem__('Rules', []),
+        'no-console-bundle': lambda: aws.data['list-stack-resources'].__setitem__(
+            'StackResourceSummaries', [r for r in items if r['ResourceType'] != 'Custom::VerifiedConsoleBundle'],
+        ),
+        'no-console-prefix': lambda: stack.__setitem__(
+            'Outputs', [o for o in stack['Outputs'] if o['OutputKey'] != 'ConsoleObjectPrefix'],
+        ),
+        'no-vpce': lambda: aws.data['list-stack-resources'].__setitem__(
+            'StackResourceSummaries', [r for r in items if r['ResourceType'] != 'AWS::EC2::VPCEndpoint'],
+        ),
+    }
+    breakers[control]()
 
 
-@pytest.mark.parametrize('control', ['db-unprotected', 'alb-unprotected', 'alb-public', 'no-waf-on-cf', 'no-vpce'])
+@pytest.mark.parametrize('control', [
+    'db-unprotected', 'alb-unprotected', 'alb-public', 'no-waf-on-cf',
+    'no-bot-control', 'no-console-bundle', 'no-console-prefix', 'no-vpce',
+])
 def test_missing_hardened_control_fails_closed_and_tears_down(tmp_path, control):
     aws = FakeQualificationAws()
     _break_hardened_control(aws, control)
@@ -400,3 +413,22 @@ def test_round_trip_with_external_idp_omits_oidc_config_from_proof(tmp_path):
     encoded = (config.output_dir / 'launch-stack-proof.json').read_text(encoding='utf-8')
     for sensitive in ('000000000000', 'arn:aws:', 'idp.example.test', 'client-12345'):
         assert sensitive not in encoded
+
+
+def test_round_trip_accepts_hardened_console_waf_403_with_cloudfront_headers(tmp_path):
+    aws = FakeQualificationAws()
+    hsts = ('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload')
+    console_headers = [
+        ('Server', 'CloudFront'), hsts, ('X-Frame-Options', 'SAMEORIGIN'),
+        ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'"),
+    ]
+
+    def fake_transport(url: str, *, follow_redirects: bool) -> dict:
+        assert follow_redirects is False
+        if url.endswith('/console/'):
+            return {'url': url, 'status': 403, 'redirected': False, 'headers': console_headers}
+        return {'url': url, 'status': 200, 'redirected': False, 'headers': [hsts]}
+
+    deps = _deps(aws, probe_https=lambda origin: observe_hardened_https(fake_transport, origin))
+    proof = driver.run_qualification(_config(tmp_path), deps)
+    assert proof['protectionProfile'] == 'Hardened' and aws.delete_count == 1

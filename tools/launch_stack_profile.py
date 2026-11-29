@@ -1,6 +1,8 @@
 """Template-backed Redis-off and Hardened profile checks for Launch Stack qualification."""
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from cfn_template import TemplateContext, TemplateError, collect_nested_names, is_cfn_value_present
 from launch_stack_observations import ObservationError, one, require, server_container
 
@@ -9,6 +11,8 @@ ELASTICACHE_PREFIX = 'AWS::ElastiCache::'
 REDIS_TOKEN = 'redis'
 COMPLETE_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE'})
 PROTECTED_STAGES = frozenset({'Contain', 'Strict'})
+BOT_CONTROL_RULE_GROUP = 'AWSManagedRulesBotControlRuleSet'
+CONSOLE_BUNDLE_LOGICAL_ID = 'ConsoleBundle'
 
 
 def _raw_server_container(template: dict) -> dict:
@@ -61,6 +65,7 @@ def _required_hardened_resources(summaries: list[dict]) -> dict[str, str]:
         ('database', 'AWS::RDS::DBInstance'),
         ('alb', 'AWS::ElasticLoadBalancingV2::LoadBalancer'),
         ('protection', 'Custom::InstallProtection'),
+        ('console_bundle', 'Custom::VerifiedConsoleBundle'),
     )
     found: dict[str, str] = {}
     for key, resource_type in required_types:
@@ -69,6 +74,8 @@ def _required_hardened_resources(summaries: list[dict]) -> dict[str, str]:
         require(entry.get('ResourceStatus') in COMPLETE_STATUSES and entry.get('PhysicalResourceId'),
                 f'Hardened resource {resource_type} is not complete')
         found[key] = str(entry.get('LogicalResourceId', ''))
+    require(found['console_bundle'] == CONSOLE_BUNDLE_LOGICAL_ID,
+            'Hardened profile requires ConsoleBundle Custom::VerifiedConsoleBundle')
     endpoints = [
         r for r in summaries
         if r.get('ResourceType') == 'AWS::EC2::VPCEndpoint' and r.get('ResourceStatus') in COMPLETE_STATUSES
@@ -82,6 +89,42 @@ def _resolved_props(ctx: TemplateContext, logical_id: str, expected_type: str) -
         return ctx.resolved_properties(logical_id, expected_type)
     except TemplateError as error:
         raise ObservationError(str(error)) from None
+
+
+def _is_enforcing_bot_control_rule(rule: object) -> bool:
+    if not isinstance(rule, dict):
+        return False
+    statement = rule.get('Statement')
+    managed = statement.get('ManagedRuleGroupStatement') if isinstance(statement, dict) else None
+    if not isinstance(managed, dict):
+        return False
+    return (
+        managed.get('VendorName') == 'AWS'
+        and managed.get('Name') == BOT_CONTROL_RULE_GROUP
+        and rule.get('OverrideAction') == {'None': {}}
+    )
+
+
+def _verify_waf_bot_control(ctx: TemplateContext, logical_id: str) -> None:
+    try:
+        enforcing = 'ProtectionEnforcing' in ctx.conditions and ctx.eval_condition('ProtectionEnforcing')
+    except TemplateError as error:
+        raise ObservationError(str(error)) from None
+    require(enforcing, 'Hardened template must enforce ProtectionEnforcing')
+    waf = _resolved_props(ctx, logical_id, 'AWS::WAFv2::WebACL')
+    rules = waf.get('Rules')
+    require(isinstance(rules, list) and any(_is_enforcing_bot_control_rule(rule) for rule in rules),
+            'Hardened WebACL must enforce AWSManagedRulesBotControlRuleSet')
+
+
+def _verify_console_outputs(outputs: dict[str, object]) -> None:
+    console_url = outputs.get('ConsoleUrl')
+    parsed = urlsplit(console_url) if isinstance(console_url, str) else None
+    require(parsed is not None and parsed.scheme == 'https' and bool(parsed.hostname),
+            'Hardened stack outputs must expose an HTTPS ConsoleUrl')
+    prefix = outputs.get('ConsoleObjectPrefix')
+    require(isinstance(prefix, str) and bool(prefix.strip()),
+            'Hardened stack outputs must expose a non-empty ConsoleObjectPrefix')
 
 
 def _verify_hardened_template_controls(ctx: TemplateContext, logical_ids: dict[str, str]) -> None:
@@ -100,6 +143,7 @@ def _verify_hardened_template_controls(ctx: TemplateContext, logical_ids: dict[s
     require(isinstance(dist_cfg, dict) and dist_cfg.get('Enabled') is True
             and is_cfn_value_present(dist_cfg.get('WebACLId')),
             'CloudFront distribution must be enabled with an attached WAF WebACL')
+    _verify_waf_bot_control(ctx, logical_ids['waf'])
 
 
 def verify_hardened_profile(stack: dict, summaries: list[dict], template: dict) -> None:
@@ -114,4 +158,5 @@ def verify_hardened_profile(stack: dict, summaries: list[dict], template: dict) 
     outputs = {o.get('OutputKey'): o.get('OutputValue') for o in stack.get('Outputs', [])}
     if 'ProtectionStage' in outputs:
         require(outputs['ProtectionStage'] in PROTECTED_STAGES, 'Stack ProtectionStage is not hardened')
+    _verify_console_outputs(outputs)
     _verify_hardened_template_controls(ctx, logical_ids)
