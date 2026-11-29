@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 import emit_live_promise_receipts as emitter
-from launch_stack_aws import disable_deletion_protection
+from launch_stack_aws import IdentityProviderConfig, disable_deletion_protection
 from launch_stack_https import HttpsObservationError
 from launch_stack_observations import ObservationError
 import run_launch_stack_qualification as driver
@@ -252,6 +252,9 @@ def test_redis_detected_fails_closed_and_tears_down_stack(tmp_path, mode):
     ('template_url', 'http://insecure.example/deploy.yaml', 'https'),
     ('cfn_role_arn', '', 'HONUA_GATE_CFN_ROLE_ARN'),
     ('console_bundle_version', 'off', 'console_bundle_version'),
+    ('identity_provider', IdentityProviderConfig(provider='External'), 'External identity provider'),
+    ('identity_provider', IdentityProviderConfig(oidc_authority='https://idp.example.test/pool'),
+     'External identity provider'),
 ])
 def test_invalid_inputs_fail_closed_before_aws_calls(tmp_path, case):
     field, value, pattern = case
@@ -355,3 +358,18 @@ def test_cleanup_only_is_noop_when_not_started_and_deletes_when_started(tmp_path
     assert cleanup['stackStatus'] == 'DELETE_COMPLETE' and cleanup['remainingResources'] == []
     assert aws.delete_count == 1
 
+
+def test_round_trip_with_external_idp_omits_oidc_config_from_proof(tmp_path):
+    aws = FakeQualificationAws()
+    idp = IdentityProviderConfig(
+        provider='External',
+        oidc_authority='https://idp.example.test/pool',
+        oidc_client_id='client-12345',
+        oidc_client_secret_arn='arn:aws:secretsmanager:us-east-1:000000000000:secret:honua-gate-idp-AbCdEf',
+    )
+    config = _config(tmp_path, identity_provider=idp)
+    proof = driver.run_qualification(config, _deps(aws))
+    assert proof['cleanup'] == {'stackStatus': 'DELETE_COMPLETE', 'remainingResources': []}
+    encoded = (config.output_dir / 'launch-stack-proof.json').read_text(encoding='utf-8')
+    for sensitive in ('000000000000', 'arn:aws:', 'idp.example.test', 'client-12345'):
+        assert sensitive not in encoded
