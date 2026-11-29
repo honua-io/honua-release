@@ -102,17 +102,30 @@ class FakeQualificationAws(FakeAws):
             item['ResourceStatus'] = status
         return {}
 
-    def _handle_mutation(self, operation: str) -> dict | None:
+    def _update_stack(self, args: tuple[str, ...]) -> dict:
+        assert '--use-previous-template' in args
+        assert 'Key=HonuaGate,Value=true' in args
+        assert 'ParameterKey=Protection,ParameterValue=Watch' in args
+        assert 'ParameterKey=DatabaseDeletionProtection,ParameterValue=false' in args
+        self.db_protected = False
+        self.alb_protected = False
+        self.unprotected_db = True
+        self.unprotected_alb = True
+        stack = self.data['describe-stacks']['Stacks'][0]
+        stack['StackStatus'] = 'UPDATE_COMPLETE'
+        stack['Parameters'] = [
+            {'ParameterKey': 'Protection', 'ParameterValue': 'Watch'},
+            {'ParameterKey': 'DatabaseDeletionProtection', 'ParameterValue': 'false'},
+            {'ParameterKey': 'WatchdogMode', 'ParameterValue': 'NotifyOnly'},
+            {'ParameterKey': 'ServerImageUri', 'ParameterValue': IMAGE_REF},
+        ]
+        return {'StackId': STACK_ID}
+
+    def _handle_mutation(self, operation: str, args: tuple[str, ...]) -> dict | None:
         if operation == 'wait':
             return {}
-        if operation == 'modify-db-instance':
-            self.db_protected = False
-            self.unprotected_db = True
-            return {}
-        if operation == 'modify-load-balancer-attributes':
-            self.alb_protected = False
-            self.unprotected_alb = True
-            return {}
+        if operation == 'update-stack':
+            return self._update_stack(args)
         if operation == 'delete-stack':
             return self._delete_stack()
         return None
@@ -131,10 +144,12 @@ class FakeQualificationAws(FakeAws):
     def __call__(self, *command: str) -> dict:
         service, operation, *args = command
         self.calls.append((service, operation, tuple(args)))
-        for handler in (self._handle_mutation, self._handle_hardened_read):
-            result = handler(operation)
-            if result is not None:
-                return result
+        result = self._handle_mutation(operation, tuple(args))
+        if result is not None:
+            return result
+        result = self._handle_hardened_read(operation)
+        if result is not None:
+            return result
         return copy.deepcopy(self.data[operation])
 
 

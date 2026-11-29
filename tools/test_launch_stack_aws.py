@@ -1,6 +1,7 @@
 """Unit tests for the Launch Stack AWS CLI adapter and producer workflow contract."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -9,8 +10,8 @@ import pytest
 import yaml
 
 from launch_stack_aws import (
-    AwsCliAdapter, AwsCommandError, IdentityProviderConfig, disable_deletion_protection,
-    resolve_identity_provider, stack_parameters,
+    UNPROTECT_POLL_SECONDS, AwsCliAdapter, AwsCommandError, IdentityProviderConfig,
+    disable_deletion_protection, resolve_identity_provider, stack_parameters,
 )
 from launch_stack_observations import ObservationError
 import run_launch_stack_qualification as driver
@@ -181,21 +182,156 @@ def test_cli_and_env_resolve_identity_provider_config(tmp_path, monkeypatch):
     )
 
 
-def test_disable_deletion_protection_retries_busy_rds_instance():
-    attempts = {'rds': 0}
+def _stack_doc(
+    status: str = 'CREATE_COMPLETE',
+    params: list[dict[str, str]] | None = None,
+    tags: list[dict[str, str]] | None = None,
+) -> dict:
+    return {'Stacks': [{
+        'StackId': STACK_ID,
+        'StackName': STACK,
+        'StackStatus': status,
+        'Parameters': params if params is not None else [
+            {'ParameterKey': 'Protection', 'ParameterValue': 'Contain'},
+            {'ParameterKey': 'WatchdogMode', 'ParameterValue': 'NotifyOnly'},
+            {'ParameterKey': 'ServerImageUri', 'ParameterValue': IMAGE_REF},
+        ],
+        'Tags': tags if tags is not None else [
+            {'Key': 'HonuaGate', 'Value': 'true'},
+            {'Key': 'HonuaGateAttempt', 'Value': 'run-42-attempt-1'},
+            {'Key': 'HonuaGateOwner', 'Value': 'owner-token'},
+            {'Key': 'aws:cloudformation:stack-name', 'Value': STACK},
+        ],
+    }]}
 
-    def busy_then_ready(_service, operation, *_args):
-        if operation == 'list-stack-resources':
-            return {'StackResourceSummaries': [{'LogicalResourceId': 'Database',
-                                                'ResourceType': 'AWS::RDS::DBInstance',
-                                                'PhysicalResourceId': 'db-1'}]}
-        attempts['rds'] += 1
-        if attempts['rds'] == 1:
-            raise AwsCommandError('busy', error_code='InvalidDBInstanceState')
-        return {}
 
-    disable_deletion_protection(busy_then_ready, STACK_ID, sleep=lambda _s: None)
-    assert attempts['rds'] == 2
+def test_prepare_delete_updates_stack_via_cfn_role_and_polls_until_complete(tmp_path, monkeypatch):
+    captured: list[list[str]] = []
+    sleeps: list[float] = []
+    statuses = iter(['CREATE_COMPLETE', 'UPDATE_IN_PROGRESS', 'UPDATE_COMPLETE'])
+    monkeypatch.setattr('launch_stack_aws.time.sleep', sleeps.append)
+
+    def fake_runner(argv, **_kwargs):
+        captured.append(argv)
+        if 'describe-stacks' in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(_stack_doc(next(statuses))), '')
+        return subprocess.CompletedProcess(argv, 0, json.dumps({'StackId': STACK_ID}), '')
+
+    AwsCliAdapter(_config(tmp_path), runner=fake_runner).prepare_delete(STACK_ID)
+
+    update_calls = [cmd for cmd in captured if 'update-stack' in cmd]
+    assert len(update_calls) == 1
+    update_cmd = update_calls[0]
+    assert '--use-previous-template' in update_cmd
+    assert update_cmd[update_cmd.index('--role-arn') + 1] == CFN_ROLE_ARN
+    assert {'CAPABILITY_IAM', 'CAPABILITY_NAMED_IAM', 'CAPABILITY_AUTO_EXPAND'} <= set(update_cmd)
+    assert 'Key=HonuaGate,Value=true' in update_cmd
+    assert 'Key=HonuaGateAttempt,Value=run-42-attempt-1' in update_cmd
+    assert 'Key=HonuaGateOwner,Value=owner-token' in update_cmd
+    assert all(not token.startswith('Key=aws:') for token in update_cmd)
+    assert 'ParameterKey=Protection,ParameterValue=Watch' in update_cmd
+    assert 'ParameterKey=DatabaseDeletionProtection,ParameterValue=false' in update_cmd
+    assert 'ParameterKey=WatchdogMode,UsePreviousValue=true' in update_cmd
+    assert 'ParameterKey=ServerImageUri,UsePreviousValue=true' in update_cmd
+    assert sleeps == [UNPROTECT_POLL_SECONDS]
+    assert all('elbv2' not in cmd and 'rds' not in cmd for cmd in captured)
+
+
+@pytest.mark.parametrize('status', ['ROLLBACK_COMPLETE', 'CREATE_FAILED', 'DELETE_IN_PROGRESS', 'DELETE_COMPLETE'])
+def test_disable_deletion_protection_skips_non_updatable_stacks(status):
+    calls: list[str] = []
+
+    def stub(_service, operation, *_args):
+        calls.append(operation)
+        return _stack_doc(status=status)
+
+    disable_deletion_protection(stub, STACK_ID, sleep=lambda _s: None)
+    assert calls == ['describe-stacks']
+
+
+def test_disable_deletion_protection_skips_already_unprotected_stack():
+    calls: list[str] = []
+    unprotected_params = [
+        {'ParameterKey': 'Protection', 'ParameterValue': 'Watch'},
+        {'ParameterKey': 'DatabaseDeletionProtection', 'ParameterValue': 'false'},
+    ]
+
+    def stub(_service, operation, *_args):
+        calls.append(operation)
+        return _stack_doc(status='UPDATE_COMPLETE', params=unprotected_params)
+
+    disable_deletion_protection(stub, STACK_ID, sleep=lambda _s: None)
+    assert calls == ['describe-stacks']
+
+
+def test_disable_deletion_protection_handles_no_updates_validation_error(tmp_path):
+    captured: list[list[str]] = []
+
+    def fake_runner(argv, **_kwargs):
+        captured.append(argv)
+        if 'describe-stacks' in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(_stack_doc()), '')
+        return subprocess.CompletedProcess(
+            argv, 254, '',
+            'An error occurred (ValidationError) when calling the UpdateStack operation: '
+            'No updates are to be performed.',
+        )
+
+    disable_deletion_protection(AwsCliAdapter(_config(tmp_path), runner=fake_runner), STACK_ID, sleep=lambda _s: None)
+    assert sum('update-stack' in cmd for cmd in captured) == 1
+    assert sum('describe-stacks' in cmd for cmd in captured) == 1
+
+
+def test_disable_deletion_protection_re_raises_other_validation_errors(tmp_path):
+    def fake_runner(argv, **_kwargs):
+        if 'describe-stacks' in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(_stack_doc()), '')
+        return subprocess.CompletedProcess(
+            argv, 254, '',
+            'An error occurred (ValidationError) when calling UpdateStack on 999999999999: bad param',
+        )
+
+    with pytest.raises(AwsCommandError) as exc_info:
+        disable_deletion_protection(
+            AwsCliAdapter(_config(tmp_path), runner=fake_runner), STACK_ID, sleep=lambda _s: None,
+        )
+    assert exc_info.value.error_code == 'ValidationError' and '999999999999' not in str(exc_info.value)
+
+
+@pytest.mark.parametrize('failed_status', ['UPDATE_ROLLBACK_COMPLETE', 'UPDATE_FAILED'])
+def test_disable_deletion_protection_fails_on_rollback_or_failed_update(failed_status):
+    statuses = iter(['CREATE_COMPLETE', 'UPDATE_IN_PROGRESS', failed_status])
+
+    def stub(_service, operation, *_args):
+        if operation == 'describe-stacks':
+            return _stack_doc(status=next(statuses))
+        return {'StackId': STACK_ID}
+
+    with pytest.raises(ObservationError, match=failed_status):
+        disable_deletion_protection(stub, STACK_ID, sleep=lambda _s: None)
+
+
+def test_disable_deletion_protection_overrides_existing_db_param_and_resumes_in_progress():
+    update_args: list[tuple[str, ...]] = []
+    protected = [{'ParameterKey': 'Protection', 'ParameterValue': 'Contain'},
+                 {'ParameterKey': 'DatabaseDeletionProtection', 'ParameterValue': 'true'}]
+    docs = iter([_stack_doc('CREATE_COMPLETE', params=protected), _stack_doc('UPDATE_COMPLETE')])
+
+    def stub(_service, operation, *args):
+        return (update_args.append(args) or {'StackId': STACK_ID}) if operation == 'update-stack' else next(docs)
+
+    disable_deletion_protection(stub, STACK_ID, sleep=lambda _s: None)
+    assert update_args[0].count('ParameterKey=DatabaseDeletionProtection,ParameterValue=false') == 1
+    assert 'ParameterKey=DatabaseDeletionProtection,UsePreviousValue=true' not in update_args[0]
+
+    unprotected = [{'ParameterKey': 'Protection', 'ParameterValue': 'Watch'},
+                   {'ParameterKey': 'DatabaseDeletionProtection', 'ParameterValue': 'false'}]
+    resume_docs = iter([_stack_doc('UPDATE_IN_PROGRESS'), _stack_doc('UPDATE_COMPLETE', params=unprotected)])
+    resume_ops: list[str] = []
+    disable_deletion_protection(
+        lambda _s, op, *_a: (resume_ops.append(op) or next(resume_docs)), STACK_ID, sleep=lambda _s: None,
+    )
+    assert resume_ops == ['describe-stacks', 'describe-stacks']
 
 
 def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_path):
