@@ -8,6 +8,13 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 
+CONSOLE_PATH = '/console/'
+READINESS_PATH = '/healthz/ready'
+HTTP_OK = 200
+HTTP_FORBIDDEN = 403
+HEADER_CONTROL_RE = re.compile(r'[\x00-\x08\x0a-\x1f\x7f]')
+
+
 class HttpsObservationError(ValueError):
     pass
 
@@ -29,19 +36,28 @@ def checked_origin(origin):
     return origin.rstrip('/')
 
 
-def hsts_age(headers):
+def _collect_headers(headers):
     require(isinstance(headers, list), 'Transport must preserve repeated headers')
-    values = []
+    collected = {}
     for entry in headers:
         require(isinstance(entry, (tuple, list)) and len(entry) == 2
                 and all(isinstance(part, str) for part in entry), 'Malformed response headers')
         name, value = entry
         require(not any(c in name + value for c in '\r\n'), 'Invalid response header characters')
-        if name.lower() == 'strict-transport-security':
-            values.append(value)
-    require(len(values) == 1, 'Missing or ambiguous HSTS policy')
+        collected.setdefault(name.lower(), []).append(value)
+    return collected
+
+
+def _single_header(header_map, name, reason):
+    values = header_map.get(name, [])
+    require(len(values) == 1, reason)
+    return values[0].strip()
+
+
+def _hsts_age_from_map(header_map):
+    raw_policy = _single_header(header_map, 'strict-transport-security', 'Missing or ambiguous HSTS policy')
     directives = {}
-    for directive in values[0].split(';'):
+    for directive in raw_policy.split(';'):
         match = re.fullmatch(r'[ \t]*([A-Za-z][A-Za-z-]*)(?:[ \t]*=[ \t]*("[0-9]+"|[0-9]+))?[ \t]*', directive)
         require(match is not None, 'Malformed HSTS directive')
         name, value = match.groups()
@@ -60,7 +76,51 @@ def hsts_age(headers):
     return age
 
 
-def observe_https(request, origin):
+def hsts_age(headers):
+    return _hsts_age_from_map(_collect_headers(headers))
+
+
+def _verify_console_waf_headers(header_map):
+    server = _single_header(header_map, 'server', 'Missing or ambiguous CloudFront Server header')
+    require(server.lower() == 'cloudfront', 'Console 403 response is not from CloudFront')
+    xfo = _single_header(header_map, 'x-frame-options', 'Missing or ambiguous Console X-Frame-Options header')
+    require(xfo == 'SAMEORIGIN', 'Console 403 response lacks SAMEORIGIN X-Frame-Options policy')
+    xcto = _single_header(header_map, 'x-content-type-options',
+                          'Missing or ambiguous Console X-Content-Type-Options header')
+    require(xcto == 'nosniff', 'Console 403 response lacks nosniff X-Content-Type-Options policy')
+    csp = _single_header(header_map, 'content-security-policy',
+                         'Missing or ambiguous Console Content-Security-Policy header')
+    require(bool(csp) and not HEADER_CONTROL_RE.search(csp),
+            'Console 403 response lacks a valid Content-Security-Policy header')
+
+
+def _fetch_response(request, url):
+    response = request(url, follow_redirects=False)
+    require(response.get('url') == url and response.get('redirected') is False,
+            'Response was redirected or belongs to another URL')
+    status = response.get('status')
+    require(type(status) is int, 'Console or API readiness response was unsuccessful')
+    header_map = _collect_headers(response.get('headers'))
+    age = _hsts_age_from_map(header_map)
+    return status, header_map, age
+
+
+def _observe_ok_route(request, origin, path):
+    status, _, age = _fetch_response(request, origin + path)
+    require(status == HTTP_OK, 'Console or API readiness response was unsuccessful')
+    return {'path': path, 'status': status, 'hstsMaxAge': age}
+
+
+def _observe_console_waf_route(request, origin):
+    status, header_map, age = _fetch_response(request, origin + CONSOLE_PATH)
+    if status == HTTP_FORBIDDEN:
+        _verify_console_waf_headers(header_map)
+    else:
+        require(status == HTTP_OK, 'Console or API readiness response was unsuccessful')
+    return {'path': CONSOLE_PATH, 'status': status, 'hstsMaxAge': age}
+
+
+def observe_https(request, origin, *, allow_console_waf_block=False):
     """Request Console/API without redirects using the producer's bound TLS client.
 
     request(url, follow_redirects=False) must verify certificates and hostname,
@@ -68,17 +128,17 @@ def observe_https(request, origin):
     Do not supply a transport that disables TLS validation or follows redirects.
     Transport errors propagate; bodies, cookies and header values are not emitted.
     """
+    require(type(allow_console_waf_block) is bool, 'allow_console_waf_block must be a boolean')
     origin = checked_origin(origin)
     started = datetime.now(timezone.utc).isoformat()
-    observations = []
-    for path in ('/console/', '/healthz/ready'):
-        url = origin + path
-        response = request(url, follow_redirects=False)
-        require(response.get('url') == url and response.get('redirected') is False,
-                'Response was redirected or belongs to another URL')
-        require(type(response.get('status')) is int and response['status'] == 200,
-                'Console or API readiness response was unsuccessful')
-        age = hsts_age(response.get('headers'))
-        observations.append({'path': path, 'status': 200, 'hstsMaxAge': age})
-    return {'startedAt': started, 'completedAt': datetime.now(timezone.utc).isoformat(),
-            'responses': observations}
+    console_obs = (
+        _observe_console_waf_route(request, origin)
+        if allow_console_waf_block
+        else _observe_ok_route(request, origin, CONSOLE_PATH)
+    )
+    api_obs = _observe_ok_route(request, origin, READINESS_PATH)
+    return {
+        'startedAt': started,
+        'completedAt': datetime.now(timezone.utc).isoformat(),
+        'responses': [console_obs, api_obs],
+    }

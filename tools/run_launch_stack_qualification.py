@@ -372,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
         deps = QualificationDeps(
             aws=AwsCliAdapter(config),
             inspect_image=inspect_ghcr_image,
-            probe_https=lambda origin: observe_https(transport, origin),
+            probe_https=lambda origin: observe_https(transport, origin, allow_console_waf_block=True),
             clock=time.monotonic,
             utc_now=lambda: dt.datetime.now(dt.timezone.utc),
             sleep=time.sleep,

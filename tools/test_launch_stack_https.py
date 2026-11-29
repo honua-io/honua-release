@@ -9,6 +9,14 @@ from launch_stack_https import HttpsObservationError, observe_https
 
 POLICY = 'max-age=31536000; includeSubDomains; preload'
 ORIGIN = 'https://qualification.example.test'
+CONSOLE_WAF_HEADERS = [
+    ('Server', 'CloudFront'),
+    ('Strict-Transport-Security', POLICY),
+    ('X-Frame-Options', 'SAMEORIGIN'),
+    ('X-Content-Type-Options', 'nosniff'),
+    ('Content-Security-Policy', "default-src 'self'"),
+    ('Set-Cookie', 'private'),
+]
 
 
 def transport(headers=None, **overrides):
@@ -115,3 +123,106 @@ def test_case_whitespace_and_quoted_decimal_policy():
                             ' PRELOAD ; MAX-AGE = "63072000" ; includeSubDomains ')])
     result = observe_https(request, ORIGIN + '/')
     assert all(row['hstsMaxAge'] == 63072000 for row in result['responses'])
+
+
+def _route_transport(console, api=None):
+    calls = []
+    console_status, console_headers = console
+    api_status, api_headers = (200, [('Strict-Transport-Security', POLICY), ('Set-Cookie', 'private')]) if api is None else api
+
+    def request(url, *, follow_redirects):
+        calls.append((url, follow_redirects))
+        if url.endswith('/console/'):
+            return {
+                'url': url,
+                'status': console_status,
+                'redirected': 300 <= console_status < 400,
+                'headers': copy.deepcopy(console_headers),
+            }
+        return {
+            'url': url,
+            'status': api_status,
+            'redirected': 300 <= api_status < 400,
+            'headers': copy.deepcopy(api_headers),
+        }
+
+    return request, calls
+
+
+def test_default_mode_still_rejects_cloudfront_403_on_console():
+    request, _ = _route_transport((403, CONSOLE_WAF_HEADERS))
+    with pytest.raises(HttpsObservationError):
+        observe_https(request, ORIGIN)
+
+
+def test_waf_block_mode_accepts_cloudfront_403_on_console_with_security_headers():
+    request, calls = _route_transport((403, CONSOLE_WAF_HEADERS))
+    result = observe_https(request, ORIGIN, allow_console_waf_block=True)
+    assert calls == [(ORIGIN + '/console/', False), (ORIGIN + '/healthz/ready', False)]
+    assert result['responses'] == [
+        {'path': '/console/', 'status': 403, 'hstsMaxAge': 31536000},
+        {'path': '/healthz/ready', 'status': 200, 'hstsMaxAge': 31536000},
+    ]
+    encoded = json.dumps(result)
+    for secret in ('private', 'CloudFront', 'SAMEORIGIN', 'default-src', ORIGIN):
+        assert secret not in encoded
+
+
+def test_waf_block_mode_accepts_case_insensitive_cloudfront_server_and_200_console():
+    mixed_headers = [
+        ('server', '  cloudfront  '),
+        ('strict-transport-security', POLICY),
+        ('x-frame-options', 'SAMEORIGIN'),
+        ('x-content-type-options', 'nosniff'),
+        ('content-security-policy', "default-src 'self'"),
+    ]
+    request_403, _ = _route_transport((403, mixed_headers))
+    res_403 = observe_https(request_403, ORIGIN, allow_console_waf_block=True)
+    assert res_403['responses'][0] == {'path': '/console/', 'status': 403, 'hstsMaxAge': 31536000}
+
+    request_200, _ = _route_transport((200, [('Strict-Transport-Security', POLICY)]))
+    res_200 = observe_https(request_200, ORIGIN, allow_console_waf_block=True)
+    assert res_200['responses'][0] == {'path': '/console/', 'status': 200, 'hstsMaxAge': 31536000}
+
+
+def test_waf_block_mode_always_rejects_403_on_healthz_ready():
+    request, _ = _route_transport((403, CONSOLE_WAF_HEADERS), api=(403, CONSOLE_WAF_HEADERS))
+    with pytest.raises(HttpsObservationError):
+        observe_https(request, ORIGIN, allow_console_waf_block=True)
+
+
+@pytest.mark.parametrize('headers', [
+    [('Server', 'AmazonS3'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
+     ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
+    [('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
+     ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
+    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY),
+     ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
+    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'DENY'),
+     ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
+    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
+     ('Content-Security-Policy', "default-src 'self'")],
+    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
+     ('X-Content-Type-Options', 'sniff'), ('Content-Security-Policy', "default-src 'self'")],
+    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
+     ('X-Content-Type-Options', 'nosniff')],
+    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
+     ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', '   ')],
+    [('Server', 'CloudFront'), ('X-Frame-Options', 'SAMEORIGIN'),
+     ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
+    [*CONSOLE_WAF_HEADERS, ('Server', 'CloudFront')],
+    [*CONSOLE_WAF_HEADERS, ('X-Frame-Options', 'SAMEORIGIN')],
+    [*CONSOLE_WAF_HEADERS, ('X-Content-Type-Options', 'nosniff')],
+    [*CONSOLE_WAF_HEADERS, ('Content-Security-Policy', "default-src 'none'")],
+])
+def test_waf_block_mode_rejects_console_403_without_complete_cloudfront_security_headers(headers):
+    request, _ = _route_transport((403, headers))
+    with pytest.raises(HttpsObservationError):
+        observe_https(request, ORIGIN, allow_console_waf_block=True)
+
+
+@pytest.mark.parametrize('status', [302, 401, 404, 500, 503])
+def test_waf_block_mode_rejects_other_error_or_redirect_statuses_on_console(status):
+    request, _ = _route_transport((status, CONSOLE_WAF_HEADERS))
+    with pytest.raises(HttpsObservationError):
+        observe_https(request, ORIGIN, allow_console_waf_block=True)
