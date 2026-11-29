@@ -8,14 +8,62 @@ import subprocess
 import pytest
 import yaml
 
-from launch_stack_aws import AwsCliAdapter, AwsCommandError, disable_deletion_protection
+from launch_stack_aws import (
+    AwsCliAdapter, AwsCommandError, IdentityProviderConfig, disable_deletion_protection,
+    resolve_identity_provider, stack_parameters,
+)
+from launch_stack_observations import ObservationError
 import run_launch_stack_qualification as driver
 from test_run_launch_stack_qualification import (
-    IMAGE_REF, INDEX_DIGEST, LOCK_DIGEST, SHA, STACK, STACK_ID, _config,
+    CFN_ROLE_ARN, IMAGE_REF, INDEX_DIGEST, LOCK_DIGEST, SHA, STACK, STACK_ID, TEMPLATE_URL, _config,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / '.github/workflows/produce-launch-stack-proof.yml'
+OIDC_AUTHORITY = 'https://idp.example.test/pool'
+OIDC_CLIENT_ID = 'client-12345'
+OIDC_SECRET_ARN = 'arn:aws:secretsmanager:us-east-1:000000000000:secret:honua-gate-idp-AbCdEf'
+OIDC_ENV_VARS = (
+    'HONUA_GATE_IDENTITY_PROVIDER',
+    'HONUA_GATE_OIDC_AUTHORITY',
+    'HONUA_GATE_OIDC_CLIENT_ID',
+    'HONUA_GATE_OIDC_CLIENT_SECRET_ARN',
+)
+
+
+def _external_idp(**overrides) -> IdentityProviderConfig:
+    base = {
+        'provider': '',
+        'oidc_authority': OIDC_AUTHORITY,
+        'oidc_client_id': OIDC_CLIENT_ID,
+        'oidc_client_secret_arn': OIDC_SECRET_ARN,
+    }
+    base.update(overrides)
+    return IdentityProviderConfig(**base)
+
+
+def _preflight_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
+    base = {
+        'PATH': os.environ['PATH'],
+        'GITHUB_OUTPUT': str(tmp_path / 'gh_output'),
+        'GITHUB_RUN_ID': '42',
+        'GITHUB_RUN_ATTEMPT': '1',
+        'HONUA_GATE_RELEASE_ROLE_ARN': CFN_ROLE_ARN,
+        'HONUA_GATE_LANE_ROLE_ARN': CFN_ROLE_ARN,
+        'HONUA_GATE_CFN_ROLE_ARN': CFN_ROLE_ARN,
+        'HONUA_GATE_TEMPLATE_URL': TEMPLATE_URL,
+        'HONUA_GATE_IDENTITY_PROVIDER': '',
+        'HONUA_GATE_OIDC_AUTHORITY': '',
+        'HONUA_GATE_OIDC_CLIENT_ID': '',
+        'HONUA_GATE_OIDC_CLIENT_SECRET_ARN': '',
+        'SERVER_SHA': SHA,
+        'SERVER_DIGEST': INDEX_DIGEST,
+        'LOCK_DIGEST': LOCK_DIGEST,
+        'STACK_SUFFIX': '',
+        'CONSOLE_BUNDLE_VERSION': '',
+    }
+    base.update(overrides)
+    return base
 
 
 def test_aws_cli_adapter_passes_hardened_params_and_redacts_stderr(tmp_path):
@@ -40,10 +88,95 @@ def test_aws_cli_adapter_passes_hardened_params_and_redacts_stderr(tmp_path):
     assert 'ParameterKey=WatchdogMode,ParameterValue=NotifyOnly' in joined
     assert f'ParameterKey=ServerImageUri,ParameterValue={IMAGE_REF}' in joined
     assert 'ParameterKey=ConsoleBundleVersion,ParameterValue=2026.1-rc.2' in joined
+    assert 'IdentityProvider' not in joined and 'OidcAuthority' not in joined
 
     with pytest.raises(AwsCommandError) as exc_info:
         adapter('cloudformation', 'describe-stacks', '--stack-name', STACK)
     assert 'AccessDenied' in str(exc_info.value) and '999999999999' not in str(exc_info.value)
+
+
+@pytest.mark.parametrize('provider', ['', 'External'])
+def test_aws_cli_adapter_passes_external_oidc_parameters(tmp_path, provider):
+    captured = []
+
+    def fake_runner(argv, **_kwargs):
+        captured.append(argv)
+        return subprocess.CompletedProcess(argv, 0, f'{{"StackId": "{STACK_ID}"}}', '')
+
+    cfg = _config(tmp_path, identity_provider=_external_idp(provider=provider))
+    adapter = AwsCliAdapter(cfg, runner=fake_runner)
+    attempt = driver.StackAttempt(cfg.journal_path, STACK, '000000000000', 'us-east-1', cfg.attempt_id)
+    with driver.open_attempt(attempt, IMAGE_REF) as owned:
+        assert adapter.create_stack(owned, IMAGE_REF) == STACK_ID
+    params = stack_parameters(cfg, IMAGE_REF)
+    assert 'ParameterKey=IdentityProvider,ParameterValue=External' in params
+    assert f'ParameterKey=OidcAuthority,ParameterValue={OIDC_AUTHORITY}' in params
+    assert f'ParameterKey=OidcClientId,ParameterValue={OIDC_CLIENT_ID}' in params
+    assert f'ParameterKey=OidcClientSecretArn,ParameterValue={OIDC_SECRET_ARN}' in params
+    joined = ' '.join(captured[0])
+    assert 'ParameterKey=IdentityProvider,ParameterValue=External' in joined
+
+
+@pytest.mark.parametrize('idp', [
+    IdentityProviderConfig(),
+    IdentityProviderConfig(provider='Cognito'),
+])
+def test_cognito_default_omits_oidc_parameters(tmp_path, idp):
+    assert resolve_identity_provider(idp, 'us-east-1') == 'Cognito'
+    params = stack_parameters(_config(tmp_path, identity_provider=idp), IMAGE_REF)
+    assert all('IdentityProvider' not in item and 'Oidc' not in item for item in params)
+
+
+@pytest.mark.parametrize('case', [
+    (IdentityProviderConfig(provider='External'), 'External identity provider requires'),
+    (IdentityProviderConfig(oidc_authority=OIDC_AUTHORITY), 'External identity provider requires'),
+    (IdentityProviderConfig(oidc_client_id=OIDC_CLIENT_ID), 'External identity provider requires'),
+    (IdentityProviderConfig(oidc_client_secret_arn=OIDC_SECRET_ARN), 'External identity provider requires'),
+    (IdentityProviderConfig(oidc_authority=OIDC_AUTHORITY, oidc_client_id=OIDC_CLIENT_ID),
+     'External identity provider requires'),
+    (IdentityProviderConfig(provider='Cognito', oidc_authority=OIDC_AUTHORITY), 'IdentityProvider=Cognito'),
+    (IdentityProviderConfig(provider='SAML'), 'Cognito or External'),
+    (_external_idp(oidc_authority='http://idp.example.test/pool'), 'oidc_authority'),
+    (_external_idp(oidc_authority='https://idp.example.test/pool,bad'), 'oidc_authority'),
+    (_external_idp(oidc_client_id='client with space'), 'oidc_client_id'),
+    (_external_idp(oidc_client_id='client,bad'), 'oidc_client_id'),
+    (_external_idp(oidc_client_secret_arn='not-an-arn'), 'oidc_client_secret_arn'),
+    (_external_idp(oidc_client_secret_arn='arn:aws:secretsmanager:us-west-2:000000000000:secret:idp-AbCdEf'),
+     'region must match'),
+])
+def test_invalid_identity_provider_config_fails_closed_without_leaking_arn(case):
+    idp, pattern = case
+    with pytest.raises(ObservationError, match=pattern) as exc_info:
+        resolve_identity_provider(idp, 'us-east-1')
+    assert '000000000000' not in str(exc_info.value) and 'arn:aws:' not in str(exc_info.value)
+
+
+def test_cli_and_env_resolve_identity_provider_config(tmp_path, monkeypatch):
+    base_argv = [
+        '--server-sha', SHA, '--server-digest', INDEX_DIGEST, '--platform-lock-digest', LOCK_DIGEST,
+        '--stack-name', STACK, '--attempt-id', 'run-42-attempt-1',
+        '--journal', str(tmp_path / 'j.json'), '--out', str(tmp_path / 'out'),
+    ]
+    monkeypatch.setenv('HONUA_GATE_TEMPLATE_URL', TEMPLATE_URL)
+    monkeypatch.setenv('HONUA_GATE_CFN_ROLE_ARN', CFN_ROLE_ARN)
+    monkeypatch.setenv('HONUA_GATE_OIDC_AUTHORITY', OIDC_AUTHORITY)
+    monkeypatch.setenv('HONUA_GATE_OIDC_CLIENT_ID', OIDC_CLIENT_ID)
+    monkeypatch.setenv('HONUA_GATE_OIDC_CLIENT_SECRET_ARN', OIDC_SECRET_ARN)
+    monkeypatch.delenv('HONUA_GATE_IDENTITY_PROVIDER', raising=False)
+
+    env_cfg = driver._config_from_env(driver._parse_args(base_argv))
+    assert env_cfg.identity_provider == _external_idp()
+
+    cli_cfg = driver._config_from_env(driver._parse_args([
+        *base_argv, '--identity-provider', 'External',
+        '--oidc-authority', 'https://cli.example.test/pool',
+        '--oidc-client-id', 'cli-client',
+        '--oidc-client-secret-arn', OIDC_SECRET_ARN,
+    ]))
+    assert cli_cfg.identity_provider == IdentityProviderConfig(
+        provider='External', oidc_authority='https://cli.example.test/pool',
+        oidc_client_id='cli-client', oidc_client_secret_arn=OIDC_SECRET_ARN,
+    )
 
 
 def test_disable_deletion_protection_retries_busy_rds_instance():
@@ -75,14 +208,11 @@ def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_pa
     assert job['if'] == "github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'"
     assert job['environment'] == 'gate' and job['timeout-minutes'] == 75
     preflight = next(s for s in job['steps'] if s.get('id') == 'preflight')
-    env = {
-        'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(tmp_path / 'gh_output'),
-        'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '1',
-        'HONUA_GATE_RELEASE_ROLE_ARN': '', 'HONUA_GATE_LANE_ROLE_ARN': '',
-        'HONUA_GATE_CFN_ROLE_ARN': '', 'HONUA_GATE_TEMPLATE_URL': '',
-        'SERVER_SHA': SHA, 'SERVER_DIGEST': INDEX_DIGEST, 'LOCK_DIGEST': LOCK_DIGEST,
-        'STACK_SUFFIX': '', 'CONSOLE_BUNDLE_VERSION': '',
-    }
+    env = _preflight_env(
+        tmp_path,
+        HONUA_GATE_RELEASE_ROLE_ARN='', HONUA_GATE_LANE_ROLE_ARN='',
+        HONUA_GATE_CFN_ROLE_ARN='', HONUA_GATE_TEMPLATE_URL='',
+    )
     res = subprocess.run(['bash', '-c', preflight['run']], env=env, capture_output=True, text=True, check=False)
     assert res.returncode == 1
     assert 'HONUA_GATE_RELEASE_ROLE_ARN' in res.stdout and 'HONUA_GATE_TEMPLATE_URL' in res.stdout
@@ -90,3 +220,34 @@ def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_pa
     assert 'always()' in str(cleanup_step.get('if', ''))
     upload = next(s for s in job['steps'] if str(s.get('uses', '')).startswith('actions/upload-artifact@'))
     assert upload['with']['name'] == 'launch-stack-proof' and upload['with']['if-no-files-found'] == 'error'
+
+    qualify_step = next(s for s in job['steps'] if s.get('id') == 'qualify')
+    for step in (preflight, qualify_step, cleanup_step):
+        for var in OIDC_ENV_VARS:
+            assert step['env'].get(var) == f'${{{{ vars.{var} }}}}'
+
+
+@pytest.mark.parametrize('case', [
+    ({}, 0, ''),
+    ({
+        'HONUA_GATE_OIDC_AUTHORITY': OIDC_AUTHORITY,
+        'HONUA_GATE_OIDC_CLIENT_ID': OIDC_CLIENT_ID,
+        'HONUA_GATE_OIDC_CLIENT_SECRET_ARN': OIDC_SECRET_ARN,
+    }, 0, ''),
+    ({'HONUA_GATE_OIDC_AUTHORITY': OIDC_AUTHORITY}, 1, 'External identity provider requires'),
+    ({'HONUA_GATE_IDENTITY_PROVIDER': 'External'}, 1, 'External identity provider requires'),
+    ({'HONUA_GATE_IDENTITY_PROVIDER': 'Cognito', 'HONUA_GATE_OIDC_AUTHORITY': OIDC_AUTHORITY},
+     1, 'IdentityProvider=Cognito'),
+])
+def test_workflow_preflight_validates_external_idp_vars(tmp_path, case):
+    overrides, expected_rc, expected_msg = case
+    document = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
+    preflight = next(s for s in document['jobs']['produce']['steps'] if s.get('id') == 'preflight')
+    res = subprocess.run(
+        ['bash', '-c', preflight['run']],
+        cwd=ROOT, env=_preflight_env(tmp_path, **overrides),
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == expected_rc
+    if expected_msg:
+        assert '::error::' in res.stdout and expected_msg in res.stdout

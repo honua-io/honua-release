@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import datetime as dt
 import http.client
 import json
@@ -24,8 +24,8 @@ if str(TOOLS_DIR) not in sys.path:
 from emit_live_promise_receipts import DIGEST_RE, RC_IMAGE_SIZE_BUDGET, SHA_RE, STACK_RE
 from image_platforms import image_platform_digests, registry_image_platform_digests
 from launch_stack_aws import (
-    AwsCliAdapter, AwsCommandError, extract_frontend_origin,
-    verify_hardened_profile, verify_redis_off,
+    AwsCliAdapter, AwsCommandError, IdentityProviderConfig, extract_frontend_origin,
+    identity_provider_from_env, resolve_identity_provider, verify_hardened_profile, verify_redis_off,
 )
 from launch_stack_https import HttpsObservationError, observe_https
 from launch_stack_observations import ObservationError, one, require, resource_summaries
@@ -66,6 +66,7 @@ class QualificationConfig:
     image_repo: str = DEFAULT_SERVER_IMAGE_REPO
     console_bundle_version: str = ''
     admin_email: str = DEFAULT_ADMIN_EMAIL
+    identity_provider: IdentityProviderConfig = field(default_factory=IdentityProviderConfig)
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,7 @@ def validate_config(config: QualificationConfig) -> str:
         require(config.console_bundle_version.lower() != 'off'
                 and CONSOLE_VERSION_RE.fullmatch(config.console_bundle_version),
                 'console_bundle_version must be a non-off version token')
+    resolve_identity_provider(config.identity_provider, config.region)
     return image_ref
 
 
@@ -335,11 +337,19 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument('--region', default=DEFAULT_REGION)
     parser.add_argument('--image-repo', default=DEFAULT_SERVER_IMAGE_REPO)
     parser.add_argument('--console-bundle-version', default='')
+    parser.add_argument('--identity-provider', default='')
+    parser.add_argument('--oidc-authority', default='')
+    parser.add_argument('--oidc-client-id', default='')
+    parser.add_argument('--oidc-client-secret-arn', default='')
     parser.add_argument('--cleanup-only', action='store_true')
     return parser.parse_args(argv)
 
 
 def _config_from_env(args: argparse.Namespace) -> QualificationConfig:
+    idp_overrides = IdentityProviderConfig(
+        provider=args.identity_provider, oidc_authority=args.oidc_authority,
+        oidc_client_id=args.oidc_client_id, oidc_client_secret_arn=args.oidc_client_secret_arn,
+    )
     return QualificationConfig(
         server_sha=args.server_sha, server_digest=args.server_digest,
         platform_lock_digest=args.platform_lock_digest, stack_name=args.stack_name,
@@ -349,6 +359,7 @@ def _config_from_env(args: argparse.Namespace) -> QualificationConfig:
         region=args.region, image_repo=args.image_repo,
         console_bundle_version=args.console_bundle_version,
         admin_email=os.environ.get('HONUA_GATE_ADMIN_EMAIL', '') or DEFAULT_ADMIN_EMAIL,
+        identity_provider=identity_provider_from_env(os.environ, idp_overrides),
     )
 
 

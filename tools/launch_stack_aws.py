@@ -1,6 +1,8 @@
 """AWS CLI adapter and live Hardened/Redis-off checks for Launch Stack qualification."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 import json
 import re
 import subprocess
@@ -16,14 +18,75 @@ RDS_UNPROTECT_ATTEMPTS = 12
 RDS_UNPROTECT_POLL_SECONDS = 15
 REQUIRED_PROTECTION = 'Contain'
 REQUIRED_WATCHDOG_MODE = 'NotifyOnly'
+DEFAULT_IDENTITY_PROVIDER = 'Cognito'
+EXTERNAL_IDENTITY_PROVIDER = 'External'
+IDENTITY_PROVIDERS = frozenset({DEFAULT_IDENTITY_PROVIDER, EXTERNAL_IDENTITY_PROVIDER})
 ELASTICACHE_PREFIX = 'AWS::ElastiCache::'
 REDIS_TOKEN = 'redis'
 COMPLETE_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE'})
 PROTECTED_STAGES = frozenset({'Contain', 'Strict'})
 AWS_ERROR_CODE_RE = re.compile(r'An error occurred \(([^)]+)\)')
 ACCOUNT_ID_RE = re.compile(r'^[0-9]{12}$')
+OIDC_AUTHORITY_RE = re.compile(r'^https://[^\s,\x00-\x1f]+$')
+OIDC_CLIENT_ID_RE = re.compile(r'^[^\s,\x00-\x1f]+$')
+OIDC_SECRET_ARN_RE = re.compile(
+    r'^arn:aws:secretsmanager:([a-z0-9-]+):[0-9]{12}:secret:[^\s,\x00-\x1f]+$',
+)
 RETRYABLE_AWS_CODES = frozenset({'Throttling', 'ThrottlingException', 'RequestLimitExceeded'})
 NOT_FOUND_AWS_CODES = frozenset({'DBInstanceNotFound', 'LoadBalancerNotFound'})
+
+
+@dataclass(frozen=True)
+class IdentityProviderConfig:
+    provider: str = ''
+    oidc_authority: str = ''
+    oidc_client_id: str = ''
+    oidc_client_secret_arn: str = ''
+
+
+def identity_provider_from_env(
+    environ: Mapping[str, str], overrides: IdentityProviderConfig | None = None,
+) -> IdentityProviderConfig:
+    base = overrides or IdentityProviderConfig()
+    return IdentityProviderConfig(
+        provider=base.provider or environ.get('HONUA_GATE_IDENTITY_PROVIDER', ''),
+        oidc_authority=base.oidc_authority or environ.get('HONUA_GATE_OIDC_AUTHORITY', ''),
+        oidc_client_id=base.oidc_client_id or environ.get('HONUA_GATE_OIDC_CLIENT_ID', ''),
+        oidc_client_secret_arn=(
+            base.oidc_client_secret_arn or environ.get('HONUA_GATE_OIDC_CLIENT_SECRET_ARN', '')
+        ),
+    )
+
+
+def _validate_external_oidc(idp: IdentityProviderConfig, region: str) -> None:
+    oidc_values = (idp.oidc_authority, idp.oidc_client_id, idp.oidc_client_secret_arn)
+    require(
+        all(oidc_values),
+        'External identity provider requires HONUA_GATE_OIDC_AUTHORITY, '
+        'HONUA_GATE_OIDC_CLIENT_ID, and HONUA_GATE_OIDC_CLIENT_SECRET_ARN',
+    )
+    require(OIDC_AUTHORITY_RE.fullmatch(idp.oidc_authority), 'oidc_authority must be a valid https URL')
+    require(
+        OIDC_CLIENT_ID_RE.fullmatch(idp.oidc_client_id),
+        'oidc_client_id must be a non-empty identifier without whitespace or commas',
+    )
+    secret_match = OIDC_SECRET_ARN_RE.fullmatch(idp.oidc_client_secret_arn)
+    require(secret_match is not None, 'oidc_client_secret_arn must be a Secrets Manager secret ARN')
+    require(secret_match.group(1) == region, 'oidc_client_secret_arn region must match stack region')
+
+
+def resolve_identity_provider(idp: IdentityProviderConfig, region: str) -> str:
+    any_oidc = any((idp.oidc_authority, idp.oidc_client_id, idp.oidc_client_secret_arn))
+    if idp.provider:
+        require(idp.provider in IDENTITY_PROVIDERS, 'identity_provider must be Cognito or External')
+        provider = idp.provider
+    else:
+        provider = EXTERNAL_IDENTITY_PROVIDER if any_oidc else DEFAULT_IDENTITY_PROVIDER
+    if provider == DEFAULT_IDENTITY_PROVIDER:
+        require(not any_oidc, 'OIDC settings cannot be combined with IdentityProvider=Cognito')
+        return DEFAULT_IDENTITY_PROVIDER
+    _validate_external_oidc(idp, region)
+    return EXTERNAL_IDENTITY_PROVIDER
 
 
 class AwsCommandError(RuntimeError):
@@ -39,6 +102,18 @@ def parse_aws_error_code(stderr: str) -> str:
     return match.group(1) if match else ''
 
 
+def _oidc_stack_parameters(config: Any) -> list[str]:
+    idp = getattr(config, 'identity_provider', IdentityProviderConfig())
+    if resolve_identity_provider(idp, config.region) != EXTERNAL_IDENTITY_PROVIDER:
+        return []
+    return [
+        f'ParameterKey=IdentityProvider,ParameterValue={EXTERNAL_IDENTITY_PROVIDER}',
+        f'ParameterKey=OidcAuthority,ParameterValue={idp.oidc_authority}',
+        f'ParameterKey=OidcClientId,ParameterValue={idp.oidc_client_id}',
+        f'ParameterKey=OidcClientSecretArn,ParameterValue={idp.oidc_client_secret_arn}',
+    ]
+
+
 def stack_parameters(config: Any, image: str) -> list[str]:
     params = [
         f'ParameterKey=Protection,ParameterValue={REQUIRED_PROTECTION}',
@@ -48,6 +123,7 @@ def stack_parameters(config: Any, image: str) -> list[str]:
     ]
     if config.console_bundle_version:
         params.append(f'ParameterKey=ConsoleBundleVersion,ParameterValue={config.console_bundle_version}')
+    params.extend(_oidc_stack_parameters(config))
     return params
 
 
