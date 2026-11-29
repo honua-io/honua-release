@@ -74,7 +74,9 @@ class FakeRunsItselfAws:
         self.db_status = {STACK: 'available', BUDGET_STACK: 'available'}
         self.storage_alarm = {STACK: 'OK', BUDGET_STACK: 'OK'}
         self.declared_image = {STACK: IMAGE_REF, BUDGET_STACK: IMAGE_REF}
+        self.cpu_arch = {STACK: 'ARM64', BUDGET_STACK: 'ARM64'}
         self.running_digest = {STACK: ARM64_DIGEST, BUDGET_STACK: ARM64_DIGEST}
+        self.extra_task_digests: dict[str, list[str]] = {}
         self.fail_describe_stack: str | None = None
         self.calls: list[tuple[str, str, tuple[str, ...]]] = []
 
@@ -116,7 +118,7 @@ class FakeRunsItselfAws:
             return {'Stacks': [{'StackName': stack, 'Parameters': [
                 {'ParameterKey': 'WatchdogMode', 'ParameterValue': self.watchdog_mode[stack]},
                 {'ParameterKey': 'QualificationFault', 'ParameterValue': self.fault[stack]},
-                {'ParameterKey': 'CpuArchitecture', 'ParameterValue': 'ARM64'},
+                {'ParameterKey': 'CpuArchitecture', 'ParameterValue': self.cpu_arch[stack]},
                 {'ParameterKey': 'ServerImageUri', 'ParameterValue': self.declared_image[stack]},
             ]}]}
         if operation == 'get-template':
@@ -130,26 +132,25 @@ class FakeRunsItselfAws:
         return {}
 
     def _handle_ecs(self, operation: str, args: tuple[str, ...]) -> dict:
+        stack = args[args.index('--cluster') + 1].removeprefix('cluster-')
+        digests = [self.running_digest[stack], *self.extra_task_digests.get(stack, [])]
         if operation == 'describe-services':
-            stack = args[args.index('--cluster') + 1].removeprefix('cluster-')
             td = f'{TASK_DEF_ARN}-{stack}'
             return {'services': [{
                 'serviceName': f'service-{stack}', 'status': 'ACTIVE', 'launchType': 'FARGATE',
-                'desiredCount': 1, 'runningCount': 1, 'pendingCount': 0, 'taskDefinition': td,
+                'desiredCount': len(digests), 'runningCount': len(digests), 'pendingCount': 0, 'taskDefinition': td,
                 'loadBalancers': [{'targetGroupArn': f'targets-{stack}', 'containerName': 'honua', 'containerPort': 8080}],
                 'deployments': [{'status': 'PRIMARY', 'rolloutState': 'COMPLETED', 'taskDefinition': td}],
             }]}
         if operation == 'list-tasks':
-            stack = args[args.index('--cluster') + 1].removeprefix('cluster-')
-            return {'taskArns': [f'task-{stack}-1']}
+            return {'taskArns': [f'task-{stack}-{i}' for i in range(1, len(digests) + 1)]}
         assert operation != 'describe-task-definition'
-        stack = args[args.index('--cluster') + 1].removeprefix('cluster-')
         return {'tasks': [{
-            'taskArn': f'task-{stack}-1', 'taskDefinitionArn': f'{TASK_DEF_ARN}-{stack}',
+            'taskArn': f'task-{stack}-{i}', 'taskDefinitionArn': f'{TASK_DEF_ARN}-{stack}',
             'launchType': 'FARGATE', 'lastStatus': 'RUNNING', 'desiredStatus': 'RUNNING', 'healthStatus': 'HEALTHY',
             'containers': [{'name': 'honua', 'lastStatus': 'RUNNING', 'healthStatus': 'HEALTHY',
-                            'imageDigest': self.running_digest[stack]}],
-        }]}
+                            'imageDigest': digest}],
+        } for i, digest in enumerate(digests, 1)]}
 
     def _handle_ops(self, operation: str, args: tuple[str, ...]) -> dict:
         if operation == 'list-subscriptions-by-topic':
@@ -252,6 +253,7 @@ def test_round_trip_emits_proof_and_all_21_receipts_plus_release_notes(tmp_path,
 @pytest.mark.parametrize('case', [
     ('declared_image', STACK, f'{IMAGE_REPO}@sha256:' + '9' * 64, 'task definition image'),
     ('running_digest', BUDGET_STACK, 'sha256:' + '8' * 64, 'running tasks do not match'),
+    ('running_digest', STACK, AMD64_DIGEST, 'running tasks do not match'),
 ])
 def test_mismatched_deployed_candidate_fails_before_running_gate(tmp_path, case):
     field, target_stack, bad_value, pattern = case
@@ -261,6 +263,39 @@ def test_mismatched_deployed_candidate_fails_before_running_gate(tmp_path, case)
     with pytest.raises(ObservationError, match=pattern):
         driver.run_qualification(_config(tmp_path), _deps(aws, runner))
     assert not invoked
+
+
+@pytest.mark.parametrize('arch,digest,expected', [
+    ('X86_64', DIGEST, AMD64_DIGEST),
+    ('X86_64', AMD64_DIGEST, AMD64_DIGEST),
+    ('ARM64', DIGEST, ARM64_DIGEST),
+    ('ARM64', ARM64_DIGEST, ARM64_DIGEST),
+])
+def test_verify_stack_candidate_binding_accepts_child_or_index_digest(arch, digest, expected):
+    aws = FakeRunsItselfAws()
+    aws.cpu_arch[STACK] = arch
+    aws.running_digest[STACK] = digest
+    candidate = {'server_digest': DIGEST, 'platform_digests': {'amd64': AMD64_DIGEST, 'arm64': ARM64_DIGEST}}
+    result = ri_aws.verify_stack_candidate_binding(aws, STACK, candidate)
+    assert result['resolvedPlatformImageDigest'] == expected
+
+
+@pytest.mark.parametrize('arch,digests', [
+    ('X86_64', [ARM64_DIGEST]),
+    ('X86_64', ['sha256:' + '8' * 64]),
+    ('X86_64', [AMD64_DIGEST, DIGEST]),
+    ('ARM64', [AMD64_DIGEST]),
+    ('ARM64', ['sha256:' + '8' * 64]),
+])
+def test_verify_stack_candidate_binding_rejects_wrong_arch_mixed_or_unrelated(arch, digests):
+    aws = FakeRunsItselfAws()
+    aws.cpu_arch[STACK] = arch
+    aws.running_digest[STACK] = digests[0]
+    if len(digests) > 1:
+        aws.extra_task_digests[STACK] = digests[1:]
+    candidate = {'server_digest': DIGEST, 'platform_digests': {'amd64': AMD64_DIGEST, 'arm64': ARM64_DIGEST}}
+    with pytest.raises(ObservationError, match='running tasks do not match'):
+        ri_aws.verify_stack_candidate_binding(aws, STACK, candidate)
 
 
 @pytest.mark.parametrize('case', [

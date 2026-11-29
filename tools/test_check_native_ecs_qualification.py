@@ -122,3 +122,24 @@ def test_rejects_consistent_platform_digest_for_the_wrong_architecture(qualifica
     installation["observedPlatformImageDigest"] = SERVER["platformDigests"]["arm64"]
     with pytest.raises(ValueError, match="installation observation"):
         check(qualification)
+
+
+def test_accepts_pinned_multi_arch_index_digest_reported_by_fargate(qualification):
+    qualification[2]["installation"]["observedPlatformImageDigest"] = SERVER["digest"]
+    journey, model = check(qualification)
+    assert journey["status"] == "pass"
+    assert model is None
+
+
+def test_rejects_other_architecture_observed_platform_digest(qualification):
+    qualification[2]["installation"]["observedPlatformImageDigest"] = SERVER["platformDigests"]["arm64"]
+    with pytest.raises(ValueError, match="installation observation"):
+        check(qualification)
+
+
+def test_rejects_index_digest_as_resolved_platform_digest(qualification):
+    installation = qualification[2]["installation"]
+    installation["resolvedPlatformImageDigest"] = SERVER["digest"]
+    installation["observedPlatformImageDigest"] = SERVER["digest"]
+    with pytest.raises(ValueError, match="installation observation"):
+        check(qualification)
