@@ -66,6 +66,7 @@ class _FaultConfig:
     disable_cross_site_guard: bool = False
     leak_npgsql_on_parser: bool = False
     fail_500_on_parser: bool = False
+    geoservices_error_code: int = 0
     fail_500_on_resource: bool = False
     allow_unauth_connections: bool = False
     seed_row_count: int = 162
@@ -159,6 +160,9 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
 
     def _reply_parser_error(self) -> None:
         faults = self.server.faults
+        if faults.geoservices_error_code:
+            self._reply_json(200, {"error": {"code": faults.geoservices_error_code, "message": "query error"}})
+            return
         if faults.fail_500_on_parser:
             self._reply_json(500, {"error": "unhandled server error"})
             return
@@ -346,7 +350,11 @@ def test_error_leak_detection_and_http_500_fail_groups_2_and_4(harness):
 
     faults.leak_npgsql_on_parser = True
     assert any(not i.passed and "npgsql-driver" in i.detail for i in run_parser_bound_checks(target))
-    faults.leak_npgsql_on_parser, faults.fail_500_on_parser = False, True
+    faults.leak_npgsql_on_parser, faults.geoservices_error_code = False, 500
+    assert not next(i for i in run_parser_bound_checks(target) if i.name == "featureserver-deep-where").passed
+    faults.geoservices_error_code = 400
+    assert next(i for i in run_parser_bound_checks(target) if i.name == "featureserver-deep-where").passed
+    faults.geoservices_error_code, faults.fail_500_on_parser = 0, True
     assert any(not i.passed and i.status == 500 for i in run_parser_bound_checks(target))
     faults.fail_500_on_parser, faults.fail_500_on_resource = False, True
     assert any(not i.passed for i in run_resource_limit_checks(target))

@@ -77,20 +77,31 @@ def _json_post(path: str, payload: dict[str, object], headers: dict[str, str] | 
     return RequestSpec(method="POST", path=path, headers=merged, body=json.dumps(payload).encode("utf-8"))
 
 
-def _is_geoservices_rejection(result: HttpResult) -> bool:
+def _geoservices_error_object(result: HttpResult) -> dict[str, object] | None:
     if result.status != HTTP_OK:
-        return False
+        return None
     try:
         payload = json.loads(result.text)
     except ValueError:
-        return False
-    return isinstance(payload, dict) and isinstance(payload.get("error"), dict)
+        return None
+    err = payload.get("error") if isinstance(payload, dict) else None
+    return err if isinstance(err, dict) else None
+
+
+def _is_geoservices_error(result: HttpResult) -> bool:
+    return _geoservices_error_object(result) is not None
+
+
+def _is_geoservices_validation_rejection(result: HttpResult) -> bool:
+    err = _geoservices_error_object(result)
+    code = err.get("code") if err is not None else None
+    return isinstance(code, int) and not isinstance(code, bool) and code in PARSER_REJECT_STATUSES
 
 
 def _leaks_for_result(result: HttpResult, secrets: tuple[str, ...]) -> list[str]:
     if result.status >= HTTP_BAD_REQUEST:
         return find_error_leaks(result, secrets=secrets)
-    if _is_geoservices_rejection(result):
+    if _is_geoservices_error(result):
         synthetic = HttpResult(HTTP_BAD_REQUEST, result.headers, result.body, result.elapsed_ms)
         return find_error_leaks(synthetic, secrets=secrets)
     return []
@@ -200,7 +211,7 @@ def _evaluate_baseline_control(target: TargetConfig, probe: _NamedProbe) -> Chec
     result, error = _send_safe(target.base_url, probe.spec, target.timeout_s)
     if result is None:
         return _fail_outcome(probe.group, probe.name, error)
-    ok = result.status == HTTP_OK and not _is_geoservices_rejection(result)
+    ok = result.status == HTTP_OK and not _is_geoservices_error(result)
     return CheckOutcome(group=probe.group, name=probe.name, passed=ok, detail=f"HTTP {result.status}", status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
 
 
@@ -234,7 +245,7 @@ def _evaluate_parser_probe(target: TargetConfig, probe: _NamedProbe) -> CheckOut
     if result is None:
         return _fail_outcome(probe.group, probe.name, error)
     leaks = _leaks_for_result(result, target.secrets)
-    rejected = result.status in PARSER_REJECT_STATUSES or (probe.allow_geoservices_envelope and _is_geoservices_rejection(result))
+    rejected = result.status in PARSER_REJECT_STATUSES or (probe.allow_geoservices_envelope and _is_geoservices_validation_rejection(result))
     return CheckOutcome(group=probe.group, name=probe.name, passed=rejected and not leaks, detail=_format_detail(result.status, leaks), status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
 
 
