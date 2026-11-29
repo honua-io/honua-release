@@ -10,28 +10,27 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from launch_stack_observations import ObservationError, one, require, server_container
+from launch_stack_observations import ObservationError, one, require
+from launch_stack_profile import (
+    COMPLETE_STATUSES, ELASTICACHE_PREFIX, PROTECTED_STAGES, REDIS_TOKEN, REQUIRED_PROTECTION,
+    verify_hardened_profile, verify_redis_off,
+)
 from native_ecs_attempt import AmbiguousStackCreate, OwnedAttempt, RetryableStackRead, describe_with_retry
 
 AWS_CMD_TIMEOUT_SECONDS = 3600
 UNPROTECT_WAIT_ATTEMPTS = 60
 UNPROTECT_POLL_SECONDS = 15
-REQUIRED_PROTECTION = 'Contain'
 REQUIRED_WATCHDOG_MODE = 'NotifyOnly'
 REQUIRED_GATE_PREFIX = 'honua-gate'
 DEFAULT_IDENTITY_PROVIDER = 'Cognito'
 EXTERNAL_IDENTITY_PROVIDER = 'External'
 IDENTITY_PROVIDERS = frozenset({DEFAULT_IDENTITY_PROVIDER, EXTERNAL_IDENTITY_PROVIDER})
-ELASTICACHE_PREFIX = 'AWS::ElastiCache::'
-REDIS_TOKEN = 'redis'
-COMPLETE_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE'})
 UPDATABLE_STACK_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'})
 UPDATE_IN_PROGRESS_STATUSES = frozenset({'UPDATE_IN_PROGRESS', 'UPDATE_COMPLETE_CLEANUP_IN_PROGRESS'})
 SKIP_UNPROTECT_STATUSES = frozenset({'ROLLBACK_COMPLETE', 'CREATE_FAILED', 'DELETE_IN_PROGRESS', 'DELETE_COMPLETE'})
 STACK_CAPABILITIES = ('CAPABILITY_IAM', 'CAPABILITY_NAMED_IAM', 'CAPABILITY_AUTO_EXPAND')
 UNPROTECT_OVERRIDES = {'Protection': 'Watch', 'DatabaseDeletionProtection': 'false'}
 NO_UPDATES_MESSAGE = 'no updates are to be performed'
-PROTECTED_STAGES = frozenset({'Contain', 'Strict'})
 AWS_ERROR_CODE_RE = re.compile(r'An error occurred \(([^)]+)\)')
 ACCOUNT_ID_RE = re.compile(r'^[0-9]{12}$')
 OIDC_AUTHORITY_RE = re.compile(r'^https://[^\s,\x00-\x1f]+$')
@@ -233,69 +232,6 @@ class AwsCliAdapter:
         service, operation, *args = command
         extra = self._cfn_role_args(service, operation, tuple(args))
         return self._transport(service, operation, *args, *extra)
-
-
-def verify_redis_off(aws: Any, summaries: list[dict]) -> None:
-    for item in summaries:
-        kind = str(item.get('ResourceType', ''))
-        logical = str(item.get('LogicalResourceId', ''))
-        require(not kind.startswith(ELASTICACHE_PREFIX) and REDIS_TOKEN not in logical.lower(),
-                'Redis resource detected in stack; Launch Stack must be Redis-off')
-    task_res = one([r for r in summaries if r.get('LogicalResourceId') == 'ServerTask'],
-                   'Missing ServerTask stack resource')
-    task_def = aws('ecs', 'describe-task-definition',
-                   '--task-definition', task_res['PhysicalResourceId']).get('taskDefinition', {})
-    container = server_container(task_def.get('containerDefinitions', []))
-    names = [str(entry.get('name', '')) for entry in container.get('environment', [])]
-    names.extend(str(entry.get('name', '')) for entry in container.get('secrets', []))
-    require(all(REDIS_TOKEN not in name.lower() for name in names),
-            'Redis configuration detected in ECS server task definition')
-
-
-def _required_hardened_resources(summaries: list[dict]) -> dict[str, str]:
-    required_types = (
-        ('waf', 'AWS::WAFv2::WebACL'),
-        ('distribution', 'AWS::CloudFront::Distribution'),
-        ('database', 'AWS::RDS::DBInstance'),
-        ('alb', 'AWS::ElasticLoadBalancingV2::LoadBalancer'),
-    )
-    found: dict[str, str] = {}
-    for key, resource_type in required_types:
-        matches = [r for r in summaries if r.get('ResourceType') == resource_type]
-        entry = one(matches, f'Hardened profile requires {resource_type}')
-        require(entry.get('ResourceStatus') in COMPLETE_STATUSES and entry.get('PhysicalResourceId'),
-                f'Hardened resource {resource_type} is not complete')
-        found[key] = entry['PhysicalResourceId']
-    endpoints = [
-        r for r in summaries
-        if r.get('ResourceType') == 'AWS::EC2::VPCEndpoint' and r.get('ResourceStatus') in COMPLETE_STATUSES
-    ]
-    require(len(endpoints) > 0, 'Hardened profile requires active private VPC endpoints')
-    return found
-
-
-def verify_hardened_profile(aws: Any, stack: dict, summaries: list[dict]) -> None:
-    resources = _required_hardened_resources(summaries)
-    params = {p.get('ParameterKey'): p.get('ParameterValue') for p in stack.get('Parameters', [])}
-    require(params.get('Protection') == REQUIRED_PROTECTION,
-            'Stack Protection parameter must be Contain')
-    outputs = {o.get('OutputKey'): o.get('OutputValue') for o in stack.get('Outputs', [])}
-    if 'ProtectionStage' in outputs:
-        require(outputs['ProtectionStage'] in PROTECTED_STAGES, 'Stack ProtectionStage is not hardened')
-    db_resp = aws('rds', 'describe-db-instances', '--db-instance-identifier', resources['database'])
-    db_instance = one(db_resp.get('DBInstances'), 'Missing RDS database instance')
-    require(db_instance.get('DeletionProtection') is True, 'RDS DeletionProtection must be enabled')
-    alb_resp = aws('elbv2', 'describe-load-balancers', '--load-balancer-arns', resources['alb'])
-    alb = one(alb_resp.get('LoadBalancers'), 'Missing internal load balancer')
-    require(alb.get('Scheme') == 'internal', 'Load balancer must be internal for Hardened profile')
-    attrs = aws('elbv2', 'describe-load-balancer-attributes', '--load-balancer-arn', resources['alb'])
-    attr_map = {a.get('Key'): a.get('Value') for a in attrs.get('Attributes', [])}
-    require(attr_map.get('deletion_protection.enabled') == 'true',
-            'ALB deletion protection must be enabled')
-    dist = aws('cloudfront', 'get-distribution', '--id', resources['distribution']).get('Distribution', {})
-    dist_cfg = dist.get('DistributionConfig', {})
-    require(dist_cfg.get('Enabled') is True and bool(dist_cfg.get('WebACLId')),
-            'CloudFront distribution must be enabled with an attached WAF WebACL')
 
 
 def extract_frontend_origin(stack: dict) -> str:

@@ -10,8 +10,8 @@ import zlib
 
 from launch_stack_aws import AwsJsonTransport
 from launch_stack_observations import (
-    ObservationError, require, resource_summaries, running_tasks, service_state,
-    stack_resources as ecs_stack_resources, task_definition, task_snapshot,
+    ObservationError, one, require, resource_summaries, running_tasks, service_state,
+    stack_resources as ecs_stack_resources, stack_template, task_definition, task_snapshot,
 )
 
 AWS_CMD_TIMEOUT_SECONDS = 300
@@ -39,9 +39,12 @@ def stack_resources(aws: Any, stack_name: str) -> dict[str, str]:
 
 
 def verify_stack_candidate_binding(aws: Any, stack_name: str, candidate: dict) -> dict:
+    stacks = aws('cloudformation', 'describe-stacks', '--stack-name', stack_name).get('Stacks', [])
+    stack = one(stacks, f'Cannot identify gate stack {stack_name}')
     ecs_res = ecs_stack_resources(aws, stack_name)
     service = service_state(aws, ecs_res)
-    definition = task_definition(aws, ecs_res)
+    template = stack_template(aws, stack_name)
+    definition = task_definition(template, stack)
     expected_digest = candidate['server_digest']
     require(definition['declaredImage'].endswith('@' + expected_digest),
             f'Stack {stack_name} task definition image does not match candidate server_digest')

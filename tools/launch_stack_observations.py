@@ -3,13 +3,28 @@
 The caller supplies a region-bound AWS JSON client, credentials and run lifecycle.
 These observations do not certify AOT, security controls or candidate provenance.
 """
+from dataclasses import dataclass
 import re
 from datetime import datetime, timezone
 from ipaddress import IPv4Address
 
+from cfn_template import TemplateContext, TemplateError, parse_template_body
+
+READINESS_ALARM_LOGICAL_IDS = ('OpsAlarmNoHealthyTargets', 'OpsAlarmUnhealthyTargets')
+VALID_ALARM_STATES = frozenset({'OK', 'INSUFFICIENT_DATA'})
+DIGEST_IMAGE_RE = re.compile(r'[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}')
+SERVER_CONTAINER_PORT = 8080
+
 
 class ObservationError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class ReadinessContext:
+    template: dict
+    stack: dict | None = None
+    alarm_names: tuple[str, ...] = ()
 
 
 def require(condition, reason):
@@ -56,8 +71,7 @@ def resource_summaries(aws, stack_identity):
         page_args = ('--next-token', token)
 
 
-def stack_resources(aws, stack_name):
-    summaries = resource_summaries(aws, stack_name)
+def extract_stack_resources(summaries):
     resources = {}
     for logical, kind in (('Cluster', 'AWS::ECS::Cluster'), ('Service', 'AWS::ECS::Service'),
                           ('ServerTask', 'AWS::ECS::TaskDefinition'),
@@ -68,6 +82,32 @@ def stack_resources(aws, stack_name):
                 f'Invalid stack resource {logical}')
         resources[logical] = resource['PhysicalResourceId']
     return resources
+
+
+def stack_resources(aws, stack_name):
+    return extract_stack_resources(resource_summaries(aws, stack_name))
+
+
+def readiness_alarm_names(summaries):
+    names = []
+    for logical in READINESS_ALARM_LOGICAL_IDS:
+        matches = [r for r in summaries if r.get('LogicalResourceId') == logical]
+        if not matches:
+            continue
+        alarm = one(matches, f'Ambiguous readiness alarm resource {logical}')
+        require(alarm.get('ResourceType') == 'AWS::CloudWatch::Alarm' and alarm.get('PhysicalResourceId'),
+                f'Invalid readiness alarm resource {logical}')
+        names.append(alarm['PhysicalResourceId'])
+    return tuple(names)
+
+
+def stack_template(aws, stack_identity):
+    response = aws('cloudformation', 'get-template', '--stack-name', stack_identity)
+    body = response.get('TemplateBody') if isinstance(response, dict) else None
+    try:
+        return parse_template_body(body, 'Invalid stack template')
+    except TemplateError as error:
+        raise ObservationError(str(error)) from None
 
 
 def service_state(aws, resources):
@@ -91,21 +131,29 @@ def service_state(aws, resources):
     return service
 
 
-def task_definition(aws, resources):
-    response = aws('ecs', 'describe-task-definition', '--task-definition', resources['ServerTask'])
-    definition = response.get('taskDefinition', {})
-    require(definition.get('taskDefinitionArn') == resources['ServerTask'], 'Task definition identity differs')
-    require(definition.get('status') == 'ACTIVE' and 'FARGATE' in definition.get('requiresCompatibilities', [])
-            and definition.get('networkMode') == 'awsvpc', 'Task definition is not active Fargate')
-    platform = definition.get('runtimePlatform', {})
-    require(platform.get('cpuArchitecture') in ('ARM64', 'X86_64')
-            and platform.get('operatingSystemFamily') == 'LINUX', 'Missing Linux platform identity')
-    container = server_container(definition.get('containerDefinitions', []))
-    image = container.get('image', '')
-    require(container.get('essential') is True and
-            re.fullmatch(r'[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}', image),
+def _resolved_resource_properties(template, stack, resource_spec):
+    logical_id, expected_type = resource_spec
+    ctx = TemplateContext(template, stack)
+    try:
+        return ctx.resolved_properties(logical_id, expected_type)
+    except TemplateError as error:
+        raise ObservationError(str(error)) from None
+
+
+def task_definition(template, stack=None):
+    props = _resolved_resource_properties(template, stack, ('ServerTask', 'AWS::ECS::TaskDefinition'))
+    compatibilities = props.get('RequiresCompatibilities')
+    require(isinstance(compatibilities, list) and 'FARGATE' in compatibilities
+            and props.get('NetworkMode') == 'awsvpc', 'Task definition is not active Fargate')
+    platform = props.get('RuntimePlatform')
+    require(isinstance(platform, dict) and platform.get('CpuArchitecture') in ('ARM64', 'X86_64')
+            and platform.get('OperatingSystemFamily') == 'LINUX', 'Missing Linux platform identity')
+    container = server_container(props.get('ContainerDefinitions', []))
+    image = container.get('Image', '')
+    require(container.get('Essential') is True
+            and isinstance(image, str) and DIGEST_IMAGE_RE.fullmatch(image),
             'Gate server image must be digest pinned')
-    return {'declaredImage': image, 'cpuArchitecture': platform['cpuArchitecture']}
+    return {'declaredImage': image, 'cpuArchitecture': platform['CpuArchitecture']}
 
 
 def running_tasks(aws, resources):
@@ -129,8 +177,12 @@ def running_tasks(aws, resources):
 
 
 def server_container(containers):
-    return one([container for container in containers if container.get("name") == "honua"],
-               "Missing or ambiguous server container")
+    require(isinstance(containers, list), 'Missing or ambiguous server container')
+    matches = [
+        container for container in containers
+        if isinstance(container, dict) and (container.get('name') == 'honua' or container.get('Name') == 'honua')
+    ]
+    return one(matches, 'Missing or ambiguous server container')
 
 
 def server_digest(task, resources):
@@ -146,7 +198,6 @@ def server_digest(task, resources):
     return digest
 
 
-
 def task_snapshot(tasks, resources):
     observations = {}
     for task in tasks:
@@ -160,19 +211,24 @@ def task_snapshot(tasks, resources):
     return observations
 
 
-def readiness_group(aws, resources):
-    response = aws('elbv2', 'describe-target-groups', '--target-group-arns', resources['Targets'])
-    group = one(response.get('TargetGroups'), 'Missing readiness target group')
-    require(group.get('TargetGroupArn') == resources['Targets'] and group.get('TargetType') == 'ip'
-            and group.get('Port') == 8080 and group.get('Protocol') == 'HTTP',
-            'Readiness target group identity differs')
-    require(group.get('HealthCheckEnabled') is True and group.get('HealthCheckPath') == '/healthz/ready'
-            and group.get('HealthCheckProtocol') == 'HTTP' and group.get('HealthCheckPort') == 'traffic-port'
-            and group.get('Matcher', {}).get('HttpCode') == '200', 'Readiness health check differs')
+def readiness_group(template, stack=None):
+    props = _resolved_resource_properties(
+        template, stack, ('Targets', 'AWS::ElasticLoadBalancingV2::TargetGroup'),
+    )
+    port = props.get('Port')
+    require(props.get('TargetType') == 'ip' and type(port) is int and port == SERVER_CONTAINER_PORT
+            and props.get('Protocol') == 'HTTP', 'Readiness target group identity differs')
+    matcher = props.get('Matcher')
+    protocol = props.get('HealthCheckProtocol', 'HTTP')
+    hc_port = props.get('HealthCheckPort', 'traffic-port')
+    require(props.get('HealthCheckEnabled', True) is True
+            and props.get('HealthCheckPath') == '/healthz/ready'
+            and protocol == 'HTTP' and hc_port == 'traffic-port'
+            and isinstance(matcher, dict) and matcher.get('HttpCode') == '200',
+            'Readiness health check differs')
 
 
-def ready_targets(aws, resources, tasks):
-    readiness_group(aws, resources)
+def _verify_task_addresses(tasks):
     addresses = []
     for task in tasks:
         container = server_container(task.get('containers', []))
@@ -182,36 +238,53 @@ def ready_targets(aws, resources, tasks):
         except ValueError:
             raise ObservationError('Invalid server network address') from None
     require(len(set(addresses)) == len(tasks), 'Duplicate server network identities')
-    response = aws('elbv2', 'describe-target-health', '--target-group-arn', resources['Targets'])
-    targets = response.get('TargetHealthDescriptions', [])
-    require(len(targets) == len(addresses), 'Readiness target count differs from running tasks')
-    observed = []
-    for target in targets:
-        require(target.get('TargetHealth', {}).get('State') == 'healthy'
-                and target.get('Target', {}).get('Port') == 8080, 'Readiness target is not healthy')
-        observed.append(target['Target'].get('Id'))
-    require(set(observed) == set(addresses), 'Readiness targets do not match running server tasks')
-    readiness_group(aws, resources)
+
+
+def _verify_readiness_alarms(aws, alarm_names):
+    if not alarm_names:
+        return
+    response = aws('cloudwatch', 'describe-alarms', '--alarm-names', *alarm_names, '--alarm-types', 'MetricAlarm')
+    alarms = response.get('MetricAlarms')
+    require(isinstance(alarms, list) and len(alarms) == len(alarm_names),
+            'Incomplete readiness alarm response')
+    require({alarm.get('AlarmName') for alarm in alarms} == set(alarm_names),
+            'Readiness alarm response identity differs')
+    require(all(alarm.get('StateValue') != 'ALARM' for alarm in alarms),
+            'Readiness target alarm is in ALARM state')
+    require(all(alarm.get('StateValue') in VALID_ALARM_STATES for alarm in alarms),
+            'Readiness target alarm state is invalid')
+
+
+def ready_targets(aws, tasks, readiness):
+    readiness_group(readiness.template, readiness.stack)
+    _verify_task_addresses(tasks)
+    _verify_readiness_alarms(aws, readiness.alarm_names)
+    readiness_group(readiness.template, readiness.stack)
 
 
 def observe_stack(aws, stack_name, *, stack_id=None, describe=None):
     require(isinstance(stack_name, str) and re.fullmatch(r'honua-gate-[a-zA-Z0-9-]+', stack_name),
             'Only disposable gate stacks may be observed')
     started = datetime.now(timezone.utc).isoformat()
+    identity = stack_id or stack_name
     stack = stack_state(aws, stack_name, stack_id, describe=describe)
-    resources = stack_resources(aws, stack_id or stack_name)
+    summaries = resource_summaries(aws, identity)
+    resources = extract_stack_resources(summaries)
+    template = stack_template(aws, identity)
     service = service_state(aws, resources)
-    definition = task_definition(aws, resources)
+    definition = task_definition(template, stack)
     tasks = running_tasks(aws, resources)
     require(len(tasks) == service['desiredCount'], 'Running task count differs from desired capacity')
     snapshot = task_snapshot(tasks, resources)
     digests = {task['digest'] for task in snapshot.values()}
     require(len(digests) == 1, 'Running tasks have mixed image digests')
-    ready_targets(aws, resources, tasks)
+    readiness = ReadinessContext(template, stack, readiness_alarm_names(summaries))
+    ready_targets(aws, tasks, readiness)
     require(task_snapshot(running_tasks(aws, resources), resources) == snapshot,
             'Tasks changed during readiness observation')
     require(service_state(aws, resources) == service, 'Service changed during observation')
     require(stack_state(aws, stack_name, stack_id, describe=describe) == stack, 'Stack changed during observation')
+    require(stack_template(aws, identity) == template, 'Stack template changed during observation')
     return {'stackName': stack_name, 'startedAt': started,
             'completedAt': datetime.now(timezone.utc).isoformat(), **definition,
             'observedPlatformImageDigest': digests.pop(), 'healthyTaskCount': len(tasks)}

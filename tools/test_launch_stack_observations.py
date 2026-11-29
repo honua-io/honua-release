@@ -10,19 +10,80 @@ STACK = 'honua-gate-observation-test'
 REVISION = 'arn:aws:ecs:us-east-1:000000000000:task-definition/server:3'
 DIGEST = 'sha256:' + 'a' * 64
 IMAGE = 'registry.example/honua@sha256:' + 'b' * 64
+MAPPED_IMAGE = 'registry.example/honua@sha256:' + 'e' * 64
+NO_HEALTHY_ALARM = f'{STACK}-ops-NoHealthyTargets'
+UNHEALTHY_ALARM = f'{STACK}-ops-UnhealthyTargets'
+
+
+def base_template():
+    return {
+        'Parameters': {
+            'CpuArchitecture': {'Type': 'String', 'Default': 'X86_64'},
+            'ServerImageUri': {'Type': 'String', 'Default': ''},
+        },
+        'Mappings': {
+            'Published': {'Server': {'Image': MAPPED_IMAGE}},
+        },
+        'Conditions': {
+            'ServerImageOverride': {'Fn::Not': [{'Fn::Equals': [{'Ref': 'ServerImageUri'}, '']}]},
+        },
+        'Resources': {
+            'Cluster': {'Type': 'AWS::ECS::Cluster'},
+            'Service': {'Type': 'AWS::ECS::Service'},
+            'ServerTask': {
+                'Type': 'AWS::ECS::TaskDefinition',
+                'Properties': {
+                    'RequiresCompatibilities': ['FARGATE'],
+                    'NetworkMode': 'awsvpc',
+                    'RuntimePlatform': {
+                        'CpuArchitecture': {'Ref': 'CpuArchitecture'},
+                        'OperatingSystemFamily': 'LINUX',
+                    },
+                    'ContainerDefinitions': [{
+                        'Name': 'honua',
+                        'Essential': True,
+                        'Image': {'Fn::If': [
+                            'ServerImageOverride',
+                            {'Ref': 'ServerImageUri'},
+                            {'Fn::FindInMap': ['Published', 'Server', 'Image']},
+                        ]},
+                        'Environment': [{'Name': 'PASSWORD', 'Value': 'secret'}],
+                    }],
+                },
+            },
+            'Targets': {
+                'Type': 'AWS::ElasticLoadBalancingV2::TargetGroup',
+                'Properties': {
+                    'TargetType': 'ip',
+                    'Port': 8080,
+                    'Protocol': 'HTTP',
+                    'HealthCheckPath': '/healthz/ready',
+                    'Matcher': {'HttpCode': '200'},
+                },
+            },
+        },
+    }
 
 
 def responses():
     return {
         'describe-stacks': {'Stacks': [{'StackName': STACK, 'StackStatus': 'CREATE_COMPLETE',
                                        'Tags': [{'Key': 'HonuaGate', 'Value': 'true'}],
-                                       'Parameters': [{'ParameterKey': 'Private', 'ParameterValue': 'secret'}]}]},
+                                       'Parameters': [
+                                           {'ParameterKey': 'Private', 'ParameterValue': 'secret'},
+                                           {'ParameterKey': 'CpuArchitecture', 'ParameterValue': 'ARM64'},
+                                           {'ParameterKey': 'ServerImageUri', 'ParameterValue': IMAGE},
+                                       ]}]},
         'list-stack-resources': {'StackResourceSummaries': [
             {'LogicalResourceId': logical, 'ResourceType': kind, 'PhysicalResourceId': physical}
-            for logical, kind, physical in [('Cluster', 'AWS::ECS::Cluster', 'cluster'),
-                                            ('Service', 'AWS::ECS::Service', 'service'),
-                                            ('ServerTask', 'AWS::ECS::TaskDefinition', REVISION),
-                                            ('Targets', 'AWS::ElasticLoadBalancingV2::TargetGroup', 'targets')]]},
+            for logical, kind, physical in [
+                ('Cluster', 'AWS::ECS::Cluster', 'cluster'),
+                ('Service', 'AWS::ECS::Service', 'service'),
+                ('ServerTask', 'AWS::ECS::TaskDefinition', REVISION),
+                ('Targets', 'AWS::ElasticLoadBalancingV2::TargetGroup', 'targets'),
+                ('OpsAlarmNoHealthyTargets', 'AWS::CloudWatch::Alarm', NO_HEALTHY_ALARM),
+                ('OpsAlarmUnhealthyTargets', 'AWS::CloudWatch::Alarm', UNHEALTHY_ALARM),
+            ]]},
         'describe-services': {'services': [{'serviceName': 'service', 'status': 'ACTIVE',
                                           'launchType': 'FARGATE', 'desiredCount': 1,
                                           'runningCount': 1, 'pendingCount': 0, 'taskDefinition': REVISION,
@@ -30,12 +91,6 @@ def responses():
                                                              'containerPort': 8080}],
                                           'deployments': [{'status': 'PRIMARY', 'rolloutState': 'COMPLETED',
                                                            'taskDefinition': REVISION}]}]},
-        'describe-task-definition': {'taskDefinition': {
-            'taskDefinitionArn': REVISION, 'status': 'ACTIVE', 'networkMode': 'awsvpc',
-            'requiresCompatibilities': ['FARGATE'],
-            'runtimePlatform': {'cpuArchitecture': 'ARM64', 'operatingSystemFamily': 'LINUX'},
-            'containerDefinitions': [{'name': 'honua', 'essential': True, 'image': IMAGE,
-                                      'environment': [{'name': 'PASSWORD', 'value': 'secret'}]}]}},
         'list-tasks': {'taskArns': ['task-1']},
         'describe-tasks': {'tasks': [{'taskArn': 'task-1', 'taskDefinitionArn': REVISION,
                                      'launchType': 'FARGATE', 'lastStatus': 'RUNNING',
@@ -43,17 +98,11 @@ def responses():
                                      'containers': [{'name': 'honua', 'lastStatus': 'RUNNING',
                                                      'networkInterfaces': [{'privateIpv4Address': '10.0.0.7'}],
                                                      'healthStatus': 'UNKNOWN', 'imageDigest': DIGEST}]}]},
-        'describe-target-health': {'TargetHealthDescriptions': [
-            {'Target': {'Id': '10.0.0.7', 'Port': 8080}, 'TargetHealth': {'State': 'healthy'}}]},
-        'describe-target-groups': {'TargetGroups': [{'TargetGroupArn': 'targets', 'TargetType': 'ip',
-            'Port': 8080, 'Protocol': 'HTTP', 'HealthCheckEnabled': True, 'HealthCheckPath': '/healthz/ready',
-            'HealthCheckProtocol': 'HTTP', 'HealthCheckPort': 'traffic-port', 'Matcher': {'HttpCode': '200'}}]},
-        'get-template': {'TemplateBody': {'Resources': {
-            'Cluster': {'Type': 'AWS::ECS::Cluster'},
-            'Service': {'Type': 'AWS::ECS::Service'},
-            'ServerTask': {'Type': 'AWS::ECS::TaskDefinition'},
-            'Targets': {'Type': 'AWS::ElasticLoadBalancingV2::TargetGroup'},
-        }}},
+        'describe-alarms': {'MetricAlarms': [
+            {'AlarmName': NO_HEALTHY_ALARM, 'StateValue': 'OK'},
+            {'AlarmName': UNHEALTHY_ALARM, 'StateValue': 'OK'},
+        ]},
+        'get-template': {'TemplateBody': base_template()},
     }
 
 
@@ -64,10 +113,14 @@ class FakeAws:
 
     def __call__(self, service, operation, *args):
         self.calls.append((service, operation, args))
-        expected = {'describe-stacks': 'cloudformation', 'list-stack-resources': 'cloudformation',
-                    'get-template': 'cloudformation',
-                    'describe-target-health': 'elbv2', 'describe-target-groups': 'elbv2'}
+        expected = {
+            'describe-stacks': 'cloudformation',
+            'list-stack-resources': 'cloudformation',
+            'get-template': 'cloudformation',
+            'describe-alarms': 'cloudwatch',
+        }
         assert service == expected.get(operation, 'ecs')
+        assert operation != 'describe-task-definition'
         return copy.deepcopy(self.data[operation])
 
 
@@ -82,7 +135,19 @@ def test_observes_platform_digest_without_leaking_raw_responses_or_claiming_cert
     assert result['healthyTaskCount'] == 1
     assert result['startedAt'] <= result['completedAt']
     assert 'secret' not in str(result)
-    assert all(operation.startswith(('describe-', 'list-')) for _, operation, _ in aws.calls)
+    assert all(operation.startswith(('describe-', 'list-')) or operation == 'get-template'
+               for _, operation, _ in aws.calls)
+    assert all(service not in ('elbv2', 'rds', 'cloudfront') for service, _, _ in aws.calls)
+    assert all((service, op) != ('ecs', 'describe-task-definition') for service, op, _ in aws.calls)
+
+
+def test_resolves_published_mapping_image_when_override_parameter_empty():
+    aws = FakeAws()
+    for param in aws.data['describe-stacks']['Stacks'][0]['Parameters']:
+        if param['ParameterKey'] == 'ServerImageUri':
+            param['ParameterValue'] = ''
+    result = observe_stack(aws, STACK)
+    assert result['declaredImage'] == MAPPED_IMAGE
 
 
 @pytest.mark.parametrize('name', ['production', '', 'honua-gate-', None])
@@ -154,7 +219,8 @@ def test_refuses_missing_digest_or_unhealthy_container(field, value):
 
 def test_refuses_mutable_image_even_with_a_resolved_running_digest():
     aws = FakeAws()
-    aws.data['describe-task-definition']['taskDefinition']['containerDefinitions'][0]['image'] = 'repo:latest'
+    aws.data['get-template']['TemplateBody']['Resources']['ServerTask']['Properties'][
+        'ContainerDefinitions'][0]['Image'] = 'repo:latest'
     with pytest.raises(ObservationError, match='digest pinned'):
         observe_stack(aws, STACK)
 
@@ -201,27 +267,33 @@ def test_propagates_access_denial_without_emitting_partial_observation():
         observe_stack(denied, STACK)
 
 
-@pytest.mark.parametrize('change', ['missing', 'unhealthy', 'wrong-address', 'wrong-port'])
-def test_requires_readiness_health_for_the_actual_running_task(change):
+@pytest.mark.parametrize('change', ['missing', 'alarm', 'invalid-state', 'wrong-alarm'])
+def test_requires_readiness_alarms_healthy_when_present(change):
     aws = FakeAws()
-    targets = aws.data['describe-target-health']['TargetHealthDescriptions']
+    alarms = aws.data['describe-alarms']['MetricAlarms']
     if change == 'missing':
-        targets.clear()
-    elif change == 'unhealthy':
-        targets[0]['TargetHealth']['State'] = 'unhealthy'
-    elif change == 'wrong-address':
-        targets[0]['Target']['Id'] = '10.0.0.8'
+        alarms.clear()
+    elif change == 'alarm':
+        alarms[0]['StateValue'] = 'ALARM'
+    elif change == 'invalid-state':
+        alarms[0]['StateValue'] = 'UNKNOWN'
     else:
-        targets[0]['Target']['Port'] = 80
-    with pytest.raises(ObservationError, match='Readiness'):
+        alarms[0]['AlarmName'] = 'other-alarm'
+    with pytest.raises(ObservationError, match='[Rr]eadiness'):
         observe_stack(aws, STACK)
 
 
-@pytest.mark.parametrize('field,value', [('HealthCheckPath', '/'), ('HealthCheckEnabled', False),
-                                        ('Matcher', {'HttpCode': '200-499'}), ('TargetType', 'instance')])
+@pytest.mark.parametrize('field,value', [
+    ('HealthCheckPath', '/'),
+    ('HealthCheckEnabled', False),
+    ('HealthCheckProtocol', 'HTTPS'),
+    ('HealthCheckPort', '80'),
+    ('Matcher', {'HttpCode': '200-499'}),
+    ('TargetType', 'instance'),
+])
 def test_refuses_health_checks_that_do_not_observe_server_readiness(field, value):
     aws = FakeAws()
-    aws.data['describe-target-groups']['TargetGroups'][0][field] = value
+    aws.data['get-template']['TemplateBody']['Resources']['Targets']['Properties'][field] = value
     with pytest.raises(ObservationError, match='Readiness'):
         observe_stack(aws, STACK)
 
@@ -229,16 +301,13 @@ def test_refuses_health_checks_that_do_not_observe_server_readiness(field, value
 def test_describes_more_than_one_hundred_tasks_in_bounded_batches():
     aws = FakeAws()
     prototype = aws.data['describe-tasks']['tasks'][0]
-    tasks, targets = [], []
+    tasks = []
     for number in range(101):
         task = copy.deepcopy(prototype)
         task['taskArn'] = f'task-{number}'
-        address = f'10.0.0.{number + 1}'
-        task['containers'][0]['networkInterfaces'][0]['privateIpv4Address'] = address
+        task['containers'][0]['networkInterfaces'][0]['privateIpv4Address'] = f'10.0.0.{number + 1}'
         tasks.append(task)
-        targets.append({'Target': {'Id': address, 'Port': 8080}, 'TargetHealth': {'State': 'healthy'}})
     aws.data['list-tasks']['taskArns'] = [t['taskArn'] for t in tasks]
-    aws.data['describe-target-health']['TargetHealthDescriptions'] = targets
     service = aws.data['describe-services']['services'][0]
     service['desiredCount'] = service['runningCount'] = len(tasks)
 
@@ -259,11 +328,11 @@ def test_refuses_readiness_configuration_changed_during_health_observation(field
 
     def changing(service, action, *args):
         response = aws(service, action, *args)
-        if action == 'describe-target-health':
-            aws.data['describe-target-groups']['TargetGroups'][0][field] = value
+        if action == 'describe-alarms':
+            aws.data['get-template']['TemplateBody']['Resources']['Targets']['Properties'][field] = value
         return response
 
-    with pytest.raises(ObservationError, match='Readiness health check differs'):
+    with pytest.raises(ObservationError, match='template changed during observation'):
         observe_stack(changing, STACK)
 
 
@@ -273,7 +342,7 @@ def test_refuses_task_changes_during_readiness_observation(change):
 
     def changing(service, operation, *args):
         response = aws(service, operation, *args)
-        if operation == 'describe-target-health':
+        if operation == 'describe-alarms':
             task = aws.data['describe-tasks']['tasks'][0]
             container = task['containers'][0]
             if change == 'health':
