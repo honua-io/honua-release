@@ -1,13 +1,36 @@
 """Lifecycle core for a disposable native ECS qualification stack."""
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import math
+import time
+from typing import Any
 
 from cfn_template import TemplateError, parse_template_body
 from image_platforms import DIGEST_RE, image_platform_digests
-from launch_stack_observations import ObservationError, observe_stack, one, require, resource_summaries
+from launch_stack_observations import (
+    ObservationError, ReadinessPendingError, observe_stack, one, require, resource_summaries,
+)
 
 from native_ecs_attempt import AmbiguousStackCreate, describe_with_retry, open_attempt
 
 RETAINED_DELETION_POLICIES = frozenset({'Retain', 'RetainExceptOnCreate'})
+DEFAULT_READINESS_ATTEMPTS = 1
+DEFAULT_READINESS_POLL_SECONDS = 15.0
+
+
+@dataclass(frozen=True)
+class ReadinessWait:
+    attempts: int = DEFAULT_READINESS_ATTEMPTS
+    poll_seconds: float = DEFAULT_READINESS_POLL_SECONDS
+    sleep: Callable[[float], None] = time.sleep
+
+
+@dataclass(frozen=True)
+class QualificationRun:
+    attempt: Any
+    run_journey: Callable[[str], Any]
+    readiness_wait: ReadinessWait = field(default_factory=ReadinessWait)
 
 
 def resource_identities(resources):
@@ -84,16 +107,49 @@ def verify_installation(installation, image, platform_digests):
     return {**installation, 'resolvedPlatformImageDigest': expected}
 
 
-def qualify_installation(aws, candidate, *, attempt, run_journey):
+def _validate_readiness_wait(wait):
+    policy = wait or ReadinessWait()
+    require(type(policy.attempts) is int and policy.attempts >= 1,
+            'Readiness wait attempts must be a positive integer')
+    require(isinstance(policy.poll_seconds, (int, float))
+            and not isinstance(policy.poll_seconds, bool)
+            and math.isfinite(policy.poll_seconds) and policy.poll_seconds >= 0,
+            'Readiness wait interval must be non-negative')
+    return policy
+
+
+def _observe_once(aws, stack_ref):
+    stack_name, stack_id = stack_ref
+    try:
+        observation = observe_stack(
+            aws, stack_name, stack_id=stack_id,
+            describe=lambda identity: describe_with_retry(aws, identity),
+        )
+    except ReadinessPendingError as pending:
+        return None, pending
+    return observation, None
+
+
+def observe_ready_stack(aws, stack_ref, wait=None):
+    policy = _validate_readiness_wait(wait)
+    last_pending = None
+    for attempt in range(1, policy.attempts + 1):
+        observation, last_pending = _observe_once(aws, stack_ref)
+        if observation is not None:
+            return observation
+        if attempt < policy.attempts:
+            policy.sleep(policy.poll_seconds)
+    raise last_pending
+
+
+def qualify_installation(aws, candidate, run):
     """Create an owned Redis-off stack and return its installation and deletion evidence.
 
-    The creator uses the owned attempt's name, tags and token (as the CreateStack
-    client request token), plus the approved template, parameters and gate tag.
-    The AWS adapter owns creation, reads and deletion using one session and
-    region. Its scope() returns the verified caller account and effective region. The attempt
-    journal must survive runner replay.
-    Replay performs cleanup only, because it cannot attest a complete fresh journey.
+    The creator uses the owned attempt's name, tags and token, plus the approved template,
+    parameters and gate tag. The AWS adapter owns creation, reads and deletion using one
+    session and region. Replay performs cleanup only.
     """
+    readiness_wait = _validate_readiness_wait(run.readiness_wait)
     image = candidate.get('serverImage')
     index_digest = candidate.get('imageDigest')
     require(isinstance(index_digest, str) and DIGEST_RE.fullmatch(index_digest)
@@ -101,9 +157,9 @@ def qualify_installation(aws, candidate, *, attempt, run_journey):
             and bool(image.split('@')[0]) and image.endswith(f'@{index_digest}'),
             'Invalid candidate image pin')
     platform_digests = image_platform_digests(candidate.get('platformDigests'), index_digest=index_digest)
-    require(aws.scope() == (attempt.account, attempt.region),
+    require(aws.scope() == (run.attempt.account, run.attempt.region),
             'AWS adapter effective account or region differs from the admitted attempt')
-    with open_attempt(attempt, image) as owned:
+    with open_attempt(run.attempt, image) as owned:
         stack_id = owned.retained_arn()
         if owned.replay:
             cleanup_stack(aws, owned, owned.observe(aws, stack_id=stack_id))
@@ -117,12 +173,9 @@ def qualify_installation(aws, candidate, *, attempt, run_journey):
             owned.observe(aws, stack_id=stack_id)
         try:
             aws('cloudformation', 'wait', 'stack-create-complete', '--stack-name', stack_id)
-            observation = observe_stack(
-                aws, owned.stack_name, stack_id=stack_id,
-                describe=lambda identity: describe_with_retry(aws, identity),
-            )
+            observation = observe_ready_stack(aws, (owned.stack_name, stack_id), readiness_wait)
             installation = verify_installation(observation, image, platform_digests)
-            run_journey(stack_id)
+            run.run_journey(stack_id)
         finally:
             cleanup = cleanup_stack(aws, owned, owned.observe(aws, stack_id=stack_id))
     return {'stackId': stack_id, 'installedAt': installation['completedAt'],

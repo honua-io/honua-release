@@ -3,7 +3,7 @@ import copy
 
 import pytest
 
-from launch_stack_observations import ObservationError, observe_stack
+from launch_stack_observations import ObservationError, ReadinessPendingError, observe_stack
 
 
 STACK = 'honua-gate-observation-test'
@@ -378,3 +378,64 @@ def test_refuses_task_changes_during_readiness_observation(change):
 
     with pytest.raises(ObservationError):
         observe_stack(changing, STACK)
+
+
+def _apply_pending_fault(aws, fault):
+    alarms = aws.data['describe-alarms']['MetricAlarms']
+    metrics = aws.data['get-metric-statistics']
+    if fault == 'alarm':
+        alarms[0]['StateValue'] = 'ALARM'
+    elif fault == 'missing-datapoints':
+        metrics['HealthyHostCount']['Datapoints'] = []
+    elif fault == 'stale-timestamp':
+        metrics['HealthyHostCount']['Datapoints'][0]['Timestamp'] = '2026-11-29T05:54:00Z'
+    elif fault == 'healthy-min-zero':
+        metrics['HealthyHostCount']['Datapoints'][0]['Minimum'] = 0.0
+    else:
+        metrics['UnHealthyHostCount']['Datapoints'][0]['Maximum'] = 1.0
+
+
+@pytest.mark.parametrize('fault,pattern', [
+    ('alarm', 'ALARM state'),
+    ('missing-datapoints', 'Missing readiness telemetry'),
+    ('stale-timestamp', 'predates the current running tasks'),
+    ('healthy-min-zero', 'healthy target count'),
+    ('unhealthy-target', 'unhealthy targets'),
+])
+def test_transient_readiness_convergence_faults_raise_pending_error(fault, pattern):
+    aws = FakeAws()
+    _apply_pending_fault(aws, fault)
+    with pytest.raises(ReadinessPendingError, match=pattern):
+        observe_stack(aws, STACK)
+
+
+def _apply_structural_fault(aws, fault):
+    alarms = aws.data['describe-alarms']['MetricAlarms']
+    if fault == 'wrong-dimensions':
+        alarms[0]['StateValue'] = 'ALARM'
+        alarms[0]['Dimensions'][1]['Value'] = 'other-targets'
+    elif fault == 'wrong-metric':
+        alarms[0]['MetricName'] = 'RequestCount'
+    elif fault == 'invalid-state':
+        alarms[0]['StateValue'] = 'UNKNOWN'
+    elif fault == 'missing-binding':
+        aws.data['list-stack-resources']['StackResourceSummaries'] = [
+            r for r in aws.data['list-stack-resources']['StackResourceSummaries']
+            if r['LogicalResourceId'] != 'OpsAlarmNoHealthyTargets'
+        ]
+    elif fault == 'malformed-datapoints':
+        aws.data['get-metric-statistics']['HealthyHostCount']['Datapoints'] = 'invalid'
+    else:
+        aws.data['describe-tasks']['tasks'][0]['containers'][0]['imageDigest'] = ''
+
+
+@pytest.mark.parametrize('fault', [
+    'wrong-dimensions', 'wrong-metric', 'invalid-state',
+    'missing-binding', 'malformed-datapoints', 'missing-digest',
+])
+def test_structural_faults_raise_plain_observation_error_not_pending(fault):
+    aws = FakeAws()
+    _apply_structural_fault(aws, fault)
+    with pytest.raises(ObservationError) as exc_info:
+        observe_stack(aws, STACK)
+    assert not isinstance(exc_info.value, ReadinessPendingError)

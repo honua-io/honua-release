@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from launch_stack_observations import ObservationError
+from launch_stack_observations import ObservationError, ReadinessPendingError
 from native_ecs_attempt import StackAttempt, open_attempt
-from native_ecs_lifecycle import qualify_installation, verify_installation
+from native_ecs_lifecycle import QualificationRun, ReadinessWait, qualify_installation, verify_installation
 from test_launch_stack_observations import DIGEST, IMAGE, STACK, FakeAws
 
 STACK_ID = f'arn:aws:cloudformation:us-east-1:000000000000:stack/{STACK}/00000000-0000-0000-0000-000000000001'
@@ -91,10 +91,17 @@ def attempt(tmp_path):
     return StackAttempt(tmp_path / 'attempt.json', STACK, '000000000000', 'us-east-1', 'run-12-attempt-1')
 
 
+def _run(attempt, run_journey=None, readiness_wait=None):
+    return QualificationRun(
+        attempt=attempt,
+        run_journey=run_journey or (lambda _: None),
+        readiness_wait=readiness_wait or ReadinessWait(),
+    )
+
+
 def test_returns_matching_platform_and_cleanup_evidence(attempt):
     aws = LifecycleAws()
-    result = qualify_installation(aws, CANDIDATE, attempt=attempt,
-                                  run_journey=lambda _: None)
+    result = qualify_installation(aws, CANDIDATE, _run(attempt))
     assert result['stackId'] == STACK_ID
     assert result['installation']['resolvedPlatformImageDigest'] == DIGEST
     assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE'
@@ -106,7 +113,7 @@ def test_returns_matching_platform_and_cleanup_evidence(attempt):
 def test_qualify_accepts_child_or_pinned_index_digest(attempt, observed):
     aws = LifecycleAws()
     aws.data['describe-tasks']['tasks'][0]['containers'][0]['imageDigest'] = observed
-    result = qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+    result = qualify_installation(aws, CANDIDATE, _run(attempt))
     assert result['installation']['observedPlatformImageDigest'] == observed
     assert result['installation']['resolvedPlatformImageDigest'] == DIGEST
     assert aws.delete_count == 1
@@ -145,8 +152,7 @@ def test_failed_journey_deletes_on_first_attempt_and_keeps_original_error(attemp
         raise RuntimeError('journey failed')
 
     with pytest.raises(RuntimeError, match='journey failed'):
-        qualify_installation(aws, CANDIDATE, attempt=attempt,
-                             run_journey=fail_journey)
+        qualify_installation(aws, CANDIDATE, _run(attempt, fail_journey))
     assert aws.delete_count == 1
     operations = [call[1] for call in aws.calls]
     assert operations[0] == 'describe-stacks'
@@ -159,8 +165,7 @@ def test_wrong_runtime_digest_skips_journey_and_still_deletes(attempt):
     candidate = copy.deepcopy(CANDIDATE)
     candidate['platformDigests']['arm64'] = 'sha256:' + 'd' * 64
     with pytest.raises(ObservationError, match='platform digest'):
-        qualify_installation(aws, candidate, attempt=attempt,
-                             run_journey=lambda _: pytest.fail('journey ran'))
+        qualify_installation(aws, candidate, _run(attempt, lambda _: pytest.fail('journey ran')))
     assert aws.delete_count == 1
 
 
@@ -168,8 +173,7 @@ def test_retained_resource_fails_cleanup(attempt):
     aws = LifecycleAws()
     aws.retained = True
     with pytest.raises(ObservationError, match='resource deletion'):
-        qualify_installation(aws, CANDIDATE, attempt=attempt,
-                             run_journey=lambda _: None)
+        qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.delete_count == 1
 
 
@@ -177,8 +181,7 @@ def test_inconsistent_candidate_pin_fails_before_creation(attempt):
     aws = LifecycleAws()
     candidate = {**CANDIDATE, 'imageDigest': DIGEST}
     with pytest.raises(ObservationError, match='candidate image'):
-        qualify_installation(aws, candidate, attempt=attempt,
-                             run_journey=lambda _: None)
+        qualify_installation(aws, candidate, _run(attempt))
     assert not aws.calls
     assert aws.creates == 0
 
@@ -187,8 +190,7 @@ def test_incomplete_terminal_inventory_fails_cleanup(attempt):
     aws = LifecycleAws()
     aws.drop_deleted_resource = True
     with pytest.raises(ObservationError, match='Incomplete resource deletion inventory'):
-        qualify_installation(aws, CANDIDATE, attempt=attempt,
-                             run_journey=lambda _: None)
+        qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.delete_count == 1
 
 
@@ -200,8 +202,7 @@ def test_lost_create_response_recovers_by_name(attempt):
         raise TimeoutError('create acknowledgement lost')
 
     aws.create_stack = create
-    result = qualify_installation(aws, CANDIDATE, attempt=attempt,
-                                  run_journey=lambda _: None)
+    result = qualify_installation(aws, CANDIDATE, _run(attempt))
     assert result['stackId'] == STACK_ID
     assert aws.creates == aws.delete_count == 1
     assert aws.calls[0][2] == ('--stack-name', STACK)
@@ -210,8 +211,7 @@ def test_lost_create_response_recovers_by_name(attempt):
 def test_retries_transient_first_describe(attempt):
     aws = LifecycleAws()
     aws.describe_failures = 1
-    qualify_installation(aws, CANDIDATE, attempt=attempt,
-                         run_journey=lambda _: None)
+    qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.delete_count == 1
 
 
@@ -219,8 +219,7 @@ def test_interrupted_wait_cleans_up_by_arn(attempt):
     aws = LifecycleAws()
     aws.wait_interrupted = True
     with pytest.raises(KeyboardInterrupt):
-        qualify_installation(aws, CANDIDATE, attempt=attempt,
-                             run_journey=lambda _: pytest.fail('journey ran'))
+        qualify_installation(aws, CANDIDATE, _run(attempt, lambda _: pytest.fail('journey ran')))
     assert aws.delete_count == 1
 
 
@@ -233,11 +232,11 @@ def test_replay_recovers_interrupted_create_without_creating_again(attempt):
 
     aws.create_stack = create
     with pytest.raises(KeyboardInterrupt):
-        qualify_installation(aws, CANDIDATE, attempt=attempt,
-                             run_journey=lambda _: pytest.fail('journey ran'))
+        qualify_installation(aws, CANDIDATE, _run(attempt, lambda _: pytest.fail('journey ran')))
     with pytest.raises(ObservationError, match='Recovered interrupted attempt'):
-        qualify_installation(aws, CANDIDATE, attempt=attempt,
-                             run_journey=lambda _: pytest.fail('replay certified the old attempt'))
+        qualify_installation(
+            aws, CANDIDATE, _run(attempt, lambda _: pytest.fail('replay certified the old attempt')),
+        )
     assert aws.creates == aws.delete_count == 1
 
 
@@ -251,8 +250,7 @@ def test_foreign_same_name_is_left_untouched(attempt):
 
     aws.create_stack = create
     with pytest.raises(ObservationError, match='ownership'):
-        qualify_installation(aws, CANDIDATE, attempt=attempt,
-                             run_journey=lambda _: pytest.fail('journey ran'))
+        qualify_installation(aws, CANDIDATE, _run(attempt, lambda _: pytest.fail('journey ran')))
     assert aws.delete_count == 0
 
 
@@ -261,8 +259,7 @@ def test_replay_requires_original_pre_delete_inventory(attempt):
     aws.drop_deleted_resource = True
     for _ in range(2):
         with pytest.raises(ObservationError, match='Incomplete resource deletion inventory'):
-            qualify_installation(aws, CANDIDATE, attempt=attempt,
-                                 run_journey=lambda _: None)
+            qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.creates == aws.delete_count == 1
 
 
@@ -270,8 +267,7 @@ def test_wrong_effective_scope_fails_before_create(attempt):
     aws = LifecycleAws()
     aws.scope = lambda: ('000000000000', 'us-west-2')
     with pytest.raises(ObservationError, match='effective account or region'):
-        qualify_installation(aws, CANDIDATE, attempt=attempt,
-                             run_journey=lambda _: pytest.fail('journey ran'))
+        qualify_installation(aws, CANDIDATE, _run(attempt, lambda _: pytest.fail('journey ran')))
     assert aws.creates == aws.delete_count == 0
 
 
@@ -285,8 +281,7 @@ def test_prepared_journal_can_start_create(attempt):
         return LifecycleAws.create_stack(aws, owned, image)
 
     aws.create_stack = create
-    qualify_installation(aws, CANDIDATE, attempt=attempt,
-                         run_journey=lambda _: None)
+    qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.creates == aws.delete_count == 1
 
 
@@ -301,8 +296,7 @@ def test_retries_describe_during_install_observation(attempt, monkeypatch):
             return result
 
     aws = TransientInstallRead()
-    qualify_installation(aws, CANDIDATE, attempt=attempt,
-                         run_journey=lambda _: None)
+    qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.creates == aws.delete_count == 1
 
 
@@ -314,8 +308,7 @@ def test_install_and_cleanup_follow_paginated_resource_inventory(attempt):
         raise RuntimeError('journey failed')
 
     with pytest.raises(RuntimeError, match='journey failed'):
-        qualify_installation(aws, CANDIDATE, attempt=attempt,
-                             run_journey=fail_journey)
+        qualify_installation(aws, CANDIDATE, _run(attempt, fail_journey))
     assert aws.delete_count == 1
     assert aws.inventory_continuations == 3
 
@@ -388,7 +381,7 @@ def test_prepare_delete_removals_before_inventory_succeed_cleanup(attempt):
         ]
 
     aws.prepare_delete = prepare_delete
-    result = qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+    result = qualify_installation(aws, CANDIDATE, _run(attempt))
     assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE' and result['cleanup']['remainingResources'] == []
     operations = [call[1] for call in aws.calls]
     assert operations[operations.index('update-stack') + 1] == 'list-stack-resources'
@@ -402,7 +395,7 @@ def test_prepare_delete_removals_before_inventory_succeed_cleanup(attempt):
 def test_template_retained_delete_skipped_resources_succeed_cleanup(attempt, template_body):
     aws = _aws_with_extra_resources(template_body)
     aws.skipped_resources = {'AuditLogs', 'ProtectionTrail'}
-    result = qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+    result = qualify_installation(aws, CANDIDATE, _run(attempt))
     assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE' and result['cleanup']['remainingResources'] == []
     assert aws.delete_count == 1
 
@@ -417,7 +410,7 @@ def test_non_retained_delete_skipped_resource_fails_cleanup(attempt, template_bo
     aws = _aws_with_extra_resources(template_body)
     aws.skipped_resources = skipped
     with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
-        qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+        qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.delete_count == 1
 
 
@@ -425,7 +418,7 @@ def test_retained_resource_with_delete_failed_status_fails_cleanup(attempt):
     aws = _aws_with_extra_resources(RETAINED_TEMPLATE_DICT)
     aws.resource_statuses = {'AuditLogs': 'DELETE_FAILED'}
     with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
-        qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+        qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.delete_count == 1
 
 
@@ -437,5 +430,91 @@ def test_invalid_template_fails_cleanup_when_delete_skipped(attempt, bad_templat
     aws.cleanup_template = bad_template
     aws.skipped_resources = {'Service'}
     with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
-        qualify_installation(aws, CANDIDATE, attempt=attempt, run_journey=lambda _: None)
+        qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.delete_count == 1
+
+
+class _TransientReadinessAws(LifecycleAws):
+    def __init__(self, fault):
+        super().__init__()
+        self.fault = fault
+        self.alarm_reads = 0
+
+    def __call__(self, service, operation, *args):
+        result = super().__call__(service, operation, *args)
+        if operation == 'describe-alarms':
+            self.alarm_reads += 1
+        if self.alarm_reads != 1:
+            return result
+        if operation == 'describe-alarms' and self.fault == 'alarm':
+            result['MetricAlarms'][0]['StateValue'] = 'ALARM'
+        if operation == 'get-metric-statistics' and '--metric-name' in args:
+            metric = args[args.index('--metric-name') + 1]
+            self._mutate_metric(metric, result)
+        return result
+
+    def _mutate_metric(self, metric, result):
+        if metric == 'HealthyHostCount' and self.fault == 'missing-telemetry':
+            result['Datapoints'] = []
+        elif metric == 'HealthyHostCount' and self.fault == 'stale-timestamp':
+            result['Datapoints'][0]['Timestamp'] = '2026-11-29T05:54:00Z'
+        elif metric == 'HealthyHostCount' and self.fault == 'min-zero':
+            result['Datapoints'][0]['Minimum'] = 0.0
+        elif metric == 'UnHealthyHostCount' and self.fault == 'unhealthy':
+            result['Datapoints'][0]['Maximum'] = 1.0
+
+
+@pytest.mark.parametrize('fault', ['alarm', 'missing-telemetry', 'stale-timestamp', 'min-zero', 'unhealthy'])
+def test_retries_transient_readiness_convergence_until_ready(attempt, fault):
+    aws = _TransientReadinessAws(fault)
+    sleeps = []
+    wait = ReadinessWait(attempts=3, poll_seconds=15.0, sleep=sleeps.append)
+    result = qualify_installation(aws, CANDIDATE, _run(attempt, readiness_wait=wait))
+    assert result['stackId'] == STACK_ID
+    assert aws.alarm_reads == 2
+    assert sleeps == [15.0]
+    assert aws.delete_count == 1
+
+
+def test_persistent_readiness_alarm_exhausts_wait_and_deletes(attempt):
+    aws = LifecycleAws()
+    aws.data['describe-alarms']['MetricAlarms'][0]['StateValue'] = 'ALARM'
+    sleeps = []
+    wait = ReadinessWait(attempts=3, poll_seconds=12.0, sleep=sleeps.append)
+    with pytest.raises(ReadinessPendingError, match='ALARM state'):
+        qualify_installation(aws, CANDIDATE, _run(attempt, lambda _: pytest.fail('journey ran'), wait))
+    assert sum(op == 'describe-alarms' for _, op, _ in aws.calls) == 3
+    assert sleeps == [12.0, 12.0]
+    assert aws.delete_count == 1
+
+
+@pytest.mark.parametrize('fault', ['wrong-dimensions', 'missing-binding', 'invalid-state', 'wrong-digest'])
+def test_structural_mismatch_fails_immediately_with_zero_retries(attempt, fault):
+    aws = LifecycleAws()
+    if fault == 'wrong-dimensions':
+        aws.data['describe-alarms']['MetricAlarms'][0]['Dimensions'][1]['Value'] = 'other-targets'
+    elif fault == 'missing-binding':
+        aws.data['list-stack-resources']['StackResourceSummaries'] = [
+            r for r in aws.data['list-stack-resources']['StackResourceSummaries']
+            if r['LogicalResourceId'] != 'OpsAlarmNoHealthyTargets'
+        ]
+    elif fault == 'invalid-state':
+        aws.data['describe-alarms']['MetricAlarms'][0]['StateValue'] = 'UNKNOWN'
+    else:
+        aws.data['describe-tasks']['tasks'][0]['containers'][0]['imageDigest'] = ''
+    sleeps = []
+    wait = ReadinessWait(attempts=5, poll_seconds=15.0, sleep=sleeps.append)
+    with pytest.raises(ObservationError) as exc_info:
+        qualify_installation(aws, CANDIDATE, _run(attempt, lambda _: pytest.fail('journey ran'), wait))
+    assert not isinstance(exc_info.value, ReadinessPendingError)
+    assert sleeps == []
+    assert sum(op == 'describe-alarms' for _, op, _ in aws.calls) <= 1
+    assert aws.delete_count == 1
+
+
+@pytest.mark.parametrize('wait', [ReadinessWait(attempts=0), ReadinessWait(poll_seconds=-1.0)])
+def test_invalid_readiness_wait_fails_before_stack_create(attempt, wait):
+    aws = LifecycleAws()
+    with pytest.raises(ObservationError, match='Readiness wait'):
+        qualify_installation(aws, CANDIDATE, _run(attempt, readiness_wait=wait))
+    assert aws.creates == 0 and not aws.calls

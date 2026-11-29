@@ -30,7 +30,7 @@ from launch_stack_aws import (
 from launch_stack_https import HttpsObservationError, observe_hardened_https
 from launch_stack_observations import ObservationError, one, require, resource_summaries, stack_template
 from native_ecs_attempt import OwnedAttempt, StackAttempt, describe_with_retry, open_attempt
-from native_ecs_lifecycle import cleanup_stack, qualify_installation
+from native_ecs_lifecycle import QualificationRun, ReadinessWait, cleanup_stack, qualify_installation
 
 DEFAULT_REGION = 'us-east-1'
 DEFAULT_SERVER_IMAGE_REPO = 'ghcr.io/honua-io/honua-server'
@@ -39,6 +39,8 @@ MAX_STACK_NAME_LENGTH = 128
 HTTP_TIMEOUT_SECONDS = 20
 CONSOLE_READY_ATTEMPTS = 20
 CONSOLE_READY_POLL_SECONDS = 15
+READINESS_WAIT_ATTEMPTS = 20
+READINESS_WAIT_POLL_SECONDS = 15.0
 IMAGE_CMD_TIMEOUT_SECONDS = 180
 DEFAULT_IMAGE_PROFILE = 'postgis-only'
 HARDENED_PROFILE = 'Hardened'
@@ -284,9 +286,17 @@ def run_qualification(config: QualificationConfig, deps: QualificationDeps) -> d
     }
     started = deps.clock()
     timings: list[float] = []
+    readiness_wait = ReadinessWait(
+        attempts=READINESS_WAIT_ATTEMPTS,
+        poll_seconds=READINESS_WAIT_POLL_SECONDS,
+        sleep=deps.sleep,
+    )
     result = qualify_installation(
-        deps.aws, candidate, attempt=attempt,
-        run_journey=lambda stack_id: timings.append(_verify_launch_stack_journey(stack_id, started, deps)),
+        deps.aws, candidate, QualificationRun(
+            attempt=attempt,
+            run_journey=lambda stack_id: timings.append(_verify_launch_stack_journey(stack_id, started, deps)),
+            readiness_wait=readiness_wait,
+        ),
     )
     require(len(timings) == 1, 'Launch Stack readiness journey did not complete')
     observed_at = deps.utc_now().replace(microsecond=0).isoformat().replace('+00:00', 'Z')
