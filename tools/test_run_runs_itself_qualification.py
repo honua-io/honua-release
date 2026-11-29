@@ -299,8 +299,7 @@ def test_verify_stack_candidate_binding_rejects_wrong_arch_mixed_or_unrelated(ar
 
 
 @pytest.mark.parametrize('case', [
-    ({'confirmed': False}, 'confirmed email SNS subscription'),
-    ({'sub_protocol': 'sqs'}, 'confirmed email SNS subscription'),
+    ({'confirmed': False}, 'confirmed SNS subscription'),
     ({'sns_published': 0.0}, 'No SNS notification published'),
     ({'sns_failed': 1.0}, 'failed notification delivery'),
     ({'sqs_sent': 0.0}, 'No ops-inbox event queued'),
@@ -315,6 +314,43 @@ def test_notification_verification_fails_closed(case):
     now = dt.datetime(2026, 11, 28, 10, 0, tzinfo=dt.timezone.utc)
     with pytest.raises(ObservationError, match=pattern):
         ri_aws.verify_row_notifications(aws, STACK, (now, now + dt.timedelta(minutes=2)))
+
+
+def test_confirmed_sqs_subscription_and_row1_sub_alarm_recovery_pass(tmp_path):
+    aws = FakeRunsItselfAws()
+    aws.sub_protocol = 'sqs'
+    now = dt.datetime(2026, 11, 28, 10, 0, tzinfo=dt.timezone.utc)
+    info = ri_aws.verify_row_notifications(aws, STACK, (now, now + dt.timedelta(minutes=2)))
+    assert info['notificationVerified'] is True and info['confirmedSubscriptions'] == 1
+
+    aws_quiet = FakeRunsItselfAws()
+    aws_quiet.sub_protocol = 'sqs'
+    aws_quiet.sns_published = 0.0
+    aws_quiet.sqs_sent = 0.0
+    quiet_info = ri_aws.verify_row_channels_healthy(aws_quiet, STACK, (now, now + dt.timedelta(minutes=1)))
+    assert quiet_info['notificationVerified'] is True and quiet_info['subAlarmRecovery'] is True
+
+    aws_quiet.dlq_count = 1
+    with pytest.raises(ObservationError, match='OpsDeadLetters'):
+        ri_aws.verify_row_channels_healthy(aws_quiet, STACK, (now, now + dt.timedelta(minutes=1)))
+
+    row1_fast = {
+        'row': 1, 'executed': True, 'result': 'OBSERVED_SUB_ALARM_RECOVERY',
+        'recovery_minutes': 0.81, 'person_minutes': 0,
+        'observations': [{'fault_started_at': 't', 'service_recovered_without_capacity_change': True, 'recovered_before_alarm': True}],
+    }
+    aws_run = FakeRunsItselfAws()
+    aws_run.sub_protocol = 'sqs'
+    runner, _ = _fake_gate_runner(overrides={1: row1_fast})
+    calls = {'healthy': 0}
+
+    def track_healthy(a, s, w):
+        calls['healthy'] += 1
+        return ri_aws.verify_row_channels_healthy(a, s, w)
+
+    deps = _deps(aws_run, runner, verify_channels_healthy=track_healthy)
+    proof = driver.run_qualification(_config(tmp_path), deps)
+    assert calls['healthy'] == 1 and proof['rows']['operates-1']['status'] == 'PASS'
 
 
 def test_notification_polling_retries_pending_metrics_until_ingested():

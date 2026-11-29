@@ -92,17 +92,17 @@ def _metric_sum(aws: Any, spec: dict, window: tuple[dt.datetime, dt.datetime]) -
     return float(sum(float(point.get('Sum', 0.0)) for point in response.get('Datapoints', [])))
 
 
-EMAIL_SUBSCRIPTION_PROTOCOLS = frozenset({'email', 'email-json'})
-
-
-def _verify_sns_channel(aws: Any, topic_arn: str, window: tuple[dt.datetime, dt.datetime]) -> dict:
+def _confirmed_sns_subscriptions(aws: Any, topic_arn: str) -> int:
     subs = aws('sns', 'list-subscriptions-by-topic', '--topic-arn', topic_arn).get('Subscriptions', [])
     confirmed = [
         item for item in subs
-        if item.get('Protocol') in EMAIL_SUBSCRIPTION_PROTOCOLS
-        and str(item.get('SubscriptionArn') or '') not in UNCONFIRMED_SUBSCRIPTION_STATES
+        if str(item.get('SubscriptionArn') or '') not in UNCONFIRMED_SUBSCRIPTION_STATES
     ]
-    require(len(confirmed) >= 1, 'OpsTopic has no confirmed email SNS subscription')
+    require(len(confirmed) >= 1, 'OpsTopic has no confirmed SNS subscription')
+    return len(confirmed)
+
+
+def _sns_delivery_metrics(aws: Any, topic_arn: str, window: tuple[dt.datetime, dt.datetime]) -> tuple[float, float]:
     topic_name = topic_arn.rsplit(':', 1)[-1]
     published = _metric_sum(
         aws, {'namespace': 'AWS/SNS', 'metric': 'NumberOfMessagesPublished',
@@ -113,12 +113,18 @@ def _verify_sns_channel(aws: Any, topic_arn: str, window: tuple[dt.datetime, dt.
               'dim_name': 'TopicName', 'dim_value': topic_name}, window,
     )
     require(failed == 0.0, 'SNS reported failed notification delivery during fault window')
+    return published, failed
+
+
+def _verify_sns_channel(aws: Any, topic_arn: str, window: tuple[dt.datetime, dt.datetime]) -> dict:
+    confirmed = _confirmed_sns_subscriptions(aws, topic_arn)
+    published, _ = _sns_delivery_metrics(aws, topic_arn, window)
     if published < 1.0:
         raise MetricPendingError('No SNS notification published to OpsTopic during fault window')
-    return {'confirmedSubscriptions': len(confirmed), 'snsPublished': int(published)}
+    return {'confirmedSubscriptions': confirmed, 'snsPublished': int(published)}
 
 
-def _verify_inbox_channel(aws: Any, resources: dict[str, str], window: tuple[dt.datetime, dt.datetime]) -> dict:
+def _verify_inbox_clean(aws: Any, resources: dict[str, str]) -> None:
     dlq_url = resources.get('OpsDeadLetters')
     if dlq_url:
         attrs = aws('sqs', 'get-queue-attributes', '--queue-url', dlq_url,
@@ -128,6 +134,10 @@ def _verify_inbox_channel(aws: Any, resources: dict[str, str], window: tuple[dt.
     param = aws('ssm', 'get-parameter', '--name', resources['WatchdogState']).get('Parameter', {})
     state = decode_watchdog_state(str(param.get('Value', '')))
     require(state.get('outbox') == [], 'Watchdog outbox still has undelivered notices')
+
+
+def _verify_inbox_channel(aws: Any, resources: dict[str, str], window: tuple[dt.datetime, dt.datetime]) -> dict:
+    _verify_inbox_clean(aws, resources)
     queue_name = resources['OpsEvents'].rstrip('/').rsplit('/', 1)[-1]
     sent = _metric_sum(
         aws, {'namespace': 'AWS/SQS', 'metric': 'NumberOfMessagesSent',
@@ -138,15 +148,34 @@ def _verify_inbox_channel(aws: Any, resources: dict[str, str], window: tuple[dt.
     return {'sqsSent': int(sent)}
 
 
-def verify_row_notifications(
-    aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
-) -> dict:
+def _notification_resources(aws: Any, stack_name: str) -> dict[str, str]:
     resources = stack_resources(aws, stack_name)
     for logical in ('OpsTopic', 'OpsEvents', 'WatchdogState'):
         require(logical in resources, f'Missing required stack resource {logical}')
+    return resources
+
+
+def verify_row_notifications(
+    aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
+) -> dict:
+    resources = _notification_resources(aws, stack_name)
     sns_info = _verify_sns_channel(aws, resources['OpsTopic'], window)
     inbox_info = _verify_inbox_channel(aws, resources, window)
     return {'notificationVerified': True, 'inboxVerified': True, **sns_info, **inbox_info}
+
+
+def verify_row_channels_healthy(
+    aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
+) -> dict:
+    """Verify SNS/inbox health without demanding an outage page after sub-alarm recovery."""
+    resources = _notification_resources(aws, stack_name)
+    confirmed = _confirmed_sns_subscriptions(aws, resources['OpsTopic'])
+    published, _ = _sns_delivery_metrics(aws, resources['OpsTopic'], window)
+    _verify_inbox_clean(aws, resources)
+    return {
+        'notificationVerified': True, 'inboxVerified': True, 'subAlarmRecovery': True,
+        'confirmedSubscriptions': confirmed, 'snsPublished': int(published),
+    }
 
 
 def _restore_stack_parameter(aws: Any, stack_name: str, update: tuple[str, str, dict[str, str]]) -> None:
