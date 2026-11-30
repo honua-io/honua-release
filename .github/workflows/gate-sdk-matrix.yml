@@ -1,0 +1,155 @@
+# Phase 1 SDK x Protocol matrix orchestrator.
+# Dispatches each client repo's existing live-server workflow against immutable honua-server
+# digests (frozen manifest pin, optional server trunk image, or both) and rolls up a single
+# scorecard. GA SDKs block the verdict; experimental clients (honua-mobile, honua-field)
+# report as advisory.
+
+name: gate-sdk-matrix
+run-name: "gate-sdk-matrix (${{ inputs.server_targets || 'pinned' }} / ${{ inputs.client_scope || 'all' }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_targets:
+        description: "Which immutable honua-server target(s) to exercise"
+        required: false
+        type: choice
+        options: [pinned, trunk, both]
+        default: pinned
+      client_scope:
+        description: "all = GA SDKs + experimental advisory (mobile, field); ga = GA SDKs only"
+        required: false
+        type: choice
+        options: [all, ga]
+        default: all
+      trunk_server_image:
+        description: "Immutable ghcr.io/honua-io/honua-server@sha256:... for trunk/both mode"
+        required: false
+        type: string
+        default: ""
+      trunk_server_sha:
+        description: "40-char honua-server commit SHA matching trunk_server_image"
+        required: false
+        type: string
+        default: ""
+      trunk_cut_at:
+        description: "ISO-8601 UTC timestamp matching trunk_server_image (YYYY-MM-DDTHH:MM:SSZ)"
+        required: false
+        type: string
+        default: ""
+      timeout_minutes:
+        description: "Shared wait budget in minutes across all dispatched runs (below the 90m job limit)"
+        required: false
+        type: choice
+        options: ["30", "45", "60"]
+        default: "45"
+      dry_run:
+        description: "Emit the resolved matrix plan without dispatching external workflows"
+        required: false
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      server_targets: { required: false, type: string, default: pinned }
+      client_scope: { required: false, type: string, default: all }
+      trunk_server_image: { required: false, type: string, default: "" }
+      trunk_server_sha: { required: false, type: string, default: "" }
+      trunk_cut_at: { required: false, type: string, default: "" }
+      timeout_minutes: { required: false, type: string, default: "45" }
+      dry_run: { required: false, type: boolean, default: false }
+    secrets:
+      RELEASE_GH_TOKEN: { required: false }
+    outputs:
+      overall_status:
+        description: "pass | fail | dry_run"
+        value: ${{ jobs.matrix.outputs.overall_status }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-sdk-matrix-${{ inputs.server_targets || 'pinned' }}-${{ inputs.client_scope || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      overall_status: ${{ steps.execute.outputs.overall_status || 'fail' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r tools/requirements-validation.txt
+
+      - name: Self-test the SDK matrix orchestrator
+        run: python -m pytest tools/test_sdk_matrix.py -q
+
+      - name: Execute or plan the SDK x Protocol matrix
+        id: execute
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
+          TARGET_MODE: ${{ inputs.server_targets || 'pinned' }}
+          CLIENT_SCOPE: ${{ inputs.client_scope || 'all' }}
+          TRUNK_IMAGE: ${{ inputs.trunk_server_image || '' }}
+          TRUNK_SHA: ${{ inputs.trunk_server_sha || '' }}
+          TRUNK_CUT_AT: ${{ inputs.trunk_cut_at || '' }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout_minutes || '45' }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/sdk-matrix
+          common_args=(
+            --catalog certification/sdk-matrix/targets.v1.json
+            --manifest platform-manifest.yaml
+            --target-mode "$TARGET_MODE"
+            --scope "$CLIENT_SCOPE"
+            --trunk-image "$TRUNK_IMAGE"
+            --trunk-sha "$TRUNK_SHA"
+            --trunk-cut-at "$TRUNK_CUT_AT"
+          )
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 tools/sdk_matrix.py plan "${common_args[@]}" \
+              --out artifacts/sdk-matrix/sdk-matrix-plan.json
+            echo "overall_status=dry_run" >> "$GITHUB_OUTPUT"
+            {
+              echo "## SDK × Protocol Matrix — Dry Run Plan"
+              echo ""
+              echo '```json'
+              cat artifacts/sdk-matrix/sdk-matrix-plan.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::RELEASE_GH_TOKEN is required to dispatch cross-repository SDK workflows"
+            echo "overall_status=fail" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          timeout_seconds=$(( TIMEOUT_MINUTES * 60 ))
+          code=0
+          python3 tools/sdk_matrix.py run "${common_args[@]}" \
+            --timeout "$timeout_seconds" \
+            --out artifacts/sdk-matrix/sdk-matrix-summary.json \
+            --markdown-out artifacts/sdk-matrix/sdk-matrix-summary.md || code=$?
+          if [ -s artifacts/sdk-matrix/sdk-matrix-summary.md ]; then
+            cat artifacts/sdk-matrix/sdk-matrix-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          status="fail"
+          if [ -s artifacts/sdk-matrix/sdk-matrix-summary.json ]; then
+            status="$(jq -r '.overall_status // "fail"' artifacts/sdk-matrix/sdk-matrix-summary.json)"
+          fi
+          echo "overall_status=$status" >> "$GITHUB_OUTPUT"
+          exit "$code"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sdk-matrix-report
+          path: artifacts/sdk-matrix/
+          if-no-files-found: ignore
+          retention-days: 30

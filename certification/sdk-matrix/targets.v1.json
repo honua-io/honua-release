@@ -1,0 +1,71 @@
+{
+  "schema": "honua.sdk-matrix-targets/v1",
+  "revision": "2026-11-30.1",
+  "clients": [
+    {
+      "id": "sdk-js",
+      "name": "@honua/sdk-js",
+      "tier": "ga",
+      "mode": "dispatch",
+      "repository": "honua-io/honua-sdk-js",
+      "workflow": "integration.yml",
+      "ref": "refs/heads/trunk",
+      "inputs": {
+        "candidate_image": "{server_image}",
+        "candidate_source_sha": "{server_sha}",
+        "candidate_cut_at": "{cut_at}"
+      }
+    },
+    {
+      "id": "sdk-dotnet",
+      "name": "Honua.Sdk (.NET)",
+      "tier": "ga",
+      "mode": "dispatch",
+      "repository": "honua-io/honua-sdk-dotnet",
+      "workflow": "conformance.yml",
+      "ref": "refs/heads/trunk",
+      "inputs": {
+        "server_image": "{server_image}",
+        "server_seed_ref": "{server_sha}"
+      }
+    },
+    {
+      "id": "sdk-python",
+      "name": "honua-sdk (Python)",
+      "tier": "ga",
+      "mode": "dispatch",
+      "repository": "honua-io/honua-sdk-python",
+      "workflow": "conformance.yml",
+      "ref": "refs/heads/trunk",
+      "inputs": {
+        "server_image": "{server_image}",
+        "server_seed_ref": "{server_sha}",
+        "candidate_cut_at": "{cut_at}",
+        "certification_tier": "nightly"
+      }
+    },
+    {
+      "id": "honua-mobile",
+      "name": "Honua.Mobile",
+      "tier": "experimental",
+      "mode": "dispatch",
+      "repository": "honua-io/honua-mobile",
+      "workflow": "live-server-integration.yml",
+      "ref": "refs/heads/trunk",
+      "inputs": {
+        "honua_server_image": "{server_image}",
+        "fixture_sql_ref": "{server_sha}"
+      }
+    },
+    {
+      "id": "honua-field",
+      "name": "Honua Field",
+      "tier": "experimental",
+      "mode": "observe",
+      "repository": "honua-io/honua-field",
+      "workflow": "ci.yml",
+      "ref": "refs/heads/trunk",
+      "inputs": {}
+    }
+  ]
+}
