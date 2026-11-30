@@ -169,32 +169,27 @@ def _load_single_receipt(row: int, stack_name: str, row_dir: Path) -> dict:
     return json.loads(matches[0].read_text(encoding='utf-8'))
 
 
-def _try_verify_notifications(
-    stack_name: str,
-    window: tuple[dt.datetime, dt.datetime],
-    deps: RunsItselfDeps,
-    verifier: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict],
-) -> dict | None:
+def _try_verify(verify_call: Callable[[], dict]) -> dict | None:
     try:
-        return verifier(deps.aws, stack_name, window)
+        return verify_call()
     except MetricPendingError:
         return None
 
 
-def _poll_row_notifications(
-    stack_name: str,
-    window: tuple[dt.datetime, dt.datetime],
-    deps: RunsItselfDeps,
-    verifier: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict] | None = None,
-) -> dict:
-    active_verifier = verifier or deps.verify_notifications
+def _poll_verification(verify_call: Callable[[], dict], deps: RunsItselfDeps) -> dict:
     for attempt in range(1, NOTIFICATION_POLL_ATTEMPTS + 1):
-        evidence = _try_verify_notifications(stack_name, window, deps, active_verifier)
+        evidence = _try_verify(verify_call)
         if evidence is not None:
             return evidence
         if attempt < NOTIFICATION_POLL_ATTEMPTS:
             deps.sleep(NOTIFICATION_POLL_SECONDS)
-    return active_verifier(deps.aws, stack_name, window)
+    return verify_call()
+
+
+def _poll_row_notifications(
+    stack_name: str, window: tuple[dt.datetime, dt.datetime], deps: RunsItselfDeps,
+) -> dict:
+    return _poll_verification(lambda: deps.verify_notifications(deps.aws, stack_name, window), deps)
 
 
 def _wait_fresh_metric_minute(stack_name: str, last_end: dict[str, dt.datetime], deps: RunsItselfDeps) -> dt.datetime:
@@ -242,7 +237,9 @@ def _execute_row(
     if _is_row1_sub_alarm_recovery(row, receipt):
         evidence = deps.verify_channels_healthy(deps.aws, stack_name, window)
     elif row in INBOX_ROUTED_ROWS:
-        evidence = _poll_row_notifications(stack_name, window, deps, deps.verify_inbox_and_sns_healthy)
+        evidence = _poll_verification(
+            lambda: deps.verify_inbox_and_sns_healthy(deps.aws, stack_name, window), deps,
+        )
     else:
         evidence = _poll_row_notifications(stack_name, window, deps)
     require(evidence.get('notificationVerified') is True and evidence.get('inboxVerified') is True,
