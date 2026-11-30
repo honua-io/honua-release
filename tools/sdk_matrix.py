@@ -50,34 +50,25 @@ class WaitConfig:
     poll_seconds: int = DEFAULT_POLL_SECONDS
 
 
+def _target_from_candidate(label: str, candidate: dict[str, str]) -> ServerTarget:
+    return ServerTarget(label, candidate["server_image"], candidate["server_sha"], candidate["cut_at"])
+
+
 def validate_server_target(target: ServerTarget) -> ServerTarget:
     if not target.label.strip():
         raise ValueError("server target label must be non-empty")
     digest = target.server_image.split("@", 1)[1] if "@" in target.server_image else ""
     synthetic = {
-        "components": {
-            "honua-server": {
-                "image": target.server_image,
-                "sha": target.server_sha,
-                "digest": digest,
-            }
-        },
+        "components": {"honua-server": {"image": target.server_image, "sha": target.server_sha, "digest": digest}},
         "protocolCertification": {"candidateCutAt": target.cut_at},
     }
-    candidate = protocol_candidate(synthetic)
-    return ServerTarget(
-        label=target.label,
-        server_image=candidate["server_image"],
-        server_sha=candidate["server_sha"],
-        cut_at=candidate["cut_at"],
-    )
+    return _target_from_candidate(target.label, protocol_candidate(synthetic))
 
 
 def _with_digest_image(manifest: dict) -> dict:
     components = dict((manifest or {}).get("components") or {})
     server = dict(components.get("honua-server") or {})
-    image = str(server.get("image") or "")
-    digest = str(server.get("digest") or "")
+    image, digest = str(server.get("image") or ""), str(server.get("digest") or "")
     if image and digest and "@" not in image:
         repo = image.rsplit(":", 1)[0] if ":" in image.rsplit("/", 1)[-1] else image
         server["image"] = f"{repo}@{digest}"
@@ -86,13 +77,7 @@ def _with_digest_image(manifest: dict) -> dict:
 
 
 def pinned_server_target(manifest: dict) -> ServerTarget:
-    candidate = protocol_candidate(_with_digest_image(manifest))
-    return ServerTarget(
-        label="pinned",
-        server_image=candidate["server_image"],
-        server_sha=candidate["server_sha"],
-        cut_at=candidate["cut_at"],
-    )
+    return _target_from_candidate("pinned", protocol_candidate(_with_digest_image(manifest)))
 
 
 def validate_catalog(catalog: dict) -> list[dict]:
