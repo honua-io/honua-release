@@ -353,6 +353,42 @@ def test_confirmed_sqs_subscription_and_row1_sub_alarm_recovery_pass(tmp_path):
     assert calls['healthy'] == 1 and proof['rows']['operates-1']['status'] == 'PASS'
 
 
+def test_inbox_routed_rows_verify_sqs_event_and_sns_health(tmp_path):
+    now = dt.datetime(2026, 11, 28, 10, 0, tzinfo=dt.timezone.utc)
+    aws = FakeRunsItselfAws()
+    aws.sub_protocol = 'sqs'
+    aws.sns_published = 0.0
+    aws.sqs_sent = 2.0
+    info = ri_aws.verify_row_inbox_and_sns_healthy(aws, STACK, (now, now + dt.timedelta(minutes=2)))
+    assert info['notificationVerified'] is True and info['inboxVerified'] is True and info['sqsSent'] == 2
+
+    for attr, bad_value, pattern in (
+        ('sqs_sent', 0.0, 'No ops-inbox event queued'),
+        ('confirmed', False, 'confirmed SNS subscription'),
+        ('sns_failed', 1.0, 'failed notification delivery'),
+        ('dlq_count', 1, 'OpsDeadLetters'),
+        ('outbox', [{'pending': True}], 'Watchdog outbox'),
+    ):
+        broken = FakeRunsItselfAws()
+        broken.sns_published = 0.0
+        setattr(broken, attr, bad_value)
+        with pytest.raises(ObservationError, match=pattern):
+            ri_aws.verify_row_inbox_and_sns_healthy(broken, STACK, (now, now + dt.timedelta(minutes=2)))
+
+    aws_run = FakeRunsItselfAws()
+    runner, _ = _fake_gate_runner()
+    inbox_calls = 0
+
+    def track_inbox(a, s, w):
+        nonlocal inbox_calls
+        inbox_calls += 1
+        return ri_aws.verify_row_inbox_and_sns_healthy(a, s, w)
+
+    deps = _deps(aws_run, runner, verify_inbox_and_sns_healthy=track_inbox)
+    proof = driver.run_qualification(_config(tmp_path), deps)
+    assert inbox_calls == 3 and proof['rows']['operates-4']['status'] == 'PASS'
+
+
 def test_notification_polling_retries_pending_metrics_until_ingested():
     aws, sleeps = FakeRunsItselfAws(), []
     aws.sns_published = 0.0

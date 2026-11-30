@@ -164,18 +164,32 @@ def verify_row_notifications(
     return {'notificationVerified': True, 'inboxVerified': True, **sns_info, **inbox_info}
 
 
+def _sns_channel_health(
+    aws: Any, resources: dict[str, str], window: tuple[dt.datetime, dt.datetime],
+) -> dict:
+    confirmed = _confirmed_sns_subscriptions(aws, resources['OpsTopic'])
+    published, _ = _sns_delivery_metrics(aws, resources['OpsTopic'], window)
+    return {'confirmedSubscriptions': confirmed, 'snsPublished': int(published)}
+
+
+def verify_row_inbox_and_sns_healthy(
+    aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
+) -> dict:
+    """Verify ops-inbox event delivery plus SNS channel health for non-outage rows (4, 5, 6)."""
+    resources = _notification_resources(aws, stack_name)
+    sns_health = _sns_channel_health(aws, resources, window)
+    inbox_info = _verify_inbox_channel(aws, resources, window)
+    return {'notificationVerified': True, 'inboxVerified': True, 'inboxRoutedRow': True, **sns_health, **inbox_info}
+
+
 def verify_row_channels_healthy(
     aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
 ) -> dict:
     """Verify SNS/inbox health without demanding an outage page after sub-alarm recovery."""
     resources = _notification_resources(aws, stack_name)
-    confirmed = _confirmed_sns_subscriptions(aws, resources['OpsTopic'])
-    published, _ = _sns_delivery_metrics(aws, resources['OpsTopic'], window)
+    sns_health = _sns_channel_health(aws, resources, window)
     _verify_inbox_clean(aws, resources)
-    return {
-        'notificationVerified': True, 'inboxVerified': True, 'subAlarmRecovery': True,
-        'confirmedSubscriptions': confirmed, 'snsPublished': int(published),
-    }
+    return {'notificationVerified': True, 'inboxVerified': True, 'subAlarmRecovery': True, **sns_health}
 
 
 def _restore_stack_parameter(aws: Any, stack_name: str, update: tuple[str, str, dict[str, str]]) -> None:
