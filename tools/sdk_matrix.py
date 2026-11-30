@@ -7,20 +7,17 @@ from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import sys
+import time
 import yaml
 
 from nightly_receipts import (
     ApiError,
-    CUT,
-    DIGEST,
     DISPATCH_REF,
     Gh,
-    SERVER_IMAGE,
-    SHA,
     dispatch,
     dispatched_run,
+    protocol_candidate,
     verify_run,
-    wait_for_run,
 )
 
 CATALOG_SCHEMA = "honua.sdk-matrix-targets/v1"
@@ -56,36 +53,46 @@ class WaitConfig:
 def validate_server_target(target: ServerTarget) -> ServerTarget:
     if not target.label.strip():
         raise ValueError("server target label must be non-empty")
-    if not SERVER_IMAGE.fullmatch(target.server_image):
-        raise ValueError(f"server image must be an immutable GHCR digest ref: {target.server_image!r}")
-    if not SHA.fullmatch(target.server_sha):
-        raise ValueError(f"server sha must be a 40-char lowercase hex sha: {target.server_sha!r}")
-    if not CUT.fullmatch(target.cut_at):
-        raise ValueError(f"cut_at must be ISO-8601 UTC seconds: {target.cut_at!r}")
-    return target
+    digest = target.server_image.split("@", 1)[1] if "@" in target.server_image else ""
+    synthetic = {
+        "components": {
+            "honua-server": {
+                "image": target.server_image,
+                "sha": target.server_sha,
+                "digest": digest,
+            }
+        },
+        "protocolCertification": {"candidateCutAt": target.cut_at},
+    }
+    candidate = protocol_candidate(synthetic)
+    return ServerTarget(
+        label=target.label,
+        server_image=candidate["server_image"],
+        server_sha=candidate["server_sha"],
+        cut_at=candidate["cut_at"],
+    )
 
 
-def _immutable_image_ref(image: str, digest: str) -> str:
-    if not DIGEST.fullmatch(digest):
-        raise ValueError(f"manifest honua-server digest is missing or invalid: {digest!r}")
-    if "@" in image:
-        if not image.endswith("@" + digest):
-            raise ValueError(f"manifest image {image!r} disagrees with digest {digest!r}")
-        return image
-    repo = image.rsplit(":", 1)[0] if ":" in image.rsplit("/", 1)[-1] else image
-    return f"{repo}@{digest}"
+def _with_digest_image(manifest: dict) -> dict:
+    components = dict((manifest or {}).get("components") or {})
+    server = dict(components.get("honua-server") or {})
+    image = str(server.get("image") or "")
+    digest = str(server.get("digest") or "")
+    if image and digest and "@" not in image:
+        repo = image.rsplit(":", 1)[0] if ":" in image.rsplit("/", 1)[-1] else image
+        server["image"] = f"{repo}@{digest}"
+    components["honua-server"] = server
+    return {**(manifest or {}), "components": components}
 
 
 def pinned_server_target(manifest: dict) -> ServerTarget:
-    server = ((manifest or {}).get("components") or {}).get("honua-server") or {}
-    cert = (manifest or {}).get("protocolCertification") or {}
-    image = _immutable_image_ref(str(server.get("image") or ""), str(server.get("digest") or ""))
-    return validate_server_target(ServerTarget(
+    candidate = protocol_candidate(_with_digest_image(manifest))
+    return ServerTarget(
         label="pinned",
-        server_image=image,
-        server_sha=str(server.get("sha") or ""),
-        cut_at=str(cert.get("candidateCutAt") or ""),
-    ))
+        server_image=candidate["server_image"],
+        server_sha=candidate["server_sha"],
+        cut_at=candidate["cut_at"],
+    )
 
 
 def validate_catalog(catalog: dict) -> list[dict]:
@@ -229,28 +236,45 @@ def _dispatch_entry(api, entry: dict) -> dict:
     }
 
 
+def _poll_row(api, row: dict) -> dict:
+    try:
+        run = api("GET", f"repos/{row['repository']}/actions/runs/{int(row['run_id'])}")
+        if not isinstance(run, dict) or run.get("id") != int(row["run_id"]):
+            raise LookupError(f"run {row['run_id']} read back as a different object")
+        if run.get("status") != "completed":
+            return {**row, "status": run.get("status") or row.get("status") or "in_progress"}
+        return {**row, "status": "completed", "conclusion": run.get("conclusion") or "unknown"}
+    except (ApiError, LookupError, ValueError) as exc:
+        return {**row, "status": "error", "conclusion": "error", "error": str(exc)}
+
+
+def _mark_timed_out(rows: list[dict], indexes: list[int], timeout_seconds: int) -> list[dict]:
+    for idx in indexes:
+        rows[idx] = {
+            **rows[idx],
+            "status": "timeout",
+            "conclusion": "timeout",
+            "error": f"run {rows[idx]['run_id']} not completed within {timeout_seconds}s",
+        }
+    return rows
+
+
 def _collect_dispatched(api, dispatched: list[dict], wait: WaitConfig) -> list[dict]:
-    finished: list[dict] = []
-    for row in dispatched:
-        if row.get("conclusion") is not None or row.get("run_id") is None:
-            finished.append(row)
-            continue
-        try:
-            run = wait_for_run(
-                api,
-                row["repository"],
-                int(row["run_id"]),
-                timeout=wait.timeout_seconds,
-                poll=wait.poll_seconds,
-            )
-            finished.append({
-                **row,
-                "status": run.get("status") or "completed",
-                "conclusion": run.get("conclusion") or "unknown",
-            })
-        except (ApiError, LookupError, TimeoutError, ValueError) as exc:
-            finished.append({**row, "status": "error", "conclusion": "error", "error": str(exc)})
-    return finished
+    rows = list(dispatched)
+    deadline = time.monotonic() + wait.timeout_seconds
+    while True:
+        pending = [i for i, r in enumerate(rows) if r.get("conclusion") is None and r.get("run_id") is not None]
+        if not pending:
+            return rows
+        for idx in pending:
+            rows[idx] = _poll_row(api, rows[idx])
+        still_pending = [i for i in pending if rows[i].get("conclusion") is None]
+        if not still_pending:
+            return rows
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return _mark_timed_out(rows, still_pending, wait.timeout_seconds)
+        time.sleep(min(wait.poll_seconds, remaining))
 
 
 def execute_plan(api, plan: dict, wait: WaitConfig) -> dict:
@@ -349,25 +373,26 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def main(argv=None, api=None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
         manifest = yaml.safe_load(args.manifest.read_text(encoding="utf-8"))
-        request = PlanRequest(args.target_mode, args.scope, _trunk_from_args(args))
-        plan = build_plan(catalog, manifest, request)
+        plan = build_plan(catalog, manifest, PlanRequest(args.target_mode, args.scope, _trunk_from_args(args)))
         if args.command == "plan":
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+            _write_text(args.out, json.dumps(plan, indent=2) + "\n")
             print(f"Planned {len(plan['entries'])} matrix entries across {len(plan['targets'])} target(s)")
             return 0
         summary = execute_plan(api or Gh(), plan, WaitConfig(args.timeout, args.poll))
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        _write_text(args.out, json.dumps(summary, indent=2) + "\n")
         markdown = render_markdown(summary)
         if args.markdown_out:
-            args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
-            args.markdown_out.write_text(markdown, encoding="utf-8")
+            _write_text(args.markdown_out, markdown)
         print(markdown)
         return 0 if summary["overall_status"] == "pass" else 1
     except (OSError, ValueError, LookupError, RuntimeError, TimeoutError) as exc:

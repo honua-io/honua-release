@@ -38,7 +38,7 @@ on:
         type: string
         default: ""
       timeout_minutes:
-        description: "Per-run wait timeout in minutes"
+        description: "Shared wait budget in minutes across all dispatched runs (below the 90m job limit)"
         required: false
         type: choice
         options: ["30", "45", "60"]

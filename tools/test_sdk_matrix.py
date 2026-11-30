@@ -36,10 +36,12 @@ def sample_manifest():
 
 
 class FakeGitHub:
-    def __init__(self, conclusions=None, observed=None, fail_dispatch=None):
+    def __init__(self, conclusions=None, observed=None, faults=None):
         self.conclusions = conclusions or {}
         self.observed = observed or {}
-        self.fail_dispatch = set(fail_dispatch or ())
+        fault_map = faults or {}
+        self.fail_dispatch = set(fault_map.get("fail_dispatch") or ())
+        self.stuck = set(fault_map.get("stuck") or ())
         self.dispatches = []
         self.next_id = 100
 
@@ -56,13 +58,14 @@ class FakeGitHub:
             run_id = int(path.rsplit("/", 1)[1])
             row = next(r for r in self.dispatches if r["id"] == run_id)
             branch = row["body"]["ref"].removeprefix("refs/heads/")
-            conclusion = self.conclusions.get((row["repo"], row["workflow"]), "success")
+            is_stuck = (row["repo"], row["workflow"]) in self.stuck
+            conclusion = None if is_stuck else self.conclusions.get((row["repo"], row["workflow"]), "success")
             return {
                 "id": run_id,
                 "event": "workflow_dispatch",
                 "path": f".github/workflows/{row['workflow']}",
                 "head_branch": branch,
-                "status": "completed",
+                "status": "in_progress" if is_stuck else "completed",
                 "conclusion": conclusion,
                 "html_url": f"https://github.com/{row['repo']}/actions/runs/{run_id}",
             }
@@ -113,15 +116,27 @@ def test_plan_supports_dual_targets_and_deduplicates_matching_digest():
 def test_plan_refuses_mutable_tag_image():
     catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
     mutable = matrix.ServerTarget("trunk", "ghcr.io/honua-io/honua-server:nightly", TRUNK_SHA, CUT_AT)
-    with pytest.raises(ValueError, match="immutable GHCR digest"):
+    with pytest.raises(ValueError, match="immutable image"):
         matrix.build_plan(catalog, sample_manifest(), matrix.PlanRequest("trunk", "ga", mutable))
 
 
 def test_pinned_target_refuses_conflicting_manifest_digest():
     bad = sample_manifest()
     bad["components"]["honua-server"]["digest"] = TRUNK_DIGEST
-    with pytest.raises(ValueError, match="disagrees with digest"):
+    with pytest.raises(ValueError, match="does not reference its own digest"):
         matrix.pinned_server_target(bad)
+
+
+def test_shared_deadline_bounds_stalled_experimental_runs_without_failing_ga():
+    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    trunk = matrix.ServerTarget("trunk", TRUNK_IMAGE, TRUNK_SHA, CUT_AT)
+    plan = matrix.build_plan(catalog, sample_manifest(), matrix.PlanRequest("both", "all", trunk))
+    api = FakeGitHub(faults={"stuck": {("honua-io/honua-mobile", "live-server-integration.yml")}})
+    summary = matrix.execute_plan(api, plan, matrix.WaitConfig(timeout_seconds=0, poll_seconds=0))
+    assert summary["overall_status"] == "pass"
+    assert summary["counts"]["ga_passed"] == 6
+    mobile_rows = [r for r in summary["results"] if r["client_id"] == "honua-mobile"]
+    assert [r["conclusion"] for r in mobile_rows] == ["timeout", "timeout"]
 
 
 def test_experimental_failure_is_advisory_while_ga_failure_is_blocking():
@@ -152,7 +167,7 @@ def test_experimental_failure_is_advisory_while_ga_failure_is_blocking():
 def test_dispatch_error_on_experimental_does_not_abort_ga_runs():
     catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
     plan = matrix.build_plan(catalog, sample_manifest(), matrix.PlanRequest("pinned", "all"))
-    api = FakeGitHub(fail_dispatch={("honua-io/honua-mobile", "live-server-integration.yml")})
+    api = FakeGitHub(faults={"fail_dispatch": {("honua-io/honua-mobile", "live-server-integration.yml")}})
     summary = matrix.execute_plan(api, plan, matrix.WaitConfig(timeout_seconds=10, poll_seconds=0))
     assert summary["overall_status"] == "pass"
     mobile = next(r for r in summary["results"] if r["client_id"] == "honua-mobile")
