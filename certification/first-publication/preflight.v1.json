@@ -1,7 +1,7 @@
 {
   "blockers": [
     {
-      "boundary": "https://api.github.com/repos/honua-io/honua-qgis-plugin returned 403 to an unauthenticated request (not evidence the repository is private). https://github.com/honua-io/honua-qgis-plugin returned 404. https://plugins.qgis.org/plugins/honua_gis_assistant/ returned 404. honua-qgis-plugin CI builds a ZIP artifact only; it does not submit to the QGIS plugin repository. Publication still needs an operator visibility, history, and signing review, an exact release ZIP, and OSGeo submission (honua-qgis-plugin#29). No signing secret is recorded here.",
+      "boundary": "https://api.github.com/repos/honua-io/honua-qgis-plugin returned 404 to an unauthenticated request (a private repository is not distinguishable from a missing one) and https://plugins.qgis.org/plugins/honua_gis_assistant/ returned 404. honua-qgis-plugin CI builds a ZIP artifact only; it does not submit to the QGIS plugin repository. Publication still needs an operator visibility, history, and signing review, an exact release ZIP, and OSGeo submission (honua-qgis-plugin#29). No signing secret is recorded here.",
       "channels": [
         "qgis:honua-qgis-plugin"
       ],
@@ -205,7 +205,8 @@
       "id": "nuget:Honua.Mobile.Maui",
       "publication": "nuget.org Honua.Mobile.Maui",
       "registry_versions": [
-        "0.1.0-alpha.1"
+        "0.1.0-alpha.1",
+        "0.1.0-alpha.2"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.maui/index.json"
@@ -219,7 +220,8 @@
       "id": "nuget:Honua.Mobile.Offline",
       "publication": "nuget.org Honua.Mobile.Offline",
       "registry_versions": [
-        "0.1.0-alpha.1"
+        "0.1.0-alpha.1",
+        "0.1.0-alpha.2"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.offline/index.json"
@@ -233,7 +235,8 @@
       "id": "nuget:Honua.Mobile.Sdk",
       "publication": "nuget.org Honua.Mobile.Sdk",
       "registry_versions": [
-        "0.1.0-alpha.1"
+        "0.1.0-alpha.1",
+        "0.1.0-alpha.2"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.sdk/index.json"
@@ -969,13 +972,9 @@
       "version": "0.3.3"
     },
     {
-      "api_http_status": 403,
-      "canonical_url": "https://api.github.com/repos/honua-io/honua-qgis-plugin",
       "disposition": "blocked-on-operator",
-      "http_status": 403,
+      "http_status": 404,
       "id": "qgis:honua-qgis-plugin",
-      "observed_http_status": 404,
-      "observed_url": "https://github.com/honua-io/honua-qgis-plugin",
       "plugin_http_status": 404,
       "publication": "QGIS plugin honua_gis_assistant",
       "urls": [
@@ -1020,6 +1019,6 @@
   },
   "issue": "honua-io/honua-release#57",
   "method": "Anonymous HTTPS with no registry credential; the only Authorization header sent is a GHCR pull token issued to an unauthenticated request. published rows are sha256 of bytes this probe downloaded, except the BSR module archive, which buf.build re-encodes on request: its row is the sha256 of the sorted sha256sum listing of the archive files, and its protos must equal the byte-pinned Geospatial.Grpc 1.0.0 nupkg protos. listed rows are registry indexes only. Blocked rows name the publication and the operator boundary and do not carry package bytes. deferred-experimental rows are channels of a component the platform manifest lists under experimental:; they are not GA evidence and not release blockers. anonymous-oci-manifest rows are container images pulled with an anonymous GHCR token: the digest is the sha256 of the manifest bytes, a multi-arch index also resolves its linux/amd64 manifest, and manifest pins must match. A floating channel tag records observed_* digests that are not compared for drift.",
-  "observed_at": "2026-11-28T17:07:19Z",
+  "observed_at": "2026-11-30T03:16:27Z",
   "schema": "honua.first-publication-preflight/v1"
 }
