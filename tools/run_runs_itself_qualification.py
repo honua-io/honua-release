@@ -26,7 +26,8 @@ from run_launch_stack_qualification import (
 )
 from runs_itself_aws import (
     MetricPendingError, make_aws_client, restore_stack_safety,
-    verify_row_channels_healthy, verify_row_notifications, verify_stack_candidate_binding,
+    verify_row_channels_healthy, verify_row_inbox_and_sns_healthy,
+    verify_row_notifications, verify_stack_candidate_binding,
 )
 
 DEFAULT_REGION = 'us-east-1'
@@ -48,6 +49,9 @@ ROW_TO_OPERATES_ID = {
     12: 'operates-12-notify',
 }
 UNATTENDED_ROWS = frozenset({1, 2, 3, 5, 6})
+# Non-outage rows where Launch Stack routes individual alarms/ECS rollback events to OpsEvents (SQS)
+# while OpsAlarmSiteDown stays OK and Watchdog stays healthy.
+INBOX_ROUTED_ROWS = frozenset({4, 5, 6})
 RESTORED_ROWS = frozenset({2, 3, 4, 5, 6, 9, 10, 11, 12})
 ROW12_MESSAGE_ID_KEYS = (
     'initial_sns_message_id', 'initial_sqs_message_id',
@@ -79,6 +83,9 @@ class RunsItselfDeps:
     utc_now: Callable[[], dt.datetime]
     sleep: Callable[[float], None] = time.sleep
     verify_channels_healthy: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict] = verify_row_channels_healthy
+    verify_inbox_and_sns_healthy: Callable[
+        [Any, str, tuple[dt.datetime, dt.datetime]], dict
+    ] = verify_row_inbox_and_sns_healthy
 
 
 def validate_config(config: RunsItselfConfig) -> None:
@@ -163,24 +170,31 @@ def _load_single_receipt(row: int, stack_name: str, row_dir: Path) -> dict:
 
 
 def _try_verify_notifications(
-    stack_name: str, window: tuple[dt.datetime, dt.datetime], deps: RunsItselfDeps,
+    stack_name: str,
+    window: tuple[dt.datetime, dt.datetime],
+    deps: RunsItselfDeps,
+    verifier: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict],
 ) -> dict | None:
     try:
-        return deps.verify_notifications(deps.aws, stack_name, window)
+        return verifier(deps.aws, stack_name, window)
     except MetricPendingError:
         return None
 
 
 def _poll_row_notifications(
-    stack_name: str, window: tuple[dt.datetime, dt.datetime], deps: RunsItselfDeps,
+    stack_name: str,
+    window: tuple[dt.datetime, dt.datetime],
+    deps: RunsItselfDeps,
+    verifier: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict] | None = None,
 ) -> dict:
+    active_verifier = verifier or deps.verify_notifications
     for attempt in range(1, NOTIFICATION_POLL_ATTEMPTS + 1):
-        evidence = _try_verify_notifications(stack_name, window, deps)
+        evidence = _try_verify_notifications(stack_name, window, deps, active_verifier)
         if evidence is not None:
             return evidence
         if attempt < NOTIFICATION_POLL_ATTEMPTS:
             deps.sleep(NOTIFICATION_POLL_SECONDS)
-    return deps.verify_notifications(deps.aws, stack_name, window)
+    return active_verifier(deps.aws, stack_name, window)
 
 
 def _wait_fresh_metric_minute(stack_name: str, last_end: dict[str, dt.datetime], deps: RunsItselfDeps) -> dt.datetime:
@@ -227,6 +241,8 @@ def _execute_row(
     window = (window_start, window_end)
     if _is_row1_sub_alarm_recovery(row, receipt):
         evidence = deps.verify_channels_healthy(deps.aws, stack_name, window)
+    elif row in INBOX_ROUTED_ROWS:
+        evidence = _poll_row_notifications(stack_name, window, deps, deps.verify_inbox_and_sns_healthy)
     else:
         evidence = _poll_row_notifications(stack_name, window, deps)
     require(evidence.get('notificationVerified') is True and evidence.get('inboxVerified') is True,

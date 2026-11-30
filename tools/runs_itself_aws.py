@@ -164,6 +164,20 @@ def verify_row_notifications(
     return {'notificationVerified': True, 'inboxVerified': True, **sns_info, **inbox_info}
 
 
+def verify_row_inbox_and_sns_healthy(
+    aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
+) -> dict:
+    """Verify ops-inbox event delivery plus SNS channel health for non-outage rows (4, 5, 6)."""
+    resources = _notification_resources(aws, stack_name)
+    confirmed = _confirmed_sns_subscriptions(aws, resources['OpsTopic'])
+    published, _ = _sns_delivery_metrics(aws, resources['OpsTopic'], window)
+    inbox_info = _verify_inbox_channel(aws, resources, window)
+    return {
+        'notificationVerified': True, 'inboxVerified': True, 'inboxRoutedRow': True,
+        'confirmedSubscriptions': confirmed, 'snsPublished': int(published), **inbox_info,
+    }
+
+
 def verify_row_channels_healthy(
     aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
 ) -> dict:
