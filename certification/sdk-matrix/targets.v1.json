@@ -1,12 +1,13 @@
 {
   "schema": "honua.sdk-matrix-targets/v1",
-  "revision": "2026-11-30.1",
+  "revision": "2026-12-02.1",
   "clients": [
     {
       "id": "sdk-js",
       "name": "@honua/sdk-js",
       "tier": "ga",
       "mode": "dispatch",
+      "manifest_component": "honua-sdk-js",
       "repository": "honua-io/honua-sdk-js",
       "workflow": "integration.yml",
       "ref": "refs/heads/trunk",
@@ -21,6 +22,7 @@
       "name": "Honua.Sdk (.NET)",
       "tier": "ga",
       "mode": "dispatch",
+      "manifest_component": "honua-sdk-dotnet",
       "repository": "honua-io/honua-sdk-dotnet",
       "workflow": "conformance.yml",
       "ref": "refs/heads/trunk",
@@ -34,6 +36,7 @@
       "name": "honua-sdk (Python)",
       "tier": "ga",
       "mode": "dispatch",
+      "manifest_component": "honua-sdk-python",
       "repository": "honua-io/honua-sdk-python",
       "workflow": "conformance.yml",
       "ref": "refs/heads/trunk",
@@ -49,6 +52,7 @@
       "name": "Honua.Mobile",
       "tier": "experimental",
       "mode": "dispatch",
+      "manifest_component": "honua-mobile",
       "repository": "honua-io/honua-mobile",
       "workflow": "live-server-integration.yml",
       "ref": "refs/heads/trunk",
@@ -60,12 +64,16 @@
     {
       "id": "honua-field",
       "name": "Honua Field",
-      "tier": "experimental",
-      "mode": "observe",
+      "tier": "preview",
+      "mode": "dispatch",
+      "manifest_component": "honua-field",
       "repository": "honua-io/honua-field",
-      "workflow": "ci.yml",
+      "workflow": "live-server-compat.yml",
       "ref": "refs/heads/trunk",
-      "inputs": {}
+      "inputs": {
+        "server_image": "{server_image}",
+        "server_seed_ref": "{server_sha}"
+      }
     }
   ]
 }

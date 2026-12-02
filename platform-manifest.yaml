@@ -1816,12 +1816,12 @@ platformLockEvidence:
     # range); the OKF bundle bytes are unchanged against daf56db2.
     catalog:
       repository: "https://github.com/honua-io/honua-server"
-      revision: "de512e8123bdfbfbe20f692b236e37853b4f8294"
+      revision: "786dc6e3094dab77dd2a8c98d297524e97bd3980"
       path: "docs/gis/data/feature-catalog.json"
-      sha256: "sha256:1546aad52247d223ab16090eef0ad59459e93bb2281c4f23745e63ddacc88488"
+      sha256: "sha256:bbddf2e4e8d53365c7f9e35b66a7342aedd600fa96aaf5921986f962e9cbdb20"
     okf:
       repository: "https://github.com/honua-io/honua-server"
-      revision: "de512e8123bdfbfbe20f692b236e37853b4f8294"
+      revision: "786dc6e3094dab77dd2a8c98d297524e97bd3980"
       path: "scripts/ci/okf-bundle.v1.json"
       sha256: "sha256:d23aab64bb5ae88274c85bd87f2a8a535761fcff804e8dae0c4c9d154b04ca26"
   # fixtures: AT-CUT. The certified fixture repositories/revisions are chosen at the cut.
