@@ -508,6 +508,16 @@ jobs:
       - uses: ./.github/actions/candidate-input
         with:
           candidate_ref: ${{ needs.protocol_ledger.outputs.candidate_ref }}
+      - name: Generate the unsigned nightly qualification lock
+        env:
+          PLATFORM_LABEL: ${{ needs.resolve.outputs.platform_label }}
+        run: |
+          set -euo pipefail
+          python tools/generate_platform_lock.py --manifest platform-manifest.yaml \
+            --matrix compatibility-matrix.yaml --output platform-lock.json --qualification
+          python tools/platform_lock_bundle.py platform-lock.json \
+            --manifest platform-manifest.yaml --matrix compatibility-matrix.yaml \
+            --label "$PLATFORM_LABEL" --out-dir frozen-lock --qualification
       - name: Dispatch Launch Stack and Runs-Itself proofs for the candidate
         id: producer
         env:
@@ -517,11 +527,6 @@ jobs:
           set -euo pipefail
           server_sha="$(python -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["sha"])')"
           server_digest="$(python -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["digest"])')"
-          python tools/generate_platform_lock.py --manifest platform-manifest.yaml \
-            --matrix compatibility-matrix.yaml --output platform-lock.json --qualification
-          python tools/platform_lock_bundle.py platform-lock.json \
-            --manifest platform-manifest.yaml --matrix compatibility-matrix.yaml \
-            --label "$PLATFORM_LABEL" --out-dir frozen-lock --qualification
           lock_digest="sha256:$(sha256sum frozen-lock/platform-lock.json | cut -d' ' -f1)"
           ls_run_id="$(python tools/nightly_receipts.py dispatch-cloud-proof --repository "$GITHUB_REPOSITORY" \
             --workflow produce-launch-stack-proof.yml --server-sha "$server_sha" \
