@@ -4,7 +4,9 @@ from __future__ import annotations
 from urllib.parse import urlsplit
 
 from cfn_template import TemplateContext, TemplateError, collect_nested_names, is_cfn_value_present
-from launch_stack_observations import ObservationError, one, require, server_container
+from launch_stack_observations import (
+    ObservationError, one, require, resolved_properties, server_container,
+)
 
 REQUIRED_PROTECTION = 'Contain'
 ELASTICACHE_PREFIX = 'AWS::ElastiCache::'
@@ -49,7 +51,7 @@ def verify_redis_off(summaries: list[dict], template: dict, stack: dict | None =
     one([r for r in summaries if r.get('LogicalResourceId') == 'ServerTask'],
         'Missing ServerTask stack resource')
     raw_container = _raw_server_container(template)
-    resolved_props = _resolved_props(TemplateContext(template, stack), 'ServerTask', 'AWS::ECS::TaskDefinition')
+    resolved_props = resolved_properties(TemplateContext(template, stack), 'ServerTask', 'AWS::ECS::TaskDefinition')
     resolved_container = server_container(resolved_props.get('ContainerDefinitions', []))
     names = _resolved_entry_names(resolved_container)
     names.extend(collect_nested_names(raw_container.get('Environment')))
@@ -84,13 +86,6 @@ def _required_hardened_resources(summaries: list[dict]) -> dict[str, str]:
     return found
 
 
-def _resolved_props(ctx: TemplateContext, logical_id: str, expected_type: str) -> dict:
-    try:
-        return ctx.resolved_properties(logical_id, expected_type)
-    except TemplateError as error:
-        raise ObservationError(str(error)) from None
-
-
 def _is_enforcing_bot_control_rule(rule: object) -> bool:
     if not isinstance(rule, dict):
         return False
@@ -111,7 +106,7 @@ def _verify_waf_bot_control(ctx: TemplateContext, logical_id: str) -> None:
     except TemplateError as error:
         raise ObservationError(str(error)) from None
     require(enforcing, 'Hardened template must enforce ProtectionEnforcing')
-    waf = _resolved_props(ctx, logical_id, 'AWS::WAFv2::WebACL')
+    waf = resolved_properties(ctx, logical_id, 'AWS::WAFv2::WebACL')
     rules = waf.get('Rules')
     require(isinstance(rules, list) and any(_is_enforcing_bot_control_rule(rule) for rule in rules),
             'Hardened WebACL must enforce AWSManagedRulesBotControlRuleSet')
@@ -128,17 +123,17 @@ def _verify_console_outputs(outputs: dict[str, object]) -> None:
 
 
 def _verify_hardened_template_controls(ctx: TemplateContext, logical_ids: dict[str, str]) -> None:
-    db = _resolved_props(ctx, logical_ids['database'], 'AWS::RDS::DBInstance')
+    db = resolved_properties(ctx, logical_ids['database'], 'AWS::RDS::DBInstance')
     require(db.get('PubliclyAccessible') is False and db.get('StorageEncrypted') is True,
             'RDS database must be private and encrypted for Hardened profile')
-    alb = _resolved_props(ctx, logical_ids['alb'], 'AWS::ElasticLoadBalancingV2::LoadBalancer')
+    alb = resolved_properties(ctx, logical_ids['alb'], 'AWS::ElasticLoadBalancingV2::LoadBalancer')
     require(alb.get('Scheme') == 'internal', 'Load balancer must be internal for Hardened profile')
-    prot = _resolved_props(ctx, logical_ids['protection'], 'Custom::InstallProtection')
+    prot = resolved_properties(ctx, logical_ids['protection'], 'Custom::InstallProtection')
     require(prot.get('DatabaseInstance') == {'Ref': logical_ids['database']}
             and prot.get('ProtectDatabase') == 'true', 'RDS DeletionProtection must be enabled')
     require(prot.get('LoadBalancerArn') == {'Ref': logical_ids['alb']}
             and prot.get('ProtectLoadBalancer') == 'true', 'ALB deletion protection must be enabled')
-    dist = _resolved_props(ctx, logical_ids['distribution'], 'AWS::CloudFront::Distribution')
+    dist = resolved_properties(ctx, logical_ids['distribution'], 'AWS::CloudFront::Distribution')
     dist_cfg = dist.get('DistributionConfig')
     require(isinstance(dist_cfg, dict) and dist_cfg.get('Enabled') is True
             and is_cfn_value_present(dist_cfg.get('WebACLId')),

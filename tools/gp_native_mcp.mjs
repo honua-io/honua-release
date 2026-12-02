@@ -9,7 +9,7 @@ const clientRoot = new URL('../certification/sources/geospatial-mcp/', import.me
 const require = createRequire(new URL('package.json', clientRoot));
 const { Client } = await import(pathToFileURL(require.resolve('@modelcontextprotocol/sdk/client/index.js')));
 const { StreamableHTTPClientTransport } = await import(pathToFileURL(require.resolve('@modelcontextprotocol/sdk/client/streamableHttp.js')));
-const LOCK = '17aacd7ff2404498c059663418fbf43ddee0fa4946a73ac4af0f9b3a8c0240a9';
+const LOCK = 'f5887d6988174649c33e466ca6dc6ddc139310b83230a6510f7491c90b9f6ac3';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function outputs(result) {

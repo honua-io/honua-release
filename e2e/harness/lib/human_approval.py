@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -43,6 +44,7 @@ CSRF_HEADER = "X-Honua-CSRF"
 CAPABILITY_HEADER = "X-Honua-Approval-Capability"
 TENANT_HEADER = "X-Honua-Tenant"
 SESSION_COOKIE = "honua_admin_session"
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 MIN_PRINTABLE_ASCII = 0x20
 # The server's refusal for any approval that is not a live human session with a review capability.
 HUMAN_APPROVAL_REQUIRED = "Human approval requires a live interactive browser session and a valid review capability"
@@ -224,9 +226,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--password-env", default="HONUA_ADMIN_PASSWORD",
                         help="environment variable holding the administrator password")
     args = parser.parse_args(argv)
-    password = os.environ.get(args.password_env, "")
+    env_name = args.password_env
+    if not ENV_NAME_RE.fullmatch(env_name):
+        print(json.dumps({"result": "error", "proposalId": args.proposal,
+                          "detail": "invalid password environment variable name"}))
+        return 2
+    password = os.environ.get(env_name, "")
     if not password:
-        print(json.dumps({"result": "error", "proposalId": args.proposal, "detail": f"{args.password_env} is not set"}))
+        print(json.dumps({"result": "error", "proposalId": args.proposal,
+                          "detail": "required administrator password environment variable is not set"}))
         return 2
     try:
         result = approve_as_human(args.base, args.proposal, password,

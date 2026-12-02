@@ -1,0 +1,117 @@
+name: gate-launch-stack-security-drift
+run-name: "Launch Stack security drift ${{ inputs.stack_name || 'scheduled' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack_name:
+        description: Live Launch Stack name to verify for CloudFormation and security-control drift
+        required: true
+        type: string
+      region:
+        description: AWS region hosting the Launch Stack
+        required: false
+        type: string
+        default: us-east-1
+  schedule:
+    - cron: "30 9 * * 0"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gate-launch-stack-security-drift-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  security-drift:
+    if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    environment: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python validation dependencies
+        run: python -m pip install "pyyaml>=6.0"
+
+      - name: Resolve target stack and validate configuration
+        id: target
+        env:
+          INPUT_STACK_NAME: ${{ inputs.stack_name }}
+          VAR_STACK_NAME: ${{ vars.HONUA_GATE_DRIFT_STACK_NAME }}
+          INPUT_REGION: ${{ inputs.region }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_ROLE: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          LANE_ROLE: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          stack_name="${INPUT_STACK_NAME:-$VAR_STACK_NAME}"
+          region="${INPUT_REGION:-us-east-1}"
+          if [[ -z "$stack_name" ]]; then
+            if [[ "$EVENT_NAME" == "schedule" ]]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::HONUA_GATE_DRIFT_STACK_NAME is unset; skipping weekly live stack drift probe."
+              exit 0
+            fi
+            echo "::error::stack_name is required for workflow_dispatch"
+            exit 1
+          fi
+          if [[ -z "$RELEASE_ROLE" || -z "$LANE_ROLE" ]]; then
+            echo "::error::Missing HONUA_GATE_RELEASE_ROLE_ARN or HONUA_GATE_LANE_ROLE_ARN"
+            exit 1
+          fi
+          if [[ ! "$stack_name" =~ ^[a-zA-Z0-9-]+$ || ${#stack_name} -gt 128 ]]; then
+            echo "::error::stack_name must match ^[a-zA-Z0-9-]+$ within 128 characters"
+            exit 1
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "stack_name=$stack_name" >> "$GITHUB_OUTPUT"
+          echo "region=$region" >> "$GITHUB_OUTPUT"
+
+      - name: Assume release gate OIDC role
+        if: steps.target.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          aws-region: ${{ steps.target.outputs.region }}
+          mask-aws-account-id: true
+          role-session-name: honua-gate-drift-release-${{ github.run_id }}
+
+      - name: Assume Launch Stack qualification lane role
+        if: steps.target.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+          role-chaining: true
+          role-skip-session-tagging: true
+          aws-region: ${{ steps.target.outputs.region }}
+          mask-aws-account-id: true
+          role-session-name: honua-gate-drift-lane-${{ github.run_id }}
+
+      - name: Verify Launch Stack security controls and CloudFormation drift
+        if: steps.target.outputs.skip != 'true'
+        env:
+          STACK_NAME: ${{ steps.target.outputs.stack_name }}
+          STACK_REGION: ${{ steps.target.outputs.region }}
+        run: |
+          set -euo pipefail
+          python3 tools/launch_stack_security_drift.py \
+            --stack-name "$STACK_NAME" \
+            --region "$STACK_REGION" \
+            --out launch-stack-security-drift.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.target.outputs.skip != 'true'
+        with:
+          name: launch-stack-security-drift-report
+          path: launch-stack-security-drift.json
+          if-no-files-found: ignore
+          retention-days: 14

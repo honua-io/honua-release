@@ -147,13 +147,16 @@ def service_state(aws, resources):
     return service
 
 
-def _resolved_resource_properties(template, stack, resource_spec):
-    logical_id, expected_type = resource_spec
-    ctx = TemplateContext(template, stack)
+def resolved_properties(ctx, logical_id, expected_type):
     try:
         return ctx.resolved_properties(logical_id, expected_type)
     except TemplateError as error:
         raise ObservationError(str(error)) from None
+
+
+def _resolved_resource_properties(template, stack, resource_spec):
+    logical_id, expected_type = resource_spec
+    return resolved_properties(TemplateContext(template, stack), logical_id, expected_type)
 
 
 def task_definition(template, stack=None):

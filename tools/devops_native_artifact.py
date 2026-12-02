@@ -295,7 +295,7 @@ def stage(expected, output):
                                                        'candidateQualified': False}) + '\n')
         raise
 
-SDK_LOCK_SHA256 = '17aacd7ff2404498c059663418fbf43ddee0fa4946a73ac4af0f9b3a8c0240a9'
+SDK_LOCK_SHA256 = 'f5887d6988174649c33e466ca6dc6ddc139310b83230a6510f7491c90b9f6ac3'
 SDK_URL = 'https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.1.tgz'
 SDK_ARCHIVE_BOUND = 32 * 1024 * 1024
 
