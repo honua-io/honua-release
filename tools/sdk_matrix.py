@@ -12,19 +12,24 @@ import yaml
 
 from nightly_receipts import (
     ApiError,
+    CANDIDATE_TAG,
     DISPATCH_REF,
     Gh,
+    SHA,
     dispatch,
     dispatched_run,
+    ensure_candidate_tag,
     protocol_candidate,
     verify_run,
 )
+from sdk_matrix_receipt import render_markdown, summarize_results
 
 CATALOG_SCHEMA = "honua.sdk-matrix-targets/v1"
-VALID_TIERS = ("ga", "experimental")
+VALID_TIERS = ("ga", "preview", "experimental")
 VALID_MODES = ("dispatch", "observe")
 VALID_SCOPES = ("ga", "all")
 VALID_TARGET_MODES = ("pinned", "trunk", "both")
+VALID_CLIENT_REF_MODES = ("trunk", "pinned")
 DEFAULT_POLL_SECONDS = 30
 PLACEHOLDERS = ("{server_image}", "{server_sha}", "{cut_at}")
 
@@ -42,6 +47,7 @@ class PlanRequest:
     target_mode: str
     scope: str
     trunk_target: ServerTarget | None = None
+    client_ref_mode: str = "trunk"
 
 
 @dataclass(frozen=True)
@@ -129,11 +135,28 @@ def render_inputs(template: dict[str, str], target: ServerTarget) -> dict[str, s
     return rendered
 
 
+def _resolve_client_ref(client: dict, manifest: dict, client_ref_mode: str) -> tuple[str, str | None]:
+    if client_ref_mode == "trunk":
+        return client["ref"], None
+    component_key = str(client.get("manifest_component") or "").strip()
+    if not component_key:
+        raise ValueError(f"client {client['id']!r} lacks manifest_component for pinned ref mode")
+    components = (manifest or {}).get("components") or {}
+    experimental = (manifest or {}).get("experimental") or {}
+    entry = components.get(component_key) or experimental.get(component_key)
+    sha = str((entry or {}).get("sha") or "")
+    if not SHA.fullmatch(sha):
+        raise ValueError(f"manifest component {component_key!r} lacks an immutable 40-char sha for {client['id']!r}")
+    return f"{CANDIDATE_TAG}{sha}", sha
+
+
 def resolve_targets(manifest: dict, request: PlanRequest) -> tuple[list[ServerTarget], list[str]]:
     if request.target_mode not in VALID_TARGET_MODES:
         raise ValueError(f"target_mode must be in {VALID_TARGET_MODES}")
     if request.scope not in VALID_SCOPES:
         raise ValueError(f"scope must be in {VALID_SCOPES}")
+    if request.client_ref_mode not in VALID_CLIENT_REF_MODES:
+        raise ValueError(f"client_ref_mode must be in {VALID_CLIENT_REF_MODES}")
     notes: list[str] = []
     targets: list[ServerTarget] = []
     pinned = pinned_server_target(manifest)
@@ -154,21 +177,21 @@ def build_plan(catalog: dict, manifest: dict, request: PlanRequest) -> dict:
     clients = validate_catalog(catalog)
     targets, notes = resolve_targets(manifest, request)
     selected = [c for c in clients if request.scope == "all" or c["tier"] == "ga"]
-    entries: list[dict] = []
-    for target in targets:
-        for client in selected:
-            entries.append(_plan_entry(client, target))
+    refs = {c["id"]: _resolve_client_ref(c, manifest, request.client_ref_mode) for c in selected}
+    entries = [_plan_entry(client, target, refs[client["id"]]) for target in targets for client in selected]
     return {
         "schema": "honua.sdk-matrix-plan/v1",
         "scope": request.scope,
         "target_mode": request.target_mode,
+        "client_ref_mode": request.client_ref_mode,
         "targets": [asdict(t) for t in targets],
         "notes": notes,
         "entries": entries,
     }
 
 
-def _plan_entry(client: dict, target: ServerTarget) -> dict:
+def _plan_entry(client: dict, target: ServerTarget, client_ref: tuple[str, str | None]) -> dict:
+    ref, client_sha = client_ref
     inputs = render_inputs(client["inputs"], target) if client["mode"] == "dispatch" else {}
     return {
         "client_id": client["id"],
@@ -180,14 +203,18 @@ def _plan_entry(client: dict, target: ServerTarget) -> dict:
         "server_sha": target.server_sha,
         "repository": client["repository"],
         "workflow": client["workflow"],
-        "ref": client["ref"],
+        "ref": ref,
+        "client_sha": client_sha,
         "inputs": inputs,
     }
 
 
 def _observe_entry(api, entry: dict) -> dict:
-    branch = entry["ref"].removeprefix("refs/heads/")
-    path = f"repos/{entry['repository']}/actions/workflows/{entry['workflow']}/runs?branch={branch}&per_page=5"
+    if entry.get("client_sha"):
+        query = f"head_sha={entry['client_sha']}&per_page=5"
+    else:
+        query = f"branch={entry['ref'].removeprefix('refs/heads/')}&per_page=5"
+    path = f"repos/{entry['repository']}/actions/workflows/{entry['workflow']}/runs?{query}"
     listing = api("GET", path) or {}
     runs = [r for r in listing.get("workflow_runs") or [] if isinstance(r, dict)]
     completed = [r for r in runs if r.get("status") == "completed"]
@@ -204,16 +231,20 @@ def _observe_entry(api, entry: dict) -> dict:
 
 
 def _dispatch_entry(api, entry: dict) -> dict:
-    run_id = dispatch(api, entry["repository"], entry["workflow"], entry["ref"], entry["inputs"])
-    branch = entry["ref"].removeprefix("refs/heads/") if entry["ref"].startswith("refs/heads/") else None
+    client_sha = entry.get("client_sha")
+    ref = ensure_candidate_tag(api, entry["repository"], client_sha) if client_sha else entry["ref"]
+    run_id = dispatch(api, entry["repository"], entry["workflow"], ref, entry["inputs"])
+    branch = None if client_sha else (ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else None)
     run = verify_run(
         dispatched_run(api, entry["repository"], run_id),
         run_id=run_id,
         workflow=entry["workflow"],
+        head_sha=client_sha,
         head_branch=branch,
     )
     return {
         **entry,
+        "ref": ref,
         "run_id": run_id,
         "run_url": run.get("html_url") or f"https://github.com/{entry['repository']}/actions/runs/{run_id}",
         "status": run.get("status") or "queued",
@@ -274,63 +305,10 @@ def execute_plan(api, plan: dict, wait: WaitConfig) -> dict:
     return summarize_results(plan, results)
 
 
-def summarize_results(plan: dict, results: list[dict]) -> dict:
-    ga_failures = [r for r in results if r["tier"] == "ga" and r.get("conclusion") != "success"]
-    exp_warnings = [r for r in results if r["tier"] == "experimental" and r.get("conclusion") != "success"]
-    overall = "pass" if not ga_failures else "fail"
-    return {
-        "schema": "honua.sdk-matrix-summary/v1",
-        "overall_status": overall,
-        "scope": plan["scope"],
-        "target_mode": plan["target_mode"],
-        "targets": plan["targets"],
-        "notes": plan["notes"],
-        "counts": {
-            "total": len(results),
-            "ga_total": sum(1 for r in results if r["tier"] == "ga"),
-            "ga_passed": sum(1 for r in results if r["tier"] == "ga" and r.get("conclusion") == "success"),
-            "ga_failed": len(ga_failures),
-            "experimental_total": sum(1 for r in results if r["tier"] == "experimental"),
-            "experimental_warnings": len(exp_warnings),
-        },
-        "results": results,
-    }
-
-
-def render_markdown(summary: dict) -> str:
-    lines = [
-        f"## SDK × Protocol Matrix — `{summary['overall_status'].upper()}`",
-        "",
-        f"- **Scope:** `{summary['scope']}` · **Server Targets:** `{summary['target_mode']}`",
-        f"- **GA Required:** `{summary['counts']['ga_passed']}/{summary['counts']['ga_total']}` passed"
-        f" · **Experimental (Advisory):** `{summary['counts']['experimental_total'] - summary['counts']['experimental_warnings']}/{summary['counts']['experimental_total']}` green",
-    ]
-    for note in summary.get("notes") or []:
-        lines.append(f"- **Note:** {note}")
-    lines += [
-        "",
-        "| Client | Tier | Server Target | Mode | Conclusion | Run |",
-        "| :--- | :---: | :---: | :---: | :---: | :--- |",
-    ]
-    for row in summary["results"]:
-        tier = "GA (required)" if row["tier"] == "ga" else "experimental (advisory)"
-        run_link = f"[#{row['run_id']}]({row['run_url']})" if row.get("run_id") and row.get("run_url") else "—"
-        conclusion = row.get("conclusion") or row.get("status") or "unknown"
-        lines.append(
-            f"| `{row['client_id']}` | {tier} | `{row['server_target']}` | `{row['mode']}` | `{conclusion}` | {run_link} |"
-        )
-    return "\n".join(lines) + "\n"
-
-
 def _trunk_from_args(args) -> ServerTarget | None:
     if not args.trunk_image and not args.trunk_sha and not args.trunk_cut_at:
         return None
-    return ServerTarget(
-        label="trunk",
-        server_image=args.trunk_image or "",
-        server_sha=args.trunk_sha or "",
-        cut_at=args.trunk_cut_at or "",
-    )
+    return ServerTarget("trunk", args.trunk_image or "", args.trunk_sha or "", args.trunk_cut_at or "")
 
 
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
@@ -338,6 +316,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--target-mode", choices=VALID_TARGET_MODES, default="pinned")
     parser.add_argument("--scope", choices=VALID_SCOPES, default="all")
+    parser.add_argument("--client-ref-mode", choices=VALID_CLIENT_REF_MODES, default="trunk")
     parser.add_argument("--trunk-image", default="")
     parser.add_argument("--trunk-sha", default="")
     parser.add_argument("--trunk-cut-at", default="")
@@ -368,7 +347,8 @@ def main(argv=None, api=None) -> int:
     try:
         catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
         manifest = yaml.safe_load(args.manifest.read_text(encoding="utf-8"))
-        plan = build_plan(catalog, manifest, PlanRequest(args.target_mode, args.scope, _trunk_from_args(args)))
+        request = PlanRequest(args.target_mode, args.scope, _trunk_from_args(args), args.client_ref_mode)
+        plan = build_plan(catalog, manifest, request)
         if args.command == "plan":
             _write_text(args.out, json.dumps(plan, indent=2) + "\n")
             print(f"Planned {len(plan['entries'])} matrix entries across {len(plan['targets'])} target(s)")
