@@ -25,12 +25,16 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'certification' / 'terminal-journey'))
+sys.path.insert(0, str(ROOT / 'tools'))
+import candidate_lock  # noqa: E402
 import pins  # noqa: E402
 import sdk  # noqa: E402
+import static_bundle  # noqa: E402
 
 SCHEMA = 'honua.native-docker-first/v1'
 SHA = re.compile(r'^[a-f0-9]{40}$')
 DIGEST = re.compile(r'^[a-f0-9]{64}$')
+SHA256_DIGEST = re.compile(r'^sha256:[a-f0-9]{64}$')
 IMAGE = re.compile(r'^ghcr\.io/honua-io/[a-z0-9-]+:[a-zA-Z0-9._-]+@sha256:[a-f0-9]{64}$')
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_map  # noqa: E402
@@ -104,34 +108,48 @@ def private_json(path: Path, value: dict, *, new: bool = False) -> None:
         temp.unlink(missing_ok=True)
 
 
+def bind_console_bundle(manifest: dict) -> dict:
+    try:
+        resolved = candidate_lock.resolve_pins(manifest, ('console',))['console']
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Blocked(str(exc)) from exc
+    if resolved.get('kind') != static_bundle.KIND:
+        raise Blocked('console must be pinned as a static bundle with artifactSha256, not a container image')
+    console = (manifest.get('components') or {}).get('honua-console') or {}
+    return {
+        'sha': resolved['sha'],
+        'artifact': console['artifact'],
+        'coordinate': resolved['coordinate'],
+        'artifactSha256': resolved['digest'],
+        'artifactVersion': resolved['version'],
+    }
+
+
 def candidate(manifest_path: Path) -> tuple[dict, dict]:
     manifest = yaml.safe_load(manifest_path.read_text())
     if not isinstance(manifest, dict):
         raise Blocked('candidate manifest is invalid')
     components = manifest.get('components') or {}
     clients = manifest.get('clientArtifacts') or {}
-    server, console = (components.get(key) or {} for key in ('honua-server', 'honua-console'))
+    server = components.get('honua-server') or {}
     sdk_js, mcp = (clients.get(key) or {} for key in ('honua-sdk-js', 'honua-mcp-server'))
     dotnet = clients.get('honua-sdk-dotnet') or {}
-    if console.get('artifact') and not console.get('digest'):
-        raise Blocked('console is pinned as a static bundle with no image to run; '
-                      'this native Docker first-use producer still needs a Console image')
-    for name, component in (('server', server), ('console', console)):
-        if not SHA.fullmatch(component.get('sha', '')) or not IMAGE.fullmatch(f"{component.get('image', '')}@{component.get('digest', '')}"):
-            raise Blocked(f'{name} needs a source SHA and immutable published GHCR image')
+    if not SHA.fullmatch(server.get('sha', '')) or not IMAGE.fullmatch(f"{server.get('image', '')}@{server.get('digest', '')}"):
+        raise Blocked('server needs a source SHA and immutable published GHCR image')
+    bound_console = bind_console_bundle(manifest)
     for name, pin in (('sdk', sdk_js), ('mcp', mcp)):
         if pin.get('publicationState') not in ('published', 'promoted') or pin.get('ecosystem') != 'npm' or not pin.get('integrity', '').startswith('sha512-'):
             raise Blocked(f'{name} needs a published exact npm integrity pin')
     if (dotnet.get('publicationState') not in ('published', 'promoted') or
             dotnet.get('ecosystem') != 'nuget' or dotnet.get('registry') != 'nuget.org' or
-            not re.fullmatch(r'sha256:[a-f0-9]{64}', dotnet.get('digest', ''))):
+            not SHA256_DIGEST.fullmatch(dotnet.get('digest', ''))):
         raise Blocked('candidate needs a published NuGet.org .NET SDK digest pin')
     release_id = manifest.get('platformRelease')
     if not isinstance(release_id, str) or not release_id:
         raise Blocked('candidate release identity missing')
     binding = {'manifestSha256': sha256(manifest_path), 'releaseId': release_id,
                'server': {'sha': server['sha'], 'image': f"{server['image']}@{server['digest']}"},
-               'console': {'sha': console['sha'], 'image': f"{console['image']}@{console['digest']}"},
+               'console': bound_console,
                'clients': {key: {'package': clients[key]['package'], 'version': clients[key]['version'],
                                  'integrity': clients[key]['integrity']} for key in ('honua-sdk-js', 'honua-mcp-server')},
                'dotnet': {'package': dotnet['package'], 'version': dotnet['version'],
@@ -183,18 +201,19 @@ def installed_target(directory: Path, binding: dict) -> dict:
         if '=' in line and not line.startswith('#'):
             key, value = line.split('=', 1)
             if key in ('HONUA_AGENT_API_KEY', 'HONUA_AGENT_KEY_ID', 'POSTGRES_PASSWORD',
-                       'HONUA_SERVER_IMAGE', 'HONUA_CONSOLE_IMAGE', 'HONUA_AGENT_RELEASE_ID',
+                       'HONUA_SERVER_IMAGE', 'HONUA_CONSOLE_ARTIFACT',
+                       'HONUA_CONSOLE_ARTIFACT_SHA256', 'HONUA_AGENT_RELEASE_ID',
                        'HONUA_HTTP_PORT', 'HONUA_CONSOLE_PORT', 'HONUA_COMPOSE_PROJECT',
                        'HONUA_NATIVE_MODEL_ENABLED', 'HONUA_AGENT_GATEWAY_URL'):
                 values[key] = value.strip('"\'')
     if any(not values.get(key) for key in ('HONUA_AGENT_API_KEY', 'HONUA_AGENT_KEY_ID', 'POSTGRES_PASSWORD')):
         raise Blocked('installer did not issue all separate workspace/database credentials')
     if (values.get('HONUA_SERVER_IMAGE') != binding['server']['image'] or
-            values.get('HONUA_CONSOLE_IMAGE') != binding['console']['image'] or
+            values.get('HONUA_CONSOLE_ARTIFACT') != binding['console']['artifact'] or
+            values.get('HONUA_CONSOLE_ARTIFACT_SHA256') != binding['console']['artifactSha256'] or
             values.get('HONUA_AGENT_RELEASE_ID') != binding['releaseId'] or
-            '${HONUA_SERVER_IMAGE}' not in compose.read_text() or
-            '${HONUA_CONSOLE_IMAGE}' not in compose.read_text()):
-        raise Blocked('installed Compose/environment do not bind the selected immutable images and release')
+            '${HONUA_SERVER_IMAGE}' not in compose.read_text()):
+        raise Blocked('installed Compose/environment do not bind the selected server image, Console bundle, and release')
     project = values.get('HONUA_COMPOSE_PROJECT', '')
     if not re.fullmatch(r'honua-local-[a-f0-9]{24}', project):
         raise Blocked('fresh installer Compose project identity missing')
@@ -203,13 +222,15 @@ def installed_target(directory: Path, binding: dict) -> dict:
         raise Blocked('installed server and Console ports missing')
     origins = {'server': f"http://127.0.0.1:{values['HONUA_HTTP_PORT']}",
                'console': f"http://127.0.0.1:{values['HONUA_CONSOLE_PORT']}"}
+    console_identity = live_console_identity(origins['console'])
     return {'installDirectory': str(directory), 'composeSha256': sha256(compose),
             'agentKeyId': values['HONUA_AGENT_KEY_ID'], 'composeProject': project,
             'nativeModelEnabled': values.get('HONUA_NATIVE_MODEL_ENABLED'),
             'nativeGatewayConfigured': bool(values.get('HONUA_AGENT_GATEWAY_URL')),
             'origins': origins, 'containers': running_containers(directory, project, binding,
-                {'server': values['HONUA_HTTP_PORT'], 'console': values['HONUA_CONSOLE_PORT']}),
-            'consoleSourceSha': live_console_sha(origins['console'])}
+                {'server': values['HONUA_HTTP_PORT']}),
+            'consoleSourceSha': console_identity['sourceRevision'],
+            'consoleArtifactSha256': console_identity['artifactSha256']}
 
 
 def docker_json(command: list[str], directory: Path):
@@ -234,7 +255,7 @@ def running_containers(directory: Path, project: str, binding: dict, ports: dict
     except ValueError:
         entries = [json.loads(line) for line in raw.splitlines()]
     observed = {}
-    for service, component in (('honua', 'server'), ('console', 'console')):
+    for service, component in (('honua', 'server'),):
         matches = [entry for entry in entries if entry.get('Service') == service and
                    entry.get('State') == 'running']
         if len(matches) != 1 or not matches[0].get('ID'):
@@ -261,15 +282,19 @@ def running_containers(directory: Path, project: str, binding: dict, ports: dict
     return observed
 
 
-def live_console_sha(origin: str) -> str:
+def live_console_identity(origin: str) -> dict:
     try:
         with urlopen(origin + '/version.json', timeout=10) as response:
             version = json.load(response)
     except (OSError, ValueError) as exc:
         raise Blocked(f'installed Console version is not observable: {exc}') from exc
-    if not isinstance(version, dict) or not SHA.fullmatch(version.get('commit', '')):
-        raise Blocked('installed Console did not report an exact source SHA')
-    return version['commit']
+    if not isinstance(version, dict):
+        raise Blocked('installed Console version payload is invalid')
+    source_rev = version.get('sourceRevision') or version.get('commit', '')
+    artifact_sha256 = version.get('artifactSha256', '')
+    if not SHA.fullmatch(source_rev) or not SHA256_DIGEST.fullmatch(artifact_sha256):
+        raise Blocked('installed Console did not report exact source SHA and static bundle artifactSha256')
+    return {'sourceRevision': source_rev, 'artifactSha256': artifact_sha256}
 
 
 def observed_install_call(transcript: str) -> dict:
@@ -505,7 +530,9 @@ def phase_install(args, state, binding, attempt):
     mcp_config = {'mcpServers': {'honua': {'command': state['executables']['mcp'], 'args': [],
                   'env': {'HONUA_AGENT_INSTALL_DIRECTORY': str(install_dir),
                           'HONUA_AGENT_PREVIEW_SERVER_IMAGE': binding['server']['image'],
-                          'HONUA_AGENT_PREVIEW_CONSOLE_IMAGE': binding['console']['image'],
+                          'HONUA_AGENT_PREVIEW_CONSOLE_ARTIFACT': binding['console']['artifact'],
+                          'HONUA_AGENT_PREVIEW_CONSOLE_ARTIFACT_SHA256': binding['console']['artifactSha256'],
+                          'HONUA_AGENT_PREVIEW_CONSOLE_SHA': binding['console']['sha'],
                           'HONUA_AGENT_PREVIEW_RELEASE_ID': binding['releaseId'],
                           'HONUA_AGENT_PREVIEW_GATEWAY_COMMAND': state['executables']['gateway'],
                           **({'HONUA_AGENT_PREVIEW_GATEWAY_HTTP_URL': args.gateway_url,
@@ -558,8 +585,9 @@ def phase_install(args, state, binding, attempt):
         if (state['target']['nativeModelEnabled'] != ('true' if joined else 'false') or
                 state['target']['nativeGatewayConfigured'] != joined):
             raise Blocked('installed target native model/gateway differs from the persisted conversation mode')
-        if state['target']['consoleSourceSha'] != binding['console']['sha']:
-            raise Blocked('running Console source differs from the selected image candidate')
+        if (state['target']['consoleSourceSha'] != binding['console']['sha'] or
+                state['target']['consoleArtifactSha256'] != binding['console']['artifactSha256']):
+            raise Blocked('running Console static bundle differs from the selected candidate')
         if state['connectorTarget']['credentialId'] != state['target']['agentKeyId']:
             raise Blocked('external connector attached with a different workspace credential identity')
         if urlsplit(state['connectorTarget'].get('endpoint', ''))._replace(path='', query='', fragment='').geturl().rstrip('/') != state['target']['origins']['server']:

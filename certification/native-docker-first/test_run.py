@@ -281,32 +281,50 @@ class NativeFirstUseTests(unittest.TestCase):
             with self.assertRaises(runner.Blocked):
                 runner.observed_install_call(bad)
 
-    def image_console_manifest(self):
+    def static_bundle_console_manifest(self):
         manifest = runner.yaml.safe_load((runner.ROOT / 'platform-manifest.yaml').read_text())
         manifest['components']['honua-console'] = {
-            'sha': 'c' * 40, 'image': 'ghcr.io/honua-io/honua-console:nightly-ccccccc', 'digest': 'sha256:' + 'd' * 64}
+            'artifact': 'actions-artifact:console-static-release',
+            'sha': 'c' * 40,
+            'artifactSourceRevision': 'c' * 40,
+            'artifactSha256': 'sha256:' + 'e' * 64,
+            'artifactVersion': '0.1.0',
+        }
         return manifest
 
-    def test_candidate_refuses_a_static_bundle_console_by_name(self):
-        for artifact in ('actions-artifact:console-static-release', 'honua-console-0.1.0.zip'):
-            manifest = self.image_console_manifest()
-            manifest['components']['honua-console'] = {
-                'artifact': artifact, 'sha': 'c' * 40, 'artifactSha256': 'sha256:' + 'e' * 64}
-            with patch.object(runner.yaml, 'safe_load', return_value=manifest):
-                with self.assertRaisesRegex(runner.Blocked, 'static bundle'):
-                    runner.candidate(runner.ROOT / 'platform-manifest.yaml')
+    def test_candidate_binds_static_bundle_console_and_rejects_mixed_or_image_only(self):
+        _, binding = runner.candidate(runner.ROOT / 'platform-manifest.yaml')
+        self.assertEqual(binding['console']['artifact'], 'actions-artifact:console-static-release')
+        self.assertRegex(binding['console']['artifactSha256'], r'^sha256:[a-f0-9]{64}$')
+        self.assertRegex(binding['console']['sha'], r'^[a-f0-9]{40}$')
+        self.assertIn('coordinate', binding['console'])
+        self.assertNotIn('image', binding['console'])
 
-    def test_candidate_binds_a_console_that_pins_an_image_beside_its_bundle(self):
-        manifest = self.image_console_manifest()
-        manifest['components']['honua-console']['artifact'] = 'actions-artifact:console-static-release'
-        with patch.object(runner.yaml, 'safe_load', return_value=manifest):
-            _, binding = runner.candidate(runner.ROOT / 'platform-manifest.yaml')
-        self.assertEqual(binding['console']['image'],
-                         'ghcr.io/honua-io/honua-console:nightly-ccccccc@sha256:' + 'd' * 64)
+        mixed = self.static_bundle_console_manifest()
+        mixed['components']['honua-console']['image'] = 'ghcr.io/honua-io/honua-console:nightly-ccccccc'
+        with patch.object(runner.yaml, 'safe_load', return_value=mixed):
+            with self.assertRaisesRegex(runner.Blocked, 'cannot declare both image and static-bundle'):
+                runner.candidate(runner.ROOT / 'platform-manifest.yaml')
+
+    def test_candidate_rejects_console_without_static_bundle_digest_or_mismatched_revision(self):
+        image_only = self.static_bundle_console_manifest()
+        image_only['components']['honua-console'] = {
+            'sha': 'c' * 40,
+            'image': 'ghcr.io/honua-io/honua-console:nightly-ccccccc',
+            'digest': 'sha256:' + 'd' * 64,
+        }
+        with patch.object(runner.yaml, 'safe_load', return_value=image_only):
+            with self.assertRaisesRegex(runner.Blocked, 'static bundle'):
+                runner.candidate(runner.ROOT / 'platform-manifest.yaml')
+
+        mismatched = self.static_bundle_console_manifest()
+        mismatched['components']['honua-console']['artifactSourceRevision'] = 'f' * 40
+        with patch.object(runner.yaml, 'safe_load', return_value=mismatched):
+            with self.assertRaisesRegex(runner.Blocked, 'artifactSourceRevision'):
+                runner.candidate(runner.ROOT / 'platform-manifest.yaml')
 
     def test_candidate_does_not_invent_sdk_mcp_version_coupling(self):
-        with patch.object(runner.yaml, 'safe_load', return_value=self.image_console_manifest()):
-            manifest, _ = runner.candidate(runner.ROOT / 'platform-manifest.yaml')
+        manifest, _ = runner.candidate(runner.ROOT / 'platform-manifest.yaml')
         sdk_version = manifest['clientArtifacts']['honua-sdk-js']['version']
         manifest['clientArtifacts']['honua-mcp-server']['version'] = '0.2.1'
         with patch.object(runner.yaml, 'safe_load', return_value=manifest):
@@ -323,48 +341,89 @@ class NativeFirstUseTests(unittest.TestCase):
         with self.assertRaisesRegex(runner.Blocked, 'binding changed'):
             runner.check_state(state, state['candidate'], {'sourceSha': 'c'})
 
-    def test_installed_target_rejects_wrong_image_and_incomplete_credentials(self):
+    def test_installed_target_rejects_wrong_bundle_or_image_and_incomplete_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / 'compose.yaml').write_text('image: ${HONUA_SERVER_IMAGE}\nimage: ${HONUA_CONSOLE_IMAGE}\n')
-            (root / '.env').write_text('HONUA_AGENT_API_KEY=a\nHONUA_AGENT_KEY_ID=id\nPOSTGRES_PASSWORD=private\nHONUA_SERVER_IMAGE=server-image\nHONUA_CONSOLE_IMAGE=console-image\nHONUA_AGENT_RELEASE_ID=release\nHONUA_HTTP_PORT=8080\nHONUA_CONSOLE_PORT=8081\nHONUA_COMPOSE_PROJECT=honua-local-' + 'a'*24 + '\n')
-            binding = {'server': {'image': 'server-image'}, 'console': {'image': 'console-image', 'sha': 'b'*40}, 'releaseId': 'release'}
-            with patch.object(runner, 'running_containers', return_value={'server': {'id': 's'}, 'console': {'id': 'c'}}), patch.object(runner, 'live_console_sha', return_value='b'*40):
-                self.assertEqual(runner.installed_target(root, binding)['agentKeyId'], 'id')
-            with self.assertRaisesRegex(runner.Blocked, 'immutable images'):
+            digest = 'sha256:' + 'e' * 64
+            (root / 'compose.yaml').write_text('image: ${HONUA_SERVER_IMAGE}\n')
+            (root / '.env').write_text(
+                'HONUA_AGENT_API_KEY=a\nHONUA_AGENT_KEY_ID=id\nPOSTGRES_PASSWORD=private\n'
+                'HONUA_SERVER_IMAGE=server-image\n'
+                'HONUA_CONSOLE_ARTIFACT=actions-artifact:console-static-release\n'
+                f'HONUA_CONSOLE_ARTIFACT_SHA256={digest}\n'
+                'HONUA_AGENT_RELEASE_ID=release\nHONUA_HTTP_PORT=8080\nHONUA_CONSOLE_PORT=8081\n'
+                'HONUA_COMPOSE_PROJECT=honua-local-' + 'a' * 24 + '\n'
+            )
+            binding = {
+                'server': {'image': 'server-image'},
+                'console': {'artifact': 'actions-artifact:console-static-release',
+                            'artifactSha256': digest, 'sha': 'b' * 40},
+                'releaseId': 'release',
+            }
+            console_id = {'sourceRevision': 'b' * 40, 'artifactSha256': digest}
+            with patch.object(runner, 'running_containers', return_value={'server': {'id': 's'}}), \
+                    patch.object(runner, 'live_console_identity', return_value=console_id):
+                observed = runner.installed_target(root, binding)
+                self.assertEqual(observed['agentKeyId'], 'id')
+                self.assertEqual(observed['consoleArtifactSha256'], digest)
+            with self.assertRaisesRegex(runner.Blocked, 'Console bundle'):
                 runner.installed_target(root, {**binding, 'server': {'image': 'other'}})
+            with self.assertRaisesRegex(runner.Blocked, 'Console bundle'):
+                runner.installed_target(root, {
+                    **binding,
+                    'console': {**binding['console'], 'artifactSha256': 'sha256:' + 'f' * 64},
+                })
             (root / '.env').write_text('HONUA_AGENT_API_KEY=a\nPOSTGRES_PASSWORD=private\n')
             with self.assertRaisesRegex(runner.Blocked, 'credentials'):
                 runner.installed_target(root, binding)
+
+    def test_live_console_identity_requires_sha_and_artifact_digest(self):
+        class FakeResponse:
+            def __init__(self, payload):
+                self._payload = payload
+            def __enter__(self):
+                return self
+            def __exit__(self, *_exc):
+                return False
+            def read(self):
+                return json.dumps(self._payload).encode('utf-8')
+
+        good = {'sourceRevision': 'a' * 40, 'artifactSha256': 'sha256:' + 'b' * 64}
+        with patch.object(runner, 'urlopen', return_value=FakeResponse(good)):
+            self.assertEqual(runner.live_console_identity('http://127.0.0.1:8081'), good)
+        for bad in ({'sourceRevision': 'a' * 40}, {'artifactSha256': 'sha256:' + 'b' * 64},
+                    {'sourceRevision': 'short', 'artifactSha256': 'sha256:' + 'b' * 64}):
+            with patch.object(runner, 'urlopen', return_value=FakeResponse(bad)):
+                with self.assertRaisesRegex(runner.Blocked, 'artifactSha256'):
+                    runner.live_console_identity('http://127.0.0.1:8081')
 
     def test_running_containers_rejects_replaced_image_and_project(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             project = 'honua-local-' + 'a'*24
-            binding = {'server': {'image': 'server@sha256:1'}, 'console': {'image': 'console@sha256:2'},
+            binding = {'server': {'image': 'server@sha256:1'},
+                       'console': {'artifact': 'actions-artifact:console-static-release',
+                                   'artifactSha256': 'sha256:' + '2'*64, 'sha': 'c'*40},
                        'releaseId': 'release'}
-            rows = '\n'.join(json.dumps({'Service': service, 'State': 'running', 'ID': service + '-id'})
-                             for service in ('honua', 'console'))
+            rows = json.dumps({'Service': 'honua', 'State': 'running', 'ID': 'honua-id'})
             def inspect(command, _directory):
-                service = command[-1].removesuffix('-id')
-                image = binding['server' if service == 'honua' else 'console']['image']
-                return [{'Id': command[-1], 'Image': service + '-image-id', 'State': {'Running': True},
+                return [{'Id': command[-1], 'Image': 'honua-image-id', 'State': {'Running': True},
                          'NetworkSettings': {'Ports': {'8080/tcp': [{'HostIp': '127.0.0.1',
-                            'HostPort': '8080' if service == 'honua' else '8081'}]}},
-                         'Config': {'Image': image, 'Labels': {'com.docker.compose.project': project,
-                                     'com.docker.compose.service': service},
+                            'HostPort': '8080'}]}},
+                         'Config': {'Image': binding['server']['image'],
+                                    'Labels': {'com.docker.compose.project': project,
+                                               'com.docker.compose.service': 'honua'},
                                     'Env': ['HONUA_AGENT_RELEASE_ID=release']}}]
             completed = SimpleNamespace(returncode=0, stdout=rows)
             with patch.object(runner.subprocess, 'run', return_value=completed), patch.object(runner, 'docker_json', side_effect=inspect):
-                ports = {'server': '8080', 'console': '8081'}
+                ports = {'server': '8080'}
                 self.assertEqual(runner.running_containers(directory, project, binding, ports)['server']['id'], 'honua-id')
                 with self.assertRaisesRegex(runner.Blocked, 'selected image'):
                     runner.running_containers(directory, project, {**binding, 'server': {'image': 'replacement'}}, ports)
                 with self.assertRaisesRegex(runner.Blocked, 'selected image'):
                     runner.running_containers(directory, 'honua-local-' + 'b'*24, binding, ports)
                 with self.assertRaisesRegex(runner.Blocked, 'loopback origin'):
-                    runner.running_containers(directory, project, binding,
-                                              {'server': '9090', 'console': '8081'})
+                    runner.running_containers(directory, project, binding, {'server': '9090'})
 
     def test_witness_rejects_missing_or_different_human_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
