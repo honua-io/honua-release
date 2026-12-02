@@ -40,8 +40,9 @@ def test_full_train_still_requires_both_real_receipt_inputs(dry_run):
             validate({**env, key: ''})
 
 
-def test_native_producer_run_requires_rc_lock_mode():
-    env = {'FREEZE_ONLY': 'false', 'DRY_RUN': 'false', 'NATIVE_QUALIFICATION_RUN_ID': '123',
+@pytest.mark.parametrize('key', ['LAUNCH_STACK_RUN_ID', 'RUNS_ITSELF_RUN_ID'])
+def test_cloud_parity_run_ids_require_rc_lock_mode(key):
+    env = {'FREEZE_ONLY': 'false', 'DRY_RUN': 'false', key: '123',
            'CAPACITY_RECEIPT_URL': 'https://example.test/capacity.zip',
            'DR_RECEIPT_URL': 'https://example.test/dr.json'}
     assert validate(env) is False

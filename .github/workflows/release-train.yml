@@ -30,7 +30,8 @@ on:
       freeze_only: { description: "Authenticate candidate inputs only; no qualification gates, release signature or publication", required: false, type: boolean, default: false }
       capacity_receipt_url: { description: "HTTPS URL of the attested candidate capacity-soak evidence ZIP", required: false, type: string }
       dr_receipt_url: { description: "HTTPS URL of the candidate full-platform DR receipt", required: false, type: string }
-      native_qualification_run_id: { description: "Matching native ECS qualification producer run ID (requires dry_run=false)", required: false, type: string }
+      launch_stack_run_id: { description: "Completed produce-launch-stack-proof run ID for this candidate (requires dry_run=false)", required: false, type: string }
+      runs_itself_run_id: { description: "Completed produce-runs-itself-proof run ID for this candidate (requires dry_run=false)", required: false, type: string }
 
   # Only nightly callers may adopt candidate_ref. Preparation authenticates the
   # exact trunk source inputs and never reaches gates, reporting or promotion.
@@ -42,7 +43,8 @@ on:
       capacity_receipt_url: { required: true, type: string }
       dr_receipt_url: { required: true, type: string }
       candidate_ref: { required: false, type: string, default: "" }
-      native_qualification_run_id: { required: false, type: string, default: "" }
+      launch_stack_run_id: { required: false, type: string, default: "" }
+      runs_itself_run_id: { required: false, type: string, default: "" }
       nightly: { required: false, type: boolean, default: false }
       # Nightly only (fix unit J3): Bedrock on the ECS Redis-off cell and the genuine-model canary
       # after its journey, bound to the qualification lock; its row is the nightly-model-journey class.
@@ -103,7 +105,8 @@ jobs:
           FREEZE_ONLY: ${{ inputs.freeze_only }}
           DRY_RUN: ${{ inputs.dry_run }}
           NIGHTLY: ${{ inputs.nightly }}
-          NATIVE_QUALIFICATION_RUN_ID: ${{ inputs.native_qualification_run_id }}
+          LAUNCH_STACK_RUN_ID: ${{ inputs.launch_stack_run_id }}
+          RUNS_ITSELF_RUN_ID: ${{ inputs.runs_itself_run_id }}
           CANDIDATE_REF: ${{ inputs.candidate_ref }}
           CAPACITY_RECEIPT_URL: ${{ inputs.capacity_receipt_url }}
           DR_RECEIPT_URL: ${{ inputs.dr_receipt_url }}
@@ -321,13 +324,26 @@ jobs:
   gate_cloud_parity:
     if: ${{ !inputs.freeze_only }}
     needs: [freeze, gate_e2e]
-    uses: ./.github/workflows/gate-native-ecs-qualification.yml
+    uses: ./.github/workflows/gate-launch-stack.yml
     with:
-      candidate_digest: ${{ needs.freeze.outputs.manifest_sha256 }}
-      server_image: ${{ needs.freeze.outputs.server_image }}
-      lock_digest: ${{ needs.freeze.outputs.lock_digest }}
-      require_model: ${{ inputs.nightly && inputs.genuine_model }}
-      producer_run_id: ${{ inputs.native_qualification_run_id }}
+      server_sha: ${{ needs.freeze.outputs.server_sha }}
+      server_digest: ${{ needs.freeze.outputs.server_digest }}
+      platform_lock_digest: ${{ needs.freeze.outputs.lock_digest }}
+      source_run_id: ${{ inputs.launch_stack_run_id }}
+      artifact_name: launch-stack-proof
+    secrets: inherit
+
+  gate_runs_itself:
+    if: ${{ !inputs.freeze_only }}
+    needs: [freeze, gate_cloud_parity]
+    uses: ./.github/workflows/gate-runs-itself.yml
+    with:
+      server_sha: ${{ needs.freeze.outputs.server_sha }}
+      server_digest: ${{ needs.freeze.outputs.server_digest }}
+      platform_lock_digest: ${{ needs.freeze.outputs.lock_digest }}
+      source_run_id: ${{ inputs.runs_itself_run_id }}
+      artifact_name: runs-itself-proof
+    secrets: inherit
 
   gate_conformance:            # c) cross-repo conformance (real, not false-pass; closes mcp#25)
     if: ${{ !inputs.freeze_only }}
@@ -507,6 +523,7 @@ jobs:
       - gate_artifact_consume
       - gate_e2e
       - gate_cloud_parity
+      - gate_runs_itself
       - gate_build_test
       - gate_contract
       - gate_contract_live
@@ -566,7 +583,7 @@ jobs:
           S_MANIFEST: ${{ needs.gate_manifest.result }}
           S_ARTIFACT: ${{ needs.gate_artifact_consume.outputs.overall_status || needs.gate_artifact_consume.result }}
           S_E2E: ${{ needs.gate_e2e.result }}
-          S_CLOUD: ${{ needs.gate_cloud_parity.result == 'success' && needs.gate_cloud_parity.outputs.overall_status || 'failure' }}
+          S_CLOUD: ${{ needs.gate_cloud_parity.result == 'success' && needs.gate_runs_itself.result == 'success' && needs.gate_cloud_parity.outputs.overall_status == 'pass' && needs.gate_runs_itself.outputs.overall_status == 'pass' && 'pass' || 'failure' }}
           S_BUILD: ${{ needs.gate_build_test.result == 'success' && needs.gate_build_test.outputs.overall_status || needs.gate_build_test.result }}
           S_CONTRACT: ${{ needs.gate_contract.result == 'success' && needs.gate_contract.outputs.overall_status || needs.gate_contract.result }}
           S_CONTRACT_LIVE: ${{ needs.gate_contract_live.result == 'success' && needs.gate_contract_live.outputs.overall_status || needs.gate_contract_live.result }}
@@ -582,7 +599,7 @@ jobs:
           S_PROTOCOL: ${{ needs.gate_protocol_certification.outputs.overall_status || needs.gate_protocol_certification.result }}
           S_CAPACITY: ${{ needs.gate_capacity_soak.result }}
           S_DR: ${{ needs.gate_dr.result }}
-          S_JOURNEY: ${{ needs.gate_cloud_parity.result == 'success' && needs.gate_cloud_parity.outputs.overall_status || 'failure' }}
+          S_JOURNEY: ${{ needs.gate_cloud_parity.result == 'success' && needs.gate_runs_itself.result == 'success' && needs.gate_cloud_parity.outputs.overall_status == 'pass' && needs.gate_runs_itself.outputs.overall_status == 'pass' && 'pass' || 'failure' }}
           S_EXEC_DOCS: ${{ needs.gate_executable_docs.outputs.overall_status || needs.gate_executable_docs.result }}
           S_INSTALLED: ${{ needs.gate_installed_clients.outputs.overall_status || needs.gate_installed_clients.result }}
         run: |

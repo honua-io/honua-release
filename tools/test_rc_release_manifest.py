@@ -115,6 +115,17 @@ def test_workflow_publishes_the_snapshot_and_renders_its_notes():
     assert "out/finalized-manifest.yaml" in publish
 
 
+def test_workflow_dry_run_falls_back_when_finalized_manifest_is_absent():
+    path = Path(__file__).resolve().parents[1] / ".github/workflows/rc-release.yml"
+    workflow = yaml.safe_load(path.read_text())
+    steps = workflow["jobs"]["gate-window"]["steps"]
+    notes = next(step["run"] for step in steps if step.get("name") == "Render the rc notes")
+    assert "[ -f finalized-manifest.yaml ]" in notes
+    assert "--manifest platform-manifest.yaml" in notes
+    upload = next(step["with"] for step in steps if "upload-artifact@" in step.get("uses", ""))
+    assert upload["if-no-files-found"] == "warn"
+
+
 def test_snapshot_refuses_component_stamps_for_another_rc():
     source = manifest()
     source["components"]["honua-server"].update({

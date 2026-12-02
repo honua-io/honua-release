@@ -1028,9 +1028,8 @@ def test_observability_records_its_pinned_rules_and_contract_consumers():
     emit = next(i for i, s in enumerate(steps) if 'fixture_revisions.py' in s.get('run', ''))
     contract = next(i for i, s in enumerate(steps) if s.get('id') == 'contract')
     assert clone < emit < contract
-    assert fixture_revisions.SHA.fullmatch(steps[clone]['env']['DEVOPS_REVISION'])
-    assert 'checkout_component.sh" honua-devops "$DEVOPS_REVISION"' in steps[clone]['run']
-    for repo in ('honua-devops', 'honua-server', 'honua-helm'):
+    assert 'honua-devops' not in steps[clone]['run']
+    for repo in ('honua-server', 'honua-helm'):
         assert f'"honua-io/{repo}=$REPOS_ROOT/{repo}"' in steps[emit]['run']
 
 

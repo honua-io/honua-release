@@ -57,13 +57,6 @@ CONSUMER_GLOBS: dict[str, list[str]] = {
         # Operator-facing docs describing which counters the alerts are built on.
         "honua/README.md",
     ],
-    "honua-devops": [
-        "observability/prometheus/*.yml",
-        "observability/prometheus/*.yaml",
-        # Dashboard panels reference the same series and labels, and a blank panel is exactly as
-        # silent as an alert that never fires.
-        "observability/grafana/*.json",
-    ],
 }
 
 # honua-release's own observability gate names the metrics it scrapes.

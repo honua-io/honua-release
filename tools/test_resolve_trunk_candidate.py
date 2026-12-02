@@ -1287,7 +1287,7 @@ def test_server_declaration_keeps_metadata_and_still_omits_database():
             'honua-server', schemaVersions={'metadata': '2.0.0-alpha.1', 'database': '128'}))
 
 
-@pytest.mark.parametrize('name', ['honua-mobile', 'honua-collect'])
+@pytest.mark.parametrize('name', ['honua-mobile', 'honua-field'])
 def test_source_pinned_previews_allow_missing_and_empty_declarations(name):
     row = {'repository': f'https://github.com/honua-io/{name}', 'sha': NEW,
            'sourcePinnedOnly': True}
@@ -1299,7 +1299,7 @@ def test_source_pinned_previews_allow_missing_and_empty_declarations(name):
 
 
 @pytest.mark.parametrize('name,source_pinned', [
-    ('honua-mobile', False), ('honua-collect', False), ('honua-helm', True),
+    ('honua-mobile', False), ('honua-field', False), ('honua-helm', True),
     ('honua-server', True), ('honua-sdk-js', True)])
 def test_missing_declaration_exemption_is_only_for_source_pinned_previews(name, source_pinned):
     with pytest.raises(resolver.ResolutionError, match='missing or unreadable'):
@@ -1308,7 +1308,7 @@ def test_missing_declaration_exemption_is_only_for_source_pinned_previews(name, 
             'sourcePinnedOnly': source_pinned})
 
 
-@pytest.mark.parametrize('name', ['honua-mobile', 'honua-collect'])
+@pytest.mark.parametrize('name', ['honua-mobile', 'honua-field'])
 def test_preview_404_from_an_invisible_repository_is_not_an_empty_set(name):
     source = Declarations({}, hidden={f'honua-io/{name}'})
     with pytest.raises(resolver.ResolutionError, match='pinned revision is not readable'):
@@ -1422,7 +1422,7 @@ def test_resolve_names_every_component_without_a_declaration_and_keeps_no_hand_m
         'honua-console': {'repository': 'https://github.com/honua-io/honua-console', 'sha': NEW, **hand},
         'honua-helm': {'repository': 'https://github.com/honua-io/honua-helm', 'sha': NEW, **hand},
     }
-    experimental = {'honua-collect': {'repository': 'https://github.com/honua-io/honua-collect', 'sha': OLD,
+    experimental = {'honua-field': {'repository': 'https://github.com/honua-io/honua-field', 'sha': OLD,
                                       'sourcePinnedOnly': True}}
     with pytest.raises(resolver.ResolutionError) as refused:
         resolve_fixture(monkeypatch, source, 'sha256:' + 'f' * 64,
@@ -1431,7 +1431,7 @@ def test_resolve_names_every_component_without_a_declaration_and_keeps_no_hand_m
     for name in ('honua-console', 'honua-helm'):
         assert any(line.startswith(f'{name}: ') and 'release/component-versions.json is missing' in line
                    for line in lines), (name, lines)
-    assert not any(line.startswith(('honua-server: ', 'honua-collect: ')) for line in lines)
+    assert not any(line.startswith(('honua-server: ', 'honua-field: ')) for line in lines)
 
 
 # a trunk commit without a declaration is skipped, not refused

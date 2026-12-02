@@ -52,7 +52,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--server-sha", default=os.environ.get("SERVER_SHA", ""))
     parser.add_argument("--server-digest", default=os.environ.get("SERVER_DIGEST", ""))
     parser.add_argument("--lock-digest", default=os.environ.get("LOCK_DIGEST", ""))
+    parser.add_argument("--architecture", default=os.environ.get("SECURITY_GATE_ARCH", "arm64"))
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_PATH)
+    parser.add_argument("--receipt-out", type=Path, default=None)
     return parser.parse_args(argv)
 
 
@@ -142,6 +144,31 @@ def render_markdown(report: dict[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def build_promise_receipt(report: dict[str, object], architecture: str) -> dict[str, object] | None:
+    """Emit a candidate-bound release-promise receipt only when every check passes."""
+    candidate = report.get("candidate") or {}
+    if not isinstance(candidate, dict):
+        return None
+    sha = str(candidate.get("serverSha") or "")
+    digest = str(candidate.get("serverDigest") or "")
+    lock = str(candidate.get("platformLockDigest") or "")
+    if report.get("status") != "PASS" or not (sha and digest and lock):
+        return None
+    return {
+        "schema": "honua.release-promise-receipt/v1",
+        "row": "security-regression",
+        "status": "PASS",
+        "serverSha": sha,
+        "imageDigest": digest,
+        "platformLockDigest": lock,
+        "observedAt": report["generatedAt"],
+        "assertions": {
+            "live": True,
+            "architecture": architecture,
+        },
+    }
+
+
 def _write_outputs(out_path: Path, report: dict[str, object], markdown: str) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -177,6 +204,11 @@ def main(argv: list[str] | None = None) -> int:
     report = build_report(candidate, outcomes)
     markdown = render_markdown(report)
     _write_outputs(args.out, report, markdown)
+    if args.receipt_out is not None:
+        receipt = build_promise_receipt(report, args.architecture)
+        if receipt is not None:
+            args.receipt_out.parent.mkdir(parents=True, exist_ok=True)
+            args.receipt_out.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(markdown)
     return 0 if report["status"] == "PASS" else 1
 

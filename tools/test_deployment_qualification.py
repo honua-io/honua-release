@@ -32,6 +32,7 @@ def manifest():
     server = loaded["components"]["honua-server"]
     server.setdefault("awsLambdaImage", "ghcr.io/honua-io/honua-server:nightly-lambda-aot-synthetic-amd64")
     server.setdefault("awsLambdaDigest", "sha256:" + "d" * 64)
+    server.setdefault("awsLambdaArchitecture", "x86_64")
     if not server.get("awsLambdaEcrDigest") or server.get("awsLambdaEcrDigest") == PENDING_ECR_MIRROR:
         server["awsLambdaEcrDigest"] = "sha256:" + "e" * 64
     return loaded

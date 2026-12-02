@@ -29,6 +29,31 @@ on:
         description: Artifact name containing launch-stack-proof.json
         required: true
         type: string
+  workflow_call:
+    inputs:
+      server_sha:
+        required: true
+        type: string
+      server_digest:
+        required: true
+        type: string
+      platform_lock_digest:
+        required: true
+        type: string
+      source_repo:
+        required: false
+        type: string
+        default: honua-io/honua-release
+      source_run_id:
+        required: true
+        type: string
+      artifact_name:
+        required: false
+        type: string
+        default: launch-stack-proof
+    outputs:
+      overall_status:
+        value: ${{ jobs.launch-stack.outputs.status }}
 
 permissions:
   contents: read
@@ -43,6 +68,8 @@ jobs:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      status: ${{ steps.validate.outputs.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +91,7 @@ jobs:
             --artifact "$ARTIFACT_NAME" \
             --out evidence
       - name: Validate Launch Stack install, hardened profile, AOT size, and install-console timing
+        id: validate
         env:
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
@@ -76,6 +104,7 @@ jobs:
             --server-digest "$SERVER_DIGEST" \
             --lock-digest "$LOCK_DIGEST" \
             --out receipts
+          echo "status=pass" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-promise-receipts

@@ -44,7 +44,8 @@ SERVER_IMAGE = re.compile(r'ghcr\.io/honua-io/honua-server@sha256:[0-9a-f]{64}\Z
 CANDIDATE_TAG = 'refs/tags/nightly-candidate/'
 CAPACITY_WORKFLOW = 'capacity-soak-candidate.yml'
 DR_WORKFLOW = 'dr-drill-local-docker.yml'
-NATIVE_ECS_WORKFLOW = 'native-ecs-qualification.yml'
+LAUNCH_STACK_WORKFLOW = 'produce-launch-stack-proof.yml'
+RUNS_ITSELF_WORKFLOW = 'produce-runs-itself-proof.yml'
 AGGREGATE_WORKFLOW = 'aggregate.yml'
 CANDIDATE_PLACEHOLDERS = ('{server_image}', '{server_sha}', '{cut_at}')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}\Z')
@@ -213,16 +214,17 @@ def dispatch_dr(api, repository: str, candidate_ref: str, reviewed_sha: str) -> 
     return run_id
 
 
-def dispatch_native_ecs(api, repository: str, candidate_ref: str, platform_label: str) -> int:
+def dispatch_cloud_proof(api, repository: str, workflow: str, inputs: dict[str, str]) -> int:
     _repository(repository)
-    if not SHA.fullmatch(candidate_ref) or not platform_label.strip():
-        raise ValueError('native ECS requires a full candidate snapshot sha and a platform label')
-    run_id = dispatch(api, repository, NATIVE_ECS_WORKFLOW, 'refs/heads/trunk', {
-        'candidate_ref': candidate_ref,
-        'platform_label': platform_label,
-    })
+    if workflow not in (LAUNCH_STACK_WORKFLOW, RUNS_ITSELF_WORKFLOW):
+        raise ValueError(f'unsupported cloud proof workflow {workflow!r}')
+    if (not SHA.fullmatch(inputs.get('server_sha', ''))
+            or not DIGEST.fullmatch(inputs.get('server_digest', ''))
+            or not DIGEST.fullmatch(inputs.get('platform_lock_digest', ''))):
+        raise ValueError('cloud proof requires exact server_sha, server_digest, and platform_lock_digest')
+    run_id = dispatch(api, repository, workflow, 'refs/heads/trunk', inputs)
     verify_run(dispatched_run(api, repository, run_id), run_id=run_id,
-               workflow=NATIVE_ECS_WORKFLOW, head_branch='trunk')
+               workflow=workflow, head_branch='trunk')
     return run_id
 
 
@@ -512,10 +514,12 @@ def main(argv=None, api=None) -> int:
     drill.add_argument('--repository', required=True)
     drill.add_argument('--candidate-ref', required=True)
     drill.add_argument('--reviewed-sha', required=True)
-    native = commands.add_parser('dispatch-native-ecs')
-    native.add_argument('--repository', required=True)
-    native.add_argument('--candidate-ref', required=True)
-    native.add_argument('--platform-label', required=True)
+    cloud = commands.add_parser('dispatch-cloud-proof')
+    cloud.add_argument('--repository', required=True)
+    cloud.add_argument('--workflow', required=True)
+    cloud.add_argument('--server-sha', required=True)
+    cloud.add_argument('--server-digest', required=True)
+    cloud.add_argument('--platform-lock-digest', required=True)
     wait = commands.add_parser('wait')
     wait.add_argument('--repository', required=True)
     wait.add_argument('--run-id', required=True, type=int)
@@ -551,8 +555,12 @@ def main(argv=None, api=None) -> int:
             print(dispatch_capacity(api, args.repository, args.candidate_sha, args.candidate_image, args.lock_ref))
         elif args.command == 'dispatch-dr':
             print(dispatch_dr(api, args.repository, args.candidate_ref, args.reviewed_sha))
-        elif args.command == 'dispatch-native-ecs':
-            print(dispatch_native_ecs(api, args.repository, args.candidate_ref, args.platform_label))
+        elif args.command == 'dispatch-cloud-proof':
+            print(dispatch_cloud_proof(api, args.repository, args.workflow, {
+                'server_sha': args.server_sha,
+                'server_digest': args.server_digest,
+                'platform_lock_digest': args.platform_lock_digest,
+            }))
         elif args.command == 'wait':
             run = wait_for_run(api, _repository(args.repository), args.run_id, timeout=args.timeout)
             print(run.get('conclusion'))

@@ -87,11 +87,11 @@ GA_DEFERRED: tuple[str, ...] = (
     "gate-upgrade.yml",
 )
 PROTOCOL_GATE = "protocol-certification-candidate.yml"
-# The train calls the reusable evaluator; standalone admission reads its authenticated wrapper.
-NATIVE_ECS_GATE = "native-ecs-qualification.yml"
+LAUNCH_STACK_GATE = "gate-launch-stack.yml"
+RUNS_ITSELF_GATE = "gate-runs-itself.yml"
+SECURITY_REGRESSION_GATE = "gate-security-regression.yml"
 _ADMISSION_WORKFLOWS = {
     "gate-protocol-certification.yml": PROTOCOL_GATE,
-    "gate-native-ecs-qualification.yml": NATIVE_ECS_GATE,
 }
 ADMISSION_GATES = tuple(_ADMISSION_WORKFLOWS.get(gate, gate) for gate in TRAIN_GATES)
 GA_ONLY_GATES = (PROTOCOL_GATE,)
@@ -100,14 +100,20 @@ ARC_GATE = "ai-arc.yml"
 RC_ADVISORY: tuple[str, ...] = AI_GATES + (ARC_GATE,)
 STUDIO_CUSTOMER_GATE = "gate-studio-customer-journey.yml"
 PROMISE_GATE = "gate-release-promise.yml"
-RC_GATES: tuple[str, ...] = tuple(g for g in ADMISSION_GATES if g not in GA_DEFERRED + GA_ONLY_GATES) + (STUDIO_CUSTOMER_GATE, PROMISE_GATE)
+RC_GATES: tuple[str, ...] = tuple(g for g in ADMISSION_GATES if g not in GA_DEFERRED + GA_ONLY_GATES) + (
+    STUDIO_CUSTOMER_GATE,
+    SECURITY_REGRESSION_GATE,
+    PROMISE_GATE,
+)
 
 # Workflows whose uploaded report or receipt can carry the honua-server image digest, the honua-server
-# source SHA, and the platform-lock digest. Native ECS uses its qualification envelope.
+# source SHA, and the platform-lock digest.
 # gate-upgrade.yml writes runtimeIdentity (imageDigest, sourceRevision, platformLockDigest).
 # terminal-model-canary.yml writes serverImage.digest, serverImage.sourceSha, and lockDigest.
 CANDIDATE_BOUND_GATES: frozenset[str] = frozenset({
-    NATIVE_ECS_GATE,
+    LAUNCH_STACK_GATE,
+    RUNS_ITSELF_GATE,
+    SECURITY_REGRESSION_GATE,
     STUDIO_CUSTOMER_GATE,
     PROMISE_GATE,
     PROTOCOL_GATE,
@@ -167,7 +173,7 @@ _LOCK_KEYS = {"lockDigest", "platformLockDigest", "platformLock", "candidateLock
 _FAIL_STATUSES = {"fail", "failed", "failure"}
 # "canary" covers terminal-model-canary-local-docker-<attempt>, whose name has none of the others.
 _ARTIFACT_HINTS = ("report", "receipt", "evidence", "identity", "lock", "canary", "aggregate", "ai-arc-campaign-", "ai-arc-trial-")
-_NESTED_IDENTITY = ("runtimeIdentity", "serverImage", "honua-server")
+_NESTED_IDENTITY = ("runtimeIdentity", "serverImage", "honua-server", "candidate")
 
 
 @dataclass(frozen=True)
@@ -305,7 +311,7 @@ def matches_candidate(doc: object, candidate: Candidate) -> bool:
 def artifact_carries_evidence(name: str) -> bool:
     """True when a workflow artifact is a report, receipt, or the local canary bundle."""
     lowered = name.lower()
-    return lowered.startswith("native-ecs-qualification-") or any(hint in lowered for hint in _ARTIFACT_HINTS)
+    return any(hint in lowered for hint in _ARTIFACT_HINTS)
 
 
 def is_diagnostic(doc: object) -> bool:
@@ -719,9 +725,6 @@ def _classify(run: dict, candidate: Candidate, gate: str = "", arm: str = "") ->
     if run.get("status") not in (None, "completed"):
         return "unrelated"
     docs = _documents(run)
-    if gate == NATIVE_ECS_GATE:
-        # Reopen standalone admission only when it can verify the full frozen bundle.
-        return "superseding" if any(matches_candidate(doc, candidate) for doc in docs) else "unrelated"
     if gate == ARC_GATE:
         # A malformed required-arm receipt must not hide by dropping its schema or required flag.
         matching = any(d.get("arm") == arm and matches_candidate(d.get("candidate"), candidate)

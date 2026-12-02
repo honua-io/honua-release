@@ -489,40 +489,51 @@ jobs:
             exit 1
           fi
 
-  native_qualification:
+  cloud_qualification:
     needs: [resolve, protocol_ledger]
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     permissions:
       contents: read
       actions: write
     outputs:
-      run_id: ${{ steps.producer.outputs.run_id }}
+      launch_stack_run_id: ${{ steps.producer.outputs.launch_stack_run_id }}
+      runs_itself_run_id: ${{ steps.producer.outputs.runs_itself_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - run: python -m pip install -r tools/requirements-nightly.txt
-      - name: Dispatch native qualification of the ledger-bound candidate
+      - uses: ./.github/actions/candidate-input
+        with:
+          candidate_ref: ${{ needs.protocol_ledger.outputs.candidate_ref }}
+      - name: Dispatch Launch Stack and Runs-Itself proofs for the candidate
         id: producer
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE_REF: ${{ needs.protocol_ledger.outputs.candidate_ref }}
           PLATFORM_LABEL: ${{ needs.resolve.outputs.platform_label }}
         run: |
           set -euo pipefail
-          run_id="$(python tools/nightly_receipts.py dispatch-native-ecs --repository "$GITHUB_REPOSITORY" \
-            --candidate-ref "$CANDIDATE_REF" --platform-label "$PLATFORM_LABEL")"
-          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "Native ECS producer: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
-          python tools/nightly_receipts.py wait --repository "$GITHUB_REPOSITORY" --run-id "$run_id" --timeout 10200
+          server_sha="$(python -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["sha"])')"
+          server_digest="$(python -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["digest"])')"
+          lock_digest="sha256:$(sha256sum platform-manifest.yaml | cut -d' ' -f1)"
+          ls_run_id="$(python tools/nightly_receipts.py dispatch-cloud-proof --repository "$GITHUB_REPOSITORY" \
+            --workflow produce-launch-stack-proof.yml --server-sha "$server_sha" \
+            --server-digest "$server_digest" --platform-lock-digest "$lock_digest")"
+          echo "launch_stack_run_id=$ls_run_id" >> "$GITHUB_OUTPUT"
+          python tools/nightly_receipts.py wait --repository "$GITHUB_REPOSITORY" --run-id "$ls_run_id" --timeout 5400
+          ri_run_id="$(python tools/nightly_receipts.py dispatch-cloud-proof --repository "$GITHUB_REPOSITORY" \
+            --workflow produce-runs-itself-proof.yml --server-sha "$server_sha" \
+            --server-digest "$server_digest" --platform-lock-digest "$lock_digest")"
+          echo "runs_itself_run_id=$ri_run_id" >> "$GITHUB_OUTPUT"
+          python tools/nightly_receipts.py wait --repository "$GITHUB_REPOSITORY" --run-id "$ri_run_id" --timeout 10800
 
   train:
-    needs: [resolve, protocol_ledger, capacity, dr, native_qualification]
+    needs: [resolve, protocol_ledger, capacity, dr, cloud_qualification]
     # The train alone joins the ledger, capacity and DR; a failed producer that still published a
     # receipt is judged by the train. Cancelled nights stop.
-    if: ${{ !cancelled() && needs.protocol_ledger.result == 'success' && needs.native_qualification.result == 'success' && needs.native_qualification.outputs.run_id != '' && needs.capacity.outputs.receipt_url != '' && needs.dr.outputs.receipt_url != '' }}
+    if: ${{ !cancelled() && needs.protocol_ledger.result == 'success' && needs.cloud_qualification.result == 'success' && needs.cloud_qualification.outputs.launch_stack_run_id != '' && needs.cloud_qualification.outputs.runs_itself_run_id != '' && needs.capacity.outputs.receipt_url != '' && needs.dr.outputs.receipt_url != '' }}
     # release-train's own top-level scopes; a called workflow cannot exceed its caller job.
     permissions:
       contents: read
@@ -540,7 +551,8 @@ jobs:
       candidate_ref: ${{ needs.protocol_ledger.outputs.candidate_ref }}
       capacity_receipt_url: ${{ needs.capacity.outputs.receipt_url }}
       dr_receipt_url: ${{ needs.dr.outputs.receipt_url }}
-      native_qualification_run_id: ${{ needs.native_qualification.outputs.run_id }}
+      launch_stack_run_id: ${{ needs.cloud_qualification.outputs.launch_stack_run_id }}
+      runs_itself_run_id: ${{ needs.cloud_qualification.outputs.runs_itself_run_id }}
       # Nightly includes the advisory genuine-model verdict for its ECS Redis-off cell.
       genuine_model: true
     secrets: inherit

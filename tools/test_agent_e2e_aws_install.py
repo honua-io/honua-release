@@ -319,16 +319,14 @@ def test_credentials_environment_uses_contract_and_explicit_mutation_policy(harn
     assert 'GITHUB_TOKEN' not in env and 'AWS_PROFILE' not in env
 
 
-def test_protocol_workflow_uses_the_pinned_shipped_binary():
+def test_protocol_workflow_decoupled_from_honua_devops():
     text = (ROOT / '.github/workflows/agent-e2e-aws-install.yml').read_text()
     workflow = yaml.safe_load(text)
     job = workflow['jobs']['protocol']
     assert job['if'] == "github.event_name == 'pull_request'"
     assert job['permissions'] == {'contents': 'read'}
     assert job['concurrency']['group'].startswith('agent-aws-install-protocol-')
-    assert 'sha256sum -c honua-devops-linux-x64.tar.gz.sha256' in text
-    assert 'DEVOPS_ARCHIVE_SHA256' in text
-    assert 'repository: honua-io/honua-devops' not in text
+    assert 'honua-io/honua-devops' not in text
     assert '--ref feat/' not in text
 
 

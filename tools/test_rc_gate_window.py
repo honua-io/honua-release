@@ -52,21 +52,13 @@ def _eval(records, advisory=(), unbound=None, pin_at=None):
     return w.evaluate(records, NOW, 7, **kwargs)
 
 
-def _native_run(run_id=1):
-    stack = "arn:aws:cloudformation:us-east-1:123456789012:stack/honua-gate-fixture/abc-def"
-    report = {**_report(), "schemaVersion": 1, "cell": "aws-ecs/redis-off",
-              "deployment": "cloudformation-ecs-fargate", "runId": str(run_id), "runAttempt": "1",
-              "stackId": stack, "cleanup": {"stackId": stack, "stackStatus": "DELETE_COMPLETE",
-                                          "remainingResources": []}}
-    return {**_run(1, report=report, run_id=run_id), "event": "workflow_dispatch"}
-
-
-def test_native_ecs_standalone_admission_requires_strict_verification():
-    run = _native_run()
-    records = {w.NATIVE_ECS_GATE: {"runs": [run]}}
-    assert _eval(records)["admissible"] is False
-    run["report"] = _report()
-    assert _eval(records)["admissible"] is False
+def test_cloud_parity_and_security_regression_are_candidate_bound_fail_closed():
+    for gate in (w.LAUNCH_STACK_GATE, w.RUNS_ITSELF_GATE, w.SECURITY_REGRESSION_GATE):
+        assert gate in w.CANDIDATE_BOUND_GATES
+        assert gate in w.RC_GATES
+        assert _eval({gate: {"runs": []}}, unbound={})["admissible"] is False
+        assert _eval({gate: {"runs": [_run(1, report=_report(), run_id=1)]}}, unbound={})["admissible"] is True
+        assert _eval({gate: {"runs": [_run(1, "failure", report=_report(status="fail"), run_id=2)]}}, unbound={})["admissible"] is False
 
 
 def test_exact_candidate_match_is_admissible():
@@ -294,13 +286,13 @@ def test_unbound_diagnostic_or_stale_or_missing_run_does_not_pass():
 def test_other_required_gates_pass_when_bound_match_and_unbound_are_manifest_pin_green():
     pin = NOW - dt.timedelta(days=3)
     records = {}
-    for index, gate in enumerate(g for g in w.RC_GATES if g not in (w.ARC_GATE, w.PROMISE_GATE, w.NATIVE_ECS_GATE)):
+    for index, gate in enumerate(g for g in w.RC_GATES if g not in (w.ARC_GATE, w.PROMISE_GATE)):
         records[gate] = {"runs": [_run(1, report=_report(), run_id=index + 1)]}
     result = _eval(records, advisory=w.RC_ADVISORY, pin_at=pin)
     assert result["admissible"] is True
     assert result["red"] == []
     md = w.render_markdown(result)
-    for gate in (g for g in w.RC_GATES if g not in (w.ARC_GATE, w.PROMISE_GATE, w.NATIVE_ECS_GATE)):
+    for gate in (g for g in w.RC_GATES if g not in (w.ARC_GATE, w.PROMISE_GATE)):
         row = result["gates"][gate]
         assert row["verdict"] == "green"
         if gate in w.CANDIDATE_BOUND_GATES:
@@ -335,7 +327,9 @@ def test_a_red_advisory_gate_does_not_block_when_the_required_gate_qualifies():
 
 def test_gate_partition_covers_every_train_and_ai_gate_once():
     covered = set(w.CANDIDATE_BOUND_GATES) | set(w.UNBOUND_GATE_LIMITATIONS)
-    assert covered == set(w.ADMISSION_GATES + w.AI_GATES + (w.ARC_GATE, w.STUDIO_CUSTOMER_GATE, w.PROMISE_GATE))
+    assert covered == set(
+        w.ADMISSION_GATES + w.AI_GATES + (w.ARC_GATE, w.STUDIO_CUSTOMER_GATE, w.SECURITY_REGRESSION_GATE, w.PROMISE_GATE)
+    )
     assert not (set(w.CANDIDATE_BOUND_GATES) & set(w.UNBOUND_GATE_LIMITATIONS))
     assert all(text.strip() for text in w.UNBOUND_GATE_LIMITATIONS.values())
 
@@ -355,7 +349,7 @@ def test_ga_deferred_gates_are_real_gates_and_excluded_from_rc_set():
 
 def test_rc_set_reports_ai_gates_including_arc_as_advisory():
     """AI journeys remain reported as Preview evidence and advisory for RC admission."""
-    assert len(w.RC_GATES) == 19
+    assert len(w.RC_GATES) == 21
     assert w.ARC_GATE not in w.RC_GATES
     assert set(w.AI_GATES) == {"gate-agent-e2e.yml", "terminal-model-canary.yml"}
     assert not set(w.AI_GATES) & set(w.RC_GATES)

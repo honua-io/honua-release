@@ -3,8 +3,8 @@
   "sourceRepository": "honua-io/honua-release",
   "sourceRevision": "457dd382546c894cfa443dafed020ae98c3f768d",
   "customerManifestPath": "customer-install-manifest.json",
-  "customerManifestSha256": "3180fc3e9cd5dc4d7b2cfdca495a2207cc78c9029c68293c6da49c3e8f8e9613",
-  "customerCanonicalSha256": "47fc261e40912c550f38170e859392c858bbb93d466424a0c7ddfa03d5337853",
+  "customerManifestSha256": "d790ba23996ba3b98831c7ce8841d1b13e66b573fdc3fe409a4401d2260e4b99",
+  "customerCanonicalSha256": "15e24fe1c3ec40a83acd880e8b764e6665feb9b3d9feebda0d97ef2592c16094",
   "platformManifestPath": "platform-manifest.yaml",
   "platformManifestSha256": "8ff576aba5a075616987bf21b192873b28f6f1b517ea039da5b91734463fdf06",
   "clientArtifacts": {

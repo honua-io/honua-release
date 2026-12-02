@@ -51,7 +51,7 @@ def _proc(stdout: str) -> subprocess.CompletedProcess[str]:
 def test_verify_candidate_image_accepts_valid_index_and_native_aot_labels(monkeypatch):
     index_doc = {
         "manifests": [
-            {"digest": AMD64_DIGEST, "platform": {"os": "linux", "architecture": "amd64"}}
+            {"digest": AMD64_DIGEST, "platform": {"os": "linux", "architecture": "arm64"}}
         ]
     }
     labels = {
@@ -81,7 +81,7 @@ def test_verify_candidate_image_rejects_mismatched_sha_non_aot_or_unlisted_diges
 ):
     index_doc = {
         "manifests": [
-            {"digest": index_digest, "platform": {"os": "linux", "architecture": "amd64"}}
+            {"digest": index_digest, "platform": {"os": "linux", "architecture": "arm64"}}
         ]
     }
 
@@ -386,10 +386,10 @@ def test_live_probes_workflow_contract_matches_gate_artifacts():
     triggers = wf.get("on") or wf.get(True)
     inputs = triggers["workflow_dispatch"]["inputs"]
     expected = {
-        "server_sha", "server_digest", "amd64_digest",
+        "server_sha", "server_digest", "arm64_digest",
         "platform_lock_digest", "prior_rc_image_digest", "postgis_image", "only",
     }
     assert expected <= set(inputs)
     assert set(wf["jobs"]) == {"postgis-upgrade-recovery", "gis-clients-proxy", "tenant-isolation-parity"}
     for job in wf["jobs"].values():
-        assert job["runs-on"] == "ubuntu-24.04"
+        assert job["runs-on"] == "ubuntu-24.04-arm"

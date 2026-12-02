@@ -57,7 +57,7 @@ class CandidateSpec:
 
     server_sha: str
     server_digest: str
-    amd64_digest: str
+    arm64_digest: str
     lock_digest: str
     postgis_image: str = DEFAULT_POSTGIS_IMAGE
 
@@ -130,14 +130,14 @@ def _validate_candidate_format(spec: CandidateSpec) -> None:
         raise ValueError(f"invalid server_sha: {spec.server_sha!r}")
     for name, value in (
         ("server_digest", spec.server_digest),
-        ("amd64_digest", spec.amd64_digest),
+        ("arm64_digest", spec.arm64_digest),
         ("lock_digest", spec.lock_digest),
     ):
         if not rigor.DIGEST_RE.fullmatch(value):
             raise ValueError(f"invalid {name}: {value!r}")
 
 
-def _verify_index_contains_amd64(server_digest: str, amd64_digest: str) -> None:
+def _verify_index_contains_arm64(server_digest: str, arm64_digest: str) -> None:
     index_ref = f"{HONUA_IMAGE_REPO}@{server_digest}"
     raw = run_docker(["buildx", "imagetools", "inspect", index_ref, "--raw"]).stdout
     doc = json.loads(raw)
@@ -145,11 +145,11 @@ def _verify_index_contains_amd64(server_digest: str, amd64_digest: str) -> None:
         manifest["digest"]
         for manifest in doc.get("manifests", [])
         if manifest.get("platform", {}).get("os") == "linux"
-        and manifest.get("platform", {}).get("architecture") == "amd64"
+        and manifest.get("platform", {}).get("architecture") == "arm64"
     ]
-    if amd64_digest not in matches:
+    if arm64_digest not in matches:
         raise ValueError(
-            f"index {server_digest} does not list linux/amd64 {amd64_digest}; found {matches}"
+            f"index {server_digest} does not list linux/arm64 {arm64_digest}; found {matches}"
         )
 
 
@@ -173,8 +173,8 @@ def _verify_image_labels(image_ref: str, expected_sha: str) -> None:
 def verify_candidate_image(spec: CandidateSpec) -> str:
     """Verify candidate OCI index membership, commit SHA, and Native AOT label."""
     _validate_candidate_format(spec)
-    _verify_index_contains_amd64(spec.server_digest, spec.amd64_digest)
-    image_ref = f"{HONUA_IMAGE_REPO}@{spec.amd64_digest}"
+    _verify_index_contains_arm64(spec.server_digest, spec.arm64_digest)
+    image_ref = f"{HONUA_IMAGE_REPO}@{spec.arm64_digest}"
     _verify_image_labels(image_ref, spec.server_sha)
     return image_ref
 
@@ -278,7 +278,7 @@ def build_candidate_parser(description: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--server-sha", required=True)
     parser.add_argument("--server-digest", required=True)
-    parser.add_argument("--amd64-digest", required=True)
+    parser.add_argument("--arm64-digest", required=True)
     parser.add_argument("--lock-digest", required=True)
     parser.add_argument("--postgis-image", default=DEFAULT_POSTGIS_IMAGE)
     parser.add_argument("--boot-timeout", type=float, default=DEFAULT_BOOT_TIMEOUT_SECONDS)
@@ -291,7 +291,7 @@ def candidate_from_args(args: argparse.Namespace) -> CandidateSpec:
     return CandidateSpec(
         args.server_sha,
         args.server_digest,
-        args.amd64_digest,
+        args.arm64_digest,
         args.lock_digest,
         args.postgis_image,
     )

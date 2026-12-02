@@ -39,7 +39,7 @@ concurrency:
 jobs:
   security-regression:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,7 +53,7 @@ jobs:
       - name: Install YAML dependency
         run: python -m pip install PyYAML
 
-      - name: Resolve the candidate image@digest
+      - name: Resolve the candidate ARM64 image@digest
         id: image
         env:
           SERVER_SHA: ${{ inputs.server_sha }}
@@ -67,6 +67,7 @@ jobs:
           manifest_sha = str(server.get("sha") or "")
           image = str(server.get("image") or "")
           digest = str(server.get("digest") or "")
+          arm64_digest = str((server.get("platformDigests") or {}).get("arm64") or "")
 
           wanted_sha = os.environ.get("SERVER_SHA", "").strip()
           wanted_digest = os.environ.get("SERVER_DIGEST", "").strip()
@@ -74,6 +75,8 @@ jobs:
 
           if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
               raise SystemExit("platform-manifest.yaml honua-server digest is invalid")
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", arm64_digest):
+              raise SystemExit("platform-manifest.yaml honua-server platformDigests.arm64 is invalid")
           if wanted_digest and (not re.fullmatch(r"sha256:[0-9a-f]{64}", wanted_digest) or digest != wanted_digest):
               raise SystemExit("server_digest is not the platform-manifest.yaml honua-server digest")
           if wanted_sha and (not re.fullmatch(r"[0-9a-f]{40}", wanted_sha) or manifest_sha != wanted_sha):
@@ -81,9 +84,10 @@ jobs:
 
           repo = image.split("@", 1)[0]
           repo = repo.rsplit(":", 1)[0] if ":" in repo.rsplit("/", 1)[-1] else repo
-          print(f"ref={repo}@{digest}")
+          print(f"ref={repo}@{arm64_digest}")
           print(f"server_sha={wanted_sha or manifest_sha}")
           print(f"server_digest={digest}")
+          print(f"arm64_digest={arm64_digest}")
           print(f"lock_digest={lock_digest}")
           PY
 
@@ -159,7 +163,9 @@ jobs:
             --server-sha "$SERVER_SHA" \
             --server-digest "$SERVER_DIGEST" \
             --lock-digest "$LOCK_DIGEST" \
-            --out security-regression-report.json
+            --architecture arm64 \
+            --out security-regression-report.json \
+            --receipt-out receipts/security-regression.json
 
       - name: Verify zero server container restarts
         env:
@@ -187,3 +193,11 @@ jobs:
             security-regression-report.md
           if-no-files-found: ignore
           retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ success() && steps.image.outputs.lock_digest != '' }}
+        with:
+          name: release-promise-receipts
+          path: receipts/security-regression.json
+          if-no-files-found: error
+          retention-days: 14
