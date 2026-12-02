@@ -84,8 +84,20 @@ class HumanApprovalTest(unittest.TestCase):
     def test_missing_password_is_an_error(self) -> None:
         with fake_candidate.FakeCandidate() as fake:
             proposal, _ = fake.state.new_proposal()
-            code, result, _ = run_helper(fake, proposal, password="")
+            code, result, output = run_helper(fake, proposal, password="")
         self.assertEqual((code, result["result"]), (2, "error"))
+        self.assertNotIn("HONUA_ADMIN_PASSWORD", output)
+
+    def test_invalid_password_env_name_is_not_echoed(self) -> None:
+        secret_like = "AccidentalSecret!123"
+        with fake_candidate.FakeCandidate() as fake:
+            proposal, _ = fake.state.new_proposal()
+            argv = [sys.executable, str(HELPER), "--base", fake.https_base, "--proposal", proposal,
+                    "--cafile", f"{fake.tls_dir}/tls.crt", "--password-env", secret_like]
+            proc = subprocess.run(argv, env={"PATH": os.environ.get("PATH", "")},
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 2)
+        self.assertNotIn(secret_like, proc.stdout + proc.stderr)
 
     def test_human_refusal_is_recognised_exactly(self) -> None:
         self.assertTrue(human_approval.is_human_approval_refusal(403, fake_candidate.HUMAN_REFUSAL))

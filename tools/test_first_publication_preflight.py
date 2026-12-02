@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import tarfile
+from urllib.parse import urlparse
 import zipfile
 
 import pytest
@@ -194,7 +195,8 @@ class World:
             return 404, b"missing"
         if "/v3-flatcontainer/honua.sdk/" in url and url.endswith(".nupkg"):
             return 200, NUPKG
-        if url.endswith(".snupkg") and "globalcdn.nuget.org" in url:
+        parsed = urlparse(url)
+        if parsed.path.endswith(".snupkg") and parsed.hostname == "globalcdn.nuget.org":
             return 200, SYMBOL
         if url.endswith(".snupkg"):
             return 404, b"no-flat-symbol"
@@ -1204,3 +1206,9 @@ def test_a_floating_channel_tag_advance_is_not_drift_through_receipt_generation(
     assert tag["observed_digest"] == _oci_digest(next_index)
     assert tag["observed_urls"] == [preflight.ghcr_manifest_url("honua-io/honua-server", _oci_digest(next_amd64))]
     preflight.compare(live, committed)
+
+
+def test_fake_world_matches_symbol_cdn_only_by_exact_hostname():
+    world = World()
+    assert world._response("https://globalcdn.nuget.org/symbol-packages/honua.sdk.1.0.0.snupkg") == (200, SYMBOL)
+    assert world._response("https://evil.example/globalcdn.nuget.org/honua.sdk.1.0.0.snupkg")[0] == 404

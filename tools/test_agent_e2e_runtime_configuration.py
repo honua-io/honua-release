@@ -164,3 +164,13 @@ def test_lost_lease_prevents_installation_source_or_worker_reads(declaration):
     declaration.durable.live = False
     with pytest.raises(PackError, match='lease'): declaration.load()
     assert not declaration.calls
+
+
+def test_uuid_identifier_rejects_non_uuid_and_preserves_canonical_uuid():
+    from agent_e2e_runtime_configuration import _uuid_identifier
+
+    valid = '11111111-1111-4111-8111-111111111111'
+    assert _uuid_identifier(valid) == valid
+    for bad in ('not-a-uuid', 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE', 123, None):
+        with pytest.raises(PackError):
+            _uuid_identifier(bad)

@@ -39,7 +39,7 @@
     },
     "geospatial-mcp": {
       "repository": "honua-io/geospatial-mcp",
-      "commit": "122b75f2ff811557d04851039f8612af463414b6"
+      "commit": "269c7e02f1412d0578623903ecfd34c39d01906c"
     }
   }
 }

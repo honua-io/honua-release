@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import re
 import time
+import uuid
 
 from agent_e2e_budget import validate as validate_budget, money
 from agent_e2e_campaign import source_file, validate_model_source
@@ -18,6 +19,16 @@ from agent_e2e_interactive_budget import validate_retained_funding
 from agent_e2e_pack import canonical_digest, load_json
 
 SCHEMA = 'honua.installed-console-declaration/v1'
+
+
+def _uuid_identifier(value: object) -> str:
+    require(isinstance(value, str), 'actual issued runtime key/effective identity differs')
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        require(False, 'actual issued runtime key/effective identity differs')
+    require(str(parsed) == value, 'actual issued runtime key/effective identity differs')
+    return str(uuid.UUID(int=parsed.int))
 
 
 def validate_worker_runtime(verified):
@@ -243,9 +254,11 @@ def _verified_declaration(reference, *, durable, s3, ecs, states, guard,
             len({slot['taskRoleArn'] for slot in slots}) == len(slots) and
             len({slot['taskDefinitionArn'] for slot in slots}) == len(slots), 'installed paid slots overlap physical identities')
     configuration_digest = canonical_digest(declaration)
+    control_id = _uuid_identifier(keys['control']['issued']['apiKeyId'])
+    task_id = _uuid_identifier(keys['task']['issued']['apiKeyId'])
     request = {'schemaVersion': 1, 'runtimeId': runtime, 'candidateKey': durable.store.candidate,
         'targetId': target, 'configurationDigest': configuration_digest, 'originalFundingExpiresEpoch': expiry,
-        'controlApiKeyId': keys['control']['issued']['apiKeyId'], 'taskApiKeyId': keys['task']['issued']['apiKeyId'],
+        'controlApiKeyId': control_id, 'taskApiKeyId': task_id,
         'mutationCeilings': copy.deepcopy(ceiling), 'slots': slots}
     guard()
     require(time.time() < expiry, 'original installed runtime funding expired')
