@@ -131,6 +131,11 @@ on:
         required: false
         type: string
         default: ""
+      cfn_upgrade_run_id:
+        description: "Trunk produce-cfn-upgrade-dr-proof run to verify for Launch Stack upgrade/rollback admission."
+        required: false
+        type: string
+        default: ""
   workflow_call:
     inputs:
       platform_lock_digest: { description: "Signed candidate manifest digest for promise receipts", required: false, type: string, default: "" }
@@ -147,6 +152,11 @@ on:
         required: false
         type: string
         default: ""
+      cfn_upgrade_run_id:
+        description: "Trunk produce-cfn-upgrade-dr-proof run to verify for Launch Stack upgrade/rollback admission."
+        required: false
+        type: string
+        default: ""
     secrets:
       RELEASE_GH_TOKEN: { required: false }
     outputs:
@@ -157,6 +167,7 @@ on:
 permissions:
   contents: read
   packages: read
+  actions: read
   id-token: write
   attestations: write
 
@@ -1596,13 +1607,51 @@ jobs:
           OVERALL='${{ steps.assemble.outputs.overall_status }}'
           echo "upgrade gate: $OVERALL (enforcement=${{ inputs.enforcement }})"
           [ "$OVERALL" = "fail" ] && { echo "::error::upgrade gate FAILED"; exit 1; } || echo "not red"
+      - name: Fetch and verify Launch Stack CFN upgrade/rollback proof from trunk producer
+        id: cfn_proof
+        if: ${{ success() && (inputs.platform_lock_digest || inputs.lock_digest) && inputs.cfn_upgrade_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.cfn_upgrade_run_id }}
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest || inputs.lock_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/fetch_live_gate_artifact.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-id "$SOURCE_RUN_ID" \
+            --workflow produce-cfn-upgrade-dr-proof.yml \
+            --artifact cfn-upgrade-dr-proof \
+            --out cfn-evidence
+          eval "$(python3 - <<'PY'
+          import json, shlex, yaml
+          srv = yaml.safe_load(open('platform-manifest.yaml', encoding='utf-8'))['components']['honua-server']
+          proof = json.load(open('cfn-evidence/cfn-upgrade-dr-proof.json', encoding='utf-8'))
+          prior = str((proof.get('cfnUpgrade') or {}).get('nMinusOneDigest') or '')
+          vals = {
+              'SERVER_SHA': srv['sha'],
+              'SERVER_DIGEST': srv['digest'],
+              'ARM64_DIGEST': (srv.get('platformDigests') or {})['arm64'],
+              'PRIOR_DIGEST': prior,
+          }
+          print('\n'.join(f'{k}={shlex.quote(str(v))}' for k, v in vals.items()))
+          PY
+          )"
+          python3 tools/run_cfn_upgrade_dr_drill.py verify \
+            --server-sha "$SERVER_SHA" \
+            --server-digest "$SERVER_DIGEST" \
+            --arm64-digest "$ARM64_DIGEST" \
+            --prior-server-digest "$PRIOR_DIGEST" \
+            --platform-lock-digest "$LOCK_DIGEST" \
+            --proof cfn-evidence/cfn-upgrade-dr-proof.json \
+            --receipts-out cfn-receipts
+          echo "proof=cfn-receipts/operates-8-upgrade.json" >> "$GITHUB_OUTPUT"
       - name: Emit candidate-bound release promise receipt
         # Compose and kind reports cannot certify operates-8-upgrade. An empty
-        # launch_stack_proof skips this step so a green gate stays green.
-        if: ${{ success() && (inputs.platform_lock_digest || inputs.lock_digest) && inputs.launch_stack_proof != '' }}
+        # launch_stack_proof and cfn_upgrade_run_id skips this step so a green gate stays green.
+        if: ${{ success() && (inputs.platform_lock_digest || inputs.lock_digest) && (inputs.launch_stack_proof != '' || steps.cfn_proof.outputs.proof != '') }}
         uses: ./.github/actions/kept-gate-receipt
         with:
           gate: gate-upgrade
           status: ${{ steps.assemble.outputs.overall_status }}
           lock_digest: ${{ inputs.platform_lock_digest || inputs.lock_digest }}
-          proof: ${{ inputs.launch_stack_proof }}
+          proof: ${{ steps.cfn_proof.outputs.proof || inputs.launch_stack_proof }}

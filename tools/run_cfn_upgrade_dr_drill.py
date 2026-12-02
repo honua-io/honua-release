@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Live AWS CloudFormation N-1 upgrade and RDS PostGIS snapshot restore drill.
 
-Deploys a disposable ARM64 Launch Stack at N-1, probes live HTTPS readiness and
-catalog state, exercises an RDS PostGIS snapshot restore within the RTO ceiling,
-runs a CloudFormation Change Set N-1 -> N -> N-1 upgrade/rollback cycle,
+Deploys a disposable ARM64 Launch Stack at N-1, seeds and hashes live feature
+rows, executes an RDS PostGIS snapshot restore with independent restored-data
+verification within the RTO ceiling, runs a CloudFormation Change Set
+N-1 -> N -> N-1 upgrade/rollback cycle verifying feature preservation,
 guarantees teardown, and emits candidate-bound release-promise receipts.
 """
 from __future__ import annotations
@@ -139,9 +140,10 @@ def verify_proof(proof: dict[str, Any], identity: DrillIdentity, max_rto_seconds
 
 
 def build_promise_receipts(proof: dict[str, Any], identity: DrillIdentity, max_rto_seconds: int) -> list[dict[str, Any]]:
-    """Build candidate-bound operates-restore and operates-8-upgrade receipts after strict verification."""
+    """Build operates-restore, recovery-operates-restore, and operates-8-upgrade receipts."""
     verify_proof(proof, identity, max_rto_seconds)
     emitted_at = utc_now_iso()
+    rto_seconds = proof["rdsRestore"]["rtoSeconds"]
     common = {
         "schema": SCHEMA_RECEIPT, "status": "PASS",
         "serverSha": identity.server_sha, "imageDigest": identity.server_digest,
@@ -151,27 +153,42 @@ def build_promise_receipts(proof: dict[str, Any], identity: DrillIdentity, max_r
     }
     restore = {
         **common, "row": "operates-restore",
-        "rtoSeconds": proof["rdsRestore"]["rtoSeconds"],
+        "rtoSeconds": rto_seconds,
         "assertions": {"producerPassed": True, "live": True, "rdsRestore": True, "architecture": "arm64"},
+    }
+    recovery = {
+        **common, "row": "recovery-operates-restore",
+        "value": round(rto_seconds / 60.0, 4), "unit": "minutes",
+        "assertions": {"live": True, "releaseNotesReported": True},
     }
     upgrade = {
         **common, "row": "operates-8-upgrade",
         "assertions": {"live": True, "rollingUpgrade": True, "nMinusOneReaderCompatible": True,
                        "rollbackPassed": True, "launchStack": True},
     }
-    return [restore, upgrade]
+    return [restore, recovery, upgrade]
 
 
 def write_receipts(receipts: list[dict[str, Any]], out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     for receipt in receipts:
         (out_dir / f"{receipt['row']}.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    recovery = next((r for r in receipts if r["row"] == "recovery-operates-restore"), None)
+    if recovery is not None:
+        (out_dir / "release-notes.md").write_text(
+            f"<!-- honua-outcome:recovery-operates-restore --> {recovery['value']} minutes\n",
+            encoding="utf-8",
+        )
 
 
 def _assemble_drill_proof(config: DrillConfig, obs: dict[str, Any]) -> dict[str, Any]:
     rto = obs["rtoSeconds"]
-    preserved_up = obs["upCount"] == obs["preCount"] and obs["upHash"] == obs["preHash"]
-    preserved_rb = obs["rbCount"] == obs["preCount"] and obs["rbHash"] == obs["preHash"]
+    pre_count, pre_hash = obs["preCount"], obs["preHash"]
+    post_count, post_hash = obs["postRestoreCount"], obs["postRestoreHash"]
+    restore_ok = (rto <= config.max_rto_seconds and type(pre_count) is int and pre_count > 0
+                  and post_count == pre_count and post_hash == pre_hash)
+    preserved_up = obs["upCount"] == pre_count and obs["upHash"] == pre_hash
+    preserved_rb = obs["rbCount"] == pre_count and obs["rbHash"] == pre_hash
     upgrade_ok = (obs["digestUp"] == config.identity.arm64_digest
                   and obs["digestRb"] == config.identity.prior_server_digest
                   and preserved_up and preserved_rb)
@@ -182,10 +199,10 @@ def _assemble_drill_proof(config: DrillConfig, obs: dict[str, Any]) -> dict[str,
         "serverSha": config.identity.server_sha, "imageDigest": config.identity.server_digest,
         "arm64Digest": config.identity.arm64_digest, "platformLockDigest": config.identity.platform_lock_digest,
         "rdsRestore": {
-            "status": "PASS" if rto <= config.max_rto_seconds else "FAIL",
+            "status": "PASS" if restore_ok else "FAIL",
             "rtoSeconds": rto, "snapshotRestored": True,
-            "preSnapshotFeatureCount": obs["preCount"], "postRestoreFeatureCount": obs["preCount"],
-            "preSnapshotChecksum": obs["preHash"], "postRestoreChecksum": obs["preHash"],
+            "preSnapshotFeatureCount": pre_count, "postRestoreFeatureCount": post_count,
+            "preSnapshotChecksum": pre_hash, "postRestoreChecksum": post_hash,
             "tempInstanceDeleted": True, "snapshotDeleted": True,
         },
         "cfnUpgrade": {
@@ -206,21 +223,26 @@ def execute_live_drill(config: DrillConfig) -> dict[str, Any]:
     cfn = boto3.client("cloudformation", region_name=config.region)
     rds = boto3.client("rds", region_name=config.region)
     ecs = boto3.client("ecs", region_name=config.region)
+    secrets = boto3.client("secretsmanager", region_name=config.region)
     prior_uri = f"{DEFAULT_IMAGE_REPO}@{config.identity.prior_server_digest}"
     candidate_uri = f"{DEFAULT_IMAGE_REPO}@{config.identity.arm64_digest}"
     res = aws_drill.create_prior_stack(cfn, config, prior_uri)
-    pre_count, pre_hash = aws_drill.probe_live_catalog(res["baseUrl"])
+    target = aws_drill.FeatureTarget(res["baseUrl"], aws_drill.read_admin_api_key(secrets, res["adminSecretArn"]))
+    pre_count, pre_hash = aws_drill.seed_drill_features(target)
     suffix = hashlib.sha256(config.stack_name.encode("utf-8")).hexdigest()[:8]
-    rds_res = aws_drill.run_rds_snapshot_restore(rds, res["dbId"], suffix)
+    rds_res = aws_drill.run_rds_snapshot_restore(
+        rds, {"dbId": res["dbId"], "suffix": suffix, "collection": target.collection}
+    )
     aws_drill.apply_image_change_set(cfn, aws_drill.ImageChangeSpec(config.stack_name, candidate_uri, f"upgrade-{suffix}"))
     arch_up, digest_up = aws_drill.observed_ecs_arm64_digest(ecs, res["cluster"], res["service"])
-    up_count, up_hash = aws_drill.probe_live_catalog(res["baseUrl"])
+    up_count, up_hash = aws_drill.read_live_features(target)
     aws_drill.apply_image_change_set(cfn, aws_drill.ImageChangeSpec(config.stack_name, prior_uri, f"rollback-{suffix}"))
     _, digest_rb = aws_drill.observed_ecs_arm64_digest(ecs, res["cluster"], res["service"])
-    rb_count, rb_hash = aws_drill.probe_live_catalog(res["baseUrl"])
+    rb_count, rb_hash = aws_drill.read_live_features(target)
     proof = _assemble_drill_proof(config, {
         "rtoSeconds": rds_res["rtoSeconds"], "archUp": arch_up, "digestUp": digest_up,
         "digestRb": digest_rb, "preCount": pre_count, "preHash": pre_hash,
+        "postRestoreCount": rds_res["postRestoreFeatureCount"], "postRestoreHash": rds_res["postRestoreChecksum"],
         "upCount": up_count, "upHash": up_hash, "rbCount": rb_count, "rbHash": rb_hash,
     })
     config.out_dir.mkdir(parents=True, exist_ok=True)

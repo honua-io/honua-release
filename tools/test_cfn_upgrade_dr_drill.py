@@ -151,6 +151,7 @@ def test_stack_resources_resolves_deploy_yaml_outputs_and_logical_ids():
         "cluster": "honua-cluster",
         "service": "honua-service",
         "baseUrl": "https://honua.example.com",
+        "adminSecretArn": "",
     }
 
 
@@ -163,6 +164,8 @@ def test_assemble_drill_proof_fails_closed_when_catalog_drifts():
         "digestRb": PRIOR_DIGEST,
         "preCount": 3,
         "preHash": CHECKSUM,
+        "postRestoreCount": 3,
+        "postRestoreHash": CHECKSUM,
         "upCount": 2,
         "upHash": "sha256:" + "9" * 64,
         "rbCount": 3,
@@ -172,3 +175,49 @@ def test_assemble_drill_proof_fails_closed_when_catalog_drifts():
     assert proof["cfnUpgrade"]["featuresPreservedAfterUpgrade"] is False
     with pytest.raises(ValueError, match="upgrade/rollback drill did not pass"):
         drill.verify_proof(proof, IDENTITY, 900)
+
+
+def test_assemble_drill_proof_fails_closed_when_restored_rds_data_drifts():
+    cfg = drill.DrillConfig(IDENTITY, "honua-gate-udr-1", "us-east-1", "https://example.com/deploy.yaml", 900, Path("out"))
+    proof = drill._assemble_drill_proof(cfg, {
+        "rtoSeconds": 120.0,
+        "archUp": "ARM64",
+        "digestUp": ARM64_DIGEST,
+        "digestRb": PRIOR_DIGEST,
+        "preCount": 3,
+        "preHash": CHECKSUM,
+        "postRestoreCount": 2,
+        "postRestoreHash": "sha256:" + "8" * 64,
+        "upCount": 3,
+        "upHash": CHECKSUM,
+        "rbCount": 3,
+        "rbHash": CHECKSUM,
+    })
+    assert proof["rdsRestore"]["status"] == "FAIL"
+    assert proof["rdsRestore"]["postRestoreFeatureCount"] == 2
+    with pytest.raises(ValueError, match="RDS restore drill did not pass"):
+        drill.verify_proof(proof, IDENTITY, 900)
+
+
+def test_canonical_features_digest_rejects_empty_and_detects_property_change():
+    import cfn_upgrade_dr_aws as aws_drill
+
+    with pytest.raises(RuntimeError, match="empty"):
+        aws_drill._canonical_features_digest([])
+    count_a, hash_a = aws_drill._canonical_features_digest(list(aws_drill.SEED_FEATURES))
+    modified = copy.deepcopy(list(aws_drill.SEED_FEATURES))
+    modified[0]["properties"]["label"] = "Tampered"
+    count_b, hash_b = aws_drill._canonical_features_digest(modified)
+    assert count_a == count_b == 3
+    assert hash_a != hash_b
+
+
+def test_gate_dr_and_gate_upgrade_consume_cfn_drill_proof():
+    dr_text = (ROOT / ".github/workflows/gate-dr.yml").read_text(encoding="utf-8")
+    upg_text = (ROOT / ".github/workflows/gate-upgrade.yml").read_text(encoding="utf-8")
+    nightly_text = (ROOT / ".github/workflows/nightly-certification.yml").read_text(encoding="utf-8")
+    assert "cfn_dr_run_id" in dr_text
+    assert "produce-cfn-upgrade-dr-proof.yml" in dr_text
+    assert "cfn_upgrade_run_id" in upg_text
+    assert "produce-cfn-upgrade-dr-proof.yml" in upg_text
+    assert "frozen-lock/platform-lock.json" in nightly_text

@@ -517,7 +517,12 @@ jobs:
           set -euo pipefail
           server_sha="$(python -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["sha"])')"
           server_digest="$(python -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["digest"])')"
-          lock_digest="sha256:$(sha256sum platform-manifest.yaml | cut -d' ' -f1)"
+          python tools/generate_platform_lock.py --manifest platform-manifest.yaml \
+            --matrix compatibility-matrix.yaml --output platform-lock.json --qualification
+          python tools/platform_lock_bundle.py platform-lock.json \
+            --manifest platform-manifest.yaml --matrix compatibility-matrix.yaml \
+            --label "$PLATFORM_LABEL" --out-dir frozen-lock --qualification
+          lock_digest="sha256:$(sha256sum frozen-lock/platform-lock.json | cut -d' ' -f1)"
           ls_run_id="$(python tools/nightly_receipts.py dispatch-cloud-proof --repository "$GITHUB_REPOSITORY" \
             --workflow produce-launch-stack-proof.yml --server-sha "$server_sha" \
             --server-digest "$server_digest" --platform-lock-digest "$lock_digest")"
