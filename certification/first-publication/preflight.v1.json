@@ -14,7 +14,7 @@
         "npm:create-honua-app"
       ],
       "kind": "blocked-on-republish",
-      "publication": "npm create-honua-app@0.2.6 template pins"
+      "publication": "npm create-honua-app@0.2.7 template pins"
     },
     {
       "boundary": "Anonymous GHCR token for repository:honua-io/charts/honua:pull was denied, so oci://ghcr.io/honua-io/charts/honua has no public tag list. honua-helm .github/workflows/release.yml refuses appVersion 0.0.0 and requires a published ghcr.io/honua-io/honua-server:v<semver>-aot image before it will push a chart. This repo does not invent that server SemVer or an appVersion.",
@@ -129,10 +129,10 @@
       "evidence_class": "downloaded-bytes",
       "files": [
         {
-          "filename": "create-honua-app-0.2.6.tgz",
-          "registry_shasum": "ca50ce309746e0e8474d2b04ae778394f71e9762",
-          "sha256": "dd33abe33d50a650fa03e7d18523aaf9148f895330dbc396b07c0d40e90147d8",
-          "url": "https://registry.npmjs.org/create-honua-app/-/create-honua-app-0.2.6.tgz"
+          "filename": "create-honua-app-0.2.7.tgz",
+          "registry_shasum": "413077aa175fc6c60772b5b56f74e33a176360a4",
+          "sha256": "9093e2bef5ac758679ba48b5a422c26610643eefe7c2ce58df772347aeaaee68",
+          "url": "https://registry.npmjs.org/create-honua-app/-/create-honua-app-0.2.7.tgz"
         }
       ],
       "http_status": 200,
@@ -141,7 +141,7 @@
       "maplibre_pins": [
         "6.4.1"
       ],
-      "publication": "npm create-honua-app@0.2.6",
+      "publication": "npm create-honua-app@0.2.7",
       "sdk_pin_statuses": {
         "0.4.0": 200
       },
@@ -163,9 +163,9 @@
       ],
       "urls": [
         "https://registry.npmjs.org/create-honua-app",
-        "https://registry.npmjs.org/create-honua-app/-/create-honua-app-0.2.6.tgz"
+        "https://registry.npmjs.org/create-honua-app/-/create-honua-app-0.2.7.tgz"
       ],
-      "version": "0.2.6"
+      "version": "0.2.7"
     },
     {
       "disposition": "published",
@@ -207,7 +207,8 @@
       "publication": "nuget.org Honua.Mobile.Maui",
       "registry_versions": [
         "0.1.0-alpha.1",
-        "0.1.0-alpha.2"
+        "0.1.0-alpha.2",
+        "0.1.0-alpha.3"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.maui/index.json"
@@ -222,7 +223,8 @@
       "publication": "nuget.org Honua.Mobile.Offline",
       "registry_versions": [
         "0.1.0-alpha.1",
-        "0.1.0-alpha.2"
+        "0.1.0-alpha.2",
+        "0.1.0-alpha.3"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.offline/index.json"
@@ -237,7 +239,8 @@
       "publication": "nuget.org Honua.Mobile.Sdk",
       "registry_versions": [
         "0.1.0-alpha.1",
-        "0.1.0-alpha.2"
+        "0.1.0-alpha.2",
+        "0.1.0-alpha.3"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.sdk/index.json"
@@ -274,7 +277,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -282,25 +291,25 @@
       "evidence_class": "downloaded-bytes",
       "files": [
         {
-          "filename": "honua.sdk.5.2.0.nupkg",
-          "sha256": "1183ef2e13b2d2a1b6755feded4b13295c9b3160afbb0d7637509c7114b78c17",
-          "url": "https://api.nuget.org/v3-flatcontainer/honua.sdk/5.2.0/honua.sdk.5.2.0.nupkg"
+          "filename": "honua.sdk.6.2.0.nupkg",
+          "sha256": "8b47e1f3d23a277fa91bbfcb28d9e8cd313dc803d924e288b97545ffea4ca40e",
+          "url": "https://api.nuget.org/v3-flatcontainer/honua.sdk/6.2.0/honua.sdk.6.2.0.nupkg"
         },
         {
-          "filename": "honua.sdk.5.2.0.snupkg",
-          "sha256": "f1926f17c62c455007ced961d7b21db069cb957b5510de9502f4162002bb58d6",
-          "url": "https://globalcdn.nuget.org/symbol-packages/honua.sdk.5.2.0.snupkg"
+          "filename": "honua.sdk.6.2.0.snupkg",
+          "sha256": "0dc2b22e7eae67dcc7f8cd872c414d7548cdfa4b2f871ac1aab0c8a87270607b",
+          "url": "https://globalcdn.nuget.org/symbol-packages/honua.sdk.6.2.0.snupkg"
         }
       ],
       "flat_container_snupkg_status": 404,
       "http_status": 200,
       "id": "nuget:Honua.Sdk-newest",
-      "publication": "nuget.org Honua.Sdk 5.2.0",
+      "publication": "nuget.org Honua.Sdk 6.2.0",
       "urls": [
-        "https://api.nuget.org/v3-flatcontainer/honua.sdk/5.2.0/honua.sdk.5.2.0.nupkg",
-        "https://globalcdn.nuget.org/symbol-packages/honua.sdk.5.2.0.snupkg"
+        "https://api.nuget.org/v3-flatcontainer/honua.sdk/6.2.0/honua.sdk.6.2.0.nupkg",
+        "https://globalcdn.nuget.org/symbol-packages/honua.sdk.6.2.0.snupkg"
       ],
-      "version": "5.2.0"
+      "version": "6.2.0"
     },
     {
       "disposition": "listed",
@@ -333,7 +342,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -367,7 +382,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -401,7 +422,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -435,7 +462,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -469,7 +502,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -503,7 +542,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -537,7 +582,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -571,7 +622,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -605,7 +662,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -639,7 +702,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -673,7 +742,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -707,7 +782,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -741,7 +822,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -775,7 +862,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -809,7 +902,13 @@
         "5.0.0",
         "5.0.1",
         "5.1.0",
-        "5.2.0"
+        "5.2.0",
+        "5.3.0",
+        "5.4.0",
+        "5.4.1",
+        "6.0.1",
+        "6.1.0",
+        "6.2.0"
       ]
     },
     {
@@ -1020,6 +1119,6 @@
   },
   "issue": "honua-io/honua-release#57",
   "method": "Anonymous HTTPS with no registry credential; the only Authorization header sent is a GHCR pull token issued to an unauthenticated request. published rows are sha256 of bytes this probe downloaded, except the BSR module archive, which buf.build re-encodes on request: its row is the sha256 of the sorted sha256sum listing of the archive files, and its protos must equal the byte-pinned Geospatial.Grpc 1.0.0 nupkg protos. listed rows are registry indexes only. Blocked rows name the publication and the operator boundary and do not carry package bytes. deferred-experimental rows are channels of a component the platform manifest lists under experimental:; they are not GA evidence and not release blockers. anonymous-oci-manifest rows are container images pulled with an anonymous GHCR token: the digest is the sha256 of the manifest bytes, a multi-arch index also resolves its linux/amd64 manifest, and manifest pins must match. A floating channel tag records observed_* digests that are not compared for drift.",
-  "observed_at": "2026-11-30T05:53:12Z",
+  "observed_at": "2026-12-02T03:09:06Z",
   "schema": "honua.first-publication-preflight/v1"
 }
