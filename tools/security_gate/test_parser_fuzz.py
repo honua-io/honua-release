@@ -155,6 +155,30 @@ def test_parser_fuzzing_redacts_secrets_and_fails_on_error_leak(tmp_path: Path) 
         server.server_close()
 
 
+def test_parser_fuzzing_fails_closed_when_budget_leaves_surfaces_untested(tmp_path: Path) -> None:
+    state = _StubState()
+    server, url = _serve(state)
+    try:
+        out_path = tmp_path / "budget-report.json"
+        repro_path = tmp_path / "budget-reproducers.json"
+        exit_code = fuzz_cli.main([
+            "--base-url", url,
+            "--seed", "99",
+            "--budget-seconds", "0",
+            "--max-cases-per-surface", "2",
+            "--out", str(out_path),
+            "--reproducers-out", str(repro_path),
+        ])
+        assert exit_code == 1
+        report = json.loads(out_path.read_text(encoding="utf-8"))
+        assert report["status"] == "FAIL"
+        assert len(report["surfaces"]) == len(FUZZ_SURFACES)
+        assert all(row["cases_executed"] == 0 and row["failed"] == 1 for row in report["surfaces"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_security_regression_workflow_runs_parser_fuzzing_and_uploads_reproducers() -> None:
     doc = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
     triggers = doc.get("on") or doc.get(True)

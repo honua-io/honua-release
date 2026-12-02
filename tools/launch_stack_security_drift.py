@@ -17,7 +17,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from cfn_template import TemplateContext, TemplateError  # noqa: E402
+from cfn_template import TemplateContext  # noqa: E402
 from launch_stack_aws import AwsJsonTransport, extract_frontend_origin  # noqa: E402
 from launch_stack_https import (  # noqa: E402
     CONSOLE_PATH,
@@ -32,6 +32,7 @@ from launch_stack_observations import (  # noqa: E402
     ObservationError,
     one,
     require,
+    resolved_properties,
     resource_summaries,
     stack_template,
 )
@@ -75,13 +76,6 @@ class DriftClients:
     aws: Any
     request: Callable[..., dict]
     wait: DriftWait = DriftWait()
-
-
-def _resolved_props(ctx: TemplateContext, logical_id: str, expected_type: str) -> dict:
-    try:
-        return ctx.resolved_properties(logical_id, expected_type)
-    except TemplateError as error:
-        raise ObservationError(str(error)) from None
 
 
 def _active_resources_by_type(summaries: list[dict], resource_type: str) -> list[dict]:
@@ -151,7 +145,7 @@ def verify_waf_managed_rules(template: dict, stack: dict, summaries: list[dict])
     web_acl = one(_active_resources_by_type(summaries, 'AWS::WAFv2::WebACL'),
                   'Security drift check requires one active AWS::WAFv2::WebACL')
     ctx = TemplateContext(template, stack)
-    props = _resolved_props(ctx, web_acl['LogicalResourceId'], 'AWS::WAFv2::WebACL')
+    props = resolved_properties(ctx, web_acl['LogicalResourceId'], 'AWS::WAFv2::WebACL')
     rules = props.get('Rules')
     require(isinstance(rules, list), 'WebACL Rules must be a list')
     enforced = _enforcing_managed_rule_names(rules)
@@ -189,16 +183,50 @@ def _distribution_sends_origin_header(dist_cfg: dict) -> bool:
     return isinstance(origins, list) and any(_origin_has_header(origin) for origin in origins)
 
 
-def verify_alb_origin_header_secret(template: dict, stack: dict, summaries: list[dict]) -> dict[str, object]:
-    """Assert internal ALB blocks direct requests with 403 and enforces X-Honua-Origin secret."""
+def _rule_targets_listener(rule_props: dict, listener_logical: str, listener_physical: str) -> bool:
+    arn = rule_props.get('ListenerArn')
+    if arn is None:
+        return True
+    return arn == {'Ref': listener_logical} or arn == listener_physical
+
+
+def _rule_forwards_traffic(rule_props: dict) -> bool:
+    actions = rule_props.get('Actions')
+    return isinstance(actions, list) and any(
+        isinstance(action, dict) and action.get('Type') == 'forward'
+        for action in actions
+    )
+
+
+def _verify_listener_forwarding_rules(ctx: TemplateContext, listener_res: dict, summaries: list[dict]) -> list[str]:
+    listener_logical = str(listener_res['LogicalResourceId'])
+    listener_physical = str(listener_res.get('PhysicalResourceId', ''))
+    rules = _active_resources_by_type(summaries, 'AWS::ElasticLoadBalancingV2::ListenerRule')
+    forwarding: list[str] = []
+    unguarded: list[str] = []
+    for item in rules:
+        logical = str(item['LogicalResourceId'])
+        props = resolved_properties(ctx, logical, 'AWS::ElasticLoadBalancingV2::ListenerRule')
+        if not _rule_targets_listener(props, listener_logical, listener_physical) or not _rule_forwards_traffic(props):
+            continue
+        forwarding.append(logical)
+        if not _has_origin_header_condition(props):
+            unguarded.append(logical)
+    require(bool(forwarding), f'ALB requires a forwarding rule enforcing {ORIGIN_HEADER_NAME}')
+    require(not unguarded, f'ALB forwarding rules missing {ORIGIN_HEADER_NAME}: {", ".join(unguarded)}')
+    return forwarding
+
+
+def verify_alb_origin_header_guard(template: dict, stack: dict, summaries: list[dict]) -> dict[str, object]:
+    """Assert internal ALB blocks direct requests with 403 and enforces X-Honua-Origin on every forwarding rule."""
     ctx = TemplateContext(template, stack)
     alb_res = one(_active_resources_by_type(summaries, 'AWS::ElasticLoadBalancingV2::LoadBalancer'),
                   'Security drift check requires one active ALB')
-    alb = _resolved_props(ctx, alb_res['LogicalResourceId'], 'AWS::ElasticLoadBalancingV2::LoadBalancer')
+    alb = resolved_properties(ctx, alb_res['LogicalResourceId'], 'AWS::ElasticLoadBalancingV2::LoadBalancer')
     require(alb.get('Scheme') == 'internal', 'ALB must remain internal')
     listener_res = one(_active_resources_by_type(summaries, 'AWS::ElasticLoadBalancingV2::Listener'),
                        'Security drift check requires one active ALB listener')
-    listener = _resolved_props(ctx, listener_res['LogicalResourceId'], 'AWS::ElasticLoadBalancingV2::Listener')
+    listener = resolved_properties(ctx, listener_res['LogicalResourceId'], 'AWS::ElasticLoadBalancingV2::Listener')
     default_actions = listener.get('DefaultActions') or []
     has_default_403 = any(
         isinstance(a, dict) and a.get('Type') == 'fixed-response'
@@ -206,15 +234,10 @@ def verify_alb_origin_header_secret(template: dict, stack: dict, summaries: list
         for a in default_actions
     )
     require(has_default_403, 'ALB listener default action must return fixed-response 403')
-    rules = _active_resources_by_type(summaries, 'AWS::ElasticLoadBalancingV2::ListenerRule')
-    matched_rules = [
-        r['LogicalResourceId'] for r in rules
-        if _has_origin_header_condition(_resolved_props(ctx, r['LogicalResourceId'], 'AWS::ElasticLoadBalancingV2::ListenerRule'))
-    ]
-    require(bool(matched_rules), f'ALB requires a listener rule enforcing {ORIGIN_HEADER_NAME}')
+    matched_rules = _verify_listener_forwarding_rules(ctx, listener_res, summaries)
     dist_res = one(_active_resources_by_type(summaries, 'AWS::CloudFront::Distribution'),
                    'Security drift check requires one active CloudFront distribution')
-    dist = _resolved_props(ctx, dist_res['LogicalResourceId'], 'AWS::CloudFront::Distribution')
+    dist = resolved_properties(ctx, dist_res['LogicalResourceId'], 'AWS::CloudFront::Distribution')
     require(_distribution_sends_origin_header(dist.get('DistributionConfig') or {}),
             f'CloudFront origin must inject {ORIGIN_HEADER_NAME} custom header')
     return {'alb': alb_res['LogicalResourceId'], 'listener': listener_res['LogicalResourceId'], 'originRules': matched_rules}
@@ -226,13 +249,13 @@ def verify_private_rds_and_s3_posture(template: dict, stack: dict, summaries: li
     dbs = _active_resources_by_type(summaries, 'AWS::RDS::DBInstance')
     require(bool(dbs), 'Security drift check requires at least one active RDS DBInstance')
     for db_res in dbs:
-        db = _resolved_props(ctx, db_res['LogicalResourceId'], 'AWS::RDS::DBInstance')
+        db = resolved_properties(ctx, db_res['LogicalResourceId'], 'AWS::RDS::DBInstance')
         require(db.get('PubliclyAccessible') is False and db.get('StorageEncrypted') is True,
                 f'RDS {db_res["LogicalResourceId"]} must be private and encrypted')
     buckets = _active_resources_by_type(summaries, 'AWS::S3::Bucket')
     require(bool(buckets), 'Security drift check requires at least one active S3 bucket')
     for bucket_res in buckets:
-        props = _resolved_props(ctx, bucket_res['LogicalResourceId'], 'AWS::S3::Bucket')
+        props = resolved_properties(ctx, bucket_res['LogicalResourceId'], 'AWS::S3::Bucket')
         pab = props.get('PublicAccessBlockConfiguration')
         require(isinstance(pab, dict) and all(pab.get(k) is True for k in REQUIRED_S3_PUBLIC_BLOCK_KEYS),
                 f'S3 bucket {bucket_res["LogicalResourceId"]} must block all public access')
@@ -305,7 +328,7 @@ def verify_launch_stack_security_drift(clients: DriftClients, stack_identity: st
             'stackDrift': verify_stack_drift_in_sync(clients.aws, stack_identity, clients.wait),
             'cloudfrontHeaders': verify_cloudfront_hsts_and_csp(clients.request, origin),
             'wafManagedRules': verify_waf_managed_rules(template, stack, summaries),
-            'albOriginHeaderSecret': verify_alb_origin_header_secret(template, stack, summaries),
+            'albOriginHeader': verify_alb_origin_header_guard(template, stack, summaries),
             'privateRdsAndS3': verify_private_rds_and_s3_posture(template, stack, summaries),
         },
     }
@@ -334,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-    print(json.dumps(report, indent=2))
+    print(f"Launch Stack security drift: {report['status']} ({args.out})")
     return 0
 
 

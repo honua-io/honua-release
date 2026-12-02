@@ -183,7 +183,7 @@ def test_verify_launch_stack_security_drift_passes_when_all_controls_hold() -> N
     assert report['checks']['stackDrift']['stackDriftStatus'] == 'IN_SYNC'
     assert report['checks']['cloudfrontHeaders']['consoleCspPresent'] is True
     assert set(report['checks']['wafManagedRules']['enforcedRuleGroups']) >= set(drift.REQUIRED_WAF_MANAGED_RULES)
-    assert report['checks']['albOriginHeaderSecret']['originRules'] == ['OriginHeaderRule']
+    assert report['checks']['albOriginHeader']['originRules'] == ['OriginHeaderRule']
     assert report['checks']['privateRdsAndS3']['s3Buckets'] == ['FilesBucket', 'JobOutputsBucket']
 
 
@@ -214,7 +214,26 @@ def test_verify_alb_fails_when_origin_header_secret_is_missing() -> None:
     tpl = copy.deepcopy(_secure_template())
     tpl['Resources']['Distribution']['Properties']['DistributionConfig']['Origins'][0]['OriginCustomHeaders'] = []
     with pytest.raises(ObservationError, match='X-Honua-Origin'):
-        drift.verify_alb_origin_header_secret(tpl, _stack_doc(), _complete_summaries())
+        drift.verify_alb_origin_header_guard(tpl, _stack_doc(), _complete_summaries())
+
+
+def test_verify_alb_fails_when_additional_forwarding_rule_bypasses_origin_header() -> None:
+    tpl = copy.deepcopy(_secure_template())
+    tpl['Resources']['BypassRule'] = {
+        'Type': 'AWS::ElasticLoadBalancingV2::ListenerRule',
+        'Properties': {
+            'ListenerArn': {'Ref': 'Listener'},
+            'Conditions': [{'Field': 'path-pattern', 'PathPatternConfig': {'Values': ['/api/*']}}],
+            'Actions': [{'Type': 'forward', 'TargetGroupArn': {'Ref': 'Targets'}}],
+        },
+    }
+    summaries = [
+        *_complete_summaries(),
+        {'LogicalResourceId': 'BypassRule', 'ResourceType': 'AWS::ElasticLoadBalancingV2::ListenerRule',
+         'PhysicalResourceId': 'rule-bypass', 'ResourceStatus': 'CREATE_COMPLETE'},
+    ]
+    with pytest.raises(ObservationError, match='BypassRule'):
+        drift.verify_alb_origin_header_guard(tpl, _stack_doc(), summaries)
 
 
 def test_verify_private_rds_and_s3_fails_on_public_bucket() -> None:

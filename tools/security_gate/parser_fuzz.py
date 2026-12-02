@@ -155,17 +155,32 @@ def _readiness_failure(target: TargetConfig, surface: str, seed: int) -> FuzzFai
     )
 
 
+def _untested_surface(surface: str, seed: int) -> tuple[FuzzSurfaceSummary, FuzzFailure]:
+    failure = FuzzFailure(
+        surface=surface, case_index=-1, seed=seed, method="NONE", path="",
+        headers={}, body_b64="", status=None, elapsed_ms=0.0,
+        reason="budget exhausted before executing any fuzz cases for surface",
+    )
+    summary = FuzzSurfaceSummary(
+        surface=surface, cases_executed=0, passed=0, failed=1, max_elapsed_ms=0.0, readiness_ok=False,
+    )
+    return summary, failure
+
+
 def _run_surface(
     target: TargetConfig, config: FuzzConfig, surface_budget: tuple[str, float]
 ) -> tuple[FuzzSurfaceSummary, list[FuzzFailure]]:
     surface, deadline = surface_budget
+    if time.monotonic() >= deadline:
+        summary, err = _untested_surface(surface, config.seed)
+        return summary, [err]
     rng = random.Random(config.seed * 31 + FUZZ_SURFACES.index(surface))
     builder = SURFACE_REQUEST_BUILDERS[surface]
     executed = 0
     max_ms = 0.0
     failures: list[FuzzFailure] = []
     for index in range(config.max_cases_per_surface):
-        if time.monotonic() >= deadline:
+        if index > 0 and time.monotonic() >= deadline:
             break
         case = FuzzCase(surface, index, builder(rng, target, index))
         elapsed_ms, failure = _evaluate_case(target, case, config)
@@ -187,14 +202,17 @@ def _run_surface(
 def run_parser_fuzzing(target: TargetConfig, config: FuzzConfig) -> FuzzRunResult:
     """Execute bounded deterministic parser fuzzing across all six parser surfaces."""
     started = time.monotonic()
-    total_deadline = started + max(1.0, config.budget_s)
-    per_surface_budget = max(1.0, config.budget_s / len(FUZZ_SURFACES))
+    total_deadline = started + max(0.0, config.budget_s)
+    per_surface_budget = max(0.0, config.budget_s / len(FUZZ_SURFACES))
     summaries: list[FuzzSurfaceSummary] = []
     all_failures: list[FuzzFailure] = []
     for idx, surface in enumerate(FUZZ_SURFACES):
         remaining = max(0.0, total_deadline - time.monotonic())
         if remaining <= 0.0:
-            break
+            summary, err = _untested_surface(surface, config.seed)
+            summaries.append(summary)
+            all_failures.append(err)
+            continue
         slice_s = max(per_surface_budget, remaining / (len(FUZZ_SURFACES) - idx))
         surface_deadline = min(total_deadline, time.monotonic() + slice_s)
         summary, failures = _run_surface(target, config, (surface, surface_deadline))
