@@ -25,8 +25,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'certification' / 'terminal-journey'))
+sys.path.insert(0, str(ROOT / 'tools'))
+import candidate_lock  # noqa: E402
 import pins  # noqa: E402
 import sdk  # noqa: E402
+import static_bundle  # noqa: E402
 
 SCHEMA = 'honua.native-docker-first/v1'
 SHA = re.compile(r'^[a-f0-9]{40}$')
@@ -105,20 +108,21 @@ def private_json(path: Path, value: dict, *, new: bool = False) -> None:
         temp.unlink(missing_ok=True)
 
 
-def bind_console_bundle(console: dict) -> dict:
-    sha = console.get('sha', '')
-    artifact = console.get('artifact', '')
-    artifact_sha256 = console.get('artifactSha256', '')
-    source_rev = console.get('artifactSourceRevision')
-    if (not SHA.fullmatch(sha) or not isinstance(artifact, str) or not artifact.strip() or
-            not SHA256_DIGEST.fullmatch(artifact_sha256)):
-        raise Blocked('console needs a source SHA, static bundle artifact, and artifactSha256 digest')
-    if source_rev is not None and source_rev != sha:
-        raise Blocked('console artifactSourceRevision differs from console source SHA')
-    bound = {'sha': sha, 'artifact': artifact.strip(), 'artifactSha256': artifact_sha256}
-    if isinstance(console.get('artifactVersion'), str) and console['artifactVersion'].strip():
-        bound['artifactVersion'] = console['artifactVersion'].strip()
-    return bound
+def bind_console_bundle(manifest: dict) -> dict:
+    try:
+        resolved = candidate_lock.resolve_pins(manifest, ('console',))['console']
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Blocked(str(exc)) from exc
+    if resolved.get('kind') != static_bundle.KIND:
+        raise Blocked('console must be pinned as a static bundle with artifactSha256, not a container image')
+    console = (manifest.get('components') or {}).get('honua-console') or {}
+    return {
+        'sha': resolved['sha'],
+        'artifact': console['artifact'],
+        'coordinate': resolved['coordinate'],
+        'artifactSha256': resolved['digest'],
+        'artifactVersion': resolved['version'],
+    }
 
 
 def candidate(manifest_path: Path) -> tuple[dict, dict]:
@@ -127,12 +131,12 @@ def candidate(manifest_path: Path) -> tuple[dict, dict]:
         raise Blocked('candidate manifest is invalid')
     components = manifest.get('components') or {}
     clients = manifest.get('clientArtifacts') or {}
-    server, console = (components.get(key) or {} for key in ('honua-server', 'honua-console'))
+    server = components.get('honua-server') or {}
     sdk_js, mcp = (clients.get(key) or {} for key in ('honua-sdk-js', 'honua-mcp-server'))
     dotnet = clients.get('honua-sdk-dotnet') or {}
     if not SHA.fullmatch(server.get('sha', '')) or not IMAGE.fullmatch(f"{server.get('image', '')}@{server.get('digest', '')}"):
         raise Blocked('server needs a source SHA and immutable published GHCR image')
-    bound_console = bind_console_bundle(console)
+    bound_console = bind_console_bundle(manifest)
     for name, pin in (('sdk', sdk_js), ('mcp', mcp)):
         if pin.get('publicationState') not in ('published', 'promoted') or pin.get('ecosystem') != 'npm' or not pin.get('integrity', '').startswith('sha512-'):
             raise Blocked(f'{name} needs a published exact npm integrity pin')

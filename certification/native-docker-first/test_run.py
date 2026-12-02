@@ -292,21 +292,19 @@ class NativeFirstUseTests(unittest.TestCase):
         }
         return manifest
 
-    def test_candidate_binds_static_bundle_console(self):
+    def test_candidate_binds_static_bundle_console_and_rejects_mixed_or_image_only(self):
         _, binding = runner.candidate(runner.ROOT / 'platform-manifest.yaml')
-        self.assertIn('artifact', binding['console'])
+        self.assertEqual(binding['console']['artifact'], 'actions-artifact:console-static-release')
         self.assertRegex(binding['console']['artifactSha256'], r'^sha256:[a-f0-9]{64}$')
         self.assertRegex(binding['console']['sha'], r'^[a-f0-9]{40}$')
+        self.assertIn('coordinate', binding['console'])
         self.assertNotIn('image', binding['console'])
 
-    def test_candidate_binds_both_ci_and_release_static_console_artifacts(self):
-        for artifact in ('actions-artifact:console-static-release', 'honua-console-0.1.0.zip'):
-            manifest = self.static_bundle_console_manifest()
-            manifest['components']['honua-console']['artifact'] = artifact
-            with patch.object(runner.yaml, 'safe_load', return_value=manifest):
-                _, binding = runner.candidate(runner.ROOT / 'platform-manifest.yaml')
-            self.assertEqual(binding['console']['artifact'], artifact)
-            self.assertEqual(binding['console']['artifactSha256'], 'sha256:' + 'e' * 64)
+        mixed = self.static_bundle_console_manifest()
+        mixed['components']['honua-console']['image'] = 'ghcr.io/honua-io/honua-console:nightly-ccccccc'
+        with patch.object(runner.yaml, 'safe_load', return_value=mixed):
+            with self.assertRaisesRegex(runner.Blocked, 'cannot declare both image and static-bundle'):
+                runner.candidate(runner.ROOT / 'platform-manifest.yaml')
 
     def test_candidate_rejects_console_without_static_bundle_digest_or_mismatched_revision(self):
         image_only = self.static_bundle_console_manifest()
@@ -316,7 +314,7 @@ class NativeFirstUseTests(unittest.TestCase):
             'digest': 'sha256:' + 'd' * 64,
         }
         with patch.object(runner.yaml, 'safe_load', return_value=image_only):
-            with self.assertRaisesRegex(runner.Blocked, 'artifactSha256'):
+            with self.assertRaisesRegex(runner.Blocked, 'static bundle'):
                 runner.candidate(runner.ROOT / 'platform-manifest.yaml')
 
         mismatched = self.static_bundle_console_manifest()
