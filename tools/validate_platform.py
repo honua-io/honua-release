@@ -99,6 +99,7 @@ OPERATING_ENVELOPE_REQUIREMENTS = (
 FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 NPM_INTEGRITY_RE = re.compile(r"sha512-[A-Za-z0-9+/]+={0,2}")
+NIGHTLY_VERSION_RE = re.compile(r"-nightly(?:\.|$)", re.IGNORECASE)
 ALLOWED_ECOSYSTEMS = {"npm", "pypi", "nuget"}
 ALLOWED_PUBLICATION_STATES = {"published", "promoted", "staged", "unpublished"}
 ALLOWED_TRUSTED_EVENTS = {"push", "schedule", "workflow_dispatch", "workflow_run"}
@@ -455,6 +456,22 @@ def check_legacy_evidence_pin_coherence(manifest: dict, evidence_config: dict | 
             )
 
 
+def _nightly_version_entries(manifest: dict):
+    for name, artifact in (manifest.get("clientArtifacts") or {}).items():
+        if isinstance(artifact, dict) and artifact.get("required", True) is not False:
+            yield f"clientArtifacts.{name}.version", str(artifact.get("version") or "")
+    for name, comp in (manifest.get("components") or {}).items():
+        if isinstance(comp, dict):
+            yield f"components.{name}.version", str(comp.get("version") or "")
+            yield f"components.{name}.artifactVersion", str(comp.get("artifactVersion") or "")
+
+
+def _check_no_nightly_versions(manifest: dict, f: Findings) -> None:
+    for path, value in _nightly_version_entries(manifest):
+        if NIGHTLY_VERSION_RE.search(value):
+            f.error(f"exact-candidate: {path} {value!r} must not be a nightly prerelease")
+
+
 def check_exact_candidate(
     manifest: dict, f: Findings, reachability_client: tr.APIClient | None = None,
     ledger_produced_later: bool = False,
@@ -506,6 +523,7 @@ def check_exact_candidate(
         source_mode = artifact.get("source")
         if source_mode not in {None, "registry"}:
             f.error(f"exact-candidate: {path} cannot use source={source_mode}; checkout/build fallbacks are forbidden")
+    _check_no_nightly_versions(manifest, f)
     for name, source in (manifest.get("evidenceSources") or {}).items():
         if source.get("required", True) and not _full_sha(source.get("producerSha")):
             f.error(f"exact-candidate: evidenceSources.{name} lacks a trusted immutable producer pin")

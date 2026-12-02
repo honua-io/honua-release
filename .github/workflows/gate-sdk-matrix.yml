@@ -1,11 +1,12 @@
-# Phase 1 SDK x Protocol matrix orchestrator.
-# Dispatches each client repo's existing live-server workflow against immutable honua-server
-# digests (frozen manifest pin, optional server trunk image, or both) and rolls up a single
-# scorecard. GA SDKs block the verdict; experimental clients (honua-mobile, honua-field)
-# report as advisory.
+# SDK x Protocol matrix orchestrator.
+# Dispatches each client repo's live-server workflow against immutable honua-server digests
+# (frozen manifest pin, optional server trunk image, or both) using either client trunk refs or
+# manifest-pinned client revisions, rolls up a single scorecard, and optionally emits a
+# candidate-bound receipt bound to platform_lock_digest. GA SDKs block the verdict; preview
+# and experimental clients report as advisory.
 
 name: gate-sdk-matrix
-run-name: "gate-sdk-matrix (${{ inputs.server_targets || 'pinned' }} / ${{ inputs.client_scope || 'all' }})"
+run-name: "gate-sdk-matrix (${{ inputs.server_targets || 'pinned' }} / ${{ inputs.client_ref_mode || 'trunk' }} / ${{ inputs.client_scope || 'all' }})"
 
 on:
   workflow_dispatch:
@@ -16,12 +17,28 @@ on:
         type: choice
         options: [pinned, trunk, both]
         default: pinned
+      client_ref_mode:
+        description: "Client repository ref mode: trunk (moving head) or pinned (manifest SHA tag)"
+        required: false
+        type: choice
+        options: [trunk, pinned]
+        default: trunk
       client_scope:
-        description: "all = GA SDKs + experimental advisory (mobile, field); ga = GA SDKs only"
+        description: "all = GA SDKs + preview/experimental advisory; ga = GA SDKs only"
         required: false
         type: choice
         options: [all, ga]
         default: all
+      platform_lock_digest:
+        description: "Signed candidate platform-lock.json digest for candidate-bound receipt"
+        required: false
+        type: string
+        default: ""
+      candidate_ref:
+        description: "Immutable candidate snapshot"
+        required: false
+        type: string
+        default: ""
       trunk_server_image:
         description: "Immutable ghcr.io/honua-io/honua-server@sha256:... for trunk/both mode"
         required: false
@@ -51,7 +68,10 @@ on:
   workflow_call:
     inputs:
       server_targets: { required: false, type: string, default: pinned }
+      client_ref_mode: { required: false, type: string, default: trunk }
       client_scope: { required: false, type: string, default: all }
+      platform_lock_digest: { required: false, type: string, default: "" }
+      candidate_ref: { required: false, type: string, default: "" }
       trunk_server_image: { required: false, type: string, default: "" }
       trunk_server_sha: { required: false, type: string, default: "" }
       trunk_cut_at: { required: false, type: string, default: "" }
@@ -68,7 +88,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gate-sdk-matrix-${{ inputs.server_targets || 'pinned' }}-${{ inputs.client_scope || 'all' }}
+  group: gate-sdk-matrix-${{ inputs.server_targets || 'pinned' }}-${{ inputs.client_ref_mode || 'trunk' }}-${{ inputs.client_scope || 'all' }}-${{ inputs.candidate_ref || 'manifest' }}
   cancel-in-progress: false
 
 jobs:
@@ -81,6 +101,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the immutable candidate inputs
+        if: ${{ inputs.candidate_ref }}
+        uses: ./.github/actions/candidate-input
+        with:
+          candidate_ref: ${{ inputs.candidate_ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -94,6 +119,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
           TARGET_MODE: ${{ inputs.server_targets || 'pinned' }}
+          CLIENT_REF_MODE: ${{ inputs.client_ref_mode || 'trunk' }}
           CLIENT_SCOPE: ${{ inputs.client_scope || 'all' }}
           TRUNK_IMAGE: ${{ inputs.trunk_server_image || '' }}
           TRUNK_SHA: ${{ inputs.trunk_server_sha || '' }}
@@ -107,6 +133,7 @@ jobs:
             --catalog certification/sdk-matrix/targets.v1.json
             --manifest platform-manifest.yaml
             --target-mode "$TARGET_MODE"
+            --client-ref-mode "$CLIENT_REF_MODE"
             --scope "$CLIENT_SCOPE"
             --trunk-image "$TRUNK_IMAGE"
             --trunk-sha "$TRUNK_SHA"
@@ -145,6 +172,19 @@ jobs:
           fi
           echo "overall_status=$status" >> "$GITHUB_OUTPUT"
           exit "$code"
+
+      - name: Emit candidate-bound SDK matrix receipt
+        if: ${{ success() && inputs.platform_lock_digest != '' && inputs.client_ref_mode == 'pinned' && !inputs.dry_run }}
+        env:
+          PLATFORM_LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/sdk_matrix_receipt.py \
+            --summary artifacts/sdk-matrix/sdk-matrix-summary.json \
+            --manifest platform-manifest.yaml \
+            --lock platform-lock.json \
+            --lock-digest "$PLATFORM_LOCK_DIGEST" \
+            --out artifacts/sdk-matrix/sdk-matrix-receipt.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

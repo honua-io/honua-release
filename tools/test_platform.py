@@ -595,6 +595,19 @@ def test_exact_candidate_rejects_a_bound_image_with_no_platform_stamp():
         in error for error in f.errors), f.errors
 
 
+@pytest.mark.parametrize("nightly_version", ["0.5.3-nightly.20261202", "2.2.0-nightly.1", "1.0.0-NIGHTLY.42"])
+def test_exact_candidate_rejects_nightly_prerelease_versions(nightly_version):
+    manifest, _, _ = _bound_sdk_fixture()
+    manifest["clientArtifacts"]["honua-sdk-js"]["version"] = nightly_version
+    manifest["components"]["honua-sdk-dotnet"]["version"] = nightly_version
+    manifest["components"]["honua-console"]["artifactVersion"] = nightly_version
+    f = vp.Findings()
+    vp.check_exact_candidate(manifest, f)
+    assert any("clientArtifacts.honua-sdk-js.version" in e and "nightly" in e for e in f.errors)
+    assert any("components.honua-sdk-dotnet.version" in e and "nightly" in e for e in f.errors)
+    assert any("components.honua-console.artifactVersion" in e and "nightly" in e for e in f.errors)
+
+
 def test_legacy_evidence_pin_cannot_drift_from_manifest():
     manifest, _ = _real_files()
     # demos is the legacy mirror pair still pinned (the GeoServices compatibility pair was retired 2026-11-02).
@@ -674,8 +687,8 @@ def test_structure_accepts_pending_ecr_mirror_sentinel_and_real_digests():
 def test_coherence_pin_out_of_range_fails():
     manifest, matrix = _real_files()
     manifest = copy.deepcopy(manifest)
-    # Bump python past the geoservices ceiling (<0.4.0) without widening the matrix.
-    manifest["components"]["honua-sdk-python"]["version"] = "0.4.0"
+    # Bump python past the geoservices ceiling (<0.6.0) without widening the matrix.
+    manifest["components"]["honua-sdk-python"]["version"] = "0.6.0"
     f = vp.validate(manifest, matrix, None)
     assert not f.ok and any("does NOT satisfy" in e and "honua-sdk-python" in e for e in f.errors)
 
@@ -759,7 +772,7 @@ def test_drift_widening_is_always_allowed():
     manifest, matrix = _real_files()
     baseline = copy.deepcopy(matrix)
     current = copy.deepcopy(matrix)
-    current["contracts"]["geoservices"]["clients"]["honua-sdk-dotnet"] = ">=1.0.0 <3.0.0"  # widened floor down
+    current["contracts"]["geoservices"]["clients"]["honua-sdk-dotnet"] = ">=1.0.0 <7.0.0"  # widened floor down
     f = vp.validate(manifest, current, baseline_matrix=baseline)
     assert f.ok, f"widening must always pass, got: {f.errors}"
 
