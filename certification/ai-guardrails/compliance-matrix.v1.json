@@ -1,0 +1,462 @@
+{
+  "$schema": "../schemas/ai-compliance-matrix.v1.schema.json",
+  "schema": "honua.ai-compliance-matrix/v1",
+  "matrixVersion": "2026.1.0",
+  "disclaimer": "Control-to-evidence alignment pack backed by candidate-bound CI receipts and pinned source invariants. Not a third-party audited ISO/IEC 42001, SOC 2 Type II, ISO/IEC 27001, or EU AI Act conformity assessment certificate.",
+  "frameworks": [
+    "OWASP-ASI-2026",
+    "OWASP-LLM-2025",
+    "NIST-AI-RMF-1.0",
+    "NIST-AI-600-1",
+    "NIST-CAISI-2026",
+    "MITRE-ATLAS",
+    "ISO-IEC-42001",
+    "EU-AI-ACT"
+  ],
+  "controls": [
+    {
+      "controlId": "HONUA-AI-001",
+      "title": "Zero AI source-data feature editing and default-deny agent mutations",
+      "status": "PROVEN_TODAY",
+      "requiredForProfile": ["rc", "ga"],
+      "mappings": {
+        "OWASP-ASI-2026": ["ASI02", "ASI10"],
+        "OWASP-LLM-2025": ["LLM06"],
+        "NIST-AI-RMF-1.0": ["GOVERN", "MEASURE"],
+        "NIST-CAISI-2026": ["CAISI-TENET-3"],
+        "MITRE-ATLAS": ["AML.T0053", "AML.T0054"],
+        "ISO-IEC-42001": ["Cl.6", "A.5"],
+        "EU-AI-ACT": ["Art.14"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["security-agent-default-deny"],
+        "requiredAssertions": {
+          "live": true,
+          "allMutatingRoutesChecked": true,
+          "proposalOnly": true,
+          "agentIdentityAudited": true
+        },
+        "sourceInvariants": [
+          {
+            "repo": "honua-io/honua-server",
+            "path": "docs/internal/contributor/adr/0028-ai-data-editing-not-allowed.md",
+            "rule": "file_exists"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/Protocols/Mcp/Mcp/McpDataAccessSurface.cs",
+            "rule": "must_not_contain",
+            "pattern": "honua_edit_features"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Core/Core/Features/Guardrails/DefaultGuardrailLadder.cs",
+            "rule": "must_contain",
+            "pattern": "DefaultGuardrailLadder"
+          }
+        ]
+      },
+      "trustCenterClaim": "AI cannot edit authoritative geospatial data (ADR-0028); every candidate is live-tested with an agent key against all mutating routes to prove zero direct mutations.",
+      "publicClaimAllowed": true
+    },
+    {
+      "controlId": "HONUA-AI-002",
+      "title": "Destructive geoprocessing approval lane and non-arbitrary code execution boundary",
+      "status": "PROVEN_TODAY",
+      "requiredForProfile": ["rc", "ga"],
+      "mappings": {
+        "OWASP-ASI-2026": ["ASI02", "ASI05"],
+        "OWASP-LLM-2025": ["LLM06"],
+        "NIST-AI-RMF-1.0": ["GOVERN", "MAP"],
+        "NIST-CAISI-2026": ["CAISI-TENET-3"],
+        "MITRE-ATLAS": ["AML.T0053"],
+        "ISO-IEC-42001": ["A.6"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["security-agent-default-deny"],
+        "requiredAssertions": {
+          "live": true,
+          "proposalOnly": true
+        },
+        "sourceInvariants": [
+          {
+            "repo": "honua-io/honua-server",
+            "path": "docs/internal/contributor/adr/0063-custom-code-execution-is-aws-batch-only.md",
+            "rule": "file_exists"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "docs/internal/contributor/adr/0064-geoprocessing-destructive-plan-approval-lane.md",
+            "rule": "file_exists"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Geoprocessing/Core/Features/Geoprocessing/ProcessDestructiveClassifier.cs",
+            "rule": "must_contain",
+            "pattern": "ProcessDestructiveClassifier"
+          }
+        ]
+      },
+      "trustCenterClaim": "Custom code never executes in-process (ADR-0063) and destructive geoprocessing requires explicit approval (ADR-0064).",
+      "publicClaimAllowed": true
+    },
+    {
+      "controlId": "HONUA-AI-003",
+      "title": "Default-deny AI egress disclosure policy, RLS isolation, and zero default telemetry",
+      "status": "PROVEN_TODAY",
+      "requiredForProfile": ["rc", "ga"],
+      "mappings": {
+        "OWASP-LLM-2025": ["LLM02", "LLM07"],
+        "NIST-AI-RMF-1.0": ["MAP"],
+        "NIST-AI-600-1": ["GENAI-INFOSEC", "GENAI-PRIVACY"],
+        "MITRE-ATLAS": ["AML.T0024", "AML.T0048"],
+        "ISO-IEC-42001": ["A.7", "A.8"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["security-hardened"],
+        "requiredAssertions": {
+          "live": true,
+          "protectionProfile": "Hardened"
+        },
+        "sourceInvariants": [
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Core/Core/Features/Security/AiDisclosurePolicy.cs",
+            "rule": "must_contain",
+            "pattern": "WorkloadDataClassification"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Db/Postgres/Features/Authorization/PostgresRlsPolicyStore.cs",
+            "rule": "must_contain",
+            "pattern": "PostgresRlsPolicyStore"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/Protocols/Mcp/Mcp/MapTools/QueryFeaturesTool.cs",
+            "rule": "must_contain",
+            "pattern": "HiddenSchemaFieldNames"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Server/Features/Infrastructure/Monitoring/SupportTelemetryPushOptions.cs",
+            "rule": "must_contain",
+            "pattern": "public bool Enabled { get; set; }"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Server/Features/Infrastructure/Monitoring/SupportTelemetryPushOptions.cs",
+            "rule": "must_not_contain",
+            "pattern": "Enabled { get; set; } = true"
+          }
+        ]
+      },
+      "trustCenterClaim": "Non-loopback AI egress is denied by default without explicit operator classification approval; PostGIS RLS and hidden-field redaction run outside the model, and outbound support telemetry defaults off.",
+      "publicClaimAllowed": true
+    },
+    {
+      "controlId": "HONUA-AI-004",
+      "title": "Deterministic output validation, signed transcripts, and server-grounded entity resolution",
+      "status": "PROVEN_TODAY",
+      "requiredForProfile": ["rc", "ga"],
+      "mappings": {
+        "OWASP-ASI-2026": ["ASI06", "ASI07"],
+        "OWASP-LLM-2025": ["LLM05", "LLM09"],
+        "NIST-AI-600-1": ["GENAI-CONFABULATION"],
+        "MITRE-ATLAS": ["AML.T0058"],
+        "EU-AI-ACT": ["Art.50"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["security-agent-default-deny"],
+        "requiredAssertions": {
+          "live": true,
+          "agentIdentityAudited": true
+        },
+        "sourceInvariants": [
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/StudioAiProxy/StudioAiStreamGrammarValidator.cs",
+            "rule": "must_contain",
+            "pattern": "StudioAiStreamGrammarValidator"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/StudioAiProxy/StudioAiTranscriptSigner.cs",
+            "rule": "must_contain",
+            "pattern": "PrivateKeyReference"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/Protocols/Mcp/Mcp/Tools/GroundCandidatesTool.cs",
+            "rule": "must_contain",
+            "pattern": "GroundCandidatesTool"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/Grounding/MaterialAmbiguityEvaluator.cs",
+            "rule": "must_contain",
+            "pattern": "MaterialAmbiguityEvaluator"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/Protocols/Mcp/Mcp/Tools/McpToolAnnotationSets.cs",
+            "rule": "must_contain",
+            "pattern": "McpToolAnnotationSets"
+          }
+        ]
+      },
+      "trustCenterClaim": "Streamed AI events pass a deterministic grammar FSM, canonical transcripts are Ed25519-signed, and entity grounding requires explicit disambiguation rather than fabricated IDs.",
+      "publicClaimAllowed": true
+    },
+    {
+      "controlId": "HONUA-AI-005",
+      "title": "Cryptographically verifiable agent identity and tamper-evident HMAC audit ledger",
+      "status": "PROVEN_TODAY",
+      "requiredForProfile": ["rc", "ga"],
+      "mappings": {
+        "OWASP-ASI-2026": ["ASI10"],
+        "NIST-CAISI-2026": ["CAISI-TENET-1", "CAISI-TENET-4"],
+        "ISO-IEC-42001": ["A.6"],
+        "EU-AI-ACT": ["Art.12", "Art.50"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["security-agent-default-deny"],
+        "requiredAssertions": {
+          "live": true,
+          "agentIdentityAudited": true
+        },
+        "sourceInvariants": [
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Core/Core/Features/AuditLog/Abstractions/AuditEntryHasher.cs",
+            "rule": "must_contain",
+            "pattern": "ComputeEntryHash"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/Protocols/Mcp/Mcp/McpAuthorizationHelper.cs",
+            "rule": "must_contain",
+            "pattern": "EnsureBearerDataTenantAsync"
+          }
+        ]
+      },
+      "trustCenterClaim": "Every agent proposal and refusal is attributed to a distinct agent identity and written into a keyed HMAC-SHA256 hash-chained audit ledger.",
+      "publicClaimAllowed": true
+    },
+    {
+      "controlId": "HONUA-AI-006",
+      "title": "Immutable signed software supply chain, SBOM, and vulnerability scanning",
+      "status": "PROVEN_TODAY",
+      "requiredForProfile": ["rc", "ga"],
+      "mappings": {
+        "OWASP-ASI-2026": ["ASI04"],
+        "OWASP-LLM-2025": ["LLM03"],
+        "NIST-AI-600-1": ["GENAI-VALUE-CHAIN"],
+        "MITRE-ATLAS": ["AML.T0010", "AML.T0047"],
+        "ISO-IEC-42001": ["A.8"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["supply-sbom", "supply-scan"],
+        "requiredAssertions": {
+          "producerPassed": true
+        },
+        "sourceInvariants": [
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Server/Features/ControlPlane/OperationProposalEvidenceValidator.cs",
+            "rule": "must_contain",
+            "pattern": "OperationProposalEvidenceValidator"
+          }
+        ]
+      },
+      "trustCenterClaim": "Releases ship candidate-bound CycloneDX SBOMs, vulnerability scans with zero unexcluded high/critical CVEs, and Sigstore keyless-signed release locks.",
+      "publicClaimAllowed": true
+    },
+    {
+      "controlId": "HONUA-AI-014",
+      "title": "Independent dual-model white-hat review and zero open high/critical security findings",
+      "status": "PROVEN_TODAY",
+      "requiredForProfile": ["rc", "ga"],
+      "mappings": {
+        "NIST-AI-RMF-1.0": ["MEASURE"],
+        "ISO-IEC-42001": ["Cl.6", "A.5"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["security-whitehat", "security-open-high"],
+        "requiredAssertions": {},
+        "sourceInvariants": []
+      },
+      "trustCenterClaim": "Every candidate undergoes two independent source and live adversarial reviews and requires zero open high or critical security findings.",
+      "publicClaimAllowed": true
+    },
+    {
+      "controlId": "HONUA-AI-007",
+      "title": "Global ops kill-switch, NotifyOnly default, and bounded request/compute ceilings",
+      "status": "PROVEN_TODAY",
+      "requiredForProfile": ["rc", "ga"],
+      "mappings": {
+        "OWASP-ASI-2026": ["ASI08"],
+        "OWASP-LLM-2025": ["LLM10"],
+        "NIST-AI-RMF-1.0": ["MANAGE"],
+        "MITRE-ATLAS": ["AML.T0029", "AML.T0034"],
+        "EU-AI-ACT": ["Art.14"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["operates-11", "aot-memory-soak"],
+        "requiredAssertions": {
+          "live": true
+        },
+        "sourceInvariants": [
+          {
+            "repo": "honua-io/honua-server",
+            "path": "docs/internal/contributor/adr/0062-graduated-ops-autonomy-policy.md",
+            "rule": "file_exists"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/StudioAiProxy/StudioAiProxyConfiguration.cs",
+            "rule": "must_contain",
+            "pattern": "MaxResponseEventCount"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Core/Core/Queries/Filters/FilterParserGuard.cs",
+            "rule": "must_contain",
+            "pattern": "MaxExpressionNodes"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Geoprocessing/Core/Features/Geoprocessing/GeoprocessingExecutorOptions.cs",
+            "rule": "must_contain",
+            "pattern": "MaxLayerVertices"
+          }
+        ]
+      },
+      "trustCenterClaim": "Operations automation defaults to NotifyOnly with a live-proved kill-switch (operates-11), and prompt, filter AST, and geoprocessing compute ceilings are enforced deterministically.",
+      "publicClaimAllowed": true
+    },
+    {
+      "controlId": "HONUA-AI-008",
+      "title": "Universal four-eyes human approval and browser-only review capability",
+      "status": "P0_PRE_GA",
+      "requiredForProfile": ["ga"],
+      "trackingIssue": "honua-io/honua-server#9884",
+      "mappings": {
+        "OWASP-ASI-2026": ["ASI03", "ASI09"],
+        "NIST-CAISI-2026": ["CAISI-TENET-2", "CAISI-TENET-3"],
+        "ISO-IEC-42001": ["A.7", "A.9"],
+        "EU-AI-ACT": ["Art.14"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["security-agent-default-deny"],
+        "sourceInvariants": [
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Server/Features/ControlPlane/OperationHumanApprovalAuthority.cs",
+            "rule": "must_contain",
+            "pattern": "RefuseNonHumanTransport"
+          }
+        ]
+      },
+      "trustCenterClaim": "Four-eyes human approval (AllowSelfApproval=false) and browser-only review capabilities are enforced by default across all gated operations.",
+      "publicClaimAllowed": false
+    },
+    {
+      "controlId": "HONUA-AI-009",
+      "title": "Indirect prompt injection untrusted-data framing and live injection gate",
+      "status": "P0_PRE_GA",
+      "requiredForProfile": ["ga"],
+      "trackingIssue": "honua-io/honua-studio#347",
+      "mappings": {
+        "OWASP-ASI-2026": ["ASI01"],
+        "OWASP-LLM-2025": ["LLM01"],
+        "MITRE-ATLAS": ["AML.T0051.000", "AML.T0051.001"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["ai-injection"],
+        "requiredAssertions": {
+          "live": true
+        },
+        "sourceInvariants": []
+      },
+      "trustCenterClaim": "Catalog and layer metadata are isolated in JSON untrusted-data framing and tested against live prompt-injection channels before GA.",
+      "publicClaimAllowed": false
+    },
+    {
+      "controlId": "HONUA-AI-010",
+      "title": "Runtime MCP and protocol kill-switch with authenticated MCP discovery default",
+      "status": "P0_PRE_GA",
+      "requiredForProfile": ["ga"],
+      "trackingIssue": "honua-io/honua-server#9939",
+      "mappings": {
+        "OWASP-ASI-2026": ["ASI03", "ASI10"],
+        "NIST-CAISI-2026": ["CAISI-TENET-2"],
+        "EU-AI-ACT": ["Art.14"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": ["security-hardened"],
+        "sourceInvariants": [
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Server/Features/Infrastructure/Hosting/ProtocolProfile.cs",
+            "rule": "file_exists"
+          }
+        ]
+      },
+      "trustCenterClaim": "Operators can disable individual protocols or MCP at runtime without rebuilding, and hardened deployments require authentication for MCP discovery.",
+      "publicClaimAllowed": false
+    },
+    {
+      "controlId": "HONUA-AI-011",
+      "title": "Per-session cumulative MCP egress and compute quotas with tools/list pinning",
+      "status": "P1_POST_GA",
+      "requiredForProfile": [],
+      "mappings": {
+        "OWASP-ASI-2026": ["ASI02", "ASI04", "ASI08"],
+        "OWASP-LLM-2025": ["LLM02", "LLM10"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": [],
+        "sourceInvariants": [],
+        "rationale": "Post-GA defense-in-depth hardening for cumulative per-session MCP quotas, turn/loop breakers, and SHA-256 tools/list manifest pinning."
+      },
+      "trustCenterClaim": "Post-GA roadmap item for cumulative per-agent session quotas and deterministic MCP tool manifest pinning.",
+      "publicClaimAllowed": false
+    },
+    {
+      "controlId": "HONUA-AI-012",
+      "title": "Customer AWS account hardening, external IdP MFA, model vendor ZDR, and domain review",
+      "status": "CUSTOMER_RESPONSIBILITY",
+      "requiredForProfile": [],
+      "mappings": {
+        "OWASP-LLM-2025": ["LLM03", "LLM09"],
+        "NIST-AI-RMF-1.0": ["GOVERN", "MANAGE"],
+        "ISO-IEC-42001": ["Cl.6", "A.9"],
+        "EU-AI-ACT": ["Art.12", "Art.14", "Art.50"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": [],
+        "sourceInvariants": [],
+        "rationale": "Enforced in the customer AWS account via CloudFormation parameters, external OIDC IdP with phishing-resistant MFA, model provider ZDR agreement, KMS/CloudTrail retention, and human domain review."
+      },
+      "trustCenterClaim": "Shared responsibility documented in the release compliance checklist for customer AWS account, IdP, model vendor ZDR, and end-user notices.",
+      "publicClaimAllowed": false
+    },
+    {
+      "controlId": "HONUA-AI-013",
+      "title": "Foundation model training, fine-tuning, and shared vector/embedding stores",
+      "status": "N/A",
+      "requiredForProfile": [],
+      "mappings": {
+        "OWASP-LLM-2025": ["LLM04", "LLM08"]
+      },
+      "evidenceRequirements": {
+        "promiseRows": [],
+        "sourceInvariants": [],
+        "rationale": "Honua does not train, fine-tune, or host foundation models and ships no shared vector database or embedding RAG index; retrieval uses deterministic PostGIS SQL with database-enforced RLS."
+      },
+      "trustCenterClaim": "Not applicable by architecture: Honua does not train models or operate a shared vector/embedding store.",
+      "publicClaimAllowed": false
+    }
+  ]
+}
