@@ -78,6 +78,8 @@ def validate_matrix(matrix: dict[str, Any], schema: dict[str, Any]) -> None:
         seen_controls.add(cid)
         if control["publicClaimAllowed"] and control["status"] != "PROVEN_TODAY":
             raise ValueError(f"control {cid} cannot set publicClaimAllowed=true with status {control['status']}")
+        if control["status"] == "PROVEN_TODAY" and not control["evidenceRequirements"]["promiseRows"]:
+            raise ValueError(f"control {cid} with status PROVEN_TODAY requires at least one promiseRow")
         for fw, ids in control["mappings"].items():
             covered[fw].update(ids)
     for fw, required in MANDATORY_FRAMEWORK_IDS.items():

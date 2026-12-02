@@ -202,7 +202,29 @@
           "publicClaimAllowed": {
             "type": "boolean"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "PROVEN_TODAY"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "evidenceRequirements": {
+                  "properties": {
+                    "promiseRows": {
+                      "minItems": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     }
   },

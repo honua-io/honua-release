@@ -141,7 +141,13 @@
             "repo": "honua-io/honua-server",
             "path": "src/Honua.Server/Features/Infrastructure/Monitoring/SupportTelemetryPushOptions.cs",
             "rule": "must_contain",
-            "pattern": "SupportTelemetryPushOptions"
+            "pattern": "public bool Enabled { get; set; }"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Server/Features/Infrastructure/Monitoring/SupportTelemetryPushOptions.cs",
+            "rule": "must_not_contain",
+            "pattern": "Enabled { get; set; } = true"
           }
         ]
       },

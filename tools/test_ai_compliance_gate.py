@@ -44,78 +44,71 @@ def _passing_source_map(matrix: dict) -> dict[tuple[str, str], str]:
     return files
 
 
+def _whitehat_fields() -> dict:
+    report_sha = hashlib.sha256(b"whitehat ok\n").hexdigest()
+    return {
+        "stackName": "honua-gate-whitehat",
+        "stackId": "honua-gate-whitehat-stack-id",
+        "openNewHighFindings": 0,
+        "openNewCriticalFindings": 0,
+        "reviews": [
+            {"reviewer": "rev-a", "model": "claude-fable-5-2", "source": True, "live": True,
+             "status": "PASS", "report": "a.md", "reportSha256": report_sha},
+            {"reviewer": "rev-b", "model": "gpt-6-astra", "source": True, "live": True,
+             "status": "PASS", "report": "b.md", "reportSha256": report_sha},
+        ],
+        "_archivedReports": ["a.md", "b.md"],
+    }
+
+
+def _soak_fields() -> dict:
+    return {
+        "durationSeconds": 600,
+        "swapDisabled": True,
+        "oomKillCount": 0,
+        "http5xxCount": 0,
+        "totalRequests": 2000,
+        "workloadsCovered": [
+            "featureserver-pbf", "featureserver-json", "ogc-items", "mvt-tiles", "skia-export",
+        ],
+        "memoryLimitBytes": 536_870_912,
+        "warmupRssBytes": 100_000_000,
+        "peakRssBytes": 120_000_000,
+        "finalRssBytes": 110_000_000,
+        "p50LatencyMs": 5.0,
+        "p95LatencyMs": 15.0,
+        "p99LatencyMs": 30.0,
+    }
+
+
+def _passing_row_record(row_id: str, row: dict, observed_at: str) -> list[dict]:
+    base = {
+        "schema": "honua.release-promise-receipt/v1",
+        "row": row_id,
+        "status": "PASS",
+        "serverSha": SHA,
+        "imageDigest": DIGEST,
+        "platformLockDigest": LOCK,
+        "observedAt": observed_at,
+        "assertions": dict(row["assertions"]),
+    }
+    if row.get("source") == "manifest-input":
+        return [{"source": "manifest-input", "actor": "mikemcdougall", "reports": [{**base, "openHighFindings": 0}]}]
+    doc = {**base, "sourceObservedAt": observed_at, "stackName": "honua-gate-test", "imageSizeBytes": 210_000_000}
+    if row_id == "security-whitehat":
+        doc.update(_whitehat_fields())
+    if row_id == "aot-memory-soak":
+        doc.update(_soak_fields())
+    return [{
+        "id": 9001, "status": "completed", "conclusion": "success",
+        "head_branch": "trunk", "event": "workflow_dispatch",
+        "path": f".github/workflows/{row['workflow']}",
+        "run_started_at": observed_at, "updated_at": observed_at, "reports": [doc],
+    }]
+
+
 def _passing_records(contract_by_id: dict[str, dict], observed_at: str = "2026-12-01T12:00:00Z") -> dict[str, list[dict]]:
-    records: dict[str, list[dict]] = {}
-    for row_id, row in contract_by_id.items():
-        if row.get("source") == "manifest-input":
-            doc = {
-                "schema": "honua.release-promise-receipt/v1",
-                "row": row_id,
-                "status": "PASS",
-                "serverSha": SHA,
-                "imageDigest": DIGEST,
-                "platformLockDigest": LOCK,
-                "observedAt": observed_at,
-                "openHighFindings": 0,
-                "assertions": dict(row["assertions"]),
-            }
-            records[row_id] = [{"source": "manifest-input", "actor": "mikemcdougall", "reports": [doc]}]
-            continue
-        doc = {
-            "schema": "honua.release-promise-receipt/v1",
-            "row": row_id,
-            "status": "PASS",
-            "serverSha": SHA,
-            "imageDigest": DIGEST,
-            "platformLockDigest": LOCK,
-            "observedAt": observed_at,
-            "sourceObservedAt": observed_at,
-            "stackName": "honua-gate-test",
-            "imageSizeBytes": 210_000_000,
-            "assertions": dict(row["assertions"]),
-        }
-        if row_id == "security-whitehat":
-            report_body = b"whitehat ok\n"
-            report_sha = hashlib.sha256(report_body).hexdigest()
-            doc["stackName"] = "honua-gate-whitehat"
-            doc["stackId"] = "honua-gate-whitehat-stack-id"
-            doc["openNewHighFindings"] = 0
-            doc["openNewCriticalFindings"] = 0
-            doc["reviews"] = [
-                {"reviewer": "rev-a", "model": "claude-fable-5-2", "source": True, "live": True,
-                 "status": "PASS", "report": "a.md", "reportSha256": report_sha},
-                {"reviewer": "rev-b", "model": "gpt-6-astra", "source": True, "live": True,
-                 "status": "PASS", "report": "b.md", "reportSha256": report_sha},
-            ]
-            doc["_archivedReports"] = ["a.md", "b.md"]
-        if row_id == "aot-memory-soak":
-            doc["durationSeconds"] = 600
-            doc["swapDisabled"] = True
-            doc["oomKillCount"] = 0
-            doc["http5xxCount"] = 0
-            doc["totalRequests"] = 2000
-            doc["workloadsCovered"] = [
-                "featureserver-pbf", "featureserver-json", "ogc-items", "mvt-tiles", "skia-export",
-            ]
-            doc["memoryLimitBytes"] = 536_870_912
-            doc["warmupRssBytes"] = 100_000_000
-            doc["peakRssBytes"] = 120_000_000
-            doc["finalRssBytes"] = 110_000_000
-            doc["p50LatencyMs"] = 5.0
-            doc["p95LatencyMs"] = 15.0
-            doc["p99LatencyMs"] = 30.0
-        records[row_id] = [{
-            "id": 9001,
-            "status": "completed",
-            "conclusion": "success",
-            "head_branch": "trunk",
-            "event": "workflow_dispatch",
-            "path": f".github/workflows/{row['workflow']}",
-            "run_started_at": observed_at,
-            "updated_at": observed_at,
-            "reports": [doc],
-        }]
-    return records
+    return {row_id: _passing_row_record(row_id, row, observed_at) for row_id, row in contract_by_id.items()}
 
 
 def test_committed_matrix_passes_schema_and_full_framework_coverage():
@@ -149,6 +142,14 @@ def test_matrix_rejects_public_claim_on_non_proven_control():
     p0 = next(c for c in matrix["controls"] if c["status"] == "P0_PRE_GA")
     p0["publicClaimAllowed"] = True
     with pytest.raises(ValueError, match="cannot set publicClaimAllowed=true"):
+        gate.validate_matrix(matrix, _load_schema())
+
+
+def test_matrix_rejects_proven_control_without_promise_rows():
+    matrix = _load_matrix()
+    proven = next(c for c in matrix["controls"] if c["status"] == "PROVEN_TODAY")
+    proven["evidenceRequirements"]["promiseRows"] = []
+    with pytest.raises((jsonschema.ValidationError, ValueError)):
         gate.validate_matrix(matrix, _load_schema())
 
 
