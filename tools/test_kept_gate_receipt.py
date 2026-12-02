@@ -68,7 +68,7 @@ def test_upgrade_workflow_does_not_certify_compose_report_as_launch_stack():
     step = next(s for j in workflow['jobs'].values() for s in j.get('steps', [])
                 if s.get('uses') == './.github/actions/kept-gate-receipt')
     assert "inputs.launch_stack_proof != ''" in step['if']
-    assert step['with']['proof'] == '${{ inputs.launch_stack_proof }}'
+    assert step['with']['proof'] == '${{ steps.cfn_proof.outputs.proof || inputs.launch_stack_proof }}'
     assert 'gate-report.json' not in step['with']['proof']
 
 
