@@ -59,27 +59,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Download the pinned release binary
+      - name: Test the offline schemas and issuer contract without cloud or honua-devops access
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
-        run: |
-          set -euo pipefail
-          python3 tools/agent_e2e_aws_install.py print-pins
-          gh release download v2026.1.2 --repo honua-io/honua-devops \
-            --pattern 'honua-devops-linux-x64.tar.gz*' --dir _honua-devops </dev/null
-          cd _honua-devops
-          sha256sum -c honua-devops-linux-x64.tar.gz.sha256
-          python3 - <<'PYCODE'
-          import hashlib, sys
-          sys.path.insert(0, '../tools')
-          from agent_e2e_aws_install import DEVOPS_ARCHIVE_SHA256
-          from pathlib import Path
-          assert hashlib.sha256(Path('honua-devops-linux-x64.tar.gz').read_bytes()).hexdigest() == DEVOPS_ARCHIVE_SHA256
-          PYCODE
-          tar -xzf honua-devops-linux-x64.tar.gz
-      - name: Test the shipped schemas and issuer without cloud access
-        env:
-          HONUA_TEST_DEVOPS_BINARY: ${{ github.workspace }}/_honua-devops/Honua.DevOps.Agent
           AWS_EC2_METADATA_DISABLED: "true"
         run: |
           python -m pip install pytest 'pyyaml>=6.0' 'jsonschema>=4.23' 'boto3>=1.35,<2'

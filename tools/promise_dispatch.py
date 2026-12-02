@@ -60,6 +60,7 @@ EXCLUDED = {
     'gate-rc2-client-proxy.yml': 'real GIS client and HTTPS reverse-proxy smoke matrix',
     'gate-rc2-tenant-security.yml': 'single-tenant parity and multi-tenant isolation matrix',
     'gate-rc2-aot-soak.yml': '10-minute memory-capped Native AOT mixed-load soak',
+    'gate-security-regression.yml': 'ARM64 container HTTP security regression suite (scheduled and workflow_dispatch)',
 }
 IN_FLIGHT = {'queued', 'in_progress', 'waiting', 'requested', 'pending'}
 # Their release-train calls share the producers' concurrency groups but run under the caller.

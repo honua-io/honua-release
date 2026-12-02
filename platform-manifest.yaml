@@ -522,7 +522,7 @@ components:
     # (honua-release#79 / missing IAM OIDC-provider actions on the CI role). x86_64 is therefore
     # retained as the SAFE default — it is the architecture that was proven healthy — and the ARM64
     # question stays open in honua-release#98 rather than being silently resolved either way.
-    awsEcsArchitecture: "x86_64"
+    awsEcsArchitecture: "arm64"
     # Preview, qualification pending: Lambda x86_64 (aws-serverless).
     # Founder decision 2026-10-25 (2026.1 wedge-critical re-tier) supersedes 2026-09-06 ruling A
     # (https://github.com/honua-io/honua-release/issues/282): AWS ECS stays GA; Lambda and EKS ship
@@ -581,8 +581,7 @@ components:
     # 2026-11-17 RC2 RE-PIN: awsLambdaDigest is the single linux/amd64 child sha256:8f25cb6b... of the tag index
     # nightly-lambda-aot-532565b-amd64 (sha256:f9833d69...); its config labels revision=532565bc....
     # Preview Lambda pins omitted under founder ruling lambda-preview-out-of-lock-2026-10-27
-    # (mint_nightly_lock.lambda_pins_exempt).
-    awsLambdaArchitecture: "x86_64"
+    # (mint_nightly_lock.lambda_pins_exempt). Lambda is retired for 2026.1.
     # release#282 item 4: all contract versions remain UNVERIFIED until re-read from the booted candidate.
     contractVersions:
       # !! CARRIED FORWARD AT THE 2026-08-27 REFRESH — NOT RE-READ AGAINST THE ac30266f IMAGE. !!
@@ -1771,15 +1770,11 @@ experimental:
     contractVersions: {}
     schemaVersions: {}
 
-  honua-collect:
-    repository: "https://github.com/honua-io/honua-collect"
+  honua-field:
+    repository: "https://github.com/honua-io/honua-field"
     sourcePinnedOnly: true
     status: experimental               # ADR-0059 experimental+disabled (Forms + field collection)
     version: "pre-release"             # no releases/tags (.NET); pinned by sha
-    # CORRECTION: the previous annotation said "branch: main (note: not trunk)". honua-collect's
-    # default branch IS trunk (`gh api repos/honua-io/honua-collect --jq .default_branch` -> trunk);
-    # `main` does not exist. Every honua-io repo defaults to trunk, and all 11 components in this
-    # file were re-verified against `refs/heads/trunk` at re-pin time.
     sha: "7eb948b5e80680e3a4f33c69c671804eebc370fb"   # branch: trunk HEAD at re-pin time
     # This source-only preview versions no shipped contract or schema.
     # Its sourcePinnedOnly declaration therefore uses empty sets.

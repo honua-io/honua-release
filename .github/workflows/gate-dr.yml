@@ -28,13 +28,23 @@ on:
         required: false
         type: string
         default: ""
+      cfn_dr_run_id:
+        description: "Trunk produce-cfn-upgrade-dr-proof run to verify for ARM64 RDS snapshot restore admission"
+        required: false
+        type: string
+        default: ""
   workflow_call:
     inputs:
       platform_lock_digest: { description: "Signed candidate manifest digest for promise receipts", required: false, type: string, default: "" }
       candidate_ref: { required: false, type: string, default: "" }
       receipt_url:
-        required: true
+        required: false
         type: string
+        default: ""
+      cfn_dr_run_id:
+        required: false
+        type: string
+        default: ""
       candidate_bundle:
         description: Use the release train's frozen candidate-manifest artifact
         default: false
@@ -94,7 +104,7 @@ jobs:
         run: python -m pytest tools/test_validate_dr_receipt.py -q
 
   receipt:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && inputs.cfn_dr_run_id == ''
     needs: contract
     runs-on: windows-latest
     steps:
@@ -255,3 +265,63 @@ jobs:
           manifest: ${{ inputs.candidate_bundle && 'candidate-input/platform-manifest.yaml' || 'platform-manifest.yaml' }}
           lock: ${{ inputs.candidate_bundle && 'candidate-input/platform-lock.json' || 'platform-lock.json' }}
           proof: ${{ runner.temp }}/dr-receipt.json
+
+  cfn-receipt:
+    if: github.event_name != 'pull_request' && inputs.cfn_dr_run_id != ''
+    needs: contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "pyyaml>=6.0"
+      - name: Fetch authenticated ARM64 CFN RDS restore proof from trunk producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.cfn_dr_run_id }}
+        run: |
+          set -euo pipefail
+          python3 tools/fetch_live_gate_artifact.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-id "$SOURCE_RUN_ID" \
+            --workflow produce-cfn-upgrade-dr-proof.yml \
+            --artifact cfn-upgrade-dr-proof \
+            --out evidence
+      - name: Verify ARM64 RDS snapshot restore proof and emit release-promise receipts
+        env:
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+        run: |
+          set -euo pipefail
+          eval "$(python3 - <<'PY'
+          import json, shlex, yaml
+          srv = yaml.safe_load(open('platform-manifest.yaml', encoding='utf-8'))['components']['honua-server']
+          proof = json.load(open('evidence/cfn-upgrade-dr-proof.json', encoding='utf-8'))
+          prior = str((proof.get('cfnUpgrade') or {}).get('nMinusOneDigest') or '')
+          vals = {
+              'SERVER_SHA': srv['sha'],
+              'SERVER_DIGEST': srv['digest'],
+              'ARM64_DIGEST': (srv.get('platformDigests') or {})['arm64'],
+              'PRIOR_DIGEST': prior,
+          }
+          print('\n'.join(f'{k}={shlex.quote(str(v))}' for k, v in vals.items()))
+          PY
+          )"
+          python3 tools/run_cfn_upgrade_dr_drill.py verify \
+            --server-sha "$SERVER_SHA" \
+            --server-digest "$SERVER_DIGEST" \
+            --arm64-digest "$ARM64_DIGEST" \
+            --prior-server-digest "$PRIOR_DIGEST" \
+            --platform-lock-digest "$LOCK_DIGEST" \
+            --proof evidence/cfn-upgrade-dr-proof.json \
+            --receipts-out all-receipts
+          mkdir -p receipts
+          cp all-receipts/operates-restore.json all-receipts/recovery-operates-restore.json all-receipts/release-notes.md receipts/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-promise-receipts
+          path: receipts/
+          if-no-files-found: error
+          retention-days: 14

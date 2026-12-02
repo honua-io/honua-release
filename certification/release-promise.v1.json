@@ -352,6 +352,22 @@
       "criterion": "Every mutating route gives an Agent a proposal, without direct changes, and records agent identity in the audit."
     },
     {
+      "id": "security-regression",
+      "repo": "honua-io/honua-release",
+      "workflow": "gate-security-regression.yml",
+      "required": [
+        "rc",
+        "ga"
+      ],
+      "artifact": "release-promise-receipts",
+      "receipt": "security-regression.json",
+      "assertions": {
+        "live": true,
+        "architecture": "arm64"
+      },
+      "criterion": "Candidate-bound HTTP defensive-controls regression passes on linux/arm64 with outbound URL blocking, parser bounds, auth/CSRF boundaries, resource limits, and zero restarts."
+    },
+    {
       "id": "operates-8-upgrade",
       "repo": "honua-io/honua-release",
       "workflow": "gate-upgrade.yml",

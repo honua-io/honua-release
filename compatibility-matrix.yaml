@@ -100,17 +100,17 @@ deploy:
           evidenceGate: "https://github.com/honua-io/honua-release/issues/282"
           reason: "2026-10-25 founder decision (2026.1 wedge-critical re-tier) supersedes 2026-09-06 ruling A: Lambda is Preview in 2026.1, informational and not GA qualified; AWS ECS stays GA. Security, isolation and integrity floors remain required; pending evidence is not a pass."
           operatingEnvelope: docs/2026.1-operating-envelope.md
-    # Sole rc.2 production target: honua-iac ECS stack, Fargate + RDS PostGIS +
-    # ElastiCache + Console in S3/CloudFront. Both Redis journey modes are required;
-    # this scope declaration does not substitute for exact-candidate live evidence.
+    # Sole 2026.1 production target: AWS Launch Stack CloudFormation template,
+    # ECS Fargate ARM64 (Graviton) + RDS PostGIS (Redis off) + Console SPA in S3/CloudFront.
+    # This scope declaration does not substitute for exact-candidate live evidence.
     awsFargate:
       target: aws-ecs
       architectures:
-        amd64:
-          status: certified
         arm64:
+          status: certified
+        amd64:
           status: excluded
-          reason: "Published child exists, but native Fargate readiness is not certified for 2026.1 (honua-release#98)."
+          reason: "2026.1 production CloudFormation target is consolidated onto AWS Graviton ARM64 (linux/arm64)."
   honua-iac:
     # TODO: encode against a released server version once honua-server cuts a tag; today server is
     # pinned by sha and immutable GHCR digest, so the deploy range is sha-pinned, not semver-ranged.

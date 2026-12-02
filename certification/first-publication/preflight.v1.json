@@ -1114,7 +1114,7 @@
     }
   ],
   "deferred_experimental_components": {
-    "honua-collect": "platform-manifest.yaml lists honua-collect under experimental: with status experimental (ADR-0059 experimental+disabled). It is excluded from the certified set, so its public publication is deferred and is not a first-publication blocker.",
+    "honua-field": "platform-manifest.yaml lists honua-field under experimental: with status experimental (ADR-0059 experimental+disabled). It is excluded from the certified set, so its public publication is deferred and is not a first-publication blocker.",
     "honua-mobile": "platform-manifest.yaml lists honua-mobile under experimental: with status experimental (ADR-0059 experimental+disabled). It is excluded from the certified set, so its public publication is deferred and is not a first-publication blocker."
   },
   "issue": "honua-io/honua-release#57",

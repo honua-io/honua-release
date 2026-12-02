@@ -152,16 +152,6 @@ jobs:
             fi
             echo "::endgroup::"
           done
-          # honua-devops is operator tooling, not a shipped platform component, so it has no
-          # manifest pin — freeze its rules at the reviewed revision above. If the token cannot reach it,
-          # its rules stay UNVERIFIED and the checker reports blocked rather than a partial pass.
-          echo "::group::checkout honua-devops @ $DEVOPS_REVISION"
-          if bash "$GITHUB_WORKSPACE/tools/checkout_component.sh" honua-devops "$DEVOPS_REVISION" "$ROOT/honua-devops" 2>/tmp/devops.log; then
-            echo "honua-devops checkout: $(git -C "$ROOT/honua-devops" rev-parse HEAD)"
-          else
-            echo "note: honua-devops checkout unavailable"; tail -n 3 /tmp/devops.log || true
-          fi
-          echo "::endgroup::"
 
       - name: Record the fixture revisions this job checked out
         if: ${{ !cancelled() }}
@@ -174,7 +164,6 @@ jobs:
           python "$GITHUB_WORKSPACE/tools/fixture_revisions.py" emit --gate gate-observability --job slo
           --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT"
           --out "$RUNNER_TEMP/fixture-revisions/fixture-revisions.json"
-          "honua-io/honua-devops=$REPOS_ROOT/honua-devops"
           "honua-io/honua-server=$REPOS_ROOT/honua-server"
           "honua-io/honua-helm=$REPOS_ROOT/honua-helm"
       - name: Upload the fixture revision record

@@ -275,10 +275,10 @@ def check_structure(manifest: dict, matrix: dict, f: Findings) -> None:
             f"got {ecs_architecture!r}"
         )
     lambda_architecture = str(server.get("awsLambdaArchitecture", "")).strip()
-    if lambda_architecture != LAMBDA_GA_ARCHITECTURE:
+    if lambda_architecture and lambda_architecture != LAMBDA_GA_ARCHITECTURE:
         f.error(
-            "manifest: honua-server.awsLambdaArchitecture must be x86_64 for the 2026.1 Lambda GA "
-            f"target (release#282); got {lambda_architecture!r}"
+            "manifest: honua-server.awsLambdaArchitecture must be x86_64 when declared, "
+            f"got {lambda_architecture!r}"
         )
 
     # awsLambdaEcrDigest is the digest ECR assigns AFTER the OCI->schema-2 conversion, so it can only

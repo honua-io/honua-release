@@ -71,7 +71,7 @@ def test_committed_narrative_matches_the_rc2_platform():
     assert "Helm on EKS" not in narrative
     assert "Image export needs Redis" not in narrative
     assert "No deployment needs Redis." in narrative
-    assert "**Qualified for rc.2:** AWS ECS on Fargate" in narrative
+    assert "**Qualified for 2026.1:** AWS ECS on Fargate ARM64" in narrative
     assert "Set this only on a single server instance" not in narrative
     assert "enable it only on a single server instance" in narrative
     assert "PostGIS as its only database store" in narrative

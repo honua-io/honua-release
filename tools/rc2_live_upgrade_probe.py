@@ -97,7 +97,7 @@ def _validate_prior_digest(config: UpgradeProbeConfig) -> str:
     prior = config.prior_rc_digest
     if not rigor.DIGEST_RE.fullmatch(prior):
         raise ValueError(f"invalid prior_rc_image_digest: {prior!r}")
-    if prior in (config.candidate.server_digest, config.candidate.amd64_digest):
+    if prior in (config.candidate.server_digest, config.candidate.arm64_digest):
         raise ValueError("prior_rc_image_digest must differ from candidate digest")
     return f"{common.HONUA_IMAGE_REPO}@{prior}"
 

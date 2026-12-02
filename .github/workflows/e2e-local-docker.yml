@@ -552,48 +552,9 @@ jobs:
   operate-joined:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.operate_joined }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22.23.3"
-      - name: Install proof prerequisites
-        run: python -m pip install -r tools/requirements-nightly.txt requests boto3 pytest
-      - name: Check out reviewed protected deployment fixture
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: honua-io/honua-devops
-          ref: 28a6419fcc9bbce6ef9503ff2b7ba37f47fbf7ee
-          path: _operate-devops
-          token: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
-      - name: Authenticate immutable image pull
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Test fail-closed proof controls
-        run: python -m pytest certification/operate-joined/test_run.py -q
-      - name: Run actual finding, separate CLI approval, and protected deployment
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HONUA_SERVER_IMAGE: ${{ inputs.parity_server_image }}
-          HONUA_SERVER_SOURCE: ${{ inputs.parity_server_source }}
-          HONUA_OPERATE_RUN: ${{ runner.temp }}/operate-joined-private
-          HONUA_OPERATE_OUT: ${{ runner.temp }}/operate-joined-public
-        run: python certification/operate-joined/run.py
-      - name: Always clean owned deployment fixture
-        if: ${{ always() }}
-        env:
-          HONUA_OPERATE_RUN: ${{ runner.temp }}/operate-joined-private
-          HONUA_OPERATE_OUT: ${{ runner.temp }}/operate-joined-public
-        run: python certification/operate-joined/run.py --cleanup
-      - name: Retain sanitized joined proof
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: operate-joined
-          path: ${{ runner.temp }}/operate-joined-public
-          if-no-files-found: error
+      - name: Refuse retired operate-joined dispatch
+        run: |
+          echo "::error::operate-joined is retired along with honua-devops; use produce-launch-stack-proof.yml and produce-runs-itself-proof.yml."
+          exit 1

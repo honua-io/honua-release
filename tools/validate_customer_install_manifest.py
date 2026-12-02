@@ -60,7 +60,7 @@ PLATFORM_MANIFEST_PATH = REPO_ROOT / "platform-manifest.yaml"
 LEDGER_PATH = REPO_ROOT / "compatibility-ledger.v1.yaml"
 REHEARSAL_BINDING_PATH = REPO_ROOT / "certification/customer-install/rehearsal-binding.v1.json"
 REHEARSAL_SOURCE_REVISION = "457dd382546c894cfa443dafed020ae98c3f768d"
-REHEARSAL_BINDING_SHA256 = "f90c6636b502e2501d06ddd0d3a8e12951d417a57d9d3d1f9ced52e7fd718ea1"
+REHEARSAL_BINDING_SHA256 = "6e06f235f1a3bde0306ec7871e92275a6fb25cd0708eef0bef0aa9f40444f290"
 
 SERVER_COMPONENT = "honua-server"
 # Identity fields copied from clientArtifacts. A copied field must equal its pin exactly.

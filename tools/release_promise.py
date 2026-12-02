@@ -25,6 +25,7 @@ REQUIRED_IDS = frozenset({*(f'operates-{i}' for i in (1, 2, 3, 4, 5, 6, 9, 10, 1
                          'operates-12-notify', 'security-hardened', 'security-open-high',
                          'cloud-launch-stack', 'security-whitehat', 'cloud-image-aot',
                          'cloud-no-redis-source', 'security-agent-default-deny',
+                         'security-regression',
                          'supply-sbom', 'supply-scan', 'contract-compat', 'docs-executable',
                          'clients-installed', 'operates-telemetry', 'operates-restore',
                          *rc2_rigor.IDS})

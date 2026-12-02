@@ -205,7 +205,7 @@ def bind(lock: dict, manifest: Path, matrix: Path, label: str, *,
     # A missing SDK/image cannot silently become a source-only release component.
     for name, component in lock["components"].items():
         if component["artifactIdentityModel"] == "source-pinned" and (
-            name not in {"honua-mobile", "honua-collect"}
+            name not in {"honua-mobile", "honua-field"}
             or component["lifecycleStatus"] != "Experimental"
         ):
             raise ValueError(f"{name}: no operator-approved source-only identity")

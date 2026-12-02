@@ -1773,14 +1773,14 @@ def test_ecs_running_image_matches_the_tagless_reference_the_cell_deploys():
     repository = server["image"].rsplit(":", 1)[0]
     candidate = f"{server['image']}@{server['digest']}"
     assert candidate == cj.candidate_image("aws-ecs/redis-on", pinned)
-    amd64 = server["platformDigests"]["amd64"]
-    for reported in (server["digest"], amd64):
+    arm64 = server["platformDigests"]["arm64"]
+    for reported in (server["digest"], arm64):
         task = {"taskArn": "t1", "containers": [
             {"image": f"{repository}@{server['digest']}", "imageDigest": reported, "lastStatus": "RUNNING"}]}
         run, _ = _ecs_aws([task, {**task, "taskArn": "t2"}])
         assert cj.observed_ecs_image(_EcsOutputs(), pinned, run=run) == candidate, reported
     # The other architecture's child, a foreign digest, or another repository is not the candidate.
-    for image, digest in ((f"{repository}@{server['digest']}", server["platformDigests"]["arm64"]),
+    for image, digest in ((f"{repository}@{server['digest']}", server["platformDigests"]["amd64"]),
                           (f"{repository}@{server['digest']}", "sha256:" + "2" * 64),
                           ("ghcr.io/honua-io/other@" + server["digest"], server["digest"])):
         run, _ = _ecs_aws([{"taskArn": "t1", "containers": [
@@ -1963,9 +1963,9 @@ def test_two_task_ecs_cell_passes_when_every_running_task_reports_the_candidate(
     cj = run_cloud.cloud_journey
     pinned = cj.manifest()
     candidate = cj.candidate_image("aws-ecs/redis-on", pinned)
-    child = _SERVER["platformDigests"]["amd64"]
+    child = _SERVER["platformDigests"]["arm64"]
     sleeps = []
-    # Both tasks running, one reporting the index digest and one the amd64 child.
+    # Both tasks running, one reporting the index digest and one the arm64 child.
     run, _ = _ecs_polls([[("aaa", "RUNNING", _SERVER["digest"]), ("bbb", "RUNNING", child)]])
     image, detail = cj.observe_ecs_image(_EcsOutputs(), pinned, run=run, sleep=sleeps.append)
     assert image == candidate and detail.startswith("2 RUNNING task(s) of s1") and sleeps == []

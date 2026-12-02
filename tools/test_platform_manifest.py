@@ -30,6 +30,6 @@ def test_python_pins_retain_each_verified_published_source():
 def test_r39_previews_keep_their_source_pins():
     preview = yaml.safe_load((ROOT / 'platform-manifest.yaml').read_text())['experimental']
     for name, sha in [('honua-mobile', '4a356a86cd4d056aa13f6cf8bc6855ab7670c2e6'),
-                      ('honua-collect', '7eb948b5e80680e3a4f33c69c671804eebc370fb')]:
+                      ('honua-field', '7eb948b5e80680e3a4f33c69c671804eebc370fb')]:
         assert preview[name]['sourcePinnedOnly'] is True
         assert preview[name]['sha'] == sha

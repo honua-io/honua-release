@@ -752,7 +752,7 @@ def read_component_version_file(github, name, component):
     paths = COMPONENT_DECLARATION_PATHS.get(name, (COMPONENT_VERSIONS_PATH,))
     if not SHA.fullmatch(sha):
         raise ResolutionError(f'{name}: no immutable revision to read {paths[0]} at')
-    preview = component.get('sourcePinnedOnly') is True and name in {'honua-mobile', 'honua-collect'}
+    preview = component.get('sourcePinnedOnly') is True and name in {'honua-mobile', 'honua-field'}
     for path in paths:
         where = f'{name}: {repository}@{sha}:{path}'
         try:
