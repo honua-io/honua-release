@@ -46,16 +46,16 @@ def test_contract_covers_every_required_promise():
         *(f'operates-{i}' for i in (1, 2, 3, 4, 5, 6, 9, 10, 11)), 'operates-12-notify',
         *(f'ai-{s}' for s in ('operate', 'publish', 'build', 'migrate', 'injection')),
         'security-hardened', 'security-open-high', 'cloud-launch-stack', 'security-whitehat', 'chaos', 'cloud-image-aot', 'cloud-no-redis-source',
-        'security-agent-default-deny', 'security-regression', 'operates-8-upgrade',
+        'security-agent-default-deny', 'security-regression', 'security-ai-compliance', 'operates-8-upgrade',
         'supply-sbom', 'supply-scan', 'contract-compat', 'docs-executable', 'clients-installed',
         'operates-telemetry', 'operates-restore', 'protocol-compat', 'operates-capacity',
         'ga-capabilities', *p.rc2_rigor.IDS}
-    assert len(rows) == 40
+    assert len(rows) == 41
 
 
 def test_missing_rows_fail_closed():
     results = p.evaluate(p.load_contract(CONTRACT), {}, (CANDIDATE, NOW))
-    assert len(results) == 40
+    assert len(results) == 41
     assert all(r['status'] == 'missing' for r in results)
 
 

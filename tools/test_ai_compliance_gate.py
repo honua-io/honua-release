@@ -242,3 +242,14 @@ def test_workflow_contract_runs_on_ubuntu_and_uploads_pack_and_receipt():
     artifact_names = [s.get("with", {}).get("name") for s in steps if "upload-artifact" in str(s.get("uses", ""))]
     assert "ai-guardrails-evidence-pack" in artifact_names
     assert "release-promise-receipts" in artifact_names
+
+
+def test_rc_release_and_promote_sign_and_attach_compliance_assets():
+    for wf_name in ("rc-release.yml", "promote.yml"):
+        text = (ROOT / ".github/workflows" / wf_name).read_text(encoding="utf-8")
+        assert "tools/ai_compliance_gate.py" in text, wf_name
+        assert "ai-guardrails-evidence-pack.json" in text, wf_name
+        assert "ai-guardrails-evidence-pack.json.bundle" in text, wf_name
+        assert "AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md" in text, wf_name
+        assert "AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md.bundle" in text, wf_name
+        assert "cosign sign-blob" in text, wf_name

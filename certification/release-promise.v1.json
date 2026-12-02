@@ -368,6 +368,23 @@
       "criterion": "Candidate-bound HTTP defensive-controls regression passes on linux/arm64 with outbound URL blocking, parser bounds, auth/CSRF boundaries, resource limits, and zero restarts."
     },
     {
+      "id": "security-ai-compliance",
+      "repo": "honua-io/honua-release",
+      "workflow": "gate-ai-compliance.yml",
+      "required": [
+        "rc",
+        "ga"
+      ],
+      "artifact": "release-promise-receipts",
+      "receipt": "security-ai-compliance.json",
+      "assertions": {
+        "live": true,
+        "driftedControls": 0,
+        "zeroVaporware": true
+      },
+      "criterion": "Cross-framework AI Guardrails compliance matrix validates closed-world coverage with zero drifted PROVEN_TODAY controls and emits candidate-bound evidence pack and checklist."
+    },
+    {
       "id": "operates-8-upgrade",
       "repo": "honua-io/honua-release",
       "workflow": "gate-upgrade.yml",

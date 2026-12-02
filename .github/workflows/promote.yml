@@ -221,7 +221,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RC_RUN_ID: ${{ steps.readiness.outputs.rc_train_run_id }}
-          PLATFORM_LABEL: ${{ inputs.platform_label }}
         run: |
           set -euo pipefail
           python - <<'PYTHON'
@@ -240,6 +239,23 @@ jobs:
                           '--out', str(report)], check=True)
           notes = Path(os.environ['RUNNER_TEMP']) / 'ga-promise-outcomes.md'
           notes.write_text(render_markdown(json.loads(report.read_text())['outcomes']))
+          PYTHON
+
+      - name: Compile and verify GA AI guardrails compliance pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC_RUN_ID: ${{ steps.readiness.outputs.rc_train_run_id }}
+          PLATFORM_LABEL: ${{ inputs.platform_label }}
+        run: |
+          set -euo pipefail
+          python - <<'PYTHON'
+          import hashlib, os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          import rc_gate_window as window
+          root = Path('promotion-evidence/trains/') / os.environ['RC_RUN_ID']
+          sha, digest = window.server_identity(str(root / 'platform-manifest.yaml'))
+          lock = 'sha256:' + hashlib.sha256((root / 'platform-lock.json').read_bytes()).hexdigest()
           subprocess.run([sys.executable, 'tools/ai_compliance_gate.py', '--server-sha', sha,
                           '--server-digest', digest, '--platform-lock', lock,
                           '--profile', 'ga', '--release-label', os.environ['PLATFORM_LABEL'],
