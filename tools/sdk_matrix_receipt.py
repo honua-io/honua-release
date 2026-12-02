@@ -106,8 +106,32 @@ def _require_pinned_match(summary: dict, server_sha: str, image_digest: str) -> 
         raise ValueError("summary did not exercise the manifest-pinned candidate server image and SHA")
 
 
+def manifest_component_sha(manifest: dict, component_key: str) -> str:
+    components = (manifest or {}).get("components") or {}
+    experimental = (manifest or {}).get("experimental") or {}
+    entry = components.get(component_key) or experimental.get(component_key)
+    sha = str((entry or {}).get("sha") or "")
+    if not SHA_RE.fullmatch(sha):
+        raise ValueError(f"manifest component {component_key!r} lacks an immutable 40-char sha")
+    return sha
+
+
+def _require_pinned_clients(summary: dict, manifest: dict) -> None:
+    if summary.get("client_ref_mode") != "pinned":
+        raise ValueError("candidate-bound receipt requires client_ref_mode='pinned' (moving trunk is advisory only)")
+    rows = [r for r in (summary.get("results") or []) if isinstance(r, dict) and r.get("server_target") == "pinned"]
+    ga_rows = [r for r in rows if r.get("tier") == "ga"]
+    if not ga_rows or any(r.get("conclusion") != "success" for r in ga_rows):
+        raise ValueError("candidate-bound receipt requires passing pinned GA client results")
+    for row in rows:
+        component_key = str(row.get("manifest_component") or "").strip()
+        expected_sha = manifest_component_sha(manifest, component_key)
+        if row.get("client_sha") != expected_sha:
+            raise ValueError(f"client {row.get('client_id')!r} sha {row.get('client_sha')!r} does not match manifest {expected_sha!r}")
+
+
 def _receipt_rows(summary: dict) -> list[dict]:
-    fields = ("client_id", "tier", "mode", "server_target", "ref", "client_sha", "run_id", "run_url", "conclusion")
+    fields = ("client_id", "manifest_component", "tier", "mode", "server_target", "ref", "client_sha", "run_id", "run_url", "conclusion")
     return [{key: row.get(key) for key in fields} for row in (summary.get("results") or []) if isinstance(row, dict)]
 
 
@@ -127,13 +151,14 @@ def build_receipt(summary: dict, manifest_path: Path, binding: ReceiptBinding) -
     if not SHA_RE.fullmatch(server_sha) or not DIGEST_RE.fullmatch(image_digest):
         raise ValueError("manifest server pin must carry an immutable SHA and digest")
     _require_pinned_match(summary, server_sha, image_digest)
+    _require_pinned_clients(summary, manifest)
     return {
         "schema": RECEIPT_SCHEMA,
         "status": "PASS",
         "serverSha": server_sha,
         "imageDigest": image_digest,
         "platformLockDigest": binding.lock_digest,
-        "clientRefMode": summary.get("client_ref_mode") or "trunk",
+        "clientRefMode": "pinned",
         "scope": summary.get("scope"),
         "targetMode": summary.get("target_mode"),
         "observedAt": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),

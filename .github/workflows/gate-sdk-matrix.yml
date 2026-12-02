@@ -174,7 +174,7 @@ jobs:
           exit "$code"
 
       - name: Emit candidate-bound SDK matrix receipt
-        if: ${{ success() && inputs.platform_lock_digest != '' && !inputs.dry_run }}
+        if: ${{ success() && inputs.platform_lock_digest != '' && inputs.client_ref_mode == 'pinned' && !inputs.dry_run }}
         env:
           PLATFORM_LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
         run: |

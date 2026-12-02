@@ -288,11 +288,30 @@ def test_candidate_bound_receipt_emits_only_for_passing_pinned_candidate(tmp_pat
 
     # Trunk-only summary refuses because pinned candidate was not exercised.
     trunk = matrix.ServerTarget("trunk", TRUNK_IMAGE, TRUNK_SHA, CUT_AT)
-    trunk_plan = matrix.build_plan(catalog, sample_manifest(), matrix.PlanRequest("trunk", "ga", trunk))
+    trunk_plan = matrix.build_plan(catalog, sample_manifest(), matrix.PlanRequest("trunk", "ga", trunk, "pinned"))
     trunk_summary = matrix.execute_plan(FakeGitHub(), trunk_plan, matrix.WaitConfig(timeout_seconds=10, poll_seconds=0))
     with pytest.raises(ValueError, match="manifest-pinned"):
         receipt_mod.build_receipt(
             trunk_summary, manifest_path, receipt_mod.ReceiptBinding(lock_path, lock_digest, bad_out)
+        )
+
+    # Moving-trunk client_ref_mode refuses because client SHAs are not bound to the manifest.
+    trunk_clients_plan = matrix.build_plan(catalog, sample_manifest(), matrix.PlanRequest("pinned", "ga", client_ref_mode="trunk"))
+    trunk_clients_summary = matrix.execute_plan(FakeGitHub(), trunk_clients_plan, matrix.WaitConfig(timeout_seconds=10, poll_seconds=0))
+    with pytest.raises(ValueError, match="client_ref_mode='pinned'"):
+        receipt_mod.build_receipt(
+            trunk_clients_summary, manifest_path, receipt_mod.ReceiptBinding(lock_path, lock_digest, bad_out)
+        )
+
+    # Mismatched client revision set refuses even when server SHA and digest match.
+    drifted_results = [
+        {**row, "client_sha": "f" * 40} if row["client_id"] == "sdk-js" else row
+        for row in summary["results"]
+    ]
+    drifted_summary = {**summary, "results": drifted_results}
+    with pytest.raises(ValueError, match="does not match manifest"):
+        receipt_mod.build_receipt(
+            drifted_summary, manifest_path, receipt_mod.ReceiptBinding(lock_path, lock_digest, bad_out)
         )
 
 
@@ -325,4 +344,5 @@ def test_workflow_file_uses_typed_inputs_candidate_binding_and_pinned_actions():
         assert "candidate_ref" in inputs
     assert "schedule" not in on
     assert "github.event.inputs.dry_run" not in text
+    assert "inputs.client_ref_mode == 'pinned'" in text
     assert "tools/sdk_matrix_receipt.py" in text

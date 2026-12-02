@@ -15,14 +15,13 @@ from nightly_receipts import (
     CANDIDATE_TAG,
     DISPATCH_REF,
     Gh,
-    SHA,
     dispatch,
     dispatched_run,
     ensure_candidate_tag,
     protocol_candidate,
     verify_run,
 )
-from sdk_matrix_receipt import render_markdown, summarize_results
+from sdk_matrix_receipt import manifest_component_sha, render_markdown, summarize_results
 
 CATALOG_SCHEMA = "honua.sdk-matrix-targets/v1"
 VALID_TIERS = ("ga", "preview", "experimental")
@@ -141,12 +140,7 @@ def _resolve_client_ref(client: dict, manifest: dict, client_ref_mode: str) -> t
     component_key = str(client.get("manifest_component") or "").strip()
     if not component_key:
         raise ValueError(f"client {client['id']!r} lacks manifest_component for pinned ref mode")
-    components = (manifest or {}).get("components") or {}
-    experimental = (manifest or {}).get("experimental") or {}
-    entry = components.get(component_key) or experimental.get(component_key)
-    sha = str((entry or {}).get("sha") or "")
-    if not SHA.fullmatch(sha):
-        raise ValueError(f"manifest component {component_key!r} lacks an immutable 40-char sha for {client['id']!r}")
+    sha = manifest_component_sha(manifest, component_key)
     return f"{CANDIDATE_TAG}{sha}", sha
 
 
@@ -196,6 +190,7 @@ def _plan_entry(client: dict, target: ServerTarget, client_ref: tuple[str, str |
     return {
         "client_id": client["id"],
         "client_name": client["name"],
+        "manifest_component": client.get("manifest_component"),
         "tier": client["tier"],
         "mode": client["mode"],
         "server_target": target.label,
