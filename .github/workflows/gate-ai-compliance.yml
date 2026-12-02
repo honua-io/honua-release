@@ -1,0 +1,154 @@
+name: gate-ai-compliance
+run-name: AI compliance ${{ inputs.release_label || inputs.server_sha || github.ref_name }}
+
+on:
+  pull_request:
+    paths:
+      - "certification/ai-guardrails/**"
+      - "certification/schemas/ai-compliance-matrix.v1.schema.json"
+      - "tools/ai_compliance_gate.py"
+      - "tools/ai_compliance_render.py"
+      - "tools/test_ai_compliance_gate.py"
+      - ".github/workflows/gate-ai-compliance.yml"
+  workflow_dispatch:
+    inputs:
+      server_sha:
+        description: Full 40-character lowercase hex commit SHA of the honua-server candidate
+        required: true
+        type: string
+      server_digest:
+        description: Immutable sha256 multi-arch index digest of the published AOT server image
+        required: true
+        type: string
+      platform_lock_digest:
+        description: Immutable sha256 digest of the candidate platform-lock.json bytes
+        required: true
+        type: string
+      profile:
+        description: Release admission profile (rc or ga)
+        required: false
+        type: choice
+        options:
+          - rc
+          - ga
+        default: rc
+      release_label:
+        description: Candidate release label (for example 2026.1-rc.3 or 2026.1)
+        required: false
+        type: string
+        default: 2026.1-rc.3
+  workflow_call:
+    inputs:
+      server_sha:
+        required: true
+        type: string
+      server_digest:
+        required: true
+        type: string
+      platform_lock_digest:
+        required: true
+        type: string
+      profile:
+        required: false
+        type: string
+        default: rc
+      release_label:
+        required: false
+        type: string
+        default: 2026.1-rc.3
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: gate-ai-compliance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python validation dependencies
+        run: python -m pip install -r tools/requirements-validation.txt
+
+      - name: Verify closed-world AI compliance matrix schema and framework coverage
+        run: python3 tools/ai_compliance_gate.py --check-matrix-only
+
+      - name: Run AI compliance gate unit tests
+        run: python -m pytest tools/test_ai_compliance_gate.py -q
+
+  compliance:
+    if: github.event_name != 'pull_request' && github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    needs: [contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python validation dependencies
+        run: python -m pip install -r tools/requirements-validation.txt
+
+      - name: Verify server_sha is on honua-server trunk
+        env:
+          SERVER_SHA: ${{ inputs.server_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$SERVER_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::server_sha must be 40 lowercase hex characters"; exit 1; }
+          status="$(gh api "repos/honua-io/honua-server/compare/${SERVER_SHA}...trunk" --jq .status)"
+          [[ "$status" == ahead || "$status" == identical ]] || { echo "::error::server_sha is not on honua-server trunk ($status)"; exit 1; }
+
+      - name: Evaluate AI guardrails compliance pack and emit receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER_SHA: ${{ inputs.server_sha }}
+          SERVER_DIGEST: ${{ inputs.server_digest }}
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+          PROFILE: ${{ inputs.profile }}
+          RELEASE_LABEL: ${{ inputs.release_label }}
+        run: |
+          set -euo pipefail
+          python3 tools/ai_compliance_gate.py \
+            --server-sha "$SERVER_SHA" \
+            --server-digest "$SERVER_DIGEST" \
+            --platform-lock "$LOCK_DIGEST" \
+            --profile "$PROFILE" \
+            --release-label "$RELEASE_LABEL" \
+            --out-dir compliance-out \
+            --receipt-out receipts/security-ai-compliance.json
+
+      - name: Upload AI guardrails evidence pack and checklist
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ai-guardrails-evidence-pack
+          path: |
+            compliance-out/ai-guardrails-evidence-pack.json
+            compliance-out/AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload security-ai-compliance release-promise receipt
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-promise-receipts
+          path: receipts/security-ai-compliance.json
+          if-no-files-found: error
+          retention-days: 14

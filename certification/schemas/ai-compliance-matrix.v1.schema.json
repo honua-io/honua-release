@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://honua.io/schemas/ai-compliance-matrix.v1.schema.json",
+  "title": "Honua AI Guardrails Compliance Matrix v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "matrixVersion",
+    "disclaimer",
+    "frameworks",
+    "controls"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schema": {
+      "const": "honua.ai-compliance-matrix/v1"
+    },
+    "matrixVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "disclaimer": {
+      "type": "string",
+      "minLength": 20
+    },
+    "frameworks": {
+      "type": "array",
+      "minItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "OWASP-ASI-2026",
+          "OWASP-LLM-2025",
+          "NIST-AI-RMF-1.0",
+          "NIST-AI-600-1",
+          "NIST-CAISI-2026",
+          "MITRE-ATLAS",
+          "ISO-IEC-42001",
+          "EU-AI-ACT"
+        ]
+      }
+    },
+    "controls": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "controlId",
+          "title",
+          "status",
+          "requiredForProfile",
+          "mappings",
+          "evidenceRequirements",
+          "trustCenterClaim",
+          "publicClaimAllowed"
+        ],
+        "properties": {
+          "controlId": {
+            "type": "string",
+            "pattern": "^HONUA-AI-[0-9]{3}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 5
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PROVEN_TODAY",
+              "P0_PRE_GA",
+              "P1_POST_GA",
+              "CUSTOMER_RESPONSIBILITY",
+              "N/A"
+            ]
+          },
+          "requiredForProfile": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "rc",
+                "ga"
+              ]
+            }
+          },
+          "trackingIssue": {
+            "type": "string",
+            "pattern": "^honua-io/[a-z0-9-]+#[0-9]+$"
+          },
+          "mappings": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "OWASP-ASI-2026": { "$ref": "#/$defs/idList" },
+              "OWASP-LLM-2025": { "$ref": "#/$defs/idList" },
+              "NIST-AI-RMF-1.0": { "$ref": "#/$defs/idList" },
+              "NIST-AI-600-1": { "$ref": "#/$defs/idList" },
+              "NIST-CAISI-2026": { "$ref": "#/$defs/idList" },
+              "MITRE-ATLAS": { "$ref": "#/$defs/idList" },
+              "ISO-IEC-42001": { "$ref": "#/$defs/idList" },
+              "EU-AI-ACT": { "$ref": "#/$defs/idList" }
+            }
+          },
+          "evidenceRequirements": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "promiseRows",
+              "sourceInvariants"
+            ],
+            "properties": {
+              "promiseRows": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9-]+$"
+                }
+              },
+              "requiredAssertions": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "boolean",
+                    "integer",
+                    "string"
+                  ]
+                }
+              },
+              "sourceInvariants": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "repo",
+                    "path",
+                    "rule"
+                  ],
+                  "properties": {
+                    "repo": {
+                      "type": "string",
+                      "pattern": "^honua-io/[a-z0-9-]+$"
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "rule": {
+                      "type": "string",
+                      "enum": [
+                        "file_exists",
+                        "must_contain",
+                        "must_not_contain"
+                      ]
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "rule": {
+                            "enum": [
+                              "must_contain",
+                              "must_not_contain"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "required": [
+                          "pattern"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              "rationale": {
+                "type": "string",
+                "minLength": 10
+              }
+            }
+          },
+          "trustCenterClaim": {
+            "type": "string",
+            "minLength": 10
+          },
+          "publicClaimAllowed": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "idList": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}
