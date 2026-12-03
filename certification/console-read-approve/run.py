@@ -226,7 +226,6 @@ def prove(args):
             "HostValidation__AllowedHosts__0": "127.0.0.1",
             "HostValidation__AllowedHosts__1": "server",
             "Licensing__DevGrantEdition": "Pro",
-            "RateLimiting__Enabled": "false",
             "PUBLIC_BASE_URL": console_origin,
             "Oidc__Enabled": "true",
             "Oidc__Generic__Enabled": "true",

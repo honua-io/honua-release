@@ -20,8 +20,8 @@ services:
       Operations__SecretChannel__KeyRingSecret: "${E2E_KEYRING_SECRET:?set ephemeral keyring secret}"
       Security__ConnectionAllowlist__AllowedHosts__0: "db"
       Security__ConnectionEncryption__MasterKey: "${E2E_MASTER_KEY:-sec-reg-ephemeral-master-key-0123456789abcdef}"
-      RateLimiting__Enabled: "true"
-      RateLimiting__GlobalRequestsPerMinute: "600"
+      RateLimiting__General__Enabled: "true"
+      RateLimiting__General__GlobalRequestsPerMinute: "600"
       Limits__Query__MaxRecordCount: "100"
       Limits__Query__DefaultRecordCount: "100"
 

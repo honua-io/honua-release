@@ -288,10 +288,10 @@ def _proxy_server_env() -> tuple[str, ...]:
         f"Cors__AllowedOrigins__0={CORS_ORIGIN}",
         "Licensing__Enabled=true",
         "Licensing__Edition=Community",
-        "RateLimiting__Enabled=true",
-        "RateLimiting__GlobalRequestsPerMinute=500",
-        "RateLimiting__QueryRequestsPerMinute=200",
-        f"RateLimiting__MetadataRequestsPerMinute={RATE_LIMIT_METADATA_RPM}",
+        "RateLimiting__General__Enabled=true",
+        "RateLimiting__General__GlobalRequestsPerMinute=500",
+        "RateLimiting__General__QueryRequestsPerMinute=200",
+        f"RateLimiting__General__MetadataRequestsPerMinute={RATE_LIMIT_METADATA_RPM}",
         *common.oidc_env_vars(),
     )
 
