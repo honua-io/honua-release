@@ -191,7 +191,7 @@ jobs:
           set -euo pipefail
           [ "$GITHUB_REF" = "refs/heads/trunk" ] || { echo "::error::rc tags are cut from trunk only (got $GITHUB_REF)"; exit 1; }
       - name: Install cosign (Sigstore)
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Keyless-sign AI guardrails compliance pack and checklist
         run: |
           set -euo pipefail

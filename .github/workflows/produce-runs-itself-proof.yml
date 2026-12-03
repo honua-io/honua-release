@@ -124,7 +124,7 @@ jobs:
 
       - name: Assume Runs-Itself direct OIDC role
         if: steps.preflight.outputs.use_direct_role == 'true'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}
           role-duration-seconds: 14400
@@ -134,7 +134,7 @@ jobs:
 
       - name: Assume release gate OIDC role
         if: steps.preflight.outputs.use_direct_role != 'true'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
           aws-region: us-east-1
@@ -143,7 +143,7 @@ jobs:
 
       - name: Assume Runs-Itself qualification lane role
         if: steps.preflight.outputs.use_direct_role != 'true'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
           role-chaining: true
