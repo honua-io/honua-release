@@ -80,10 +80,6 @@ services:
       Authentication__OperatorBearer__Enabled: "true"
       Authentication__OperatorBearer__SigningKey: "${S4_OPERATOR_BEARER_KEY:?minted per run by e2e/drivers/console/run.sh}"
       Authentication__OperatorBearer__MaxLifetimeMinutes: "120"
-      # The fixed-window limiter shares one bucket per client IP and authorize-url allows 5/minute.
-      # The Console host funnels every browser call through one IP, so page traffic alone would 429
-      # the sign-in bootstrap.
-      RateLimiting__Enabled: "false"
       # Trust the throwaway IdP certificate for discovery, JWKS and token calls.
       SSL_CERT_FILE: /certs/kc.crt
       # HTTPS listener for the Console host. The server accepts a session-cookie
