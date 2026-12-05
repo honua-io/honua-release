@@ -853,10 +853,27 @@ def test_managed_postgres_job_proof_hashes_verified_output_and_clears_after_fail
     transport.get_json.side_effect = [{"jobID": job_id, "status": "successful"},
                                       {"outputs": {"buffer": {"value": feature}}},
                                       {"jobID": "wrong-job", "status": "successful"}]
+    # Fetching /results replaces the transport's last-response headers.
+    transport.response_header.side_effect = lambda name: (
+        "postgresql" if name == "Honua-Job-Store" and transport.get_json.call_count == 1 else None)
     assert engine.check_job().status == "pass"
     digest = hashlib.sha256(json.dumps(feature, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert engine.result(5).job_proof == {"store": "postgresql", "jobId": job_id, "terminalState": "succeeded",
                                          "outputSha256": "sha256:" + digest}
+    assert engine.check_job().status == "fail"
+    assert engine.result(5).job_proof is None
+
+
+@pytest.mark.parametrize("store", [None, "memory"])
+def test_managed_job_requires_postgresql_evidence_on_its_status_response(store):
+    transport = mock.Mock()
+    engine = engine_for(transport, execution={"buffer": {"point": [5, 7], "distance": 2}},
+                        id="aws-ecs/postgresql", kind="aws-ecs")
+    engine.record_job(dict(JOB_OUTPUT))
+    engine.resources["jobId"] = JOB_OUTPUT["jobId"]
+    transport.get_json.side_effect = [{"jobID": JOB_OUTPUT["jobId"], "status": "successful"},
+                                      {"outputs": {"buffer": {"value": buffer_fixture()}}}]
+    transport.response_header.return_value = store
     assert engine.check_job().status == "fail"
     assert engine.result(5).job_proof is None
 

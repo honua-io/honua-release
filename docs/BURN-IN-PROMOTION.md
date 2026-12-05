@@ -57,7 +57,8 @@ receipts cannot qualify the current ECS deployment or contribute GP or operate c
   `profile: full-workflow`, `executionOutcome: completed`, `functionalGpExecuted: true`, and
   `jobProof` with `store: postgresql`, a nonempty `jobId`, `terminalState: succeeded`, and
   `outputSha256` for the durable GP output. The ECS certification receipt carries the same
-  completion fields.
+  completion fields. The journey reads `Honua-Job-Store: postgresql` from the successful status
+  response for that job ID. The server sets this header when it reads the job row from PostgreSQL.
 - `update-rollback` requires observed ECS routing from signed baseline to signed candidate and back,
   two distinct GP jobs sustained across the respective transitions and completing exactly once,
   and a verified schema rollback boundary. The cell's `updateStatus` and `rollbackStatus` must

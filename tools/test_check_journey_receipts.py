@@ -373,13 +373,14 @@ def test_preview_never_blocks_or_counts(preview_intake, status):
     result = intake.evaluate()
     assert result["status"] == "pass"
     preview = [r for r in result["cells"] if r["evidenceTier"] == "Preview"]
-    assert len(preview) == 2 and not any(r["counted"] for r in preview)
+    assert len(preview) == len(checker.PREVIEW_CELLS) and not any(r["counted"] for r in preview)
     assert {r["cell"].split("/")[0] for r in preview} == {"aws-serverless", "aws-eks"}
 
 
 def test_lambda_and_eks_preview_are_explicit_and_cannot_change_ga_denominator():
     # Founder re-tier 2026-10-25: AWS ECS is the only GA cloud target; Lambda joins EKS as Preview.
-    assert checker.PREVIEW_CELLS == ("aws-serverless/postgresql", "aws-eks/postgresql")
+    assert set(checker.PREVIEW_CELLS) == {"aws-serverless/postgresql", "aws-serverless/redis-on",
+                                         "aws-serverless/redis-off", "aws-eks/redis-on", "aws-eks/redis-off"}
     assert checker.GA_CELLS == ("aws-ecs/postgresql",)
     assert not any("aws-mixed" in cell for cell in (*checker.GA_CELLS, *checker.PREVIEW_CELLS))
 

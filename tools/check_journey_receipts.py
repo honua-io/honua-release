@@ -33,7 +33,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # bill. Lambda (aws-serverless) joins EKS/Helm (owner amendment 2026-10-16) as informational Preview.
 GA_CELLS = ("aws-ecs/postgresql",)
 # aws-mixed is out for 2026.1 rc.3 (no examples/aws-mixed root); restore it when honua-iac#209 lands.
-PREVIEW_CELLS = ("aws-serverless/postgresql", "aws-eks/postgresql")
+# Retained Lambda and EKS artifacts are informational when replayed alongside a fresh ECS run.
+PREVIEW_CELLS = ("aws-serverless/postgresql", "aws-serverless/redis-off", "aws-serverless/redis-on",
+                 "aws-eks/redis-off", "aws-eks/redis-on")
 DRIVERS = ("deterministic", "genuine-model")
 MAX_AGE_SECONDS = 86400
 

@@ -4,7 +4,7 @@ import json
 import pytest
 
 from check_native_ecs_qualification import CELL, PRODUCER, REPORT, FrozenCandidate, ProducerRun, Qualification, verify
-from test_check_journey_receipts import MANIFEST, NOW, RUN, RUN_ATTEMPT, Intake
+from test_check_journey_receipts import MANIFEST, NOW, RUN, RUN_ATTEMPT, Intake, receipt
 
 REPO = "honua-io/honua-release"
 STACK = "arn:aws:cloudformation:us-east-1:123456789012:stack/honua-gate-fixture/abc-def"
@@ -48,10 +48,12 @@ def check(qualification, *, require_model=False):
     return verify(root, run, Qualification(producer, candidate, require_model), now=NOW)
 
 
-def test_accepts_authenticated_installed_refusal_and_cleanup(qualification):
+def test_accepts_authenticated_postgresql_job_and_cleanup(qualification):
     journey, model = check(qualification)
     assert journey["status"] == "pass"
     assert journey["runId"] == RUN
+    row = next(row for row in journey["cells"] if row["cell"] == CELL)
+    assert row["attempts"][0]["jobProof"] == receipt(CELL)["jobProof"]
     assert model is None
 
 
@@ -97,10 +99,13 @@ def test_rejects_journey_after_cleanup(qualification):
         check(qualification)
 
 
-def test_rejects_missing_refusal_receipt(qualification):
-    intake = qualification[0]
-    next(intake.directory(CELL).rglob("serving-refusal-*.json")).unlink()
-    with pytest.raises(ValueError, match="journey evidence|refusal"):
+def test_rejects_missing_postgresql_job_proof(qualification):
+    intake, _, envelope = qualification
+    value = receipt(CELL)
+    del value["jobProof"]
+    intake.write(CELL, [value])
+    envelope["journeyReportSha256"] = hashlib.sha256((intake.directory(CELL) / REPORT).read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="job proof|jobProof|PostgreSQL"):
         check(qualification)
 
 
