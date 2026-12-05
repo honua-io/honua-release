@@ -94,25 +94,21 @@ same pinned digest booted with and without `docker-compose.no-redis.yml` can be 
 E2E_BASE=http://localhost:8080 E2E_API_KEY=honua-console-dev-key bash e2e/drivers/mcp/probe_topology.sh
 ```
 
-## Phase B — cross-cloud parity tier (AWS-first, scaffolded)
+## Phase B — AWS parity harness and retained evidence
 
-The "also run cloud integration" layer: deploy a **real** honua-server to a cloud target via the actual
-honua-iac, run the **canonical (slim) parity set** against its public endpoint, and assert it behaves
-identically to the reference (local docker). The canonical parity checks are supplemented by live
-journeys. ECS/Redis-on and Lambda+Batch/Redis-on also execute the complete published installed-client
-matrix against the deployed endpoint, using trusted fixture preparation and the encrypted application
-handoff. Redis-off retains serving and typed-refusal checks; it does not claim full SDK workflow coverage.
-Missing prerequisites and matrix blockers remain non-passes. See
-[`certification/installed-clients/README.md`](../certification/installed-clients/README.md#existing-aws-endpoint).
+The archived AWS producer deployed honua-server through honua-iac and ran canonical parity checks
+against each endpoint. ECS/Redis-on and Lambda+Batch/Redis-on also ran the published installed-client
+matrix with prepared fixtures and an encrypted application handoff. Redis-off cells ran serving and
+typed-refusal checks. Missing prerequisites and matrix blockers yielded non-passes. See
+[installed-client endpoint prerequisites](../certification/installed-clients/README.md#existing-aws-endpoint).
 
-**Matrix: all 3 AWS targets × Redis on/off** — so the platform is proven to behave identically across
-deploy shapes and with/without its cache:
+The historical matrix covered these targets with Redis on and off.
 
 | target | how | endpoint | Redis |
 |---|---|---|---|
 | `aws-serverless` | Lambda + API GW + AWS Batch geoprocessing (`examples/aws-serverless`, ECR Lambda-AOT image; Batch runs the generic server image) | `honua_url` output | `redis_enabled` |
 | `aws-ecs` | Fargate + ALB (`examples/aws`, container image) | `honua_url` output | `redis_enabled` |
-| `aws-eks` | EKS + the Helm chart + Service LoadBalancer (`examples/aws-eks`; RDS PostGIS, ElastiCache and GP as Kubernetes Jobs once the pins carry them) | per-run HTTPS name, else LB hostname | `enable_redis` (ElastiCache), else the chart's Redis |
+| `aws-eks` | EKS + the Helm chart + Service LoadBalancer (`examples/aws-eks`; RDS PostGIS, optional ElastiCache and GP as Kubernetes Jobs on compatible historical pins) | per-run HTTPS name, else LB hostname | `enable_redis` (ElastiCache), else the chart's Redis |
 
 ```
 e2e/
@@ -136,27 +132,19 @@ e2e/
   test_canary_probes.py   # unit tests: the canary probe set (pass/fail/blocked, incl. seeded-data honesty)
 ```
 
-```bash
-make cloud-aws                                  # aws-serverless / redis-off (BLOCKED until AWS infra is wired)
-python e2e/run_cloud.py --target aws-ecs --redis on
-```
+The former cloud workflows return blocked receipts. Nightly certification assembles authenticated
+deployment evidence from its configured sources. See [retired cloud cells](../docs/RETIRED-CLOUD-CELLS.md).
 
-CI: `.github/workflows/e2e-cloud-aws.yml` runs the **target × redis matrix** (6 cells, fail-fast off)
-**nightly** + on `workflow_dispatch`, and is `workflow_call`-able by the release train's
-`gate_cloud_parity`. OIDC into AWS (no static creds); every apply is ephemeral + run-scoped and
-`teardown()` always runs.
-
-Each cell is three jobs (`.github/workflows/e2e-cloud-aws-cell.yml`, honua-release#381):
-`provision` (OIDC + AWS: apply, probes, database seed) → `journey` (`contents: read` only: the
-seam drivers and the manifest-pinned clients via `run_live`) → `teardown` (OIDC + AWS, `if: always()`:
-live cost estimate, destroy, cell verdict). An `admit` job (OIDC + AWS) seals the cell's random application key
-to an RSA key the journey runner generated, and opens the ECS ALB / EKS Service to the journey runner's
-own /32. Job outputs and step env are printed in the public log, so no credential travels that way. The
-Terraform working directory reaches teardown as a sealed artifact (ciphertext only; the passphrase,
-digest and application key are in Secrets Manager under `honua-cloud-cell-state/`, deleted by teardown).
-Teardown adopts no verdict the journey job reported about itself: it re-checks every receipt (path,
-digest, run/candidate binding, and the server identity provision observed before any client ran) and
-copies only verified files into the cell's evidence.
+The former workflow used separate jobs for `provision` (OIDC + AWS: apply, probes, database seed),
+`admit` (OIDC + AWS: sealed application credentials and narrowed endpoint access), `journey`
+(`contents: read` only: seam drivers and manifest-pinned clients via `run_live`) and `teardown`
+(OIDC + AWS, `if: always()`: live cost estimate, destroy, cell verdict). Admit encrypted each cell's
+random application key to an RSA key generated by the journey runner and opened the ECS ALB or EKS
+Service to that runner's /32. Job outputs and step environment appeared in the public log, and credentials
+traveled through separate channels. The Terraform working directory reached teardown as ciphertext.
+Secrets Manager held the passphrase, digest and application key under `honua-cloud-cell-state/` until
+teardown deleted the entry. Teardown rechecked the path, digest, run, candidate and pre-client server
+identity before copying each receipt into the cell's evidence.
 
 A cell verdict is `pass`, `blocked` or `fail`. Outside `--require-real`, a cell whose only gaps are
 tracked, documented limitations is `blocked` (never `pass`) and its report names each blocker: a
@@ -184,12 +172,9 @@ reported there, never hidden.
 `python e2e/run_cloud.py --phase <provision|journey|admit|teardown> ...` runs one phase; without
 `--phase` all three run in one process.
 
-GA cells for 2026.1 are `{aws-ecs, aws-serverless} × {redis-off, redis-on}` under the October 16
-owner amendment, superseding decisions 12/18. EKS is informational Preview: its raw failures remain
-visible and cannot replace required ECS/Lambda proofs. The
-mixed ECS + Batch cell is not in the rc.3 matrix: honua-iac has no
-`examples/aws-mixed` root yet, so the cell could only report a missing root. Restore it in
-`run_cloud.py` and `e2e-cloud-aws.yml` when honua-iac#209 lands.
+EKS receipts are informational Preview. They retain raw failures and do not satisfy ECS or Lambda
+qualification. The historical rc.3 matrix omitted mixed ECS + Batch because its Terraform root was
+unavailable (honua-iac#209).
 
 `HONUA_ADMIN_PASSWORD` must be set before a Terraform cell provisions. The `provision` phase mints a
 random one per cell; a local `--phase all` run must export its own. The harness never derives one from
@@ -227,9 +212,9 @@ and `serving_closed=false` opens the cell (`migration.servingOpened` in the repo
 leaves it closed for teardown. An older pin without the input applies once, open, as before.
 
 ### The EKS cell (bring-your-own Kubernetes, honua-release#203)
-`aws-eks` is an informational 2026.1 Preview cell (October 16 amendment supersedes decisions 12/18; GP on Kubernetes is
-honua-server#4719 and honua-helm#77). It runs the same provision → admit → journey → teardown chain as
-the ECS and Lambda cells. Provision applies `examples/aws-eks`, installs the manifest-pinned honua-helm
+`aws-eks` remains an informational 2026.1 Preview cell (GP on Kubernetes is honua-server#4719 and
+honua-helm#77). The retained EKS adapter implements the provision, admit, journey and teardown chain.
+Provision applies `examples/aws-eks`, installs the manifest-pinned honua-helm
 chart with the manifest-pinned image by digest, and probes the Service's load balancer. Admit adds the
 journey runner's /32 to the cluster API and to the Service's `loadBalancerSourceRanges`. The journey
 job runs the seam drivers (S1/S2 MCP, S3 Studio, S5 GP, S9 demos) and the imported terminal journey
@@ -237,8 +222,13 @@ with target kind `aws-eks` (receipt evidence `live-aws-eks`, topology `eks-servi
 teardown job decides the cell's verdict. Stage 1's candidate-image check reads the digest every server
 pod of the release is running (`AwsEksTarget.observed_image`).
 
-`AwsEksTarget` passes each root input only when the pinned root declares it, like the TfTargetSpec
-cells, so the cell keeps working while the iac pin moves:
+Fresh EKS certification pairs a Terraform root that declares `managed_key_custody` with a Helm
+chart that declares `security.managedKeys`. The pair uses PostgreSQL and rejects Redis-on before
+creating cloud fixtures or applying Terraform. The harness omits the retired Redis Terraform
+variables and Helm values, and refuses a Redis connection in `chart_config_env`. Archived runs
+with both artifacts pinned before managed custody retain their historical Redis settings.
+
+`AwsEksTarget` passes each supported root input only when the pinned root declares it:
 
 | input (when declared) | value |
 |---|---|
@@ -250,7 +240,7 @@ cells, so the cell keeps working while the iac pin moves:
 | `db_publicly_accessible=true`, `db_additional_ingress_cidrs=[runner /32]` | only with RDS: the PostGIS bootstrap and the fixture seed reach it from the runner, as on ECS |
 | `operations_policy_rules` | the cells' shared policy (`OPERATIONS_POLICY_RULES_VAR`, honua-release#517) |
 | `licensing_mode=Disabled`, `cors_allowed_origins=["http://127.0.0.1:18099"]` | as on ECS |
-| `domain_name`, `route53_zone_id` | the per-run name under `cert.<HONUA_AWS_CELL_DNS_PARENT>` in `HONUA_AWS_CELL_DNS_ZONE_ID`; historical matrix names include the `redis-<on/off>` suffix |
+| `domain_name`, `route53_zone_id` | the per-run name under `cert.<HONUA_AWS_CELL_DNS_PARENT>` in `HONUA_AWS_CELL_DNS_ZONE_ID`, with the `redis-<on/off>` receipt identity suffix |
 | `cluster_secret_encryption_enabled=false` | no per-cell KMS key (honua-release#127) |
 | `kubernetes_namespace=honua-cert`, `server_service_account_name=honua`, `gp_job_service_account_name=honua-gp-job` | where the root's Pod Identity associations bind the server and GP job roles: the namespace and service accounts the chart is installed with (honua-iac#233) |
 

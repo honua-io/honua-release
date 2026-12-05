@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Provision a cloud cell, run the imported pinned journey, meter cost and always tear down.
 
-GA: {aws-ecs, aws-serverless} x Redis off/on; aws-serverless is Lambda + AWS Batch
-geoprocessing. EKS is informational Preview under the 2026-10-16 owner amendment.
-Redis-on exercises full workflows; Redis-off requires explicitly bound serving/refusal proof. The mixed ECS + Batch cell is out of the 2026.1 rc.3 matrix: its IaC
-root does not exist yet (restore it when honua-iac#209 lands).
+Redis-on/off fixtures from the retired AWS producer remain available with historical pins.
+Managed EKS custody uses PostgreSQL and requires a paired IaC root and Helm chart.
 Missing, blocked or invalid journey evidence cannot certify a GA cloud cell.
 """
 from __future__ import annotations
@@ -175,6 +173,9 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
         return state
 
     try:
+        validate_topology = getattr(target, "validate_topology", None)
+        if validate_topology is not None:
+            validate_topology(redis_enabled)
         _mark_provision_attempt()
         state["provisionAttempted"] = True
         configure_tenant_fixture(target, cell)

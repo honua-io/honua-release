@@ -12,19 +12,19 @@ Shape of one cell:
   1. terraform apply the honua-iac `examples/aws-eks` root. Every input beyond the cluster basics is
      passed only when the pinned root declares it (terraform rejects an undeclared -var), exactly as
      the TfTargetSpec cells do, so a pin that predates an input keeps working:
-       * the Redis dimension (`enable_redis`, ElastiCache) and the operator-approved KMS key pair
-         for managed custody. Historical pins may declare a Redis-on certificate instead;
+       * the operator-approved KMS key pair for managed custody. Historical pins may declare
+         the Redis dimension (`enable_redis`, ElastiCache) and a Redis-on certificate;
        * RDS PostgreSQL with PostGIS (`enable_postgis=true`, deletion protection off, reachable from
          the runner's /32 for the PostGIS bootstrap and the fixture seed);
        * the audit hash-chain key secret, the cells' operation policy, licensing and CORS;
        * the per-run `<label>.cert.<parent>` HTTPS name (`domain_name` + `route53_zone_id`).
      The API server is published to the runner's /32 only, and the creating OIDC role gets a cluster
      admin access entry so kubectl/helm can drive it.
-  2. The runtime Secret (`secret.create=false`): the connection string, admin password and
-     Redis connection string. Historical pins also receive their legacy master key. On a root with RDS and ElastiCache they come from its sensitive
-     `db_connection_string` / `redis_connection_string` outputs. An older root without RDS gets the
-     legacy in-cluster PostGIS fixture and the chart's own Redis; that shape is development-only and
-     cannot pass the journey's TLS datasource stage, which is the honest verdict for it.
+  2. The runtime Secret (`secret.create=false`) holds the database connection string and admin
+     password. Historical pins also receive the legacy master key and, for Redis-on, the Redis
+     connection string. The latter comes from `redis_connection_string` or the chart's Redis.
+     An older root without RDS gets the development-only in-cluster PostGIS fixture, which cannot
+     pass the journey's TLS datasource stage.
   3. helm upgrade --install of the manifest-pinned chart with the exact manifest-pinned image (by
      digest), `service.type=LoadBalancer`, and a values file rendered from the root's outputs: the
      server environment the root computed (`chart_config_env`: ControlPlane__Kubernetes__*, the
@@ -276,8 +276,8 @@ class AwsEksTarget(DeployTarget):
         return self._root_declares("enable_postgis")
 
     def _uses_elasticache(self) -> bool:
-        """The pinned root provisions ElastiCache for the Redis-on cell."""
-        return self._redis_var() is not None
+        """The historical pinned root provisions ElastiCache for the Redis-on cell."""
+        return not self._uses_managed_custody() and self._redis_var() is not None
 
     def _chart_root(self) -> Path | None:
         """The chart directory inside the manifest-pinned honua-helm checkout (repo root or /honua)."""
@@ -334,6 +334,13 @@ class AwsEksTarget(DeployTarget):
         managed = self._root_declares(CUSTODY_VAR)
         if managed != self._chart_declares(CHART_CUSTODY_SETTING):
             raise ProvisionError(f"{self.name}: the pinned Terraform root and Helm chart must agree on managed key custody")
+        return managed
+
+    def validate_topology(self, redis_enabled: bool) -> bool:
+        """Validate the requested topology and return whether the pins use managed custody."""
+        managed = self._uses_managed_custody()
+        if managed and redis_enabled:
+            raise ProvisionError(f"{self.name}: Redis is retired for managed custody; use the PostgreSQL profile")
         return managed
 
     def _managed_custody_requirements(self) -> list[str]:
@@ -463,8 +470,8 @@ class AwsEksTarget(DeployTarget):
                 sections.append((title, self._redact(body)))
         return sections
 
-    def _custody_tf_vars(self, redis_enabled: bool, *, destroy: bool) -> list[str]:
-        if self._uses_managed_custody():
+    def _custody_tf_vars(self, redis_enabled: bool, *, managed: bool, destroy: bool) -> list[str]:
+        if managed:
             return [AwsManagedCustody.from_environment().terraform_arg()]
         if not redis_enabled:
             return []
@@ -483,6 +490,7 @@ class AwsEksTarget(DeployTarget):
                 if os.environ.get(env_name, "").strip()]
 
     def _tf_vars(self, redis_enabled: bool, *, destroy: bool = False) -> list[str]:
+        managed = self.validate_topology(redis_enabled)
         prefix = self._prefix or self._name_prefix(redis_enabled)
         runner_cidr = self._runner_cidr()
         if runner_cidr is None:
@@ -516,7 +524,7 @@ class AwsEksTarget(DeployTarget):
             tags = run_tags(self.run_id, f"{self.name}/redis-{'on' if redis_enabled else 'off'}",
                             os.environ.get("HONUA_CLOUD_COST_CEILING_USD"))
             values.append(f"-var=tags={json.dumps(tags, separators=(',', ':'))}")
-        redis_var = self._redis_var()
+        redis_var = None if managed else self._redis_var()
         if redis_var:
             values.append(f"-var={redis_var}={'true' if redis_enabled else 'false'}")
         if self._root_declares("licensing_mode"):
@@ -541,7 +549,7 @@ class AwsEksTarget(DeployTarget):
         values.extend(f"-var={variable}={os.environ[env_name].strip()}"
                       for env_name, variable in _tt._AUDIT_CHAIN_KEY_ENV_VARS
                       if os.environ.get(env_name, "").strip() and self._root_declares(variable))
-        values.extend(self._custody_tf_vars(redis_enabled, destroy=destroy))
+        values.extend(self._custody_tf_vars(redis_enabled, managed=managed, destroy=destroy))
         if self._root_declares("cors_allowed_origins"):
             values.append("-var=cors_allowed_origins=" + json.dumps([_tt.DEMO_SITE_ORIGIN], separators=(",", ":")))
         bucket = self._multi_node_bucket(redis_enabled)
@@ -736,12 +744,8 @@ class AwsEksTarget(DeployTarget):
             raise self._failure("PostGIS readiness/bootstrap", error) from error
 
     def _install_runtime_secret(self, redis_enabled: bool) -> None:
-        """The chart's externally managed Secret path (`secret.create=false`).
-
-        The chart REQUIRES a Redis connection string for any non-development environment when it
-        manages the Secret itself, so a Production redis-off install is only expressible through an
-        external Secret — which is also how the ECS cell gets its credentials (Secrets Manager), and
-        keeps them out of the Helm release values."""
+        """Give the chart database and admin credentials through an external Secret."""
+        managed = self.validate_topology(redis_enabled)
         if self._uses_rds():
             connection = self._connection_string()
         else:
@@ -751,7 +755,7 @@ class AwsEksTarget(DeployTarget):
             "ConnectionStrings__DefaultConnection": connection,
             "HONUA_ADMIN_PASSWORD": self._admin_password,
         }
-        if not self._uses_managed_custody():
+        if not managed:
             values["Security__ConnectionEncryption__MasterKey"] = self._master_key
         if getattr(self, "journey_signing_key", None):
             values["Oidc__TokenValidation__SymmetricSigningKey"] = self.journey_signing_key
@@ -817,6 +821,9 @@ class AwsEksTarget(DeployTarget):
         return image, tag, ""
 
     def _managed_chart_values(self, env: dict[str, str]) -> dict:
+        if any(key.lower() == "connectionstrings__redis" for key in env):
+            raise ProvisionError(f"{self.name}: {CHART_ENV_OUTPUT} must not supply Redis configuration "
+                                 "for managed custody")
         values = AwsManagedCustody.from_environment().chart_values()
         if self._output(CHART_CUSTODY_OUTPUT) != values:
             raise ProvisionError(f"{self.name}: {CHART_CUSTODY_OUTPUT} must match the approved KMS key pair")
@@ -854,6 +861,7 @@ class AwsEksTarget(DeployTarget):
         reasons) is never re-parsed by helm's `--set` grammar. No credential is rendered here: the
         runtime Secret holds those.
         """
+        managed = self.validate_topology(redis_enabled)
         env: dict[str, str] = {
             # The demo pages' origin (top-demo, S9), as the ECS cells pass cors_allowed_origins.
             "Cors__AllowedOrigins__0": _tt.DEMO_SITE_ORIGIN,
@@ -891,7 +899,6 @@ class AwsEksTarget(DeployTarget):
             # takes server environment directly, so this cell needs no root input for it.
             env[IMPORT_THRESHOLD_ENV] = str(IMPORT_THRESHOLD_BYTES)
         values: dict = {"config": {"env": env}}
-        managed = self._uses_managed_custody()
         if managed:
             values["security"] = {"managedKeys": self._managed_chart_values(env)}
         bucket = self._multi_node_bucket(redis_enabled)
@@ -986,8 +993,8 @@ class AwsEksTarget(DeployTarget):
         return values
 
     def _helm_command(self, redis_enabled: bool, chart: Path, values_file: Path | None = None) -> list[str]:
+        managed = self.validate_topology(redis_enabled)
         repository, tag, digest = self._image_values(os.environ["HONUA_ECS_IMAGE"])
-        elasticache = self._uses_elasticache()
         values = [
             "helm", "upgrade", "--install", RELEASE, str(chart),
             "--namespace", NAMESPACE,
@@ -1006,14 +1013,8 @@ class AwsEksTarget(DeployTarget):
             "--set-string", f"secret.name={SECRET_NAME}",
             # The chart's PostgreSQL subchart is development-only and carries no PostGIS.
             "--set", "postgresql.enabled=false",
-            # The chart's pre-install reachability hook cannot run for either cell here:
-            #   * redis-off — the hook treats Redis as MANDATORY for every non-development
-            #     environment, so it fails before anything is installed. Whether the platform behaves
-            #     correctly WITHOUT its cache is precisely what this dimension exists to certify.
-            #   * redis-on  — (chart Redis) the hook probes the chart's own Redis Service before the
-            #     subchart that creates it exists.
-            # It is a convenience pre-check over reachability, not part of the wire surface this tier
-            # certifies. Tracked as honua-helm#62.
+            # The harness verifies readiness after installing the release. Historical chart hooks
+            # probe Redis before the subchart exists or require it on a Redis-off cell.
             "--set", "preflight.enabled=false",
             # PARITY WITH THE ECS CELL: honua-iac's aws example root passes exactly these through
             # `additional_env`. Host validation is off because the plain-HTTP endpoint IS a generated
@@ -1022,10 +1023,11 @@ class AwsEksTarget(DeployTarget):
             "--set-string", "config.env.Licensing__Mode=Disabled",
             "--set-string", "config.env.HONUA_SERVE_ADMIN_UI=true",
             "--set-string", "config.env.HONUA_ADMIN_UI=true",
-            # ElastiCache (root-provisioned) replaces the chart's Redis whenever the root declares it.
-            "--set", f"redis.enabled={'true' if redis_enabled and not elasticache else 'false'}",
         ]
-        if redis_enabled and not elasticache:
+        chart_redis = redis_enabled and not self._uses_elasticache()
+        if not managed:
+            values += ["--set", f"redis.enabled={'true' if chart_redis else 'false'}"]
+        if chart_redis:
             values += [
                 "--set-string", f"redis.fullnameOverride={REDIS_RELEASE}",
                 "--set", "redis.auth.enabled=true",
@@ -1041,6 +1043,7 @@ class AwsEksTarget(DeployTarget):
         return values
 
     def _install_chart(self, redis_enabled: bool) -> None:
+        self.validate_topology(redis_enabled)
         chart = self._chart_root()
         if chart is None or not os.environ.get("HONUA_ECS_IMAGE"):
             raise ProvisionError(f"{self.name}: chart or image pin disappeared after the availability check")
@@ -1065,7 +1068,9 @@ class AwsEksTarget(DeployTarget):
             import deployment_capture
             if deployment_capture.enabled():
                 if not self._uses_rds() or (redis_enabled and not self._uses_elasticache()):
-                    raise ProvisionError("prepared EKS qualification requires the managed database/cache profile")
+                    raise ProvisionError(
+                        "prepared EKS qualification requires RDS, plus ElastiCache on historical Redis-on cells"
+                    )
                 deployment_capture.capture(self, "helm", {
                     "arguments": command, "values": values,
                     "helmSource": deployment_capture.source(chart),
@@ -1253,6 +1258,7 @@ class AwsEksTarget(DeployTarget):
         )
 
     def provision(self, redis_enabled: bool = False) -> str:
+        self.validate_topology(redis_enabled)
         root = self._iac_root()
         if root is None:
             raise ProvisionError(f"{self.name}: honua-iac EKS root not found (set HONUA_IAC_DIR)")

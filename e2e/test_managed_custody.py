@@ -82,14 +82,13 @@ def managed_cell(cell, managed_custody, monkeypatch):
     return cell, managed_custody
 
 
-@pytest.mark.parametrize("redis_enabled", [False, True])
-def test_managed_eks_passes_exact_keys_and_role_bindings(managed_cell, redis_enabled, monkeypatch):
+def test_managed_eks_passes_exact_keys_and_role_bindings(managed_cell, monkeypatch):
     cell, custody = managed_cell
     for destroy in (False, True):
-        args = cell._tf_vars(redis_enabled, destroy=destroy)
+        args = cell._tf_vars(False, destroy=destroy)
         assert custody.terraform_arg() in args
         assert not any("key_ring_certificate" in arg for arg in args)
-    rendered = cell.chart_values(redis_enabled)
+    rendered = cell.chart_values(False)
     assert rendered["security"]["managedKeys"] == custody.chart_values()
     assert rendered["serviceAccount"]["name"] == aws_eks.SERVER_SERVICE_ACCOUNT
     worker = rendered["geoprocessing"]["kubernetesJobs"]["serviceAccount"]
@@ -97,8 +96,15 @@ def test_managed_eks_passes_exact_keys_and_role_bindings(managed_cell, redis_ena
     assert worker["annotations"] == {aws_eks.IRSA_ANNOTATION: cell._outputs[aws_eks.GP_JOB_ROLE_OUTPUT]}
     applied = []
     monkeypatch.setattr(cell, "_apply", applied.append)
-    cell._install_runtime_secret(redis_enabled)
+    cell._install_runtime_secret(False)
     assert "Security__ConnectionEncryption__MasterKey" not in applied[-1]["stringData"]
+
+
+def test_managed_eks_rejects_redis_across_provisioning_inputs(managed_cell):
+    cell, _ = managed_cell
+    for configure in (cell._tf_vars, cell.chart_values, cell._install_runtime_secret):
+        with pytest.raises(ProvisionError, match="Redis is retired"):
+            configure(True)
 
 
 @pytest.mark.parametrize(("output", "value", "message"), [

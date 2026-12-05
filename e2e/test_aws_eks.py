@@ -1,16 +1,14 @@
-"""Self-tests for the GA EKS cell (honua-release#203; owner decisions 12/18 of 2026-10-10).
+"""Self-tests for the EKS Preview cell (honua-release#203).
 
-The EKS cell must behave like the ECS and Lambda TfTargetSpec cells wherever the same concept exists:
-every root input is passed only when the pinned honua-iac root declares it, a Redis-on cell refuses
-without the operation key-ring secret, the datastore is the root's RDS PostGIS, the per-run HTTPS
-name and the audit-chain key come from the same environment names, and teardown verifies the cell's
-own leftovers read-only. No cloud, no terraform, no cluster: every external call is injected.
+The tests cover pinned IaC and chart inputs, PostgreSQL-backed managed custody, archived Redis
+cells, and teardown verification. Every external call is injected.
 
 Run: python -m pytest e2e/test_aws_eks.py
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -25,8 +23,8 @@ import run_cloud  # noqa: E402
 from targets import aws_eks  # noqa: E402
 from targets import terraform_target as tt  # noqa: E402
 from targets.aws_eks import AwsEksTarget  # noqa: E402
-from targets.base import ProvisionError  # noqa: E402
-from targets.managed_custody import CONNECTION_ENV, KEY_RING_ENV  # noqa: E402
+from targets.base import Availability, ProvisionError  # noqa: E402
+from targets.managed_custody import CHART_CUSTODY_OUTPUT, CONNECTION_ENV, CUSTODY_VAR, KEY_RING_ENV  # noqa: E402
 
 IMAGE = "ghcr.io/honua-io/honua-server@sha256:" + "a" * 64
 GP_IMAGE = "ghcr.io/honua-io/honua-server@sha256:" + "b" * 64
@@ -107,6 +105,74 @@ def test_enable_redis_wins_when_a_root_declares_both_spellings(cell):
     cell.root("enable_redis", "redis_enabled")
     values = _vars(cell._tf_vars(True))
     assert values["enable_redis"] == "true" and "redis_enabled" not in values
+
+
+@pytest.fixture
+def managed_cell(cell, monkeypatch):
+    key_ring = "arn:aws:kms:us-east-1:111111111111:key/10000000-0000-0000-0000-000000000001"
+    connection = "arn:aws:kms:us-east-1:111111111111:key/10000000-0000-0000-0000-000000000002"
+    monkeypatch.setenv(KEY_RING_ENV, key_ring)
+    monkeypatch.setenv(CONNECTION_ENV, connection)
+    cell.root(CUSTODY_VAR, *aws_eks.REDIS_VARS, "enable_postgis",
+              outputs=(*IDENTITY_OUTPUTS, CHART_CUSTODY_OUTPUT, aws_eks.CHART_ENV_OUTPUT, aws_eks.DB_OUTPUT))
+    cell.chart("security:\n  managedKeys: {}\n")
+    return cell
+
+
+def test_managed_cell_rejects_redis_before_cloud_fixtures_or_provision_attempt(managed_cell, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("the rejected topology must never create fixtures or start provisioning")
+
+    monkeypatch.setattr(managed_cell, "availability", lambda: Availability(True, "test fixtures available"))
+    monkeypatch.setattr(run_cloud, "_mark_provision_attempt", unexpected)
+    monkeypatch.setattr(run_cloud, "configure_tenant_fixture", unexpected)
+    monkeypatch.setattr(run_cloud, "configure_transcript_signer", unexpected)
+    state = run_cloud.provision_phase(managed_cell, "aws-eks", require_real=True, redis_enabled=True)
+    assert state["provisionAttempted"] is False
+    assert state["report"]["status"] == "fail"
+    assert "Redis is retired" in state["report"]["why"]
+
+
+def test_managed_cell_rejects_redis_when_called_directly(managed_cell, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("the rejected topology must never invoke Terraform")
+
+    monkeypatch.setattr(managed_cell, "_tf", unexpected)
+    with pytest.raises(ProvisionError, match="Redis is retired"):
+        managed_cell.provision(redis_enabled=True)
+    assert managed_cell._workdir is None
+
+
+def test_managed_cell_passes_two_kms_keys_and_no_redis_configuration(managed_cell, monkeypatch):
+    key_ring, connection = (os.environ[name] for name in (KEY_RING_ENV, CONNECTION_ENV))
+    chart_custody = {"provider": "AwsKms", "aws": {"keyRingKeyArn": key_ring, "connectionKeyArn": connection}}
+    db = "Host=db.example;Database=honua;Username=honua;Password=pw;SSL Mode=Require"
+    _outputs(managed_cell, chart_managed_keys=chart_custody, db_connection_string=db,
+             workload_identity_mode="pod_identity", kubernetes_namespace="honua-cert",
+             server_service_account_name="honua", server_role_arn=SERVER_ROLE,
+             server_service_account_annotations={})
+
+    assert not managed_cell._uses_elasticache()
+    for destroy in (False, True):
+        arguments = _vars(managed_cell._tf_vars(False, destroy=destroy))
+        assert set(aws_eks.REDIS_VARS).isdisjoint(arguments)
+        assert json.loads(arguments[CUSTODY_VAR]) == {"key_ring_key_arn": key_ring, "connection_key_arn": connection}
+    values = managed_cell.chart_values(False)
+    assert values["security"]["managedKeys"] == chart_custody
+    assert "redis" not in values
+    assert not any(arg.startswith("redis.") for arg in managed_cell._helm_command(False, Path("/chart")))
+
+    applied = []
+    monkeypatch.setattr(managed_cell, "_apply", applied.append)
+    managed_cell._install_runtime_secret(False)
+    assert set(applied[-1]["stringData"]) == {"ConnectionStrings__DefaultConnection", "HONUA_ADMIN_PASSWORD"}
+    assert applied[-1]["stringData"]["ConnectionStrings__DefaultConnection"] == db
+
+
+def test_managed_chart_refuses_a_redis_connection_from_terraform(managed_cell):
+    _outputs(managed_cell, chart_config_env={"ConnectionStrings__Redis": "retired.invalid:6379"})
+    with pytest.raises(ProvisionError, match="must not supply Redis configuration"):
+        managed_cell.chart_values(False)
 
 
 def test_rds_inputs_are_passed_only_when_the_root_declares_them(cell):
