@@ -13,7 +13,6 @@ from corpus_io import CORPUS
 ENV_NAMES = (
     "HONUA_IMAGE",
     "HONUA_ADMIN_PASSWORD",
-    "HONUA_MASTER_KEY",
     "POSTGRES_PASSWORD",
     "HONUA_PORT",
 )
@@ -45,7 +44,6 @@ def render_compose(state: dict) -> str:
         "      ASPNETCORE_ENVIRONMENT: Development",
         "      ConnectionStrings__DefaultConnection: Host=db;Port=5432;Database=gis;Username=gis;Password=${POSTGRES_PASSWORD}",
         "      HONUA_ADMIN_PASSWORD: ${HONUA_ADMIN_PASSWORD}",
-        "      Security__ConnectionEncryption__MasterKey: ${HONUA_MASTER_KEY}",
         "      Licensing__Mode: Disabled",
         '      HostValidation__AllowedHosts: "*"',
         '      AllowedHosts: "*"',
@@ -61,7 +59,6 @@ def render_env_example(state: dict) -> str:
     return "\n".join([
         f"HONUA_IMAGE={state['image_ref']}",
         "HONUA_ADMIN_PASSWORD=replace-from-vault",
-        "HONUA_MASTER_KEY=replace-from-vault",
         "POSTGRES_PASSWORD=replace-from-vault",
         "HONUA_PORT=8080",
         "",
@@ -140,7 +137,6 @@ def compose_config(root: Path) -> str:
     env = os.environ.copy()
     env.setdefault("HONUA_IMAGE", PRIOR_IMAGE)
     env.setdefault("HONUA_ADMIN_PASSWORD", "local-only")
-    env.setdefault("HONUA_MASTER_KEY", "local-only")
     env.setdefault("POSTGRES_PASSWORD", "local-only")
     completed = subprocess.run(
         ["docker", "compose", "-f", str(root / "compose.yaml"), "config"],

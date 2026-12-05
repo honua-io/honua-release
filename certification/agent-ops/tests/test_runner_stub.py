@@ -338,6 +338,7 @@ def test_missing_images_stop_before_a_model_call(monkeypatch, tmp_path: Path):
 
 
 def test_prepare_images_pulls_and_tags_the_recorded_sha(monkeypatch, tmp_path: Path):
+    from fixture import render_compose
     from targets import prepare_images, start_deployment
 
     calls = []
@@ -432,13 +433,14 @@ def test_prepare_images_pulls_and_tags_the_recorded_sha(monkeypatch, tmp_path: P
         return Completed()
 
     monkeypatch.setattr("targets.subprocess.run", capture)
+    monkeypatch.delenv("HONUA_MASTER_KEY", raising=False)
     calls.clear()
     proxied = start_deployment(Path("/tmp/operate-fixture"), state, proxy=True)
     assert proxied["executed"] is True
     proxy_up = next(argv for argv in calls if "up" in argv)
     assert any(part.endswith("studio-proxy.yml") for part in proxy_up)
-    assert recorded["env"]["HONUA_MASTER_KEY"] != "local-only"
-    assert len(recorded["env"]["HONUA_MASTER_KEY"]) >= 32
+    assert "HONUA_MASTER_KEY" not in recorded["env"]
+    assert "MasterKey" not in render_compose(state)
 
 
 def test_ledger_records_bedrock_tokens_and_stops_at_the_cap(monkeypatch, tmp_path: Path):
@@ -662,7 +664,10 @@ def test_workflow_runs_the_pilot_before_a_priced_call():
     assert "HONUA_CANARY_STUDIO_AI_ENABLED" in workflow
     assert "HONUA_CANARY_BEDROCK_MODEL" in workflow
     assert "HONUA_CANARY_BEDROCK_REGION" in workflow
-    assert "HONUA_CANARY_TRANSCRIPT_SIGNING_SEED" in workflow
+    for name in ("HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID", "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN",
+                 "HONUA_AWS_KMS_KEY_RING_KEY_ARN", "HONUA_AWS_KMS_CONNECTION_KEY_ARN"):
+        assert name + ": ${{ vars." + name + " }}" in workflow
+    assert "HONUA_CANARY_TRANSCRIPT_SIGNING_SEED" not in workflow
     assert "TERMINAL_MODEL_SIGNING_MANIFEST_SHA256" in workflow
     assert "TERMINAL_MODEL_API_KEY" in workflow
     assert "http://127.0.0.1:8147/api" in workflow
@@ -671,7 +676,10 @@ def test_workflow_runs_the_pilot_before_a_priced_call():
     proxy = (HERE / "studio-proxy.yml").read_text(encoding="utf-8")
     assert "StudioAiProxy__Enabled" in proxy
     assert "HONUA_CANARY_BEDROCK_MODEL" in proxy
-    assert "HONUA_CANARY_TRANSCRIPT_SIGNING_SEED" in proxy
+    assert "StudioAiProxy__TranscriptSigning__KeyArn" in proxy
+    assert "StudioAiProxy__TranscriptSigning__PrivateKeyReference" not in proxy
+    assert "Operations__SecretChannel__KeyRingProvider: AwsKms" in proxy
+    assert "Operations__SecretChannel__AwsKmsConnectionKeyArn" in proxy
     assert "StudioAiProxy__Disclosure__Approvals__0__Model" in proxy
     assert "AiExecutionAdmission__DeploymentId: operate-live" in proxy
     assert "test:" not in proxy

@@ -885,7 +885,7 @@ def test_workflow_runs_nightly_and_on_call_bound_to_a_lock_for_both_cells():
     call = triggers["workflow_call"]
     assert set(call["inputs"]) >= {"target", "lock_digest"}
     assert call["inputs"]["lock_digest"]["required"] is True
-    assert "TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED" in call["secrets"]
+    assert "TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED" not in call["secrets"]
     assert set(triggers["workflow_dispatch"]["inputs"]["target"]["options"]) == {
         "local-docker", "aws-ecs/redis-off", "endpoint"}
 
@@ -918,7 +918,11 @@ def test_workflow_runs_nightly_and_on_call_bound_to_a_lock_for_both_cells():
     assert env["HONUA_CANARY_STUDIO_AI_ENABLED"] == "true"
     assert env["HONUA_CANARY_BEDROCK_REGION"] == "us-east-1"
     assert "us.anthropic.claude-sonnet-4-6" in env["HONUA_CANARY_BEDROCK_MODEL"]
-    assert env["HONUA_CANARY_TRANSCRIPT_SIGNING_SEED"] == "${{ secrets.TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED }}"
+    for name in ("HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID", "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN",
+                 "HONUA_AWS_KMS_KEY_RING_KEY_ARN", "HONUA_AWS_KMS_CONNECTION_KEY_ARN"):
+        assert env[name] == "${{ vars." + name + " }}"
+    assert steps[deterministic]["env"]["HONUA_CANARY_STUDIO_AI_ENABLED"] == "false"
+    assert "HONUA_CANARY_TRANSCRIPT_SIGNING_SEED" not in env
 
     cloud = workflow["jobs"]["aws-ecs"]
     assert cloud["uses"] == "./.github/workflows/e2e-cloud-aws.yml"
@@ -945,9 +949,10 @@ def test_compose_routes_studio_ai_to_bedrock_only_when_the_canary_enables_it():
     assert env["StudioAiProxy__Disclosure__Approvals__0__Destination"] == "aws-bedrock:" + env["StudioAiProxy__Providers__bedrock__Region"]
     assert env["StudioAiProxy__Disclosure__Approvals__0__UseCase"] == "studio-chat"
     assert env["StudioAiProxy__Disclosure__Approvals__0__DataClassification"] == env["StudioAiProxy__Disclosure__WorkloadDataClassification"]
-    # The seed travels only by reference and from a secret; no static AWS key is declared.
-    assert env["StudioAiProxy__TranscriptSigning__PrivateKeyReference"] == "${HONUA_CANARY_TRANSCRIPT_KEY_REFERENCE:-}"
-    assert env["AWS_SESSION_TOKEN"] == "${HONUA_CANARY_AWS_SESSION_TOKEN:-}"
+    assert "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID" in env["StudioAiProxy__TranscriptSigning__KeyId"]
+    assert "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN" in env["StudioAiProxy__TranscriptSigning__KeyArn"]
+    assert "StudioAiProxy__TranscriptSigning__PrivateKeyReference" not in env
+    assert "HONUA_CANARY_TRANSCRIPT_SIGNING_SEED" not in env
 
 
 def test_protocol_declares_123_as_the_live_adapter_owner():

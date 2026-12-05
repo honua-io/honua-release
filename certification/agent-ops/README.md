@@ -27,7 +27,9 @@ Each fallback call includes the check (`R0`, `R3`, `R4`, or the no-change report
 
 The operator client is the Studio AI proxy on the composed server, the same path the canary's local-docker job uses. It is not a direct Bedrock Converse call. `OperateClient` posts to `{base}/v1/studio/ai/chat` and presents the per-run admin key as `X-API-Key`.
 
-The repository has no `TERMINAL_MODEL_BASE_URL` variable. The live job sets that URL to `http://127.0.0.1:8147/api`, publishes the server on `HONUA_PORT` 8147, and enables the proxy with `studio-proxy.yml`: `HONUA_CANARY_STUDIO_AI_ENABLED`, `HONUA_CANARY_BEDROCK_MODEL` (the selected arm), `HONUA_CANARY_BEDROCK_REGION` `us-east-1`, and `HONUA_CANARY_TRANSCRIPT_SIGNING_SEED`. The same file approves that exact provider, model, region, and `studio-chat` use case, and names the admission deployment `operate-live`. The signing manifest is `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256`. A live server also needs a connection-encryption master key of at least 32 characters; the stub keeps `local-only`. A live run whose base URL, admin key, or signing manifest is unset stops with reason `endpoint` before a trial and before a model call. The `pilot-stub` job runs that refusal.
+The live job publishes the server on port 8147 and connects to `http://127.0.0.1:8147/api`. The `studio-proxy.yml` overlay enables the selected Bedrock model in `us-east-1`, approves the `studio-chat` use case, and identifies the deployment as `operate-live`.
+
+Set `HONUA_AWS_KMS_KEY_RING_KEY_ARN` and `HONUA_AWS_KMS_CONNECTION_KEY_ARN` to separate retained symmetric KMS keys. Set `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID` and `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN` for the ML-DSA-65 signing key. The job passes its short-lived AWS role credentials to the server. The verifier reads the independently pinned manifest digest from `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256`. Missing endpoint, admin credential, or manifest prevents a model call.
 
 ## Images, ledger, and scope
 
