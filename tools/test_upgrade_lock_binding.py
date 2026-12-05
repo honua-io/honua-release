@@ -216,11 +216,3 @@ def test_journal_digest_cli_fails_on_an_empty_journal(tmp_path, capsys):
     assert binding.main(["journal-digest", str(raw)]) == 1
     captured = capsys.readouterr()
     assert captured.out == "" and "migration journal: FAIL" in captured.err
-
-
-def test_gate_upgrade_hashes_the_canonical_journal_not_psql_output():
-    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/gate-upgrade.yml").read_text(encoding="utf-8")
-    assert "sha256sum /tmp/migration-journal.json" not in workflow
-    assert ("python tools/upgrade_lock_binding.py journal-digest /tmp/migration-journal.json \\\n"
-            "                 --canonical-output /tmp/upg/migration-journal.canonical.json") in workflow
-    assert "journal:$journalNames[0],journalSha256:$journal" in workflow

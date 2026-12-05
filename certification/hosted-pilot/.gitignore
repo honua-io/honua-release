@@ -10,4 +10,6 @@ backend.tf.json
 *.tfvars.json
 !bootstrap/deployments/foss4g-images.tfvars.json
 !deployments/*.tfvars.json
+!application/tests/offline.auto.tfvars.json
+!campaign/tests/offline.auto.tfvars
 recovery-imports.tf

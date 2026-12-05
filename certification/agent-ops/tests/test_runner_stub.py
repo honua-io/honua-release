@@ -27,15 +27,33 @@ def _clean_pilot(path: Path, **overrides) -> str:
     return str(path)
 
 
-def test_shipped_temperature_is_the_provider_default_for_ops_and_canary():
+def test_shipped_temperature_is_the_provider_default_for_ops_and_canary(monkeypatch):
     import client
-    from tools.terminal_model_canary import CandidateProxyClient
+    import pytest
+    from tools.terminal_model_canary import CandidateProxyClient, EndpointConfig
 
-    from types import SimpleNamespace
-    proxy = CandidateProxyClient(SimpleNamespace(configured=True, api_key=None))
-    assert proxy.temperature is None
-    assert "temperature" not in inspect.getsource(client.OperateClient.complete)
-    assert "temperature" in inspect.getsource(CandidateProxyClient.complete)
+    class RequestCaptured(Exception):
+        pass
+
+    def capture(request, *, timeout):
+        payload = json.loads(request.data)
+        assert payload["certification"]["tenantId"] == "qualification"
+        assert request.get_header("X-honua-tenant") == "qualification"
+        assert "temperature" not in payload
+        raise RequestCaptured
+
+    endpoint = EndpointConfig(
+        base_url="https://example.invalid/api", model="fixture", api_key="test-key",
+        api_key_env="TERMINAL_MODEL_API_KEY", runtime="aws-bedrock", quantization=None,
+        api_key_header="x-api-key", tenant="qualification",
+    )
+    monkeypatch.setattr(CandidateProxyClient, "_manifest", lambda self, headers: {})
+    monkeypatch.setattr(CandidateProxyClient, "_open", staticmethod(capture))
+    operator = client.OperateClient(endpoint)
+    operator.temperature = 0.0
+    for proxy in (CandidateProxyClient(endpoint), operator):
+        with pytest.raises(RequestCaptured):
+            proxy.complete([{"role": "user", "content": "Hello"}], {"actionId": "fixture"})
     assert SHIPPED_TEMPERATURE == 1
 
 
@@ -338,7 +356,7 @@ def test_missing_images_stop_before_a_model_call(monkeypatch, tmp_path: Path):
 
 
 def test_prepare_images_pulls_and_tags_the_recorded_sha(monkeypatch, tmp_path: Path):
-    from targets import prepare_images, start_deployment
+    from targets import prepare_images
 
     calls = []
 
@@ -409,20 +427,17 @@ def test_prepare_images_pulls_and_tags_the_recorded_sha(monkeypatch, tmp_path: P
     assert local["ok"] is True
     assert not any(argv[1] == "pull" for argv in calls)
 
-    state = {"town_slug": "kestrel", "fixture_token": "abc123", "image_ref": PRIOR_IMAGE}
-    started = start_deployment(Path("/tmp/operate-fixture"), state)
-    assert started["project"] == "kestrel-gis-abc123"
-    assert started["executed"] is True
-    compose = next(argv for argv in calls if "up" in argv)
-    assert compose[compose.index("-p") + 1] == "kestrel-gis-abc123"
-    assert "--pull" in compose and "never" in compose
-    assert not any(part.endswith("studio-proxy.yml") for part in compose)
 
+def test_start_deployment_selects_proxy_overlay_without_legacy_master_key(monkeypatch, tmp_path: Path):
+    from fixture import render_compose
+    from targets import start_deployment
+
+    calls = []
     recorded = {}
 
     def capture(argv, **kwargs):
         calls.append(list(argv))
-        recorded["env"] = kwargs.get("env") or {}
+        recorded.update(kwargs.get("env") or {})
 
         class Completed:
             returncode = 0
@@ -432,13 +447,24 @@ def test_prepare_images_pulls_and_tags_the_recorded_sha(monkeypatch, tmp_path: P
         return Completed()
 
     monkeypatch.setattr("targets.subprocess.run", capture)
+    monkeypatch.delenv("HONUA_MASTER_KEY", raising=False)
+    state = {"town_slug": "kestrel", "fixture_token": "abc123", "image_ref": PRIOR_IMAGE}
+    started = start_deployment(tmp_path, state)
+    assert started["project"] == "kestrel-gis-abc123"
+    assert started["executed"] is True
+    compose = next(argv for argv in calls if "up" in argv)
+    assert compose[compose.index("-p") + 1] == "kestrel-gis-abc123"
+    assert "--pull" in compose and "never" in compose
+    assert not any(part.endswith("studio-proxy.yml") for part in compose)
+
     calls.clear()
-    proxied = start_deployment(Path("/tmp/operate-fixture"), state, proxy=True)
+    recorded.clear()
+    proxied = start_deployment(tmp_path, state, proxy=True)
     assert proxied["executed"] is True
     proxy_up = next(argv for argv in calls if "up" in argv)
     assert any(part.endswith("studio-proxy.yml") for part in proxy_up)
-    assert recorded["env"]["HONUA_MASTER_KEY"] != "local-only"
-    assert len(recorded["env"]["HONUA_MASTER_KEY"]) >= 32
+    assert "HONUA_MASTER_KEY" not in recorded
+    assert "MasterKey" not in render_compose(state)
 
 
 def test_ledger_records_bedrock_tokens_and_stops_at_the_cap(monkeypatch, tmp_path: Path):
@@ -662,7 +688,10 @@ def test_workflow_runs_the_pilot_before_a_priced_call():
     assert "HONUA_CANARY_STUDIO_AI_ENABLED" in workflow
     assert "HONUA_CANARY_BEDROCK_MODEL" in workflow
     assert "HONUA_CANARY_BEDROCK_REGION" in workflow
-    assert "HONUA_CANARY_TRANSCRIPT_SIGNING_SEED" in workflow
+    for name in ("HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID", "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN",
+                 "HONUA_AWS_KMS_KEY_RING_KEY_ARN", "HONUA_AWS_KMS_CONNECTION_KEY_ARN"):
+        assert name + ": ${{ vars." + name + " }}" in workflow
+    assert "HONUA_CANARY_TRANSCRIPT_SIGNING_SEED" not in workflow
     assert "TERMINAL_MODEL_SIGNING_MANIFEST_SHA256" in workflow
     assert "TERMINAL_MODEL_API_KEY" in workflow
     assert "http://127.0.0.1:8147/api" in workflow
@@ -671,7 +700,10 @@ def test_workflow_runs_the_pilot_before_a_priced_call():
     proxy = (HERE / "studio-proxy.yml").read_text(encoding="utf-8")
     assert "StudioAiProxy__Enabled" in proxy
     assert "HONUA_CANARY_BEDROCK_MODEL" in proxy
-    assert "HONUA_CANARY_TRANSCRIPT_SIGNING_SEED" in proxy
+    assert "StudioAiProxy__TranscriptSigning__KeyArn" in proxy
+    assert "StudioAiProxy__TranscriptSigning__PrivateKeyReference" not in proxy
+    assert "Operations__SecretChannel__KeyRingProvider: AwsKms" in proxy
+    assert "Operations__SecretChannel__AwsKmsConnectionKeyArn" in proxy
     assert "StudioAiProxy__Disclosure__Approvals__0__Model" in proxy
     assert "AiExecutionAdmission__DeploymentId: operate-live" in proxy
     assert "test:" not in proxy

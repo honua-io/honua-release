@@ -4,12 +4,10 @@ This directory defines the harness-only evidence contract for honua-release#161.
 that a model has completed the 2026.1 journey. Live execution remains sequenced after the deterministic
 #123 driver is green against the same candidate.
 
-The harness imports `../terminal-journey/journey.v1.json`; stage numbers, IDs, commands, and milestones
-are never copied into the canary. Every receipt records that file's path and SHA-256. The current #123
-artifact builds an honestly blocked receipt, but does not expose a live action adapter. #123 must
-implement `driver-protocol.v1.json` at its declared
-`certification/terminal-journey/live_driver.py` path before this harness can execute to green. The
-workflow does not accept an arbitrary executable path.
+The harness imports stage numbers, IDs, commands, and milestones from
+`../terminal-journey/journey.v1.json`. Every receipt records that file's path and SHA-256. The
+integrated `certification/terminal-journey/live_driver.py` implements `driver-protocol.v1.json` and
+observes the same candidate endpoint the model uses.
 
 ## Endpoint configuration
 
@@ -28,10 +26,11 @@ and requires signed Claude-on-Bedrock provenance. It never calls a provider dire
   custom/imported model ARNs, and application inference profiles cannot certify the
   model family and are rejected. Supply IDs rather than ARNs. See the
   [AWS model ID documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/models-get-info.html).
-- `TERMINAL_MODEL_API_KEY` — optional bearer credential for hosted/key-based endpoints. Local endpoints
-  select authentication `none`, so this hosted credential is neither read nor forwarded. Hosted runs
-  select `bearer` and fail closed if the secret is absent. Only the environment-variable reference is
-  recorded.
+- `TERMINAL_MODEL_API_KEY` — admin credential for the candidate endpoint. Select `bearer` for a
+  bearer token or `x-api-key` for the bootstrap admin API key. The endpoint workflow requires the
+  secret. Receipts record only its environment-variable reference.
+- `TERMINAL_MODEL_TENANT` — tenant resolved by the candidate for that credential. Supply it for
+  bearer authentication. The bootstrap admin API key defaults to `public` if the variable is omitted.
 - `TERMINAL_MODEL_RUNTIME` and `TERMINAL_MODEL_QUANTIZATION` — explicit receipt metadata.
 - `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256` — required platform-controlled SHA-256 of the canonical
   candidate transcript-signing manifest. Candidate-published keys are accepted only when that
@@ -88,7 +87,7 @@ Every receipt is one attempt of the `genuine-model` journey on one cell (fix uni
 rc.3 plan). The schema requires:
 
 - `mode` — always `genuine-model`.
-- `cell` — `local-docker` or one of `{aws-ecs, aws-serverless}/redis-{off,on}` (`--cell`); EKS remains Preview.
+- `cell` — `local-docker`, `aws-ecs/postgresql`, or `aws-serverless/postgresql` (`--cell`). The Redis cell identities remain readable for historical replay. EKS remains Preview.
 - `attempt` — `1` or `2` (`--attempt`). Qualification reads attempt 1. Attempt 2 is recorded only after an infrastructure failure on attempt 1, and it does not qualify the cell.
 - `lockDigest` — `sha256:<hex>` of the exact `platform-lock.json` under certification
   (`--lock-digest`). With `--lock <path>` the harness hashes those bytes and fails the receipt if they
@@ -129,89 +128,53 @@ the model proxy: a driver that composed a local stack cannot certify a cloud cel
 
 ## Workflow
 
-`.github/workflows/terminal-model-canary.yml`:
+`.github/workflows/terminal-model-canary.yml` schedules the local Docker cell at 08:45 UTC and
+accepts manual `local-docker` and `endpoint` targets. The local job runs the deterministic journey
+first and passes its receipt to the canary. The stack routes the candidate's `StudioAiProxy` to
+Bedrock and signs through the retained ML-DSA-65 KMS key. Bedrock and KMS credentials reach the
+container through the `HONUA_CANARY_AWS_*` variables. A run without a lock digest can record an
+image-bound receipt after verifying the deterministic candidate. Promotion requires the exact lock.
 
-- **schedule** (08:45 UTC, after the deterministic local-docker and cloud journeys) and
-  **dispatch `target=local-docker`** — one job runs the deterministic #123 journey
-  (`certification/terminal-journey/run.py --mode live --target targets/local-docker.json`) first, then
-  assumes the Bedrock-enabled role over OIDC and runs the canary against the candidate stack with that
-  job's receipt as `--deterministic-receipt`. `targets/build-compose.yml` routes the candidate's
-  `StudioAiProxy` to Bedrock (`StudioAiProxy__Enabled`, `DefaultProvider=bedrock`,
-  `Providers__bedrock__{Kind,Model,Region}`) only when the job sets `HONUA_CANARY_STUDIO_AI_ENABLED`.
-  The session credentials reach the server container under non-ambient `HONUA_CANARY_AWS_*` names;
-  no `AWS_*` variable enters the job environment. Without a `lock_digest` input (the schedule) it binds the
-  manifest-pinned server image the job composes; it no longer needs a minted `nightly-lock/*` tag.
-- **dispatch or call `target=aws-ecs/redis-off`** — calls `e2e-cloud-aws.yml` for the ECS Redis-off
-  cell with `genuine_model_bedrock: true`. The cell is provisioned with `enable_bedrock_ai=true` and
-  `bedrock_ai_region=us-east-1` (`ECS_SPEC.opt_in_vars`, `HONUA_ENABLE_BEDROCK_AI`), and its credential-free journey job
-  runs `e2e/run_cloud.py --phase model-canary` after the cell journey. This workflow refuses the
-  dispatch without a lock digest. Dispatching `e2e-cloud-aws.yml` directly with `genuine_model_bedrock`
-  and no `lock_digest` (no nightly lock minted yet) runs the canary once unbound: the harness writes
-  its own `blocked` receipt and `tools/model_journey_report.py` a `blocked` row with a null lock digest,
-  surfaced as a notice. It counts for no lock and is never a pass.
-- **nightly train** — `nightly-certification.yml` passes `genuine_model` to `release-train.yml`, which
-  forwards it with the qualification lock digest to its own cloud cells (`gate_cloud_parity`). The
-  selected GA cells upload distinct `journey-gate-report-nightly-model-<cell>-<attempt>` artifacts, which the train's
-  `--declare-evidence` step reads. The canary runs inside that cell rather than a second workflow
-  because the cell admits only its own run's journey runner.
-- **dispatch `target=endpoint`** — the original harness against an operator-named endpoint, on
-  `ubuntu-latest` or `self-hosted`.
+The manual `endpoint` target is a diagnostic harness. The endpoint URL alone supplies no independent
+image observation or external target configuration, and the local driver refuses a proxy at a
+different origin than the candidate it starts. Use local Docker or the AWS PostgreSQL split-phase
+run below for candidate qualification.
 
-### AWS GA topology support and qualification boundary
+### Fresh AWS PostgreSQL qualification
 
-The cloud workflow's explicit `genuine_model_bedrock` opt-in enables the model path on selected ECS
-and Lambda cells in both Redis modes. Defaults remain off, and EKS Preview is excluded. Both maintained
-Terraform target adapters require the pinned root to declare the provider inputs before passing them.
-The journey worker receives application credentials, datasource references and the run-owned tenant
-fixture through its sealed handoff; it receives no cloud or CI token environment.
+The retired `e2e-cloud-aws.yml` matrix does not provision fresh AWS cells. In an operator-owned
+split-phase run, pass `--target aws-ecs` or `--target aws-serverless` and `--topology postgresql`
+throughout. Both roots accept `HONUA_ENABLE_BEDROCK_AI=true` for Bedrock. To qualify the model journey,
+supply the retained ML-DSA-65 key's transcript key ID and exact KMS key ARN for provision, model
+canary and teardown. Supply the protected manifest digest to the model canary. Set the two retained
+symmetric key ARNs for provision and teardown, too.
 
-Each cloud canary passes `--target` with the same retained target configuration used by its deterministic
-journey. Its cell, SHA-256 and endpoint origin must agree. The driver verifies the linked receipt digest
-and deployment-image observation; ECS uses the generic server image and Lambda uses the distinct pinned
-`awsLambdaImage`/`awsLambdaDigest`. It observes the external endpoint, mints bounded application principals,
-and revokes them after the attempt. Target changes and stale attempt files cannot replace current execution.
-Harness fixture resets are recorded separately from model actions.
+The `model-canary` phase uses the same target config and endpoint as the deterministic full-workflow
+journey. It requires the exact candidate image and target SHA-256, a successful GP job, and an output
+digest in the deterministic receipt. ECS uses the generic Server image. Lambda uses the distinct
+`awsLambdaImage` and `awsLambdaDigest` pins. The driver observes the external endpoint, mints bounded
+application principals and revokes them after the attempt. The canary verifies each model action's
+signed transcript with the expected tenant, provider, model, endpoint and request nonce, using the
+v2 manifest's public key and its protected digest. Python verification requires `cryptography>=47.0.0`.
 
-Redis-on uses `--profile full-workflow` and retains all eight stages, actual model-selected calls,
-recoverable-error recovery, independent approval, security checks, pixel proof and final-URL proof.
-Redis-off uses the separately authored `redis-off-serving-refusal` profile and receipt schema. The model
-must select a serving query of the cell's authored `e2e_src_fs` publication that matches an independent
-GeoServices read and both exact seed rows (IDs, names and geometries), attempt a valid buffer
-plan, observe the actual typed `unavailable`/`missingDependency=redis` refusal, then select a subsequent
-capability read acknowledging that refusal. The independent oracle requires `jobs.runner` unavailable
-with `reasonCode=dependency-unavailable`. Authentication, anonymous/viewer denial and exact HTTP/proxy
-catalog checks must pass. Every model action still requires the same signed, non-replayed candidate
-transcript provenance. The profile reports `executionOutcome: refused` and `functionalGpExecuted: false`;
-it makes no GP-completion, map persistence, publication, approval or final-URL claim.
+Archived Redis receipts remain readable under their original cell and profile names. A pinned
+historical Ed25519 canary can replay with `--historical-ed25519`. The serving-refusal profile records
+a typed refusal and `functionalGpExecuted: false`, so it cannot satisfy the PostgreSQL GP gate.
 
-The retained `extended/seed-manifest.json` resolves the allocated layer ID. Its SHA-256, the maintained
-seed-script and extracted-SQL hashes, and the expected fixture-data digest are chained into setup state
-and serving proof; later source/manifest changes are refused. Two equal but wrong adapters cannot qualify.
+Unit and workflow tests establish the verifier and admission behavior. AWS qualification requires
+live, exact-candidate PostgreSQL full-workflow and signed model receipts from the provisioned cells.
 
-The explicit Redis-off prerequisite accepts a fresh, same-candidate deterministic receipt whose stages
-1–2 passed and whose stage 5 records the actual typed dependency refusal. No failed stage is allowed.
-Later blocked full-workflow stages retain their raw status: the linked proof names the bounded profile
-and `sourceStatus`, and never changes the raw deterministic receipt to pass. Other profiles continue to
-require the entire deterministic journey green. The report, nightly evidence declaration and promotion
-consumer preserve and check the profile/outcome for each attempt. The broader deterministic cloud gate's
-handling of blocked Redis-off full journeys remains a separate qualification boundary.
-
-Unit and workflow tests establish these contracts only. Fresh exact-candidate signed model receipts are
-still required. AWS candidates also need the maintained signing-secret wiring in honua-iac#256, the
-server AWS signing-reference validator in honua-server#6292, reviewed operator key/ARN bindings and the
-published signing-manifest trust anchor. A public manifest hash does not supply a private signing key.
-
-### Repository settings the owner configures
+### Repository settings
 
 | Kind | Name | Purpose |
 |---|---|---|
-| variable | `HONUA_AWS_ROLE_ARN` | OIDC role the local-docker job assumes; it must allow `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the Sonnet 5.5 `us.` inference profile and its foundation-model ARNs (honua-iac `bootstrap/aws-release-cells` `runtime_bedrock_model_arns`). The cloud cell uses the same role to provision; Bedrock there is the ECS task role from `modules/aws-ecs/bedrock.tf`. |
-| secret | `TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED` | Base64 32-byte Ed25519 seed the local-docker candidate signs transcripts with (`StudioAiProxy:TranscriptSigning`, key id `terminal-model-canary`, reference `env://HONUA_CANARY_TRANSCRIPT_SIGNING_SEED`). |
-| variable | `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256` | SHA-256 of the canonical signing manifest the candidate publishes for that key: the trust anchor. |
-| variable | `TERMINAL_MODEL_NAME` (optional) | Model id; defaults to `us.anthropic.claude-sonnet-4-6`. |
-| secret | `RELEASE_GH_TOKEN` | Already required by the journey for pinned client sources. |
-
-Bedrock model access for Claude Sonnet 5.5 must be enabled in the release account.
-
-Until #123's live adapter drives the candidate to green, the honest terminal state is `skipped`,
-`blocked` or an attributed `fail`.
+| variable | `HONUA_AWS_ROLE_ARN` | OIDC role for the hosted local job. Grant it the required model inference and exact managed-key operations. |
+| variable | `HONUA_AWS_KMS_KEY_RING_KEY_ARN` | Immutable ARN of the retained symmetric data-protection key ring key. |
+| variable | `HONUA_AWS_KMS_CONNECTION_KEY_ARN` | Immutable ARN of the separate retained symmetric saved-connection key. |
+| variable | `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID` | Transcript key ID advertised in the candidate's v2 signing manifest. |
+| variable | `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN` | Immutable ARN of the retained ML-DSA-65 KMS signing key. |
+| variable | `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256` | Independently trusted lowercase SHA-256 of the canonical v2 `transcriptSigning` object. Serialize that object as sorted, compact UTF-8 JSON. |
+| variable | `TERMINAL_MODEL_TENANT` | Candidate tenant for the named endpoint workflow. Required with bearer authentication. |
+| variable | `TERMINAL_MODEL_NAME` (optional) | Bedrock model ID. Defaults to `us.anthropic.claude-sonnet-4-6`. |
+| secret | `TERMINAL_MODEL_API_KEY` | Admin credential for the named endpoint workflow. |
+| secret | `RELEASE_GH_TOKEN` | Fetches pinned client sources for the journey. |

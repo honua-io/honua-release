@@ -6,10 +6,8 @@
 #
 #   schedule / dispatch target=local-docker  -> the deterministic #123 journey, then the canary, in one
 #                                               job on the candidate compose stack (Bedrock via OIDC)
-#   dispatch / call target=aws-ecs/redis-off|on -> e2e-cloud-aws on the selected ECS cell with Bedrock
-#                                               enabled; the cell's journey job runs the canary after
-#                                               the cell journey (e2e/run_cloud.py --phase model-canary)
-#   dispatch target=endpoint                 -> the original harness against an operator-named endpoint
+#   dispatch / call with a historical ECS target reaches the retired cloud workflow, which refuses the run.
+#   dispatch target=endpoint                 -> diagnostic receipt for an operator-named endpoint
 #
 # For a lock-bound dispatch, supply candidate_ref plus lock_run_id (the release train run with the
 # candidate-manifest artifact) and lock_digest. The job hashes the exact frozen lock bytes, verifies
@@ -18,9 +16,7 @@
 # lock_run_id reads this run's candidate-manifest artifact. Named endpoints have no independently
 # observed image and therefore cannot produce a lock-bound receipt.
 #
-# The nightly train runs the ECS Redis-off canary inside its own cloud cell (release-train.yml
-# gate_cloud_parity with genuine_model_bedrock), because the cell's ingress admits only that run's journey
-# runner and its artifact names are per run; its row becomes promotion-receipts/nightly-model-journey.
+# The hosted ECS producer for fresh managed-custody evidence is tracked in honua-release#65.
 name: Terminal model canary harness
 
 on:
@@ -31,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Cell to run, or endpoint for an operator-named candidate endpoint
+        description: Cell to run, or endpoint for an operator-named endpoint diagnostic
         required: true
         type: choice
         default: local-docker
@@ -57,7 +53,7 @@ on:
         required: false
         type: string
       runner:
-        description: (endpoint) Hosted runner for a reachable hosted endpoint, or self-hosted for a local endpoint
+        description: (endpoint) Runner for the diagnostic harness
         required: false
         type: choice
         default: ubuntu-latest
@@ -73,13 +69,13 @@ on:
         required: false
         type: string
       authentication:
-        description: (endpoint) Use none for local endpoints or bearer for the hosted key secret
+        description: (endpoint) Admin credential header for the TERMINAL_MODEL_API_KEY secret
         required: false
         type: choice
-        default: none
+        default: bearer
         options:
-          - none
           - bearer
+          - x-api-key
       runtime:
         description: Runtime identifier recorded in the receipt
         required: false
@@ -127,8 +123,6 @@ on:
     secrets:
       RELEASE_GH_TOKEN:
         required: false
-      TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED:
-        required: false
 
 permissions:
   contents: read
@@ -169,6 +163,7 @@ jobs:
     timeout-minutes: 90
     env:
       TERMINAL_MODEL_BASE_URL: ${{ inputs.base_url || vars.TERMINAL_MODEL_BASE_URL }}
+      TERMINAL_MODEL_TENANT: ${{ vars.TERMINAL_MODEL_TENANT }}
       TERMINAL_MODEL_NAME: ${{ inputs.model || vars.TERMINAL_MODEL_NAME || 'us.anthropic.claude-sonnet-4-6' }}
       TERMINAL_MODEL_RUNTIME: ${{ inputs.runtime || vars.TERMINAL_MODEL_RUNTIME }}
       TERMINAL_MODEL_QUANTIZATION: ${{ inputs.quantization || vars.TERMINAL_MODEL_QUANTIZATION }}
@@ -181,7 +176,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install harness dependencies
-        run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" "cryptography>=45.0"
+        run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" "cryptography>=47.0"
       - name: Run harness against the imported #123 journey contract
         shell: bash
         env:
@@ -202,11 +197,7 @@ jobs:
           [ -n "$INJECT_STAGE" ] && args+=(--inject-stage "$INJECT_STAGE")
           [ -n "$LOCK_DIGEST" ] && args+=(--lock-digest "$LOCK_DIGEST")
           args+=(--guidance "${GUIDANCE:-full}")
-          if [ "$MODEL_AUTHENTICATION" = "bearer" ]; then
-            args+=(--require-api-key)
-          else
-            args+=(--no-api-key)
-          fi
+          args+=(--require-api-key --api-key-header "$MODEL_AUTHENTICATION")
           python tools/terminal_model_canary.py "${args[@]}"
       - name: Upload harness receipt
         if: always()
@@ -241,9 +232,10 @@ jobs:
       HONUA_CANARY_STUDIO_AI_ENABLED: "true"
       HONUA_CANARY_BEDROCK_MODEL: ${{ inputs.model || vars.TERMINAL_MODEL_NAME || 'us.anthropic.claude-sonnet-4-6' }}
       HONUA_CANARY_BEDROCK_REGION: us-east-1
-      HONUA_CANARY_TRANSCRIPT_KEY_ID: terminal-model-canary
-      HONUA_CANARY_TRANSCRIPT_KEY_REFERENCE: env://HONUA_CANARY_TRANSCRIPT_SIGNING_SEED
-      HONUA_CANARY_TRANSCRIPT_SIGNING_SEED: ${{ secrets.TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED }}
+      HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID: ${{ vars.HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID }}
+      HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN: ${{ vars.HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN }}
+      HONUA_AWS_KMS_KEY_RING_KEY_ARN: ${{ vars.HONUA_AWS_KMS_KEY_RING_KEY_ARN }}
+      HONUA_AWS_KMS_CONNECTION_KEY_ARN: ${{ vars.HONUA_AWS_KMS_CONNECTION_KEY_ARN }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -264,7 +256,7 @@ jobs:
         with:
           node-version: "22"
       - name: Install harness dependencies
-        run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" "cryptography>=45.0"
+        run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" "cryptography>=47.0"
 
       # A caller certifying a lock passes it, and the receipt counts only for that lock. A scheduled
       # or unbound dispatch binds the server image it actually runs (operator ruling 2026-10-22: rc
@@ -349,6 +341,11 @@ jobs:
       - name: "Run the deterministic #123 journey on the candidate stack"
         id: deterministic
         env:
+          HONUA_CANARY_STUDIO_AI_ENABLED: "false"
+          HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID: ""
+          HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN: ""
+          HONUA_AWS_KMS_KEY_RING_KEY_ARN: ""
+          HONUA_AWS_KMS_CONNECTION_KEY_ARN: ""
           REST_ROSTER: ${{ steps.roster.outputs.rest }}
           MCP_ROSTER: ${{ steps.roster.outputs.mcp }}
           ROSTER_SHA: ${{ steps.roster.outputs.sha }}
@@ -426,7 +423,7 @@ jobs:
             artifacts/candidate-server.log
           if-no-files-found: warn
 
-  # ── aws-ecs/redis-off: the ECS Redis-off cell with Bedrock, canary after the cell journey ──────────
+  # Historical cloud dispatches reach the retired producer and cannot issue a fresh receipt.
   # A cloud cell certifies the candidate it deploys, so it binds only a lock named by its caller.
   cloud-lock-required:
     if: github.event_name != 'schedule' && startsWith(inputs.target, 'aws-ecs/redis-') && inputs.lock_digest == ''

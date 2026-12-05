@@ -54,6 +54,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from licensing import assert_disabled
+from historical_candidate import env_file as historical_candidate_env
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -157,6 +158,7 @@ class Stack:
         self.env = {
             **os.environ,
             "HONUA_SERVER_IMAGE": self.image,
+            "E2E_HISTORICAL_CANDIDATE_ENV_FILE": historical_candidate_env(self.image),
             "HONUA_DR_PROJECT": PROJECT,
             "HONUA_SERVER_PORT": str(self.server_port),
             "HONUA_DR_DB_PORT": str(self.db_port),

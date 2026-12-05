@@ -112,8 +112,9 @@ are removed on exit. This proves API preservation; browser rendering still needs
 For RC candidates, its prior is the honua-server digest of the newest published
 `2026.1-rc.N` release, else the newest signed nightly lock's amd64 image; an rc or lock that ships the
 candidate's image is skipped, and with neither the cell is blocked (strict: fail), never the candidate
-itself. Every `upgrade-kind-*` (Helm on kind) fragment is non-blocking Preview evidence. This is a
-founder-approved exception to the pre-rc.3 gate freeze; no other required gate changed.
+itself. Every `upgrade-kind-*` fragment is a non-blocking Preview admission receipt. The cells
+report `blocked` without provisioning a cluster until a retained managed PostgreSQL restore proof
+exists. This is a founder-approved exception to the pre-rc.3 gate freeze.
 
 **Upgrade gate not required for rc.N (founder decision 2026-11-02, ruling
 `upgrade-gate-ga-deferred-2026-11-02`).** 2026.1-rc.1 was never announced, so no customer upgrades

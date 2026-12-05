@@ -158,17 +158,12 @@ def test_cli_grades_a_local_note(tmp_path, note_text, expected):
     assert _grade_local(tmp_path, note_text) == expected
 
 
-def test_helm_preview_grades_refusals_but_compose_uses_forward_only_restart():
+def test_compose_uses_forward_only_restart_without_rollback_grading():
     root = Path(__file__).resolve().parents[1]
-    workflow = (root / ".github/workflows/gate-upgrade.yml").read_text(encoding="utf-8")
     harness = (root / "e2e/harness/upgrade-chaos.sh").read_text(encoding="utf-8")
-    assert "tools/rollback_boundary.py" in workflow
     assert "tools/rollback_boundary.py" not in harness
-    assert "--refusal-file" in workflow
     assert "--refusal-file" not in harness
-    graded = 'if [ "$decl" = reader-incompatible-declaration ]; then'
-    assert graded in workflow
-    assert graded not in harness
+    assert 'if [ "$decl" = reader-incompatible-declaration ]; then' not in harness
     assert 'cu_verify_restart "$upgrade_image" "$after_journal" "$after_sums"' in harness
 
 

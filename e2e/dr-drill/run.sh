@@ -30,6 +30,8 @@ print(m['platformRelease']); print(s['sha']); print(repository+'@'+s['digest']);
 PY
 )
 RELEASE=${LOCK[0]}; CANDIDATE_SHA=${LOCK[1]}; export HONUA_SERVER_IMAGE=${LOCK[2]}; IMAGE_DIGEST=${LOCK[3]}; EXPECTED_SCHEMA=${LOCK[4]}
+export E2E_HISTORICAL_CANDIDATE_ENV_FILE
+E2E_HISTORICAL_CANDIDATE_ENV_FILE="$(python3 "$ROOT/e2e/historical_candidate.py" "$HONUA_SERVER_IMAGE")"
 mkdir -p "$OUT"
 cleanup() { docker compose -p "$PROJECT" -f "$COMPOSE_FILE" down -v --remove-orphans >/dev/null 2>&1 || true; }
 trap cleanup EXIT

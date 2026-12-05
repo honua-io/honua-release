@@ -23,6 +23,10 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+
+sys.path.insert(0, str(ROOT / "e2e"))
+from historical_candidate import env_file as historical_candidate_env  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 DEFAULT_MATRIX = Path(__file__).with_name("matrix.json")
 FLOATING = re.compile(r"(?:^|[-.])(latest|next|local|snapshot)(?:$|[-.])|[*^~<>]", re.I)
@@ -200,6 +204,7 @@ def boot_candidate(manifest: dict[str, Any], *, overlay: Path | None = None) -> 
     os.environ.setdefault("HONUA_PUBLIC_BASE_URL", server)
     # Bind compose to the already validated candidate, whichever manifest the caller selected.
     os.environ["HONUA_SERVER_IMAGE"] = server_image_ref(manifest)
+    os.environ["E2E_HISTORICAL_CANDIDATE_ENV_FILE"] = historical_candidate_env(os.environ["HONUA_SERVER_IMAGE"])
     # A per-run issuer key for the operator-bearer scenarios; it never outlives the stack.
     os.environ.setdefault("SDKREG_SIGNING_KEY", secrets.token_urlsafe(48))
     prepare_https()

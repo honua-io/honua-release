@@ -36,6 +36,9 @@ services:
     # bare `docker compose config` still validates; a real run substitutes the pinned, digest-addressed
     # image. NEVER hardcode a floating tag here — the manifest is the source of truth.
     image: ${HONUA_SERVER_IMAGE:-ghcr.io/honua-io/honua-server:TBD}
+    env_file:
+      - path: ${E2E_HISTORICAL_CANDIDATE_ENV_FILE:-./no-historical-candidate.env}
+        required: false
     # No entrypoint override: from honua-server 532565bc the image ships no shell (chiseled AOT and
     # JIT), so it starts through its own entrypoint. The db healthcheck carries the cold-start gate.
     depends_on:
@@ -47,7 +50,6 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=honua;Username=honua;Password=honua"
       HONUA_ADMIN_PASSWORD: "${HONUA_ADMIN_PASSWORD:-honua-console-dev-key}"
-      Security__ConnectionEncryption__MasterKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       Licensing__Mode: "Disabled"
       HostValidation__AllowedHosts: "*"
       AllowedHosts: "*"

@@ -16,6 +16,13 @@ from runner import update_rollback_aws as native
 from targets.terraform_target import ecs, serverless
 
 
+def test_retained_aws_runner_refuses_managed_fresh_install_root():
+    runtime = native.AwsRuntime.__new__(native.AwsRuntime)
+    runtime.target = SimpleNamespace(_root_declares=lambda name: name == "managed_key_custody")
+    with pytest.raises(proof.ProofError, match="separate managed custody restore proof"):
+        runtime.prerequisites(None, None)
+
+
 def release(letter="a", *, mode="qualification", schema="128"):
     value = "sha256:" + letter * 64
     return proof.Release({"components": {"honua-server": {"digest": value, "schemaVersions": {"database": schema}}}},
@@ -364,8 +371,8 @@ def test_lambda_saved_plan_must_retain_prior_worker_revision_before_any_apply(tm
     target = serverless()
     target._workdir = tmp_path
     (tmp_path / "terraform.tfstate").write_text("{}")
+    (tmp_path / "variables.tf").write_text('variable "lambda_alias_version" {}\n')
     monkeypatch.setattr(target, "_iac_root", lambda: tmp_path)
-    monkeypatch.setattr(target, "_root_declares", lambda _: True)
     target._last_vars = ["-var=honua_image_uri=123.dkr.ecr.us-east-1.amazonaws.com/honua@sha256:" + "a" * 64]
     calls = []
     plan = {"resource_changes": [{"type": "aws_batch_job_definition", "change": {"actions": ["update"],
@@ -384,24 +391,28 @@ def test_lambda_saved_plan_must_retain_prior_worker_revision_before_any_apply(tm
         assert not any(c[0] == "apply" for c in calls)
 
 
-def test_collector_rehearsal_and_qualification_share_execution_floor_without_invented_lock(tmp_path):
+@pytest.mark.parametrize("mode", ["rehearsal", "qualification"])
+def test_historical_update_rollback_can_only_be_a_rehearsal(tmp_path, mode):
     import collect_update_rollback as collector
-    for mode in ("rehearsal", "qualification"):
-        root = tmp_path / mode
-        for cell in proof.GA_CELLS:
-            result = run(cell=cell, mode=mode)
-            result["cleanup"] = result["cost"] = {"status": "pass"}
-            path = root / cell / "update-rollback-cell.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(json.dumps(result))
-        selected = collector.collect(root, release(mode=mode), release("b", mode=mode), mode, "123", "1")
-        assert selected["qualification"] is (mode == "qualification")
-        if mode == "rehearsal": assert "lockDigest" not in selected
-        else: assert selected["class"] == "update-rollback"
-        # A retained raw full GP completion claim must never substitute for an off refusal.
-        off = next(root.glob("*/redis-off/update-rollback-cell.json"))
-        value = json.loads(off.read_text()); value["functionalGpExecuted"] = True; off.write_text(json.dumps(value))
-        with pytest.raises(proof.ProofError): collector.collect(root, release(mode=mode), release("b", mode=mode), mode, "123", "1")
+    for cell in proof.GA_CELLS:
+        result = run(cell=cell, mode=mode)
+        result["cleanup"] = result["cost"] = {"status": "pass"}
+        path = tmp_path / cell / "update-rollback-cell.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(result))
+    arguments = (tmp_path, release(mode=mode), release("b", mode=mode), mode, "123", "1")
+    if mode == "qualification":
+        with pytest.raises(proof.ProofError, match="cannot qualify PostgreSQL ECS"):
+            collector.collect(*arguments)
+        return
+
+    selected = collector.collect(*arguments)
+    assert selected["qualification"] is False
+    assert "lockDigest" not in selected
+    off = next(tmp_path.glob("*/redis-off/update-rollback-cell.json"))
+    value = json.loads(off.read_text()); value["functionalGpExecuted"] = True; off.write_text(json.dumps(value))
+    with pytest.raises(proof.ProofError, match="execution/refusal"):
+        collector.collect(*arguments)
 
 
 @pytest.mark.parametrize("hidden", [{"resourceUri": "honua://jobs/accepted"}, {"nested": {"jobCreatedAt": "2026-10-17T21:00:00Z"}},

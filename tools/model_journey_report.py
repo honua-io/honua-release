@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 LOCK_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-CELLS = ("local-docker", "aws-ecs/redis-off", "aws-ecs/redis-on",
+CELLS = ("local-docker", "aws-ecs/postgresql", "aws-serverless/postgresql", "aws-ecs/redis-off", "aws-ecs/redis-on",
          "aws-serverless/redis-off", "aws-serverless/redis-on")
 DRIVER = "genuine-model"
 UNBOUND_WHY = ("no platform lock to bind to (manual dispatch without a lock digest): the canary ran unbound "

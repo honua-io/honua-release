@@ -65,9 +65,10 @@ def run_drivers(endpoint, *, admin_key, out, ready, require_real=False, redis_en
     env.update(E2E_BASE=endpoint.rstrip("/"), E2E_API_KEY=admin_key,
         E2E_OUT=str(out), E2E_REQUIRE_REAL="1" if require_real else "",
         E2E_SERVER_BOOTED="true" if ready else "false", E2E_SITE_PORT="18099",
-        # A Redis-off cell is a different topology, not a broken one: the GP driver asserts the
-        # typed capability-unavailable refusal there instead of a durable job run.
-        E2E_REDIS="on" if redis_enabled else "off")
+        # The retired AWS cell harness replays receipts under their original topology IDs.
+        # New local reports use the PostgreSQL topology in harness/lib/report.sh.
+        E2E_REDIS="on" if redis_enabled else "off",
+        E2E_REPORT_TOPOLOGY="redis-on" if redis_enabled else "redis-off")
     fragments = out / "scenarios.jsonl"
     fragments.write_text("")
     results = []

@@ -8,7 +8,11 @@ services:
       POSTGRES_PASSWORD: "${E2E_DB_PASSWORD:-sec-reg-ephemeral-db-password}"
 
   server:
+    env_file: !reset []
     mem_limit: 1024m
+    depends_on:
+      kms:
+        condition: service_healthy
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       AllowedHosts: "localhost;127.0.0.1;server"
@@ -17,13 +21,32 @@ services:
       HostValidation__AllowedHosts__1: "127.0.0.1"
       HostValidation__AllowedHosts__2: "server"
       ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=honua;Username=honua;Password=${E2E_DB_PASSWORD:-sec-reg-ephemeral-db-password}"
-      Operations__SecretChannel__KeyRingSecret: "${E2E_KEYRING_SECRET:?set ephemeral keyring secret}"
+      AWS_REGION: us-east-1
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL_KMS: http://kms:4566
+      Operations__SecretChannel__KeyRingProvider: AwsKms
+      Operations__SecretChannel__AwsKmsKeyArn: arn:aws:kms:us-east-1:000000000000:key/11111111-1111-4111-8111-111111111111
+      Operations__SecretChannel__AwsKmsConnectionKeyArn: arn:aws:kms:us-east-1:000000000000:key/22222222-2222-4222-8222-222222222222
       Security__ConnectionAllowlist__AllowedHosts__0: "db"
-      Security__ConnectionEncryption__MasterKey: "${E2E_MASTER_KEY:-sec-reg-ephemeral-master-key-0123456789abcdef}"
       RateLimiting__Enabled: "true"
       RateLimiting__GlobalRequestsPerMinute: "600"
       Limits__Query__MaxRecordCount: "100"
       Limits__Query__DefaultRecordCount: "100"
+
+  kms:
+    image: localstack/localstack:3.6.0
+    environment:
+      SERVICES: kms
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
+      - ./kms-init.sh:/etc/localstack/init/ready.d/kms-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal kms describe-key --key-id 11111111-1111-4111-8111-111111111111 >/dev/null && awslocal kms describe-key --key-id 22222222-2222-4222-8222-222222222222 >/dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
 
   outbound-sink:
     image: python:3.12-slim

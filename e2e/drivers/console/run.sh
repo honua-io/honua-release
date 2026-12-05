@@ -32,7 +32,7 @@ fi
 if [ -z "$CONSOLE_DIR" ] || [ ! -d "$CONSOLE_DIR" ]; then
   emit_scenario "S4-console-studio" blocked "E2E_CONSOLE_DIR not set / not a honua-console checkout"; exit 0
 fi
-for tool in dotnet npx docker openssl jq curl; do
+for tool in dotnet npx docker openssl jq curl python3; do
   if ! command -v "$tool" >/dev/null; then
     emit_scenario "S4-console-studio" blocked "toolchain unavailable: $tool"; exit 0
   fi
@@ -40,6 +40,8 @@ done
 if [ -z "${HONUA_SERVER_IMAGE:-}" ]; then
   emit_scenario "S4-console-studio" blocked "HONUA_SERVER_IMAGE unset: run through e2e/harness/run_all.sh, which resolves the pin"; exit 0
 fi
+export E2E_HISTORICAL_CANDIDATE_ENV_FILE
+E2E_HISTORICAL_CANDIDATE_ENV_FILE="$(python3 "$HARNESS/../historical_candidate.py" "$HONUA_SERVER_IMAGE")"
 
 # The console's Playwright deps live in e2e/playwright (its own package.json pins @playwright/test),
 # NOT in the console repo root — the root package.json declares no dependencies at all, it only
@@ -89,7 +91,6 @@ export S4_CONSOLE_ORIGIN="$CONSOLE_ORIGIN"
 export S4_CLIENT_SECRET="${HONUA_CONSOLE_E2E_IDP_CLIENT_SECRET:-honua-console-bff-live-proof-secret}"
 # Per-run secrets: none of these outlives the stack. The bearer key is 64 bytes of hex (>= 32).
 export S4_OPERATOR_BEARER_KEY="$(mint 32)"
-export S4_MASTER_KEY="$(mint 32)"
 export S4_ADMIN_KEY="$(mint 24)"
 export S4_IDP_ADMIN_PASSWORD="$(mint 16)"
 OPERATOR_PASSWORD="${HONUA_CONSOLE_E2E_OPERATOR_PASSWORD:-$(mint 16)}"
@@ -110,7 +111,7 @@ export S4_REDACT_OPERATOR_PASSWORD="$OPERATOR_PASSWORD"
 redact() {
   python3 -c '
 import os, sys
-keys = ("S4_OPERATOR_BEARER_KEY", "S4_MASTER_KEY", "S4_ADMIN_KEY", "S4_IDP_ADMIN_PASSWORD", "S4_REDACT_OPERATOR_PASSWORD")
+keys = ("S4_OPERATOR_BEARER_KEY", "S4_ADMIN_KEY", "S4_IDP_ADMIN_PASSWORD", "S4_REDACT_OPERATOR_PASSWORD")
 secrets = [os.environ[k] for k in keys if os.environ.get(k)]
 for line in sys.stdin:
     for secret in secrets:

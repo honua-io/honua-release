@@ -21,8 +21,13 @@ variable "server_domain" {
 variable "allowed_operator_cidrs" {
   type = any
 }
-variable "operation_certificate_secret_arn" {
-  type = any
+variable "managed_key_custody" {
+  description = "Two retained symmetric KMS key ARNs for the PostgreSQL key ring and saved connections."
+  type = object({
+    key_ring_key_arn   = string
+    connection_key_arn = string
+  })
+  nullable = false
 }
 variable "audit_chain_secret_arn" {
   type = any
@@ -42,10 +47,6 @@ variable "console_agent_secret_version_id" {
 variable "secret_kms_key_arns" {
   type    = any
   default = []
-}
-variable "operation_certificate_kms_key_arn" {
-  type    = any
-  default = ""
 }
 variable "audit_chain_kms_key_arn" {
   type    = any

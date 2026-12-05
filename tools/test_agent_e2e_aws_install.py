@@ -284,16 +284,50 @@ def test_only_open_gaps_remain():
     assert aws.blocking_gaps('city-gis-ecs') == []
     assert {g['id'] for goal in ('county-eks', 'town-lambda') for g in aws.blocking_gaps(goal)} == {
         'eks-live-unqualified', 'lambda-first-install-unqualified'}
-    assert aws.operator_armed()
     assert aws.DEVOPS_SHA == '2fcd96c8d80c55b69ec5f187b58b6852de1bb5dd'
     assert aws.honua_iac_sha(aws.MANIFEST.read_text()) == yaml.safe_load(aws.MANIFEST.read_text())['components']['honua-iac']['sha']
 
 
-def test_preflight_reaches_city_without_credentials(tmp_path):
-    output = tmp_path / 'receipt.json'
-    assert aws.main(['preflight', '--lock-digest', LOCK, '--output', str(output),
-        '--role-arn', aws.PROVISION_ROLE_ARN, '--repository', aws.REPOSITORY]) == 0
-    assert not output.exists()
+@pytest.mark.parametrize('command', ('preflight', 'prepare', 'export-bootstrap', 'case'))
+def test_historical_live_cli_refuses_before_cloud_state_or_receipt(command, tmp_path, monkeypatch, capsys):
+    import boto3
+
+    def unexpected(*args, **kwargs):
+        pytest.fail(f'{command} reached retired cloud or process setup')
+
+    monkeypatch.setattr(boto3, 'Session', unexpected)
+    monkeypatch.setattr(controller.subprocess, 'run', unexpected)
+    monkeypatch.setattr(controller.subprocess, 'Popen', unexpected)
+    for name in ('prepare_slot', 'export_bootstrap', 'live_case'):
+        monkeypatch.setattr(controller, name, unexpected, raising=False)
+
+    assert aws.main([command, '--lock-digest', LOCK, '--run-id', RUN,
+        '--output', str(tmp_path / 'receipt.json'), '--role-arn', aws.PROVISION_ROLE_ARN,
+        '--repository', aws.REPOSITORY, '--iac-root', str(tmp_path),
+        '--slot-file', str(tmp_path / 'slot.json'),
+        '--contract-path', str(tmp_path / 'contract.json'),
+        '--bootstrap-outputs', str(tmp_path / 'outputs.json')]) == 2
+    streams = capsys.readouterr()
+    assert streams.out == ''
+    assert 'installed-operator-aws-retired' in streams.err
+    assert 'docs/RETIRED-CLOUD-CELLS.md' in streams.err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_historical_cli_preserves_help_and_pin_inspection(tmp_path, monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exc:
+        aws.main(['--help'])
+    assert exc.value.code == 0
+    assert 'print-iac-sha' in capsys.readouterr().out
+
+    outputs = tmp_path / 'outputs'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(outputs))
+    expected_sha = aws.honua_iac_sha(aws.MANIFEST.read_text())
+    assert aws.main(['print-iac-sha']) == 0
+    assert capsys.readouterr().out.strip() == expected_sha
+    assert aws.main(['print-pins']) == 0
+    assert f'devops_sha={aws.DEVOPS_SHA}' in capsys.readouterr().out
+    assert f'iac_sha={expected_sha}' in outputs.read_text()
 
 
 @pytest.mark.parametrize('field,value', [('role_arn', 'arn:aws:iam::000000000000:role/admin'),
@@ -459,43 +493,27 @@ def test_controller_mints_sts_from_oidc_session_and_contract_role():
     assert calls == [{'RoleArn': role, 'RoleSessionName': 'run1', 'DurationSeconds': 3600}]
 
 
-def test_bootstrap_export_reads_existing_terraform_outputs(tmp_path, monkeypatch):
-    root = tmp_path / 'infrastructure/terraform/bootstrap/aws-exec-identity'
-    root.mkdir(parents=True)
-    output = tmp_path / 'outputs.json'
-    values = {'deploy_identity_contract': fixture('deploy-identity-contract.json'),
-        'approval_mac_contract': {'kind': 'honua.iac.approval-mac-key'},
-        'approval_mac_issuer_key_arns': 'issuer=key-arn',
-        'workload_permissions_boundary_arn': 'boundary-arn'}
-    calls = []
-    def run(argv):
-        calls.append(argv)
-        return json.dumps({key: {'value': value} for key, value in values.items()}) if 'output' in argv else ''
-    monkeypatch.setattr(controller, 'run_checked', run)
-    assert controller.export_bootstrap(tmp_path, tmp_path / 'backend.hcl', output) == values
-    assert [c[2] for c in calls] == ['init', 'output']
-    assert not any('apply' in c or 'destroy' in c for c in calls)
+def test_teardown_preserves_bound_existing_slot_recovery(tmp_path, harness, monkeypatch):
+    import boto3
 
-
-def test_case_cli_reaches_live_controller_and_session_factory(tmp_path, monkeypatch):
+    slot = {'runId': RUN, 'goal': 'city-gis-ecs', 'hostname': aws.cell_hostname(RUN),
+        'owner': aws.OWNER, 'contractPath': str(FIXTURES / 'deploy-identity-contract.json'),
+        'contractDigest': harness.contract_digest}
+    slot_path = tmp_path / 'slot.json'
+    slot_path.write_text(json.dumps(slot))
     calls = []
-    def live(args):
-        calls.append((args.command, args.agent, args.model))
-        return {'status': 'pass'}
-    monkeypatch.setattr(controller, 'live_case', live)
-    assert aws.main(['case', '--lock-digest', LOCK, '--output', str(tmp_path / 'result.json'),
-        '--role-arn', aws.PROVISION_ROLE_ARN, '--repository', aws.REPOSITORY]) == 0
-    assert calls == [('case', 'claude-cli', 'claude-opus-5-5')]
-    import sys
-    captured = []
-    class Session:
-        def __init__(self, runtime, stack):
-            captured.append((runtime.agent, runtime.model, stack))
-            assert runtime.timeout == 3300
-    monkeypatch.setitem(sys.modules, 'agent_e2e_cli_sessions', SimpleNamespace(CorpusCliSession=Session))
-    assert isinstance(aws.open_session('codex-cli', 'gpt-6.1-sol'), Session)
-    assert captured == [('codex-cli', 'gpt-6.1-sol', None)]
-    assert aws._Context('', None, tmp_path).attachments == ()
+    monkeypatch.setattr(boto3, 'Session', lambda **kwargs: calls.append(('session', kwargs)))
+    monkeypatch.setattr(controller, 'AwsController', lambda session, slot, contract: SimpleNamespace(
+        destroy=lambda: calls.append(('destroy', slot, contract)) or []))
+
+    monkeypatch.setenv('GITHUB_RUN_ID', 'unbound')
+    with pytest.raises(aws.InfrastructureError, match='slot-binding'):
+        aws.main(['teardown', '--slot-file', str(slot_path)])
+    assert calls == []
+
+    monkeypatch.setenv('GITHUB_RUN_ID', RUN)
+    assert aws.main(['teardown', '--slot-file', str(slot_path)]) == 0
+    assert calls == [('session', {'region_name': 'us-east-1'}), ('destroy', slot, harness.contract)]
 
 
 def test_run_case_writes_first_attempt_only_and_cleans_up(tmp_path, harness):

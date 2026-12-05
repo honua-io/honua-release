@@ -52,6 +52,9 @@ services:
 
   server:
     image: ${HONUA_SERVER_IMAGE:-ghcr.io/honua-io/honua-server:TBD}
+    env_file:
+      - path: ${E2E_HISTORICAL_CANDIDATE_ENV_FILE:-./no-historical-candidate.env}
+        required: false
     # No entrypoint override: the shell-less image starts through its own entrypoint. The db
     # healthcheck carries the cold-start gate the old `sleep 5` shell wrapper approximated.
     depends_on:
@@ -63,7 +66,6 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=honua;Username=honua;Password=honua"
       HONUA_ADMIN_PASSWORD: "${HONUA_ADMIN_PASSWORD:-honua-dr-drill-admin-key}"
-      Security__ConnectionEncryption__MasterKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       Licensing__Mode: "Disabled"
       HostValidation__AllowedHosts: "*"
       AllowedHosts: "*"

@@ -54,7 +54,7 @@ assemble_report() { # out-dir  -> writes out-dir/gate-report.json, returns non-z
     --argjson booted "$booted" \
     --argjson boot "$boot_json" \
     --arg image "$image" \
-    --arg topology "redis-${E2E_REDIS:-on}" \
+    --arg topology "${E2E_REPORT_TOPOLOGY:-postgresql}" \
     --arg ts "$(date -u +%FT%TZ)" '
     ($boot // {}) as $b
     # boot.sh is authoritative about whether the stack came up; E2E_SERVER_BOOTED is the fallback.

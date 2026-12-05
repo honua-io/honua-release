@@ -57,7 +57,7 @@
     "profile": {"const": "full-workflow"},
     "executionOutcome": {"enum": ["not-completed", "completed"]},
     "functionalGpExecuted": {"enum": [true, null]},
-    "cell": {"enum": ["local-docker", "aws-ecs/redis-off", "aws-ecs/redis-on",
+    "cell": {"enum": ["local-docker", "aws-ecs/postgresql", "aws-serverless/postgresql", "aws-ecs/redis-off", "aws-ecs/redis-on",
                       "aws-serverless/redis-off", "aws-serverless/redis-on"]},
     "attempt": {"enum": [1, 2]},
     "lockDigest": {
@@ -274,6 +274,7 @@
                 "required": ["candidateId", "releaseId", "endpointIdentity", "actionId", "runNonce"],
                 "properties": {
                   "candidateId": {"type": "string", "minLength": 1},
+                  "tenantId": {"type": "string", "minLength": 1},
                   "releaseId": {"type": "string", "minLength": 1},
                   "endpointIdentity": {"type": "string", "minLength": 1},
                   "actionId": {"type": "string", "minLength": 1},

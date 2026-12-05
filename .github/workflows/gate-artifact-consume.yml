@@ -26,12 +26,11 @@
 #   bootstrap (default, Phase 1 / dry-run) — a genuine build/consume FAILURE still fails the gate,
 #                 but the mere ABSENCE of a not-yet-published artifact is tolerated. Two flavours:
 #                   • BLOCKED — a source repo/artifact could not even be reached (reported `blocked`).
-#                   • SKIPPED — the artifact's SOURCE is well-formed (builds/packs/packages) but it is
-#                     genuinely UNCONSUMABLE without a real publish + staging registry: the honua-server
-#                     image needs Redis+snapshot to answer /healthz; Honua.Sdk pulls Geospatial.Grpc from
-#                     an authed feed that isn't published; the helm chart needs external (Bitnami) subchart
-#                     deps unreachable in a no-registry cut. These record `skipped` with an explicit
-#                     `why` ("artifact not published — dry run …") and do NOT reduce the gate below pass.
+#                   • SKIPPED — the source builds or packages successfully, and consuming it requires
+#                     an unavailable artifact or external dependency (for example, the SDK's
+#                     Geospatial.Grpc feed or the chart's Bitnami subcharts). The gate records the
+#                     reason and permits a dry run to pass. The Server cell boots with PostGIS and
+#                     two LocalStack KMS keys.
 #                 CRITICAL: a `skipped` is only ever recorded when the ROOT CAUSE is genuinely
 #                 not-published / unresolvable-external-dep. A malformed artifact (build fails, import
 #                 throws, tarball won't init, chart renders nothing) still FAILS even in bootstrap.
@@ -956,16 +955,20 @@ jobs:
             # render instead of failing on the chart's required-value guardrails.
             HELM_RUNTIME_ARGS=(
               --set-string 'secret.env.ConnectionStrings__DefaultConnection=Host=postgres;Port=5432;Database=honua;Username=honua;Password=gate'
-              --set-string 'secret.env.ConnectionStrings__redis=redis:6379'
               --set-string 'secret.env.HONUA_ADMIN_PASSWORD=Gate-Aa1!ArtifactConsume'
-              --set-string 'secret.env.Security__ConnectionEncryption__MasterKey=0123456789abcdef0123456789abcdef'
+              --set-string 'serviceAccount.name=honua-gate'
+              --set-string 'security.managedKeys.provider=AwsKms'
+              --set-string 'security.managedKeys.aws.keyRingKeyArn=arn:aws:kms:us-east-1:000000000000:key/00000000-0000-4000-8000-000000000001'
+              --set-string 'security.managedKeys.aws.connectionKeyArn=arn:aws:kms:us-east-1:000000000000:key/00000000-0000-4000-8000-000000000002'
             )
             if helm lint "$CHART" "${HELM_RUNTIME_ARGS[@]}" >/tmp/helm-lint.log 2>&1 && helm template honua "$CHART" "${HELM_RUNTIME_ARGS[@]}" >/tmp/helm-tmpl.log 2>&1; then
               # A chart that renders to zero documents is broken even if lint passes.
-              if grep -q 'kind:' /tmp/helm-tmpl.log; then
-                STATUS=pass; WHY="chart from ${SOURCE}: lint clean and templated to real manifests"
+              if grep -q 'kind:' /tmp/helm-tmpl.log &&
+                 grep -q 'name: Operations__SecretChannel__AwsKmsKeyArn' /tmp/helm-tmpl.log &&
+                 grep -q 'name: Operations__SecretChannel__AwsKmsConnectionKeyArn' /tmp/helm-tmpl.log; then
+                STATUS=pass; WHY="chart from ${SOURCE}: lint clean and rendered both managed key identifiers"
               else
-                STATUS=fail; WHY="chart from ${SOURCE} linted but rendered no manifests"
+                STATUS=fail; WHY="chart from ${SOURCE} did not render the managed custody settings"
               fi
             elif [ "$TOLERANT" = true ] && grep -qiE 'missing in charts/ directory|no repository definition|found in Chart.yaml.*missing|dependenc' /tmp/helm-lint.log /tmp/helm-tmpl.log; then
               # ROOT CAUSE = not published: render fails only because unreachable external subchart deps
@@ -1050,10 +1053,7 @@ jobs:
           fi
 
           if [ "$STATUS" = "have-image" ]; then
-            echo "::group::docker run (postgres sidecar + required config) + poll $SERVER_HEALTH_PATH"
-            # The server's Production config validation refuses to start without a database connection
-            # string, HONUA_ADMIN_PASSWORD and a connection-encryption master key — the documented
-            # customer minimum. Run it exactly as a customer quickstart would: DB sidecar + that env.
+            echo "::group::docker run (PostGIS and isolated KMS) + poll $SERVER_HEALTH_PATH"
             docker network create honua-gate-net >/dev/null 2>&1 || true
             # The server refuses repository placeholder secrets at startup (Production config
             # validation), as it must for a customer: use a per-run database password.
@@ -1061,6 +1061,18 @@ jobs:
             docker run -d --name honua-gate-db --network honua-gate-net \
               -e POSTGRES_USER=honua -e POSTGRES_PASSWORD="$DB_PASSWORD" -e POSTGRES_DB=honua \
               postgis/postgis:16-3.4 >/tmp/docker-db.log 2>&1 || { STATUS=fail; WHY="postgres sidecar failed to start"; }
+            docker run -d --name honua-gate-kms --network honua-gate-net -e SERVICES=kms \
+              localstack/localstack:3.6.0 >/tmp/docker-kms.log 2>&1 || { STATUS=fail; WHY="KMS sidecar failed to start"; }
+            if [ "$STATUS" != "fail" ]; then
+              for _ in $(seq 1 40); do
+                docker exec honua-gate-kms awslocal kms list-keys >/dev/null 2>&1 && break; sleep 3
+              done
+              KEY_RING_ARN="$(docker exec honua-gate-kms awslocal kms create-key --query KeyMetadata.Arn --output text)" || KEY_RING_ARN=""
+              CONNECTION_ARN="$(docker exec honua-gate-kms awslocal kms create-key --query KeyMetadata.Arn --output text)" || CONNECTION_ARN=""
+              if [ -z "$KEY_RING_ARN" ] || [ -z "$CONNECTION_ARN" ] || [ "$KEY_RING_ARN" = "$CONNECTION_ARN" ]; then
+                STATUS=fail; WHY="KMS sidecar did not create two distinct keys"
+              fi
+            fi
             if [ "$STATUS" != "fail" ]; then
               for _ in $(seq 1 40); do
                 docker exec honua-gate-db pg_isready -U honua -d honua >/dev/null 2>&1 && break; sleep 3
@@ -1071,8 +1083,11 @@ jobs:
               docker run -d --name honua-gate --network honua-gate-net -p "${SERVER_PORT}:${SERVER_PORT}" \
                 -e ConnectionStrings__DefaultConnection="Host=honua-gate-db;Port=5432;Database=honua;Username=honua;Password=${DB_PASSWORD}" \
                 -e HONUA_ADMIN_PASSWORD="Gate-Aa1!$(openssl rand -hex 12)" \
-                -e Security__ConnectionEncryption__MasterKey="$(openssl rand -hex 32)" \
-                -e Operations__SecretChannel__KeyRingSecret="$(openssl rand -hex 32)" \
+                -e AWS_REGION=us-east-1 -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test \
+                -e AWS_ENDPOINT_URL_KMS=http://honua-gate-kms:4566 \
+                -e Operations__SecretChannel__KeyRingProvider=AwsKms \
+                -e Operations__SecretChannel__AwsKmsKeyArn="$KEY_RING_ARN" \
+                -e Operations__SecretChannel__AwsKmsConnectionKeyArn="$CONNECTION_ARN" \
                 -e HostValidation__AllowedHosts="*" -e AllowedHosts="*" \
                 "$IMG" >/tmp/docker-run.log 2>&1 || { STATUS=fail; WHY="container failed to start"; }
             fi
@@ -1083,7 +1098,13 @@ jobs:
                 sleep 2
               done
               if [ -n "$OK" ]; then
-                STATUS=pass; WHY="image from ${SOURCE}: container healthy at ${SERVER_HEALTH_PATH} against a real PostGIS"
+                WRAPPED="$(docker exec honua-gate-db psql -U honua -d honua -At -v ON_ERROR_STOP=1 \
+                  -c "SELECT EXISTS(SELECT 1 FROM honua.data_protection_keys WHERE position('urn:honua:dataprotection:managed:v1' in element) > 0)")" || WRAPPED=""
+                if [ "$WRAPPED" = t ]; then
+                  STATUS=pass; WHY="image from ${SOURCE} ready with a managed-wrapped PostgreSQL key ring"
+                else
+                  STATUS=fail; WHY="image from ${SOURCE} did not persist a managed-wrapped PostgreSQL key ring"
+                fi
               elif [ "$TOLERANT" = true ]; then
                 # The container started with the full documented minimum config; not reaching healthy
                 # within the window in a dry-run cut is tolerated (slow migrations on cold runners),
@@ -1095,7 +1116,7 @@ jobs:
                 echo "--- container logs ---"; docker logs honua-gate 2>&1 | tail -n 40 || true
               fi
             fi
-            docker rm -f honua-gate honua-gate-db >/dev/null 2>&1 || true
+            docker rm -f honua-gate honua-gate-db honua-gate-kms >/dev/null 2>&1 || true
             docker network rm honua-gate-net >/dev/null 2>&1 || true
             echo "::endgroup::"
           fi
