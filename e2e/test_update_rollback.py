@@ -371,8 +371,8 @@ def test_lambda_saved_plan_must_retain_prior_worker_revision_before_any_apply(tm
     target = serverless()
     target._workdir = tmp_path
     (tmp_path / "terraform.tfstate").write_text("{}")
+    (tmp_path / "variables.tf").write_text('variable "lambda_alias_version" {}\n')
     monkeypatch.setattr(target, "_iac_root", lambda: tmp_path)
-    monkeypatch.setattr(target, "_root_declares", lambda _: True)
     target._last_vars = ["-var=honua_image_uri=123.dkr.ecr.us-east-1.amazonaws.com/honua@sha256:" + "a" * 64]
     calls = []
     plan = {"resource_changes": [{"type": "aws_batch_job_definition", "change": {"actions": ["update"],
