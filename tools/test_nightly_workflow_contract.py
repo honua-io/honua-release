@@ -24,7 +24,8 @@ WORKFLOW = ROOT / '.github/workflows/nightly-certification.yml'
 REQUIREMENTS = ROOT / 'tools/requirements-nightly.txt'
 INSTALL = 'python -m pip install -r tools/requirements-nightly.txt'
 LOCAL_DIRS = (ROOT / 'tools', ROOT / 'certification', ROOT / 'e2e',
-              ROOT / 'certification' / 'terminal-journey', ROOT / 'tools' / 'hosted_pilot', ROOT)
+              ROOT / 'certification' / 'terminal-journey', ROOT / 'e2e' / 'harness' / 'lib',
+              ROOT / 'tools' / 'hosted_pilot', ROOT)
 TOOL_CALL = re.compile(r'\bpython3? (tools/[A-Za-z0-9_]+)\.py\b')
 HEREDOC = re.compile(r"python3? - <<'(\w+)'[^\n]*\n(.*?)\n\s*\1\s*$", re.S | re.M)
 
@@ -99,7 +100,7 @@ def test_workflow_runs_tools_and_the_graph_reaches_the_lazy_import_that_broke_th
     local, third_party = _graph()
     assert 'verify_client_artifacts' in local and 'check_build_test' in local
     assert {'deployment_qualification', 'cloud_journey', 'cloud_target'} <= local
-    assert {'e2e.targets', 'e2e.targets.base', 'e2e.targets.managed_custody'} <= local
+    assert {'e2e.targets', 'e2e.targets.base', 'e2e.targets.managed_custody', 'human_approval'} <= local
     assert {'yaml', 'jsonschema', 'cryptography'} <= third_party
 
 
