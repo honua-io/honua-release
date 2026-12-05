@@ -7,8 +7,11 @@ on:
       - e2e/local-docker/docker-compose.yml
       - e2e/harness/boot.sh
       - e2e/harness/compose.candidate.yml
+      - e2e/harness/compose.security-regression.yml
+      - e2e/harness/kms-init.sh
       - e2e/harness/lib/human_approval.py
       - e2e/harness/lib/tls-cert.sh
+      - e2e/targets/managed_custody.py
       - certification/terminal-journey/**
       - certification/native-docker-first/**
       - platform-manifest.yaml
@@ -113,20 +116,21 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      # No live stack, no Docker, no network: schema validity, fail-closed roster,
-      # and the stage-outcome discipline that stops a blocked journey reading as pass.
+      # Offline contract checks cover schema validity, stage outcomes, and rendered
+      # Compose configuration without starting the live stack.
       - name: Test fail-closed roster, stage discipline and receipt schema
         run: python certification/terminal-journey/test_run.py -v
 
       - name: Test measured discovery and real loopback HTTP sessions
         run: python certification/terminal-journey/test_discovery.py -v
 
-      - name: Test driver stage binding and unarmed fault state
+      - name: Test driver stages, Compose custody and unarmed fault state
         run: >-
           python -m pytest certification/terminal-journey/test_live_driver.py
           certification/terminal-journey/test_style_fixture.py
           certification/terminal-journey/test_executor.py
           certification/terminal-journey/test_gated_approval.py
+          certification/terminal-journey/test_compose_custody.py
           certification/terminal-journey/test_map_readback.py
           tools/test_terminal_model_canary.py -q
 
