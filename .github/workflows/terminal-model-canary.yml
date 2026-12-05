@@ -7,7 +7,7 @@
 #   schedule / dispatch target=local-docker  -> the deterministic #123 journey, then the canary, in one
 #                                               job on the candidate compose stack (Bedrock via OIDC)
 #   dispatch / call with a historical ECS target reaches the retired cloud workflow, which refuses the run.
-#   dispatch target=endpoint                 -> the original harness against an operator-named endpoint
+#   dispatch target=endpoint                 -> diagnostic receipt for an operator-named endpoint
 #
 # For a lock-bound dispatch, supply candidate_ref plus lock_run_id (the release train run with the
 # candidate-manifest artifact) and lock_digest. The job hashes the exact frozen lock bytes, verifies
@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Cell to run, or endpoint for an operator-named candidate endpoint
+        description: Cell to run, or endpoint for an operator-named endpoint diagnostic
         required: true
         type: choice
         default: local-docker
@@ -53,7 +53,7 @@ on:
         required: false
         type: string
       runner:
-        description: (endpoint) Hosted runner for a reachable hosted endpoint, or self-hosted for a local endpoint
+        description: (endpoint) Runner for the diagnostic harness
         required: false
         type: choice
         default: ubuntu-latest
@@ -69,13 +69,13 @@ on:
         required: false
         type: string
       authentication:
-        description: (endpoint) Use none for local endpoints or bearer for the hosted key secret
+        description: (endpoint) Admin credential header for the TERMINAL_MODEL_API_KEY secret
         required: false
         type: choice
-        default: none
+        default: bearer
         options:
-          - none
           - bearer
+          - x-api-key
       runtime:
         description: Runtime identifier recorded in the receipt
         required: false
@@ -163,6 +163,7 @@ jobs:
     timeout-minutes: 90
     env:
       TERMINAL_MODEL_BASE_URL: ${{ inputs.base_url || vars.TERMINAL_MODEL_BASE_URL }}
+      TERMINAL_MODEL_TENANT: ${{ vars.TERMINAL_MODEL_TENANT }}
       TERMINAL_MODEL_NAME: ${{ inputs.model || vars.TERMINAL_MODEL_NAME || 'us.anthropic.claude-sonnet-4-6' }}
       TERMINAL_MODEL_RUNTIME: ${{ inputs.runtime || vars.TERMINAL_MODEL_RUNTIME }}
       TERMINAL_MODEL_QUANTIZATION: ${{ inputs.quantization || vars.TERMINAL_MODEL_QUANTIZATION }}
@@ -196,11 +197,7 @@ jobs:
           [ -n "$INJECT_STAGE" ] && args+=(--inject-stage "$INJECT_STAGE")
           [ -n "$LOCK_DIGEST" ] && args+=(--lock-digest "$LOCK_DIGEST")
           args+=(--guidance "${GUIDANCE:-full}")
-          if [ "$MODEL_AUTHENTICATION" = "bearer" ]; then
-            args+=(--require-api-key)
-          else
-            args+=(--no-api-key)
-          fi
+          args+=(--require-api-key --api-key-header "$MODEL_AUTHENTICATION")
           python tools/terminal_model_canary.py "${args[@]}"
       - name: Upload harness receipt
         if: always()

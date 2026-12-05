@@ -1832,7 +1832,7 @@ def unavailable_receipt(
         )
     elif endpoint.require_api_key and not endpoint.api_key:
         builder.mark_skipped(
-            f"hosted bearer authentication requires env:{endpoint.api_key_env}, but it is absent; "
+            f"candidate authentication requires env:{endpoint.api_key_env}, but it is absent; "
             "canary execution was skipped, never passed"
         )
     elif driver_command is None or not driver_command.is_file():

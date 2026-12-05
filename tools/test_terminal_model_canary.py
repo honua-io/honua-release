@@ -801,7 +801,8 @@ def test_local_authentication_mode_does_not_read_a_present_hosted_key(monkeypatc
     assert endpoint.evidence()["authentication"]["mode"] == "none"
 
 
-def test_missing_required_hosted_key_is_a_visible_skip():
+@pytest.mark.parametrize("api_key_header", ["bearer", "x-api-key"])
+def test_missing_required_hosted_key_is_a_visible_skip(api_key_header):
     endpoint = canary.EndpointConfig(
         base_url="https://models.example.test/v1",
         model="hosted-model",
@@ -810,6 +811,7 @@ def test_missing_required_hosted_key_is_a_visible_skip():
         runtime="hosted",
         quantization="provider-managed",
         require_api_key=True,
+        api_key_header=api_key_header,
     )
     builder = _builder(endpoint)
 
@@ -817,6 +819,7 @@ def test_missing_required_hosted_key_is_a_visible_skip():
 
     assert receipt["status"] == "skipped"
     assert "env:TERMINAL_MODEL_API_KEY" in receipt["notices"][0]
+    assert "candidate authentication" in receipt["notices"][0]
     assert "never passed" in receipt["notices"][0]
 
 
@@ -878,6 +881,20 @@ def test_workflow_references_the_single_123_journey_contract_and_never_runs_on_p
     assert "tools/terminal_model_canary.py" in commands
     assert "pull_request" not in triggers
     assert job["runs-on"] == "${{ inputs.runner }}"
+
+
+def test_workflow_named_endpoint_forwards_tenant_and_requires_admin_credentials():
+    workflow, triggers = _workflow()
+    authentication = triggers["workflow_dispatch"]["inputs"]["authentication"]
+    assert authentication["default"] == "bearer"
+    assert set(authentication["options"]) == {"bearer", "x-api-key"}
+
+    job = workflow["jobs"]["harness"]
+    assert job["env"]["TERMINAL_MODEL_TENANT"] == "${{ vars.TERMINAL_MODEL_TENANT }}"
+    assert job["env"]["TERMINAL_MODEL_API_KEY"] == "${{ secrets.TERMINAL_MODEL_API_KEY }}"
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    assert '--require-api-key --api-key-header "$MODEL_AUTHENTICATION"' in commands
+    assert "--no-api-key" not in commands
 
 
 def test_workflow_runs_nightly_and_on_call_bound_to_a_lock_for_both_cells():

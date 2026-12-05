@@ -4,12 +4,10 @@ This directory defines the harness-only evidence contract for honua-release#161.
 that a model has completed the 2026.1 journey. Live execution remains sequenced after the deterministic
 #123 driver is green against the same candidate.
 
-The harness imports `../terminal-journey/journey.v1.json`; stage numbers, IDs, commands, and milestones
-are never copied into the canary. Every receipt records that file's path and SHA-256. The current #123
-artifact builds an honestly blocked receipt, but does not expose a live action adapter. #123 must
-implement `driver-protocol.v1.json` at its declared
-`certification/terminal-journey/live_driver.py` path before this harness can execute to green. The
-workflow does not accept an arbitrary executable path.
+The harness imports stage numbers, IDs, commands, and milestones from
+`../terminal-journey/journey.v1.json`. Every receipt records that file's path and SHA-256. The
+integrated `certification/terminal-journey/live_driver.py` implements `driver-protocol.v1.json` and
+observes the same candidate endpoint the model uses.
 
 ## Endpoint configuration
 
@@ -28,10 +26,11 @@ and requires signed Claude-on-Bedrock provenance. It never calls a provider dire
   custom/imported model ARNs, and application inference profiles cannot certify the
   model family and are rejected. Supply IDs rather than ARNs. See the
   [AWS model ID documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/models-get-info.html).
-- `TERMINAL_MODEL_API_KEY` — optional bearer credential for hosted/key-based endpoints. Local endpoints
-  select authentication `none`, so this hosted credential is neither read nor forwarded. Hosted runs
-  select `bearer` and fail closed if the secret is absent. Only the environment-variable reference is
-  recorded.
+- `TERMINAL_MODEL_API_KEY` — admin credential for the candidate endpoint. Select `bearer` for a
+  bearer token or `x-api-key` for the bootstrap admin API key. The endpoint workflow requires the
+  secret. Receipts record only its environment-variable reference.
+- `TERMINAL_MODEL_TENANT` — tenant resolved by the candidate for that credential. Supply it for
+  bearer authentication. The bootstrap admin API key defaults to `public` if the variable is omitted.
 - `TERMINAL_MODEL_RUNTIME` and `TERMINAL_MODEL_QUANTIZATION` — explicit receipt metadata.
 - `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256` — required platform-controlled SHA-256 of the canonical
   candidate transcript-signing manifest. Candidate-published keys are accepted only when that
@@ -136,6 +135,11 @@ Bedrock and signs through the retained ML-DSA-65 KMS key. Bedrock and KMS creden
 container through the `HONUA_CANARY_AWS_*` variables. A run without a lock digest can record an
 image-bound receipt after verifying the deterministic candidate. Promotion requires the exact lock.
 
+The manual `endpoint` target is a diagnostic harness. The endpoint URL alone supplies no independent
+image observation or external target configuration, and the local driver refuses a proxy at a
+different origin than the candidate it starts. Use local Docker or the AWS PostgreSQL split-phase
+run below for candidate qualification.
+
 ### Fresh AWS PostgreSQL qualification
 
 The retired `e2e-cloud-aws.yml` matrix does not provision fresh AWS cells. In an operator-owned
@@ -170,5 +174,7 @@ live, exact-candidate PostgreSQL full-workflow and signed model receipts from th
 | variable | `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID` | Transcript key ID advertised in the candidate's v2 signing manifest. |
 | variable | `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN` | Immutable ARN of the retained ML-DSA-65 KMS signing key. |
 | variable | `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256` | Independently trusted lowercase SHA-256 of the canonical v2 `transcriptSigning` object. Serialize that object as sorted, compact UTF-8 JSON. |
+| variable | `TERMINAL_MODEL_TENANT` | Candidate tenant for the named endpoint workflow. Required with bearer authentication. |
 | variable | `TERMINAL_MODEL_NAME` (optional) | Bedrock model ID. Defaults to `us.anthropic.claude-sonnet-4-6`. |
+| secret | `TERMINAL_MODEL_API_KEY` | Admin credential for the named endpoint workflow. |
 | secret | `RELEASE_GH_TOKEN` | Fetches pinned client sources for the journey. |
