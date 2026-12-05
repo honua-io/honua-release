@@ -40,7 +40,6 @@ services:
       Public__BaseUrl: "${HONUA_PUBLIC_BASE_URL:-http://localhost:8080}"
       ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=honua;Username=honua;Password=honua"
       HONUA_ADMIN_PASSWORD: "${E2E_API_KEY:-honua-console-dev-key}"
-      Security__ConnectionEncryption__MasterKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       Licensing__Mode: "Disabled"     # 2026.1 supported deployment mode
       RateLimiting__Enabled: "false"
       WorkflowGeneration__Enabled: "true"

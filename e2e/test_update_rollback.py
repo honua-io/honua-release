@@ -16,6 +16,13 @@ from runner import update_rollback_aws as native
 from targets.terraform_target import ecs, serverless
 
 
+def test_retained_aws_runner_refuses_managed_fresh_install_root():
+    runtime = native.AwsRuntime.__new__(native.AwsRuntime)
+    runtime.target = SimpleNamespace(_root_declares=lambda name: name == "managed_key_custody")
+    with pytest.raises(proof.ProofError, match="separate managed custody restore proof"):
+        runtime.prerequisites(None, None)
+
+
 def release(letter="a", *, mode="qualification", schema="128"):
     value = "sha256:" + letter * 64
     return proof.Release({"components": {"honua-server": {"digest": value, "schemaVersions": {"database": schema}}}},

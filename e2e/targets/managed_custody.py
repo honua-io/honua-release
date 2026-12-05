@@ -1,0 +1,53 @@
+"""Managed secret custody contract used by AWS fresh-install qualification."""
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass
+
+from .base import ProvisionError
+
+CUSTODY_VAR = "managed_key_custody"
+CHART_CUSTODY_OUTPUT = "chart_managed_keys"
+CHART_CUSTODY_SETTING = "security.managedKeys"
+KEY_RING_ENV = "HONUA_AWS_KMS_KEY_RING_KEY_ARN"
+CONNECTION_ENV = "HONUA_AWS_KMS_CONNECTION_KEY_ARN"
+_KEY_ARN = re.compile(
+    r"arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/"
+    r"(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|mrk-[0-9a-fA-F]{32})"
+)
+
+
+@dataclass(frozen=True)
+class AwsManagedCustody:
+    key_ring: str
+    connection: str
+
+    @classmethod
+    def from_environment(cls) -> AwsManagedCustody:
+        key_ring, connection = (os.environ.get(key, "").strip() for key in (KEY_RING_ENV, CONNECTION_ENV))
+        if not _KEY_ARN.fullmatch(key_ring) or not _KEY_ARN.fullmatch(connection):
+            raise ProvisionError(f"{KEY_RING_ENV} and {CONNECTION_ENV} must both be exact KMS key ARNs")
+        if key_ring.lower() == connection.lower():
+            raise ProvisionError(f"{KEY_RING_ENV} and {CONNECTION_ENV} must identify distinct KMS keys")
+        return cls(key_ring, connection)
+
+    def terraform_arg(self) -> str:
+        return f"-var={CUSTODY_VAR}=" + json.dumps(
+            {"key_ring_key_arn": self.key_ring, "connection_key_arn": self.connection},
+            separators=(",", ":"),
+        )
+
+    def chart_values(self) -> dict:
+        return {
+            "provider": "AwsKms",
+            "aws": {"keyRingKeyArn": self.key_ring, "connectionKeyArn": self.connection},
+        }
+
+    def runtime_env(self) -> dict[str, str]:
+        return {
+            "Operations__SecretChannel__KeyRingProvider": "AwsKms",
+            "Operations__SecretChannel__AwsKmsKeyArn": self.key_ring,
+            "Operations__SecretChannel__AwsKmsConnectionKeyArn": self.connection,
+        }

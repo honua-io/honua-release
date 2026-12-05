@@ -513,6 +513,14 @@ jobs:
             echo "PAIR $MODE: running $PRIOR -> $CAND (signed-lock requirement: ${SIGNED_VERIFIED:-0})"
           fi
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          # Install each side with its own manifest-pinned chart source.
+          if [ "$MODE" = signed-lock ]; then
+            PRIOR_CHART="$SIGNED_PRIOR_CHART"
+            CANDIDATE_CHART="$SIGNED_CANDIDATE_CHART"
+          else
+            PRIOR_CHART="_chart/trunk-prior/honua"
+            CANDIDATE_CHART="_chart/trunk/honua"
+          fi
           APPROVAL_NONCE=""; ROLLBACK_OUTCOME=""; CONTRACT_APPROVAL=not-required; BACKUP_TAKEN=false
           if [ "$MODE" != signed-lock ] && [ "$TRUNK_READY" != 1 ]; then
             STATUS=blocked; WHY="${TRUNK_UNAVAILABLE_WHY:-$MODE pair unavailable}"
@@ -526,16 +534,10 @@ jobs:
             STATUS=blocked; WHY="server image(s) not pullable (private/unpublished) — kind smoke self-skipped"
           elif [ "$CROSS" = "no" ]; then
             STATUS=blocked; WHY="prior baseline image is missing or equals the manifest candidate — real migration upgrade cannot run"
+          elif grep -Eq '^[[:space:]]*managedKeys:' "$PRIOR_CHART/values.yaml" "$CANDIDATE_CHART/values.yaml"; then
+            STATUS=blocked
+            WHY="retained PostgreSQL upgrade/rollback across managed custody requires a separate restore proof; managed custody qualification is fresh-install only"
           else
-            if [ "$MODE" != signed-lock ]; then
-              # Each side's own manifest-pinned chart source: install the prior as its manifest
-              # shipped it, upgrade chart + image together, and `helm rollback` restores both.
-              PRIOR_CHART="_chart/trunk-prior/honua"
-              CANDIDATE_CHART="_chart/trunk/honua"
-            else
-              PRIOR_CHART="$SIGNED_PRIOR_CHART"
-              CANDIDATE_CHART="$SIGNED_CANDIDATE_CHART"
-            fi
             NS=honua-upgrade
             kubectl create namespace "$NS" || true
             # Production refuses credentials that ship in honua-server's example/harness files

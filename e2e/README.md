@@ -208,10 +208,10 @@ unset, the cell is BLOCKED (FAIL under `--require-real`) instead of applying wit
 The serverless root boots the Lambda with `skip_migrations=true`, so a fresh cell would serve an
 unmigrated database. Between `terraform apply` and the first probe, `provision` therefore runs a
 `migrate` step: `docker run` of `HONUA_MIGRATE_IMAGE` (the same generic server image) on the provision
-runner with `HONUA_SKIP_MIGRATIONS=false`, the cell's own `ConnectionStrings__DefaultConnection` and
-connection-encryption master key (read in memory from Terraform state, the way `seed_database` reads
-the connection secret; passed to docker through its environment, never argv), the cell's admin password
-and `Licensing__Mode=Disabled`. It polls `http://127.0.0.1:18080/healthz/ready` until 200, then removes
+runner with `HONUA_SKIP_MIGRATIONS=false`, the cell's database connection, its admin password and
+`Licensing__Mode=Disabled`. Managed cells pass the approved KMS key pair and a temporary AWS session
+through the container environment. The runner role and key policies must permit the migration
+container's purpose-scoped KMS calls. It polls `http://127.0.0.1:18080/healthz/ready` until 200, then removes
 the container. The runner reaches RDS through the same /32 ingress the PostGIS bootstrap uses. A
 container that fails to start, exits, or never reports Ready fails the cell with `migration failed:
 <reason>` (log tail redacted) and teardown still destroys the cell. The provision report records the
@@ -243,7 +243,8 @@ cells, so the cell keeps working while the iac pin moves:
 | input (when declared) | value |
 |---|---|
 | `enable_redis` (or `redis_enabled`) | the cell's Redis dimension; ElastiCache replaces the chart's Redis |
-| `operation_key_ring_certificate_secret_arn` (+ `_kms_key_arn`) | Redis-on only, from `HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN`; a declaring root with it unset refuses the cell (never the destroy) |
+| `managed_key_custody` | the approved AWS KMS key pair for fresh installs in both Redis modes |
+| `operation_key_ring_certificate_secret_arn` (+ `_kms_key_arn`) | historical pins only |
 | `audit_chain_key_secret_arn` (+ `_kms_key_arn`) | every cell, from `HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_ARN`; never refused when unset |
 | `enable_postgis=true`, `rds_deletion_protection=false` | RDS PostgreSQL with PostGIS instead of the in-cluster fixture |
 | `db_publicly_accessible=true`, `db_additional_ingress_cidrs=[runner /32]` | only with RDS: the PostGIS bootstrap and the fixture seed reach it from the runner, as on ECS |
@@ -257,6 +258,8 @@ The chart install reads these root outputs, each only when the root declares it 
 -json`, held in memory):
 
 - `db_connection_string` and `redis_connection_string` (sensitive) go into the cell's runtime Secret.
+- `chart_managed_keys` must name the requested KMS key pair. The installer passes it to
+  `security.managedKeys` on the matching managed chart.
 - `chart_config_env` is a map of plain environment names to non-secret values, for example
   `ControlPlane__Kubernetes__*`, the operation policy rules and Secrets Manager references. It goes
   into the chart's `config.env` through a values file.
@@ -316,26 +319,21 @@ free of model charges) sets `HONUA_ENABLE_BEDROCK_AI=true` on `aws-ecs/redis-off
 `enable_bedrock_ai=true` and `bedrock_ai_region=us-east-1`. A pinned root that does not declare those
 inputs fails the cell rather than silently running without the model.
 
-### Operation key-ring certificate on the Redis-on ECS and Lambda cells
-With Redis connected outside Development/Test, honua-server enables the durable operation secret
-channel and exits at startup unless `Operations:SecretChannel:KeyRingCertificatePath` names a
-certificate. honua-iac#216 (in the pinned iac trunk) has `examples/aws` inject it from an
-operator-owned secret and refuse a Redis plan without `operation_key_ring_certificate_secret_arn`.
-`examples/aws-serverless` takes the same input from honua-iac#226: Lambda cannot resolve Secrets
-Manager into env, so the function receives an `aws:secretsmanager:<arn>` reference that the server
-resolves with the function role, and the module grants that role read on exactly the secret.
-`SERVERLESS_SPEC` carries the same `redis_env_vars` mapping as `ECS_SPEC`. Until the iac pin
-includes honua-iac#226 the serverless root declares neither variable, so the harness passes nothing
-and the Redis-on Lambda cell still fails readiness for this reason.
-**Owner step:** create a Secrets Manager secret in us-east-1 holding the certificate (base64 PKCS#12,
-or JSON `{pkcs12,password}`, including the private key; format per the honua-iac aws-ecs module
-README) that the ECS execution role and the Lambda function role can read under their permissions boundary
-(the release-cell boundary admits it only when honua-iac `bootstrap/aws-release-cells` lists it in
-`runtime_operation_key_ring_certificate_secret_arns`), and set the repository
-variable `HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN` (plus `HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN`
-for a customer-managed key). The cell workflow exports both to the provision and teardown steps; the
-harness passes them only to Redis-on ECS and Lambda cells whose pinned root declares them, and a declaring root
-with the ARN unset refuses provisioning with this step named.
+### Managed custody on fresh AWS cells
+
+Set `HONUA_AWS_KMS_KEY_RING_KEY_ARN` and `HONUA_AWS_KMS_CONNECTION_KEY_ARN` to distinct immutable
+ARNs of retained symmetric KMS keys for a candidate with managed Terraform roots. Provision and
+teardown use the same pair for both Redis modes. The EKS root and chart have to support managed
+custody together. The server workload uses both keys. The EKS GP job workload can only decrypt the
+ring key. Keep the workload permissions and key policies scoped to the matching
+`kms:EncryptionContext:HonuaPurpose` values, `Honua.Server.DataProtectionKeyRing.v1` for the ring
+and `Honua.Server.SavedConnection.v1` for saved connections.
+
+The image consumption and production security-regression jobs create two test keys in an isolated
+LocalStack service. These jobs test the image configuration and startup contract. Retained AWS
+upgrade and rollback of managed deployments require a separate restore qualification. The
+retained lifecycle gate reports blocked for managed pins. The existing certificate and
+connection-key paths are reserved for historical pinned artifacts.
 
 ### Production operation policy on the ECS and Lambda cells
 Every cloud cell runs the server image's default environment, Production (the iac modules set no

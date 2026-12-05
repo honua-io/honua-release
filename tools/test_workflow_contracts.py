@@ -202,6 +202,26 @@ def test_artifact_gate_uses_client_pins_and_strict_mode_rejects_local_fallbacks(
     assert '.source=="local"' in report and 'enf=="strict"' in report
 
 
+def test_production_candidate_gates_require_managed_key_ring_persistence():
+    artifact = _workflow("gate-artifact-consume.yml")["jobs"]
+    consume = next(step["run"] for step in artifact["consume-docker"]["steps"] if step.get("id") == "consume")
+    helm = next(step["run"] for step in artifact["consume-helm"]["steps"] if step.get("id") == "consume")
+    security = _workflow("gate-security-regression.yml")["jobs"]["security-regression"]
+    seed = next(step["run"] for step in security["steps"] if step.get("name") == "Seed candidate fixtures")
+    compose = yaml.safe_load((REPO_ROOT / "e2e/harness/compose.security-regression.yml").read_text(encoding="utf-8"))
+    env = compose["services"]["server"]["environment"]
+    assert env["ASPNETCORE_ENVIRONMENT"] == "Production"
+    assert env["Operations__SecretChannel__KeyRingProvider"] == "AwsKms"
+    assert "Operations__SecretChannel__KeyRingProvider=AwsKms" in consume
+    assert env["Operations__SecretChannel__AwsKmsKeyArn"] != env["Operations__SecretChannel__AwsKmsConnectionKeyArn"]
+    for name in ("AwsKmsKeyArn", "AwsKmsConnectionKeyArn"):
+        assert f"name: Operations__SecretChannel__{name}" in helm
+        assert f"-e Operations__SecretChannel__{name}=" in consume
+    for run in (consume, seed):
+        assert "honua.data_protection_keys" in run and "urn:honua:dataprotection:managed:v1" in run
+    assert 'test "$managed" = t' in seed
+
+
 def test_conformance_gate_consumes_manifest_pinned_evidence_producers():
     jobs = _workflow("certification.yml")["jobs"]
     mcp = "\n".join(_step_text(step) for step in jobs["conformance-mcp"]["steps"])

@@ -261,7 +261,7 @@ jobs:
           openssl x509 -in "$tmp/certs/kc.crt" -noout -ext subjectAltName \
             | grep -q 'DNS:host.docker.internal, DNS:localhost, IP Address:127.0.0.1'
           HONUA_SERVER_IMAGE=static-check S4_RUN_DIR="$tmp" S4_IDP_ADMIN_PASSWORD=x S4_ADMIN_KEY=x \
-            S4_MASTER_KEY=x S4_CLIENT_SECRET=x S4_OPERATOR_BEARER_KEY=x \
+            S4_CLIENT_SECRET=x S4_OPERATOR_BEARER_KEY=x \
             docker compose -f e2e/harness/compose.console-s4.yml config >/dev/null
           rm -rf "$tmp"
           echo "S4 topology: OK"

@@ -24,7 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .base import Availability, DeployTarget, ProvisionError
+from .managed_custody import CUSTODY_VAR, AwsManagedCustody
 
+AWS_TEMPORARY_CREDENTIALS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 
 # The release-cell reaper contract (honua-iac bootstrap/aws-release-cells "Caller migration"): the
 # honua-release-cell-reaper role may delete only resources tagged Owner=release-cell with a
@@ -70,7 +72,6 @@ class TfTargetSpec:
     # JSON var files preserve typed values that cannot be represented faithfully
     # by Terraform's string-constrained `-var=name=value` coercion (notably null).
     # Paths are relative to the honua-release repository root.
-    ephemeral_var_files: tuple[str, ...] = ()
     needs_runner_db_access: bool = False
     # honua-release#128 — the ECS cell's ALB security group.
     #
@@ -313,6 +314,13 @@ class TerraformTarget(DeployTarget):
             missing.append(f"{self.spec.migrate_image_env} (generic server image for the pre-serving migration)")
         if self.spec.migrate_image_env and not shutil.which("docker"):
             missing.append("docker CLI (pre-serving migration)")
+        if self._root_declares(CUSTODY_VAR):
+            try:
+                AwsManagedCustody.from_environment()
+            except ProvisionError as error:
+                missing.append(str(error))
+            if self.spec.migrate_image_env and not all(os.environ.get(key) for key in AWS_TEMPORARY_CREDENTIALS):
+                missing.append("temporary AWS session for the managed pre-serving migration")
         if missing:
             return Availability(False, f"{self.name} not runnable: " + "; ".join(missing), missing)
         return Availability(True, f"{self.name} prerequisites present")
@@ -343,7 +351,6 @@ class TerraformTarget(DeployTarget):
             admin_pw = self.admin_api_key
         values = [
             "-input=false", "-no-color",
-            *(f"-var-file={self._resolve_var_file(v)}" for v in self.spec.ephemeral_var_files),
             f"-var=region={self.region}",
             f"-var=name_prefix={prefix}",
             *self._tag_vars(redis_enabled),
@@ -361,7 +368,9 @@ class TerraformTarget(DeployTarget):
               if os.environ.get(env_name, "").strip() and self._root_declares(variable)
               and not (redis_enabled and self.spec.redis_on_withholds_optional_env_vars)),
         ]
-        if redis_enabled:
+        if self._root_declares(CUSTODY_VAR):
+            values.append(AwsManagedCustody.from_environment().terraform_arg())
+        elif redis_enabled:
             declared = [(env_name, variable) for env_name, variable in self.spec.redis_env_vars
                         if self._root_declares(variable)]
             values.extend(f"-var={variable}={os.environ[env_name].strip()}" for env_name, variable in declared
@@ -373,6 +382,11 @@ class TerraformTarget(DeployTarget):
                     f"{self.name}: the pinned root requires {', '.join(unset)} on a Redis-on cell (an "
                     "operator-owned Secrets Manager secret holding the operation key-ring certificate; "
                     "owner step in e2e/README.md)")
+        if (self.name == "aws-ecs" and not self._root_declares(CUSTODY_VAR)
+                and self._root_declares("honua_connection_encryption_master_key")):
+            # Historical roots use null for a fresh cell. Modern roots use managed_key_custody.
+            legacy_vars = self._resolve_var_file("e2e/terraform/aws-ecs-historical-fresh-deployment.tfvars.json")
+            values.append(f"-var-file={legacy_vars}")
         if self.spec.opt_in_env and os.environ.get(self.spec.opt_in_env, "").strip().lower() == "true":
             undeclared = [v.split("=", 1)[0] for v in self.spec.opt_in_vars
                           if not self._root_declares(v.split("=", 1)[0])]
@@ -1022,7 +1036,6 @@ class TerraformTarget(DeployTarget):
         if not image:
             raise ProvisionError(f"{self.name}: {self.spec.migrate_image_env} is unset; cannot migrate")
         connection = self._connection_string()
-        master_keys = self._state_secrets(("master_key",))
         admin = self.admin_api_key
         name = f"honua-migrate-{self.name}-{'r' if redis_enabled else 'n'}-{self.run_id}"[:63]
         env = {k: os.environ[k] for k in self._PASSTHROUGH_ENV if k in os.environ}
@@ -1034,10 +1047,20 @@ class TerraformTarget(DeployTarget):
             "HostValidation__AllowedHosts": "*",
             "AllowedHosts": "*",
         }
-        if len(master_keys) == 1:
-            server_env["Security__ConnectionEncryption__MasterKey"] = master_keys[0]
+        hidden = [v for v in (connection, admin) if v]
+        if self._root_declares(CUSTODY_VAR):
+            credentials = {key: os.environ.get(key, "") for key in AWS_TEMPORARY_CREDENTIALS}
+            if not all(credentials.values()):
+                raise ProvisionError(f"{self.name}: the managed pre-serving migration requires a temporary AWS session")
+            server_env.update(AwsManagedCustody.from_environment().runtime_env())
+            server_env.update(credentials, AWS_REGION=self.region)
+            hidden.extend(credentials.values())
+        else:
+            master_keys = self._state_secrets(("master_key",))
+            if len(master_keys) == 1:
+                server_env["Security__ConnectionEncryption__MasterKey"] = master_keys[0]
+                hidden.extend(master_keys)
         env.update(server_env)
-        hidden = [v for v in (connection, admin, *master_keys) if v]
         probe = probe or self._probe_ready
         url = f"http://127.0.0.1:{self.MIGRATE_PORT}/healthz/ready"
         result: dict = {"image": image, "path": "/healthz/ready", "ready": False, "attempts": 0}
@@ -1295,9 +1318,6 @@ ECS_SPEC = TfTargetSpec(
     image_env="HONUA_ECS_IMAGE",
     image_var="honua_image",
     image_hint="container image (ghcr or ECR; immutable tag/digest)",
-    # This is always a brand-new ephemeral deployment, so explicitly select the
-    # IAC root's null/new-key path. Existing deployments must supply their current
-    # key instead, but the release harness never adopts an existing ECS database.
     # The manifest explicitly selects the proven architecture and excludes the broken ARM64 child.
     ephemeral_vars=("alb_deletion_protection=false",),
     declared_ephemeral_vars=("rds_deletion_protection=false", "enable_postgis=true",
@@ -1309,7 +1329,6 @@ ECS_SPEC = TfTargetSpec(
     redis_env_vars=_OPERATION_KEY_RING_ENV_VARS,
     redis_required_vars=_OPERATION_KEY_RING_REQUIRED_VARS,
     optional_env_vars=_AUDIT_CHAIN_KEY_ENV_VARS,
-    ephemeral_var_files=("e2e/terraform/aws-ecs-new-deployment.tfvars.json",),
     needs_runner_db_access=True,
     needs_runner_alb_access=True,
     architecture_env="HONUA_ECS_ARCHITECTURE",

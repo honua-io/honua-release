@@ -19,6 +19,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from targets.managed_custody import CUSTODY_VAR
+
 from .update_rollback import Api, DeployApi, ProofError, checked, digest, require
 
 
@@ -105,6 +107,9 @@ class AwsRuntime:
         return json.loads(result.stdout)
 
     def prerequisites(self, prior, candidate):
+        require(not self.target._root_declares(CUSTODY_VAR),
+                "AWS retained update/rollback requires a separate managed custody restore proof; "
+                "managed custody qualification is fresh-install only")
         require(self.state.get("ready") is True and self.state.get("provisionAttempted") is True,
                 "restored ready baseline provisioning obligation required")
         require(bool(self.api.credential) and not self.api.credential.startswith("Bearer "),

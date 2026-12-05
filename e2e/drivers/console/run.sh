@@ -89,7 +89,6 @@ export S4_CONSOLE_ORIGIN="$CONSOLE_ORIGIN"
 export S4_CLIENT_SECRET="${HONUA_CONSOLE_E2E_IDP_CLIENT_SECRET:-honua-console-bff-live-proof-secret}"
 # Per-run secrets: none of these outlives the stack. The bearer key is 64 bytes of hex (>= 32).
 export S4_OPERATOR_BEARER_KEY="$(mint 32)"
-export S4_MASTER_KEY="$(mint 32)"
 export S4_ADMIN_KEY="$(mint 24)"
 export S4_IDP_ADMIN_PASSWORD="$(mint 16)"
 OPERATOR_PASSWORD="${HONUA_CONSOLE_E2E_OPERATOR_PASSWORD:-$(mint 16)}"
@@ -110,7 +109,7 @@ export S4_REDACT_OPERATOR_PASSWORD="$OPERATOR_PASSWORD"
 redact() {
   python3 -c '
 import os, sys
-keys = ("S4_OPERATOR_BEARER_KEY", "S4_MASTER_KEY", "S4_ADMIN_KEY", "S4_IDP_ADMIN_PASSWORD", "S4_REDACT_OPERATOR_PASSWORD")
+keys = ("S4_OPERATOR_BEARER_KEY", "S4_ADMIN_KEY", "S4_IDP_ADMIN_PASSWORD", "S4_REDACT_OPERATOR_PASSWORD")
 secrets = [os.environ[k] for k in keys if os.environ.get(k)]
 for line in sys.stdin:
     for secret in secrets:
