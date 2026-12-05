@@ -17,9 +17,15 @@ on:
       - platform-manifest.yaml
       - certification/terminal-model-canary/**
       - e2e/cloud_journey.py
+      - e2e/model_canary_admission.py
+      - e2e/requirements.txt
       - e2e/run_cloud.py
       - e2e/runner/cloud.py
       - e2e/harness/cloud/seed.py
+      - tools/terminal_model_canary.py
+      - tools/terminal_transcript.py
+      - tools/test_terminal_model_canary.py
+      - tools/test_terminal_transcript_v2.py
       - .github/workflows/terminal-journey-contract.yml
   workflow_dispatch:
     inputs:
@@ -132,7 +138,8 @@ jobs:
           certification/terminal-journey/test_gated_approval.py
           certification/terminal-journey/test_compose_custody.py
           certification/terminal-journey/test_map_readback.py
-          tools/test_terminal_model_canary.py -q
+          tools/test_terminal_model_canary.py
+          tools/test_terminal_transcript_v2.py -q
 
       - name: Test native Docker first-use binding and approval discipline
         run: |
