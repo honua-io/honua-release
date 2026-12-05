@@ -630,6 +630,10 @@ def declare_evidence(report: dict, lock: Path, journeys: list[dict]) -> dict:
                    'runAttempt': train['runAttempt'], 'completedAt': completed.isoformat().replace('+00:00', 'Z'),
                    'status': gates.get(CLASS_GATES[name], 'missing'), 'lockDigest': digest,
                    'freshUntil': expiry, 'gate': CLASS_GATES[name]}
+        # Cloud parity verifies its own promises. The current train has no producer
+        # for candidate-bound PostgreSQL completion evidence (honua-release#65).
+        if name == 'ecs-certification' and receipt['status'] == 'pass':
+            receipt['status'] = 'blocked'
         if name in JOURNEYS:
             mode, required = JOURNEYS[name]
             cells = []
@@ -649,9 +653,8 @@ def declare_evidence(report: dict, lock: Path, journeys: list[dict]) -> dict:
                     cells.append({'cell': row['cell'], 'mode': mode, 'attemptCount': len(attempts),
                                   'attempts': [{'attempt': a['number'], 'status': a['status'],
                                                 'failureAttribution': a.get('failureAttribution'),
-                                                **({key: a.get(key) for key in ('profile', 'executionOutcome',
-                                                    'functionalGpExecuted')} if mode == 'genuine-model'
-                                                    or row['cell'].endswith('/redis-off') else {}),
+                                                **{key: a.get(key) for key in ('profile', 'executionOutcome',
+                                                    'functionalGpExecuted', 'jobProof')},
                                                 'completedAt': a.get('completedAt'),
                                                 'lockDigest': a.get('lockDigest') if mode == 'genuine-model'
                                                 else digest} for a in attempts]})

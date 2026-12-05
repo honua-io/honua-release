@@ -397,7 +397,7 @@ def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(inputs, tmp_p
                 if attempt.get('driver') == 'genuine-model':
                     attempt['lockDigest'] = 'sha256:' + nightly._sha256(lock)
     # The historical upload also predates topology profiles. Lock binding alone must not
-    # certify an old row as modern serving/refusal evidence. Keep recorded bytes unchanged;
+    # certify an old row as a full PostgreSQL workflow. Keep recorded bytes unchanged;
     # these synthetic in-memory fields exercise bundle layout, never live qualification.
     legacy = nightly.declare_evidence(report, lock, journeys)
     assert legacy['evidenceReceipts']['nightly-model-journey']['status'] == 'fail'
@@ -405,11 +405,17 @@ def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(inputs, tmp_p
     for journey in journeys:
         for row in journey['cells']:
             for attempt in row['attempts']:
-                if attempt.get('driver') == 'genuine-model' or row['cell'].endswith('/redis-off'):
-                    attempt.update(profile='redis-off-serving-refusal', executionOutcome='refused',
-                                   functionalGpExecuted=False)
+                if row['cell'] == 'aws-ecs/redis-off':
+                    row['cell'] = 'aws-ecs/postgresql'
+                    attempt.update(profile='full-workflow', executionOutcome='completed', functionalGpExecuted=True,
+                                   jobProof={'store': 'postgresql', 'jobId': 'durable-gp-1',
+                                             'terminalState': 'succeeded', 'outputSha256': 'sha256:' + '7' * 64})
     report = nightly.declare_evidence(report, lock, journeys)
     assert report['evidenceReceipts']['nightly-model-journey']['status'] == 'pass'
+    assert report['evidenceReceipts']['ecs-certification']['status'] == 'blocked'
+    # Replay the historical cloud-parity declaration to verify that even an
+    # intact legacy upload and lock cannot pass current ECS promotion.
+    report['evidenceReceipts']['ecs-certification']['status'] = 'pass'
     validate = nightly.validate_live_report
     monkeypatch.setattr(nightly, 'validate_live_report',
                         lambda value: validate(value, now=fetcher._time(metadata['updated_at'])))
@@ -454,10 +460,11 @@ def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(inputs, tmp_p
         assert (out / 'evidence' / name / '4242/receipt.json').read_bytes() == (
             minted / 'promotion-receipts' / name / 'receipt.json').read_bytes()
     decision = readiness.evaluate(record, lock_path=out / 'trains/4242/platform-lock.json', evidence_dir=out, now=at)[0]
-    for name in nightly_paths:
+    for name in nightly_paths - {'ecs-certification'}:
         assert decision['checks']['evidence:' + name]['status'] == 'pass', decision['checks']
+    assert decision['checks']['evidence:ecs-certification']['status'] == 'fail'
     carried = json.loads((out / 'evidence/deterministic-journey/4242/receipt.json').read_text())['cells']
-    assert [row['cell'] for row in carried] == ['aws-ecs/redis-off']
+    assert [row['cell'] for row in carried] == ['aws-ecs/postgresql']
     assert all(row['attemptCount'] == 1 and row['attempts'][0]['status'] == 'pass' for row in carried)
     if qualifying:
         # This recorded mint exercises package publication only: its lock has no
@@ -466,7 +473,7 @@ def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(inputs, tmp_p
         # minting evidence and the other qualifying checks remain valid.
         assert decision['status'] == 'refused'
         failed = {name for name, check in decision['checks'].items() if check['status'] == 'fail'}
-        assert failed == {'evidence:update-rollback'}, decision['checks']
+        assert failed == {'evidence:ecs-certification', 'evidence:update-rollback'}, decision['checks']
     else:
         assert decision['status'] == 'refused'
         for name in ('genuine-model-journey', 'update-rollback', 'esri-bundle', 'cite'):

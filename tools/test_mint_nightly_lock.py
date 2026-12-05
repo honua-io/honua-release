@@ -56,16 +56,13 @@ def build_inputs(candidate, tmp_path, *, gate_fixtures=None, missing_post_gate=F
                       'runUrl': f'https://github.com/honua-io/honua-release/actions/runs/{RUN}',
                       'runAttempt': 1, 'certificationMode': 'live'},
             'artifacts': {p.name: {'sha256': _sha256(p), 'size': p.stat().st_size} for p in real_paths}}}
-    # Recorded gate observations: the four deterministic cells and the nightly genuine-model cell.
     stamp = report['generatedAt'].replace('+00:00', 'Z')
     journeys = [{'status': 'pass', 'generatedAt': stamp, 'runId': RUN, 'runAttempt': 1,
                  'candidateDigest': _sha256(real_paths[0]),
-                 'cells': [{'cell': cell, 'status': 'pass', 'attempts': [
-                     {'number': 1, 'status': 'pass', 'driver': mode, 'completedAt': stamp}]}]
-                } for mode, cells in (
-                    ('deterministic', ('aws-ecs/redis-off', 'aws-ecs/redis-on',
-                                       'aws-serverless/redis-off', 'aws-serverless/redis-on')),
-                    ('genuine-model', ('aws-ecs/redis-off',))) for cell in cells]
+                 'cells': [{'cell': 'aws-ecs/postgresql', 'status': 'pass', 'attempts': [
+                     {'number': 1, 'status': 'pass', 'driver': mode, 'completedAt': stamp,
+                      **_postgres_workflow()}]}]}
+                for mode in ('deterministic', 'genuine-model')]
     # Real freeze path: never derive fixtures or references before qualification.
     from platform_lock_bundle import canonical_bytes, bind_qualification
     draft = nightly.generate(*real_paths, qualification=True)
@@ -76,12 +73,12 @@ def build_inputs(candidate, tmp_path, *, gate_fixtures=None, missing_post_gate=F
     for journey in journeys:
         for row in journey['cells']:
             for attempt in row['attempts']:
-                if attempt['driver'] == 'deterministic' and row['cell'].endswith('/redis-off'):
-                    attempt.update(profile='redis-off-serving-refusal', executionOutcome='refused', functionalGpExecuted=False)
                 if attempt['driver'] == 'genuine-model':
                     attempt['lockDigest'] = 'sha256:' + _sha256(qualification_lock)
-                    attempt.update(profile='redis-off-serving-refusal', executionOutcome='refused', functionalGpExecuted=False)
     report = nightly.declare_evidence(report, qualification_lock, journeys)
+    # Exercise the bundle mechanics with the recorded mint-era receipt shape.
+    # The current producer gap is tested through declare_evidence below.
+    report['evidenceReceipts']['ecs-certification']['status'] = 'pass'
     nightly.snapshot(*real_paths, report, tmp_path / 'notes')
     return report, real_paths
 
@@ -768,6 +765,21 @@ def test_a_failed_genuine_model_canary_is_retained_as_fail_and_does_not_refuse_t
     assert 'deterministic-journey: invalid or missing nightly receipt' in nightly.evidence_failures(deterministic)
 
 
+def _postgres_workflow():
+    return {'profile': 'full-workflow', 'executionOutcome': 'completed', 'functionalGpExecuted': True,
+            'jobProof': {'store': 'postgresql', 'jobId': 'durable-gp-1', 'terminalState': 'succeeded',
+                         'outputSha256': 'sha256:' + '7' * 64}}
+
+
+@pytest.mark.parametrize('cloud_status', ['pass', 'blocked'])
+def test_cloud_parity_alone_cannot_declare_ecs_certification(inputs, tmp_path, cloud_status):
+    report, _ = inputs
+    next(gate for gate in report['gates'] if gate['gate'] == 'cloud-parity')['status'] = cloud_status
+    declared = nightly.declare_evidence(report, tmp_path / 'qualification-lock.json', [])
+    assert declared['evidenceReceipts']['ecs-certification']['status'] == 'blocked'
+    assert 'ecs-certification: invalid or missing nightly receipt' in nightly.evidence_failures(declared)
+
+
 @pytest.mark.parametrize('bound', [None, 'sha256:' + 'b' * 64])
 def test_model_journey_attempt_bound_to_another_lock_cannot_be_retained(inputs, tmp_path, bound):
     # The canary's own lockDigest is what promotion compares, never the digest the mint holds:
@@ -776,10 +788,9 @@ def test_model_journey_attempt_bound_to_another_lock_cannot_be_retained(inputs, 
     lock = tmp_path / 'qualification-lock.json'
     stamp = report['generatedAt']
     journeys = [{'status': 'pass', 'runId': RUN, 'runAttempt': 1, 'candidateDigest': _sha256(paths[0]),
-                 'cells': [{'cell': 'aws-ecs/redis-off', 'status': 'pass', 'attempts': [
+                 'cells': [{'cell': 'aws-ecs/postgresql', 'status': 'pass', 'attempts': [
                      {'number': 1, 'status': 'pass', 'driver': 'genuine-model', 'completedAt': stamp,
-                      'lockDigest': bound, 'profile': 'redis-off-serving-refusal',
-                      'executionOutcome': 'refused', 'functionalGpExecuted': False}]}]}]
+                      'lockDigest': bound, **_postgres_workflow()}]}]}]
     declared = nightly.declare_evidence(report, lock, journeys)
     assert declared['evidenceReceipts']['nightly-model-journey']['status'] == 'fail'
     journeys[0]['cells'][0]['attempts'][0]['lockDigest'] = 'sha256:' + _sha256(lock)

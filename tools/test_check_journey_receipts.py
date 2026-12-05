@@ -479,10 +479,10 @@ def test_the_verdict_names_the_number_of_cells_it_certified(intake):
     assert intake.evaluate()["why"] == "all 1 GA journeys passed for the exact candidate"
 
 
-def test_promotion_requires_only_the_redis_off_ecs_cell():
-    # Both gates consume the same ECS-only GA scope; Lambda and EKS stay visible as Preview.
+def test_promotion_requires_postgresql_ecs_and_excludes_historical_receipts():
     import check_promotion_readiness as promotion
-    assert promotion.GA_CELLS == frozenset(checker.GA_CELLS) == frozenset({"aws-ecs/redis-off"})
+    assert promotion.GA_CELLS == frozenset({"aws-ecs/postgresql"})
+    assert not promotion.GA_CELLS & set(checker.GA_CELLS)
     assert not promotion.GA_CELLS & set(checker.PREVIEW_CELLS)
 
 
@@ -500,7 +500,7 @@ def test_failing_lambda_preview_cells_do_not_block_the_ecs_gate(preview_intake):
 
 
 @pytest.mark.parametrize("first_status", ["blocked", "pass"])
-def test_failed_profile_then_success_survives_collection_mint_and_readiness(intake, tmp_path, first_status):
+def test_historical_profile_retry_survives_collection_but_cannot_qualify(intake, tmp_path, first_status):
     import mint_nightly_lock as mint
     import check_promotion_readiness as readiness
     cell = 'aws-ecs/redis-off'
@@ -529,12 +529,8 @@ def test_failed_profile_then_success_survives_collection_mint_and_readiness(inta
         'candidate': {'train': {'runId': RUN, 'runAttempt': int(RUN_ATTEMPT)},
                       'artifacts': {'platform-manifest.yaml': {'sha256': intake.digest}}}}
     declared = mint.declare_evidence(report, lock, [collected])['evidenceReceipts']['deterministic-journey']
-    assert declared['status'] == 'pass'
-    assert readiness._journey(declared, frozenset(checker.GA_CELLS), 'deterministic',
-        'sha256:' + hashlib.sha256(lock.read_bytes()).hexdigest(), timestamp(STAMP), NOW)
-    copied = copy.deepcopy(declared)
-    copied['cells'][0]['attempts'][-1]['functionalGpExecuted'] = True
-    assert not readiness._journey(copied, frozenset(checker.GA_CELLS), 'deterministic',
+    assert declared['status'] == 'fail'
+    assert not readiness._journey(declared, readiness.GA_CELLS, 'deterministic',
         declared['lockDigest'], timestamp(STAMP), NOW)
 
 

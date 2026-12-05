@@ -44,55 +44,35 @@ Qualifying classes are produced against the selected lock during its burn. Every
 bind the selected digest; evidence from another lock cannot be carried forward. Additional consumed
 classes require an explicit tier declaration and a retained receipt too.
 
-GA cells are `aws-ecs/redis-off` and `aws-ecs/redis-on`. Under the 2026-10-25 founder re-tier, AWS ECS is
-the only GA cloud target; Lambda (`aws-serverless/*`) and EKS (`aws-eks/*`) cells are informational
-Preview, are never counted and never block. For rc.2 the sole certified production deployment is
-ECS Fargate + RDS PostGIS + Console in S3/CloudFront, using the `honua-iac` ECS
-stack. Docker Compose is for local evaluation. Lambda and Kubernetes/Helm are not certified
-in 2026.1 rc.2. The required `ecs-certification` receipt takes its verdict from `cloud-parity`,
-which checks both ECS cells; it replaces the historical `lambda-certification` receipt name.
-Every receipt remains bound to the exact candidate digest and minting workflow.
-Previously retained promotion records using `lambda-certification` must be replaced by a fresh
-nightly train and its ECS receipt before promotion; historical receipts are not relabeled.
+The required production qualification cell is `aws-ecs/postgresql` on ECS Fargate with RDS
+PostGIS. Lambda and EKS observations remain informational. Retained Redis-on and Redis-off
+receipts describe historical topologies. Serving checks and typed dependency refusals from those
+receipts cannot qualify the current ECS deployment or contribute GP or operate credit.
 
-- `deterministic-journey`: deterministic passes on both GA cells.
-- `nightly-model-journey`: a genuine-model pass on ECS with Redis off.
-- `genuine-model-journey`: genuine-model passes on both GA cells during the burn.
-- `update-rollback`: passing update and rollback proof on each GA cell, using signed
-  rc.3 → rc.N → rc.3 locks, a GP job in flight that finishes exactly once, and the schema rollback
-  boundary. Each cell records its own `updateStatus` and `rollbackStatus`, and both must pass.
+- `ecs-certification` requires the exact Server OCI digest from the signed lock's retained platform
+  manifest and completed PostgreSQL workflow proof. The aggregate `cloud-parity` verdict alone
+  does not qualify the candidate.
+- `deterministic-journey`, `nightly-model-journey`, and `genuine-model-journey` require the
+  completed eight-stage workflow on the PostgreSQL cell. A passing attempt records
+  `profile: full-workflow`, `executionOutcome: completed`, `functionalGpExecuted: true`, and
+  `jobProof` with `store: postgresql`, a nonempty `jobId`, `terminalState: succeeded`, and
+  `outputSha256` for the durable GP output. The ECS certification receipt carries the same
+  completion fields.
+- `update-rollback` requires observed ECS routing from signed baseline to signed candidate and back,
+  two distinct GP jobs sustained across the respective transitions and completing exactly once,
+  and a verified schema rollback boundary. The cell's `updateStatus` and `rollbackStatus` must
+  both pass.
 
-Redis-on GA cells execute the complete eight-stage workflow. Redis-off GA cells qualify through
-an explicit `redis-off-serving-refusal` profile: a nonempty feature query must match the authored
-cell seed data through independent serving adapters, and a valid authored durable buffer request
-must actually receive the typed Redis dependency refusal, corroborated by the live capability
-manifest. The profile also verifies authentication, anonymous/viewer denials, exact client catalog
-parity, and the candidate image before and after execution. The controller binds the seed manifest
-to its encrypted provision handoff before candidate packages run.
+Each journey cell records `mode`, `attemptCount`, and the complete ordered `attempts` array.
+Each attempt records its consecutive number, completion time, status, and lock digest. A
+deterministic cell may pass within two attempts if the first failure is attributed to the model
+or infrastructure. A genuine-model cell must pass on its first attempt. A separately recorded
+infrastructure retry remains diagnostic. Skipped, missing, out-of-period, or wrong-lock attempts
+fail qualification.
 
-The deterministic profile retains its original eight-stage receipt unchanged, including blocked
-stages. A separate hashed sidecar records `executionOutcome: refused` and
-`functionalGpExecuted: false`; it cannot supply genuine-model attribution or completed GP evidence.
-A failed first profile remains attributed history and may use the existing second attempt. Missing,
-failed, stale or mismatched sidecar, fixture, image, principal cleanup or run binding fails
-qualification. This limited serving/refusal proof does not establish persistence, publication or
-approval completion. Redis-on retains those full-workflow requirements. Background file
-imports are not a governed-control-plane capability (ruling `redis-off-background-import-follows-job-2026-10-12`,
-learned on run 38192851328): the import job service runs in-process without Redis, so the S10
-large-import scenario on a Redis-off cell follows the job like a Redis-on cell, and the typed 503
-counts only from a host without the import job service.
-
-Each required journey cell records `mode`, `attemptCount` and the complete ordered `attempts` array.
-Every attempt records its consecutive number, completion time, status and lock digest. A deterministic
-cell passes within two attempts: a first-attempt failure must have `failureAttribution: model` or
-`failureAttribution: infrastructure`, and the last attempt must pass. A genuine-model cell
-(`nightly-model-journey`, `genuine-model-journey`) qualifies only when its first attempt passes.
-`undetermined` counts as a qualification failure. An infrastructure failure may be followed by one
-separately recorded retry, and that retry does not qualify the cell. Skipped, missing, out-of-period or
-wrong-lock attempts fail. The mixed ECS + Batch cell is out of the rc.3 matrix. The two aws-eks cells are informational Preview under the 2026-10-16 owner amendment in #376,
-superseding decisions 12/18. Their unknown/failed observations remain visible; no EKS success
-replaces an ECS/Lambda requirement or establishes GA qualification. The journey producers enforce
-the per-run cost ceiling before teardown; a run over the ceiling fails and tears down.
+The live ECS qualification receipt stays blocked while the PostgreSQL producer is pending.
+The producer must retain the exact candidate and workflow proof. Genuine-model evidence also
+requires a trusted producer with lock-bound attempts. [ECS PostgreSQL producer (#65)](https://github.com/honua-io/honua-release/issues/65), [Genuine-model evidence binding (#481)](https://github.com/honua-io/honua-release/issues/481).
 
 The cost reading is cell evidence, not a promotion class (owner decision 9, honua-release#519). Each
 cell's gate report carries `cost`, the run carries `finalCost`, and earlier runs appear under
@@ -262,4 +242,4 @@ Activation requires operator-approved variables `DEMO_CANARY_READ_ROLE_ARN`, `DE
 
 The initial adapter requires a stable ECS service, one IP target group, direct public Route53 aliases to its active ALB and an HTTPS listener whose forwarding rules all select that group. Live endpoint DNS must match the ALB. Every healthy target must be a running service task; the named server container must report the selected immutable image index or its verified architecture child digest. Bound public and authenticated probes refuse redirects, preventing responses or admin headers from reaching another origin. The workflow repeats observation after the probes and refuses a changed deployment. Missing inputs, unsupported topology, incomplete observations, mismatched images or unavailable AWS reads fail closed. The envelope preserves passing, blocked and failed probe verdicts and records the observed deployment identity with the selected lock. A bound blocked/quarantined or failed observation also fails the workflow after writing that truthful envelope, so the complete burn ledger cannot erase the interruption after later green slots. Unbound daily diagnostics retain their existing behavior.
 
-This ECS demo producer is burn monitoring, not acceptance of every AWS feature or cell. It cannot replace Lambda/Batch qualification, Redis-off serving/refusal proof, actual update/rollback, CITE/client compatibility receipts or the full AWS functional acceptance required before public RC. Existing demo failures remain owned by #475; this change claims no successful deployment, burn or promotion.
+The ECS demo producer supplies burn observations. Public RC still requires candidate-bound PostgreSQL ECS workflow and update/rollback receipts, Lambda and Batch qualification, CITE and client compatibility receipts, and AWS functional acceptance. #475 tracks existing demo failures.

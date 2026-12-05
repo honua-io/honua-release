@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 import subprocess
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -43,11 +42,11 @@ NIGHTLY_CLASSES = ("build-test", "contract", "sbom", "security", "upgrade", "cap
 QUALIFYING_CLASSES = ("genuine-model-journey", "update-rollback", "esri-bundle", "cite")
 CLASSES = {**dict.fromkeys(NIGHTLY_CLASSES, "nightly"), **dict.fromkeys(QUALIFYING_CLASSES, "qualifying")}
 # Founder re-tier 2026-10-25: AWS ECS is the only GA cloud target; Lambda and EKS are Preview.
-GA_CELLS = ("aws-ecs/redis-off",)
+GA_CELLS = ("aws-ecs/postgresql",)
 LAMBDA_PREVIEW_CELLS = ("aws-serverless/redis-off", "aws-serverless/redis-on")
 JOURNEYS = {
     "deterministic-journey": ("deterministic", GA_CELLS),
-    "nightly-model-journey": ("genuine-model", ("aws-ecs/redis-off",)),
+    "nightly-model-journey": ("genuine-model", GA_CELLS),
     "genuine-model-journey": ("genuine-model", GA_CELLS),
 }
 MAX_FRESHNESS_DAYS = {**dict.fromkeys(NIGHTLY_CLASSES, 7), "genuine-model-journey": 7,
@@ -64,8 +63,15 @@ def _write(path, value):
     path.write_text(json.dumps(value), encoding="utf-8")
 
 
+def _postgres_workflow():
+    return {"profile": "full-workflow", "executionOutcome": "completed", "functionalGpExecuted": True,
+            "jobProof": {"store": "postgresql", "jobId": "approved-gp", "terminalState": "succeeded",
+                         "outputSha256": "sha256:" + "1" * 64}}
+
+
 def _update_cell(cell, candidate_lock=None):
-    actuator = {"aws-ecs/redis-off": "terraform-exact-apply", "aws-ecs/redis-on": "honua-aws-ecs-alb",
+    actuator = {"aws-ecs/postgresql": "honua-aws-ecs-alb", "aws-ecs/redis-off": "terraform-exact-apply",
+                "aws-ecs/redis-on": "honua-aws-ecs-alb",
                 "aws-serverless/redis-off": "honua-gitops-aws-lambda", "aws-serverless/redis-on": "honua-gitops-aws-lambda"}[cell]
     result = {"cell": cell, "updateStatus": "pass", "rollbackStatus": "pass", "actuator": actuator,
             "fromDigest": "sha256:" + "a" * 64, "toDigest": LAMBDA_IMAGE if cell.startswith("aws-serverless/") else ECS_IMAGE,
@@ -155,15 +161,14 @@ def _fixture(tmp_path, *, age=54, minted=None):
         row = {"class": name, "runId": run_id, "completedAt": _stamp(completed), "status": "pass", "lockDigest": digest}
         rows.append(row)
         receipt = {**row, "kind": tier, "freshUntil": _stamp(completed + timedelta(days=7))}
+        if name == "ecs-certification":
+            receipt.update(cell="aws-ecs/postgresql", candidateImageDigest=ECS_IMAGE, **_postgres_workflow())
         if name in JOURNEYS:
             mode, cells = JOURNEYS[name]
             receipt["cells"] = [{"cell": cell, "mode": mode, "attemptCount": 1,
                                  "attempts": [{"attempt": 1, "status": "pass", "lockDigest": digest,
                                                "completedAt": row["completedAt"],
-                                               **({"profile": "redis-off-serving-refusal" if cell.endswith("/redis-off") else "full-workflow",
-                                                   "executionOutcome": "refused" if cell.endswith("/redis-off") else "completed",
-                                                   "functionalGpExecuted": not cell.endswith("/redis-off")} if mode == "genuine-model"
-                                                   or cell.endswith("/redis-off") else {})}]} for cell in cells]
+                                               **_postgres_workflow()}]} for cell in cells]
         if name == "update-rollback":
             receipt.update(cells=[_update_cell(cell, digest) for cell in GA_CELLS],
                            fromLockDigest=OTHER_LOCK, toLockDigest=digest,
@@ -207,6 +212,28 @@ def test_complete_record_promotes_exact_minting_lock(tmp_path):
     fixture = _fixture(tmp_path)
     assert _decision(fixture)["status"] == "pass"
     assert _decision(fixture)["rcTrainRunId"] == "101"
+
+
+@pytest.mark.parametrize("change", [{"cell": "aws-ecs/redis-off"}, {"candidateImageDigest": LAMBDA_IMAGE},
+                                    {"jobProof": None}, {"functionalGpExecuted": False}])
+def test_ecs_certification_requires_candidate_postgres_execution(tmp_path, change):
+    fixture = _fixture(tmp_path)
+    _edit(_receipt(fixture, "ecs-certification"), lambda receipt: receipt.update(change))
+    _failed(fixture, "evidence:ecs-certification")
+
+
+@pytest.mark.parametrize("name,cell", JOURNEY_CELL_CASES)
+def test_legacy_ecs_refusal_cannot_qualify_the_current_journey(tmp_path, name, cell):
+    fixture = _fixture(tmp_path)
+
+    def use_legacy_refusal(receipt):
+        row = next(row for row in receipt["cells"] if row["cell"] == cell)
+        row.update(cell="aws-ecs/redis-off")
+        row["attempts"][0].update(profile="redis-off-serving-refusal", executionOutcome="refused",
+                                   functionalGpExecuted=False, jobProof=None)
+
+    _edit(_receipt(fixture, name), use_legacy_refusal)
+    _failed(fixture, f"evidence:{name}")
 
 
 @pytest.mark.parametrize("age", [48, 73, 96])
@@ -743,8 +770,7 @@ def test_update_rollback_clean_schema_refusal_is_explicit(tmp_path):
     assert _decision(fixture)["status"] == "pass"
 
 
-def test_update_rollback_receipt_schema_requires_every_structural_proof_field(tmp_path, monkeypatch):
-    monkeypatch.setattr(sys.modules[__name__], "GA_CELLS", ("aws-ecs/redis-off", "aws-ecs/redis-on"))
+def test_update_rollback_receipt_schema_requires_every_structural_proof_field(tmp_path):
     fixture = _fixture(tmp_path)
     receipt = json.loads(_receipt(fixture, "update-rollback").read_text())
     schema = json.loads((Path(__file__).resolve().parents[1] / "certification/promotion-evidence.v1.schema.json").read_text())
@@ -863,32 +889,34 @@ def test_update_rollback_schema_requires_shared_receipt_envelope(tmp_path, field
 
 
 @pytest.mark.parametrize("mutation", ["completed-gp", "missing-refusal", "wrong-dependency", "wrong-capability", "hidden-job", "empty-cost", "empty-cleanup"])
-def test_update_rollback_off_requires_actual_nonexecution_profile(tmp_path, mutation):
+def test_historical_update_rollback_refusal_requires_actual_nonexecution(mutation):
+    cell = _update_cell("aws-ecs/redis-off")
+    targets = {cell["cell"]: cell["toDigest"]}
+    assert readiness._update_rollback_cells([cell], targets)
+    if mutation == "completed-gp": cell.update(executionOutcome="succeeded", functionalGpExecuted=True)
+    elif mutation == "missing-refusal": cell["refusals"].pop()
+    elif mutation == "wrong-dependency": cell["refusals"][1]["missingDependency"] = "database"
+    elif mutation == "wrong-capability": cell["refusals"][2]["capability"] = "studio.maps"
+    elif mutation == "hidden-job": cell["refusals"][0]["jobId"] = "accepted"
+    elif mutation == "empty-cost": cell["cost"] = {}
+    else: cell["cleanup"] = {}
+    assert not readiness._update_rollback_cells([cell], targets)
+
+
+def test_historical_update_rollback_refusal_does_not_qualify(tmp_path):
     fixture = _fixture(tmp_path)
-    def mutate(receipt):
-        cell = next(c for c in receipt["cells"] if c["cell"].endswith("redis-off"))
-        if mutation == "completed-gp": cell.update(executionOutcome="succeeded", functionalGpExecuted=True)
-        elif mutation == "missing-refusal": cell["refusals"].pop()
-        elif mutation == "wrong-dependency": cell["refusals"][1]["missingDependency"] = "database"
-        elif mutation == "wrong-capability": cell["refusals"][2]["capability"] = "studio.maps"
-        elif mutation == "hidden-job": cell["refusals"][0]["jobId"] = "accepted"
-        elif mutation == "empty-cost": cell["cost"] = {}
-        else: cell["cleanup"] = {}
-    _edit(_receipt(fixture, "update-rollback"), mutate)
+    _edit(_receipt(fixture, "update-rollback"),
+          lambda receipt: receipt.update(cells=[_update_cell("aws-ecs/redis-off")]))
     _failed(fixture, "evidence:update-rollback")
 
 
 @pytest.mark.parametrize("mutation", ["before-completed", "after-completed", "different-job", "duplicate-start", "duplicate-terminal", "retry", "missing-oracle", "wrong-output"])
-def test_update_rollback_on_requires_real_switch_and_unique_output_proof(tmp_path, mutation, monkeypatch):
-    legacy = ("aws-ecs/redis-off", "aws-ecs/redis-on")
-    monkeypatch.setattr(sys.modules[__name__], "GA_CELLS", legacy)
-    monkeypatch.setattr(readiness, "GA_CELLS", frozenset(legacy))
-    monkeypatch.setitem(JOURNEYS, "deterministic-journey", ("deterministic", legacy))
-    monkeypatch.setitem(JOURNEYS, "genuine-model-journey", ("genuine-model", legacy))
+def test_postgres_update_rollback_requires_real_switch_and_unique_output_proof(tmp_path, mutation):
     fixture = _fixture(tmp_path)
     assert _decision(fixture)["status"] == "pass"
+
     def mutate(receipt):
-        cell = next(c for c in receipt["cells"] if c["cell"].endswith("redis-on"))
+        cell = receipt["cells"][0]
         if mutation == "before-completed": cell["jobBeforeUpdate"]["state"] = "succeeded"
         elif mutation == "after-completed": cell["jobAfterRollback"]["state"] = "succeeded"
         elif mutation == "different-job": cell["jobBeforeRollback"]["jobId"] = "other"
@@ -897,22 +925,23 @@ def test_update_rollback_on_requires_real_switch_and_unique_output_proof(tmp_pat
         elif mutation == "retry": cell["inFlightJob"]["attemptCount"] = 2
         elif mutation == "missing-oracle": del cell["inFlightJob"]["output"]["oracle"]
         else: cell["inFlightJob"]["output"]["sha256"] = "self-reported"
+
     _edit(_receipt(fixture, "update-rollback"), mutate)
     _failed(fixture, "evidence:update-rollback")
 
 
-@pytest.mark.parametrize("mutation", ["missing", "duplicate", "retry", "different-job", "bad-output"])
-def test_rollback_transition_needs_its_own_complete_execution_proof(mutation, monkeypatch):
-    import check_promotion_readiness as checks
-    monkeypatch.setattr(checks, "GA_CELLS", frozenset({"aws-ecs/redis-off", "aws-ecs/redis-on"}))
-    cells = [_update_cell(cell) for cell in checks.GA_CELLS]
-    cell = next(c for c in cells if c["cell"] == "aws-ecs/redis-on")
+@pytest.mark.parametrize("mutation", ["missing", "duplicate", "retry", "different-job", "bad-output", "same-job"])
+def test_rollback_transition_needs_its_own_complete_execution_proof(mutation):
+    cell = _update_cell("aws-ecs/postgresql")
     if mutation == "missing": del cell["rollbackInFlightJob"]
     elif mutation == "duplicate": cell["rollbackInFlightJob"]["executionEvents"]["completed"] = 2
     elif mutation == "retry": cell["rollbackInFlightJob"]["attemptCount"] = 2
     elif mutation == "different-job": cell["jobAfterRollback"]["jobId"] = "different"
+    elif mutation == "same-job":
+        for field in ("rollbackInFlightJob", "jobBeforeRollback", "jobAfterRollback"):
+            cell[field]["jobId"] = cell["inFlightJob"]["jobId"]
     else: cell["rollbackInFlightJob"]["output"]["sha256"] = "declared"
-    assert not checks._update_rollback_cells(cells, {c["cell"]: c["toDigest"] for c in cells})
+    assert not readiness._update_rollback_cells([cell], {cell["cell"]: cell["toDigest"]})
 
 
 @pytest.mark.parametrize('cell_name', GA_CELLS)
@@ -951,36 +980,29 @@ def test_update_rollback_requires_retained_routing_and_concrete_actuator_proof(c
     assert not readiness._update_rollback_cells(cells, targets), (cell_name, mutation)
 
 
+def _add_historical_refusal(receipt, **claims):
+    receipt["cells"].append({"cell": "aws-ecs/redis-off", "status": "pass", **claims,
+                             "profile": "redis-off-serving-refusal",
+                             "executionOutcome": "refused", "functionalGpExecuted": False})
+
+
 def test_serving_refusal_is_excluded_from_gp_and_operate_credit(tmp_path):
-    decision = _decision(_fixture(tmp_path))
+    fixture = _fixture(tmp_path)
+    _edit(_receipt(fixture, "nightly-model-journey"), _add_historical_refusal)
+    decision = _decision(fixture)
     assert decision["status"] == "pass"
     credit = decision["gpOperateCredit"]
-    assert credit["gp"] == []
-    assert credit["operate"] == []
+    assert "aws-ecs/redis-off" not in credit["gp"]
+    assert "aws-ecs/redis-off" not in credit["operate"]
     assert "aws-ecs/redis-off" in credit["excluded"]
 
 
-def test_a_false_gp_claim_on_a_refusal_cell_is_refused(tmp_path):
+@pytest.mark.parametrize("claim", ["coversGp", "coversOperate"])
+def test_a_false_claim_on_a_refusal_cell_is_refused(tmp_path, claim):
     fixture = _fixture(tmp_path)
-    def claim(receipt):
-        for cell in receipt["cells"]:
-            if cell["cell"].endswith("/redis-off"):
-                cell["coversGp"] = True
-    _edit(_receipt(fixture, "nightly-model-journey"), claim)
+    _edit(_receipt(fixture, "nightly-model-journey"),
+          lambda receipt: _add_historical_refusal(receipt, **{claim: True}))
     decision = _decision(fixture)
     assert decision["checks"]["evidence:nightly-model-journey"]["status"] == "pass"
     assert decision["checks"]["gp-operate-credit"]["status"] == "fail"
     assert decision["status"] == "refused"
-
-
-def test_serving_plus_a_refusal_does_not_become_operate_credit(tmp_path):
-    fixture = _fixture(tmp_path)
-    def claim(receipt):
-        for cell in receipt["cells"]:
-            if cell["cell"].endswith("/redis-off"):
-                cell["coversOperate"] = True
-    _edit(_receipt(fixture, "genuine-model-journey"), claim)
-    decision = _decision(fixture)
-    assert decision["checks"]["evidence:genuine-model-journey"]["status"] == "pass"
-    assert decision["gpOperateCredit"]["operate"] == []
-    _failed(fixture, "gp-operate-credit")

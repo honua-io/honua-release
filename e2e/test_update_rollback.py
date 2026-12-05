@@ -391,24 +391,28 @@ def test_lambda_saved_plan_must_retain_prior_worker_revision_before_any_apply(tm
         assert not any(c[0] == "apply" for c in calls)
 
 
-def test_collector_rehearsal_and_qualification_share_execution_floor_without_invented_lock(tmp_path):
+@pytest.mark.parametrize("mode", ["rehearsal", "qualification"])
+def test_historical_update_rollback_can_only_be_a_rehearsal(tmp_path, mode):
     import collect_update_rollback as collector
-    for mode in ("rehearsal", "qualification"):
-        root = tmp_path / mode
-        for cell in proof.GA_CELLS:
-            result = run(cell=cell, mode=mode)
-            result["cleanup"] = result["cost"] = {"status": "pass"}
-            path = root / cell / "update-rollback-cell.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(json.dumps(result))
-        selected = collector.collect(root, release(mode=mode), release("b", mode=mode), mode, "123", "1")
-        assert selected["qualification"] is (mode == "qualification")
-        if mode == "rehearsal": assert "lockDigest" not in selected
-        else: assert selected["class"] == "update-rollback"
-        # A retained raw full GP completion claim must never substitute for an off refusal.
-        off = next(root.glob("*/redis-off/update-rollback-cell.json"))
-        value = json.loads(off.read_text()); value["functionalGpExecuted"] = True; off.write_text(json.dumps(value))
-        with pytest.raises(proof.ProofError): collector.collect(root, release(mode=mode), release("b", mode=mode), mode, "123", "1")
+    for cell in proof.GA_CELLS:
+        result = run(cell=cell, mode=mode)
+        result["cleanup"] = result["cost"] = {"status": "pass"}
+        path = tmp_path / cell / "update-rollback-cell.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(result))
+    arguments = (tmp_path, release(mode=mode), release("b", mode=mode), mode, "123", "1")
+    if mode == "qualification":
+        with pytest.raises(proof.ProofError, match="cannot qualify PostgreSQL ECS"):
+            collector.collect(*arguments)
+        return
+
+    selected = collector.collect(*arguments)
+    assert selected["qualification"] is False
+    assert "lockDigest" not in selected
+    off = next(tmp_path.glob("*/redis-off/update-rollback-cell.json"))
+    value = json.loads(off.read_text()); value["functionalGpExecuted"] = True; off.write_text(json.dumps(value))
+    with pytest.raises(proof.ProofError, match="execution/refusal"):
+        collector.collect(*arguments)
 
 
 @pytest.mark.parametrize("hidden", [{"resourceUri": "honua://jobs/accepted"}, {"nested": {"jobCreatedAt": "2026-10-17T21:00:00Z"}},

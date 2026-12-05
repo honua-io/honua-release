@@ -278,6 +278,7 @@
           "enum": [
             "aws-ecs/redis-off",
             "aws-ecs/redis-on",
+            "aws-ecs/postgresql",
             "aws-serverless/redis-off",
             "aws-serverless/redis-on"
           ]
@@ -621,7 +622,7 @@
           "if": {
             "properties": {
               "cell": {
-                "const": "aws-ecs/redis-on"
+                "enum": ["aws-ecs/redis-on", "aws-ecs/postgresql"]
               }
             }
           },
@@ -691,6 +692,7 @@
               "cell": {
                 "enum": [
                   "aws-ecs/redis-on",
+                  "aws-ecs/postgresql",
                   "aws-serverless/redis-on"
                 ]
               }
