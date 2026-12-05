@@ -1,3 +1,4 @@
+import copy
 import json
 from pathlib import Path
 import shutil
@@ -373,43 +374,62 @@ def test_dispatched_failed_canary_ends_the_locks_burn(tmp_path):
     assert decision["checks"]["lock-burn-health"]["status"] == "fail"
 
 
-# The recorded layout tests the actual minter and retained producer timestamps.
-@pytest.mark.parametrize('qualifying', [False, True])
-def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(inputs, tmp_path, monkeypatch, qualifying):
+@pytest.fixture
+def recorded_run(inputs):
     report, paths = inputs
     recorded = Path(__file__).parent / 'fixtures/nightly-promotion-run'
-    metadata = json.loads((recorded / 'run.json').read_text())
     report['generatedAt'] = '2026-09-30T06:04:00Z'
     journeys = []
     for path in sorted(recorded.glob('*/gate-report-journey.json')):
         journey = json.loads(path.read_text())
         journey['candidateDigest'] = report['candidate']['artifacts']['platform-manifest.yaml']['sha256']
         journeys.append(journey)
-    # The recorded run predates lock binding (fix unit J3). The canary now records, on every
-    # genuine-model attempt, the digest of the lock it ran against; that lock's bytes exist only in
-    # this test, so bind the recorded model row to it here. Without the binding nothing mints.
-    lock = tmp_path / 'qualification-lock.json'
-    unbound = nightly.declare_evidence(report, lock, journeys)
-    assert unbound['evidenceReceipts']['nightly-model-journey']['status'] == 'fail'
-    for journey in journeys:
+    metadata = json.loads((recorded / 'run.json').read_text())
+    return report, paths, metadata, journeys
+
+
+def _bind_recorded_models(journeys, lock):
+    lock_digest = 'sha256:' + nightly._sha256(lock)
+    bound = copy.deepcopy(journeys)
+    for journey in bound:
         for row in journey['cells']:
             for attempt in row['attempts']:
                 if attempt.get('driver') == 'genuine-model':
-                    attempt['lockDigest'] = 'sha256:' + nightly._sha256(lock)
-    # The historical upload also predates topology profiles. Lock binding alone must not
-    # certify an old row as a full PostgreSQL workflow. Keep recorded bytes unchanged;
-    # these synthetic in-memory fields exercise bundle layout, never live qualification.
-    legacy = nightly.declare_evidence(report, lock, journeys)
+                    attempt['lockDigest'] = lock_digest
+    return bound
+
+
+def test_recorded_journeys_lack_credit_without_lock_binding_or_current_topology(tmp_path, recorded_run):
+    report, _, _, journeys = recorded_run
+    lock = tmp_path / 'qualification-lock.json'
+    unbound = nightly.declare_evidence(report, lock, journeys)
+    assert unbound['evidenceReceipts']['nightly-model-journey']['status'] == 'fail'
+
+    legacy = nightly.declare_evidence(report, lock, _bind_recorded_models(journeys, lock))
     assert legacy['evidenceReceipts']['nightly-model-journey']['status'] == 'fail'
     assert legacy['evidenceReceipts']['deterministic-journey']['status'] == 'fail'
-    for journey in journeys:
+
+
+def _add_postgres_workflow_to_fixture(journeys):
+    # These synthetic fields exercise the bundle layout while preserving the archived files.
+    workflows = copy.deepcopy(journeys)
+    for journey in workflows:
         for row in journey['cells']:
-            for attempt in row['attempts']:
-                if row['cell'] == 'aws-ecs/redis-off':
-                    row['cell'] = 'aws-ecs/postgresql'
-                    attempt.update(profile='full-workflow', executionOutcome='completed', functionalGpExecuted=True,
-                                   jobProof={'store': 'postgresql', 'jobId': 'durable-gp-1',
-                                             'terminalState': 'succeeded', 'outputSha256': 'sha256:' + '7' * 64})
+            if row['cell'] == 'aws-ecs/redis-off' and row['attempts']:
+                row['cell'] = 'aws-ecs/postgresql'
+                row['attempts'][0].update(
+                    profile='full-workflow', executionOutcome='completed', functionalGpExecuted=True,
+                    jobProof={'store': 'postgresql', 'jobId': 'durable-gp-1',
+                              'terminalState': 'succeeded', 'outputSha256': 'sha256:' + '7' * 64})
+    return workflows
+
+
+# The recorded layout tests the actual minter and retained producer timestamps.
+@pytest.mark.parametrize('qualifying', [False, True])
+def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(tmp_path, monkeypatch, recorded_run, qualifying):
+    report, paths, metadata, journeys = recorded_run
+    lock = tmp_path / 'qualification-lock.json'
+    journeys = _add_postgres_workflow_to_fixture(_bind_recorded_models(journeys, lock))
     report = nightly.declare_evidence(report, lock, journeys)
     assert report['evidenceReceipts']['nightly-model-journey']['status'] == 'pass'
     assert report['evidenceReceipts']['ecs-certification']['status'] == 'blocked'

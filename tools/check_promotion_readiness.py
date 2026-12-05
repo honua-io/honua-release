@@ -85,6 +85,8 @@ EVIDENCE_CLASSES = {
 # any required cell.
 ECS_POSTGRES_CELL = "aws-ecs/postgresql"
 GA_CELLS = frozenset({ECS_POSTGRES_CELL})
+# Historical Redis-off receipts record one refusal before update, after update, and after rollback.
+HISTORICAL_UPDATE_ROLLBACK_REFUSAL_COUNT = 3
 EVIDENCE_DETAILS = {
     "ecs-certification": ". PostgreSQL ECS full workflow completed with the exact candidate image",
 }
@@ -344,7 +346,7 @@ def _update_rollback_execution(cell):
                 "jobBeforeRollback", "jobAfterRollback")
         return (cell.get("executionOutcome") == "refused" and cell.get("functionalGpExecuted") is False
                 and all(key not in cell for key in jobs)
-                and isinstance(refusals, list) and len(refusals) == 3
+                and isinstance(refusals, list) and len(refusals) == HISTORICAL_UPDATE_ROLLBACK_REFUSAL_COUNT
                 and all(isinstance(r, dict) and set(r) == allowed and r.get("status") == "pass"
                         and r.get("outcome") == "refused" and r.get("functionalGpExecuted") is False
                         and r.get("code") == "dependency-unavailable" and r.get("capability") == "jobs.runner"
