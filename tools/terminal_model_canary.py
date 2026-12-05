@@ -28,20 +28,24 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 import yaml
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from jsonschema import Draft202012Validator
 
 if __package__:
-    from . import no_redirect
+    from . import no_redirect, terminal_transcript
+    from .postgres_job_proof import MANAGED_POSTGRES_CELLS, validated_job_proof
 else:
     import no_redirect
+    import terminal_transcript
+    from postgres_job_proof import MANAGED_POSTGRES_CELLS, validated_job_proof
+
+CanaryError = terminal_transcript.CanaryError
+strict_json = terminal_transcript.strict_json
 
 ROOT = Path(__file__).resolve().parents[1]
 CANARY_DIR = ROOT / "certification" / "terminal-model-canary"
@@ -59,10 +63,9 @@ JOURNEY_MODE = "genuine-model"
 # full is the reviewed prompt, including requiredSequence. none withholds sequence and
 # acknowledgement-object hints. The receipt records which one ran.
 GUIDANCE_MODES = ("full", "none")
-# Local Docker and the four approved AWS GA cells. EKS remains Preview.
-# Nightly still selects ECS Redis-off; GA qualification selects all four cloud cells.
-CELLS = ("local-docker", "aws-ecs/redis-off", "aws-ecs/redis-on",
-         "aws-serverless/redis-off", "aws-serverless/redis-on")
+HISTORICAL_REDIS_CELLS = ("aws-ecs/redis-off", "aws-ecs/redis-on",
+                          "aws-serverless/redis-off", "aws-serverless/redis-on")
+CELLS = ("local-docker", *MANAGED_POSTGRES_CELLS, *HISTORICAL_REDIS_CELLS)
 LOCK_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # Credential presentation -> receipt authentication mode.
 API_KEY_HEADERS = {"bearer": "bearer-env", "x-api-key": "x-api-key-env"}
@@ -85,19 +88,6 @@ ASSERTION_NAMES = (
     "pixelProof",
     "finalUrlProof",
 )
-
-
-class CanaryError(RuntimeError):
-    """Raised when the harness cannot produce trustworthy canary evidence.
-
-    ModelFailure means the model failed. InfrastructureFailure means the cause is evidenced
-    infrastructure: a transport error, a provider 5xx, or a driver crash. Any other CanaryError
-    is undetermined and counts as a qualification failure.
-    """
-
-    def __init__(self, message: str):
-        super().__init__(message)
-        self.driver_response: dict[str, Any] | None = None
 
 
 class ModelFailure(CanaryError):
@@ -195,21 +185,6 @@ def verify_lock_binding(path: Path, digest: str, manifest: dict[str, Any], obser
             "observationSource": observed["source"],
             "observedDigests": observed.get("observedDigests", [locked])}
 
-def strict_json(raw: str | bytes) -> Any:
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise CanaryError("duplicate JSON key in candidate evidence")
-            result[key] = value
-        return result
-
-    def invalid(_value):
-        raise CanaryError("nonstandard JSON number in candidate evidence")
-
-    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
-
-
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -289,6 +264,23 @@ def _ga_single_tenant():
     return module
 
 
+def is_completed_postgres_receipt(receipt: dict[str, Any], cell: str, journey: dict[str, Any]) -> bool:
+    """Identify full current PostgreSQL work; the caller also verifies candidate and stage evidence."""
+    target, stages, proof = (receipt.get(name) for name in ("target", "stages", "jobProof"))
+    if (cell not in MANAGED_POSTGRES_CELLS or not isinstance(target, dict) or target.get("id") != cell
+            or receipt.get("status") != "pass" or receipt.get("profile") != "full-workflow"
+            or receipt.get("executionOutcome") != "completed" or receipt.get("functionalGpExecuted") is not True
+            or validated_job_proof(proof) is None
+            or not isinstance(stages, list)):
+        return False
+    evidence_keys = journey.get("stageEvidenceKeys", {})
+    job_stage_ids = [stage["id"] for stage in journey["stages"]
+                     if "jobId" in evidence_keys.get(str(stage["number"]), ())]
+    gp = [stage for stage in stages if isinstance(stage, dict) and stage.get("stage") in job_stage_ids]
+    return (len(gp) == 1 and gp[0].get("jobId") == proof["jobId"]
+            and gp[0].get("status") == "pass" and "topologyRefusal" not in gp[0])
+
+
 def validate_deterministic_receipt(
     path: Path,
     *,
@@ -310,6 +302,9 @@ def validate_deterministic_receipt(
     receipt = _load_json(resolved)
     if receipt.get("schemaVersion") != 1 or receipt.get("evidenceKey") != journey.get("evidenceKey"):
         raise CanaryError("deterministic #123 receipt schema or evidence key is invalid")
+    managed_postgres = cell in MANAGED_POSTGRES_CELLS
+    if managed_postgres and not is_completed_postgres_receipt(receipt, cell, journey):
+        raise CanaryError("the managed canary requires a completed PostgreSQL full-workflow receipt with GP proof")
     bounded_off = prerequisite_profile == "redis-off-serving-refusal"
     if prerequisite_profile is not None and (not bounded_off or cell not in
             {"aws-ecs/redis-off", "aws-serverless/redis-off"}):
@@ -383,7 +378,7 @@ def validate_deterministic_receipt(
                     {"complete", "partial"} if single_tenant and expected["number"] == _ga_single_tenant().STAGE
                     else {"complete"})
                 or not evidence.get("uri")))
-            or (bounded_off and required and evidence.get("source") != "live-" + cell.split("/")[0])
+            or ((bounded_off or managed_postgres) and required and evidence.get("source") != "live-" + cell.split("/")[0])
         ):
             raise CanaryError(
                 f"deterministic #123 receipt stage {expected['id']} is not complete and current"
@@ -478,6 +473,8 @@ class EndpointConfig:
     # that stack enables OIDC and routes every bearer token to the JWT handler.
     api_key_header: str = "bearer"
     tenant: str | None = None
+    historical_ed25519: bool = False
+    signing_key_id: str | None = None
 
     @classmethod
     def from_environment(
@@ -1122,7 +1119,7 @@ def complete_with_provider_retry(
 
 
 class CandidateProxyClient:
-    """Dependency-free client for the candidate's signed Studio SSE proxy."""
+    """Independent verifier for the candidate's signed Studio SSE proxy."""
 
     def __init__(self, config: EndpointConfig, *, timeout_seconds: int = 120,
                  redactor: "Redactor | None" = None):
@@ -1249,58 +1246,32 @@ class CandidateProxyClient:
         request_body: dict[str, Any],
         provider_events: list[dict[str, Any]],
     ) -> str:
-        try:
-            transcript_bytes = base64.b64decode(signed["canonicalTranscript"], validate=True)
-            signature = base64.b64decode(signed["signature"], validate=True)
-        except (KeyError, ValueError, TypeError) as exc:
-            raise CanaryError("candidate proxy provenance envelope is malformed") from exc
+        historical = self.config.historical_ed25519
+        if not historical:
+            terminal_transcript.validate_v2_transcript(signed, transcript, request_body["certification"])
+        algorithm = "Ed25519" if historical else terminal_transcript.ML_DSA_65
+        key = terminal_transcript.transcript_key(manifest, key_id=signed.get("keyId"), algorithm=algorithm)
+        if self.config.signing_key_id and key["keyId"] != self.config.signing_key_id:
+            raise CanaryError("candidate provenance does not use the retained signing key ID")
+        terminal_transcript.validate_transcript_lifetime(transcript, key)
+        transcript_bytes = terminal_transcript.decode_provenance(signed.get("canonicalTranscript"))
+        signature = terminal_transcript.decode_provenance(signed.get("signature"))
         digest = hashlib.sha256(transcript_bytes).hexdigest()
-        if digest != str(signed.get("transcriptDigest", "")).lower():
+        if digest != signed.get("transcriptDigest"):
             raise CanaryError("candidate proxy transcript digest verification failed")
         if digest in self._consumed_digests:
             raise CanaryError("candidate proxy transcript replay was rejected")
-        keys = manifest.get("keys")
-        key = next((item for item in keys or [] if item.get("keyId") == signed.get("keyId")), None)
-        if not isinstance(key, dict) or key.get("revoked") is True or key.get("algorithm") != "Ed25519":
-            raise CanaryError("candidate provenance signing key is unknown or revoked")
-        now = datetime.now(timezone.utc)
-        for field, lower in (("notBefore", True), ("notAfter", False)):
-            if key.get(field):
-                boundary = datetime.fromisoformat(str(key[field]).replace("Z", "+00:00"))
-                if (lower and now < boundary) or (not lower and now > boundary):
-                    raise CanaryError("candidate provenance signing key is outside its validity window")
-        expires = datetime.fromisoformat(str(transcript.get("expiresAt", "")).replace("Z", "+00:00"))
-        issued = datetime.fromisoformat(str(transcript.get("issuedAt", "")).replace("Z", "+00:00"))
-        if now < issued or now > expires:
-            raise CanaryError("candidate proxy provenance envelope is expired or not yet valid")
-        public_key = base64.b64decode(key.get("publicKey", ""), validate=True)
-        if f"sha256:{hashlib.sha256(public_key).hexdigest()}" != str(key.get("fingerprint", "")).lower():
-            raise CanaryError("candidate signing-key fingerprint verification failed")
-        try:
-            Ed25519PublicKey.from_public_bytes(public_key).verify(signature, transcript_bytes)
-        except (ValueError, InvalidSignature) as exc:
-            raise CanaryError("candidate transcript signature verification failed") from exc
-        # The server signs System.Text.Json bytes (including HTML escaping).
-        # Verify those exact signed bytes, then compare parsed values with the
-        # independently received request/events; Python reserialization is not
-        # the server's canonical byte format.
-        signed_request = base64.b64decode(transcript.get("request", ""), validate=True)
-        signed_events = base64.b64decode(transcript.get("providerEvents", ""), validate=True)
-        normalize = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-        if normalize(strict_json(signed_request)) != normalize(request_body):
-            raise CanaryError("signed request bytes do not match the candidate request")
-        if normalize(strict_json(signed_events)) != normalize(provider_events):
-            raise CanaryError("signed provider events do not match the terminal SSE events")
-        if base64.b64decode(transcript.get("terminalResultDigest", ""), validate=True) != hashlib.sha256(signed_events).digest():
-            raise CanaryError("signed terminal-event digest verification failed")
+        terminal_transcript.verify_transcript_signature(key, transcript_bytes=transcript_bytes, signature=signature)
+        terminal_transcript.validate_transcript_payload(transcript, request_body=request_body, provider_events=provider_events)
         self._consumed_digests.add(digest)
         return digest
 
-    def complete(
-        self,
-        messages: list[dict[str, str]],
-        certification: dict[str, str],
-    ) -> tuple[str, dict[str, Any], int, dict[str, Any]]:
+    def _request_body(self, messages: list[dict[str, str]], certification: dict[str, str]) -> dict:
+        if not self.config.historical_ed25519:
+            tenant = self._proxy_tenant()
+            if not tenant or certification.get("tenantId", tenant) != tenant:
+                raise CanaryError("the certified tenant must match the configured proxy tenant")
+            certification = {**certification, "tenantId": tenant}
         request_body = {
                 "provider": "bedrock",
                 "model": self.config.model,
@@ -1309,11 +1280,23 @@ class CandidateProxyClient:
             }
         if self.temperature is not None:
             request_body["temperature"] = self.temperature
+        return request_body
+
+    def complete(
+        self,
+        messages: list[dict[str, str]],
+        certification: dict[str, str],
+    ) -> tuple[str, dict[str, Any], int, dict[str, Any]]:
+        url = self.config.proxy_chat_url()
+        request_body = self._request_body(messages, certification)
+        certification = request_body["certification"]
         payload = json.dumps(request_body).encode("utf-8")
         headers = self._proxy_headers("text/event-stream")
         manifest = self._manifest({key: value for key, value in headers.items() if key != "Content-Type"})
+        if self.config.signing_key_id:
+            terminal_transcript.transcript_key(manifest, key_id=self.config.signing_key_id, algorithm=terminal_transcript.ML_DSA_65)
         request = urllib.request.Request(
-            self.config.proxy_chat_url(), data=payload, headers=headers, method="POST"
+            url, data=payload, headers=headers, method="POST"
         )
         started = time.monotonic()
         try:
@@ -1419,10 +1402,13 @@ class CandidateProxyClient:
         if transcript.get("model") != self.config.model:
             raise CanaryError("candidate proxy reported a model other than the requested model")
         provider_events = [event for name, event in events if name != "transcript_provenance"]
-        verified_digest = self._verify_provenance(signed, transcript, manifest, request_body, provider_events)
-        content = "".join(event.get("text", "") for name, event in events if name == "text_delta")
-        if not isinstance(content, str):
+        deltas = [event.get("text", "") for name, event in events if name == "text_delta"]
+        if any(not isinstance(delta, str) for delta in deltas):
             raise CanaryError("model response content is not text")
+        content = "".join(deltas)
+        if not self.config.historical_ed25519 and transcript.get("selectedResponse") != content:
+            raise CanaryError("signed selected response does not match the terminal SSE text")
+        verified_digest = self._verify_provenance(signed, transcript, manifest, request_body, provider_events)
         # Empty or whitespace is a malformed action, not an infrastructure failure.
         # Returning it lets parse_model_action issue the one corrective retry.
         stop = next(event for name, event in events if name == "message_stop")
@@ -1844,7 +1830,7 @@ def unavailable_receipt(
         )
     elif endpoint.require_api_key and not endpoint.api_key:
         builder.mark_skipped(
-            f"hosted bearer authentication requires env:{endpoint.api_key_env}, but it is absent; "
+            f"candidate authentication requires env:{endpoint.api_key_env}, but it is absent; "
             "canary execution was skipped, never passed"
         )
     elif driver_command is None or not driver_command.is_file():
@@ -2463,6 +2449,11 @@ def execute_live(
         if not verified:
             # Verification itself answered, so the final state the model produced is what failed.
             raise ModelFailure("one or more required final assertions failed")
+        if receipt["cell"] in MANAGED_POSTGRES_CELLS:
+            job_proof = validated_job_proof(verification.get("jobProof"))
+            if job_proof is None:
+                raise CanaryError("final verification omitted the completed PostgreSQL job proof")
+            receipt["jobProof"] = job_proof
         if ruled_stage:
             # Reported, never hidden: stage 8 and tenantIsolation keep their raw blocked verdicts.
             receipt["declaredNotApplicable"] = _ga_single_tenant().declaration(receipt["cell"])
@@ -2507,11 +2498,7 @@ def write_receipt(path: Path, receipt: dict[str, Any]) -> None:
     path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def main(argv: list[str] | None = None) -> int:
-    supplied = sys.argv[1:] if argv is None else argv
-    if any(arg == '--agent' or arg.startswith('--agent=') for arg in supplied):
-        import terminal_model_cli_canary
-        return terminal_model_cli_canary.main(supplied)
+def _canary_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=ROOT / "platform-manifest.yaml")
     parser.add_argument("--journey", type=Path, default=DEFAULT_JOURNEY)
@@ -2523,6 +2510,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runtime")
     parser.add_argument("--quantization")
     parser.add_argument("--signing-manifest-sha256")
+    signing = parser.add_mutually_exclusive_group()
+    signing.add_argument("--managed-signing-key-id", help="logical ID of the retained ML-DSA-65 signer")
+    signing.add_argument("--historical-ed25519", action="store_true", help="replay a pinned historical Redis cell")
     parser.add_argument("--api-key-env", default="TERMINAL_MODEL_API_KEY")
     parser.add_argument("--api-key-header", choices=tuple(API_KEY_HEADERS), default="bearer",
                         help="present the candidate credential as a bearer token or as X-API-Key")
@@ -2546,7 +2536,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-http-cell", metavar="HOSTNAME",
                         help="the provisioned cloud cell's ALB hostname; plain HTTP is admitted for exactly "
                              "this host (owner ruling canary-http-cell-2026-10-08)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    supplied = sys.argv[1:] if argv is None else argv
+    if any(arg == '--agent' or arg.startswith('--agent=') for arg in supplied):
+        import terminal_model_cli_canary
+        return terminal_model_cli_canary.main(supplied)
+    parser = _canary_parser()
     args = parser.parse_args(argv)
+    if args.historical_ed25519 != (args.cell in HISTORICAL_REDIS_CELLS):
+        parser.error("historical Ed25519 verification requires an explicitly selected historical Redis cell")
+    if args.profile == "redis-off-serving-refusal" and not args.historical_ed25519:
+        parser.error("Redis refusal is a historical profile")
+    if args.cell in MANAGED_POSTGRES_CELLS and (not args.managed_signing_key_id or not args.deterministic_receipt):
+        parser.error("the PostgreSQL canary requires a retained signing key ID and deterministic receipt")
     if args.temperature is not None and not 0 <= args.temperature <= 1:
         parser.error("--temperature must be between 0 and 1")
     if args.max_actions_per_stage <= 0:
@@ -2571,6 +2576,11 @@ def main(argv: list[str] | None = None) -> int:
         allow_http_cell=args.allow_http_cell,
         api_key_header=args.api_key_header,
     )
+    endpoint = replace(endpoint, historical_ed25519=args.historical_ed25519,
+                       signing_key_id=args.managed_signing_key_id)
+    if (args.cell in MANAGED_POSTGRES_CELLS
+            and not re.fullmatch(r"[0-9a-f]{64}", endpoint.signing_manifest_sha256 or "")):
+        parser.error("the PostgreSQL canary requires a protected signing-manifest SHA-256")
     if args.profile == "redis-off-serving-refusal":
         import terminal_model_refusal
         return terminal_model_refusal.main_from_args(args, endpoint)

@@ -7,16 +7,25 @@ on:
       - e2e/local-docker/docker-compose.yml
       - e2e/harness/boot.sh
       - e2e/harness/compose.candidate.yml
+      - e2e/harness/compose.security-regression.yml
+      - e2e/harness/kms-init.sh
       - e2e/harness/lib/human_approval.py
       - e2e/harness/lib/tls-cert.sh
+      - e2e/targets/managed_custody.py
       - certification/terminal-journey/**
       - certification/native-docker-first/**
       - platform-manifest.yaml
       - certification/terminal-model-canary/**
       - e2e/cloud_journey.py
+      - e2e/model_canary_admission.py
+      - e2e/requirements.txt
       - e2e/run_cloud.py
       - e2e/runner/cloud.py
       - e2e/harness/cloud/seed.py
+      - tools/terminal_model_canary.py
+      - tools/terminal_transcript.py
+      - tools/test_terminal_model_canary.py
+      - tools/test_terminal_transcript_v2.py
       - .github/workflows/terminal-journey-contract.yml
   workflow_dispatch:
     inputs:
@@ -87,7 +96,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      - run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" "cryptography>=45.0" pytest
+      - run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" "cryptography>=47.0.0" pytest
 
       # release#231 WI-8: record the fixture revision git reports for each checkout, for the lock's
       # $.fixtures. Recording never changes this gate's verdict; a missing record refuses the mint.
@@ -113,22 +122,24 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      # No live stack, no Docker, no network: schema validity, fail-closed roster,
-      # and the stage-outcome discipline that stops a blocked journey reading as pass.
+      # Offline contract checks cover schema validity, stage outcomes, and rendered
+      # Compose configuration without starting the live stack.
       - name: Test fail-closed roster, stage discipline and receipt schema
         run: python certification/terminal-journey/test_run.py -v
 
       - name: Test measured discovery and real loopback HTTP sessions
         run: python certification/terminal-journey/test_discovery.py -v
 
-      - name: Test driver stage binding and unarmed fault state
+      - name: Test driver stages, Compose custody and unarmed fault state
         run: >-
           python -m pytest certification/terminal-journey/test_live_driver.py
           certification/terminal-journey/test_style_fixture.py
           certification/terminal-journey/test_executor.py
           certification/terminal-journey/test_gated_approval.py
+          certification/terminal-journey/test_compose_custody.py
           certification/terminal-journey/test_map_readback.py
-          tools/test_terminal_model_canary.py -q
+          tools/test_terminal_model_canary.py
+          tools/test_terminal_transcript_v2.py -q
 
       - name: Test native Docker first-use binding and approval discipline
         run: |

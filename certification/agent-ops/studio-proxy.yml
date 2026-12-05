@@ -23,10 +23,12 @@ services:
       StudioAiProxy__Disclosure__Approvals__0__UseCase: studio-chat
       StudioAiProxy__Disclosure__Approvals__0__DataClassification: synthetic-fixture
       AiExecutionAdmission__DeploymentId: operate-live
-      StudioAiProxy__TranscriptSigning__KeyId: ${HONUA_CANARY_TRANSCRIPT_KEY_ID:-}
-      StudioAiProxy__TranscriptSigning__PrivateKeyReference: ${HONUA_CANARY_TRANSCRIPT_KEY_REFERENCE:-}
-      HONUA_CANARY_TRANSCRIPT_SIGNING_SEED: ${HONUA_CANARY_TRANSCRIPT_SIGNING_SEED:-}
+      Operations__SecretChannel__KeyRingProvider: AwsKms
+      Operations__SecretChannel__AwsKmsKeyArn: ${HONUA_AWS_KMS_KEY_RING_KEY_ARN:?live trial requires a retained key-ring KMS key ARN}
+      Operations__SecretChannel__AwsKmsConnectionKeyArn: ${HONUA_AWS_KMS_CONNECTION_KEY_ARN:?live trial requires a separate connection KMS key ARN}
+      StudioAiProxy__TranscriptSigning__KeyId: ${HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID:?live trial requires the transcript key ID}
+      StudioAiProxy__TranscriptSigning__KeyArn: ${HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN:?live trial requires the transcript KMS key ARN}
       AWS_REGION: ${HONUA_CANARY_BEDROCK_REGION:-us-east-1}
-      AWS_ACCESS_KEY_ID: ${HONUA_CANARY_AWS_ACCESS_KEY_ID:-}
-      AWS_SECRET_ACCESS_KEY: ${HONUA_CANARY_AWS_SECRET_ACCESS_KEY:-}
-      AWS_SESSION_TOKEN: ${HONUA_CANARY_AWS_SESSION_TOKEN:-}
+      AWS_ACCESS_KEY_ID: ${HONUA_CANARY_AWS_ACCESS_KEY_ID:?live trial requires the short-lived AWS session}
+      AWS_SECRET_ACCESS_KEY: ${HONUA_CANARY_AWS_SECRET_ACCESS_KEY:?live trial requires the short-lived AWS session}
+      AWS_SESSION_TOKEN: ${HONUA_CANARY_AWS_SESSION_TOKEN:?live trial requires the short-lived AWS session}

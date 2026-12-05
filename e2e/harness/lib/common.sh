@@ -67,14 +67,8 @@ server_ready() {
 }
 
 # --- topology (Redis-on vs Redis-off) -------------------------------------------------------------
-# A Redis-off install is a different topology, not a broken one: honua-server composes the operation
-# proposal store, its gateway and the admin executors only inside the Redis block (Program.cs:628,
-# `connectedRedis != null && redisCacheEntitled`), so on Redis-off the 20 projected
-# `honua_admin_layer_*`/`honua_admin_services_*` tools are not registered and every Studio draft
-# mutation is refused with the typed "requires a Redis-backed durable store" conflict. Drivers that
-# certify those surfaces must know which topology they face -- and must not take the cell's word for
-# it, nor the server's word alone: the CELL declares its topology (E2E_REDIS, default `on` like the
-# S5 driver) and the SERVER must confirm it.
+# Fresh PostgreSQL cells require the full workflow. Archived Redis cells use the historic
+# availability signals to distinguish their full-workflow and serving-only profiles.
 #
 # detect_topology -> sets TOPOLOGY (redis-on|redis-off|unknown), TOPOLOGY_SIGNAL, TOPOLOGY_REASON.
 # Signals, in order of preference (the first that answers decides):
@@ -155,6 +149,16 @@ resolve_topology() {
   detect_topology
   TOPOLOGY_DECLARED="${E2E_REDIS:-on}"
   TOPOLOGY_MISMATCH=""
+  if [ "${E2E_REPORT_TOPOLOGY:-}" = postgresql ]; then
+    TOPOLOGY_DECLARED=postgresql
+    # Capability probes measure availability. The job receipt verifies the storage backend.
+    case "$TOPOLOGY" in
+      redis-on)  TOPOLOGY=available ;;
+      redis-off) TOPOLOGY=unavailable
+                 TOPOLOGY_MISMATCH="PostgreSQL cell reports an unavailable durable control plane ($TOPOLOGY_SIGNAL: $TOPOLOGY_REASON)" ;;
+    esac
+    return 0
+  fi
   case "$TOPOLOGY_DECLARED:$TOPOLOGY" in
     on:redis-off)  TOPOLOGY_MISMATCH="cell declares Redis on but the server reports no durable control plane ($TOPOLOGY_SIGNAL: $TOPOLOGY_REASON)" ;;
     off:redis-on)  TOPOLOGY_MISMATCH="cell declares Redis off but the server reports a durable control plane ($TOPOLOGY_SIGNAL)" ;;

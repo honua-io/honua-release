@@ -644,6 +644,21 @@ def op_approve(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _discovery_assertions(observation: stagelib.Observation) -> dict[str, str]:
+    assertions = {}
+    discovery = observation.setup_discovery or {}
+    http, proxy = discovery.get("http", {}), discovery.get("proxy", {})
+    assertions["toolProfilePresent"] = "pass" if observation.setup_view_present else "blocked"
+    assertions["catalogExact"] = ("pass" if observation.setup_view_present
+        and http.get("status") == proxy.get("status") == "pass"
+        and http.get("fullCatalogComparisonSha256")
+        and http["fullCatalogComparisonSha256"] == proxy.get("fullCatalogComparisonSha256") else "blocked")
+    assertions["authentication"] = ("pass" if observation.anonymous_admin_status in {401, 403}
+        and observation.anonymous_api_keys_status in {401, 403}
+        and observation.credential_probe and observation.credential_probe.status == "pass" else "fail")
+    return assertions
+
+
 def op_verify(request: dict[str, Any]) -> dict[str, Any]:
     if request.get("profile") is not None:
         import refusal_profile
@@ -653,6 +668,7 @@ def op_verify(request: dict[str, Any]) -> dict[str, Any]:
     state, target, _manifest, observation, workspace = _rehydrate(request)
     assertions = dict.fromkeys(ASSERTION_NAMES, "blocked")
     proofs, canonical = {}, {}
+    job_proof = None
     if state.get("execution") and state.get("stackUp"):
         engine = _executor(state, target, observation)
         final = engine.verify_final()
@@ -660,21 +676,13 @@ def op_verify(request: dict[str, Any]) -> dict[str, Any]:
         fake = engine.verify_fake_success()
         evidence = engine.evidence
         proofs = evidence.get("proofs", {})
-        discovery = observation.setup_discovery or {}
-        http, proxy = discovery.get("http", {}), discovery.get("proxy", {})
-        assertions["toolProfilePresent"] = "pass" if observation.setup_view_present else "blocked"
-        assertions["catalogExact"] = ("pass" if observation.setup_view_present
-            and http.get("status") == proxy.get("status") == "pass"
-            and http.get("fullCatalogComparisonSha256")
-            and http["fullCatalogComparisonSha256"] == proxy.get("fullCatalogComparisonSha256") else "blocked")
-        assertions["authentication"] = ("pass" if observation.anonymous_admin_status in {401, 403}
-            and observation.anonymous_api_keys_status in {401, 403}
-            and observation.credential_probe and observation.credential_probe.status == "pass" else "fail")
+        assertions.update(_discovery_assertions(observation))
         journey = json.loads((HERE / "journey.v1.json").read_text())
         originals = stagelib.run_stages(journey, observation,
             lambda n: workspace.missing_for_stage(n) if workspace.status == "pass" else [stagelib.INSTALLED_CLIENTS])
         current = originals[:2] + [stagelib.merge_execution(original, engine.result(original.number))
                                   for original in originals[2:]]
+        job_proof = stagelib.completed_gp_job(current)
         # ga-cells-single-tenant-2026-10-27: on an admitted cell, stage 8 blocked on the declared
         # 8.tenant-isolation check alone (every other stage-8 check passed) is current evidence;
         # that check's own blocked verdict stays in the tenantIsolation assertion below.
@@ -701,6 +709,7 @@ def op_verify(request: dict[str, Any]) -> dict[str, Any]:
     outcome = ("fail" if "fail" in assertions.values() else
                "pass" if all(value == "pass" for value in assertions.values()) else "blocked")
     return {"status": outcome, "assertions": assertions,
+            **({"jobProof": job_proof} if job_proof else {}),
             "finalUrlProof": proofs.get("final-map"), "pixelProof": proofs.get("pixel"),
             "canonicalIds": {key: canonical.get(key) for key in executor.ID_FIELDS},
             "blockedBy": [stagelib.JOURNEY_DRIVER] if outcome == "blocked" else []}

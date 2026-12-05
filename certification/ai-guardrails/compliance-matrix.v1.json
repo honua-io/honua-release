@@ -183,7 +183,19 @@
             "repo": "honua-io/honua-server",
             "path": "src/Honua.Ai/Features/StudioAiProxy/StudioAiTranscriptSigner.cs",
             "rule": "must_contain",
-            "pattern": "PrivateKeyReference"
+            "pattern": "signingKeyProvider.SignAsync(key.PublicKey, canonicalTranscript"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/Signing/AwsKmsMlDsaSigningKey.cs",
+            "rule": "must_contain",
+            "pattern": "KeySpec.ML_DSA_65"
+          },
+          {
+            "repo": "honua-io/honua-server",
+            "path": "src/Honua.Ai/Features/Signing/AwsKmsMlDsaSigningKey.cs",
+            "rule": "must_contain",
+            "pattern": "MessageType.EXTERNAL_MU"
           },
           {
             "repo": "honua-io/honua-server",
@@ -205,7 +217,7 @@
           }
         ]
       },
-      "trustCenterClaim": "Streamed AI events pass a deterministic grammar FSM, canonical transcripts are Ed25519-signed, and entity grounding requires explicit disambiguation rather than fabricated IDs.",
+      "trustCenterClaim": "Streamed AI events pass a deterministic grammar FSM, fresh v2 transcripts use ML-DSA-65 signatures, and entity grounding requires explicit disambiguation rather than fabricated IDs.",
       "publicClaimAllowed": true
     },
     {

@@ -113,6 +113,7 @@ new_case all-pass
 echo '{"booted":true,"reason":null,"detail":null,"image":"x","healthUrl":null,"exitCode":null,"containerState":"running","errorLines":[]}' > "$CASE_DIR/boot.json"
 rc=0; ( unset E2E_REQUIRE_REAL; E2E_SERVER_BOOTED=true assemble_report "$CASE_DIR" >/dev/null 2>&1 ) || rc=$?
 assert_eq "status"    pass "$(jq -r .status "$REPORT")"
+assert_eq "local durable store" postgresql "$(jq -r .topology "$REPORT")"
 assert_eq "exit code" 0    "$rc"
 
 echo "== case 7: a scenario FAIL on a booted stack still fails, and returns non-zero =="

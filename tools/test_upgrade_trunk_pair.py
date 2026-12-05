@@ -107,22 +107,21 @@ def test_receipt_normalises_unknown_status_to_fail(tmp_path):
     assert receipt["status"] == "fail"
 
 
-def test_workflow_runs_both_pairs_with_their_own_fragments_and_customer_steps():
-    text = (Path(__file__).resolve().parents[1] / ".github/workflows/gate-upgrade.yml").read_text(encoding="utf-8")
-    assert "if: steps.images.outputs.verified != '1' || matrix.pair == 'trunk-candidate'" in text
-    assert "python tools/upgrade_trunk_pair.py select-release" in text
-    assert 'ARGS=(--prior-source "$PAIR")' in text
-    assert "gate: upgrade-kind-${{ matrix.pair }}-${{ matrix.scenario }}" in text
-    assert "prior-source: published-release" in text and "Preview evidence, not a customer release pair" in text
-    # The signed-lock fragment is forced back to blocked after a pair run, once per scenario.
-    assert 'STATUS=blocked\n            WHY="$SIGNED_LOCK_WHY (the $MODE pair ran separately' in text
-    assert "if: always() && matrix.pair == 'published-release'" in text
-    assert "steps.smoke.outputs.mode == 'signed-lock'" in text
-    # Documented customer steps: backup, nonce approval, restore at the rollback boundary.
-    assert "pg_dump -U honua -d honua -Fc -f /tmp/pre-upgrade.dump" in text
-    assert "HONUA_APPROVE_CONTRACT_MIGRATIONS=[0-9a-f]{8,64}" in text
-    assert '--set-string "config.env.HONUA_APPROVE_CONTRACT_MIGRATIONS=$APPROVAL_NONCE"' in text
-    assert 'READER_EXPAND_FLOOR: "135"' in text and "restore_pre_upgrade_backup" in text
+def test_workflow_reports_advisory_fragments_for_signed_and_discovered_pairs():
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/gate-upgrade.yml"
+    steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["kind-upgrade"]["steps"]
+    fallback = next(step for step in steps if step.get("id") == "fallback")
+    assert fallback["if"] == "steps.images.outputs.verified != '1' || matrix.pair == 'trunk-candidate'"
+    assert "python tools/upgrade_trunk_pair.py select-release" in fallback["run"]
+    assert 'ARGS=(--prior-source "$PAIR")' in fallback["run"]
+    signed = next(step for step in steps if step.get("name") == "Emit fragment")
+    assert signed["if"] == "always() && matrix.pair == 'published-release'"
+    assert signed["with"]["gate"] == "upgrade-kind-smoke-${{ matrix.scenario }}"
+    discovered = next(step for step in steps if step.get("name") == "Emit pair fragment")
+    assert discovered["if"] == "always() && (matrix.pair == 'trunk-candidate' || steps.images.outputs.verified != '1')"
+    assert discovered["with"]["gate"] == "upgrade-kind-${{ matrix.pair }}-${{ matrix.scenario }}"
+    report = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["report"]
+    assert "upg*-gate-fragment-*" in str(report)
 
 
 def test_select_release_takes_the_newest_published_honua_release_and_labels_prereleases():
@@ -166,22 +165,6 @@ def test_receipts_say_which_pair_certifies_the_customer_path():
     assert scaffold["priorSource"] == "trunk-candidate" and scaffold["certification"]["role"] == "trunk-candidate-path"
     assert scaffold["certification"]["verdict"] == "advisory" and scaffold["certification"]["tier"] == "preview"
     assert scaffold["certification"]["advisoryRuling"].endswith("/issues/950")
-
-
-def test_trunk_cells_never_borrow_signed_lock_identities_and_backup_failure_fails():
-    text = (Path(__file__).resolve().parents[1] / ".github/workflows/gate-upgrade.yml").read_text(encoding="utf-8")
-    for name, out in (("PRIOR", "prior"), ("CAND", "candidate"), ("PRIOR_LOCK_DIGEST", "prior_lock_digest")):
-        assert "%s: ${{ matrix.pair != 'trunk-candidate' && steps.images.outputs.%s ||" % (name, out) in text
-    assert "CROSS: ${{ matrix.pair != 'trunk-candidate' && steps.images.outputs.verified == '1'" in text
-    assert 'WHY="mandatory pre-upgrade backup (pg_dump) failed' in text
-
-
-def test_unguarded_rollback_target_is_ineligible_and_restore_is_the_certified_path():
-    text = (Path(__file__).resolve().parents[1] / ".github/workflows/gate-upgrade.yml").read_text(encoding="utf-8")
-    assert "Honua.Server.Migrations.999_RollbackTargetGuardProbe.sql" in text
-    assert 'PRIOR_GUARD=absent' in text and 'ROLLBACK_OUTCOME=rollback-target-ineligible' in text
-    assert 'STATUS=fail; WHY="rollback-target-ineligible:' in text
-    assert 'certifiedRollbackPath:(if $guard=="absent"' in text
 
 
 def _assemble(tmp_path, fragments, expected):

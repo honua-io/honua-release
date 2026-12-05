@@ -1,7 +1,7 @@
 """Config-driven Terraform deploy target — the shared driver for the AWS cells whose app endpoint is a
 direct terraform output (serverless: Lambda+API GW; ECS: Fargate+ALB).
 
-Each cell terraform-applies one honua-iac example root with the candidate image + the Redis toggle,
+Each cell applies one honua-iac example root with the candidate image and pinned topology,
 reads the `honua_url` output, and (the caller runs the canonical set) then destroys — ephemeral,
 run-scoped, reaper-on-teardown. BLOCKED (honest, not green) until terraform + AWS creds + a deployable
 image + the honua-iac tree are all present.
@@ -24,7 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .base import Availability, DeployTarget, ProvisionError
+from .managed_custody import CUSTODY_VAR, AwsManagedCustody, HistoricalCertificateInputs, aws_transcript_signing_key
 
+AWS_TEMPORARY_CREDENTIALS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 
 # The release-cell reaper contract (honua-iac bootstrap/aws-release-cells "Caller migration"): the
 # honua-release-cell-reaper role may delete only resources tagged Owner=release-cell with a
@@ -67,10 +69,6 @@ class TfTargetSpec:
     # `name=value` vars like declared_ephemeral_vars, passed on Redis-on cells only and only when the
     # pinned root declares `name`: the S10 large-import background window (honua-release#548).
     redis_on_declared_vars: tuple[str, ...] = ()
-    # JSON var files preserve typed values that cannot be represented faithfully
-    # by Terraform's string-constrained `-var=name=value` coercion (notably null).
-    # Paths are relative to the honua-release repository root.
-    ephemeral_var_files: tuple[str, ...] = ()
     needs_runner_db_access: bool = False
     # honua-release#128 — the ECS cell's ALB security group.
     #
@@ -203,11 +201,8 @@ _ZONE_ID = re.compile(r"^Z[A-Z0-9]{1,31}$")
 # target applies closed, migrates, then applies open. An older pin that does not declare it applies
 # once, open, exactly as before.
 SERVING_CLOSED_VAR = "serving_closed"
-# The genuine-model canary verifies the candidate's public transcript-signing manifest against the
-# protected TERMINAL_MODEL_SIGNING_MANIFEST_SHA256. The local-docker canary signs with key id
-# terminal-model-canary and the TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED seed; a Bedrock cell signs
-# with the same pair (a run-owned secret, e2e/run_cloud.py configure_transcript_signer) so its
-# manifest hashes to the same digest. honua-iac v0.4.2 declares the input on both AWS roots.
+# Historical AWS roots bind a versioned seed secret to match the pinned legacy canary manifest.
+# Managed roots use this Terraform input for a retained KMS key.
 TRANSCRIPT_SIGNING_VAR = "transcript_signing"
 TRANSCRIPT_SIGNING_KEY_ID = "terminal-model-canary"
 
@@ -215,7 +210,6 @@ _DNS_NAME = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.
 
 
 class TerraformTarget(DeployTarget):
-    supports_redis = True
 
     def __init__(self, spec: TfTargetSpec, *, run_id: str = "local", region: str | None = None) -> None:
         self.spec = spec
@@ -279,6 +273,13 @@ class TerraformTarget(DeployTarget):
                 return True
         return False
 
+    def validate_topology(self, redis_enabled: bool) -> bool:
+        """Return whether the root uses managed custody and reject retired topology inputs."""
+        managed = self._root_declares(CUSTODY_VAR)
+        if managed and redis_enabled:
+            raise ProvisionError(f"{self.name}: Redis is retired for managed custody; use the PostgreSQL topology")
+        return managed
+
     def _licensing_vars(self) -> list[str]:
         # 2026.1 ships licensing disabled (honua-release#338). Roots that expose licensing_mode get it
         # explicitly; older roots with no licensing input get nothing. Either way the cell's runtime
@@ -313,9 +314,22 @@ class TerraformTarget(DeployTarget):
             missing.append(f"{self.spec.migrate_image_env} (generic server image for the pre-serving migration)")
         if self.spec.migrate_image_env and not shutil.which("docker"):
             missing.append("docker CLI (pre-serving migration)")
+        missing.extend(self._managed_custody_requirements())
         if missing:
             return Availability(False, f"{self.name} not runnable: " + "; ".join(missing), missing)
         return Availability(True, f"{self.name} prerequisites present")
+
+    def _managed_custody_requirements(self) -> list[str]:
+        if not self._root_declares(CUSTODY_VAR):
+            return []
+        missing = []
+        try:
+            AwsManagedCustody.from_environment()
+        except ProvisionError as error:
+            missing.append(str(error))
+        if self.spec.migrate_image_env and not all(os.environ.get(key) for key in AWS_TEMPORARY_CREDENTIALS):
+            missing.append("temporary AWS session for the managed pre-serving migration")
+        return missing
 
     def _tf(self, root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         return subprocess.run(["terraform", f"-chdir={root}", *args], text=True, capture_output=True, check=check)
@@ -326,7 +340,8 @@ class TerraformTarget(DeployTarget):
         return f"honua{redis_tag}{self.name.replace('-', '')[:5]}{self.run_id[:6]}".lower()[:18]
 
     def _vars(self, redis_enabled: bool, *, destroy: bool = False) -> list[str]:
-        # The Redis mode MUST be part of the prefix. The cert harness runs the redis-on and redis-off
+        managed = self.validate_topology(redis_enabled)
+        # The historical Redis mode MUST be part of the prefix. The cert harness runs the redis-on and redis-off
         # cells for the same target with the SAME run_id (one GITHUB_RUN_ID across the whole matrix) IN
         # PARALLEL against one AWS account; an identical name_prefix collides on named resources (RDS
         # identifier, Lambda name, ...) and fails the redis-on cell spuriously (DBInstanceAlreadyExists
@@ -343,7 +358,6 @@ class TerraformTarget(DeployTarget):
             admin_pw = self.admin_api_key
         values = [
             "-input=false", "-no-color",
-            *(f"-var-file={self._resolve_var_file(v)}" for v in self.spec.ephemeral_var_files),
             f"-var=region={self.region}",
             f"-var=name_prefix={prefix}",
             *self._tag_vars(redis_enabled),
@@ -351,7 +365,6 @@ class TerraformTarget(DeployTarget):
             f"-var={self.spec.image_var}={os.environ[self.spec.image_env]}",
             f"-var=honua_admin_password={admin_pw}",
             *self._licensing_vars(),
-            f"-var={self.spec.redis_var}={'true' if redis_enabled else 'false'}",
             *(f"-var={v}" for v in self.spec.ephemeral_vars),
             *(f"-var={v}" for v in self.spec.declared_ephemeral_vars
               if self._root_declares(v.split("=", 1)[0])),
@@ -361,18 +374,19 @@ class TerraformTarget(DeployTarget):
               if os.environ.get(env_name, "").strip() and self._root_declares(variable)
               and not (redis_enabled and self.spec.redis_on_withholds_optional_env_vars)),
         ]
-        if redis_enabled:
-            declared = [(env_name, variable) for env_name, variable in self.spec.redis_env_vars
-                        if self._root_declares(variable)]
-            values.extend(f"-var={variable}={os.environ[env_name].strip()}" for env_name, variable in declared
-                          if os.environ.get(env_name, "").strip())
-            unset = [env_name for env_name, variable in declared
-                     if variable in self.spec.redis_required_vars and not os.environ.get(env_name, "").strip()]
-            if unset and not destroy:
-                raise ProvisionError(
-                    f"{self.name}: the pinned root requires {', '.join(unset)} on a Redis-on cell (an "
-                    "operator-owned Secrets Manager secret holding the operation key-ring certificate; "
-                    "owner step in e2e/README.md)")
+        if managed:
+            values.append(AwsManagedCustody.from_environment().terraform_arg())
+        else:
+            values.append(f"-var={self.spec.redis_var}={str(redis_enabled).lower()}")
+            if redis_enabled:
+                certificate = HistoricalCertificateInputs(tuple(
+                    (env, var) for env, var in self.spec.redis_env_vars if self._root_declares(var)))
+                if not destroy:
+                    certificate.require_for_provision(self.name, self.spec.redis_required_vars)
+                values.extend(certificate.terraform_args())
+            if self.name == "aws-ecs" and self._root_declares("honua_connection_encryption_master_key"):
+                path = self._resolve_var_file("e2e/terraform/aws-ecs-historical-fresh-deployment.tfvars.json")
+                values.append(f"-var-file={path}")
         if self.spec.opt_in_env and os.environ.get(self.spec.opt_in_env, "").strip().lower() == "true":
             undeclared = [v.split("=", 1)[0] for v in self.spec.opt_in_vars
                           if not self._root_declares(v.split("=", 1)[0])]
@@ -444,15 +458,7 @@ class TerraformTarget(DeployTarget):
                 "issuer": "https://terminal-journey.invalid", "audience": "terminal-journey",
                 "signing_key_secret_arn": fixture_secret["arn"],
                 "signing_key_secret_version_id": fixture_secret["versionId"]}, separators=(",", ":")))
-        signer = getattr(self, "transcript_signing_secret", None)
-        if signer is not None and not destroy:
-            if not self._root_declares(TRANSCRIPT_SIGNING_VAR):
-                raise ProvisionError(f"pinned root does not declare {TRANSCRIPT_SIGNING_VAR}")
-            # The canary's public key id and an existing-secret reference pinned to its version;
-            # Terraform never sees the seed.
-            values.append(f"-var={TRANSCRIPT_SIGNING_VAR}=" + json.dumps({
-                "key_id": TRANSCRIPT_SIGNING_KEY_ID, "secret_arn": signer["arn"],
-                "version_id": signer["versionId"]}, separators=(",", ":")))
+        values.extend(self._transcript_signing_vars(managed, destroy=destroy))
         release = getattr(self, "transition_release", None)
         if release is not None and not destroy:
             if not self._root_declares("platform_release"):
@@ -462,6 +468,24 @@ class TerraformTarget(DeployTarget):
                 "serving_artifact_reference": serving,
                 "workers": [{"runtime_profile": "managed", "artifact_reference": release.image}]}, separators=(",", ":")))
         return values
+
+    def _transcript_signing_vars(self, managed: bool, *, destroy: bool) -> list[str]:
+        signer = getattr(self, "transcript_signing_secret", None)
+        if managed:
+            if signer is not None and not destroy:
+                raise ProvisionError("managed custody requires a retained KMS transcript signer")
+            binding = aws_transcript_signing_key()
+        elif signer is not None and not destroy:
+            # Historical canary roots receive the identifier of a versioned seed secret.
+            binding = {"key_id": TRANSCRIPT_SIGNING_KEY_ID, "secret_arn": signer["arn"],
+                       "version_id": signer["versionId"]}
+        else:
+            binding = None
+        if binding is None:
+            return []
+        if not self._root_declares(TRANSCRIPT_SIGNING_VAR):
+            raise ProvisionError(f"pinned root does not declare {TRANSCRIPT_SIGNING_VAR}")
+        return [f"-var={TRANSCRIPT_SIGNING_VAR}=" + json.dumps(binding, separators=(",", ":"))]
 
     def _tag_vars(self, redis_enabled: bool) -> list[str]:
         # Owner decision 9: every cell resource carries the run id (and cell, and the run's ceiling)
@@ -709,8 +733,8 @@ class TerraformTarget(DeployTarget):
         root = self._iac_root()
         if root is None:
             raise ProvisionError(f"{self.name}: honua-iac root not found (set HONUA_IAC_DIR)")
-        self._workdir = root
         self._last_vars = self._vars(redis_enabled)
+        self._workdir = root
         if getattr(self, "transition_release", None) is not None:
             self._write_transition_vars(root, self._last_vars, redis_enabled)
         if self.spec.cell_domain:
@@ -744,6 +768,7 @@ class TerraformTarget(DeployTarget):
 
     def _exact_image_apply(self, image: str, *, redis_enabled: bool, extra_vars: tuple[str, ...] = (), capture_evidence: bool = False):
         """Apply the same restored cell, replacing only the reviewed immutable image/alias inputs."""
+        self.validate_topology(redis_enabled)
         if not re.fullmatch(r"[a-z0-9][a-z0-9./_-]+@sha256:[0-9a-f]{64}", image):
             raise ProvisionError("update image must be a digest-addressed untagged repository")
         root = self._workdir or self._iac_root()
@@ -989,7 +1014,7 @@ class TerraformTarget(DeployTarget):
         """Migrate the cell's database with the generic server image, stop it, then open the cell.
 
         The image runs on this runner (the cell's RDS admits the runner's /32) with migrations
-        enabled and the cell's own connection string, admin password and master key, until
+        enabled and the cell's own connection, admin password and key settings, until
         /healthz/ready answers 200. Secrets reach docker through the process environment
         (`-e NAME` with no value), never argv. Raises ProvisionError with the reason; the container
         is always removed. A cell provisioned closed is opened only after Ready (open_serving); a
@@ -1017,12 +1042,23 @@ class TerraformTarget(DeployTarget):
         print(f"{self.name}: migration Ready; cell opened ({SERVING_CLOSED_VAR}=false)", flush=True)
         return True
 
+    def _migration_key_environment(self) -> tuple[dict[str, str], list[str]]:
+        if self._root_declares(CUSTODY_VAR):
+            credentials = {key: os.environ.get(key, "") for key in AWS_TEMPORARY_CREDENTIALS}
+            if not all(credentials.values()):
+                raise ProvisionError(f"{self.name}: the managed pre-serving migration requires a temporary AWS session")
+            runtime = AwsManagedCustody.from_environment().runtime_env()
+            return {**runtime, **credentials, "AWS_REGION": self.region}, list(credentials.values())
+        master_keys = self._state_secrets(("master_key",))
+        if len(master_keys) == 1:
+            return {"Security__ConnectionEncryption__MasterKey": master_keys[0]}, master_keys
+        return {}, []
+
     def _run_migration(self, redis_enabled: bool, *, run, probe, sleep) -> dict:
         image = os.environ.get(self.spec.migrate_image_env, "").strip()
         if not image:
             raise ProvisionError(f"{self.name}: {self.spec.migrate_image_env} is unset; cannot migrate")
         connection = self._connection_string()
-        master_keys = self._state_secrets(("master_key",))
         admin = self.admin_api_key
         name = f"honua-migrate-{self.name}-{'r' if redis_enabled else 'n'}-{self.run_id}"[:63]
         env = {k: os.environ[k] for k in self._PASSTHROUGH_ENV if k in os.environ}
@@ -1034,10 +1070,10 @@ class TerraformTarget(DeployTarget):
             "HostValidation__AllowedHosts": "*",
             "AllowedHosts": "*",
         }
-        if len(master_keys) == 1:
-            server_env["Security__ConnectionEncryption__MasterKey"] = master_keys[0]
+        custody_env, custody_secrets = self._migration_key_environment()
+        server_env.update(custody_env)
+        hidden = [v for v in (connection, admin) if v] + custody_secrets
         env.update(server_env)
-        hidden = [v for v in (connection, admin, *master_keys) if v]
         probe = probe or self._probe_ready
         url = f"http://127.0.0.1:{self.MIGRATE_PORT}/healthz/ready"
         result: dict = {"image": image, "path": "/healthz/ready", "ready": False, "attempts": 0}
@@ -1295,9 +1331,6 @@ ECS_SPEC = TfTargetSpec(
     image_env="HONUA_ECS_IMAGE",
     image_var="honua_image",
     image_hint="container image (ghcr or ECR; immutable tag/digest)",
-    # This is always a brand-new ephemeral deployment, so explicitly select the
-    # IAC root's null/new-key path. Existing deployments must supply their current
-    # key instead, but the release harness never adopts an existing ECS database.
     # The manifest explicitly selects the proven architecture and excludes the broken ARM64 child.
     ephemeral_vars=("alb_deletion_protection=false",),
     declared_ephemeral_vars=("rds_deletion_protection=false", "enable_postgis=true",
@@ -1309,7 +1342,6 @@ ECS_SPEC = TfTargetSpec(
     redis_env_vars=_OPERATION_KEY_RING_ENV_VARS,
     redis_required_vars=_OPERATION_KEY_RING_REQUIRED_VARS,
     optional_env_vars=_AUDIT_CHAIN_KEY_ENV_VARS,
-    ephemeral_var_files=("e2e/terraform/aws-ecs-new-deployment.tfvars.json",),
     needs_runner_db_access=True,
     needs_runner_alb_access=True,
     architecture_env="HONUA_ECS_ARCHITECTURE",

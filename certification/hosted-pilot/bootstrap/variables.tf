@@ -37,8 +37,24 @@ variable "provision_policy_document" {
   }
 }
 variable "runtime_secret_arns" {
-  description = "Exact independent certificate, audit-chain and agent secret references; bootstrap never reads values."
+  description = "Exact independent audit-chain and agent secret references; bootstrap never reads values."
   type        = list(string)
+}
+variable "managed_key_custody" {
+  description = "Two retained symmetric KMS key ARNs for the PostgreSQL key ring and saved connections."
+  type = object({
+    key_ring_key_arn   = string
+    connection_key_arn = string
+  })
+  default = null
+  validation {
+    condition = var.managed_key_custody == null ? true : (
+      var.managed_key_custody.key_ring_key_arn != var.managed_key_custody.connection_key_arn &&
+      alltrue([for arn in values(var.managed_key_custody) : can(regex("^arn:aws:kms:${var.region}:${var.account_id}:key/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$", arn))]) &&
+      length(setintersection(toset(values(var.managed_key_custody)), toset(var.runtime_kms_key_arns))) == 0
+    )
+    error_message = "Use distinct immutable KMS key ARNs in the pilot region and account, separate from general runtime decrypt keys."
+  }
 }
 variable "runtime_kms_key_arns" {
   type    = list(string)

@@ -179,10 +179,6 @@ def prepare_images(
 
 
 PROXY_COMPOSE = Path(__file__).with_name("studio-proxy.yml")
-# The server refuses Security:ConnectionEncryption:MasterKey shorter than 32 characters.
-# The stub image never reads it. A live server gets the same development key the local
-# server compose publishes.
-LIVE_MASTER_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 
 def _compose(
@@ -195,10 +191,6 @@ def _compose(
     env = os.environ.copy()
     env["HONUA_IMAGE"] = state["image_ref"]
     env["HONUA_ADMIN_PASSWORD"] = os.environ.get("HONUA_ADMIN_PASSWORD") or "local-only"
-    supplied_key = os.environ.get("HONUA_MASTER_KEY") or ""
-    env["HONUA_MASTER_KEY"] = supplied_key if proxy and len(supplied_key) >= 32 else (
-        LIVE_MASTER_KEY if proxy else "local-only"
-    )
     env["POSTGRES_PASSWORD"] = "local-only"
     argv = ["docker", "compose", "-p", project, "-f", str(fixture / "compose.yaml")]
     if proxy:

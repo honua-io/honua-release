@@ -717,6 +717,8 @@ class JourneyExecutor(GatedApprovals):
                             lambda r: r.get("status") in {"successful", "failed", "dismissed"})
             if job["status"] != "successful" or job.get("jobID") != job_id:
                 raise ExecutionError("GET canonical job", "job did not succeed with the submitted identity")
+            # /results and linked outputs replace the status response's transport headers.
+            store = self.managed_job_store()
             results = self.transport.get_json(path + "/results", principal=self.principal(5))
             values = results.get("outputs", results)
             if not isinstance(values, dict) or not values:
@@ -731,8 +733,22 @@ class JourneyExecutor(GatedApprovals):
                 else:
                     feature = self.transport.get_json(href, principal=self.principal(5))
             spec = self.fixture["buffer"]
-            return oracles.prove_buffer(feature, x=spec["point"][0], y=spec["point"][1], distance=spec["distance"])
+            proof = oracles.prove_buffer(feature, x=spec["point"][0], y=spec["point"][1], distance=spec["distance"])
+            if store:
+                output = json.dumps(feature, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+                proof["jobProof"] = {"store": store, "jobId": job_id, "terminalState": "succeeded",
+                                     "outputSha256": "sha256:" + hashlib.sha256(output).hexdigest()}
+            return proof
         return self._check(5, "buffer", "geometry.buffer canonical job lifecycle", prove)
+
+    def managed_job_store(self):
+        kind = self.target.get("kind")
+        if kind not in ("aws-ecs", "aws-serverless") or self.target.get("id") != f"{kind}/postgresql":
+            return None
+        store = self.transport.response_header("Honua-Job-Store")
+        if store != "postgresql":
+            raise oracles.ProofError("successful job status supplied no PostgreSQL row-read evidence")
+        return store
 
     def family_schema_version(self, family):
         """Read the candidate's advertised schema version; never hard-code it."""
@@ -1261,6 +1277,9 @@ class JourneyExecutor(GatedApprovals):
             job = self.evidence.get("jobEvidence", {}).get("5", {})
             for key in JOB_KEYS:
                 setattr(result, stages.RECEIPT_ATTRS[key], job.get(key))
+            proof = self.evidence.get("proofs", {}).get("buffer", {}).get("jobProof")
+            if result.status == "pass" and proof and proof["jobId"] == result.job_id:
+                result.job_proof = proof
         result.policy_decision_id, result.actuator_id, result.verification_id = (
             ids.get("policyDecisionId"), ids.get("actuatorId"), ids.get("verificationId"))
         approval = self.evidence.get("approval") or {}

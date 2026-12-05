@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local-docker",
   "kind": "local-docker",
-  "description": "Owner decision 2026-08-18: the 2026.1 demo venue is local Docker first. This target reuses the repository's existing Phase-A seam compose file so the server image is injected from platform-manifest.yaml and the driver can never run against a floating tag.",
+  "description": "The 2026.1 demo venue is local Docker first. The journey driver pins both server replicas to the exact image digest supplied by platform-manifest.yaml.",
   "compose": {
     "file": "certification/terminal-journey/targets/build-compose.yml",
     "project": "honua-terminal-journey",
@@ -14,7 +14,7 @@
     "replicaPort": 8138,
     "httpsPortEnv": "HONUA_JOURNEY_HTTPS_PORT",
     "httpsPort": 8139,
-    "notes": "Isolated PostGIS, Redis, authored GeoServices source, and two exact-candidate server replicas. Licensing remains disabled. The server also serves HTTPS from a per-run self-signed certificate so a person can approve proposals over a password session."
+    "notes": "Both server replicas share an isolated PostGIS database and a distinct pair of managed wrapping keys. Deterministic runs use LocalStack KMS. The live canary uses retained AWS KMS keys and short-lived credentials. A per-run HTTPS certificate supports human approval over a password session."
   },
   "adminPassword": {
     "env": "HONUA_ADMIN_PASSWORD",

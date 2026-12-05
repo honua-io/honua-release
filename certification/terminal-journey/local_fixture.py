@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,7 +25,19 @@ from pathlib import Path
 import probes
 from transport import ExecutionError, Transport
 
-TLS_CERT_SCRIPT = Path(__file__).resolve().parents[2] / "e2e" / "harness" / "lib" / "tls-cert.sh"
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from e2e.targets.base import ProvisionError  # noqa: E402
+from e2e.targets.managed_custody import (  # noqa: E402
+    CONNECTION_ENV, KEY_RING_ENV, SIGNER_ARN_ENV, SIGNER_ID_ENV, AwsManagedCustody, aws_transcript_signing_key,
+)
+
+TLS_CERT_SCRIPT = ROOT / "e2e" / "harness" / "lib" / "tls-cert.sh"
+STUDIO_AI_ENV = "HONUA_CANARY_STUDIO_AI_ENABLED"
+CANARY_AWS_CREDENTIALS = tuple("HONUA_CANARY_AWS_" + name for name in (
+    "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "SESSION_TOKEN",
+))
 
 ISSUER = "https://terminal-journey.invalid"
 AUDIENCE = "terminal-journey"
@@ -50,16 +63,8 @@ AUTHOR_GRANTS = [{"service": "StudioDraft", "layer": "*", "operation": operation
 # Targets whose principals are minted through the candidate's own admin API.
 CLOUD_KINDS = ("aws-ecs", "aws-serverless", "aws-eks")
 MINTED_KINDS = ("local-docker", *CLOUD_KINDS)
-# The author's tenant is the deployment's default tenant (honua-server
-# TenantContextOptions.DefaultTenantId, "public"; no cell overrides it). The operator, approver
-# and viewer are API keys, which carry no tenant claim and resolve to that default. The approver
-# can therefore read and approve the author's proposal: GET/approve
-# /api/v1/admin/proposals/{id} answer 404 unless the reader's tenant owns the proposal
-# (OperationTenantAuthorization.CanAccess, plus the evidence tenant), and an API key cannot
-# take another tenant (X-Honua-Tenant needs a multi-tenant admin role). With a separate
-# author tenant, e2e-cloud-aws run 40857079489 (aws-eks/redis-on) got 7.durable-proposal
-# HTTP 404 on the pod that had just created the proposal. Tenant isolation still differs in
-# the signed tenant only: records owned by the default tenant are not readable from another.
+# API keys resolve to the server's default tenant. The author must share that tenant for
+# the approver to read and approve the proposal. The separate signed bearer tests isolation.
 TENANT_FIXTURE = {"schema": "honua-cloud-tenant-fixture/v1", "issuer": ISSUER, "audience": AUDIENCE,
                   "subject": "journey-author", "role": AUTHOR_ROLE,
                   "authorTenant": "public", "otherTenant": "journey-other-tenant"}
@@ -133,17 +138,43 @@ def prepare_style_catalog(target, transport):
 def compose_env(target, workdir):
     if target.get("kind") != "local-docker":
         return {}
+    env = _compose_custody_env()
     path = _path(workdir)
     if not path.exists():
         _save(path, {"signingKey": secrets.token_urlsafe(48), "keys": {}})
     secret = json.loads(path.read_text())["signingKey"]
     restore_datasource_environment(target)
-    env = {"HONUA_JOURNEY_SIGNING_KEY": secret,
-           "HONUA_JOURNEY_REPLICA_PORT": str(replica_port(target))}
+    env.update({"HONUA_JOURNEY_SIGNING_KEY": secret,
+                "HONUA_JOURNEY_REPLICA_PORT": str(replica_port(target))})
     if "httpsPort" in target["compose"]:
         env.update({"HONUA_JOURNEY_TLS_DIR": str(tls_certificate_dir(workdir)),
                     target["compose"]["httpsPortEnv"]: str(https_port(target))})
     return env
+
+
+def _compose_custody_env():
+    names = (*CANARY_AWS_CREDENTIALS, KEY_RING_ENV, CONNECTION_ENV, SIGNER_ID_ENV, SIGNER_ARN_ENV)
+    env = {name: os.environ.get(name, "").strip() for name in names}
+    studio_ai = os.environ.get(STUDIO_AI_ENV, "").strip().lower() == "true"
+    if studio_ai or any(env.values()):
+        missing = [name for name in names if not env[name]]
+        if missing:
+            raise ExecutionError("compose key custody", "required AWS settings: " + ", ".join(missing), blocked=True)
+        try:
+            custody = AwsManagedCustody.from_environment()
+            aws_transcript_signing_key()
+            if env[SIGNER_ARN_ENV].lower() in (custody.key_ring.lower(), custody.connection.lower()):
+                raise ProvisionError(f"{SIGNER_ARN_ENV} must identify a separate signing key")
+        except ProvisionError as exc:
+            raise ExecutionError("compose key custody", str(exc), blocked=True) from exc
+        return {**env, STUDIO_AI_ENV: str(studio_ai).lower(), "COMPOSE_PROFILES": "",
+                "HONUA_JOURNEY_KMS_ENDPOINT": "", "HONUA_JOURNEY_AWS_IGNORE_ENDPOINTS": "true"}
+
+    return {**env, STUDIO_AI_ENV: "false", "COMPOSE_PROFILES": "terminal-journey-test-kms",
+            "HONUA_JOURNEY_KMS_ENDPOINT": "http://kms:4566", "HONUA_JOURNEY_AWS_IGNORE_ENDPOINTS": "false",
+            CANARY_AWS_CREDENTIALS[0]: "test", CANARY_AWS_CREDENTIALS[1]: "test",
+            KEY_RING_ENV: "arn:aws:kms:us-east-1:000000000000:key/11111111-1111-4111-8111-111111111111",
+            CONNECTION_ENV: "arn:aws:kms:us-east-1:000000000000:key/22222222-2222-4222-8222-222222222222"}
 
 
 def _configured_port(target, name):

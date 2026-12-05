@@ -32,12 +32,31 @@ def ctx_for(tmp_path, target, stage, **options):
                           deadline=time.monotonic() + 60, options=options)
 
 
-def test_aws_setup_requires_the_release_cell_inputs(tmp_path):
-    pytest.importorskip('agent_e2e_aws_install')
+@pytest.mark.parametrize('with_slot', (False, True))
+def test_historical_aws_setup_is_unavailable_before_credentials_or_operator(tmp_path, monkeypatch, with_slot):
+    import boto3
     import ai_arc_devops
-    stage = ai_arc_devops.arc_stage(ctx_for(tmp_path, 'aws-ecs', 'setup'))
-    assert 'slot is incomplete' in stage.unavailable(ctx_for(tmp_path, 'aws-ecs', 'setup', slot_receipt='s.json'))
-    assert ai_arc_devops.arc_stage(ctx_for(tmp_path, 'aws-eks', 'setup')) is None, 'EKS stays unavailable'
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('historical AWS setup reached credential or operator acquisition')
+
+    monkeypatch.setattr(boto3, 'Session', unexpected)
+    monkeypatch.setattr(ai_arc_devops, 'verified_operator', unexpected)
+    options = {}
+    if with_slot:
+        options = {'slot_receipt': str(tmp_path / 'slot.json'),
+                   'bootstrap_outputs': str(tmp_path / 'bootstrap.json'),
+                   'slot_credentials': str(tmp_path / 'credentials.json')}
+    ctx = ctx_for(tmp_path, 'aws-ecs', 'setup', **options)
+    stage = ai_arc_devops.arc_stage(ctx)
+    reason = 'installed-operator-aws-retired'
+    assert reason in stage.unavailable(ctx)
+    assert reason in R.AwsSetup().unavailable(ctx)
+    with pytest.raises(R.StageUnavailable, match=reason):
+        stage.prepare(ctx)
+    assert list(tmp_path.iterdir()) == []
+    assert ctx.live == [] and ctx.slot.closers == []
+    assert ai_arc_devops.arc_stage(ctx_for(tmp_path, 'aws-eks', 'setup')) is None
 
 
 def test_aws_setup_maps_the_harness_checks_and_binds_its_approval(tmp_path):
@@ -436,99 +455,6 @@ def test_the_aws_adapter_verifies_the_release_archive_and_binary(tmp_path, monke
     ctx.arc = tampered
     with pytest.raises(ai_arc_operator.OperatorError, match='does not match the pinned sha256'):
         ai_arc_devops.verified_operator(ctx)
-
-
-def test_verification_happens_before_any_credential(tmp_path, monkeypatch):
-    pytest.importorskip('agent_e2e_aws_install')
-    import ai_arc_devops
-    import agent_e2e_aws_controller as C
-    calls = []
-    monkeypatch.setattr(ai_arc_devops, 'verified_operator', lambda ctx: (_ for _ in ()).throw(RuntimeError('bad')))
-    monkeypatch.setattr(C, 'AwsController', lambda *a, **k: calls.append('controller'))
-    with pytest.raises(RuntimeError):
-        ai_arc_devops.DevopsSetup('city-gis-ecs').prepare(ctx_for(tmp_path, 'aws-ecs', 'setup'))
-    assert calls == []
-
-
-def _prepare_with_fakes(tmp_path, monkeypatch, *, fail_at):
-    aws = pytest.importorskip('agent_e2e_aws_install')
-    import ai_arc_devops
-    import agent_e2e_aws_controller as C
-    processes = []
-
-    class Operator:
-        def __init__(self, binary, workdir):
-            self.process = None
-
-        def bind(self, env, module_dir, creds):
-            self.process = subprocess.Popen(['sleep', '300'])
-            processes.append(self.process)
-
-        def catalog(self):
-            raise C.ControllerError('operator-rpc-error')
-
-        def close(self):
-            self.process.terminate()
-            self.process.wait(10)
-
-    creds = types.SimpleNamespace(access_key_id='ASIA' + 'A' * 16, secret_access_key='s' * 30, session_token='t' * 30,
-                                  secrets=lambda: ['s' * 30, 't' * 30])
-
-    class Controller:
-        def __init__(self, *a):
-            pass
-
-        def assume(self, role, name):
-            return creds
-
-        def destroy(self):
-            return []
-
-        def inventory(self):
-            return []
-    variables = tmp_path / 'vars.tfvars'
-    variables.write_text('honua_admin_password = "p' + 'x' * 20 + '"\nhonua_connection_encryption_master_key = "m'
-                         + 'y' * 30 + '"\n')
-    slot = {'contractPath': '/c.json', 'contractDigest': 'd', 'runId': 'r1', 'iacRoot': str(tmp_path),
-            'variablesFile': str(variables), 'hostname': 'arc1.example', 'console': None}
-    (tmp_path / 'slot.json').write_text(json.dumps(slot))
-    role = 'arn:aws:iam::1:role/deploy'
-    (tmp_path / 'boot.json').write_text(json.dumps({'approval_mac_issuer_key_arns': [], 'approval_mac_contract': {
-        'kind': 'honua.iac.approval-mac-key', 'enabled': True,
-        'separation': {'signer_role_arns': ['arn:aws:iam::1:role/signer'], 'verifier_can_sign': False,
-                       'verifier_role_arns': [role]}}}))
-    monkeypatch.setattr(ai_arc_devops, 'verified_operator', lambda ctx: {
-        'binary': '/bin/true', 'tag': 't', 'commit': 'c', 'archiveSha256': 'a', 'binarySha256': 'b'})
-    monkeypatch.setattr(aws, 'load_contract', lambda path, topology: ({'role_arn': role}, 'd'))
-    monkeypatch.setattr(aws, 'operator_env', lambda *a, **k: {})
-    monkeypatch.setattr(C, 'AwsController', Controller)
-    monkeypatch.setattr(C, 'StdioOperator', Operator)
-    monkeypatch.setattr(C, 'ApprovalIssuer', lambda *a, **k: object())
-    if fail_at == 'harness':
-        monkeypatch.setattr(aws, 'InstallHarness', lambda **k: (_ for _ in ()).throw(ValueError('harness')))
-    else:
-        monkeypatch.setattr(aws, 'InstallHarness', lambda **k: types.SimpleNamespace(observed={}, unsafe=[]))
-    ctx = ctx_for(tmp_path, 'aws-ecs', 'setup', slot_receipt=str(tmp_path / 'slot.json'),
-                  bootstrap_outputs=str(tmp_path / 'boot.json'))
-    import boto3  # noqa: F401
-    monkeypatch.setattr('boto3.Session', lambda **k: object())
-    return ai_arc_devops.DevopsSetup('city-gis-ecs'), ctx, processes
-
-
-@pytest.mark.parametrize('fail_at', ['catalog', 'harness'])
-def test_a_preparation_failure_after_the_operator_starts_still_stops_it(tmp_path, monkeypatch, fail_at):
-    """Item 4: the operator is in the stage's live set before it starts; finalize_stage stops it and the
-    cell teardown is already a slot closer."""
-    pytest.importorskip('boto3')
-    stage, ctx, processes = _prepare_with_fakes(tmp_path, monkeypatch, fail_at=fail_at)
-    with pytest.raises(Exception):
-        stage.prepare(ctx)
-    assert len(processes) == 1 and processes[0].poll() is None, 'the operator was started'
-    assert len(ctx.live) == 1 and len(ctx.slot.closers) == 1
-    shutdown = R.finalize_stage(ctx, 'error:prepare')
-    assert processes[0].poll() is not None, 'finalize_stage stopped the operator'
-    assert not shutdown['errors']
-    assert R.run_closers(ctx.slot) == [{'step': 'DevopsSetup._teardown', 'status': 'clean', 'remaining': []}]
 
 
 @pytest.mark.parametrize('destroy, inventory, status', [

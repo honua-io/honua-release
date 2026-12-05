@@ -51,17 +51,16 @@ module "application" {
     controller_security_group_id = aws_security_group.controller.id
     artifact_bucket_name         = "${var.name_prefix}-target-files-${var.account_id}"
   }
-  operation_certificate_secret_arn  = var.operation_certificate_secret_arn
-  operation_certificate_kms_key_arn = var.operation_certificate_kms_key_arn == null ? "" : var.operation_certificate_kms_key_arn
-  audit_chain_secret_arn            = var.audit_chain_secret_arn
-  audit_chain_kms_key_arn           = var.audit_chain_kms_key_arn == null ? "" : var.audit_chain_kms_key_arn
-  identity_secrets_kms_key_arn      = var.application.identity_secrets_kms_key_arn
-  secret_kms_key_arns               = var.application.secret_kms_key_arns
-  human_enrollment                  = var.application.human_enrollment
-  deletion_protection               = var.deletion_protection
-  console_agent_secret_arn          = var.issued_native_keys == null ? null : aws_secretsmanager_secret.api["agent"].arn
-  console_agent_key_id              = var.issued_native_keys == null ? null : var.issued_native_keys.agent.apiKeyId
-  console_agent_secret_version_id   = var.issued_native_keys == null ? null : var.issued_native_keys.agent.versionId
+  managed_key_custody             = var.managed_key_custody
+  audit_chain_secret_arn          = var.audit_chain_secret_arn
+  audit_chain_kms_key_arn         = var.audit_chain_kms_key_arn == null ? "" : var.audit_chain_kms_key_arn
+  identity_secrets_kms_key_arn    = var.application.identity_secrets_kms_key_arn
+  secret_kms_key_arns             = var.application.secret_kms_key_arns
+  human_enrollment                = var.application.human_enrollment
+  deletion_protection             = var.deletion_protection
+  console_agent_secret_arn        = var.issued_native_keys == null ? null : aws_secretsmanager_secret.api["agent"].arn
+  console_agent_key_id            = var.issued_native_keys == null ? null : var.issued_native_keys.agent.apiKeyId
+  console_agent_secret_version_id = var.issued_native_keys == null ? null : var.issued_native_keys.agent.versionId
 }
 
 output "application_deployment" {

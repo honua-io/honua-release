@@ -20,10 +20,10 @@ DRIVERS = {
 }
 
 
-def run_extended(endpoint, *, target, out, ready, require_real=False, redis_enabled=True):
+def run_extended(endpoint, *, target, out, ready, require_real=False, topology="postgresql"):
     seed_error = seed_cell(endpoint, target=target, out=out)
     return run_drivers(endpoint, admin_key=target.admin_api_key, out=out, ready=ready,
-                       require_real=require_real, redis_enabled=redis_enabled, seed_error=seed_error)
+                       require_real=require_real, topology=topology, seed_error=seed_error)
 
 
 def seed_cell(endpoint, *, target, out, datasource=None):
@@ -50,7 +50,7 @@ def seed_cell(endpoint, *, target, out, datasource=None):
     return None
 
 
-def run_drivers(endpoint, *, admin_key, out, ready, require_real=False, redis_enabled=True,
+def run_drivers(endpoint, *, admin_key, out, ready, require_real=False, topology="postgresql",
                 seed_error=None):
     """Run the npm/browser seam drivers. The cloud workflow calls this from its credential-free job."""
     if not admin_key:
@@ -65,9 +65,11 @@ def run_drivers(endpoint, *, admin_key, out, ready, require_real=False, redis_en
     env.update(E2E_BASE=endpoint.rstrip("/"), E2E_API_KEY=admin_key,
         E2E_OUT=str(out), E2E_REQUIRE_REAL="1" if require_real else "",
         E2E_SERVER_BOOTED="true" if ready else "false", E2E_SITE_PORT="18099",
-        # A Redis-off cell is a different topology, not a broken one: the GP driver asserts the
-        # typed capability-unavailable refusal there instead of a durable job run.
-        E2E_REDIS="on" if redis_enabled else "off")
+        E2E_REPORT_TOPOLOGY=topology)
+    if topology in ("redis-on", "redis-off"):
+        env["E2E_REDIS"] = topology.removeprefix("redis-")
+    elif topology != "postgresql":
+        raise ValueError(f"unknown seam driver topology: {topology}")
     fragments = out / "scenarios.jsonl"
     fragments.write_text("")
     results = []

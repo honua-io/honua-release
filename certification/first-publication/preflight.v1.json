@@ -14,7 +14,7 @@
         "npm:create-honua-app"
       ],
       "kind": "blocked-on-republish",
-      "publication": "npm create-honua-app@0.2.7 template pins"
+      "publication": "npm create-honua-app@0.3.0 template pins"
     },
     {
       "boundary": "Anonymous GHCR token for repository:honua-io/charts/honua:pull was denied, so oci://ghcr.io/honua-io/charts/honua has no public tag list. honua-helm .github/workflows/release.yml refuses appVersion 0.0.0 and requires a published ghcr.io/honua-io/honua-server:v<semver>-aot image before it will push a chart. This repo does not invent that server SemVer or an appVersion.",
@@ -129,10 +129,10 @@
       "evidence_class": "downloaded-bytes",
       "files": [
         {
-          "filename": "create-honua-app-0.2.7.tgz",
-          "registry_shasum": "413077aa175fc6c60772b5b56f74e33a176360a4",
-          "sha256": "9093e2bef5ac758679ba48b5a422c26610643eefe7c2ce58df772347aeaaee68",
-          "url": "https://registry.npmjs.org/create-honua-app/-/create-honua-app-0.2.7.tgz"
+          "filename": "create-honua-app-0.3.0.tgz",
+          "registry_shasum": "004865faa823e75f0ad12134ea86d975c0229536",
+          "sha256": "86d92c73bcf74d44f8f765294ee45ea3f831ce9ec5e656e5f4df259db2c48371",
+          "url": "https://registry.npmjs.org/create-honua-app/-/create-honua-app-0.3.0.tgz"
         }
       ],
       "http_status": 200,
@@ -141,7 +141,7 @@
       "maplibre_pins": [
         "6.4.1"
       ],
-      "publication": "npm create-honua-app@0.2.7",
+      "publication": "npm create-honua-app@0.3.0",
       "sdk_pin_statuses": {
         "0.4.0": 200
       },
@@ -163,9 +163,9 @@
       ],
       "urls": [
         "https://registry.npmjs.org/create-honua-app",
-        "https://registry.npmjs.org/create-honua-app/-/create-honua-app-0.2.7.tgz"
+        "https://registry.npmjs.org/create-honua-app/-/create-honua-app-0.3.0.tgz"
       ],
-      "version": "0.2.7"
+      "version": "0.3.0"
     },
     {
       "disposition": "published",
@@ -195,7 +195,8 @@
         "1.3.0",
         "1.5.0",
         "1.5.1",
-        "1.6.0"
+        "1.6.0",
+        "1.7.0"
       ]
     },
     {
@@ -208,7 +209,8 @@
       "registry_versions": [
         "0.1.0-alpha.1",
         "0.1.0-alpha.2",
-        "0.1.0-alpha.3"
+        "0.1.0-alpha.3",
+        "0.1.0-alpha.4"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.maui/index.json"
@@ -224,7 +226,8 @@
       "registry_versions": [
         "0.1.0-alpha.1",
         "0.1.0-alpha.2",
-        "0.1.0-alpha.3"
+        "0.1.0-alpha.3",
+        "0.1.0-alpha.4"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.offline/index.json"
@@ -240,7 +243,8 @@
       "registry_versions": [
         "0.1.0-alpha.1",
         "0.1.0-alpha.2",
-        "0.1.0-alpha.3"
+        "0.1.0-alpha.3",
+        "0.1.0-alpha.4"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.sdk/index.json"
@@ -1135,6 +1139,6 @@
   },
   "issue": "honua-io/honua-release#57",
   "method": "Anonymous HTTPS with no registry credential; the only Authorization header sent is a GHCR pull token issued to an unauthenticated request. published rows are sha256 of bytes this probe downloaded, except the BSR module archive, which buf.build re-encodes on request: its row is the sha256 of the sorted sha256sum listing of the archive files, and its protos must equal the byte-pinned Geospatial.Grpc 1.0.0 nupkg protos. listed rows are registry indexes only. Blocked rows name the publication and the operator boundary and do not carry package bytes. deferred-experimental rows are channels of a component the platform manifest lists under experimental:; they are not GA evidence and not release blockers. anonymous-oci-manifest rows are container images pulled with an anonymous GHCR token: the digest is the sha256 of the manifest bytes, a multi-arch index also resolves its linux/amd64 manifest, and manifest pins must match. A floating channel tag records observed_* digests that are not compared for drift.",
-  "observed_at": "2026-12-02T16:49:14Z",
+  "observed_at": "2026-12-05T16:20:47Z",
   "schema": "honua.first-publication-preflight/v1"
 }

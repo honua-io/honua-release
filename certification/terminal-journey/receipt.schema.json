@@ -26,6 +26,17 @@
     "linkedEvidence"
   ],
   "properties": {
+    "profile": {"const": "full-workflow"},
+    "executionOutcome": {"const": "completed"},
+    "functionalGpExecuted": {"const": true},
+    "jobProof": {
+      "type": "object", "additionalProperties": false,
+      "required": ["store", "jobId", "terminalState", "outputSha256"],
+      "properties": {
+        "store": {"const": "postgresql"}, "jobId": {"type": "string", "pattern": "\\S"},
+        "terminalState": {"const": "succeeded"}, "outputSha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
     "schemaVersion": {"const": 1},
     "receiptSchema": {"const": "terminal-journey-receipt-v1"},
     "evidenceKey": {"const": "release.e2e.terminal-zero-to-map"},

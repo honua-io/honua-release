@@ -36,6 +36,7 @@ from runner import cloud as cloud_driver  # noqa: E402
 import demo_canary  # noqa: E402
 from targets import REGISTRY  # noqa: E402
 from targets.base import ProvisionError  # noqa: E402
+from targets.managed_custody import CONNECTION_ENV, KEY_RING_ENV  # noqa: E402
 from targets.terraform_target import ecs, serverless  # noqa: E402
 
 # The provision job runs this self-test with the live run's GITHUB_RUN_ID before the live cell, and
@@ -70,7 +71,7 @@ _CELL_WORKFLOW_ENV = ("HONUA_LAMBDA_IMAGE_URI", "HONUA_LAMBDA_ARCHITECTURE", "HO
                       "HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN",
                       "HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN", "HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_ARN",
                       "HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_KMS_KEY_ARN", "HONUA_AWS_CELL_DNS_ZONE_ID",
-                      "HONUA_AWS_CELL_DNS_PARENT")
+                      "HONUA_AWS_CELL_DNS_PARENT", KEY_RING_ENV, CONNECTION_ENV)
 
 
 @pytest.fixture(autouse=True)
@@ -528,12 +529,8 @@ def test_ecs_uses_the_proven_x86_64_aot_manifest(monkeypatch):
     assert values["task_cpu_architecture"] == "X86_64"
 
 
-def test_ecs_explicitly_selects_new_connection_encryption_key(monkeypatch):
-    # The IAC ECS root is fail-closed: callers must choose between adopting the
-    # current key and generating one for a new deployment. This harness always
-    # creates a fresh, ephemeral database, so it must pass a typed JSON null.
-    # `-var=name=null` is insufficient for a string-constrained Terraform input:
-    # it is coerced to the literal string "null".
+def test_historical_ecs_root_receives_typed_null_for_retired_key(monkeypatch, tmp_path):
+    _iac_root_with(monkeypatch, tmp_path, "aws", "honua_connection_encryption_master_key")
     monkeypatch.setenv("HONUA_ECS_IMAGE", "img")
     monkeypatch.setenv("HONUA_ECS_ARCHITECTURE", "x86_64")
     monkeypatch.setenv("HONUA_AWS_DB_INGRESS_CIDR", "192.0.2.10/32")
@@ -3244,7 +3241,7 @@ def test_seed_failure_that_is_not_http_keeps_only_the_error_type():
         assert cloud_driver.seed_cell("http://127.0.0.1:9", target=Cell(), out=out) == "RuntimeError"
 
 
-def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=False, crash=False, ready=True):
+def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=False, crash=False, ready=True, topology="postgresql"):
     """Exercise the real shell report assembler with controlled subprocess verdicts."""
     def seed(endpoint, key, target, out):
         assert endpoint == 'https://cell.example.invalid' and key == target.admin_api_key
@@ -3261,7 +3258,8 @@ def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=F
         assert not any(k.startswith('AWS_') or k in ('GH_TOKEN', 'GITHUB_TOKEN') for k in env)
         assert env['E2E_BASE'] == 'https://cell.example.invalid'
         assert env['E2E_API_KEY'] == 'test-app-key'
-        assert env['E2E_REDIS'] == 'on'
+        assert env['E2E_REPORT_TOPOLOGY'] == topology
+        assert env.get('E2E_REDIS') == (None if topology == 'postgresql' else topology.removeprefix('redis-'))
         driver = Path(command[1]).parent.name
         invoked.append(driver)
         rows = next(expected for name, (d, expected) in cloud_driver.DRIVERS.items() if d == driver)
@@ -3278,16 +3276,18 @@ def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=F
     target = _ServingStub()
     target.admin_api_key = 'test-app-key'
     results = cloud_driver.run_extended('https://cell.example.invalid', target=target,
-                                        out=directory, ready=ready, require_real=True)
+                                        out=directory, ready=ready, require_real=True, topology=topology)
     assert invoked == ['mcp', 'studio', 'gp', 'demos']
     report = json.loads((Path(directory) / 'gate-report.json').read_text())
     assert 'test-app-key' not in json.dumps(report)
     return results, report
 
 
-def test_cloud_driver_rows_and_strict_local_report_are_preserved(monkeypatch):
+@pytest.mark.parametrize('topology', ['postgresql', 'redis-on', 'redis-off'])
+def test_cloud_driver_rows_and_strict_local_report_are_preserved(monkeypatch, topology):
     with tempfile.TemporaryDirectory() as directory:
-        results, report = _driver_contract_fixture(monkeypatch, directory)
+        results, report = _driver_contract_fixture(monkeypatch, directory, topology=topology)
+        assert report['topology'] == topology
         assert all(result.status == 'pass' for result in results)
         assert report['status'] == 'pass' and report['require_real'] is True
         assert len(report['scenarios']) == 10
@@ -3419,11 +3419,13 @@ if __name__ == "__main__":
     sys.exit(1 if failures else 0)
 
 
-def test_run_passes_the_cell_redis_mode_to_the_extended_runner(monkeypatch):
+@pytest.mark.parametrize(("managed", "redis_enabled", "topology"), [
+    (True, False, "postgresql"), (False, False, "redis-off"), (False, True, "redis-on")])
+def test_run_passes_the_cell_topology_to_the_extended_runner(monkeypatch, managed, redis_enabled, topology):
     seen = {}
     stub = _ServingStub()
     def extended(endpoint, **kwargs):
-        seen["redis_enabled"] = kwargs["redis_enabled"]
+        seen["topology"] = kwargs["topology"]
         return []
     _patch_seam(monkeypatch, extended)
     monkeypatch.setattr(stub, "provision", lambda **kwargs: stub.endpoint)
@@ -3435,8 +3437,9 @@ def test_run_passes_the_cell_redis_mode_to_the_extended_runner(monkeypatch):
     monkeypatch.setattr(run_cloud.cloud_journey, "attempt", lambda *a, **k: {"receipt": "x"})
     monkeypatch.setattr(run_cloud.cloud_journey, "check_cost", lambda *a, **k: {"status": "pass"})
     monkeypatch.setattr(run_cloud.cloud_journey, "cleanup", lambda cell: None)
-    run_cloud.run("aws-ecs", False, None, redis_enabled=False)
-    assert seen["redis_enabled"] is False
+    monkeypatch.setattr(stub, "_root_declares", lambda name: managed and name == run_cloud.CUSTODY_VAR, raising=False)
+    run_cloud.run("aws-ecs", False, None, redis_enabled=redis_enabled)
+    assert seen["topology"] == topology
 
 
 def _run_gp_driver_against(status, body):
@@ -3525,7 +3528,7 @@ def test_demos_call_log_attributes_gateway_answers_and_cors_blocked_calls():
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
-def _demos_topology_plumbing(declared, topology):
+def _demos_topology_plumbing(declared, topology, report_topology=""):
     """Run run.sh's own topology block against a stub candidate; return what drive.mjs would receive."""
     script = (E2E_DIR / "drivers/demos/run.sh").read_text(encoding="utf-8")
     block = script.split("# ── topology (Redis-on vs Redis-off)", 1)[1].split("\n", 1)[1].split("# ── drive", 1)[0]
@@ -3534,7 +3537,8 @@ def _demos_topology_plumbing(declared, topology):
     try:
         with tempfile.TemporaryDirectory() as out:
             env = {**os.environ, "E2E_BASE": f"http://127.0.0.1:{server.server_address[1]}",
-                   "E2E_API_KEY": "k", "E2E_OUT": out, "E2E_REDIS": declared}
+                   "E2E_API_KEY": "k", "E2E_OUT": out, "E2E_REDIS": declared,
+                   "E2E_REPORT_TOPOLOGY": report_topology}
             program = (f'source "{(E2E_DIR / "harness/lib/common.sh").as_posix()}"\n{block}\n'
                        'printf "%s\n%s\n" "$E2E_TOPOLOGY_JSON" "$E2E_JOBS_RUNNER_JSON"')
             completed = subprocess.run(["bash", "-c", program], env=env, capture_output=True, text=True,
@@ -3543,6 +3547,13 @@ def _demos_topology_plumbing(declared, topology):
         server.shutdown()
     topo, jobs = completed.stdout.strip().splitlines()[-2:]
     return json.loads(topo), json.loads(jobs)
+
+
+@pytest.mark.parametrize(("signal", "observed"), [("redis-on", "available"), ("redis-off", "unavailable")])
+def test_demos_driver_records_durable_availability_for_postgres(signal, observed):
+    topo, _ = _demos_topology_plumbing("", signal, "postgresql")
+    assert topo["declared"] == "postgresql" and topo["topology"] == observed
+    assert bool(topo["mismatch"]) == (observed == "unavailable")
 
 
 def test_demos_driver_resolves_redis_off_from_the_capability_manifest():
@@ -5132,7 +5143,7 @@ def test_model_canary_is_refused_without_this_jobs_passing_deterministic_journey
     try:
         calls = []
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-ecs/redis-off", "endpoint": "http://cell.example"}, admin_key="k",
+            {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
             lock_digest=LOCK, run=lambda *a, **k: calls.append(a))
         assert calls == []
         assert report["status"] == "fail" and "deterministic journey did not pass" in report["why"]
@@ -5141,7 +5152,7 @@ def test_model_canary_is_refused_without_this_jobs_passing_deterministic_journey
         shutil.rmtree(run_cloud.cloud_journey.EVIDENCE / "990001", ignore_errors=True)
 
 
-@pytest.mark.parametrize("cell", sorted(run_cloud.MODEL_CANARY_CELLS))
+@pytest.mark.parametrize("cell", sorted(run_cloud.model_canary_admission.MODEL_CANARY_CELLS))
 def test_model_canary_binds_each_attempt_to_the_lock_and_reports_the_nightly_row(monkeypatch, cell):
     sys.path.insert(0, str(run_cloud.E2E_DIR.parent / "tools"))
     directory = _model_cell(monkeypatch, "990002", deterministic_status="pass", cell=cell, endpoint="https://cell.example")
@@ -5158,7 +5169,7 @@ def test_model_canary_binds_each_attempt_to_the_lock_and_reports_the_nightly_row
             return subprocess.CompletedProcess(argv, 1 if number == 1 else 0)
 
         report = run_cloud.model_canary_phase(
-            {"cell": cell, "endpoint": "https://cell.example/"}, admin_key="cell-key",
+            {"cell": cell, "transcriptSigner": "configured", "endpoint": "https://cell.example/"}, admin_key="cell-key",
             lock_digest=LOCK, run=fake_run)
         assert len(calls) == 2
         argv, env = calls[0]
@@ -5204,7 +5215,7 @@ def test_model_canary_does_not_retry_a_model_or_undetermined_failure(monkeypatch
             return subprocess.CompletedProcess(argv, 1)
 
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-ecs/redis-off", "endpoint": "http://cell.example"}, admin_key="k",
+            {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
             lock_digest=LOCK, run=fake_run)
         assert len(calls) == 1
         assert report["status"] == "fail"
@@ -5232,7 +5243,7 @@ def test_model_canary_without_a_lock_runs_once_unbound_and_records_an_honest_blo
             return subprocess.CompletedProcess(argv, 1)
 
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-ecs/redis-off", "endpoint": "http://cell.example"}, admin_key="cell-key",
+            {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="cell-key",
             lock_digest=None, run=fake_run)
         assert len(calls) == 1, "an unbound run is never retried"
         assert "--lock-digest" not in calls[0]
@@ -5267,7 +5278,7 @@ def test_model_canary_without_a_lock_reports_the_image_bound_verdict_never_block
                 return subprocess.CompletedProcess(argv, 0 if status == "pass" else 1)
 
             report = run_cloud.model_canary_phase(
-                {"cell": "aws-ecs/redis-off", "endpoint": "http://cell.example"}, admin_key="k",
+                {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
                 lock_digest=None, run=fake_run)
             assert len(calls) == 1, "an unbound run is never retried"
             assert report["status"] == expected and reason in report["why"], (status, extra)
@@ -5744,7 +5755,7 @@ def test_model_canary_refuses_mismatched_target_or_history_without_invoking_mode
             path.write_text(json.dumps(config))
         calls = []
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-serverless/redis-on", "endpoint": "http://cell.example"},
+            {"cell": "aws-serverless/redis-on", "transcriptSigner": "configured", "endpoint": "http://cell.example"},
             admin_key="private-app-key", lock_digest=LOCK, run=lambda *args, **kwargs: calls.append(args))
         assert not calls and report["status"] == "fail"
         assert report["cells"][0]["cell"] == "aws-serverless/redis-on"
@@ -5772,7 +5783,7 @@ def test_model_canary_never_reuses_old_output_when_current_process_writes_no_rec
         out.mkdir()
         stale = out / "model-canary-1.json"
         stale.write_text(json.dumps(_canary_receipt(1, "pass", None)))
-        report = run_cloud.model_canary_phase({"cell": "aws-ecs/redis-off", "endpoint": "http://cell.example"},
+        report = run_cloud.model_canary_phase({"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"},
             admin_key="private-app-key", lock_digest=LOCK,
             run=lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0))
         assert report["status"] == "fail" and not stale.exists()
@@ -6055,7 +6066,7 @@ def test_model_canary_runs_on_a_single_tenant_ruled_redis_on_cell(monkeypatch):
             return subprocess.CompletedProcess(argv, 0)
 
         try:
-            report = run_cloud.model_canary_phase({"cell": cell, "endpoint": "https://cell.example/"}, admin_key="k",
+            report = run_cloud.model_canary_phase({"cell": cell, "transcriptSigner": "configured", "endpoint": "https://cell.example/"}, admin_key="k",
                                                   lock_digest=LOCK, run=fake_run)
         finally:
             pass

@@ -79,14 +79,13 @@ candidate PostgreSQL service, applies the shared seed once, then runs every inst
 against that same target before teardown. Omitting `--live` is an install-integrity preflight and
 cannot be used as release evidence.
 
-## Existing AWS endpoint
+## AWS endpoints and retained receipts
 
-The existing AWS cell workflow also invokes this complete suite on ECS/Redis-on and
-Lambda+Batch/Redis-on. Provisioning applies the same committed fixture SQL and publishes the
-fixture layers. Its application credentials, short-lived bearer and separate principals travel
-only in the encrypted handoff to the journey job. That job has no cloud role or OIDC exchange
-token; installers and drivers receive an allowlisted environment. Datasource clients honor the
-provisioned database's TLS settings.
+Fresh ECS qualification uses PostgreSQL. Promotion requires a completed geoprocessing job
+with its terminal state and output digest bound to the candidate. The former ECS and
+Lambda+Batch Terraform cell workflows are retired. Their `redis-on` and `redis-off` names
+identify historical receipts. See the [promotion evidence requirements](../../docs/BURN-IN-PROMOTION.md)
+and the [cloud cell retirement record](../../docs/RETIRED-CLOUD-CELLS.md).
 
 `run.py --endpoint-context <private-context.json> --subset all --evidence-uri <run-uri>` is the
 equivalent endpoint entrypoint. The context must be owner-readable only and prepared by the
@@ -96,12 +95,11 @@ The endpoint independently advertises its exact source before and after executio
 context alone is not cloud attestation; qualification comes from the trusted workflow's observed
 deployment and retained receipt. The receipt contains the nonsecret deployment binding only.
 
-Redis-off retains the existing serving and typed-refusal scenarios. It does not run or claim the
-full installed-client workflow suite. Both Redis-on runs retain all 41 matrix cells, including
-their blockers; missing import-fidelity proof retains all 142 supported requirements and ten
-not-applicable requirements. A closed upstream issue cannot reactivate a row without a real
-published-pin replay and reviewed matrix change. Missing fixture prerequisites report blocked,
-identity/install/oracle failures report fail, and neither outcome qualifies a cell.
+Historical `redis-off` receipts cover serving and typed refusal. The `redis-on` suites
+covered all 41 matrix cells, including declared blockers. The import-fidelity scorecard
+retains all 142 supported requirements and ten not-applicable requirements. Reactivating
+a blocked row requires a published-pin replay and a reviewed matrix change. Missing
+fixture prerequisites report blocked. Identity, install and oracle failures report fail.
 
 The image binding uses the existing per-cell resolver: ECS uses the generic server image;
 Lambda uses the dedicated Lambda artifact after its ECR mirror digest is read back and verified.
@@ -177,8 +175,8 @@ The producer for release [#418](https://github.com/honua-io/honua-release/issues
 is `produce_import_fidelity.py`. It restores the exact manifest-pinned public
 `Honua.Sdk` into a fresh temporary consumer, checks the nupkg digest, public restore
 sources and copied/loaded assembly bytes, and uses the SDK for every operation
-under test. `--live` owns a disposable, uniquely named candidate/PostGIS/Redis
-stack; it never imports into a shared server. Candidate image, registry digest
+under test. `--live` starts the candidate and PostGIS in a uniquely named, disposable
+Compose project. Candidate image, registry digest
 and image source revision are checked against the selected manifest. Baseline
 observations include actual source snapshots before/after import, target
 readback and independent PostGIS counts. Numeric checks preserve exact int64,
@@ -284,7 +282,7 @@ wire and separate client diagnostics. Inspector uses the server's actual public
 `setup` discovery view for anonymous execution; missing advertisement or absent
 invocation remains a failure. It never substitutes a raw transport for the CLI.
 
-The independent state observer takes one bounded read-only Redis Lua snapshot of
+For historical Redis fixtures, the state observer takes one bounded read-only Lua snapshot of
 job and result records, checks Redis key types, and excludes only the verified
 store-owned coordination namespaces. Malformed durable records fail closed.
 Complete bytes are hashed, while only this run's public job/result binding is
@@ -314,8 +312,8 @@ credential as the canonical client. A dormant schedule runs exactly one authored
 WorkflowOnly process. No setup inserts a job, workflow, result artifact, or
 publication record into a database.
 
-The producer retains the actual HTTP setup responses, immutable worker spec,
-committed JSON receipt, Redis workflow/job/result identities, and exact returned
+For the historical Redis fixture, the producer retains the actual HTTP setup responses,
+immutable worker spec, committed JSON receipt, workflow/job/result identities, and exact returned
 artifact. The result must declare `application/json` for its JSON sink receipt.
 It then invokes `publish_result` through the real installed client, performs fresh
 job/result and published-resource reads, queries the returned public layer, and

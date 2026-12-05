@@ -1,10 +1,7 @@
-"""Self-tests for the GA EKS cell (honua-release#203; owner decisions 12/18 of 2026-10-10).
+"""Self-tests for the EKS Preview cell.
 
-The EKS cell must behave like the ECS and Lambda TfTargetSpec cells wherever the same concept exists:
-every root input is passed only when the pinned honua-iac root declares it, a Redis-on cell refuses
-without the operation key-ring secret, the datastore is the root's RDS PostGIS, the per-run HTTPS
-name and the audit-chain key come from the same environment names, and teardown verifies the cell's
-own leftovers read-only. No cloud, no terraform, no cluster: every external call is injected.
+The tests cover pinned IaC and chart inputs, PostgreSQL-backed managed custody, archived Redis
+cells, and teardown verification. Every external call is injected.
 
 Run: python -m pytest e2e/test_aws_eks.py
 """
@@ -26,6 +23,7 @@ from targets import aws_eks  # noqa: E402
 from targets import terraform_target as tt  # noqa: E402
 from targets.aws_eks import AwsEksTarget  # noqa: E402
 from targets.base import ProvisionError  # noqa: E402
+from targets.managed_custody import CONNECTION_ENV, KEY_RING_ENV  # noqa: E402
 
 IMAGE = "ghcr.io/honua-io/honua-server@sha256:" + "a" * 64
 GP_IMAGE = "ghcr.io/honua-io/honua-server@sha256:" + "b" * 64
@@ -38,7 +36,8 @@ POLICY = 'operations_policy_rules=[{operation_id="*",role="admin",decision="Allo
 _ENV = ("HONUA_ECS_IMAGE", "HONUA_AWS_RUNNER_CIDR", "HONUA_IAC_DIR", "HONUA_HELM_DIR", "HONUA_GP_BATCH_IMAGE",
         "HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", "HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN",
         "HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_ARN", "HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_KMS_KEY_ARN",
-        "HONUA_AWS_CELL_DNS_ZONE_ID", "HONUA_AWS_CELL_DNS_PARENT", "HONUA_AWS_CELL_FILE_STORAGE_BUCKET")
+        "HONUA_AWS_CELL_DNS_ZONE_ID", "HONUA_AWS_CELL_DNS_PARENT", "HONUA_AWS_CELL_FILE_STORAGE_BUCKET",
+        KEY_RING_ENV, CONNECTION_ENV)
 
 
 @pytest.fixture

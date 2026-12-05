@@ -133,6 +133,30 @@ def context():
     return {key: os.environ[key] for key in ('GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_REPOSITORY')}
 
 
+def validate_managed_custody(value):
+    retired = {'operation_certificate_secret_arn', 'operation_certificate_kms_key_arn',
+               'connection_encryption_master_key', 'redis_enabled'}
+    require(retired.isdisjoint(value), 'retired settings cannot configure managed key custody')
+    keys = value.get('managed_key_custody')
+    require(isinstance(keys, dict) and set(keys) == {'key_ring_key_arn', 'connection_key_arn'},
+            'managed key custody requires both reviewed key references')
+    region = re.escape(os.environ['PILOT_REGION'])
+    account = os.environ.get('PILOT_ACCOUNT_ID', '')
+    require(re.fullmatch(r'[0-9]{12}', account), 'managed key custody requires the reviewed account')
+    key_id = r'(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})'
+    require(all(isinstance(arn, str) and re.fullmatch(f'arn:aws:kms:{region}:{account}:key/{key_id}', arn)
+                for arn in keys.values()), 'managed key custody requires immutable regional KMS key ARNs')
+    application = value['application'] if CAMPAIGN else value
+    secret_keys = application.get('secret_kms_key_arns', [])
+    require(isinstance(secret_keys, list) and all(isinstance(arn, str) for arn in secret_keys),
+            'managed key custody requires a list of independent secret encryption keys')
+    storage_keys = [os.environ.get('PILOT_STATE_KMS_ARN'), os.environ.get('PILOT_PLAN_KMS_ARN'),
+                    value.get('audit_chain_kms_key_arn'), application.get('identity_secrets_kms_key_arn'),
+                    *secret_keys]
+    require(keys['key_ring_key_arn'] != keys['connection_key_arn'] and all(arn not in storage_keys for arn in keys.values()),
+            'workload key custody must use independent keys separate from secrets, plans and state')
+
+
 def config(path):
     candidate = (ROOT / path).resolve()
     require(candidate.is_relative_to(TF / 'deployments') and candidate.name.endswith('.tfvars.json'), 'use a checked-in deployments/*.tfvars.json file')
@@ -167,6 +191,8 @@ def config(path):
     expiry = datetime.fromisoformat(value['expires_at'].replace('Z', '+00:00'))
     require(expiry.tzinfo is not None, 'expiry must include a timezone')
     if os.environ['PILOT_OPERATION'] == 'apply':
+        if not (BOOTSTRAP or WORKER):
+            validate_managed_custody(value)
         remaining = (expiry - datetime.now(timezone.utc)).total_seconds()
         require(0 < remaining <= 7 * 86400, 'apply expiry must be within seven days')
     return candidate

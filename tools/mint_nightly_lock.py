@@ -606,6 +606,14 @@ CLASS_GATES = {
 }
 
 
+def _nightly_evidence_status(name: str, gates: dict) -> str:
+    status = gates.get(CLASS_GATES[name], "missing")
+    # Cloud parity has no candidate-bound PostgreSQL completion receipt.
+    if name == "ecs-certification" and status == "pass":
+        return "blocked"
+    return status
+
+
 def declare_evidence(report: dict, lock: Path, journeys: list[dict]) -> dict:
     """Declare the R21 tiers and retain workflow verdicts; missing journeys stay red.
 
@@ -628,7 +636,7 @@ def declare_evidence(report: dict, lock: Path, journeys: list[dict]) -> dict:
         expiry = (completed + MAX_FRESHNESS[name]).isoformat().replace('+00:00', 'Z')
         receipt = {'class': name, 'kind': kind, 'runId': str(train['runId']),
                    'runAttempt': train['runAttempt'], 'completedAt': completed.isoformat().replace('+00:00', 'Z'),
-                   'status': gates.get(CLASS_GATES[name], 'missing'), 'lockDigest': digest,
+                   'status': _nightly_evidence_status(name, gates), 'lockDigest': digest,
                    'freshUntil': expiry, 'gate': CLASS_GATES[name]}
         if name in JOURNEYS:
             mode, required = JOURNEYS[name]
@@ -649,9 +657,8 @@ def declare_evidence(report: dict, lock: Path, journeys: list[dict]) -> dict:
                     cells.append({'cell': row['cell'], 'mode': mode, 'attemptCount': len(attempts),
                                   'attempts': [{'attempt': a['number'], 'status': a['status'],
                                                 'failureAttribution': a.get('failureAttribution'),
-                                                **({key: a.get(key) for key in ('profile', 'executionOutcome',
-                                                    'functionalGpExecuted')} if mode == 'genuine-model'
-                                                    or row['cell'].endswith('/redis-off') else {}),
+                                                **{key: a.get(key) for key in ('profile', 'executionOutcome',
+                                                    'functionalGpExecuted', 'jobProof')},
                                                 'completedAt': a.get('completedAt'),
                                                 'lockDigest': a.get('lockDigest') if mode == 'genuine-model'
                                                 else digest} for a in attempts]})

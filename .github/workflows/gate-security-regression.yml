@@ -110,8 +110,6 @@ jobs:
           values = {
               "E2E_API_KEY": f"Hr!9{secrets.token_urlsafe(24)}aZ-",
               "E2E_DB_PASSWORD": secrets.token_hex(24),
-              "E2E_MASTER_KEY": secrets.token_hex(32),
-              "E2E_KEYRING_SECRET": secrets.token_urlsafe(48),
           }
           with open(env_file, "a", encoding="utf-8") as handle:
               for key, val in values.items():
@@ -131,8 +129,8 @@ jobs:
           E2E_OUT: ${{ runner.temp }}/security-regression
           E2E_HTTPS: on
           E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
-          E2E_KEYRING_SECRET: ${{ env.E2E_KEYRING_SECRET }}
           E2E_COMPOSE_EXTRA: e2e/harness/compose.security-regression.yml
+          E2E_REQUIRE_MANAGED_CUSTODY: "true"
         run: |
           bash e2e/harness/boot.sh up
           cid="$(docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.https.yml -f e2e/harness/compose.security-regression.yml ps -q server | head -1)"
@@ -149,6 +147,10 @@ jobs:
           E2E_PSQL: docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.https.yml -f e2e/harness/compose.security-regression.yml exec -T db psql -U honua -d honua
         run: |
           bash e2e/harness/seed/seed.sh
+          managed="$($E2E_PSQL -v ON_ERROR_STOP=1 -Atqc "
+            SELECT EXISTS (SELECT 1 FROM honua.data_protection_keys
+                           WHERE position('urn:honua:dataprotection:managed:v1' in element) > 0)")"
+          test "$managed" = t
           $E2E_PSQL -v ON_ERROR_STOP=1 <<'SQL'
           INSERT INTO honua_data.maui_zoning (zone_code, zone_dist, cp_area, island, zone_name, geom)
           SELECT '999', 'SEC-REG', 'LIMIT-CHECK', 'Maui', 'Pagination Cap Row',
@@ -210,6 +212,7 @@ jobs:
           E2E_HTTPS: on
           E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
           E2E_COMPOSE_EXTRA: e2e/harness/compose.security-regression.yml
+          E2E_REQUIRE_MANAGED_CUSTODY: "true"
         run: bash e2e/harness/boot.sh down || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

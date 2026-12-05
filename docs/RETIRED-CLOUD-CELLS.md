@@ -4,7 +4,13 @@ The Terraform release-cell producer and its scheduled reaper are retired. The re
 `e2e-cloud-aws.yml` and `e2e-cloud-aws-cell.yml` interfaces remain callable so existing
 release callers receive an explicit failure. They report `blocked`, have no cloud
 credentials and perform no provisioning. Manual `agent-e2e-aws-install` execution also
-fails closed; its pull-request operator protocol tests remain available without cloud access.
+fails closed. Its pull-request operator protocol tests remain available without cloud access.
+
+The direct `tools/agent_e2e_aws_install.py` preflight, bootstrap export, prepare and case
+commands also report retirement. The pinned AI ARC AWS first-install stage reports
+unavailable. Both profiles used Honua 2026.1-rc.1, honua-devops v2026.1.2 and historical
+IaC inputs. Historical pins and offline evidence remain readable, and teardown still
+requires an existing run-bound slot. These commands provide no fresh-install qualification.
 
 Deployment evidence is assembled by the `deployment_qualification` job in
 `nightly-certification.yml` using `tools/nightly_deployments.py assemble`. Retirement does

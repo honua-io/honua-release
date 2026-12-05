@@ -70,12 +70,20 @@ variable "allowed_operator_cidrs" {
   }
 }
 
-variable "operation_certificate_secret_arn" {
-  description = "Existing independent operation-key-ring PKCS12 secret ARN; no secret value enters inputs."
-  type        = string
+variable "managed_key_custody" {
+  description = "Two retained symmetric KMS key ARNs for the PostgreSQL key ring and saved connections."
+  type = object({
+    key_ring_key_arn   = string
+    connection_key_arn = string
+  })
+  nullable = false
   validation {
-    condition     = can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$", var.operation_certificate_secret_arn))
-    error_message = "Supply a Secrets Manager secret ARN."
+    condition = (
+      var.managed_key_custody.key_ring_key_arn != var.managed_key_custody.connection_key_arn &&
+      length(setintersection(values(var.managed_key_custody), concat(var.secret_kms_key_arns, [var.audit_chain_kms_key_arn, var.identity_secrets_kms_key_arn]))) == 0 &&
+      alltrue([for arn in values(var.managed_key_custody) : can(regex("^arn:aws:kms:${var.region}:${split(":", var.permissions_boundary_arn)[4]}:key/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$", arn))])
+    )
+    error_message = "Use distinct immutable KMS key ARNs in the pilot region and account, separate from Secrets Manager encryption keys."
   }
 }
 
@@ -99,8 +107,8 @@ variable "console_agent_secret_arn" {
     error_message = "Bind the actual agent ID and immutable secret version together in the same pilot/account/region, or leave all three null for initial staging."
   }
   validation {
-    condition     = length(distinct(compact([var.console_agent_secret_arn, var.operation_certificate_secret_arn, var.audit_chain_secret_arn]))) == length(compact([var.console_agent_secret_arn, var.operation_certificate_secret_arn, var.audit_chain_secret_arn]))
-    error_message = "Agent, operation certificate and audit-chain secrets must be independent references."
+    condition     = var.console_agent_secret_arn != var.audit_chain_secret_arn
+    error_message = "Agent and audit-chain secrets must be independent references."
   }
 }
 
@@ -134,10 +142,6 @@ variable "secret_kms_key_arns" {
   }
 }
 
-variable "operation_certificate_kms_key_arn" {
-  type    = string
-  default = ""
-}
 
 variable "audit_chain_kms_key_arn" {
   type    = string

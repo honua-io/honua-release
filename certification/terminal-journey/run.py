@@ -406,7 +406,14 @@ def build_receipt(
     from executor import declared_redis_topology
 
     redis_topology = declared_redis_topology(target)
+    job_fields = {}
+    if mode == "live" and status == "pass" and kind in ("aws-ecs", "aws-serverless") and target.get("id") == f"{kind}/postgresql":
+        job = stagelib.completed_gp_job(stage_results or [])
+        if job:
+            job_fields = {"profile": "full-workflow", "executionOutcome": "completed",
+                          "functionalGpExecuted": True, "jobProof": job}
     return {
+        **job_fields,
         "schemaVersion": 1,
         "receiptSchema": journey["receiptSchema"],
         "evidenceKey": journey["evidenceKey"],

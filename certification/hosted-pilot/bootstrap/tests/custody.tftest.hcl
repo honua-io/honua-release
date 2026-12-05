@@ -45,6 +45,10 @@ variables {
 run "custody_and_approval_boundaries" {
   command = plan
   assert {
+    condition     = alltrue([for grant in jsondecode(aws_iam_policy.runtime_boundary.policy).Statement : !can(grant.Condition.StringEquals["kms:EncryptionContext:HonuaPurpose"])])
+    error_message = "Image-only foundations must have no Honua KMS grants."
+  }
+  assert {
     condition = (
       aws_ecr_repository.controller.image_tag_mutability == "IMMUTABLE" &&
       aws_ecr_repository.controller.image_scanning_configuration[0].scan_on_push &&
@@ -414,4 +418,36 @@ run "registrar_schedule_boundary_read_is_exact_and_nonmutating" {
     )
     error_message = "Dispatcher boundary may inspect only this original registrar schedule; no foreign schedule, wildcard inventory or scheduler mutation."
   }
+}
+
+run "runtime_keys_authorize_only_their_bound_purpose" {
+  command = plan
+  variables {
+    managed_key_custody = {
+      key_ring_key_arn   = "arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      connection_key_arn = "arn:aws:kms:us-west-2:123456789012:key/cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    }
+  }
+  assert {
+    condition = alltrue([for purpose, arn in {
+      "Honua.Server.DataProtectionKeyRing.v1" = var.managed_key_custody.key_ring_key_arn
+      "Honua.Server.SavedConnection.v1"       = var.managed_key_custody.connection_key_arn
+      } : length([for grant in jsondecode(aws_iam_policy.runtime_boundary.policy).Statement : grant
+        if try(grant.Resource == arn && grant.Effect == "Allow" && toset(grant.Action) == toset(["kms:Encrypt", "kms:Decrypt"]) &&
+      grant.Condition.StringEquals["kms:EncryptionContext:HonuaPurpose"] == purpose, false)]) == 1
+    ]) && length(aws_iam_policy.runtime_boundary.policy) <= 6144
+    error_message = "The pilot runtime boundary must fit IAM limits and admit only the two purpose-scoped KMS grants."
+  }
+}
+
+run "runtime_general_decrypt_cannot_reuse_workload_keys" {
+  command = plan
+  variables {
+    managed_key_custody = {
+      key_ring_key_arn   = "arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      connection_key_arn = "arn:aws:kms:us-west-2:123456789012:key/cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    }
+    runtime_kms_key_arns = ["arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]
+  }
+  expect_failures = [var.managed_key_custody]
 }

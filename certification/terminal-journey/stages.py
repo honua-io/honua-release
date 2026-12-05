@@ -135,6 +135,7 @@ class StageResult:
     resource_uri: str | None = None
     job_status: str | None = None
     job_created_at: str | None = None
+    job_proof: dict | None = None
     # Optional legacy receipt identities. No candidate emits them (see journey.v1.json
     # notes); they stay null unless a candidate actually returns one.
     policy_decision_id: str | None = None
@@ -149,6 +150,14 @@ class StageResult:
     @property
     def first_failure(self) -> Check | None:
         return next((c for c in self.checks if c.status == "fail"), None)
+
+
+def completed_gp_job(stages: list[StageResult]) -> dict | None:
+    stage = next((result for result in stages if result.stage == "bounded-gp"), None)
+    if (stage and stage.status == "pass" and not stage.topology_refusal and stage.job_proof
+            and stage.job_id and stage.job_proof.get("jobId") == stage.job_id):
+        return stage.job_proof
+    return None
 
 
 def _resolve(checks: list[Check], number: int, stage_id: str, command: str) -> StageResult:

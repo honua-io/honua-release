@@ -472,6 +472,7 @@ def test_candidate_proxy_binds_trust_anchor_event_names_and_requested_model(monk
         _endpoint(),
         base_url="http://127.0.0.1:8000/api",
         signing_manifest_sha256=manifest_digest,
+        historical_ed25519=True,
         model=model,
     )
     untrusted_models = {
@@ -584,7 +585,7 @@ def test_candidate_proxy_binds_trust_anchor_event_names_and_requested_model(monk
 def test_a_provider_error_stream_names_the_proxy_error_and_stays_refused(monkeypatch):
     manifest = {"requiredForCertification": True, "keys": []}
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    endpoint = replace(_endpoint(), base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
+    endpoint = replace(_endpoint(), tenant="public", base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
                        model="us.anthropic.claude-sonnet-5-5")
 
     class Response:
@@ -629,7 +630,7 @@ def _sse_client(monkeypatch, *responses):
     """A real CandidateProxyClient whose chat calls answer with the given SSE bodies or HTTP errors."""
     manifest = {"requiredForCertification": True, "keys": []}
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    endpoint = replace(_endpoint(), base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
+    endpoint = replace(_endpoint(), tenant="public", base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
                        model="us.anthropic.claude-sonnet-4-6")
 
     class Response:
@@ -800,7 +801,8 @@ def test_local_authentication_mode_does_not_read_a_present_hosted_key(monkeypatc
     assert endpoint.evidence()["authentication"]["mode"] == "none"
 
 
-def test_missing_required_hosted_key_is_a_visible_skip():
+@pytest.mark.parametrize("api_key_header", ["bearer", "x-api-key"])
+def test_missing_required_hosted_key_is_a_visible_skip(api_key_header):
     endpoint = canary.EndpointConfig(
         base_url="https://models.example.test/v1",
         model="hosted-model",
@@ -809,6 +811,7 @@ def test_missing_required_hosted_key_is_a_visible_skip():
         runtime="hosted",
         quantization="provider-managed",
         require_api_key=True,
+        api_key_header=api_key_header,
     )
     builder = _builder(endpoint)
 
@@ -816,6 +819,7 @@ def test_missing_required_hosted_key_is_a_visible_skip():
 
     assert receipt["status"] == "skipped"
     assert "env:TERMINAL_MODEL_API_KEY" in receipt["notices"][0]
+    assert "candidate authentication" in receipt["notices"][0]
     assert "never passed" in receipt["notices"][0]
 
 
@@ -879,13 +883,27 @@ def test_workflow_references_the_single_123_journey_contract_and_never_runs_on_p
     assert job["runs-on"] == "${{ inputs.runner }}"
 
 
+def test_workflow_named_endpoint_forwards_tenant_and_requires_admin_credentials():
+    workflow, triggers = _workflow()
+    authentication = triggers["workflow_dispatch"]["inputs"]["authentication"]
+    assert authentication["default"] == "bearer"
+    assert set(authentication["options"]) == {"bearer", "x-api-key"}
+
+    job = workflow["jobs"]["harness"]
+    assert job["env"]["TERMINAL_MODEL_TENANT"] == "${{ vars.TERMINAL_MODEL_TENANT }}"
+    assert job["env"]["TERMINAL_MODEL_API_KEY"] == "${{ secrets.TERMINAL_MODEL_API_KEY }}"
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    assert '--require-api-key --api-key-header "$MODEL_AUTHENTICATION"' in commands
+    assert "--no-api-key" not in commands
+
+
 def test_workflow_runs_nightly_and_on_call_bound_to_a_lock_for_both_cells():
     workflow, triggers = _workflow()
     assert triggers["schedule"] and all("cron" in row for row in triggers["schedule"])
     call = triggers["workflow_call"]
     assert set(call["inputs"]) >= {"target", "lock_digest"}
     assert call["inputs"]["lock_digest"]["required"] is True
-    assert "TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED" in call["secrets"]
+    assert "TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED" not in call["secrets"]
     assert set(triggers["workflow_dispatch"]["inputs"]["target"]["options"]) == {
         "local-docker", "aws-ecs/redis-off", "endpoint"}
 
@@ -918,7 +936,11 @@ def test_workflow_runs_nightly_and_on_call_bound_to_a_lock_for_both_cells():
     assert env["HONUA_CANARY_STUDIO_AI_ENABLED"] == "true"
     assert env["HONUA_CANARY_BEDROCK_REGION"] == "us-east-1"
     assert "us.anthropic.claude-sonnet-4-6" in env["HONUA_CANARY_BEDROCK_MODEL"]
-    assert env["HONUA_CANARY_TRANSCRIPT_SIGNING_SEED"] == "${{ secrets.TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED }}"
+    for name in ("HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID", "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN",
+                 "HONUA_AWS_KMS_KEY_RING_KEY_ARN", "HONUA_AWS_KMS_CONNECTION_KEY_ARN"):
+        assert env[name] == "${{ vars." + name + " }}"
+    assert steps[deterministic]["env"]["HONUA_CANARY_STUDIO_AI_ENABLED"] == "false"
+    assert "HONUA_CANARY_TRANSCRIPT_SIGNING_SEED" not in env
 
     cloud = workflow["jobs"]["aws-ecs"]
     assert cloud["uses"] == "./.github/workflows/e2e-cloud-aws.yml"
@@ -945,9 +967,10 @@ def test_compose_routes_studio_ai_to_bedrock_only_when_the_canary_enables_it():
     assert env["StudioAiProxy__Disclosure__Approvals__0__Destination"] == "aws-bedrock:" + env["StudioAiProxy__Providers__bedrock__Region"]
     assert env["StudioAiProxy__Disclosure__Approvals__0__UseCase"] == "studio-chat"
     assert env["StudioAiProxy__Disclosure__Approvals__0__DataClassification"] == env["StudioAiProxy__Disclosure__WorkloadDataClassification"]
-    # The seed travels only by reference and from a secret; no static AWS key is declared.
-    assert env["StudioAiProxy__TranscriptSigning__PrivateKeyReference"] == "${HONUA_CANARY_TRANSCRIPT_KEY_REFERENCE:-}"
-    assert env["AWS_SESSION_TOKEN"] == "${HONUA_CANARY_AWS_SESSION_TOKEN:-}"
+    assert "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID" in env["StudioAiProxy__TranscriptSigning__KeyId"]
+    assert "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN" in env["StudioAiProxy__TranscriptSigning__KeyArn"]
+    assert "StudioAiProxy__TranscriptSigning__PrivateKeyReference" not in env
+    assert "HONUA_CANARY_TRANSCRIPT_SIGNING_SEED" not in env
 
 
 def test_protocol_declares_123_as_the_live_adapter_owner():
@@ -1278,7 +1301,7 @@ def test_real_http_signed_studio_stream_and_replay_refusal():
     worker.start()
     try:
         endpoint = replace(_endpoint(), base_url=f"http://127.0.0.1:{server.server_port}/v1/studio/ai/chat",
-                           model="us.anthropic.claude-sonnet-4-6", runtime="bedrock",
+                           model="us.anthropic.claude-sonnet-4-6", runtime="bedrock", historical_ed25519=True,
                            signing_manifest_sha256=hashlib.sha256(canonical(manifest)).hexdigest())
         client = canary.CandidateProxyClient(endpoint)
         binding = {"candidateId": "fixture-candidate", "releaseId": "fixture-release",
@@ -1566,7 +1589,7 @@ def test_cli_binds_the_lock_bytes_and_refuses_an_unbound_or_mismatched_run(tmp_p
 
     out = tmp_path / "bound.json"
     assert canary.main(["--output", str(out), "--lock", str(lock), "--lock-digest", digest,
-                        "--cell", "aws-ecs/redis-off", "--attempt", "2"]) == 1
+                        "--cell", "aws-ecs/redis-off", "--historical-ed25519", "--attempt", "2"]) == 1
     bound = json.loads(out.read_text(encoding="utf-8"))
     assert (bound["lockDigest"], bound["cell"], bound["attempt"]) == (digest, "aws-ecs/redis-off", 2)
     assert bound["status"] == "fail" and bound["failureAttribution"] == "infrastructure"
@@ -1707,7 +1730,7 @@ def test_a_proxy_http_refusal_names_its_problem_fields_redacted(monkeypatch):
     import urllib.error
     manifest = {"requiredForCertification": True, "keys": []}
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    endpoint = replace(_endpoint(), base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
+    endpoint = replace(_endpoint(), tenant="public", base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
                        model="us.anthropic.claude-sonnet-4-5-20250929-v1:0", api_key="top-secret-key")
 
     class Response:
@@ -2503,7 +2526,7 @@ def test_cli_passes_the_cell_host_into_the_receipt(tmp_path: Path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     out = tmp_path / "cell.json"
     assert canary.main(["--output", str(out), "--base-url", f"http://{CELL_HOST}/api",
-                        "--allow-http-cell", CELL_HOST, "--cell", "aws-ecs/redis-off",
+                        "--allow-http-cell", CELL_HOST, "--cell", "aws-ecs/redis-off", "--historical-ed25519",
                         "--lock-digest", LOCK]) == 1
     receipt = json.loads(out.read_text(encoding="utf-8"))
     assert (receipt["endpoint"]["transport"], receipt["endpoint"]["transportHost"]) == (

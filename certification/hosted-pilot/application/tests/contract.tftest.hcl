@@ -70,38 +70,6 @@ override_module {
   }
 }
 
-variables {
-  name_prefix              = "honua-pilot-offline"
-  owner                    = "offline-test-fixture"
-  permissions_boundary_arn = "arn:aws:iam::123456789012:policy/honua-release-pilot-offline-runtime-boundary"
-  expires_at               = "2026-10-30T00:00:00Z"
-  candidate = {
-    manifest_sha256  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    server_image     = "registry.invalid/server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    console_image    = "registry.invalid/console@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    server_revision  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    console_revision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    studio_revision  = "cccccccccccccccccccccccccccccccccccccccc"
-    sdk_revision     = "dddddddddddddddddddddddddddddddddddddddd"
-  }
-  edge_proxy_image                 = "quay.io/oauth2-proxy/oauth2-proxy@sha256:8e4bec4f9fe4de10de63070209204075e4407503170aa19893d6e8d99f083d1b"
-  route53_zone_id                  = "ZOFFLINE123"
-  server_domain                    = "pilot.offline.invalid"
-  allowed_operator_cidrs           = ["192.0.2.1/32"]
-  operation_certificate_secret_arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:offline-operations"
-  audit_chain_secret_arn           = "arn:aws:secretsmanager:us-west-2:123456789012:secret:offline-audit"
-  console_agent_secret_arn         = "arn:aws:secretsmanager:us-west-2:123456789012:secret:honua-pilot-offline-agent/native-agent/agent-ABC123"
-  console_agent_key_id             = "11111111-1111-1111-1111-111111111111"
-  console_agent_secret_version_id  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  identity_redirects = {
-    console_origin          = "https://console.pilot.offline.invalid"
-    edge_callback_url       = "https://console.pilot.offline.invalid/oauth2/callback"
-    edge_logout_url         = "https://console.pilot.offline.invalid/auth/login"
-    server_bff_callback_url = "https://console.pilot.offline.invalid/admin/auth/callback"
-    server_bff_logout_url   = "https://console.pilot.offline.invalid/admin"
-  }
-}
-
 run "authenticated_edge_configuration" {
   command = apply
   assert {
@@ -359,7 +327,7 @@ run "refuse_literal_secret" {
 run "refuse_shared_security_secrets" {
   command = plan
   variables {
-    console_agent_secret_arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:offline-audit"
+    console_agent_secret_arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:offline-audit-123456"
   }
   expect_failures = [var.console_agent_secret_arn]
 }
@@ -490,4 +458,61 @@ run "duplicate_decrypted_person_cannot_be_the_approver" {
     values = { plaintext = { identity = "{\"schema\":\"honua.pilot-human-enrollment/v1\",\"email\":\"author@example.invalid\",\"temporaryPassword\":\"OfflineFixture1111!\",\"emailOwnershipConfirmed\":true}" } }
   }
   expect_failures = [terraform_data.human_enrollment]
+}
+
+run "reject_same_custody_key" {
+  command = plan
+  variables {
+    managed_key_custody = {
+      key_ring_key_arn   = "arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      connection_key_arn = "arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    }
+  }
+  expect_failures = [var.managed_key_custody]
+}
+
+run "reject_alias_custody_key" {
+  command = plan
+  variables {
+    managed_key_custody = {
+      key_ring_key_arn   = "arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      connection_key_arn = "arn:aws:kms:us-west-2:123456789012:alias/pilot"
+    }
+  }
+  expect_failures = [var.managed_key_custody]
+}
+
+run "reject_custody_for_audit_secret" {
+  command = plan
+  variables {
+    audit_chain_kms_key_arn = "arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  }
+  expect_failures = [var.managed_key_custody]
+}
+
+run "reject_custody_for_identity_secrets" {
+  command = plan
+  variables {
+    identity_secrets_kms_key_arn = "arn:aws:kms:us-west-2:123456789012:key/cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  }
+  expect_failures = [var.managed_key_custody]
+}
+
+run "reject_custody_for_general_secrets" {
+  command = plan
+  variables {
+    secret_kms_key_arns = ["arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]
+  }
+  expect_failures = [var.managed_key_custody]
+}
+
+run "reject_foreign_custody_key" {
+  command = plan
+  variables {
+    managed_key_custody = {
+      key_ring_key_arn   = "arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      connection_key_arn = "arn:aws:kms:us-west-2:222222222222:key/cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    }
+  }
+  expect_failures = [var.managed_key_custody]
 }
