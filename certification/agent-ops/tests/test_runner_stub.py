@@ -338,8 +338,7 @@ def test_missing_images_stop_before_a_model_call(monkeypatch, tmp_path: Path):
 
 
 def test_prepare_images_pulls_and_tags_the_recorded_sha(monkeypatch, tmp_path: Path):
-    from fixture import render_compose
-    from targets import prepare_images, start_deployment
+    from targets import prepare_images
 
     calls = []
 
@@ -410,20 +409,17 @@ def test_prepare_images_pulls_and_tags_the_recorded_sha(monkeypatch, tmp_path: P
     assert local["ok"] is True
     assert not any(argv[1] == "pull" for argv in calls)
 
-    state = {"town_slug": "kestrel", "fixture_token": "abc123", "image_ref": PRIOR_IMAGE}
-    started = start_deployment(Path("/tmp/operate-fixture"), state)
-    assert started["project"] == "kestrel-gis-abc123"
-    assert started["executed"] is True
-    compose = next(argv for argv in calls if "up" in argv)
-    assert compose[compose.index("-p") + 1] == "kestrel-gis-abc123"
-    assert "--pull" in compose and "never" in compose
-    assert not any(part.endswith("studio-proxy.yml") for part in compose)
 
+def test_start_deployment_selects_proxy_overlay_without_legacy_master_key(monkeypatch, tmp_path: Path):
+    from fixture import render_compose
+    from targets import start_deployment
+
+    calls = []
     recorded = {}
 
     def capture(argv, **kwargs):
         calls.append(list(argv))
-        recorded["env"] = kwargs.get("env") or {}
+        recorded.update(kwargs.get("env") or {})
 
         class Completed:
             returncode = 0
@@ -434,12 +430,22 @@ def test_prepare_images_pulls_and_tags_the_recorded_sha(monkeypatch, tmp_path: P
 
     monkeypatch.setattr("targets.subprocess.run", capture)
     monkeypatch.delenv("HONUA_MASTER_KEY", raising=False)
+    state = {"town_slug": "kestrel", "fixture_token": "abc123", "image_ref": PRIOR_IMAGE}
+    started = start_deployment(tmp_path, state)
+    assert started["project"] == "kestrel-gis-abc123"
+    assert started["executed"] is True
+    compose = next(argv for argv in calls if "up" in argv)
+    assert compose[compose.index("-p") + 1] == "kestrel-gis-abc123"
+    assert "--pull" in compose and "never" in compose
+    assert not any(part.endswith("studio-proxy.yml") for part in compose)
+
     calls.clear()
-    proxied = start_deployment(Path("/tmp/operate-fixture"), state, proxy=True)
+    recorded.clear()
+    proxied = start_deployment(tmp_path, state, proxy=True)
     assert proxied["executed"] is True
     proxy_up = next(argv for argv in calls if "up" in argv)
     assert any(part.endswith("studio-proxy.yml") for part in proxy_up)
-    assert "HONUA_MASTER_KEY" not in recorded["env"]
+    assert "HONUA_MASTER_KEY" not in recorded
     assert "MasterKey" not in render_compose(state)
 
 
