@@ -57,6 +57,38 @@ class SavedPlanContract(unittest.TestCase):
     def verify(self):
         deploy.verify(self.review, self.work, self.cfg, 'backend')
 
+    def test_fresh_workload_admission_binds_two_independent_regional_keys(self):
+        region, account = 'us-west-2', '123456789012'
+        prefix = f'arn:aws:kms:{region}:{account}:key/'
+        ring = prefix + 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        connection = prefix + 'mrk-' + 'c' * 32
+        state = prefix + 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+        plan = prefix + 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+        keys = {'key_ring_key_arn': ring, 'connection_key_arn': connection}
+        base = {'name_prefix': 'honua-pilot-review', 'region': region,
+                'expires_at': (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()}
+        bindings = {'PILOT_REGION': region, 'PILOT_ACCOUNT_ID': account,
+                    'PILOT_STATE_KMS_ARN': state, 'PILOT_PLAN_KMS_ARN': plan}
+        with patch.dict(os.environ, bindings), patch.object(deploy, 'run'):
+            self.cfg.write_text(json.dumps(base | {'managed_key_custody': keys}))
+            self.assertEqual(deploy.config(str(self.cfg)), self.cfg)
+            for update in ({}, {'managed_key_custody': None}, {'managed_key_custody': []},
+                           {'managed_key_custody': keys | {'unreviewed': ring}},
+                           {'managed_key_custody': {'key_ring_key_arn': ring}},
+                           *({'managed_key_custody': keys | {'connection_key_arn': other}}
+                             for other in (ring, state, plan, None, ring.replace('key/', 'alias/'),
+                                           ring.replace(region, 'us-east-1'),
+                                           ring.replace(account, '000000000000'))),
+                           *({'managed_key_custody': keys, name: 'retired'} for name in
+                             ('operation_certificate_secret_arn', 'operation_certificate_kms_key_arn',
+                              'redis_enabled', 'connection_encryption_master_key'))):
+                with self.subTest(update=update), self.assertRaisesRegex(ValueError, 'custody'):
+                    self.cfg.write_text(json.dumps(base | update))
+                    deploy.config(str(self.cfg))
+            self.cfg.write_text(json.dumps(base))
+            with patch.dict(os.environ, {'PILOT_OPERATION': 'destroy'}):
+                self.assertEqual(deploy.config(str(self.cfg)), self.cfg)
+
     def test_apply_job_rerun_accepts_original_producing_attempt(self):
         self.verify()
 

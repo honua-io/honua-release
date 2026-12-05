@@ -29,8 +29,8 @@ resource "random_password" "bootstrap_admin" {
 }
 
 module "server" {
-  # honua-iac v0.3.0 (tag at d5b7bec9), pinned by commit. The .trivyignore.yaml module path carries this ref.
-  source = "git::https://github.com/honua-io/honua-iac.git//infrastructure/terraform/modules/aws-ecs?ref=d5b7bec9073e72ad294da5ce802aff0c58abad07"
+  # The scoped egress review in .trivyignore.yaml follows this same immutable commit.
+  source = "git::https://github.com/honua-io/honua-iac.git//infrastructure/terraform/modules/aws-ecs?ref=3b0ee0ddc0c1d353d446fc03c8304674c884f3a4"
 
   permissions_boundary_arn    = var.permissions_boundary_arn
   existing_vpc_id             = local.application_network.vpc_id
@@ -38,25 +38,23 @@ module "server" {
   existing_public_subnet_ids  = local.application_network.public_subnet_ids
   existing_private_subnet_ids = local.application_network.private_subnet_ids
 
-  name_prefix                                       = local.application_prefix
-  environment                                       = var.campaign_context == null ? "pilot" : "agent-campaign"
-  db_name                                           = local.application_database
-  db_username                                       = local.application_db_role
-  db_additional_ingress_security_group_ids          = var.campaign_context == null ? [] : [var.campaign_context.controller_security_group_id]
-  db_additional_ingress_cidrs                       = []
-  image                                             = var.candidate.server_image
-  admin_password                                    = random_password.bootstrap_admin.result
-  connection_encryption_master_key                  = null
-  desired_count                                     = 1
-  max_capacity                                      = 1
-  alb_deletion_protection                           = var.deletion_protection
-  rds_deletion_protection                           = var.deletion_protection
-  deployment_mode                                   = "SingleInstance"
-  redis_enabled                                     = true
-  operation_key_ring_certificate_secret_arn         = var.operation_certificate_secret_arn
-  operation_key_ring_certificate_secret_kms_key_arn = var.operation_certificate_kms_key_arn
-  audit_chain_key_secret_arn                        = var.audit_chain_secret_arn
-  audit_chain_key_secret_kms_key_arn                = var.audit_chain_kms_key_arn
+  name_prefix                              = local.application_prefix
+  environment                              = var.campaign_context == null ? "pilot" : "agent-campaign"
+  db_name                                  = local.application_database
+  db_username                              = local.application_db_role
+  db_additional_ingress_security_group_ids = var.campaign_context == null ? [] : [var.campaign_context.controller_security_group_id]
+  db_additional_ingress_cidrs              = []
+  image                                    = var.candidate.server_image
+  managed_key_custody                      = var.managed_key_custody
+  health_check_command                     = ["CMD", "/app/honua-healthcheck", "--ready"]
+  admin_password                           = random_password.bootstrap_admin.result
+  desired_count                            = 1
+  max_capacity                             = 1
+  alb_deletion_protection                  = var.deletion_protection
+  rds_deletion_protection                  = var.deletion_protection
+  deployment_mode                          = "SingleInstance"
+  audit_chain_key_secret_arn               = var.audit_chain_secret_arn
+  audit_chain_key_secret_kms_key_arn       = var.audit_chain_kms_key_arn
 
   domain_name                 = var.server_domain
   alb_certificate_arn         = aws_acm_certificate_validation.pilot.certificate_arn

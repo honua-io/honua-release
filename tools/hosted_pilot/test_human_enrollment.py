@@ -186,10 +186,13 @@ class HumanEnrollment(unittest.TestCase):
                 changed = copy.deepcopy(application)
                 if mutation: mutation(changed)
                 path.write_text(json.dumps({'name_prefix': PREFIX+'-agent', 'region': 'us-east-1',
+                    'managed_key_custody': {'key_ring_key_arn': KEY.replace('11111111', '22222222'),
+                                            'connection_key_arn': KEY.replace('11111111', '33333333')},
                     'expires_at': (datetime.now(timezone.utc)+timedelta(days=1)).isoformat(), 'application': changed}))
                 with patch.multiple(deploy, ROOT=root, TF=tf, TF_ROOT='certification/hosted-pilot/campaign', CAMPAIGN=True), \
                         patch.object(deploy, 'run') as run, patch.dict(os.environ,
-                            {'PILOT_REGION': 'us-east-1', 'PILOT_OPERATION': 'apply', 'PILOT_STATE_KMS_ARN': KEY}):
+                            {'PILOT_REGION': 'us-east-1', 'PILOT_ACCOUNT_ID': '123456789012',
+                             'PILOT_OPERATION': 'apply', 'PILOT_STATE_KMS_ARN': KEY}):
                     if mutation:
                         with self.assertRaises(ValueError): deploy.config(str(path.relative_to(root)))
                     else:

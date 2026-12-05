@@ -157,6 +157,16 @@ resource "aws_iam_policy" "runtime_boundary" {
     { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"], Resource = ["arn:aws:s3:::${var.name_prefix}-*", "arn:aws:s3:::${var.name_prefix}-*/*"] }
     ], length(var.runtime_kms_key_arns) == 0 ? [] : [
     { Effect = "Allow", Action = ["kms:Decrypt", "kms:DescribeKey"], Resource = var.runtime_kms_key_arns }
+    ], var.managed_key_custody == null ? [] : [
+    for purpose, arn in {
+      "Honua.Server.DataProtectionKeyRing.v1" = var.managed_key_custody.key_ring_key_arn
+      "Honua.Server.SavedConnection.v1"       = var.managed_key_custody.connection_key_arn
+      } : {
+      Effect    = "Allow"
+      Action    = ["kms:Encrypt", "kms:Decrypt"]
+      Resource  = arn
+      Condition = { StringEquals = { "kms:EncryptionContext:HonuaPurpose" = purpose } }
+    }
   ]) })
 }
 resource "aws_s3_object" "budget" {

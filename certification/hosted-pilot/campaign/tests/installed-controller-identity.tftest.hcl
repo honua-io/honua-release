@@ -103,8 +103,11 @@ variables {
     archiveSha256         = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     runtimeContractSha256 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
   }
-  operation_certificate_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:independent-operation-123456"
-  audit_chain_secret_arn           = "arn:aws:secretsmanager:us-east-1:123456789012:secret:independent-audit-123456"
+  managed_key_custody = {
+    key_ring_key_arn   = "arn:aws:kms:us-east-1:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    connection_key_arn = "arn:aws:kms:us-east-1:123456789012:key/cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  }
+  audit_chain_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:independent-audit-123456"
   dispatch_budget = {
     state                 = { region = "us-east-1", bucket = "retained-original-accounting", table = "retained-original-head" }
     generationDigest      = "sha256:2222222222222222222222222222222222222222222222222222222222222222"

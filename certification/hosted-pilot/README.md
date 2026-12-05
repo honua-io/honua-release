@@ -12,12 +12,26 @@ CLI/Console mutations. Nothing in this change applies or bootstraps resources.
 ## Deployment and authentication
 
 The Server module is pinned to reviewed `honua-iac` commit
-`1d9b3f40e1c481cbae0a61e4c7f88d1621f06595` (PR284). The root reuses its VPC
+`3b0ee0ddc0c1d353d446fc03c8304674c884f3a4`. The root reuses its VPC
 module version 5.21.0 at the parent level so Server ingress can allow the exact
 single NAT address without creating a dependency cycle. Tasks have private IPs.
 Console reaches Server through that NAT over certificate-validated HTTPS. Only
 explicit operator CIDRs and that NAT /32 enter the public HTTPS ALB; HTTP ingress
 and public task addresses are disabled.
+
+The Server ALB uses the AWS hybrid TLS policy
+`ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`. Clients can negotiate classical
+groups. The ALB forwards to tasks over HTTP. Record negotiated groups for each
+TLS hop before making a deployment-specific claim.
+
+Bind `managed_key_custody.key_ring_key_arn` and
+`managed_key_custody.connection_key_arn` to two independent operator-owned
+symmetric KMS keys in the pilot account and region. Use the same object on the
+foundation and application roots. The foundation grants encrypt and decrypt
+only for the matching Honua purpose on each key, while the workload role
+receives the corresponding grant. Keep both keys through workload teardown.
+Recovery requires a PostgreSQL backup and continued access to both keys.
+An image-only foundation can omit the object until a workload is reviewed.
 
 This root issues a DNS-validated ACM certificate for both dedicated hostnames,
 manages validation and CNAME records in an existing delegated Route53 zone, and
@@ -118,7 +132,7 @@ An explicit deny on the exact custody key remains effective even though recovery
 ownership tags include the same ResetBoundary value as the workload.
 The account-specific provisioning policy is an explicit reviewed input, with
 no global action wildcard; grants must cover this root's tagged network,
-ECS/RDS/Redis, scoped IAM, Cognito, DNS/certificate and S3 operations. No blanket
+ECS, RDS, scoped IAM, Cognito, DNS/certificate and S3 operations. No blanket
 administrator policy is supplied for the deployment executor.
 
 The concrete foundation workflow patch is

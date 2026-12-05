@@ -57,12 +57,15 @@ variable "controller_image" {
     error_message = "Retain genuine image, source, archive, tree and runtime dependency contract provenance."
   }
 }
-variable "operation_certificate_secret_arn" { type = string }
-variable "audit_chain_secret_arn" { type = string }
-variable "operation_certificate_kms_key_arn" {
-  type    = string
-  default = null
+variable "managed_key_custody" {
+  description = "Two retained symmetric KMS key ARNs for the PostgreSQL key ring and saved connections."
+  type = object({
+    key_ring_key_arn   = string
+    connection_key_arn = string
+  })
+  nullable = false
 }
+variable "audit_chain_secret_arn" { type = string }
 variable "audit_chain_kms_key_arn" {
   type    = string
   default = null
