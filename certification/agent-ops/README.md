@@ -15,7 +15,7 @@ The customer path omits the field:
 - `BedrockStudioAiProxyAdapter.BuildChatOptions` leaves `Temperature` null when the request omits it. `BedrockChatClientAdapter.MapInference` writes `inference.Temperature` only when a value is present.
 - The JS SDK sends `temperature` only when the caller set it (`honua-sdk-js` `src/studio-agent/session.ts`).
 
-When the field is omitted, the Bedrock Claude Messages API default is 1 (minimum 0, maximum 1): [Anthropic Claude Messages API request parameters](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html). `summary.json` records `shipped_temperature` and `shipped_temperature_source`. The operate client omits the field so the signed proxy body matches that customer request. `tools/terminal_model_canary.py` still sends `0`; this harness does not edit it.
+When the field is omitted, the Bedrock Claude Messages API default is 1 (minimum 0, maximum 1): [Anthropic Claude Messages API request parameters](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html). `summary.json` records `shipped_temperature` and `shipped_temperature_source`. The operate client omits the field so the signed proxy body matches that customer request. The terminal model canary also omits it by default and allows an explicit `--temperature` override.
 
 ## Judge
 

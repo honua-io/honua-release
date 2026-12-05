@@ -27,15 +27,33 @@ def _clean_pilot(path: Path, **overrides) -> str:
     return str(path)
 
 
-def test_shipped_temperature_is_the_provider_default_for_ops_and_canary():
+def test_shipped_temperature_is_the_provider_default_for_ops_and_canary(monkeypatch):
     import client
-    from tools.terminal_model_canary import CandidateProxyClient
+    import pytest
+    from tools.terminal_model_canary import CandidateProxyClient, EndpointConfig
 
-    from types import SimpleNamespace
-    proxy = CandidateProxyClient(SimpleNamespace(configured=True, api_key=None))
-    assert proxy.temperature is None
-    assert "temperature" not in inspect.getsource(client.OperateClient.complete)
-    assert "temperature" in inspect.getsource(CandidateProxyClient.complete)
+    class RequestCaptured(Exception):
+        pass
+
+    def capture(request, *, timeout):
+        payload = json.loads(request.data)
+        assert payload["certification"]["tenantId"] == "qualification"
+        assert request.get_header("X-honua-tenant") == "qualification"
+        assert "temperature" not in payload
+        raise RequestCaptured
+
+    endpoint = EndpointConfig(
+        base_url="https://example.invalid/api", model="fixture", api_key="test-key",
+        api_key_env="TERMINAL_MODEL_API_KEY", runtime="aws-bedrock", quantization=None,
+        api_key_header="x-api-key", tenant="qualification",
+    )
+    monkeypatch.setattr(CandidateProxyClient, "_manifest", lambda self, headers: {})
+    monkeypatch.setattr(CandidateProxyClient, "_open", staticmethod(capture))
+    operator = client.OperateClient(endpoint)
+    operator.temperature = 0.0
+    for proxy in (CandidateProxyClient(endpoint), operator):
+        with pytest.raises(RequestCaptured):
+            proxy.complete([{"role": "user", "content": "Hello"}], {"actionId": "fixture"})
     assert SHIPPED_TEMPERATURE == 1
 
 
