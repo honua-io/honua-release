@@ -84,38 +84,6 @@ variables {
     controller_security_group_id = "sg-12345678"
     artifact_bucket_name         = "honua-pilot-offline-agent-target-files-123456789012"
   }
-  name_prefix              = "honua-pilot-offline"
-  owner                    = "offline-test-fixture"
-  permissions_boundary_arn = "arn:aws:iam::123456789012:policy/honua-release-pilot-offline-runtime-boundary"
-  expires_at               = "2026-10-30T00:00:00Z"
-  candidate = {
-    manifest_sha256  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    server_image     = "registry.invalid/server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    console_image    = "registry.invalid/console@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    server_revision  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    console_revision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    studio_revision  = "cccccccccccccccccccccccccccccccccccccccc"
-    sdk_revision     = "dddddddddddddddddddddddddddddddddddddddd"
-  }
-  edge_proxy_image       = "quay.io/oauth2-proxy/oauth2-proxy@sha256:8e4bec4f9fe4de10de63070209204075e4407503170aa19893d6e8d99f083d1b"
-  route53_zone_id        = "ZOFFLINE123"
-  server_domain          = "pilot.offline.invalid"
-  allowed_operator_cidrs = ["192.0.2.1/32"]
-  managed_key_custody = {
-    key_ring_key_arn   = "arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-    connection_key_arn = "arn:aws:kms:us-west-2:123456789012:key/cccccccc-cccc-4ccc-8ccc-cccccccccccc"
-  }
-  audit_chain_secret_arn          = "arn:aws:secretsmanager:us-west-2:123456789012:secret:offline-audit-123456"
-  console_agent_secret_arn        = "arn:aws:secretsmanager:us-west-2:123456789012:secret:honua-pilot-offline-agent/native-agent/agent-ABC123"
-  console_agent_key_id            = "11111111-1111-1111-1111-111111111111"
-  console_agent_secret_version_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  identity_redirects = {
-    console_origin          = "https://console.pilot.offline.invalid"
-    edge_callback_url       = "https://console.pilot.offline.invalid/oauth2/callback"
-    edge_logout_url         = "https://console.pilot.offline.invalid/auth/login"
-    server_bff_callback_url = "https://console.pilot.offline.invalid/admin/auth/callback"
-    server_bff_logout_url   = "https://console.pilot.offline.invalid/admin"
-  }
 }
 
 run "campaign_reuses_network_database_and_retained_storage" {

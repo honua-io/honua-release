@@ -153,7 +153,7 @@ def validate_managed_custody(value):
     storage_keys = [os.environ.get('PILOT_STATE_KMS_ARN'), os.environ.get('PILOT_PLAN_KMS_ARN'),
                     value.get('audit_chain_kms_key_arn'), application.get('identity_secrets_kms_key_arn'),
                     *secret_keys]
-    require(len(set(keys.values())) == 2 and all(arn not in storage_keys for arn in keys.values()),
+    require(keys['key_ring_key_arn'] != keys['connection_key_arn'] and all(arn not in storage_keys for arn in keys.values()),
             'workload key custody must use independent keys separate from secrets, plans and state')
 
 
