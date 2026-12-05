@@ -242,22 +242,23 @@ cells, so the cell keeps working while the iac pin moves:
 
 | input (when declared) | value |
 |---|---|
-| `enable_redis` (or `redis_enabled`) | the cell's Redis dimension; ElastiCache replaces the chart's Redis |
-| `managed_key_custody` | the approved AWS KMS key pair for fresh installs in both Redis modes |
+| `enable_redis` (or `redis_enabled`) | historical pins only, where ElastiCache could replace the chart's Redis |
+| `managed_key_custody` | the approved AWS KMS key pair for fresh PostgreSQL installs |
 | `operation_key_ring_certificate_secret_arn` (+ `_kms_key_arn`) | historical pins only |
 | `audit_chain_key_secret_arn` (+ `_kms_key_arn`) | every cell, from `HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_ARN`; never refused when unset |
 | `enable_postgis=true`, `rds_deletion_protection=false` | RDS PostgreSQL with PostGIS instead of the in-cluster fixture |
 | `db_publicly_accessible=true`, `db_additional_ingress_cidrs=[runner /32]` | only with RDS: the PostGIS bootstrap and the fixture seed reach it from the runner, as on ECS |
 | `operations_policy_rules` | the cells' shared policy (`OPERATIONS_POLICY_RULES_VAR`, honua-release#517) |
 | `licensing_mode=Disabled`, `cors_allowed_origins=["http://127.0.0.1:18099"]` | as on ECS |
-| `domain_name`, `route53_zone_id` | the per-run `<run id>-aws-eks-redis-<on/off>.cert.<HONUA_AWS_CELL_DNS_PARENT>` in `HONUA_AWS_CELL_DNS_ZONE_ID`, the ECS cells' variables |
+| `domain_name`, `route53_zone_id` | the per-run name under `cert.<HONUA_AWS_CELL_DNS_PARENT>` in `HONUA_AWS_CELL_DNS_ZONE_ID`; historical matrix names include the `redis-<on/off>` suffix |
 | `cluster_secret_encryption_enabled=false` | no per-cell KMS key (honua-release#127) |
 | `kubernetes_namespace=honua-cert`, `server_service_account_name=honua`, `gp_job_service_account_name=honua-gp-job` | where the root's Pod Identity associations bind the server and GP job roles: the namespace and service accounts the chart is installed with (honua-iac#233) |
 
 The chart install reads these root outputs, each only when the root declares it (`terraform output
 -json`, held in memory):
 
-- `db_connection_string` and `redis_connection_string` (sensitive) go into the cell's runtime Secret.
+- `db_connection_string` goes into the cell's runtime Secret. Historical pins can also supply the
+  sensitive `redis_connection_string` output.
 - `chart_managed_keys` must name the requested KMS key pair. The installer passes it to
   `security.managedKeys` on the matching managed chart.
 - `chart_config_env` is a map of plain environment names to non-secret values, for example
@@ -279,9 +280,8 @@ Route53 CNAME and deletes that record before the destroy. The certificate and it
 belong to the root. A root that does not declare `domain_name` keeps the plain-HTTP load balancer
 endpoint, and the provision log says so. Setting one DNS variable without the other refuses, as on ECS.
 
-A root without RDS keeps the legacy shape (in-cluster PostGIS without TLS, the chart's Redis), and the
-provision log names it. That shape cannot pass the journey's TLS datasource stage, and the red verdict
-is the honest one. The cell moves forward when the iac and helm pins do:
+A historical root without RDS used in-cluster PostGIS without TLS and the chart's Redis. That topology
+fails the journey's TLS datasource stage. The historical matrix that advanced past this stage required:
 
 - `examples/aws-eks` with `enable_redis` + ElastiCache, the key-ring and audit-chain secrets, RDS with
   `enable_postgis`, `operations_policy_rules`, `domain_name`/`route53_zone_id` and the outputs above;
@@ -314,16 +314,16 @@ need fixes in the iac root (a node group role name under the cell prefix, and no
 in this harness.
 
 ### Bedrock on the genuine-model cell
-`e2e-cloud-aws.yml` input `genuine_model_bedrock` (default off, so scheduled and ordinary runs stay
-free of model charges) sets `HONUA_ENABLE_BEDROCK_AI=true` on `aws-ecs/redis-off` only, which applies
+For the historical AWS matrix, the `e2e-cloud-aws.yml` input `genuine_model_bedrock` (default off)
+sets `HONUA_ENABLE_BEDROCK_AI=true` on the `aws-ecs/redis-off` replay cell, which applies
 `enable_bedrock_ai=true` and `bedrock_ai_region=us-east-1`. A pinned root that does not declare those
 inputs fails the cell rather than silently running without the model.
 
 ### Managed custody on fresh AWS cells
 
 Set `HONUA_AWS_KMS_KEY_RING_KEY_ARN` and `HONUA_AWS_KMS_CONNECTION_KEY_ARN` to distinct immutable
-ARNs of retained symmetric KMS keys for a candidate with managed Terraform roots. Provision and
-teardown use the same pair for both Redis modes. The EKS root and chart have to support managed
+ARNs of retained symmetric KMS keys for a candidate with managed Terraform roots. Use the same pair
+for provision and teardown of a fresh PostgreSQL cell. The EKS root and chart have to support managed
 custody together. The server workload uses both keys. The EKS GP job workload can only decrypt the
 ring key. Keep the workload permissions and key policies scoped to the matching
 `kms:EncryptionContext:HonuaPurpose` values, `Honua.Server.DataProtectionKeyRing.v1` for the ring
@@ -343,7 +343,7 @@ operation policy is inert. Production enables `Operations:Policy` with a fail-cl
 without it), so the first cloud journey to reach stage 3 (run 38066103745, aws-serverless redis-on)
 recorded `service.publish ... status=Denied; policyOutcome=Deny; message="Operations require an
 explicit production policy rule."`. The harness therefore passes `operations_policy_rules`
-(`CELL_OPERATION_POLICY_RULES` in `targets/terraform_target.py`) to both cells and both Redis modes:
+(`CELL_OPERATION_POLICY_RULES` in `targets/terraform_target.py`) to both cells:
 two `Allow` rules on every operation, one for role `scoped-admin-key` (the journey operator and
 approver keys) and one for role `admin` (the bootstrap admin and full-admin keys). The proposer
 (`layer-write-key`) and viewer (`scoped-api-key`) get no rule and the default stays `Deny`, so the

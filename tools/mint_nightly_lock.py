@@ -606,6 +606,14 @@ CLASS_GATES = {
 }
 
 
+def _nightly_evidence_status(name: str, gates: dict) -> str:
+    status = gates.get(CLASS_GATES[name], "missing")
+    # Cloud parity has no candidate-bound PostgreSQL completion receipt.
+    if name == "ecs-certification" and status == "pass":
+        return "blocked"
+    return status
+
+
 def declare_evidence(report: dict, lock: Path, journeys: list[dict]) -> dict:
     """Declare the R21 tiers and retain workflow verdicts; missing journeys stay red.
 
@@ -628,12 +636,8 @@ def declare_evidence(report: dict, lock: Path, journeys: list[dict]) -> dict:
         expiry = (completed + MAX_FRESHNESS[name]).isoformat().replace('+00:00', 'Z')
         receipt = {'class': name, 'kind': kind, 'runId': str(train['runId']),
                    'runAttempt': train['runAttempt'], 'completedAt': completed.isoformat().replace('+00:00', 'Z'),
-                   'status': gates.get(CLASS_GATES[name], 'missing'), 'lockDigest': digest,
+                   'status': _nightly_evidence_status(name, gates), 'lockDigest': digest,
                    'freshUntil': expiry, 'gate': CLASS_GATES[name]}
-        # Cloud parity verifies its own promises. The current train has no producer
-        # for candidate-bound PostgreSQL completion evidence (honua-release#65).
-        if name == 'ecs-certification' and receipt['status'] == 'pass':
-            receipt['status'] = 'blocked'
         if name in JOURNEYS:
             mode, required = JOURNEYS[name]
             cells = []

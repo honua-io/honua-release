@@ -85,6 +85,9 @@ EVIDENCE_CLASSES = {
 # any required cell.
 ECS_POSTGRES_CELL = "aws-ecs/postgresql"
 GA_CELLS = frozenset({ECS_POSTGRES_CELL})
+EVIDENCE_DETAILS = {
+    "ecs-certification": ". PostgreSQL ECS full workflow completed with the exact candidate image",
+}
 # Policy maximum between a receipt's completion and its freshUntil. A producer may set a
 # shorter bound but never a longer one, so the promotion window always closes. A declared
 # class without a maximum here refuses.
@@ -111,6 +114,30 @@ def _completed_postgres_workflow(proof: dict[str, Any]) -> bool:
             and isinstance(job, dict) and job.get("store") == "postgresql"
             and isinstance(job.get("jobId"), str) and bool(job["jobId"].strip())
             and job.get("terminalState") == "succeeded" and _is_digest(job.get("outputSha256")))
+
+
+def _attempt_matches_profile(attempt: dict[str, Any], cell: str, mode: str) -> bool:
+    if cell == ECS_POSTGRES_CELL:
+        return attempt.get("profile") == "full-workflow"
+    redis_off = cell.endswith("/redis-off")
+    if mode == "genuine-model":
+        profile, outcome = (("redis-off-serving-refusal", "refused") if redis_off else ("full-workflow", "completed"))
+        return (attempt.get("profile") == profile and attempt.get("executionOutcome") == outcome
+                and attempt.get("functionalGpExecuted") is (not redis_off)
+                and attempt.get("status") == "pass" and attempt.get("failureAttribution") is None)
+    if mode == "deterministic" and redis_off:
+        return attempt.get("profile") == "redis-off-serving-refusal"
+    return True
+
+
+def _terminal_attempt_matches_profile(attempt: dict[str, Any], cell: str, mode: str) -> bool:
+    if attempt.get("status") != "pass":
+        return False
+    if cell == ECS_POSTGRES_CELL:
+        return _completed_postgres_workflow(attempt) and attempt.get("failureAttribution") is None
+    if mode == "deterministic" and cell.endswith("/redis-off"):
+        return attempt.get("executionOutcome") == "refused" and attempt.get("functionalGpExecuted") is False
+    return True
 
 
 def _journey(receipt: dict[str, Any], required: frozenset[str], mode: str,
@@ -141,29 +168,10 @@ def _journey(receipt: dict[str, Any], required: frozenset[str], mode: str,
             if (type(attempt.get("attempt")) is not int or attempt["attempt"] != index
                     or attempt.get("lockDigest") != digest or not earliest <= completed <= latest):
                 return False
-            if cell["cell"] == ECS_POSTGRES_CELL:
-                if attempt.get("profile") != "full-workflow":
-                    return False
-                if index == len(attempts) and (not _completed_postgres_workflow(attempt)
-                                               or attempt.get("failureAttribution") is not None):
-                    return False
-            elif mode == "genuine-model":
-                expected_profile, expected_outcome, expected_execution = (("redis-off-serving-refusal", "refused", False)
-                    if cell["cell"].endswith("/redis-off") else ("full-workflow", "completed", True))
-                if attempt.get("profile") != expected_profile:
-                    return False
-                if (attempt.get("executionOutcome") != expected_outcome
-                        or attempt.get("functionalGpExecuted") is not expected_execution
-                        or attempt.get("status") != "pass"
-                        or attempt.get("failureAttribution") is not None):
-                    return False
-            elif mode == "deterministic" and cell["cell"].endswith("/redis-off"):
-                if (attempt.get("profile") != "redis-off-serving-refusal"
-                        or index == len(attempts) and (attempt.get("executionOutcome") != "refused"
-                            or attempt.get("functionalGpExecuted") is not False)):
-                    return False
+            if not _attempt_matches_profile(attempt, cell["cell"], mode):
+                return False
             if index == len(attempts):
-                if attempt.get("status") != "pass":
+                if not _terminal_attempt_matches_profile(attempt, cell["cell"], mode):
                     return False
             elif attempt.get("status") != "fail" or attempt.get("failureAttribution") not in ("model", "infrastructure"):
                 return False
@@ -308,6 +316,46 @@ def _update_rollback_observations(cell):
     return True
 
 
+def _update_rollback_job(cell, job, observation_names):
+    if not isinstance(job, dict):
+        return False
+    states, events, output = job.get("terminalStates"), job.get("executionEvents"), job.get("output")
+    if (not isinstance(job.get("jobId"), str) or not job["jobId"].strip()
+            or job.get("initialState") != "running" or states != ["succeeded"]
+            or type(job.get("attemptCount")) is not int or job["attemptCount"] != 1
+            or not isinstance(events, dict) or type(events.get("started")) is not int or type(events.get("completed")) is not int
+            or events.get("started") != 1 or events.get("completed") != 1
+            or not isinstance(output, dict) or not _is_digest(output.get("sha256"))
+            or not _is_digest(output.get("fixtureSha256")) or not output.get("oracle")):
+        return False
+    for name in observation_names:
+        seen = cell.get(name)
+        if (not isinstance(seen, dict) or seen.get("state") != "running"
+                or seen.get("jobId") != job["jobId"] or type(seen.get("attemptCount")) is not int or seen.get("attemptCount") != 1):
+            return False
+    return True
+
+
+def _update_rollback_execution(cell):
+    if cell["cell"].endswith("redis-off"):
+        refusals = cell.get("refusals")
+        allowed = {"status", "outcome", "functionalGpExecuted", "code", "capability", "missingDependency"}
+        jobs = ("inFlightJob", "rollbackInFlightJob", "jobBeforeUpdate", "jobAfterUpdate",
+                "jobBeforeRollback", "jobAfterRollback")
+        return (cell.get("executionOutcome") == "refused" and cell.get("functionalGpExecuted") is False
+                and all(key not in cell for key in jobs)
+                and isinstance(refusals, list) and len(refusals) == 3
+                and all(isinstance(r, dict) and set(r) == allowed and r.get("status") == "pass"
+                        and r.get("outcome") == "refused" and r.get("functionalGpExecuted") is False
+                        and r.get("code") == "dependency-unavailable" and r.get("capability") == "jobs.runner"
+                        and r.get("missingDependency") == "redis" for r in refusals))
+    update, rollback = cell.get("inFlightJob"), cell.get("rollbackInFlightJob")
+    return (cell.get("executionOutcome") == "succeeded" and cell.get("functionalGpExecuted") is True
+            and _update_rollback_job(cell, update, ("jobBeforeUpdate", "jobAfterUpdate"))
+            and _update_rollback_job(cell, rollback, ("jobBeforeRollback", "jobAfterRollback"))
+            and (cell["cell"] != ECS_POSTGRES_CELL or update["jobId"] != rollback["jobId"]))
+
+
 def _update_rollback_cells(cells, target_images, baseline_images=None):
     """Shared structural execution floor; a rehearsal has no lock-binding or promotion credit."""
     if not isinstance(cells, list) or any(not isinstance(cell, dict) for cell in cells):
@@ -332,42 +380,8 @@ def _update_rollback_cells(cells, target_images, baseline_images=None):
                 or not isinstance(boundary.get("schemaVersion"), str) or not boundary["schemaVersion"].strip()
                 or boundary.get("imageDigest") != before):
             return False
-        if cell["cell"].endswith("redis-off"):
-            refusals = cell.get("refusals")
-            allowed = {"status", "outcome", "functionalGpExecuted", "code", "capability", "missingDependency"}
-            if (cell.get("executionOutcome") != "refused" or cell.get("functionalGpExecuted") is not False
-                    or any(key in cell for key in ("inFlightJob", "rollbackInFlightJob", "jobBeforeUpdate", "jobAfterUpdate", "jobBeforeRollback", "jobAfterRollback"))
-                    or not isinstance(refusals, list) or len(refusals) != 3
-                    or any(not isinstance(r, dict) or set(r) != allowed or r.get("status") != "pass"
-                           or r.get("outcome") != "refused" or r.get("functionalGpExecuted") is not False
-                           or r.get("code") != "dependency-unavailable" or r.get("capability") != "jobs.runner"
-                           or r.get("missingDependency") != "redis" for r in refusals)):
-                return False
-        else:
-            if cell.get("executionOutcome") != "succeeded" or cell.get("functionalGpExecuted") is not True:
-                return False
-            for field, names in (("inFlightJob", ("jobBeforeUpdate", "jobAfterUpdate")),
-                                 ("rollbackInFlightJob", ("jobBeforeRollback", "jobAfterRollback"))):
-                job = cell.get(field)
-                if not isinstance(job, dict):
-                    return False
-                states, events, output = job.get("terminalStates"), job.get("executionEvents"), job.get("output")
-                if (not isinstance(job.get("jobId"), str) or not job["jobId"].strip()
-                        or job.get("initialState") != "running" or states != ["succeeded"]
-                        or type(job.get("attemptCount")) is not int or job["attemptCount"] != 1
-                        or not isinstance(events, dict) or type(events.get("started")) is not int or type(events.get("completed")) is not int
-                        or events.get("started") != 1 or events.get("completed") != 1
-                        or not isinstance(output, dict) or not _is_digest(output.get("sha256"))
-                        or not _is_digest(output.get("fixtureSha256")) or not output.get("oracle")):
-                    return False
-                for name in names:
-                    seen = cell.get(name)
-                    if (not isinstance(seen, dict) or seen.get("state") != "running"
-                            or seen.get("jobId") != job["jobId"] or type(seen.get("attemptCount")) is not int or seen.get("attemptCount") != 1):
-                        return False
-            if (cell["cell"] == ECS_POSTGRES_CELL
-                    and cell["inFlightJob"]["jobId"] == cell["rollbackInFlightJob"]["jobId"]):
-                return False
+        if not _update_rollback_execution(cell):
+            return False
         if not _update_rollback_observations(cell):
             return False
         if boundary["outcome"] == "refused-cleanly" and (
@@ -380,6 +394,41 @@ def _canary_key(run: dict[str, Any], field: str) -> tuple[str, datetime, Any, An
     """Identity of one canary observation; the ledger may carry integer run ids and extra fields."""
     return (_run_id(run.get("runId"), f"{field} runId"), _time(run.get("completedAt"), f"{field} completedAt"),
             run.get("status"), run.get("lockDigest"))
+
+
+def _journey_credit(receipt, required, journey_ok):
+    gp_credit, operate_credit, excluded = [], [], []
+    false_claim = False
+    for cell in receipt.get("cells") or []:
+        label, gp, operate, denied, claimed = journey_cell_credit(cell)
+        if not isinstance(label, str):
+            false_claim = True
+            continue
+        if journey_ok and label in required:
+            if gp:
+                gp_credit.append(label)
+            if operate:
+                operate_credit.append(label)
+        if denied:
+            excluded.append(label)
+        false_claim |= claimed
+    return gp_credit, operate_credit, excluded, false_claim
+
+
+def _candidate_evidence_ok(name, receipt, policy, candidate_files):
+    if name not in ("ecs-certification", "update-rollback"):
+        return True
+    target_images = _update_rollback_target_images(*candidate_files)
+    if name == "ecs-certification":
+        image = target_images.get(ECS_POSTGRES_CELL)
+        return (receipt.get("cell") == ECS_POSTGRES_CELL and bool(image)
+                and receipt.get("candidateImageDigest") == image and _completed_postgres_workflow(receipt))
+    if policy["name"] != "patch":
+        return _update_rollback(receipt, target_images)
+    baseline = policy["baselineRoot"]
+    baseline_images = _update_rollback_target_images(baseline / "platform-lock.json", baseline / "platform-manifest.yaml")
+    return (receipt.get("fromLockDigest") == policy["baselineDigest"]
+            and _update_rollback(receipt, target_images, baseline_images))
 
 
 def evaluate(
@@ -467,8 +516,7 @@ def evaluate(
         name = row["class"]
         ok = name in declarations and bool(re.fullmatch(r"[a-z][a-z0-9-]*", name))
         detail = "passing retained workflow receipt, bound to this lock, fresh, and bounded by its class policy maximum"
-        if name == "ecs-certification":
-            detail += ". PostgreSQL ECS full workflow completed with the exact candidate image"
+        detail += EVIDENCE_DETAILS.get(name, "")
         try:
             run_id = _run_id(row.get("runId"), f"{name} runId")
             completed = _time(row.get("completedAt"), f"{name} completedAt")
@@ -502,32 +550,13 @@ def evaluate(
                 journey_ok = _journey(receipt, required, mode, digest, earliest, latest)
                 ok &= journey_ok
                 if name in ("nightly-model-journey", "genuine-model-journey"):
-                    for cell in receipt.get("cells") or []:
-                        label, gp, operate, denied, claimed = journey_cell_credit(cell)
-                        if not isinstance(label, str):
-                            false_claim = True
-                            continue
-                        if gp and journey_ok and label in required:
-                            gp_credit.append(label)
-                        if operate and journey_ok and label in required:
-                            operate_credit.append(label)
-                        if denied:
-                            excluded.append(label)
-                        false_claim = false_claim or claimed
-            if name in ("ecs-certification", "update-rollback"):
-                target_images = _update_rollback_target_images(
-                    lock_path, evidence_dir / "trains" / rc_run_id / "platform-manifest.yaml")
-            if name == "ecs-certification":
-                image = target_images.get(ECS_POSTGRES_CELL)
-                ok &= (receipt.get("cell") == ECS_POSTGRES_CELL and bool(image)
-                       and receipt.get("candidateImageDigest") == image and _completed_postgres_workflow(receipt))
-            if name == "update-rollback":
-                baseline_images = None
-                if policy["name"] == "patch":
-                    baseline_images = _update_rollback_target_images(
-                        policy["baselineRoot"] / "platform-lock.json", policy["baselineRoot"] / "platform-manifest.yaml")
-                    ok &= receipt.get("fromLockDigest") == policy["baselineDigest"]
-                ok &= _update_rollback(receipt, target_images, baseline_images)
+                    gp, operate, denied, claimed = _journey_credit(receipt, required, journey_ok)
+                    gp_credit.extend(gp)
+                    operate_credit.extend(operate)
+                    excluded.extend(denied)
+                    false_claim |= claimed
+            ok &= _candidate_evidence_ok(
+                name, receipt, policy, (lock_path, evidence_dir / "trains" / rc_run_id / "platform-manifest.yaml"))
         except (ReadinessError, OSError, TypeError):
             ok = False
         check(f"evidence:{name}", bool(ok), detail)

@@ -311,16 +311,22 @@ class TerraformTarget(DeployTarget):
             missing.append(f"{self.spec.migrate_image_env} (generic server image for the pre-serving migration)")
         if self.spec.migrate_image_env and not shutil.which("docker"):
             missing.append("docker CLI (pre-serving migration)")
-        if self._root_declares(CUSTODY_VAR):
-            try:
-                AwsManagedCustody.from_environment()
-            except ProvisionError as error:
-                missing.append(str(error))
-            if self.spec.migrate_image_env and not all(os.environ.get(key) for key in AWS_TEMPORARY_CREDENTIALS):
-                missing.append("temporary AWS session for the managed pre-serving migration")
+        missing.extend(self._managed_custody_requirements())
         if missing:
             return Availability(False, f"{self.name} not runnable: " + "; ".join(missing), missing)
         return Availability(True, f"{self.name} prerequisites present")
+
+    def _managed_custody_requirements(self) -> list[str]:
+        if not self._root_declares(CUSTODY_VAR):
+            return []
+        missing = []
+        try:
+            AwsManagedCustody.from_environment()
+        except ProvisionError as error:
+            missing.append(str(error))
+        if self.spec.migrate_image_env and not all(os.environ.get(key) for key in AWS_TEMPORARY_CREDENTIALS):
+            missing.append("temporary AWS session for the managed pre-serving migration")
+        return missing
 
     def _tf(self, root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         return subprocess.run(["terraform", f"-chdir={root}", *args], text=True, capture_output=True, check=check)
@@ -329,6 +335,28 @@ class TerraformTarget(DeployTarget):
         """The cell's name_prefix; it also opens the release-cell honuar*/honuan* namespaces."""
         redis_tag = "r" if redis_enabled else "n"
         return f"honua{redis_tag}{self.name.replace('-', '')[:5]}{self.run_id[:6]}".lower()[:18]
+
+    def _custody_vars(self, redis_enabled: bool, *, destroy: bool) -> list[str]:
+        if self._root_declares(CUSTODY_VAR):
+            return [AwsManagedCustody.from_environment().terraform_arg()]
+        values = []
+        if redis_enabled:
+            declared = [(env_name, variable) for env_name, variable in self.spec.redis_env_vars
+                        if self._root_declares(variable)]
+            values.extend(f"-var={variable}={os.environ[env_name].strip()}" for env_name, variable in declared
+                          if os.environ.get(env_name, "").strip())
+            unset = [env_name for env_name, variable in declared
+                     if variable in self.spec.redis_required_vars and not os.environ.get(env_name, "").strip()]
+            if unset and not destroy:
+                raise ProvisionError(
+                    f"{self.name}: the pinned root requires {', '.join(unset)} on a Redis-on cell (an "
+                    "operator-owned Secrets Manager secret holding the operation key-ring certificate; "
+                    "owner step in e2e/README.md)")
+        if self.name == "aws-ecs" and self._root_declares("honua_connection_encryption_master_key"):
+            # Historical roots use null for a fresh cell. Modern roots use managed_key_custody.
+            legacy_vars = self._resolve_var_file("e2e/terraform/aws-ecs-historical-fresh-deployment.tfvars.json")
+            values.append(f"-var-file={legacy_vars}")
+        return values
 
     def _vars(self, redis_enabled: bool, *, destroy: bool = False) -> list[str]:
         # The Redis mode MUST be part of the prefix. The cert harness runs the redis-on and redis-off
@@ -365,25 +393,7 @@ class TerraformTarget(DeployTarget):
               if os.environ.get(env_name, "").strip() and self._root_declares(variable)
               and not (redis_enabled and self.spec.redis_on_withholds_optional_env_vars)),
         ]
-        if self._root_declares(CUSTODY_VAR):
-            values.append(AwsManagedCustody.from_environment().terraform_arg())
-        elif redis_enabled:
-            declared = [(env_name, variable) for env_name, variable in self.spec.redis_env_vars
-                        if self._root_declares(variable)]
-            values.extend(f"-var={variable}={os.environ[env_name].strip()}" for env_name, variable in declared
-                          if os.environ.get(env_name, "").strip())
-            unset = [env_name for env_name, variable in declared
-                     if variable in self.spec.redis_required_vars and not os.environ.get(env_name, "").strip()]
-            if unset and not destroy:
-                raise ProvisionError(
-                    f"{self.name}: the pinned root requires {', '.join(unset)} on a Redis-on cell (an "
-                    "operator-owned Secrets Manager secret holding the operation key-ring certificate; "
-                    "owner step in e2e/README.md)")
-        if (self.name == "aws-ecs" and not self._root_declares(CUSTODY_VAR)
-                and self._root_declares("honua_connection_encryption_master_key")):
-            # Historical roots use null for a fresh cell. Modern roots use managed_key_custody.
-            legacy_vars = self._resolve_var_file("e2e/terraform/aws-ecs-historical-fresh-deployment.tfvars.json")
-            values.append(f"-var-file={legacy_vars}")
+        values.extend(self._custody_vars(redis_enabled, destroy=destroy))
         if self.spec.opt_in_env and os.environ.get(self.spec.opt_in_env, "").strip().lower() == "true":
             undeclared = [v.split("=", 1)[0] for v in self.spec.opt_in_vars
                           if not self._root_declares(v.split("=", 1)[0])]

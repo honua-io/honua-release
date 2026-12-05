@@ -336,6 +336,14 @@ class AwsEksTarget(DeployTarget):
             raise ProvisionError(f"{self.name}: the pinned Terraform root and Helm chart must agree on managed key custody")
         return managed
 
+    def _managed_custody_requirements(self) -> list[str]:
+        try:
+            if self._uses_managed_custody():
+                AwsManagedCustody.from_environment()
+        except ProvisionError as error:
+            return [str(error)]
+        return []
+
     def availability(self) -> Availability:
         missing: list[str] = []
         for tool in ("aws", "terraform", "kubectl", "helm"):
@@ -357,11 +365,7 @@ class AwsEksTarget(DeployTarget):
             # Like the Lambda cell's Batch image: a chart that runs GP as Kubernetes Jobs must run the
             # pinned generic image, never the chart's fallback.
             missing.append(f"{GP_IMAGE_ENV} (pinned generic server image for Kubernetes GP jobs)")
-        try:
-            if self._uses_managed_custody():
-                AwsManagedCustody.from_environment()
-        except ProvisionError as error:
-            missing.append(str(error))
+        missing.extend(self._managed_custody_requirements())
         if missing:
             return Availability(False, f"{self.name} not runnable: " + "; ".join(missing), missing)
         return Availability(True, f"{self.name} prerequisites present")
@@ -459,6 +463,25 @@ class AwsEksTarget(DeployTarget):
                 sections.append((title, self._redact(body)))
         return sections
 
+    def _custody_tf_vars(self, redis_enabled: bool, *, destroy: bool) -> list[str]:
+        if self._uses_managed_custody():
+            return [AwsManagedCustody.from_environment().terraform_arg()]
+        if not redis_enabled:
+            return []
+        # Historical Redis-on pins require the operation key-ring certificate.
+        declared = [(env_name, variable) for env_name, variable in _tt._OPERATION_KEY_RING_ENV_VARS
+                    if self._root_declares(variable)]
+        unset = [env_name for env_name, variable in declared
+                 if variable in _tt._OPERATION_KEY_RING_REQUIRED_VARS
+                 and not os.environ.get(env_name, "").strip()]
+        if unset and not destroy:
+            raise ProvisionError(
+                f"{self.name}: the pinned root requires {', '.join(unset)} on a Redis-on cell (an "
+                "operator-owned Secrets Manager secret holding the operation key-ring certificate; "
+                "owner step in e2e/README.md)")
+        return [f"-var={variable}={os.environ[env_name].strip()}" for env_name, variable in declared
+                if os.environ.get(env_name, "").strip()]
+
     def _tf_vars(self, redis_enabled: bool, *, destroy: bool = False) -> list[str]:
         prefix = self._prefix or self._name_prefix(redis_enabled)
         runner_cidr = self._runner_cidr()
@@ -518,23 +541,7 @@ class AwsEksTarget(DeployTarget):
         values.extend(f"-var={variable}={os.environ[env_name].strip()}"
                       for env_name, variable in _tt._AUDIT_CHAIN_KEY_ENV_VARS
                       if os.environ.get(env_name, "").strip() and self._root_declares(variable))
-        if self._uses_managed_custody():
-            values.append(AwsManagedCustody.from_environment().terraform_arg())
-        elif redis_enabled:
-            # With Redis connected outside Development/Test the server refuses to start without the
-            # operation key-ring certificate; a declaring root refuses a Redis plan without it.
-            declared = [(env_name, variable) for env_name, variable in _tt._OPERATION_KEY_RING_ENV_VARS
-                        if self._root_declares(variable)]
-            values.extend(f"-var={variable}={os.environ[env_name].strip()}" for env_name, variable in declared
-                          if os.environ.get(env_name, "").strip())
-            unset = [env_name for env_name, variable in declared
-                     if variable in _tt._OPERATION_KEY_RING_REQUIRED_VARS
-                     and not os.environ.get(env_name, "").strip()]
-            if unset and not destroy:
-                raise ProvisionError(
-                    f"{self.name}: the pinned root requires {', '.join(unset)} on a Redis-on cell (an "
-                    "operator-owned Secrets Manager secret holding the operation key-ring certificate; "
-                    "owner step in e2e/README.md)")
+        values.extend(self._custody_tf_vars(redis_enabled, destroy=destroy))
         if self._root_declares("cors_allowed_origins"):
             values.append("-var=cors_allowed_origins=" + json.dumps([_tt.DEMO_SITE_ORIGIN], separators=(",", ":")))
         bucket = self._multi_node_bucket(redis_enabled)
@@ -818,6 +825,28 @@ class AwsEksTarget(DeployTarget):
             raise ProvisionError(f"{self.name}: managed custody must be supplied through {CHART_CUSTODY_OUTPUT}")
         return values
 
+    def _chart_workload_values(self, *, managed: bool) -> dict:
+        values: dict = {}
+        jobs_enabled = self._chart_declares("geoprocessing.kubernetesJobs")
+        self._check_identity_binding(managed=managed, jobs_enabled=jobs_enabled)
+        server_account = self._service_account_values(
+            SERVER_SERVICE_ACCOUNT, SERVER_SA_ANNOTATIONS_OUTPUT, SERVER_ROLE_OUTPUT, managed=managed)
+        if server_account:
+            values["serviceAccount"] = server_account
+        if jobs_enabled:
+            repository, tag, digest = self._image_values(os.environ.get(GP_IMAGE_ENV, ""))
+            jobs: dict = {"enabled": True, "namespace": NAMESPACE,
+                          "image": {"repository": repository, "tag": tag, "digest": digest}}
+            job_account = self._service_account_values(
+                GP_JOB_SERVICE_ACCOUNT, GP_JOB_SA_ANNOTATIONS_OUTPUT, GP_JOB_ROLE_OUTPUT, managed=managed)
+            if job_account:
+                jobs["serviceAccount"] = job_account
+            if self._chart_declares("geoprocessing.kubernetesJobs.envFromServer"):
+                # Explicit either way: the chart defaults it on, which an older server would ignore.
+                jobs["envFromServer"] = SERVER_PIN_HONOURS_GP_JOB_ENV_FROM
+            values["geoprocessing"] = {"kubernetesJobs": jobs}
+        return values
+
     def chart_values(self, redis_enabled: bool) -> dict:
         """The values file rendered from the root's outputs and the pinned chart's declared keys.
 
@@ -883,24 +912,7 @@ class AwsEksTarget(DeployTarget):
                 env.update({"Limits__Connections__MaxConnectionPoolSize": str(MULTI_NODE_POOL_SIZE),
                             "Limits__Connections__MaxConcurrentQueries": str(MULTI_NODE_POOL_SIZE),
                             "Limits__Connections__MinConnectionPoolSize": str(MULTI_NODE_POOL_SIZE)})
-        jobs_enabled = self._chart_declares("geoprocessing.kubernetesJobs")
-        self._check_identity_binding(managed=managed, jobs_enabled=jobs_enabled)
-        server_account = self._service_account_values(
-            SERVER_SERVICE_ACCOUNT, SERVER_SA_ANNOTATIONS_OUTPUT, SERVER_ROLE_OUTPUT, managed=managed)
-        if server_account:
-            values["serviceAccount"] = server_account
-        if jobs_enabled:
-            repository, tag, digest = self._image_values(os.environ.get(GP_IMAGE_ENV, ""))
-            jobs: dict = {"enabled": True, "namespace": NAMESPACE,
-                          "image": {"repository": repository, "tag": tag, "digest": digest}}
-            job_account = self._service_account_values(
-                GP_JOB_SERVICE_ACCOUNT, GP_JOB_SA_ANNOTATIONS_OUTPUT, GP_JOB_ROLE_OUTPUT, managed=managed)
-            if job_account:
-                jobs["serviceAccount"] = job_account
-            if self._chart_declares("geoprocessing.kubernetesJobs.envFromServer"):
-                # Explicit either way: the chart defaults it on, which an older server would ignore.
-                jobs["envFromServer"] = SERVER_PIN_HONOURS_GP_JOB_ENV_FROM
-            values["geoprocessing"] = {"kubernetesJobs": jobs}
+        values.update(self._chart_workload_values(managed=managed))
         domain = self.cell_domain(redis_enabled)
         if domain is not None:
             fqdn, _ = domain

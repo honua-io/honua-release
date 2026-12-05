@@ -422,32 +422,74 @@ def test_readiness_check_detects_unhealthy_and_slow_server(harness):
     assert not check_readiness(target, max_ms=10.0).passed
 
 
-def test_workflow_contract_enforces_pins_seeding_https_digests_restarts_and_artifact(tmp_path):
-    raw = WORKFLOW_PATH.read_text(encoding="utf-8")
-    doc = yaml.safe_load(raw)
-    triggers = doc.get(True) or doc.get("on")
+@pytest.fixture
+def security_workflow_steps():
+    doc = yaml.load(WORKFLOW_PATH.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    return doc["on"], doc["jobs"]["security-regression"]["steps"]
+
+
+def test_workflow_contract_enforces_pins_seeding_https_digests_restarts_and_artifact(security_workflow_steps):
+    triggers, steps = security_workflow_steps
     assert {"server_sha", "server_digest", "platform_lock_digest"} <= set(triggers["workflow_dispatch"]["inputs"])
     assert any(item.get("cron") == "0 9 * * 0" for item in triggers["schedule"])
-    steps = doc["jobs"]["security-regression"]["steps"]
     uses_values = [step["uses"] for step in steps if "uses" in step]
     assert uses_values and all(SHA_PIN_RE.fullmatch(value) for value in uses_values)
-    for required in ("compose.security-regression.yml", "RepoDigests", "RestartCount", "seed/seed.sh", "--seed-manifest", "--max-page-size", "--https-base-url", "E2E_HTTPS", "E2E_KEYRING_SECRET"):
-        assert required in raw
+    serialized = WORKFLOW_PATH.read_text(encoding="utf-8")
+    for required in ("compose.security-regression.yml", "RepoDigests", "RestartCount", "seed/seed.sh",
+                     "--seed-manifest", "--max-page-size", "--https-base-url"):
+        assert required in serialized
     boot_step = next(step for step in steps if step.get("name") == "Boot the exact candidate")
-    assert "E2E_KEYRING_SECRET" in boot_step["env"]
+    assert boot_step["env"]["E2E_HTTPS"] == "on"
     stop_steps = [step for step in steps if "boot.sh down" in step.get("run", "")]
     assert stop_steps and stop_steps[0].get("if") == "always()"
     upload_steps = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
     assert upload_steps and upload_steps[0]["with"]["name"] == "security-regression-report"
-    env = yaml.safe_load(COMPOSE_OVERLAY_PATH.read_text(encoding="utf-8"))["services"]["server"]["environment"]
-    assert env["ASPNETCORE_ENVIRONMENT"] == "Production" and env["Operations__SecretChannel__KeyRingSecret"].startswith("${E2E_KEYRING_SECRET:?")
+
+
+def test_production_security_workflow_requires_managed_custody(security_workflow_steps):
+    _, steps = security_workflow_steps
+    boot_steps = [step for step in steps if "boot.sh up" in step.get("run", "")]
+    assert boot_steps
+    assert all(step["env"]["E2E_REQUIRE_MANAGED_CUSTODY"] == "true" for step in boot_steps)
+    seed = next(step["run"] for step in steps if step.get("name") == "Seed candidate fixtures")
+    assert "honua.data_protection_keys" in seed
+    assert "urn:honua:dataprotection:managed:v1" in seed
+    assert 'test "$managed" = t' in seed
+
+    # BaseLoader reads the Compose !reset sequence while preserving strings.
+    services = yaml.load(COMPOSE_OVERLAY_PATH.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["services"]
+    server = services["server"]
+    env = server["environment"]
+    assert server["env_file"] == []
+    assert server["depends_on"]["kms"]["condition"] == "service_healthy"
+    assert env["ASPNETCORE_ENVIRONMENT"] == "Production"
+    assert env["Operations__SecretChannel__KeyRingProvider"] == "AwsKms"
+    assert env["AWS_ENDPOINT_URL_KMS"] == "http://kms:4566"
+    key_fields = ("AwsKmsKeyArn", "AwsKmsConnectionKeyArn")
+    arns = {env[f"Operations__SecretChannel__{field}"] for field in key_fields}
+    assert len(arns) == len(key_fields)
+    for arn in arns:
+        assert re.fullmatch(r"arn:aws:kms:us-east-1:000000000000:key/[0-9a-f-]{36}", arn)
+        assert f"describe-key --key-id {arn.split('/')[-1]}" in services["kms"]["healthcheck"]["test"][1]
+    assert "./kms-init.sh:/etc/localstack/init/ready.d/kms-init.sh:ro" in services["kms"]["volumes"]
+    assert "Operations__SecretChannel__KeyRingSecret" not in env
+
+
+def test_security_overlay_restricts_server_host_and_database_connections():
+    env = yaml.load(COMPOSE_OVERLAY_PATH.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["services"]["server"]["environment"]
     assert env["AllowedHosts"] == "localhost;127.0.0.1;server" and env["HostValidation__AllowedHosts"] == ""
     assert [env[f"HostValidation__AllowedHosts__{i}"] for i in range(3)] == ["localhost", "127.0.0.1", "server"]
     assert env["Security__ConnectionAllowlist__AllowedHosts__0"] == "db"
+
+
+def test_security_workflow_masks_ephemeral_run_credentials(security_workflow_steps, tmp_path):
+    _, steps = security_workflow_steps
     cred_step = next(step for step in steps if step.get("name") == "Generate ephemeral run credentials")
     env_file = tmp_path / "github.env"
     proc = subprocess.run(["bash", "-euo", "pipefail", "-c", cred_step["run"]], env={**os.environ, "GITHUB_ENV": str(env_file)}, check=True, capture_output=True, text=True)
     generated = dict(line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines())
-    api_key, keyring = generated["E2E_API_KEY"], generated["E2E_KEYRING_SECRET"]
+    assert set(generated) == {"E2E_API_KEY", "E2E_DB_PASSWORD"}
+    api_key = generated["E2E_API_KEY"]
     assert len(api_key) >= 16 and any(c.isupper() for c in api_key) and any(c.islower() for c in api_key) and any(c.isdigit() for c in api_key) and any(not c.isalnum() for c in api_key)
-    assert len(keyring) >= 43 and len(set(keyring)) >= 10 and all(f"::add-mask::{val}" in proc.stdout for val in generated.values())
+    assert re.fullmatch(r"[0-9a-f]{48}", generated["E2E_DB_PASSWORD"])
+    assert all(f"::add-mask::{val}" in proc.stdout for val in generated.values())
