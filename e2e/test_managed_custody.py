@@ -97,7 +97,7 @@ def test_managed_target_refuses_historical_seed_signer_without_aws(managed_targe
     monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", "true")
     monkeypatch.setenv(run_cloud.TRANSCRIPT_SIGNER_SEED_ENV, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
     assert run_cloud.configure_transcript_signer(
-        managed_target, f"{managed_target.name}/redis-off", run=_unexpected_provisioning) == run_cloud.MANAGED_TRANSCRIPT_CANARY
+        managed_target, f"{managed_target.name}/postgresql", run=_unexpected_provisioning) == run_cloud.MANAGED_TRANSCRIPT_CANARY
     assert run_cloud.TRANSCRIPT_SIGNER_SEED_ENV not in run_cloud.os.environ
     assert not hasattr(managed_target, "transcript_signing_secret")
 
@@ -154,13 +154,59 @@ def test_managed_bedrock_rejects_incomplete_or_mutable_signer(
     assert not bedrock_terraform_calls
 
 
-def test_managed_canary_reports_independent_v2_qualification_gap(monkeypatch, tmp_path):
+@pytest.fixture
+def managed_canary_handoff(monkeypatch, tmp_path):
     monkeypatch.setattr(run_cloud.cloud_journey, "EVIDENCE", tmp_path)
-    state = {"cell": "aws-ecs/redis-off", "transcriptSigner": run_cloud.MANAGED_TRANSCRIPT_CANARY,
-             "endpoint": "https://cell.example"}
-    report = run_cloud.model_canary_phase(state, admin_key="k", lock_digest=None, run=_unexpected_provisioning)
+    monkeypatch.setattr(run_cloud.cloud_journey, "reset_prior_attempt", _unexpected_provisioning)
+    return {"cell": "aws-ecs/postgresql", "transcriptSigner": run_cloud.MANAGED_TRANSCRIPT_CANARY,
+            "endpoint": "https://cell.example"}
+
+
+def test_managed_canary_requires_retained_signer_and_protected_pin(managed_canary_handoff, monkeypatch):
+    for variable in (SIGNER_ID_ENV, SIGNER_ARN_ENV, "TERMINAL_MODEL_SIGNING_MANIFEST_SHA256"):
+        monkeypatch.delenv(variable, raising=False)
+    report = run_cloud.model_canary_phase(
+        managed_canary_handoff, admin_key="k", lock_digest=None, run=_unexpected_provisioning)
     assert report["status"] == "fail"
-    assert "ML-DSA-65 transcript v2 qualification" in report["why"]
+    assert "requires a retained ML-DSA-65 key and protected manifest SHA-256" in report["why"]
+    assert report["cells"][0]["cell"] == "aws-ecs/postgresql"
+
+
+def test_managed_canary_refuses_historical_refusal_evidence(managed_canary_handoff, monkeypatch):
+    monkeypatch.setenv(SIGNER_ID_ENV, _SIGNER["key_id"])
+    monkeypatch.setenv(SIGNER_ARN_ENV, _SIGNER["key_arn"])
+    monkeypatch.setenv("TERMINAL_MODEL_SIGNING_MANIFEST_SHA256", "a" * 64)
+    directory = run_cloud.cloud_journey.cell_dir(managed_canary_handoff["cell"])
+    directory.mkdir(parents=True)
+    receipt = directory / "receipt-1.json"
+    receipt.write_text(json.dumps({"status": "pass", "profile": "redis-off-serving-refusal",
+                                   "executionOutcome": "expected-refusal", "functionalGpExecuted": False}))
+    (directory / run_cloud.JOURNEY_NAME).write_text(json.dumps({"journeyAttempts": [{"receipt": str(receipt)}]}))
+    report = run_cloud.model_canary_phase(
+        managed_canary_handoff, admin_key="k", lock_digest=None, run=_unexpected_provisioning)
+    assert report["status"] == "fail"
+    assert "no completed PostgreSQL full-workflow receipt with GP proof" in report["why"]
+
+
+def test_managed_split_phase_provision_uses_postgres_cell(managed_target, monkeypatch, tmp_path):
+    cj = run_cloud.cloud_journey
+    monkeypatch.setattr(cj, "EVIDENCE", tmp_path)
+    monkeypatch.setattr(run_cloud, "REGISTRY", {managed_target.name: lambda **kwargs: managed_target})
+    monkeypatch.setattr(managed_target, "availability", lambda: Availability(ok=False, reason="offline fixture"))
+    calls = []
+    monkeypatch.setattr(cj, "attempt", lambda cell, *args: calls.append(cell))
+    expected = f"{managed_target.name}/postgresql"
+    assert run_cloud.main(["--phase", "provision", "--target", managed_target.name, "--topology", "postgresql"]) == 0
+    state = json.loads((cj.cell_dir(expected) / run_cloud.HANDOFF_NAME).read_text())
+    assert state["cell"] == state["report"]["cell"] == expected
+    assert calls == [expected]
+
+
+def test_managed_split_phase_requires_postgres_topology_before_aws(managed_target, monkeypatch):
+    monkeypatch.setattr(run_cloud, "REGISTRY", {managed_target.name: lambda **kwargs: managed_target})
+    monkeypatch.setattr(managed_target, "availability", _unexpected_provisioning)
+    with pytest.raises(SystemExit, match="Use --topology postgresql"):
+        run_cloud.main(["--phase", "provision", "--target", managed_target.name])
 
 
 def test_managed_teardown_does_not_delete_historical_signer(managed_target, monkeypatch, tmp_path):
@@ -174,8 +220,8 @@ def test_managed_teardown_does_not_delete_historical_signer(managed_target, monk
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     forgotten = []
     monkeypatch.setattr(run_cloud, "forget_secret", forgotten.append)
-    run_cloud.main(["--phase", "teardown", "--target", managed_target.name, "--redis", "off"])
-    assert forgotten == [run_cloud.app_key_secret_name(f"{managed_target.name}/redis-off")]
+    run_cloud.main(["--phase", "teardown", "--target", managed_target.name, "--topology", "postgresql"])
+    assert forgotten == [run_cloud.app_key_secret_name(f"{managed_target.name}/postgresql")]
 
 
 @pytest.mark.parametrize("invalid", ["", "arn:aws:kms:us-east-1:111111111111:alias/key", "reused"])

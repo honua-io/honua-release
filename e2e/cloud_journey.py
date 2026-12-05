@@ -71,10 +71,13 @@ def now():
 
 
 def cell_dir(cell):
-    target, redis = cell.split("/")
-    if target not in (*PREVIEW_TARGETS, "aws-ecs", "aws-serverless", "aws-eks", "stub") or redis not in ("redis-on", "redis-off"):
+    target, _, topology = cell.partition("/")
+    archived = target in (*PREVIEW_TARGETS, "aws-ecs", "aws-serverless", "aws-eks", "stub") and topology in (
+        "redis-on", "redis-off")
+    if not (archived or (target in ("aws-ecs", "aws-serverless") and topology == "postgresql")):
         raise ValueError("invalid cloud cell")
-    return EVIDENCE / os.environ.get("GITHUB_RUN_ID", "local") / os.environ.get("GITHUB_RUN_ATTEMPT", "1") / target / redis
+    run = EVIDENCE / os.environ.get("GITHUB_RUN_ID", "local") / os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    return run / target / topology
 
 
 @contextmanager

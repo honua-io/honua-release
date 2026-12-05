@@ -312,10 +312,17 @@ inputs fails the cell rather than silently running without the model.
 Set `HONUA_ENABLE_BEDROCK_AI=true` to enable ordinary Bedrock on a fresh managed ECS or Lambda root.
 For optional transcript signing, set `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID` to the transcript key ID
 and `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN` to the exact ARN of a retained ML-DSA-65 KMS key. Supply
-the same pair for provision and teardown. The existing genuine-model canary requires the historical
-signing manifest. Managed cells report an explicit qualification gap for independent transcript v2
-verification ([Server #10416](https://github.com/honua-io/honua-server/issues/10416),
-[JS SDK #2966](https://github.com/honua-io/honua-sdk-js/issues/2966)).
+the same pair for provision and teardown. Use `--topology postgresql` throughout a fresh ECS or Lambda
+split-phase run. For genuine-model qualification, also supply the pair to `--phase model-canary` and set
+`TERMINAL_MODEL_SIGNING_MANIFEST_SHA256` from the independently trusted v2 signing manifest.
+Hash the transcriptSigning object as UTF-8 JSON with sorted keys and compact separators, using
+the 64-character lowercase SHA-256 hex digest. The canary validates the pinned public key and
+ML-DSA-65 provenance using cryptography 47.0.0 or later. With bearer authentication, set
+`TERMINAL_MODEL_TENANT` to the resolved tenant. API-key authentication defaults to `public`.
+The canary requires a completed, candidate-bound
+PostgreSQL full-workflow receipt with a successful GP job and output digest before calling the
+model. Historical serving-refusal evidence cannot qualify a PostgreSQL cell. The retired AWS
+matrix produces historical evidence only.
 
 ### Managed custody on fresh AWS cells
 

@@ -472,6 +472,7 @@ def test_candidate_proxy_binds_trust_anchor_event_names_and_requested_model(monk
         _endpoint(),
         base_url="http://127.0.0.1:8000/api",
         signing_manifest_sha256=manifest_digest,
+        historical_ed25519=True,
         model=model,
     )
     untrusted_models = {
@@ -584,7 +585,7 @@ def test_candidate_proxy_binds_trust_anchor_event_names_and_requested_model(monk
 def test_a_provider_error_stream_names_the_proxy_error_and_stays_refused(monkeypatch):
     manifest = {"requiredForCertification": True, "keys": []}
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    endpoint = replace(_endpoint(), base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
+    endpoint = replace(_endpoint(), tenant="public", base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
                        model="us.anthropic.claude-sonnet-5-5")
 
     class Response:
@@ -629,7 +630,7 @@ def _sse_client(monkeypatch, *responses):
     """A real CandidateProxyClient whose chat calls answer with the given SSE bodies or HTTP errors."""
     manifest = {"requiredForCertification": True, "keys": []}
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    endpoint = replace(_endpoint(), base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
+    endpoint = replace(_endpoint(), tenant="public", base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
                        model="us.anthropic.claude-sonnet-4-6")
 
     class Response:
@@ -1283,7 +1284,7 @@ def test_real_http_signed_studio_stream_and_replay_refusal():
     worker.start()
     try:
         endpoint = replace(_endpoint(), base_url=f"http://127.0.0.1:{server.server_port}/v1/studio/ai/chat",
-                           model="us.anthropic.claude-sonnet-4-6", runtime="bedrock",
+                           model="us.anthropic.claude-sonnet-4-6", runtime="bedrock", historical_ed25519=True,
                            signing_manifest_sha256=hashlib.sha256(canonical(manifest)).hexdigest())
         client = canary.CandidateProxyClient(endpoint)
         binding = {"candidateId": "fixture-candidate", "releaseId": "fixture-release",
@@ -1571,7 +1572,7 @@ def test_cli_binds_the_lock_bytes_and_refuses_an_unbound_or_mismatched_run(tmp_p
 
     out = tmp_path / "bound.json"
     assert canary.main(["--output", str(out), "--lock", str(lock), "--lock-digest", digest,
-                        "--cell", "aws-ecs/redis-off", "--attempt", "2"]) == 1
+                        "--cell", "aws-ecs/redis-off", "--historical-ed25519", "--attempt", "2"]) == 1
     bound = json.loads(out.read_text(encoding="utf-8"))
     assert (bound["lockDigest"], bound["cell"], bound["attempt"]) == (digest, "aws-ecs/redis-off", 2)
     assert bound["status"] == "fail" and bound["failureAttribution"] == "infrastructure"
@@ -1712,7 +1713,7 @@ def test_a_proxy_http_refusal_names_its_problem_fields_redacted(monkeypatch):
     import urllib.error
     manifest = {"requiredForCertification": True, "keys": []}
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    endpoint = replace(_endpoint(), base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
+    endpoint = replace(_endpoint(), tenant="public", base_url="http://127.0.0.1:8000/api", signing_manifest_sha256=digest,
                        model="us.anthropic.claude-sonnet-4-5-20250929-v1:0", api_key="top-secret-key")
 
     class Response:
@@ -2508,7 +2509,7 @@ def test_cli_passes_the_cell_host_into_the_receipt(tmp_path: Path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     out = tmp_path / "cell.json"
     assert canary.main(["--output", str(out), "--base-url", f"http://{CELL_HOST}/api",
-                        "--allow-http-cell", CELL_HOST, "--cell", "aws-ecs/redis-off",
+                        "--allow-http-cell", CELL_HOST, "--cell", "aws-ecs/redis-off", "--historical-ed25519",
                         "--lock-digest", LOCK]) == 1
     receipt = json.loads(out.read_text(encoding="utf-8"))
     assert (receipt["endpoint"]["transport"], receipt["endpoint"]["transportHost"]) == (

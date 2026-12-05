@@ -5129,7 +5129,7 @@ def test_model_canary_is_refused_without_this_jobs_passing_deterministic_journey
     try:
         calls = []
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-ecs/redis-off", "endpoint": "http://cell.example"}, admin_key="k",
+            {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
             lock_digest=LOCK, run=lambda *a, **k: calls.append(a))
         assert calls == []
         assert report["status"] == "fail" and "deterministic journey did not pass" in report["why"]
@@ -5138,7 +5138,7 @@ def test_model_canary_is_refused_without_this_jobs_passing_deterministic_journey
         shutil.rmtree(run_cloud.cloud_journey.EVIDENCE / "990001", ignore_errors=True)
 
 
-@pytest.mark.parametrize("cell", sorted(run_cloud.MODEL_CANARY_CELLS))
+@pytest.mark.parametrize("cell", sorted(run_cloud.model_canary_admission.MODEL_CANARY_CELLS))
 def test_model_canary_binds_each_attempt_to_the_lock_and_reports_the_nightly_row(monkeypatch, cell):
     sys.path.insert(0, str(run_cloud.E2E_DIR.parent / "tools"))
     directory = _model_cell(monkeypatch, "990002", deterministic_status="pass", cell=cell, endpoint="https://cell.example")
@@ -5155,7 +5155,7 @@ def test_model_canary_binds_each_attempt_to_the_lock_and_reports_the_nightly_row
             return subprocess.CompletedProcess(argv, 1 if number == 1 else 0)
 
         report = run_cloud.model_canary_phase(
-            {"cell": cell, "endpoint": "https://cell.example/"}, admin_key="cell-key",
+            {"cell": cell, "transcriptSigner": "configured", "endpoint": "https://cell.example/"}, admin_key="cell-key",
             lock_digest=LOCK, run=fake_run)
         assert len(calls) == 2
         argv, env = calls[0]
@@ -5201,7 +5201,7 @@ def test_model_canary_does_not_retry_a_model_or_undetermined_failure(monkeypatch
             return subprocess.CompletedProcess(argv, 1)
 
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-ecs/redis-off", "endpoint": "http://cell.example"}, admin_key="k",
+            {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
             lock_digest=LOCK, run=fake_run)
         assert len(calls) == 1
         assert report["status"] == "fail"
@@ -5229,7 +5229,7 @@ def test_model_canary_without_a_lock_runs_once_unbound_and_records_an_honest_blo
             return subprocess.CompletedProcess(argv, 1)
 
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-ecs/redis-off", "endpoint": "http://cell.example"}, admin_key="cell-key",
+            {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="cell-key",
             lock_digest=None, run=fake_run)
         assert len(calls) == 1, "an unbound run is never retried"
         assert "--lock-digest" not in calls[0]
@@ -5264,7 +5264,7 @@ def test_model_canary_without_a_lock_reports_the_image_bound_verdict_never_block
                 return subprocess.CompletedProcess(argv, 0 if status == "pass" else 1)
 
             report = run_cloud.model_canary_phase(
-                {"cell": "aws-ecs/redis-off", "endpoint": "http://cell.example"}, admin_key="k",
+                {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
                 lock_digest=None, run=fake_run)
             assert len(calls) == 1, "an unbound run is never retried"
             assert report["status"] == expected and reason in report["why"], (status, extra)
@@ -5741,7 +5741,7 @@ def test_model_canary_refuses_mismatched_target_or_history_without_invoking_mode
             path.write_text(json.dumps(config))
         calls = []
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-serverless/redis-on", "endpoint": "http://cell.example"},
+            {"cell": "aws-serverless/redis-on", "transcriptSigner": "configured", "endpoint": "http://cell.example"},
             admin_key="private-app-key", lock_digest=LOCK, run=lambda *args, **kwargs: calls.append(args))
         assert not calls and report["status"] == "fail"
         assert report["cells"][0]["cell"] == "aws-serverless/redis-on"
@@ -5769,7 +5769,7 @@ def test_model_canary_never_reuses_old_output_when_current_process_writes_no_rec
         out.mkdir()
         stale = out / "model-canary-1.json"
         stale.write_text(json.dumps(_canary_receipt(1, "pass", None)))
-        report = run_cloud.model_canary_phase({"cell": "aws-ecs/redis-off", "endpoint": "http://cell.example"},
+        report = run_cloud.model_canary_phase({"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"},
             admin_key="private-app-key", lock_digest=LOCK,
             run=lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0))
         assert report["status"] == "fail" and not stale.exists()
@@ -6052,7 +6052,7 @@ def test_model_canary_runs_on_a_single_tenant_ruled_redis_on_cell(monkeypatch):
             return subprocess.CompletedProcess(argv, 0)
 
         try:
-            report = run_cloud.model_canary_phase({"cell": cell, "endpoint": "https://cell.example/"}, admin_key="k",
+            report = run_cloud.model_canary_phase({"cell": cell, "transcriptSigner": "configured", "endpoint": "https://cell.example/"}, admin_key="k",
                                                   lock_digest=LOCK, run=fake_run)
         finally:
             pass
