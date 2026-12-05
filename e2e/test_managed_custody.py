@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -15,8 +16,9 @@ from test_cloud import (
     _serverless_env,
     _tf_vars,
 )
+import run_cloud
 from targets import aws_eks
-from targets.base import ProvisionError
+from targets.base import Availability, ProvisionError
 from targets.managed_custody import AwsManagedCustody, CHART_CUSTODY_OUTPUT, CONNECTION_ENV, CUSTODY_VAR, KEY_RING_ENV
 from targets.terraform_target import ecs, serverless
 
@@ -67,6 +69,7 @@ def managed_cell(cell, managed_custody, monkeypatch):
     outputs = {
         CHART_CUSTODY_OUTPUT: managed_custody.chart_values(),
         aws_eks.CHART_ENV_OUTPUT: {},
+        aws_eks.DB_OUTPUT: _CONNECTION,
         aws_eks.WORKLOAD_IDENTITY_OUTPUT: "irsa",
         aws_eks.NAMESPACE_OUTPUT: aws_eks.NAMESPACE,
         aws_eks.SERVER_SA_OUTPUT: aws_eks.SERVER_SERVICE_ACCOUNT,
@@ -77,19 +80,24 @@ def managed_cell(cell, managed_custody, monkeypatch):
         aws_eks.GP_JOB_ROLE_OUTPUT: worker_role,
         aws_eks.GP_JOB_SA_ANNOTATIONS_OUTPUT: {aws_eks.IRSA_ANNOTATION: worker_role},
     }
-    cell.root(CUSTODY_VAR, "operation_key_ring_certificate_secret_arn", outputs=outputs)
+    cell.root(CUSTODY_VAR, "operation_key_ring_certificate_secret_arn", *aws_eks.REDIS_VARS,
+              "enable_postgis", outputs=outputs)
     _outputs(cell, **outputs)
     return cell, managed_custody
 
 
 def test_managed_eks_passes_exact_keys_and_role_bindings(managed_cell, monkeypatch):
     cell, custody = managed_cell
+    assert not cell._uses_elasticache()
     for destroy in (False, True):
         args = cell._tf_vars(False, destroy=destroy)
         assert custody.terraform_arg() in args
+        assert set(aws_eks.REDIS_VARS).isdisjoint(_tf_vars(args))
         assert not any("key_ring_certificate" in arg for arg in args)
     rendered = cell.chart_values(False)
     assert rendered["security"]["managedKeys"] == custody.chart_values()
+    assert "redis" not in rendered
+    assert not any(arg.startswith("redis.") for arg in cell._helm_command(False, Path("/chart")))
     assert rendered["serviceAccount"]["name"] == aws_eks.SERVER_SERVICE_ACCOUNT
     worker = rendered["geoprocessing"]["kubernetesJobs"]["serviceAccount"]
     assert worker["name"] == aws_eks.GP_JOB_SERVICE_ACCOUNT
@@ -97,7 +105,10 @@ def test_managed_eks_passes_exact_keys_and_role_bindings(managed_cell, monkeypat
     applied = []
     monkeypatch.setattr(cell, "_apply", applied.append)
     cell._install_runtime_secret(False)
-    assert "Security__ConnectionEncryption__MasterKey" not in applied[-1]["stringData"]
+    assert applied[-1]["stringData"] == {
+        "ConnectionStrings__DefaultConnection": _CONNECTION,
+        "HONUA_ADMIN_PASSWORD": cell._admin_password,
+    }
 
 
 def test_managed_eks_rejects_redis_across_provisioning_inputs(managed_cell):
@@ -107,9 +118,40 @@ def test_managed_eks_rejects_redis_across_provisioning_inputs(managed_cell):
             configure(True)
 
 
+def test_managed_cell_rejects_redis_before_cloud_fixtures_or_provision_attempt(managed_cell, monkeypatch):
+    cell, _ = managed_cell
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the rejected topology must never create fixtures or start provisioning")
+
+    monkeypatch.setattr(cell, "availability", lambda: Availability(True, "test fixtures available"))
+    monkeypatch.setattr(run_cloud, "_mark_provision_attempt", unexpected)
+    monkeypatch.setattr(run_cloud, "configure_tenant_fixture", unexpected)
+    monkeypatch.setattr(run_cloud, "configure_transcript_signer", unexpected)
+    state = run_cloud.provision_phase(cell, "aws-eks", require_real=True, redis_enabled=True)
+    assert state["provisionAttempted"] is False
+    assert state["report"]["status"] == "fail"
+    assert "Redis is retired" in state["report"]["why"]
+
+
+def test_managed_cell_rejects_redis_when_called_directly(managed_cell, monkeypatch):
+    cell, _ = managed_cell
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the rejected topology must never invoke Terraform")
+
+    cell._workdir = None
+    monkeypatch.setattr(cell, "_tf", unexpected)
+    with pytest.raises(ProvisionError, match="Redis is retired"):
+        cell.provision(redis_enabled=True)
+    assert cell._workdir is None
+
+
 @pytest.mark.parametrize(("output", "value", "message"), [
     (CHART_CUSTODY_OUTPUT, {"provider": "AwsKms"}, CHART_CUSTODY_OUTPUT),
     (aws_eks.CHART_ENV_OUTPUT, {"operations__secretchannel__keyringprovider": "VaultTransit"}, CHART_CUSTODY_OUTPUT),
+    (aws_eks.CHART_ENV_OUTPUT, {"ConnectionStrings__Redis": "retired.invalid:6379"},
+     "must not supply Redis configuration"),
     (aws_eks.GP_JOB_ROLE_OUTPUT, None, "requires a workload identity"),
     (aws_eks.GP_JOB_NAMESPACE_OUTPUT, "wrong", "binds its workload role"),
 ])

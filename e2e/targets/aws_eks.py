@@ -60,8 +60,8 @@ import yaml
 
 from . import terraform_target as _tt
 from .base import Availability, DeployTarget, ProvisionError
-from .managed_custody import (CHART_CUSTODY_OUTPUT, CHART_CUSTODY_SETTING, CUSTODY_VAR,
-                              AwsManagedCustody)
+from .managed_custody import (CHART_CUSTODY_OUTPUT, CHART_CUSTODY_SETTING, CHART_ENV_OUTPUT,
+                              CUSTODY_VAR, AwsManagedCustody, validate_eks_chart_custody)
 
 EKS_ROOT = "infrastructure/terraform/examples/aws-eks"
 
@@ -89,7 +89,6 @@ DECLARED_EPHEMERAL_VARS = ("rds_deletion_protection=false", "enable_postgis=true
 DB_OUTPUT = "db_connection_string"            # sensitive; RDS PostGIS, TLS required
 REDIS_OUTPUT = "redis_connection_string"      # sensitive; ElastiCache, Redis-on cells only
 CERTIFICATE_OUTPUT = "certificate_arn"        # the per-run name's ACM certificate
-CHART_ENV_OUTPUT = "chart_config_env"         # map(string): non-secret server environment
 SERVER_ROLE_OUTPUT = "server_role_arn"        # IAM role the server pods assume
 GP_JOB_ROLE_OUTPUT = "gp_job_role_arn"        # IAM role the geoprocessing Job pods assume
 # How those roles reach the pods (honua-iac#233). Under `pod_identity` (the root's default) an EKS Pod
@@ -820,18 +819,6 @@ class AwsEksTarget(DeployTarget):
             raise ProvisionError(f"HONUA_ECS_IMAGE must include a tag or digest: {reference}")
         return image, tag, ""
 
-    def _managed_chart_values(self, env: dict[str, str]) -> dict:
-        if any(key.lower() == "connectionstrings__redis" for key in env):
-            raise ProvisionError(f"{self.name}: {CHART_ENV_OUTPUT} must not supply Redis configuration "
-                                 "for managed custody")
-        values = AwsManagedCustody.from_environment().chart_values()
-        if self._output(CHART_CUSTODY_OUTPUT) != values:
-            raise ProvisionError(f"{self.name}: {CHART_CUSTODY_OUTPUT} must match the approved KMS key pair")
-        if any(key.lower().startswith(("operations__secretchannel__", "security__connectionencryption__"))
-               for key in env):
-            raise ProvisionError(f"{self.name}: managed custody must be supplied through {CHART_CUSTODY_OUTPUT}")
-        return values
-
     def _chart_workload_values(self, *, managed: bool) -> dict:
         values: dict = {}
         jobs_enabled = self._chart_declares("geoprocessing.kubernetesJobs")
@@ -900,7 +887,8 @@ class AwsEksTarget(DeployTarget):
             env[IMPORT_THRESHOLD_ENV] = str(IMPORT_THRESHOLD_BYTES)
         values: dict = {"config": {"env": env}}
         if managed:
-            values["security"] = {"managedKeys": self._managed_chart_values(env)}
+            values["security"] = {"managedKeys": validate_eks_chart_custody(
+                self._output(CHART_CUSTODY_OUTPUT), env)}
         bucket = self._multi_node_bucket(redis_enabled)
         if bucket is not None:
             # MultiNode, as the Redis-on ECS cell (honua-iac modules/aws-ecs): Redis comes from the

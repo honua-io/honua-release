@@ -180,13 +180,7 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
         state["provisionAttempted"] = True
         configure_tenant_fixture(target, cell)
         state["tenantFixtureEnabled"] = bool(getattr(target, "journey_signing_key", None))
-        try:
-            signer = configure_transcript_signer(target, cell)
-        except Exception as error:
-            # The canary is out of RC admission: an unsigned cell still runs its GA journey, and its
-            # canary stops at the manifest check. Teardown deletes the name whatever happened here.
-            print(f"::warning title=transcript signer::{cell}: provisioning failed ({type(error).__name__})")
-            signer = "create-failed"
+        signer = _provision_transcript_signer(target, cell)
         state["transcriptSigner"] = report["transcriptSigner"] = signer
         endpoint = target.provision(redis_enabled=redis_enabled)
         report["endpoint"] = endpoint
@@ -944,6 +938,16 @@ def _valid_signing_seed(seed: str) -> bool:
         return len(base64.b64decode(seed, validate=True)) == 32
     except (ValueError, TypeError):
         return False
+
+
+def _provision_transcript_signer(target, cell: str) -> str:
+    try:
+        return configure_transcript_signer(target, cell)
+    except Exception as error:
+        # The canary is out of RC admission: an unsigned cell still runs its GA journey, and its
+        # canary stops at the manifest check. Teardown deletes the name whatever happened here.
+        print(f"::warning title=transcript signer::{cell}: provisioning failed ({type(error).__name__})")
+        return "create-failed"
 
 
 def configure_transcript_signer(target, cell: str, *, run=subprocess.run) -> str:

@@ -10,6 +10,7 @@ from .base import ProvisionError
 
 CUSTODY_VAR = "managed_key_custody"
 CHART_CUSTODY_OUTPUT = "chart_managed_keys"
+CHART_ENV_OUTPUT = "chart_config_env"
 CHART_CUSTODY_SETTING = "security.managedKeys"
 KEY_RING_ENV = "HONUA_AWS_KMS_KEY_RING_KEY_ARN"
 CONNECTION_ENV = "HONUA_AWS_KMS_CONNECTION_KEY_ARN"
@@ -51,3 +52,14 @@ class AwsManagedCustody:
             "Operations__SecretChannel__AwsKmsKeyArn": self.key_ring,
             "Operations__SecretChannel__AwsKmsConnectionKeyArn": self.connection,
         }
+
+
+def validate_eks_chart_custody(projection: object, env: dict[str, str]) -> dict:
+    if any(key.lower() == "connectionstrings__redis" for key in env):
+        raise ProvisionError(f"aws-eks: {CHART_ENV_OUTPUT} must not supply Redis configuration for managed custody")
+    values = AwsManagedCustody.from_environment().chart_values()
+    if projection != values:
+        raise ProvisionError(f"aws-eks: {CHART_CUSTODY_OUTPUT} must match the approved KMS key pair")
+    if any(key.lower().startswith(("operations__secretchannel__", "security__connectionencryption__")) for key in env):
+        raise ProvisionError(f"aws-eks: managed custody must be supplied through {CHART_CUSTODY_OUTPUT}")
+    return values
