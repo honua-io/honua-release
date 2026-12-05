@@ -146,9 +146,15 @@ def validate_managed_custody(value):
     key_id = r'(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})'
     require(all(isinstance(arn, str) and re.fullmatch(f'arn:aws:kms:{region}:{account}:key/{key_id}', arn)
                 for arn in keys.values()), 'managed key custody requires immutable regional KMS key ARNs')
-    storage_keys = {os.environ.get('PILOT_STATE_KMS_ARN'), os.environ.get('PILOT_PLAN_KMS_ARN')}
-    require(len(set(keys.values())) == 2 and storage_keys.isdisjoint(keys.values()),
-            'workload key custody must use independent keys separate from plan and state storage')
+    application = value['application'] if CAMPAIGN else value
+    secret_keys = application.get('secret_kms_key_arns', [])
+    require(isinstance(secret_keys, list) and all(isinstance(arn, str) for arn in secret_keys),
+            'managed key custody requires a list of independent secret encryption keys')
+    storage_keys = [os.environ.get('PILOT_STATE_KMS_ARN'), os.environ.get('PILOT_PLAN_KMS_ARN'),
+                    value.get('audit_chain_kms_key_arn'), application.get('identity_secrets_kms_key_arn'),
+                    *secret_keys]
+    require(len(set(keys.values())) == 2 and all(arn not in storage_keys for arn in keys.values()),
+            'workload key custody must use independent keys separate from secrets, plans and state')
 
 
 def config(path):

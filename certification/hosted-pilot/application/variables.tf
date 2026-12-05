@@ -80,9 +80,10 @@ variable "managed_key_custody" {
   validation {
     condition = (
       var.managed_key_custody.key_ring_key_arn != var.managed_key_custody.connection_key_arn &&
+      length(setintersection(values(var.managed_key_custody), concat(var.secret_kms_key_arns, [var.audit_chain_kms_key_arn, var.identity_secrets_kms_key_arn]))) == 0 &&
       alltrue([for arn in values(var.managed_key_custody) : can(regex("^arn:aws:kms:${var.region}:${split(":", var.permissions_boundary_arn)[4]}:key/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$", arn))])
     )
-    error_message = "Use distinct immutable KMS key ARNs in the pilot region and account."
+    error_message = "Use distinct immutable KMS key ARNs in the pilot region and account, separate from Secrets Manager encryption keys."
   }
 }
 

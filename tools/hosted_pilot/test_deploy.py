@@ -85,6 +85,16 @@ class SavedPlanContract(unittest.TestCase):
                 with self.subTest(update=update), self.assertRaisesRegex(ValueError, 'custody'):
                     self.cfg.write_text(json.dumps(base | update))
                     deploy.config(str(self.cfg))
+            for campaign in (False, True):
+                with patch.object(deploy, 'CAMPAIGN', campaign):
+                    for field, ref in (('audit_chain_kms_key_arn', ring),
+                                       ('identity_secrets_kms_key_arn', connection),
+                                       ('secret_kms_key_arns', [plan, ring])):
+                        settings = {field: ref}
+                        if campaign and field != 'audit_chain_kms_key_arn':
+                            settings = {'application': settings}
+                        with self.subTest(campaign=campaign, field=field), self.assertRaisesRegex(ValueError, 'custody'):
+                            deploy.validate_managed_custody({'application': {}, 'managed_key_custody': keys} | settings)
             self.cfg.write_text(json.dumps(base))
             with patch.dict(os.environ, {'PILOT_OPERATION': 'destroy'}):
                 self.assertEqual(deploy.config(str(self.cfg)), self.cfg)

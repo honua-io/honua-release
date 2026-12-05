@@ -517,6 +517,30 @@ run "reject_alias_custody_key" {
   expect_failures = [var.managed_key_custody]
 }
 
+run "reject_custody_for_audit_secret" {
+  command = plan
+  variables {
+    audit_chain_kms_key_arn = "arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  }
+  expect_failures = [var.managed_key_custody]
+}
+
+run "reject_custody_for_identity_secrets" {
+  command = plan
+  variables {
+    identity_secrets_kms_key_arn = "arn:aws:kms:us-west-2:123456789012:key/cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  }
+  expect_failures = [var.managed_key_custody]
+}
+
+run "reject_custody_for_general_secrets" {
+  command = plan
+  variables {
+    secret_kms_key_arns = ["arn:aws:kms:us-west-2:123456789012:key/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]
+  }
+  expect_failures = [var.managed_key_custody]
+}
+
 run "reject_foreign_custody_key" {
   command = plan
   variables {

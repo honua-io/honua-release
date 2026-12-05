@@ -29,7 +29,10 @@ Bind `managed_key_custody.key_ring_key_arn` and
 symmetric KMS keys in the pilot account and region. Use the same object on the
 foundation and application roots. The foundation grants encrypt and decrypt
 only for the matching Honua purpose on each key, while the workload role
-receives the corresponding grant. Keep both keys through workload teardown.
+receives the corresponding grant. Configure each external key policy to allow
+the matching workload role to use that key. Audit and identity secrets,
+other Secrets Manager entries, Terraform state and saved plans use separate
+keys. Keep both workload keys through workload teardown.
 Recovery requires a PostgreSQL backup and continued access to both keys.
 An image-only foundation can omit the object until a workload is reviewed.
 
