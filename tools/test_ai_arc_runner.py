@@ -154,9 +154,12 @@ def test_unavailable_stage_makes_the_run_undetermined(tmp_path):
     assert receipt['status'] == 'undetermined' and len(session.prompts) == 1
 
 
-def test_default_modules_fail_closed(tmp_path):
+def test_historical_aws_trial_records_no_install_qualification(tmp_path):
     receipt, session = run(tmp_path, mods=R.default_modules(ARC, 'aws-ecs'), target='aws-ecs')
-    assert receipt['stages'][0]['outcome'] == 'stage-unavailable' and session.prompts == []
+    assert receipt['status'] == 'undetermined'
+    assert [stage['outcome'] for stage in receipt['stages']] == ['stage-unavailable', 'blocked', 'blocked', 'blocked']
+    assert 'installed-operator-aws-retired' in receipt['stages'][0]['cause']
+    assert session.prompts == []
 
 
 @pytest.mark.parametrize('observe, cause', [

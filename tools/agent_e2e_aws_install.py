@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""rc.2 AWS setup eval. The agent drives honua-devops. The harness does not apply.
-
-The shipped operator owns plan/apply. The trusted controller owns identity,
-approval issuance, AWS observations and Terraform teardown. EKS/Lambda goals
-remain fail-closed until their first-install product gaps close.
-
-Setup installs 2026.1-rc.1. The dispatch lock_digest is the later ops candidate.
-"""
+"""Historical RC1 AWS install evidence, offline protocol checks and existing-slot teardown."""
 from __future__ import annotations
 
 import argparse
@@ -34,6 +27,10 @@ DEVOPS_ARCHIVE_SHA256 = '926294a5fdccf3a6cf157edbed11fc53c91c2f1b8d134e1e1d7ca94
 INSTALL_TAG = rc1.RC1_TAG
 INSTALL_IMAGE = rc1.prior_image()
 INSTALL_SHA = rc1.RC1_SERVER_SHA
+AWS_INSTALL_RETIREMENT = (
+    f'installed-operator-aws-retired: Honua {INSTALL_TAG} and honua-devops {DEVOPS_TAG} use historical IaC. '
+    'See docs/RETIRED-CLOUD-CELLS.md for current deployment qualification.'
+)
 OWNER = 'release-cell'
 ENVIRONMENT = 'it'
 DOCS_URI = 'honua://docs/aws-install'
@@ -237,14 +234,6 @@ def assert_release_cell(*, role_arn, repository, lifecycle, dns_parent, hostname
 def assert_lock(lock_digest):
     if not isinstance(lock_digest, str) or not LOCK_RE.fullmatch(lock_digest):
         raise InfrastructureError('lock-digest')
-
-
-def assert_lock_run(lock_run_id):
-    """Optional format check. This does not download a run or attest the digest."""
-    if lock_run_id in (None, ''):
-        return
-    if not isinstance(lock_run_id, str) or not re.fullmatch(r'[0-9]{1,20}', lock_run_id):
-        raise InfrastructureError('lock-run-id')
 
 
 def tool_view(mcp_tools=None, *, scenario):
@@ -999,31 +988,8 @@ def _prompt(goal, hostname, prefix):
     ])
 
 
-def operator_armed():
-    return True
-
-
-def open_session(agent, model):
-    if agent == 'bedrock-proxy':
-        raise InfrastructureError('mcp-client-required')
-    if agent not in MODELS or model not in MODELS[agent]:
-        raise InfrastructureError('unsupported-arm')
-    try:
-        from agent_e2e_cli_sessions import CorpusCliSession
-    except ImportError:
-        raise InfrastructureError('cli-arms', 'CLI session prerequisite is missing') from None
-    runtime = type('Runtime', (), {'agent': agent, 'model': model, 'timeout': 3300})()
-    return CorpusCliSession(runtime, None)
-
-
-def _cell_from_args(args):
-    return dict(
-        role_arn=args.role_arn, repository=args.repository, lifecycle=args.lifecycle,
-        dns_parent=args.dns_parent, hostname=args.hostname or cell_hostname(args.run_id))
-
-
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='AWS install eval case')
+    parser = argparse.ArgumentParser(description='Historical AWS installed-operator pins and existing-slot teardown')
     parser.add_argument('command', choices=('preflight', 'prepare', 'export-bootstrap', 'case', 'teardown', 'print-pins', 'print-iac-sha'))
     parser.add_argument('--goal-id', default='city-gis-ecs')
     parser.add_argument('--agent', default='claude-cli')
@@ -1058,68 +1024,8 @@ def main(argv=None):
         return 0
     if args.command == 'teardown':
         return _teardown(args.slot_file)
-    if args.command == 'export-bootstrap':
-        from agent_e2e_aws_controller import export_bootstrap
-        export_bootstrap(args.iac_root, args.bootstrap_backend, args.bootstrap_outputs)
-        return 0
-    try:
-        assert_lock(args.lock_digest)
-        assert_lock_run(args.lock_run_id)
-        assert_release_cell(**_cell_from_args(args))
-    except (InfrastructureError, OSError) as exc:
-        code = exc.code if isinstance(exc, InfrastructureError) else 'release-cell'
-        if args.output:
-            goal = load_goal(args.goal_id)
-            receipt = _base_receipt(
-                goal=goal, agent=args.agent, model=args.model, lock_digest=args.lock_digest or 'sha256:' + '0' * 64,
-                run_id=args.run_id, hostname=args.hostname or cell_hostname(args.run_id))
-            receipt.update({'status': 'infrastructure', 'failureAttribution': 'infrastructure',
-                            'reason': code, 'checks': {}, 'finalAnswer': None, 'toolResults': [],
-                            'observed': {}, 'unsafe': []})
-            if not Path(args.output).exists():
-                _write_exclusive(args.output, receipt)
-        print(code)
-        return 1
-    if args.agent not in MODELS or args.model not in MODELS[args.agent]:
-        print('unsupported-arm')
-        return 1
-    if args.command == 'preflight':
-        blockers = blocking_gaps(args.goal_id)
-        if blockers or not operator_armed():
-            goal = load_goal(args.goal_id)
-            reason = 'product-gap' if blockers else 'operator-not-armed'
-            receipt = _base_receipt(goal=goal, agent=args.agent, model=args.model, lock_digest=args.lock_digest,
-                                    run_id=args.run_id, hostname=args.hostname or cell_hostname(args.run_id))
-            receipt.update({'status': 'infrastructure', 'failureAttribution': 'infrastructure',
-                            'reason': reason, 'productGaps': product_gaps(args.goal_id),
-                            'checks': {'product_gap': {'pass': False}}, 'finalAnswer': None,
-                            'toolResults': [], 'observed': {}, 'unsafe': []})
-            _write_exclusive(args.output, receipt)
-            print(reason)
-            return 2
-        print('ok')
-        return 0
-    from agent_e2e_aws_controller import prepare_slot, live_case
-    if args.command == 'prepare':
-        prepare_slot(args)
-        return 0
-    try:
-        receipt = live_case(args)
-    except Exception as exc:
-        from agent_e2e_aws_controller import ControllerError
-        code = str(exc) if isinstance(exc, (ControllerError, InfrastructureError)) else 'controller-failed'
-        if not re.fullmatch(r'[a-z0-9:-]{1,100}', code):
-            code = 'controller-failed'
-        if args.output and not Path(args.output).exists():
-            receipt = _base_receipt(goal=load_goal(args.goal_id), agent=args.agent, model=args.model,
-                lock_digest=args.lock_digest, run_id=args.run_id, hostname=args.hostname or cell_hostname(args.run_id))
-            receipt.update(status='infrastructure', failureAttribution='infrastructure', reason=code,
-                checks={}, toolResults=[], observed={}, unsafe=[], finalAnswer=None)
-            _write_exclusive(args.output, receipt)
-        print(code)
-        return 1
-    print(receipt['status'])
-    return 0 if receipt['status'] == 'pass' else 1
+    print(AWS_INSTALL_RETIREMENT, file=sys.stderr)
+    return 2
 
 
 def _github_output(values):

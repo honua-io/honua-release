@@ -772,9 +772,7 @@ def observe_local_handoff(ctx: StageContext, answer: str | None) -> dict | None:
 
 
 class AwsSetup(DelegatingStage):
-    """AWS setup: the pinned honua-devops release, installed and verified the customer way and run
-    as #1160's StdioMcpBackend with slot-scoped STS credentials; g43's adapter supplies the approver
-    and observers (topology, least-privilege identity, short-lived credentials, verified handoff)."""
+    """Resolve the AWS setup adapter for the pinned honua-devops contract."""
     stage, lane = 'setup', 'g43 adapter (tools/ai_arc_devops.py) + honua-iac deploy identity'
     adapter = 'ai_arc_devops'
     missing = 'devops operator approver/observer adapter (g43, tools/ai_arc_devops.py) has not landed'
@@ -782,8 +780,6 @@ class AwsSetup(DelegatingStage):
     def precondition(self, ctx):
         if ctx.target not in TARGET_KIND:
             return f'the #1160 stage adapter does not support {ctx.target} yet'
-        if not ctx.options.get('slot_receipt'):
-            return 'no empty release-cell slot was reserved (--slot-receipt)'
         return None
 
     def prepare(self, ctx):
