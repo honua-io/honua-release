@@ -3419,11 +3419,13 @@ if __name__ == "__main__":
     sys.exit(1 if failures else 0)
 
 
-def test_run_passes_the_cell_redis_mode_to_the_extended_runner(monkeypatch):
+@pytest.mark.parametrize(("managed", "redis_enabled", "topology"), [
+    (True, False, "postgresql"), (False, False, "redis-off"), (False, True, "redis-on")])
+def test_run_passes_the_cell_topology_to_the_extended_runner(monkeypatch, managed, redis_enabled, topology):
     seen = {}
     stub = _ServingStub()
     def extended(endpoint, **kwargs):
-        seen["redis_enabled"] = kwargs["redis_enabled"]
+        seen["topology"] = kwargs["topology"]
         return []
     _patch_seam(monkeypatch, extended)
     monkeypatch.setattr(stub, "provision", lambda **kwargs: stub.endpoint)
@@ -3435,8 +3437,9 @@ def test_run_passes_the_cell_redis_mode_to_the_extended_runner(monkeypatch):
     monkeypatch.setattr(run_cloud.cloud_journey, "attempt", lambda *a, **k: {"receipt": "x"})
     monkeypatch.setattr(run_cloud.cloud_journey, "check_cost", lambda *a, **k: {"status": "pass"})
     monkeypatch.setattr(run_cloud.cloud_journey, "cleanup", lambda cell: None)
-    run_cloud.run("aws-ecs", False, None, redis_enabled=False)
-    assert seen["redis_enabled"] is False
+    monkeypatch.setattr(stub, "_root_declares", lambda name: managed and name == run_cloud.CUSTODY_VAR, raising=False)
+    run_cloud.run("aws-ecs", False, None, redis_enabled=redis_enabled)
+    assert seen["topology"] == topology
 
 
 def _run_gp_driver_against(status, body):

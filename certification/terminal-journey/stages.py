@@ -152,6 +152,14 @@ class StageResult:
         return next((c for c in self.checks if c.status == "fail"), None)
 
 
+def completed_gp_job(stages: list[StageResult]) -> dict | None:
+    stage = next((result for result in stages if result.stage == "bounded-gp"), None)
+    if (stage and stage.status == "pass" and not stage.topology_refusal and stage.job_proof
+            and stage.job_id and stage.job_proof.get("jobId") == stage.job_id):
+        return stage.job_proof
+    return None
+
+
 def _resolve(checks: list[Check], number: int, stage_id: str, command: str) -> StageResult:
     """Derive the stage outcome from its checks. fail > blocked > pass."""
     status = "pass"

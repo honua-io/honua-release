@@ -90,6 +90,19 @@ def attempt_metadata(reports):
     return result
 
 
+def postgres_profile_metadata(receipt, passed):
+    metadata = {"profile": "full-workflow"}
+    if not passed:
+        return metadata
+    job = validated_job_proof(receipt.get("jobProof"))
+    stage = next(s for s in receipt["stages"] if s["stage"] == "bounded-gp")
+    if (not job or stage.get("jobId") != job["jobId"] or stage.get("status") != "pass"
+            or "topologyRefusal" in stage or receipt.get("profile") != "full-workflow"
+            or receipt.get("executionOutcome") != "completed" or receipt.get("functionalGpExecuted") is not True):
+        raise ValueError("missing or mismatched completed PostgreSQL job proof")
+    return {**metadata, "executionOutcome": "completed", "functionalGpExecuted": True, "jobProof": job}
+
+
 def validate_cell(report, directory, cell, manifest, digest, run_id, run_attempt, at):
     attempts = report.get("journeyAttempts")
     if (not isinstance(attempts, list) or not 1 <= len(attempts) <= 2
@@ -167,15 +180,7 @@ def validate_cell(report, directory, cell, manifest, digest, run_id, run_attempt
                     raise ValueError("stage observation postdates receipt")
         profile_metadata = _ga_single_tenant().declaration(cell) if single_tenant else {}
         if cell in MANAGED_POSTGRES_CELLS:
-            profile_metadata = {"profile": "full-workflow"}
-            if passed:
-                job = validated_job_proof(receipt.get("jobProof"))
-                stage = next(s for s in receipt["stages"] if s["number"] == 5)
-                if (not job or stage.get("jobId") != job["jobId"] or stage.get("status") != "pass"
-                        or "topologyRefusal" in stage or receipt.get("profile") != "full-workflow"
-                        or receipt.get("executionOutcome") != "completed" or receipt.get("functionalGpExecuted") is not True):
-                    raise ValueError("missing or mismatched completed PostgreSQL job proof")
-                profile_metadata.update(executionOutcome="completed", functionalGpExecuted=True, jobProof=job)
+            profile_metadata = postgres_profile_metadata(receipt, passed)
         if cell.endswith("/redis-off"):
             if str(ROOT / "e2e") not in sys.path:
                 sys.path.insert(0, str(ROOT / "e2e"))
