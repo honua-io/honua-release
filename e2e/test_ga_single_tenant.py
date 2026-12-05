@@ -1,5 +1,6 @@
 """Founder ruling ga-cells-single-tenant-2026-10-27: single-tenant GA journey, one declared N/A check."""
 import copy
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -9,6 +10,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cloud_journey
 import ga_single_tenant as gst
+import model_canary_admission as admission
+from targets.base import ProvisionError
 
 CELL = "aws-ecs/redis-on"
 KEY = "ab" * 32
@@ -149,15 +152,25 @@ def test_the_receipt_fixture_mirrors_the_recorded_run_shape():
     assert copy.deepcopy(receipt) == receipt
 
 
-def test_model_canary_prerequisite_lookup_accepts_only_an_admitted_journey(tmp_path, monkeypatch):
-    import run_cloud
+@pytest.mark.parametrize("receipt_cell", [CELL, "aws-serverless/redis-on"])
+def test_model_canary_prerequisite_lookup_accepts_only_an_admitted_journey(tmp_path, monkeypatch, receipt_cell):
     directory = tmp_path / "cloud-evidence" / "1" / "1" / "aws-ecs" / "redis-on"
     directory.mkdir(parents=True)
-    monkeypatch.setattr(run_cloud, "E2E_DIR", tmp_path)
-    for name, receipt, expected in (("admitted", single_tenant_receipt(), True),
-                                    ("preview", single_tenant_receipt("aws-serverless/redis-on"), False)):
-        path = directory / "receipt-1.json"
-        path.write_text(json.dumps(receipt))
-        (directory / run_cloud.JOURNEY_NAME).write_text(json.dumps({"journeyAttempts": [
-            {"receipt": str(path.relative_to(tmp_path))}]}))
-        assert (run_cloud._passing_deterministic_receipt(directory) == path) is expected, name
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    monkeypatch.setattr(admission, "E2E_DIR", tmp_path)
+    endpoint = "https://cell.example"
+    config = {"id": CELL, "replicaBaseUrl": endpoint}
+    target = directory / "target-1.json"
+    target.write_text(json.dumps(config))
+    receipt = single_tenant_receipt(receipt_cell)
+    receipt["target"]["configSha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+    path = directory / "receipt-1.json"
+    path.write_text(json.dumps(receipt))
+    (directory / admission.JOURNEY_NAME).write_text(json.dumps({"journeyAttempts": [
+        {"receipt": str(path.relative_to(tmp_path))}]}))
+
+    if receipt_cell == CELL:
+        assert admission.prerequisite(directory, CELL, "full-workflow", endpoint) == (path, target, config)
+    else:
+        with pytest.raises(ProvisionError, match="deterministic journey did not pass"):
+            admission.prerequisite(directory, CELL, "full-workflow", endpoint)

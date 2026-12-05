@@ -1,6 +1,7 @@
 """Admission must reject wrong-version bytes even when the upgrade itself succeeds."""
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -175,7 +176,8 @@ def test_workflow_propagates_unbound_version_refusal_to_required_fragment(tmp_pa
     failed.write_text(json.dumps({"status": status, "why": "candidate version refused"}))
     script = script.replace("/tmp/cu/compose-upgrade-receipt.json", str(failed))
     envfile = tmp_path / "env"
-    subprocess.run(["bash", "-euc", script], env={"GITHUB_ENV": str(envfile)}, check=True)
+    env = {"GITHUB_ENV": str(envfile), "PATH": os.environ.get("PATH", os.defpath)}
+    subprocess.run(["bash", "-euc", script], env=env, check=True)
     if status == "fail":
         assert "compose_status=fail" in envfile.read_text()
         assert "compose_why=candidate version refused" in envfile.read_text()
