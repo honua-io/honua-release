@@ -224,7 +224,7 @@ jobs:
           path: e2e/gate-report.json
           if-no-files-found: warn
 
-  # â”€â”€ Slice 1 â€” zero-cloud-spend local-docker job: boot a REAL honua-server + PostGIS + Redis and
+  # Boot the local Honua Server and PostGIS containers, then
   #    drive MCP, AI Studio, GP, three-protocol parity, and per-format coverage against it. Cheap,
   #    PR-runnable. Nightly / release-train runs set require_real so BLOCKED becomes a hard FAIL.
   slice1:

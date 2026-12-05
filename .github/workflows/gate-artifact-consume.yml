@@ -26,12 +26,11 @@
 #   bootstrap (default, Phase 1 / dry-run) — a genuine build/consume FAILURE still fails the gate,
 #                 but the mere ABSENCE of a not-yet-published artifact is tolerated. Two flavours:
 #                   • BLOCKED — a source repo/artifact could not even be reached (reported `blocked`).
-#                   • SKIPPED — the artifact's SOURCE is well-formed (builds/packs/packages) but it is
-#                     genuinely UNCONSUMABLE without a real publish + staging registry: the honua-server
-#                     image needs Redis+snapshot to answer /healthz; Honua.Sdk pulls Geospatial.Grpc from
-#                     an authed feed that isn't published; the helm chart needs external (Bitnami) subchart
-#                     deps unreachable in a no-registry cut. These record `skipped` with an explicit
-#                     `why` ("artifact not published — dry run …") and do NOT reduce the gate below pass.
+#                   • SKIPPED — the source builds or packages successfully, and consuming it requires
+#                     an unavailable artifact or external dependency (for example, the SDK's
+#                     Geospatial.Grpc feed or the chart's Bitnami subcharts). The gate records the
+#                     reason and permits a dry run to pass. The Server cell boots with PostGIS and
+#                     two LocalStack KMS keys.
 #                 CRITICAL: a `skipped` is only ever recorded when the ROOT CAUSE is genuinely
 #                 not-published / unresolvable-external-dep. A malformed artifact (build fails, import
 #                 throws, tarball won't init, chart renders nothing) still FAILS even in bootstrap.
@@ -956,7 +955,6 @@ jobs:
             # render instead of failing on the chart's required-value guardrails.
             HELM_RUNTIME_ARGS=(
               --set-string 'secret.env.ConnectionStrings__DefaultConnection=Host=postgres;Port=5432;Database=honua;Username=honua;Password=gate'
-              --set-string 'secret.env.ConnectionStrings__redis=redis:6379'
               --set-string 'secret.env.HONUA_ADMIN_PASSWORD=Gate-Aa1!ArtifactConsume'
               --set-string 'serviceAccount.name=honua-gate'
               --set-string 'security.managedKeys.provider=AwsKms'

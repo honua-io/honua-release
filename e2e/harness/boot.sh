@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boot the Slice-1 candidate stack (server + PostGIS + Redis) and block until /healthz/ready is 200.
+# Boot the Slice-1 candidate stack (server + PostGIS) and block until /healthz/ready is 200.
 #
 # The server image comes from platform-manifest.yaml (source of truth) unless HONUA_SERVER_IMAGE is
 # set. If the image cannot be pulled/booted, this exits non-zero AND records the failure in
