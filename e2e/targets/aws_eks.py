@@ -195,7 +195,6 @@ def _operation_policy_var() -> str:
 
 class AwsEksTarget(DeployTarget):
     name = "aws-eks"
-    supports_redis = True
     admission = "eks"
 
     def __init__(self, *, run_id: str = "local", region: str | None = None) -> None:

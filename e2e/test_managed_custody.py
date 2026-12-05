@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -16,10 +17,19 @@ from test_cloud import (
     _serverless_env,
     _tf_vars,
 )
+import normal_cell_retirement
 import run_cloud
 from targets import aws_eks
 from targets.base import Availability, ProvisionError
-from targets.managed_custody import AwsManagedCustody, CHART_CUSTODY_OUTPUT, CONNECTION_ENV, CUSTODY_VAR, KEY_RING_ENV
+from targets.managed_custody import (
+    AwsManagedCustody,
+    CHART_CUSTODY_OUTPUT,
+    CONNECTION_ENV,
+    CUSTODY_VAR,
+    KEY_RING_ENV,
+    SIGNER_ARN_ENV,
+    SIGNER_ID_ENV,
+)
 from targets.terraform_target import ecs, serverless
 
 
@@ -33,21 +43,139 @@ def managed_custody(monkeypatch):
     return custody
 
 
-@pytest.mark.parametrize(("factory", "root"), [(ecs, "aws"), (serverless, "aws-serverless")])
-@pytest.mark.parametrize("redis_enabled", [True, False])
-def test_managed_terraform_targets_pass_both_exact_keys(factory, root, redis_enabled, managed_custody,
-                                                       monkeypatch, tmp_path):
+@pytest.fixture(params=[
+    (ecs, "aws", ()),
+    (serverless, "aws-serverless", ("redis_enabled",)),
+], ids=["ecs-without-redis-input", "lambda-with-false-only-input"])
+def managed_target(request, monkeypatch, tmp_path):
+    factory, root, legacy_vars = request.param
     _serverless_env(monkeypatch)
     monkeypatch.setenv("HONUA_ECS_IMAGE", "img")
     monkeypatch.setenv("HONUA_ECS_ARCHITECTURE", "x86_64")
     monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
-    _iac_root_with(monkeypatch, tmp_path, root, CUSTODY_VAR, "honua_connection_encryption_master_key",
-                   "operation_key_ring_certificate_secret_arn")
+    _iac_root_with(monkeypatch, tmp_path, root, CUSTODY_VAR, "transcript_signing",
+                   "enable_bedrock_ai", "bedrock_ai_region", *legacy_vars)
+    return factory(run_id="r1")
+
+
+def test_managed_terraform_targets_pass_exact_keys_without_redis(managed_target, managed_custody):
     for destroy in (False, True):
-        args = factory(run_id="r1")._vars(redis_enabled, destroy=destroy)
-        assert json.loads(_tf_vars(args)[CUSTODY_VAR]) == {
+        args = managed_target._vars(False, destroy=destroy)
+        values = _tf_vars(args)
+        assert json.loads(values[CUSTODY_VAR]) == {
             "key_ring_key_arn": managed_custody.key_ring, "connection_key_arn": managed_custody.connection}
+        assert {"enable_redis", "redis_enabled"}.isdisjoint(values)
         assert not any(arg.startswith("-var-file=") or "key_ring_certificate" in arg for arg in args)
+
+
+def _unexpected_provisioning(*args, **kwargs):
+    pytest.fail("rejected topology reached provisioning or AWS prerequisites")
+
+
+def test_managed_target_rejects_redis_before_credentials_or_cloud_fixtures(managed_target, monkeypatch):
+    monkeypatch.setattr(managed_target, "availability", _unexpected_provisioning)
+    monkeypatch.setattr(managed_target, "_tf", _unexpected_provisioning)
+    monkeypatch.setattr(run_cloud, "_cloud_creds_present", _unexpected_provisioning)
+    monkeypatch.setattr(run_cloud, "_mark_provision_attempt", _unexpected_provisioning)
+    monkeypatch.setattr(run_cloud, "configure_tenant_fixture", _unexpected_provisioning)
+    monkeypatch.setattr(run_cloud, "configure_transcript_signer", _unexpected_provisioning)
+    state = run_cloud.provision_phase(managed_target, managed_target.name, require_real=False, redis_enabled=True)
+    assert state["provisionAttempted"] is False
+    assert state["report"]["status"] == "fail"
+    assert "Redis is retired" in state["report"]["why"]
+
+
+def test_managed_target_provision_rejects_redis_before_reading_other_inputs(managed_target, monkeypatch):
+    monkeypatch.delenv(managed_target.spec.image_env)
+    monkeypatch.setattr(managed_target, "_tf", _unexpected_provisioning)
+    with pytest.raises(ProvisionError, match="Redis is retired"):
+        managed_target.provision(redis_enabled=True)
+    assert managed_target._workdir is None
+
+
+def test_managed_target_refuses_historical_seed_signer_without_aws(managed_target, monkeypatch):
+    monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", "true")
+    monkeypatch.setenv(run_cloud.TRANSCRIPT_SIGNER_SEED_ENV, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+    assert run_cloud.configure_transcript_signer(
+        managed_target, f"{managed_target.name}/redis-off", run=_unexpected_provisioning) == run_cloud.MANAGED_TRANSCRIPT_CANARY
+    assert run_cloud.TRANSCRIPT_SIGNER_SEED_ENV not in run_cloud.os.environ
+    assert not hasattr(managed_target, "transcript_signing_secret")
+
+
+
+_SIGNER = {
+    "key_id": "retained-transcript-v2",
+    "key_arn": "arn:aws:kms:us-east-1:111111111111:key/00000000-0000-4000-8000-000000000003",
+}
+
+
+@pytest.fixture
+def bedrock_terraform_calls(managed_target, managed_custody, monkeypatch):
+    monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", "true")
+    monkeypatch.delenv(SIGNER_ID_ENV, raising=False)
+    monkeypatch.delenv(SIGNER_ARN_ENV, raising=False)
+    calls = {}
+
+    def terraform(root, command, *args, **kwargs):
+        calls[command] = _tf_vars(args)
+        return subprocess.CompletedProcess([], 0, "https://cell.example", "")
+
+    monkeypatch.setattr(managed_target, "_tf", terraform)
+    monkeypatch.setattr(managed_target, "_cell_dns_leftovers", lambda mode: None)
+    monkeypatch.setattr(normal_cell_retirement, "retire",
+                        lambda target, root, args, mode: calls.update(destroy=_tf_vars(args)))
+    return calls
+
+
+@pytest.mark.parametrize("signer", [None, _SIGNER], ids=["without-signer", "retained-signer"])
+def test_managed_bedrock_applies_and_tears_down_with_optional_signer(
+        managed_target, bedrock_terraform_calls, monkeypatch, signer):
+    if signer:
+        monkeypatch.setenv(SIGNER_ID_ENV, signer["key_id"])
+        monkeypatch.setenv(SIGNER_ARN_ENV, signer["key_arn"])
+    assert managed_target.provision() == "https://cell.example"
+    # Teardown on a separate runner must reconstruct the same binding from the retained reference.
+    managed_target._last_vars = None
+    managed_target.teardown()
+    for phase in ("apply", "destroy"):
+        supplied = bedrock_terraform_calls[phase]
+        assert supplied["enable_bedrock_ai"] == "true"
+        assert json.loads(supplied.get("transcript_signing", "null")) == signer
+
+
+@pytest.mark.parametrize("override", [{SIGNER_ID_ENV: ""}, {SIGNER_ARN_ENV: ""},
+                                    {SIGNER_ARN_ENV: "arn:aws:kms:us-east-1:111111111111:alias/transcript"}])
+def test_managed_bedrock_rejects_incomplete_or_mutable_signer(
+        managed_target, bedrock_terraform_calls, monkeypatch, override):
+    for key, value in {SIGNER_ID_ENV: _SIGNER["key_id"], SIGNER_ARN_ENV: _SIGNER["key_arn"], **override}.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(ProvisionError, match="exact KMS key ARN"):
+        managed_target.provision()
+    assert not bedrock_terraform_calls
+
+
+def test_managed_canary_reports_independent_v2_qualification_gap(monkeypatch, tmp_path):
+    monkeypatch.setattr(run_cloud.cloud_journey, "EVIDENCE", tmp_path)
+    state = {"cell": "aws-ecs/redis-off", "transcriptSigner": run_cloud.MANAGED_TRANSCRIPT_CANARY,
+             "endpoint": "https://cell.example"}
+    report = run_cloud.model_canary_phase(state, admin_key="k", lock_digest=None, run=_unexpected_provisioning)
+    assert report["status"] == "fail"
+    assert "ML-DSA-65 transcript v2 qualification" in report["why"]
+
+
+def test_managed_teardown_does_not_delete_historical_signer(managed_target, monkeypatch, tmp_path):
+    cj = run_cloud.cloud_journey
+    monkeypatch.setattr(cj, "EVIDENCE", tmp_path / "evidence")
+    monkeypatch.setattr(run_cloud, "REPORT_PATH", tmp_path / "report.json")
+    monkeypatch.setattr(run_cloud, "REGISTRY", {managed_target.name: lambda **kwargs: managed_target})
+    monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", "true")
+    monkeypatch.setenv("HONUA_CLOUD_TENANT_FIXTURE", "false")
+    monkeypatch.delenv("HONUA_CLOUD_PROVISION_MARKER", raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    forgotten = []
+    monkeypatch.setattr(run_cloud, "forget_secret", forgotten.append)
+    run_cloud.main(["--phase", "teardown", "--target", managed_target.name, "--redis", "off"])
+    assert forgotten == [run_cloud.app_key_secret_name(f"{managed_target.name}/redis-off")]
 
 
 @pytest.mark.parametrize("invalid", ["", "arn:aws:kms:us-east-1:111111111111:alias/key", "reused"])

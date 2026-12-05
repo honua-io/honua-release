@@ -5,8 +5,7 @@ tier reports BLOCKED, never a fake green, until OIDC creds / a deployable image 
 `require_real` (the release train / a nightly run) promotes BLOCKED to a hard failure so the gate can
 genuinely fail once the infra exists.
 
-Every target is exercised twice — `redis_enabled` True and False — so the platform is proven to behave
-identically with and without its Redis cache (a cache must not change correctness).
+Managed deployments use PostgreSQL. The Redis toggle is retained for historical pinned targets.
 """
 from __future__ import annotations
 
@@ -28,7 +27,6 @@ class DeployTarget:
     """Subclasses implement availability/provision/teardown for one deploy target."""
 
     name: str = "base"
-    supports_redis: bool = True       # whether the target can toggle Redis on/off
     # How a second runner reaches the endpoint: "none" when it is public, otherwise the mechanism
     # admit() uses. The cloud workflow drives the journey from a runner with no cloud credentials,
     # which is never the runner that provisioned the cell (honua-release#381).
@@ -43,7 +41,7 @@ class DeployTarget:
         raise NotImplementedError
 
     def provision(self, redis_enabled: bool = False) -> str:
-        """Provision (with Redis on/off) and return honua-server's public base URL. Raises ProvisionError."""
+        """Provision and return honua-server's public base URL. Raises ProvisionError."""
         raise NotImplementedError  # pragma: no cover - interface
 
     def teardown(self, redis_enabled: bool | None = None) -> None:

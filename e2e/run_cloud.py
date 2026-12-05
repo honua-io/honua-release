@@ -2,7 +2,7 @@
 """Provision a cloud cell, run the imported pinned journey, meter cost and always tear down.
 
 Redis-on/off fixtures from the retired AWS producer remain available with historical pins.
-Managed EKS custody uses PostgreSQL and requires a paired IaC root and Helm chart.
+Managed AWS custody uses PostgreSQL. EKS also requires a matching Helm chart.
 Missing, blocked or invalid journey evidence cannot certify a GA cloud cell.
 """
 from __future__ import annotations
@@ -30,7 +30,8 @@ from canonical_checks import CheckResult, is_endpoint_unreachable, make_fetch, r
 from runner.cloud import run_drivers, seed_cell  # noqa: E402
 from parity import TargetRun, compare  # noqa: E402
 from targets import REGISTRY  # noqa: E402
-from targets.base import ProvisionError  # noqa: E402
+from targets.base import Availability, ProvisionError  # noqa: E402
+from targets.managed_custody import CUSTODY_VAR  # noqa: E402
 from targets.terraform_target import TRANSCRIPT_SIGNING_VAR as TS_VAR, reaper_tags  # noqa: E402
 
 import cloud_journey  # noqa: E402
@@ -130,6 +131,16 @@ def installed_clients():
     return sys.modules[name]
 
 
+def _provision_availability(target, redis_enabled: bool) -> tuple[Availability, bool]:
+    validate_topology = getattr(target, "validate_topology", None)
+    if validate_topology is not None:
+        try:
+            validate_topology(redis_enabled)
+        except ProvisionError as error:
+            return Availability(ok=False, reason=str(error)), False
+    return target.availability(), True
+
+
 def provision_phase(target, target_name: str, *, require_real: bool, redis_enabled: bool,
                     journey_datasource: dict | None = None, installed_context: dict | None = None) -> dict:
     """Credentialed half: provision, probe and seed the cell. Nothing third-party runs here.
@@ -141,7 +152,7 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
     run_id, run_attempt = _run_identity()
     redis_mode = "redis-on" if redis_enabled else "redis-off"
     cell = f"{target_name}/{redis_mode}"
-    avail = target.availability()
+    avail, topology_valid = _provision_availability(target, redis_enabled)
     report: dict = {"gate": "cloud-parity", "target": target_name, "redis": redis_mode, "cell": cell,
                     "require_real": require_real,
                     "evidenceTier": "Preview" if target_name in cloud_journey.PREVIEW_TARGETS else "GA",
@@ -156,6 +167,9 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
 
     if not avail.ok:
         report["journeyAttempts"].append(cloud_journey.attempt(cell, 1, None, ""))
+        if not topology_valid:
+            report.update(status="fail", why=avail.reason)
+            return state
         # Cloud/OIDC creds unset may self-skip only on the optional bootstrap path. A required cell
         # without credentials is missing required evidence and must be red; otherwise every matrix
         # cell can exit 0 without exercising AWS (honua-release#209).
@@ -173,9 +187,6 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
         return state
 
     try:
-        validate_topology = getattr(target, "validate_topology", None)
-        if validate_topology is not None:
-            validate_topology(redis_enabled)
         _mark_provision_attempt()
         state["provisionAttempted"] = True
         configure_tenant_fixture(target, cell)
@@ -825,7 +836,7 @@ def run(target_name: str, require_real: bool, reference_endpoint: str | None,
         report = teardown_phase(state, journey, target, reference_endpoint=reference_endpoint,
                                 cost_ceiling_usd=cost_ceiling_usd, cost_report=cost_report)
     finally:
-        if _transcript_signer_wanted(getattr(target, "name", "")):
+        if _historical_transcript_signer_cleanup(target, state):
             try:
                 forget_secret(transcript_signer_secret_name(target, state["cell"]))
             except Exception as error:
@@ -912,7 +923,7 @@ def configure_tenant_fixture(target, cell: str, *, run=subprocess.run) -> None:
     target.journey_signing_secret = {"arn": arn, "versionId": version}
 
 
-# Bedrock cells sign genuine-model transcripts with the canary's key (key id terminal-model-canary,
+# Historical Bedrock cells sign genuine-model transcripts with the canary's key (key id terminal-model-canary,
 # seed from the TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED repository secret), exactly as the
 # local-docker canary does, so the candidate's public manifest hashes to the protected
 # TERMINAL_MODEL_SIGNING_MANIFEST_SHA256. The seed lives in a run-owned Secrets Manager secret named
@@ -920,12 +931,33 @@ def configure_tenant_fixture(target, cell: str, *, run=subprocess.run) -> None:
 # and tagged for the release-cell reaper; teardown deletes it.
 TRANSCRIPT_SIGNER_SEED_ENV = "TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED"
 TRANSCRIPT_SIGNER_TARGETS = ("aws-ecs", "aws-serverless")
+MANAGED_TRANSCRIPT_CANARY = "managed-signing-required"
+MANAGED_TRANSCRIPT_CANARY_REASON = (
+    "the genuine-model canary requires independent ML-DSA-65 transcript v2 qualification "
+    "(honua-server#10416 and honua-sdk-js#2966)"
+)
 _SECRET_ARN = re.compile(r"arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}")
 _SECRET_VERSION = re.compile(r"[A-Za-z0-9-]{32,64}")
 
 
 def _transcript_signer_wanted(target_name: str) -> bool:
     return target_name in TRANSCRIPT_SIGNER_TARGETS and os.environ.get("HONUA_ENABLE_BEDROCK_AI") == "true"
+
+
+def _uses_managed_transcript_custody(target) -> bool:
+    declares = getattr(target, "_root_declares", None)
+    return bool(declares and declares(CUSTODY_VAR))
+
+
+def _historical_transcript_signer_cleanup(target, state: dict) -> bool:
+    name = state["cell"].split("/", 1)[0]
+    if name not in TRANSCRIPT_SIGNER_TARGETS or _uses_managed_transcript_custody(target):
+        return False
+    signer = state.get("transcriptSigner")
+    if signer == MANAGED_TRANSCRIPT_CANARY:
+        return False
+    declares = getattr(target, "_root_declares", None)
+    return signer == "configured" or bool(declares and declares(TS_VAR) and _transcript_signer_wanted(name))
 
 
 def transcript_signer_secret_name(target, cell: str) -> str:
@@ -961,6 +993,9 @@ def configure_transcript_signer(target, cell: str, *, run=subprocess.run) -> str
     seed = os.environ.pop(TRANSCRIPT_SIGNER_SEED_ENV, "").strip()
     if not _transcript_signer_wanted(getattr(target, "name", "")):
         return "not-requested"
+    if _uses_managed_transcript_custody(target):
+        print(f"::warning title=transcript signer::{cell}: {MANAGED_TRANSCRIPT_CANARY_REASON}")
+        return MANAGED_TRANSCRIPT_CANARY
     if not target._root_declares(TS_VAR):
         print(f"::warning title=transcript signer::{cell}: the pinned root does not declare {TS_VAR}; "
               "the genuine-model canary's manifest cannot match")
@@ -1836,6 +1871,8 @@ def model_canary_phase(state: dict, *, admin_key: str, lock_digest: str | None, 
     why = None
     if state.get("handoffError"):
         why = str(state["handoffError"])
+    elif state.get("transcriptSigner") == MANAGED_TRANSCRIPT_CANARY:
+        why = MANAGED_TRANSCRIPT_CANARY_REASON
     elif cell not in MODEL_CANARY_CELLS:
         why = f"{cell} is not an approved genuine-model GA cell"
     elif not state.get("endpoint") or not admin_key:
@@ -2137,7 +2174,7 @@ def _phase_teardown(args) -> int:
                         "reached teardown; reap it by hand (honua-iac#142)")
     secret_names = [app_key_secret_name(cell)] + ([tenant_secret_name(cell)] if
         state.get("tenantFixtureEnabled") or os.environ.get("HONUA_CLOUD_TENANT_FIXTURE") == "true" else []) + ([state_secret_name(cell)] if state.get("destroyed") and not report.get("retirement", {}).get("originalStateKeyRetained") else [])
-    if _transcript_signer_wanted(args.target) or state.get("transcriptSigner") == "configured":
+    if _historical_transcript_signer_cleanup(target, state):
         secret_names.append(transcript_signer_secret_name(target, cell))
     for name in secret_names:
         try:
@@ -2202,7 +2239,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="judge gp_batch_native without provisioning; a missing native receipt stays blocked, or fails under --require-real")
     ap.add_argument("--target", default="aws-serverless", choices=sorted(REGISTRY))
     ap.add_argument("--redis", choices=["on", "off"], default="off",
-                    help="run the target with Redis enabled or disabled (parity must hold either way)")
+                    help="select Redis mode for a historical pin; managed AWS targets require off")
     ap.add_argument("--require-real", action="store_true",
                     help="promote BLOCKED to FAIL (the train / a real nightly run)")
     ap.add_argument("--reference-endpoint", default=os.environ.get("HONUA_REFERENCE_ENDPOINT") or None,

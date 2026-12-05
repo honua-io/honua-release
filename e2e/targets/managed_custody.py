@@ -14,6 +14,9 @@ CHART_ENV_OUTPUT = "chart_config_env"
 CHART_CUSTODY_SETTING = "security.managedKeys"
 KEY_RING_ENV = "HONUA_AWS_KMS_KEY_RING_KEY_ARN"
 CONNECTION_ENV = "HONUA_AWS_KMS_CONNECTION_KEY_ARN"
+SIGNER_ID_ENV = "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID"
+SIGNER_ARN_ENV = "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN"
+_SIGNER_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _KEY_ARN = re.compile(
     r"arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/"
     r"(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|mrk-[0-9a-fA-F]{32})"
@@ -52,6 +55,16 @@ class AwsManagedCustody:
             "Operations__SecretChannel__AwsKmsKeyArn": self.key_ring,
             "Operations__SecretChannel__AwsKmsConnectionKeyArn": self.connection,
         }
+
+
+def aws_transcript_signing_key() -> dict[str, str] | None:
+    """Read an optional, retained ML-DSA-65 signing key reference."""
+    key_id, key_arn = (os.environ.get(key, "").strip() for key in (SIGNER_ID_ENV, SIGNER_ARN_ENV))
+    if not key_id and not key_arn:
+        return None
+    if not _SIGNER_ID.fullmatch(key_id) or not _KEY_ARN.fullmatch(key_arn):
+        raise ProvisionError(f"{SIGNER_ID_ENV} and {SIGNER_ARN_ENV} require a valid key ID and exact KMS key ARN")
+    return {"key_id": key_id, "key_arn": key_arn}
 
 
 def validate_eks_chart_custody(projection: object, env: dict[str, str]) -> dict:

@@ -309,11 +309,20 @@ sets `HONUA_ENABLE_BEDROCK_AI=true` on the `aws-ecs/redis-off` replay cell, whic
 `enable_bedrock_ai=true` and `bedrock_ai_region=us-east-1`. A pinned root that does not declare those
 inputs fails the cell rather than silently running without the model.
 
+Set `HONUA_ENABLE_BEDROCK_AI=true` to enable ordinary Bedrock on a fresh managed ECS or Lambda root.
+For optional transcript signing, set `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID` to the transcript key ID
+and `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN` to the exact ARN of a retained ML-DSA-65 KMS key. Supply
+the same pair for provision and teardown. The existing genuine-model canary requires the historical
+signing manifest. Managed cells report an explicit qualification gap for independent transcript v2
+verification ([Server #10416](https://github.com/honua-io/honua-server/issues/10416),
+[JS SDK #2966](https://github.com/honua-io/honua-sdk-js/issues/2966)).
+
 ### Managed custody on fresh AWS cells
 
 Set `HONUA_AWS_KMS_KEY_RING_KEY_ARN` and `HONUA_AWS_KMS_CONNECTION_KEY_ARN` to distinct immutable
 ARNs of retained symmetric KMS keys for a candidate with managed Terraform roots. Use the same pair
-for provision and teardown of a fresh PostgreSQL cell. The EKS root and chart have to support managed
+for provision and teardown of a fresh PostgreSQL cell. Fresh ECS and Lambda omit the retired Redis
+Terraform inputs and reject `--redis on` before checking credentials. The EKS root and chart have to support managed
 custody together. The server workload uses both keys. The EKS GP job workload can only decrypt the
 ring key. Keep the workload permissions and key policies scoped to the matching
 `kms:EncryptionContext:HonuaPurpose` values, `Honua.Server.DataProtectionKeyRing.v1` for the ring
