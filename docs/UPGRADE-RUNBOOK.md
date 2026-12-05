@@ -1,20 +1,14 @@
 # Upgrading a Honua deployment between releases
 
-This is the customer procedure that `gate-upgrade.yml` certifies. Docker Compose on-prem is a GA
-topology for 2026.1 ([2026-10-25 founder re-tier](https://github.com/honua-io/honua-release/issues/376#issuecomment-6407009748)),
-so its upgrade and rollback (section 6) is the **required** runtime proof of the upgrade gate
-(founder decision D9, 2026-10-26, [honua-release#950](https://github.com/honua-io/honua-release/issues/950)).
-Helm is Preview: the Helm steps below are what the `kind-upgrade` cells run as **Preview evidence**;
-they still run and publish receipts, but no longer decide the gate. The `published-release` kind pair
-starts from the image and chart a customer of the newest published release runs, then moves to the
-next release candidate. The canonical server reference is honua-server
-[`docs/guides/deploy/upgrade-and-rollback.md`](https://github.com/honua-io/honua-server/blob/trunk/docs/guides/deploy/upgrade-and-rollback.md).
-This page applies it to concrete releases.
+The required GA upgrade gate runs the Docker Compose forward upgrade and candidate restart in
+section 6. Helm remains Preview. The `kind-upgrade` cells discover release artifacts and record
+whether the selected pair can enter runtime qualification. They report `blocked` until a retained
+managed PostgreSQL restore proof is available. See the [server upgrade and rollback guide](https://github.com/honua-io/honua-server/blob/trunk/docs/guides/deploy/upgrade-and-rollback.md)
+and [founder decision D9](https://github.com/honua-io/honua-release/issues/950).
 
 For 2026.1 rc.2, the [release cut scope](RELEASE-CUT-CHECKLIST.md) limits production
-certification to AWS ECS. Compose remains a local evaluation path; the earlier GA Compose
-requirements below do not certify an rc.2 production deployment. rc.2 publishes no Helm chart:
-the Helm steps below are the `kind-upgrade` gate cells, not a customer upgrade path for rc.2.
+certification to AWS ECS. Compose remains a local evaluation path. The Helm examples apply to
+releases that publish a compatible chart. rc.2 publishes no Helm chart.
 
 **2026.1 GA qualification baseline.** The Compose upgrade gate requires the published rc.2
 server image, resolved by immutable digest, as the source for a `2026.1.0` candidate. Both
@@ -46,10 +40,14 @@ recorded: `ghcr.io/honua-io/honua-server@sha256:78e3088d64d832d3e2752c87d80bfcad
 
 ## 2. Back up the database
 
-Take a backup before every upgrade, for example with
-`pg_dump -Fc -d honua -f pre-upgrade.dump`, or with `Database__MigrationSafety__BackupCommand`.
-It is the only rollback path across a contract migration, or onto an image older than
-schema 135 (section 5).
+Take a backup before every upgrade. Use `pg_dump -Fc -d honua -f pre-upgrade.dump` or configure
+`Database__MigrationSafety__BackupCommand`. The pre-upgrade backup is the only rollback path
+across a contract migration or onto an image older than schema 135 (section 5).
+
+For a managed PostgreSQL production deployment, retain the wrapping keys and versions needed
+by the backup. Confirm the restored workloads' identities can access them. Before any production
+server or worker starts against the restored database, run the restore preflight and invalidate
+all outstanding operation credential references. Follow the [server backup and restore runbook](https://github.com/honua-io/honua-server/blob/trunk/docs/guides/deploy/backup-and-restore.md).
 
 ## 3. Upgrade
 
@@ -78,16 +76,14 @@ Migration safety gate blocked pending contract-phase migration(s) on an existing
    `helm upgrade … --set-string config.env.HONUA_APPROVE_CONTRACT_MIGRATIONS=<nonce>`.
 
 The nonce approves only those scripts. A later contract migration needs a new review and a new
-nonce. The gate classifies the first refusal as `contract-approval-required`, which is the expected
-customer step. Only a failure **after** approval is a defect.
+nonce. An expected first refusal names the scripts and returns `contract-approval-required`.
 
 **Migrate-only (out of band).** Releases that contain honua-server#6479 accept
 `HONUA_MIGRATE_ONLY=true`. The server applies the migrations under the same gates (nonce, backup
 hook, preflight), prints one `honua.migrate-only/v1` JSON line and exits with a typed code: `0`
-done, `5` contract approval required (the line carries the nonce), `7` backup failed, `8` schema
-newer than binary, and so on. Run it as a one-shot Job or `docker compose run`, then serve with
-`HONUA_SKIP_MIGRATIONS=true`. The current candidate predates #6479, so the gate's receipts record
-`migrateOnly: not used` until a release candidate contains it.
+done, `5` contract approval required (the line carries the nonce), `7` backup failed, and `8`
+schema newer than binary. Run it as a one-shot Job or `docker compose run`, then serve with
+`HONUA_SKIP_MIGRATIONS=true`.
 
 ## 4. Verify
 
@@ -95,7 +91,7 @@ Check the following after the upgrade:
 
 - `public.schema_versions` advanced, and the highest script equals the release's `dbSchema`.
 - `/healthz/ready` is healthy and `helm test` passes.
-- Your own data still serves: the gate checks seeded GeoServices rows.
+- Verify that GeoServices queries still return the expected rows for your own data.
 
 ## 5. Roll back: the boundary
 
@@ -128,19 +124,16 @@ migrations, and never across a contract-phase migration without a restore.
 - **Across an approved contract migration.** No older image can serve the narrowed schema
   correctly. Restore the pre-upgrade backup.
 
-The gate probes every prior image with an unrecognised journal entry. For 2026.1 it reports
-`rollback-target-ineligible`. That cell is a failure, not a passing rollback: "the old image
-still serves" proves nothing. The published-release pair stays advisory (honua-release#376), so
-the finding is reported and does not by itself change `overallStatus`. The gate still executes
-the restore and records it (`certifiedRollbackPath: restore-pre-upgrade-backup`,
-`restoreVerified`). The cell stays failed even when the restore checks out.
+Older Kind receipts used an unrecognised journal entry to check the prior image's schema guard.
+In those receipts, `rollback-target-ineligible` records an unsafe prior image even when a separate
+restore succeeded and produced `restoreVerified`. The current Kind job publishes admission
+receipts as described below.
 
-For a guarded image below schema 135, or after an approved contract migration, the documented
-recovery is: stop the server, restore the pre-upgrade backup into a fresh database, and start
-the prior image. The gate does exactly this. It records
-`rollback.outcome: restored-from-pre-upgrade-backup` and the boundary it met, and it fails if the
-prior image then cannot serve the data. An image that refuses without the typed error, or a
-schema-135+ image refusing an expand-only edge, fails the gate.
+For a guarded image below schema 135 or after an approved contract migration, stop all affected
+workloads and restore the pre-upgrade backup into a fresh database. Complete the restore checks in
+section 2 before starting the prior image, then confirm it serves the restored data. Check the
+expected typed schema error when qualifying a refusal. For images at schema 135 or later, also
+verify that compatible expand-only migrations remain readable.
 
 ## 6. Docker Compose (GA): forward upgrade and candidate restart
 
@@ -286,20 +279,14 @@ any claimed ECS or Lambda run; this page makes no installed qualification claim.
 ## Where the evidence is
 
 The required runtime evidence is the GA Docker Compose cell `upgrade-compose-normal` and, on the
-schedule, `upgrade-compose-negative-control` (section 6). Everything below is **Preview evidence**
-from Helm on kind: every `upgrade-kind-*` fragment is advisory and does not change `overallStatus`
-(founder decision D9, honua-release#950).
+schedule, `upgrade-compose-negative-control` (section 6). Every `upgrade-kind-*` fragment is
+advisory Preview admission evidence under D9 and leaves `overallStatus` unchanged.
 
-`gate-upgrade` (scheduled daily) runs `upgrade-kind-published-release-normal` and uploads
-`published-release-upgrade-receipt.json`. The receipt records `priorSource: published-release`,
-the release tag and its pre-release flag, the exact public image reference, the contract-approval
-steps with the nonce and gated scripts, the backup, and the rollback outcome. A published snapshot without a schema-reader guard or
-signed prior lock cannot establish a certified customer release pair. The workflow labels its
-kind pairs with `certifiedReleasePair: false` and keeps the signed-lock fragment `blocked`;
-publication alone must not clear that requirement.
-
-The `trunk-candidate` kind pair (previous trunk pin → candidate → rollback, plus the fault
-scenarios) carries `certification.role: trunk-candidate-path`, `verdict: advisory`, and
-`tier: preview`. Every kind cell remains Preview evidence under D9, including the
-`published-release` pair. A trunk-candidate run never proves a customer release pair, and no
-advisory result discharges the required production evidence.
+Look for `kind-upgrade-admission.json` in `upgrade-kind-evidence-<scenario>-<pair>`. It records
+the selected `priorSource`, the identity source, and the artifact identities that discovery could
+verify or resolve. A published pair needs signed release artifacts for both sides, including
+immutable server image and chart bindings. Unsigned and trunk-pin discovery are diagnostic.
+Every current receipt has `status: blocked`, `runtimeExecuted: false`, and
+`certifiedReleasePair: false`, with a reason in `why`. The cells run artifact discovery and
+admission only. A published pair still needs separate proof of a retained managed PostgreSQL
+backup restore with the exact baseline and candidate artifacts before runtime qualification.

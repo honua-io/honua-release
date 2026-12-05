@@ -721,38 +721,17 @@ def test_contract_gate_report_cannot_be_assembled_from_survivors():
     assert '"fail"' in commands, "a missing fragment must be recorded as a failure"
 
 
-def test_upgrade_gate_proves_exact_lock_bytes_seeded_migration_and_prior_compatibility():
-    """The kind lane must not regress to tags, floating charts, schema floors, or empty data."""
-    workflow = _workflow("gate-upgrade.yml")
-    commands = "\n".join(
-        _step_text(step) for step in workflow["jobs"]["kind-upgrade"]["steps"]
-    )
-
-    assert "platform-manifest.yaml" in commands
-    assert "platform-lock.json" in commands
-    assert "validate_platform_lock.py" in commands
-    assert "gh attestation verify" in commands
-    assert "source-input bytes do not match this checkout" in commands
-    assert "gh release download \"$PREV\"" in commands
-    assert "e2e/harness/seed/seed.sh" in commands
-    assert "SELECT count(*) FROM public.schema_versions" in commands
-    assert "AFTER_VERSIONS" in commands and '"-gt"' not in commands
-    assert '"$CANDIDATE_SCHEMA" = "$DECLARED_SCHEMA"' in commands
-    assert "image.digest" in commands and "imageID" in commands
-    assert "HONUA_PLATFORM_LOCK_DIGEST" in commands
-    assert "chart_sha256" in commands and "upgrade_lock_binding.py" in commands
-    assert "Checkout honua-helm chart" not in commands
-    assert "SELECT count(*) FROM honua_data.e2e_src_fs" in commands
-    assert "SELECT count(*) FROM honua_data.maui_zoning" in commands
-    assert "string_agg(to_jsonb(v)::text" in commands
-    assert "ORDER BY to_jsonb(v)::text" in commands
-    assert "/tmp/upg/rollback-fault-injection.log" in commands
-    assert ">> /tmp/upg/candidate.log" not in commands
-    assert "config.env.Operations__Policy__Enabled=true" in commands
-    assert "config.env.Operations__Policy__DefaultDecision=Deny" in commands
-    assert "helm rollback honua 1" in commands
-    assert "returnCountOnly=true" in commands
-    assert "down-migration noted" not in commands
+def test_kind_upgrade_discovers_the_selected_immutable_candidate():
+    steps = _workflow("gate-upgrade.yml")["jobs"]["kind-upgrade"]["steps"]
+    candidate = next(step for step in steps if step.get("name") == "Download the selected candidate lock for discovery")
+    assert candidate["with"]["run-id"] == "${{ inputs.lock_run_id }}"
+    assert candidate["with"]["name"] == "${{ inputs.lock_artifact }}"
+    assert candidate["with"]["path"] == "_locks/candidate"
+    assert "inputs.lock_run_id != ''" in candidate["if"] and "inputs.lock_digest != ''" in candidate["if"]
+    resolve = next(step for step in steps if step.get("id") == "images")
+    assert resolve["env"]["LOCK_DIGEST"] == "${{ inputs.lock_digest }}"
+    assert "python tools/validate_platform_lock.py" in resolve["run"]
+    assert "gh release download" in resolve["run"]
 
 
 def test_release_train_requires_signed_one_operation_rollback_certification():
@@ -868,7 +847,7 @@ def test_upgrade_gate_requires_the_ga_compose_upgrade_and_rollback_fragment():
 
 
 def test_kind_upgrade_is_non_blocking_preview_evidence():
-    """Founder decision D9: Helm on kind still runs and uploads receipts, but is Preview evidence."""
+    """Founder decision D9: Kind admission remains advisory."""
     workflow = _workflow("gate-upgrade.yml")
     kind = workflow["jobs"]["kind-upgrade"]
     assert kind.get("continue-on-error") is True
@@ -882,68 +861,18 @@ def test_kind_upgrade_is_non_blocking_preview_evidence():
     assert "continue-on-error" not in workflow["jobs"]["static-compat"]
 
 
-def test_upgrade_failure_game_day_aggregates_every_matrix_cell_and_uses_unlicensed_write_probe():
-    workflow = _workflow("gate-upgrade.yml")
-    kind_commands = "\n".join(_step_text(step) for step in workflow["jobs"]["kind-upgrade"]["steps"])
-    assert "upg*-gate-fragment-*" in str(workflow["jobs"]["report"])
-    assert "/api/v1/admin/services/e2e/access-policy" in kind_commands
-    assert "FeatureServer/$SRC_ID/applyEdits" not in kind_commands
-    assert "rollback-failure" in kind_commands and "migration-boundary" in kind_commands
-
-
-def test_upgrade_gate_nightly_schedule_exercises_the_failed_rollback_scenario():
-    """release#321 AC: 'failed rollback' is one of the mandatory injected fault classes -- it must be
-    exercised in the targeted nightly lane, not merely reachable via a manual workflow_dispatch game
-    day that an operator has to remember to run."""
+def test_kind_nightly_admission_retains_all_six_preview_cases():
     workflow = _workflow("gate-upgrade.yml")
     matrix_scenario = workflow["jobs"]["kind-upgrade"]["strategy"]["matrix"]["include"]
     assert "'schedule'" in matrix_scenario
     assert '{"scenario":"rollback-failure","pair":"trunk-candidate"}' in matrix_scenario
     for scenario in ("post-migration-readiness", "bad-config", "migration-boundary"):
         assert '{"scenario":"%s","pair":"trunk-candidate"}' % scenario in matrix_scenario
-    # Coordinator ruling 2026-10-22 (release#376 issuecomment-6335886760): the trunk-candidate pair is
-    # the required rc path and the default for dispatch and the train; the published-release pair
-    # still runs nightly but is advisory until a real release exists.
     assert '{"scenario":"normal","pair":"published-release"}' in matrix_scenario
     assert '{"scenario":"normal","pair":"trunk-candidate"}' in matrix_scenario
     assert "inputs.upgrade_pair || 'trunk-candidate'" in matrix_scenario
     assert _triggers(workflow)["workflow_call"]["inputs"]["upgrade_pair"]["default"] == "trunk-candidate"
     assert _triggers(workflow)["workflow_dispatch"]["inputs"]["upgrade_pair"]["default"] == "trunk-candidate"
-
-
-def test_upgrade_gate_treats_correctly_classified_rollback_failure_as_a_passing_negative():
-    """A deliberately injected unrecoverable rollback must PASS the gate when the system correctly
-    classifies it rollback-failed with candidate-bound evidence and operator recovery instructions --
-    the same negative-transcript proof rollback-certification's mixed-state-receipt already treats as
-    passing -- so scheduling it nightly does not permanently redden that lane. An unexpected mis-
-    classification (or this branch being hit by a scenario that was supposed to recover) still fails."""
-    kind_commands = "\n".join(
-        _step_text(step) for step in _workflow("gate-upgrade.yml")["jobs"]["kind-upgrade"]["steps"]
-    )
-    assert '[ "$FAILURE_SCENARIO" = rollback-failure ] && [ "$CLASS" = rollback-failed ]' in kind_commands
-    assert "STATUS=pass; WHY=\"deterministic rollback-failure correctly classified rollback-failed" in kind_commands
-
-
-def test_upgrade_gate_consumes_verified_candidate_and_fails_closed_on_receipt_verification():
-    steps = _workflow("gate-upgrade.yml")["jobs"]["kind-upgrade"]["steps"]
-    resolve = next(step for step in steps if step.get("name") == "Resolve exact signed locks, images, schema, and chart package")["run"]
-    assert "gh attestation verify _locks/candidate.json" in resolve
-    assert not any(step.get("name") == "Attest candidate platform lock" for step in steps)
-
-    capture = next(step for step in steps if step.get("name") == "Capture evidence")["run"]
-    assert "if ! python tools/upgrade_lock_binding.py" in capture
-    assert 'echo "status=fail" >> "$GITHUB_ENV"' in capture
-    assert 'echo "why=exact-lock receipt verification failed" >> "$GITHUB_ENV"' in capture
-
-
-def test_upgrade_gate_uses_each_locks_exact_chart_across_the_edge():
-    commands = "\n".join(
-        _step_text(step) for step in _workflow("gate-upgrade.yml")["jobs"]["kind-upgrade"]["steps"]
-    )
-    assert 'helm install honua "$PRIOR_CHART"' in commands
-    assert 'helm upgrade honua "$CANDIDATE_CHART"' in commands
-    assert "prior_chart_sha256" in commands
-    assert "candidate_chart_sha256" in commands
 
 
 def test_release_train_requires_signed_one_operation_rollback_certification():
