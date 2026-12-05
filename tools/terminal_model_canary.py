@@ -38,9 +38,11 @@ from jsonschema import Draft202012Validator
 
 if __package__:
     from . import no_redirect, terminal_transcript
+    from .postgres_job_proof import MANAGED_POSTGRES_CELLS, validated_job_proof
 else:
     import no_redirect
     import terminal_transcript
+    from postgres_job_proof import MANAGED_POSTGRES_CELLS, validated_job_proof
 
 CanaryError = terminal_transcript.CanaryError
 strict_json = terminal_transcript.strict_json
@@ -61,7 +63,6 @@ JOURNEY_MODE = "genuine-model"
 # full is the reviewed prompt, including requiredSequence. none withholds sequence and
 # acknowledgement-object hints. The receipt records which one ran.
 GUIDANCE_MODES = ("full", "none")
-MANAGED_POSTGRES_CELLS = ("aws-ecs/postgresql", "aws-serverless/postgresql")
 HISTORICAL_REDIS_CELLS = ("aws-ecs/redis-off", "aws-ecs/redis-on",
                           "aws-serverless/redis-off", "aws-serverless/redis-on")
 CELLS = ("local-docker", *MANAGED_POSTGRES_CELLS, *HISTORICAL_REDIS_CELLS)
@@ -269,10 +270,7 @@ def is_completed_postgres_receipt(receipt: dict[str, Any], cell: str, journey: d
     if (cell not in MANAGED_POSTGRES_CELLS or not isinstance(target, dict) or target.get("id") != cell
             or receipt.get("status") != "pass" or receipt.get("profile") != "full-workflow"
             or receipt.get("executionOutcome") != "completed" or receipt.get("functionalGpExecuted") is not True
-            or not isinstance(proof, dict) or proof.get("store") != "postgresql"
-            or proof.get("terminalState") != "succeeded" or not isinstance(proof.get("outputSha256"), str)
-            or not LOCK_DIGEST.fullmatch(proof["outputSha256"])
-            or not isinstance(proof.get("jobId"), str) or not proof["jobId"].strip()
+            or validated_job_proof(proof) is None
             or not isinstance(stages, list)):
         return False
     evidence_keys = journey.get("stageEvidenceKeys", {})
@@ -2451,6 +2449,11 @@ def execute_live(
         if not verified:
             # Verification itself answered, so the final state the model produced is what failed.
             raise ModelFailure("one or more required final assertions failed")
+        if receipt["cell"] in MANAGED_POSTGRES_CELLS:
+            job_proof = validated_job_proof(verification.get("jobProof"))
+            if job_proof is None:
+                raise CanaryError("final verification omitted the completed PostgreSQL job proof")
+            receipt["jobProof"] = job_proof
         if ruled_stage:
             # Reported, never hidden: stage 8 and tenantIsolation keep their raw blocked verdicts.
             receipt["declaredNotApplicable"] = _ga_single_tenant().declaration(receipt["cell"])

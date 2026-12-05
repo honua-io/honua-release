@@ -771,6 +771,31 @@ def _postgres_workflow():
                          'outputSha256': 'sha256:' + '7' * 64}}
 
 
+def test_collected_model_postgres_job_qualifies_for_exact_nightly_lock(inputs, tmp_path):
+    import model_journey_report
+
+    report, paths = inputs
+    lock = tmp_path / 'qualification-lock.json'
+    nightly.declare_evidence(report, lock, [])
+    binding = 'sha256:' + _sha256(lock)
+    cell = 'aws-ecs/postgresql'
+    raw = {**_postgres_workflow(), 'mode': 'genuine-model', 'status': 'pass', 'cell': cell,
+           'attempt': 1, 'lockDigest': binding, 'completedAt': report['generatedAt'].replace('+00:00', 'Z')}
+    path = tmp_path / 'model-receipt.json'
+    def collect():
+        path.write_text(json.dumps(raw))
+        return model_journey_report.build([path], cell=cell, lock_digest=binding, candidate_digest=_sha256(paths[0]),
+                                          run_id=str(RUN), run_attempt="1")
+    collected = collect()
+    assert collected['cells'][0]['attempts'][0]['jobProof'] == raw['jobProof'], collected
+    declared = nightly.declare_evidence(report, lock, [collected])
+    assert declared['evidenceReceipts']['nightly-model-journey']['status'] == 'pass'
+    for bad in (None, {**_postgres_workflow()['jobProof'], 'outputSha256': 'invalid'},
+                {**_postgres_workflow()['jobProof'], 'store': 'unknown'}):
+        raw['jobProof'] = bad
+        assert collect()['status'] == 'fail'
+
+
 @pytest.mark.parametrize('cloud_status', ['pass', 'blocked'])
 def test_cloud_parity_alone_cannot_declare_ecs_certification(inputs, tmp_path, cloud_status):
     report, _ = inputs

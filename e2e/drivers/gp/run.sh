@@ -37,10 +37,10 @@ print(base64.b64encode(b).decode())
 PY
 )"
 
-# Redis-off topology (E2E_REDIS=off): the durable job substrate is not composed, so the server must
+# Archived Redis-off topology (E2E_REDIS=off): the durable job substrate is not composed, so the server must
 # refuse the async submission up front with the typed capability-unavailable receipt
 # (honua-release#202) rather than queue a job that never runs. Anything else is a failure.
-if [ "${E2E_REDIS:-on}" = "off" ]; then
+if [ "${E2E_REPORT_TOPOLOGY:-redis-${E2E_REDIS:-on}}" = "redis-off" ]; then
   api_json POST "/ogc/processes/processes/geometry.area/execution" \
     "$(jq -nc --arg w "$WKB" '{inputs:{wkb:$w,srid:3857}}')" -H "Prefer: respond-async"
   evidence="$(jq -nc --arg c "$HTTP_CODE" --arg t "$(jget '.type')" --arg d "$(jget '.missingDependency')" \

@@ -135,6 +135,7 @@ class StageResult:
     resource_uri: str | None = None
     job_status: str | None = None
     job_created_at: str | None = None
+    job_proof: dict | None = None
     # Optional legacy receipt identities. No candidate emits them (see journey.v1.json
     # notes); they stay null unless a candidate actually returns one.
     policy_decision_id: str | None = None

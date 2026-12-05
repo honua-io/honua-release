@@ -3241,7 +3241,7 @@ def test_seed_failure_that_is_not_http_keeps_only_the_error_type():
         assert cloud_driver.seed_cell("http://127.0.0.1:9", target=Cell(), out=out) == "RuntimeError"
 
 
-def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=False, crash=False, ready=True):
+def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=False, crash=False, ready=True, topology="postgresql"):
     """Exercise the real shell report assembler with controlled subprocess verdicts."""
     def seed(endpoint, key, target, out):
         assert endpoint == 'https://cell.example.invalid' and key == target.admin_api_key
@@ -3258,7 +3258,8 @@ def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=F
         assert not any(k.startswith('AWS_') or k in ('GH_TOKEN', 'GITHUB_TOKEN') for k in env)
         assert env['E2E_BASE'] == 'https://cell.example.invalid'
         assert env['E2E_API_KEY'] == 'test-app-key'
-        assert env['E2E_REDIS'] == 'on'
+        assert env['E2E_REPORT_TOPOLOGY'] == topology
+        assert env.get('E2E_REDIS') == (None if topology == 'postgresql' else topology.removeprefix('redis-'))
         driver = Path(command[1]).parent.name
         invoked.append(driver)
         rows = next(expected for name, (d, expected) in cloud_driver.DRIVERS.items() if d == driver)
@@ -3275,16 +3276,18 @@ def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=F
     target = _ServingStub()
     target.admin_api_key = 'test-app-key'
     results = cloud_driver.run_extended('https://cell.example.invalid', target=target,
-                                        out=directory, ready=ready, require_real=True)
+                                        out=directory, ready=ready, require_real=True, topology=topology)
     assert invoked == ['mcp', 'studio', 'gp', 'demos']
     report = json.loads((Path(directory) / 'gate-report.json').read_text())
     assert 'test-app-key' not in json.dumps(report)
     return results, report
 
 
-def test_cloud_driver_rows_and_strict_local_report_are_preserved(monkeypatch):
+@pytest.mark.parametrize('topology', ['postgresql', 'redis-on', 'redis-off'])
+def test_cloud_driver_rows_and_strict_local_report_are_preserved(monkeypatch, topology):
     with tempfile.TemporaryDirectory() as directory:
-        results, report = _driver_contract_fixture(monkeypatch, directory)
+        results, report = _driver_contract_fixture(monkeypatch, directory, topology=topology)
+        assert report['topology'] == topology
         assert all(result.status == 'pass' for result in results)
         assert report['status'] == 'pass' and report['require_real'] is True
         assert len(report['scenarios']) == 10
@@ -3522,7 +3525,7 @@ def test_demos_call_log_attributes_gateway_answers_and_cors_blocked_calls():
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
-def _demos_topology_plumbing(declared, topology):
+def _demos_topology_plumbing(declared, topology, report_topology=""):
     """Run run.sh's own topology block against a stub candidate; return what drive.mjs would receive."""
     script = (E2E_DIR / "drivers/demos/run.sh").read_text(encoding="utf-8")
     block = script.split("# ── topology (Redis-on vs Redis-off)", 1)[1].split("\n", 1)[1].split("# ── drive", 1)[0]
@@ -3531,7 +3534,8 @@ def _demos_topology_plumbing(declared, topology):
     try:
         with tempfile.TemporaryDirectory() as out:
             env = {**os.environ, "E2E_BASE": f"http://127.0.0.1:{server.server_address[1]}",
-                   "E2E_API_KEY": "k", "E2E_OUT": out, "E2E_REDIS": declared}
+                   "E2E_API_KEY": "k", "E2E_OUT": out, "E2E_REDIS": declared,
+                   "E2E_REPORT_TOPOLOGY": report_topology}
             program = (f'source "{(E2E_DIR / "harness/lib/common.sh").as_posix()}"\n{block}\n'
                        'printf "%s\n%s\n" "$E2E_TOPOLOGY_JSON" "$E2E_JOBS_RUNNER_JSON"')
             completed = subprocess.run(["bash", "-c", program], env=env, capture_output=True, text=True,
@@ -3540,6 +3544,13 @@ def _demos_topology_plumbing(declared, topology):
         server.shutdown()
     topo, jobs = completed.stdout.strip().splitlines()[-2:]
     return json.loads(topo), json.loads(jobs)
+
+
+@pytest.mark.parametrize(("signal", "observed"), [("redis-on", "available"), ("redis-off", "unavailable")])
+def test_demos_driver_records_durable_availability_for_postgres(signal, observed):
+    topo, _ = _demos_topology_plumbing("", signal, "postgresql")
+    assert topo["declared"] == "postgresql" and topo["topology"] == observed
+    assert bool(topo["mismatch"]) == (observed == "unavailable")
 
 
 def test_demos_driver_resolves_redis_off_from_the_capability_manifest():

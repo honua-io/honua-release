@@ -23,13 +23,17 @@ from pathlib import Path
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 
+if __package__:
+    from .postgres_job_proof import MANAGED_POSTGRES_CELLS, validated_job_proof
+else:
+    from postgres_job_proof import MANAGED_POSTGRES_CELLS, validated_job_proof
+
 ROOT = Path(__file__).resolve().parents[1]
 # Founder re-tier 2026-10-25: AWS ECS is the only GA cloud target and keeps its full required
 # bill. Lambda (aws-serverless) joins EKS/Helm (owner amendment 2026-10-16) as informational Preview.
-GA_CELLS = ("aws-ecs/redis-off",)
+GA_CELLS = ("aws-ecs/postgresql",)
 # aws-mixed is out for 2026.1 rc.3 (no examples/aws-mixed root); restore it when honua-iac#209 lands.
-PREVIEW_CELLS: tuple[str, ...] = tuple(f"{target}/redis-{redis}" for target in ("aws-serverless", "aws-eks")
-                                       for redis in ("off",))
+PREVIEW_CELLS = ("aws-serverless/postgresql", "aws-eks/postgresql")
 DRIVERS = ("deterministic", "genuine-model")
 MAX_AGE_SECONDS = 86400
 
@@ -162,6 +166,16 @@ def validate_cell(report, directory, cell, manifest, digest, run_id, run_attempt
                 if timestamp(evidence["observedAt"]) > timestamp(receipt["generatedAt"]):
                     raise ValueError("stage observation postdates receipt")
         profile_metadata = _ga_single_tenant().declaration(cell) if single_tenant else {}
+        if cell in MANAGED_POSTGRES_CELLS:
+            profile_metadata = {"profile": "full-workflow"}
+            if passed:
+                job = validated_job_proof(receipt.get("jobProof"))
+                stage = next(s for s in receipt["stages"] if s["number"] == 5)
+                if (not job or stage.get("jobId") != job["jobId"] or stage.get("status") != "pass"
+                        or "topologyRefusal" in stage or receipt.get("profile") != "full-workflow"
+                        or receipt.get("executionOutcome") != "completed" or receipt.get("functionalGpExecuted") is not True):
+                    raise ValueError("missing or mismatched completed PostgreSQL job proof")
+                profile_metadata.update(executionOutcome="completed", functionalGpExecuted=True, jobProof=job)
         if cell.endswith("/redis-off"):
             if str(ROOT / "e2e") not in sys.path:
                 sys.path.insert(0, str(ROOT / "e2e"))

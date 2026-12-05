@@ -406,7 +406,14 @@ def build_receipt(
     from executor import declared_redis_topology
 
     redis_topology = declared_redis_topology(target)
+    job_fields = {}
+    if mode == "live" and status == "pass" and kind in ("aws-ecs", "aws-serverless") and target.get("id") == f"{kind}/postgresql":
+        stage = next((r for r in stage_results or () if r.number == 5), None)
+        if stage and stage.status == "pass" and not stage.topology_refusal and stage.job_proof and stage.job_proof["jobId"] == stage.job_id:
+            job_fields = {"profile": "full-workflow", "executionOutcome": "completed",
+                          "functionalGpExecuted": True, "jobProof": stage.job_proof}
     return {
+        **job_fields,
         "schemaVersion": 1,
         "receiptSchema": journey["receiptSchema"],
         "evidenceKey": journey["evidenceKey"],

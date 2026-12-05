@@ -653,6 +653,7 @@ def op_verify(request: dict[str, Any]) -> dict[str, Any]:
     state, target, _manifest, observation, workspace = _rehydrate(request)
     assertions = dict.fromkeys(ASSERTION_NAMES, "blocked")
     proofs, canonical = {}, {}
+    job_proof = None
     if state.get("execution") and state.get("stackUp"):
         engine = _executor(state, target, observation)
         final = engine.verify_final()
@@ -675,6 +676,7 @@ def op_verify(request: dict[str, Any]) -> dict[str, Any]:
             lambda n: workspace.missing_for_stage(n) if workspace.status == "pass" else [stagelib.INSTALLED_CLIENTS])
         current = originals[:2] + [stagelib.merge_execution(original, engine.result(original.number))
                                   for original in originals[2:]]
+        job_proof = next((r.job_proof for r in current if r.number == 5 and r.status == "pass"), None)
         # ga-cells-single-tenant-2026-10-27: on an admitted cell, stage 8 blocked on the declared
         # 8.tenant-isolation check alone (every other stage-8 check passed) is current evidence;
         # that check's own blocked verdict stays in the tenantIsolation assertion below.
@@ -701,6 +703,7 @@ def op_verify(request: dict[str, Any]) -> dict[str, Any]:
     outcome = ("fail" if "fail" in assertions.values() else
                "pass" if all(value == "pass" for value in assertions.values()) else "blocked")
     return {"status": outcome, "assertions": assertions,
+            **({"jobProof": job_proof} if job_proof else {}),
             "finalUrlProof": proofs.get("final-map"), "pixelProof": proofs.get("pixel"),
             "canonicalIds": {key: canonical.get(key) for key in executor.ID_FIELDS},
             "blockedBy": [stagelib.JOURNEY_DRIVER] if outcome == "blocked" else []}

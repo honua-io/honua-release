@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from arc_coverage import journey_cell_credit
+from postgres_job_proof import validated_job_proof
 
 
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -113,9 +114,7 @@ def _completed_postgres_workflow(proof: dict[str, Any]) -> bool:
     return (proof.get("profile") == "full-workflow"
             and proof.get("executionOutcome") == "completed"
             and proof.get("functionalGpExecuted") is True
-            and isinstance(job, dict) and job.get("store") == "postgresql"
-            and isinstance(job.get("jobId"), str) and bool(job["jobId"].strip())
-            and job.get("terminalState") == "succeeded" and _is_digest(job.get("outputSha256")))
+            and validated_job_proof(job) is not None)
 
 
 def _attempt_matches_profile(attempt: dict[str, Any], cell: str, mode: str) -> bool:

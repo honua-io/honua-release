@@ -45,7 +45,10 @@ STAGES = [
 
 
 def receipt(cell):
-    return {"schemaVersion": 1, "receiptSchema": "terminal-journey-receipt-v1",
+    workflow = {"profile": "full-workflow", "executionOutcome": "completed", "functionalGpExecuted": True,
+                "jobProof": {"store": "postgresql", "jobId": "job", "terminalState": "succeeded",
+                             "outputSha256": "sha256:" + "1" * 64}} if cell.endswith("/postgresql") else {}
+    return {**workflow, "schemaVersion": 1, "receiptSchema": "terminal-journey-receipt-v1",
             "evidenceKey": "release.e2e.terminal-zero-to-map", "generatedAt": STAMP,
             "mode": "live", "target": {"id": cell, "kind": cell.split("/")[0],
                 "configPath": "target.json", "configSha256": "d" * 64},
@@ -157,7 +160,7 @@ def test_ecs_exact_candidate_cell_pass_and_record_driver(intake):
     result = intake.evaluate()
     assert result["status"] == "pass"
     ga = [r for r in result["cells"] if r["counted"]]
-    assert [r["cell"] for r in ga] == ["aws-ecs/redis-off"]
+    assert [r["cell"] for r in ga] == ["aws-ecs/postgresql"]
     assert ga[0]["drivers"] == ["deterministic"]
     assert ga[0]["attempts"][0]["completedAt"] == STAMP
     assert result["gates"][0]["decided"] == "pass"
@@ -205,7 +208,7 @@ def test_stale_or_future_receipt_is_red(intake, stamp):
 
 
 @pytest.mark.parametrize("field,value", [("candidateDigest", "f" * 64), ("runId", "999"),
-                                           ("runAttempt", "1"), ("cell", "aws-eks/redis-off")])
+                                           ("runAttempt", "1"), ("cell", "aws-eks/postgresql")])
 def test_wrong_attempt_binding_is_red(intake, field, value):
     cell = checker.GA_CELLS[0]
     report = intake.write(cell)
@@ -227,7 +230,7 @@ def test_wrong_receipt_candidate_or_cell_is_red(intake, field):
         data[field]["honua-sdk-js"]["version"] = "old"
     else:
         # A Lambda Preview receipt cannot stand in for an ECS GA cell.
-        data[field]["id"] = "aws-serverless/redis-off"
+        data[field]["id"] = "aws-serverless/postgresql"
     intake.write(cell, [data])
     assert_red(intake, "wrong candidate or receipt cell")
 
@@ -376,8 +379,8 @@ def test_preview_never_blocks_or_counts(preview_intake, status):
 
 def test_lambda_and_eks_preview_are_explicit_and_cannot_change_ga_denominator():
     # Founder re-tier 2026-10-25: AWS ECS is the only GA cloud target; Lambda joins EKS as Preview.
-    assert checker.PREVIEW_CELLS == ("aws-serverless/redis-off", "aws-eks/redis-off")
-    assert checker.GA_CELLS == ("aws-ecs/redis-off",)
+    assert checker.PREVIEW_CELLS == ("aws-serverless/postgresql", "aws-eks/postgresql")
+    assert checker.GA_CELLS == ("aws-ecs/postgresql",)
     assert not any("aws-mixed" in cell for cell in (*checker.GA_CELLS, *checker.PREVIEW_CELLS))
 
 
@@ -482,25 +485,41 @@ def test_the_verdict_names_the_number_of_cells_it_certified(intake):
 def test_promotion_requires_postgresql_ecs_and_excludes_historical_receipts():
     import check_promotion_readiness as promotion
     assert promotion.GA_CELLS == frozenset({"aws-ecs/postgresql"})
-    assert not promotion.GA_CELLS & set(checker.GA_CELLS)
+    assert promotion.GA_CELLS == set(checker.GA_CELLS)
     assert not promotion.GA_CELLS & set(checker.PREVIEW_CELLS)
 
 
 def test_failing_lambda_preview_cells_do_not_block_the_ecs_gate(preview_intake):
     intake = preview_intake
-    for cell in ("aws-serverless/redis-off",):
+    for cell in ("aws-serverless/postgresql",):
         report = intake.write(cell)
         report["status"] = "fail"
         intake.save(cell, report)
     result = intake.evaluate()
     assert result["status"] == "pass"
     rows = {r["cell"]: r for r in result["cells"]}
-    assert rows["aws-serverless/redis-off"]["evidenceTier"] == "Preview"
-    assert rows["aws-serverless/redis-off"]["counted"] is False
+    assert rows["aws-serverless/postgresql"]["evidenceTier"] == "Preview"
+    assert rows["aws-serverless/postgresql"]["counted"] is False
+
+
+@pytest.fixture
+def archived_intake(tmp_path, monkeypatch):
+    monkeypatch.setattr(checker, "GA_CELLS", ("aws-ecs/redis-off",))
+    return Intake(tmp_path)
+
+
+def test_postgresql_job_proof_is_preserved_and_bound_to_stage_five(intake):
+    cell = checker.GA_CELLS[0]
+    raw = receipt(cell)
+    assert intake.evaluate()["cells"][0]["attempts"][0]["jobProof"] == raw["jobProof"]
+    raw["stages"][4]["jobId"] = "other"
+    intake.write(cell, [raw])
+    assert_red(intake, "mismatched completed PostgreSQL job proof")
 
 
 @pytest.mark.parametrize("first_status", ["blocked", "pass"])
-def test_historical_profile_retry_survives_collection_but_cannot_qualify(intake, tmp_path, first_status):
+def test_historical_profile_retry_survives_collection_but_cannot_qualify(archived_intake, tmp_path, first_status):
+    intake = archived_intake
     import mint_nightly_lock as mint
     import check_promotion_readiness as readiness
     cell = 'aws-ecs/redis-off'
@@ -534,7 +553,8 @@ def test_historical_profile_retry_survives_collection_but_cannot_qualify(intake,
         declared['lockDigest'], timestamp(STAMP), NOW)
 
 
-def test_legacy_off_receipt_without_explicit_profile_cannot_qualify(intake):
+def test_legacy_off_receipt_without_explicit_profile_cannot_qualify(archived_intake):
+    intake = archived_intake
     cell = 'aws-ecs/redis-off'
     report = intake.write(cell)
     report['journeyAttempts'][0].pop('servingRefusal')
@@ -546,7 +566,8 @@ def timestamp(value):
     return datetime.fromisoformat(value.replace('Z', '+00:00'))
 
 
-def test_removing_link_cannot_hide_a_produced_successful_profile(intake):
+def test_removing_link_cannot_hide_a_produced_successful_profile(archived_intake):
+    intake = archived_intake
     cell = 'aws-ecs/redis-off'
     first = receipt(cell); first['status'] = 'blocked'
     for stage in first['stages'][2:]:
@@ -565,7 +586,8 @@ def test_removing_link_cannot_hide_a_produced_successful_profile(intake):
     assert_red(intake, 'sidecar omitted from attempt history')
 
 
-def test_unreferenced_profile_artifact_cannot_be_omitted_from_history(intake):
+def test_unreferenced_profile_artifact_cannot_be_omitted_from_history(archived_intake):
+    intake = archived_intake
     cell = 'aws-ecs/redis-off'; report = intake.write(cell)
     path = (intake.directory(cell) / report['journeyAttempts'][0]['receipt']).parent
     (path / 'serving-refusal-unrecorded.json').write_text('{"status":"pass"}')
@@ -644,7 +666,8 @@ def test_red_anything_beyond_the_declared_check_still_fails(tmp_path, defect, mo
     assert intake.evaluate()["status"] == "fail"
 
 
-def test_red_without_the_ruling_the_declared_check_fails(intake, monkeypatch, tmp_path):
+def test_red_without_the_ruling_the_declared_check_fails(archived_intake, monkeypatch, tmp_path):
+    intake = archived_intake
     sys.path.insert(0, str(checker.ROOT / "e2e"))
     import ga_single_tenant
     empty = tmp_path / "overrides.json"

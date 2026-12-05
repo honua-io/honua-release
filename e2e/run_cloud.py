@@ -390,7 +390,7 @@ def journey_phase(state: dict, *, admin_key: str, max_attempts: int = 2,
         extended = run_drivers(endpoint, admin_key=admin_key,
             out=cloud_journey.cell_dir(cell) / "extended", ready=state.get("ready", False),
             require_real=state.get("requireReal", False),
-            redis_enabled=state.get("redis") == "redis-on", seed_error=state.get("seedError"))
+            topology=state["redis"], seed_error=state.get("seedError"))
         if s10 is not None:
             extended = [*extended, s10]
         if state.get("installedClients", {}).get("enabled"):

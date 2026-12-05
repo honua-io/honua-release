@@ -33,6 +33,11 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+if __package__:
+    from .postgres_job_proof import MANAGED_POSTGRES_CELLS, validated_job_proof
+else:
+    from postgres_job_proof import MANAGED_POSTGRES_CELLS, validated_job_proof
+
 LOCK_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 CELLS = ("local-docker", "aws-ecs/postgresql", "aws-serverless/postgresql", "aws-ecs/redis-off", "aws-ecs/redis-on",
          "aws-serverless/redis-off", "aws-serverless/redis-on")
@@ -80,7 +85,12 @@ def _attempt(path: Path, number: int, cell: str, lock_digest: str | None) -> dic
     expected = ("redis-off-serving-refusal", "refused", False) if cell.endswith("/redis-off") else ("full-workflow", "completed", True)
     if profile != expected[0]:
         raise ValueError(f"attempt {number}: model profile does not match the declared topology")
+    job_proof = None
     if status == "pass":
+        if cell in MANAGED_POSTGRES_CELLS:
+            job_proof = validated_job_proof(receipt.get("jobProof"))
+            if job_proof is None:
+                raise ValueError(f"attempt {number}: completed PostgreSQL job proof is missing or invalid")
         if (profile, outcome, executed) != expected or type(executed) is not bool:
             raise ValueError(f"attempt {number}: model outcome does not qualify the declared profile")
         if attribution is not None:
@@ -93,6 +103,7 @@ def _attempt(path: Path, number: int, cell: str, lock_digest: str | None) -> dic
     datetime.fromisoformat(completed[:-1] + "+00:00")
     return {"number": number, "status": "pass" if status == "pass" else "fail", "driver": DRIVER,
             "failureAttribution": attribution, "profile": profile, "executionOutcome": outcome,
+            **({"jobProof": job_proof} if job_proof else {}),
             "functionalGpExecuted": executed, "completedAt": completed, "lockDigest": receipt["lockDigest"],
             "receipt": path.name, "receiptSha256": hashlib.sha256(data).hexdigest()}
 
