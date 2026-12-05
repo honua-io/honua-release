@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .base import Availability, DeployTarget, ProvisionError
-from .managed_custody import CUSTODY_VAR, AwsManagedCustody, aws_transcript_signing_key
+from .managed_custody import CUSTODY_VAR, AwsManagedCustody, HistoricalCertificateInputs, aws_transcript_signing_key
 
 AWS_TEMPORARY_CREDENTIALS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 
@@ -339,27 +339,6 @@ class TerraformTarget(DeployTarget):
         redis_tag = "r" if redis_enabled else "n"
         return f"honua{redis_tag}{self.name.replace('-', '')[:5]}{self.run_id[:6]}".lower()[:18]
 
-    def _historical_redis_environment(self) -> dict[str, str]:
-        return {variable: env_name for env_name, variable in self.spec.redis_env_vars
-                if self._root_declares(variable)}
-
-    def _require_historical_redis_inputs(self, variables: dict[str, str]) -> None:
-        unset = [env_name for variable, env_name in variables.items()
-                 if variable in self.spec.redis_required_vars and not os.environ.get(env_name, "").strip()]
-        if unset:
-            raise ProvisionError(
-                f"{self.name}: the pinned root requires {', '.join(unset)} on a Redis-on cell (an "
-                "operator-owned Secrets Manager secret holding the operation key-ring certificate; "
-                "owner step in e2e/README.md)")
-
-    def _historical_custody_vars(self, variables: dict[str, str]) -> list[str]:
-        values = [f"-var={variable}={os.environ[env_name].strip()}" for variable, env_name in variables.items()
-                  if os.environ.get(env_name, "").strip()]
-        if self.name == "aws-ecs" and self._root_declares("honua_connection_encryption_master_key"):
-            path = self._resolve_var_file("e2e/terraform/aws-ecs-historical-fresh-deployment.tfvars.json")
-            values.append(f"-var-file={path}")
-        return values
-
     def _vars(self, redis_enabled: bool, *, destroy: bool = False) -> list[str]:
         managed = self.validate_topology(redis_enabled)
         # The historical Redis mode MUST be part of the prefix. The cert harness runs the redis-on and redis-off
@@ -399,10 +378,15 @@ class TerraformTarget(DeployTarget):
             values.append(AwsManagedCustody.from_environment().terraform_arg())
         else:
             values.append(f"-var={self.spec.redis_var}={str(redis_enabled).lower()}")
-            variables = self._historical_redis_environment() if redis_enabled else {}
-            if not destroy:
-                self._require_historical_redis_inputs(variables)
-            values.extend(self._historical_custody_vars(variables))
+            if redis_enabled:
+                certificate = HistoricalCertificateInputs(tuple(
+                    (env, var) for env, var in self.spec.redis_env_vars if self._root_declares(var)))
+                if not destroy:
+                    certificate.require_for_provision(self.name, self.spec.redis_required_vars)
+                values.extend(certificate.terraform_args())
+            if self.name == "aws-ecs" and self._root_declares("honua_connection_encryption_master_key"):
+                path = self._resolve_var_file("e2e/terraform/aws-ecs-historical-fresh-deployment.tfvars.json")
+                values.append(f"-var-file={path}")
         if self.spec.opt_in_env and os.environ.get(self.spec.opt_in_env, "").strip().lower() == "true":
             undeclared = [v.split("=", 1)[0] for v in self.spec.opt_in_vars
                           if not self._root_declares(v.split("=", 1)[0])]

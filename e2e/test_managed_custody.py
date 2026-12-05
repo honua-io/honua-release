@@ -156,6 +156,7 @@ def test_managed_bedrock_rejects_incomplete_or_mutable_signer(
 
 @pytest.fixture
 def managed_canary_handoff(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(run_cloud.E2E_DIR.parent / "tools")
     monkeypatch.setattr(run_cloud.cloud_journey, "EVIDENCE", tmp_path)
     monkeypatch.setattr(run_cloud.cloud_journey, "reset_prior_attempt", _unexpected_provisioning)
     return {"cell": "aws-ecs/postgresql", "transcriptSigner": run_cloud.MANAGED_TRANSCRIPT_CANARY,
@@ -232,6 +233,14 @@ def test_managed_terraform_target_refuses_missing_alias_or_reused_key(invalid, m
     monkeypatch.setenv(CONNECTION_ENV, managed_custody.key_ring if invalid == "reused" else invalid)
     with pytest.raises(ProvisionError, match=CONNECTION_ENV):
         serverless(run_id="r1")._vars(False)
+
+
+def test_managed_custody_rejects_regional_replicas_of_the_same_key(monkeypatch):
+    key_id = "mrk-" + "1" * 32
+    monkeypatch.setenv(KEY_RING_ENV, f"arn:aws:kms:us-east-1:111111111111:key/{key_id}")
+    monkeypatch.setenv(CONNECTION_ENV, f"arn:aws:kms:us-west-2:111111111111:key/{key_id}")
+    with pytest.raises(ProvisionError, match="distinct KMS keys"):
+        AwsManagedCustody.from_environment()
 
 
 @pytest.fixture

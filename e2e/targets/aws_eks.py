@@ -61,7 +61,7 @@ import yaml
 from . import terraform_target as _tt
 from .base import Availability, DeployTarget, ProvisionError
 from .managed_custody import (CHART_CUSTODY_OUTPUT, CHART_CUSTODY_SETTING, CHART_ENV_OUTPUT,
-                              CUSTODY_VAR, AwsManagedCustody, validate_eks_chart_custody)
+                              CUSTODY_VAR, AwsManagedCustody, HistoricalCertificateInputs, validate_eks_chart_custody)
 
 EKS_ROOT = "infrastructure/terraform/examples/aws-eks"
 
@@ -468,25 +468,6 @@ class AwsEksTarget(DeployTarget):
                 sections.append((title, self._redact(body)))
         return sections
 
-    def _custody_tf_vars(self, redis_enabled: bool, *, managed: bool, destroy: bool) -> list[str]:
-        if managed:
-            return [AwsManagedCustody.from_environment().terraform_arg()]
-        if not redis_enabled:
-            return []
-        # Historical Redis-on pins require the operation key-ring certificate.
-        declared = [(env_name, variable) for env_name, variable in _tt._OPERATION_KEY_RING_ENV_VARS
-                    if self._root_declares(variable)]
-        unset = [env_name for env_name, variable in declared
-                 if variable in _tt._OPERATION_KEY_RING_REQUIRED_VARS
-                 and not os.environ.get(env_name, "").strip()]
-        if unset and not destroy:
-            raise ProvisionError(
-                f"{self.name}: the pinned root requires {', '.join(unset)} on a Redis-on cell (an "
-                "operator-owned Secrets Manager secret holding the operation key-ring certificate; "
-                "owner step in e2e/README.md)")
-        return [f"-var={variable}={os.environ[env_name].strip()}" for env_name, variable in declared
-                if os.environ.get(env_name, "").strip()]
-
     def _tf_vars(self, redis_enabled: bool, *, destroy: bool = False) -> list[str]:
         managed = self.validate_topology(redis_enabled)
         prefix = self._prefix or self._name_prefix(redis_enabled)
@@ -547,7 +528,14 @@ class AwsEksTarget(DeployTarget):
         values.extend(f"-var={variable}={os.environ[env_name].strip()}"
                       for env_name, variable in _tt._AUDIT_CHAIN_KEY_ENV_VARS
                       if os.environ.get(env_name, "").strip() and self._root_declares(variable))
-        values.extend(self._custody_tf_vars(redis_enabled, managed=managed, destroy=destroy))
+        if managed:
+            values.append(AwsManagedCustody.from_environment().terraform_arg())
+        elif redis_enabled:
+            certificate = HistoricalCertificateInputs(tuple(
+                (env, var) for env, var in _tt._OPERATION_KEY_RING_ENV_VARS if self._root_declares(var)))
+            if not destroy:
+                certificate.require_for_provision(self.name, _tt._OPERATION_KEY_RING_REQUIRED_VARS)
+            values.extend(certificate.terraform_args())
         if self._root_declares("cors_allowed_origins"):
             values.append("-var=cors_allowed_origins=" + json.dumps([_tt.DEMO_SITE_ORIGIN], separators=(",", ":")))
         bucket = self._multi_node_bucket(redis_enabled)

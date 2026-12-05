@@ -24,6 +24,23 @@ _KEY_ARN = re.compile(
 
 
 @dataclass(frozen=True)
+class HistoricalCertificateInputs:
+    declared: tuple[tuple[str, str], ...]
+
+    def require_for_provision(self, target: str, required: tuple[str, ...]) -> None:
+        missing = [env for env, var in self.declared if var in required and not os.environ.get(env, "").strip()]
+        if missing:
+            raise ProvisionError(
+                f"{target}: the pinned root requires {', '.join(missing)} on a Redis-on cell (an "
+                "operator-owned Secrets Manager secret holding the operation key-ring certificate; "
+                "owner step in e2e/README.md)")
+
+    def terraform_args(self) -> list[str]:
+        return [f"-var={var}={os.environ[env].strip()}" for env, var in self.declared
+                if os.environ.get(env, "").strip()]
+
+
+@dataclass(frozen=True)
 class AwsManagedCustody:
     key_ring: str
     connection: str
@@ -33,7 +50,7 @@ class AwsManagedCustody:
         key_ring, connection = (os.environ.get(key, "").strip() for key in (KEY_RING_ENV, CONNECTION_ENV))
         if not _KEY_ARN.fullmatch(key_ring) or not _KEY_ARN.fullmatch(connection):
             raise ProvisionError(f"{KEY_RING_ENV} and {CONNECTION_ENV} must both be exact KMS key ARNs")
-        if key_ring.lower() == connection.lower():
+        if key_ring.rpartition("/")[2].lower() == connection.rpartition("/")[2].lower():
             raise ProvisionError(f"{KEY_RING_ENV} and {CONNECTION_ENV} must identify distinct KMS keys")
         return cls(key_ring, connection)
 
