@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .manifest import Manifest
+from historical_candidate import env_file as historical_candidate_env
 
 COMPOSE_DIR = Path(__file__).resolve().parents[1] / "local-docker"
 COMPOSE_FILE = COMPOSE_DIR / "docker-compose.yml"
@@ -39,6 +40,7 @@ class Ctx:
 
 def _compose(*args: str, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
     env = dict(os.environ)
+    env["E2E_HISTORICAL_CANDIDATE_ENV_FILE"] = historical_candidate_env(env.get("HONUA_SERVER_IMAGE", ""))
     cmd = ["docker", "compose", "-f", str(COMPOSE_FILE), *args]
     return subprocess.run(
         cmd, env=env, check=check, text=True,

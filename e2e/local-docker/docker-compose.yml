@@ -36,6 +36,9 @@ services:
     # bare `docker compose config` still validates; a real run substitutes the pinned, digest-addressed
     # image. NEVER hardcode a floating tag here — the manifest is the source of truth.
     image: ${HONUA_SERVER_IMAGE:-ghcr.io/honua-io/honua-server:TBD}
+    env_file:
+      - path: ${E2E_HISTORICAL_CANDIDATE_ENV_FILE:-./no-historical-candidate.env}
+        required: false
     # No entrypoint override: from honua-server 532565bc the image ships no shell (chiseled AOT and
     # JIT), so it starts through its own entrypoint. The db healthcheck carries the cold-start gate.
     depends_on:

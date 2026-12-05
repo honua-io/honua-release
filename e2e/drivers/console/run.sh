@@ -32,7 +32,7 @@ fi
 if [ -z "$CONSOLE_DIR" ] || [ ! -d "$CONSOLE_DIR" ]; then
   emit_scenario "S4-console-studio" blocked "E2E_CONSOLE_DIR not set / not a honua-console checkout"; exit 0
 fi
-for tool in dotnet npx docker openssl jq curl; do
+for tool in dotnet npx docker openssl jq curl python3; do
   if ! command -v "$tool" >/dev/null; then
     emit_scenario "S4-console-studio" blocked "toolchain unavailable: $tool"; exit 0
   fi
@@ -40,6 +40,8 @@ done
 if [ -z "${HONUA_SERVER_IMAGE:-}" ]; then
   emit_scenario "S4-console-studio" blocked "HONUA_SERVER_IMAGE unset: run through e2e/harness/run_all.sh, which resolves the pin"; exit 0
 fi
+export E2E_HISTORICAL_CANDIDATE_ENV_FILE
+E2E_HISTORICAL_CANDIDATE_ENV_FILE="$(python3 "$HARNESS/../historical_candidate.py" "$HONUA_SERVER_IMAGE")"
 
 # The console's Playwright deps live in e2e/playwright (its own package.json pins @playwright/test),
 # NOT in the console repo root — the root package.json declares no dependencies at all, it only

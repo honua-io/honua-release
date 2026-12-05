@@ -44,6 +44,10 @@ from typing import Any, Callable
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+
+sys.path.insert(0, str(ROOT / "e2e"))
+from historical_candidate import env_file as historical_candidate_env  # noqa: E402
+
 BASE_COMPOSE = ROOT / "e2e" / "harness" / "compose.candidate.yml"
 OVERLAY = HERE / "compose.portal-sharing.yml"
 SCHEMA = "honua.portal-group-sharing-observations/v1"
@@ -501,6 +505,7 @@ def main(argv: list[str] | None = None) -> int:
     pin = server_pin(args.manifest.read_text())
     signing_key, admin_key = secrets.token_hex(32), secrets.token_urlsafe(24)
     env = {**os.environ, "HONUA_SERVER_IMAGE": pin["image"], "PORTAL_SHARING_SIGNING_KEY": signing_key,
+           "E2E_HISTORICAL_CANDIDATE_ENV_FILE": historical_candidate_env(pin["image"]),
            "E2E_API_KEY": admin_key, "E2E_SERVER_PORT": str(args.port),
            "PORTAL_SHARING_REPLICA_PORT": str(args.replica_port)}
     stack = Stack(args.project, env)

@@ -51,6 +51,9 @@ services:
 
   server:
     image: ${HONUA_SERVER_IMAGE:?the gate-pinned honua-server image}
+    env_file:
+      - path: ${E2E_HISTORICAL_CANDIDATE_ENV_FILE:-./no-historical-candidate.env}
+        required: false
     depends_on:
       db: { condition: service_healthy }
       keycloak: { condition: service_started }

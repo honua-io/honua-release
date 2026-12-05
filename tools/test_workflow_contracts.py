@@ -208,8 +208,10 @@ def test_production_candidate_gates_require_managed_key_ring_persistence():
     helm = next(step["run"] for step in artifact["consume-helm"]["steps"] if step.get("id") == "consume")
     security = _workflow("gate-security-regression.yml")["jobs"]["security-regression"]
     seed = next(step["run"] for step in security["steps"] if step.get("name") == "Seed candidate fixtures")
-    compose = yaml.safe_load((REPO_ROOT / "e2e/harness/compose.security-regression.yml").read_text(encoding="utf-8"))
-    env = compose["services"]["server"]["environment"]
+    compose_text = (REPO_ROOT / "e2e/harness/compose.security-regression.yml").read_text(encoding="utf-8")
+    server = yaml.load(compose_text, Loader=yaml.BaseLoader)["services"]["server"]
+    assert "env_file: !reset []" in compose_text and server["env_file"] == []
+    env = server["environment"]
     assert env["ASPNETCORE_ENVIRONMENT"] == "Production"
     assert env["Operations__SecretChannel__KeyRingProvider"] == "AwsKms"
     assert "Operations__SecretChannel__KeyRingProvider=AwsKms" in consume

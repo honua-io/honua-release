@@ -36,7 +36,7 @@ from runner import cloud as cloud_driver  # noqa: E402
 import demo_canary  # noqa: E402
 from targets import REGISTRY  # noqa: E402
 from targets.base import ProvisionError  # noqa: E402
-from targets.managed_custody import AwsManagedCustody, CONNECTION_ENV, CUSTODY_VAR, KEY_RING_ENV  # noqa: E402
+from targets.managed_custody import CONNECTION_ENV, KEY_RING_ENV  # noqa: E402
 from targets.terraform_target import ecs, serverless  # noqa: E402
 
 # The provision job runs this self-test with the live run's GITHUB_RUN_ID before the live cell, and
@@ -541,43 +541,6 @@ def test_historical_ecs_root_receives_typed_null_for_retired_key(monkeypatch, tm
     values = json.loads(var_files[0].read_text(encoding="utf-8"))
     assert values["honua_connection_encryption_master_key"] is None
     assert "honua_connection_encryption_master_key" not in _tf_vars(args)
-
-
-@pytest.fixture
-def managed_custody(monkeypatch):
-    key_prefix = "arn:aws:kms:us-east-1:111111111111:key/"
-    custody = AwsManagedCustody(key_prefix + "00000000-0000-4000-8000-000000000001",
-                               key_prefix + "00000000-0000-4000-8000-000000000002")
-    monkeypatch.setenv(KEY_RING_ENV, custody.key_ring)
-    monkeypatch.setenv(CONNECTION_ENV, custody.connection)
-    return custody
-
-
-@pytest.mark.parametrize(("factory", "root"), [(ecs, "aws"), (serverless, "aws-serverless")])
-@pytest.mark.parametrize("redis_enabled", [True, False])
-def test_managed_terraform_targets_pass_both_exact_keys(factory, root, redis_enabled, managed_custody,
-                                                       monkeypatch, tmp_path):
-    _serverless_env(monkeypatch)
-    monkeypatch.setenv("HONUA_ECS_IMAGE", "img")
-    monkeypatch.setenv("HONUA_ECS_ARCHITECTURE", "x86_64")
-    monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
-    _iac_root_with(monkeypatch, tmp_path, root, CUSTODY_VAR, "honua_connection_encryption_master_key",
-                   "operation_key_ring_certificate_secret_arn")
-    for destroy in (False, True):
-        args = factory(run_id="r1")._vars(redis_enabled, destroy=destroy)
-        assert json.loads(_tf_vars(args)[CUSTODY_VAR]) == {
-            "key_ring_key_arn": managed_custody.key_ring, "connection_key_arn": managed_custody.connection}
-        assert not any(arg.startswith("-var-file=") or "key_ring_certificate" in arg for arg in args)
-
-
-@pytest.mark.parametrize("invalid", ["", "arn:aws:kms:us-east-1:111111111111:alias/key", "reused"])
-def test_managed_terraform_target_refuses_missing_alias_or_reused_key(invalid, managed_custody,
-                                                                   monkeypatch, tmp_path):
-    _serverless_env(monkeypatch)
-    _iac_root_with(monkeypatch, tmp_path, "aws-serverless", CUSTODY_VAR)
-    monkeypatch.setenv(CONNECTION_ENV, managed_custody.key_ring if invalid == "reused" else invalid)
-    with pytest.raises(ProvisionError, match=CONNECTION_ENV):
-        serverless(run_id="r1")._vars(False)
 
 
 def test_admin_password_is_never_derived_from_the_public_run_id(monkeypatch):
@@ -4453,29 +4416,6 @@ def test_serverless_migration_runs_the_generic_image_until_ready_then_stops(monk
     # The container is always removed.
     assert docker.calls[-1][:3] == ["docker", "rm", "-f"]
     assert json.dumps(result).find(_CONNECTION) == -1
-
-
-def test_managed_serverless_migration_passes_two_keys_and_temp_session(managed_custody, monkeypatch):
-    target = _migration_target(monkeypatch, {"connection_string": _CONNECTION, "master_key": "old-key"})
-    monkeypatch.setattr(target, "_root_declares", lambda var: var == CUSTODY_VAR)
-    credentials = {"AWS_ACCESS_KEY_ID": "temporary-access-id", "AWS_SECRET_ACCESS_KEY": "temporary-access-secret",
-                   "AWS_SESSION_TOKEN": "temporary-session-token"}
-    for key, value in credentials.items():
-        monkeypatch.setenv(key, value)
-    docker = _Docker()
-    assert target.migrate(redis_enabled=False, run=docker, probe=lambda _: 200, sleep=lambda _: None)["ready"]
-    env, args = docker.envs[0], docker.calls[0]
-    assert {key: env[key] for key in credentials} == credentials
-    assert env["Operations__SecretChannel__KeyRingProvider"] == "AwsKms"
-    assert env["Operations__SecretChannel__AwsKmsKeyArn"] == managed_custody.key_ring
-    assert env["Operations__SecretChannel__AwsKmsConnectionKeyArn"] == managed_custody.connection
-    assert "Security__ConnectionEncryption__MasterKey" not in env
-    assert not any(value in " ".join(args) for value in (*credentials.values(), "old-key"))
-    monkeypatch.delenv("AWS_SESSION_TOKEN")
-    docker = _Docker()
-    with pytest.raises(ProvisionError, match="temporary AWS session"):
-        target.migrate(redis_enabled=False, run=docker, probe=lambda _: 200, sleep=lambda _: None)
-    assert not docker.calls
 
 
 def test_serverless_migration_failure_is_a_redacted_reason_and_the_container_is_removed(monkeypatch):

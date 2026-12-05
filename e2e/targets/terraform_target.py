@@ -69,9 +69,6 @@ class TfTargetSpec:
     # `name=value` vars like declared_ephemeral_vars, passed on Redis-on cells only and only when the
     # pinned root declares `name`: the S10 large-import background window (honua-release#548).
     redis_on_declared_vars: tuple[str, ...] = ()
-    # JSON var files preserve typed values that cannot be represented faithfully
-    # by Terraform's string-constrained `-var=name=value` coercion (notably null).
-    # Paths are relative to the honua-release repository root.
     needs_runner_db_access: bool = False
     # honua-release#128 — the ECS cell's ALB security group.
     #
@@ -1003,7 +1000,7 @@ class TerraformTarget(DeployTarget):
         """Migrate the cell's database with the generic server image, stop it, then open the cell.
 
         The image runs on this runner (the cell's RDS admits the runner's /32) with migrations
-        enabled and the cell's own connection string, admin password and master key, until
+        enabled and the cell's own connection, admin password and key settings, until
         /healthz/ready answers 200. Secrets reach docker through the process environment
         (`-e NAME` with no value), never argv. Raises ProvisionError with the reason; the container
         is always removed. A cell provisioned closed is opened only after Ready (open_serving); a
@@ -1031,6 +1028,18 @@ class TerraformTarget(DeployTarget):
         print(f"{self.name}: migration Ready; cell opened ({SERVING_CLOSED_VAR}=false)", flush=True)
         return True
 
+    def _migration_key_environment(self) -> tuple[dict[str, str], list[str]]:
+        if self._root_declares(CUSTODY_VAR):
+            credentials = {key: os.environ.get(key, "") for key in AWS_TEMPORARY_CREDENTIALS}
+            if not all(credentials.values()):
+                raise ProvisionError(f"{self.name}: the managed pre-serving migration requires a temporary AWS session")
+            runtime = AwsManagedCustody.from_environment().runtime_env()
+            return {**runtime, **credentials, "AWS_REGION": self.region}, list(credentials.values())
+        master_keys = self._state_secrets(("master_key",))
+        if len(master_keys) == 1:
+            return {"Security__ConnectionEncryption__MasterKey": master_keys[0]}, master_keys
+        return {}, []
+
     def _run_migration(self, redis_enabled: bool, *, run, probe, sleep) -> dict:
         image = os.environ.get(self.spec.migrate_image_env, "").strip()
         if not image:
@@ -1047,19 +1056,9 @@ class TerraformTarget(DeployTarget):
             "HostValidation__AllowedHosts": "*",
             "AllowedHosts": "*",
         }
-        hidden = [v for v in (connection, admin) if v]
-        if self._root_declares(CUSTODY_VAR):
-            credentials = {key: os.environ.get(key, "") for key in AWS_TEMPORARY_CREDENTIALS}
-            if not all(credentials.values()):
-                raise ProvisionError(f"{self.name}: the managed pre-serving migration requires a temporary AWS session")
-            server_env.update(AwsManagedCustody.from_environment().runtime_env())
-            server_env.update(credentials, AWS_REGION=self.region)
-            hidden.extend(credentials.values())
-        else:
-            master_keys = self._state_secrets(("master_key",))
-            if len(master_keys) == 1:
-                server_env["Security__ConnectionEncryption__MasterKey"] = master_keys[0]
-                hidden.extend(master_keys)
+        custody_env, custody_secrets = self._migration_key_environment()
+        server_env.update(custody_env)
+        hidden = [v for v in (connection, admin) if v] + custody_secrets
         env.update(server_env)
         probe = probe or self._probe_ready
         url = f"http://127.0.0.1:{self.MIGRATE_PORT}/healthz/ready"

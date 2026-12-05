@@ -52,6 +52,9 @@ services:
 
   server:
     image: ${HONUA_SERVER_IMAGE:-ghcr.io/honua-io/honua-server:TBD}
+    env_file:
+      - path: ${E2E_HISTORICAL_CANDIDATE_ENV_FILE:-./no-historical-candidate.env}
+        required: false
     # No entrypoint override: the shell-less image starts through its own entrypoint. The db
     # healthcheck carries the cold-start gate the old `sleep 5` shell wrapper approximated.
     depends_on:

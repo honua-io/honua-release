@@ -809,6 +809,15 @@ class AwsEksTarget(DeployTarget):
             raise ProvisionError(f"HONUA_ECS_IMAGE must include a tag or digest: {reference}")
         return image, tag, ""
 
+    def _managed_chart_values(self, env: dict[str, str]) -> dict:
+        values = AwsManagedCustody.from_environment().chart_values()
+        if self._output(CHART_CUSTODY_OUTPUT) != values:
+            raise ProvisionError(f"{self.name}: {CHART_CUSTODY_OUTPUT} must match the approved KMS key pair")
+        if any(key.lower().startswith(("operations__secretchannel__", "security__connectionencryption__"))
+               for key in env):
+            raise ProvisionError(f"{self.name}: managed custody must be supplied through {CHART_CUSTODY_OUTPUT}")
+        return values
+
     def chart_values(self, redis_enabled: bool) -> dict:
         """The values file rendered from the root's outputs and the pinned chart's declared keys.
 
@@ -855,13 +864,7 @@ class AwsEksTarget(DeployTarget):
         values: dict = {"config": {"env": env}}
         managed = self._uses_managed_custody()
         if managed:
-            custody = AwsManagedCustody.from_environment()
-            if self._output(CHART_CUSTODY_OUTPUT) != custody.chart_values():
-                raise ProvisionError(f"{self.name}: {CHART_CUSTODY_OUTPUT} must match the approved KMS key pair")
-            if any(key.lower().startswith(("operations__secretchannel__", "security__connectionencryption__"))
-                   for key in env):
-                raise ProvisionError(f"{self.name}: managed custody must be supplied through {CHART_CUSTODY_OUTPUT}")
-            values["security"] = {"managedKeys": custody.chart_values()}
+            values["security"] = {"managedKeys": self._managed_chart_values(env)}
         bucket = self._multi_node_bucket(redis_enabled)
         if bucket is not None:
             # MultiNode, as the Redis-on ECS cell (honua-iac modules/aws-ecs): Redis comes from the

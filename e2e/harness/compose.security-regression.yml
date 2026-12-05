@@ -8,6 +8,7 @@ services:
       POSTGRES_PASSWORD: "${E2E_DB_PASSWORD:-sec-reg-ephemeral-db-password}"
 
   server:
+    env_file: !reset []
     mem_limit: 1024m
     depends_on:
       kms:

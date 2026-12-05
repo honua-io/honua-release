@@ -27,6 +27,9 @@ services:
 
   server:
     image: ${HONUA_SERVER_IMAGE:-ghcr.io/honua-io/honua-server:nightly-aot}
+    env_file:
+      - path: ${E2E_HISTORICAL_CANDIDATE_ENV_FILE:-./no-historical-candidate.env}
+        required: false
     depends_on:
       db: { condition: service_healthy }
     environment:

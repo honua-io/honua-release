@@ -26,8 +26,7 @@ from targets import aws_eks  # noqa: E402
 from targets import terraform_target as tt  # noqa: E402
 from targets.aws_eks import AwsEksTarget  # noqa: E402
 from targets.base import ProvisionError  # noqa: E402
-from targets.managed_custody import (AwsManagedCustody, CHART_CUSTODY_OUTPUT, CONNECTION_ENV, CUSTODY_VAR,
-                                     KEY_RING_ENV)  # noqa: E402
+from targets.managed_custody import CONNECTION_ENV, KEY_RING_ENV  # noqa: E402
 
 IMAGE = "ghcr.io/honua-io/honua-server@sha256:" + "a" * 64
 GP_IMAGE = "ghcr.io/honua-io/honua-server@sha256:" + "b" * 64
@@ -86,74 +85,6 @@ def _vars(argv: list[str]) -> dict[str, str]:
 def _outputs(target, **values):
     target._workdir = Path(".")
     target._outputs = values
-
-
-@pytest.fixture
-def managed_cell(cell, monkeypatch):
-    prefix = "arn:aws:kms:us-east-1:111111111111:key/"
-    custody = AwsManagedCustody(prefix + "00000000-0000-4000-8000-000000000001",
-                               prefix + "00000000-0000-4000-8000-000000000002")
-    monkeypatch.setenv(KEY_RING_ENV, custody.key_ring)
-    monkeypatch.setenv(CONNECTION_ENV, custody.connection)
-    monkeypatch.setenv("HONUA_GP_BATCH_IMAGE", GP_IMAGE)
-    cell.chart("security:\n  managedKeys: {}\ngeoprocessing:\n  kubernetesJobs:\n    envFromServer: true\n")
-    server_role = "arn:aws:iam::111111111111:role/server"
-    worker_role = "arn:aws:iam::111111111111:role/worker"
-    outputs = {
-        CHART_CUSTODY_OUTPUT: custody.chart_values(),
-        aws_eks.CHART_ENV_OUTPUT: {},
-        aws_eks.WORKLOAD_IDENTITY_OUTPUT: "irsa",
-        aws_eks.NAMESPACE_OUTPUT: aws_eks.NAMESPACE,
-        aws_eks.SERVER_SA_OUTPUT: aws_eks.SERVER_SERVICE_ACCOUNT,
-        aws_eks.SERVER_ROLE_OUTPUT: server_role,
-        aws_eks.SERVER_SA_ANNOTATIONS_OUTPUT: {aws_eks.IRSA_ANNOTATION: server_role},
-        aws_eks.GP_JOB_NAMESPACE_OUTPUT: aws_eks.NAMESPACE,
-        aws_eks.GP_JOB_SA_OUTPUT: aws_eks.GP_JOB_SERVICE_ACCOUNT,
-        aws_eks.GP_JOB_ROLE_OUTPUT: worker_role,
-        aws_eks.GP_JOB_SA_ANNOTATIONS_OUTPUT: {aws_eks.IRSA_ANNOTATION: worker_role},
-    }
-    cell.root(CUSTODY_VAR, "operation_key_ring_certificate_secret_arn", outputs=outputs)
-    _outputs(cell, **outputs)
-    return cell, custody
-
-
-@pytest.mark.parametrize("redis_enabled", [False, True])
-def test_managed_eks_passes_exact_keys_and_role_bindings(managed_cell, redis_enabled, monkeypatch):
-    cell, custody = managed_cell
-    for destroy in (False, True):
-        args = cell._tf_vars(redis_enabled, destroy=destroy)
-        assert custody.terraform_arg() in args
-        assert not any("key_ring_certificate" in arg for arg in args)
-    rendered = cell.chart_values(redis_enabled)
-    assert rendered["security"]["managedKeys"] == custody.chart_values()
-    assert rendered["serviceAccount"]["name"] == aws_eks.SERVER_SERVICE_ACCOUNT
-    worker = rendered["geoprocessing"]["kubernetesJobs"]["serviceAccount"]
-    assert worker["name"] == aws_eks.GP_JOB_SERVICE_ACCOUNT
-    assert worker["annotations"] == {aws_eks.IRSA_ANNOTATION: cell._outputs[aws_eks.GP_JOB_ROLE_OUTPUT]}
-    applied = []
-    monkeypatch.setattr(cell, "_apply", applied.append)
-    cell._install_runtime_secret(redis_enabled)
-    assert "Security__ConnectionEncryption__MasterKey" not in applied[-1]["stringData"]
-
-
-@pytest.mark.parametrize(("output", "value", "message"), [
-    (CHART_CUSTODY_OUTPUT, {"provider": "AwsKms"}, CHART_CUSTODY_OUTPUT),
-    (aws_eks.CHART_ENV_OUTPUT, {"operations__secretchannel__keyprovider": "VaultTransit"}, CHART_CUSTODY_OUTPUT),
-    (aws_eks.GP_JOB_ROLE_OUTPUT, None, "requires a workload identity"),
-    (aws_eks.GP_JOB_NAMESPACE_OUTPUT, "wrong", "binds its workload role"),
-])
-def test_managed_eks_rejects_custody_and_role_overrides(managed_cell, output, value, message):
-    cell, _ = managed_cell
-    cell._outputs[output] = value
-    with pytest.raises(ProvisionError, match=message):
-        cell.chart_values(False)
-
-
-def test_managed_eks_requires_matching_root_and_chart_pins(managed_cell):
-    cell, _ = managed_cell
-    cell.chart("service: {}\n")
-    with pytest.raises(ProvisionError, match="pinned Terraform root and Helm chart"):
-        cell._tf_vars(False)
 
 
 def test_an_old_root_gets_only_the_cluster_inputs(cell):

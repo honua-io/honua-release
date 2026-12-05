@@ -136,6 +136,10 @@ cmd_up() {
   local img; img="$(resolve_image)"
   [ -z "$img" ] && img="ghcr.io/honua-io/honua-server:nightly-aot"
   export HONUA_SERVER_IMAGE="$img"
+  export E2E_HISTORICAL_CANDIDATE_ENV_FILE=
+  if [[ "${E2E_REQUIRE_MANAGED_CUSTODY:-}" != true ]]; then
+    E2E_HISTORICAL_CANDIDATE_ENV_FILE="$(python3 "$REPO_ROOT/e2e/historical_candidate.py" "$img")"
+  fi
   echo "== booting candidate server image: $HONUA_SERVER_IMAGE =="
   if [ "$E2E_HTTPS" = on ] && ! bash "$HERE/lib/tls-cert.sh" "$E2E_TLS_DIR" >/dev/null; then
     record_boot_failure "tls-certificate-failed" "could not write the run certificate into $E2E_TLS_DIR"
