@@ -9,6 +9,7 @@ file alone into an isolated target, and imports every module of that graph plus 
 module it names in an interpreter that sees no site-packages.
 """
 import ast
+from importlib.util import resolve_name
 from pathlib import Path
 import re
 import subprocess
@@ -23,7 +24,7 @@ WORKFLOW = ROOT / '.github/workflows/nightly-certification.yml'
 REQUIREMENTS = ROOT / 'tools/requirements-nightly.txt'
 INSTALL = 'python -m pip install -r tools/requirements-nightly.txt'
 LOCAL_DIRS = (ROOT / 'tools', ROOT / 'certification', ROOT / 'e2e',
-              ROOT / 'certification' / 'terminal-journey', ROOT / 'tools' / 'hosted_pilot')
+              ROOT / 'certification' / 'terminal-journey', ROOT / 'tools' / 'hosted_pilot', ROOT)
 TOOL_CALL = re.compile(r'\bpython3? (tools/[A-Za-z0-9_]+)\.py\b')
 HEREDOC = re.compile(r"python3? - <<'(\w+)'[^\n]*\n(.*?)\n\s*\1\s*$", re.S | re.M)
 
@@ -46,17 +47,24 @@ def _inline_scripts():
 
 
 def _local(name):
-    return next((d / f'{name}.py' for d in LOCAL_DIRS if (d / f'{name}.py').is_file()), None)
+    module = Path(*name.split('.'))
+    return next((path for directory in LOCAL_DIRS
+                 for path in (directory / module.with_suffix('.py'), directory / module / '__init__.py')
+                 if path.is_file()), None)
 
 
-def _imports(source):
-    """Top-level names of every absolute import anywhere in the module, function bodies included."""
+def _imports(source, package=''):
+    """Module names imported anywhere in the source, including function bodies."""
     names = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
-            names.update(alias.name.split('.')[0] for alias in node.names)
+            names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names.add(node.module.split('.')[0])
+            names.add(node.module)
+        elif isinstance(node, ast.ImportFrom) and node.level and package:
+            relative = '.' * node.level
+            modules = [node.module] if node.module else [alias.name for alias in node.names]
+            names.update(resolve_name(relative + module, package) for module in modules)
     return names
 
 
@@ -68,14 +76,19 @@ def _graph():
         pending.extend(_imports(script))
     while pending:
         name = pending.pop()
-        if name in local or name in third_party or name in sys.stdlib_module_names:
+        top_level = name.split('.')[0]
+        if name in local or top_level in third_party or top_level in sys.stdlib_module_names:
             continue
         path = _local(name)
         if path is None:
-            third_party.add(name)
+            third_party.add(top_level)
             continue
         local.add(name)
-        pending.extend(_imports(path.read_text()))
+        parent = name.rpartition('.')[0]
+        if parent and _local(parent):
+            pending.append(parent)
+        package = name if path.name == '__init__.py' else parent
+        pending.extend(_imports(path.read_text(), package))
     return local, third_party
 
 
@@ -86,6 +99,7 @@ def test_workflow_runs_tools_and_the_graph_reaches_the_lazy_import_that_broke_th
     local, third_party = _graph()
     assert 'verify_client_artifacts' in local and 'check_build_test' in local
     assert {'deployment_qualification', 'cloud_journey', 'cloud_target'} <= local
+    assert {'e2e.targets', 'e2e.targets.base', 'e2e.targets.managed_custody'} <= local
     assert {'yaml', 'jsonschema', 'cryptography'} <= third_party
 
 
