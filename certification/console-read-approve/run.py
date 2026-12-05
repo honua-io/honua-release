@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Focused Console read/approve receipt for honua-server#3365.
 
-Boots one isolated stack from immutable images: PostGIS, Redis, a real OIDC IdP
+Boots one isolated stack from immutable images: PostGIS, a real OIDC IdP
 (Keycloak), the honua-server candidate, and the manifest-pinned Console image.
 It then proves the `admin:read` + `admin:approve` API-key recipe against the
 server, and has the pinned Console, signed in as a SEPARATE human operator
@@ -36,7 +36,6 @@ import urllib.request
 import uuid
 
 POSTGIS_IMAGE = "postgis/postgis@sha256:60f6ad1d21ea86a67d47780b9a0d1e1d200500f62b19293fa834d0dea80b8677"
-REDIS_IMAGE = "redis@sha256:ccd6aa8d45ff3f033d6fa15b8cc1a50579f65c89f38cf9bb607a954c4f2128ed"
 CADDY_IMAGE = "caddy@sha256:df7f1c2fb114453b951de51a98efc010db1655a92c2e86be6706714e2417a78d"
 KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak@sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858"
 HERE = Path(__file__).resolve().parent
@@ -119,8 +118,7 @@ def prove(args):
 
     images = {name: {"image": image, "imageId": run("docker", "image", "inspect", image, "--format", "{{.Id}}")}
               for name, image in [("server", server_image), ("console", console_image), ("postgis", POSTGIS_IMAGE),
-                                  ("redis", REDIS_IMAGE), ("keycloak", KEYCLOAK_IMAGE),
-                                  ("edge", CADDY_IMAGE)]}
+                                  ("keycloak", KEYCLOAK_IMAGE), ("edge", CADDY_IMAGE)]}
     secrets_in_play = []
 
     def secret(size=32):
@@ -130,12 +128,12 @@ def prove(args):
 
     admin_password = "Aa1!" + secret()
     secrets_in_play.append(admin_password)
-    db_password, master_key, bearer_key = secret(), secret(), secret()
+    db_password, bearer_key = secret(), secret()
     client_secret, edge_secret, operator_password = secret(), secret(), secret()
     # Secrets never reach disk: compose files and the realm carry ${VAR} placeholders that docker compose
     # and Keycloak resolve from this process environment.
     stack_env = dict(os.environ, RECEIPT_ADMIN_PASSWORD=admin_password, RECEIPT_DB_PASSWORD=db_password,
-                     RECEIPT_MASTER_KEY=master_key, RECEIPT_BEARER_KEY=bearer_key,
+                     RECEIPT_BEARER_KEY=bearer_key,
                      RECEIPT_CLIENT_SECRET=client_secret, RECEIPT_EDGE_SECRET=edge_secret,
                      RECEIPT_OPERATOR_PASSWORD=operator_password)
     project = "console-read-approve-" + uuid.uuid4().hex[:10]
@@ -220,9 +218,7 @@ def prove(args):
             "ASPNETCORE_URLS": "http://+:8080",
             "ConnectionStrings__DefaultConnection":
                 "Host=postgres;Database=honua;Username=honua;Password=${RECEIPT_DB_PASSWORD}",
-            "ConnectionStrings__Redis": "redis:6379",
             "HONUA_ADMIN_PASSWORD": "${RECEIPT_ADMIN_PASSWORD}",
-            "Security__ConnectionEncryption__MasterKey": "${RECEIPT_MASTER_KEY}",
             "HostValidation__AllowedHosts__0": "127.0.0.1",
             "HostValidation__AllowedHosts__1": "server",
             "Licensing__DevGrantEdition": "Pro",
@@ -243,7 +239,6 @@ def prove(args):
                 "POSTGRES_DB": "honua", "POSTGRES_USER": "honua", "POSTGRES_PASSWORD": "${RECEIPT_DB_PASSWORD}"},
                 "healthcheck": {"test": ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U honua -d honua"],
                                 "interval": "2s", "retries": 30}},
-            "redis": {"image": REDIS_IMAGE, "command": ["redis-server", "--appendonly", "yes"]},
             "keycloak": {
                 "image": KEYCLOAK_IMAGE, "command": ["start", "--import-realm"],
                 "environment": {

@@ -6,8 +6,8 @@
 
 Every image is pinned by digest, and `run.py` records every image ID:
 
-- PostGIS and Redis;
-- the honua-server image, passed as `--server-digest`. Its `org.opencontainers.image.revision` label must equal `--server-revision`;
+- PostGIS;
+- the honua-server image, passed as `--server-digest`. Its `org.opencontainers.image.revision` label must equal `--server-revision`. Server runs in `Development` with ephemeral key custody for this isolated diagnostic;
 - Keycloak as a real OIDC IdP over TLS, with PKCE, a confidential client and one realm user that has the `admin` role and `tenant_id=public`;
 - the Console image pinned by the `honua-console` component of `--manifest`. Its baked `HONUA_CONSOLE_COMMIT_SHA` must equal the manifest `sha`. It runs as `Production` in `witness` mode with **no admin API key**;
 - a Caddy trusted edge, the only published route to the Console. It replaces the client's identity headers with the operator identity and strips any access token.
@@ -31,7 +31,7 @@ Matching full-admin HTTP statuses checks authorization equivalence, not endpoint
 
 ## Run
 
-Supply the approved immutable image digest and matching source revision. Use the manifest for the Console pin and an installed Playwright test package:
+Supply the approved immutable image digest and matching source revision. Use a manifest that pins a Console container image and an installed Playwright test package. This diagnostic requires the OCI Console witness. For current static-bundle Console releases, use the [terminal journey](../terminal-journey/) for qualification.
 
 ```sh
 python3 certification/console-read-approve/run.py \
@@ -39,7 +39,7 @@ python3 certification/console-read-approve/run.py \
   --server-revision <matching-source-revision> \
   --server-tag <matching-server-tag> \
   --playwright <honua-console>/e2e/playwright/node_modules/@playwright/test \
-  --manifest platform-manifest.yaml \
+  --manifest <manifest-with-oci-console-pin> \
   --output <private-evidence-directory>/receipt.json
 ```
 
