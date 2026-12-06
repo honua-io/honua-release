@@ -7,62 +7,6 @@
     "reason": "Retained gate inputs and protocol matrix directories use stable names; identical content keeps the same vocabulary count at its new path.",
     "paths": [
       {
-        "from": "certification/sources/esri-compat/matrix/feature-server.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/feature-server.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/geocode-server.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/geocode-server.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/geometry-service.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/geometry-service.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/geoservices-catalog.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/geoservices-catalog.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/gp-server.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/gp-server.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/image-server.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/image-server.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/index.json",
-        "to": "certification/sources/geoservices-rest/matrix/index.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/map-server.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/map-server.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/na-server.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/na-server.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/ogc.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/ogc.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/portal-sharing.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/portal-sharing.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/scene-server.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/scene-server.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/vector-tile-server.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/vector-tile-server.matrix.json"
-      },
-      {
-        "from": "certification/sources/esri-compat/matrix/version-management-server.matrix.json",
-        "to": "certification/sources/geoservices-rest/matrix/version-management-server.matrix.json"
-      },
-      {
         "from": "certification/first-publication/preflight-2026-10-02.json",
         "to": "certification/first-publication/preflight.v1.json"
       },

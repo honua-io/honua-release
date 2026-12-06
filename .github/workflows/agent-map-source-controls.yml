@@ -32,8 +32,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
-      - name: Check the retired transitive dependency is dropped before the identity snapshot
-        run: node --test drop-retired-transitive.test.mjs
+      - name: Check the installed migrate manifest is aligned with the lockfile before the identity snapshot
+        run: node --test align-locked-manifest.test.mjs
       - name: Load the provider adapter without model calls
         working-directory: e2e/agent-map
         run: |
@@ -52,7 +52,7 @@ jobs:
         if: always()
         run: |
           mkdir -p ../../../artifacts/agent-map-source
-          node drop-retired-transitive.mjs
+          node align-locked-manifest.mjs
           npm ls --all --json > ../../../artifacts/agent-map-source/installed-packages.json
           cp package-lock.json ../../../artifacts/agent-map-source/package-lock.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
