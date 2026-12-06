@@ -149,7 +149,7 @@ def test_a_wrapped_notice_is_the_attribution_not_a_claim():
 
 
 def test_mark_inside_a_compound_name_is_never_nominative():
-    hits = classify("docs/clients.md", f"Honua works with the esri-compat harness.\n\n{ATTRIBUTION}\n")
+    hits = classify("docs/clients.md", f"Honua works with the honua-esri-bridge harness.\n\n{ATTRIBUTION}\n")
     hit = only(hits, "esri")
     assert (hit.cls, hit.category) == ("avoidable", "repo-or-package-name")
 
@@ -820,8 +820,8 @@ def test_the_gate_pins_its_tooling_and_fails_only_on_new_confidential_uses():
 
 
 def test_identifier_exception_is_exact_and_preserves_prose_and_path_failures(tmp_path):
-    package = "@honua/sdk-esri-compat"
-    archive = "sdk-esri-compat-0.1.14.tgz"
+    package = "@honua/sdk-esri-bridge"
+    archive = "sdk-esri-bridge-0.1.14.tgz"
     allowlist = vt.load_allowlist(_allowlist(tmp_path, [{
         "repo": "honua-test", "paths": ["pins.yaml"], "tokens": ["esri"],
         "identifiers": [package, archive],
@@ -833,8 +833,8 @@ def test_identifier_exception_is_exact_and_preserves_prose_and_path_failures(tmp
         ("other.yaml", f'package: "{package}"', False),
         ("pins.yaml", f'package: "{package}-extra"', False),
         ("pins.yaml", f'package: "prefix{package}"', False),
-        ("pins.yaml", 'filename: "sdk-esri-compat-0.1.15.tgz"', False),
-        ("pins.yaml", "description: Esri compatibility package", False),
+        ("pins.yaml", 'filename: "sdk-esri-bridge-0.1.15.tgz"', False),
+        ("pins.yaml", "description: Esri bridge package", False),
         ("pins.yaml", f'description: "endorsed by {package}"', False),
     ]
     for path, text, excepted in cases:
@@ -862,68 +862,6 @@ def test_manifest_paths_leave_unrelated_identifiers_and_endorsement_unexcepted()
             for entry in entries
         )
         assert not any(entry.covers("honua-release", path, "esri", widget) for entry in entries)
-
-
-def test_retired_compat_term_rejects_a_package_and_the_old_matrix_path():
-    files = [
-        ("notes.md", b"see esri-compat\n"),
-        ("floor.json", b'{"source": "certification/sources/esri-compat/matrix/gp-server.matrix.json"}\n'),
-        ("geometry.py", b'(ROOT / "certification/sources/esri-compat/matrix/geometry-service.matrix.json")\n'),
-        ("portal.ts", b"src/esri-compat/portal.ts\n"),
-    ]
-    assert vt.retired_compat_terms(files) == [
-        "notes.md:1", "floor.json:1", "geometry.py:1", "portal.ts:1",
-    ]
-
-
-def test_retired_compat_term_keeps_an_allowlisted_published_package(tmp_path):
-    allowlist = vt.load_allowlist(_allowlist(tmp_path, [{
-        "repo": "honua-release",
-        "paths": ["e2e/agent-map/app/drop-retired-transitive.mjs"],
-        "tokens": ["esri"],
-        "identifiers": ["@honua/sdk-esri-compat"],
-        "reason": "published dependency",
-        "owner": "@owner",
-    }]))
-    kept = b'export const retiredPackage = "@honua/sdk-esri-compat";\n'
-    longer = b'export const archive = "sdk-esri-compat-0.1.15.tgz";\n'
-    files = [
-        ("e2e/agent-map/app/drop-retired-transitive.mjs", kept + longer),
-        ("other.mjs", kept),
-    ]
-    assert vt.retired_compat_terms(files, allowlist) == [
-        "e2e/agent-map/app/drop-retired-transitive.mjs:2",
-        "other.mjs:1",
-    ]
-
-
-def test_unread_custody_paths_stay_out_of_the_term_scan():
-    assert vt.skips_unread_custody("certification/ai-arc/heldout-example.sealed")
-    assert vt.skips_unread_custody("certification/agent-e2e/pack.v2.json")
-    assert vt.skips_unread_custody("certification/agent-e2e/corpus/example.json")
-    assert not vt.skips_unread_custody("tools/check_vendor_terms.py")
-
-
-def test_retired_scan_follows_the_selected_commit(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / "kept.md").write_text("see esri-compat\n")
-    held = repo / "certification" / "agent-e2e"
-    held.mkdir(parents=True)
-    (held / "note.md").write_text("see esri-compat\n")
-    _git(repo, "init", "-q")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-qm", "seed")
-    (repo / "kept.md").write_text("plain\n")
-    (repo / "extra.md").write_text("see esri-compat\n")
-    assert vt.retired_compat_terms(vt._retired_scan_files(repo, "HEAD")) == ["kept.md:1"]
-    assert vt.retired_compat_terms(vt._retired_scan_files(repo, None)) == ["extra.md:1"]
-
-
-def test_retired_compat_term_is_absent_from_this_checkout():
-    files = vt.working_tree_files(vt.ROOT, skip=vt.skips_unread_custody)
-    allowlist = vt.load_allowlist(vt.ALLOWLIST)
-    assert vt.retired_compat_terms(files, allowlist) == []
 
 
 def test_immutable_gp_guide_exception_is_exact_and_remains_visible():

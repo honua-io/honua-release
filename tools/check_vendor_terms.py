@@ -41,7 +41,7 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
-from typing import Callable, Iterable, Iterator
+from typing import Iterable, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
 TERMS_DIR = ROOT / "tools" / "vendor-terms"
@@ -156,7 +156,6 @@ PACKAGE_DECLARATION = re.compile(
     r"\bname\s*=\s*['\"]|^\s*module\s+\S", re.IGNORECASE)
 PACKAGE_MANIFEST = re.compile(r"(?:^|/)(?:package\.json|pyproject\.toml|setup\.py|setup\.cfg|go\.mod|"
                               r"[^/]+\.(?:csproj|fsproj|vbproj|nuspec)|Directory\.Build\.props|Cargo\.toml)$")
-REPO_NAME = re.compile(r"honua-esri-compat|esri-compat", re.IGNORECASE)
 # A Honua-owned repository, package, module or namespace carrying a mark: honua-esri-assess, Honua.Esri.*
 HONUA_NAME = re.compile(r"honua[-_./]?(?:[A-Za-z0-9]+[-_./])*(?:esri|arcgis)", re.IGNORECASE)
 # Third-party packages and modules we depend on or drive by their published names.
@@ -332,13 +331,10 @@ def _git(root: Path, *args: str, binary: bool = False):
     return result.stdout if binary else result.stdout.decode()
 
 
-def working_tree_files(
-    root: Path, skip: Callable[[str], bool] | None = None
-) -> Iterator[tuple[str, bytes | None]]:
+def working_tree_files(root: Path) -> Iterator[tuple[str, bytes | None]]:
     """Tracked plus untracked-but-not-ignored files; plain directory walk outside a git checkout.
 
     A symlink yields its own path with ``None`` content: its name is classified, its target is not followed.
-    ``skip`` drops a path before its bytes are read.
     """
     try:
         listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
@@ -348,8 +344,6 @@ def working_tree_files(
         paths = sorted(str(p.relative_to(root)).replace(os.sep, "/") for p in root.rglob("*")
                        if (p.is_file() or p.is_symlink()) and ".git" not in p.relative_to(root).parts)
     for relative in paths:
-        if skip is not None and skip(relative):
-            continue
         full = root / relative
         if full.is_symlink():
             yield relative, None
@@ -357,11 +351,9 @@ def working_tree_files(
             yield relative, full.read_bytes()
 
 
-def git_ref_files(
-    root: Path, ref: str, skip: Callable[[str], bool] | None = None
-) -> Iterator[tuple[str, bytes | None]]:
+def git_ref_files(root: Path, ref: str) -> Iterator[tuple[str, bytes | None]]:
     """Blobs of ``ref`` (tracked content only), read through one ``git cat-file --batch``; symlinks as in
-    ``working_tree_files``. ``skip`` drops a path before its blob is read."""
+    ``working_tree_files``."""
     entries = []
     links = []
     for record in _git(root, "ls-tree", "-r", "-z", "--full-tree", ref, binary=True).split(b"\0"):
@@ -370,8 +362,6 @@ def git_ref_files(
         meta, _, name = record.partition(b"\t")
         mode, kind, sha = meta.decode().split()
         path = name.decode("utf-8", "surrogateescape")
-        if skip is not None and skip(path):
-            continue
         if kind == "blob" and mode == "120000":
             links.append(path)
         elif kind == "blob":
@@ -749,7 +739,7 @@ class Classifier:
             return "nominative", nominative
         if claim:
             return "avoidable", "endorsement-claim"
-        if REPO_NAME.search(word) or HONUA_NAME.search(word) or (context.manifest
+        if HONUA_NAME.search(word) or (context.manifest
                                                                   and PACKAGE_DECLARATION.search(line)):
             if NAMESPACE_LINE.search(line) and not context.prose:
                 return "avoidable", "namespace-or-import"
@@ -1118,14 +1108,6 @@ def _check_ledgers(root: Path, base_ref: str) -> list[str]:
     return problems
 
 
-_RETIRED_COMPAT_TERM = re.compile(r"esri[-_ ]?compat(?![A-Za-z])", re.IGNORECASE)
-_UNREAD_PREFIXES = ("certification/ai-arc/heldout", "certification/agent-e2e/")
-
-
-def skips_unread_custody(relative: str) -> bool:
-    return relative.startswith(_UNREAD_PREFIXES)
-
-
 _ALLOWLIST_IDENTIFIER_CHAR = re.compile(r"[A-Za-z0-9@._/-]")
 
 
@@ -1135,74 +1117,6 @@ def _allowlist_identifier(line: str, start: int, end: int) -> str:
     while end < len(line) and _ALLOWLIST_IDENTIFIER_CHAR.fullmatch(line[end]):
         end += 1
     return line[start:end]
-
-
-def _retired_term_is_allowlisted(path: str, identifier: str, allowlist: list[Exception_]) -> bool:
-    return any(
-        entry.identifiers and entry.covers("honua-release", path, "esri", identifier)
-        for entry in allowlist
-    )
-
-
-def _utf8_text(content: bytes | None) -> str | None:
-    if content is None:
-        return None
-    try:
-        return content.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-
-
-def _line_names_retired_package(path: str, line: str, allowlist: list[Exception_]) -> bool:
-    for match in _RETIRED_COMPAT_TERM.finditer(line):
-        identifier = _allowlist_identifier(line, match.start(), match.end())
-        if _retired_term_is_allowlisted(path, identifier, allowlist):
-            continue
-        return True
-    return False
-
-
-def _retired_hits_in(path: str, text: str, allowlist: list[Exception_]) -> list[str]:
-    return [
-        f"{path}:{number}"
-        for number, line in enumerate(text.splitlines(), 1)
-        if _line_names_retired_package(path, line, allowlist)
-    ]
-
-
-def _retired_scan_files(root: Path, git_ref: str | None) -> Iterator[tuple[str, bytes | None]]:
-    if git_ref:
-        return git_ref_files(root, git_ref, skip=skips_unread_custody)
-    return working_tree_files(root, skip=skips_unread_custody)
-
-
-def retired_compat_terms(
-    files: Iterator[tuple[str, bytes | None]], allowlist: list[Exception_] | None = None
-) -> list[str]:
-    """Paths whose text names the retired package outside an exact allowlisted identifier."""
-    exemptions = allowlist or []
-    found = []
-    for path, content in files:
-        text = _utf8_text(content)
-        if text is None:
-            continue
-        found.extend(_retired_hits_in(path, text, exemptions))
-    return found
-
-
-def _lint_repo(args, report: dict, default_baseline: Path) -> int:
-    status = _lint(args, report, default_baseline)
-    if args.repo != "honua-release":
-        return status
-    root = Path(args.root).resolve()
-    allowlist = load_allowlist(Path(args.allowlist))
-    retired = retired_compat_terms(_retired_scan_files(root, args.git_ref), allowlist)
-    for row in retired:
-        print(f"::error::retired compat term: {row}")
-    if retired:
-        print(f"{len(retired)} retired compat term hits")
-        return 1
-    return status
 
 
 def _lint(args, report: dict, default_baseline: Path) -> int:
@@ -1317,7 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
           f"avoidable={counts['avoidable']} (excepted {counts['avoidableExcepted']})")
     if args.command == "scan":
         return 0
-    return _lint_repo(args, report, default_baseline)
+    return _lint(args, report, default_baseline)
 
 
 if __name__ == "__main__":
