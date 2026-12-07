@@ -63,7 +63,7 @@ from .managed_custody import (CHART_CUSTODY_OUTPUT, CHART_CUSTODY_SETTING, CHART
 
 EKS_ROOT = "infrastructure/terraform/examples/aws-eks"
 
-# S10 large-import (honua-release#548): the background-import window, from the same cell
+# S10 large-import: the background-import window, from the same cell
 # input the ECS and serverless roots take (terraform_target.IMPORT_BACKGROUND_THRESHOLD_VAR).
 IMPORT_THRESHOLD_ENV = "Import__Limits__BackgroundJobThresholdBytes"
 IMPORT_THRESHOLD_BYTES = int(_tt.IMPORT_BACKGROUND_THRESHOLD_VAR.split("=", 1)[1])
@@ -748,7 +748,7 @@ class AwsEksTarget(DeployTarget):
             # journey stage 6 got HTTP 403 on GET /api/v1/studio/package-families for the proposer
             # on both EKS cells.
             STUDIO_END_USER_AUTHORIZATION_ENV: "true",
-            # S10 large-import (honua-release#548): the same background window as the ECS and
+            # S10 large-import: the same background window as the ECS and
             # serverless cells (terraform_target.IMPORT_BACKGROUND_THRESHOLD_VAR). The chart takes
             # server environment directly, so this cell needs no root input for it.
             IMPORT_THRESHOLD_ENV: str(IMPORT_THRESHOLD_BYTES),

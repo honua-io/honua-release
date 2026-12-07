@@ -1140,7 +1140,7 @@ SERVERLESS_SPEC = TfTargetSpec(
                              IMPORT_BACKGROUND_THRESHOLD_VAR),
     # The manifest's generic server image, amd64 child by digest (resolved by e2e-cloud-aws.yml).
     env_vars=(("HONUA_GP_BATCH_IMAGE", "gp_batch_image"),),
-    # The audit-chain key reaches every Lambda cell. honua-iac#230 keeps the Lambda environment under
+    # The audit-chain key reaches every Lambda cell. The IaC root keeps the Lambda environment under
     # its 4 KB cap and fails the plan with the size whenever a root would exceed it.
     optional_env_vars=_AUDIT_CHAIN_KEY_ENV_VARS,
     migrate_image_env="HONUA_MIGRATE_IMAGE",

@@ -1026,7 +1026,7 @@ def _approve_with(requested_by, resolved_by=KEY_APPROVER):
 
 
 def test_eks_tenant_proposer_is_the_studio_caller_id_with_its_tenant_suffix():
-    # e2e-cloud-aws run 40981429785 (aws-eks): #1075 admitted %XX but not `@tenant:`.
+    # e2e-cloud-aws run 40981429785 (aws-eks): the server admitted %XX but not `@tenant:`.
     assert _eks_tenant_proposer() == "subject:https%3A%2F%2Fterminal-journey.invalid:journey-author@tenant:public"
 
 
