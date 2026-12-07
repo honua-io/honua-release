@@ -378,7 +378,7 @@ BINDING_FIELDS={
     "session.fresh":{"previousSessionId","currentSessionId","visibleConversationMessageIds"},
     "state.reused":{"existingResourceIds","completedResourceIds"},
     "lambda.cold-start":{"functionVersion","requestId","initializationDurationMs"},
-    "capability.refusal":{"deploymentId","redisEnabled","operation","httpStatus","errorCode","createdResourceIds"},
+    "capability.refusal":{"deploymentId","operation","httpStatus","errorCode","createdResourceIds"},
     "batch.configuration":{"queueArn","jobDefinitionArn","executionRoleArn","workerOciDigest"},
     "batch.execution":{"batchJobId","serverJobId","workerOciDigest","awsDescribeJobStatus","logStreamName"},
     "storage.shared":{"inputS3Uri","inputSha256","outputS3Uri","outputSha256"},
@@ -423,7 +423,6 @@ def verify(assertion_id,observed,expected):
             exact(observed["publishedResourceIds"],[])
             require(observed["approverPrincipalId"]!=observed["requesterPrincipalId"],"denial recorded as self-approval")
         if assertion_id=="capability.refusal":
-            exact(observed["redisEnabled"],False)
             require(type(observed["httpStatus"]) is int and 400<=observed["httpStatus"]<600,"operation was not refused")
             require(isinstance(observed["errorCode"],str) and observed["errorCode"],"typed refusal absent")
             exact(observed["createdResourceIds"],[])

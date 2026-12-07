@@ -4,7 +4,7 @@ The current product's completed-job DELETE returns conflict. A missing public
 GET, a cancelled job, and a configured TTL do not prove that the job, its result
 package and its artifacts were retired. This development adapter therefore
 blocks cleanup/settlement for every dispatched execute until a supported,
-independently observed retirement path exists. It never deletes Redis keys or
+independently observed retirement path exists. It never deletes job-store keys or
 infrastructure and never invents an empty resource inventory.
 """
 from __future__ import annotations

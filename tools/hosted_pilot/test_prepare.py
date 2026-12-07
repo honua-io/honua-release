@@ -28,7 +28,7 @@ class PreparationBoundary(unittest.TestCase):
             self.assertNotIn('campaignDigest', identity)
             self.assertEqual(state, document['state'])
             with self.assertRaisesRegex(ValueError, 'cannot select'):
-                handoff.bundle_identity(folder, operation='prepare-native-context', case_id='P14:A:aws-ecs-redis-on', target=None, shard=0, shards=6)
+                handoff.bundle_identity(folder, operation='prepare-native-context', case_id='P14:A:aws-ecs', target=None, shard=0, shards=6)
             bad = self.manifest(); bad['controller']['workflow'] = handoff.WORKFLOW; path.write_text(json.dumps(bad))
             with self.assertRaisesRegex(ValueError, 'distinct private preparation'):
                 handoff.bundle_identity(folder, operation='prepare-native-context', case_id=None, target=None, shard=0, shards=6)

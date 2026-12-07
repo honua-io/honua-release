@@ -4,7 +4,7 @@ This records the recovered implementation plan and its current delivery boundary
 The full delivery checklist is tracked in
 [honua-release #619](https://github.com/honua-io/honua-release/issues/619).
 The 36 scenarios and 108 prompts are unchanged. Qualification still requires all
-252 cases across Docker, ECS with Redis, EKS, Lambda and Batch. No live cases have
+252 cases across Docker, ECS, EKS, Lambda and Batch. No live cases have
 been qualified by the offline tests described here. `pack.ga.json` is a separate
 GA generalization pack for high-latitude and antimeridian data, messy schemas,
 an existing deployment, and unseen adversarial channels. Its offline checks do
@@ -43,7 +43,7 @@ and resulting assertion artifact carries that deployment artifact's digest and
 the actual probed endpoint. Relabeling a configuration or reusing another target's
 response/observation fails validation. These artifacts must be collected by the
 trusted backend; accepting model-supplied identity JSON would defeat this boundary.
-Native identity validation alone does not establish image provenance, Redis
+Native identity validation alone does not establish image provenance,
 configuration, network routing or live API collection; the producer's preflight
 and backend still must prove those properties before qualification.
 
@@ -672,7 +672,7 @@ required; the offline tests do not prove these deployments operational.
 3. Implement and run the local scenario backend and deterministic semantic suite
    through actual existing APIs. Preserve source content and retain raw responses.
 4. Run development A/B across the cloud targets, including Lambda's separate
-   Redis-disabled refusal configuration and real Batch/native ETL execution.
+   isolated refusal deployment and real Batch/native ETL execution.
 5. Freeze the candidate, model, knowledge, recipes and expectations; run A/B/C
    qualification with all spending retained and only evidenced infrastructure
    retries allowed. Publish receipts through the attesting producer workflow.

@@ -21,7 +21,7 @@ def require(condition, reason):
 def transitions(row, *, not_before, observed_at):
     """Return complete native history, or None for an older/legacy empty row.
 
-    Redis TIME orders history independently of application createdAt/updatedAt.
+    The job store clock orders history independently of application createdAt/updatedAt.
     Same-millisecond events and version gaps are legitimate. The observer's
     original attempt window bounds history without assuming those clocks equal.
     """

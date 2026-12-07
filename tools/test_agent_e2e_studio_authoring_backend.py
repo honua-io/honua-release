@@ -93,9 +93,9 @@ def test_session_joins_new_saved_id_to_original_model_action_and_keeps_frozen_co
     assert session.value('verification')['observations']['state.saved']['documentSha256'] == case['assertions']['state.saved']['documentSha256']
 
 
-@pytest.mark.parametrize('mode,case', [('qualification', 'P08:A:aws-ecs-redis-on'),
-    ('development', 'P08:C:aws-ecs-redis-on'), ('development', 'P08:A:aws-eks'),
-    ('development', 'P04:A:aws-ecs-redis-on'), ('development', 'L03:A:aws-lambda')])
+@pytest.mark.parametrize('mode,case', [('qualification', 'P08:A:aws-ecs'),
+    ('development', 'P08:C:aws-ecs'), ('development', 'P08:A:aws-eks'),
+    ('development', 'P04:A:aws-ecs'), ('development', 'L03:A:aws-lambda')])
 def test_authoring_does_not_claim_unimplemented_targets_or_other_families(tmp_path, mode, case):
     with pytest.raises(PackError, match='only explicit A/B ECS development'):
         backend.Session(durable=None, campaign={'campaignMode': mode}, bundle=tmp_path,

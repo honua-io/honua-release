@@ -13,7 +13,7 @@ from agent_e2e_state import DurableExecution
 from test_agent_e2e_backend import Store, CANDIDATE, reserve
 
 
-CASE = 'P10:A:aws-ecs-redis-on'
+CASE = 'P10:A:aws-ecs'
 CONTEXT = {'campaignId': 'offline-campaign', 'caseId': CASE, 'attempt': 1, 'campaignMode': 'development',
            'componentBindingDigest': CANDIDATE}
 
@@ -96,7 +96,7 @@ def test_failed_attempt_exports_original_oracle_evidence_without_claiming_a_pass
     session.campaign.update(packDigest='sha256:'+'b'*64, corpusDigest='sha256:'+'c'*64,
         qualificationLockDigest='sha256:'+'d'*64, modelId='fixture-model', returnedModelId='fixture-returned-model',
         controller={'fixture': True}, knowledge={'fixture': True})
-    session.case = {'scenarioId': 'P10', 'variant': 'A', 'target': 'aws-ecs-redis-on', 'promptDigest': 'sha256:'+'e'*64}
+    session.case = {'scenarioId': 'P10', 'variant': 'A', 'target': 'aws-ecs', 'promptDigest': 'sha256:'+'e'*64}
     session.knowledge_manifest = {'fixture': 'offline-only'}
     session.durable.state['journals'] = {session.key: []}
     session.retain('prepare-start', {'startedAt': '2026-10-22T01:00:00+00:00'})
@@ -116,8 +116,8 @@ def test_failed_attempt_exports_original_oracle_evidence_without_claiming_a_pass
     assert report['assertions'][0]['status'] == 'fail'
 
 
-@pytest.mark.parametrize('mode,case', [('qualification', CASE), ('development', 'P10:C:aws-ecs-redis-on'),
-                                    ('development', 'P10:A:aws-eks'), ('development', 'P11:A:aws-ecs-redis-on')])
+@pytest.mark.parametrize('mode,case', [('qualification', CASE), ('development', 'P10:C:aws-ecs'),
+                                    ('development', 'P10:A:aws-eks'), ('development', 'P11:A:aws-ecs')])
 def test_handler_refuses_qualification_holdout_and_unimplemented_cases(tmp_path, mode, case):
     with pytest.raises(PackError, match='only explicit A/B ECS development'):
         backend.Session(durable=None, campaign={'campaignMode': mode}, bundle=tmp_path, configuration={},

@@ -104,7 +104,7 @@ def test_arc_pins_the_operator_release():
 
 CONTRACT = {'schema_version': 'v1', 'kind': 'honua.iac.deploy-identity',
             'role_arn': 'arn:aws:iam::123456789012:role/honua-deploy-ecs-small',
-            'topology': {'compute': 'ecs', 'redis': False, 'custom_domain': False, 'waf': False, 'gp_batch': False},
+            'topology': {'compute': 'ecs', 'custom_domain': False, 'waf': False, 'gp_batch': False},
             'actions_by_service': {'ecs': ['ecs:CreateService'], 'rds': ['rds:CreateDBInstance']}}
 
 

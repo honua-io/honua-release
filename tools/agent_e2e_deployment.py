@@ -40,7 +40,7 @@ def identity(value, campaign, target):
                 container.get('State', {}).get('Running') is True, 'invalid running Docker identity')
         return 'docker:'+container['Id']
     require(isinstance(native, dict), 'missing native deployment response')
-    if target == 'aws-ecs-redis-on':
+    if target == 'aws-ecs':
         require(native.get('failures', []) == [] and isinstance(native.get('tasks'), list) and
                 bool(native['tasks']), 'missing ECS task observations')
         identities = []

@@ -51,7 +51,7 @@ def conversation():
             return result
     value = Conversation.__new__(Conversation)
     value.http = Http()
-    value.context = {'campaignId': 'actual-local-contract', 'caseId': 'P14:A:aws-ecs-redis-on', 'attempt': 1,
+    value.context = {'campaignId': 'actual-local-contract', 'caseId': 'P14:A:aws-ecs', 'attempt': 1,
         'campaignMode': 'development', 'componentBindingDigest': 'sha256:'+'a'*64}
     value.identity = copy.deepcopy(value.context)
     value.key = 'console-conversation:'+canonical_digest(value.identity)[7:]
@@ -156,13 +156,13 @@ def test_delivery_admission_binds_actual_worker_definition_and_original_mcp_cont
         'executionRoleArn': role.replace('-worker', '-execution'), 'containerDefinitions': [container]}
     ecs = MagicMock(); ecs.describe_task_definition.return_value = {'taskDefinition': definition}
     case = {'http': {'endpoint': fixture.cfg['endpoint'].removesuffix('/mcp')}, 'attempts': {'1': worker}}
-    context = {'campaignId': 'original-campaign', 'caseId': 'P14:A:aws-ecs-redis-on', 'attempt': 1,
+    context = {'campaignId': 'original-campaign', 'caseId': 'P14:A:aws-ecs', 'attempt': 1,
         'campaignMode': 'development', 'componentBindingDigest': fixture.candidate}
     if change == 'secret-version': container['secrets'][0]['valueFrom'] += 'different'
     if change == 'role': definition['taskRoleArn'] = role.replace('fixture', 'other')
     if change == 'revision': definition['taskDefinitionArn'] = 'fixture:2'
     if change == 'completion': del records[key]
-    if change == 'case': context['caseId'] = 'P14:B:aws-ecs-redis-on'
+    if change == 'case': context['caseId'] = 'P14:B:aws-ecs'
     with patch('hosted_pilot.worker_mcp_configuration.verify_injected_credential'), \
             patch('hosted_pilot.console_turn.observe_session', return_value=native['consoleTurn']['sessionObservation']):
         def admit():

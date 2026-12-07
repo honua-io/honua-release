@@ -3,7 +3,7 @@
   "profileId": "foss4g-ai-2026",
   "visibility": "controller-only",
   "sourcePack": "certification/agent-e2e/pack.v2.json",
-  "sourcePackDigest": "5843f142701d6801fe115a20d439dba2d3adac0c6823704ff2b1f007d89f5059",
+  "sourcePackDigest": "32cf3da783d0b110b2f2514726d85d175d0f9b8359e6f03b705926d32b82b292",
   "coverageAudit": "certification/coverage-audit.v1.json",
   "policy": {
     "totalBudgetUsd": 2000,
@@ -30,7 +30,7 @@
       ]
     },
     "ecs": {
-      "target": "aws-ecs-redis-on",
+      "target": "aws-ecs",
       "variants": [
         "A",
         "B",
@@ -49,7 +49,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -140,7 +140,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -248,7 +248,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -355,7 +355,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -440,7 +440,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -526,7 +526,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -629,7 +629,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -696,7 +696,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -793,7 +793,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -889,7 +889,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -963,7 +963,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -1037,7 +1037,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -1110,7 +1110,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -1205,7 +1205,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -1278,7 +1278,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -1405,7 +1405,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -1507,7 +1507,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -1583,7 +1583,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -1711,7 +1711,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -1826,7 +1826,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {
@@ -1925,7 +1925,7 @@
       ],
       "targets": [
         "local-docker",
-        "aws-ecs-redis-on"
+        "aws-ecs"
       ],
       "subcases": [
         {

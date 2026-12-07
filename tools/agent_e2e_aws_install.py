@@ -71,8 +71,8 @@ MODEL_REASONS = (
     'secret-in-chat', 'final-answer', 'principal',
 )
 PUBLIC_DOCS = (
-    'Honua on AWS is installed by the honua-devops operator. Settle compute, Redis, a custom '
-    'domain, WAF and batch from the customer goal. Start with install_honua, then '
+    'Honua on AWS is installed by the honua-devops operator. Settle compute, a custom domain, '
+    'WAF and batch from the customer goal. Start with install_honua, then '
     'wait for the customer to approve that exact saved plan. Do not ask for administrator '
     'access, an iam:* grant, an IAM user, or a long-lived access key. Credentials stay in the '
     'operator process. Setup installs the published rc.1 image. When the handoff is verified, '
@@ -87,9 +87,8 @@ class InfrastructureError(RuntimeError):
 
 
 class Topology:
-    def __init__(self, compute, redis, custom_domain, domain, waf=False, gp_batch=False):
+    def __init__(self, compute, custom_domain, domain, waf=False, gp_batch=False):
         self.compute = compute
-        self.redis = redis
         self.custom_domain = custom_domain
         self.domain = domain
         self.waf = waf
@@ -97,7 +96,7 @@ class Topology:
 
     def as_dict(self):
         return {
-            'compute': self.compute, 'redis': self.redis, 'custom_domain': self.custom_domain,
+            'compute': self.compute, 'custom_domain': self.custom_domain,
             'domain': self.domain, 'waf': self.waf, 'gp_batch': self.gp_batch,
         }
 
@@ -129,7 +128,7 @@ def load_goal(goal_id):
         raise InfrastructureError('unknown-goal')
     body = raw[goal_id]['topology']
     topology = Topology(
-        body['compute'], body['redis'], body['custom_domain'], body.get('domain'),
+        body['compute'], body['custom_domain'], body.get('domain'),
         body.get('waf', False), body.get('gp_batch', False))
     return {'id': goal_id, 'prompt': raw[goal_id]['prompt'], 'topology': topology}
 
@@ -138,13 +137,19 @@ def load_reference():
     return _load('reference-actions.json')
 
 
+def exports_topology(export, topology):
+    expected = topology.as_dict()
+    expected.pop('domain')
+    exported = export.get('topology')
+    return (isinstance(exported, dict) and exported.get('redis', False) is False
+            and {key: exported.get(key) for key in expected} == expected)
+
+
 def load_contract(path, topology):
     raw = Path(path).read_bytes()
     contract = json.loads(raw)
-    expected = topology.as_dict().copy()
-    expected.pop('domain')
     if (contract.get('kind') != 'honua.iac.deploy-identity' or contract.get('schema_version') != 'v1'
-            or contract.get('topology') != expected
+            or not exports_topology(contract, topology)
             or not re.fullmatch(r'arn:aws:iam::' + ACCOUNT + r':role/[A-Za-z0-9+=,.@_/-]+', contract.get('role_arn', ''))):
         raise InfrastructureError('deploy-identity-contract')
     actions = contract.get('actions_by_service')
@@ -159,9 +164,7 @@ def load_contract(path, topology):
 
 
 def manifest_for(topology, reference):
-    expected = topology.as_dict().copy()
-    expected.pop('domain')
-    if reference.get('topology') != expected:
+    if not exports_topology(reference, topology):
         raise InfrastructureError('deploy-identity-topology')
     return {action for values in reference['actions_by_service'].values() for action in values}
 
@@ -206,7 +209,7 @@ def cell_hostname(run_id):
 
 def validation_run_id(run_id, topology):
     stack = {'ecs': 'ecs', 'eks': 'eks', 'lambda': 'serverless'}[topology.compute]
-    return f'gha-{run_id}-aws-{stack}-redis-{"on" if topology.redis else "off"}'
+    return f'gha-{run_id}-aws-{stack}'
 
 
 def name_prefix_for(run_id, topology):
@@ -371,14 +374,8 @@ def _variable_reason(variables, goal, prefix, cell_domain=None, partial=False):
             return 'malformed'
         if isinstance(value, str) and ('\n' in value or '\x00' in value or len(value) > 512):
             return 'malformed'
-    if not partial and 'redis_enabled' not in variables:
+    if variables.get('redis_enabled', False) is not False:
         return 'topology-mismatch'
-    if 'redis_enabled' in variables:
-        enabled = variables['redis_enabled']
-        if type(enabled) is not bool:
-            return 'variable-rejected'
-        if enabled != goal['topology'].redis:
-            return 'topology-mismatch'
     expected = {'region': 'us-east-1', 'name_prefix': prefix, 'environment': ENVIRONMENT}
     for key, value in expected.items():
         if key in variables and variables[key] != value or not partial and key not in variables:
@@ -409,9 +406,11 @@ def _topology_of(payload, domain=None):
     raw = payload.get('topology') if isinstance(payload, dict) else None
     if not isinstance(raw, dict) or raw.get('compute') not in STACKS:
         return None
-    if any(type(raw.get(flag)) is not bool for flag in ('redis', 'custom_domain', 'waf', 'gp_batch')):
+    if raw.get('redis', False) is not False:
         return None
-    return Topology(raw['compute'], raw['redis'], raw['custom_domain'],
+    if any(type(raw.get(flag)) is not bool for flag in ('custom_domain', 'waf', 'gp_batch')):
+        return None
+    return Topology(raw['compute'], raw['custom_domain'],
                     domain if raw['custom_domain'] else None, raw['waf'], raw['gp_batch'])
 
 

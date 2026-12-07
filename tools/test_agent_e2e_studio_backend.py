@@ -13,10 +13,10 @@ from test_agent_e2e_scenario_backend import adapter
 from test_agent_e2e_setup_http import server
 
 
-@pytest.mark.parametrize('mode,case', [('qualification', 'P14:A:aws-ecs-redis-on'),
-    ('development', 'P14:C:aws-ecs-redis-on'), ('development', 'P14:A:aws-eks'),
-    ('development', 'P13:A:aws-ecs-redis-on'), ('development', 'P16:A:aws-ecs-redis-on'),
-    ('development', 'P19:A:aws-ecs-redis-on'), ('qualification', 'P17:A:aws-ecs-redis-on'), ('development', 'P14:A:local-docker')])
+@pytest.mark.parametrize('mode,case', [('qualification', 'P14:A:aws-ecs'),
+    ('development', 'P14:C:aws-ecs'), ('development', 'P14:A:aws-eks'),
+    ('development', 'P13:A:aws-ecs'), ('development', 'P16:A:aws-ecs'),
+    ('development', 'P19:A:aws-ecs'), ('qualification', 'P17:A:aws-ecs'), ('development', 'P14:A:local-docker')])
 def test_only_explicit_development_publication_cases_can_use_this_adapter(tmp_path, mode, case):
     with pytest.raises(PackError, match='only explicit A/B ECS development'):
         backend.Session(durable=None, campaign={'campaignMode': mode}, bundle=tmp_path,

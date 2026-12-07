@@ -105,7 +105,7 @@ def deploy_identity(path: str | None) -> dict:
         raise OperatorError('expected the honua-iac deploy_identity_contract v1 output for an exact role')
     topology = doc.get('topology') or {}
     if topology.get('compute') not in ('ecs', 'eks', 'lambda') or any(
-            not isinstance(topology.get(flag), bool) for flag in ('redis', 'custom_domain', 'waf', 'gp_batch')):
+            not isinstance(topology.get(flag), bool) for flag in ('custom_domain', 'waf', 'gp_batch')):
         raise OperatorError('deploy identity contract names no complete topology')
     actions = [a for values in (doc.get('actions_by_service') or {}).values() for a in values]
     if not actions or any(re.fullmatch(r'iam:(CreateUser|CreateAccessKey|CreateLoginProfile|'

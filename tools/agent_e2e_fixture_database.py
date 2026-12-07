@@ -37,7 +37,7 @@ class FixtureDatabase:
         fields = {'target', 'database', 'databaseOid', 'serverAddress', 'serverPort', 'metadataEnvironment',
                   'cleanupRole', 'observerRole', 'cleanupDsnEnv', 'observerDsnEnv', 'candidateKey'}
         require(isinstance(config, dict) and set(config) == fields, 'incomplete isolated fixture database binding')
-        require(config['target'] in ('local-docker', 'aws-ecs-redis-on'), 'unsupported fixture database target')
+        require(config['target'] in ('local-docker', 'aws-ecs'), 'unsupported fixture database target')
         require(isinstance(config['database'], str) and re.fullmatch(r'honua_agent_[a-z0-9_]{1,40}', config['database']),
                 'fixture SQL refuses public demo, default or unbound databases')
         require(type(config['databaseOid']) is int and config['databaseOid'] > 0 and

@@ -94,7 +94,7 @@ def verify_worker_definition(definition, worker_config):
 
 class Session:
     PROFILE = 'p10-native'
-    CASE_PATTERN = r'P10:[AB]:aws-ecs-redis-on'
+    CASE_PATTERN = r'P10:[AB]:aws-ecs'
     CONFIG_FIELDS = {'http', 'observerMcp', 'connectionId', 'database', 'deployment', 'attempts', 'accounting'}
     OPTIONAL_FIELDS = {'ownershipTransfer'}
     DATABASE = FixtureDatabase
@@ -183,9 +183,9 @@ class Session:
             credential_kind=config['credentialKind'], attempt_id=self.attempt_id+'-'+role, timeout=timeout)
 
     def observe_deployment(self):
-        """Independently bind actual product images and Redis before fixture effects."""
+        """Independently bind actual product images before fixture effects."""
         config = self.config['deployment']
-        require(set(config) == {'clusterArn', 'taskArns', 'containerName', 'imageUri', 'redisReplicationGroupId'} and
+        require(set(config) == {'clusterArn', 'taskArns', 'containerName', 'imageUri'} and
                 isinstance(config['taskArns'], list) and 1 <= len(config['taskArns']) <= 4,
                 'P10 ECS target lacks exact IaC product inventory')
         region = config['clusterArn'].split(':')[3]
@@ -206,12 +206,10 @@ class Session:
                     'P10 running product image differs from frozen candidate')
             definition = client.describe_task_definition(taskDefinition=task['taskDefinitionArn'])['taskDefinition']
             configured = [row for row in definition['containerDefinitions'] if row['name'] == config['containerName']]
-            require(len(configured) == 1 and configured[0]['image'] == config['imageUri'] and
-                    any('redis' in row.get('name', '').lower() and row.get('valueFrom') for row in configured[0].get('secrets', [])),
-                    'P10 target lacks immutable candidate image and secret-bound Redis connection')
+            require(len(configured) == 1 and configured[0]['image'] == config['imageUri'],
+                    'P10 target lacks immutable candidate image')
             # Do not retain plaintext environment values or credentials.
-            definitions.append({'taskDefinitionArn': definition['taskDefinitionArn'], 'image': configured[0]['image'],
-                'redisSecretNames': [row['name'] for row in configured[0].get('secrets', []) if 'redis' in row['name'].lower()]})
+            definitions.append({'taskDefinitionArn': definition['taskDefinitionArn'], 'image': configured[0]['image']})
         require({row['taskArn'] for row in native.get('tasks', [])} == set(config['taskArns']),
                 'P10 native product task inventory is incomplete')
         deployed = {'schemaVersion': 1, 'target': self.case['target'],
@@ -219,15 +217,9 @@ class Session:
             'observedAt': datetime.now(timezone.utc).isoformat(), 'nativeResponse': serializable(native)}
         from agent_e2e_deployment import identity as deployment_identity
         deployment_identity(deployed, self.campaign, self.case['target'])
-        redis = sdk('elasticache', region).describe_replication_groups(ReplicationGroupId=config['redisReplicationGroupId'])
-        groups = redis.get('ReplicationGroups', [])
-        require(len(groups) == 1 and groups[0].get('ReplicationGroupId') == config['redisReplicationGroupId'] and
-                groups[0].get('Status') == 'available' and groups[0].get('TransitEncryptionEnabled') is True,
-                'P10 Redis-on deployment is not independently available with TLS')
         cache = successful(self.deployment_http().json('observe-cache', 'GET', '/api/v1/admin/cache/status'))
-        require(cache.get('isHealthy') is True and cache.get('isUsingFallback') is False,
-                'P10 product cache is unavailable or using fallback')
-        self.retain('deployment', {'deployment': deployed, 'definitions': definitions, 'redis': serializable(redis)})
+        require(cache.get('isHealthy') is True, 'P10 product cache is unavailable')
+        self.retain('deployment', {'deployment': deployed, 'definitions': definitions})
 
     def deployment_http(self):
         return self.setup

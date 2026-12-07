@@ -203,7 +203,7 @@ def test_p10_refuses_held_out_and_other_targets(tmp_path, durable):
     context = {'campaignId': 'offline-campaign', 'caseId': 'P10:C:local-docker', 'attempt': 1, 'campaignMode': 'development'}
     with pytest.raises(PackError, match='A/B'):
         Session(durable=durable, campaign=campaign(), bundle=tmp_path, configuration=configuration, context=context)
-    context['caseId'] = 'P10:A:aws-ecs-redis-on'
+    context['caseId'] = 'P10:A:aws-ecs'
     with pytest.raises(PackError, match='A/B'):
         Session(durable=durable, campaign=campaign(), bundle=tmp_path, configuration=configuration, context=context)
 

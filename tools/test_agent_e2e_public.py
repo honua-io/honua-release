@@ -19,7 +19,7 @@ def public_bundle(tmp_path):
     knowledge = tmp_path/'knowledge'
     manifest = sample_manifest(knowledge, load_json(PACK))
     image = tmp_path/'image'
-    result = bundle(image, knowledge_root=knowledge, pack_path=PACK, case_id='P10:A:aws-ecs-redis-on')
+    result = bundle(image, knowledge_root=knowledge, pack_path=PACK, case_id='P10:A:aws-ecs')
     return image/'public', result, manifest
 
 
@@ -29,7 +29,7 @@ def test_immutable_image_only_contains_selected_public_inputs_and_knowledge(publ
     pack = load_json(PACK)
     corpus = load_json(PACK.parent/pack['corpusManifest'])
     assert {row['path'] for row in observed['files']} == {
-        row['path'] for row in selected_files(pack, 'P10:A:aws-ecs-redis-on', corpus)}
+        row['path'] for row in selected_files(pack, 'P10:A:aws-ecs', corpus)}
     assert all('town-B/' not in path and 'town-C/' not in path and 'oracles/' not in path for path in result['files'])
     assert observed['knowledge'] == manifest
 
@@ -78,6 +78,6 @@ def test_development_image_refuses_held_out_c_and_incomplete_bundle_request(tmp_
     knowledge = tmp_path/'knowledge'
     sample_manifest(knowledge, load_json(PACK))
     with pytest.raises(ValueError, match='held-out'):
-        bundle(tmp_path/'C', knowledge_root=knowledge, pack_path=PACK, case_id='P10:C:aws-ecs-redis-on')
+        bundle(tmp_path/'C', knowledge_root=knowledge, pack_path=PACK, case_id='P10:C:aws-ecs')
     with pytest.raises(ValueError, match='require knowledge'):
         bundle(tmp_path/'partial', knowledge_root=knowledge)

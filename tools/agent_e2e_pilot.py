@@ -38,14 +38,14 @@ def validate(profile, *, root=ROOT):
     coverage_audit.validate_findings(audit)
     audit_ids={finding['id'] for finding in audit['findings']}
     if profile['profiles'] != {'local': {'target': 'local-docker', 'variants': ['A']},
-                               'ecs': {'target': 'aws-ecs-redis-on', 'variants': ['A', 'B', 'C']}}:
+                               'ecs': {'target': 'aws-ecs', 'variants': ['A', 'B', 'C']}}:
         raise ValueError('pilot target/variant matrix changed')
     ids, subcases = set(), set()
     for scenario in profile['scenarios']:
         sid = scenario['id']
         if sid in ids: raise ValueError('duplicate scenario')
         ids.add(sid)
-        if scenario['entrypoints'] != list(ENTRYPOINTS) or scenario['targets'] != ['local-docker', 'aws-ecs-redis-on']:
+        if scenario['entrypoints'] != list(ENTRYPOINTS) or scenario['targets'] != ['local-docker', 'aws-ecs']:
             raise ValueError('both pilot entrypaths and targets required')
         if scenario['runnerStatus'] != 'blocked' or not scenario['blockers']:
             raise ValueError('no qualified pilot runner exists; source declarations cannot establish readiness')

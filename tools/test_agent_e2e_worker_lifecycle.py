@@ -17,7 +17,7 @@ ACCOUNT = '123456789012'
 DEFINITION = {'StartAt': 'Fixture', 'States': {'Fixture': {'Type': 'Succeed'}}}
 CONFIG = {
     'region': 'us-east-1', 'candidateKey': CANDIDATE, 'attemptId': 'attempt-1',
-    'context': {'campaignId': 'development-1', 'caseId': 'P10:A:aws-ecs-redis-on', 'attempt': 1, 'campaignMode': 'development'},
+    'context': {'campaignId': 'development-1', 'caseId': 'P10:A:aws-ecs', 'attempt': 1, 'campaignMode': 'development'},
     'stateMachineArn': f'arn:aws:states:us-east-1:{ACCOUNT}:stateMachine:worker-1',
     'stateMachineRoleArn': f'arn:aws:iam::{ACCOUNT}:role/worker-lifecycle',
     'definitionDigest': canonical_digest(DEFINITION),
@@ -202,7 +202,7 @@ def test_new_worker_identity_cannot_reuse_previous_launch_reservations(rig):
 
 
 @pytest.mark.parametrize('field,value', [('state', 'settled'), ('kind', 'model'), ('amountUsd', '0.1'),
-    ('campaignId', 'other'), ('caseId', 'P11:A:aws-ecs-redis-on'), ('attempt', 2), ('campaignMode', 'qualification'),
+    ('campaignId', 'other'), ('caseId', 'P11:A:aws-ecs'), ('attempt', 2), ('campaignMode', 'qualification'),
     ('basisDigest', 'sha256:'+'d'*64)])
 def test_wrong_or_insufficient_reservation_blocks_start(rig, field, value):
     row = rig.durable.state['ledger']['entries'][0]

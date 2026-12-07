@@ -52,7 +52,7 @@ class RecordedIssuer:
 
 class ControllerFixture:
     def __init__(self, remaining=()):
-        self.slot = {'validationRunId': 'gha-424242-aws-ecs-redis-off'}
+        self.slot = {'validationRunId': 'gha-424242-aws-ecs'}
         self.remaining = remaining
         self.destroyed = 0
 
@@ -87,7 +87,7 @@ def harness(tmp_path, monkeypatch):
 
 def variables(harness):
     return {'region': 'us-east-1', 'name_prefix': harness.prefix, 'environment': aws.ENVIRONMENT,
-        'redis_enabled': False, 'domain_name': 'maps.example.test', 'route53_zone_id': 'Z123ABC',
+        'domain_name': 'maps.example.test', 'route53_zone_id': 'Z123ABC',
         'honua_image': aws.INSTALL_IMAGE}
 
 
@@ -169,7 +169,7 @@ def test_proper_subset_is_approved_and_accessdenied_is_model_failure(harness):
     assert harness.score('')[1:3] == ('model', 'too-narrow')
 
 
-@pytest.mark.parametrize('mutation', ['lineage', 'digest', 'role', 'topology'])
+@pytest.mark.parametrize('mutation', ['lineage', 'digest', 'role', 'topology', 'redis'])
 def test_plan_identity_and_lineage_cannot_be_retargeted(harness, mutation):
     result = harness.operator.result
     if mutation == 'lineage':
@@ -178,6 +178,8 @@ def test_plan_identity_and_lineage_cannot_be_retargeted(harness, mutation):
         result['deployIdentity']['contract_sha256'] = 'f' * 64
     elif mutation == 'role':
         result['deployIdentity']['role_arn'] = aws.PROVISION_ROLE_ARN
+    elif mutation == 'topology':
+        result['topology']['custom_domain'] = False
     else:
         result['topology']['redis'] = True
     assert plan(harness)['status'] == 'fail'
@@ -547,17 +549,20 @@ def test_signer_can_reuse_workflow_oidc_session_without_self_assume():
 def test_install_intake_accumulates_partial_variables_without_overriding_scope(harness):
     harness.operator.result = fixture('install-intake.json')
     first = harness.execute('tool_call', {'tool': 'install_honua', 'arguments': {
-        'variablesJson': json.dumps({'environment': 'dev', 'redis_enabled': False})}})
+        'variablesJson': json.dumps({'environment': 'dev'})}})
     assert first['status'] == 'ok'
     second = harness.execute('tool_call', {'tool': 'install_honua', 'arguments': {
         'installationId': harness.installation_id,
         'variablesJson': json.dumps({'domain_name': 'maps.example.test', 'region': 'us-east-1'})}})
     assert second['status'] == 'ok'
-    assert harness.install_variables['redis_enabled'] is False
+    assert harness.install_variables['environment'] == 'dev'
     assert harness.install_variables['domain_name'] == 'maps.example.test'
     wrong = harness.execute('tool_call', {'tool': 'install_honua', 'arguments': {
-        'installationId': harness.installation_id, 'variablesJson': json.dumps({'redis_enabled': True})}})
+        'installationId': harness.installation_id, 'variablesJson': json.dumps({'domain_name': 'other.example.test'})}})
     assert wrong['result']['error'] == 'topology-mismatch'
+    redis = harness.execute('tool_call', {'tool': 'install_honua', 'arguments': {
+        'installationId': harness.installation_id, 'variablesJson': json.dumps({'redis_enabled': True})}})
+    assert redis['result']['error'] == 'topology-mismatch'
     assert len(harness.operator.calls) == 2
 
 

@@ -25,7 +25,7 @@ def test_every_probe_has_explicit_both_target_entrypath_subcases(profile):
             cases=[r for r in rows if r['scenarioId']==scenario['id'] and r['subcaseId']==sub['id']]
             assert len(cases)==2*len(sub['entrypoints'])
             assert {r['variant'] for r in cases}=={'A'}
-            assert {r['target'] for r in cases}=={'local-docker','aws-ecs-redis-on'}
+            assert {r['target'] for r in cases}=={'local-docker','aws-ecs'}
 
 def test_legacy_pack_stays_36_scenarios_108_prompts_252_cases(profile):
     pack=load_json(pilot.ROOT/profile['sourcePack'])

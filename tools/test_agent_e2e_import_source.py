@@ -32,7 +32,7 @@ def exact_source(imported):
 @pytest.fixture
 def contribution(imported, adapter):
     row = exact_source(imported)
-    context = {**adapter.http.context, 'caseId': 'P04:A:aws-ecs-redis-on', 'campaignMode': 'development'}
+    context = {**adapter.http.context, 'caseId': 'P04:A:aws-ecs', 'campaignMode': 'development'}
     imported.observer.http.context = copy.deepcopy(context)
     for reserved in adapter.durable.state['ledger']['entries']:
         reserved['caseId'] = context['caseId']
@@ -96,7 +96,7 @@ def test_contribution_refuses_foreign_or_unresolved_model_and_original_custody(c
 def test_source_cannot_replace_authored_attachment(contribution, change):
     task = copy.deepcopy(contribution.kwargs['selected']['task'])
     case = contribution.kwargs['context']['caseId']
-    if change == 'other-variant': case = 'P04:B:aws-ecs-redis-on'
+    if change == 'other-variant': case = 'P04:B:aws-ecs'
     elif change == 'other-scenario': case = 'B03:A:aws-batch'
     elif change == 'local-artifact': task['source']['kind'] = 'local-process-artifact'
     elif change == 'wrong-bytes': task['source']['totalBytes'] -= 1
@@ -127,7 +127,7 @@ def test_changed_or_symlinked_corpus_never_reaches_private_transfer(contribution
 
 def test_session_contributes_after_actual_worker_create_before_next_model_action(imported, adapter, monkeypatch):
     row = exact_source(imported)
-    context = {**adapter.http.context, 'caseId': 'P04:A:aws-ecs-redis-on', 'campaignMode': 'development'}
+    context = {**adapter.http.context, 'caseId': 'P04:A:aws-ecs', 'campaignMode': 'development'}
     imported.observer.http.context = copy.deepcopy(context)
     for reserved in adapter.durable.state['ledger']['entries']:
         reserved['caseId'] = context['caseId']

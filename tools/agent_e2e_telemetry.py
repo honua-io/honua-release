@@ -44,7 +44,7 @@ COMMON = {"schemaVersion", "campaignId", "caseId", "attempt", "sequence", "elaps
 def validate_identity(context):
     case = context.get("caseId")
     if not isinstance(case, str) or not re.fullmatch(
-            r"(?:P(?:0[1-9]|1[0-9]|2[0-4]):[ABC]:(?:local-docker|aws-ecs-redis-on|aws-eks)|"
+            r"(?:P(?:0[1-9]|1[0-9]|2[0-4]):[ABC]:(?:local-docker|aws-ecs|aws-eks)|"
             r"L0[1-6]:[ABC]:aws-lambda|B0[1-6]:[ABC]:aws-batch)", case):
         raise TelemetryError("case outside frozen telemetry inventory")
     if type(context.get("attempt")) is not int or context["attempt"] not in (1, 2):

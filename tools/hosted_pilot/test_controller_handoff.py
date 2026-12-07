@@ -91,10 +91,10 @@ class ProvenanceAndSelections(unittest.TestCase):
                            'sourceSha': 'b' * 40, 'runId': 20, 'runAttempt': 1}}
 
     def test_invocation_is_deterministic_and_separates_operation_case_and_shard(self):
-        args = {'operation': 'execute', 'case_id': 'P10:A:aws-ecs-redis-on', 'target': None, 'shard': 0, 'shards': 6}
+        args = {'operation': 'execute', 'case_id': 'P10:A:aws-ecs', 'target': None, 'shard': 0, 'shards': 6}
         first = handoff.invocation_identity(self.campaign(), **args)
         self.assertEqual(first, handoff.invocation_identity(self.campaign(), **args))
-        self.assertNotEqual(first, handoff.invocation_identity(self.campaign(), **(args | {'case_id': 'P10:B:aws-ecs-redis-on'})))
+        self.assertNotEqual(first, handoff.invocation_identity(self.campaign(), **(args | {'case_id': 'P10:B:aws-ecs'})))
         for bad in [args | {'shards': 1}, args | {'case_id': None}, args | {'operation': 'finalize'}]:
             with self.assertRaises(ValueError):
                 handoff.invocation_identity(self.campaign(), **bad)

@@ -337,7 +337,7 @@ def test_workflow_attests_only_after_complete_gate_and_preserves_targets():
     assert '--case-id' in json.dumps(jobs['develop'])
     assert 'attest-build-provenance' not in json.dumps(jobs['develop'])
     previous = 'freeze'
-    for job, target in [('docker', 'local-docker'), ('ecs', 'aws-ecs-redis-on'),
+    for job, target in [('docker', 'local-docker'), ('ecs', 'aws-ecs'),
                         ('eks', 'aws-eks'), ('lambda', 'aws-lambda'), ('batch', 'aws-batch')]:
         assert jobs[job]['needs'] == previous
         assert jobs[job]['runs-on'] == 'ubuntu-latest'

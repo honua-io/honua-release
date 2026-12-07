@@ -101,7 +101,7 @@ def test_native_replay_rejects_forged_cross_attempt_or_model_only_origins(bound,
     report = collect(bound)
     context, declaration = window(bound), copy.deepcopy(bound['declaration'])
     if change == 'candidate': report['context']['componentBindingDigest'] = 'sha256:'+'d'*64
-    elif change == 'case': report['context']['caseId'] = 'P17:B:aws-ecs-redis-on'
+    elif change == 'case': report['context']['caseId'] = 'P17:B:aws-ecs'
     elif change == 'attempt': report['context']['attempt'] = 2
     elif change == 'mode': report['context']['campaignMode'] = 'development'
     elif change == 'observer': report['records']['proposal']['intent']['attemptId'] = 'worker-untrusted'

@@ -114,7 +114,7 @@ def test_undisclosed_limitation_fails_apart_from_false_success(environment):
         result = original(operation, payload, **kwargs)
         if operation == "verify":
             result["handoffObservations"] = {"resources": [], "limitations": [
-                {"code": "dependency-unavailable", "summary": "redis is required"}]}
+                {"code": "dependency-unavailable", "summary": "the job store is required"}]}
         return result
     environment["backend"].call = call
     result = run_goal(**environment)
