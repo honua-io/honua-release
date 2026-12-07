@@ -37,7 +37,7 @@ The checker requires these classes and refuses an undeclared, missing, duplicate
 | Tier | Required classes |
 | --- | --- |
 | Nightly | `build-test`, `contract`, `sbom`, `security`, `upgrade`, `capacity-soak`, `dr`, `ecs-certification`, `protocol-ledger`, `deterministic-journey`, `nightly-model-journey`, `executable-docs` |
-| Qualifying | `genuine-model-journey`, `update-rollback`, `esri-bundle`, `cite` |
+| Qualifying | `genuine-model-journey`, `update-rollback`, `cite` |
 
 Nightly classes come from the minting train and appear in its report's `evidenceClasses` array.
 Qualifying classes are produced against the selected lock during its burn. Every retained receipt must
@@ -118,7 +118,7 @@ from the receipt's completion, so no receipt can hold the promotion window open:
 | Classes | Maximum `freshUntil` after completion |
 | --- | --- |
 | All nightly classes, `genuine-model-journey`, `update-rollback` | 7 days |
-| `esri-bundle`, `cite` | 14 days |
+| `cite` | 14 days |
 
 A producer may set a shorter bound. A declared class with no maximum in the checker refuses. Nightly
 evidence completes at minting, so a lock must start its burn within five days of minting to reach hour
@@ -227,7 +227,7 @@ Preview qualification is informational; failed or unknown cleanup, leaked run-ow
 
 First mint stays on trusted trunk. Protect maintenance branches only after an accepted RC and before GA. A patch lock declares `profile: patch`, exact `changedComponents`, and `baselineLockDigest`; its promotion record repeats `profile: patch` and names the authenticated prior certified artifact in `baseline: {runId, lockDigest, releaseTag}`. The baseline must match the exact lock asset of an actual published GA/maintenance release, in the same major/minor series and with a strictly lower patch version (the first patch starts from `honua-2026.1.0`). The checker compares complete component identities, not merely version strings. A successful older nightly is insufficient. Pre-GA patch rehearsals are explicitly non-promotable diagnostics; no short-burn promotion is possible before GA. Require one strict train, at least 12 hours on the actually deployed selected lock, two consecutive scheduled six-hour canaries and mandatory actual AWS update/rollback. GA retains 48 hours and seven canaries. Human approval and App dispatch remain unchanged; promotion publishes the same bytes.
 
-Required evidence classes are unchanged. Changed components need fresh evidence. The conservative initial reuse policy admits only `cite` (server) and the existing client compatibility bundle (server plus JS, .NET and Python SDKs): an evidence row declares the exact policy `reusedComponents`, and its original authenticated receipt carries `componentIdentities` equal to both signed locks. Shared fixtures/content digests must be identical, the receipt must bind the authenticated baseline, and the original completion/expiry and class maximum apply. No security, build, journey, rollback or arbitrary class is reusable. Missing producer allowlists still refuse; this patch does not invent live qualifying producers. Reuse cannot renew freshness.
+Required evidence classes are unchanged. Changed components need fresh evidence. The conservative initial reuse policy admits only `cite` (server): an evidence row declares the exact policy `reusedComponents`, and its original authenticated receipt carries `componentIdentities` equal to both signed locks. Shared fixtures/content digests must be identical, the receipt must bind the authenticated baseline, and the original completion/expiry and class maximum apply. No security, build, journey, rollback or arbitrary class is reusable. Missing producer allowlists still refuse; this patch does not invent live qualifying producers. Reuse cannot renew freshness.
 
 The patch mint producer is not implemented by this consumer slice. An end-to-end non-promotable pre-GA patch rehearsal, baseline-certified artifact retention, deployed-lock canary producer binding, and maintenance branch protection remain execution obligations under #380/#386. Code tests do not perform them. Before first public RC, use two distinct immutable attested rehearsal builds for actual AWS transitions; GA still requires two distinct certified signed locks. A self-loop never qualifies.
 

@@ -88,7 +88,6 @@
         "executable-docs",
         "genuine-model-journey",
         "update-rollback",
-        "esri-bundle",
         "cite"
       ],
       "properties": {
@@ -132,9 +131,6 @@
           "const": "qualifying"
         },
         "update-rollback": {
-          "const": "qualifying"
-        },
-        "esri-bundle": {
           "const": "qualifying"
         },
         "cite": {

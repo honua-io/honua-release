@@ -333,29 +333,27 @@ jobs:
         run: |
           set -uo pipefail
           FAILED=0
-          for TOPOLOGY in redis-off; do
-            if python tools/check_mcp_roster.py --topology "$TOPOLOGY" > "roster-$TOPOLOGY.json" 2> "roster-$TOPOLOGY.log"; then
-              RC=0
-            else
-              RC=$?
-            fi
-            cat "roster-$TOPOLOGY.log"; cat "roster-$TOPOLOGY.json"
-            case "$RC" in
-              0) STATUS=pass ;;
-              3) STATUS=blocked
-                 echo "::warning title=MCP tool roster ($TOPOLOGY)::$(head -n1 "roster-$TOPOLOGY.log")" ;;
-              1) STATUS=fail; FAILED=1
-                 echo "::error title=MCP tool roster ($TOPOLOGY)::expected-tools.json drifted from the pinned server roster" ;;
-              *) STATUS=fail; FAILED=1
-                 echo "::error title=MCP tool roster ($TOPOLOGY)::roster check could not run (exit $RC)" ;;
-            esac
-            {
-              echo "## MCP tool roster ($TOPOLOGY) — $STATUS"
-              echo ""; echo '```'; cat "roster-$TOPOLOGY.log"; echo '```'
-              echo '<details><summary>summary JSON</summary>'; echo ""
-              echo '```json'; cat "roster-$TOPOLOGY.json"; echo '```'; echo '</details>'
-            } >> "$GITHUB_STEP_SUMMARY"
-          done
+          if python tools/check_mcp_roster.py > roster.json 2> roster.log; then
+            RC=0
+          else
+            RC=$?
+          fi
+          cat roster.log; cat roster.json
+          case "$RC" in
+            0) STATUS=pass ;;
+            3) STATUS=blocked
+               echo "::warning title=MCP tool roster::$(head -n1 roster.log)" ;;
+            1) STATUS=fail; FAILED=1
+               echo "::error title=MCP tool roster::expected-tools.json drifted from the pinned server roster" ;;
+            *) STATUS=fail; FAILED=1
+               echo "::error title=MCP tool roster::roster check could not run (exit $RC)" ;;
+          esac
+          {
+            echo "## MCP tool roster — $STATUS"
+            echo ""; echo '```'; cat roster.log; echo '```'
+            echo '<details><summary>summary JSON</summary>'; echo ""
+            echo '```json'; cat roster.json; echo '```'; echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
           exit "$FAILED"
 
   # ───────────────────────────────────────────────────────────────────────────

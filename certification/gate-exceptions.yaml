@@ -29,31 +29,10 @@ gates:
   cloud-parity:
     issue: https://github.com/honua-io/honua-release/issues/103
     why: >-
-      THE aws-eks CELLS ARE FIXED AND PASS. honua-release#79 wires the helm-install +
-      LoadBalancer-resolve step the checked-in target used to stop at, and run 32235601866 shows
-      aws-eks/redis-off and aws-eks/redis-on both `pass`: all six canonical checks plus the canary
-      set, against a real EKS-deployed candidate reached through the chart's Service LoadBalancer,
-      each cell torn down clean (reaper green, no VPC/cluster/ELB/ENI left behind). Two claims in
-      the previous version of this entry are DISPROVEN and must not be carried forward: the CI role
-      is not missing IAM OIDC-provider actions — the cluster applies with the role as it stands
-      (runs 32219953698 and 32235601866) — and #79 is neither unmerged nor conflicting.
-      What keeps this gate off green on a REAL (non-dry-run) cut is no longer EKS. The
-      MCP/Studio/GP/top-demo extended scenarios are no longer hardcoded BLOCKED: the cloud driver
-      harness runs the real seam drivers against every live cell, and `require_real` promotes any
-      BLOCKED among them to FAIL. On the ECS Redis-off cell (run 37793903534) mcp-handshake and
-      studio-authoring failed on topology, not on a defect: honua-server composes the proposal
-      store and the 20 projected honua_admin_layer_*/services_* tools only with Redis, and Studio
-      draft mutations answer the typed "requires a Redis-backed durable store" 409. The S2/S3
-      drivers are now topology-aware (spec redis-off-topology-honest-control-plane, fix unit J1):
-      a server-confirmed Redis-off cell passes on the 104-tool catalog and the typed refusal, and
-      records `topology: redis-off`. top-demo stays BLOCKED on the honua-site CSP versus the cell
-      origin (honua-release#450). Keep this entry until a real e2e-cloud-aws run is green. aws-ecs
-      also reports `blocked` under a dry run because a canonical check blocks there, and its
-      security-headers canary has never actually reached the endpoint (`endpoint unreachable` in
-      every run inspected) — a separate, pre-existing ECS gap. Update 2026-10-11: on HTTPS cells
-      top-demo passes on both ECS cells (run 38110106995, every job green including cloud-report)
-      while the Lambda cells still fail S9 (run 38107383082); no real e2e-cloud-aws run on all
-      cells is green yet, so the entry stays.
+      cloud-parity passes only when the Launch Stack qualification (gate-launch-stack.yml) and the
+      runs-itself gate both pass for the frozen candidate, from fresh authenticated runs bound to that
+      exact lock. The retired Terraform cloud cells (docs/RETIRED-CLOUD-CELLS.md) report `blocked`
+      and supply no evidence for this gate.
   upgrade:
     issue: https://github.com/honua-io/honua-release/issues/226
     why: >-

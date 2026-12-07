@@ -7,7 +7,6 @@ on:
       update_rollback_mode: { required: false, type: string, default: "rehearsal" }
       update_rollback_prior_run_id: { required: false, type: string, default: "" }
       target: { required: true, type: string }
-      redis: { required: true, type: string }
       preview: { required: true, type: boolean }
       candidate_ref: { required: false, type: string, default: "" }
       prepared_ref: { required: false, type: string, default: "" }

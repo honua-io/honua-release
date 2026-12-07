@@ -563,7 +563,7 @@ jobs:
       dr_receipt_url: ${{ needs.dr.outputs.receipt_url }}
       launch_stack_run_id: ${{ needs.cloud_qualification.outputs.launch_stack_run_id }}
       runs_itself_run_id: ${{ needs.cloud_qualification.outputs.runs_itself_run_id }}
-      # Nightly includes the advisory genuine-model verdict for its ECS Redis-off cell.
+      # Nightly includes the advisory genuine-model verdict for its ECS cell.
       genuine_model: true
     secrets: inherit
 

@@ -705,7 +705,7 @@ def test_contract_gate_holds_expected_mcp_tools_to_the_pinned_server_roster():
     assert "tools/test_check_mcp_roster.py" in commands
     assert "tools/check_mcp_roster.py" in commands
     assert "--roster" not in commands and "--server-sha" not in commands  # the pin, not an override
-    assert "for TOPOLOGY in redis-off" in commands
+    assert "--topology" not in commands
     assert "3) STATUS=blocked" in commands and "::warning" in commands
     assert "1) STATUS=fail; FAILED=1" in commands and "*) STATUS=fail; FAILED=1" in commands
     assert 'exit "$FAILED"' in commands
@@ -1026,7 +1026,7 @@ def test_train_report_emits_every_r21_declaration_and_mint_uploads_each_receipt(
     NIGHTLY_EXPECTED = ('build-test', 'contract', 'sbom', 'security', 'upgrade', 'capacity-soak', 'dr',
                         'ecs-certification', 'protocol-ledger', 'deterministic-journey', 'nightly-model-journey',
                         'executable-docs', 'installed-clients')
-    QUALIFYING_EXPECTED = ('genuine-model-journey', 'update-rollback', 'esri-bundle', 'cite')
+    QUALIFYING_EXPECTED = ('genuine-model-journey', 'update-rollback', 'cite')
     train = _workflow('release-train.yml')['jobs']['report']['steps']
     binding = next(step for step in train if step.get('name') == 'Bind the report to the exact candidate and train identity')
     assert 'mint_nightly_lock.py --declare-evidence' in binding['run']
@@ -1050,7 +1050,7 @@ def test_report_declaration_command_emits_all_seventeen_classes(tmp_path):
     NIGHTLY_EXPECTED = ('build-test', 'contract', 'sbom', 'security', 'upgrade', 'capacity-soak', 'dr',
                         'ecs-certification', 'protocol-ledger', 'deterministic-journey', 'nightly-model-journey',
                         'executable-docs', 'installed-clients')
-    QUALIFYING_EXPECTED = ('genuine-model-journey', 'update-rollback', 'esri-bundle', 'cite')
+    QUALIFYING_EXPECTED = ('genuine-model-journey', 'update-rollback', 'cite')
     report = {'generatedAt': '2026-09-30T06:04:00Z', 'gates': [],
               'candidate': {'train': {'runId': '4242', 'runAttempt': 1},
                             'artifacts': {'platform-manifest.yaml': {'sha256': 'a' * 64}}}}
@@ -1289,7 +1289,7 @@ def test_update_rollback_authentication_admits_both_builds_before_cloud_identity
     assert 'candidate=load_release(root/"rollback-candidate",mode)' in guard["run"]
     assert "for cell in sorted(GA_CELLS):" in guard["run"] and "preflight(prior,candidate,cell,mode)" in guard["run"]
     cloud = workflow["jobs"]["cloud"]
-    assert cloud["needs"] == "admit" and cloud["with"]["target"] == "all" and cloud["with"]["redis_mode"] == "off"
+    assert cloud["needs"] == "admit" and cloud["with"]["target"] == "all" and "redis_mode" not in cloud["with"]
 
 
 def test_manual_recovery_refuses_active_legacy_cloud_runs():

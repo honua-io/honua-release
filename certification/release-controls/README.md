@@ -23,8 +23,8 @@ reviewed release lines with required checks, no unreviewed bypass, and signed
 native publication tags where applicable. Merging the proposal did not activate
 these controls or provide an independent reviewer.
 
-The four missing check denominators remain IaC, demo-infra, evidence and Esri
-compatibility. The existing contexts in the other repositories still need the
+The three missing check denominators remain IaC, demo-infra and evidence.
+The existing contexts in the other repositories still need the
 implementation qualification described below. No collaborator was added and no
 repository setting was changed. The lane requested an authorized additional
 human owner; it cannot invent one or approve Mike-authored work as Mike.

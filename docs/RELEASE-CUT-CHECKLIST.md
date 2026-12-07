@@ -9,8 +9,8 @@ package, container or Helm channels. Gates can fail and cannot be overridden.
 
 **2026.1 rc.2 certification scope (founder ruling, 2026-11-09):** the sole production
 deployment target is AWS ECS Fargate with RDS PostGIS and Console hosted in
-S3/CloudFront, using the `honua-iac` ECS stack. Required deployment cells are
-`aws-ecs/redis-off` and `aws-ecs/redis-on`; Redis off exercises the supported refusal behavior.
+S3/CloudFront, using the `honua-iac` ECS stack. The required deployment cell is
+`aws-ecs/postgresql`.
 Lambda and Kubernetes/Helm are **not certified in 2026.1 rc.2** and their optional evidence
 cannot block or replace ECS evidence. Docker Compose remains the local evaluation path,
 not a certified production target. This scope supersedes earlier Compose/Lambda/Helm
@@ -46,14 +46,13 @@ can override a gate.
   or qualifying. No hand-supplied receipt URL or pin is part of the scheduled train.
 - [ ] Bind protocol requirements, producer revisions and ledger digest to this train's candidate through
   the producer workflow; do not hand re-pin the ledger after a cut.
-- [ ] Run the deterministic journey on ECS × {Redis off, on}, plus the genuine
-  model on ECS with Redis off. Each deterministic cell passes within two recorded attempts; a first
-  failure is attributed to model or infrastructure and the last attempt passes. The genuine-model cell
+- [ ] Run the deterministic journey and the genuine model on ECS. The deterministic cell passes within
+  two recorded attempts; a first failure is attributed to model or infrastructure and the last attempt
+  passes. The genuine-model cell
   qualifies on its first attempt. `undetermined` counts as a failure. An infrastructure retry is
   recorded separately and does not qualify. Lambda and EKS/Helm observations are optional,
   not certified for rc.2; preserve unknown/failing observations. No Preview success replaces
-  an ECS requirement. Redis-on executes full workflows; a Redis-off typed refusal never proves GP
-  executed. Enforce the cost ceiling before teardown; overruns fail and tear down.
+  an ECS requirement. Enforce the cost ceiling before teardown; overruns fail and tear down.
 - [ ] Run all strict automated gates. A green night mints and signs `2026.1-rc.N`; a red night mints
   nothing. Retain the exact lock, manifest, matrix, full gate report and workflow provenance.
 
@@ -143,7 +142,7 @@ and never requires it. It stays a GA gate; GA admission requires the rc.2 baseli
   function/alias and before/after/rollback versions, executed serving assertions and teardown inventory
   and outcomes. Re-read contracts from the booted candidate. A source-built substitute or health-only
   receipt cannot discharge the bill's application upgrade/rollback items.
-- [ ] Produce fresh Esri and CITE evidence against this lock during the burn, with immutable provenance
+- [ ] Produce fresh CITE evidence against this lock during the burn, with immutable provenance
   and bounds of at most 14 days. Every qualifying class is declared and bound to this digest; no class
   is carried forward from another lock or hand-minted outside a workflow.
 - Preserve Lambda Preview labeling consistency (informational for rc.2). The matrix row is `preview` / `pending`; supported
@@ -159,7 +158,7 @@ canary described there are still owed under #386/#381; missing artifacts fail cl
 - [ ] Run `tools/check_promotion_readiness.py` against the committed record, selected retained lock and
   verified immutable evidence. Require the minting train, 48-hour burn, seven canaries, nightly journey
   tier, qualifying journey tier, declarations, bindings and unexpired evidence within each class's
-  policy maximum (7 days; 14 days for Esri and CITE). Later strict trains
+  policy maximum (7 days; 14 days for CITE). Later strict trains
   certify their own locks and are not prerequisites. Promotion remains open after hour 72 while all
   evidence stays within its freshness bound.
 - [ ] Pass the GA documentation gates ([release#379](https://github.com/honua-io/honua-release/issues/379))
