@@ -76,6 +76,18 @@ clientArtifacts:
     - node
     - browser
     filename: sdk-0.2.2.tgz
+  honua-sdk-client-compat:
+    ecosystem: npm
+    package: '@honua/sdk-client-compat'
+    version: 0.2.2
+    integrity: sha512-N6KVZtaKqvCu/BRQABz3VFDVLHePhI+Uruj8g71c4IpuoTFp0qLDz2RIC/yTqrmX2luFqdyXBM9FnkNlwPn6Yg==
+    repository: honua-io/honua-sdk-js
+    sourceSha: 076b4218f832725d57a8e23745fae75aeb9f4e5a
+    publicationState: published
+    targets:
+    - node
+    - browser
+    filename: sdk-client-compat-0.2.2.tgz
   honua-react:
     ecosystem: npm
     package: '@honua/react'

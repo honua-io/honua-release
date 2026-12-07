@@ -180,6 +180,11 @@ components:
       sourceRevision: df8c6bbb3c1fb4ea228721f3e7446a975187c73d
       integrity: sha512-8J9msUZE9iAnhXr+lR2zp/bUmE64TZXAeeRlmU3ij1UyhInYc8Lc24pbEvTdMktFrG0BU78zJYmaNOZsOuRNGQ==
     - kind: npm
+      coordinate: '@honua/sdk-client-compat'
+      version: 0.5.2
+      sourceRevision: df8c6bbb3c1fb4ea228721f3e7446a975187c73d
+      integrity: sha512-N6KVZtaKqvCu/BRQABz3VFDVLHePhI+Uruj8g71c4IpuoTFp0qLDz2RIC/yTqrmX2luFqdyXBM9FnkNlwPn6Yg==
+    - kind: npm
       coordinate: '@honua/react'
       version: 0.5.2
       sourceRevision: df8c6bbb3c1fb4ea228721f3e7446a975187c73d

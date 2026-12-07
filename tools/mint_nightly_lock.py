@@ -91,8 +91,8 @@ class JsPublisher:
 
 _JS_SDK_PUBLISHER = JsPublisher('publish-js-sdk.yml', 'js-sdk-v', frozenset({'workflow_dispatch', 'release'}))
 JS_PUBLISHERS = {
-    **{package: _JS_SDK_PUBLISHER for package in ('@honua/sdk-js', '@honua/sdk', '@honua/react',
-                                                  '@honua/geometry', '@honua/app-platform')},
+    **{package: _JS_SDK_PUBLISHER for package in ('@honua/sdk-js', '@honua/sdk', '@honua/sdk-client-compat',
+                                                  '@honua/react', '@honua/geometry', '@honua/app-platform')},
     '@honua/mcp-server': JsPublisher('publish-mcp-server.yml', 'mcp-server-v',
                                      frozenset({'workflow_dispatch', 'release', 'push'})),
     'create-honua-app': JsPublisher('publish-create-honua-app.yml', 'create-honua-app-v',
