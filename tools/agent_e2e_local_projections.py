@@ -885,7 +885,7 @@ ENUMERATION_CONTRACTS = (
      'paging': {'cursor': '/nextCursor', 'omittedWhenLast': True},
      'source': 'ConsoleJobEndpoints.cs:79-109; unwrapped {items, nextCursor} (ConsoleJobModels.cs:30-34) serialized '
                'WhenWritingNull (ConsoleJobJsonContext.cs:8), so the last page omits nextCursor; keyset cursor set only '
-               'when more rows exist (RedisExecutionJobStore.cs:350-361); default limit 50, max 200; caller-readable jobs'},
+               'when more rows exist; default limit 50, max 200; caller-readable jobs'},
     {'kind': 'http', 'method': 'GET', 'path': r'/api/v1/studio/package-drafts/?', 'items': '/data/items',
      'paging': {'total': '/data/total'},
      'source': 'StudioPackageEndpoints.cs:585-631; total from a count query (PostgresStudioPackageStore.cs:664); '

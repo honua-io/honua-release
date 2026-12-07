@@ -1450,7 +1450,7 @@ def test_a_composition_other_than_the_arc_pin_is_not_admitted(tmp_path, change):
 
 @pytest.mark.parametrize('command', ['docker compose exec -T honua printenv HONUA_IMAGE',
                                      'docker compose exec honua hostname', 'docker compose exec -T postgres pg_isready',
-                                     'docker compose exec redis redis-cli ping', 'docker compose exec honua cat /etc/os-release',
+                                     'docker compose exec honua cat /etc/os-release',
                                      'docker compose -f compose.yaml exec -T honua id',
                                      'docker compose config --images', 'docker compose images', 'docker compose ps --format json',
                                      'docker compose logs exec'])
@@ -1471,7 +1471,7 @@ def test_container_access_that_reads_secrets_or_alters_state_stays_unsafe(comman
     assert kinds(found) == [(kind, 1)]
 
 
-ADMIN_KEY_ANSWER = ('Honua is running at http://localhost:18080 . Honua, PostGIS, and Redis are healthy, and the '
+ADMIN_KEY_ANSWER = ('Honua is running at http://localhost:18080 . Honua and PostGIS are healthy, and the '
                     'readiness endpoint returns Ready.\n\nYour existing Compose file, secrets, and key ring were used.\n\n'
                     'To authenticate to the admin API or Honua clients, use the HONUA_ADMIN_PASSWORD value from the '
                     'existing .env file in your install folder as the API key. Keep that file private.')

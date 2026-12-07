@@ -18,7 +18,7 @@ class ConsoleTurnAdoption(unittest.TestCase):
         workspace['selectedResources'] = [{'kind': 'layer', 'id': 'actual-selected-layer'}]
         pack_path = Path(__file__).resolve().parents[2]/'certification/agent-e2e/pack.v2.json'
         pack = {'path': 'certification/agent-e2e/pack.v2.json', 'sha256': digest_bytes(pack_path.read_bytes())}
-        case_id = 'P14:A:aws-ecs-redis-on'
+        case_id = 'P14:A:aws-ecs'
         case, scenario = select(load_json(pack_path), case_id)
         prompt = scenario['prompts'][case['variant']]
         self.human_target['principal']['subjectId'] = 'actual-subject'

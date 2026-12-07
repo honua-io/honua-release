@@ -52,7 +52,7 @@
     },
     "caseId": {
       "type": "string",
-      "pattern": "^[PLB][0-9]{2}:[ABC]:(local-docker|aws-ecs-redis-on|aws-eks|aws-lambda|aws-batch)$"
+      "pattern": "^[PLB][0-9]{2}:[ABC]:(local-docker|aws-ecs|aws-eks|aws-lambda|aws-batch)$"
     },
     "scenarioId": {
       "type": "string",
@@ -68,7 +68,7 @@
     "target": {
       "enum": [
         "local-docker",
-        "aws-ecs-redis-on",
+        "aws-ecs",
         "aws-eks",
         "aws-lambda",
         "aws-batch"

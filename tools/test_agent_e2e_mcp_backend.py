@@ -106,7 +106,7 @@ def test_changed_dispatch_cannot_reach_worker(wiring, field, value):
     assert not wiring.queue.requests and not wiring.s3.puts
 
 
-@pytest.mark.parametrize('field,value', [('campaignId', 'other'), ('caseId', 'P11:A:aws-ecs-redis-on'),
+@pytest.mark.parametrize('field,value', [('campaignId', 'other'), ('caseId', 'P11:A:aws-ecs'),
     ('attempt', 2), ('campaignMode', 'qualification'), ('componentBindingDigest', 'sha256:'+'f'*64), ('knowledge', {'other': 'bundle'})])
 def test_foreign_context_cannot_reach_worker(wiring, field, value):
     wiring.context[field] = value
@@ -253,7 +253,7 @@ def test_model_loop_routes_selected_mcp_action_through_real_transport_and_retent
     from agent_e2e_controller import run_goal
     server.respond = lambda request: (result(request, {'tools': []}) if request and request.get('method') == 'tools/list' else standard(request))
     env = environment
-    env['case_id'] = 'P10:A:aws-ecs-redis-on'
+    env['case_id'] = 'P10:A:aws-ecs'
     env['ledger'] = rig.path
     context = {'campaignId': env['campaign']['campaignId'], 'caseId': env['case_id'], 'attempt': 1,
                'campaignMode': env['campaign']['campaignMode']}
@@ -266,7 +266,7 @@ def test_model_loop_routes_selected_mcp_action_through_real_transport_and_retent
     queue, s3 = Exchange(executor), S3()
     adapter = env['backend']
     original = adapter.call
-    adapter.preflight = lambda context: {'target': 'aws-ecs-redis-on', 'maximumInfrastructureUsd': '2',
+    adapter.preflight = lambda context: {'target': 'aws-ecs', 'maximumInfrastructureUsd': '2',
                                          'maximumCleanupUsd': '1', 'liabilityBasisDigest': CONFIG['liability']['basisDigest']}
     handlers = []
     def backend_call(operation, payload, **kwargs):

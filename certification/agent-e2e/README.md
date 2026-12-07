@@ -3,8 +3,8 @@
 This is controller-only material tracked in
 [honua-release #619](https://github.com/honua-io/honua-release/issues/619);
 server #3428 owns the related MCP setup view. The frozen inventory has 36
-scenarios, three variants each, and 252 target cases: 72 local Docker, 72 ECS with
-Redis, 72 EKS with durable storage, 18 Lambda, and 18 Batch. It adds independent
+scenarios, three variants each, and 252 target cases: 72 local Docker, 72 ECS,
+72 EKS with durable storage, 18 Lambda, and 18 Batch. It adds independent
 goal-driven evidence; the older guided journey remains a separate test. No live
 qualification is implied by checking in the pack or passing its unit tests.
 
@@ -92,10 +92,9 @@ map composition/style/filter/buffer, persistence/versioning, public/private acce
 keys, approval boundaries, tenant isolation, untrusted metadata, clarification,
 retry/resumption, cleanup and the complete install-to-public-map journey.
 
-Lambda's normal cases use Redis-enabled configuration. L05 uses a separate
-Redis-disabled deployment and expects the reviewed durable-composition refusal;
-it cannot turn a positive case into an expected refusal. Freeze the operation,
-status and error code against the approved capability contract before dispatch.
+L05 uses a separate isolated Lambda deployment and expects the reviewed
+durable-composition refusal; it cannot turn a positive case into an expected
+refusal. Freeze the operation, status and error code against the approved capability contract before dispatch.
 
 Batch cases use ECS for map serving and shared S3 storage for worker inputs and
 outputs. Every case requiring execution must observe a real AWS Batch job ID and

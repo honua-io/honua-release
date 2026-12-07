@@ -44,7 +44,7 @@ def history_job(job):
     occurred = instant(first['createdAt']) + timedelta(milliseconds=1)
     history = []
     previous = None
-    # Version gaps reflect non-status writes; equal Redis milliseconds are valid.
+    # Version gaps reflect non-status writes; equal store milliseconds are valid.
     for version, status in ((1, 'Queued'), (3, 'Provisioning'), (5, 'Running'), (9, 'Succeeded')):
         history.append({'jobId': first['jobId'], 'version': version, 'attemptCount': 1,
             'occurredAt': occurred.isoformat(), 'fromStatus': previous, 'toStatus': status})

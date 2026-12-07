@@ -1,19 +1,31 @@
-"""The private Redis-on campaign cannot dispatch."""
-import subprocess
+"""No agent e2e workflow offers or targets a Redis topology."""
+import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = sorted((ROOT / '.github/workflows').glob('*agent-e2e*.yml'))
+REDIS_TOPOLOGY = re.compile(r'redis[-_ ](?:on|off|mode|enabled)\b|--redis\b', re.IGNORECASE)
 
 
-def workflow(name):
-    return yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
+def dispatch_inputs(path):
+    triggers = yaml.safe_load(path.read_text())[True]
+    if not isinstance(triggers, dict):
+        return {}
+    inputs = {}
+    for event in ('workflow_dispatch', 'workflow_call'):
+        inputs |= (triggers.get(event) or {}).get('inputs') or {}
+    return inputs
 
 
-def test_private_redis_on_campaign_cannot_dispatch(tmp_path):
-    guard = workflow('agent-e2e-campaign.yml')['jobs']['ecs']['steps'][0]
-    assert guard['name'] == 'Require Redis-free private campaign binding'
-    result = subprocess.run(['bash', '-c', guard['run']], cwd=tmp_path, capture_output=True)
-    assert result.returncode != 0
-    assert b'Redis-on qualification is retired' in result.stdout
+@pytest.mark.parametrize('path', WORKFLOWS, ids=lambda path: path.name)
+def test_workflow_has_no_redis_input(path):
+    assert not [name for name in dispatch_inputs(path) if 'redis' in name.lower()]
+
+
+@pytest.mark.parametrize('path', WORKFLOWS, ids=lambda path: path.name)
+def test_workflow_names_no_redis_topology(path):
+    assert not REDIS_TOPOLOGY.findall(path.read_text())
+

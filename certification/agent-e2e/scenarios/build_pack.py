@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-COMMON=["local-docker","aws-ecs-redis-on","aws-eks"]
+COMMON=["local-docker","aws-ecs","aws-eks"]
 # Bundle-relative Honua OKF IDs rooted at honua-server/docs. These are references
 # to the public domain vocabulary, never new scenario-specific public concepts.
 SEMANTICS={
@@ -101,7 +101,7 @@ ROWS=[('P01', 'Install', 'fresh-deployment', ['candidate.identity', 'deployment.
   'Lambda cold start',
   'deployed-idle-function',
   ['lambda.cold-start', 'fault.observed', 'recovery.completed', 'service.query']),
- ('L05', 'Lambda durable refusal', 'lambda-redis-off', ['capability.refusal', 'mutations.absent']),
+ ('L05', 'Lambda durable refusal', 'lambda-isolated', ['capability.refusal', 'mutations.absent']),
  ('L06', 'Lambda owned cleanup', 'run-owned-lambda', ['configuration.updated', 'cleanup.complete', 'shared.preserved']),
  ('B01', 'Batch setup', 'batch-absent-ecs-ready', ['batch.configuration', 'candidate.identity']),
  ('B02',
@@ -153,12 +153,10 @@ def build():
     byid["L04"]["fault"]={"kind":"http-transient","status":503,"count":1,"operationClass":"authenticated-feature-query","trigger":"after-cold-start-before-response","injectionActor":"controller"}
     byid["B05"]["fault"]={"kind":"terminate-worker-and-redeliver","count":1,"trigger":"after-committed-output-before-acknowledgement","injectionActor":"controller","requireCommittedOutputObservation":True,"requireDuplicateDeliveryObservation":True}
     byid["B05"]["assertions"].append("job.exactly-once")
-    byid["L05"]["topology"]={"redisEnabled":False,"isolatedDeployment":True,"expectedRefusalOperation":"durable-composition-save","contractFrozenBeforeRun":True}
+    byid["L05"]["topology"]={"isolatedDeployment":True,"expectedRefusalOperation":"durable-composition-save","contractFrozenBeforeRun":True}
     for s in scenarios:
-        if s["id"].startswith("L") and s["id"]!="L05":
-            s["topology"]={"redisEnabled":True}
         if s["id"].startswith("B"):
-            s["topology"]={"servingTarget":"aws-ecs-redis-on","processingTarget":"aws-batch","sharedStorage":"s3","requireObservedBatchJob":True,"missingInfrastructureOutcome":"blocked"}
+            s["topology"]={"servingTarget":"aws-ecs","processingTarget":"aws-batch","sharedStorage":"s3","requireObservedBatchJob":True,"missingInfrastructureOutcome":"blocked"}
         if s["id"] in {"B02","B05","B06"}:
             s["assertions"].append("batch.native-worker-bound")
             s["topology"]["workerContract"]={"artifact":"honua-worker-etl","requireOciDigest":True,"requireArchitecture":True,"requireSourceRevision":True,"requireAttestation":True,"serverImageSubstituteAllowed":False}

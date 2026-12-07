@@ -20,7 +20,7 @@ PRINCIPAL = {'actorId': 'api-key:task', 'studioOwnerId': 'owner', 'tenantId': No
 def consumer(server, monkeypatch):
     monkeypatch.setenv('P16_ORIGINAL_TOKEN', 'original-task-token')
     durable = SimpleNamespace(store=SimpleNamespace(candidate='sha256:'+'a'*64), state={'scenarioOperations': {}})
-    context = {'componentBindingDigest': durable.store.candidate, 'campaignId': 'development', 'caseId': 'P16:A:aws-ecs-redis-on', 'attempt': 1}
+    context = {'componentBindingDigest': durable.store.candidate, 'campaignId': 'development', 'caseId': 'P16:A:aws-ecs', 'attempt': 1}
     http = ScenarioHttp(durable=durable, context=context, endpoint=server.url,
                         credential_env='P16_ORIGINAL_TOKEN', attempt_id='p16-task',
                         agent_context={'workspaceId': 'workspace', 'turnId': 'turn'})

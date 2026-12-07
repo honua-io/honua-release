@@ -62,7 +62,7 @@ qualifying evidence exist; split PR #607 as needed to land foundations first.
 
 ## Invariants and acceptance
 
-- Preserve 36 scenarios, 108 prompts and 252 live cases: Docker 72, ECS Redis-on
+- Preserve 36 scenarios, 108 prompts and 252 live cases: Docker 72, ECS
   72, EKS 72, Lambda 18, Batch 18. Fifteen independent semantic checks per target
   are additional requirements, never substitutes for these cases.
 - `pack.ga.json` is an additional non-qualifying generalization pack for local

@@ -25,7 +25,7 @@ def write(path, value):
 
 @pytest.fixture
 def campaign(tmp_path, monkeypatch):
-    targets = ['local-docker', 'aws-ecs-redis-on', 'aws-eks', 'aws-lambda', 'aws-batch']
+    targets = ['local-docker', 'aws-ecs', 'aws-eks', 'aws-lambda', 'aws-batch']
     scenarios = []
     for prefix, count, cells in [('P', 24, targets[:3]), ('L', 6, [targets[3]]), ('B', 6, [targets[4]])]:
         for i in range(1, count + 1):

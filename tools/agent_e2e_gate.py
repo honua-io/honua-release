@@ -132,7 +132,7 @@ def inventory(pack: dict) -> dict[str, dict]:
             and pack.get('packId') == 'honua-agent-e2e-rc-v2',
             'unsupported pack')
     require(pack.get('variants') == ['A', 'B', 'C'], 'pack must contain frozen A/B/C variants')
-    targets = ['local-docker', 'aws-ecs-redis-on', 'aws-eks', 'aws-lambda', 'aws-batch']
+    targets = ['local-docker', 'aws-ecs', 'aws-eks', 'aws-lambda', 'aws-batch']
     require(pack.get('targets') == targets, 'pack target inventory changed')
     expected_scenarios = {f'P{i:02}': targets[:3] for i in range(1, 25)}
     expected_scenarios.update({f'L{i:02}': ['aws-lambda'] for i in range(1, 7)})

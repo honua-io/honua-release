@@ -54,7 +54,7 @@ oracle = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(oracle)
 
 PACK = ROOT / 'certification/agent-e2e/pack.v2.AB-only.json'
-PACK_SHA256 = 'sha256:06133470b94486c451226b8e1671d25bcfedd980bab597fe18809a49d91ee86d'
+PACK_SHA256 = 'sha256:0803a229883f054b770f5949e9d2dd9e773080a5a009713c83ceb1ec327b1cdf'
 DEVELOPMENT_VARIANTS = ('A', 'B')
 ARM = 'shipped-canary-protocol/corpus-v1'
 

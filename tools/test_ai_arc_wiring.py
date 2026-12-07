@@ -1048,7 +1048,7 @@ def test_teardown_removes_only_the_volumes_its_own_containers_mount(tmp_path):
     """Release session 2026-11-02 + Sol console9: the slot's anonymous volumes go; another live slot's volumes
     (even dangling, even newer) and older unrelated volumes are never selected."""
     result, remaining, log = _run_teardown(
-        tmp_path, {'c-redis': ['slot-anon'], 'c-honua': []},
+        tmp_path, {'c-postgres': ['slot-anon'], 'c-honua': []},
         ['slot-anon', 'other-slot-dangling', 'old-unrelated'])
     assert result['status'] == 'clean'
     assert remaining == ['old-unrelated', 'other-slot-dangling']
@@ -1056,7 +1056,7 @@ def test_teardown_removes_only_the_volumes_its_own_containers_mount(tmp_path):
 
 
 def test_teardown_is_dirty_when_an_owned_or_project_volume_remains(tmp_path):
-    result, _, _ = _run_teardown(tmp_path, {'c-redis': ['slot-anon']}, ['slot-anon'], in_use=('slot-anon',))
+    result, _, _ = _run_teardown(tmp_path, {'c-postgres': ['slot-anon']}, ['slot-anon'], in_use=('slot-anon',))
     assert result['status'] == 'dirty'
     result, _, _ = _run_teardown(tmp_path / 'b', {}, [], project_volumes=['arc-abcdef123456_compose-manager-postgres'])
     assert result['status'] == 'dirty'
@@ -1071,7 +1071,7 @@ def test_teardown_is_dirty_when_the_slot_inventory_cannot_be_read(tmp_path):
 def test_teardown_is_dirty_when_the_volume_listing_fails(tmp_path):
     """Sol console11: a failed volume inspection or listing never counts as "nothing left"."""
     (tmp_path / 'ls-fails').write_text('')
-    result, _, _ = _run_teardown(tmp_path, {'c-redis': ['slot-anon']}, ['slot-anon'])
+    result, _, _ = _run_teardown(tmp_path, {'c-postgres': ['slot-anon']}, ['slot-anon'])
     assert result['status'] == 'dirty'
 
 

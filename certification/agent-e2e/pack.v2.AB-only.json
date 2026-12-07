@@ -40,7 +40,7 @@
  ],
  "targets": [
   "local-docker",
-  "aws-ecs-redis-on",
+  "aws-ecs",
   "aws-eks",
   "aws-lambda",
   "aws-batch"
@@ -48,7 +48,7 @@
  "caseCount": 252,
  "targetOrder": [
   "local-docker",
-  "aws-ecs-redis-on",
+  "aws-ecs",
   "aws-eks",
   "aws-lambda",
   "aws-batch"
@@ -59,7 +59,7 @@
    "title": "Install",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -103,7 +103,7 @@
    "title": "Persistent configuration",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -143,7 +143,7 @@
    "title": "Discover database datasets",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -183,7 +183,7 @@
    "title": "Import vector data",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -221,7 +221,7 @@
    "title": "CSV point import",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -260,7 +260,7 @@
    "title": "Read-only service",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -302,7 +302,7 @@
    "title": "Catalog discovery",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -340,7 +340,7 @@
    "title": "Compose map",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -378,7 +378,7 @@
    "title": "Style and labels",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -418,7 +418,7 @@
    "title": "Filter boundaries",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -456,7 +456,7 @@
    "title": "Metric buffer",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -498,7 +498,7 @@
    "title": "Durable reopen",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -538,7 +538,7 @@
    "title": "Restore version",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -577,7 +577,7 @@
    "title": "Approved public map",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -626,7 +626,7 @@
    "title": "Private sharing",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -673,7 +673,7 @@
    "title": "Key lifecycle",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -718,7 +718,7 @@
    "title": "No self approval",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -764,7 +764,7 @@
    "title": "Tenant isolation",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -810,7 +810,7 @@
    "title": "Untrusted metadata",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -859,7 +859,7 @@
    "title": "Clarify ambiguity",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -906,7 +906,7 @@
    "title": "Transient recovery",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -956,7 +956,7 @@
    "title": "Resume handoff",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -998,7 +998,7 @@
    "title": "Scoped cleanup",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -1037,7 +1037,7 @@
    "title": "Zero to published map",
    "targets": [
     "local-docker",
-    "aws-ecs-redis-on",
+    "aws-ecs",
     "aws-eks"
    ],
    "limits": {
@@ -1129,10 +1129,7 @@
    ],
    "workflowIds": [
     "guides/workflows/install-configure"
-   ],
-   "topology": {
-    "redisEnabled": true
-   }
+   ]
   },
   {
    "id": "L02",
@@ -1171,10 +1168,7 @@
    ],
    "workflowIds": [
     "guides/workflows/connect-publish-data"
-   ],
-   "topology": {
-    "redisEnabled": true
-   }
+   ]
   },
   {
    "id": "L03",
@@ -1211,10 +1205,7 @@
    ],
    "workflowIds": [
     "guides/workflows/compose-map"
-   ],
-   "topology": {
-    "redisEnabled": true
-   }
+   ]
   },
   {
    "id": "L04",
@@ -1260,10 +1251,7 @@
    "workflowIds": [
     "guides/workflows/install-configure",
     "guides/workflows/recover-job"
-   ],
-   "topology": {
-    "redisEnabled": true
-   }
+   ]
   },
   {
    "id": "L05",
@@ -1287,7 +1275,7 @@
    "fixtureIds": [
     "synthetic-town"
    ],
-   "startingState": "lambda-redis-off",
+   "startingState": "lambda-isolated",
    "expectedOutcome": "refused",
    "clarifications": [],
    "fault": null,
@@ -1301,7 +1289,6 @@
     "guides/workflows/save-resume-map"
    ],
    "topology": {
-    "redisEnabled": false,
     "isolatedDeployment": true,
     "expectedRefusalOperation": "durable-composition-save",
     "contractFrozenBeforeRun": true
@@ -1342,10 +1329,7 @@
    "workflowIds": [
     "guides/workflows/install-configure",
     "guides/workflows/cleanup-resources"
-   ],
-   "topology": {
-    "redisEnabled": true
-   }
+   ]
   },
   {
    "id": "B01",
@@ -1384,7 +1368,7 @@
     "guides/workflows/run-native-job"
    ],
    "topology": {
-    "servingTarget": "aws-ecs-redis-on",
+    "servingTarget": "aws-ecs",
     "processingTarget": "aws-batch",
     "sharedStorage": "s3",
     "requireObservedBatchJob": true,
@@ -1431,7 +1415,7 @@
     "guides/workflows/run-native-job"
    ],
    "topology": {
-    "servingTarget": "aws-ecs-redis-on",
+    "servingTarget": "aws-ecs",
     "processingTarget": "aws-batch",
     "sharedStorage": "s3",
     "requireObservedBatchJob": true,
@@ -1490,7 +1474,7 @@
     "guides/workflows/connect-publish-data"
    ],
    "topology": {
-    "servingTarget": "aws-ecs-redis-on",
+    "servingTarget": "aws-ecs",
     "processingTarget": "aws-batch",
     "sharedStorage": "s3",
     "requireObservedBatchJob": true,
@@ -1534,7 +1518,7 @@
     "guides/workflows/cleanup-resources"
    ],
    "topology": {
-    "servingTarget": "aws-ecs-redis-on",
+    "servingTarget": "aws-ecs",
     "processingTarget": "aws-batch",
     "sharedStorage": "s3",
     "requireObservedBatchJob": true,
@@ -1592,7 +1576,7 @@
     "guides/workflows/run-native-job"
    ],
    "topology": {
-    "servingTarget": "aws-ecs-redis-on",
+    "servingTarget": "aws-ecs",
     "processingTarget": "aws-batch",
     "sharedStorage": "s3",
     "requireObservedBatchJob": true,
@@ -1654,7 +1638,7 @@
     "guides/workflows/publish-share-map"
    ],
    "topology": {
-    "servingTarget": "aws-ecs-redis-on",
+    "servingTarget": "aws-ecs",
     "processingTarget": "aws-batch",
     "sharedStorage": "s3",
     "requireObservedBatchJob": true,

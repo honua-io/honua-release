@@ -221,10 +221,10 @@ def test_amended_bootstrap_cannot_reset_history_or_claim_model_execution(amended
         del prior['operations']
         ledger['policyAmendment']['priorLedgerDigest'] = history_digest(prior)
     elif change == 'model-attempt':
-        ledger['entries'].append({'id': 'unbound-attempt', 'campaignId': 'new-campaign', 'caseId': 'P10:A:aws-ecs-redis-on',
+        ledger['entries'].append({'id': 'unbound-attempt', 'campaignId': 'new-campaign', 'caseId': 'P10:A:aws-ecs',
             'attempt': 1, 'kind': 'model', 'amountUsd': '1', 'basisDigest': 'sha256:'+'d'*64, 'state': 'reserved', 'actualUsd': None})
     else:
-        ledger['paidAdmissions'].append({'id': 'unbound-admission', 'campaignId': 'new-campaign', 'caseId': 'P10:A:aws-ecs-redis-on',
+        ledger['paidAdmissions'].append({'id': 'unbound-admission', 'campaignId': 'new-campaign', 'caseId': 'P10:A:aws-ecs',
             'attempt': 1, 'campaignMode': 'development', 'ownerToken': 'original-controller-owner-0001',
             'createdEpoch': 1000, 'expiresEpoch': 1100, 'state': 'active', 'reservationIds': None, 'cleanupStatus': None})
     with pytest.raises((PackError, BudgetError)): validate_import(value, KEY)

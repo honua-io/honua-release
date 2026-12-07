@@ -16,7 +16,7 @@ import shutil
 from agent_e2e_errors import PackError
 
 
-TARGETS = {"local-docker": 72, "aws-ecs-redis-on": 72, "aws-eks": 72,
+TARGETS = {"local-docker": 72, "aws-ecs": 72, "aws-eks": 72,
            "aws-lambda": 18, "aws-batch": 18}
 VARIANTS = ("A", "B", "C")
 
@@ -54,7 +54,7 @@ def inventory(pack):
         if sid in ids or sid not in expected_ids:
             raise PackError("duplicate or unexpected scenario")
         ids.add(sid)
-        expected_targets = ({"local-docker", "aws-ecs-redis-on", "aws-eks"} if sid.startswith("P")
+        expected_targets = ({"local-docker", "aws-ecs", "aws-eks"} if sid.startswith("P")
                             else {"aws-lambda"} if sid.startswith("L") else {"aws-batch"})
         targets = scenario["targets"]
         if len(targets) != len(set(targets)) or set(targets) != expected_targets:

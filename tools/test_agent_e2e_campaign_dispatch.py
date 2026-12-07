@@ -11,7 +11,7 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/agent-e2e-campaign.yml'
 JOBS = yaml.safe_load(WORKFLOW.read_text())['jobs']
-TARGETS = {'docker': 'local-docker', 'ecs': 'aws-ecs-redis-on', 'eks': 'aws-eks',
+TARGETS = {'docker': 'local-docker', 'ecs': 'aws-ecs', 'eks': 'aws-eks',
            'lambda': 'aws-lambda', 'batch': 'aws-batch'}
 
 
@@ -92,7 +92,7 @@ if '--shard' not in args or args[args.index('--shard')+1] == '2':
     calls = tmp_path / 'calls.jsonl'
     environment = dict(os.environ, PATH=str(executable.parent)+':'+os.environ['PATH'],
                        RUNNER_TEMP=str(tmp_path), CALLS=str(calls), FAILURE=str(failure),
-                       DEVELOPMENT_CASE='P10:A:aws-ecs-redis-on')
+                       DEVELOPMENT_CASE='P10:A:aws-ecs')
     script = step(job, 'Validate all real' if job == 'finalize' else 'Execute ')['run']
     result = subprocess.run(['bash', '-c', script], cwd=tmp_path, env=environment, capture_output=True)
     return result, [json.loads(line) for line in calls.read_text().splitlines()]
@@ -106,7 +106,7 @@ def test_private_native_exit_is_propagated_without_success_substitution(tmp_path
     assert len(calls) == 1
     assert calls[0][calls[0].index('--operation')+1] == ('finalize' if job == 'finalize' else 'execute')
     if job == 'develop':
-        assert calls[0][calls[0].index('--case-id')+1] == 'P10:A:aws-ecs-redis-on'
+        assert calls[0][calls[0].index('--case-id')+1] == 'P10:A:aws-ecs'
     else:
         steps = JOBS[job]['steps']
         attest = next(value for value in steps if 'attest-build-provenance@' in value.get('uses', ''))

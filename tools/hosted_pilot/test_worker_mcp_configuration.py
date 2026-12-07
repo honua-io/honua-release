@@ -174,7 +174,7 @@ class AdoptedWorkerMcp(unittest.TestCase):
         records = self.durable.state['scenarioOperations']
         human = value['humanCreatorPrincipal']; human['subjectId'] = 'actual-console-subject'
         pack_path = Path(__file__).resolve().parents[2]/'certification/agent-e2e/pack.v2.json'
-        case_id = 'P14:A:aws-ecs-redis-on'
+        case_id = 'P14:A:aws-ecs'
         case, scenario = select(load_json(pack_path), case_id)
         turn = value['turn']
         turn.update(originatingActorId=human['actorId'], status='accepted', messages=[

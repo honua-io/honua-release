@@ -47,7 +47,7 @@ def primary_sources(case, corpus_root, destinations, sources):
 
 class Session(WorkerSession):
     PROFILE = 'dataset-import-native'
-    CASE_PATTERN = r'P0[45]:[AB]:aws-ecs-redis-on'
+    CASE_PATTERN = r'P0[45]:[AB]:aws-ecs'
     CONFIG_FIELDS = {'http', 'database', 'deployment', 'attempts', 'accounting', 'import', 'ownershipTransfer'}
     OPTIONAL_FIELDS = {'sourceContribution'}
     DATABASE = ImportedFixtureDatabase

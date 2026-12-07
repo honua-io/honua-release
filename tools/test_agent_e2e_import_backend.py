@@ -93,9 +93,9 @@ def test_primary_case_cannot_drop_flood_input_or_substitute_same_projection():
         backend.primary_sources(case, root, wrong, sources)
 
 
-@pytest.mark.parametrize('mode,case', [('qualification', 'P04:A:aws-ecs-redis-on'),
-    ('development', 'P04:C:aws-ecs-redis-on'), ('development', 'P04:A:aws-eks'),
-    ('development', 'P06:A:aws-ecs-redis-on'), ('development', 'B03:A:aws-batch')])
+@pytest.mark.parametrize('mode,case', [('qualification', 'P04:A:aws-ecs'),
+    ('development', 'P04:C:aws-ecs'), ('development', 'P04:A:aws-eks'),
+    ('development', 'P06:A:aws-ecs'), ('development', 'B03:A:aws-batch')])
 def test_import_adapter_cannot_claim_other_targets_heldout_or_full_campaign(tmp_path, mode, case):
     with pytest.raises(PackError, match='only explicit A/B ECS development'):
         backend.Session(durable=None, campaign={'campaignMode': mode}, bundle=tmp_path,

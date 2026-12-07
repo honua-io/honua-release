@@ -119,7 +119,7 @@ def prepare_initial_fixture(*, durable, configuration):
 
 class Session(WorkerSession):
     PROFILE = 'studio-publication-native'
-    CASE_PATTERN = r'P(?:14|17):[AB]:aws-ecs-redis-on'
+    CASE_PATTERN = r'P(?:14|17):[AB]:aws-ecs'
     CONFIG_FIELDS = {'http', 'database', 'deployment', 'attempts', 'accounting', 'studio'}
     OPTIONAL_FIELDS = set()
     DATABASE = StudioFixtureDatabase

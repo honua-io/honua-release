@@ -25,7 +25,7 @@ from test_agent_e2e_studio_observer import studio as base_studio, select
 
 @pytest.fixture
 def adapter(tmp_path, server, monkeypatch):
-    monkeypatch.setitem(CONTEXT, 'caseId', 'P17:A:aws-ecs-redis-on')
+    monkeypatch.setitem(CONTEXT, 'caseId', 'P17:A:aws-ecs')
     return base_adapter.__wrapped__(tmp_path, server, monkeypatch)
 
 
@@ -64,7 +64,7 @@ def composed(observed, adapter, server, tmp_path):
     value.namespace = 'offline-owned-p17'
     value.knowledge_manifest = {'fixture': 'offline-only'}
     inventory = next(row['assertions'] for row in gate.read_json(gate._ORACLE_PATH.parents[1]/'pack.v2.json')['scenarios'] if row['id'] == 'P17')
-    value.case = {'scenarioId': 'P17', 'variant': 'A', 'target': 'aws-ecs-redis-on', 'promptDigest': 'sha256:'+'4'*64,
+    value.case = {'scenarioId': 'P17', 'variant': 'A', 'target': 'aws-ecs', 'promptDigest': 'sha256:'+'4'*64,
         'assertions': inventory}
     observed.session.retain, observed.session.value, observed.session.phase_key = value.retain, value.value, value.phase_key
     studio.observer.retain = value.retain

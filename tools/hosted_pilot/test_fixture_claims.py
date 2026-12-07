@@ -10,7 +10,7 @@ from fixture_handoff import IMPORT_PROFILE, ownership_claim
 
 class OwnershipClaims(unittest.TestCase):
     def setUp(self):
-        self.context = {'campaignId': 'original-campaign', 'caseId': 'P04:A:aws-ecs-redis-on', 'attempt': 1, 'campaignMode': 'development'}
+        self.context = {'campaignId': 'original-campaign', 'caseId': 'P04:A:aws-ecs', 'attempt': 1, 'campaignMode': 'development'}
         self.base = canonical_digest({key: self.context[key] for key in ('campaignId', 'caseId', 'attempt')})
         self.request = {'candidateKey': 'sha256:'+'a'*64, 'profile': IMPORT_PROFILE,
                         'tables': [{'oid': 1001}], 'nativeImports': [{'jobId': 'actual-first-job'}]}

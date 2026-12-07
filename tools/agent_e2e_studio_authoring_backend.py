@@ -37,7 +37,7 @@ def require(condition, reason):
 
 class Session(WorkerSession):
     PROFILE = 'studio-authoring-native'
-    CASE_PATTERN = r'P(?:08|09|11|12|13):[AB]:aws-ecs-redis-on'
+    CASE_PATTERN = r'P(?:08|09|11|12|13):[AB]:aws-ecs'
     CONFIG_FIELDS = {'http', 'database', 'deployment', 'attempts', 'accounting', 'studio', 'sources'}
     OPTIONAL_FIELDS = {'rendering', 'managedJob', 'styling'}
     DATABASE = StudioFixtureDatabase

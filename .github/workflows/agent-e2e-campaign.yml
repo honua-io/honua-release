@@ -268,10 +268,6 @@ jobs:
       actions: read
       id-token: write
     steps:
-      - name: Require Redis-free private campaign binding
-        run: |
-          echo '::error::Redis-on qualification is retired. A reviewed Redis-off private controller and campaign binding is required before dispatch.'
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -297,7 +293,7 @@ jobs:
         with:
           role-to-assume: ${{ vars.AGENT_E2E_DISPATCH_ROLE_ARN }}
           aws-region: us-east-1
-      - name: Execute bounded real aws-ecs-redis-on shards serially
+      - name: Execute bounded real aws-ecs shards serially
         # Fixed private lifecycle only; no controller code or SQL credentials run on this runner.
         run: |
           set -euo pipefail
@@ -306,7 +302,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/agent-e2e-private/shard-$shard"
             python3 tools/hosted_pilot/controller_handoff.py \
               --configuration certification/agent-e2e/controller-handoff.json \
-              --bundle campaign --operation execute --target aws-ecs-redis-on --shard "$shard" --shards 6 \
+              --bundle campaign --operation execute --target aws-ecs --shard "$shard" --shards 6 \
               --timeout 7200 --output "$RUNNER_TEMP/agent-e2e-private/shard-$shard/outcome.json" \
               --evidence-directory "$RUNNER_TEMP/agent-e2e-private/shard-$shard/evidence"
           done
