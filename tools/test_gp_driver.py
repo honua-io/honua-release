@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def exercise(tmp_path, *, submit_code=201, poll_code=200, result_code=200,
-             wrong_area=False, wrong_buffer=False, wrong_job=False, redis_off=False,
+             wrong_area=False, wrong_buffer=False, wrong_job=False,
              clipped_corners=False, long_chord=False, status="successful", malformed_result=False, job_id="default"):
     ring = [[10 * math.cos(i * math.pi / 32), 10 * math.sin(i * math.pi / 32)] for i in range(64)]
     ring.append(ring[0])
@@ -51,10 +51,7 @@ def exercise(tmp_path, *, submit_code=201, poll_code=200, result_code=200,
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert body["inputs"]["srid"] == 3857
-            if redis_off:
-                self.send(503, {"type": "https://honua.io/problems/capability-unavailable", "missingDependency": "redis"})
-            else:
-                self.send(submit_code, {"jobID": self.path.split("/")[-2] if job_id == "default" else job_id, "status": "accepted"})
+            self.send(submit_code, {"jobID": self.path.split("/")[-2] if job_id == "default" else job_id, "status": "accepted"})
 
         def do_GET(self):
             if self.path == "/healthz/ready":
@@ -73,7 +70,7 @@ def exercise(tmp_path, *, submit_code=201, poll_code=200, result_code=200,
             result = subprocess.run(
                 ["bash", str(ROOT / "e2e/drivers/gp/run.sh")], cwd=ROOT,
                 env={**os.environ, "E2E_BASE": f"http://127.0.0.1:{server.server_port}",
-                     "E2E_OUT": str(tmp_path), "E2E_REDIS": "off" if redis_off else "on",
+                     "E2E_OUT": str(tmp_path),
                      "E2E_GP_POLL_ATTEMPTS": "2", "E2E_GP_POLL_INTERVAL": "0"},
                 capture_output=True, text=True, timeout=20,
             )
@@ -98,10 +95,6 @@ def test_correct_metric_results_pass(tmp_path):
 ])
 def test_failure_cannot_be_reported_as_pass(tmp_path, options):
     assert exercise(tmp_path, **options)["status"] == "fail"
-
-
-def test_redis_off_still_requires_typed_refusal(tmp_path):
-    assert exercise(tmp_path, redis_off=True)["status"] == "pass"
 
 
 def test_driver_abort_still_emits_a_failure_receipt(tmp_path):

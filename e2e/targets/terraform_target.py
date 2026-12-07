@@ -24,7 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .base import Availability, DeployTarget, ProvisionError
-from .managed_custody import CUSTODY_VAR, AwsManagedCustody, HistoricalCertificateInputs, aws_transcript_signing_key
+from .base import cell_id
+from .managed_custody import CUSTODY_VAR, AwsManagedCustody, aws_transcript_signing_key
 
 AWS_TEMPORARY_CREDENTIALS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 
@@ -36,9 +37,8 @@ AWS_TEMPORARY_CREDENTIALS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_
 RELEASE_CELL_OWNER = "release-cell"
 
 
-def reaper_tags(run_id, target: str, redis_enabled: bool) -> dict:
-    stack = target.removeprefix("aws-") + "-redis-" + ("on" if redis_enabled else "off")
-    return {"Owner": RELEASE_CELL_OWNER, "ValidationRunId": f"gha-{run_id}-aws-{stack}"}
+def reaper_tags(run_id, target: str) -> dict:
+    return {"Owner": RELEASE_CELL_OWNER, "ValidationRunId": f"gha-{run_id}-{target}"}
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,6 @@ class TfTargetSpec:
     image_env: str       # env var holding the deployable image (differs: ECR Lambda image vs ECS image)
     image_var: str       # the terraform variable that takes the image (honua_image_uri vs honua_image)
     endpoint_output: str = "honua_url"
-    redis_var: str = "redis_enabled"
     image_hint: str = ""  # human hint for the BLOCKED message
     # Extra terraform vars this root needs for an EPHEMERAL, reaped-on-teardown cert run. The ECS root's
     # ALB defaults enable_deletion_protection=true, which strands the ALB on `terraform destroy` (an
@@ -66,9 +65,6 @@ class TfTargetSpec:
     #     to the runner's /32 (needs_runner_db_access), which is exactly the reachability the
     #     local-exec PostGIS bootstrap requires, as on v0.1.0 where it defaulted true.
     declared_ephemeral_vars: tuple[str, ...] = ()
-    # `name=value` vars like declared_ephemeral_vars, passed on Redis-on cells only and only when the
-    # pinned root declares `name`: the S10 large-import background window (honua-release#548).
-    redis_on_declared_vars: tuple[str, ...] = ()
     needs_runner_db_access: bool = False
     # honua-release#128 — the ECS cell's ALB security group.
     #
@@ -93,37 +89,14 @@ class TfTargetSpec:
     # the pinned root declares terraform_var; a declaring root with the env unset is BLOCKED rather
     # than applied with the module's fallback (the Lambda+Batch cell must run the pinned Batch image).
     env_vars: tuple[tuple[str, str], ...] = ()
-    # (ENV_NAME, terraform_var) pairs for redis-on cells only, passed when the env is set and the
-    # pinned root declares terraform_var. A var named in redis_required_vars that the root declares
-    # but whose env is unset refuses provisioning with the owner step, rather than letting the plan
-    # refuse later with a module error; destroy never refuses (a cell that could not plan built nothing).
-    redis_env_vars: tuple[tuple[str, str], ...] = ()
-    redis_required_vars: tuple[str, ...] = ()
     # (ENV_NAME, terraform_var) pairs for recommended inputs: passed when the env is set and the
     # pinned root declares terraform_var, on every cell. Unlike env_vars, an unset env never blocks or
     # refuses; the root plans with its own default (and its own warning).
     optional_env_vars: tuple[tuple[str, str], ...] = ()
-    # Optional vars withheld from Redis-on cells only (the cell keeps them on Redis-off): a Lambda
-    # function environment is capped at 4 KB and the Redis-on serverless cell is over it once the
-    # key ring, GP Batch and the audit-key reference are all present (run 38046060497, 4118 bytes).
-    redis_on_withholds_optional_env_vars: bool = False
     # Opt-in vars: passed only when `opt_in_env` is "true". A root that does not declare one of them
     # is a provisioning failure, not a silent drop: the caller asked for that capability.
     opt_in_env: str = ""
     opt_in_vars: tuple[str, ...] = ()
-    # Redis-on only: the env var naming an operator-owned S3 bucket for shared file storage. When
-    # it is set and the pinned root declares every input in REDIS_ON_SCALE_INPUTS, the Redis-on
-    # cell runs REDIS_ON_TASKS tasks in the MultiNode topology (see the constants below).
-    redis_on_scale_bucket_env: str = ""
-    # Redis-on only, for roots that do not scale through REDIS_ON_SCALE_INPUTS (the Lambda cell):
-    # the file-storage inputs (provider, bucket, key prefix) that make the API host and the GP Batch
-    # workers share one S3 bucket, which a background import accepted by the Lambda needs to run on
-    # Batch (honua-server#5916, honua-iac#243). Passed only when the pinned root declares every one;
-    # the region input is left to the module (it renders its own region). A declaring root with
-    # file_storage_bucket_env unset refuses the Redis-on cell (S10 would otherwise record the typed
-    # 503 instead of the background import); destroy never refuses.
-    file_storage_inputs: tuple[str, ...] = ()
-    file_storage_bucket_env: str = ""
     # Run the generic server image on the runner against the cell's database before the cell is
     # probed. The serverless root keeps skip_migrations=true (a Lambda cold start must not race a
     # schema migration), so without this step the Lambda serves an unmigrated database.
@@ -152,34 +125,6 @@ class TfTargetSpec:
     # root declares it (honua-iac fix unit C4 renders them as Cors__AllowedOrigins__<n>).
     cors_allowed_origins: tuple[str, ...] = ()
 
-
-# The Redis-on ECS cell runs two tasks (honua-release#377 stage 6). The journey's cross-replica
-# read (6.replica-map) re-reads the saved map through the cell endpoint and needs two distinct
-# Honua-Instance ids (honua-server#5790); on one task, run 38110106995 recorded "topology served one
-# instance (8 re-reads agreeing)". honua-iac's aws-ecs module allows more than one task only in the
-# MultiNode topology: deployment_mode=MultiNode, Redis, and AwsS3 file storage in an existing bucket
-# (modules/aws-ecs main.tf preconditions). The bucket is operator-owned (HONUA_AWS_CELL_FILE_STORAGE_
-# BUCKET, owner step in e2e/README.md); each cell writes under its own name-prefix key prefix.
-# Redis-off stays one task: it is the serving-only topology, and MultiNode requires Redis.
-REDIS_ON_TASKS = 2
-REDIS_ON_SCALE_INPUTS = ("desired_count", "max_capacity", "deployment_mode", "file_storage_provider",
-                         "file_storage_aws_s3_bucket_name", "file_storage_aws_s3_key_prefix")
-# Every cell's server objects live under `release-cells/<name prefix>` in the operator-owned bucket;
-# the module scopes the cell roles' object grants to `<prefix>/*` (honua-iac#243). The S10 fixture the
-# harness stages sits beside it under `release-cells/<cell>/s10/` (large_import.object_key): the server
-# never reads it with its own role, only through the harness-minted presigned URL, and both sit under
-# the bucket's one-day `release-cells/` lifecycle backstop (CELL_FILE_STORAGE_ROOT).
-CELL_FILE_STORAGE_ROOT = "release-cells/"
-FILE_STORAGE_INPUTS = ("file_storage_provider", "file_storage_aws_s3_bucket_name", "file_storage_aws_s3_key_prefix")
-FILE_STORAGE_KEY_PREFIX_VAR = "file_storage_aws_s3_key_prefix"
-
-
-def cell_file_storage_prefix(name_prefix: str) -> str:
-    """The FileStorage key prefix a cell passes: `release-cells/<name prefix>`."""
-    return CELL_FILE_STORAGE_ROOT + name_prefix
-
-
-_S3_BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 
 # Repository variables (not secrets) naming the public hosted zone that carries per-run cell names.
 CELL_DNS_ZONE_ENV = "HONUA_AWS_CELL_DNS_ZONE_ID"
@@ -273,12 +218,8 @@ class TerraformTarget(DeployTarget):
                 return True
         return False
 
-    def validate_topology(self, redis_enabled: bool) -> bool:
-        """Return whether the root uses managed custody and reject retired topology inputs."""
-        managed = self._root_declares(CUSTODY_VAR)
-        if managed and redis_enabled:
-            raise ProvisionError(f"{self.name}: Redis is retired for managed custody; use the PostgreSQL topology")
-        return managed
+    def uses_managed_custody(self) -> bool:
+        return self._root_declares(CUSTODY_VAR)
 
     def _licensing_vars(self) -> list[str]:
         # 2026.1 ships licensing disabled (honua-release#338). Roots that expose licensing_mode get it
@@ -334,21 +275,14 @@ class TerraformTarget(DeployTarget):
     def _tf(self, root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         return subprocess.run(["terraform", f"-chdir={root}", *args], text=True, capture_output=True, check=check)
 
-    def name_prefix(self, redis_enabled: bool) -> str:
-        """The cell's name_prefix; it also opens the release-cell honuar*/honuan* namespaces."""
-        redis_tag = "r" if redis_enabled else "n"
-        return f"honua{redis_tag}{self.name.replace('-', '')[:5]}{self.run_id[:6]}".lower()[:18]
+    def name_prefix(self) -> str:
+        """The cell's name_prefix, inside the release-cell honuan* namespace. Bounded to 18 chars to stay
+        well inside RDS(63)/Lambda(64) identifier budgets once the module suffixes."""
+        return f"honuan{self.name.replace('-', '')[:5]}{self.run_id[:6]}".lower()[:18]
 
-    def _vars(self, redis_enabled: bool, *, destroy: bool = False) -> list[str]:
-        managed = self.validate_topology(redis_enabled)
-        # The historical Redis mode MUST be part of the prefix. The cert harness runs the redis-on and redis-off
-        # cells for the same target with the SAME run_id (one GITHUB_RUN_ID across the whole matrix) IN
-        # PARALLEL against one AWS account; an identical name_prefix collides on named resources (RDS
-        # identifier, Lambda name, ...) and fails the redis-on cell spuriously (DBInstanceAlreadyExists
-        # / ResourceExistsException). The `r`/`n` (redis / no-redis) tag, placed right after the "honua"
-        # prefix so it survives the length cap, keeps the two cells' resource sets independent. Bounded
-        # to 18 chars to stay well inside RDS(63)/Lambda(64) identifier budgets once the module suffixes.
-        prefix = self.name_prefix(redis_enabled)
+    def _vars(self, *, destroy: bool = False) -> list[str]:
+        managed = self.uses_managed_custody()
+        prefix = self.name_prefix()
         # honua-iac requires at least 32 characters plus mixed-case, digit and special characters.
         # The teardown job is a fresh runner without the provision job's password; destroy evaluates
         # but never applies the value, so a throwaway one satisfies the input contract there.
@@ -360,7 +294,7 @@ class TerraformTarget(DeployTarget):
             "-input=false", "-no-color",
             f"-var=region={self.region}",
             f"-var=name_prefix={prefix}",
-            *self._tag_vars(redis_enabled),
+            *self._tag_vars(),
             "-var=environment=it",
             f"-var={self.spec.image_var}={os.environ[self.spec.image_env]}",
             f"-var=honua_admin_password={admin_pw}",
@@ -371,22 +305,13 @@ class TerraformTarget(DeployTarget):
             *(f"-var={variable}={os.environ[env_name]}" for env_name, variable in self.spec.env_vars
               if os.environ.get(env_name) and self._root_declares(variable)),
             *(f"-var={variable}={os.environ[env_name].strip()}" for env_name, variable in self.spec.optional_env_vars
-              if os.environ.get(env_name, "").strip() and self._root_declares(variable)
-              and not (redis_enabled and self.spec.redis_on_withholds_optional_env_vars)),
+              if os.environ.get(env_name, "").strip() and self._root_declares(variable)),
         ]
         if managed:
             values.append(AwsManagedCustody.from_environment().terraform_arg())
-        else:
-            values.append(f"-var={self.spec.redis_var}={str(redis_enabled).lower()}")
-            if redis_enabled:
-                certificate = HistoricalCertificateInputs(tuple(
-                    (env, var) for env, var in self.spec.redis_env_vars if self._root_declares(var)))
-                if not destroy:
-                    certificate.require_for_provision(self.name, self.spec.redis_required_vars)
-                values.extend(certificate.terraform_args())
-            if self.name == "aws-ecs" and self._root_declares("honua_connection_encryption_master_key"):
-                path = self._resolve_var_file("e2e/terraform/aws-ecs-historical-fresh-deployment.tfvars.json")
-                values.append(f"-var-file={path}")
+        elif self.name == "aws-ecs" and self._root_declares("honua_connection_encryption_master_key"):
+            path = self._resolve_var_file("e2e/terraform/aws-ecs-historical-fresh-deployment.tfvars.json")
+            values.append(f"-var-file={path}")
         if self.spec.opt_in_env and os.environ.get(self.spec.opt_in_env, "").strip().lower() == "true":
             undeclared = [v.split("=", 1)[0] for v in self.spec.opt_in_vars
                           if not self._root_declares(v.split("=", 1)[0])]
@@ -408,23 +333,13 @@ class TerraformTarget(DeployTarget):
             # the pinned root declares the input (honua-iac studio_ai_proxy_limits), else server defaults.
             if self._root_declares("studio_ai_proxy_limits"):
                 values.append("-var=studio_ai_proxy_limits=" + STUDIO_AI_PROXY_LIMITS)
-        if (redis_enabled and self.name == "aws-serverless" and getattr(self, "transition_release", None) is not None):
-            if not self._root_declares("gp_batch_retain_prior_definitions") and not destroy:
-                raise ProvisionError("update/rollback requires a root with explicit prior Batch revision retention")
-            if self._root_declares("gp_batch_retain_prior_definitions"):
-                values.append("-var=gp_batch_retain_prior_definitions=true")
-        if redis_enabled:
-            values.extend(self._redis_on_scale_vars(prefix))
-            values.extend(self._file_storage_vars(prefix, destroy=destroy))
-            values.extend(f"-var={v}" for v in self.spec.redis_on_declared_vars
-                          if self._root_declares(v.split("=", 1)[0]))
         if self.spec.needs_runner_db_access:
             raw_cidr = self._runner_cidr("HONUA_AWS_DB_INGRESS_CIDR")
             values.extend([
                 "-var=db_publicly_accessible=true",
                 f"-var=db_additional_ingress_cidrs={json.dumps([raw_cidr], separators=(',', ':'))}",
             ])
-        domain = self._domain_vars(redis_enabled, destroy=destroy)
+        domain = self._domain_vars(destroy=destroy)
         values.extend(domain)
         if self.spec.needs_runner_alb_access:
             raw_cidr = self._runner_cidr("HONUA_AWS_RUNNER_CIDR")
@@ -487,68 +402,27 @@ class TerraformTarget(DeployTarget):
             raise ProvisionError(f"pinned root does not declare {TRANSCRIPT_SIGNING_VAR}")
         return [f"-var={TRANSCRIPT_SIGNING_VAR}=" + json.dumps(binding, separators=(",", ":"))]
 
-    def _tag_vars(self, redis_enabled: bool) -> list[str]:
+    def _tag_vars(self) -> list[str]:
         # Owner decision 9: every cell resource carries the run id (and cell, and the run's ceiling)
         # so Cost Explorer can attribute its spend to the run. Passed only when the root declares it.
         if not self._root_declares("tags"):
             return []
         from cost_meter import run_tags
-        tags = run_tags(self.run_id, f"{self.name}/redis-{'on' if redis_enabled else 'off'}",
-                        os.environ.get("HONUA_CLOUD_COST_CEILING_USD"))
-        tags.update(reaper_tags(self.run_id, self.name, redis_enabled))
+        tags = run_tags(self.run_id, cell_id(self.name), os.environ.get("HONUA_CLOUD_COST_CEILING_USD"))
+        tags.update(reaper_tags(self.run_id, self.name))
         return [f"-var=tags={json.dumps(tags, separators=(',', ':'))}"]
 
-    def _redis_on_scale_vars(self, name_prefix: str) -> list[str]:
-        """The MultiNode inputs that run the Redis-on cell on REDIS_ON_TASKS tasks, or [].
+    def cell_domain_label(self) -> str:
+        """The DNS label naming this cell in this run: `<run id>-<target>`.
 
-        Passed only with an operator-owned bucket and a root that declares every input; anything
-        else keeps the single-task topology (the replica check then stays blocked on it) rather
-        than refusing the cell.
-        """
-        env = self.spec.redis_on_scale_bucket_env
-        bucket = os.environ.get(env, "").strip() if env else ""
-        if not bucket or not all(self._root_declares(v) for v in REDIS_ON_SCALE_INPUTS):
-            return []
-        return [f"-var=desired_count={REDIS_ON_TASKS}", f"-var=max_capacity={REDIS_ON_TASKS}",
-                "-var=deployment_mode=MultiNode", *self._shared_file_storage(env, bucket, name_prefix)]
-
-    def _file_storage_vars(self, name_prefix: str, *, destroy: bool = False) -> list[str]:
-        """The shared-file-storage inputs of a Redis-on cell that does not scale (the Lambda cell), or [].
-
-        Nothing on a root that lacks any of spec.file_storage_inputs (an older iac pin keeps the
-        module's Local storage). A declaring root with the bucket variable unset refuses provisioning:
-        without shared storage the Lambda refuses S10's background import with the typed 503.
-        """
-        inputs, env = self.spec.file_storage_inputs, self.spec.file_storage_bucket_env
-        if not inputs or not env or not all(self._root_declares(v) for v in inputs):
-            return []
-        bucket = os.environ.get(env, "").strip()
-        if not bucket:
-            if destroy:
-                return []
-            raise ProvisionError(
-                f"{self.name}: the pinned root declares shared file storage ({', '.join(inputs)}) but {env} is "
-                "unset; the Redis-on cell needs the operator-owned bucket so S10's background import can run "
-                "on AWS Batch (honua-release#548, owner step in e2e/README.md)")
-        return self._shared_file_storage(env, bucket, name_prefix)
-
-    def _shared_file_storage(self, env: str, bucket: str, name_prefix: str) -> list[str]:
-        if not _S3_BUCKET.fullmatch(bucket):
-            raise ProvisionError(f"{self.name}: {env} is not an S3 bucket name")
-        return ["-var=file_storage_provider=AwsS3", f"-var=file_storage_aws_s3_bucket_name={bucket}",
-                f"-var={FILE_STORAGE_KEY_PREFIX_VAR}={cell_file_storage_prefix(name_prefix)}"]
-
-    def cell_domain_label(self, redis_enabled: bool) -> str:
-        """The DNS label naming this cell in this run: `<run id>-<target>-redis-<on|off>`.
-
-        Unique per run (the full Actions run id, never truncated) and per cell (target and Redis
-        mode), so concurrent cells and concurrent runs never share a certificate or alias record.
+        Unique per run (the full Actions run id, never truncated) and per target, so concurrent
+        cells and concurrent runs never share a certificate or alias record.
         Deterministic, so the teardown job (a fresh runner) recomputes the name the apply used.
         Lowercase LDH, at most 63 octets and short enough that `<label>.cert.<parent>` fits ACM's
         64-octet limit; an over-long value keeps a hash suffix rather than being cut to a prefix
         another run could share.
         """
-        raw = f"{self.run_id}-{self.name}-redis-{'on' if redis_enabled else 'off'}".lower()
+        raw = f"{self.run_id}-{self.name}".lower()
         label = re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9-]", "-", raw)).strip("-")
         parent = os.environ.get(CELL_DNS_PARENT_ENV, "").strip().lower().rstrip(".")
         budget = min(_DNS_LABEL_MAX, _ACM_DOMAIN_MAX - len(f".{CELL_DNS_SUBDOMAIN}.{parent}"))
@@ -560,7 +434,7 @@ class TerraformTarget(DeployTarget):
             label = f"{label[:budget - 11].rstrip('-')}-{digest}"
         return label
 
-    def cell_domain(self, redis_enabled: bool) -> tuple[str, str] | None:
+    def cell_domain(self) -> tuple[str, str] | None:
         """(fqdn, hosted zone id) for this cell, or None when the repository variables are unset.
 
         Both variables or neither: one without the other is an owner misconfiguration and refuses
@@ -583,11 +457,11 @@ class TerraformTarget(DeployTarget):
             raise ProvisionError(f"{self.name}: {CELL_DNS_ZONE_ENV} is not a Route53 hosted zone id")
         if not _DNS_NAME.fullmatch(parent):
             raise ProvisionError(f"{self.name}: {CELL_DNS_PARENT_ENV} is not a DNS name")
-        return f"{self.cell_domain_label(redis_enabled)}.{CELL_DNS_SUBDOMAIN}.{parent}", zone
+        return f"{self.cell_domain_label()}.{CELL_DNS_SUBDOMAIN}.{parent}", zone
 
-    def _domain_vars(self, redis_enabled: bool, *, destroy: bool) -> list[str]:
+    def _domain_vars(self, *, destroy: bool) -> list[str]:
         try:
-            domain = self.cell_domain(redis_enabled)
+            domain = self.cell_domain()
         except ProvisionError:
             if destroy:
                 # Destroy removes what the state holds whatever the inputs; it never refuses.
@@ -611,7 +485,7 @@ class TerraformTarget(DeployTarget):
             values.append("-var=alb_enable_http_redirect=true")
         return values
 
-    def https_redirect_expectation(self, redis_enabled: bool) -> tuple[bool, str]:
+    def https_redirect_expectation(self) -> tuple[bool, str]:
         """(expected, reason): whether this cell is an HTTPS load-balancer cell whose plain-HTTP
         listener must redirect to HTTPS. A cell that is not one says why, for a `blocked` canary row."""
         if not self.spec.cell_domain or not self.spec.alb_http_redirect:
@@ -619,7 +493,7 @@ class TerraformTarget(DeployTarget):
                            "(an API Gateway endpoint serves HTTPS only), so no HTTP->HTTPS redirect "
                            "is provisioned")
         try:
-            domain = self.cell_domain(redis_enabled)
+            domain = self.cell_domain()
         except ProvisionError as e:
             return False, str(e)
         if domain is None:
@@ -627,7 +501,7 @@ class TerraformTarget(DeployTarget):
                            "unset: no TLS listener), so no HTTP->HTTPS redirect is provisioned")
         return True, f"HTTPS cell {domain[0]}"
 
-    def _cell_dns_leftovers(self, redis_enabled: bool, *, run=subprocess.run) -> None:
+    def _cell_dns_leftovers(self, *, run=subprocess.run) -> None:
         """After a successful destroy: this cell's certificate and records must be gone.
 
         Read-only. A record or certificate of THIS cell still present, or a listing that cannot be
@@ -636,7 +510,7 @@ class TerraformTarget(DeployTarget):
         are listed as a warning only: they may belong to cells of a concurrent run.
         """
         try:
-            domain = self.cell_domain(redis_enabled)
+            domain = self.cell_domain()
         except ProvisionError:
             return
         if domain is None:
@@ -701,19 +575,19 @@ class TerraformTarget(DeployTarget):
 
     _TRANSITION_INPUTS = ".honua-transition-vars.json"
 
-    def _write_transition_vars(self, root: Path, variables, redis_enabled: bool) -> None:
+    def _write_transition_vars(self, root: Path, variables) -> None:
         """Private argv travels only inside the existing encrypted state archive, never a receipt."""
         path = root / self._TRANSITION_INPUTS
         if path.is_symlink():
             raise ProvisionError("private transition inputs must not be a symlink")
         document = {"schema": "honua.private-transition-inputs/v1", "runId": str(self.run_id),
-                    "target": self.name, "redisEnabled": redis_enabled, "variables": variables}
+                    "target": self.name, "variables": variables}
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(descriptor, "w") as output:
             os.fchmod(output.fileno(), 0o600)
             json.dump(document, output)
 
-    def _read_transition_vars(self, root: Path, redis_enabled: bool, *, required=False):
+    def _read_transition_vars(self, root: Path, *, required=False):
         path = root / self._TRANSITION_INPUTS
         if not path.exists():
             if required:
@@ -724,21 +598,21 @@ class TerraformTarget(DeployTarget):
         record = json.loads(path.read_text())
         variables = record.get("variables")
         if (record.get("schema") != "honua.private-transition-inputs/v1" or record.get("runId") != str(self.run_id)
-                or record.get("target") != self.name or record.get("redisEnabled") is not redis_enabled
+                or record.get("target") != self.name
                 or not isinstance(variables, list) or not variables or not all(isinstance(v, str) for v in variables)):
-            raise ProvisionError("sealed transition inputs belong to another run or topology")
+            raise ProvisionError("sealed transition inputs belong to another run or target")
         return variables
 
-    def provision(self, redis_enabled: bool = False) -> str:
+    def provision(self) -> str:
         root = self._iac_root()
         if root is None:
             raise ProvisionError(f"{self.name}: honua-iac root not found (set HONUA_IAC_DIR)")
-        self._last_vars = self._vars(redis_enabled)
+        self._last_vars = self._vars()
         self._workdir = root
         if getattr(self, "transition_release", None) is not None:
-            self._write_transition_vars(root, self._last_vars, redis_enabled)
+            self._write_transition_vars(root, self._last_vars)
         if self.spec.cell_domain:
-            domain = self.cell_domain(redis_enabled)
+            domain = self.cell_domain()
             if domain is None:
                 print(f"{self.name}: {CELL_DNS_ZONE_ENV}/{CELL_DNS_PARENT_ENV} unset, or the pinned root "
                       "has no domain inputs; the cell keeps its default endpoint (the plain-HTTP load "
@@ -766,9 +640,8 @@ class TerraformTarget(DeployTarget):
             raise ProvisionError(f"{self.name}: terraform applied but {self.spec.endpoint_output} was empty")
         return url
 
-    def _exact_image_apply(self, image: str, *, redis_enabled: bool, extra_vars: tuple[str, ...] = (), capture_evidence: bool = False):
+    def _exact_image_apply(self, image: str, *, extra_vars: tuple[str, ...] = (), capture_evidence: bool = False):
         """Apply the same restored cell, replacing only the reviewed immutable image/alias inputs."""
-        self.validate_topology(redis_enabled)
         if not re.fullmatch(r"[a-z0-9][a-z0-9./_-]+@sha256:[0-9a-f]{64}", image):
             raise ProvisionError("update image must be a digest-addressed untagged repository")
         root = self._workdir or self._iac_root()
@@ -776,8 +649,8 @@ class TerraformTarget(DeployTarget):
             raise ProvisionError("update requires restored Terraform state")
         if not (root / "terraform.tfstate").is_file():
             raise ProvisionError("update refuses a missing local cell state")
-        variables = list(self._last_vars or self._read_transition_vars(root, redis_enabled,
-                         required=getattr(self, "transition_release", None) is not None) or self._vars(redis_enabled))
+        variables = list(self._last_vars or self._read_transition_vars(
+                         root, required=getattr(self, "transition_release", None) is not None) or self._vars())
         names = {self.spec.image_var, *(v.split("=", 2)[1] for v in extra_vars)}
         variables = [v for v in variables if not any(v.startswith("-var=" + name + "=") for name in names)]
         variables += ["-var=" + self.spec.image_var + "=" + image, *extra_vars]
@@ -790,17 +663,6 @@ class TerraformTarget(DeployTarget):
                 if not plan.is_file() or plan.is_symlink() or not plan.stat().st_size:
                     raise ProvisionError("exact transition plan identity missing")
                 plan_digest = "sha256:" + hashlib.sha256(plan.read_bytes()).hexdigest()
-            if self.name == "aws-serverless" and redis_enabled:
-                planned = json.loads(self._tf(root, "show", "-json", "honua-update.tfplan").stdout)
-                for resource in planned.get("resource_changes", []):
-                    change = resource.get("change", {})
-                    if resource.get("type") == "aws_batch_job_definition":
-                        if "delete" in change.get("actions", []):
-                            raise ProvisionError("Lambda rollback requires retained active prior Batch definitions; plan would deregister one")
-                        before, after = change.get("before") or {}, change.get("after") or {}
-                        if (before.get("container_properties") != after.get("container_properties")
-                                and after.get("deregister_on_new_revision") is not False):
-                            raise ProvisionError("Lambda rollback requires deregister_on_new_revision=false before worker revision staging")
             self._tf(root, "apply", "-input=false", "-auto-approve", "honua-update.tfplan")
         except (OSError, subprocess.SubprocessError) as error:
             raise ProvisionError("exact candidate Terraform transition failed") from error
@@ -809,22 +671,22 @@ class TerraformTarget(DeployTarget):
         self._last_vars = variables
         self._workdir = root
         if getattr(self, "transition_release", None) is not None or (root / self._TRANSITION_INPUTS).exists():
-            self._write_transition_vars(root, variables, redis_enabled)
+            self._write_transition_vars(root, variables)
         if capture_evidence:
             return {"actuator": "terraform-exact-apply", "status": "applied", "planSha256": plan_digest,
                     "imageDigest": image.rsplit("@", 1)[1]}
 
-    def update(self, image: str, *, redis_enabled: bool = False, release=None, capture_evidence: bool = False):
-        """ECS Redis-off's explicit Terraform actuator; never substitute it for a native backend."""
-        if self.name != "aws-ecs" or redis_enabled:
-            raise ProvisionError("exact Terraform update is only the ECS Redis-off actuator")
+    def update(self, image: str, *, release=None, capture_evidence: bool = False):
+        """The ECS cell's explicit Terraform actuator; never substitute it for a native backend."""
+        if self.name != "aws-ecs":
+            raise ProvisionError("exact Terraform update is only the ECS actuator")
         root = self._workdir or self._iac_root()
-        self._rollback_vars = list(self._last_vars or self._read_transition_vars(root, False,
-                                   required=getattr(self, "transition_release", None) is not None) or self._vars(False))
+        self._rollback_vars = list(self._last_vars or self._read_transition_vars(
+                                   root, required=getattr(self, "transition_release", None) is not None) or self._vars())
         extra = () if release is None else ("-var=platform_release=" + json.dumps({"version": release.version,
             "serving_artifact_reference": image, "workers": [{"runtime_profile": "managed", "artifact_reference": release.image}]},
             separators=(",", ":")),)
-        return self._exact_image_apply(image, redis_enabled=False, extra_vars=extra, capture_evidence=capture_evidence)
+        return self._exact_image_apply(image, extra_vars=extra, capture_evidence=capture_evidence)
 
     def rollback(self, *, capture_evidence: bool = False):
         variables = getattr(self, "_rollback_vars", None)
@@ -835,9 +697,9 @@ class TerraformTarget(DeployTarget):
         if len(image) != 1:
             raise ProvisionError("retained Terraform baseline image is ambiguous")
         self._last_vars = variables
-        return self._exact_image_apply(image[0], redis_enabled=False, capture_evidence=capture_evidence)
+        return self._exact_image_apply(image[0], capture_evidence=capture_evidence)
 
-    def stage_lambda(self, image: str, previous_version: str, *, redis_enabled: bool, release=None) -> None:
+    def stage_lambda(self, image: str, previous_version: str, *, release=None) -> None:
         """Publish B while live remains pinned to A; the supported alias backend performs exposure."""
         if self.name != "aws-serverless" or not previous_version.isdigit() or int(previous_version) < 1:
             raise ProvisionError("Lambda staging requires a published retained alias version")
@@ -848,11 +710,9 @@ class TerraformTarget(DeployTarget):
             extra.append("-var=platform_release=" + json.dumps({"version": release.version,
                 "serving_artifact_reference": image, "workers": [{"runtime_profile": "managed", "artifact_reference": release.image}]},
                 separators=(",", ":")))
-            if redis_enabled:
-                extra.append("-var=gp_batch_image=" + release.image)
-        self._exact_image_apply(image, redis_enabled=redis_enabled, extra_vars=tuple(extra))
+        self._exact_image_apply(image, extra_vars=tuple(extra))
 
-    def teardown(self, redis_enabled: bool | None = None) -> None:
+    def teardown(self) -> None:
         # Fail-closed: a destroy that does not complete has left real, billing AWS resources behind
         # (honua-iac#142), so it raises instead of being swallowed. The caller (run_cloud / the
         # backstop reaper) turns that into a red cell, which is the only honest verdict for a cell
@@ -860,12 +720,11 @@ class TerraformTarget(DeployTarget):
         root = self._workdir or self._iac_root()
         if root is None:
             return
-        mode = False if redis_enabled is None else redis_enabled
-        self._last_vars = self._last_vars or self._read_transition_vars(root, mode)
+        self._last_vars = self._last_vars or self._read_transition_vars(root)
         if self.name == "aws-serverless":
             from normal_cell_retirement import retire
             try:
-                retire(self, root, self._last_vars or self._vars(mode, destroy=True), mode)
+                retire(self, root, self._last_vars or self._vars(destroy=True))
             except Exception as error:
                 # Name the AWS error code and operation (never the message, which carries ARNs): a bare
                 # "ClientError" hid an AccessDenied that stranded every Lambda cell for days.
@@ -875,15 +734,15 @@ class TerraformTarget(DeployTarget):
             return
         try:
             destroy = self._tf(root, "destroy", "-auto-approve",
-                               *(self._last_vars or self._vars(mode, destroy=True)), check=False)
+                               *(self._last_vars or self._vars(destroy=True)), check=False)
         except OSError as error:
             raise ProvisionError(f"{self.name} teardown failed: {error}") from error
         if destroy.returncode != 0:
             detail = (destroy.stderr or destroy.stdout or "terraform destroy returned nonzero").strip()
             raise ProvisionError(f"{self.name} teardown failed: {detail}")
-        self._cell_dns_leftovers(mode)
+        self._cell_dns_leftovers()
 
-    def admit(self, endpoint: str, cidr: str, *, redis_enabled: bool = False, run=subprocess.run) -> None:
+    def admit(self, endpoint: str, cidr: str, *, run=subprocess.run) -> None:
         """Add one runner /32 to the security groups of the load balancer that serves `endpoint`.
 
         The journey runs on a second, credential-free runner (honua-release#381); the ALB was opened
@@ -1009,8 +868,7 @@ class TerraformTarget(DeployTarget):
     MIGRATE_DELAY_SECONDS = 5.0
     _PASSTHROUGH_ENV = ("PATH", "HOME", "LANG", "DOCKER_HOST", "DOCKER_CONFIG")
 
-    def migrate(self, redis_enabled: bool = False, *, run=subprocess.run, probe=None,
-                sleep=time.sleep) -> dict:
+    def migrate(self, *, run=subprocess.run, probe=None, sleep=time.sleep) -> dict:
         """Migrate the cell's database with the generic server image, stop it, then open the cell.
 
         The image runs on this runner (the cell's RDS admits the runner's /32) with migrations
@@ -1020,7 +878,7 @@ class TerraformTarget(DeployTarget):
         is always removed. A cell provisioned closed is opened only after Ready (open_serving); a
         failed migration leaves it closed for teardown.
         """
-        result = self._run_migration(redis_enabled, run=run, probe=probe, sleep=sleep)
+        result = self._run_migration(run=run, probe=probe, sleep=sleep)
         result["servingOpened"] = self.open_serving()
         return result
 
@@ -1054,13 +912,13 @@ class TerraformTarget(DeployTarget):
             return {"Security__ConnectionEncryption__MasterKey": master_keys[0]}, master_keys
         return {}, []
 
-    def _run_migration(self, redis_enabled: bool, *, run, probe, sleep) -> dict:
+    def _run_migration(self, *, run, probe, sleep) -> dict:
         image = os.environ.get(self.spec.migrate_image_env, "").strip()
         if not image:
             raise ProvisionError(f"{self.name}: {self.spec.migrate_image_env} is unset; cannot migrate")
         connection = self._connection_string()
         admin = self.admin_api_key
-        name = f"honua-migrate-{self.name}-{'r' if redis_enabled else 'n'}-{self.run_id}"[:63]
+        name = f"honua-migrate-{self.name}-{self.run_id}"[:63]
         env = {k: os.environ[k] for k in self._PASSTHROUGH_ENV if k in os.environ}
         server_env = {
             "HONUA_SKIP_MIGRATIONS": "false",
@@ -1130,19 +988,6 @@ class TerraformTarget(DeployTarget):
         return self._redact((logs.stdout or "") + (logs.stderr or ""), hidden) or "no container output"
 
 
-# With Redis connected outside Development/Test the server enables the durable operation secret
-# channel and exits at startup unless Operations:SecretChannel:KeyRingCertificatePath names a
-# certificate. Both AWS roots take it from an operator-owned Secrets Manager secret and refuse a Redis
-# plan without the ARN: examples/aws injects it through ECS task secrets (honua-iac#216), and
-# examples/aws-serverless hands the Lambda an aws:secretsmanager: reference the server resolves with
-# the function role. Only the ARN crosses into Terraform; the KMS key is needed only for a
-# customer-managed key. Passed on Redis-on cells only, and only when the pinned root declares them.
-_OPERATION_KEY_RING_ENV_VARS = (
-    ("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", "operation_key_ring_certificate_secret_arn"),
-    ("HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN", "operation_key_ring_certificate_secret_kms_key_arn"),
-)
-_OPERATION_KEY_RING_REQUIRED_VARS = ("operation_key_ring_certificate_secret_arn",)
-
 # Without AuditLog:ChainVerification:Key the server still serves and writes audit rows, but scheduled
 # hash-chain verification never succeeds and its audit-chain-integrity health check is Unhealthy. The
 # roots take an operator-owned Secrets Manager secret (ECS task secrets; a Lambda/Batch
@@ -1161,7 +1006,7 @@ _AUDIT_CHAIN_KEY_ENV_VARS = (
 # rule."), and src/Honua.Server/Features/Operations/OperationRuntimeStartupValidator.cs refuses to
 # boot in Production unless that policy is enabled with a fail-closed default. Every local journey
 # and e2e stack runs ASPNETCORE_ENVIRONMENT=Development, where the policy is inert, so the Production
-# policy was first exercised by e2e-cloud-aws run 38066103745 (aws-serverless, redis-on), whose
+# policy was first exercised by e2e-cloud-aws run 38066103745 (aws-serverless), whose
 # journey stage 3 recorded:
 #   3.execution fail | service.publish did not complete for the operator (status=Denied;
 #   requiresApproval=false; policyOutcome=Deny; authorizationOutcome=authorized;
@@ -1212,23 +1057,22 @@ OPERATIONS_POLICY_RULES_VAR = "operations_policy_rules=" + hcl_object_list(CELL_
 # principals to the Studio lifecycle API only when Studio:EndUserAuthorization:Enabled is true.
 # The local journey compose sets Studio__EndUserAuthorization__Enabled=true
 # (certification/terminal-journey/targets/build-compose.yml); the cloud cells did not, so on
-# e2e-cloud-aws run 38091905679 (aws-ecs, redis-on) journey stage 6 failed with HTTP 403 on
+# e2e-cloud-aws run 38091905679 (aws-ecs) journey stage 6 failed with HTTP 403 on
 # GET /api/v1/studio/package-families for the proposer (role layer-write-key). honua-iac's root
 # input studio_end_user_authorization (bool, examples/aws and examples/aws-serverless) renders the
 # setting; it is passed only when the pinned root declares it, so an older pin passes nothing.
 STUDIO_END_USER_AUTHORIZATION_VAR = "studio_end_user_authorization=true"
 # S10 large-import (honua-release#548, owner decision 24): both upload paths cap a staged file at
 # max(BackgroundJobThresholdBytes, MaxMemoryBytes), 100 MiB each by default, so a default cell has no
-# file that can queue as a background import. The Redis-on cells lower the threshold to 64 MiB under
+# file that can queue as a background import. The cells lower the threshold to 64 MiB under
 # the default 100 MiB MaxMemoryBytes, leaving the window (64 MiB, 100 MiB] the S10 fixture sits in.
 # The roots render it as Import__Limits__BackgroundJobThresholdBytes; neither aws root declares the
 # input yet (their additional_env is fixed in the root), so nothing is passed until honua-iac does.
 IMPORT_BACKGROUND_THRESHOLD_VAR = "import_background_job_threshold_bytes=67108864"
 # rc.2 DISCLOSED DEVIATION (release-session ruling 2026-11-03; founder: disclosure plus documented tuning;
 # honua-server#6917). On the rc.2 candidate a 330k-feature publish exceeds the default 300 s
-# LayerPublishing:MaterializationTimeoutSeconds, so the ECS Redis-on cell (the GA large-fixture cell of the normal
-# target=all run; explicit serverless/EKS Preview dispatches also stage the large fixture on Redis-on and keep the
-# default budget) applies the documented operator workaround: honua-iac's example-root tfvar
+# LayerPublishing:MaterializationTimeoutSeconds, so the ECS cell (the GA large-fixture cell of the normal
+# target=all run; explicit serverless/EKS Preview dispatches keep the default budget) applies the documented operator workaround: honua-iac's example-root tfvar
 # layer_publishing_materialization_timeout_seconds (v0.6.4), rendered as LayerPublishing__
 # MaterializationTimeoutSeconds. Passed only when the pinned root declares it; the S10 receipt records it.
 LAYER_PUBLISH_TIMEOUT_VAR = "layer_publishing_materialization_timeout_seconds=600"
@@ -1292,18 +1136,12 @@ SERVERLESS_SPEC = TfTargetSpec(
                              # out at 30 s. 60 s releases them before the next stage (honua-iac#335).
                              "rds_proxy_idle_client_timeout_seconds=60",
                              "image_repository_policy_mode=reuse", "enable_control_plane_events=true",
-                             OPERATIONS_POLICY_RULES_VAR, STUDIO_END_USER_AUTHORIZATION_VAR),
+                             OPERATIONS_POLICY_RULES_VAR, STUDIO_END_USER_AUTHORIZATION_VAR,
+                             IMPORT_BACKGROUND_THRESHOLD_VAR),
     # The manifest's generic server image, amd64 child by digest (resolved by e2e-cloud-aws.yml).
     env_vars=(("HONUA_GP_BATCH_IMAGE", "gp_batch_image"),),
-    # Redis-on Lambda cells: the operation key-ring certificate secret (see above). An iac pin whose
-    # serverless root predates these variables declares neither, so nothing is passed or refused.
-    redis_env_vars=_OPERATION_KEY_RING_ENV_VARS,
-    redis_required_vars=_OPERATION_KEY_RING_REQUIRED_VARS,
-    # The audit-chain key reaches every Lambda cell. Lambda caps the function environment at 4 KB
-    # and the Redis-on cell with the key ring, GP Batch and the audit-key reference once measured
-    # 4118 bytes (run 38046060497, CreateFunction InvalidParameterValueException); honua-iac#230
-    # (pinned from e218d17b) keeps that environment at ~2934 bytes and fails the plan with the size
-    # whenever a root would exceed the cap, so the key is no longer withheld on Redis-on cells.
+    # The audit-chain key reaches every Lambda cell. The IaC root keeps the Lambda environment under
+    # its 4 KB cap and fails the plan with the size whenever a root would exceed it.
     optional_env_vars=_AUDIT_CHAIN_KEY_ENV_VARS,
     migrate_image_env="HONUA_MIGRATE_IMAGE",
     # honua-release#450 / honua-iac#232: the same per-run <label>.cert.<parent> HTTPS name as the
@@ -1316,14 +1154,6 @@ SERVERLESS_SPEC = TfTargetSpec(
     cell_domain_inputs=("domain_name", "route53_zone_id"),
     cell_domain_optional_on_root=True,
     cors_allowed_origins=(DEMO_SITE_ORIGIN,),
-    redis_on_declared_vars=(IMPORT_BACKGROUND_THRESHOLD_VAR,),
-    # honua-server#5916 / honua-iac#243: a background import the Redis-on Lambda accepts runs on AWS
-    # Batch only when the API function and the Batch workers share S3 file storage (else the Lambda
-    # answers S10 with the typed 503, reasonCode shared-file-storage-required). Redis-off is not
-    # given it: a Lambda without Redis has no durable runner and refuses with the same 503 whatever
-    # its storage, which is what that cell records.
-    file_storage_inputs=FILE_STORAGE_INPUTS,
-    file_storage_bucket_env="HONUA_AWS_CELL_FILE_STORAGE_BUCKET",
 )
 ECS_SPEC = TfTargetSpec(
     name="aws-ecs",
@@ -1334,13 +1164,11 @@ ECS_SPEC = TfTargetSpec(
     # The manifest explicitly selects the proven architecture and excludes the broken ARM64 child.
     ephemeral_vars=("alb_deletion_protection=false",),
     declared_ephemeral_vars=("rds_deletion_protection=false", "enable_postgis=true",
-                             OPERATIONS_POLICY_RULES_VAR, STUDIO_END_USER_AUTHORIZATION_VAR),
+                             OPERATIONS_POLICY_RULES_VAR, STUDIO_END_USER_AUTHORIZATION_VAR,
+                             IMPORT_BACKGROUND_THRESHOLD_VAR, LAYER_PUBLISH_TIMEOUT_VAR),
     # The workflow opts selected GA cells into Bedrock explicitly; defaults incur no model calls.
     opt_in_env="HONUA_ENABLE_BEDROCK_AI",
     opt_in_vars=("enable_bedrock_ai=true", "bedrock_ai_region=us-east-1"),
-    # honua-iac#216: the operation key-ring certificate secret for Redis-on cells (see above).
-    redis_env_vars=_OPERATION_KEY_RING_ENV_VARS,
-    redis_required_vars=_OPERATION_KEY_RING_REQUIRED_VARS,
     optional_env_vars=_AUDIT_CHAIN_KEY_ENV_VARS,
     needs_runner_db_access=True,
     needs_runner_alb_access=True,
@@ -1349,9 +1177,7 @@ ECS_SPEC = TfTargetSpec(
     # honua-release#450: per-run HTTPS hostname and the demo pages' origin (top-demo, S9).
     cell_domain=True,
     alb_http_redirect=True,
-    redis_on_scale_bucket_env="HONUA_AWS_CELL_FILE_STORAGE_BUCKET",
     cors_allowed_origins=(DEMO_SITE_ORIGIN,),
-    redis_on_declared_vars=(IMPORT_BACKGROUND_THRESHOLD_VAR, LAYER_PUBLISH_TIMEOUT_VAR),
 )
 
 

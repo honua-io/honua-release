@@ -18,6 +18,8 @@ from pathlib import Path
 import yaml
 
 REPOSITORY = "honua-io/honua-release"
+CELL = "aws-serverless/postgresql"
+CELL_LABEL = CELL.replace("/", "-")
 WORKFLOW = ".github/workflows/e2e-cloud-aws.yml"
 RECOVERY_WORKFLOW = ".github/workflows/cloud-cell-retirement.yml"
 
@@ -31,10 +33,9 @@ def require(condition, message):
         raise RecoveryRefused(message)
 
 
-def original_request(metadata, manifest_bytes, *, run_id, attempt, redis):
-    require(re.fullmatch(r"[1-9][0-9]*", run_id or "") and
-            re.fullmatch(r"[1-9][0-9]*", attempt or "") and redis in ("off", "on"),
-            "invalid original run/attempt/cell")
+def original_request(metadata, manifest_bytes, *, run_id, attempt):
+    require(re.fullmatch(r"[1-9][0-9]*", run_id or "") and re.fullmatch(r"[1-9][0-9]*", attempt or ""),
+            "invalid original run/attempt")
     require(metadata.get("id") == int(run_id) and metadata.get("run_attempt") == int(attempt) and
             metadata.get("repository", {}).get("full_name") == REPOSITORY and
             metadata.get("path") == WORKFLOW and metadata.get("head_branch") == "trunk" and
@@ -48,10 +49,10 @@ def original_request(metadata, manifest_bytes, *, run_id, attempt, redis):
     require(iac.get("repository") == "https://github.com/honua-io/honua-iac" and
             re.fullmatch(r"[0-9a-f]{40}", iac.get("sha", "")), "original IaC source is not immutable")
     return {"schemaVersion": "honua.cloud-cell-retirement-request/v1", "runId": run_id,
-            "runAttempt": attempt, "cell": "aws-serverless/redis-" + redis,
+            "runAttempt": attempt, "cell": CELL,
             "sourceHead": head, "iacSource": iac["sha"],
             "candidateDigest": hashlib.sha256(manifest_bytes).hexdigest(),
-            "artifactSuffix": "aws-serverless-redis-" + redis + "-" + attempt}
+            "artifactSuffix": CELL_LABEL + "-" + attempt}
 
 
 def verify_handoff(request, handoff):
@@ -69,12 +70,10 @@ def retained_state_source(request, state_run, state_metadata):
     artifact (ordinary retirement) or in a prior recovery run's evidence artifact. Which one is
     the latest is re-checked against the sealing keys in `perform`.
     """
-    redis = request["cell"].rsplit("-", 1)[1]
     if state_run == request["runId"]:
         return {"stateRun": state_run, "stateRunAttempt": request["runAttempt"],
-                "stateArtifact": "e2e-cloud-aws-gate-report-aws-serverless-redis-" + redis,
-                "statePath": "cloud-evidence/" + request["runId"] + "/" + request["runAttempt"] +
-                             "/aws-serverless/redis-" + redis}
+                "stateArtifact": "e2e-cloud-aws-gate-report-" + CELL_LABEL,
+                "statePath": "cloud-evidence/" + request["runId"] + "/" + request["runAttempt"] + "/" + CELL}
     require(re.fullmatch(r"[1-9][0-9]*", state_run or ""), "invalid retained state run")
     require(state_metadata.get("id") == int(state_run) and
             state_metadata.get("repository", {}).get("full_name") == REPOSITORY and
@@ -84,8 +83,7 @@ def retained_state_source(request, state_run, state_metadata):
     attempt = str(state_metadata.get("run_attempt", ""))
     require(re.fullmatch(r"[1-9][0-9]*", attempt), "retained state run attempt unavailable")
     return {"stateRun": state_run, "stateRunAttempt": attempt,
-            "stateArtifact": "cell-retirement-" + request["runId"] + "-" + request["runAttempt"] + "-" + redis +
-                             "-" + attempt,
+            "stateArtifact": "cell-retirement-" + request["runId"] + "-" + request["runAttempt"] + "-" + attempt,
             "statePath": "."}
 
 
@@ -131,7 +129,7 @@ def preflight(args, *, run=subprocess.run):
     file = github("contents/platform-manifest.yaml?ref=" + head)
     require(file.get("encoding") == "base64", "original manifest bytes unavailable")
     manifest = base64.b64decode(file["content"], validate=False)
-    request = original_request(metadata, manifest, run_id=args.original_run, attempt=args.original_attempt, redis=args.redis)
+    request = original_request(metadata, manifest, run_id=args.original_run, attempt=args.original_attempt)
     outputs = dict(request)
     if getattr(args, "state_run", ""):
         state_metadata = {} if args.state_run == args.original_run else github("actions/runs/" + args.state_run)
@@ -220,7 +218,7 @@ def perform(args):
     from targets.terraform_target import serverless
 
     request = json.loads((args.directory / "request.json").read_text())
-    require((args.original_run, args.original_attempt, "aws-serverless/redis-" + args.redis) ==
+    require((args.original_run, args.original_attempt, CELL) ==
             (request["runId"], request["runAttempt"], request["cell"]), "retirement inputs changed after preflight")
     source = request.get("retainedState")
     require((source is None) == (getattr(args, "retained_receipt", None) is None) and
@@ -239,7 +237,7 @@ def perform(args):
     latest = json.loads(subprocess.run(["gh", "api", "repos/" + REPOSITORY + "/actions/runs/" + request["runId"]],
                                       capture_output=True, text=True, check=True).stdout)
     require(original_request(latest, (args.directory / "original-platform-manifest.yaml").read_bytes(),
-                             run_id=args.original_run, attempt=args.original_attempt, redis=args.redis) ==
+                             run_id=args.original_run, attempt=args.original_attempt) ==
             {k: v for k, v in request.items() if k != "retainedState"},
             "original run changed after preflight")
     session = boto3.Session(region_name="us-east-1")
@@ -297,7 +295,7 @@ def perform(args):
         except Exception as error:
             # Metering failure never prevents cleanup and never becomes zero.
             receipt["costBeforeRetirement"] = {"status": "unavailable", "failureType": type(error).__name__}
-        variables = target._read_transition_vars(root, args.redis == "on") or target._vars(args.redis == "on", destroy=True)
+        variables = target._read_transition_vars(root) or target._vars(destroy=True)
         record = helper.retire(root, args.iac / "infrastructure/terraform/modules/aws-serverless",
                                run_id=request["runId"], cell=request["cell"], account_id=account, region="us-east-1",
                                variables=variables, lambda_client=session.client("lambda"), sts_client=session.client("sts"))
@@ -305,7 +303,7 @@ def perform(args):
         receipt["destroyCount"] = record["destroyCount"]
         receipt["planSha256"] = record["planSha256"]
         receipt["nativeAbsence"] = compute_absence(record, session)
-        target._cell_dns_leftovers(args.redis == "on")
+        target._cell_dns_leftovers()
         receipt["status"] = "compute-retired-cost-and-recovery-pending"
     except Exception as error:
         receipt["failureType"] = type(error).__name__
@@ -331,7 +329,6 @@ def main():
     parser.add_argument("phase", choices=("preflight", "retire"))
     parser.add_argument("--original-run", required=True)
     parser.add_argument("--original-attempt", required=True)
-    parser.add_argument("--redis", choices=("off", "on"), required=True)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--iac", type=Path)
     parser.add_argument("--helper", type=Path)

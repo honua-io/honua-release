@@ -72,15 +72,14 @@ class Runtime:
                 "providerOperationId": "provider-1", "completedAt": "2026-10-17T21:00:00Z" if state == "Succeeded" else None}
     def update(self, *a):
         self.record("update")
-        if self.cell == "aws-ecs/redis-off":
+        if self.cell == "aws-ecs/postgresql":
             return {"actuator": "terraform-exact-apply", "status": "applied", "planSha256": "sha256:"+"3"*64, "imageDigest": self.candidate_build.digest_for(self.cell)}
         return {"operationId": "op-1", "status": "Succeeded", "observedRevision": "2", "providerOperationIdSha256": "sha256:"+"3"*64}
     def rollback(self, *a):
         self.record("rollback-op")
-        if self.cell == "aws-ecs/redis-off":
+        if self.cell == "aws-ecs/postgresql":
             return {"actuator": "terraform-exact-apply", "status": "applied", "planSha256": "sha256:"+"4"*64, "imageDigest": "sha256:"+"a"*64}
         return {"operationId": "op-1", "status": "RolledBack", "observedRevision": "1", "providerOperationIdSha256": "sha256:"+"4"*64}
-    def refusal(self): self.record("refusal"); return {"status": "pass", "outcome": "refused", "code": "dependency-unavailable", "capability": "jobs.runner", "missingDependency": "redis", "functionalGpExecuted": False}
     def output(self, *a):
         self.outputs += 1
         return {"sha256": "sha256:" + ("b" if self.changed_output and self.outputs > 1 else "a") * 64,
@@ -88,7 +87,7 @@ class Runtime:
     def execution_events(self, *a): return {"started": 2 if self.duplicate else 1, "completed": 1}
 
 
-def run(runtime=None, cell="aws-ecs/redis-on", mode="qualification", prior=None, candidate=None):
+def run(runtime=None, cell="aws-ecs/postgresql", mode="qualification", prior=None, candidate=None):
     runtime = runtime or Runtime()
     runtime.cell = cell
     return proof.run_cell(prior or release(mode=mode), candidate or release("b", mode=mode), cell, mode, runtime,
@@ -102,28 +101,22 @@ def test_real_adapters_are_required_for_every_topology(cell):
     assert result["status"] == "pass", result
     assert result["actuator"] == proof.ACTUATORS[cell]
     assert runtime.calls.index("negative") < runtime.calls.index("stage") < runtime.calls.index("update")
-    if cell.endswith("redis-off"):
-        assert "submit" not in runtime.calls
-        assert "inFlightJob" not in result
-        assert result["executionOutcome"] == "refused" and result["functionalGpExecuted"] is False
-        assert runtime.calls.count("refusal") == 3
-    else:
-        assert result["functionalGpExecuted"] is True
-        assert result["inFlightJob"]["terminalStates"] == ["succeeded"]
-        assert result["jobBeforeUpdate"]["jobId"] == result["jobAfterUpdate"]["jobId"]
-        assert result["jobBeforeRollback"]["jobId"] == result["jobAfterRollback"]["jobId"]
-        assert result["inFlightJob"]["jobId"] != result["rollbackInFlightJob"]["jobId"]
-        assert runtime.calls.count("submit") == 2
+    assert result["functionalGpExecuted"] is True
+    assert result["inFlightJob"]["terminalStates"] == ["succeeded"]
+    assert result["jobBeforeUpdate"]["jobId"] == result["jobAfterUpdate"]["jobId"]
+    assert result["jobBeforeRollback"]["jobId"] == result["jobAfterRollback"]["jobId"]
+    assert result["inFlightJob"]["jobId"] != result["rollbackInFlightJob"]["jobId"]
+    assert runtime.calls.count("submit") == 2
 
 
 @pytest.mark.parametrize("bad", ["same-build", "schema", "missing-lock", "same-lock", "preview"])
 def test_preflight_refuses_before_any_adapter_mutation(bad):
-    prior, candidate, cell = release(), release("b"), "aws-ecs/redis-on"
+    prior, candidate, cell = release(), release("b"), "aws-ecs/postgresql"
     if bad == "same-build": candidate = prior
     if bad == "schema": candidate = release("b", schema="129")
     if bad == "missing-lock": candidate = release("b", mode="rehearsal")
     if bad == "same-lock": candidate = proof.Release(**(candidate.__dict__ | {"lock_digest": prior.lock_digest}))
-    if bad == "preview": cell = "aws-eks/redis-on"
+    if bad == "preview": cell = "aws-eks/postgresql"
     runtime = Runtime()
     result = run(runtime, prior=prior, candidate=candidate, cell=cell)
     assert result["status"] == "fail" and runtime.calls == []
@@ -178,7 +171,7 @@ def test_rehearsal_does_not_get_promotion_evidence_credit():
 
 @pytest.mark.parametrize("missing", ["cleanup", "cost", "cell", "binding"])
 def test_no_partial_aggregate_or_unbound_cleanup(missing, monkeypatch):
-    monkeypatch.setattr(proof, "GA_CELLS", {"aws-ecs/redis-off", "aws-ecs/redis-on"})
+    monkeypatch.setattr(proof, "GA_CELLS", {"aws-ecs/postgresql", "aws-serverless/postgresql"})
     cells = []
     for cell in sorted(proof.GA_CELLS):
         row = run(cell=cell)
@@ -190,17 +183,17 @@ def test_no_partial_aggregate_or_unbound_cleanup(missing, monkeypatch):
     with pytest.raises(proof.ProofError): proof.aggregate(cells)
 
 
-def test_ga_aggregate_is_redis_off_ecs_and_refuses_lambda_preview_rows():
+def test_ga_aggregate_is_ecs_and_refuses_lambda_preview_rows():
     # Founder re-tier 2026-10-25: AWS ECS is the only GA target; a Lambda cell still runs as Preview.
-    assert proof.GA_CELLS == {"aws-ecs/redis-off"}
-    assert {"aws-serverless/redis-off", "aws-serverless/redis-on"} <= proof.CELLS
+    assert proof.GA_CELLS == {"aws-ecs/postgresql"}
+    assert "aws-serverless/postgresql" in proof.CELLS
     cells = []
     for cell in sorted(proof.GA_CELLS):
         row = run(cell=cell)
         row["cleanup"] = row["cost"] = {"status": "pass"}
         cells.append(row)
     assert {row["cell"] for row in proof.aggregate(cells)["cells"]} == proof.GA_CELLS
-    extra = run(cell="aws-serverless/redis-on")
+    extra = run(cell="aws-serverless/postgresql")
     extra["cleanup"] = extra["cost"] = {"status": "pass"}
     with pytest.raises(proof.ProofError): proof.aggregate([*cells, extra])
     with pytest.raises(proof.ProofError): proof.aggregate([cells[0], extra])
@@ -211,9 +204,8 @@ def test_ecs_preflight_does_not_require_a_distinct_lambda_build():
     same_lambda = proof.Release(**{**candidate.__dict__, "lambda_digest": prior.lambda_digest})
     for cell in sorted(proof.GA_CELLS):
         proof.preflight(prior, same_lambda, cell, "qualification")
-    for cell in ("aws-serverless/redis-off", "aws-serverless/redis-on"):
-        with pytest.raises(proof.ProofError, match="two distinct immutable server builds"):
-            proof.preflight(prior, same_lambda, cell, "qualification")
+    with pytest.raises(proof.ProofError, match="two distinct immutable server builds"):
+        proof.preflight(prior, same_lambda, "aws-serverless/postgresql", "qualification")
 
 
 def test_finalize_binds_actual_teardown_and_meter_to_same_run():
@@ -232,21 +224,20 @@ def test_exact_apply_keeps_all_other_inputs_and_uses_saved_plan(tmp_path, monkey
     target._workdir = tmp_path
     (tmp_path / "terraform.tfstate").write_text("{}")
     monkeypatch.setattr(target, "_iac_root", lambda: tmp_path)
-    original = ["-var=honua_image=ghcr.io/honua-io/honua-server@sha256:" + "a" * 64, "-var=redis_enabled=false", "-var-file=protected.json"]
+    original = ["-var=honua_image=ghcr.io/honua-io/honua-server@sha256:" + "a" * 64, "-var=name_prefix=original", "-var-file=protected.json"]
     target._last_vars = original[:]
     calls = []
     monkeypatch.setattr(target, "_tf", lambda _root, *args, **kw: calls.append(args) or SimpleNamespace(stdout="", returncode=0))
     target.update("ghcr.io/honua-io/honua-server@sha256:" + "b" * 64)
     assert calls[0][0] == "plan" and calls[1] == ("apply", "-input=false", "-auto-approve", "honua-update.tfplan")
-    assert "-var-file=protected.json" in calls[0] and "-var=redis_enabled=false" in calls[0]
+    assert "-var-file=protected.json" in calls[0] and "-var=name_prefix=original" in calls[0]
     target.rollback()
     assert original[0] in calls[2]
 
 
 def test_no_native_backend_is_silently_replaced_by_terraform(tmp_path):
-    for target, enabled in ((serverless(), False), (ecs(), True)):
-        with pytest.raises(Exception, match="only the ECS Redis-off"):
-            target.update("ghcr.io/honua-io/honua-server@sha256:" + "b" * 64, redis_enabled=enabled)
+    with pytest.raises(Exception, match="only the ECS actuator"):
+        serverless().update("ghcr.io/honua-io/honua-server@sha256:" + "b" * 64)
 
 
 class FakeApi:
@@ -358,82 +349,12 @@ def test_pending_lambda_mirror_admits_ecs_cells_but_refuses_lambda_cells(tmp_pat
         return SimpleNamespace(returncode=0, stdout=json.dumps(_attestation(server["sha"], argv[3].rsplit("@", 1)[1])))
     selected = proof.load_release(directory, "rehearsal", run=runner)
     assert not selected.lambda_mirrored
-    assert selected.digest_for("aws-ecs/redis-off") == server["digest"]
+    assert selected.digest_for("aws-ecs/postgresql") == server["digest"]
     assert selected.public()["lambdaImageDigest"] == server["awsLambdaDigest"]
     with pytest.raises(proof.ProofError, match="Lambda mirror"):
-        selected.digest_for("aws-serverless/redis-off")
+        selected.digest_for("aws-serverless/postgresql")
     with pytest.raises(proof.ProofError, match="Lambda mirror"):
-        selected.image_for("aws-serverless/redis-on")
-
-
-@pytest.mark.parametrize("deregister", [True, None, False])
-def test_lambda_saved_plan_must_retain_prior_worker_revision_before_any_apply(tmp_path, monkeypatch, deregister):
-    target = serverless()
-    target._workdir = tmp_path
-    (tmp_path / "terraform.tfstate").write_text("{}")
-    (tmp_path / "variables.tf").write_text('variable "lambda_alias_version" {}\n')
-    monkeypatch.setattr(target, "_iac_root", lambda: tmp_path)
-    target._last_vars = ["-var=honua_image_uri=123.dkr.ecr.us-east-1.amazonaws.com/honua@sha256:" + "a" * 64]
-    calls = []
-    plan = {"resource_changes": [{"type": "aws_batch_job_definition", "change": {"actions": ["update"],
-        "before": {"container_properties": "old"}, "after": {"container_properties": "new", "deregister_on_new_revision": deregister}}}]}
-    def tf(_root, *args, **kw):
-        calls.append(args)
-        return SimpleNamespace(returncode=0, stdout=json.dumps(plan) if args[0] == "show" else "")
-    monkeypatch.setattr(target, "_tf", tf)
-    call = lambda: target.stage_lambda("123.dkr.ecr.us-east-1.amazonaws.com/honua@sha256:" + "b" * 64, "3", redis_enabled=True)
-    if deregister is False:
-        call()
-        assert calls[-1][0] == "apply"
-        assert "-var=lambda_alias_version=3" in calls[0]
-    else:
-        with pytest.raises(Exception, match="deregister_on_new_revision=false"): call()
-        assert not any(c[0] == "apply" for c in calls)
-
-
-@pytest.mark.parametrize("mode", ["rehearsal", "qualification"])
-def test_historical_update_rollback_can_only_be_a_rehearsal(tmp_path, mode):
-    import collect_update_rollback as collector
-    for cell in proof.GA_CELLS:
-        result = run(cell=cell, mode=mode)
-        result["cleanup"] = result["cost"] = {"status": "pass"}
-        path = tmp_path / cell / "update-rollback-cell.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(result))
-    arguments = (tmp_path, release(mode=mode), release("b", mode=mode), mode, "123", "1")
-    if mode == "qualification":
-        with pytest.raises(proof.ProofError, match="cannot qualify PostgreSQL ECS"):
-            collector.collect(*arguments)
-        return
-
-    selected = collector.collect(*arguments)
-    assert selected["qualification"] is False
-    assert "lockDigest" not in selected
-    off = next(tmp_path.glob("*/redis-off/update-rollback-cell.json"))
-    value = json.loads(off.read_text()); value["functionalGpExecuted"] = True; off.write_text(json.dumps(value))
-    with pytest.raises(proof.ProofError, match="execution/refusal"):
-        collector.collect(*arguments)
-
-
-@pytest.mark.parametrize("hidden", [{"resourceUri": "honua://jobs/accepted"}, {"nested": {"jobCreatedAt": "2026-10-17T21:00:00Z"}},
-                                    {"text": '{"jobId":"accepted"}'}, {"rows": [{"jobStatus": "running"}]}])
-def test_actual_off_http_boundary_rejects_hidden_execution_evidence(hidden):
-    runtime = native.AwsRuntime.__new__(native.AwsRuntime)
-    runtime.workload = native.centroid_workload(4)
-    runtime.api = FakeApi([(503, {"code": "dependency-unavailable", "capability": "jobs.runner", "missingDependency": "redis", **hidden})])
-    with pytest.raises(proof.ProofError, match="typed nonexecuted"): runtime.refusal()
-    assert len(runtime.api.calls) == 1
-
-
-def test_actual_off_http_refusal_needs_independent_manifest():
-    runtime = native.AwsRuntime.__new__(native.AwsRuntime)
-    runtime.workload = native.centroid_workload(4)
-    for available in (True, False):
-        runtime.api = FakeApi([(503, {"code": "dependency-unavailable", "capability": "jobs.runner", "missingDependency": "redis"}),
-                               (200, {"capabilities": [{"id": "jobs.runner", "available": available, "reasonCode": "dependency-unavailable"}]})])
-        if available:
-            with pytest.raises(proof.ProofError, match="corroborate"): runtime.refusal()
-        else: assert runtime.refusal()["functionalGpExecuted"] is False
+        selected.image_for("aws-serverless/postgresql")
 
 
 @pytest.mark.parametrize("mutation", [None, "pending", "extra", "not-ready", "no-plan", "error"])
@@ -499,8 +420,8 @@ def test_each_transition_has_independent_exactly_once_terminal_output_proof(tran
 def test_fresh_controller_uses_private_original_tf_inputs_not_mutable_environment(tmp_path, monkeypatch):
     first = ecs(run_id="123")
     prior = ["-input=false", "-var=honua_image=ghcr.io/honua-io/honua-server@sha256:" + "a" * 64,
-             "-var=protected_setting=Synthetic-test-secret", "-var=redis_enabled=false"]
-    first._write_transition_vars(tmp_path, prior, False)
+             "-var=protected_setting=Synthetic-test-secret"]
+    first._write_transition_vars(tmp_path, prior)
     private = tmp_path / first._TRANSITION_INPUTS
     assert private.stat().st_mode & 0o777 == 0o600
     target = ecs(run_id="123"); target._workdir = tmp_path; target.transition_release = release(mode="rehearsal")
@@ -516,20 +437,18 @@ def test_fresh_controller_uses_private_original_tf_inputs_not_mutable_environmen
     destroy = ecs(run_id="123"); destroy._workdir = tmp_path
     monkeypatch.setattr(destroy, "_tf", lambda root, *a, **k: calls.append(a) or SimpleNamespace(stdout="", returncode=0))
     monkeypatch.setattr(destroy, "_cell_dns_leftovers", lambda *a: None)
-    destroy.teardown(False)
+    destroy.teardown()
     assert calls[-1][0] == "destroy" and prior[1] in calls[-1] and prior[2] in calls[-1]
 
 
-@pytest.mark.parametrize("bad", ["missing", "wrong-run", "wrong-cell", "wrong-redis", "public", "symlink"])
+@pytest.mark.parametrize("bad", ["missing", "wrong-run", "wrong-cell", "public", "symlink"])
 def test_private_transition_handoff_refuses_before_any_plan(tmp_path, monkeypatch, bad):
     source = ecs(run_id="other" if bad == "wrong-run" else "123")
-    source._write_transition_vars(tmp_path, ["-var=honua_image=ghcr.io/honua-io/honua-server@sha256:" + "a" * 64], False)
+    source._write_transition_vars(tmp_path, ["-var=honua_image=ghcr.io/honua-io/honua-server@sha256:" + "a" * 64])
     private = tmp_path / source._TRANSITION_INPUTS
     if bad == "missing": private.unlink()
     elif bad == "wrong-cell":
         data = json.loads(private.read_text()); data["target"] = "aws-serverless"; private.write_text(json.dumps(data))
-    elif bad == "wrong-redis":
-        data = json.loads(private.read_text()); data["redisEnabled"] = True; private.write_text(json.dumps(data))
     elif bad == "public": private.chmod(0o644)
     elif bad == "symlink":
         saved = tmp_path / "other"; private.rename(saved); private.symlink_to(saved)
@@ -564,16 +483,13 @@ def test_actual_candidate_schema_probe_removes_only_owned_network_admission_and_
     runtime.aws = aws
     def runner(argv, **kwargs):
         docker_calls.append(argv)
-        if argv[0] == "openssl": return SimpleNamespace(stdout="", returncode=0)
         if argv[:2] == ["docker", "run"]:
             env = Path(argv[argv.index("--env-file") + 1]).read_text()
             assert "HONUA_SKIP_MIGRATIONS=true" in env and "Host=cell-db" in env
-            assert "ConnectionStrings__redis" not in env and "ControlPlane__" not in env
-            assert "Operations__SecretChannel__KeyRingCertificatePath=/keyring/keyring.pfx" in env
+            assert "ControlPlane__" not in env
             # The cell's own master key (it decrypts the cell database) replaces the profile's.
             assert [l for l in env.splitlines() if l.startswith("Security__ConnectionEncryption__MasterKey=")] == [
                 "Security__ConnectionEncryption__MasterKey=synthetic-master"]
-            assert any(a.endswith(":/keyring/keyring.pfx:ro") for a in argv)
             assert "AWS_ACCESS_KEY_ID=approved-controller-role" in env and argv[-1] == release("b").image
         return SimpleNamespace(stdout="container", returncode=0)
     runtime.run = runner
@@ -614,11 +530,10 @@ def test_async_preference_reaches_actual_http_boundary():
 
 
 @pytest.mark.parametrize("confirm", [True, False])
-def test_cleanup_requires_terminal_confirmation_before_retained_worker_deregistration(confirm):
+def test_cleanup_requires_terminal_confirmation_of_the_owned_job(confirm):
     runtime = native.AwsRuntime.__new__(native.AwsRuntime)
     runtime.probe_cleanup_failures = []; runtime.submitted_job = "owned-job"
-    runtime.controller_name = None; runtime.registered_tasks = []
-    runtime.retained_batch_definitions = ["owned-baseline-definition"]
+    runtime.controller_name = None; runtime.store_containers = []
     runtime.api = FakeApi([(202, {})]); runtime.sleep = lambda _: None
     reads = []
     def job(identity):
@@ -627,11 +542,7 @@ def test_cleanup_requires_terminal_confirmation_before_retained_worker_deregistr
     runtime.job = job
     calls = []; runtime.aws = lambda *a: calls.append(a)
     failures = runtime.close()
-    if confirm:
-        assert failures == [] and calls == [("batch", "deregister-job-definition", "--job-definition", "owned-baseline-definition")]
-    else:
-        assert "owned-inflight-job" in failures and "retained-batch-definition-awaiting-job" in failures
-        assert calls == []
+    assert failures == ([] if confirm else ["owned-inflight-job"]) and calls == []
     assert runtime.api.calls == [("DELETE", "/ogc/processes/jobs/owned-job", None)]
 
 
@@ -660,7 +571,7 @@ def test_ecs_readback_cannot_use_an_unrelated_parent_with_a_declared_child_diges
     child = "sha256:" + "c" * 64
     server = build.manifest["components"]["honua-server"]
     server.update(awsEcsArchitecture="x86_64", platformDigests={"amd64": child}, contractVersions={"admin": "v1"})
-    runtime.cell = "aws-ecs/redis-off"; runtime.safety = None
+    runtime.cell = "aws-ecs/postgresql"
     runtime.output_value = lambda name: "owned-cluster" if name == "ecs_cluster_name" else "owned-service"
     runtime.fixture = {"layerId": 1, "expectedFeatures": [{"id": "1", "name": "alpha", "geometry": {}}, {"id": "2", "name": "bravo", "geometry": {}}]}
     runtime.journal = {"proof": "unchanged"}; runtime.schema_journal = lambda: dict(runtime.journal)
@@ -686,12 +597,11 @@ def test_protected_startup_override_guard_uses_dotnet_key_normalization(key):
     assert normalized.startswith(("controlplane__deploytargets__", "controlplane__platformrelease__", "aspnetcore_urls"))
 
 
-@pytest.mark.parametrize("broken", ["job-read", "controller", "batch"])
+@pytest.mark.parametrize("broken", ["job-read", "controller", "store"])
 def test_unexpected_adapter_failure_does_not_skip_independent_owned_cleanup(broken):
     runtime = native.AwsRuntime.__new__(native.AwsRuntime)
     runtime.probe_cleanup_failures = []; runtime.submitted_job = "owned-job"; runtime.controller_name = "owned-controller"
-    runtime.registered_tasks = ["owned-task-1", "owned-task-2"]
-    runtime.retained_batch_definitions = ["owned-batch-1", "owned-batch-2"]
+    runtime.store_containers = ["owned-store-1", "owned-store-2"]
     runtime.sleep = lambda _: None
     def job(identity):
         if broken == "job-read": raise ValueError("PRIVATE-ADAPTER-DETAIL")
@@ -700,21 +610,15 @@ def test_unexpected_adapter_failure_does_not_skip_independent_owned_cleanup(brok
     calls = []
     def run(argv, **kwargs):
         calls.append(tuple(argv))
-        if broken == "controller": raise ValueError("PRIVATE-ADAPTER-DETAIL")
+        if broken == "controller" and argv[-1] == "owned-controller": raise ValueError("PRIVATE-ADAPTER-DETAIL")
+        if broken == "store" and argv[-1] == "owned-store-2": raise ValueError("PRIVATE-ADAPTER-DETAIL")
         return SimpleNamespace(stdout="", returncode=0)
     runtime.run = run
-    def aws(*args):
-        calls.append(args)
-        if broken == "batch" and args[-1] == "owned-batch-1": raise ValueError("PRIVATE-ADAPTER-DETAIL")
-        return {}
-    runtime.aws = aws
     failures = runtime.close()
     assert failures and "PRIVATE-ADAPTER-DETAIL" not in json.dumps(failures)
     assert ("docker", "rm", "-f", "owned-controller") in calls
-    assert ("ecs", "deregister-task-definition", "--task-definition", "owned-task-2") in calls
-    if broken == "job-read":
-        assert "owned-inflight-job" in failures and not any("batch" in c for c in calls)
-    else: assert ("batch", "deregister-job-definition", "--job-definition", "owned-batch-2") in calls
+    assert ("docker", "rm", "-f", "-v", "owned-store-1") in calls
+    assert ("owned-inflight-job" in failures) is (broken == "job-read")
 
 
 @pytest.mark.parametrize('capture', [False, True])
@@ -778,14 +682,14 @@ class StoreApi:
 
 def hermetic_runtime(tmp_path, monkeypatch, scenario="ok", supplement=None):
     runtime = native.AwsRuntime.__new__(native.AwsRuntime)
-    runtime.cell = "aws-ecs/redis-on"; runtime.sleep = lambda _: None
+    runtime.cell = "aws-serverless/postgresql"; runtime.sleep = lambda _: None
     runtime.api = SimpleNamespace(credential="synthetic-admin")
-    runtime.store_containers, runtime.profile_dir, runtime._profile = [], None, None
+    runtime.store_containers, runtime._profile = [], None
     runtime.probe_cleanup_failures, runtime.submitted_job, runtime.controller_name = [], None, None
-    runtime.registered_tasks, runtime.retained_batch_definitions = [], []
     runtime.controller_env = supplement
-    runtime.safety = {"target_id": "owned-canary", "parameters": {"aws.ecs.canary_service": "owned-canary", "aws.region": "us-east-1"}}
-    runtime.target = SimpleNamespace(region="us-east-1", _state_secrets=lambda *a: ["cell-queue.cache.amazonaws.com:6379"])
+    runtime.output_value = {"control_plane_target_id": "owned-target", "control_plane_target_name": "owned-function",
+                            "lambda_function_name": "owned-function"}.__getitem__
+    runtime.target = SimpleNamespace(region="us-east-1")
     monkeypatch.setattr(runtime, "controller_credentials", lambda: {"AWS_ACCESS_KEY_ID": "approved-controller-role"})
     calls, envs = [], {}
     def runner(argv, **kwargs):
@@ -805,21 +709,17 @@ def test_hermetic_store_is_migrated_by_image_a_and_the_controller_never_migrates
     runtime.start_controller(prior, candidate)
     runs = [c for c in calls if c[:2] == ["docker", "run"]]
     names = [c[c.index("--name") + 1] for c in runs]
-    # Order: store database, store Redis, image-A migrator, then the retained controller.
-    assert [n.split("-")[2] for n in names] == ["pg", "redis", "migrate", names[3].split("-")[2]]
+    # Order: store database, image-A migrator, then the retained controller.
+    assert [n.split("-")[2] for n in names] == ["pg", "migrate", names[2].split("-")[2]]
     assert runs[0][-1] == native.CONTROLLER_STORE_IMAGES["postgis"] and "127.0.0.1:55432:5432" in runs[0]
-    assert runs[1][-4:] == [native.CONTROLLER_STORE_IMAGES["redis"], "redis-server", "--appendonly", "yes"]
-    migrator, controller = names[2], names[3]
-    assert runs[2][-1] == prior.image and runs[3][-1] == prior.image
+    migrator, controller = names[1], names[2]
+    assert runs[1][-1] == prior.image and runs[2][-1] == prior.image
     assert "HONUA_SKIP_MIGRATIONS=false" in envs[migrator] and "HONUA_SKIP_MIGRATIONS=true" in envs[controller]
     store_dsn = [l for l in envs[migrator].splitlines() if l.startswith("ConnectionStrings__DefaultConnection=")]
     assert store_dsn and store_dsn[0] in envs[controller].splitlines() and "Host=127.0.0.1;Port=55432" in store_dsn[0]
-    assert "ConnectionStrings__redis=127.0.0.1:56379,defaultDatabase=0" in envs[controller]
     # The migrator is removed before the controller starts; it never sees AWS or deploy wiring.
-    assert ["docker", "rm", "-f", migrator] in calls and calls.index(["docker", "rm", "-f", migrator]) < calls.index(runs[3])
+    assert ["docker", "rm", "-f", migrator] in calls and calls.index(["docker", "rm", "-f", migrator]) < calls.index(runs[2])
     assert "AWS_" not in envs[migrator] and "ControlPlane__" not in envs[migrator]
-    for name in (migrator, controller):
-        assert "Operations__SecretChannel__KeyRingCertificatePath=/keyring/keyring.pfx" in envs[name]
     # A per-run approver minted in the store, distinct from the owned admin key, approves.
     minted = [c for c in api.calls if c[3] == "/api/v1/admin/api-keys"]
     assert len(minted) == 1 and minted[0][4]["permissions"] == ["admin:read", "admin:approve"]
@@ -832,7 +732,7 @@ def test_hermetic_store_is_migrated_by_image_a_and_the_controller_never_migrates
     assert runtime.controller_store["migratedBy"] == prior.image and runtime.controller_store["topology"] == "hermetic-per-run"
     # Cleanup removes the controller and the whole store, volumes included.
     assert runtime.close() == []
-    assert ["docker", "rm", "-f", "-v", names[0]] in calls and ["docker", "rm", "-f", "-v", names[1]] in calls
+    assert ["docker", "rm", "-f", "-v", names[0]] in calls
 
 
 @pytest.mark.parametrize("scenario,message", [("pending", "did not migrate the controller store"),
@@ -851,15 +751,8 @@ def test_hermetic_store_refuses_unmigrated_store_and_unsafe_approver(tmp_path, m
     assert started <= removed, "every hermetic store container is removed even when the proof refuses"
 
 
-def test_hermetic_store_never_shares_the_cell_queue(tmp_path, monkeypatch):
-    runtime, calls, envs, api = hermetic_runtime(tmp_path, monkeypatch)
-    runtime.target._state_secrets = lambda *a: ["127.0.0.1:56379,defaultDatabase=0"]
-    with pytest.raises(proof.ProofError, match="independent durable Redis store"):
-        runtime.start_controller(release("a"), release("b"))
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file-mode privacy check")
-@pytest.mark.parametrize("line", ["ConnectionStrings__redis=operator-queue", "ControlPlane__DeployTargets__0__TargetId=x",
+@pytest.mark.parametrize("line", ["ConnectionStrings__DefaultConnection=operator-store", "ControlPlane__DeployTargets__0__TargetId=x",
                                   "HONUA_ADMIN_PASSWORD=x", "operations:secretchannel:keyringcertificatepath=/x"])
 def test_operator_startup_supplement_cannot_override_the_hermetic_store_or_wiring(tmp_path, monkeypatch, line):
     supplement = tmp_path / "controller.env"
@@ -874,8 +767,7 @@ def test_empty_operator_supplement_is_allowed_and_ignored(tmp_path, monkeypatch)
     supplement = tmp_path / "controller.env"
     supplement.write_text("")
     runtime, calls, envs, api = hermetic_runtime(tmp_path, monkeypatch, supplement=supplement)
-    lines, mounts = runtime.startup_profile()
-    assert lines[0] == "ASPNETCORE_ENVIRONMENT=Production" and mounts[0] == "-v"
+    assert runtime.startup_profile()[0] == "ASPNETCORE_ENVIRONMENT=Production"
 
 
 def test_receipt_records_the_hermetic_controller_store_identity():
@@ -901,10 +793,10 @@ def test_ecs_release_without_preview_lambda_authenticates_only_ecs(tmp_path):
         return SimpleNamespace(returncode=0, stdout=json.dumps(_attestation(server['sha'], server['digest'])))
     selected = proof.load_release(directory, 'rehearsal', run=runner)
     assert len(calls) == 1
-    assert selected.image_for('aws-ecs/redis-on').endswith(server['digest'])
+    assert selected.image_for('aws-ecs/postgresql').endswith(server['digest'])
     assert 'lambdaImageDigest' not in selected.public()
     with pytest.raises(proof.ProofError, match='Lambda'):
-        selected.image_for('aws-serverless/redis-on')
+        selected.image_for('aws-serverless/postgresql')
 
 
 def test_missing_lambda_pins_refused_when_preview_ruling_ends(tmp_path, monkeypatch):

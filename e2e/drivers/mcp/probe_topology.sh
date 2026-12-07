@@ -9,13 +9,11 @@
 #                                      `operations.proposals`, else GET /api/v1/admin/proposals,
 #                                      else manifest `jobs.runner`)
 #   toolCount                       -- names returned by tools/list {view:"full"}, cursor-followed
-#   missingFromRoster               -- canonical (Redis-on) roster names the server did not advertise
+#   missingFromRoster               -- canonical roster names the server did not advertise
 #   missingDurableControlPlane      -- how many of those are fullCatalog.requiresDurableControlPlane
 #   extraOverRoster                 -- advertised names the committed roster does not list
 #   operations                      -- HTTP status and item count of GET /api/v1/operations
-# Acceptance for the Redis-off topology (plan unit J1): against the same pinned digest, booted with
-# and without docker-compose.no-redis.yml, the two catalogs differ by exactly the 20 names. It never
-# writes scenario rows and always exits 0 once it has printed the summary.
+# It never writes scenario rows and always exits 0 once it has printed the summary.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 E2E_OUT="${E2E_OUT:-$(mktemp -d)}"

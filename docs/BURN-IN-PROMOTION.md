@@ -8,7 +8,7 @@ rulings R18–R21, and [the cut checklist](RELEASE-CUT-CHECKLIST.md). Gates can 
 
 An all-green nightly strict train resolves component `origin/trunk` heads, produces its own nightly
 evidence and mints a signed `2026.1-rc.N` lock. Its journey requirement is the deterministic driver on
-both GA cells (AWS ECS, Redis off and on), plus the genuine model on ECS with Redis off. A red night mints nothing.
+the GA cell (`aws-ecs/postgresql`), plus the genuine model on the same cell. A red night mints nothing.
 
 The release captain selects one certified lock as the promotion candidate, deploys its exact artifacts
 to the demo and records its byte digest, minting run ID and UTC deployment time (`burnStartedAt`) in
@@ -45,9 +45,7 @@ bind the selected digest; evidence from another lock cannot be carried forward. 
 classes require an explicit tier declaration and a retained receipt too.
 
 The required production qualification cell is `aws-ecs/postgresql` on ECS Fargate with RDS
-PostGIS. Lambda and EKS observations remain informational. Retained Redis-on and Redis-off
-receipts describe historical topologies. Serving checks and typed dependency refusals from those
-receipts cannot qualify the current ECS deployment or contribute GP or operate credit.
+PostGIS. Lambda and EKS observations remain informational.
 
 - `ecs-certification` requires the exact Server OCI digest from the signed lock's retained platform
   manifest and completed PostgreSQL workflow proof. The aggregate `cloud-parity` verdict alone
@@ -144,8 +142,8 @@ and `cells`, exactly one for each GA cell. The two lock digests must differ and
 Each cell requires:
 
 - `updateStatus` and `rollbackStatus`, both `pass`.
-- `actuator`: `terraform-exact-apply` for ECS Redis-off, `honua-aws-ecs-alb` for the retained
-  controller on ECS Redis-on, or `honua-gitops-aws-lambda` for either Lambda cell.
+- `actuator`: `honua-aws-ecs-alb` for the retained controller on `aws-ecs/postgresql`, or
+  `honua-gitops-aws-lambda` for `aws-serverless/postgresql`.
 - Different immutable image `fromDigest` and `toDigest` values.
 - `inFlightJob`: a nonempty `jobId`, `initialState: running`, and `terminalStates`
   containing exactly one of `succeeded`, `failed`, or `cancelled`. This records terminal observations;

@@ -196,7 +196,7 @@ def test_next_stage_context_exposes_native_publication_identity_separately_from_
     assert "private-proposer" not in json.dumps(response)
 
 
-def _cloud_target_file(path, cell="aws-ecs/redis-on"):
+def _cloud_target_file(path, cell="aws-ecs/postgresql"):
     import cloud_target
     target = cloud_target.build(json.loads(live_driver.DEFAULT_TARGET.read_text()),
         cell=cell, endpoint="https://owned-cell.example")
@@ -336,7 +336,7 @@ def test_external_model_setup_requires_bound_observed_deployment_image(tmp_path)
         proof = _cloud_deployment_receipt(tmp_path / "deployment.json", target, target_path)
         path = Path(proof["path"])
         receipt = json.loads(path.read_text())
-        if mutation == "cell": receipt["target"]["id"] = "aws-serverless/redis-on"
+        if mutation == "cell": receipt["target"]["id"] = "aws-serverless/postgresql"
         if mutation == "config": receipt["target"]["configSha256"] = "0" * 64
         if mutation == "origin": receipt["target"]["baseUrl"] = "https://wrong.example"
         if mutation == "image": receipt["server"]["image"] = "unobserved-image"
@@ -389,10 +389,8 @@ def test_unwritable_server_log_never_blocks_teardown(tmp_path, monkeypatch):
     live_driver._retain_server_log(Compose(), {})  # must not raise
 
 
-# ga-cells-single-tenant-2026-10-27: the canary's admitted GA journey also passes driver setup
-# Run 40947050732: the canary admitted the aws-ecs/redis-on journey (blocked only on the declared
-# 8.tenant-isolation check), then live_driver setup refused the same receipt because its status was
-# "blocked", so every redis-on model canary failed with zero model calls.
+# ga-cells-single-tenant-2026-10-27: the canary's admitted GA journey (blocked only on the declared
+# 8.tenant-isolation check) also passes driver setup.
 def _single_tenant_cloud_receipt(tmp_path, target, target_path, *, mutate=None):
     from datetime import datetime, timezone
     import tools.terminal_model_canary as canary
@@ -407,6 +405,9 @@ def _single_tenant_cloud_receipt(tmp_path, target, target_path, *, mutate=None):
         stages_.append({"number": stage["number"], "stage": stage["id"], "command": stage["command"],
             "status": "pass", "checks": checks, "evidence": {"uri": f"artifact://{stage['id']}",
             "source": "live-" + kind, "freshness": "verified-current", "completeness": "complete"}})
+    job = {"store": "postgresql", "terminalState": "succeeded", "outputSha256": "sha256:" + "a" * 64,
+           "jobId": "fixture-job"}
+    next(stage for stage in stages_ if stage["stage"] == "bounded-gp")["jobId"] = job["jobId"]
     blocker = "https://github.com/honua-io/honua-release/issues/377"
     stages_[7].update(status="blocked", blockedBy=[blocker])
     stages_[7]["checks"].append({"id": "8.tenant-isolation", "status": "blocked", "blockedBy": [blocker]})
@@ -418,7 +419,8 @@ def _single_tenant_cloud_receipt(tmp_path, target, target_path, *, mutate=None):
                             for name, pin in manifest["clientArtifacts"].items()
                             if name in {"honua-sdk-js", "honua-mcp-server"}},
         "server": {"sourceSha": server["sha"], "image": f"{server['image'].split('@', 1)[0]}@{server['digest']}"},
-        "roster": {"status": "pass"},
+        "roster": {"status": "pass"}, "profile": "full-workflow", "executionOutcome": "completed",
+        "functionalGpExecuted": True, "jobProof": job,
         "target": {"id": target["id"], "kind": kind, "baseUrl": target["replicaBaseUrl"],
                    "configSha256": live_driver.hashlib.sha256(target_path.read_bytes()).hexdigest()},
         "stages": stages_}
@@ -434,17 +436,17 @@ def _admit(tmp_path, path):
     import tools.terminal_model_canary as canary
     return canary.validate_deterministic_receipt(path, manifest=canary.load_manifest(
         live_driver.ROOT / "platform-manifest.yaml"), journey=canary.load_journey(
-        live_driver.HERE / "journey.v1.json"), repo_root=tmp_path, cell="aws-ecs/redis-on")
+        live_driver.HERE / "journey.v1.json"), repo_root=tmp_path, cell="aws-ecs/postgresql")
 
 
-def _cloud_image_from(tmp_path, target, target_path, manifest, proof, profile="full-workflow"):
+def _cloud_image_from(tmp_path, target, target_path, manifest, proof):
     import tools.terminal_model_canary as canary
     real = canary.validate_deterministic_receipt
     with mock.patch.object(live_driver, "ROOT", tmp_path), \
          mock.patch.object(canary, "validate_deterministic_receipt",
                            side_effect=lambda path, **kw: real(path, repo_root=tmp_path, **kw)):
         return live_driver._cloud_image(target, manifest,
-            live_driver.hashlib.sha256(target_path.read_bytes()).hexdigest(), proof, profile=profile)
+            live_driver.hashlib.sha256(target_path.read_bytes()).hexdigest(), proof)
 
 
 def test_admitted_single_tenant_journey_is_the_driver_deployment_proof(tmp_path):
@@ -484,9 +486,6 @@ def test_single_tenant_label_never_admits_a_receipt_the_canary_would_not(tmp_pat
     proof = _admit(tmp_path, path)
     with unittest.TestCase().assertRaisesRegex(live_driver.DriverError, "admission metadata changed"):
         _cloud_image_from(tmp_path, target, target_path, manifest, {**proof, "ruling": "other"})
-    # Never a substitute for the explicit Redis-off serving-refusal profile.
-    with unittest.TestCase().assertRaisesRegex(live_driver.DriverError, "not a Redis-off"):
-        _cloud_image_from(tmp_path, target, target_path, manifest, proof, profile="redis-off-serving-refusal")
 
 
 def test_driver_setup_failure_message_reaches_the_canary_notice(tmp_path):

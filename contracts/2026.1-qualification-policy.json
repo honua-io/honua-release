@@ -18,7 +18,7 @@
         "pypi-cli-workflow"
       ],
       "deployment_cells": [
-        "aws-ecs/redis-on"
+        "aws-ecs/postgresql"
       ],
       "covered_by": [
         "terminal-journey stages 7-8 prove proposal and separate-principal approval on the cloud cell",

@@ -44,7 +44,7 @@ SECRETS = {
 
 
 def cloud(kind="aws-serverless", endpoint="https://abc123.lambda-url.us-east-1.on.aws"):
-    return cloud_target.build(copy.deepcopy(TEMPLATE), cell=f"{kind}/redis-off", endpoint=endpoint)
+    return cloud_target.build(copy.deepcopy(TEMPLATE), cell=f"{kind}/postgresql", endpoint=endpoint)
 
 
 class CloudTargetDocumentTests(unittest.TestCase):
@@ -60,11 +60,11 @@ class CloudTargetDocumentTests(unittest.TestCase):
             self.assertNotIn("compose", target)
             self.assertEqual(local_fixture.replica_topology(target)["id"], topology)
         # honua-release#203: aws-eks is a cloud kind; a stub or unknown cell still has none.
-        self.assertEqual(cloud_target.kind_of("aws-eks/redis-off"), "aws-eks")
-        self.assertIsNone(cloud_target.kind_of("stub/redis-on"))
-        self.assertIsNone(cloud_target.kind_of("aws-aks/redis-on"))
+        self.assertEqual(cloud_target.kind_of("aws-eks/postgresql"), "aws-eks")
+        self.assertIsNone(cloud_target.kind_of("stub/postgresql"))
+        self.assertIsNone(cloud_target.kind_of("aws-aks/postgresql"))
         with self.assertRaises(cloud_target.TargetError):
-            cloud_target.build(copy.deepcopy(TEMPLATE), cell="stub/redis-off", endpoint="https://x.example")
+            cloud_target.build(copy.deepcopy(TEMPLATE), cell="stub/postgresql", endpoint="https://x.example")
 
     def test_rds_datasource_requires_tls_and_is_named_by_reference_only(self):
         target = cloud()
@@ -615,7 +615,7 @@ class CloudJourneyHandoffTests(unittest.TestCase):
             with mock.patch.dict(os.environ, env), mock.patch.object(run_module, "run_live", live), \
                     mock.patch.object(cj, "server_identity", lambda endpoint: None), \
                     cj.cell_datasource(datasource):
-                record = cj.attempt("aws-serverless/redis-on", 1, "https://fn.lambda-url.us-east-1.on.aws",
+                record = cj.attempt("aws-serverless/postgresql", 1, "https://fn.lambda-url.us-east-1.on.aws",
                                     "admin-secret-value", None)
             receipt_path = ROOT / "e2e" / record["receipt"]
             receipt = json.loads(receipt_path.read_text())
@@ -642,9 +642,9 @@ class CloudCellBindingTests(unittest.TestCase):
 
     def test_validate_attempt_refuses_a_receipt_for_another_cell_kind(self):
         receipt = live_receipt("aws-ecs")
-        record = {"cell": "aws-serverless/redis-off"}
+        record = {"cell": "aws-serverless/postgresql"}
         with self.assertRaisesRegex(ValueError, "kind or evidence source"):
-            self.cj.validate_attempt(record, receipt, "aws-serverless/redis-off", run_id="1", run_attempt="1")
+            self.cj.validate_attempt(record, receipt, "aws-serverless/postgresql", run_id="1", run_attempt="1")
 
     def test_serverless_candidate_image_is_the_lambda_pin_read_back_from_lambda(self):
         # The live manifest may carry awsLambdaEcrDigest "pending-ecr-mirror" between a Lambda re-pin
@@ -663,9 +663,9 @@ class CloudCellBindingTests(unittest.TestCase):
             self.server.setdefault("awsLambdaImage", "ghcr.io/honua-io/honua-server:nightly-lambda-aot-synthetic-amd64")
             self.server.setdefault("awsLambdaDigest", "sha256:" + "d" * 64)
             self.server["awsLambdaEcrDigest"] = "sha256:" + "e" * 64
-        lambda_image = self.cj.candidate_image("aws-serverless/redis-on", self.pinned)
+        lambda_image = self.cj.candidate_image("aws-serverless/postgresql", self.pinned)
         self.assertEqual(lambda_image, self.server["awsLambdaImage"] + "@" + self.server["awsLambdaDigest"])
-        self.assertEqual(self.cj.candidate_image("aws-ecs/redis-on", self.pinned),
+        self.assertEqual(self.cj.candidate_image("aws-ecs/postgresql", self.pinned),
                          f"{self.server['image']}@{self.server['digest']}")
 
         class Cell:

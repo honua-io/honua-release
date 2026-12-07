@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 import threading
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -30,7 +31,7 @@ import run_cloud  # noqa: E402
 from fixtures import large_import as fx  # noqa: E402
 from targets import terraform_target as tt  # noqa: E402
 
-CELL_ON, CELL_OFF = "aws-ecs/redis-on", "aws-ecs/redis-off"
+CELL = "aws-ecs/postgresql"
 BUCKET, REGION = "honua-release-cells", "us-east-1"
 ADMIN_KEY = "Honua-Gate-Aa1!cell-admin-key-value"
 SIGNATURE = "c0ffee" * 10 + "abcd"
@@ -38,7 +39,7 @@ TOKEN = "IQoJb3JpZ2luX2VjEXAMPLESESSIONTOKEN"
 MIB = 1024 * 1024
 
 
-def _presigned(key="release-cells/aws-ecs-redis-on/s10/42-1/s10-large-import.geojson"):
+def _presigned(key="release-cells/aws-ecs-postgresql/s10/42-1/s10-large-import.geojson"):
     return (f"https://{BUCKET}.s3.amazonaws.com/{key}?X-Amz-Algorithm=AWS4-HMAC-SHA256"
             f"&X-Amz-Credential=ASIAEXAMPLEKEYID0000%2F20261011%2Fus-east-1%2Fs3%2Faws4_request"
             f"&X-Amz-Date=20261011T000000Z&X-Amz-Expires=1800&X-Amz-SignedHeaders=host"
@@ -55,7 +56,7 @@ def _url_leaked(text: str) -> bool:
 
 
 # fixtures: deterministic, pinned, verified
-def test_generator_writes_the_same_bytes_twice_and_the_committed_small_fixture():
+def test_generator_writes_the_same_bytes_twice():
     with tempfile.TemporaryDirectory() as scratch:
         first = fx.generate(Path(scratch) / "a.geojson", 2_500)
         second = fx.generate(Path(scratch) / "b.geojson", 2_500)
@@ -64,10 +65,6 @@ def test_generator_writes_the_same_bytes_twice_and_the_committed_small_fixture()
         document = json.loads((Path(scratch) / "a.geojson").read_bytes())
         assert document["type"] == "FeatureCollection" and len(document["features"]) == 2_500
         assert [f["properties"]["s10_id"] for f in document["features"][:3]] == [1, 2, 3]
-        small = fx.generate(Path(scratch) / "small.geojson", fx.SMALL.features)
-        assert (Path(scratch) / "small.geojson").read_bytes() == fx.SMALL_PATH.read_bytes()
-        assert (small["bytes"], small["sha256"]) == (fx.SMALL.bytes, fx.SMALL.sha256)
-    assert fx.verify(fx.SMALL_PATH, fx.SMALL)["features"] == fx.SMALL.features
 
 
 def test_the_large_pin_is_what_the_generator_produces():
@@ -82,15 +79,14 @@ def test_the_large_fixture_sits_inside_the_cells_background_window():
     threshold = int(tt.IMPORT_BACKGROUND_THRESHOLD_VAR.split("=", 1)[1])
     default_memory = 100 * MIB  # ImportLimits.MaxMemoryBytes default
     assert threshold < fx.LARGE.bytes <= max(threshold, default_memory)
-    assert fx.SMALL.bytes < threshold
 
 
 def test_verify_refuses_a_fixture_whose_digest_differs():
     with tempfile.TemporaryDirectory() as scratch:
-        path = Path(scratch) / fx.SMALL.name
-        path.write_bytes(fx.SMALL_PATH.read_bytes().replace(b"s10_id", b"s10_ID"))
+        path = Path(scratch) / fx.LARGE.name
+        path.write_bytes(b'{"type":"FeatureCollection","features":[]}')
         with pytest.raises(fx.FixtureMismatch, match="fixture-sha-mismatch"):
-            fx.verify(path, fx.SMALL)
+            fx.verify(path, fx.LARGE)
 
 
 # staging, presign, delete (credentialed jobs; `aws` is a recorded fake)
@@ -108,25 +104,26 @@ class _Aws:
         return subprocess.CompletedProcess(argv, 0, "{}", "")
 
 
-def _stage(cell, aws, monkeypatch=None, *, bucket=BUCKET, scratch):
-    if monkeypatch is not None and cell.endswith("/redis-on"):
-        # Generating 82 MiB is covered by the pin test; stage a tiny stand-in that "verifies".
-        def materialize(pin, workdir):
-            path = Path(workdir) / pin.name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"{}")
-            return path
-        monkeypatch.setattr(s10.fixtures, "materialize", materialize)
-    return s10.stage(cell, run_id="42", run_attempt="1", bucket=bucket, region=REGION,
-                     workdir=Path(scratch), run=aws)
+def _stand_in(pin, workdir):
+    # Generating 82 MiB is covered by the pin test; stage a tiny stand-in that "verifies".
+    path = Path(workdir) / pin.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"{}")
+    return path
 
 
-def test_stage_puts_the_pinned_fixture_under_the_cell_prefix_and_records_only_a_key_digest(monkeypatch):
+def _stage(cell, aws, *, bucket=BUCKET, scratch, materialize=_stand_in):
+    with mock.patch.object(s10.fixtures, "materialize", materialize):
+        return s10.stage(cell, run_id="42", run_attempt="1", bucket=bucket, region=REGION,
+                         workdir=Path(scratch), run=aws)
+
+
+def test_stage_puts_the_pinned_fixture_under_the_cell_prefix_and_records_only_a_key_digest():
     aws = _Aws()
     with tempfile.TemporaryDirectory() as scratch:
-        record = _stage(CELL_ON, aws, monkeypatch, scratch=scratch)
+        record = _stage(CELL, aws, scratch=scratch)
         assert not list(Path(scratch).iterdir())  # the local copy is removed after the upload
-    key = "release-cells/aws-ecs-redis-on/s10/42-1/s10-large-import.geojson"
+    key = "release-cells/aws-ecs-postgresql/s10/42-1/s10-large-import.geojson"
     assert record["staged"] is True and record["variant"] == "positive"
     assert (record["bytes"], record["fixtureSha256"], record["features"]) == (
         fx.LARGE.bytes, fx.LARGE.sha256, fx.LARGE.features)
@@ -137,46 +134,42 @@ def test_stage_puts_the_pinned_fixture_under_the_cell_prefix_and_records_only_a_
     assert argv[argv.index("--content-type") + 1] == "application/geo+json"
 
 
-def test_stage_on_a_redis_off_cell_uses_the_committed_small_fixture():
+def test_stage_without_a_bucket_or_with_a_mismatched_fixture_stages_nothing_and_says_why():
     aws = _Aws()
-    with tempfile.TemporaryDirectory() as scratch:
-        record = _stage(CELL_OFF, aws, scratch=scratch)
-    assert record["staged"] and record["variant"] == "redis-off" and record["fixture"] == fx.SMALL.name
-    assert aws.calls[0][aws.calls[0].index("--key") + 1].startswith("release-cells/aws-ecs-redis-off/s10/42-1/")
 
+    def tampered(pin, workdir):
+        path = _stand_in(pin, workdir)
+        fx.verify(path, pin)
+        return path
 
-def test_stage_without_a_bucket_or_with_a_mismatched_fixture_stages_nothing_and_says_why(monkeypatch):
-    aws = _Aws()
     with tempfile.TemporaryDirectory() as scratch:
-        record = _stage(CELL_OFF, aws, bucket="", scratch=scratch)
+        record = _stage(CELL, aws, bucket="", scratch=scratch)
         assert not record["staged"] and "HONUA_AWS_CELL_FILE_STORAGE_BUCKET" in record["why"]
-        monkeypatch.setattr(fx, "SMALL_PATH", Path(scratch) / "tampered.geojson")
-        (Path(scratch) / "tampered.geojson").write_bytes(b'{"type":"FeatureCollection","features":[]}')
-        record = _stage(CELL_OFF, aws, scratch=scratch)
+        record = _stage(CELL, aws, scratch=scratch, materialize=tampered)
         assert not record["staged"] and "fixture-sha-mismatch" in record["why"]
     assert aws.calls == []
 
 
 def test_a_refused_upload_names_the_aws_error_code_and_nothing_else():
     with tempfile.TemporaryDirectory() as scratch:
-        record = _stage(CELL_OFF, _Aws(fail="put-object"), scratch=scratch)
+        record = _stage(CELL, _Aws(fail="put-object"), scratch=scratch)
     assert not record["staged"] and "(AccessDenied)" in record["why"] and "arn:aws" not in record["why"]
 
 
 def test_presign_and_delete_are_bound_to_the_recorded_cell_and_run():
     with tempfile.TemporaryDirectory() as scratch:
-        record = _stage(CELL_OFF, _Aws(), scratch=scratch)
+        record = _stage(CELL, _Aws(), scratch=scratch)
     aws = _Aws()
-    assert s10.presign(record, CELL_OFF, run=aws) == URL
+    assert s10.presign(record, CELL, run=aws) == URL
     argv = aws.calls[0]
-    assert argv[:3] == ["aws", "s3", "presign"] and argv[3].startswith(f"s3://{BUCKET}/release-cells/aws-ecs-redis-off/")
+    assert argv[:3] == ["aws", "s3", "presign"] and argv[3].startswith(f"s3://{BUCKET}/release-cells/aws-ecs-postgresql/")
     assert argv[argv.index("--expires-in") + 1] == str(s10.PRESIGN_TTL_SECONDS) == "1800"
     with pytest.raises(ValueError, match="does not match"):
-        s10.presign(record, CELL_ON, run=aws)
-    assert s10.delete_staged(record, CELL_OFF, run=aws)["status"] == "deleted"
+        s10.presign(record, "aws-serverless/postgresql", run=aws)
+    assert s10.delete_staged(record, CELL, run=aws)["status"] == "deleted"
     assert aws.calls[-1][:3] == ["aws", "s3api", "delete-object"]
-    assert s10.delete_staged(record, CELL_OFF, run=_Aws(fail="delete-object"))["status"] == "failed"
-    assert s10.delete_staged({"staged": False}, CELL_OFF, run=aws) == {"status": "not-staged"}
+    assert s10.delete_staged(record, CELL, run=_Aws(fail="delete-object"))["status"] == "failed"
+    assert s10.delete_staged({"staged": False}, CELL, run=aws) == {"status": "not-staged"}
 
 
 # the sealed handoff carries the URL; nothing else does
@@ -197,12 +190,12 @@ def test_the_presigned_url_travels_only_inside_the_sealed_handoff():
 
 def test_the_admit_job_seals_the_url_with_the_key_and_a_presign_failure_never_blocks_delivery(capsys):
     with tempfile.TemporaryDirectory() as scratch:
-        record = _stage(CELL_OFF, _Aws(), scratch=scratch)
-    extend, note = run_cloud.s10_handoff_extension({"s10": record}, CELL_OFF, run=_Aws())
+        record = _stage(CELL, _Aws(), scratch=scratch)
+    extend, note = run_cloud.s10_handoff_extension({"s10": record}, CELL, run=_Aws())
     assert cloud_journey.handoff_source_url(extend(ADMIN_KEY)) == URL and URL not in note
-    extend, note = run_cloud.s10_handoff_extension({"s10": record}, CELL_OFF, run=_Aws(fail="presign"))
+    extend, note = run_cloud.s10_handoff_extension({"s10": record}, CELL, run=_Aws(fail="presign"))
     assert extend is None and "(AccessDenied)" in note
-    assert run_cloud.s10_handoff_extension({}, CELL_OFF)[0] is None
+    assert run_cloud.s10_handoff_extension({}, CELL)[0] is None
 
 
 # the scenario against a fake admin API
@@ -305,10 +298,10 @@ def _serve(cell):
     return server
 
 
-def _scenario(cell, *, redis="redis-on", staged=True, source_url=URL, timeout=60.0, seed=True,
+def _scenario(cell, *, staged=True, source_url=URL, timeout=60.0, seed=True,
               publish_converge=s10.PUBLISH_CONVERGE_SECONDS):
-    pin = fx.LARGE if redis == "redis-on" else fx.SMALL
-    record = {"scenario": s10.SCENARIO, "variant": "positive" if redis == "redis-on" else "redis-off",
+    pin = fx.LARGE
+    record = {"scenario": s10.SCENARIO, "variant": "positive",
               "fixture": pin.name, "features": pin.features, "bytes": pin.bytes, "fixtureSha256": pin.sha256,
               "staged": staged, "bucket": BUCKET, "region": REGION, "keySha256": "ab" * 32,
               **({} if staged else {"why": "no S3 bucket to stage the S10 fixture in (honua-release#548)"})}
@@ -320,7 +313,7 @@ def _scenario(cell, *, redis="redis-on", staged=True, source_url=URL, timeout=60
             if seed:
                 manifest.write_text(json.dumps({"connectionId": "3f2b8c1e-5d4a-4e7b-9c0d-1a2b3c4d5e6f"}))
             row = s10.run_scenario(
-                {"redis": redis, "s10": record}, f"http://127.0.0.1:{server.server_address[1]}", ADMIN_KEY,
+                {"s10": record}, f"http://127.0.0.1:{server.server_address[1]}", ADMIN_KEY,
                 source_url=source_url, seed_manifest=manifest, clock=lambda: clock["t"],
                 sleep=lambda seconds: clock.__setitem__("t", clock["t"] + seconds), job_timeout=timeout,
                 poll_seconds=5.0, publish_converge=publish_converge)
@@ -334,7 +327,7 @@ def _scenario(cell, *, redis="redis-on", staged=True, source_url=URL, timeout=60
     return row, line["evidence"]
 
 
-def test_a_redis_on_cell_follows_the_background_job_to_success_and_counts_the_pinned_rows():
+def test_a_cell_follows_the_background_job_to_success_and_counts_the_pinned_rows():
     cell = _Cell()
     row, receipt = _scenario(cell)
     assert row.status == "pass", row.why
@@ -345,7 +338,7 @@ def test_a_redis_on_cell_follows_the_background_job_to_success_and_counts_the_pi
     assert receipt["queuedAt"] == "2026-10-11T00:00:00Z" and receipt["completedAt"] == "2026-10-11T00:02:30.500000Z"
     assert receipt["durationSeconds"] == 150.5 and receipt["durationMs"] == 10_000
     assert [t["status"] for t in receipt["transitions"]] == ["queued", "processing", "completed"]
-    assert receipt["executor"] == "in-process" and receipt["topology"] == "redis-on"
+    assert receipt["executor"] == "in-process" and receipt["topology"] == "postgresql"
     assert receipt["sourceUrlHost"] == f"{BUCKET}.s3.amazonaws.com"
     assert receipt["source"] == f"s3://{BUCKET}/sha256:{'ab' * 32}"
     assert set(receipt["instances"]) <= {"task-a", "task-b"} and receipt["layerId"] == 7
@@ -374,21 +367,19 @@ def test_a_failed_job_surfaces_the_servers_error_and_fails():
     assert receipt["jobStatus"] == "failed"
 
 
-@pytest.mark.parametrize("redis", ["redis-on", "redis-off"])
-def test_a_stalled_job_fails_naming_the_pattern_on_either_topology(redis):
-    # Run 38192851328: redis-on went processing -> queued -> processing and never completed; the
-    # accepting host stopped advancing it. Both topologies fail (the server accepted the work).
-    row, receipt = _scenario(_Cell(job_states=("Queued", "Processing")), redis=redis, timeout=30.0)
+def test_a_stalled_job_fails_naming_the_pattern():
+    # Run 38192851328: a job went processing -> queued -> processing and never completed; the
+    # accepting host stopped advancing it. It fails (the server accepted the work).
+    row, receipt = _scenario(_Cell(job_states=("Queued", "Processing")), timeout=30.0)
     assert row.status == "fail"
-    prefix = "" if redis == "redis-on" else "redis-off: "
-    assert f"{s10.SCENARIO}: {prefix}job-stalled: job job-123 was still processing after 30s; " in row.why
+    assert f"{s10.SCENARIO}: job-stalled: job job-123 was still processing after 30s; " in row.why
     assert "last transition queued -> processing at " in row.why and "25s with no change since" in row.why
     assert "status reads answered by task-a, task-b" in row.why or "status reads answered by task-b, task-a" in row.why
     assert "(transitions: queued -> processing)" in row.why and row.why.endswith("(honua-server#5916)")
     assert receipt["stall"]["lastStatus"] == "processing" and receipt["stall"]["secondsSinceLastTransition"] == 25
     assert receipt["stall"]["followUp"] == "honua-server#5916"
     assert set(receipt["statusInstances"]) == {"task-a", "task-b"} and receipt["executor"] == "in-process"
-    assert receipt["topology"] == redis and "rowCount" not in receipt
+    assert receipt["topology"] == "postgresql" and "rowCount" not in receipt
 
 
 def test_a_stall_without_an_instance_header_says_so():
@@ -431,27 +422,6 @@ def test_a_published_layer_with_the_wrong_row_count_fails():
     assert row.status == "fail" and receipt["rowCount"] == fx.LARGE.features - 1
 
 
-def test_redis_off_follows_the_in_process_background_job_to_success():
-    # Run 38192851328: the Redis-off cell queued the forced job (202) instead of the typed 503.
-    cell = _Cell(features=fx.SMALL.features, count=fx.SMALL.features, jobs_runner=False)
-    row, receipt = _scenario(cell, redis="redis-off")
-    assert row.status == "pass", row.why
-    assert row.why.startswith(f"{s10.SCENARIO}: redis-off: background job job-123 ran in-process and imported "
-                              f"{fx.SMALL.bytes} bytes")
-    assert receipt["topology"] == "redis-off" and receipt["executor"] == "in-process"
-    assert receipt["rowCount"] == fx.SMALL.features and receipt["fixtureSha256"] == fx.SMALL.sha256
-    assert receipt["jobsRunnerCapability"] == {"available": False, "reasonCode": "dependency-unavailable"}
-    assert receipt["executorBasis"].startswith("derived: the job document names no runner; the manifest's "
-                                               "jobs.runner is unavailable (dependency-unavailable)")
-    assert "jobRunner" not in receipt and "refusal" not in receipt
-    upload = next(body for method, path, body in cell.requests if path == s10.UPLOAD_URL_PATH)
-    assert upload["forceBackground"] is True and upload["fileName"] == fx.SMALL.name
-    assert upload["tableName"] == "s10_redis_off"
-    publish = next(body for method, path, body in cell.requests if path.endswith("/layers"))
-    assert publish["table"] == "imported_s10_redis_off" and publish["serviceName"] == "s10-redis-off"
-    assert any("/rest/services/s10-redis-off/FeatureServer/7/query" in path for _, path, _ in cell.requests)
-
-
 def test_the_receipt_records_the_job_runner_when_the_job_document_names_it():
     cell = _Cell(runner="Batch")
     row, receipt = _scenario(cell)
@@ -462,7 +432,7 @@ def test_the_receipt_records_the_job_runner_when_the_job_document_names_it():
 
 
 @pytest.mark.parametrize("jobs_runner,expected", [
-    (True, "the manifest's jobs.runner (the Redis-backed geoprocessing runner) is available, but file imports "
+    (True, "the manifest's jobs.runner (the durable geoprocessing runner) is available, but file imports "
            "do not run on it"),
     (None, "the capability manifest reported no jobs.runner entry"),
 ])
@@ -473,36 +443,12 @@ def test_without_a_job_runner_the_executor_is_derived_from_the_manifest(jobs_run
     assert "jobRunner" not in receipt
 
 
-def test_redis_off_passes_on_the_typed_503_with_force_background():
-    cell = _Cell(upload=(503, {"type": "https://tools.ietf.org/html/rfc9110#section-15.6.4",
-                               "title": "Service Unavailable", "status": 503, "detail": s10.REDIS_OFF_REFUSAL}))
-    row, receipt = _scenario(cell, redis="redis-off")
-    assert row.status == "pass" and receipt["topology"] == "redis-off"
-    assert receipt["refusal"] == s10.REDIS_OFF_REFUSAL and receipt["fixtureSha256"] == fx.SMALL.sha256
-    upload = next(body for method, path, body in cell.requests if path == s10.UPLOAD_URL_PATH)
-    assert upload["forceBackground"] is True and upload["fileName"] == fx.SMALL.name
-
-
-@pytest.mark.parametrize("upload,expected", [
-    ((503, {"detail": "Background import requires shared file storage."}),
-     "redis-off: upload-url answered 503: Background import requires shared file storage.; expected 202 with a "
-     "background job or the typed 503"),
-    ((200, {"success": True, "featureCount": 8}), "redis-off: upload-url imported synchronously"),
-    ((202, {"jobId": None}), "redis-off: upload-url answered 202 without a usable jobId"),
-    ((400, {"detail": "SourceUrl must point to a supported public S3, Azure Blob, or Azure File host."}),
-     "upload-url answered 400"),
-])
-def test_redis_off_fails_on_anything_but_a_job_or_the_typed_refusal(upload, expected):
-    row, _ = _scenario(_Cell(upload=upload), redis="redis-off")
-    assert row.status == "fail" and expected in row.why
-
-
 def test_an_unstaged_fixture_or_a_missing_url_is_a_named_blocked_precondition():
     row, receipt = _scenario(_Cell(), staged=False)
     assert row.status == "blocked" and "honua-release#548" in row.why and "source" not in receipt
     row, _ = _scenario(_Cell(), source_url=None)
     assert row.status == "blocked" and "presigned source URL" in row.why
-    assert s10.run_scenario({"redis": "redis-on"}, "http://x", ADMIN_KEY, source_url=None) is None
+    assert s10.run_scenario({}, "http://x", ADMIN_KEY, source_url=None) is None
 
 
 def test_a_completed_job_without_a_seed_connection_cannot_pass():
@@ -521,10 +467,10 @@ def test_the_journey_phase_runs_s10_before_the_drivers_and_teardown_deletes_the_
     order = []
     monkeypatch.setattr(run_cloud, "run_drivers", lambda *a, **k: order.append("drivers") or [])
     monkeypatch.setattr(run_cloud.large_import, "run_scenario", lambda state, endpoint, key, **k: (
-        order.append(("s10", k["source_url"])) or s10._row("pass", "ok", {"topology": "redis-on"})))
+        order.append(("s10", k["source_url"])) or s10._row("pass", "ok", {"topology": "postgresql"})))
     monkeypatch.setattr(run_cloud.cloud_journey, "attempt", lambda *a, **k: (_ for _ in ()).throw(
         RuntimeError("journey not under test")))
-    state = {"cell": CELL_ON, "redis": "redis-on", "endpoint": "https://cell.example", "ready": False,
+    state = {"cell": CELL, "topology": "postgresql", "endpoint": "https://cell.example", "ready": False,
              "runId": run_cloud._run_identity()[0], "runAttempt": run_cloud._run_identity()[1],
              "candidateDigest": cloud_journey.candidate_digest(), "report": {}, "s10": {"staged": True}}
     journey = run_cloud.journey_phase(state, admin_key=ADMIN_KEY, s10_source_url=URL)
@@ -549,24 +495,23 @@ def test_cost_meter_prices_the_staged_fixture_by_run():
     assert s10.cost_lines({"staged": False}) == ([], [])
 
 
-def test_redis_on_cells_pass_the_background_threshold_only_when_the_root_declares_it(monkeypatch):
-    def values(declared, redis):
+def test_cells_pass_the_background_threshold_only_when_the_root_declares_it(monkeypatch):
+    def values(declared):
         with tempfile.TemporaryDirectory() as base:
             root = Path(base) / "infrastructure" / "terraform" / "examples" / "aws-serverless"
             root.mkdir(parents=True)
             (root / "variables.tf").write_text("".join(f'variable "{n}" {{}}\n' for n in ("region", *declared)))
             monkeypatch.setenv("HONUA_IAC_DIR", base)
-            argv = tt.serverless(run_id="r1")._vars(redis)
+            argv = tt.serverless(run_id="r1")._vars()
         return {a[len("-var="):].split("=", 1)[0]: a.split("=", 2)[2] for a in argv if a.startswith("-var=")}
     monkeypatch.setenv("HONUA_LAMBDA_IMAGE_URI", "img")
     monkeypatch.setenv("HONUA_AWS_DB_INGRESS_CIDR", "192.0.2.10/32")
     monkeypatch.setenv("HONUA_LAMBDA_ARCHITECTURE", "x86_64")
     monkeypatch.setenv("HONUA_ADMIN_PASSWORD", ADMIN_KEY)
     name = "import_background_job_threshold_bytes"
-    assert name not in values((), True)
-    assert values((name,), True)[name] == "67108864"
-    assert name not in values((name,), False)
-    assert tt.IMPORT_BACKGROUND_THRESHOLD_VAR in tt.ECS_SPEC.redis_on_declared_vars
+    assert name not in values(())
+    assert values((name,))[name] == "67108864"
+    assert tt.IMPORT_BACKGROUND_THRESHOLD_VAR in tt.ECS_SPEC.declared_ephemeral_vars
 
 
 # publishing a large table: the 504 from the ALB idle timeout (fix unit J22, run 38249563601)
@@ -625,7 +570,7 @@ def test_no_publish_answer_is_treated_like_a_gateway_timeout():
     with tempfile.TemporaryDirectory() as scratch:
         manifest = Path(scratch) / "seed-manifest.json"
         manifest.write_text(json.dumps({"connectionId": "c1"}))
-        row = s10.run_scenario({"redis": "redis-on", "s10": record}, "http://cell.invalid", ADMIN_KEY,
+        row = s10.run_scenario({"s10": record}, "http://cell.invalid", ADMIN_KEY,
                                source_url=URL, seed_manifest=manifest, request=request,
                                clock=lambda: clock["t"],
                                sleep=lambda seconds: clock.__setitem__("t", clock["t"] + seconds))
@@ -778,7 +723,7 @@ def _eks_diagnostics(job=_JOB):
                 "failed with status code 400 (AccessDeniedException).",
                 f"[pod/{pod}/worker]    at Program.<Main>(String[] args) + 0x24"]
     log.append("[pod/honua-0123456789abcdef0123456789abcdef-x1/worker] Unhandled exception. Other job.")
-    return {"cell": "aws-eks/redis-on", "sections": [
+    return {"cell": "aws-eks/postgresql", "sections": [
         {"title": "job pod exits", "lines": [f"{pod} Failed Error exit=139" for pod in pods]
          + ["honua-0123456789abcdef0123456789abcdef-x1 Failed Error exit=1"]},
         {"title": "job worker log tail", "lines": log}]}
@@ -841,11 +786,11 @@ def test_worker_reasons_are_scrubbed_and_bounded():
     assert "abc123def" not in reason and reason.endswith("...(truncated)")
 
 
-def test_rc2_publish_budget_deviation_is_ecs_redis_on_only_declared_and_recorded():
-    """Release-session ruling 2026-11-03: the ECS Redis-on cell applies the documented 600 s publish budget."""
+def test_rc2_publish_budget_deviation_is_ecs_only_declared_and_recorded():
+    """Release-session ruling 2026-11-03: the ECS cell applies the documented 600 s publish budget."""
     assert tt.LAYER_PUBLISH_TIMEOUT_VAR == "layer_publishing_materialization_timeout_seconds=600"
-    assert tt.LAYER_PUBLISH_TIMEOUT_VAR in tt.ECS_SPEC.redis_on_declared_vars
-    assert tt.LAYER_PUBLISH_TIMEOUT_VAR not in tt.SERVERLESS_SPEC.redis_on_declared_vars
+    assert tt.LAYER_PUBLISH_TIMEOUT_VAR in tt.ECS_SPEC.declared_ephemeral_vars
+    assert tt.LAYER_PUBLISH_TIMEOUT_VAR not in tt.SERVERLESS_SPEC.declared_ephemeral_vars
     assert "disclosedDeviations" in s10.RECEIPT_FIELDS
     target = tt.TerraformTarget.__new__(tt.TerraformTarget)
     target._last_vars = [f"-var={tt.IMPORT_BACKGROUND_THRESHOLD_VAR}"]
@@ -871,7 +816,7 @@ def test_s10_receipt_carries_the_disclosed_publish_budget_deviation():
     with tempfile.TemporaryDirectory() as scratch:
         manifest = Path(scratch) / "seed-manifest.json"
         manifest.write_text(json.dumps({"connectionId": "c1"}))
-        row = s10.run_scenario({"redis": "redis-on", "s10": record}, "http://cell.invalid", ADMIN_KEY,
+        row = s10.run_scenario({"s10": record}, "http://cell.invalid", ADMIN_KEY,
                                source_url=URL, seed_manifest=manifest, request=request,
                                clock=lambda: clock["t"],
                                sleep=lambda seconds: clock.__setitem__("t", clock["t"] + seconds))

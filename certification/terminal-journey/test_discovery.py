@@ -281,7 +281,7 @@ class HttpSessionTests(unittest.TestCase):
             return discovery.capture_setup_view(Path("installed-proxy"), self.url, "ephemeral-test-key")
 
     def test_proxy_view_mismatch_names_the_tool_field_and_metadata_and_keeps_the_proxy_responses(self):
-        # Run 38099175519 (redis-off Lambda cell) said only "differ from HTTP"; the detail must
+        # Run 38099175519 (Lambda cell) said only "differ from HTTP"; the detail must
         # name what differs so the next run is diagnosable.
         proxied = json.loads(wire(patch={"revision": "setup.v3"}))
         proxied["result"]["tools"][0]["description"] = "changed"
@@ -296,7 +296,7 @@ class HttpSessionTests(unittest.TestCase):
         self.assertNotIn("ephemeral-test-key", json.dumps(receipt))
 
     def test_proxy_session_change_after_full_pagination_names_what_changed(self):
-        # Run 38099175519 (redis-on Lambda cell): the plain tools/list after the full catalog differed.
+        # Run 38099175519 (Lambda cell): the plain tools/list after the full catalog differed.
         selected = json.loads(wire())
         full = {"result": {"tools": [tool(), tool("two")]}}
         after = {"result": {"tools": [tool(), tool("two")], "_meta": {"view": "full"}}}
@@ -369,7 +369,7 @@ class _AffinitySession:
 
 
 class SessionAffinityTests(unittest.TestCase):
-    """Run 38119871941 (aws-ecs/redis-on on two tasks): stage 1 said only "requested
+    """Run 38119871941 (aws-ecs on two tasks): stage 1 said only "requested
     server-authored view identity is missing". The detail now names the instances."""
 
     def capture(self, instances):

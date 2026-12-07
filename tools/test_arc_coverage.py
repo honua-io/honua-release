@@ -111,12 +111,12 @@ def test_serving_refusal_journey_does_not_cover_gp_or_operate(tmp_path):
         "runId": "900",
         "generatedAt": WHEN,
         "cells": [{
-            "cell": "aws-ecs/redis-off",
+            "cell": "aws-ecs/postgresql",
             "drivers": ["genuine-model"],
             "status": "pass",
             "attempts": [{
                 "number": 1, "status": "pass", "driver": "genuine-model",
-                "profile": "redis-off-serving-refusal", "executionOutcome": "refused",
+                "profile": "full-workflow", "executionOutcome": "refused",
                 "functionalGpExecuted": False, "completedAt": WHEN,
             }, {
                 "number": 2, "status": "pass", "driver": "genuine-model",
@@ -135,7 +135,7 @@ def test_full_workflow_journey_covers_gp_only_as_bounded_gp(tmp_path):
         "gate": "genuine-model-journey",
         "runId": "901",
         "cells": [{
-            "cell": "aws-ecs/redis-on",
+            "cell": "aws-ecs/postgresql",
             "drivers": ["genuine-model"],
             "status": "pass",
             "attempts": [{
@@ -144,7 +144,7 @@ def test_full_workflow_journey_covers_gp_only_as_bounded_gp(tmp_path):
                 "functionalGpExecuted": True, "completedAt": WHEN,
             }],
         }, {
-            "cell": "aws-batch/redis-on",
+            "cell": "aws-batch/postgresql",
             "mode": "genuine-model",
             "status": "pass",
             "functionalGpExecuted": True,
@@ -167,12 +167,12 @@ def test_passed_stages_fill_their_arcs_and_gp_still_needs_execution(tmp_path):
         "gate": "genuine-model-journey",
         "runId": "902",
         "cells": [{
-            "cell": "aws-eks/redis-on",
+            "cell": "aws-eks/postgresql",
             "mode": "genuine-model",
             "status": "pass",
             "functionalGpExecuted": False,
             "executionOutcome": "refused",
-            "profile": "redis-off-serving-refusal",
+            "profile": "full-workflow",
             "attempts": [{
                 "attempt": 1, "status": "pass", "completedAt": WHEN,
                 "stages": [
@@ -223,7 +223,7 @@ def test_raw_canary_receipt_keeps_the_stages_the_folded_report_drops(tmp_path):
         "runId": "777",
         "generatedAt": WHEN,
         "cells": [{
-            "cell": "aws-ecs/redis-on",
+            "cell": "aws-ecs/postgresql",
             "drivers": ["genuine-model"],
             "status": "pass",
             "attempts": [{
@@ -236,7 +236,7 @@ def test_raw_canary_receipt_keeps_the_stages_the_folded_report_drops(tmp_path):
     _write(tmp_path / "model-canary-1.json", {
         "receiptSchema": "terminal-model-canary-receipt-v1",
         "mode": "genuine-model",
-        "cell": "aws-ecs/redis-on",
+        "cell": "aws-ecs/postgresql",
         "attempt": 1,
         "status": "pass",
         "profile": "full-workflow",
@@ -256,7 +256,7 @@ def test_raw_canary_receipt_keeps_the_stages_the_folded_report_drops(tmp_path):
     _write(tmp_path / "model-canary-2.json", {
         "receiptSchema": "terminal-model-canary-receipt-v1",
         "mode": "genuine-model",
-        "cell": "aws-ecs/redis-on",
+        "cell": "aws-ecs/postgresql",
         "attempt": 2,
         "status": "pass",
         "profile": "full-workflow",
@@ -264,30 +264,6 @@ def test_raw_canary_receipt_keeps_the_stages_the_folded_report_drops(tmp_path):
         "functionalGpExecuted": True,
         "completedAt": LATER,
         "stages": [{"id": "installed-client-handoff", "status": "pass"}],
-    })
-    refusal = tmp_path / "redis-off"
-    _write(refusal / "gate-report-journey.json", {
-        "source": "terminal-model-canary", "gate": "nightly-model-journey", "runId": "778",
-        "cells": [{
-            "cell": "aws-ecs/redis-off", "drivers": ["genuine-model"], "status": "pass",
-            "attempts": [{"number": 1, "status": "pass", "profile": "redis-off-serving-refusal",
-                          "executionOutcome": "refused", "functionalGpExecuted": False, "completedAt": WHEN}],
-        }],
-    })
-    _write(refusal / "model-canary-1.json", {
-        "receiptSchema": "terminal-model-redis-off-receipt-v1",
-        "mode": "genuine-model",
-        "cell": "aws-ecs/redis-off",
-        "attempt": 1,
-        "status": "pass",
-        "profile": "redis-off-serving-refusal",
-        "executionOutcome": "refused",
-        "functionalGpExecuted": False,
-        "completedAt": WHEN,
-        "stages": [
-            {"id": "publish-service", "status": "pass"},
-            {"id": "bounded-gp", "status": "pass"},
-        ],
     })
     table = arc_coverage.build_table([tmp_path])
     assert _cell(table, "bootstrap", "aws-ecs")["coverage"]["scenarioIds"] == [
@@ -301,21 +277,18 @@ def test_raw_canary_receipt_keeps_the_stages_the_folded_report_drops(tmp_path):
     assert _cell(table, "gp", "aws-ecs")["coverage"]["firstAttemptOutcome"] == "pass"
     assert _cell(table, "operate", "aws-ecs")["coverage"] == "unqualified"
     assert _cell(table, "data", "aws-ecs")["coverage"]["scenarioIds"] == ["publish-service"]
-    # The redis-off receipt passed publish. Its GP stage is serving plus refusal, so GP stays empty there.
-    assert "publish-service" in _cell(table, "publish", "aws-ecs")["coverage"]["scenarioIds"]
-    assert _cell(table, "gp", "aws-ecs")["coverage"]["scenarioIds"] == ["bounded-gp"]
 
 
 def test_refusal_and_a_false_flag_are_not_gp_or_operate_credit():
-    refusal = {"cell": "aws-ecs/redis-off", "functionalGpExecuted": False,
-               "profile": "redis-off-serving-refusal", "executionOutcome": "refused", "status": "pass",
+    refusal = {"cell": "aws-ecs/postgresql", "functionalGpExecuted": False,
+               "executionOutcome": "refused", "status": "pass",
                "attempts": [{"attempt": 1, "status": "pass"}]}
     label, gp, operate, excluded, claimed = arc_coverage.journey_cell_credit(refusal)
-    assert (label, gp, operate, excluded, claimed) == ("aws-ecs/redis-off", False, False, True, False)
+    assert (label, gp, operate, excluded, claimed) == ("aws-ecs/postgresql", False, False, True, False)
     refusal["coversGp"] = True
     assert arc_coverage.journey_cell_credit(refusal)[4] is True
-    executed = {"cell": "aws-ecs/redis-on", "status": "pass", "functionalGpExecuted": True,
+    executed = {"cell": "aws-ecs/postgresql", "status": "pass", "functionalGpExecuted": True,
                 "executionOutcome": "completed", "coversOperate": True,
                 "attempts": [{"attempt": 1, "status": "pass"}]}
     label, gp, operate, excluded, claimed = arc_coverage.journey_cell_credit(executed)
-    assert (label, gp, operate, excluded, claimed) == ("aws-ecs/redis-on", True, False, False, True)
+    assert (label, gp, operate, excluded, claimed) == ("aws-ecs/postgresql", True, False, False, True)

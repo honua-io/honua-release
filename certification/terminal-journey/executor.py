@@ -22,7 +22,7 @@ import sdk
 import stages
 import discovery
 from gated_approval import PROPOSAL_PENDING, GatedApprovals
-from identities import PRINCIPAL, PRINCIPAL_MAX, TOKEN, _token, identity, principal_identity, principal_shape  # noqa: F401
+from identities import PRINCIPAL, PRINCIPAL_MAX, TOKEN, identity, principal_identity, principal_shape  # noqa: F401
 from transport import (ActionRejected, ExecutionError, Transport, credential_values, describe_fields, describe_tool_error,
                        masked_fields, pending_approval, tool_error)
 
@@ -71,39 +71,6 @@ DATASOURCE_REFERENCE = {"fixtureReference": "journey.datasource"}
 REPLICA_READS = 8
 REPLICA_READ_DELAY_SECONDS = 0.5
 INSTANCE_ID = re.compile(r"[\x21-\x7e]{1,128}\Z")
-# Redis-off cells (owner ruling redis-governed-control-plane-2026-10-08, "decision 3"): Redis is a
-# requirement of the governed control plane, and a stage on a Redis-off cell passes by recording the
-# candidate's typed unavailable refusal with the manifest reasonCode instead of executing. Per stage:
-# the capability whose manifest row must report the dependency unavailable. Decision 3 names stages
-# 5-8; the owner extended it to stage 3 on 2026-10-10: on a Redis-off Production host
-# honua_publish_service (routed through the governed operation runtime) is refused with the same
-# durable-store refusal (run 38066103745, aws-serverless/redis-off), and that refusal is the stage's
-# pass. On a Production Redis-off cell stages 6-8 never reach a tool call (they need the layer stage
-# 3 would have published) and stay blocked on it; they are listed so a host that does publish records
-# their typed refusal the same strict way. Stage 8 approves through the CLI, whose output is never
-# retained, so it cannot match and keeps its outcome.
-REDIS_OFF_RULING = "redis-governed-control-plane-2026-10-08"
-TOPOLOGY_REFUSAL_STAGES = {
-    # The ruling names the publish refusal's typed fields, so stage 3 requires them exactly.
-    3: {"capability": "operations.proposals", "problem": {"kind": "ExecutionFailed", "retryable": "false"}},
-    5: {"capability": "jobs.runner"},
-    6: {"capability": "operations.proposals"},
-    7: {"capability": "operations.proposals"},
-    8: {"capability": "operations.proposals"},
-}
-CLOUD_CELL = re.compile(r"(?:aws-ecs|aws-serverless|aws-eks)/(redis-on|redis-off)\Z")
-
-
-def declared_redis_topology(target):
-    """The Redis topology a target declares: a cloud cell's id, or a local target's redisTopology."""
-    target = target or {}
-    if target.get("kind") in ("aws-ecs", "aws-serverless", "aws-eks"):
-        match = CLOUD_CELL.match(str(target.get("id") or ""))
-        return match.group(1) if match else None
-    declared = target.get("redisTopology")
-    return declared if declared in ("redis-on", "redis-off") else None
-
-
 def structured(result, command, secrets=()):
     if result.get("isError"):
         problem = tool_error(result, secrets)
@@ -1244,11 +1211,6 @@ class JourneyExecutor(GatedApprovals):
                     6: {"saved-map", "replica-map", "reopened-map"}, 7: {"durable-proposal"},
                     8: {"separation", "final-map", "canonical-join", "current-authority",
                         "tenant-isolation", "rbac-denial"}}.get(number, set())
-        refusal = self.evidence.get("topologyRefusals", {}).get(str(number))
-        if refusal is not None:
-            # A Redis-off stage passes on the typed refusal plus every assertion that ran before it
-            # (stage 3: datasource and import); nothing that needs the refused operation is required.
-            required = {3: {"datasource", "import-complete", "execution"}}.get(number, {"execution"})
         stored = self.evidence["checks"].get(str(number), {})
         checks = [probes.Check(r["id"], r["kind"], r["invocation"], r["status"], r["detail"], r.get("blockedBy", []))
                   for r in stored.values()]
@@ -1259,7 +1221,7 @@ class JourneyExecutor(GatedApprovals):
         stage = next(s for s in contract["stages"] if s["number"] == number)
         ids = self.evidence.get("receiptIds", {}).get(str(number), {})
         canonical = self.evidence["canonicalIds"].get(str(number), {})
-        if number >= 3 and required and refusal is None:
+        if number >= 3 and required:
             missing = self.canonical_gaps(number)
             receipt = "canonical job receipt" if number == 5 else "canonical operation receipt"
             if missing:
@@ -1286,7 +1248,6 @@ class JourneyExecutor(GatedApprovals):
         result.approval_id = approval.get("approvalId") if number == 8 else None
         if number == 8:
             result.resolved_by = approval.get("resolvedBy")
-        result.topology_refusal = refusal
         return result
 
     @staticmethod
@@ -1304,45 +1265,6 @@ class JourneyExecutor(GatedApprovals):
             approval = self.evidence.get("approval") or {}
             missing += [f"approval {key}" for key in ("proposalId", "resolvedBy", "auditId") if not approval.get(key)]
         return missing
-
-    def declared_redis_topology(self):
-        return declared_redis_topology(self.target)
-
-    def record_topology_refusal(self, number, exc):
-        """Record a Redis-off stage by the candidate's typed refusal; False leaves the failure as it is."""
-        spec = TOPOLOGY_REFUSAL_STAGES.get(number)
-        problem = exc.problem
-        if (spec is None or exc.blocked or self.declared_redis_topology() != "redis-off"
-                or problem.get("missingDependency") != "redis" or problem.get("code") != "unavailable"
-                or problem.get("capability", spec["capability"]) != spec["capability"]
-                or any(problem.get(key) != value for key, value in spec.get("problem", {}).items())):
-            return False
-        try:
-            manifest = self.transport.get_json("/api/v1/capabilities/manifest", principal=self.principal(number))
-        except ExecutionError:
-            return False
-        rows = [row for row in (manifest.get("capabilities") if isinstance(manifest, dict) else None) or []
-                if isinstance(row, dict) and row.get("id") == spec["capability"]]
-        if (len(rows) != 1 or rows[0].get("available") is not False
-                or rows[0].get("reasonCode") != "dependency-unavailable"):
-            # The cell declares Redis off but the candidate does not report the dependency missing:
-            # the refusal is not the topology's, so the stage keeps its failure.
-            exc.reason += (f"; the cell declares redis-off but the capability manifest does not report "
-                           f"{spec['capability']} dependency-unavailable")
-            return False
-        server = manifest.get("server") if isinstance(manifest.get("server"), dict) else {}
-        refusal = {"topology": "redis-off", "ruling": REDIS_OFF_RULING, "rulingStatus": "ruled",
-                   "tool": exc.command, "code": problem["code"], "missingDependency": "redis",
-                   "manifestCapability": spec["capability"], "manifestReasonCode": "dependency-unavailable",
-                   "deploymentEnvironment": _token(server.get("deploymentEnvironment")),
-                   **{key: problem[key] for key in ("kind", "capability", "message") if key in problem}}
-        self.evidence.setdefault("topologyRefusals", {})[str(number)] = refusal
-        evidence = (f"topology: redis-off; {exc.command} refused with the typed durable-store refusal "
-                    f"({describe_fields(problem)}); manifest {spec['capability']} reasonCode=dependency-unavailable"
-                    f" (owner ruling {REDIS_OFF_RULING})")
-        check = probes.Check(f"{number}.execution", "mcp-tool", exc.command, "pass", evidence)
-        self.evidence["checks"].setdefault(str(number), {})["execution"] = check.as_receipt()
-        return True
 
     def run_build(self):
         """Fixed harness calls, distinct from execute's model-selected calls."""
@@ -1419,8 +1341,6 @@ class JourneyExecutor(GatedApprovals):
                     raise ExecutionError("journey fixture", "target has no independently authored execution fixture", blocked=True)
                 invoke()
             except ExecutionError as exc:
-                if self.record_topology_refusal(number, exc):
-                    continue
                 row = probes.Check(f"{number}.execution", "cli", exc.command,
                     "blocked" if exc.blocked else "fail", exc.reason, (exc.blocked_by or [stages.JOURNEY_DRIVER]) if exc.blocked else [])
                 self.evidence["checks"].setdefault(str(number), {})["execution"] = row.as_receipt()

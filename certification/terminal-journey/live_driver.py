@@ -180,7 +180,7 @@ def _stage_status(journey: dict[str, Any], observation: stagelib.Observation, wo
     }
 
 
-def _cloud_image(target, manifest, target_digest, proof, *, profile=None):
+def _cloud_image(target, manifest, target_digest, proof):
     """Reuse the same-job deployment readback; never infer an external image from manifest pins."""
     if not isinstance(proof, dict) or not proof.get("path") or not proof.get("sha256"):
         raise DriverError("cloud setup requires the verified deterministic deployment receipt")
@@ -199,27 +199,11 @@ def _cloud_image(target, manifest, target_digest, proof, *, profile=None):
     recorded = receipt.get("target") or {}
     first = next((stage for stage in receipt.get("stages", []) if stage.get("number") == 1), {})
     image = next((check for check in first.get("checks", []) if check.get("id") == "1.1-candidate-image"), {})
-    bounded_off = proof.get("prerequisiteProfile") == "redis-off-serving-refusal"
-    if bounded_off:
-        if profile != "redis-off-serving-refusal":
-            raise DriverError("bounded prerequisite requires the explicit Redis-off model profile")
-        from tools.terminal_model_canary import validate_deterministic_receipt, load_journey, CanaryError
-        try:
-            validated = validate_deterministic_receipt(path, manifest=manifest,
-                journey=load_journey(HERE / "journey.v1.json"), cell=target["id"],
-                prerequisite_profile="redis-off-serving-refusal")
-        except CanaryError as exc:
-            raise DriverError("invalid bounded Redis-off deployment prerequisite") from exc
-        if proof != validated:
-            raise DriverError("bounded prerequisite metadata changed")
     # ga-cells-single-tenant-2026-10-27: the canary admits a ruled GA cell's deterministic receipt whose
     # only gap is the declared 8.tenant-isolation check (status "blocked"). Re-derive that admission
-    # from the receipt itself; the proof's profile label alone never relaxes the status rule. Without
-    # this every aws-ecs/redis-on model canary failed setup (run 40947050732).
+    # from the receipt itself; the proof's profile label alone never relaxes the status rule.
     single_tenant = proof.get("prerequisiteProfile") == "ga-single-tenant"
     if single_tenant:
-        if bounded_off or profile == "redis-off-serving-refusal":
-            raise DriverError("the single-tenant admission is not a Redis-off serving prerequisite")
         from tools.terminal_model_canary import validate_deterministic_receipt, load_journey, CanaryError
         try:
             validated = validate_deterministic_receipt(path, manifest=manifest,
@@ -229,7 +213,7 @@ def _cloud_image(target, manifest, target_digest, proof, *, profile=None):
         if validated.get("prerequisiteProfile") != "ga-single-tenant" or proof != validated:
             raise DriverError("single-tenant deterministic receipt admission metadata changed")
     mismatches = [name for name, failed in (
-        ("status", receipt.get("status") not in ({"pass", "blocked"} if bounded_off or single_tenant else {"pass"})),
+        ("status", receipt.get("status") not in ({"pass", "blocked"} if single_tenant else {"pass"})),
         ("server", receipt.get("server") != expected),
         ("cell", recorded.get("id") != target["id"]),
         ("configSha256", recorded.get("configSha256") != target_digest),
@@ -263,7 +247,7 @@ def op_setup(request: dict[str, Any]) -> dict[str, Any]:
     deployment_image, deployment_detail = (None, None)
     if cloud:
         deployment_image, deployment_detail = _cloud_image(target, manifest,
-            hashlib.sha256(target_bytes).hexdigest(), request.get("deploymentReceipt"), profile=request.get("profile"))
+            hashlib.sha256(target_bytes).hexdigest(), request.get("deploymentReceipt"))
 
     # A cloud cell keeps every deterministic attempt's connection, layer and governed publication
     # route. A model attempt therefore gets its own names (cloud_target.scope_execution), applied
@@ -276,16 +260,6 @@ def op_setup(request: dict[str, Any]) -> dict[str, Any]:
             raise DriverError("a cloud model attempt must be 1 or 2")
         execution_scope = cloud_target.MODEL_ATTEMPT_OFFSET + model_attempt
         target = _scoped(target, execution_scope)
-
-    serving_fixture = None
-    if request.get("profile") == "redis-off-serving-refusal":
-        import refusal_profile
-        fixture_proof = request.get("servingFixture") or {}
-        fixture_path = target_path.parent / "extended/seed-manifest.json"
-        if (not cloud or Path(fixture_proof.get("path", "")).resolve() != fixture_path.resolve()
-                or hashlib.sha256(fixture_path.read_bytes()).hexdigest() != fixture_proof.get("sha256")):
-            raise DriverError("model serving fixture is not this cell's retained hashed seed manifest")
-        serving_fixture = refusal_profile.fixture_binding(fixture_path)
 
     workspace_id = f"tj-{uuid.uuid4().hex[:12]}"
     workdir = STATE_ROOT.parent / workspace_id
@@ -326,8 +300,6 @@ def op_setup(request: dict[str, Any]) -> dict[str, Any]:
         "targetSha256": hashlib.sha256(target_bytes).hexdigest(),
         "targetConfig": target,
         "executionScope": execution_scope,
-        "servingFixtureBinding": serving_fixture,
-        "servingFixturePath": str(fixture_path) if serving_fixture else None,
         "workdir": str(workdir),
         "baseUrl": base_url,
         "stackUp": stack_up,
@@ -355,9 +327,7 @@ def op_setup(request: dict[str, Any]) -> dict[str, Any]:
             credentials = local_fixture.credentials(target, workdir, base_url, mint=True,
                 **({"tenant_signing_key": os.environ["HONUA_CANARY_TENANT_SIGNING_KEY"]}
                    if cloud and os.environ.get("HONUA_CANARY_TENANT_SIGNING_KEY") else {}))
-            if serving_fixture is None:
-                local_fixture.prepare_style_catalog(target,
-                    Transport(base_url, None, None, workdir, credentials))
+            local_fixture.prepare_style_catalog(target, Transport(base_url, None, None, workdir, credentials))
         except (ExecutionError, KeyError, ValueError, TypeError, AttributeError):
             blockers.append(stagelib.JOURNEY_DRIVER)
 
@@ -396,10 +366,6 @@ def _rehydrate(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any],
     target_bytes = Path(state["targetPath"]).read_bytes()
     if state.get("targetSha256") and hashlib.sha256(target_bytes).hexdigest() != state["targetSha256"]:
         raise DriverError("target config changed after setup")
-    if state.get("servingFixtureBinding"):
-        import refusal_profile
-        if refusal_profile.fixture_binding(Path(state["servingFixturePath"])) != state["servingFixtureBinding"]:
-            raise DriverError("serving fixture source or retained manifest changed after setup")
     target = json.loads(target_bytes)
     if state.get("executionScope") is not None:
         target = _scoped(target, state["executionScope"])
@@ -427,9 +393,6 @@ def _rehydrate(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any],
 
 
 def op_observe(request: dict[str, Any]) -> dict[str, Any]:
-    if request.get("profile") is not None:
-        import refusal_profile
-        return refusal_profile.observe(sys.modules[__name__], request)
     state, _target, _manifest, observation, workspace = _rehydrate(request)
     journey = json.loads((HERE / "journey.v1.json").read_text())
     stage_ref = request.get("stage") or request.get("stageId") or request.get("stageNumber")
@@ -510,9 +473,6 @@ ADMITTED_CALL_DEFECT_CODES = frozenset({"invalid_argument", "invalid_input", "va
 
 def op_execute(request: dict[str, Any]) -> dict[str, Any]:
     """Execute the selected bounded call and retain only observed identities."""
-    if request.get("profile") is not None:
-        import refusal_profile
-        return refusal_profile.execute(sys.modules[__name__], request)
     state, _target, _manifest, observation, workspace = _rehydrate(request)
     journey = json.loads((HERE / "journey.v1.json").read_text())
     stage_ref = request.get("stage") or request.get("stageId") or request.get("stageNumber")
@@ -637,8 +597,7 @@ def op_approve(request: dict[str, Any]) -> dict[str, Any]:
         "proposerSelfApproval": "denied-untested",
         "detail": (
             "no durable AwaitingApproval proposal exists on the candidate: proposal and "
-            "resource authorization is not implemented, and the local target composes no "
-            "Redis-backed control plane to make a proposal durable"
+            "resource authorization is not implemented on the candidate"
         ),
         "blockedBy": list(APPROVE_BLOCKERS),
     }
@@ -660,9 +619,6 @@ def _discovery_assertions(observation: stagelib.Observation) -> dict[str, str]:
 
 
 def op_verify(request: dict[str, Any]) -> dict[str, Any]:
-    if request.get("profile") is not None:
-        import refusal_profile
-        return refusal_profile.verify(sys.modules[__name__], request)
     from tools.terminal_model_canary import ASSERTION_NAMES, single_tenant_ruled_stage
 
     state, target, _manifest, observation, workspace = _rehydrate(request)

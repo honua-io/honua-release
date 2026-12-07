@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Provision a cloud cell, run the imported pinned journey, meter cost and always tear down.
 
-Redis-on/off fixtures from the retired AWS producer remain available with historical pins.
-Managed AWS custody uses PostgreSQL. EKS also requires a matching Helm chart.
+Every cell runs the PostgreSQL topology. EKS also requires a matching Helm chart.
 Missing, blocked or invalid journey evidence cannot certify a GA cloud cell.
 """
 from __future__ import annotations
@@ -30,7 +29,7 @@ from canonical_checks import CheckResult, is_endpoint_unreachable, make_fetch, r
 from runner.cloud import run_drivers, seed_cell  # noqa: E402
 from parity import TargetRun, compare  # noqa: E402
 from targets import REGISTRY  # noqa: E402
-from targets.base import Availability, ProvisionError  # noqa: E402
+from targets.base import TOPOLOGY, Availability, ProvisionError, cell_id  # noqa: E402
 from targets.managed_custody import CUSTODY_VAR, aws_transcript_signing_key  # noqa: E402
 from targets.terraform_target import TRANSCRIPT_SIGNING_VAR as TS_VAR, reaper_tags  # noqa: E402
 
@@ -39,7 +38,7 @@ import cost_meter  # noqa: E402
 import large_import  # noqa: E402
 import model_canary_admission  # noqa: E402
 from model_canary_admission import (  # noqa: E402
-    JOURNEY_NAME, MANAGED_TRANSCRIPT_CANARY, POSTGRES_CELLS, TRANSCRIPT_SIGNER_TARGETS,
+    JOURNEY_NAME, MANAGED_TRANSCRIPT_CANARY, TRANSCRIPT_SIGNER_TARGETS,
     read_json as _read_json,
 )
 
@@ -136,17 +135,20 @@ def installed_clients():
     return sys.modules[name]
 
 
-def _provision_availability(target, redis_enabled: bool) -> tuple[Availability, bool]:
-    validate_topology = getattr(target, "validate_topology", None)
-    if validate_topology is not None:
+def _provision_availability(target, target_name: str) -> tuple[Availability, bool]:
+    availability = target.availability()
+    uses_managed_custody = getattr(target, "uses_managed_custody", None)
+    if availability.ok and uses_managed_custody is not None:
         try:
-            validate_topology(redis_enabled)
+            managed = uses_managed_custody()
         except ProvisionError as error:
             return Availability(ok=False, reason=str(error)), False
-    return target.availability(), True
+        if target_name in TRANSCRIPT_SIGNER_TARGETS and not managed:
+            return Availability(ok=False, reason=f"{target_name}: the pinned root has no managed key custody"), False
+    return availability, True
 
 
-def provision_phase(target, target_name: str, *, require_real: bool, redis_enabled: bool,
+def provision_phase(target, target_name: str, *, require_real: bool,
                     journey_datasource: dict | None = None, installed_context: dict | None = None) -> dict:
     """Credentialed half: provision, probe and seed the cell. Nothing third-party runs here.
 
@@ -155,15 +157,14 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
     `journey_datasource` receives the seed's connection in memory for the sealed journey handoff.
     """
     run_id, run_attempt = _run_identity()
-    topology = "postgresql" if _is_managed_postgres(target_name, target) else f"redis-{'on' if redis_enabled else 'off'}"
-    cell = f"{target_name}/{topology}"
-    avail, topology_valid = _provision_availability(target, redis_enabled)
-    report: dict = {"gate": "cloud-parity", "target": target_name, "redis": topology, "cell": cell,
+    cell = cell_id(target_name)
+    avail, topology_valid = _provision_availability(target, target_name)
+    report: dict = {"gate": "cloud-parity", "target": target_name, "topology": TOPOLOGY, "cell": cell,
                     "require_real": require_real,
                     "evidenceTier": "Preview" if target_name in cloud_journey.PREVIEW_TARGETS else "GA",
                     "journeyAttempts": [],
                     "availability": {"ok": avail.ok, "reason": avail.reason, "missing": avail.missing}}
-    state: dict = {"cell": cell, "target": target_name, "redis": topology, "runId": run_id,
+    state: dict = {"cell": cell, "target": target_name, "topology": TOPOLOGY, "runId": run_id,
                    "runAttempt": run_attempt, "candidateDigest": cloud_journey.candidate_digest(),
                    "startedAt": cloud_journey.now(), "requireReal": require_real,
                    "provisionAttempted": False, "endpoint": None, "ready": False,
@@ -198,7 +199,7 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
         state["tenantFixtureEnabled"] = bool(getattr(target, "journey_signing_key", None))
         signer = _provision_transcript_signer(target, cell)
         state["transcriptSigner"] = report["transcriptSigner"] = signer
-        endpoint = target.provision(redis_enabled=redis_enabled)
+        endpoint = target.provision()
         report["endpoint"] = endpoint
         # The scheme the pinned clients will be handed and the host they will see (honua-release#450:
         # an ECS cell with a per-run hostname is https; the receipt's "Candidate transport" notice
@@ -211,7 +212,7 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
             # here with the reason, and teardown still destroys what apply created.
             report["migration"] = {"ready": False}
             try:
-                report["migration"] = target.migrate(redis_enabled=redis_enabled)
+                report["migration"] = target.migrate()
             except ProvisionError as e:
                 report["status"] = "fail"
                 # A docker or Npgsql error can echo the connection string; the report is public.
@@ -233,7 +234,7 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
         # Owner decision 8 of 2026-10-10: an HTTPS load-balancer cell must redirect plain HTTP; any
         # other cell records the redirect probe blocked with its reason.
         expectation = getattr(target, "https_redirect_expectation", None)
-        https_redirect = (expectation(redis_enabled) if expectation is not None else
+        https_redirect = (expectation() if expectation is not None else
                           (False, f"{target_name} does not provision an HTTP->HTTPS redirect listener"))
         canary_results = canary_probes.run_canary(
             endpoint, fetch, https_redirect=https_redirect,
@@ -252,9 +253,6 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
         if serving_seed.is_file() and not serving_seed.is_symlink():
             # This digest enters the encrypted provision handoff before candidate packages run.
             state["servingFixtureSha256"] = hashlib.sha256(serving_seed.read_bytes()).hexdigest()
-        if (os.environ.get("HONUA_UPDATE_ROLLBACK_ENABLED") == "true" and target_name == "aws-ecs" and redis_enabled):
-            from runner.update_rollback_aws import configure_ecs_safety
-            configure_ecs_safety(target, endpoint, serving_seed)
         # S10 large-import (honua-release#548): stage the cell's pinned fixture in S3 while this job
         # holds the AWS credentials. Only a target that names an AWS region can stage.
         if getattr(target, "region", None):
@@ -297,7 +295,7 @@ def provision_phase(target, target_name: str, *, require_real: bool, redis_enabl
                 state["runningImage"] = None
                 state["runningImageDetail"] = f"reading the server pods failed: {type(e).__name__}"
         state.update(endpoint=endpoint, ready=ready)
-        if installed_context is not None and redis_enabled:
+        if installed_context is not None:
             state["installedClients"] = {"enabled": True, "prepared": False}
             try:
                 installed_context.update(installed_clients().prepare(target, state, cloud_journey.manifest(),
@@ -390,7 +388,7 @@ def journey_phase(state: dict, *, admin_key: str, max_attempts: int = 2,
         extended = run_drivers(endpoint, admin_key=admin_key,
             out=cloud_journey.cell_dir(cell) / "extended", ready=state.get("ready", False),
             require_real=state.get("requireReal", False),
-            topology=state["redis"], seed_error=state.get("seedError"))
+            topology=state["topology"], seed_error=state.get("seedError"))
         if s10 is not None:
             extended = [*extended, s10]
         if state.get("installedClients", {}).get("enabled"):
@@ -405,9 +403,7 @@ def journey_phase(state: dict, *, admin_key: str, max_attempts: int = 2,
             journey["journeyAttempts"].append(record)
             receipt = json.loads((E2E_DIR / record["receipt"]).read_text())
             try:
-                passed = cloud_journey.qualify_attempt(record, receipt, cell,
-                    raw_path=E2E_DIR / record["receipt"], run_id=run_id, run_attempt=run_attempt,
-                    require_observation=False)
+                passed = cloud_journey.qualify_attempt(record, receipt, cell, run_id=run_id, run_attempt=run_attempt)
             except ValueError as error:
                 # validate_attempt's reasons are fixed strings; they carry no receipt content.
                 journey["status"] = "fail"
@@ -419,10 +415,7 @@ def journey_phase(state: dict, *, admin_key: str, max_attempts: int = 2,
                     journey["declaredNotApplicable"] = cloud_journey.ga_single_tenant.declaration(cell)
                 break
             blockers.append(cloud_journey.documented_blockers(receipt))
-            if blockers[-1] and (not record.get("servingRefusal")
-                                 or cloud_journey.profile_blocked(record, E2E_DIR / record["receipt"])):
-                # Only a profile that ran gets the retry budget past a raw block; a profile with no
-                # admissible prerequisite (a tracked limitation) would meet the same block again.
+            if blockers[-1]:
                 break
         else:
             journey["status"] = "fail"
@@ -442,15 +435,13 @@ def journey_phase(state: dict, *, admin_key: str, max_attempts: int = 2,
     return journey
 
 
-# The Redis-on S10 bulk import (330,000 rows, 85 MB) leaves one to two minutes of trailing database
-# work on the cell's small RDS instance after its job reports complete (publish convergence, analyze,
-# autovacuum): CloudWatch shows 300-500 read IOPS and ~50 MB freeable memory in that minute on every
-# Redis-on cell, and ALB target response times of 8-14 s (runs 40510504109, 40567535391). The demo's
-# live lanes give up at the SDK's 8 s timeout and render once without retrying, so S9-demos-two-protocols
-# failed whenever its first render fell inside that tail (40510504109 aws-ecs/redis-on; 38736476959,
-# 39271426746, 39603816191 aws-serverless/redis-on). S9 certifies the demo against a serving cell, not
-# latency under the harness's own bulk ingest, so the drivers wait until the demo's own data read is
-# fast again. The wait is bounded and recorded; an unsettled cell still runs every driver and is
+# The S10 bulk import (330,000 rows, 85 MB) leaves one to two minutes of trailing database work on the
+# cell's small RDS instance after its job reports complete (publish convergence, analyze, autovacuum):
+# CloudWatch shows 300-500 read IOPS and ~50 MB freeable memory in that minute, and ALB target response
+# times of 8-14 s. The demo's live lanes give up at the SDK's 8 s timeout and render once without
+# retrying, so S9-demos-two-protocols failed whenever its first render fell inside that tail. S9
+# certifies the demo against a serving cell, not latency under the harness's own bulk ingest, so the
+# drivers wait until the demo's own data read is fast again. The wait is bounded and recorded; an unsettled cell still runs every driver and is
 # judged on what it actually serves.
 SETTLE_BUDGET_SECONDS = 300.0
 SETTLE_INTERVAL_SECONDS = 5.0
@@ -580,7 +571,6 @@ def teardown_phase(state: dict, journey: dict, target, *, reference_endpoint: st
     report = state["report"]
     cell = state["cell"]
     require_real = state.get("requireReal", False)
-    redis_enabled = state.get("redis") == "redis-on"
     report["scenarioCoverage"] = journey.get("scenarioCoverage", report.get("scenarioCoverage", []))
     report["journeyAttempts"] = report.get("journeyAttempts", []) + journey.get("journeyAttempts", [])
     if "readiness" in journey:
@@ -610,42 +600,6 @@ def teardown_phase(state: dict, journey: dict, target, *, reference_endpoint: st
     # independent obligations. An error in any one must not bypass the following obligations.
     try:
         try:
-            if cell in ("aws-ecs/redis-off", "aws-serverless/redis-off") and any(
-                    record.get("servingRefusal") for record in report["journeyAttempts"]):
-                try:
-                    pinned = cloud_journey.manifest()
-                    # The teardown runner is fresh: point the target at the restored Terraform root
-                    # (both image observations read its outputs) and, on ECS, admit this runner's /32
-                    # to the cell ALB so the endpoint's own identity can be read. Without either, the
-                    # after-observation was always "unobserved" and every Redis-off ECS cell failed
-                    # here even with a passing profile (run 39772292511).
-                    if getattr(target, "_workdir", None) is None and hasattr(target, "_iac_root"):
-                        target._workdir = target._iac_root()
-                    runner_cidr = os.environ.get("HONUA_AWS_RUNNER_CIDR", "")
-                    if state["target"] == "aws-ecs" and runner_cidr and hasattr(target, "admit"):
-                        try:
-                            target.admit(state["endpoint"], runner_cidr, redis_enabled=False)
-                        except Exception as error:  # an unreadable identity then fails the check below
-                            print(f"{cell}: admitting the teardown runner raised {type(error).__name__}",
-                                  file=sys.stderr, flush=True)
-                    after_image = (cloud_journey.observe_ecs_image(target, pinned)[0] if state["target"] == "aws-ecs"
-                                   else cloud_journey.observed_lambda_image(target, pinned))
-                    after = cloud_journey.observed_server(cloud_journey.server_identity(state["endpoint"]), after_image,
-                                                          pinned)
-                    before = cloud_journey.observed_server(state.get("observedServer"), state.get("runningImage"),
-                                                           pinned)
-                    for record in report["journeyAttempts"]:
-                        record["profileObservation"] = {"source": "aws-control-plane", "before": before,
-                            "after": after, "observedAt": cloud_journey.now(),
-                            "seedManifestSha256": state.get("servingFixtureSha256")}
-                        path = E2E_DIR / record["receipt"]
-                        accepted = cloud_journey.qualify_attempt(record, json.loads(path.read_bytes()), cell, raw_path=path,
-                            run_id=state["runId"], run_attempt=state["runAttempt"])
-                        if (record is report["journeyAttempts"][-1] and not accepted
-                                and not cloud_journey.profile_blocked(record, path)):
-                            raise ValueError("final serving/refusal profile did not qualify")
-                except Exception as exc:
-                    report.update(status="fail", why="serving/refusal native observation rejected: " + type(exc).__name__)
             if not report["journeyAttempts"]:
                 report["journeyAttempts"].append(cloud_journey.attempt(cell, 1, None, ""))
         except Exception as e:
@@ -708,7 +662,7 @@ def teardown_phase(state: dict, journey: dict, target, *, reference_endpoint: st
             if destroy:
                 report["teardown"]["attempted"] = True
                 try:
-                    target.teardown(redis_enabled=redis_enabled)
+                    target.teardown()
                     state["destroyed"] = True
                     report["teardown"]["completed"] = True
                 except Exception as e:
@@ -805,7 +759,7 @@ def teardown_phase(state: dict, journey: dict, target, *, reference_endpoint: st
 
 
 def run(target_name: str, require_real: bool, reference_endpoint: str | None,
-        redis_enabled: bool = False, *, max_attempts: int = 2,
+        *, max_attempts: int = 2,
         cost_ceiling_usd: str = "20", cost_report: Path | None = None) -> dict:
     """All three phases in one process (local runs and the self-test). CI runs them as three jobs."""
     if max_attempts not in (1, 2):
@@ -820,8 +774,7 @@ def run(target_name: str, require_real: bool, reference_endpoint: str | None,
         prior_inputs = Path(os.environ.get("HONUA_UPDATE_ROLLBACK_PRIOR_INPUTS", "."))
         target.transition_release = load_release(prior_inputs, os.environ.get("HONUA_UPDATE_ROLLBACK_MODE", "rehearsal"))
     datasource: dict = {}
-    state = provision_phase(target, target_name, require_real=require_real, redis_enabled=redis_enabled,
-                            journey_datasource=datasource)
+    state = provision_phase(target, target_name, require_real=require_real, journey_datasource=datasource)
     if not state["provisionAttempted"]:
         return state["report"]
     s10_url = None
@@ -866,25 +819,6 @@ def run(target_name: str, require_real: bool, reference_endpoint: str | None,
 # the next downloads in place. They carry identifiers and verdicts; no credential is ever written.
 HANDOFF_NAME = "provision.json"
 STATE_SECRET_PREFIX = "honua-cloud-cell-state/"
-
-
-def _cell(target_name: str, redis: str) -> str:
-    return f"{target_name}/redis-{redis}"
-
-
-def _phase_cell(args) -> str:
-    if getattr(args, "topology", None) == "postgresql":
-        return f"{args.target}/postgresql"
-    return _cell(args.target, args.redis)
-
-
-def _is_managed_postgres(name: str, target) -> bool:
-    return name in TRANSCRIPT_SIGNER_TARGETS and _uses_managed_transcript_custody(target)
-
-
-def _check_phase_topology(cell: str, target) -> None:
-    if (cell in POSTGRES_CELLS) != _is_managed_postgres(cell.partition("/")[0], target):
-        raise SystemExit("Use --topology postgresql with a managed AWS ECS or Lambda root; use --redis only for an archived root")
 
 
 def _write_json(path: Path, value: dict) -> None:
@@ -938,7 +872,7 @@ def configure_tenant_fixture(target, cell: str, *, run=subprocess.run) -> None:
 # seed from the TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED repository secret), exactly as the
 # local-docker canary does, so the candidate's public manifest hashes to the protected
 # TERMINAL_MODEL_SIGNING_MANIFEST_SHA256. The seed lives in a run-owned Secrets Manager secret named
-# inside the cell's honuar*/honuan* namespace (the release-cell runtime boundary admits only those)
+# inside the cell's honuan* namespace (the release-cell runtime boundary admits only those)
 # and tagged for the release-cell reaper; teardown deletes it.
 TRANSCRIPT_SIGNER_SEED_ENV = "TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED"
 _SECRET_ARN = re.compile(r"arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}")
@@ -967,7 +901,7 @@ def _historical_transcript_signer_cleanup(target, state: dict) -> bool:
 
 def transcript_signer_secret_name(target, cell: str) -> str:
     run_id, run_attempt = _run_identity()
-    return f"{target.name_prefix(cell.endswith('/redis-on'))}-{run_id}-{run_attempt}-model-signer"
+    return f"{target.name_prefix()}-{run_id}-{run_attempt}-model-signer"
 
 
 def _valid_signing_seed(seed: str) -> bool:
@@ -1013,8 +947,7 @@ def configure_transcript_signer(target, cell: str, *, run=subprocess.run) -> str
         print(f"::warning title=transcript signer::{cell}: {TRANSCRIPT_SIGNER_SEED_ENV} is not a base64 "
               "32-byte Ed25519 seed")
         return "seed-invalid"
-    redis_enabled = cell.endswith("/redis-on")
-    tags = {**cost_meter.run_tags(target.run_id, cell), **reaper_tags(target.run_id, target.name, redis_enabled)}
+    tags = {**cost_meter.run_tags(target.run_id, cell), **reaper_tags(target.run_id, target.name)}
     result = _with_secret_fd(run, ["aws", "secretsmanager", "create-secret",
                                    "--name", transcript_signer_secret_name(target, cell),
                                    "--description", "Ephemeral genuine-model canary transcript signer; deleted by teardown",
@@ -1163,10 +1096,8 @@ def verify_journey(state: dict, journey: dict, journey_dir: Path) -> dict:
     expected = cloud_journey.observed_server(state.get("observedServer"), state.get("runningImage"),
                                              cloud_journey.manifest())
     expected_receipts = {f"receipt-{record['number']}.json" for record in records}
-    expected_profiles = {f"serving-refusal-{record['number']}.json" for record in records if record.get("servingRefusal")}
-    if (any(path.name not in expected_receipts for path in journey_dir.glob("receipt-*.json"))
-            or any(path.name not in expected_profiles for path in journey_dir.glob("serving-refusal-*.json"))):
-        raise ValueError("produced journey/profile artifact omitted from attempt history")
+    if any(path.name not in expected_receipts for path in journey_dir.glob("receipt-*.json")):
+        raise ValueError("produced journey artifact omitted from attempt history")
     verified: list[tuple[int, bytes, bytes | None]] = []
     blockers: list[list[str]] = []
     passed = False
@@ -1187,23 +1118,7 @@ def verify_journey(state: dict, journey: dict, journey_dir: Path) -> dict:
         if receipt["target"].get("configSha256") and (
                 config_bytes is None or hashlib.sha256(config_bytes).hexdigest() != receipt["target"]["configSha256"]):
             raise ValueError("journey target config digest mismatch")
-        record.pop("profileObservation", None)
-        if record.get("servingRefusal"):
-            seed = journey_dir / "extended/seed-manifest.json"
-            if (not seed.is_file() or seed.is_symlink() or not state.get("servingFixtureSha256")
-                    or hashlib.sha256(seed.read_bytes()).hexdigest() != state["servingFixtureSha256"]):
-                raise ValueError("journey serving fixture differs from the sealed provision handoff")
-        passed = cloud_journey.qualify_attempt(record, receipt, cell,
-            raw_path=journey_dir / f"receipt-{number}.json", run_id=run_id, run_attempt=run_attempt,
-            require_observation=False)
-        if record.get("servingRefusal"):
-            for source in (journey_dir / f"serving-refusal-{number}.json",
-                           journey_dir / "extended/seed-manifest.json"):
-                relative = source.relative_to(journey_dir)
-                destination = directory / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                if source.resolve() != destination.resolve():
-                    destination.write_bytes(source.read_bytes())
+        passed = cloud_journey.qualify_attempt(record, receipt, cell, run_id=run_id, run_attempt=run_attempt)
         if not passed:
             blockers.append(cloud_journey.documented_blockers(receipt))
         verified.append((number, data, config_bytes))
@@ -1240,7 +1155,7 @@ _LOG_LINES = 300
 # Log streams merged per Lambda/Batch log group. A Lambda log group holds one stream per execution
 # environment, so the last lines of the group span several streams. CloudWatch updates a stream's
 # lastEventTimestamp lazily, so "the N newest by LastEventTime" can miss the environment that served
-# last (run 38133126673 redis-on: the tail ended at an 11:04:15 cold start while the journey ran to
+# last (run 38133126673: the tail ended at an 11:04:15 cold start while the journey ran to
 # 11:07, and the serving stream the replica check named was not among the five read). A short-lived
 # cell has few streams, so every one up to this bound is read and the merge picks the true tail.
 _LOG_STREAMS = 40
@@ -1271,7 +1186,7 @@ _ACCESS_ERROR_PATTERN = '{ ($.status = "4*") || ($.status = "5*") }'
 # For each one (bounded) the API function's platform and request lines from just before the request
 # to past the timeout are kept: START/REPORT (Duration, Init Duration), INIT_*, "Task timed out" or
 # "Status: timeout" and the server's request lines, which tell a cold start, a queued invocation and
-# a slow handler apart (run 40832719280 aws-serverless/redis-off: three 30 s stalls, no Lambda line
+# a slow handler apart (run 40832719280 aws-serverless: three 30 s stalls, no Lambda line
 # to place them).
 _GATEWAY_FAILURE_WINDOWS = 10
 _GATEWAY_WINDOW_BEFORE_MS = 2_000
@@ -1543,7 +1458,7 @@ def lambda_readiness_diagnostics(target, *, run=subprocess.run, redact=None) -> 
     return report
 
 
-def eks_readiness_diagnostics(target, *, redis_enabled: bool, redact=None) -> dict:
+def eks_readiness_diagnostics(target, *, redact=None) -> dict:
     """The EKS cell's pods, events, jobs and server log tail, read while the cluster still exists.
 
     The teardown runner is admitted to the cluster API first (its own /32, as for the destroy). Every
@@ -1551,7 +1466,7 @@ def eks_readiness_diagnostics(target, *, redis_enabled: bool, redact=None) -> di
     and again by the shared log redaction.
     """
     redact = redact or (lambda text: text)
-    target.grant_operator(redis_enabled=redis_enabled)
+    target.grant_operator()
     return {"sections": [{"title": title, "lines": [redact(line) for line in body.splitlines()[-300:]]}
                          for title, body in target.diagnostic_sections()]}
 
@@ -1634,7 +1549,7 @@ def _redact_log(text: str) -> str:
     text = re.sub(r"(?i)(x-api-key\s*:\s*)\S+", r"\1[redacted]", text)
     text = re.sub(r"(?i)(authorization\s*:\s*bearer\s+)\S+", r"\1[redacted]", text)
     text = re.sub(r"(?i)(postgres(?:ql)?://[^:/\s]+:)[^@\s]+@", r"\1[redacted]@", text)
-    # Any other URI userinfo password (redis://, rediss://, amqp://, https://user:pass@...).
+    # Any other URI userinfo password (amqp://, https://user:pass@...).
     text = re.sub(r"(?i)([a-z][a-z0-9+.-]*://[^:/@\s]*:)[^@\s/]+@", r"\1[redacted]@", text)
     # A whole connection-string setting, whatever its provider syntax.
     text = re.sub(r"(?i)(connectionstrings?(?:__|:)\w+\s*=\s*)\S+", r"\1[redacted]", text)
@@ -1645,7 +1560,7 @@ def _redact_log(text: str) -> str:
 
 def _phase_diagnose(args) -> int:
     """Teardown-side readiness diagnostics; never changes the verdict, never fails the job."""
-    cell = _phase_cell(args)
+    cell = cell_id(args.target)
     directory = cloud_journey.cell_dir(cell)
     serverless = args.target == "aws-serverless"
     eks = args.target == "aws-eks"
@@ -1655,8 +1570,7 @@ def _phase_diagnose(args) -> int:
     # with the cell.
     try:
         if eks:
-            diagnostics = eks_readiness_diagnostics(_target(args.target), redis_enabled=args.redis == "on",
-                                                    redact=_redact_log)
+            diagnostics = eks_readiness_diagnostics(_target(args.target), redact=_redact_log)
         else:
             collect = lambda_readiness_diagnostics if serverless else ecs_readiness_diagnostics
             diagnostics = collect(_target(args.target), redact=_redact_log)
@@ -1758,16 +1672,15 @@ def _print_report(report: dict) -> None:
 
 def _phase_provision(args) -> int:
     target = _target(args.target)
-    cell = _phase_cell(args)
-    _check_phase_topology(cell, target)
+    cell = cell_id(args.target)
     # The Actions run id is public, so the cell's application key must not be derived from it.
     # It reaches the journey job only sealed to that runner's own public key.
     os.environ.setdefault("HONUA_ADMIN_PASSWORD", f"Honua-Gate-Aa1!{secrets.token_urlsafe(32)}")
     datasource: dict = {}
     client_context = ({} if os.environ.get("HONUA_CLOUD_INSTALLED_CLIENTS") == "true"
-                      and args.redis == "on" and args.target in ("aws-ecs", "aws-serverless") else None)
+                      and args.target in ("aws-ecs", "aws-serverless") else None)
     state = provision_phase(target, args.target, require_real=args.require_real,
-                            redis_enabled=args.redis == "on", journey_datasource=datasource, installed_context=client_context)
+                            journey_datasource=datasource, installed_context=client_context)
     if state["endpoint"]:
         # The admit job seals this to the journey runner's public key (seal_key). With a seeded
         # cell it also carries the seed's connection: the terminal journey's datasource
@@ -1793,7 +1706,7 @@ def _phase_provision(args) -> int:
 
 
 def _phase_journey(args) -> int:
-    cell = _phase_cell(args)
+    cell = cell_id(args.target)
     state = _read_json(cloud_journey.cell_dir(cell) / HANDOFF_NAME)
     if state is None or state.get("cell") != cell:
         journey = {"cell": cell, "status": "fail", "why": "provision handoff missing or for another cell"}
@@ -1855,7 +1768,7 @@ def model_canary_phase(state: dict, *, admin_key: str, lock_digest: str | None, 
         if not state.get("endpoint") or not admin_key:
             raise ProvisionError("the cell has no endpoint or application key for the canary")
         profile, signing = model_canary_admission.signing(state, cell)
-        deterministic, target, config = model_canary_admission.prerequisite(directory, cell, profile, state["endpoint"])
+        deterministic, target, config = model_canary_admission.prerequisite(directory, cell, state["endpoint"])
     except ProvisionError as error:
         why = str(error)
     setup_notices = []
@@ -1932,7 +1845,7 @@ def _phase_update_rollback(args) -> int:
     """Run on the credentialed retained controller after the ordinary journey, before teardown."""
     from runner.update_rollback import load_release, run_cell, ProofError, preflight
     from runner.update_rollback_aws import AwsRuntime
-    cell = _phase_cell(args)
+    cell = cell_id(args.target)
     directory = cloud_journey.cell_dir(cell)
     output = directory / "update-rollback-cell.json"
     output.unlink(missing_ok=True)
@@ -1960,7 +1873,7 @@ def _phase_update_rollback(args) -> int:
         target._workdir = target._iac_root()
         target.transition_release = prior
         if args.target == "aws-ecs":
-            target.admit(state["endpoint"], os.environ.get("HONUA_AWS_RUNNER_CIDR", ""), redis_enabled=args.redis == "on")
+            target.admit(state["endpoint"], os.environ.get("HONUA_AWS_RUNNER_CIDR", ""))
         # Original application key stays in the owned Secrets Manager handoff; never persist it.
         admin_key, _ = cloud_journey.unpack_handoff(read_secret(app_key_secret_name(cell)))
         os.environ["HONUA_ADMIN_PASSWORD"] = admin_key
@@ -1987,7 +1900,7 @@ def _phase_update_rollback(args) -> int:
 
 def _phase_model_canary(args) -> int:
     sys.path.insert(0, str(E2E_DIR.parent / "tools"))
-    cell = _phase_cell(args)
+    cell = cell_id(args.target)
     state = _read_json(cloud_journey.cell_dir(cell) / HANDOFF_NAME) or {"cell": cell}
     if state.get("cell") != cell:
         state = {"cell": cell, "handoffError": "provision handoff is for another cell; the model is refused"}
@@ -2010,11 +1923,11 @@ def _phase_model_canary(args) -> int:
 
 
 def _phase_admit(args) -> int:
-    cell = _phase_cell(args)
+    cell = cell_id(args.target)
     state = _read_json(cloud_journey.cell_dir(cell) / HANDOFF_NAME)
     if state is None or not state.get("endpoint"):
         raise SystemExit(f"{cell}: no provisioned endpoint to admit the journey runner to")
-    _target(args.target).admit(state["endpoint"], args.cidr, redis_enabled=args.redis == "on")
+    _target(args.target).admit(state["endpoint"], args.cidr)
     print(f"admitted the journey runner to {cell}")
     return 0
 
@@ -2039,7 +1952,7 @@ def s10_handoff_extension(state: dict | None, cell: str, *, run=subprocess.run):
 
 
 def _phase_deliver_key(args) -> int:
-    cell = _phase_cell(args)
+    cell = cell_id(args.target)
     extend, note = s10_handoff_extension(_read_json(cloud_journey.cell_dir(cell) / HANDOFF_NAME), cell)
     seal_key(app_key_secret_name(cell), args.public_key, args.sealed_key, extend=extend)
     print(f"sealed the {cell} application key to the journey runner's public key")
@@ -2048,7 +1961,7 @@ def _phase_deliver_key(args) -> int:
 
 
 def _phase_seal(args) -> int:
-    cell = _phase_cell(args)
+    cell = cell_id(args.target)
     root = _target(args.target)._iac_root()
     if root is None:
         raise SystemExit(f"{cell}: no Terraform working directory to seal")
@@ -2058,7 +1971,7 @@ def _phase_seal(args) -> int:
 
 
 def _phase_open(args) -> int:
-    cell = _phase_cell(args)
+    cell = cell_id(args.target)
     root = _target(args.target)._iac_root()
     if root is None:
         raise SystemExit(f"{cell}: no Terraform working directory to restore into")
@@ -2069,9 +1982,8 @@ def _phase_open(args) -> int:
 
 
 def _phase_teardown(args) -> int:
-    cell = _phase_cell(args)
+    cell = cell_id(args.target)
     target = _target(args.target)
-    _check_phase_topology(cell, target)
     directory = cloud_journey.cell_dir(cell)
     state = _read_json(directory / HANDOFF_NAME)
     # The journey's upload lives apart from provision's handoff; nothing in it is adopted unverified.
@@ -2084,9 +1996,9 @@ def _phase_teardown(args) -> int:
     if state is None or state.get("cell") != cell:
         problems.append("provision handoff missing")
         cleanup_unconfirmed = True
-        state = {"cell": cell, "redis": cell.partition("/")[2], "requireReal": args.require_real,
+        state = {"cell": cell, "topology": TOPOLOGY, "requireReal": args.require_real,
                  "startedAt": cloud_journey.now(), "provisionAttempted": restored,
-                 "report": {"gate": "cloud-parity", "target": args.target, "redis": cell.partition("/")[2],
+                 "report": {"gate": "cloud-parity", "target": args.target, "topology": TOPOLOGY,
                             "cell": cell, "require_real": args.require_real,
                             "evidenceTier": "Preview" if args.target in cloud_journey.PREVIEW_TARGETS else "GA",
                             "journeyAttempts": []}}
@@ -2116,7 +2028,7 @@ def _phase_teardown(args) -> int:
     if restored and hasattr(target, "grant_operator"):
         # A fresh runner: the cluster API admits only addresses it was told about.
         try:
-            target.grant_operator(redis_enabled=args.redis == "on")
+            target.grant_operator()
         except Exception as error:
             print(f"::warning title=cloud teardown access::{type(error).__name__}")
     if restored:
@@ -2199,10 +2111,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scenario", choices=("gp_batch_native",), default=None,
                     help="judge gp_batch_native without provisioning; a missing native receipt stays blocked, or fails under --require-real")
     ap.add_argument("--target", default="aws-serverless", choices=sorted(REGISTRY))
-    ap.add_argument("--redis", choices=["on", "off"], default="off",
-                    help="select Redis mode for a historical pin")
-    ap.add_argument("--topology", choices=("postgresql",),
-                    help="select the fresh managed AWS ECS or Lambda cell for split phases")
     ap.add_argument("--require-real", action="store_true",
                     help="promote BLOCKED to FAIL (the train / a real nightly run)")
     ap.add_argument("--reference-endpoint", default=os.environ.get("HONUA_REFERENCE_ENDPOINT") or None,
@@ -2223,8 +2131,6 @@ def main(argv: list[str] | None = None) -> int:
               "model-canary": _phase_model_canary, "update-rollback": _phase_update_rollback,
               "deliver-key": _phase_deliver_key, "admit": _phase_admit, "open-state": _phase_open,
               "diagnose": _phase_diagnose, "teardown": _phase_teardown}
-    if args.topology and (args.phase not in phases or args.target not in TRANSCRIPT_SIGNER_TARGETS or args.redis == "on"):
-        ap.error("--topology postgresql requires a split phase, AWS ECS or Lambda, and no Redis")
     if args.phase in phases:
         if args.phase in ("seal-state", "open-state") and args.bundle is None:
             ap.error(f"--phase {args.phase} requires --bundle")
@@ -2242,7 +2148,7 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("--lock-digest must be sha256:<64 lowercase hex>")
         return phases[args.phase](args)
 
-    report = run(args.target, args.require_real, args.reference_endpoint, redis_enabled=(args.redis == "on"),
+    report = run(args.target, args.require_real, args.reference_endpoint,
                  max_attempts=args.max_attempts, cost_ceiling_usd=args.cost_ceiling_usd, cost_report=args.cost_report)
     report.setdefault("evidence_url", os.environ.get("HONUA_RUN_URL", ""))
     REPORT_PATH.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

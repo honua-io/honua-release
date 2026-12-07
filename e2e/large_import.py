@@ -18,16 +18,8 @@ The work is split across the cell workflow's jobs, as everything else in it is (
 * teardown (AWS credentials): `delete_staged` removes the object; the bucket lifecycle expiring
   `release-cells/` after a day is only the backstop.
 
-Redis-off cells run the same path on the small committed fixture with `forceBackground: true`.
-honua-server registers its file-import job service without Redis and runs the job in-process, so the
-cell may answer 202 with a job (cloud run 38192851328): S10 then follows that job to completion,
-publishes and counts, exactly as on Redis-on (`executor: in-process`, `topology: redis-off`). Only a
-host without the import job service answers the typed 503 `Background import service not
-available...` (ImportEndpoints.cs:643-647 at honua-server 93cad86ec); that refusal still passes with
-`refusal` recorded (decision 3). Anything else fails with the server's scrubbed message.
-
-A job that stops changing state fails `job-stalled` on either topology, naming the last transition,
-the time since it and the instances that answered the status reads.
+A job that stops changing state fails `job-stalled`, naming the last transition, the time since it
+and the instances that answered the status reads.
 
 Publishing the imported table follows the admin API's 202 job handle through its terminal state,
 then queries the committed layer and checks the pinned count. Polling is bounded and uses only the
@@ -60,11 +52,11 @@ ISSUE = "honua-release#548"
 # IMPORT_BACKGROUND_THRESHOLD_VAR, aws_eks.IMPORT_THRESHOLD_ENV); the scenario reads the live limits.
 LIMIT_ENV = "Import__Limits__BackgroundJobThresholdBytes"
 
-TABLE, REDIS_OFF_TABLE = "s10_large_import", "s10_redis_off"
+TABLE = "s10_large_import"
 SCHEMA = "honua_data"
 # ImportEndpoints.ResolvePhysicalImportedTableName: "imported_" + the sanitized lower-case name.
 PHYSICAL_TABLE = "imported_" + TABLE
-SERVICE, REDIS_OFF_SERVICE = "s10-large-import", "s10-redis-off"
+SERVICE = "s10-large-import"
 
 PRESIGN_TTL_SECONDS = 1800
 JOB_TIMEOUT_SECONDS = 1200
@@ -83,7 +75,6 @@ PUBLISH_FOLLOW_UP = "server follow-up: honua-server#5948"
 # ImportStatus serializes as its name or its ordinal, depending on the serializer options.
 _STATUS_ORDINALS = {0: "queued", 1: "processing", 2: "completed", 3: "failed", 4: "cancelled"}
 
-REDIS_OFF_REFUSAL = "Background import service not available. File is too large for synchronous import."
 # honua-server registers UniversalImportJobService for file-import background jobs on every host
 # (src/Honua.Db/Postgres/ServiceCollectionExtensions.cs, IImportJobService): the job runs in the
 # process that accepted the upload. ImportProgress (src/Honua.Core/Features/Import/Domain/
@@ -92,9 +83,8 @@ REDIS_OFF_REFUSAL = "Background import service not available. File is too large 
 EXECUTOR = "in-process"
 JOB_RUNNER_FIELDS = ("jobRunner", "runner", "executor")
 MANIFEST_PATH = "/api/v1/capabilities/manifest"
-# The manifest's `jobs.runner` is the Redis-backed durable job runner (geoprocessing jobs and
-# workflows). File imports do not run on it: run 38192851328's Redis-off cell reported it
-# `dependency-unavailable` and still queued the import (202).
+# The manifest's `jobs.runner` is the durable job runner (geoprocessing jobs and workflows). File
+# imports do not run on it: a cell that reports it `dependency-unavailable` still queues the import.
 JOBS_RUNNER_CAPABILITY = "jobs.runner"
 
 # A job that stops changing state is a server-side stall (an import left in the host that accepted it
@@ -118,13 +108,13 @@ RECEIPT_FIELDS = ("scenario", "topology", "variant", "fixture", "fixtureSha256",
                   "uploadStatus", "jobId", "queuedAt", "completedAt", "durationSeconds", "durationMs",
                   "transitions", "jobStatus", "featuresProcessed", "layerId", "service", "rowCount",
                   "executor", "executorBasis", "jobRunner", "jobsRunnerCapability", "instances",
-                  "statusInstances", "stall", "refusal", "publishPath", "publishAnswered", "publishMs",
+                  "statusInstances", "stall", "publishPath", "publishAnswered", "publishMs",
                   "publishConvergedSeconds", "publishReads", "publishJobId", "publishJobStatus",
                   "publishJobTransitions", "publishJobDurationMs", "publishRowsTotal",
                   "publishRowsMaterialized", "publishStatusInstances", "workerFailure")
 
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\Z")
-_CELL = re.compile(r"(aws-ecs|aws-serverless|aws-eks|stub)/redis-(on|off)\Z")
+_CELL = re.compile(r"(aws-ecs|aws-serverless|aws-eks|stub)/postgresql\Z")
 _RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _INSTANCE = re.compile(r"[\x21-\x7e]{1,128}\Z")
@@ -138,15 +128,11 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def pin_for(cell: str) -> fixtures.FixturePin:
-    return fixtures.LARGE if cell.endswith("/redis-on") else fixtures.SMALL
-
-
 def object_key(cell: str, run_id: str, run_attempt: str) -> str:
     """The staged object's key: `release-cells/<cell>/s10/<run>-<attempt>/<fixture>`."""
     if not _CELL.fullmatch(cell) or not _RUN.fullmatch(run_id or "") or not _RUN.fullmatch(run_attempt or ""):
         raise ValueError("invalid cell or run identity for the S10 object key")
-    return f"release-cells/{cell.replace('/', '-')}/s10/{run_id}-{run_attempt}/{pin_for(cell).name}"
+    return f"release-cells/{cell.replace('/', '-')}/s10/{run_id}-{run_attempt}/{fixtures.LARGE.name}"
 
 
 def _sha(text: str) -> str:
@@ -167,8 +153,8 @@ def stage(cell: str, *, run_id: str, run_attempt: str, bucket: str | None, regio
     `staged: false` names why (no bucket configured, a fixture whose digest differs from its pin, or
     the AWS error code); the journey reports that as a blocked precondition, which require_real fails.
     """
-    pin = pin_for(cell)
-    record = {"scenario": SCENARIO, "variant": "positive" if pin is fixtures.LARGE else "redis-off",
+    pin = fixtures.LARGE
+    record = {"scenario": SCENARIO, "variant": "positive",
               "fixture": pin.name, "features": pin.features, "bytes": pin.bytes,
               "fixtureSha256": pin.sha256, "staged": False}
     bucket = (bucket or "").strip()
@@ -308,15 +294,6 @@ def server_message(document) -> str:
     return ""
 
 
-def server_messages(document) -> list[str]:
-    """Every message field a problem/admin error body carries, for matching a typed refusal."""
-    if not isinstance(document, dict):
-        return []
-    data = document.get("data") if isinstance(document.get("data"), dict) else {}
-    return [value for source in (document, data) for name in ("detail", "message", "error", "title")
-            if isinstance(value := source.get(name), str) and value.strip()]
-
-
 def unwrap(document):
     """The payload of an admin response: its `data` object when enveloped, else the document."""
     if isinstance(document, dict) and isinstance(document.get("data"), dict):
@@ -397,7 +374,7 @@ def executor_basis(capability: dict | None) -> str:
     if capability is None:
         manifest = "the capability manifest reported no jobs.runner entry"
     elif capability["available"]:
-        manifest = ("the manifest's jobs.runner (the Redis-backed geoprocessing runner) is available, but "
+        manifest = ("the manifest's jobs.runner (the durable geoprocessing runner) is available, but "
                     "file imports do not run on it")
     else:
         manifest = (f"the manifest's jobs.runner is unavailable ({capability.get('reasonCode') or 'no reason'}), "
@@ -518,11 +495,9 @@ def run_scenario(state: dict, endpoint: str, admin_key: str, *, source_url: str 
     record = state.get("s10")
     if not isinstance(record, dict):
         return None
-    redis_on = state.get("redis") == "redis-on"
-    topology = "redis-on" if redis_on else "redis-off"
     secrets = _url_secrets(source_url, admin_key)
     base = endpoint.rstrip("/")
-    fields: dict = {"topology": topology, "variant": record.get("variant"), "fixture": record.get("fixture"),
+    fields: dict = {"topology": "postgresql", "variant": record.get("variant"), "fixture": record.get("fixture"),
                     "fixtureSha256": record.get("fixtureSha256"), "features": record.get("features"),
                     "bytes": record.get("bytes"), "instances": []}
     if record.get("disclosedDeviations"):
@@ -562,21 +537,19 @@ def run_scenario(state: dict, endpoint: str, admin_key: str, *, source_url: str 
     cap = max(threshold, memory)
     fields.update(thresholdBytes=threshold, maxMemoryBytes=memory, stagingCapBytes=cap)
     pin_bytes = int(record["bytes"])
-    if redis_on and cap <= threshold:
+    if cap <= threshold:
         return _row("fail", f"no-background-window: BackgroundJobThresholdBytes={threshold} and "
                             f"MaxMemoryBytes={memory} cap a staged file at {cap} bytes, which does not exceed "
                             f"the threshold, so no file can queue as a background import; the cell must "
                             f"set {LIMIT_ENV} below MaxMemoryBytes ({ISSUE})", fields)
-    if pin_bytes > cap or (redis_on and pin_bytes <= threshold):
-        window = f"({threshold}, {cap}]" if redis_on else f"[0, {cap}]"
+    if pin_bytes > cap or pin_bytes <= threshold:
         return _row("fail", f"fixture-outside-window: the {pin_bytes}-byte fixture is outside the cell's "
-                            f"window {window} (BackgroundJobThresholdBytes={threshold}, "
+                            f"window ({threshold}, {cap}] (BackgroundJobThresholdBytes={threshold}, "
                             f"MaxMemoryBytes={memory})", fields)
 
-    table, service = (TABLE, SERVICE) if redis_on else (REDIS_OFF_TABLE, REDIS_OFF_SERVICE)
-    label = "" if redis_on else "redis-off: "
+    table, service = TABLE, SERVICE
     body = {"sourceUrl": source_url, "fileName": record["fixture"], "tableName": table, "targetSchema": SCHEMA,
-            "targetSrid": 4326, "overwriteExisting": True, "forceBackground": not redis_on,
+            "targetSrid": 4326, "overwriteExisting": True, "forceBackground": False,
             "trackProgress": True}
     started, queued_at = clock(), now()
     status, document = call("POST", UPLOAD_URL_PATH, body)
@@ -586,22 +559,15 @@ def run_scenario(state: dict, endpoint: str, admin_key: str, *, source_url: str 
     data = data if isinstance(data, dict) else {}
     job = data.get("jobId")
 
-    if not redis_on and status == 503 and REDIS_OFF_REFUSAL in server_messages(document):
-        fields["refusal"] = REDIS_OFF_REFUSAL
-        return _row("pass", f"redis-off: forceBackground upload-url refused with the typed 503 "
-                            f"'{REDIS_OFF_REFUSAL}': this host runs no import job service (topology redis-off, "
-                            f"decision 3)", fields)
     if status != 202:
         hint = (" (an expired or refused presigned URL reads as the cell's 502 'Failed to fetch source "
                 "object: 403')" if status == 502 else "")
         why = f"upload-url answered {status or 'nothing'}" + (f": {message}" if message else "") + hint
         if status == 200:
             why = "upload-url imported synchronously (jobId null): the fixture never reached the background path"
-        if not redis_on:
-            why += f"; expected 202 with a background job or the typed 503 '{REDIS_OFF_REFUSAL}'"
-        return _row("fail", label + why, fields)
+        return _row("fail", why, fields)
     if not isinstance(job, str) or not _JOB_ID.match(job):
-        return _row("fail", label + "upload-url answered 202 without a usable jobId", fields)
+        return _row("fail", "upload-url answered 202 without a usable jobId", fields)
     fields.update(jobId=job, queuedAt=queued_at)
 
     transitions, last, progress, status_instances, changed = [], None, {}, [], clock()
@@ -635,7 +601,7 @@ def run_scenario(state: dict, endpoint: str, admin_key: str, *, source_url: str 
         since = clock() - changed
         fields["stall"] = {"lastStatus": last, "lastTransitionAt": transitions[-1]["at"] if transitions else None,
                            "secondsSinceLastTransition": int(since), "followUp": STALL_FOLLOW_UP}
-        return _row("fail", label + stall_detail(job, transitions, timeout=job_timeout, since=since,
+        return _row("fail", stall_detail(job, transitions, timeout=job_timeout, since=since,
                                                  instances=status_instances), fields)
     server_started, completed = _iso(progress.get("startedAt")), _iso(progress.get("completedAt"))
     if server_started:
@@ -649,11 +615,11 @@ def run_scenario(state: dict, endpoint: str, admin_key: str, *, source_url: str 
     fields["featuresProcessed"] = _int(progress.get("featuresProcessed"))
     if last != "completed":
         error = scrub(progress.get("errorMessage") or "", secrets)
-        return _row("fail", label + f"job {job} ended {last}" + (f": {error}" if error else ""), fields)
+        return _row("fail", f"job {job} ended {last}" + (f": {error}" if error else ""), fields)
 
     connection = _seed_connection(seed_manifest)
     if not connection:
-        return _row("fail", label + "the job completed but the seed recorded no connection to publish the imported "
+        return _row("fail", "the job completed but the seed recorded no connection to publish the imported "
                             "table through", fields)
     quoted, target = urllib.parse.quote(connection, safe=""), f"{SCHEMA}.imported_{table}"
     publish_started = clock()
@@ -671,7 +637,7 @@ def run_scenario(state: dict, endpoint: str, admin_key: str, *, source_url: str 
             published, connection=quoted, expected_rows=int(record["features"]), call=call, fields=fields,
             clock=clock, sleep=sleep, timeout=job_timeout, poll_seconds=poll_seconds, secrets=secrets)
         if error:
-            return _row("fail", label + error, fields)
+            return _row("fail", error, fields)
     elif status in PUBLISH_UNKNOWN:
         # The publish may still be running (or have committed) behind the gateway: read, never re-POST.
         reads, last_read, deadline = 0, "none", clock() + publish_converge
@@ -687,13 +653,13 @@ def run_scenario(state: dict, endpoint: str, admin_key: str, *, source_url: str 
             sleep(poll_seconds)
         fields["publishReads"] = reads
         if layer is None:
-            return _row("fail", label + publish_not_converged(target, status, publish_ms, wait=publish_converge,
+            return _row("fail", publish_not_converged(target, status, publish_ms, wait=publish_converge,
                                                               reads=reads, last=last_read), fields)
         converged = int(clock() - publish_started)
         fields["publishConvergedSeconds"] = converged
     elif status not in (200, 201) or _int(layer) is None:
         detail = scrub(server_message(published), secrets)
-        return _row("fail", label + f"publishing {target} answered {status_text(status)}"
+        return _row("fail", f"publishing {target} answered {status_text(status)}"
                             + (f": {detail}" if detail else ""), fields)
     fields.update(layerId=layer, service=service)
     status, counted = call("GET", COUNT_PATH.format(service=service, layer=layer))
@@ -701,13 +667,13 @@ def run_scenario(state: dict, endpoint: str, admin_key: str, *, source_url: str 
     rows = _int((counted or {}).get("count")) if isinstance(counted, dict) else None
     fields["rowCount"] = rows
     if status != 200 or rows is None:
-        return _row("fail", label + f"the count query on {service}/{layer} answered {status or 'nothing'} without a count",
+        return _row("fail", f"the count query on {service}/{layer} answered {status or 'nothing'} without a count",
                     fields)
     if rows != int(record["features"]):
-        return _row("fail", label + f"the published layer holds {rows} rows, not the pinned {record['features']}", fields)
+        return _row("fail", f"the published layer holds {rows} rows, not the pinned {record['features']}", fields)
     publish_note = (f"; publish answered {status_text(fields['publishAnswered'])}, converged after {converged}s"
                     if converged is not None else "")
-    return _row("pass", label + f"background job {job} ran {fields['executor']} and imported {record['bytes']} "
+    return _row("pass", f"background job {job} ran {fields['executor']} and imported {record['bytes']} "
                         f"bytes from {fields.get('sourceUrlHost')} ({last} in "
                         f"{fields.get('durationSeconds', 'unknown')}s); {service}/{layer} holds the pinned {rows} rows"
                         + publish_note, fields)
@@ -715,7 +681,7 @@ def run_scenario(state: dict, endpoint: str, admin_key: str, *, source_url: str 
 
 # The worker's own failure reason (teardown side)
 # A Kubernetes Job worker that dies leaves the server only its generic "Import failed." On e2e-cloud-aws
-# run 40947860102 (aws-eks/redis-on) the reason, an AccessDeniedException resolving
+# run 40947860102 (aws-eks) the reason, an AccessDeniedException resolving
 # AuditLog:ChainVerification:Key at worker startup (honua-release#1059), was only in diagnostics-eks.json.
 # Teardown reads that file (it runs after the journey, with cluster access) and copies the exits and the
 # exception line of this job's worker pods into the S10 evidence as `workerFailure`.

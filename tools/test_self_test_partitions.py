@@ -69,7 +69,7 @@ def test_partition_environments_preserve_signing_and_pins(manifest_jobs):
 def test_partition_scope_includes_required_release_contracts():
     assert load_partition_runner().SELF_TEST_PATHS == (
         "tools/", "e2e/test_licensing.py", "e2e/test_upgrade_chaos.py", "e2e/test_cloud.py",
-        "e2e/test_deterministic_refusal_profile.py", "e2e/test_cost_meter.py", "e2e/test_aws_eks.py",
+        "e2e/test_cost_meter.py", "e2e/test_aws_eks.py",
         "e2e/test_large_import.py", "e2e/test_retire_cloud_cell.py", "e2e/test_ga_single_tenant.py",
         "e2e/test_managed_custody.py",
     )

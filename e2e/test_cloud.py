@@ -62,7 +62,7 @@ def _cell_admin_password(monkeypatch):
 
 # e2e-cloud-aws-cell.yml sets these at workflow level, so they reach its "Self-test the cloud parity
 # logic" step too. A live cell's values must never steer a unit test: with HONUA_ENABLE_BEDROCK_AI=true
-# (the aws-ecs/redis-off cell) ten provision tests refused before the cell ever provisioned. Every
+# (the aws-ecs/postgresql cell) ten provision tests refused before the cell ever provisioned. Every
 # test starts without them and sets exactly what it exercises.
 _CELL_WORKFLOW_ENV = ("HONUA_LAMBDA_IMAGE_URI", "HONUA_LAMBDA_ARCHITECTURE", "HONUA_ECS_IMAGE",
                       "HONUA_ECS_ARCHITECTURE", "HONUA_GP_BATCH_IMAGE", "HONUA_MIGRATE_IMAGE",
@@ -475,35 +475,6 @@ def _tf_vars(argv):
     return out
 
 
-def test_prefix_distinct_per_redis_mode_no_collision(monkeypatch):
-    # Regression guard for the strict-cloud-parity collision: the redis-on and redis-off cells run
-    # against the same AWS account with the SAME run_id (one GITHUB_RUN_ID across the matrix), so their
-    # name_prefix MUST differ or RDS/Lambda/etc. names collide and the redis-on cell fails spuriously.
-    monkeypatch.setenv("HONUA_LAMBDA_IMAGE_URI", "img")
-    monkeypatch.setenv("HONUA_ECS_IMAGE", "img")
-    monkeypatch.setenv("HONUA_AWS_DB_INGRESS_CIDR", "192.0.2.10/32")
-    monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
-    monkeypatch.setenv("HONUA_LAMBDA_ARCHITECTURE", "arm64")
-    monkeypatch.setenv("HONUA_ECS_ARCHITECTURE", "x86_64")
-    for factory in (serverless, ecs):
-        t = factory(run_id="run1234567890")
-        on = _tf_vars(t._vars(True))
-        off = _tf_vars(t._vars(False))
-        assert on["name_prefix"] != off["name_prefix"], (t.name, on["name_prefix"], off["name_prefix"])
-        # redis toggle is still correctly threaded to the module var.
-        assert on["redis_enabled"] == "true" and off["redis_enabled"] == "false"
-        # both bounded for RDS(63)/Lambda(64) identifiers once the module suffixes ("<=18>-it-...").
-        for p in (on["name_prefix"], off["name_prefix"]):
-            assert 0 < len(p) <= 18 and p.isalnum() and p.islower(), (t.name, p)
-
-    # EKS derives its prefix independently (cluster, not a tf output) — same non-collision guarantee,
-    # and teardown must reconstruct the exact prefix it applied (stored on provision, not recomputed).
-    eks = REGISTRY["aws-eks"](run_id="run1234567890")
-    assert eks._name_prefix(True) != eks._name_prefix(False)
-    assert 0 < len(eks._name_prefix(True)) <= 18
-    assert eks._prefix is None  # unset until provision; teardown falls back safely
-
-
 def test_ecs_forces_alb_deletion_protection_off_serverless_has_no_alb(monkeypatch):
     # The ECS ALB defaults deletion_protection=true and would strand the ALB on `terraform destroy`;
     # the ephemeral cert harness must force it off. Serverless has no ALB, so it must NOT pass the var
@@ -514,8 +485,8 @@ def test_ecs_forces_alb_deletion_protection_off_serverless_has_no_alb(monkeypatc
     monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
     monkeypatch.setenv("HONUA_LAMBDA_ARCHITECTURE", "arm64")
     monkeypatch.setenv("HONUA_ECS_ARCHITECTURE", "x86_64")
-    assert _tf_vars(ecs(run_id="r1")._vars(False)).get("alb_deletion_protection") == "false"
-    assert "alb_deletion_protection" not in _tf_vars(serverless(run_id="r1")._vars(False))
+    assert _tf_vars(ecs(run_id="r1")._vars()).get("alb_deletion_protection") == "false"
+    assert "alb_deletion_protection" not in _tf_vars(serverless(run_id="r1")._vars())
 
 
 def test_ecs_uses_the_proven_x86_64_aot_manifest(monkeypatch):
@@ -524,7 +495,7 @@ def test_ecs_uses_the_proven_x86_64_aot_manifest(monkeypatch):
     monkeypatch.setenv("HONUA_AWS_DB_INGRESS_CIDR", "192.0.2.10/32")
     monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
 
-    values = _tf_vars(ecs(run_id="r1")._vars(False))
+    values = _tf_vars(ecs(run_id="r1")._vars())
 
     assert values["task_cpu_architecture"] == "X86_64"
 
@@ -535,7 +506,7 @@ def test_historical_ecs_root_receives_typed_null_for_retired_key(monkeypatch, tm
     monkeypatch.setenv("HONUA_ECS_ARCHITECTURE", "x86_64")
     monkeypatch.setenv("HONUA_AWS_DB_INGRESS_CIDR", "192.0.2.10/32")
     monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
-    args = ecs(run_id="r1")._vars(False)
+    args = ecs(run_id="r1")._vars()
     var_files = [Path(a.removeprefix("-var-file=")) for a in args if a.startswith("-var-file=")]
     assert len(var_files) == 1
     values = json.loads(var_files[0].read_text(encoding="utf-8"))
@@ -556,13 +527,13 @@ def test_admin_password_is_never_derived_from_the_public_run_id(monkeypatch):
         with pytest.raises(ProvisionError, match="HONUA_ADMIN_PASSWORD is unset"):
             target.admin_api_key
         with pytest.raises(ProvisionError, match="HONUA_ADMIN_PASSWORD is unset"):
-            target._vars(False)
+            target._vars()
     # Teardown on a fresh runner has no password: destroy gets a random throwaway, not one derived
     # from the run id. The id is a long token so it cannot appear in a random password by chance
     # (a two-character "r1" did, on e2e-cloud-aws run 38091910280, and failed the self-test).
     leak_guard = "run-id-never-in-the-password-6f1c2a9e"
-    first = _tf_vars(serverless(run_id=leak_guard)._vars(False, destroy=True))["honua_admin_password"]
-    second = _tf_vars(serverless(run_id=leak_guard)._vars(False, destroy=True))["honua_admin_password"]
+    first = _tf_vars(serverless(run_id=leak_guard)._vars(destroy=True))["honua_admin_password"]
+    second = _tf_vars(serverless(run_id=leak_guard)._vars(destroy=True))["honua_admin_password"]
     assert first != second and leak_guard not in first and "6f1c2a9e" not in first
     for password in (first, TEST_ADMIN_PASSWORD):
         assert len(password) >= 32
@@ -577,7 +548,7 @@ def test_ephemeral_admin_password_meets_iac_contract(monkeypatch):
     monkeypatch.setenv("HONUA_AWS_DB_INGRESS_CIDR", "192.0.2.10/32")
     monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
     monkeypatch.setenv("HONUA_LAMBDA_ARCHITECTURE", "arm64")
-    password = _tf_vars(serverless(run_id="r1")._vars(False))["honua_admin_password"]
+    password = _tf_vars(serverless(run_id="r1")._vars())["honua_admin_password"]
     assert password == TEST_ADMIN_PASSWORD
     assert len(password) >= 32
     assert any(c.isupper() for c in password)
@@ -594,10 +565,10 @@ def test_aws_tf_targets_expose_only_runner_ip_for_postgis_bootstrap(monkeypatch)
     monkeypatch.setenv("HONUA_LAMBDA_ARCHITECTURE", "arm64")
     monkeypatch.setenv("HONUA_ECS_ARCHITECTURE", "x86_64")
     for factory in (serverless, ecs):
-        values = _tf_vars(factory(run_id="r1")._vars(False))
+        values = _tf_vars(factory(run_id="r1")._vars())
         assert values["db_publicly_accessible"] == "true"
         assert json.loads(values["db_additional_ingress_cidrs"]) == ["192.0.2.10/32"]
-    assert json.loads(_tf_vars(serverless(run_id="r1")._vars(False))["lambda_architectures"]) == ["arm64"]
+    assert json.loads(_tf_vars(serverless(run_id="r1")._vars())["lambda_architectures"]) == ["arm64"]
 
 
 def test_serverless_rejects_broad_db_ingress(monkeypatch):
@@ -605,28 +576,7 @@ def test_serverless_rejects_broad_db_ingress(monkeypatch):
     monkeypatch.setenv("HONUA_AWS_DB_INGRESS_CIDR", "0.0.0.0/0")
     monkeypatch.setenv("HONUA_LAMBDA_ARCHITECTURE", "arm64")
     with __import__("pytest").raises(ProvisionError, match="single IPv4 /32"):
-        serverless(run_id="r1")._vars(False)
-
-
-def test_teardown_reconstructs_redis_mode_vars(monkeypatch):
-    import normal_cell_retirement
-    monkeypatch.setenv("HONUA_LAMBDA_IMAGE_URI", "img")
-    monkeypatch.setenv("HONUA_AWS_DB_INGRESS_CIDR", "192.0.2.10/32")
-    monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
-    monkeypatch.setenv("HONUA_LAMBDA_ARCHITECTURE", "arm64")
-    target = serverless(run_id="run123456")
-    monkeypatch.setattr(target, "_iac_root", lambda: Path("."))
-    calls = []
-
-    def _record(root, *args, **kwargs):
-        calls.append(args)
-        return subprocess.CompletedProcess(args, 0, "", "")
-
-    monkeypatch.setattr(normal_cell_retirement, "retire", lambda _target, root, variables, mode: _record(root, *variables))
-    target.teardown(redis_enabled=True)
-    values = _tf_vars(calls[0])
-    assert values["redis_enabled"] == "true"
-    assert values["name_prefix"].startswith("honuar")
+        serverless(run_id="r1")._vars()
 
 
 def test_serverless_blocked_without_infra(monkeypatch):
@@ -666,13 +616,12 @@ def test_run_cloud_self_skips_only_optional_path_without_cloud_creds(monkeypatch
     for var in set(_AWS_ENV) | set(_CRED_ENV):
         monkeypatch.delenv(var, raising=False)
     for target in ("aws-serverless", "aws-ecs", "aws-eks"):
-        for redis in (True, False):
-            r = run_cloud.run(target, require_real=False, reference_endpoint=None, redis_enabled=redis)
-            assert r["status"] == "skipped" and r["why"] == "cloud-creds-unset", (target, redis)
-            assert r["redis"] == ("redis-on" if redis else "redis-off")
-            r2 = run_cloud.run(target, require_real=True, reference_endpoint=None, redis_enabled=redis)
-            assert r2["status"] == "fail", (target, redis)
-            assert "required cloud certification evidence missing" in r2["why"], (target, redis)
+        r = run_cloud.run(target, require_real=False, reference_endpoint=None)
+        assert r["status"] == "skipped" and r["why"] == "cloud-creds-unset", target
+        assert r["topology"] == "postgresql"
+        r2 = run_cloud.run(target, require_real=True, reference_endpoint=None)
+        assert r2["status"] == "fail", target
+        assert "required cloud certification evidence missing" in r2["why"], target
 
 
 def test_run_cloud_blocked_when_creds_present_but_infra_missing(monkeypatch):
@@ -680,9 +629,9 @@ def test_run_cloud_blocked_when_creds_present_but_infra_missing(monkeypatch):
     for var in _AWS_ENV:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE")
-    r = run_cloud.run("aws-serverless", require_real=False, reference_endpoint=None, redis_enabled=False)
+    r = run_cloud.run("aws-serverless", require_real=False, reference_endpoint=None)
     assert r["status"] == "blocked", r
-    r2 = run_cloud.run("aws-serverless", require_real=True, reference_endpoint=None, redis_enabled=False)
+    r2 = run_cloud.run("aws-serverless", require_real=True, reference_endpoint=None)
     assert r2["status"] == "fail", r2
 
 
@@ -758,13 +707,13 @@ def test_eks_requires_the_runner_cidr(monkeypatch):
 
 
 def test_eks_publishes_the_api_server_to_the_runner_only(monkeypatch):
-    values = _tf_vars(_eks_env(monkeypatch)._tf_vars(True))
+    values = _tf_vars(_eks_env(monkeypatch)._tf_vars())
     assert values["cluster_endpoint_public_access"] == "true"
     assert json.loads(values["cluster_endpoint_public_access_cidrs"]) == ["192.0.2.10/32"]
     # kubectl/helm run as the role that created the cluster; without the access entry it has no
     # Kubernetes identity at all and the whole cell is unusable.
     assert values["enable_cluster_creator_admin_permissions"] == "true"
-    assert values["name_prefix"].startswith("honuaeksr")
+    assert values["name_prefix"].startswith("honuaeksn")
 
 
 def _fake_eks_iac_root(monkeypatch, stack, *, declares_secret_encryption: bool):
@@ -792,7 +741,7 @@ def test_eks_mints_no_per_cell_kms_key_when_the_root_supports_it(monkeypatch):
     # key is pure cost: the cell must switch it off.
     with contextlib.ExitStack() as stack:
         _fake_eks_iac_root(monkeypatch, stack, declares_secret_encryption=True)
-        values = _tf_vars(_eks_env(monkeypatch)._tf_vars(True))
+        values = _tf_vars(_eks_env(monkeypatch)._tf_vars())
     assert values["cluster_secret_encryption_enabled"] == "false"
 
 
@@ -804,12 +753,12 @@ def test_eks_omits_the_kms_var_when_the_pinned_iac_root_does_not_declare_it(monk
     # actually declares it, and stay absent (not "true", not present) before that.
     with contextlib.ExitStack() as stack:
         _fake_eks_iac_root(monkeypatch, stack, declares_secret_encryption=False)
-        values = _tf_vars(_eks_env(monkeypatch)._tf_vars(True))
+        values = _tf_vars(_eks_env(monkeypatch)._tf_vars())
     assert "cluster_secret_encryption_enabled" not in values
 
     # No honua-iac tree at all (the BLOCKED path) must not synthesise the var either.
     monkeypatch.delenv("HONUA_IAC_DIR", raising=False)
-    assert "cluster_secret_encryption_enabled" not in _tf_vars(_eks_env(monkeypatch)._tf_vars(True))
+    assert "cluster_secret_encryption_enabled" not in _tf_vars(_eks_env(monkeypatch)._tf_vars())
 
 
 def test_eks_teardown_passes_the_same_kms_var_it_applied(monkeypatch):
@@ -818,15 +767,15 @@ def test_eks_teardown_passes_the_same_kms_var_it_applied(monkeypatch):
     with contextlib.ExitStack() as stack:
         _fake_eks_iac_root(monkeypatch, stack, declares_secret_encryption=True)
         target = _eks_env(monkeypatch)
-        target._prefix = "honuaeksrrun123"
-        assert target._tf_vars(True) == target._tf_vars(True)
-        assert "-var=cluster_secret_encryption_enabled=false" in target._tf_vars(False)
+        target._prefix = "honuaeksnrun123"
+        assert target._tf_vars() == target._tf_vars()
+        assert "-var=cluster_secret_encryption_enabled=false" in target._tf_vars()
 
 
 def test_eks_rejects_a_broad_api_server_cidr(monkeypatch):
     target = _eks_env(monkeypatch, cidr="0.0.0.0/0")
     with __import__("pytest").raises(ProvisionError, match="IPv4 /32"):
-        target._tf_vars(False)
+        target._tf_vars()
 
 
 def test_eks_helm_pins_the_exact_manifest_image_by_digest(monkeypatch):
@@ -851,9 +800,7 @@ def test_eks_exposes_the_chart_service_through_a_load_balancer(monkeypatch):
     assert values["secret.name"] == "honua-runtime"
     # The chart's PostgreSQL subchart is development-only and carries no PostGIS.
     assert values["postgresql.enabled"] == "false"
-    # The chart's pre-install hook makes Redis mandatory for every non-development environment, which
-    # the redis-off dimension exists to disprove, and pre-install-probes its own not-yet-created Redis
-    # Service in the redis-on cell. It gates nothing this tier certifies.
+    # The harness verifies readiness itself; the chart's pre-install hook gates nothing this tier certifies.
     assert values["preflight.enabled"] == "false"
     # Same runtime env the aws-ecs cell's honua-iac root passes, so the two cells differ in deploy
     # shape and nothing else. Host validation rejects a load balancer's generated DNS name with 400,
@@ -861,36 +808,6 @@ def test_eks_exposes_the_chart_service_through_a_load_balancer(monkeypatch):
     assert values["config.env.HostValidation__Enabled"] == "false"
     assert values["config.env.HONUA_SERVE_ADMIN_UI"] == "true"
     assert values["config.env.HONUA_ADMIN_UI"] == "true"
-
-
-def test_eks_threads_the_redis_dimension_through_the_chart(monkeypatch):
-    target = _eks_env(monkeypatch)
-    on = _helm_sets(target._helm_command(True, Path("/chart")))
-    off = _helm_sets(target._helm_command(False, Path("/chart")))
-    # redis-on must exercise the CHART's Redis path, not a bypass around it.
-    assert on["redis.enabled"] == "true"
-    assert on["redis.auth.enabled"] == "true"
-    assert on["redis.auth.password"] == target._redis_password
-    assert on["redis.master.persistence.enabled"] == "false"   # no CSI driver: a PVC never binds
-    assert off["redis.enabled"] == "false"
-    assert "redis.auth.password" not in off
-
-
-def test_eks_runtime_secret_carries_redis_only_when_the_cell_enables_it(monkeypatch):
-    target = _eks_env(monkeypatch)
-    applied = []
-    monkeypatch.setattr(target, "_apply", lambda manifest: applied.append(manifest))
-
-    target._install_runtime_secret(True)
-    on = applied[-1]["stringData"]
-    assert on["ConnectionStrings__redis"].startswith("honua-redis-master:6379,password=")
-    assert target._db_password in on["ConnectionStrings__DefaultConnection"]
-    # The chart's preflight enforces these; a cell that cannot install is not a cert.
-    assert len(on["HONUA_ADMIN_PASSWORD"]) >= 16
-    assert len(on["Security__ConnectionEncryption__MasterKey"]) >= 32
-
-    target._install_runtime_secret(False)
-    assert "ConnectionStrings__redis" not in applied[-1]["stringData"]
 
 
 def test_eks_teardown_deletes_load_balancers_before_terraform_destroys_the_vpc(monkeypatch):
@@ -919,7 +836,7 @@ def test_eks_teardown_deletes_load_balancers_before_terraform_destroys_the_vpc(m
     # The post-destroy leftover check has its own tests (test_aws_eks.py).
     monkeypatch.setattr(target, "_verify_teardown", lambda *a, **k: None)
 
-    target.teardown(redis_enabled=True)
+    target.teardown()
 
     flat = [" ".join(entry) for entry in order]
     delete = flat.index("kubectl delete service")
@@ -965,7 +882,7 @@ def test_eks_teardown_sweeps_the_leaked_node_enis_and_retries_the_destroy(monkey
     monkeypatch.setattr(target, "_run", _run)
     monkeypatch.setattr(target, "_tf", _tf)
     monkeypatch.setattr(target, "_verify_teardown", lambda *a, **k: None)
-    target.teardown(redis_enabled=False)
+    target.teardown()
 
     assert len(destroys) == 2, "the destroy must be retried once the leaked ENIs are gone"
     deleted = [c for c in aws if c[:3] == ["aws", "ec2", "delete-network-interface"]]
@@ -982,7 +899,7 @@ def test_eks_teardown_fails_closed_when_the_vpc_cannot_be_destroyed(monkeypatch)
     monkeypatch.setattr(target, "_tf", lambda root, *a, **k:
                         subprocess.CompletedProcess(a, 1, "", "DependencyViolation"))
     with __import__("pytest").raises(ProvisionError, match="teardown failed"):
-        target.teardown(redis_enabled=False)
+        target.teardown()
 
 
 def test_eks_never_leaks_a_generated_credential_into_a_failure(monkeypatch):
@@ -1002,7 +919,7 @@ def test_terraform_target_teardown_fails_closed(monkeypatch):
     monkeypatch.setattr(target, "_tf", lambda root, *a, **k:
                         subprocess.CompletedProcess(a, 1, "", "DependencyViolation: ALB in use"))
     with __import__("pytest").raises(ProvisionError, match="teardown failed"):
-        target.teardown(redis_enabled=False)
+        target.teardown()
 
 
 # teardown always runs, and a strand is a red cell
@@ -1019,10 +936,10 @@ class _StubTarget:
         from targets.base import Availability
         return Availability(True, "stub ready")
 
-    def provision(self, redis_enabled: bool = False) -> str:
+    def provision(self) -> str:
         raise ProvisionError(self._provision_error or "boom")
 
-    def teardown(self, redis_enabled: bool | None = None) -> None:
+    def teardown(self) -> None:
         self.torn_down += 1
         if self._teardown_error:
             raise ProvisionError(self._teardown_error)
@@ -1035,7 +952,7 @@ def _run_with_stub(monkeypatch, stub):
     try:
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE")
         monkeypatch.setattr(run_cloud, "REGISTRY", {"stub": lambda **kwargs: stub})
-        return run_cloud.run("stub", require_real=False, reference_endpoint=None, redis_enabled=True)
+        return run_cloud.run("stub", require_real=False, reference_endpoint=None)
     finally:
         run_cloud.REGISTRY = registry
         os.environ.pop("AWS_ACCESS_KEY_ID", None)
@@ -1065,18 +982,18 @@ def test_reaper_retries_only_state_lock_contention_then_fails_closed():
             self.message = message
             self.calls = 0
 
-        def teardown(self, redis_enabled=None):
+        def teardown(self):
             self.calls += 1
             if self.calls <= self.failures:
                 raise ProvisionError(self.message)
 
     locked = _Locked(2, "Error acquiring the state lock: ConditionalCheckFailedException")
-    reap_cloud.reap(locked, redis_enabled=True, sleep=lambda _s: None)
+    reap_cloud.reap(locked, sleep=lambda _s: None)
     assert locked.calls == 3
 
     broken = _Locked(1, "DependencyViolation: subnet still in use")
     try:
-        reap_cloud.reap(broken, redis_enabled=False, sleep=lambda _s: None)
+        reap_cloud.reap(broken, sleep=lambda _s: None)
     except ProvisionError:
         pass
     else:  # pragma: no cover - the reaper must never swallow a real strand
@@ -1097,11 +1014,11 @@ def test_ecs_opens_the_alb_to_the_runner_only(monkeypatch):
     monkeypatch.setenv("HONUA_LAMBDA_ARCHITECTURE", "arm64")
     monkeypatch.setenv("HONUA_ECS_ARCHITECTURE", "x86_64")
 
-    ecs_vars = _tf_vars(ecs(run_id="r1")._vars(False))
+    ecs_vars = _tf_vars(ecs(run_id="r1")._vars())
     assert json.loads(ecs_vars["allow_http_ingress_cidrs"]) == ["192.0.2.10/32"]
 
     # Serverless has no ALB and its root does not declare the var — passing it would be a tf error.
-    assert "allow_http_ingress_cidrs" not in _tf_vars(serverless(run_id="r1")._vars(False))
+    assert "allow_http_ingress_cidrs" not in _tf_vars(serverless(run_id="r1")._vars())
 
 
 def test_ecs_rejects_a_broad_alb_ingress(monkeypatch):
@@ -1112,7 +1029,7 @@ def test_ecs_rejects_a_broad_alb_ingress(monkeypatch):
     monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "0.0.0.0/0")
     monkeypatch.setenv("HONUA_ECS_ARCHITECTURE", "x86_64")
     with __import__("pytest").raises(ProvisionError, match="single IPv4 /32"):
-        ecs(run_id="r1")._vars(False)
+        ecs(run_id="r1")._vars()
 
 
 def test_ecs_requires_the_runner_cidr(monkeypatch):
@@ -1137,10 +1054,10 @@ class _ServingStub:
         from targets.base import Availability
         return Availability(True, "stub ready")
 
-    def provision(self, redis_enabled: bool = False) -> str:
+    def provision(self) -> str:
         return self.endpoint
 
-    def teardown(self, redis_enabled: bool | None = None) -> None:
+    def teardown(self) -> None:
         self.torn_down += 1
 
 
@@ -1183,7 +1100,7 @@ def _run_serving(monkeypatch, *, ready_status, checks, canary, require_real=Fals
         _patch_seam(monkeypatch, lambda *a, **k: extended if extended is not None else
                     [cc.CheckResult(name, "pass", "driver passed") for name in cloud_driver.DRIVERS])
         with _isolated_journey():
-            report = run_cloud.run("stub", require_real, reference_endpoint=None, redis_enabled=True)
+            report = run_cloud.run("stub", require_real, reference_endpoint=None)
     finally:
         run_cloud.REGISTRY = registry
         run_cloud._READY_ATTEMPTS, run_cloud._READY_DELAY_SECONDS = attempts, delay
@@ -1276,11 +1193,10 @@ def test_licensing_var_is_only_passed_to_roots_that_declare_it(monkeypatch):
         monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
         target = ecs(run_id="r1")
         assert target._licensing_vars() == []
-        assert not any(a.startswith("-var=additional_env") for a in target._vars(False))
+        assert not any(a.startswith("-var=additional_env") for a in target._vars())
         variables.write_text('variable "region" {}\nvariable "licensing_mode" {\n  default = "Disabled"\n}\n', encoding="utf-8")
         assert target._licensing_vars() == ["-var=licensing_mode=Disabled"]
-        assert "-var=licensing_mode=Disabled" in target._vars(False)
-
+        assert "-var=licensing_mode=Disabled" in target._vars()
 
 
 def test_ecs_cell_disables_rds_deletion_protection_and_enables_postgis_when_declared(monkeypatch):
@@ -1301,11 +1217,11 @@ def test_ecs_cell_disables_rds_deletion_protection_and_enables_postgis_when_decl
         monkeypatch.setenv("HONUA_AWS_DB_INGRESS_CIDR", "192.0.2.10/32")
         monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
         target = ecs(run_id="r1")
-        tf = _tf_vars(target._vars(False))
+        tf = _tf_vars(target._vars())
         assert "rds_deletion_protection" not in tf and "enable_postgis" not in tf
         variables.write_text('variable "region" {}\nvariable "rds_deletion_protection" {}\n'
                              'variable "enable_postgis" {}\n', encoding="utf-8")
-        tf = _tf_vars(target._vars(False))
+        tf = _tf_vars(target._vars())
         assert tf["rds_deletion_protection"] == "false"
         assert tf["enable_postgis"] == "true"
         # The PostGIS bootstrap is local-exec psql from the runner: the cell must also open RDS to it.
@@ -1313,7 +1229,7 @@ def test_ecs_cell_disables_rds_deletion_protection_and_enables_postgis_when_decl
 
 
 # promise journey cloud bindings: schema, candidate, retry history and cost
-def _ecs_receipt(cell="aws-ecs/redis-off"):
+def _ecs_receipt(cell="aws-ecs/postgresql"):
     cj = run_cloud.cloud_journey
     driver, _ = cj.drivers()
     receipt = driver.build_receipt(manifest=cj.manifest(),
@@ -1343,16 +1259,11 @@ def _ecs_receipt(cell="aws-ecs/redis-off"):
 def _artifact(directory, receipt, *, number=1):
     cj = run_cloud.cloud_journey
     path = directory / f"receipt-{number}.json"
-    # A new test producer invocation replaces this numbered artifact, including its sidecar.
-    (directory / f"serving-refusal-{number}.json").unlink(missing_ok=True)
     path.write_text(json.dumps(receipt))
     record = {"number": number, "cell": receipt["target"]["id"], "runId": "offline-run",
         "runAttempt": "2", "candidateDigest": cj.candidate_digest(), "receipt": path.name,
         "receiptSha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "failureAttribution": None if receipt["status"] == "pass" else "infrastructure"}
-    if receipt["target"]["id"].endswith("/redis-off") and receipt["status"] == "pass":
-        from test_deterministic_refusal_profile import attach_fixture_profile
-        path.write_bytes(attach_fixture_profile(directory, receipt, record))
     return record
 
 
@@ -1419,7 +1330,7 @@ def test_preview_cell_failure_is_informational_and_cannot_fill_a_ga_cell():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         report = _cell_report(root, _ecs_receipt())
-        previews = [{"cell": f"{target}/redis-off", "status": "fail", "provisionAttempted": False} for target in cj.PREVIEW_TARGETS]
+        previews = [{"cell": f"{target}/postgresql", "status": "fail", "provisionAttempted": False} for target in cj.PREVIEW_TARGETS]
         result = _aggregate_fixture([report, *previews], root)
         assert result["status"] == "blocked"  # focused dispatch remains diagnostic
         assert [r["evidenceTier"] for r in result["cells"]] == ["GA", *(["Preview"] * len(cj.PREVIEW_TARGETS))]
@@ -1470,7 +1381,7 @@ def test_attempt_strips_cloud_credentials_and_binds_the_run(monkeypatch):
     monkeypatch.setattr(driver, "run_live", live)
     sha, image = _manifest_server()
     monkeypatch.setattr(cj, "server_identity", lambda endpoint: {"revision": sha, "source": "commit-sha"})
-    record = cj.attempt("aws-ecs/redis-off", 1, "https://cell.example", "admin-secret", image)
+    record = cj.attempt("aws-ecs/postgresql", 1, "https://cell.example", "admin-secret", image)
     try:
         env = seen["env"]
         for key in env:
@@ -1484,14 +1395,14 @@ def test_attempt_strips_cloud_credentials_and_binds_the_run(monkeypatch):
         receipt = json.loads((E2E_DIR / record["receipt"]).read_text())
         assert record["runId"] == "cloudscrub4242" and record["runAttempt"] == "7"
         assert {stage["evidence"]["uri"] for stage in receipt["stages"]} == {
-            "urn:honua:cloud:aws-ecs/redis-off#honua-run=cloudscrub4242/7"
+            "urn:honua:cloud:aws-ecs/postgresql#honua-run=cloudscrub4242/7"
         }
-        assert cj.validate_attempt(record, receipt, "aws-ecs/redis-off",
+        assert cj.validate_attempt(record, receipt, "aws-ecs/postgresql",
                                    run_id="cloudscrub4242", run_attempt="7") is False
-        receipt["stages"][0]["evidence"]["uri"] = "urn:honua:cloud:aws-ecs/redis-off#honua-run=999/7"
+        receipt["stages"][0]["evidence"]["uri"] = "urn:honua:cloud:aws-ecs/postgresql#honua-run=999/7"
         import pytest
         with pytest.raises(ValueError, match="wrong run"):
-            cj.validate_attempt(record, receipt, "aws-ecs/redis-off",
+            cj.validate_attempt(record, receipt, "aws-ecs/postgresql",
                                 run_id="cloudscrub4242", run_attempt="7")
     finally:
         import shutil
@@ -1544,7 +1455,7 @@ def test_imported_journey_runs_inside_provision_teardown_and_records_each_attemp
         driver.validate_receipt(receipt, cj.HERE / "receipt.schema.json")
         assert record["failureAttribution"] == "infrastructure"
         assert stub.admin_api_key not in json.dumps(receipt)
-    assert not list(cj.cell_dir("aws-ecs/redis-off").glob("work-*"))
+    assert not list(cj.cell_dir("aws-ecs/postgresql").glob("work-*"))
 
 
 def test_run_cost_ceiling_is_read_before_teardown_even_when_exceeded(monkeypatch):
@@ -1577,14 +1488,14 @@ def test_run_cost_ceiling_is_read_before_teardown_even_when_exceeded(monkeypatch
 def test_reaper_covers_journey_workspace_and_attempts_destroy_after_cleanup_error(monkeypatch):
     import reap_cloud
     cj = run_cloud.cloud_journey
-    cell = "aws-ecs/redis-off"
+    cell = "aws-ecs/postgresql"
     workdir = cj.cell_dir(cell) / "work-1"
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "client-artifact").write_text("fixture")
     cj.cleanup(cell)
     assert not workdir.exists()
     events = []
-    monkeypatch.setattr(sys, "argv", ["reap_cloud.py", "--target", "aws-ecs", "--redis", "off"])
+    monkeypatch.setattr(sys, "argv", ["reap_cloud.py", "--target", "aws-ecs"])
     monkeypatch.setattr(reap_cloud, "REGISTRY", {"aws-ecs": lambda **kwargs: object()})
     monkeypatch.setattr(reap_cloud, "reap", lambda *a, **k: events.append("destroy"))
     with mock.patch.object(cj, "cleanup", side_effect=OSError("cleanup fixture")):
@@ -1608,10 +1519,8 @@ def test_retained_cloud_driver_keeps_ecs_ga_and_lambda_and_eks_preview():
     # Historical driver policy remains available for state-bound recovery tooling;
     # automatic provisioning entry points are retired (test_retired_cloud_cells.py).
     cj = run_cloud.cloud_journey
-    assert set(cj.GA_CELLS) == {"aws-ecs/redis-off"}
+    assert set(cj.GA_CELLS) == {"aws-ecs/postgresql"}
     assert cj.PREVIEW_TARGETS == ("aws-serverless", "aws-eks")
-
-
 
 
 def test_demo_csp_block_cites_the_cell_hostname_issue_not_format_samples():
@@ -1633,8 +1542,8 @@ def test_cloud_full_scope_preview_failure_cannot_redden_a_passing_ga_run():
             subdir.mkdir()
             reports.append(_cell_report(subdir, _ecs_receipt(cell)))
         # EKS failures stay informational; required ECS/Lambda failures and cost ceilings still refuse.
-        previews = [{"cell": f"{target}/redis-{redis}", "status": "fail", "provisionAttempted": False}
-                    for target in (cj.PREVIEW_TARGETS or ("stub",)) for redis in ("off", "on")]
+        previews = [{"cell": f"{target}/postgresql", "status": "fail", "provisionAttempted": False}
+                    for target in (cj.PREVIEW_TARGETS or ("stub",))]
         with mock.patch.object(cj, "qualify_attempt", return_value=True):
             result = _aggregate_fixture([*reports, *previews], root, full_scope=True)
             assert result["status"] == "pass" and result["certifying"] is True
@@ -1712,13 +1621,11 @@ def test_cloud_report_names_a_missing_final_meter_reading_and_fails_it_only_when
             assert str(missing) in report["why"]
 
 
-
-
 def test_self_test_receipts_never_enter_the_uploaded_evidence_tree():
     cj = run_cloud.cloud_journey
     production = E2E_DIR / "cloud-evidence"
-    assert not cj.cell_dir("aws-ecs/redis-off").is_relative_to(production)
-    assert cj.cell_dir("aws-ecs/redis-off").is_relative_to(E2E_DIR)  # receipts stay e2e-relative
+    assert not cj.cell_dir("aws-ecs/postgresql").is_relative_to(production)
+    assert cj.cell_dir("aws-ecs/postgresql").is_relative_to(E2E_DIR)  # receipts stay e2e-relative
 
 
 def _ecs_aws(tasks, *, task_status="RUNNING"):
@@ -1769,7 +1676,7 @@ def test_ecs_running_image_matches_the_tagless_reference_the_cell_deploys():
     server = pinned["components"]["honua-server"]
     repository = server["image"].rsplit(":", 1)[0]
     candidate = f"{server['image']}@{server['digest']}"
-    assert candidate == cj.candidate_image("aws-ecs/redis-on", pinned)
+    assert candidate == cj.candidate_image("aws-ecs/postgresql", pinned)
     arm64 = server["platformDigests"]["arm64"]
     for reported in (server["digest"], arm64):
         task = {"taskArn": "t1", "containers": [
@@ -1789,92 +1696,9 @@ _SCALE_ROOT = ("desired_count", "max_capacity", "deployment_mode", "file_storage
                "file_storage_aws_s3_bucket_name", "file_storage_aws_s3_key_prefix")
 
 
-def test_redis_on_ecs_cell_runs_two_multinode_tasks_with_the_operator_bucket(monkeypatch):
-    # Run 38110106995: one task, so 6.replica-map saw a single Honua-Instance.
-    from targets.terraform_target import REDIS_ON_TASKS
-    assert REDIS_ON_TASKS == 2
-    _ecs_env(monkeypatch)
-    monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", KEY_RING_ARN)
-    monkeypatch.setenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET", "honua-release-cell-files")
-    with tempfile.TemporaryDirectory() as base:
-        _iac_root_with(monkeypatch, base, "aws", *_SCALE_ROOT)
-        target = ecs(run_id="38110106995")
-        values = _tf_vars(target._vars(True))
-        assert {k: values[k] for k in _SCALE_ROOT} == {
-            "desired_count": "2", "max_capacity": "2", "deployment_mode": "MultiNode",
-            "file_storage_provider": "AwsS3", "file_storage_aws_s3_bucket_name": "honua-release-cell-files",
-            "file_storage_aws_s3_key_prefix": "release-cells/" + values["name_prefix"]}
-        # Destroy plans with the same inputs.
-        assert _tf_vars(target._vars(True, destroy=True))["desired_count"] == "2"
-        # Redis-off stays the single-task serving topology.
-        assert not set(_SCALE_ROOT) & set(_tf_vars(target._vars(False)))
-        # A malformed bucket name refuses rather than reaching terraform.
-        monkeypatch.setenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET", "Not_A_Bucket")
-        with pytest.raises(ProvisionError, match="not an S3 bucket name"):
-            target._vars(True)
-
-
-def test_redis_on_ecs_cell_stays_single_task_without_the_bucket_or_on_an_older_root(monkeypatch):
-    _ecs_env(monkeypatch)
-    monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", KEY_RING_ARN)
-    monkeypatch.delenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET", raising=False)
-    with tempfile.TemporaryDirectory() as base:
-        _iac_root_with(monkeypatch, base, "aws", *_SCALE_ROOT)
-        assert not set(_SCALE_ROOT) & set(_tf_vars(ecs(run_id="r1")._vars(True)))
-        monkeypatch.setenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET", "honua-release-cell-files")
-        _iac_root_with(monkeypatch, base, "aws", *_SCALE_ROOT[:-1])   # no key-prefix input
-        assert not set(_SCALE_ROOT) & set(_tf_vars(ecs(run_id="r1")._vars(True)))
-    # The serverless cell never scales this way (it gets only the shared file storage, below).
-    _serverless_env(monkeypatch)
-    with tempfile.TemporaryDirectory() as base:
-        _iac_root_with(monkeypatch, base, "aws-serverless", *_SCALE_ROOT)
-        assert not {"desired_count", "max_capacity", "deployment_mode"} & set(
-            _tf_vars(serverless(run_id="r1")._vars(True)))
-
-
 _FILE_STORAGE_ROOT = ("file_storage_provider", "file_storage_aws_s3_bucket_name",
                       "file_storage_aws_s3_region", "file_storage_aws_s3_key_prefix")
 _FILE_STORAGE_PASSED = ("file_storage_provider", "file_storage_aws_s3_bucket_name", "file_storage_aws_s3_key_prefix")
-
-
-def test_redis_on_serverless_cell_shares_file_storage_with_the_batch_workers(monkeypatch):
-    # honua-server#5916 (S33): a background import the Lambda accepts runs on Batch only with shared
-    # S3 file storage; honua-iac#243 adds the inputs to examples/aws-serverless.
-    from targets.terraform_target import SERVERLESS_SPEC, FILE_STORAGE_INPUTS
-    assert SERVERLESS_SPEC.file_storage_inputs == FILE_STORAGE_INPUTS == _FILE_STORAGE_PASSED
-    assert SERVERLESS_SPEC.file_storage_bucket_env == "HONUA_AWS_CELL_FILE_STORAGE_BUCKET"
-    _serverless_env(monkeypatch)
-    monkeypatch.setenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET", "release-cells-file-storage-585192672263")
-    with tempfile.TemporaryDirectory() as base:
-        _iac_root_with(monkeypatch, base, "aws-serverless", *_FILE_STORAGE_ROOT)
-        target = serverless(run_id="38046060497")
-        argv = target._vars(True)
-        values = _tf_vars(argv)
-        # honua-iac#243's passthrough test pins exactly this prefix for the serverless Redis-on cell.
-        assert values["name_prefix"] == "honuarawsse380460"
-        assert [a for a in argv if a.startswith("-var=file_storage_")] == [
-            "-var=file_storage_provider=AwsS3",
-            "-var=file_storage_aws_s3_bucket_name=release-cells-file-storage-585192672263",
-            "-var=file_storage_aws_s3_key_prefix=release-cells/honuarawsse380460"]
-        # The region is left to the module (it renders the root region); no scaling inputs.
-        assert "file_storage_aws_s3_region" not in values
-        assert not {"desired_count", "max_capacity", "deployment_mode"} & set(values)
-        # Destroy plans with the same inputs.
-        assert {k: v for k, v in _tf_vars(target._vars(True, destroy=True)).items()
-                if k.startswith("file_storage_")} == {k: values[k] for k in _FILE_STORAGE_PASSED}
-        # Redis-off is not given shared storage: without Redis the Lambda refuses with the typed 503.
-        assert not set(_FILE_STORAGE_ROOT) & set(_tf_vars(target._vars(False)))
-        # A malformed bucket refuses rather than reaching terraform.
-        monkeypatch.setenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET", "Not_A_Bucket")
-        with pytest.raises(ProvisionError, match="HONUA_AWS_CELL_FILE_STORAGE_BUCKET is not an S3 bucket name"):
-            target._vars(True)
-        # A declaring root with the bucket unset refuses the Redis-on cell, naming the variable;
-        # Redis-off and destroy still plan.
-        monkeypatch.delenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET")
-        with pytest.raises(ProvisionError, match="HONUA_AWS_CELL_FILE_STORAGE_BUCKET is unset"):
-            target._vars(True)
-        assert not set(_FILE_STORAGE_ROOT) & set(_tf_vars(target._vars(True, destroy=True)))
-        assert not set(_FILE_STORAGE_ROOT) & set(_tf_vars(target._vars(False)))
 
 
 def test_serverless_file_storage_stays_off_on_an_older_root(monkeypatch):
@@ -1888,49 +1712,7 @@ def test_serverless_file_storage_stays_off_on_an_older_root(monkeypatch):
             # Today's pins declare none of them; a partial root (no key prefix) passes none either.
             for declared in ((), _FILE_STORAGE_ROOT[:2]):
                 _iac_root_with(monkeypatch, base, "aws-serverless", *declared)
-                assert not set(_FILE_STORAGE_ROOT) & set(_tf_vars(serverless(run_id="r1")._vars(True)))
-
-
-def test_ecs_cell_file_storage_is_unchanged_by_the_serverless_passthrough(monkeypatch):
-    from targets.terraform_target import ECS_SPEC
-    assert ECS_SPEC.file_storage_inputs == () and ECS_SPEC.file_storage_bucket_env == ""
-    _ecs_env(monkeypatch)
-    monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", KEY_RING_ARN)
-    monkeypatch.setenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET", "honua-release-cell-files")
-    with tempfile.TemporaryDirectory() as base:
-        _iac_root_with(monkeypatch, base, "aws", *_SCALE_ROOT, "file_storage_aws_s3_region")
-        argv = ecs(run_id="38110106995")._vars(True)
-        prefix = _tf_vars(argv)["name_prefix"]
-        watched = set(_SCALE_ROOT) | {"file_storage_aws_s3_region"}
-        assert [a for a in argv if a.startswith("-var=") and a[5:].split("=", 1)[0] in watched] == [
-            "-var=desired_count=2", "-var=max_capacity=2", "-var=deployment_mode=MultiNode",
-            "-var=file_storage_provider=AwsS3", "-var=file_storage_aws_s3_bucket_name=honua-release-cell-files",
-            f"-var=file_storage_aws_s3_key_prefix=release-cells/{prefix}"]
-        # Without the bucket the ECS cell still stays one task rather than refusing.
-        monkeypatch.delenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET")
-        assert not set(_SCALE_ROOT) & set(_tf_vars(ecs(run_id="38110106995")._vars(True)))
-
-
-def test_s10_fixture_and_cell_file_storage_prefixes_agree(monkeypatch):
-    # The cell's FileStorage prefix (`release-cells/<name prefix>`, the roles' object grant per
-    # honua-iac#243) and the S10 staging key (`release-cells/<cell>/s10/...`) share the bucket's
-    # `release-cells/` lifecycle root. The S10 object is read only through the harness-minted
-    # presigned URL, never with the cell role, so it sits beside the cell's prefix, not inside it:
-    # the server's FileStorage namespace stays server-owned and the S10 delete cannot touch it.
-    import large_import
-    from targets.terraform_target import CELL_FILE_STORAGE_ROOT, cell_file_storage_prefix
-    _serverless_env(monkeypatch)
-    _ecs_env(monkeypatch)
-    for factory, target_name in ((serverless, "aws-serverless"), (ecs, "aws-ecs")):
-        for redis in (True, False):
-            mode = "on" if redis else "off"
-            key = large_import.object_key(f"{target_name}/redis-{mode}", "38046060497", "1")
-            name_prefix = _tf_vars(factory(run_id="38046060497")._vars(redis, destroy=True))["name_prefix"]
-            cell_prefix = cell_file_storage_prefix(name_prefix)
-            assert cell_prefix == f"release-cells/{name_prefix}"
-            assert key.startswith(CELL_FILE_STORAGE_ROOT) and cell_prefix.startswith(CELL_FILE_STORAGE_ROOT)
-            assert key.startswith(f"release-cells/{target_name}-redis-{mode}/s10/")
-            assert not key.startswith(cell_prefix + "/"), (key, cell_prefix)
+                assert not set(_FILE_STORAGE_ROOT) & set(_tf_vars(serverless(run_id="r1")._vars()))
 
 
 def _ecs_polls(polls):
@@ -1956,10 +1738,10 @@ _TAGLESS = _SERVER["image"].rsplit(":", 1)[0] + "@" + _SERVER["digest"]
 
 
 def test_two_task_ecs_cell_passes_when_every_running_task_reports_the_candidate():
-    # Run 38119871941: the Redis-on cell on two MultiNode tasks reported no running image.
+    # Run 38119871941: a cell on two tasks reported no running image.
     cj = run_cloud.cloud_journey
     pinned = cj.manifest()
-    candidate = cj.candidate_image("aws-ecs/redis-on", pinned)
+    candidate = cj.candidate_image("aws-ecs/postgresql", pinned)
     child = _SERVER["platformDigests"]["arm64"]
     sleeps = []
     # Both tasks running, one reporting the index digest and one the arm64 child.
@@ -2025,10 +1807,10 @@ def test_ecs_image_detail_reaches_the_candidate_image_check(monkeypatch):
         raise RuntimeError("stop after observation")
     monkeypatch.setattr(driver, "run_live", live)
     try:
-        cj.attempt("aws-ecs/redis-on", 1, "https://cell.invalid", "key", None,
+        cj.attempt("aws-ecs/postgresql", 1, "https://cell.invalid", "key", None,
                    image_detail="task bbb container honua reports sha256:33")
     finally:
-        cj.cleanup("aws-ecs/redis-on")
+        cj.cleanup("aws-ecs/postgresql")
     (observation,) = seen
     assert observation.image_ref is None
     assert observation.image_detail == "task bbb container honua reports sha256:33"
@@ -2051,11 +1833,11 @@ def test_external_ecs_image_reaches_the_owned_candidate_image_check(monkeypatch)
     monkeypatch.setattr(driver.pins, "resolve_client_workspace", lambda *a, **k:
         driver.pins.ClientWorkspace(status="blocked", root=None, reason="fixture"))
     for image in ("ghcr.io/honua-io/honua-server@sha256:" + "a" * 64, None):
-        record = cj.attempt("aws-ecs/redis-off", 1, "https://cell.invalid", "key", image)
+        record = cj.attempt("aws-ecs/postgresql", 1, "https://cell.invalid", "key", image)
         assert record["failureAttribution"] == "infrastructure"
     assert seen == ["ghcr.io/honua-io/honua-server@sha256:" + "a" * 64, None]
     assert driver.observe is observe and original is not observe
-    cj.cleanup("aws-ecs/redis-off")
+    cj.cleanup("aws-ecs/postgresql")
 
 
 def test_cloud_invalid_schema_wrong_cell_and_tampered_receipt_fail():
@@ -2065,8 +1847,8 @@ def test_cloud_invalid_schema_wrong_cell_and_tampered_receipt_fail():
         receipt["stages"].pop()
         assert _aggregate_fixture([_cell_report(root, receipt)], root)["status"] == "fail"
         report = _cell_report(root, _ecs_receipt())
-        report["cell"] = "aws-serverless/redis-off"
-        assert "aws-serverless/redis-off: provisioning cleanup obligation unknown" in _aggregate_fixture([report], root)["why"]
+        report["cell"] = "aws-serverless/postgresql"
+        assert "aws-serverless/postgresql: provisioning cleanup obligation unknown" in _aggregate_fixture([report], root)["why"]
         report = _cell_report(root, _ecs_receipt())
         (root / "receipt-1.json").write_text("{}")
         assert "digest mismatch" in _aggregate_fixture([report], root)["why"]
@@ -2117,7 +1899,6 @@ def test_cost_and_teardown_still_run_when_receipt_persistence_fails(monkeypatch)
     assert "receipt evidence unavailable" in report["why"]
 
 
-
 # The receipt's server is observed, and the cell runs as three jobs.
 def _manifest_server():
     server = run_cloud.cloud_journey.manifest()["components"]["honua-server"]
@@ -2139,43 +1920,43 @@ def test_live_receipt_server_is_observed_not_copied_from_the_manifest(monkeypatc
                        {"revision": "b" * 40, "source": "commit-sha"}, None])
     monkeypatch.setattr(cj, "server_identity", lambda endpoint: next(identities))
     try:
-        record = cj.attempt("aws-ecs/redis-off", 1, "https://cell.invalid", "key", image)
+        record = cj.attempt("aws-ecs/postgresql", 1, "https://cell.invalid", "key", image)
         receipt = json.loads((E2E_DIR / record["receipt"]).read_text())
         assert receipt["server"] == {"sourceSha": sha, "image": image}
         assert record["observedServer"] == {"revision": sha, "source": "commit-sha"}
         # The cell advertises another commit: the receipt says so, and cannot pass.
-        record = cj.attempt("aws-ecs/redis-off", 2, "https://cell.invalid", "key", image)
+        record = cj.attempt("aws-ecs/postgresql", 2, "https://cell.invalid", "key", image)
         receipt = json.loads((E2E_DIR / record["receipt"]).read_text())
         assert receipt["server"]["sourceSha"] == "b" * 40
         import pytest
         with pytest.raises(ValueError, match="wrong candidate"):
-            cj.validate_attempt(record, receipt, "aws-ecs/redis-off", run_id="offline-run", run_attempt="2")
+            cj.validate_attempt(record, receipt, "aws-ecs/postgresql", run_id="offline-run", run_attempt="2")
         # Nothing advertised and no control-plane image: visibly unobserved, never the manifest.
         # A passing attempt is refused; a failed one is recorded as the cell's failure, since only
         # ECS reports a running image (serverless, EKS and mixed cells never observe one).
-        record = cj.attempt("aws-ecs/redis-off", 1, "https://cell.invalid", "key", None)
+        record = cj.attempt("aws-ecs/postgresql", 1, "https://cell.invalid", "key", None)
         receipt = json.loads((E2E_DIR / record["receipt"]).read_text())
         assert receipt["server"] == {"sourceSha": cj.UNOBSERVED_SHA, "image": "unobserved"}
         with pytest.raises(ValueError, match="not observed"):
-            cj.validate_attempt(record, receipt, "aws-ecs/redis-off", run_id="offline-run", run_attempt="2")
+            cj.validate_attempt(record, receipt, "aws-ecs/postgresql", run_id="offline-run", run_attempt="2")
         receipt["status"] = "fail"
         receipt["stages"][0]["status"] = "fail"
         receipt["failure"] = {"number": 1, "stage": receipt["stages"][0]["stage"],
             "command": "fixture", "check": "fixture", "detail": "infrastructure fixture"}
         failed = {**record, "failureAttribution": "infrastructure"}
-        assert cj.validate_attempt(failed, receipt, "aws-ecs/redis-off",
+        assert cj.validate_attempt(failed, receipt, "aws-ecs/postgresql",
                                    run_id="offline-run", run_attempt="2") is False
         receipt["server"] = {"sourceSha": sha, "image": "unobserved"}
-        assert cj.validate_attempt(failed, receipt, "aws-ecs/redis-off",
+        assert cj.validate_attempt(failed, receipt, "aws-ecs/postgresql",
                                    run_id="offline-run", run_attempt="2") is False
         # A server observed to be another candidate is refused on a failed attempt too.
         receipt["server"] = {"sourceSha": sha, "image": image.rsplit("@", 1)[0] + "@sha256:" + "9" * 64}
         with pytest.raises(ValueError, match="wrong candidate"):
-            cj.validate_attempt(failed, receipt, "aws-ecs/redis-off", run_id="offline-run", run_attempt="2")
+            cj.validate_attempt(failed, receipt, "aws-ecs/postgresql", run_id="offline-run", run_attempt="2")
         # A driver that raised before any stage still reports what the reached cell advertised.
         monkeypatch.setattr(driver, "run_live", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
         identities = iter([{"revision": "b" * 40, "source": "commit-sha"}])
-        record = cj.attempt("aws-ecs/redis-off", 1, "https://cell.invalid", "key", image)
+        record = cj.attempt("aws-ecs/postgresql", 1, "https://cell.invalid", "key", image)
         receipt = json.loads((E2E_DIR / record["receipt"]).read_text())
         assert record["failureAttribution"] == "infrastructure" and receipt["server"]["sourceSha"] == "b" * 40
     finally:
@@ -2184,7 +1965,7 @@ def test_live_receipt_server_is_observed_not_copied_from_the_manifest(monkeypatc
 
 def test_driver_exception_receipt_names_type_message_step_and_last_http(monkeypatch, capsys):
     """A raising imported driver leaves its exception, step and last HTTP exchange in the receipt
-    and the job log, with credentials redacted (aws-ecs/redis-off run 38005014995 kept only the type)."""
+    and the job log, with credentials redacted (aws-ecs/postgresql run 38005014995 kept only the type)."""
     cj = run_cloud.cloud_journey
     driver, _ = cj.drivers()
     discovery = sys.modules["discovery"]
@@ -2201,7 +1982,7 @@ def test_driver_exception_receipt_names_type_message_step_and_last_http(monkeypa
 
     monkeypatch.setattr(driver, "run_live", live)
     try:
-        record = cj.attempt("aws-ecs/redis-off", 1, "https://cell.invalid", secret, None)
+        record = cj.attempt("aws-ecs/postgresql", 1, "https://cell.invalid", secret, None)
         raw = (E2E_DIR / record["receipt"]).read_text()
         receipt = json.loads(raw)
         notices = receipt["notices"]
@@ -2221,7 +2002,7 @@ def test_driver_exception_receipt_names_type_message_step_and_last_http(monkeypa
         def early(*args, **kwargs):
             raise RuntimeError("boom")
         monkeypatch.setattr(driver, "run_live", early)
-        record = cj.attempt("aws-ecs/redis-off", 2, "https://cell.invalid", secret, None)
+        record = cj.attempt("aws-ecs/postgresql", 2, "https://cell.invalid", secret, None)
         notices = json.loads((E2E_DIR / record["receipt"]).read_text())["notices"]
         assert "Imported journey driver raised RuntimeError: boom" in notices
         assert "Imported journey driver failure last HTTP: none recorded" in notices
@@ -2252,14 +2033,14 @@ def test_attempt_admits_plain_http_only_to_the_provisioned_cell_load_balancer(mo
 
     monkeypatch.setattr(driver, "run_live", live)
     try:
-        record = cj.attempt("aws-ecs/redis-off", 1, endpoint, "key", None)
+        record = cj.attempt("aws-ecs/postgresql", 1, endpoint, "key", None)
         notices = json.loads((E2E_DIR / record["receipt"]).read_text())["notices"]
         assert seen == [("http-cell-allowed", None)]
         assert "Candidate transport: http-cell-allowed (cell-1.us-east-1.elb.amazonaws.com)" in notices
         assert not any(n.startswith(cj.DRIVER_ERROR_NOTICE) for n in notices)
         assert driver.probes.credential_transport(endpoint + "/mcp") is None
         # A non-ELB HTTP endpoint is not admitted, so the driver refuses it as before.
-        record = cj.attempt("aws-ecs/redis-off", 2, "http://203.0.113.9", "key", None)
+        record = cj.attempt("aws-ecs/postgresql", 2, "http://203.0.113.9", "key", None)
         notices = json.loads((E2E_DIR / record["receipt"]).read_text())["notices"]
         assert seen[-1] == (None, None) and "Candidate transport: refused (203.0.113.9)" in notices
     finally:
@@ -2372,7 +2153,7 @@ def test_a_retry_imports_into_its_own_table_so_publish_meets_no_layer_conflict()
 
 
 def test_a_retry_publishes_to_its_own_route_because_an_approved_route_outlives_its_attempt(monkeypatch):
-    # e2e-cloud-aws run 40947860102 (aws-eks/redis-on) attempt 2, stage 7: "Route '/journey-map' is
+    # e2e-cloud-aws run 40947860102 (aws-eks/postgresql) attempt 2, stage 7: "Route '/journey-map' is
     # already claimed by another Studio publication." Attempt 1's approved publication governs the
     # route and no admin call releases it, so the retry scopes route and published path with its table.
     cj = run_cloud.cloud_journey
@@ -2391,8 +2172,8 @@ def test_a_retry_publishes_to_its_own_route_because_an_approved_route_outlives_i
     monkeypatch.setattr(cj, "reset_prior_attempt", lambda *a, **k: [])
     authored = json.loads(cj.drivers()[1].DEFAULT_TARGET.read_text())["execution"]
     for number in (1, 2):
-        cj.attempt("aws-ecs/redis-off", number, "https://cell.invalid", "key", image)
-        target = json.loads((cj.cell_dir("aws-ecs/redis-off") / f"target-{number}.json").read_text())
+        cj.attempt("aws-ecs/postgresql", number, "https://cell.invalid", "key", image)
+        target = json.loads((cj.cell_dir("aws-ecs/postgresql") / f"target-{number}.json").read_text())
         execution = target["execution"]
         suffix = "" if number == 1 else f"-attempt{number}"
         assert execution["route"] == authored["route"] + suffix
@@ -2473,11 +2254,11 @@ def test_attempt_two_resets_attempt_ones_objects_and_names_the_strategy_in_its_r
 
     monkeypatch.setattr(driver, "run_live", live)
     try:
-        record = cj.attempt("aws-ecs/redis-off", 1, "https://cell.example", "cell-admin-key", None)
+        record = cj.attempt("aws-ecs/postgresql", 1, "https://cell.example", "cell-admin-key", None)
         notices = json.loads((E2E_DIR / record["receipt"]).read_text())["notices"]
         assert order == ["driver"] and not any(n.startswith(cj.RETRY_STRATEGY_NOTICE) for n in notices)
         order.clear()
-        record = cj.attempt("aws-ecs/redis-off", 2, "https://cell.example", "cell-admin-key", None)
+        record = cj.attempt("aws-ecs/postgresql", 2, "https://cell.example", "cell-admin-key", None)
         notices = json.loads((E2E_DIR / record["receipt"]).read_text())["notices"]
         assert order == ["reset", "reset", "reset", "driver"]   # the reset completes before the retry
         (strategy,) = [n for n in notices if n.startswith(cj.RETRY_STRATEGY_NOTICE)]
@@ -2485,7 +2266,7 @@ def test_attempt_two_resets_attempt_ones_objects_and_names_the_strategy_in_its_r
         assert "cell-admin-key" not in json.dumps(notices)
         # An endpoint the credential rule refuses never receives the admin key.
         order.clear()
-        record = cj.attempt("aws-ecs/redis-off", 2, "http://203.0.113.9", "cell-admin-key", None)
+        record = cj.attempt("aws-ecs/postgresql", 2, "http://203.0.113.9", "cell-admin-key", None)
         notices = json.loads((E2E_DIR / record["receipt"]).read_text())["notices"]
         assert "reset" not in order
         assert any(n.startswith(cj.RETRY_STRATEGY_NOTICE + "Not applied before attempt 2") for n in notices)
@@ -2538,14 +2319,14 @@ def test_attempt_retains_the_sidecar_the_driver_wrote_and_names_it(monkeypatch):
 
     monkeypatch.setattr(driver, "run_live", live)
     try:
-        record = cj.attempt("aws-serverless/redis-on", 1, "https://cell.example", "cell-admin-key", None)
+        record = cj.attempt("aws-serverless/postgresql", 1, "https://cell.example", "cell-admin-key", None)
         notices = json.loads((E2E_DIR / record["receipt"]).read_text())["notices"]
         assert "Setup discovery sidecar retained as setup-discovery-1.json" in notices
-        retained = cj.cell_dir("aws-serverless/redis-on") / "setup-discovery-1.json"
+        retained = cj.cell_dir("aws-serverless/postgresql") / "setup-discovery-1.json"
         assert json.loads(retained.read_text()) == {"status": "fail", "key": "[redacted]"}
     finally:
         shutil.rmtree(cj.EVIDENCE / "sidecar-run", ignore_errors=True)
-        shutil.rmtree(cj.cell_dir("aws-serverless/redis-on"), ignore_errors=True)
+        shutil.rmtree(cj.cell_dir("aws-serverless/postgresql"), ignore_errors=True)
 
 
 def test_server_identity_reads_the_anonymous_capability_manifest():
@@ -2662,7 +2443,7 @@ def _phase_env(monkeypatch, run_id="phase381"):
     monkeypatch.setenv("GITHUB_RUN_ID", run_id)
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    return run_cloud.cloud_journey.cell_dir("aws-ecs/redis-off")
+    return run_cloud.cloud_journey.cell_dir("aws-ecs/postgresql")
 
 
 @pytest.mark.parametrize("cleanup_raises", [False, True])
@@ -2689,22 +2470,22 @@ def test_teardown_job_fails_closed_when_provisioned_state_never_arrives(monkeypa
         monkeypatch.setattr(run_cloud, "forget_secret", lambda name: forgotten.append(name))
         monkeypatch.setattr(run_cloud.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
         try:
-            state = {"cell": "aws-ecs/redis-off", "redis": "redis-off", "runId": "phase381",
+            state = {"cell": "aws-ecs/postgresql", "topology": "postgresql", "runId": "phase381",
                      "runAttempt": "1", "candidateDigest": cj.candidate_digest(),
                      "startedAt": cj.now(), "requireReal": True, "provisionAttempted": True,
-                     "endpoint": None, "report": {"cell": "aws-ecs/redis-off", "status": "fail",
+                     "endpoint": None, "report": {"cell": "aws-ecs/postgresql", "status": "fail",
                                                   "why": "provision failed: apply died",
                                                   "journeyAttempts": []}}
             run_cloud._write_json(directory / run_cloud.HANDOFF_NAME, state)
-            argv = ["--phase", "teardown", "--target", "aws-ecs", "--redis", "off"]
+            argv = ["--phase", "teardown", "--target", "aws-ecs"]
             # Provisioning started, but the sealed state was lost: never a silent destroy of nothing.
             assert run_cloud.main(argv) == 1
             report = json.loads(run_cloud.REPORT_PATH.read_text())
             assert stub.torn_down == 0 and "never reached teardown" in report["why"]
             # The application key goes regardless; the state key stays while the cell may still exist.
-            expected_secrets = [run_cloud.app_key_secret_name("aws-ecs/redis-off")]
+            expected_secrets = [run_cloud.app_key_secret_name("aws-ecs/postgresql")]
             if tenant_fixture:
-                expected_secrets.append(run_cloud.tenant_secret_name("aws-ecs/redis-off"))
+                expected_secrets.append(run_cloud.tenant_secret_name("aws-ecs/postgresql"))
             assert forgotten == expected_secrets
             forgotten.clear()
             # Restored state: destroy, then delete the state key.
@@ -2714,7 +2495,7 @@ def test_teardown_job_fails_closed_when_provisioned_state_never_arrives(monkeypa
             if cleanup_raises:
                 assert "journey-cleanup-failed" in json.loads(run_cloud.REPORT_PATH.read_text())["cleanupFailures"]
             assert stub.torn_down == 1 and forgotten == expected_secrets + (
-                [] if retained_retirement else [run_cloud.state_secret_name("aws-ecs/redis-off")])
+                [] if retained_retirement else [run_cloud.state_secret_name("aws-ecs/postgresql")])
             if retained_retirement:
                 assert json.loads(run_cloud.REPORT_PATH.read_text())["retirement"] == stub.retirement_receipt
             # A handoff from another run attempt cannot be adopted.
@@ -2725,12 +2506,12 @@ def test_teardown_job_fails_closed_when_provisioned_state_never_arrives(monkeypa
             shutil.rmtree(cj.EVIDENCE / "phase381", ignore_errors=True)
 
 
-def _journey_upload(directory, receipts, *, run_id="offline-run", run_attempt="2", cell="aws-ecs/redis-off"):
+def _journey_upload(directory, receipts, *, run_id="offline-run", run_attempt="2", cell="aws-ecs/postgresql"):
     """A journey job's upload: receipt files plus the journey.json records that name them."""
     cj = run_cloud.cloud_journey
     cell_dir = cj.cell_dir(cell)
     # Each call stands for a fresh artifact from a separate journey job.
-    for pattern in ("receipt-*.json", "serving-refusal-*.json", "target-*.json"):
+    for pattern in ("receipt-*.json", "target-*.json"):
         for stale in directory.glob(pattern):
             stale.unlink()
     records = []
@@ -2742,9 +2523,6 @@ def _journey_upload(directory, receipts, *, run_id="offline-run", run_attempt="2
             "receipt": str((cell_dir / f"receipt-{number}.json").relative_to(E2E_DIR)),
             "receiptSha256": hashlib.sha256(data).hexdigest(),
             "failureAttribution": None if receipt["status"] == "pass" else "infrastructure"})
-        if cell.endswith("/redis-off") and receipt["status"] == "pass":
-            from test_deterministic_refusal_profile import attach_fixture_profile
-            (directory / f"receipt-{number}.json").write_bytes(attach_fixture_profile(directory, receipt, records[-1]))
     return {"cell": cell, "status": "pass", "journeyAttempts": records}
 
 
@@ -2754,7 +2532,7 @@ def test_teardown_reverifies_journey_receipts_and_adopts_no_claimed_verdict(monk
     monkeypatch.setenv("GITHUB_RUN_ID", "offline-run")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
     sha, image = _manifest_server()
-    state = {"cell": "aws-ecs/redis-off", "observedServer": {"revision": sha, "source": "commit-sha"},
+    state = {"cell": "aws-ecs/postgresql", "observedServer": {"revision": sha, "source": "commit-sha"},
              "runningImage": image, "servingFixtureSha256": hashlib.sha256(json.dumps({
                  "slice1": {"e2e_src_fs": {"service": "e2e", "layerId": 7}},
                  "layers": {"e2e_src_fs": 7}}).encode()).hexdigest()}
@@ -2770,7 +2548,7 @@ def test_teardown_reverifies_journey_receipts_and_adopts_no_claimed_verdict(monk
             journey = _journey_upload(upload, [failed, failed])
             verified = run_cloud.verify_journey(state, journey, upload)
             assert verified["status"] == "fail" and "did not pass" in verified["why"]
-            assert (cj.cell_dir("aws-ecs/redis-off") / "receipt-2.json").is_file()
+            assert (cj.cell_dir("aws-ecs/postgresql") / "receipt-2.json").is_file()
             # A genuine pass is adopted.
             assert run_cloud.verify_journey(state, _journey_upload(upload, [_ecs_receipt()]), upload)[
                 "status"] == "pass"
@@ -2799,7 +2577,7 @@ def test_teardown_reverifies_journey_receipts_and_adopts_no_claimed_verdict(monk
             _journey_upload(upload, [])
             for claimed in ({"status": "pass"}, {}):
                 empty = run_cloud.verify_journey({**state, "endpoint": "http://cell.invalid"},
-                                                 {"cell": "aws-ecs/redis-off", "journeyAttempts": [],
+                                                 {"cell": "aws-ecs/postgresql", "journeyAttempts": [],
                                                   "why": "forged", **claimed}, upload)
                 assert empty["status"] == "fail" and "no attempt" in empty["why"]
             # A journey that failed before any attempt keeps its own reason.
@@ -2812,11 +2590,11 @@ def test_teardown_reverifies_journey_receipts_and_adopts_no_claimed_verdict(monk
 
 
 # a journey BLOCKED by tracked limitations is blocked, not FAIL, outside require_real
-SERVERLESS_OFF = "aws-serverless/redis-off"
-ECS_OFF = "aws-ecs/redis-off"
+SERVERLESS_CELL = "aws-serverless/postgresql"
+ECS_OFF = "aws-ecs/postgresql"
 
 
-def _blocked_receipt(cell=SERVERLESS_OFF, notices=None):
+def _blocked_receipt(cell=SERVERLESS_CELL, notices=None):
     """The build-mode receipt attempt() writes when the cell kind is the tracked #377 gap: every
     stage blocked by the contract's named issues, the server identity observed on the cell."""
     cj = run_cloud.cloud_journey
@@ -2873,7 +2651,7 @@ def test_documented_blockers_name_a_blocked_roster_and_refuse_an_unnamed_or_fail
 
 def _serverless_state(require_real):
     sha, _ = _manifest_server()
-    return {"cell": SERVERLESS_OFF, "redis": "redis-off", "requireReal": require_real,
+    return {"cell": SERVERLESS_CELL, "topology": "postgresql", "requireReal": require_real,
             "observedServer": {"revision": sha, "source": "commit-sha"}, "runningImage": None,
             "endpoint": "https://cell.invalid"}
 
@@ -2887,7 +2665,7 @@ def test_teardown_reports_a_documented_journey_block_as_blocked_and_require_real
             upload = Path(upload)
             blocked = _blocked_receipt()
             # The journey job's own claim (pass, or a forged blocker list) is never adopted.
-            journey = {**_journey_upload(upload, [blocked], cell=SERVERLESS_OFF), "blockedBy": ["forged"]}
+            journey = {**_journey_upload(upload, [blocked], cell=SERVERLESS_CELL), "blockedBy": ["forged"]}
             verified = run_cloud.verify_journey(_serverless_state(False), journey, upload)
             assert verified["status"] == "blocked"
             assert cj.UNSUPPORTED_KIND_ISSUE in verified["blockedBy"] and "forged" not in verified["blockedBy"]
@@ -2898,10 +2676,10 @@ def test_teardown_reports_a_documented_journey_block_as_blocked_and_require_real
             # One attempt that is not a documented block keeps the journey a failure.
             raised = _blocked_receipt(notices=["Imported journey driver raised DiscoveryError"])
             mixed = run_cloud.verify_journey(_serverless_state(False),
-                                             _journey_upload(upload, [raised, blocked], cell=SERVERLESS_OFF), upload)
+                                             _journey_upload(upload, [raised, blocked], cell=SERVERLESS_CELL), upload)
             assert mixed["status"] == "fail" and "did not pass" in mixed["why"]
             # A journey job that reported its own failure keeps it.
-            failed_job = {**_journey_upload(upload, [blocked], cell=SERVERLESS_OFF), "status": "fail",
+            failed_job = {**_journey_upload(upload, [blocked], cell=SERVERLESS_CELL), "status": "fail",
                           "why": "journey evidence rejected: stale cell receipt"}
             kept = run_cloud.verify_journey(_serverless_state(False), failed_job, upload)
             assert kept["status"] == "fail" and kept["why"] == "journey evidence rejected: stale cell receipt"
@@ -2927,7 +2705,7 @@ def test_journey_job_stops_on_a_documented_block_and_reports_it(monkeypatch):
     try:
         for require_real, status in ((False, "blocked"), (True, "fail")):
             calls.clear()
-            state = {"cell": SERVERLESS_OFF, "redis": "redis-off", "endpoint": "https://cell.invalid",
+            state = {"cell": SERVERLESS_CELL, "topology": "postgresql", "endpoint": "https://cell.invalid",
                      "report": {}, "runId": "blocked-j1", "runAttempt": "1",
                      "candidateDigest": cj.candidate_digest(), "requireReal": require_real}
             journey = run_cloud.journey_phase(state, admin_key="k")
@@ -2945,9 +2723,9 @@ def _blocked_cell_teardown(monkeypatch, *, require_real, cost_report, journey_st
     monkeypatch.setattr(stub, "teardown", lambda **kwargs: destroyed.append(True), raising=False)
     monkeypatch.setattr(cj, "cleanup", lambda cell: None)
     passing = [{"name": n, "status": "pass", "why": "ok"} for n in ("health", "capability-manifest")]
-    state = {"cell": SERVERLESS_OFF, "redis": "redis-off", "requireReal": require_real,
+    state = {"cell": SERVERLESS_CELL, "topology": "postgresql", "requireReal": require_real,
              "provisionAttempted": True, "startedAt": started_at or cj.now(),
-             "report": {"cell": SERVERLESS_OFF, "endpoint": "https://cell.invalid", "checks": passing,
+             "report": {"cell": SERVERLESS_CELL, "endpoint": "https://cell.invalid", "checks": passing,
                         "canaryProbes": [], "readiness": {"ready": True}, "journeyAttempts": []}}
     journey = {"status": journey_status, "blockedBy": [cj.UNSUPPORTED_KIND_ISSUE],
                "why": f"journey blocked by tracked limitations {[cj.UNSUPPORTED_KIND_ISSUE]}",
@@ -3030,9 +2808,9 @@ def test_journey_job_refuses_a_foreign_handoff_and_an_unadmitted_endpoint(monkey
     monkeypatch.setattr(run_cloud, "_JOURNEY_READY_ATTEMPTS", 1)
     monkeypatch.setattr(run_cloud, "_READY_DELAY_SECONDS", 0)
     _patch_seam(monkeypatch, lambda *a, **k: (_ for _ in ()).throw(AssertionError("drivers ran")))
-    state = {"cell": "aws-ecs/redis-off", "redis": "redis-off", "runId": "phase381", "runAttempt": "1",
+    state = {"cell": "aws-ecs/postgresql", "topology": "postgresql", "runId": "phase381", "runAttempt": "1",
              "candidateDigest": cj.candidate_digest(), "endpoint": "http://cell.invalid", "ready": True,
-             "report": {"cell": "aws-ecs/redis-off"}}
+             "report": {"cell": "aws-ecs/postgresql"}}
     try:
         foreign = run_cloud.journey_phase({**state, "candidateDigest": "0" * 64}, admin_key="k")
         assert foreign["status"] == "fail" and foreign["journeyAttempts"] == []
@@ -3092,7 +2870,7 @@ def test_eks_admission_grants_this_runner_then_adds_the_journey_source_range(mon
                 {"spec": {"loadBalancerSourceRanges": ["192.0.2.10/32"]}}), "")
         return subprocess.CompletedProcess(command, 0, "", "")
     monkeypatch.setattr(target, "_run", run)
-    target.admit("http://lb.invalid", "198.51.100.7/32", redis_enabled=False)
+    target.admit("http://lb.invalid", "198.51.100.7/32")
     update = next(c for c in commands if "update-cluster-config" in c)
     assert json.loads(update[update.index("--resources-vpc-config") + 1])["publicAccessCidrs"] == [
         "192.0.2.10/32", "203.0.113.9/32"]
@@ -3259,7 +3037,6 @@ def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=F
         assert env['E2E_BASE'] == 'https://cell.example.invalid'
         assert env['E2E_API_KEY'] == 'test-app-key'
         assert env['E2E_REPORT_TOPOLOGY'] == topology
-        assert env.get('E2E_REDIS') == (None if topology == 'postgresql' else topology.removeprefix('redis-'))
         driver = Path(command[1]).parent.name
         invoked.append(driver)
         rows = next(expected for name, (d, expected) in cloud_driver.DRIVERS.items() if d == driver)
@@ -3283,11 +3060,10 @@ def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=F
     return results, report
 
 
-@pytest.mark.parametrize('topology', ['postgresql', 'redis-on', 'redis-off'])
-def test_cloud_driver_rows_and_strict_local_report_are_preserved(monkeypatch, topology):
+def test_cloud_driver_rows_and_strict_local_report_are_preserved(monkeypatch):
     with tempfile.TemporaryDirectory() as directory:
-        results, report = _driver_contract_fixture(monkeypatch, directory, topology=topology)
-        assert report['topology'] == topology
+        results, report = _driver_contract_fixture(monkeypatch, directory)
+        assert report['topology'] == "postgresql"
         assert all(result.status == 'pass' for result in results)
         assert report['status'] == 'pass' and report['require_real'] is True
         assert len(report['scenarios']) == 10
@@ -3419,9 +3195,8 @@ if __name__ == "__main__":
     sys.exit(1 if failures else 0)
 
 
-@pytest.mark.parametrize(("managed", "redis_enabled", "topology"), [
-    (True, False, "postgresql"), (False, False, "redis-off"), (False, True, "redis-on")])
-def test_run_passes_the_cell_topology_to_the_extended_runner(monkeypatch, managed, redis_enabled, topology):
+@pytest.mark.parametrize("managed", [True, False])
+def test_run_passes_the_cell_topology_to_the_extended_runner(monkeypatch, managed):
     seen = {}
     stub = _ServingStub()
     def extended(endpoint, **kwargs):
@@ -3438,74 +3213,19 @@ def test_run_passes_the_cell_topology_to_the_extended_runner(monkeypatch, manage
     monkeypatch.setattr(run_cloud.cloud_journey, "check_cost", lambda *a, **k: {"status": "pass"})
     monkeypatch.setattr(run_cloud.cloud_journey, "cleanup", lambda cell: None)
     monkeypatch.setattr(stub, "_root_declares", lambda name: managed and name == run_cloud.CUSTODY_VAR, raising=False)
-    run_cloud.run("aws-ecs", False, None, redis_enabled=redis_enabled)
-    assert seen["topology"] == topology
+    run_cloud.run("aws-ecs", False, None)
+    assert seen["topology"] == "postgresql"
 
 
-def _run_gp_driver_against(status, body):
-    """Run the real S5 driver in Redis-off mode against a one-shot HTTP stub."""
-    import http.server
-    import threading
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def _reply(self, code, payload):
-            data = payload.encode()
-            self.send_response(code)
-            self.send_header("Content-Type", "application/problem+json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def do_GET(self):
-            self._reply(200 if self.path == "/healthz/ready" else 404, "{}")
-
-        def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            assert self.path == "/ogc/processes/processes/geometry.area/execution"
-            self._reply(status, body)
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        with tempfile.TemporaryDirectory() as out:
-            env = {**os.environ, "E2E_BASE": f"http://127.0.0.1:{server.server_address[1]}",
-                   "E2E_API_KEY": "k", "E2E_OUT": out, "E2E_REDIS": "off"}
-            subprocess.run(["bash", str(E2E_DIR / "drivers/gp/run.sh")], env=env, check=True,
-                           capture_output=True, timeout=60)
-            rows = [json.loads(line) for line in Path(out, "scenarios.jsonl").read_text().splitlines()]
-    finally:
-        server.shutdown()
-    assert [row["scenario"] for row in rows] == ["S5-geoprocessing"]
-    return rows[0]
-
-
-def test_gp_driver_redis_off_passes_on_the_typed_capability_unavailable_refusal():
-    row = _run_gp_driver_against(503, json.dumps({
-        "type": "https://honua.io/problems/capability-unavailable", "status": 503,
-        "code": "dependency-unavailable", "capability": "jobs.runner", "missingDependency": "redis"}))
-    assert row["status"] == "pass" and row["evidence"]["missingDependency"] == "redis"
-
-
-def test_gp_driver_redis_off_fails_when_the_job_is_accepted_or_refusal_is_untyped():
-    assert _run_gp_driver_against(201, json.dumps({"jobID": "j1", "status": "accepted"}))["status"] == "fail"
-    assert _run_gp_driver_against(503, json.dumps({"title": "Service Unavailable"}))["status"] == "fail"
-
-
-# S9-demos-geoprocessing on a Redis-off cell (run 38047168879, aws-ecs/redis-off)
-# The demo page must show the same typed capability-unavailable refusal S5 asserts, not wait 120 s for a
-# job that can never run. The verdict logic is unit-tested in node; the topology plumbing in run.sh is
+# S9-demos-geoprocessing: the verdict logic is unit-tested in node; the topology plumbing in run.sh is
 # exercised for real against a stub candidate serving a fake capability manifest.
-def test_demos_geoprocessing_topology_verdicts_hold_for_both_topologies():
+def test_demos_geoprocessing_topology_verdicts():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
     completed = subprocess.run([node, "--test", str(E2E_DIR / "drivers/demos/gp-topology.test.mjs")],
                                capture_output=True, text=True, timeout=120)
     assert completed.returncode == 0, completed.stdout + completed.stderr
-
 
 
 def test_demo_gp_execution_diagnostics():
@@ -3528,17 +3248,16 @@ def test_demos_call_log_attributes_gateway_answers_and_cors_blocked_calls():
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
-def _demos_topology_plumbing(declared, topology, report_topology=""):
+def _demos_topology_plumbing(topology):
     """Run run.sh's own topology block against a stub candidate; return what drive.mjs would receive."""
     script = (E2E_DIR / "drivers/demos/run.sh").read_text(encoding="utf-8")
-    block = script.split("# ── topology (Redis-on vs Redis-off)", 1)[1].split("\n", 1)[1].split("# ── drive", 1)[0]
+    block = script.split("# ── topology ", 1)[1].split("\n", 1)[1].split("# ── drive", 1)[0]
     server = _serve(lambda method, path, body, authed: _common_routes(method, path, topology, "operations.proposals")
                     or (404, {}))
     try:
         with tempfile.TemporaryDirectory() as out:
             env = {**os.environ, "E2E_BASE": f"http://127.0.0.1:{server.server_address[1]}",
-                   "E2E_API_KEY": "k", "E2E_OUT": out, "E2E_REDIS": declared,
-                   "E2E_REPORT_TOPOLOGY": report_topology}
+                   "E2E_API_KEY": "k", "E2E_OUT": out, "E2E_REPORT_TOPOLOGY": "postgresql"}
             program = (f'source "{(E2E_DIR / "harness/lib/common.sh").as_posix()}"\n{block}\n'
                        'printf "%s\n%s\n" "$E2E_TOPOLOGY_JSON" "$E2E_JOBS_RUNNER_JSON"')
             completed = subprocess.run(["bash", "-c", program], env=env, capture_output=True, text=True,
@@ -3549,54 +3268,33 @@ def _demos_topology_plumbing(declared, topology, report_topology=""):
     return json.loads(topo), json.loads(jobs)
 
 
-@pytest.mark.parametrize(("signal", "observed"), [("redis-on", "available"), ("redis-off", "unavailable")])
-def test_demos_driver_records_durable_availability_for_postgres(signal, observed):
-    topo, _ = _demos_topology_plumbing("", signal, "postgresql")
+@pytest.mark.parametrize("observed", ["available", "unavailable"])
+def test_demos_driver_records_durable_availability_for_postgres(observed):
+    topo, jobs = _demos_topology_plumbing(observed)
     assert topo["declared"] == "postgresql" and topo["topology"] == observed
     assert bool(topo["mismatch"]) == (observed == "unavailable")
-
-
-def test_demos_driver_resolves_redis_off_from_the_capability_manifest():
-    topo, jobs = _demos_topology_plumbing("off", "redis-off")
-    assert topo["topology"] == "redis-off" and topo["declared"] == "off" and topo["mismatch"] is None
-    assert jobs == {"id": "jobs.runner", "supported": True, "available": False,
-                    "reasonCode": "dependency-unavailable"}
-
-
-def test_demos_driver_keeps_redis_on_live_and_flags_a_contradicted_topology():
-    topo, jobs = _demos_topology_plumbing("on", "redis-on")
-    assert topo["topology"] == "redis-on" and topo["mismatch"] is None and jobs["available"] is True
-    topo, _ = _demos_topology_plumbing("off", "redis-on")
-    assert topo["mismatch"] and "declares Redis off" in topo["mismatch"]
+    assert jobs["available"] is (observed == "available")
 
 
 def test_demos_driver_hands_the_topology_to_the_page_driver_before_driving():
     script = (E2E_DIR / "drivers/demos/run.sh").read_text(encoding="utf-8")
     assert script.index("resolve_topology") < script.index('node "$HERE/drive.mjs"')
     drive = (E2E_DIR / "drivers/demos/drive.mjs").read_text(encoding="utf-8")
-    assert 'parseEnvJson("E2E_TOPOLOGY_JSON")' in drive and "judgeRedisOffGeoprocessing" in drive
-    # The page's own execution response is observed, never routed, faked or rewritten.
-    assert "page.route(" not in drive.split("async function checkGeoprocessingRedisOff", 1)[1].split("/* ──", 1)[0]
+    assert 'parseEnvJson("E2E_TOPOLOGY_JSON")' in drive and "geoprocessingExpectation" in drive
 
 
 # topology-aware S2 (MCP catalog) and S3 (Studio) drivers
-# The real drivers run against an in-process stub of the candidate. The stub serves a Redis-on
-# server (the canonical 129-tool catalog) or a Redis-off one (minus the 23 durable-control-plane
-# tools, or with them once honua-server S1 has landed), and reports its topology through the
-# capability manifest / proposals endpoint the way the server does.
+# The real drivers run against an in-process stub of the candidate. The stub serves the canonical
+# catalog, or one without the durable-control-plane tools, and reports whether its durable control
+# plane is available through the capability manifest / proposals endpoint the way the server does.
 _EXPECTED_TOOLS = json.loads((E2E_DIR / "drivers/mcp/expected-tools.json").read_text())
 _FULL_ROSTER = sorted(_EXPECTED_TOOLS["fullCatalog"]["tools"])
 _DURABLE_ONLY = sorted(_EXPECTED_TOOLS["fullCatalog"]["requiresDurableControlPlane"]["tools"])
-_REDIS_OFF_DETAIL = ("The operation proposal and approval control plane requires a Redis-backed durable "
-                     "store. This server was started without a Redis connection, so proposals cannot be "
-                     "listed, inspected, approved, or rejected.")
-
-
 _FOLDER_TOOLS = {"honua_create_folder", "honua_delete_folder", "honua_list_folders", "honua_move_service",
                  "honua_update_folder"}
 
 
-def test_durable_control_plane_roster_is_the_41_redis_gated_admin_tools():
+def test_durable_control_plane_roster_is_the_gated_admin_tools():
     # 4709145 re-pin: 132 tools (+honua_admin_import_upload_object, honua_diagnose_job, honua_job_evidence),
     # 24 durable-control-plane names (+honua_admin_import_upload_object).
     # RC re-pin #4 (53bb94a, unchanged at a4bde4b): 134 tools (+honua_get_job_results, honua_ingest_job_artifact);
@@ -3620,7 +3318,7 @@ def test_durable_control_plane_roster_is_the_41_redis_gated_admin_tools():
 
 def _manifest(topology, signal, environment="Production"):
     caps = [{"id": "ogc.features", "available": True, "supported": True}]
-    off = topology == "redis-off"
+    off = topology == "unavailable"
     if signal == "operations.proposals":
         caps.append({"id": "operations.proposals", "supported": True, "available": not off,
                      "reasonCode": "disabled-by-configuration" if off else None})
@@ -3671,9 +3369,9 @@ def _common_routes(method, path, topology, signal, environment="Production"):
     if method == "GET" and path == "/api/v1/admin/proposals":
         if signal != "admin-proposals":
             return 404, {}
-        if topology == "redis-off":
+        if topology == "unavailable":
             return 503, {"type": "https://honua.io/problems/capability-unavailable", "status": 503,
-                         "code": "dependency-unavailable", "missingDependency": "redis"}
+                         "code": "dependency-unavailable"}
         return 200, {"data": []}
     return None
 
@@ -3726,15 +3424,12 @@ def _mcp_handler(catalog, topology, signal, anonymous_leak=False):
     return handle
 
 
-def _run_driver(driver, handler, redis):
+def _run_driver(driver, handler):
     server = _serve(handler)
     try:
         with tempfile.TemporaryDirectory() as out:
             env = {**os.environ, "E2E_BASE": f"http://127.0.0.1:{server.server_address[1]}",
                    "E2E_API_KEY": "k", "E2E_OUT": out}
-            env.pop("E2E_REDIS", None)
-            if redis is not None:
-                env["E2E_REDIS"] = redis
             subprocess.run(["bash", str(E2E_DIR / f"drivers/{driver}/run.sh")], env=env, check=True,
                            capture_output=True, timeout=300)
             return [json.loads(line) for line in Path(out, "scenarios.jsonl").read_text().splitlines()]
@@ -3742,68 +3437,32 @@ def _run_driver(driver, handler, redis):
         server.shutdown()
 
 
-def _s2(catalog, topology, redis, signal="jobs.runner", anonymous_leak=False):
-    rows = _run_driver("mcp", _mcp_handler(sorted(catalog), topology, signal, anonymous_leak), redis)
+def _s2(catalog, topology, signal="jobs.runner", anonymous_leak=False):
+    rows = _run_driver("mcp", _mcp_handler(sorted(catalog), topology, signal, anonymous_leak))
     assert [r["scenario"] for r in rows] == ["S1-mcp-handshake", "S2-mcp-tool-catalog"]
     return rows[1]
 
 
-def test_s2_redis_on_full_161_catalog_passes():
-    row = _s2(_FULL_ROSTER, "redis-on", None)
+def test_s2_full_catalog_passes():
+    row = _s2(_FULL_ROSTER, "available")
     assert row["status"] == "pass", row["why"]
-    assert row["evidence"]["topology"]["topology"] == "redis-on"
+    assert row["evidence"]["topology"]["topology"] == "available"
     assert row["evidence"]["topology"]["durableControlPlaneTools"]["state"] == "required"
 
 
 def test_s2_unauthenticated_client_served_the_default_tools_fails():
-    row = _s2(_FULL_ROSTER, "redis-on", None, anonymous_leak=True)
+    row = _s2(_FULL_ROSTER, "available", anonymous_leak=True)
     assert row["status"] == "fail"
     assert "unauthenticated tools/list advertised tools without a credential" in row["why"]
 
 
-def test_s2_redis_off_120_catalog_passes_with_topology_recorded():
+def test_s2_cell_cannot_pass_without_the_durable_control_plane_tools():
     catalog = [n for n in _FULL_ROSTER if n not in _DURABLE_ONLY]
-    assert len(catalog) == 125
-    for signal in ("jobs.runner", "operations.proposals", "admin-proposals"):
-        row = _s2(catalog, "redis-off", "off", signal)
-        assert row["status"] == "pass", (signal, row["why"])
-        topo = row["evidence"]["topology"]
-        assert topo["topology"] == "redis-off" and topo["declared"] == "off" and topo["mismatch"] is None
-        assert topo["reasonCode"] and topo["signal"].startswith(("manifest:", "admin-proposals:"))
-        assert topo["durableControlPlaneTools"] == {"state": "absent", "count": 43}
-        assert "redis-off" in row["why"]
-
-
-def test_s2_redis_off_after_server_s1_still_passes_with_the_23_advertised():
-    row = _s2(_FULL_ROSTER, "redis-off", "off", "operations.proposals")
-    assert row["status"] == "pass", row["why"]
-    assert row["evidence"]["topology"]["durableControlPlaneTools"]["state"] == "advertised"
-
-
-def test_s2_redis_off_missing_a_non_listed_name_fails():
-    dropped = "honua_validate_package"
-    assert dropped not in _DURABLE_ONLY
-    catalog = [n for n in _FULL_ROSTER if n not in _DURABLE_ONLY and n != dropped]
-    row = _s2(catalog, "redis-off", "off")
-    assert row["status"] == "fail" and dropped in row["why"]
-
-
-def test_s2_redis_off_extra_name_or_partial_durable_block_fails():
-    catalog = [n for n in _FULL_ROSTER if n not in _DURABLE_ONLY] + ["honua_unrecorded_tool"]
-    row = _s2(catalog, "redis-off", "off")
-    assert row["status"] == "fail" and "honua_unrecorded_tool" in row["why"]
-    partial = [n for n in _FULL_ROSTER if n not in _DURABLE_ONLY[:3]]
-    row = _s2(partial, "redis-off", "off")
-    assert row["status"] == "fail" and "partially advertised" in row["why"]
-
-
-def test_s2_redis_on_cell_cannot_pass_on_a_106_catalog():
-    catalog = [n for n in _FULL_ROSTER if n not in _DURABLE_ONLY]
-    # A Redis-on cell whose server lost its control plane: the topology contradicts the cell.
-    row = _s2(catalog, "redis-off", "on")
-    assert row["status"] == "fail" and "declares Redis on" in row["why"]
-    # A cell declaring Redis off gets no relaxation the server does not confirm.
-    row = _s2(catalog, "redis-on", "off")
+    # A server that lost its durable control plane contradicts the PostgreSQL cell.
+    row = _s2(catalog, "unavailable")
+    assert row["status"] == "fail" and "unavailable durable control plane" in row["why"]
+    # A server that reports it available still owes the full catalog.
+    row = _s2(catalog, "available")
     assert row["status"] == "fail" and "full catalog missing tools" in json.dumps(row["evidence"]["failures"])
 
 
@@ -3830,9 +3489,7 @@ def _studio_handler(topology, signal, draft_reply, environment="Production", pub
         posts.append((path, body))
         if path == "/api/v1/studio/package-drafts":
             return draft_reply
-        # The Development/Test lifecycle a volatile operation store serves (observed on the pinned
-        # image, slice1-redis-off run 37892724773): composition direct-executes, the governed
-        # publish-request is the step the missing proposal gateway answers.
+        # The Development/Test lifecycle: composition direct-executes, then the governed publish-request.
         if path.endswith("/validate"):
             return 200, {"success": True, "data": {"status": "valid", "diagnostics": []}}
         if path.endswith("/preview-plan"):
@@ -3845,97 +3502,17 @@ def _studio_handler(topology, signal, draft_reply, environment="Production", pub
     return handle, posts
 
 
-def _s3(topology, redis, draft_reply, signal="jobs.runner", environment="Production", publish_reply=None):
+def _s3(topology, draft_reply, signal="jobs.runner", environment="Production", publish_reply=None):
     handler, posts = _studio_handler(topology, signal, draft_reply, environment, publish_reply)
-    rows = _run_driver("studio", handler, redis)
+    rows = _run_driver("studio", handler)
     assert [r["scenario"] for r in rows] == ["S3-studio-authoring"]
     return rows[0], posts
 
 
-_DRAFT_CREATED = (201, {"success": True, "data": {"draftId": "draft-1", "itemId": "item-1"}})
-# What the pinned image answers today for the governed publish on a Redis-off Development host
-# (AdminOperationApprovalBridge with no IOperationGateway) -- an untyped 500.
-_UNTYPED_PUBLISH_500 = (500, {"type": "https://honua.io/problems/studio", "title": "Internal Server Error",
-                              "status": 500,
-                              "detail": "Approval is required, but the durable proposal gateway is unavailable."})
-
-
-def test_s3_studio_redis_off_passes_on_the_typed_409_for_query_analysis_and_map():
-    row, posts = _s3("redis-off", "off", (409, {"status": 409, "title": "Conflict", "detail": _REDIS_OFF_DETAIL}))
-    assert row["status"] == "pass", row["why"]
-    assert row["evidence"]["topology"]["topology"] == "redis-off"
-    assert sorted(row["evidence"]["families"]) == ["analysis", "map", "query"]
-    drafts = [body for path, body in posts if path == "/api/v1/studio/package-drafts"]
-    assert [d["envelope"]["family"] for d in drafts] == ["query", "analysis", "map"] and len(posts) == 3
-    map_body = drafts[2]["envelope"]["body"]
-    assert drafts[2]["envelope"]["format"] == "honua_map.v1" == map_body["format"]
-    assert map_body["mapId"] == drafts[2]["packageKey"]
-    assert "{layerId}" not in json.dumps(map_body)
-
-
-def test_s3_studio_redis_off_fails_when_a_draft_is_composed_or_refused_untyped():
-    row, _ = _s3("redis-off", "off", (201, {"data": {"draftId": "d1"}}))
-    assert row["status"] == "fail"
-    row, _ = _s3("redis-off", "off", (409, {"status": 409, "detail": "Draft key already exists."}))
-    assert row["status"] == "fail"
-
-
 def test_s3_studio_topology_mismatch_fails_before_any_lifecycle():
-    row, posts = _s3("redis-off", "on", (409, {"detail": _REDIS_OFF_DETAIL}))
-    assert row["status"] == "fail" and "declares Redis on" in row["why"] and posts == []
+    row, posts = _s3("unavailable", (409, {"detail": "the durable operation store is unavailable"}))
+    assert row["status"] == "fail" and "unavailable durable control plane" in row["why"] and posts == []
 
-
-def test_s3_studio_redis_off_production_records_the_unavailable_operation_store():
-    row, _ = _s3("redis-off", "off", (409, {"status": 409, "detail": _REDIS_OFF_DETAIL}))
-    assert row["status"] == "pass", row["why"]
-    topo = row["evidence"]["topology"]
-    assert topo["deploymentEnvironment"] == "Production" and topo["operationStore"] == "unavailable"
-    assert "query+analysis+map refused with the typed durable-store refusal at create-draft" in row["why"]
-    assert "content-version boundary" not in row["why"]
-
-
-def test_s3_studio_redis_off_development_composes_then_passes_on_a_typed_publish_refusal():
-    for publish in ((409, {"status": 409, "title": "Conflict", "detail": _REDIS_OFF_DETAIL}),
-                    (503, {"type": "https://honua.io/problems/capability-unavailable", "status": 503,
-                           "code": "dependency-unavailable", "missingDependency": "redis"})):
-        row, posts = _s3("redis-off", "off", _DRAFT_CREATED, environment="Development", publish_reply=publish)
-        assert row["status"] == "pass", row["why"]
-        assert row["evidence"]["topology"]["operationStore"] == "volatile"
-        fam = row["evidence"]["families"]
-        assert "publish-request refused" in fam["query"]["detail"] and "publish-request refused" in fam["map"]["detail"]
-        # analysis stops at its declared content-version boundary; it is never sent a publish.
-        assert "publish=not-advertised-by-family" in fam["analysis"]["detail"]
-        published = [path for path, _ in posts if path.endswith("/publish-requests")]
-        assert len(published) == 2
-        # The summary claims the refusal only for the families that sent a publish-request, and
-        # reports analysis at its own boundary.
-        assert "query+map refused with the typed durable-store refusal at the governed publish-request" in row["why"]
-        assert "analysis passed at its declared content-version boundary" in row["why"]
-        assert "analysis refused" not in row["why"] and "query+analysis+map" not in row["why"]
-        # No approver identity is minted: there is no proposal plane to approve against.
-        assert not any(path == "/api/v1/admin/api-keys" for path, _ in posts)
-
-
-def test_s3_studio_redis_off_development_untyped_publish_500_fails_and_names_the_server_gap():
-    row, _ = _s3("redis-off", "off", _DRAFT_CREATED, environment="Development", publish_reply=_UNTYPED_PUBLISH_500)
-    assert row["status"] == "fail"
-    detail = row["evidence"]["families"]["query"]["detail"]
-    assert "HTTP 500" in detail and "honua-server#5733" in detail
-    assert "governed publish-request" in row["why"]
-
-
-def test_s3_studio_redis_off_development_still_fails_when_composition_breaks_or_publish_is_accepted():
-    row, _ = _s3("redis-off", "off", (500, {"detail": "boom"}), environment="Development",
-                 publish_reply=(409, {"detail": _REDIS_OFF_DETAIL}))
-    assert row["status"] == "fail"
-    row, _ = _s3("redis-off", "off", _DRAFT_CREATED, environment="Development",
-                 publish_reply=(201, {"success": True, "data": {"status": "accepted"}}))
-    assert row["status"] == "fail"
-
-
-def test_s3_studio_redis_off_without_a_reported_environment_cannot_pass():
-    row, posts = _s3("redis-off", "off", (409, {"detail": _REDIS_OFF_DETAIL}), environment=None)
-    assert row["status"] == "fail" and "deploymentEnvironment" in row["why"] and posts == []
 
 # rc.3 fix units C2 / C4 / C6: Lambda+Batch cell, pre-serving migration, Bedrock opt-in
 def _iac_root_with(monkeypatch, base, example, *variables):
@@ -3970,11 +3547,11 @@ def test_serverless_spec_provisions_the_lambda_batch_ga_cell(monkeypatch):
     with tempfile.TemporaryDirectory() as base:
         # An older iac pin that does not declare the Batch inputs gets none of them.
         _iac_root_with(monkeypatch, base, "aws-serverless")
-        values = _tf_vars(serverless(run_id="r1")._vars(False))
+        values = _tf_vars(serverless(run_id="r1")._vars())
         assert not {"enable_gp_batch", "use_batch_service_linked_role", "gp_batch_image"} & set(values)
         _iac_root_with(monkeypatch, base, "aws-serverless", "enable_gp_batch",
                        "use_batch_service_linked_role", "gp_batch_image")
-        values = _tf_vars(serverless(run_id="r1")._vars(False))
+        values = _tf_vars(serverless(run_id="r1")._vars())
         assert values["enable_gp_batch"] == "true"
         assert values["use_batch_service_linked_role"] == "true"
         assert values["gp_batch_image"] == batch_image
@@ -3988,23 +3565,22 @@ def test_serverless_runs_the_event_driven_control_plane_when_the_root_declares_i
     from targets.terraform_target import SERVERLESS_SPEC
     assert "enable_control_plane_events=true" in SERVERLESS_SPEC.declared_ephemeral_vars
     _serverless_env(monkeypatch)
-    for redis in (True, False):
-        with tempfile.TemporaryDirectory() as base:
-            # An older iac pin whose root predates the variable gets nothing.
-            _iac_root_with(monkeypatch, base, "aws-serverless", "enable_gp_batch")
-            values = _tf_vars(serverless(run_id="r1")._vars(redis))
-            assert "enable_control_plane_events" not in values and values["enable_gp_batch"] == "true"
-            _iac_root_with(monkeypatch, base, "aws-serverless", "enable_control_plane_events",
-                           "control_plane_events_image", "control_plane_scheduled_tick_schedules")
-            values = _tf_vars(serverless(run_id="r1")._vars(redis))
-            assert values["enable_control_plane_events"] == "true"
-            assert "control_plane_events_image" not in values
-            assert "control_plane_scheduled_tick_schedules" not in values
+    with tempfile.TemporaryDirectory() as base:
+        # An older iac pin whose root predates the variable gets nothing.
+        _iac_root_with(monkeypatch, base, "aws-serverless", "enable_gp_batch")
+        values = _tf_vars(serverless(run_id="r1")._vars())
+        assert "enable_control_plane_events" not in values and values["enable_gp_batch"] == "true"
+        _iac_root_with(monkeypatch, base, "aws-serverless", "enable_control_plane_events",
+                       "control_plane_events_image", "control_plane_scheduled_tick_schedules")
+        values = _tf_vars(serverless(run_id="r1")._vars())
+        assert values["enable_control_plane_events"] == "true"
+        assert "control_plane_events_image" not in values
+        assert "control_plane_scheduled_tick_schedules" not in values
     # The ECS cell keeps its long-running in-process loop.
     with tempfile.TemporaryDirectory() as base:
         _ecs_env(monkeypatch)
         _iac_root_with(monkeypatch, base, "aws", "enable_control_plane_events")
-        assert "enable_control_plane_events" not in _tf_vars(ecs(run_id="r1")._vars(False))
+        assert "enable_control_plane_events" not in _tf_vars(ecs(run_id="r1")._vars())
 
 
 # Production typed-operation policy on the ECS and Lambda cells (run 38066103745)
@@ -4040,55 +3616,49 @@ def test_hcl_object_list_refuses_anything_but_plain_string_literals():
 
 
 def test_cells_enable_studio_end_user_authorization_only_when_the_root_declares_it(monkeypatch):
-    # Run 38091905679 (aws-ecs/redis-on): stage 6 got 403 on GET /api/v1/studio/package-families for
+    # Run 38091905679 (aws-ecs/postgresql): stage 6 got 403 on GET /api/v1/studio/package-families for
     # the proposer (role layer-write-key) because the cell left Studio:EndUserAuthorization disabled.
     from targets.terraform_target import ECS_SPEC, SERVERLESS_SPEC, STUDIO_END_USER_AUTHORIZATION_VAR
     assert STUDIO_END_USER_AUTHORIZATION_VAR == "studio_end_user_authorization=true"
     assert STUDIO_END_USER_AUTHORIZATION_VAR in SERVERLESS_SPEC.declared_ephemeral_vars
     assert STUDIO_END_USER_AUTHORIZATION_VAR in ECS_SPEC.declared_ephemeral_vars
-    monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN",
-                       "arn:aws:secretsmanager:us-east-1:111111111111:secret:keyring")
     cells = ((serverless, "aws-serverless", _serverless_env, "enable_gp_batch"),
              (ecs, "aws", _ecs_env, "enable_postgis"))
     for factory, example, env, sibling in cells:
         env(monkeypatch)
-        for redis in (True, False):
-            for destroy in (False, True):
-                with tempfile.TemporaryDirectory() as base:
-                    # An older iac pin whose root predates the input passes nothing.
-                    _iac_root_with(monkeypatch, base, example, sibling)
-                    values = _tf_vars(factory(run_id="r1")._vars(redis, destroy=destroy))
-                    assert "studio_end_user_authorization" not in values and sibling in values
-                    _iac_root_with(monkeypatch, base, example, sibling, "studio_end_user_authorization")
-                    values = _tf_vars(factory(run_id="r1")._vars(redis, destroy=destroy))
-                    assert values["studio_end_user_authorization"] == "true"
+        for destroy in (False, True):
+            with tempfile.TemporaryDirectory() as base:
+                # An older iac pin whose root predates the input passes nothing.
+                _iac_root_with(monkeypatch, base, example, sibling)
+                values = _tf_vars(factory(run_id="r1")._vars(destroy=destroy))
+                assert "studio_end_user_authorization" not in values and sibling in values
+                _iac_root_with(monkeypatch, base, example, sibling, "studio_end_user_authorization")
+                values = _tf_vars(factory(run_id="r1")._vars(destroy=destroy))
+                assert values["studio_end_user_authorization"] == "true"
 
 
-def test_cell_operation_policy_passes_on_both_specs_and_redis_modes_only_when_declared(monkeypatch):
+def test_cell_operation_policy_passes_on_both_specs_only_when_declared(monkeypatch):
     from targets.terraform_target import ECS_SPEC, OPERATIONS_POLICY_RULES_VAR, SERVERLESS_SPEC
     assert OPERATIONS_POLICY_RULES_VAR in SERVERLESS_SPEC.declared_ephemeral_vars
     assert OPERATIONS_POLICY_RULES_VAR in ECS_SPEC.declared_ephemeral_vars
-    monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN",
-                       "arn:aws:secretsmanager:us-east-1:111111111111:secret:keyring")
     cells = ((serverless, "aws-serverless", _serverless_env, "enable_gp_batch"),
              (ecs, "aws", _ecs_env, "enable_postgis"))
     for factory, example, env, sibling in cells:
         env(monkeypatch)
-        for redis in (True, False):
-            for destroy in (False, True):
-                with tempfile.TemporaryDirectory() as base:
-                    # An older iac pin whose root predates the variable passes nothing, so the
-                    # receipt keeps recording the server's Deny instead of a terraform error.
-                    _iac_root_with(monkeypatch, base, example, sibling)
-                    argv = factory(run_id="r1")._vars(redis, destroy=destroy)
-                    assert not any(a.startswith("-var=operations_policy_rules") for a in argv)
-                    assert sibling in _tf_vars(argv)
-                    _iac_root_with(monkeypatch, base, example, sibling, "operations_policy_rules")
-                    argv = factory(run_id="r1")._vars(redis, destroy=destroy)
-                    # One argv element carrying the whole literal, `=` and quotes intact (no shell).
-                    matching = [a for a in argv if a.startswith("-var=operations_policy_rules=")]
-                    assert matching == ["-var=operations_policy_rules=" + _EXPECTED_POLICY_LITERAL]
-                    assert _tf_vars(argv)["operations_policy_rules"] == _EXPECTED_POLICY_LITERAL
+        for destroy in (False, True):
+            with tempfile.TemporaryDirectory() as base:
+                # An older iac pin whose root predates the variable passes nothing, so the
+                # receipt keeps recording the server's Deny instead of a terraform error.
+                _iac_root_with(monkeypatch, base, example, sibling)
+                argv = factory(run_id="r1")._vars(destroy=destroy)
+                assert not any(a.startswith("-var=operations_policy_rules") for a in argv)
+                assert sibling in _tf_vars(argv)
+                _iac_root_with(monkeypatch, base, example, sibling, "operations_policy_rules")
+                argv = factory(run_id="r1")._vars(destroy=destroy)
+                # One argv element carrying the whole literal, `=` and quotes intact (no shell).
+                matching = [a for a in argv if a.startswith("-var=operations_policy_rules=")]
+                assert matching == ["-var=operations_policy_rules=" + _EXPECTED_POLICY_LITERAL]
+                assert _tf_vars(argv)["operations_policy_rules"] == _EXPECTED_POLICY_LITERAL
 
 
 def test_root_declares_matches_the_variable_name_of_a_value_with_equals_and_quotes(monkeypatch):
@@ -4101,7 +3671,7 @@ def test_root_declares_matches_the_variable_name_of_a_value_with_equals_and_quot
         _iac_root_with(monkeypatch, base, "aws-serverless", "operations_policy")
         target = serverless(run_id="r1")
         assert not target._root_declares("operations_policy_rules")
-        assert "operations_policy_rules" not in _tf_vars(target._vars(False))
+        assert "operations_policy_rules" not in _tf_vars(target._vars())
 
 
 @pytest.mark.skipif(shutil.which("terraform") is None, reason="terraform CLI not installed")
@@ -4157,107 +3727,20 @@ def _ecs_env(monkeypatch):
     monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
 
 
-def test_ecs_spec_maps_the_operation_key_ring_secret_for_redis_on_cells(monkeypatch):
-    from targets.terraform_target import ECS_SPEC
-    assert ("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", "operation_key_ring_certificate_secret_arn") in ECS_SPEC.redis_env_vars
-    assert ("HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN",
-            "operation_key_ring_certificate_secret_kms_key_arn") in ECS_SPEC.redis_env_vars
-    assert ECS_SPEC.redis_required_vars == ("operation_key_ring_certificate_secret_arn",)
-    _ecs_env(monkeypatch)
-    names = ("operation_key_ring_certificate_secret_arn", "operation_key_ring_certificate_secret_kms_key_arn")
-    with tempfile.TemporaryDirectory() as base:
-        # An older iac pin (v0.2.0) declares neither: nothing is passed and nothing refuses.
-        _iac_root_with(monkeypatch, base, "aws")
-        assert not set(names) & set(_tf_vars(ecs(run_id="r1")._vars(True)))
-        _iac_root_with(monkeypatch, base, "aws", *names)
-        # Redis-off never takes the key ring, even when the variables are set.
-        monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", KEY_RING_ARN)
-        monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN", KEY_RING_KMS)
-        assert not set(names) & set(_tf_vars(ecs(run_id="r1")._vars(False)))
-        values = _tf_vars(ecs(run_id="r1")._vars(True))
-        assert values["operation_key_ring_certificate_secret_arn"] == KEY_RING_ARN
-        assert values["operation_key_ring_certificate_secret_kms_key_arn"] == KEY_RING_KMS
-        # The KMS key is optional (AWS-managed aws/secretsmanager key).
-        monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN", "")
-        values = _tf_vars(ecs(run_id="r1")._vars(True))
-        assert values["operation_key_ring_certificate_secret_arn"] == KEY_RING_ARN
-        assert "operation_key_ring_certificate_secret_kms_key_arn" not in values
-
-
-def test_redis_on_ecs_refuses_without_the_key_ring_secret_but_destroy_still_plans(monkeypatch):
-    _ecs_env(monkeypatch)
-    with tempfile.TemporaryDirectory() as base:
-        _iac_root_with(monkeypatch, base, "aws", "operation_key_ring_certificate_secret_arn")
-        monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", "")
-        with pytest.raises(ProvisionError, match="HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN"):
-            ecs(run_id="r1")._vars(True)
-        assert "operation_key_ring_certificate_secret_arn" not in _tf_vars(ecs(run_id="r1")._vars(True, destroy=True))
-        assert "operation_key_ring_certificate_secret_arn" not in _tf_vars(ecs(run_id="r1")._vars(False))
-
-
-def test_serverless_spec_maps_the_operation_key_ring_secret_for_redis_on_cells(monkeypatch):
-    from targets.terraform_target import ECS_SPEC, SERVERLESS_SPEC
-    # Same contract as ECS: the Redis-on Lambda server exits without the certificate too.
-    assert SERVERLESS_SPEC.redis_env_vars == ECS_SPEC.redis_env_vars
-    assert SERVERLESS_SPEC.redis_required_vars == ("operation_key_ring_certificate_secret_arn",)
-    _serverless_env(monkeypatch)
-    names = ("operation_key_ring_certificate_secret_arn", "operation_key_ring_certificate_secret_kms_key_arn")
-    with tempfile.TemporaryDirectory() as base:
-        # A pinned serverless root that declares neither (iac 5b09d0dd): nothing passed, nothing refused.
-        _iac_root_with(monkeypatch, base, "aws-serverless")
-        monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", "")
-        assert not set(names) & set(_tf_vars(serverless(run_id="r1")._vars(True)))
-        _iac_root_with(monkeypatch, base, "aws-serverless", *names)
-        # Redis-off never takes the key ring, even when the variables are set.
-        monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", KEY_RING_ARN)
-        monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN", KEY_RING_KMS)
-        assert not set(names) & set(_tf_vars(serverless(run_id="r1")._vars(False)))
-        values = _tf_vars(serverless(run_id="r1")._vars(True))
-        assert values["operation_key_ring_certificate_secret_arn"] == KEY_RING_ARN
-        assert values["operation_key_ring_certificate_secret_kms_key_arn"] == KEY_RING_KMS
-        # The KMS key is optional (AWS-managed aws/secretsmanager key).
-        monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN", "")
-        values = _tf_vars(serverless(run_id="r1")._vars(True))
-        assert values["operation_key_ring_certificate_secret_arn"] == KEY_RING_ARN
-        assert "operation_key_ring_certificate_secret_kms_key_arn" not in values
-
-
-def test_redis_on_serverless_refuses_without_the_key_ring_secret_but_destroy_still_plans(monkeypatch):
-    _serverless_env(monkeypatch)
-    with tempfile.TemporaryDirectory() as base:
-        _iac_root_with(monkeypatch, base, "aws-serverless", "operation_key_ring_certificate_secret_arn")
-        monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", "  ")
-        with pytest.raises(ProvisionError, match="HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN"):
-            serverless(run_id="r1")._vars(True)
-        assert "operation_key_ring_certificate_secret_arn" not in _tf_vars(
-            serverless(run_id="r1")._vars(True, destroy=True))
-        assert "operation_key_ring_certificate_secret_arn" not in _tf_vars(serverless(run_id="r1")._vars(False))
-
-
-
-
 AUDIT_KEY_ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:honua/audit-chain-AbCdEf"
 AUDIT_KEY_KMS = "arn:aws:kms:us-east-1:123456789012:key/2222-3333"
 
 
-def test_serverless_cells_carry_the_audit_chain_key_on_both_redis_modes(monkeypatch):
-    # honua-iac#230 keeps the Lambda environment under the 4 KB cap (run 38046060497 had measured
-    # 4118 bytes with the key ring, GP Batch and the audit key), so the Redis-on withholding is gone.
-    from targets.terraform_target import ECS_SPEC, SERVERLESS_SPEC
-    assert SERVERLESS_SPEC.redis_on_withholds_optional_env_vars is False
-    assert ECS_SPEC.redis_on_withholds_optional_env_vars is False
+def test_serverless_cells_carry_the_audit_chain_key(monkeypatch):
     _serverless_env(monkeypatch)
     names = ("audit_chain_key_secret_arn", "audit_chain_key_secret_kms_key_arn")
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws-serverless", *names)
         monkeypatch.setenv("HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_ARN", AUDIT_KEY_ARN)
         monkeypatch.setenv("HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_KMS_KEY_ARN", AUDIT_KEY_KMS)
-        for redis in (False, True):
-            if redis:
-                monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", KEY_RING_ARN)
-            values = _tf_vars(serverless(run_id="r1")._vars(redis))
-            assert values["audit_chain_key_secret_arn"] == AUDIT_KEY_ARN
-            assert values["audit_chain_key_secret_kms_key_arn"] == AUDIT_KEY_KMS
+        values = _tf_vars(serverless(run_id="r1")._vars())
+        assert values["audit_chain_key_secret_arn"] == AUDIT_KEY_ARN
+        assert values["audit_chain_key_secret_kms_key_arn"] == AUDIT_KEY_KMS
         assert not any("AUDIT_CHAIN" in m for m in serverless(run_id="r1").availability().missing)
 
 
@@ -4278,19 +3761,16 @@ def test_ecs_cells_map_the_audit_chain_key_when_declared_and_never_block(monkeyp
         _iac_root_with(monkeypatch, base, example)
         monkeypatch.setenv("HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_ARN", AUDIT_KEY_ARN)
         monkeypatch.setenv("HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_KMS_KEY_ARN", AUDIT_KEY_KMS)
-        assert not set(names) & set(_tf_vars(factory(run_id="r1")._vars(False)))
+        assert not set(names) & set(_tf_vars(factory(run_id="r1")._vars()))
         _iac_root_with(monkeypatch, base, example, *names)
-        # Declared: passed on Redis-off and Redis-on cells alike.
-        for redis in (False, True):
-            if redis:
-                monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", KEY_RING_ARN)
-            values = _tf_vars(factory(run_id="r1")._vars(redis))
-            assert values["audit_chain_key_secret_arn"] == AUDIT_KEY_ARN
-            assert values["audit_chain_key_secret_kms_key_arn"] == AUDIT_KEY_KMS
+        # Declared: passed.
+        values = _tf_vars(factory(run_id="r1")._vars())
+        assert values["audit_chain_key_secret_arn"] == AUDIT_KEY_ARN
+        assert values["audit_chain_key_secret_kms_key_arn"] == AUDIT_KEY_KMS
         # Recommended, not required: unset (or blank) never refuses and never blocks availability.
         monkeypatch.setenv("HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_ARN", " ")
         monkeypatch.setenv("HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_KMS_KEY_ARN", "")
-        values = _tf_vars(factory(run_id="r1")._vars(False))
+        values = _tf_vars(factory(run_id="r1")._vars())
         assert not set(names) & set(values)
         assert not any("AUDIT_CHAIN" in m for m in factory(run_id="r1").availability().missing)
 
@@ -4310,13 +3790,13 @@ def test_ecs_bedrock_is_opt_in_and_fails_closed_on_a_root_without_it(monkeypatch
                 monkeypatch.delenv("HONUA_ENABLE_BEDROCK_AI", raising=False)
             else:
                 monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", flag)
-            assert "enable_bedrock_ai" not in _tf_vars(ecs(run_id="r1")._vars(False))
+            assert "enable_bedrock_ai" not in _tf_vars(ecs(run_id="r1")._vars())
         monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", "true")
-        values = _tf_vars(ecs(run_id="r1")._vars(False))
+        values = _tf_vars(ecs(run_id="r1")._vars())
         assert values["enable_bedrock_ai"] == "true" and values["bedrock_ai_region"] == "us-east-1"
         _iac_root_with(monkeypatch, base, "aws")
         with pytest.raises(ProvisionError, match="does not declare enable_bedrock_ai"):
-            ecs(run_id="r1")._vars(False)
+            ecs(run_id="r1")._vars()
     # Serverless uses the same explicit opt-in and fails closed on older roots.
     from targets.terraform_target import SERVERLESS_SPEC
     assert SERVERLESS_SPEC.opt_in_env == "HONUA_ENABLE_BEDROCK_AI"
@@ -4324,13 +3804,13 @@ def test_ecs_bedrock_is_opt_in_and_fails_closed_on_a_root_without_it(monkeypatch
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws-serverless", "enable_bedrock_ai", "bedrock_ai_region")
         monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", "false")
-        assert "enable_bedrock_ai" not in _tf_vars(serverless(run_id="r1")._vars(False))
+        assert "enable_bedrock_ai" not in _tf_vars(serverless(run_id="r1")._vars())
         monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", "true")
-        values = _tf_vars(serverless(run_id="r1")._vars(False))
+        values = _tf_vars(serverless(run_id="r1")._vars())
         assert values["enable_bedrock_ai"] == "true" and values["bedrock_ai_region"] == "us-east-1"
         _iac_root_with(monkeypatch, base, "aws-serverless")
         with pytest.raises(ProvisionError, match="does not declare enable_bedrock_ai"):
-            serverless(run_id="r1")._vars(False)
+            serverless(run_id="r1")._vars()
 
 
 def test_ecs_bedrock_model_is_passed_only_when_set_valid_and_declared(monkeypatch):
@@ -4342,21 +3822,17 @@ def test_ecs_bedrock_model_is_passed_only_when_set_valid_and_declared(monkeypatc
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws", "enable_bedrock_ai", "bedrock_ai_region", "bedrock_ai_model")
         monkeypatch.delenv("HONUA_BEDROCK_AI_MODEL", raising=False)
-        assert "bedrock_ai_model" not in _tf_vars(ecs(run_id="r1")._vars(False))
+        assert "bedrock_ai_model" not in _tf_vars(ecs(run_id="r1")._vars())
         for model in ("us.anthropic.claude-sonnet-4-6", "us.openai.gpt-6.1-terra"):
             monkeypatch.setenv("HONUA_BEDROCK_AI_MODEL", model)
-            assert _tf_vars(ecs(run_id="r1")._vars(False))["bedrock_ai_model"] == model
+            assert _tf_vars(ecs(run_id="r1")._vars())["bedrock_ai_model"] == model
         monkeypatch.setenv("HONUA_BEDROCK_AI_MODEL", "us.openai.*")
         with pytest.raises(ProvisionError, match="must be an exact"):
-            ecs(run_id="r1")._vars(False)
+            ecs(run_id="r1")._vars()
         monkeypatch.setenv("HONUA_BEDROCK_AI_MODEL", "us.anthropic.claude-sonnet-4-6")
         _iac_root_with(monkeypatch, base, "aws", "enable_bedrock_ai", "bedrock_ai_region")
         with pytest.raises(ProvisionError, match="does not declare bedrock_ai_model"):
-            ecs(run_id="r1")._vars(False)
-
-
-
-
+            ecs(run_id="r1")._vars()
 
 
 def test_manifest_batch_image_is_the_ecs_amd64_child_by_digest():
@@ -4408,7 +3884,7 @@ def test_serverless_migration_runs_the_generic_image_until_ready_then_stops(monk
     target = _migration_target(monkeypatch, {"connection_string": _CONNECTION, "master_key": "mk-123"})
     docker = _Docker()
     statuses = iter([0, 503, 200])
-    result = target.migrate(redis_enabled=True, run=docker, probe=lambda url: next(statuses),
+    result = target.migrate(run=docker, probe=lambda url: next(statuses),
                             sleep=lambda _s: None)
     assert result["ready"] is True and result["attempts"] == 3 and result["path"] == "/healthz/ready"
     start = docker.calls[0]
@@ -4497,13 +3973,13 @@ def _applies(calls):
 def test_serverless_cell_applies_closed_migrates_then_opens(monkeypatch):
     with tempfile.TemporaryDirectory() as base:
         target, calls, run = _closing_target(monkeypatch, base, "serving_closed")
-        endpoint = target.provision(redis_enabled=True)
+        endpoint = target.provision()
         assert endpoint.startswith("https://")
         # One apply so far, closed; nothing opened before the migration.
         assert _applies(calls) == ["true"]
         # The open input set is what update/rollback and the sealed transition inputs re-apply.
         assert "serving_closed" not in _tf_vars(target._last_vars)
-        result = target.migrate(redis_enabled=True, run=run, probe=lambda url: 200, sleep=lambda _s: None)
+        result = target.migrate(run=run, probe=lambda url: 200, sleep=lambda _s: None)
         assert result["ready"] is True and result["servingOpened"] is True
         assert _applies(calls) == ["true", "false"]
         order = [call[:2] for call in calls]
@@ -4525,8 +4001,8 @@ def test_serverless_cell_on_an_older_root_applies_once_open(monkeypatch):
     # terraform error, so the cell applies once, open, exactly as before (activates on the re-pin).
     with tempfile.TemporaryDirectory() as base:
         target, calls, run = _closing_target(monkeypatch, base)
-        target.provision(redis_enabled=False)
-        result = target.migrate(redis_enabled=False, run=run, probe=lambda url: 200, sleep=lambda _s: None)
+        target.provision()
+        result = target.migrate(run=run, probe=lambda url: 200, sleep=lambda _s: None)
         assert result["ready"] is True and result["servingOpened"] is False
         assert _applies(calls) == [None]
         assert not any("serving_closed" in arg for call in calls for arg in call)
@@ -4541,16 +4017,16 @@ def test_ecs_cell_never_applies_closed(monkeypatch):
         calls = []
         monkeypatch.setattr(target, "_tf", lambda root, *args, check=True: (
             calls.append(args), subprocess.CompletedProcess(args, 0, "http://alb.example\n", ""))[1])
-        target.provision(redis_enabled=False)
+        target.provision()
         assert [_tf_vars(c).get("serving_closed") for c in calls if c[0] == "apply"] == [None]
 
 
 def test_serverless_migration_failure_leaves_the_cell_closed(monkeypatch):
     with tempfile.TemporaryDirectory() as base:
         target, calls, run = _closing_target(monkeypatch, base, "serving_closed", migration_ready=False)
-        target.provision(redis_enabled=True)
+        target.provision()
         with pytest.raises(ProvisionError, match="exited 1 before Ready"):
-            target.migrate(redis_enabled=True, run=run, probe=lambda url: 503, sleep=lambda _s: None)
+            target.migrate(run=run, probe=lambda url: 503, sleep=lambda _s: None)
         # No opening apply: teardown destroys a cell nothing could invoke.
         assert _applies(calls) == ["true"] and target._serving_closed is True
         assert calls[-1][:2] == ("docker", "rm")
@@ -4559,7 +4035,7 @@ def test_serverless_migration_failure_leaves_the_cell_closed(monkeypatch):
 def test_serverless_failed_opening_apply_is_a_provision_error(monkeypatch):
     with tempfile.TemporaryDirectory() as base:
         target, calls, run = _closing_target(monkeypatch, base, "serving_closed")
-        target.provision(redis_enabled=False)
+        target.provision()
         recorded = target._tf
 
         def failing(root, *args, check=True):
@@ -4569,7 +4045,7 @@ def test_serverless_failed_opening_apply_is_a_provision_error(monkeypatch):
 
         monkeypatch.setattr(target, "_tf", failing)
         with pytest.raises(ProvisionError, match="apply opening the cell failed: PutFunctionConcurrency denied"):
-            target.migrate(redis_enabled=False, run=run, probe=lambda url: 200, sleep=lambda _s: None)
+            target.migrate(run=run, probe=lambda url: 200, sleep=lambda _s: None)
         assert target._serving_closed is True
 
 
@@ -4580,11 +4056,11 @@ class _MigratingStub(_ServingStub):
         super().__init__()
         self.error, self.order = error, []
 
-    def provision(self, redis_enabled: bool = False) -> str:
+    def provision(self) -> str:
         self.order.append("provision")
         return self.endpoint
 
-    def migrate(self, redis_enabled: bool = False) -> dict:
+    def migrate(self) -> dict:
         self.order.append("migrate")
         if self.error:
             raise ProvisionError(self.error)
@@ -4609,12 +4085,12 @@ def test_provision_phase_migrates_before_the_first_probe_and_fails_the_cell_on_e
     monkeypatch.setattr(run_cloud, "run_canonical", lambda *a, **k: [])
     monkeypatch.setattr(run_cloud.canary_probes, "run_canary", lambda *a, **k: [])
     monkeypatch.setattr(run_cloud, "seed_cell", lambda *a, **k: None)
-    state = run_cloud.provision_phase(stub, "stub", require_real=True, redis_enabled=False)
+    state = run_cloud.provision_phase(stub, "stub", require_real=True)
     assert stub.order[:3] == ["provision", "migrate", "probe"]
     assert state["report"]["migration"]["ready"] is True and state["endpoint"] == stub.endpoint
 
     failing = _MigratingStub(error="migration container exited 1 before Ready: boom")
-    state = run_cloud.provision_phase(failing, "stub", require_real=True, redis_enabled=False)
+    state = run_cloud.provision_phase(failing, "stub", require_real=True)
     report = state["report"]
     assert failing.order == ["provision", "migrate"]
     assert report["status"] == "fail" and report["why"].startswith("migration failed: ")
@@ -4622,7 +4098,7 @@ def test_provision_phase_migrates_before_the_first_probe_and_fails_the_cell_on_e
 
     leaky = _MigratingStub(error="did not start: Host=db;Username=u;Password=S3cret; "
                                  "postgres://honua:S3cret@db:5432/honua")
-    report = run_cloud.provision_phase(leaky, "stub", require_real=True, redis_enabled=False)["report"]
+    report = run_cloud.provision_phase(leaky, "stub", require_real=True)["report"]
     assert report["why"].startswith("migration failed: ") and "S3cret" not in report["why"]
     # Nothing was probed, the endpoint is not handed to the journey, and teardown still destroys.
     assert state["endpoint"] is None and state["provisionAttempted"] is True
@@ -4650,7 +4126,7 @@ def test_ecs_readiness_diagnostics_capture_stop_reasons_and_the_server_log_tail(
                 "containers": [{"name": "honua", "lastStatus": "STOPPED", "exitCode": 139,
                                 "reason": "token=abc"}]}]},
             "describe-task-definition": {"taskDefinition": {"containerDefinitions": [{"name": "honua",
-                "environment": [{"name": "ConnectionStrings__Redis", "value": "redis://u:hunter2@cache"},
+                "environment": [{"name": "ConnectionStrings__DefaultConnection", "value": "postgres://u:hunter2@db"},
                                 {"name": "ASPNETCORE_ENVIRONMENT", "value": "Production"}],
                 "secrets": [{"name": "HONUA_ADMIN_PASSWORD", "valueFrom": "arn:aws:secretsmanager:x"}],
                 "logConfiguration": {"options": {"awslogs-group": "/ecs/honua", "awslogs-stream-prefix": "honua"}}}]}},
@@ -4673,7 +4149,7 @@ def test_ecs_readiness_diagnostics_capture_stop_reasons_and_the_server_log_tail(
     assert get_logs[get_logs.index("--limit") + 1] == "300"
     # Environment variable NAMES only: a missing or renamed setting is visible, no value is read.
     container = report["taskDefinitions"][0]["containers"][0]
-    assert container["environmentNames"] == ["ASPNETCORE_ENVIRONMENT", "ConnectionStrings__Redis"]
+    assert container["environmentNames"] == ["ASPNETCORE_ENVIRONMENT", "ConnectionStrings__DefaultConnection"]
     assert container["valueFromNames"] == ["HONUA_ADMIN_PASSWORD"]
     assert "hunter2" not in json.dumps(report) and "Production" not in json.dumps(report)
 
@@ -4785,7 +4261,7 @@ def test_lambda_readiness_diagnostics_tail_every_cell_function_and_the_batch_log
                "control_plane_backstop_function_name": backstop, "gp_batch_enabled": "true"}
     functions = [
         {"FunctionName": api, "State": "Active", "LastUpdateStatus": "Successful",
-         "Environment": {"Variables": {"ConnectionStrings__Redis": "redis://u:hunter2@cache",
+         "Environment": {"Variables": {"ConnectionStrings__DefaultConnection": "postgres://u:hunter2@db",
                                        "ASPNETCORE_ENVIRONMENT": "Production"}},
          "LoggingConfig": {"LogGroup": f"/aws/lambda/{api}"}},
         {"FunctionName": reconcile, "State": "Active"},
@@ -4813,7 +4289,7 @@ def test_lambda_readiness_diagnostics_tail_every_cell_function_and_the_batch_log
     by_name = {f["functionName"]: f for f in report["functions"]}
     assert by_name[backstop]["listed"] is False and by_name[api]["listed"] is True
     assert by_name[tick]["state"] == "Failed" and by_name[tick]["stateReason"] == "token=[redacted] init failed"
-    assert by_name[api]["environmentNames"] == ["ASPNETCORE_ENVIRONMENT", "ConnectionStrings__Redis"]
+    assert by_name[api]["environmentNames"] == ["ASPNETCORE_ENVIRONMENT", "ConnectionStrings__DefaultConnection"]
     logs = {log["logGroup"]: log for log in report["logs"]}
     api_log = logs[f"/aws/lambda/{api}"]
     assert api_log["functionName"] == api and len(api_log["lines"]) == 300
@@ -4912,7 +4388,7 @@ def test_lambda_diagnostics_read_every_stream_sweep_failure_signatures_and_the_a
 
 
 def test_lambda_diagnostics_keep_the_function_lines_around_a_gateway_generated_5xx(monkeypatch, capsys):
-    """Run 40832719280 aws-serverless/redis-off: POST /mcp got API Gateway's own 503 "Service
+    """Run 40832719280 aws-serverless/postgresql: POST /mcp got API Gateway's own 503 "Service
     Unavailable" at the 30 s integration timeout, and the function log that would place the 30 s
     (cold start, queue or handler) was deleted with the cell before anyone read it."""
     target = serverless(run_id="r5")
@@ -4958,7 +4434,7 @@ def test_lambda_diagnostics_keep_the_function_lines_around_a_gateway_generated_5
 
 
 def test_lambda_diagnostics_reach_the_stalled_report_past_a_burst_and_share_same_second_windows(monkeypatch):
-    """Run 40865466550 aws-serverless/redis-on: six gateway 503s of one demo burst started in the same
+    """Run 40865466550 aws-serverless/postgresql: six gateway 503s of one demo burst started in the same
     second; 22 environments' request lines filled the 200-event read within two seconds, so the
     stalled invocation's REPORT ... Status: timeout 30 s later was never kept. A trace id containing
     53300 was counted as a connection-slot refusal, and the timeout line was not counted at all."""
@@ -5011,27 +4487,27 @@ def test_lambda_diagnostics_record_unreadable_signature_and_access_sweeps(monkey
 def test_diagnose_phase_writes_lambda_diagnostics_for_a_serverless_cell(monkeypatch, capsys):
     cj = run_cloud.cloud_journey
     _phase_env(monkeypatch, run_id="diag-l1")
-    directory = cj.cell_dir("aws-serverless/redis-on")
+    directory = cj.cell_dir("aws-serverless/postgresql")
     seen = []
     monkeypatch.setattr(run_cloud, "ecs_readiness_diagnostics",
                         lambda target, **kw: pytest.fail("a serverless cell has no ECS service"))
     monkeypatch.setattr(run_cloud, "lambda_readiness_diagnostics", lambda target, **kw: seen.append(target.name) or {
         "functions": [{"functionName": "c-honua", "state": "Active", "lastUpdateStatus": "Successful",
-                       "stateReason": "", "environmentNames": ["ConnectionStrings__Redis"]}],
+                       "stateReason": "", "environmentNames": ["ConnectionStrings__DefaultConnection"]}],
         "logs": [{"functionName": "c-honua", "logGroup": "/aws/lambda/c-honua",
                   "lines": ["operations.proposals: dependency-unavailable"]},
                  {"batch": True, "logGroup": "/aws/batch/c-gp", "error": "gone"}]})
-    argv = ["--phase", "diagnose", "--target", "aws-serverless", "--redis", "on"]
+    argv = ["--phase", "diagnose", "--target", "aws-serverless"]
     try:
         capsys.readouterr()
         assert run_cloud.main(argv) == 0 and seen == ["aws-serverless"]
         printed = capsys.readouterr().out
-        assert "function c-honua: state=Active" in printed and "environment names ConnectionStrings__Redis" in printed
+        assert "function c-honua: state=Active" in printed and "environment names ConnectionStrings__DefaultConnection" in printed
         assert "::group::/aws/lambda/c-honua (c-honua)" in printed
         assert "operations.proposals: dependency-unavailable" in printed
         assert "::group::/aws/batch/c-gp (batch)" in printed and "log unavailable: gone" in printed
         written = json.loads((directory / run_cloud.LAMBDA_DIAGNOSTICS_NAME).read_text())
-        assert written["cell"] == "aws-serverless/redis-on"
+        assert written["cell"] == "aws-serverless/postgresql"
         assert not (directory / run_cloud.DIAGNOSTICS_NAME).exists()
         monkeypatch.setattr(run_cloud, "lambda_readiness_diagnostics",
                             lambda target, **kw: (_ for _ in ()).throw(RuntimeError("Password=x denied")))
@@ -5043,8 +4519,8 @@ def test_diagnose_phase_writes_lambda_diagnostics_for_a_serverless_cell(monkeypa
 
 
 @pytest.mark.parametrize("line, secret, kept", [
-    ("redis://default:s3cr3t@cache:6379", "s3cr3t", "redis://default:[redacted]@cache:6379"),
-    ("ConnectionStrings__Redis=cache:6379,password=s3cr3t", "s3cr3t", "ConnectionStrings__Redis=[redacted]"),
+    ("postgres://default:s3cr3t@db:5432", "s3cr3t", "postgres://default:[redacted]@db:5432"),
+    ("ConnectionStrings__DefaultConnection=db:5432,password=s3cr3t", "s3cr3t", "ConnectionStrings__DefaultConnection=[redacted]"),
     ("key AKIAABCDEFGHIJKLMNOP leaked", "AKIAABCDEFGHIJKLMNOP", "[redacted-aws-key-id]"),
 ])
 def test_redact_log_strips_uri_userinfo_connection_strings_and_aws_key_ids(line, secret, kept):
@@ -5053,7 +4529,7 @@ def test_redact_log_strips_uri_userinfo_connection_strings_and_aws_key_ids(line,
 
 
 def test_redact_log_keeps_a_setting_name_in_an_error():
-    assert run_cloud._redact_log("ConnectionStrings:Redis is required") == "ConnectionStrings:Redis is required"
+    assert run_cloud._redact_log("ConnectionStrings:DefaultConnection is required") == "ConnectionStrings:DefaultConnection is required"
 
 
 def test_diagnose_phase_runs_for_every_cell_and_prints_the_log_tail(monkeypatch, capsys):
@@ -5062,27 +4538,27 @@ def test_diagnose_phase_runs_for_every_cell_and_prints_the_log_tail(monkeypatch,
     seen = []
     monkeypatch.setattr(run_cloud, "ecs_readiness_diagnostics",
                         lambda target, **kw: seen.append(target.name) or {"tasks": [], "logs": []})
-    argv = ["--phase", "diagnose", "--target", "aws-ecs", "--redis", "off"]
+    argv = ["--phase", "diagnose", "--target", "aws-ecs"]
     try:
         # A ready cell is diagnosed too: a task that served and later exited is only explainable
         # from its log, and the log group is destroyed with the cell.
-        run_cloud._write_json(directory / run_cloud.HANDOFF_NAME, {"cell": "aws-ecs/redis-off", "ready": True})
+        run_cloud._write_json(directory / run_cloud.HANDOFF_NAME, {"cell": "aws-ecs/postgresql", "ready": True})
         assert run_cloud.main(argv) == 0 and seen == ["aws-ecs"]
-        run_cloud._write_json(directory / run_cloud.HANDOFF_NAME, {"cell": "aws-ecs/redis-off", "ready": False})
+        run_cloud._write_json(directory / run_cloud.HANDOFF_NAME, {"cell": "aws-ecs/postgresql", "ready": False})
         monkeypatch.setattr(run_cloud, "ecs_readiness_diagnostics", lambda target, **kw: seen.append(target.name) or {
             "tasks": [{"taskArn": "t1", "lastStatus": "STOPPED", "stopCode": "EssentialContainerExited",
                        "stoppedReason": "Essential container in task exited",
                        "containers": [{"name": "honua", "exitCode": 134, "reason": ""}]}],
             "taskDefinitions": [{"taskDefinitionArn": "td:1", "containers": [
-                {"name": "honua", "environmentNames": ["ConnectionStrings__Redis"], "valueFromNames": []}]}],
+                {"name": "honua", "environmentNames": ["ConnectionStrings__DefaultConnection"], "valueFromNames": []}]}],
             "logs": [{"taskArn": "t1", "logStream": "ecs/honua/t1", "lines": ["Unhandled exception: boom"]}]})
         capsys.readouterr()
         assert run_cloud.main(argv) == 0 and seen == ["aws-ecs", "aws-ecs"]
         printed = capsys.readouterr().out
         assert "exitCode=134" in printed and "Unhandled exception: boom" in printed
-        assert "environment names ConnectionStrings__Redis" in printed
+        assert "environment names ConnectionStrings__DefaultConnection" in printed
         written = json.loads((directory / run_cloud.DIAGNOSTICS_NAME).read_text())
-        assert written["cell"] == "aws-ecs/redis-off"
+        assert written["cell"] == "aws-ecs/postgresql"
         # A diagnostics error is recorded, never raised: the step must not change the verdict.
         monkeypatch.setattr(run_cloud, "ecs_readiness_diagnostics",
                             lambda target, **kw: (_ for _ in ()).throw(RuntimeError("Password=x denied")))
@@ -5090,8 +4566,6 @@ def test_diagnose_phase_runs_for_every_cell_and_prints_the_log_tail(monkeypatch,
         assert "Password=[redacted]" in json.loads((directory / run_cloud.DIAGNOSTICS_NAME).read_text())["error"]
     finally:
         shutil.rmtree(cj.EVIDENCE / "diag-c2", ignore_errors=True)
-
-
 
 
 @pytest.mark.parametrize("line, secret, kept", [
@@ -5107,12 +4581,11 @@ def test_redact_log_strips_key_values_bearer_tokens_and_postgres_uri_passwords(l
     assert secret not in redacted and kept in redacted
 
 
-
 # genuine-model canary on the nightly cell (fix unit J3)
 LOCK = "sha256:" + "c" * 64
 
 
-def _model_cell(monkeypatch, run_id, *, deterministic_status, cell="aws-ecs/redis-off", endpoint="http://cell.example"):
+def _model_cell(monkeypatch, run_id, *, deterministic_status, cell="aws-ecs/postgresql", endpoint="http://cell.example"):
     monkeypatch.setenv("GITHUB_RUN_ID", run_id)
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     monkeypatch.setattr(run_cloud.cloud_journey, "reset_prior_attempt", lambda *args, **kwargs: ["reset test fixture"])
@@ -5125,15 +4598,26 @@ def _model_cell(monkeypatch, run_id, *, deterministic_status, cell="aws-ecs/redi
         "id": cell, "configSha256": hashlib.sha256(target.read_bytes()).hexdigest()}}))
     (directory / run_cloud.JOURNEY_NAME).write_text(json.dumps(
         {"journeyAttempts": [{"number": 1, "receipt": str(receipt.relative_to(run_cloud.E2E_DIR))}]}))
+    admission = run_cloud.model_canary_admission
+    monkeypatch.setattr(admission, "signing", lambda state, cell: ("full-workflow", ["--managed-signing-key-id", "k"]))
+
+    def prerequisite(directory, cell, endpoint):
+        # The full-workflow receipt validation has its own tests; here only its verdict matters.
+        found = admission._passing_deterministic_receipt(directory, accepts=lambda r: r.get("status") == "pass")
+        if found is None:
+            raise run_cloud.ProvisionError("the cell has no completed PostgreSQL full-workflow receipt with GP proof")
+        return (found, *admission._model_canary_target(directory, found, cell, endpoint))
+
+    monkeypatch.setattr(admission, "prerequisite", prerequisite)
     return directory
 
 
-def _canary_receipt(attempt, status, attribution, cell="aws-ecs/redis-off"):
+def _canary_receipt(attempt, status, attribution, cell="aws-ecs/postgresql"):
     return {"mode": "genuine-model", "cell": cell, "attempt": attempt, "lockDigest": LOCK,
             "status": status, "failureAttribution": attribution,
-            "profile": "redis-off-serving-refusal" if cell.endswith("/redis-off") else "full-workflow",
-            "executionOutcome": "refused" if cell.endswith("/redis-off") else "completed",
-            "functionalGpExecuted": not cell.endswith("/redis-off"),
+            "profile": "full-workflow", "executionOutcome": "completed", "functionalGpExecuted": True,
+            "jobProof": {"store": "postgresql", "jobId": "job-1", "terminalState": "succeeded",
+                         "outputSha256": "sha256:" + "0" * 64},
             "completedAt": f"2026-10-08T12:0{attempt}:00.000000Z"}
 
 
@@ -5143,16 +4627,16 @@ def test_model_canary_is_refused_without_this_jobs_passing_deterministic_journey
     try:
         calls = []
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
+            {"cell": "aws-ecs/postgresql", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
             lock_digest=LOCK, run=lambda *a, **k: calls.append(a))
         assert calls == []
-        assert report["status"] == "fail" and "deterministic journey did not pass" in report["why"]
+        assert report["status"] == "fail" and "no completed PostgreSQL full-workflow receipt" in report["why"]
         assert json.loads((directory / "model-journey" / "gate-report-journey.json").read_text())["status"] == "fail"
     finally:
         shutil.rmtree(run_cloud.cloud_journey.EVIDENCE / "990001", ignore_errors=True)
 
 
-@pytest.mark.parametrize("cell", sorted(run_cloud.model_canary_admission.MODEL_CANARY_CELLS))
+@pytest.mark.parametrize("cell", sorted(run_cloud.model_canary_admission.POSTGRES_CELLS))
 def test_model_canary_binds_each_attempt_to_the_lock_and_reports_the_nightly_row(monkeypatch, cell):
     sys.path.insert(0, str(run_cloud.E2E_DIR.parent / "tools"))
     directory = _model_cell(monkeypatch, "990002", deterministic_status="pass", cell=cell, endpoint="https://cell.example")
@@ -5175,7 +4659,7 @@ def test_model_canary_binds_each_attempt_to_the_lock_and_reports_the_nightly_row
         argv, env = calls[0]
         assert argv[argv.index("--lock-digest") + 1] == LOCK
         assert argv[argv.index("--cell") + 1] == cell
-        assert argv[argv.index("--profile") + 1] == ("redis-off-serving-refusal" if cell.endswith("/redis-off") else "full-workflow")
+        assert argv[argv.index("--profile") + 1] == "full-workflow"
         assert argv[argv.index("--target") + 1] == str(directory / "target-1.json")
         assert "AWS_SECRET_ACCESS_KEY" not in env and "GITHUB_TOKEN" not in env
         assert env["HONUA_CLOUD_JOURNEY_ADMIN"] == "cell-key"
@@ -5215,7 +4699,7 @@ def test_model_canary_does_not_retry_a_model_or_undetermined_failure(monkeypatch
             return subprocess.CompletedProcess(argv, 1)
 
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
+            {"cell": "aws-ecs/postgresql", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
             lock_digest=LOCK, run=fake_run)
         assert len(calls) == 1
         assert report["status"] == "fail"
@@ -5243,7 +4727,7 @@ def test_model_canary_without_a_lock_runs_once_unbound_and_records_an_honest_blo
             return subprocess.CompletedProcess(argv, 1)
 
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="cell-key",
+            {"cell": "aws-ecs/postgresql", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="cell-key",
             lock_digest=None, run=fake_run)
         assert len(calls) == 1, "an unbound run is never retried"
         assert "--lock-digest" not in calls[0]
@@ -5278,7 +4762,7 @@ def test_model_canary_without_a_lock_reports_the_image_bound_verdict_never_block
                 return subprocess.CompletedProcess(argv, 0 if status == "pass" else 1)
 
             report = run_cloud.model_canary_phase(
-                {"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
+                {"cell": "aws-ecs/postgresql", "transcriptSigner": "configured", "endpoint": "http://cell.example"}, admin_key="k",
                 lock_digest=None, run=fake_run)
             assert len(calls) == 1, "an unbound run is never retried"
             assert report["status"] == expected and reason in report["why"], (status, extra)
@@ -5291,7 +4775,7 @@ def test_model_canary_phase_arguments_bind_the_lock_only_when_given(monkeypatch,
     seen = []
     monkeypatch.setattr(run_cloud, "_phase_model_canary", lambda args: seen.append(args.lock_digest) or 0)
     keys = ["--sealed-key", str(tmp_path / "app-key.sealed"), "--private-key", str(tmp_path / "private.pem")]
-    base = ["--phase", "model-canary", "--target", "aws-ecs", "--redis", "off"]
+    base = ["--phase", "model-canary", "--target", "aws-ecs"]
     assert run_cloud.main(base + keys) == 0
     assert run_cloud.main(base + keys + ["--lock-digest", LOCK]) == 0
     assert seen == [None, LOCK]
@@ -5310,7 +4794,7 @@ def test_model_canary_step_is_green_only_on_a_pass_or_an_unbound_blocked_row(mon
     monkeypatch.setattr(run_cloud, "open_key", lambda *_: "k")
     monkeypatch.setattr(run_cloud, "model_canary_phase",
                         lambda state, **kwargs: {"status": status, "why": "why", "lockDigest": kwargs["lock_digest"]})
-    args = mock.Mock(target="aws-ecs", redis="off", sealed_key=Path("s"), private_key=Path("p"),
+    args = mock.Mock(target="aws-ecs", sealed_key=Path("s"), private_key=Path("p"),
                      lock_digest=lock, max_attempts=2)
     assert run_cloud._phase_model_canary(args) == code
     assert ("::notice::genuine-model canary blocked" in capsys.readouterr().out) is notice
@@ -5336,13 +4820,11 @@ def test_ecs_cell_hostname_is_per_run_per_cell_and_under_the_parent(monkeypatch)
     import re as _re
     _ecs_env(monkeypatch)
     _cell_dns(monkeypatch)
-    names = {(run, redis): ecs(run_id=run).cell_domain(redis)[0]
-             for run in ("38038433205", "38038433206") for redis in (True, False)}
-    assert names[("38038433205", False)] == "38038433205-aws-ecs-redis-off.cert.demo.honua.io"
-    assert names[("38038433205", True)] == "38038433205-aws-ecs-redis-on.cert.demo.honua.io"
-    # Two cells of one run, and the same cell of two runs, never share a name (run ids sharing a
-    # prefix included: the label carries the whole run id, unlike the 18-character name_prefix).
-    assert len(set(names.values())) == 4
+    names = {run: ecs(run_id=run).cell_domain()[0] for run in ("38038433205", "38038433206")}
+    assert names["38038433205"] == "38038433205-aws-ecs.cert.demo.honua.io"
+    # The same cell of two runs never shares a name (run ids sharing a prefix included: the label
+    # carries the whole run id, unlike the 18-character name_prefix).
+    assert len(set(names.values())) == 2
     for fqdn in names.values():
         label = fqdn.split(".", 1)[0]
         assert fqdn.endswith(".cert.demo.honua.io") and len(fqdn) <= 64
@@ -5350,15 +4832,15 @@ def test_ecs_cell_hostname_is_per_run_per_cell_and_under_the_parent(monkeypatch)
         # The reviewed demo CSP admits https://(*.)honua.io only (honua-site csp-bootstrap.js).
         assert _re.fullmatch(r"https://(?:[a-z0-9-]+\.)*honua\.io", "https://" + fqdn)
     # Deterministic: the teardown job's fresh process recomputes the apply's name.
-    assert ecs(run_id="38038433205").cell_domain(False) == (names[("38038433205", False)], CELL_ZONE)
+    assert ecs(run_id="38038433205").cell_domain() == (names["38038433205"], CELL_ZONE)
     # A hostile or over-long run id still yields one valid, bounded, distinct label.
-    long_a = ecs(run_id="Local_Run." + "9" * 80).cell_domain_label(False)
-    long_b = ecs(run_id="Local_Run." + "9" * 79 + "8").cell_domain_label(False)
+    long_a = ecs(run_id="Local_Run." + "9" * 80).cell_domain_label()
+    long_b = ecs(run_id="Local_Run." + "9" * 79 + "8").cell_domain_label()
     assert long_a != long_b and _re.fullmatch(r"[a-z0-9][a-z0-9-]*[a-z0-9]", long_a)
     assert len(f"{long_a}.cert.demo.honua.io") <= 64
     # Uppercase or trailing-dot parents normalise; the label sits one level under cert.<parent>.
     _cell_dns(monkeypatch, parent="Demo.Honua.IO.")
-    assert ecs(run_id="r1").cell_domain(True)[0] == "r1-aws-ecs-redis-on.cert.demo.honua.io"
+    assert ecs(run_id="r1").cell_domain()[0] == "r1-aws-ecs.cert.demo.honua.io"
 
 
 def test_ecs_cell_with_the_dns_variables_applies_https_domain_and_https_ingress(monkeypatch):
@@ -5366,20 +4848,16 @@ def test_ecs_cell_with_the_dns_variables_applies_https_domain_and_https_ingress(
     _cell_dns(monkeypatch)
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws", *_DOMAIN_ROOT_VARS)
-        for redis in (False, True):
-            if redis:
-                monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", KEY_RING_ARN)
-            values = _tf_vars(ecs(run_id="38038433205")._vars(redis))
-            mode = "on" if redis else "off"
-            assert values["domain_name"] == f"38038433205-aws-ecs-redis-{mode}.cert.demo.honua.io"
-            assert values["route53_zone_id"] == CELL_ZONE
-            # HTTPS ingress for the runner's /32; plain-HTTP ingress is not requested.
-            assert json.loads(values["allow_https_ingress_cidrs"]) == ["192.0.2.10/32"]
-            assert "allow_http_ingress_cidrs" not in values
-            assert json.loads(values["cors_allowed_origins"]) == ["http://127.0.0.1:18099"]
+        values = _tf_vars(ecs(run_id="38038433205")._vars())
+        assert values["domain_name"] == "38038433205-aws-ecs.cert.demo.honua.io"
+        assert values["route53_zone_id"] == CELL_ZONE
+        # HTTPS ingress for the runner's /32; plain-HTTP ingress is not requested.
+        assert json.loads(values["allow_https_ingress_cidrs"]) == ["192.0.2.10/32"]
+        assert "allow_http_ingress_cidrs" not in values
+        assert json.loads(values["cors_allowed_origins"]) == ["http://127.0.0.1:18099"]
         # Destroy recomputes the same name, so teardown plans against what apply created.
-        assert _tf_vars(ecs(run_id="38038433205")._vars(False, destroy=True))["domain_name"] == \
-            "38038433205-aws-ecs-redis-off.cert.demo.honua.io"
+        assert _tf_vars(ecs(run_id="38038433205")._vars(destroy=True))["domain_name"] == \
+            "38038433205-aws-ecs.cert.demo.honua.io"
 
 
 def test_ecs_cell_without_the_dns_variables_keeps_plain_http_and_says_so(monkeypatch, capsys):
@@ -5387,21 +4865,21 @@ def test_ecs_cell_without_the_dns_variables_keeps_plain_http_and_says_so(monkeyp
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws", *_DOMAIN_ROOT_VARS)
         target = ecs(run_id="r1")
-        values = _tf_vars(target._vars(False))
+        values = _tf_vars(target._vars())
         assert "domain_name" not in values and "route53_zone_id" not in values
         assert "allow_https_ingress_cidrs" not in values
         assert json.loads(values["allow_http_ingress_cidrs"]) == ["192.0.2.10/32"]
         # The CORS origin does not depend on the hostname.
         assert json.loads(values["cors_allowed_origins"]) == ["http://127.0.0.1:18099"]
-        assert target.cell_domain(False) is None
+        assert target.cell_domain() is None
         monkeypatch.setattr(target, "_tf", lambda root, *args, check=True: subprocess.CompletedProcess(
             args, 0, "http://cell.elb.amazonaws.com\n", ""))
-        assert target.provision(redis_enabled=False) == "http://cell.elb.amazonaws.com"
+        assert target.provision() == "http://cell.elb.amazonaws.com"
         assert "plain-HTTP" in capsys.readouterr().out
         # Blank values are unset, not a malformed zone.
         monkeypatch.setenv("HONUA_AWS_CELL_DNS_ZONE_ID", " ")
         monkeypatch.setenv("HONUA_AWS_CELL_DNS_PARENT", "")
-        assert "domain_name" not in _tf_vars(ecs(run_id="r1")._vars(False))
+        assert "domain_name" not in _tf_vars(ecs(run_id="r1")._vars())
 
 
 def test_ecs_cell_logs_its_https_hostname_on_provision(monkeypatch, capsys):
@@ -5411,9 +4889,9 @@ def test_ecs_cell_logs_its_https_hostname_on_provision(monkeypatch, capsys):
         _iac_root_with(monkeypatch, base, "aws", *_DOMAIN_ROOT_VARS)
         target = ecs(run_id="38038433205")
         monkeypatch.setattr(target, "_tf", lambda root, *args, check=True: subprocess.CompletedProcess(
-            args, 0, "https://38038433205-aws-ecs-redis-off.cert.demo.honua.io\n", ""))
-        assert target.provision(redis_enabled=False).startswith("https://")
-        assert "HTTPS cell hostname 38038433205-aws-ecs-redis-off.cert.demo.honua.io" in capsys.readouterr().out
+            args, 0, "https://38038433205-aws-ecs.cert.demo.honua.io\n", ""))
+        assert target.provision().startswith("https://")
+        assert "HTTPS cell hostname 38038433205-aws-ecs.cert.demo.honua.io" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("zone,parent,match", [
@@ -5430,8 +4908,8 @@ def test_ecs_cell_dns_misconfiguration_refuses_provision_but_never_destroy(monke
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws", *_DOMAIN_ROOT_VARS)
         with pytest.raises(ProvisionError, match=match):
-            ecs(run_id="r1")._vars(False)
-        assert "domain_name" not in _tf_vars(ecs(run_id="r1")._vars(False, destroy=True))
+            ecs(run_id="r1")._vars()
+        assert "domain_name" not in _tf_vars(ecs(run_id="r1")._vars(destroy=True))
 
 
 def test_ecs_cell_dns_on_a_root_without_the_domain_inputs_refuses(monkeypatch):
@@ -5440,8 +4918,8 @@ def test_ecs_cell_dns_on_a_root_without_the_domain_inputs_refuses(monkeypatch):
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws", "allow_http_ingress_cidrs")
         with pytest.raises(ProvisionError, match="domain_name"):
-            ecs(run_id="r1")._vars(False)
-        values = _tf_vars(ecs(run_id="r1")._vars(False, destroy=True))
+            ecs(run_id="r1")._vars()
+        values = _tf_vars(ecs(run_id="r1")._vars(destroy=True))
         # An older root without cors_allowed_origins gets no CORS var (Terraform rejects undeclared vars).
         assert "domain_name" not in values and "cors_allowed_origins" not in values
 
@@ -5453,22 +4931,17 @@ def test_ecs_https_cell_requests_the_http_redirect_only_on_the_tls_path_of_a_dec
         _iac_root_with(monkeypatch, base, "aws", *_DOMAIN_ROOT_VARS, "alb_enable_http_redirect")
         # Plain-HTTP cell: no redirect to a port 443 that serves nothing.
         target = ecs(run_id="r1")
-        assert "alb_enable_http_redirect" not in _tf_vars(target._vars(False))
-        assert target.https_redirect_expectation(False)[0] is False
-        assert "plain-HTTP cell" in target.https_redirect_expectation(False)[1]
+        assert "alb_enable_http_redirect" not in _tf_vars(target._vars())
+        assert target.https_redirect_expectation()[0] is False
+        assert "plain-HTTP cell" in target.https_redirect_expectation()[1]
         _cell_dns(monkeypatch)
-        for redis in (False, True):
-            if redis:
-                monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", KEY_RING_ARN)
-            for destroy in (False, True):
-                values = _tf_vars(ecs(run_id="r1")._vars(redis, destroy=destroy))
-                assert values["alb_enable_http_redirect"] == "true" and "domain_name" in values
-            mode = "on" if redis else "off"
-            assert ecs(run_id="r1").https_redirect_expectation(redis) == (
-                True, f"HTTPS cell r1-aws-ecs-redis-{mode}.cert.demo.honua.io")
+        for destroy in (False, True):
+            values = _tf_vars(ecs(run_id="r1")._vars(destroy=destroy))
+            assert values["alb_enable_http_redirect"] == "true" and "domain_name" in values
+        assert ecs(run_id="r1").https_redirect_expectation() == (True, "HTTPS cell r1-aws-ecs.cert.demo.honua.io")
         # An iac pin whose root predates the variable passes nothing (the module default applies).
         _iac_root_with(monkeypatch, base, "aws", *_DOMAIN_ROOT_VARS)
-        values = _tf_vars(ecs(run_id="r1")._vars(False))
+        values = _tf_vars(ecs(run_id="r1")._vars())
         assert "alb_enable_http_redirect" not in values and "domain_name" in values
 
 
@@ -5478,24 +4951,24 @@ def test_serverless_cell_never_requests_or_expects_the_http_redirect(monkeypatch
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws-serverless", "alb_enable_http_redirect", "domain_name")
         target = serverless(run_id="r1")
-        assert "alb_enable_http_redirect" not in _tf_vars(target._vars(False))
-        expected, reason = target.https_redirect_expectation(False)
+        assert "alb_enable_http_redirect" not in _tf_vars(target._vars())
+        expected, reason = target.https_redirect_expectation()
         assert expected is False and "no load-balancer HTTPS listener" in reason
 
 
 def test_ecs_dns_misconfiguration_expectation_is_blocked_with_the_refusal(monkeypatch):
     _ecs_env(monkeypatch)
     monkeypatch.setenv("HONUA_AWS_CELL_DNS_ZONE_ID", CELL_ZONE)
-    expected, reason = ecs(run_id="r1").https_redirect_expectation(False)
+    expected, reason = ecs(run_id="r1").https_redirect_expectation()
     assert expected is False and "HONUA_AWS_CELL_DNS_PARENT is unset" in reason
 
 
 def test_run_cloud_hands_the_cell_redirect_expectation_and_a_non_following_fetch_to_the_canary(monkeypatch):
     class _HttpsStub(_ServingStub):
-        def https_redirect_expectation(self, redis_enabled):
-            return True, f"HTTPS cell redis={redis_enabled}"
+        def https_redirect_expectation(self):
+            return True, "HTTPS cell"
 
-    for stub, want in ((_HttpsStub("https://stub.example.invalid"), (True, "HTTPS cell redis=True")),
+    for stub, want in ((_HttpsStub("https://stub.example.invalid"), (True, "HTTPS cell")),
                        (_ServingStub(), (False, "stub does not provision an HTTP->HTTPS redirect listener"))):
         calls = []
         _run_serving(monkeypatch, ready_status=200, checks=[], canary=[], stub=stub, canary_calls=calls)
@@ -5515,21 +4988,17 @@ def test_serverless_cell_with_the_dns_variables_applies_its_https_domain_on_a_de
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws-serverless", "domain_name", "route53_zone_id",
                        "cors_allowed_origins", "alb_enable_http_redirect")
-        for redis in (False, True):
-            if redis:
-                monkeypatch.setenv("HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN", KEY_RING_ARN)
-            mode = "on" if redis else "off"
-            fqdn = f"38038433205-aws-serverless-redis-{mode}.cert.demo.honua.io"
-            target = serverless(run_id="38038433205")
-            assert target.cell_domain(redis) == (fqdn, CELL_ZONE)
-            for destroy in (False, True):
-                values = _tf_vars(target._vars(redis, destroy=destroy))
-                assert values["domain_name"] == fqdn and values["route53_zone_id"] == CELL_ZONE
-                assert json.loads(values["cors_allowed_origins"]) == ["http://127.0.0.1:18099"]
-                # No ALB: no runner ingress input and never the redirect listener.
-                assert not {"alb_enable_http_redirect", "allow_https_ingress_cidrs",
-                            "allow_http_ingress_cidrs"} & set(values)
-        expected, reason = serverless(run_id="r1").https_redirect_expectation(False)
+        fqdn = "38038433205-aws-serverless.cert.demo.honua.io"
+        target = serverless(run_id="38038433205")
+        assert target.cell_domain() == (fqdn, CELL_ZONE)
+        for destroy in (False, True):
+            values = _tf_vars(target._vars(destroy=destroy))
+            assert values["domain_name"] == fqdn and values["route53_zone_id"] == CELL_ZONE
+            assert json.loads(values["cors_allowed_origins"]) == ["http://127.0.0.1:18099"]
+            # No ALB: no runner ingress input and never the redirect listener.
+            assert not {"alb_enable_http_redirect", "allow_https_ingress_cidrs",
+                        "allow_http_ingress_cidrs"} & set(values)
+        expected, reason = serverless(run_id="r1").https_redirect_expectation()
         assert expected is False and "API Gateway endpoint serves HTTPS only" in reason
 
 
@@ -5541,16 +5010,16 @@ def test_serverless_cell_on_an_older_root_keeps_execute_api_instead_of_refusing(
         for declared in ((), ("domain_name",), ("route53_zone_id", "cors_allowed_origins")):
             _iac_root_with(monkeypatch, base, "aws-serverless", *declared)
             target = serverless(run_id="r1")
-            assert target.cell_domain(False) is None
-            values = _tf_vars(target._vars(False))
+            assert target.cell_domain() is None
+            values = _tf_vars(target._vars())
             assert not {"domain_name", "route53_zone_id"} & set(values)
         execute_api = "https://abc123.execute-api.us-east-1.amazonaws.com"
         monkeypatch.setattr(target, "_tf", lambda root, *args, check=True: subprocess.CompletedProcess(
             args, 0, execute_api + "\n", ""))
-        assert target.provision(redis_enabled=False) == execute_api
+        assert target.provision() == execute_api
         assert "keeps its default endpoint" in capsys.readouterr().out
         # Teardown makes no DNS or ACM call for a cell that never had a name.
-        target._cell_dns_leftovers(False, run=lambda *a, **k: (_ for _ in ()).throw(
+        target._cell_dns_leftovers(run=lambda *a, **k: (_ for _ in ()).throw(
             AssertionError("no AWS call for a cell without a domain")))
 
 
@@ -5564,14 +5033,14 @@ def test_serverless_cell_reads_its_https_endpoint_from_honua_url(monkeypatch, ca
 
         def tf(root, *args, check=True):
             calls.append(args)
-            out = "https://38038433205-aws-serverless-redis-off.cert.demo.honua.io\n" if args[0] == "output" else ""
+            out = "https://38038433205-aws-serverless.cert.demo.honua.io\n" if args[0] == "output" else ""
             return subprocess.CompletedProcess(args, 0, out, "")
         monkeypatch.setattr(target, "_tf", tf)
-        assert target.provision(redis_enabled=False) == \
-            "https://38038433205-aws-serverless-redis-off.cert.demo.honua.io"
+        assert target.provision() == \
+            "https://38038433205-aws-serverless.cert.demo.honua.io"
         assert ("output", "-raw", "honua_url") in calls
         words = capsys.readouterr().out.split()
-        assert words[words.index("hostname") + 1] == "38038433205-aws-serverless-redis-off.cert.demo.honua.io"
+        assert words[words.index("hostname") + 1] == "38038433205-aws-serverless.cert.demo.honua.io"
 
 
 def test_serverless_dns_misconfiguration_refuses_provision_but_never_destroy(monkeypatch):
@@ -5580,17 +5049,17 @@ def test_serverless_dns_misconfiguration_refuses_provision_but_never_destroy(mon
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws-serverless", "domain_name", "route53_zone_id")
         with pytest.raises(ProvisionError, match="HONUA_AWS_CELL_DNS_PARENT is unset"):
-            serverless(run_id="r1")._vars(False)
-        assert "domain_name" not in _tf_vars(serverless(run_id="r1")._vars(False, destroy=True))
+            serverless(run_id="r1")._vars()
+        assert "domain_name" not in _tf_vars(serverless(run_id="r1")._vars(destroy=True))
 
 
 def test_serverless_teardown_confirms_its_dns_names_and_certificate_are_gone(monkeypatch, capsys):
     _serverless_env(monkeypatch)
     _cell_dns(monkeypatch)
-    own = "38038433205-aws-serverless-redis-on.cert.demo.honua.io"
+    own = "38038433205-aws-serverless.cert.demo.honua.io"
     zone = {"ResourceRecordSets": [
         {"Name": "demo.honua.io.", "Type": "A"},
-        {"Name": "38038433205-aws-ecs-redis-on.cert.demo.honua.io.", "Type": "A"}]}
+        {"Name": "38038433205-aws-ecs.cert.demo.honua.io.", "Type": "A"}]}
     certs = {"CertificateSummaryList": []}
 
     def run(argv, **kwargs):
@@ -5603,25 +5072,25 @@ def test_serverless_teardown_confirms_its_dns_names_and_certificate_are_gone(mon
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws-serverless", "domain_name", "route53_zone_id")
         target = serverless(run_id="38038433205")
-        target._cell_dns_leftovers(True, run=run)   # the concurrent ECS name is a warning only
+        target._cell_dns_leftovers(run=run)   # the concurrent ECS name is a warning only
         warning = [line for line in capsys.readouterr().out.splitlines()
                    if line.startswith("::warning title=cell DNS names present")]
         assert len(warning) == 1 and warning[0].rsplit(": ", 1)[1].split(", ") == [
-            "38038433205-aws-ecs-redis-on.cert.demo.honua.io"]
+            "38038433205-aws-ecs.cert.demo.honua.io"]
         zone["ResourceRecordSets"].append({"Name": f"{own}.", "Type": "A"})
         with pytest.raises(ProvisionError, match="1 Route53 record"):
-            target._cell_dns_leftovers(True, run=run)
+            target._cell_dns_leftovers(run=run)
         zone["ResourceRecordSets"].pop()
         certs["CertificateSummaryList"].append({"DomainName": own, "CertificateArn": "arn:cell"})
         with pytest.raises(ProvisionError, match="1 ACM certificate"):
-            target._cell_dns_leftovers(True, run=run)
+            target._cell_dns_leftovers(run=run)
         with pytest.raises(ProvisionError, match="could not verify"):
-            target._cell_dns_leftovers(True, run=lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "x"))
+            target._cell_dns_leftovers(run=lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "x"))
 
 
 def test_admit_resolves_the_https_cell_hostname_to_its_alb_and_opens_443(monkeypatch):
     _cell_dns(monkeypatch)
-    host = "38038433205-aws-ecs-redis-off.cert.demo.honua.io"
+    host = "38038433205-aws-ecs.cert.demo.honua.io"
     calls = []
     balancers = {"LoadBalancers": [
         {"DNSName": "other.elb.amazonaws.com", "SecurityGroups": ["sg-other"]},
@@ -5654,11 +5123,11 @@ def test_admit_resolves_the_https_cell_hostname_to_its_alb_and_opens_443(monkeyp
 def test_teardown_confirms_the_cells_dns_names_and_certificate_are_gone(monkeypatch, capsys):
     _ecs_env(monkeypatch)
     _cell_dns(monkeypatch)
-    own = "38038433205-aws-ecs-redis-on.cert.demo.honua.io"
+    own = "38038433205-aws-ecs.cert.demo.honua.io"
     zone = {"ResourceRecordSets": [
         {"Name": "demo.honua.io.", "Type": "A"},
         {"Name": "_acme.demo.honua.io.", "Type": "CNAME"},
-        {"Name": "99-aws-ecs-redis-off.cert.demo.honua.io.", "Type": "A"}]}
+        {"Name": "99-aws-ecs.cert.demo.honua.io.", "Type": "A"}]}
     certs = {"CertificateSummaryList": [{"DomainName": "demo.honua.io", "CertificateArn": "arn:demo"}]}
 
     def run(argv, **kwargs):
@@ -5669,45 +5138,41 @@ def test_teardown_confirms_the_cells_dns_names_and_certificate_are_gone(monkeypa
         raise AssertionError(argv)
 
     target = ecs(run_id="38038433205")
-    target._cell_dns_leftovers(True, run=run)  # nothing of this cell remains: passes
+    target._cell_dns_leftovers(run=run)  # nothing of this cell remains: passes
     out = capsys.readouterr().out
     warning = [line for line in out.splitlines() if line.startswith("::warning title=cell DNS names present")]
     assert len(warning) == 1 and warning[0].rsplit(": ", 1)[1].split(", ") == [
-        "99-aws-ecs-redis-off.cert.demo.honua.io"]
+        "99-aws-ecs.cert.demo.honua.io"]
     zone["ResourceRecordSets"].append({"Name": f"_0123abc.{own}.", "Type": "CNAME"})
     with pytest.raises(ProvisionError, match="1 Route53 record"):
-        target._cell_dns_leftovers(True, run=run)
+        target._cell_dns_leftovers(run=run)
     zone["ResourceRecordSets"].pop()
     certs["CertificateSummaryList"].append({"DomainName": own, "CertificateArn": "arn:cell"})
     with pytest.raises(ProvisionError, match="1 ACM certificate"):
-        target._cell_dns_leftovers(True, run=run)
+        target._cell_dns_leftovers(run=run)
     # A listing that cannot be read fails closed: cleanup that was not verified is not certified.
     with pytest.raises(ProvisionError, match="could not verify"):
-        target._cell_dns_leftovers(True, run=lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "denied"))
+        target._cell_dns_leftovers(run=lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "denied"))
 
     # Unset variables: no AWS call at all.
     def refuse(*args, **kwargs):
         raise AssertionError("no AWS call without the cell DNS variables")
     monkeypatch.delenv("HONUA_AWS_CELL_DNS_ZONE_ID")
     monkeypatch.delenv("HONUA_AWS_CELL_DNS_PARENT")
-    target._cell_dns_leftovers(True, run=refuse)
+    target._cell_dns_leftovers(run=refuse)
 
 
 def test_provision_report_records_the_endpoint_transport(monkeypatch):
-    stub = _ServingStub("https://38038433205-aws-ecs-redis-off.cert.demo.honua.io")
+    stub = _ServingStub("https://38038433205-aws-ecs.cert.demo.honua.io")
     monkeypatch.setattr(run_cloud, "_READY_ATTEMPTS", 1)
     monkeypatch.setattr(run_cloud, "_READY_DELAY_SECONDS", 0)
     monkeypatch.setattr(run_cloud, "make_fetch", lambda **kwargs: (lambda url: cc.HttpResponse(200, "")))
     monkeypatch.setattr(run_cloud, "run_canonical", lambda *a, **k: [])
     monkeypatch.setattr(run_cloud.canary_probes, "run_canary", lambda *a, **k: [])
     monkeypatch.setattr(run_cloud, "seed_cell", lambda *a, **k: None)
-    state = run_cloud.provision_phase(stub, "stub", require_real=False, redis_enabled=False)
+    state = run_cloud.provision_phase(stub, "stub", require_real=False)
     assert state["report"]["transport"] == {
-        "scheme": "https", "host": "38038433205-aws-ecs-redis-off.cert.demo.honua.io"}
-
-
-
-
+        "scheme": "https", "host": "38038433205-aws-ecs.cert.demo.honua.io"}
 
 
 @pytest.mark.parametrize("handoff", ["missing", "stale", "confirmed-no-provision"])
@@ -5721,13 +5186,13 @@ def test_preview_teardown_refuses_unconfirmed_missing_state(monkeypatch, tmp_pat
     monkeypatch.setattr(run_cloud, "forget_secret", lambda *_: None)
     monkeypatch.setenv("HONUA_CLOUD_PROVISION_MARKER", str(tmp_path / "absent-marker"))
     if handoff != "missing":
-        state = {"cell": "aws-ecs/redis-off", "redis": "redis-off", "runId": "preview-missing-state",
+        state = {"cell": "aws-ecs/postgresql", "topology": "postgresql", "runId": "preview-missing-state",
                  "runAttempt": "2" if handoff == "stale" else "1", "candidateDigest": cj.candidate_digest(),
                  "startedAt": cj.now(), "provisionAttempted": False,
-                 "report": {"cell": "aws-ecs/redis-off", "status": "fail", "journeyAttempts": []}}
+                 "report": {"cell": "aws-ecs/postgresql", "status": "fail", "journeyAttempts": []}}
         run_cloud._write_json(directory / run_cloud.HANDOFF_NAME, state)
     try:
-        result = run_cloud.main(["--phase", "teardown", "--target", "aws-ecs", "--redis", "off"])
+        result = run_cloud.main(["--phase", "teardown", "--target", "aws-ecs"])
         report = json.loads(run_cloud.REPORT_PATH.read_text())
         assert stub.torn_down == 0
         assert result == (0 if handoff == "confirmed-no-provision" else 1)
@@ -5742,7 +5207,7 @@ def test_preview_teardown_refuses_unconfirmed_missing_state(monkeypatch, tmp_pat
 @pytest.mark.parametrize("mutation", ["missing-config", "digest", "endpoint", "cell", "history"])
 def test_model_canary_refuses_mismatched_target_or_history_without_invoking_model(monkeypatch, mutation):
     sys.path.insert(0, str(run_cloud.E2E_DIR.parent / "tools"))
-    directory = _model_cell(monkeypatch, "990008", deterministic_status="pass", cell="aws-serverless/redis-on")
+    directory = _model_cell(monkeypatch, "990008", deterministic_status="pass", cell="aws-serverless/postgresql")
     try:
         path = directory / "target-1.json"
         if mutation == "missing-config":
@@ -5755,193 +5220,24 @@ def test_model_canary_refuses_mismatched_target_or_history_without_invoking_mode
             path.write_text(json.dumps(config))
         calls = []
         report = run_cloud.model_canary_phase(
-            {"cell": "aws-serverless/redis-on", "transcriptSigner": "configured", "endpoint": "http://cell.example"},
+            {"cell": "aws-serverless/postgresql", "transcriptSigner": "configured", "endpoint": "http://cell.example"},
             admin_key="private-app-key", lock_digest=LOCK, run=lambda *args, **kwargs: calls.append(args))
         assert not calls and report["status"] == "fail"
-        assert report["cells"][0]["cell"] == "aws-serverless/redis-on"
+        assert report["cells"][0]["cell"] == "aws-serverless/postgresql"
     finally:
         shutil.rmtree(run_cloud.cloud_journey.EVIDENCE / "990008", ignore_errors=True)
 
 
 def test_model_phase_rejects_handoff_for_another_cell(monkeypatch):
     seen = []
-    monkeypatch.setattr(run_cloud, "_read_json", lambda *_: {"cell": "aws-ecs/redis-off", "endpoint": "https://wrong.example"})
+    monkeypatch.setattr(run_cloud, "_read_json", lambda *_: {"cell": "aws-ecs/postgresql", "endpoint": "https://wrong.example"})
     monkeypatch.setattr(run_cloud, "open_key", lambda *_: "application-key")
     monkeypatch.setattr(run_cloud, "model_canary_phase", lambda state, **kwargs: (
         seen.append(state) or {"status": "fail", "why": state["handoffError"]}))
-    args = mock.Mock(target="aws-serverless", redis="on", sealed_key=Path("s"), private_key=Path("p"),
+    args = mock.Mock(target="aws-serverless", sealed_key=Path("s"), private_key=Path("p"),
                      lock_digest=LOCK, max_attempts=2)
     assert run_cloud._phase_model_canary(args) == 1
-    assert seen[0]["cell"] == "aws-serverless/redis-on" and "endpoint" not in seen[0]
-
-
-def test_model_canary_never_reuses_old_output_when_current_process_writes_no_receipt(monkeypatch):
-    sys.path.insert(0, str(run_cloud.E2E_DIR.parent / "tools"))
-    directory = _model_cell(monkeypatch, "990009", deterministic_status="pass")
-    try:
-        out = directory / "model-journey"
-        out.mkdir()
-        stale = out / "model-canary-1.json"
-        stale.write_text(json.dumps(_canary_receipt(1, "pass", None)))
-        report = run_cloud.model_canary_phase({"cell": "aws-ecs/redis-off", "transcriptSigner": "configured", "endpoint": "http://cell.example"},
-            admin_key="private-app-key", lock_digest=LOCK,
-            run=lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0))
-        assert report["status"] == "fail" and not stale.exists()
-        assert "before writing attempt" in report["why"]
-    finally:
-        shutil.rmtree(run_cloud.cloud_journey.EVIDENCE / "990009", ignore_errors=True)
-@pytest.mark.parametrize('matches', [True, False])
-def test_off_profile_native_after_observation_cannot_bypass_cost_or_teardown(monkeypatch, matches):
-    cj = run_cloud.cloud_journey
-    monkeypatch.setenv('GITHUB_RUN_ID', 'offline-run')
-    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
-    cell = 'aws-ecs/redis-off'; directory = cj.cell_dir(cell)
-    directory.mkdir(parents=True, exist_ok=True)
-    events = []; sha, image = _manifest_server()
-    stub = _ServingStub()
-    monkeypatch.setattr(stub, 'teardown', lambda **kwargs: events.append('destroy'), raising=False)
-    monkeypatch.setattr(cj, 'cleanup', lambda cell: events.append('cleanup'))
-    monkeypatch.setattr(cj, 'check_cost', lambda *a, **k: (events.append('cost') or {'status': 'pass'}))
-    monkeypatch.setattr(cj, 'observe_ecs_image', lambda *a: (image if matches else 'wrong-image', 'native readback'))
-    monkeypatch.setattr(cj, 'server_identity', lambda endpoint: {'revision': sha, 'source': 'commit-sha'})
-    try:
-        record = _artifact(directory, _ecs_receipt())
-        record['receipt'] = str((directory / 'receipt-1.json').relative_to(E2E_DIR))
-        state = {'cell': cell, 'target': 'aws-ecs', 'redis': 'redis-off', 'runId': 'offline-run', 'runAttempt': '2',
-            'candidateDigest': cj.candidate_digest(), 'endpoint': 'https://cell.invalid', 'startedAt': cj.now(),
-            'provisionAttempted': True, 'observedServer': {'revision': sha, 'source': 'commit-sha'}, 'runningImage': image,
-            'servingFixtureSha256': record['profileObservation']['seedManifestSha256'],
-            'report': {'cell': cell, 'endpoint': 'https://cell.invalid', 'readiness': {'ready': True},
-                       'checks': [], 'canaryProbes': [], 'journeyAttempts': []}}
-        report = run_cloud.teardown_phase(state, {'journeyAttempts': [record]}, stub,
-            reference_endpoint=None, cost_report=directory / 'meter.json')
-        assert state['destroyed'] is True
-        assert events == ['cost', 'cleanup', 'destroy']
-        assert record['profileObservation']['source'] == 'aws-control-plane'
-        assert record['profileObservation']['after']['image'] == (image if matches else 'wrong-image')
-        if matches:
-            assert 'native observation rejected' not in report.get('why', '')
-        else:
-            assert report['status'] == 'fail' and 'native observation rejected' in report['why']
-    finally:
-        shutil.rmtree(cj.EVIDENCE / 'offline-run', ignore_errors=True)
-
-
-def test_off_profile_teardown_admits_its_runner_and_reads_the_restored_root(monkeypatch, tmp_path):
-    """A fresh teardown runner reads both native observations: the restored Terraform root for the
-    image, and (on ECS) the cell endpoint behind an ALB that admits only listed /32s (run 39772292511)."""
-    cj = run_cloud.cloud_journey
-    monkeypatch.setenv('GITHUB_RUN_ID', 'offline-run')
-    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
-    monkeypatch.setenv('HONUA_AWS_RUNNER_CIDR', '203.0.113.7/32')
-    cell = 'aws-ecs/redis-off'; directory = cj.cell_dir(cell)
-    directory.mkdir(parents=True, exist_ok=True)
-    sha, image = _manifest_server()
-    stub = _ServingStub()
-    stub._workdir = None
-    admitted, seen_roots = [], []
-    monkeypatch.setattr(stub, 'teardown', lambda **kwargs: None, raising=False)
-    monkeypatch.setattr(stub, '_iac_root', lambda: tmp_path, raising=False)
-    monkeypatch.setattr(stub, 'admit', lambda endpoint, cidr, **kw: admitted.append((endpoint, cidr)), raising=False)
-    monkeypatch.setattr(cj, 'cleanup', lambda cell: None)
-    monkeypatch.setattr(cj, 'check_cost', lambda *a, **k: {'status': 'pass'})
-    def observe(target, pinned):
-        seen_roots.append(target._workdir)
-        return image, 'native readback'
-    monkeypatch.setattr(cj, 'observe_ecs_image', observe)
-    def identity(endpoint):
-        # Only an admitted runner reads the identity.
-        return {'revision': sha, 'source': 'commit-sha'} if admitted else None
-    monkeypatch.setattr(cj, 'server_identity', identity)
-    try:
-        record = _artifact(directory, _ecs_receipt())
-        record['receipt'] = str((directory / 'receipt-1.json').relative_to(E2E_DIR))
-        state = {'cell': cell, 'target': 'aws-ecs', 'redis': 'redis-off', 'runId': 'offline-run', 'runAttempt': '2',
-            'candidateDigest': cj.candidate_digest(), 'endpoint': 'https://cell.invalid', 'startedAt': cj.now(),
-            'provisionAttempted': True, 'observedServer': {'revision': sha, 'source': 'commit-sha'}, 'runningImage': image,
-            'servingFixtureSha256': record['profileObservation']['seedManifestSha256'],
-            'report': {'cell': cell, 'endpoint': 'https://cell.invalid', 'readiness': {'ready': True},
-                       'checks': [], 'canaryProbes': [], 'journeyAttempts': []}}
-        report = run_cloud.teardown_phase(state, {'journeyAttempts': [record]}, stub,
-            reference_endpoint=None, cost_report=directory / 'meter.json')
-        assert admitted == [('https://cell.invalid', '203.0.113.7/32')]
-        assert seen_roots == [tmp_path]
-        assert record['profileObservation']['after'] == record['profileObservation']['before']
-        assert 'native observation rejected' not in report.get('why', '')
-    finally:
-        shutil.rmtree(cj.EVIDENCE / 'offline-run', ignore_errors=True)
-
-
-def test_off_profile_transient_failure_keeps_raw_block_and_spends_only_existing_retry(monkeypatch):
-    cj = run_cloud.cloud_journey
-    monkeypatch.setenv('GITHUB_RUN_ID', 'offline-run')
-    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
-    calls = []; cell = 'aws-ecs/redis-off'
-    from test_deterministic_refusal_profile import attach_fixture_profile
-    def attempt(cell, number, endpoint, admin_key, running_image=None):
-        calls.append(number)
-        directory = cj.cell_dir(cell); directory.mkdir(parents=True, exist_ok=True)
-        raw = _ecs_receipt()
-        if number == 1:
-            raw['status'] = 'blocked'
-            for stage in raw['stages'][2:]:
-                stage.update(status='blocked', blockedBy=['honua-release#381'])
-                for check in stage['checks']: check.update(status='blocked', blockedBy=['honua-release#381'])
-                for key in ('jobId', 'operationId', 'operationInstanceId', 'resourceUri', 'jobStatus', 'jobCreatedAt'):
-                    stage[key] = None
-        record = _artifact(directory, raw, number=number)
-        path = directory / f'receipt-{number}.json'
-        path.write_bytes(attach_fixture_profile(directory, raw, record))
-        record['receipt'] = str(path.relative_to(E2E_DIR))
-        return record
-    monkeypatch.setattr(cj, 'attempt', attempt)
-    monkeypatch.setattr(cj, 'cleanup', lambda cell: None)
-    monkeypatch.setattr(run_cloud.large_import, 'run_scenario', lambda *a, **k: None)
-    monkeypatch.setattr(run_cloud, 'run_drivers', lambda *a, **k: [])
-    state = {'cell': cell, 'redis': 'redis-off', 'endpoint': 'https://cell.invalid', 'report': {},
-             'runId': 'offline-run', 'runAttempt': '2', 'candidateDigest': cj.candidate_digest()}
-    try:
-        journey = run_cloud.journey_phase(state, admin_key='private-app-key')
-        assert calls == [1, 2] and journey.get('status') != 'fail'
-        assert len(journey['journeyAttempts']) == 2
-        first = json.loads((E2E_DIR / journey['journeyAttempts'][0]['receipt']).read_bytes())
-        assert first['status'] == 'blocked' and first['stages'][4]['status'] == 'blocked'
-        final = journey['journeyAttempts'][-1]
-        proof = json.loads((cj.cell_dir(cell) / final['servingRefusal']['file']).read_bytes())
-        assert proof['status'] == 'pass' and proof['functionalGpExecuted'] is False
-    finally:
-        shutil.rmtree(cj.EVIDENCE / 'offline-run', ignore_errors=True)
-
-
-def test_raw_pass_with_failed_profile_is_attributed_by_actual_attempt_producer(monkeypatch):
-    import deterministic_refusal_profile as profile
-    cj = run_cloud.cloud_journey; driver, _ = cj.drivers()
-    monkeypatch.setenv('GITHUB_RUN_ID', 'offline-run'); monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
-    raw = _ecs_receipt(); workspace = driver.pins.ClientWorkspace(status='blocked', root=None, reason='unit seam')
-    monkeypatch.setattr(driver, 'run_live', lambda *a, **k: (workspace, [], [], None))
-    monkeypatch.setattr(driver, 'build_receipt', lambda **kwargs: raw)
-    sha, image = _manifest_server()
-    monkeypatch.setattr(cj, 'server_identity', lambda endpoint: {'revision': sha, 'source': 'commit-sha'})
-    monkeypatch.setattr(profile, 'produce', lambda *a, **k: {'status': 'fail', 'why': 'controlled profile failure'})
-    try:
-        record = cj.attempt('aws-ecs/redis-off', 1, 'https://cell.invalid', 'private-app-key', image)
-        assert raw['status'] == 'pass' and record['failureAttribution'] == 'infrastructure'
-        assert json.loads((cj.cell_dir(record['cell']) / record['servingRefusal']['file']).read_bytes())['status'] == 'fail'
-    finally: shutil.rmtree(cj.EVIDENCE / 'offline-run', ignore_errors=True)
-
-
-def test_controller_and_aggregate_refuse_unaccounted_profile_artifacts(monkeypatch, tmp_path):
-    cj = run_cloud.cloud_journey
-    monkeypatch.setenv('GITHUB_RUN_ID', 'offline-run'); monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
-    report = _cell_report(tmp_path, _ecs_receipt())
-    (tmp_path / 'serving-refusal-unrecorded.json').write_text('{"status":"pass"}')
-    assert 'sidecar omitted from attempt history' in _aggregate_fixture([report], tmp_path)['why']
-    # Controller rejects it before copying any uploaded evidence into its trusted directory.
-    sha, image = _manifest_server()
-    with pytest.raises(ValueError, match='artifact omitted from attempt history'):
-        run_cloud.verify_journey({'cell': 'aws-ecs/redis-off', 'observedServer': {
-            'revision': sha, 'source': 'commit-sha'}, 'runningImage': image},
-            {'journeyAttempts': report['journeyAttempts']}, tmp_path)
+    assert seen[0]["cell"] == "aws-serverless/postgresql" and "endpoint" not in seen[0]
 
 
 # post-import settle: the S10 bulk import's DB tail must not overlap the latency-bound drivers
@@ -6026,7 +5322,7 @@ def test_drivers_start_only_after_the_bulk_import_settles(monkeypatch, s10_ran):
     monkeypatch.setattr(cj, "cleanup", lambda cell: None)
     monkeypatch.setenv("GITHUB_RUN_ID", "offline-run")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
-    state = {"cell": "aws-ecs/redis-on", "redis": "redis-on", "endpoint": "https://cell.invalid", "report": {},
+    state = {"cell": "aws-ecs/postgresql", "topology": "postgresql", "endpoint": "https://cell.invalid", "report": {},
              "runId": "offline-run", "runAttempt": "1", "candidateDigest": cj.candidate_digest()}
     journey = run_cloud.journey_phase(state, admin_key="k")
     assert order == (["s10", "settle", "drivers"] if s10_ran else ["drivers"])
@@ -6040,41 +5336,13 @@ def test_verify_journey_expects_the_manifest_bound_server_identity(monkeypatch, 
     seen = []
     monkeypatch.setattr(cloud_journey, "observed_server", lambda identity, image, pinned=None: seen.append(pinned) or {})
     with pytest.raises(Exception):
-        run_cloud.verify_journey({"cell": "aws-eks/redis-off"}, {"journeyAttempts": "not-a-list"}, tmp_path)
-    run_cloud_state = {"cell": "aws-eks/redis-off", "observedServer": {"source": "image-digest"}, "runningImage": "x"}
+        run_cloud.verify_journey({"cell": "aws-eks/postgresql"}, {"journeyAttempts": "not-a-list"}, tmp_path)
+    run_cloud_state = {"cell": "aws-eks/postgresql", "observedServer": {"source": "image-digest"}, "runningImage": "x"}
     try:
         run_cloud.verify_journey(run_cloud_state, {"journeyAttempts": []}, tmp_path)
     except Exception:
         pass
     assert seen and seen[-1] is not None and "components" in seen[-1]
-
-
-def test_model_canary_runs_on_a_single_tenant_ruled_redis_on_cell(monkeypatch):
-    # ga-cells-single-tenant-2026-10-27: aws-ecs/redis-on's journey qualifies blocked on its one declared
-    # not-applicable check. The full-workflow canary must accept that receipt; run 40824511213 refused it.
-    sys.path.insert(0, str(run_cloud.E2E_DIR.parent / "tools"))
-    cell = "aws-ecs/redis-on"
-    _model_cell(monkeypatch, "990077", deterministic_status="blocked", cell=cell, endpoint="https://cell.example")
-    for admitted in (True, False):
-        monkeypatch.setattr(run_cloud.cloud_journey.ga_single_tenant, "admits", lambda receipt, c, ok=admitted: ok)
-        calls = []
-
-        def fake_run(argv, *, env, cwd, check):
-            calls.append(argv)
-            number = int(argv[argv.index("--attempt") + 1])
-            Path(argv[argv.index("--output") + 1]).write_text(json.dumps(_canary_receipt(number, "pass", None, cell=cell)))
-            return subprocess.CompletedProcess(argv, 0)
-
-        try:
-            report = run_cloud.model_canary_phase({"cell": cell, "transcriptSigner": "configured", "endpoint": "https://cell.example/"}, admin_key="k",
-                                                  lock_digest=LOCK, run=fake_run)
-        finally:
-            pass
-        if admitted:
-            assert calls and "deterministic journey did not pass" not in str(report.get("why"))
-        else:
-            assert calls == [] and "deterministic journey did not pass" in report["why"]
-    shutil.rmtree(run_cloud.cloud_journey.EVIDENCE / "990077", ignore_errors=True)
 
 
 @pytest.mark.parametrize("observed,detail", [
@@ -6093,7 +5361,7 @@ def test_the_eks_image_read_back_names_why_1_1_stays_unobserved(monkeypatch, obs
     monkeypatch.setattr(run_cloud, "run_canonical", lambda *a, **k: [])
     monkeypatch.setattr(run_cloud.canary_probes, "run_canary", lambda *a, **k: [])
     monkeypatch.setattr(run_cloud, "_mark_provision_attempt", lambda: None)
-    state = run_cloud.provision_phase(stub, "aws-eks", require_real=False, redis_enabled=False)
+    state = run_cloud.provision_phase(stub, "aws-eks", require_real=False)
     assert state["runningImage"] is None and state["runningImageDetail"] == detail
 
 
@@ -6112,7 +5380,7 @@ def _signer_run(seen):
 
 
 @pytest.mark.parametrize("target_factory,cell,namespace", [
-    (ecs, "aws-ecs/redis-off", "honuanawsec"), (serverless, "aws-serverless/redis-on", "honuarawsse")])
+    (ecs, "aws-ecs/postgresql", "honuanawsec"), (serverless, "aws-serverless/postgresql", "honuanawsse")])
 def test_bedrock_cell_signs_with_a_run_owned_cell_namespaced_canary_secret(monkeypatch, target_factory, cell, namespace):
     monkeypatch.setenv("GITHUB_RUN_ID", "40843752639")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
@@ -6146,11 +5414,11 @@ def test_bedrock_cell_signs_with_a_run_owned_cell_namespaced_canary_secret(monke
             monkeypatch.setenv("HONUA_AWS_DB_INGRESS_CIDR", "192.0.2.10/32")
             monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "192.0.2.10/32")
         monkeypatch.setenv("HONUA_ADMIN_PASSWORD", "Honua-Gate-Aa1!" + "x" * 32)
-        values = _tf_vars(target._vars(cell.endswith("/redis-on")))
+        values = _tf_vars(target._vars())
         assert json.loads(values["transcript_signing"]) == {
             "key_id": "terminal-model-canary", "secret_arn": _SIGNER_ARN, "version_id": _SIGNER_VERSION}
-        assert "transcript_signing" not in _tf_vars(target._vars(cell.endswith("/redis-on"), destroy=True))
-        assert _SIGNER_SEED not in json.dumps(target._vars(cell.endswith("/redis-on")))
+        assert "transcript_signing" not in _tf_vars(target._vars(destroy=True))
+        assert _SIGNER_SEED not in json.dumps(target._vars())
 
 
 @pytest.mark.parametrize("bedrock,declared,seed,expected", [
@@ -6168,7 +5436,7 @@ def test_transcript_signer_creates_nothing_without_bedrock_a_declaring_root_or_a
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws", *(["transcript_signing"] if declared else []))
         target = ecs(run_id="r1")
-        assert run_cloud.configure_transcript_signer(target, "aws-ecs/redis-off", run=_signer_run(seen)) == expected
+        assert run_cloud.configure_transcript_signer(target, "aws-ecs/postgresql", run=_signer_run(seen)) == expected
     assert seen == [] and not hasattr(target, "transcript_signing_secret")
     assert run_cloud.TRANSCRIPT_SIGNER_SEED_ENV not in os.environ
     assert seed.strip() == "" or seed not in capsys.readouterr().out
@@ -6185,7 +5453,7 @@ def test_transcript_signer_refuses_a_secret_without_an_immutable_identity(monkey
         _iac_root_with(monkeypatch, base, "aws", "transcript_signing")
         target = ecs(run_id="r1")
         with pytest.raises(ValueError, match="immutable identity"):
-            run_cloud.configure_transcript_signer(target, "aws-ecs/redis-off", run=run)
+            run_cloud.configure_transcript_signer(target, "aws-ecs/postgresql", run=run)
     assert not hasattr(target, "transcript_signing_secret")
 
 
@@ -6196,7 +5464,7 @@ def test_teardown_deletes_the_bedrock_cells_transcript_signer(monkeypatch):
     directory = _phase_env(monkeypatch, run_id="phase1060")
     with tempfile.TemporaryDirectory() as scratch:
         stub = _PhaseStub(Path(scratch))
-        stub.name_prefix = lambda redis_enabled: "honuanawsecphase1"
+        stub.name_prefix = lambda: "honuanawsecphase1"
         monkeypatch.setattr(run_cloud, "REGISTRY", {**run_cloud.REGISTRY, "aws-ecs": lambda **kw: stub})
         monkeypatch.setattr(run_cloud, "REPORT_PATH", Path(scratch) / "report.json")
         monkeypatch.setattr(cj, "check_cost", lambda *a, **k: {"status": "pass"})
@@ -6205,14 +5473,14 @@ def test_teardown_deletes_the_bedrock_cells_transcript_signer(monkeypatch):
         monkeypatch.setattr(run_cloud, "forget_secret", lambda name: forgotten.append(name))
         monkeypatch.setattr(run_cloud.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
         try:
-            state = {"cell": "aws-ecs/redis-off", "redis": "redis-off", "runId": "phase1060",
+            state = {"cell": "aws-ecs/postgresql", "topology": "postgresql", "runId": "phase1060",
                      "runAttempt": "1", "candidateDigest": cj.candidate_digest(),
                      "startedAt": cj.now(), "requireReal": True, "provisionAttempted": True,
                      "transcriptSigner": "configured", "endpoint": None,
-                     "report": {"cell": "aws-ecs/redis-off", "status": "fail", "why": "provision failed",
+                     "report": {"cell": "aws-ecs/postgresql", "status": "fail", "why": "provision failed",
                                 "journeyAttempts": []}}
             run_cloud._write_json(directory / run_cloud.HANDOFF_NAME, state)
-            run_cloud.main(["--phase", "teardown", "--target", "aws-ecs", "--redis", "off"])
+            run_cloud.main(["--phase", "teardown", "--target", "aws-ecs"])
             assert "honuanawsecphase1-phase1060-1-model-signer" in forgotten
         finally:
             shutil.rmtree(cj.EVIDENCE / "phase1060", ignore_errors=True)
@@ -6240,12 +5508,12 @@ def test_ecs_bedrock_cell_raises_studio_proxy_limits_only_when_declared(monkeypa
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws", "enable_bedrock_ai", "bedrock_ai_region", "studio_ai_proxy_limits")
         monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", "true")
-        assert _tf_vars(ecs(run_id="r1")._vars(False))["studio_ai_proxy_limits"] == STUDIO_AI_PROXY_LIMITS
+        assert _tf_vars(ecs(run_id="r1")._vars())["studio_ai_proxy_limits"] == STUDIO_AI_PROXY_LIMITS
         monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", "false")
-        assert "studio_ai_proxy_limits" not in _tf_vars(ecs(run_id="r1")._vars(False))
+        assert "studio_ai_proxy_limits" not in _tf_vars(ecs(run_id="r1")._vars())
         _iac_root_with(monkeypatch, base, "aws", "enable_bedrock_ai", "bedrock_ai_region")
         monkeypatch.setenv("HONUA_ENABLE_BEDROCK_AI", "true")
-        assert "studio_ai_proxy_limits" not in _tf_vars(ecs(run_id="r1")._vars(False))
+        assert "studio_ai_proxy_limits" not in _tf_vars(ecs(run_id="r1")._vars())
     assert "400000" in STUDIO_AI_PROXY_LIMITS and "8388608" in STUDIO_AI_PROXY_LIMITS
 
 
@@ -6254,10 +5522,10 @@ def test_serverless_cell_shortens_the_proxy_idle_client_timeout_only_when_declar
     monkeypatch.setenv("HONUA_GP_BATCH_IMAGE", "ghcr.io/honua-io/honua-server@sha256:" + "c" * 64)
     with tempfile.TemporaryDirectory() as base:
         _iac_root_with(monkeypatch, base, "aws-serverless", "enable_rds_proxy")
-        assert "rds_proxy_idle_client_timeout_seconds" not in _tf_vars(serverless(run_id="r1")._vars(False))
+        assert "rds_proxy_idle_client_timeout_seconds" not in _tf_vars(serverless(run_id="r1")._vars())
         _iac_root_with(monkeypatch, base, "aws-serverless", "enable_rds_proxy",
                        "rds_proxy_idle_client_timeout_seconds")
-        values = _tf_vars(serverless(run_id="r1")._vars(False))
+        values = _tf_vars(serverless(run_id="r1")._vars())
         assert values["rds_proxy_idle_client_timeout_seconds"] == "60"
         assert values["enable_rds_proxy"] == "true"
 
@@ -6269,7 +5537,7 @@ _DEVIATION = {"setting": "LayerPublishing__MaterializationTimeoutSeconds", "valu
 
 
 def _s10_row(deviations):
-    evidence = {"scenario": run_cloud.large_import.SCENARIO, "topology": "redis-on", "variant": "positive"}
+    evidence = {"scenario": run_cloud.large_import.SCENARIO, "topology": "postgresql", "variant": "positive"}
     if deviations is not None:
         evidence["disclosedDeviations"] = deviations
     return {"name": "large-import", "status": "pass", "why": "S10 ok",
@@ -6300,10 +5568,10 @@ def test_s10_disclosure_mismatch_fails_the_cell_through_teardown(monkeypatch):
     monkeypatch.setattr(stub, "teardown", lambda **kwargs: None, raising=False)
     monkeypatch.setattr(cj, "cleanup", lambda cell: None)
     passing = [{"name": n, "status": "pass", "why": "ok"} for n in ("health", "capability-manifest")]
-    state = {"cell": "aws-ecs/redis-on", "redis": "redis-on", "requireReal": True, "provisionAttempted": True,
+    state = {"cell": "aws-ecs/postgresql", "topology": "postgresql", "requireReal": True, "provisionAttempted": True,
              "startedAt": cj.now(), "s10": {"scenario": run_cloud.large_import.SCENARIO, "staged": True,
                                             "disclosedDeviations": [_DEVIATION]},
-             "report": {"cell": "aws-ecs/redis-on", "endpoint": "https://cell.invalid", "checks": passing,
+             "report": {"cell": "aws-ecs/postgresql", "endpoint": "https://cell.invalid", "checks": passing,
                         "canaryProbes": [], "readiness": {"ready": True}, "journeyAttempts": []}}
     journey = {"status": "pass", "journeyAttempts": [], "scenarioCoverage": [_s10_row(None)]}
     with tempfile.TemporaryDirectory() as directory:
@@ -6364,10 +5632,10 @@ def test_s10_omitted_receipt_fails_the_cell_through_teardown(monkeypatch, covera
     monkeypatch.setattr(stub, "teardown", lambda **kwargs: None, raising=False)
     monkeypatch.setattr(cj, "cleanup", lambda cell: None)
     passing = [{"name": n, "status": "pass", "why": "ok"} for n in ("health", "capability-manifest")]
-    state = {"cell": "aws-ecs/redis-on", "redis": "redis-on", "requireReal": True, "provisionAttempted": True,
+    state = {"cell": "aws-ecs/postgresql", "topology": "postgresql", "requireReal": True, "provisionAttempted": True,
              "startedAt": cj.now(), "s10": {"scenario": run_cloud.large_import.SCENARIO, "staged": True,
                                             "disclosedDeviations": [_DEVIATION]},
-             "report": {"cell": "aws-ecs/redis-on", "endpoint": "https://cell.invalid", "checks": passing,
+             "report": {"cell": "aws-ecs/postgresql", "endpoint": "https://cell.invalid", "checks": passing,
                         "canaryProbes": [], "readiness": {"ready": True}, "journeyAttempts": []}}
     journey = {"status": "pass", "journeyAttempts": [], "scenarioCoverage": coverage}
     with tempfile.TemporaryDirectory() as directory:
@@ -6445,9 +5713,9 @@ def test_s10_reshaped_disclosure_fails_the_cell_through_verify_and_teardown(monk
     s10 = {"scenario": run_cloud.large_import.SCENARIO, "staged": True}
     if provisioned is not None:
         s10["disclosedDeviations"] = provisioned
-    state = {"cell": "aws-ecs/redis-on", "redis": "redis-on", "requireReal": True, "provisionAttempted": True,
+    state = {"cell": "aws-ecs/postgresql", "topology": "postgresql", "requireReal": True, "provisionAttempted": True,
              "startedAt": cj.now(), "s10": s10,
-             "report": {"cell": "aws-ecs/redis-on", "endpoint": "https://cell.invalid", "checks": passing,
+             "report": {"cell": "aws-ecs/postgresql", "endpoint": "https://cell.invalid", "checks": passing,
                         "canaryProbes": [], "readiness": {"ready": True}, "journeyAttempts": []}}
     journey = {"status": "pass", "journeyAttempts": [], "scenarioCoverage": coverage}
     with tempfile.TemporaryDirectory() as directory:
@@ -6486,3 +5754,22 @@ def test_capability_manifest_accepts_a_declared_legacy_id_only_when_the_neutral_
     assert swapped.status == "fail" and "n.neutral" in swapped.why
     back = run(("a.one", True), ("l.legacy", True), auth_caps=[("a.one", True), ("n.neutral", True)])
     assert back.status == "fail" and "n.neutral" in back.why
+
+
+class _CustodyTarget:
+    def __init__(self, managed):
+        self.managed = managed
+
+    def availability(self):
+        from targets.base import Availability
+        return Availability(True, "stub ready")
+
+    def uses_managed_custody(self):
+        return self.managed
+
+
+@pytest.mark.parametrize("target_name,managed,ok", [
+    ("aws-ecs", True, True), ("aws-ecs", False, False), ("aws-serverless", False, False), ("aws-eks", False, True)])
+def test_a_postgresql_cell_requires_a_managed_custody_root(target_name, managed, ok):
+    availability, topology_valid = run_cloud._provision_availability(_CustodyTarget(managed), target_name)
+    assert (availability.ok, topology_valid) == (ok, ok)

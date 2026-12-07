@@ -12,11 +12,6 @@ on:
         required: true
         type: string
         default: "1"
-      redis:
-        description: Original Lambda cell
-        required: true
-        type: choice
-        options: ["off", "on"]
       state_run:
         description: >-
           Only when the original run's short-lived state/handoff artifacts expired: the run holding the
@@ -47,7 +42,6 @@ jobs:
       GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
       ORIGINAL_RUN: ${{ inputs.original_run }}
       ORIGINAL_ATTEMPT: ${{ inputs.original_attempt }}
-      REDIS: ${{ inputs.redis }}
       STATE_RUN: ${{ inputs.state_run }}
       AWS_REGION: us-east-1
       AWS_DEFAULT_REGION: us-east-1
@@ -82,7 +76,7 @@ jobs:
         run: |
           umask 077
           python e2e/retire_cloud_cell.py preflight --original-run "$ORIGINAL_RUN" \
-            --original-attempt "$ORIGINAL_ATTEMPT" --redis "$REDIS" --directory "$RECOVERY_DIR" \
+            --original-attempt "$ORIGINAL_ATTEMPT" --directory "$RECOVERY_DIR" \
             --state-run "$STATE_RUN"
       - name: Restore the original IaC source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,13 +134,10 @@ jobs:
         env:
           RECOVERY_DIR: ${{ runner.temp }}/cell-retirement
           STATE_PATH: ${{ steps.original.outputs.statePath }}
-          HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN: ${{ vars.HONUA_AWS_OPERATION_KEY_RING_SECRET_ARN }}
-          HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN: ${{ vars.HONUA_AWS_OPERATION_KEY_RING_SECRET_KMS_KEY_ARN }}
           HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_ARN: ${{ vars.HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_ARN }}
           HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_KMS_KEY_ARN: ${{ vars.HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_KMS_KEY_ARN }}
           HONUA_AWS_CELL_DNS_ZONE_ID: ${{ vars.HONUA_AWS_CELL_DNS_ZONE_ID }}
           HONUA_AWS_CELL_DNS_PARENT: ${{ vars.HONUA_AWS_CELL_DNS_PARENT }}
-          HONUA_AWS_CELL_FILE_STORAGE_BUCKET: ${{ vars.HONUA_AWS_CELL_FILE_STORAGE_BUCKET }}
         run: |
           umask 077
           if [ -z "$STATE_RUN" ]; then
@@ -160,7 +151,7 @@ jobs:
             fi
           fi
           python e2e/retire_cloud_cell.py retire --original-run "$ORIGINAL_RUN" \
-            --original-attempt "$ORIGINAL_ATTEMPT" --redis "$REDIS" --directory "$RECOVERY_DIR" \
+            --original-attempt "$ORIGINAL_ATTEMPT" --directory "$RECOVERY_DIR" \
             --iac "$GITHUB_WORKSPACE/_original-iac" \
             --helper "$GITHUB_WORKSPACE/_retirement-tools/infrastructure/terraform/validation/scripts/aws/serverless_cell_retirement.py" \
             "${SOURCE[@]}" --state-run "$STATE_RUN" --account-id 585192672263
@@ -168,7 +159,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cell-retirement-${{ inputs.original_run }}-${{ inputs.original_attempt }}-${{ inputs.redis }}-${{ github.run_attempt }}
+          name: cell-retirement-${{ inputs.original_run }}-${{ inputs.original_attempt }}-${{ github.run_attempt }}
           if-no-files-found: error
           retention-days: 90
           path: |

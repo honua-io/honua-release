@@ -333,7 +333,7 @@ def test_run_canary_demo_mode_with_ids_configured():
 
 
 # owner decision 8 of 2026-10-10: HTTPS cells redirect plain HTTP
-_HOST = "r1-aws-ecs-redis-off.cert.demo.honua.io"
+_HOST = "r1-aws-ecs.cert.demo.honua.io"
 
 
 def _redirect(status, location):

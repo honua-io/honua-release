@@ -5,7 +5,7 @@ server + DB + SDKs installed from a staging registry, NO mocks at the seams; dep
 real cloud targets for parity.
 
 - `scenarios/canonical-scenarios.md` — the scenario list (seeded from audit findings).
-- Tiers: **local-docker** (per-PR, full SDK × scenario) → **cloud parity** (canonical checks and live journeys, plus the full installed-client suite on the Redis-on GA cells).
+- Tiers: **local-docker** (per-PR, full SDK × scenario) → **cloud parity** (canonical checks and live journeys, plus the full installed-client suite on the GA cells).
 - Deploy targets: local docker, AWS {serverless, ECS, EKS}, Azure {ACA, AKS, Functions} — axis-decomposed (see docs/TEST-STRATEGY.md).
 - Build order: AWS-first (you have credits). OIDC (no static creds), ephemeral envs, teardown reaper, cost guardrails.
 
@@ -34,7 +34,7 @@ e2e/
     sync_no_duplicates/            # STUB
       scenario.py                  #   edit->sync->edit->sync->restart->sync => exactly ONE server feature
     gp_batch_native/               # judge only; a missing native receipt stays blocked (honua-release#85)
-      scenario.py                  #   pass only for a native GDAL-worker OGC job; busybox, managed geometry, and Redis-off fail
+      scenario.py                  #   pass only for a native GDAL-worker OGC job; busybox and managed geometry fail
 ```
 
 ### Run it
@@ -49,46 +49,25 @@ make e2e-strict   # E2E_REQUIRE_REAL=1: BLOCKED/SKIPPED => FAIL (the real releas
 CI: `.github/workflows/e2e-local-docker.yml` runs on PRs touching `e2e/`/manifest, on `workflow_dispatch`,
 and is `workflow_call`-able by the release train's `gate_e2e`.
 
-### Redis-on and Redis-off are two topologies, not one broken one
+### One topology: the durable PostgreSQL control plane
 
-> **Local harness: one topology (17 November 2026).** The server no longer depends on the retired cache: its
-> control plane is durable on PostgreSQL. So `harness/compose.candidate.yml` and `compose.console-s4.yml`
-> compose no cache, `run_all.sh check` refuses a stack that does, and `boot.sh`/`run_all.sh` refuse
-> `E2E_REDIS=off`. The local `slice1-redis-off` cell is gone. The refusal expectations below describe
-> the historical topology ruling, and the drivers keep them only for cloud cells that still declare it.
+The server's operation control plane is durable on PostgreSQL. `harness/compose.candidate.yml` and
+`compose.console-s4.yml` compose no cache, and `run_all.sh check` refuses a stack that does. Every cell
+declares the `postgresql` topology, and the server must confirm that its durable control plane is
+available. `harness/lib/common.sh` `resolve_topology` asks, in order: the manifest capability
+`operations.proposals`, then `GET /api/v1/admin/proposals` (200 vs the typed 503), then the manifest
+capability `jobs.runner` (`dependency-unavailable`/`license-required`).
 
-honua-server composes the operation proposal store, its gateway and the admin executors only when Redis
-is connected and entitled (`Program.cs:628`). On a Redis-off install the 20 projected
-`honua_admin_layer_*`/`honua_admin_services_*` MCP tools are not registered (the full view is 104 tools,
-not 124), Studio draft mutations answer the typed 409 "requires a Redis-backed durable store", and GP
-submission answers 503 `capability-unavailable` (`missingDependency=redis`).
-
-The cell declares its topology through `E2E_REDIS` (`on` by default; the cloud runner sets it from the
-cell's Redis dimension) and the server must confirm it. `harness/lib/common.sh` `resolve_topology` asks,
-in order: the manifest capability `operations.proposals` (added by honua-server S1), then
-`GET /api/v1/admin/proposals` (200 vs the typed 503), then the manifest capability `jobs.runner`
-(`dependency-unavailable`/`license-required`). Only a declared **and** confirmed Redis-off cell gets the
-Redis-off expectation:
-
-- **S2** compares the full catalog against `drivers/mcp/expected-tools.json` `fullCatalog.tools` (the
-  canonical Redis-on roster) exactly, in both directions. On Redis-off the 20 names in
-  `fullCatalog.requiresDurableControlPlane` must be all present (after S1) or all absent (before it);
-  every other name stays exact. The evidence records `topology` and which state was observed.
-- **S3** on Redis-off asserts the typed refusal at `create-draft` for every family (query, analysis, map)
-  and passes with `topology: redis-off`; Redis-on drives the full lifecycle for the same families.
-- **S10** (`large-import`) on Redis-off sends a `forceBackground` `upload-url` import of the small
-  fixture. The server runs file imports in-process without Redis, so a 202 job is followed to
-  completion, published and counted (`executor: in-process`, `topology: redis-off`); the typed 503
-  passes only from a host without the import job service. Redis-on follows the large fixture's
-  background job the same way (see "S10 large-import" below).
-- **S9** (`top-demo`) `S9-demos-geoprocessing` on Redis-off drives the demo's execution and passes with `topology: redis-off` only when the server returns S5's typed 503 capability-unavailable (`missingDependency=redis`) and the page renders it as its job-store-unavailable state (a page that spins on the refusal is `blocked`, naming the site); Redis-on still requires a completed live job.
-- A topology the server contradicts (a Redis-on cell with no durable control plane, or a Redis-off cell
-  the server does not confirm) fails both scenarios.
+- **S2** compares the full catalog against `drivers/mcp/expected-tools.json` `fullCatalog.tools` exactly,
+  in both directions. The evidence records the observed topology.
+- **S3** drives the full Studio lifecycle for every family (query, analysis, map).
+- **S10** (`large-import`) follows the large fixture's background import job (see "S10 large-import" below).
+- **S9** (`top-demo`) `S9-demos-geoprocessing` requires a completed live job.
+- A server that reports an unavailable durable control plane contradicts the cell and fails these scenarios.
 
 Diagnostic: `drivers/mcp/probe_topology.sh` prints one JSON summary of a running candidate —
-`topology`, `toolCount`, `missingFromRoster`, `extraOverRoster`, and `GET /api/v1/operations` — so the
-same pinned digest booted with and without `docker-compose.no-redis.yml` can be compared directly
-(acceptance: the catalogs differ by exactly the 20 names). It writes no scenario rows.
+`topology`, `toolCount`, `missingFromRoster`, `extraOverRoster`, and `GET /api/v1/operations`. It writes
+no scenario rows.
 
 ```bash
 E2E_BASE=http://localhost:8080 E2E_API_KEY=honua-console-dev-key bash e2e/drivers/mcp/probe_topology.sh
@@ -97,18 +76,17 @@ E2E_BASE=http://localhost:8080 E2E_API_KEY=honua-console-dev-key bash e2e/driver
 ## Phase B — AWS parity harness and retained evidence
 
 The archived AWS producer deployed honua-server through honua-iac and ran canonical parity checks
-against each endpoint. ECS/Redis-on and Lambda+Batch/Redis-on also ran the published installed-client
-matrix with prepared fixtures and an encrypted application handoff. Redis-off cells ran serving and
-typed-refusal checks. Missing prerequisites and matrix blockers yielded non-passes. See
+against each endpoint, and ran the published installed-client matrix with prepared fixtures and an
+encrypted application handoff. Missing prerequisites and matrix blockers yielded non-passes. See
 [installed-client endpoint prerequisites](../certification/installed-clients/README.md#existing-aws-endpoint).
 
-The historical matrix covered these targets with Redis on and off.
+Each target is one `<target>/postgresql` cell.
 
-| target | how | endpoint | Redis |
-|---|---|---|---|
-| `aws-serverless` | Lambda + API GW + AWS Batch geoprocessing (`examples/aws-serverless`, ECR Lambda-AOT image; Batch runs the generic server image) | `honua_url` output | `redis_enabled` |
-| `aws-ecs` | Fargate + ALB (`examples/aws`, container image) | `honua_url` output | `redis_enabled` |
-| `aws-eks` | EKS + the Helm chart + Service LoadBalancer (`examples/aws-eks`; RDS PostGIS, optional ElastiCache and GP as Kubernetes Jobs on compatible historical pins) | per-run HTTPS name, else LB hostname | `enable_redis` (ElastiCache), else the chart's Redis |
+| target | how | endpoint |
+|---|---|---|
+| `aws-serverless` | Lambda + API GW + AWS Batch geoprocessing (`examples/aws-serverless`, ECR Lambda-AOT image; Batch runs the generic server image) | `honua_url` output |
+| `aws-ecs` | Fargate + ALB (`examples/aws`, container image) | `honua_url` output |
+| `aws-eks` | EKS + the Helm chart + Service LoadBalancer (`examples/aws-eks`; RDS PostGIS and GP as Kubernetes Jobs) | per-run HTTPS name, else LB hostname |
 
 ```
 e2e/
@@ -123,12 +101,12 @@ e2e/
                           #   (default https://demo.honua.io); writes gate-report + a versioned
                           #   live-canary-evidence.json envelope for honua-evidence#8's join
   parity.py               # compare(reference, other): identical verdicts across targets, else FAIL
-  run_cloud.py            # provision(target, redis) -> canonical + canary probes -> teardown -> parity -> gate-report-cloud.json
+  run_cloud.py            # provision(target) -> canonical + canary probes -> teardown -> parity -> gate-report-cloud.json
   targets/
-    base.py               # DeployTarget contract (availability / provision(redis_enabled) / teardown)
-    terraform_target.py   # config-driven terraform cells (serverless + ECS): apply image+redis var -> honua_url -> destroy
+    base.py               # DeployTarget contract (availability / provision / teardown)
+    terraform_target.py   # config-driven terraform cells (serverless + ECS): apply image -> honua_url -> destroy
     aws_eks.py            # the heavy EKS cell (cluster + Helm + LB); needs kubectl/helm + the chart
-  test_cloud.py           # unit tests: parity comparator, canonical normalisation (incl. capability-manifest), all 3 targets × redis BLOCKED-without-infra
+  test_cloud.py           # unit tests: parity comparator, canonical normalisation (incl. capability-manifest), all 3 targets BLOCKED-without-infra
   test_canary_probes.py   # unit tests: the canary probe set (pass/fail/blocked, incl. seeded-data honesty)
 ```
 
@@ -223,32 +201,27 @@ teardown job decides the cell's verdict. Stage 1's candidate-image check reads t
 pod of the release is running (`AwsEksTarget.observed_image`).
 
 Fresh EKS certification pairs a Terraform root that declares `managed_key_custody` with a Helm
-chart that declares `security.managedKeys`. The pair uses PostgreSQL and rejects Redis-on before
-creating cloud fixtures or applying Terraform. The harness omits the retired Redis Terraform
-variables and Helm values, and refuses a Redis connection in `chart_config_env`. Archived runs
-with both artifacts pinned before managed custody retain their historical Redis settings.
+chart that declares `security.managedKeys`. The pair uses PostgreSQL, and the harness refuses a
+Redis connection in `chart_config_env`.
 
 `AwsEksTarget` passes each supported root input only when the pinned root declares it:
 
 | input (when declared) | value |
 |---|---|
-| `enable_redis` (or `redis_enabled`) | historical pins only, where ElastiCache could replace the chart's Redis |
 | `managed_key_custody` | the approved AWS KMS key pair for fresh PostgreSQL installs |
-| `operation_key_ring_certificate_secret_arn` (+ `_kms_key_arn`) | historical pins only |
 | `audit_chain_key_secret_arn` (+ `_kms_key_arn`) | every cell, from `HONUA_AWS_AUDIT_CHAIN_KEY_SECRET_ARN`; never refused when unset |
 | `enable_postgis=true`, `rds_deletion_protection=false` | RDS PostgreSQL with PostGIS instead of the in-cluster fixture |
 | `db_publicly_accessible=true`, `db_additional_ingress_cidrs=[runner /32]` | only with RDS: the PostGIS bootstrap and the fixture seed reach it from the runner, as on ECS |
 | `operations_policy_rules` | the cells' shared policy (`OPERATIONS_POLICY_RULES_VAR`, honua-release#517) |
 | `licensing_mode=Disabled`, `cors_allowed_origins=["http://127.0.0.1:18099"]` | as on ECS |
-| `domain_name`, `route53_zone_id` | the per-run name under `cert.<HONUA_AWS_CELL_DNS_PARENT>` in `HONUA_AWS_CELL_DNS_ZONE_ID`, with the `redis-<on/off>` receipt identity suffix |
+| `domain_name`, `route53_zone_id` | the per-run name under `cert.<HONUA_AWS_CELL_DNS_PARENT>` in `HONUA_AWS_CELL_DNS_ZONE_ID` |
 | `cluster_secret_encryption_enabled=false` | no per-cell KMS key (honua-release#127) |
 | `kubernetes_namespace=honua-cert`, `server_service_account_name=honua`, `gp_job_service_account_name=honua-gp-job` | where the root's Pod Identity associations bind the server and GP job roles: the namespace and service accounts the chart is installed with (honua-iac#233) |
 
 The chart install reads these root outputs, each only when the root declares it (`terraform output
 -json`, held in memory):
 
-- `db_connection_string` goes into the cell's runtime Secret. Historical pins can also supply the
-  sensitive `redis_connection_string` output.
+- `db_connection_string` goes into the cell's runtime Secret.
 - `chart_managed_keys` must name the requested KMS key pair. The installer passes it to
   `security.managedKeys` on the matching managed chart.
 - `chart_config_env` is a map of plain environment names to non-secret values, for example
@@ -270,12 +243,7 @@ Route53 CNAME and deletes that record before the destroy. The certificate and it
 belong to the root. A root that does not declare `domain_name` keeps the plain-HTTP load balancer
 endpoint, and the provision log says so. Setting one DNS variable without the other refuses, as on ECS.
 
-A historical root without RDS used in-cluster PostGIS without TLS and the chart's Redis. That topology
-fails the journey's TLS datasource stage. The historical matrix that advanced past this stage required:
-
-- `examples/aws-eks` with `enable_redis` + ElastiCache, the key-ring and audit-chain secrets, RDS with
-  `enable_postgis`, `operations_policy_rules`, `domain_name`/`route53_zone_id` and the outputs above;
-- a chart with `geoprocessing.kubernetesJobs.*`, its Job ServiceAccount/RBAC and the Redis wiring.
+A root without RDS uses in-cluster PostGIS without TLS, which fails the journey's TLS datasource stage.
 
 Any IAM the root creates must stay inside the release role's guardrail. Roles and policies must be
 named `honuaeks*` (the cell's `name_prefix`). The root must not create an IAM OIDC provider:
@@ -305,15 +273,14 @@ in this harness.
 
 ### Bedrock on the genuine-model cell
 For the historical AWS matrix, the `e2e-cloud-aws.yml` input `genuine_model_bedrock` (default off)
-sets `HONUA_ENABLE_BEDROCK_AI=true` on the `aws-ecs/redis-off` replay cell, which applies
+sets `HONUA_ENABLE_BEDROCK_AI=true` on the `aws-ecs/postgresql` cell, which applies
 `enable_bedrock_ai=true` and `bedrock_ai_region=us-east-1`. A pinned root that does not declare those
 inputs fails the cell rather than silently running without the model.
 
 Set `HONUA_ENABLE_BEDROCK_AI=true` to enable ordinary Bedrock on a fresh managed ECS or Lambda root.
 For optional transcript signing, set `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID` to the transcript key ID
 and `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN` to the exact ARN of a retained ML-DSA-65 KMS key. Supply
-the same pair for provision and teardown. Use `--topology postgresql` throughout a fresh ECS or Lambda
-split-phase run. For genuine-model qualification, also supply the pair to `--phase model-canary` and set
+the same pair for provision and teardown. For genuine-model qualification, also supply the pair to `--phase model-canary` and set
 `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256` from the independently trusted v2 signing manifest.
 Hash the transcriptSigning object as UTF-8 JSON with sorted keys and compact separators, using
 the 64-character lowercase SHA-256 hex digest. The canary validates the pinned public key and
@@ -321,15 +288,13 @@ ML-DSA-65 provenance using cryptography 47.0.0 or later. With bearer authenticat
 `TERMINAL_MODEL_TENANT` to the resolved tenant. API-key authentication defaults to `public`.
 The canary requires a completed, candidate-bound
 PostgreSQL full-workflow receipt with a successful GP job and output digest before calling the
-model. Historical serving-refusal evidence cannot qualify a PostgreSQL cell. The retired AWS
-matrix produces historical evidence only.
+model. The retired AWS matrix produces historical evidence only.
 
 ### Managed custody on fresh AWS cells
 
 Set `HONUA_AWS_KMS_KEY_RING_KEY_ARN` and `HONUA_AWS_KMS_CONNECTION_KEY_ARN` to distinct immutable
 ARNs of retained symmetric KMS keys for a candidate with managed Terraform roots. Use the same pair
-for provision and teardown of a fresh PostgreSQL cell. Fresh ECS and Lambda omit the retired Redis
-Terraform inputs and reject `--redis on` before checking credentials. The EKS root and chart have to support managed
+for provision and teardown of a fresh PostgreSQL cell. The EKS root and chart have to support managed
 custody together. The server workload uses both keys. The EKS GP job workload can only decrypt the
 ring key. Keep the workload permissions and key policies scoped to the matching
 `kms:EncryptionContext:HonuaPurpose` values, `Honua.Server.DataProtectionKeyRing.v1` for the ring
@@ -346,7 +311,7 @@ Every cloud cell runs the server image's default environment, Production (the ia
 `ASPNETCORE_ENVIRONMENT`), whereas every local journey and e2e stack runs Development, where the typed
 operation policy is inert. Production enables `Operations:Policy` with a fail-closed `Deny` default
 (honua-server `src/Honua.Server/appsettings.Production.json`; the server refuses to boot in Production
-without it), so the first cloud journey to reach stage 3 (run 38066103745, aws-serverless redis-on)
+without it), so the first cloud journey to reach stage 3 (run 38066103745, aws-serverless)
 recorded `service.publish ... status=Denied; policyOutcome=Deny; message="Operations require an
 explicit production policy rule."`. The harness therefore passes `operations_policy_rules`
 (`CELL_OPERATION_POLICY_RULES` in `targets/terraform_target.py`) to both cells:
@@ -361,7 +326,7 @@ until then nothing is passed and the receipt keeps recording the Deny.
 Both cells also pass `studio_end_user_authorization=true` when the pinned root declares it. The server
 admits non-admin principals to the Studio lifecycle API only with `Studio:EndUserAuthorization:Enabled`.
 The local journey compose sets it, but the cells did not, so stage 6 on run 38091905679
-(aws-ecs/redis-on) failed with a 403 for the proposer on `GET /api/v1/studio/package-families`.
+(aws-ecs) failed with a 403 for the proposer on `GET /api/v1/studio/package-families`.
 The EKS cells set `Studio__EndUserAuthorization__Enabled=true` in the chart's `config.env` directly
 (the EKS root has no such input); without it run 40742242038 hit the same 403 on both EKS cells.
 
@@ -377,7 +342,7 @@ retry at its layer-conflict check (run 40742242038, attempt 2, stage 3). The ret
 to its own Studio route (`/journey-map-attempt<N>`, read back at the same published path): attempt
 1's approved publication governs `/journey-map` for the life of the cell and no admin call releases
 it, so a retry that re-proposed it failed stage 7 with "Route '/journey-map' is already claimed by
-another Studio publication" (run 40947860102, aws-eks/redis-on, attempt 2). The genuine-model canary
+another Studio publication" (run 40947860102, aws-eks, attempt 2). The genuine-model canary
 runs on the same cell after the deterministic attempts, so its model attempt k uses attempt number
 2 + k for its connection, table and route (`cloud_target.scope_execution`).
 
@@ -386,7 +351,7 @@ the server's canonical actor, `<scheme>:subject:<issuer>:<subject>` with both pa
 Stage 8 accepts that form (`executor.PRINCIPAL`); an API-key proposer is `apikey:api-key:<guid>` or a
 bare key id. Run 40947860102 failed `8.execution` on the percent-encoded issuer before this.
 
-### Candidate image and two tasks on the Redis-on ECS cell
+### Candidate image on the ECS cell
 Stage 1's `1.1-candidate-image` on an ECS cell is satisfied by the image ECS reports running, read in
 the provision phase through `cloud_journey.observed_ecs_image`. The Lambda cells already worked this
 way (#512). The ECS cell deploys `repository@digest` with no tag. The match is therefore by
@@ -396,35 +361,10 @@ server container on run 38110106995, so the check stayed blocked.
 With two tasks, a task still starting is waited for, up to 12 reads 10 s apart. After that, only
 RUNNING tasks count, and every one of them must report the candidate. If one does not, the check's
 detail names the task, container and digest that disagree, or names the task states when no task is
-RUNNING. On run 38119871941 the two-task Redis-on cell showed only "the pinned candidate stack was
-not brought up".
+RUNNING.
 
-The Redis-on ECS cell runs two tasks, so stage 6's `6.replica-map` can observe two `Honua-Instance`
-ids; on one task, run 38110106995 recorded "topology served one instance". honua-iac allows more than
-one task only in the MultiNode topology (Redis, plus AwsS3 file storage in an existing bucket). With
-the repository variable `HONUA_AWS_CELL_FILE_STORAGE_BUCKET` set, and a pinned `examples/aws` root
-that declares the inputs, the harness passes:
-- `desired_count=2` and `max_capacity=2`;
-- `deployment_mode=MultiNode` and `file_storage_provider=AwsS3`;
-- the bucket name, with a per-cell key prefix `release-cells/<name prefix>`.
-
-The Redis-off ECS cell stays one task. It is the serving-only topology, and MultiNode requires Redis.
-Without the variable, or on an older root, the Redis-on cell also stays one task and `6.replica-map`
-stays blocked on the topology. **Cost:** the live estimate prices Fargate vCPU and GB per task from
-the state's `desired_count`, so the Redis-on ECS cell's Fargate line roughly doubles. Objects the
-server writes to the bucket are not counted, like other S3 usage; the S10 fixture the harness stages
-there is counted (see "Cost evidence").
-
-The Redis-on EKS cell runs two chart replicas the same way (run 40832572972 recorded one instance on
-one replica). The pinned chart refuses `replicaCount > 1` unless `config.env.Deployment__Mode` is
-MultiNode, so with the same bucket variable, a root that declares `gp_job_data_bucket_arn` and
-`gp_job_data_bucket_enabled` (the server's workload role then may use the bucket) and a chart that
-declares `replicaCount`, the harness renders `replicaCount=2`, `Deployment__Mode=MultiNode` and the
-`FileStorage__AwsS3__*` keys with the same per-cell key prefix. The pinned root renders no pool sizing
-for EKS, so the harness sets `Limits__Connections__*` to 10 (two pools per process, three processes
-in the worst case, inside db.t3.micro's connections); a root that declares `server_max_replicas` gets
-`server_max_replicas=2` instead and sizes them itself. **Cost:** the replicas fit the two nodes the
-root already runs, so the EKS line does not change.
+Each cell runs one server task or chart replica, so stage 6's `6.replica-map` observes one
+`Honua-Instance` id and stays blocked on the topology.
 
 The cloud fixture seed (`harness/cloud/seed.py`) publishes the demo and Studio fixtures through the
 admin API from the provision runner. If a call fails, the `studio-authoring-seed` and `top-demo-seed`
@@ -454,17 +394,16 @@ Owner decision 24 (2026-10-11), fix unit J19. The journey's stage 3 proves only 
 multipart upload; every committed cloud receipt records `jobId: null`. S10 proves the other path on
 every GA cell, as the `large-import` row of `scenarioCoverage` (`e2e/large_import.py`):
 
-| cell | fixture | request | passes when |
-|---|---|---|---|
-| Redis-on | `s10-large-import.geojson`, 330,000 points, 85,688,964 bytes, sha256 `b1795475…c4d79ca9`, generated (never committed) | `upload-url` from a presigned GET URL | the job reaches `Completed`, the table publishes, and the layer's count is 330,000 |
-| Redis-off | `e2e/fixtures/s10-redis-off.geojson`, 8 points, 2,109 bytes, committed | `upload-url` with `forceBackground: true` | either the 202 job (an in-process background import) reaches `Completed`, `honua_data.imported_s10_redis_off` publishes as `s10-redis-off`, and its count is 8 (`executor: in-process`, `topology: redis-off`); or the typed 503 `Background import service not available. File is too large for synchronous import.`, which the server sends only when the import job service is absent (`refusal` recorded, decision 3) |
+| fixture | request | passes when |
+|---|---|---|
+| `s10-large-import.geojson`, 330,000 points, 85,688,964 bytes, sha256 `b1795475…c4d79ca9`, generated (never committed) | `upload-url` from a presigned GET URL | the job reaches `Completed`, the table publishes, and the layer's count is 330,000 |
 
-`e2e/fixtures/large_import.py` generates both fixtures byte for byte from integer arithmetic and pins
-their feature count, size and SHA-256; the harness refuses a file whose digest differs. The work
+`e2e/fixtures/large_import.py` generates the fixture byte for byte from integer arithmetic and pins
+its feature count, size and SHA-256; the harness refuses a file whose digest differs. The work
 follows the cell's job split (honua-release#381):
 
 - **provision** (AWS credentials) generates and verifies the fixture, then puts it at
-  `s3://$HONUA_AWS_CELL_FILE_STORAGE_BUCKET/release-cells/<target>-redis-<on|off>/s10/<run id>-<attempt>/`.
+  `s3://$HONUA_AWS_CELL_FILE_STORAGE_BUCKET/release-cells/<target>-postgresql/s10/<run id>-<attempt>/`.
   The handoff records the bucket and the key's SHA-256 only; the key is recomputed from the cell and run.
 - **admit** (AWS credentials) mints a presigned GET URL valid for 1,800 s and seals it to the journey
   runner together with the application key. The URL is a bearer credential: it never reaches a job
@@ -491,14 +430,14 @@ follows the cell's job split (honua-release#381):
   responses, S10 retains the existing read-only layer-list convergence window of 360 s, then
   requires the same pinned count. It records `publishAnswered`, `publishMs`, `publishReads` and
   `publishConvergedSeconds`; failure to find the layer remains `publish-not-converged`.
-  A typed publish refusal still fails the positive Redis-on journey. Real cloud receipts are
+  A typed publish refusal still fails the journey. Real cloud receipts are
   required after the asynchronous server implementation ships; harness tests do not qualify it.
 - **teardown** (AWS credentials) deletes the object (`s10Cleanup` in the cell report). A failed delete
   fails the cell. The bucket's one-day lifecycle on `release-cells/` is only the backstop.
 
 A 200 (imported synchronously), a 202 without a `jobId`, a failed or cancelled job, a stalled job, a
-publish that does not converge, a wrong row count, or (on Redis-off) any answer other than a 202 job or the typed 503 is `fail`, never
-`blocked`, on both topologies: the server accepted the work. A job still not terminal at the 1,200 s
+publish that does not converge, or a wrong row count is `fail`, never `blocked`: the server
+accepted the work. A job still not terminal at the 1,200 s
 deadline fails `job-stalled`, naming the last transition, its time, the seconds since it, the
 `Honua-Instance` values that answered the status reads, and the server item (`honua-server#5916`:
 the job runs in the host that accepted the upload, which stops advancing it, e.g. a Lambda invocation
@@ -507,59 +446,33 @@ bucket variable, a digest mismatch, an S3 refusal) or a missing presigned URL is
 honua-release#548; `require_real` fails it. The row's evidence keeps only the allowlisted fields
 `jobId`, `fixtureSha256`, `bytes`, `thresholdBytes`, `maxMemoryBytes`, `stagingCapBytes`, `queuedAt`,
 `completedAt`, `durationSeconds`, `durationMs`, `transitions`, `rowCount`, `executor`,
-`executorBasis`, `jobRunner`, `jobsRunnerCapability`, `stall`, `refusal`, `topology`, `source`
+`executorBasis`, `jobRunner`, `jobsRunnerCapability`, `stall`, `topology`, `source`
 (`s3://<bucket>/sha256:<key digest>`), `sourceUrlHost`, the answering `instances` and the
 `statusInstances` that answered the job reads. The job
 document's `sourceUrl` (the presigned URL) is dropped, and server messages are scrubbed of the URL and
 every `X-Amz-*` parameter.
 
 **Cell inputs.** Under the server defaults (100 MiB each), the staging cap equals the threshold, so a
-default cell has no background window. The Redis-on cells lower `Import__Limits__BackgroundJobThresholdBytes`
+default cell has no background window. The cells lower `Import__Limits__BackgroundJobThresholdBytes`
 to 64 MiB (67,108,864) under the default 100 MiB `MaxMemoryBytes`, which leaves the window
 (64 MiB, 100 MiB] that the fixture sits in:
 
-- `aws-eks/redis-on` sets it directly in the chart's `config.env`.
-- `aws-ecs/redis-on` and `aws-serverless/redis-on` pass `import_background_job_threshold_bytes=67108864`
-  (`TfTargetSpec.redis_on_declared_vars`), only when the pinned root declares it. Neither
-  `examples/aws` nor `examples/aws-serverless` declares it yet, because both roots fix their
-  `additional_env` inline. Until honua-iac adds the input and renders it as
-  `Import__Limits__BackgroundJobThresholdBytes`, those two cells fail S10 with `no-background-window`.
+- `aws-eks/postgresql` sets it directly in the chart's `config.env`.
+- `aws-ecs/postgresql` and `aws-serverless/postgresql` pass `import_background_job_threshold_bytes=67108864`
+  (`declared_ephemeral_vars`), only when the pinned root declares it. Until honua-iac adds the input to
+  `examples/aws` and `examples/aws-serverless`, those two cells fail S10 with `no-background-window`.
 
-A background import that the Redis-on Lambda accepts runs on AWS Batch only when the API function and
-the Batch workers share S3 file storage (honua-server#5916). Otherwise the Lambda refuses it with the
-typed 503 (`import.background` reports `reasonCode: shared-file-storage-required`). honua-iac#243 adds
-the inputs to `examples/aws-serverless`. The cells pass:
-
-| cell | input (only when the pinned root declares all three) | value |
-|---|---|---|
-| `aws-serverless/redis-on` | `file_storage_provider` | `AwsS3` |
-| | `file_storage_aws_s3_bucket_name` | `$HONUA_AWS_CELL_FILE_STORAGE_BUCKET` |
-| | `file_storage_aws_s3_key_prefix` | `release-cells/<name prefix>` (the cell's object grant is `<prefix>/*`) |
-| | `file_storage_aws_s3_region` | not passed; the module renders the root region (us-east-1, the bucket's region) |
-| `aws-serverless/redis-off` | none | without Redis the Lambda has no durable runner and answers the typed 503 whatever its storage, which is what the cell records |
-| `aws-ecs/redis-on` | unchanged: the same three inputs as part of the MultiNode set (`REDIS_ON_SCALE_INPUTS`) | |
-
-`TfTargetSpec.file_storage_inputs` and `file_storage_bucket_env` drive the serverless set. An older pin
-that lacks any of the three inputs gets none of them and keeps `Local` storage. If the root declares
-them but `HONUA_AWS_CELL_FILE_STORAGE_BUCKET` is unset, the Redis-on serverless cell refuses to
-provision with an error naming the variable (destroy still plans). The S10 fixture is staged next to
-the cell's prefix, not inside it: `release-cells/<target>-redis-<on|off>/s10/...` versus
-`release-cells/<name prefix>/...`. The server reads it only through the harness-minted presigned URL,
-never with its own role, and both sit under the bucket's one-day `release-cells/` lifecycle. The
-release-cell permissions boundary must admit the module's grant on the bucket for the Lambda,
-control-plane event and GP Batch job roles.
+The S10 fixture is staged under `release-cells/<target>-postgresql/s10/...` in the bucket. The server
+reads it only through the harness-minted presigned URL, never with its own role, and the object sits
+under the bucket's one-day `release-cells/` lifecycle.
 
 **Where the import job runs (`executor`, `jobRunner`).** honua-server queues file imports in
-`UniversalImportJobService`, which runs the job inside the host that accepted the upload on every
-topology, and registers it whether or not Redis is. Cloud run 38192851328 (server 93cad86ec) showed
-both consequences: the Redis-off cell queued the forced job (202) instead of the typed 503, and on
-`aws-serverless/redis-on` the job stalled after the Lambda invocation returned its 202. When the job
-document names its runner (`jobRunner`, `runner` or `executor`; `ImportProgress` at 93cad86ec has none),
-the receipt records it as `jobRunner` and `executor`. Otherwise the receipt **derives**
-`executor: in-process` and says so in `executorBasis`, quoting the capability manifest's `jobs.runner`
-entry (`jobsRunnerCapability`: `available`, `reasonCode`). That entry describes the Redis-backed
-geoprocessing job runner, not file imports: on Redis-off it is `dependency-unavailable` while the import
-still runs, which is why an accepted Redis-off import can only be in-process.
+`UniversalImportJobService`, which runs the job inside the host that accepted the upload. Cloud run
+38192851328 (server 93cad86ec) showed the job stalling on `aws-serverless` after the Lambda invocation
+returned its 202. When the job document names its runner (`jobRunner`, `runner` or `executor`;
+`ImportProgress` at 93cad86ec has none), the receipt records it as `jobRunner` and `executor`.
+Otherwise the receipt **derives** `executor: in-process` and says so in `executorBasis`, quoting the
+capability manifest's `jobs.runner` entry (`jobsRunnerCapability`: `available`, `reasonCode`).
 
 **Owner step (Cloud lane, honua-iac):** declare `import_background_job_threshold_bytes` on
 `examples/aws` and `examples/aws-serverless`. The harness role also needs `s3:PutObject`,
@@ -582,10 +495,8 @@ customer-managed key). The cell workflow exports both to the provision and teard
 harness passes them to every ECS and Lambda cell whose pinned root declares them
 (`optional_env_vars`). The key is recommended, not required: an unset variable never blocks or
 refuses a cell, and the root plans with a warning. Lambda caps the function environment at 4 KB:
-the Redis-on cell with the key ring, GP Batch and the audit-key reference once measured 4118 bytes
-and `CreateFunction` refused it (run 38046060497); honua-iac#230 (pinned from e218d17b) keeps that
-environment near 2.9 KB and fails the plan with the measured size whenever a root would exceed the
-cap, so the key is passed on both Redis modes.
+honua-iac#230 (pinned from e218d17b) keeps the cell's environment near 2.9 KB and fails the plan with
+the measured size whenever a root would exceed the cap.
 
 ### Per-run HTTPS hostname and the demo CORS origin on the ECS and Lambda cells (honua-release#450)
 The pinned `honua` CLI and `honua-mcp-proxy` refuse to send a credential over plain HTTP to any
@@ -594,8 +505,8 @@ stage 2 on every aws-ecs attempt (e2e-cloud-aws run 38038433205). The reviewed d
 bootstrap also admits only `https://(*.)honua.io` backends (or loopback), so `top-demo` (S9) was
 BLOCKED on every cell. `ECS_SPEC` therefore gives each aws-ecs cell its own HTTPS name:
 
-    <GITHUB_RUN_ID>-aws-ecs-redis-<on|off>.cert.<HONUA_AWS_CELL_DNS_PARENT>
-    e.g. 38038433205-aws-ecs-redis-off.cert.demo.honua.io
+    <GITHUB_RUN_ID>-aws-ecs.cert.<HONUA_AWS_CELL_DNS_PARENT>
+    e.g. 38038433205-aws-ecs.cert.demo.honua.io
 
 The label carries the whole run id plus the cell, so concurrent cells and concurrent runs never share
 a certificate or record. It is lowercase LDH, at most 63 octets, and short enough for ACM's 64-octet
@@ -637,7 +548,7 @@ aws-eks uses the same variables (see the EKS cell section).
 
 The aws-serverless cells use the same path (honua-iac#232). When the pinned `examples/aws-serverless`
 root declares both `domain_name` and `route53_zone_id`, `SERVERLESS_SPEC` passes the per-run name
-`<GITHUB_RUN_ID>-aws-serverless-redis-<on|off>.cert.<HONUA_AWS_CELL_DNS_PARENT>` and the zone id. The
+`<GITHUB_RUN_ID>-aws-serverless.cert.<HONUA_AWS_CELL_DNS_PARENT>` and the zone id. The
 module issues a DNS-validated ACM certificate, creates a regional API Gateway custom domain mapped to
 the `$default` stage, writes the Route53 alias, and adds the name to `HostValidation__AllowedHosts`.
 The cell endpoint is read from `honua_url`, which is `https://<name>` in that case. A pin whose root
@@ -647,8 +558,7 @@ DNS variables are already set. The demo CORS origin is passed whenever the root 
 `alb_enable_http_redirect`, and the canary's `https-redirect` probe is `blocked` with that reason.
 Teardown runs the same read-only leftover check as the ECS cells: this cell's records and certificate
 must be gone. With an HTTPS honua.io endpoint the pinned demo CSP admits the backend, so `top-demo` (S9)
-runs on the Lambda cells too. The Redis-off geoprocessing demo still passes only on its typed refusal
-(#514).
+runs on the Lambda cells too.
 
 ### Cell readiness diagnostics (ECS, Lambda and EKS)
 Before destroying every `aws-ecs`, `aws-serverless` and `aws-eks` cell, the teardown job runs
@@ -711,7 +621,7 @@ it cannot read these.
   `cloud-report` job sums the cells into `e2e/cloud-evidence/run-cost.json`, and `aggregate` takes
   that sum as the run's cost: `pass` when it is at or under the ceiling, `fail` over it.
 - **Cost Explorer actual (earlier runs, gating at the next run).** Every cell resource is tagged
-  `honua-release:run-id=<GITHUB_RUN_ID>`, `honua-release:cell=<target>/redis-<on|off>` and
+  `honua-release:run-id=<GITHUB_RUN_ID>`, `honua-release:cell=<target>/postgresql` and
   `honua-release:cost-ceiling-usd=<ceiling>` through the IaC root's `tags` variable.
   - **Query.** `cloud-report` calls `ce:GetCostAndUsage` (daily UnblendedCost, every record type
     except `Credit` and `Refund`). Credits are excluded because they net this account's plain

@@ -2,15 +2,14 @@
 
 `tools/gp_native_cancellation.py` implements the cancellation/effects slice of
 [release679](https://github.com/honua-io/honua-release/issues/679) for both
-`aws-ecs/redis-on` and `aws-serverless/redis-on` (Lambda + Batch). It submits a
+`aws-ecs/postgresql` and `aws-serverless/postgresql` (Lambda + Batch). It submits a
 single filesystem-only native conversion through the installed official MCP
 SDK, independently observes native entry, repeats `honua_cancel_job`, then
 checks canonical terminal state, unavailable results, physical outputs and a
 second observation after a 15-second settle interval. It creates no cloud
 resources, changes no deployment, grants no permissions and releases no barrier.
 
-Redis-off cannot enter this producer. Its typed nonexecution journey remains a
-separate obligation. EKS remains Preview. This adds no scenario denominator or
+EKS remains Preview. This adds no scenario denominator or
 release waiver. Every receipt sets `candidateQualified: false`; the existing
 journey, release, candidate identity, update/rollback and full lifecycle matrix
 obligations remain open under release123/381/652 and server3809. Local controls
@@ -98,7 +97,7 @@ observations:
 
 ```json
 {
-  "cell": "aws-ecs/redis-on",
+  "cell": "aws-ecs/postgresql",
   "endpoint": "https://owned-qualification.example",
   "region": "us-west-2",
   "cluster": "<exact cluster ARN>",
@@ -122,7 +121,7 @@ observations:
 }
 ```
 
-For Batch, use `cell: aws-serverless/redis-on`, omit `workerTask` (the producer
+For Batch, use `cell: aws-serverless/postgresql`, omit `workerTask` (the producer
 resolves it), and add exact `batchQueue` and revisioned `batchDefinition` ARNs.
 Use the running independent store observer's policy digest. Its scope has the
 same barrier/output roots and prefix and null scratch root.

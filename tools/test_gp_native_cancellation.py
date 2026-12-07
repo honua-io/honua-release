@@ -211,7 +211,7 @@ class McpControl:
         return {"jobId": "job-1", "responses": [ack, ack]}
 
 
-def run_control(cell="aws-ecs/redis-on", mode="positive"):
+def run_control(cell="aws-ecs/postgresql", mode="positive"):
     config = {"cell": cell, "source": "f" * 40, "workerImage": "worker@sha256:" + "a" * 64}
     observer, api = ObserverControl(mode), ApiControl(mode)
     mcp = McpControl(api, mode)
@@ -219,7 +219,7 @@ def run_control(cell="aws-ecs/redis-on", mode="positive"):
     return result, observer, mcp
 
 
-@pytest.mark.parametrize("cell", ["aws-ecs/redis-on", "aws-serverless/redis-on"])
+@pytest.mark.parametrize("cell", ["aws-ecs/postgresql", "aws-serverless/postgresql"])
 def test_both_required_cells_submit_cancel_and_observe_late_without_qualification_claim(cell):
     result, observer, mcp = run_control(cell)
     assert result["status"] == "pass" and result["candidateQualified"] is False
@@ -239,7 +239,7 @@ def test_ecs_faults_never_get_pass_receipt(mode):
 @pytest.mark.parametrize("mode", ["wrong-task", "batch-running", "readable", "late-result"])
 def test_batch_entry_or_stopped_task_and_late_result_are_required(mode):
     with pytest.raises(ProofError):
-        run_control("aws-serverless/redis-on", mode)
+        run_control("aws-serverless/postgresql", mode)
 
 
 def mount_fixture():
@@ -277,7 +277,7 @@ def test_missing_live_flag_writes_blocked_receipt_and_nonzero(tmp_path):
 
 
 def observer_fixture(reference="qualification"):
-    config = {"cell": "aws-ecs/redis-on", "source": "f" * 40, "region": "us-west-2", "cluster": "cluster",
+    config = {"cell": "aws-ecs/postgresql", "source": "f" * 40, "region": "us-west-2", "cluster": "cluster",
               "workerImage": "worker@sha256:" + "a" * 64, "workerTask": "task", "workerContainer": "worker",
               "observerTask": "task", "observerContainer": "diagnostic", "policySha256": "e" * 64,
               "store": {**STORE, "reference": reference}, "barrierRoot": "/barriers", "scratchRoot": "/scratch",
@@ -391,7 +391,7 @@ def test_real_exec_transport_parses_one_exact_nonce_bound_scoped_response(fault)
 def test_batch_provider_attempt_and_exact_ecs_stopped_task_are_both_required(fault):
     observer, task, definition, worker, diagnostic = observer_fixture()
     observer.preflight()
-    observer.config.update(cell="aws-serverless/redis-on", batchQueue="queue", batchDefinition="batch-definition:1")
+    observer.config.update(cell="aws-serverless/postgresql", batchQueue="queue", batchDefinition="batch-definition:1")
     actual = {"jobId": "batch-1", "jobQueue": "queue", "jobDefinition": "batch-definition:1", "status": "FAILED",
               "container": {"environment": [{"name": "HONUA_OPERATION_ID", "value": "job-1"},
                                               {"name": "HONUA_EXECUTION_ATTEMPT", "value": "1"}]},

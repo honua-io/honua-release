@@ -1,7 +1,7 @@
 """Native GDAL-worker Batch evidence for process.geoprocessing.
 
-Only a completed native GDAL-worker OGC job is a pass. A managed geometry job,
-a busybox image success, and a Redis-off refusal are not that evidence.
+Only a completed native GDAL-worker OGC job is a pass. A managed geometry job
+and a busybox image success are not that evidence.
 
 `evaluate(None)` stays blocked. It does not apply Terraform and it does not
 start `--require-real`. A confirmed candidate run can pass a receipt into
@@ -26,14 +26,8 @@ _BLOCKED = (
 )
 
 
-def evaluate(receipt: dict | None, *, redis_off: bool = False) -> dict:
+def evaluate(receipt: dict | None) -> dict:
     """Judge one receipt. Missing proof is blocked. Stand-ins fail. Only native GDAL passes."""
-    if redis_off or (isinstance(receipt, dict) and receipt.get("reason") == "redis-off"):
-        return {
-            "scenario": SCENARIO_ID,
-            "status": "fail",
-            "why": "Redis-off refusal is not native GDAL-worker evidence",
-        }
     if receipt is None:
         return {"scenario": SCENARIO_ID, "status": "blocked", "why": _BLOCKED}
     if not isinstance(receipt, dict):

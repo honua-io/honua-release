@@ -530,7 +530,7 @@ def test_generator_preserves_deployment_owned_dr_inventory(tmp_path):
     manifest = yaml.safe_load((ROOT / "platform-manifest.yaml").read_text(encoding="utf-8"))
     inventory = {
         "topology": "single-tenant-test",
-        "substrates": {"postgresql": True, "redis": True, "object-storage": True,
+        "substrates": {"postgresql": True, "object-storage": True,
                        "job-queue": True, "transactional-outbox": False, "workflow-cursors": False},
     }
     manifest["disasterRecovery"] = inventory
@@ -538,13 +538,13 @@ def test_generator_preserves_deployment_owned_dr_inventory(tmp_path):
     path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     draft = generator.generate(path, ROOT / "compatibility-matrix.yaml")
     assert draft.lock["disasterRecovery"] == inventory
-    assert expected_substrates(draft.lock) == ("single-tenant-test", {"postgresql", "redis", "object-storage", "job-queue"})
+    assert expected_substrates(draft.lock) == ("single-tenant-test", {"postgresql", "object-storage", "job-queue"})
 
 
 def test_lock_schema_checks_dr_enablement():
     lock = valid_lock()
     lock["disasterRecovery"] = {"topology": "test", "substrates": {"postgresql": True}}
-    assert_refused(lock, "redis")
+    assert_refused(lock, "object-storage")
 
 
 def _dr_inventory():
@@ -552,7 +552,7 @@ def _dr_inventory():
         "topology": "test",
         "objectives": {"rpoMs": 60000, "rtoMs": 300000},
         "substrates": {name: True for name in
-                       ("postgresql", "redis", "object-storage", "job-queue",
+                       ("postgresql", "object-storage", "job-queue",
                         "transactional-outbox", "workflow-cursors")},
     }
 

@@ -29,7 +29,7 @@ ECS_STATE = _state(
     ("aws_ecs_task_definition", "this", {"arn": "arn:td:7", "family": "td", "revision": 7, "cpu": "1024",
                                           "memory": "2048", "runtime_platform": [{"cpu_architecture": "X86_64"}]}),
     ("aws_ecs_service", "this", {"desired_count": 1, "task_definition": "arn:td:7", "launch_type": "FARGATE"}),
-    ("aws_elasticache_replication_group", "redis", {"node_type": "cache.t3.micro", "num_cache_clusters": 1}),
+    ("aws_elasticache_replication_group", "cache", {"node_type": "cache.t3.micro", "num_cache_clusters": 1}),
     ("aws_secretsmanager_secret", "s", {}),
     ("aws_security_group", "sg", {}),
     child=[("aws_db_instance", "this", {"instance_class": "db.t3.micro", "multi_az": False,
@@ -127,29 +127,29 @@ def test_run_cost_sums_cells_and_names_a_cell_without_an_estimate():
         return {"cell": name, "cost": cost_meter.evidence(status=status, run_id="42", run_attempt="1",
                                                           ceiling_usd="20", measured_at="x", estimate_usd=usd,
                                                           basis={})}
-    expected = ["aws-ecs/redis-off", "aws-ecs/redis-on", "aws-eks/redis-off"]
-    reports = [cell("aws-ecs/redis-off", "1.2500"), cell("aws-ecs/redis-on", "2.0000"),
-               {"cell": "aws-eks/redis-off", "provisionAttempted": False},  # nothing deployed
+    expected = ["aws-ecs/postgresql", "aws-serverless/postgresql", "aws-eks/postgresql"]
+    reports = [cell("aws-ecs/postgresql", "1.2500"), cell("aws-serverless/postgresql", "2.0000"),
+               {"cell": "aws-eks/postgresql", "provisionAttempted": False},  # nothing deployed
                {"gate": "cloud-iac-live", "status": "pass"}]                 # not a cell report
     run = cost_meter.run_cost(reports, "20", run_id="42", run_attempt="1", expected_cells=expected)
     assert run["status"] == "pass" and run["estimateUsd"] == "3.2500" and run["amount"] == "3.2500"
-    assert run["estimateBasis"]["cells"] == {"aws-ecs/redis-off": "1.2500", "aws-ecs/redis-on": "2.0000"}
+    assert run["estimateBasis"]["cells"] == {"aws-ecs/postgresql": "1.2500", "aws-serverless/postgresql": "2.0000"}
     assert cost_meter.run_cost(reports, "3", run_id="42", run_attempt="1")["status"] == "fail"
     # A dispatched cell (Preview included) with no report, or a report with no cost and no record
     # that provisioning never ran, leaves the run's cost incomplete.
     absent = cost_meter.run_cost(reports, "20", run_id="42", run_attempt="1",
-                                 expected_cells=expected + ["aws-eks/redis-on"])
-    assert absent["status"] == "unavailable" and "aws-eks/redis-on (no cell report)" in absent["why"]
-    silent = cost_meter.run_cost(reports + [{"cell": "aws-eks/redis-on"}], "20", run_id="42", run_attempt="1")
-    assert silent["status"] == "unavailable" and "aws-eks/redis-on" in silent["why"]
-    reports.append(cell("aws-serverless/redis-off", None, "unavailable"))
+                                 expected_cells=expected + ["aws-k8s/postgresql"])
+    assert absent["status"] == "unavailable" and "aws-k8s/postgresql (no cell report)" in absent["why"]
+    silent = cost_meter.run_cost(reports + [{"cell": "aws-k8s/postgresql"}], "20", run_id="42", run_attempt="1")
+    assert silent["status"] == "unavailable" and "aws-k8s/postgresql" in silent["why"]
+    reports.append(cell("stub/postgresql", None, "unavailable"))
     gap = cost_meter.run_cost(reports, "20", run_id="42", run_attempt="1")
-    assert gap["status"] == "unavailable" and "aws-serverless/redis-off" in gap["why"]
+    assert gap["status"] == "unavailable" and "stub/postgresql" in gap["why"]
 
 
 def test_run_tags_carry_run_cell_and_ceiling():
-    assert cost_meter.run_tags("123", "aws-ecs/redis-on", "20") == {
-        "honua-release:run-id": "123", "honua-release:cell": "aws-ecs/redis-on",
+    assert cost_meter.run_tags("123", "aws-ecs/postgresql", "20") == {
+        "honua-release:run-id": "123", "honua-release:cell": "aws-ecs/postgresql",
         "honua-release:cost-ceiling-usd": "20"}
 
 
@@ -341,7 +341,7 @@ def test_aggregate_accepts_the_estimate_as_the_run_cost_under_and_fails_it_over(
     monkeypatch.setenv("GITHUB_RUN_ID", "300")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     started = datetime.now(timezone.utc) - timedelta(seconds=5)
-    reports = [{"cell": "aws-ecs/redis-off", "cost": cost_meter.evidence(
+    reports = [{"cell": "aws-ecs/postgresql", "cost": cost_meter.evidence(
         status="pass", run_id="300", run_attempt="1", ceiling_usd="20", measured_at="x",
         estimate_usd="4.0000", basis={})}]
     meter = tmp_path / "run-cost.json"
@@ -357,7 +357,7 @@ def test_aggregate_accepts_the_estimate_as_the_run_cost_under_and_fails_it_over(
     reports[0]["cost"]["status"], reports[0]["cost"]["estimateUsd"] = "unavailable", None
     meter.write_text(json.dumps(cost_meter.run_cost(reports, "20", run_id="300", run_attempt="1")))
     gap = cloud_journey.check_cost(meter, "20", started_at=started)
-    assert gap["status"] == "unavailable" and "aws-ecs/redis-off" in gap["why"]
+    assert gap["status"] == "unavailable" and "aws-ecs/postgresql" in gap["why"]
 
 
 def test_eks_estimate_prices_the_helm_load_balancer_outside_state():
@@ -377,21 +377,21 @@ def test_cells_pass_the_run_tags_only_to_a_root_that_declares_them(tmp_path, mon
     monkeypatch.setenv("HONUA_IAC_DIR", str(tmp_path))
     monkeypatch.setenv("HONUA_CLOUD_COST_CEILING_USD", "20")
     target = terraform_target.ecs(run_id="987654321")
-    assert target._tag_vars(True) == []
+    assert target._tag_vars() == []
     (root / "variables.tf").write_text('variable "tags" {\n  type = map(string)\n}\n')
-    (flag,) = target._tag_vars(True)
+    (flag,) = target._tag_vars()
     assert flag.startswith("-var=tags=") and json.loads(flag.split("=", 2)[2]) == {
-        "honua-release:run-id": "987654321", "honua-release:cell": "aws-ecs/redis-on",
+        "honua-release:run-id": "987654321", "honua-release:cell": "aws-ecs/postgresql",
         "honua-release:cost-ceiling-usd": "20",
         # release-cell reaper contract (honua-release-cell-reaper role + sweep --owner-tag release-cell)
-        "Owner": "release-cell", "ValidationRunId": "gha-987654321-aws-ecs-redis-on"}
+        "Owner": "release-cell", "ValidationRunId": "gha-987654321-aws-ecs"}
 
 
 def test_cell_reaper_tags_name_this_repositorys_run_in_the_sweep_format():
     import re
     from targets import terraform_target
-    tags = terraform_target.reaper_tags("40193767380", "aws-serverless", False)
-    assert tags == {"Owner": "release-cell", "ValidationRunId": "gha-40193767380-aws-serverless-redis-off"}
+    tags = terraform_target.reaper_tags("40193767380", "aws-serverless")
+    assert tags == {"Owner": "release-cell", "ValidationRunId": "gha-40193767380-aws-serverless"}
     # sweep-orphaned-validation-infra.sh only reaps `^gha-([0-9]+)-` and resolves that id in --repo.
     assert re.match(r"^gha-([0-9]+)-", tags["ValidationRunId"]).group(1) == "40193767380"
     # Owner/ValidationRunId must never collide with protected standing/demo tags.

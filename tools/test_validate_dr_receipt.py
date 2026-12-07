@@ -24,7 +24,7 @@ def complete():
 
 
 @pytest.mark.parametrize("fixture,code,message,stale", [
-    ("missing-redis.json", 1, "missing enabled substrate(s): redis", False),
+    ("missing-object-storage.json", 1, "missing enabled substrate(s): object-storage", False),
     ("numbers-without-restart.json", 1, "job-queue.restartRecovery", False),
     ("complete.json", 0, "DR receipt PASS", False),
     ("complete.json", 1, "stale DR evidence", True),
@@ -114,20 +114,20 @@ def test_missing_candidate_configuration_fails_closed(tmp_path, value):
 
 def test_omitted_enablement_is_not_disabled(tmp_path):
     deployment = config()
-    del deployment["substrates"]["redis"]
+    del deployment["substrates"]["job-queue"]
     receipt = complete()
     path = candidate_file(tmp_path, deployment, receipt)
-    with pytest.raises(ReceiptError, match="redis: missing enablement"):
+    with pytest.raises(ReceiptError, match="job-queue: missing enablement"):
         validate(path, receipt)
 
 
 @pytest.mark.parametrize("value", ["false", 0, None])
 def test_enablement_requires_boolean(tmp_path, value):
     deployment = config()
-    deployment["substrates"]["redis"] = value
+    deployment["substrates"]["job-queue"] = value
     receipt = complete()
     path = candidate_file(tmp_path, deployment, receipt)
-    with pytest.raises(ReceiptError, match="redis: enablement must be boolean"):
+    with pytest.raises(ReceiptError, match="job-queue: enablement must be boolean"):
         validate(path, receipt)
 
 
@@ -173,8 +173,8 @@ def test_configuration_change_invalidates_old_receipt(tmp_path):
 @pytest.mark.parametrize("field", ["primaryStateDestroyed", "restoredIntoCleanStore"])
 def test_requires_destructive_restore(field):
     receipt = complete()
-    receipt["substrates"]["redis"]["backup"][field] = False
-    with pytest.raises(ReceiptError, match="redis.backup.*destroyed primary state"):
+    receipt["substrates"]["object-storage"]["backup"][field] = False
+    with pytest.raises(ReceiptError, match="object-storage.backup.*destroyed primary state"):
         validate(FIXTURES / "candidate.json", receipt)
 
 
@@ -335,7 +335,7 @@ def test_recovery_time_tracks_the_receipt_timestamps(tmp_path):
 
 def test_recovery_window_spans_the_slowest_substrate():
     receipt = complete()
-    receipt["substrates"]["redis"]["restartRecovery"]["readAfterRestart"]["observedAt"] = "2026-09-04T00:04:40Z"
+    receipt["substrates"]["object-storage"]["restartRecovery"]["readAfterRestart"]["observedAt"] = "2026-09-04T00:04:40Z"
     with pytest.raises(ReceiptError, match="disagrees with the 160000 ms recovery window"):
         validate(FIXTURES / "candidate.json", receipt)
 

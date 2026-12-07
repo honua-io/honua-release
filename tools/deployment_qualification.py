@@ -29,6 +29,8 @@ INPUT_SCHEMA = "honua.deployment-execution-inputs/v1"
 RECEIPT_SCHEMA = "honua.deployment-qualification/v1"
 BUNDLE_SCHEMA = "honua.deployment-qualification-bundle/v1"
 ENVELOPE_PATH = "docs/2026.1-operating-envelope.md"
+EKS_TOPOLOGY = "postgresql"
+EKS_CELL = f"aws-eks/{EKS_TOPOLOGY}"
 MANIFEST_OUTPUT_PATHS = (
     ("platformRelease",),
     ("status",),
@@ -299,14 +301,11 @@ def eks_cell(raw: dict, inputs: dict) -> None:
     require_pass(raw, "EKS producer receipt")
     require(raw.get("schema") == "honua.eks-deployment-cell/v1", "unsupported EKS raw receipt schema")
     deployment = inputs["deployment"]
-    redis = deployment["configuration"].get("redisMode")
-    require(redis in {"off", "on"}, "EKS execution configuration must declare redisMode")
     verify_eks_stages(deployment["configuration"], raw.get("actuation"))
     verify_eks_configuration(deployment["configuration"], inputs["manifest"])
-    cell = f"aws-eks/redis-{redis}"
     report = raw.get("report", {})
-    require(report.get("cell") == cell and report.get("target") == "aws-eks"
-            and report.get("redis") == f"redis-{redis}" and report.get("status") == "pass"
+    require(report.get("cell") == EKS_CELL and report.get("target") == "aws-eks"
+            and report.get("topology") == EKS_TOPOLOGY and report.get("status") == "pass"
             and report.get("require_real") is True, "EKS full strict cell did not pass")
     require(report.get("teardown") == {"attempted": True, "completed": True},
             "EKS owned teardown is incomplete")
@@ -336,7 +335,7 @@ def eks_cell(raw: dict, inputs: dict) -> None:
         require(isinstance(text, str) and hashlib.sha256(text.encode()).hexdigest() == attempt.get("receiptSha256"),
                 "EKS journey receipt bytes do not match their original digest")
         passed = cloud_journey.validate_attempt(
-            attempt, parse_json(text), cell, run_id=producer["runId"], run_attempt=str(producer["runAttempt"]),
+            attempt, parse_json(text), EKS_CELL, run_id=producer["runId"], run_attempt=str(producer["runAttempt"]),
             pinned_manifest=executed, pinned_manifest_digest=manifest_digest)
     require(passed, "EKS full actual journey did not pass")
     cost = report.get("cost", {})
@@ -382,10 +381,7 @@ def record(inputs: dict, raw: dict, producer_run: dict, artifact: dict) -> dict:
     prefix = ""
     raw_path = "lambda-preview-receipt.json"
     if deployment["target"] == "awsEks":
-        redis = deployment["configuration"].get("redisMode")
-        require(redis in {"off", "on"}, "EKS redisMode must be off/on")
-        prefix = (f"cloud-evidence/{producer_run['runId']}/{producer_run['runAttempt']}/"
-                  f"aws-eks/redis-{redis}/")
+        prefix = f"cloud-evidence/{producer_run['runId']}/{producer_run['runAttempt']}/{EKS_CELL}/"
         raw_path = prefix + "deployment-cell-receipt.json"
     require(artifact.get("inputsPath") == prefix + "deployment-execution-inputs.json"
             and artifact.get("rawReceiptPath") == raw_path,
@@ -399,8 +395,7 @@ def record(inputs: dict, raw: dict, producer_run: dict, artifact: dict) -> dict:
     else:
         eks_cell(raw, inputs)
         phase = "full-deployment-cell"
-        scope = {"fullGaQualified": False, "cellQualified": True,
-                 "remaining": ["both Redis cells required for EKS target qualification"]}
+        scope = {"fullGaQualified": False, "cellQualified": True, "remaining": []}
     return {"schema": RECEIPT_SCHEMA, "phase": phase, "status": "passed",
             "target": deployment["target"], "component": deployment["component"],
             "architecture": deployment["architecture"],
@@ -504,28 +499,23 @@ class VerifiedEksQualification:
     cells: dict[str, VerifiedQualification]
 
     def require_current(self, manifest: dict, envelope_bytes: bytes) -> None:
-        require(set(self.cells) == {"redis-off", "redis-on"}, "both complete EKS cells are required")
-        producers = []
-        for cell, proof in self.cells.items():
-            proof.require_current(manifest, envelope_bytes)
-            require(proof.receipt["phase"] == "full-deployment-cell"
-                    and proof.inputs["deployment"]["configuration"].get("redisMode") == cell.removeprefix("redis-"),
-                    "EKS cell scope mismatch")
-            producers.append(proof.receipt["producer"])
-        require(producers[0] == producers[1], "EKS cells must come from the same exact producer attempt")
+        require(set(self.cells) == {EKS_TOPOLOGY}, "the complete EKS cell is required")
+        proof = self.cells[EKS_TOPOLOGY]
+        proof.require_current(manifest, envelope_bytes)
+        require(proof.receipt["phase"] == "full-deployment-cell", "EKS cell scope mismatch")
 
     def reference(self) -> dict:
         bindings = {key: proof.receipt["executionInputs"] for key, proof in sorted(self.cells.items())}
         return {"schema": RECEIPT_SCHEMA,
                 "executionInputs": {"schema": "honua.deployment-execution-set/v1", "digest": digest(bindings)},
-                "url": self.cells["redis-off"].receipt["producer"]["runUrl"]}
+                "url": self.cells[EKS_TOPOLOGY].receipt["producer"]["runUrl"]}
 
 
 def project_verified_matrix(matrix: dict, verified: dict) -> dict:
     """Promote only EKS's completed full target bill; Lambda remains explicitly pending."""
     result = copy.deepcopy(matrix)
     proof = verified.get("awsEks")
-    require(isinstance(proof, VerifiedEksQualification) and set(proof.cells) == {"redis-off", "redis-on"},
+    require(isinstance(proof, VerifiedEksQualification) and set(proof.cells) == {EKS_TOPOLOGY},
             "full verified EKS proof is required for its supported projection")
     row = result["deploy"]["honua-helm"]["awsEks"]["architectures"]["x86_64"]
     require(row.get("releaseScope") == "ga-target", "EKS target is outside the reviewed GA scope")
@@ -561,7 +551,7 @@ def verify_bundle(bundle: dict, manifest: dict, envelope_bytes: bytes,
         if target == "awsEks":
             require(isinstance(entry, dict) and set(entry) == {"cells"}
                     and isinstance(entry["cells"], dict)
-                    and set(entry["cells"]) == {"redis-off", "redis-on"}, "both full EKS cells are required")
+                    and set(entry["cells"]) == {EKS_TOPOLOGY}, "the full EKS cell is required")
             proof = VerifiedEksQualification({name: verify_entry(target, value)
                                               for name, value in entry["cells"].items()})
             proof.require_current(manifest, envelope_bytes)

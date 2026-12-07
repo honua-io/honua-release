@@ -63,9 +63,7 @@ JOURNEY_MODE = "genuine-model"
 # full is the reviewed prompt, including requiredSequence. none withholds sequence and
 # acknowledgement-object hints. The receipt records which one ran.
 GUIDANCE_MODES = ("full", "none")
-HISTORICAL_REDIS_CELLS = ("aws-ecs/redis-off", "aws-ecs/redis-on",
-                          "aws-serverless/redis-off", "aws-serverless/redis-on")
-CELLS = ("local-docker", *MANAGED_POSTGRES_CELLS, *HISTORICAL_REDIS_CELLS)
+CELLS = ("local-docker", *MANAGED_POSTGRES_CELLS)
 LOCK_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # Credential presentation -> receipt authentication mode.
 API_KEY_HEADERS = {"bearer": "bearer-env", "x-api-key": "x-api-key-env"}
@@ -264,6 +262,16 @@ def _ga_single_tenant():
     return module
 
 
+def admitted_single_tenant(receipt: dict[str, Any], cell: str) -> bool:
+    """A ruled single-tenant GA cell's journey whose only blocked stage is the declared not-applicable check."""
+    return receipt.get("status") == "blocked" and _ga_single_tenant().admits(receipt, cell)
+
+
+def completion(receipt: dict[str, Any], cell: str) -> dict[str, Any]:
+    """The receipt as completed work: an admitted single-tenant journey counts as passed."""
+    return {**receipt, "status": "pass"} if admitted_single_tenant(receipt, cell) else receipt
+
+
 def is_completed_postgres_receipt(receipt: dict[str, Any], cell: str, journey: dict[str, Any]) -> bool:
     """Identify full current PostgreSQL work; the caller also verifies candidate and stage evidence."""
     target, stages, proof = (receipt.get(name) for name in ("target", "stages", "jobProof"))
@@ -278,7 +286,7 @@ def is_completed_postgres_receipt(receipt: dict[str, Any], cell: str, journey: d
                      if "jobId" in evidence_keys.get(str(stage["number"]), ())]
     gp = [stage for stage in stages if isinstance(stage, dict) and stage.get("stage") in job_stage_ids]
     return (len(gp) == 1 and gp[0].get("jobId") == proof["jobId"]
-            and gp[0].get("status") == "pass" and "topologyRefusal" not in gp[0])
+            and gp[0].get("status") == "pass")
 
 
 def validate_deterministic_receipt(
@@ -290,7 +298,6 @@ def validate_deterministic_receipt(
     now: datetime | None = None,
     max_age_hours: int = 24,
     cell: str = "local-docker",
-    prerequisite_profile: str | None = None,
 ) -> dict[str, Any]:
     """Validate #123's green receipt and bind it to this exact candidate."""
     root = repo_root.resolve()
@@ -302,20 +309,13 @@ def validate_deterministic_receipt(
     receipt = _load_json(resolved)
     if receipt.get("schemaVersion") != 1 or receipt.get("evidenceKey") != journey.get("evidenceKey"):
         raise CanaryError("deterministic #123 receipt schema or evidence key is invalid")
+    single_tenant = admitted_single_tenant(receipt, cell)
     managed_postgres = cell in MANAGED_POSTGRES_CELLS
-    if managed_postgres and not is_completed_postgres_receipt(receipt, cell, journey):
+    if managed_postgres and not is_completed_postgres_receipt(completion(receipt, cell), cell, journey):
         raise CanaryError("the managed canary requires a completed PostgreSQL full-workflow receipt with GP proof")
-    bounded_off = prerequisite_profile == "redis-off-serving-refusal"
-    if prerequisite_profile is not None and (not bounded_off or cell not in
-            {"aws-ecs/redis-off", "aws-serverless/redis-off"}):
-        raise CanaryError("the bounded prerequisite is only for the explicit Redis-off profile")
-    # ga-cells-single-tenant-2026-10-27: a ruled GA cell's journey is admitted with exactly one
-    # declared not-applicable check (8.tenant-isolation, #377); stage 8 alone may then read blocked.
-    single_tenant = (prerequisite_profile is None and receipt.get("status") == "blocked"
-                     and _ga_single_tenant().admits(receipt, cell))
     roster = receipt.get("roster")
     if (
-        receipt.get("status") not in ({"pass", "blocked"} if bounded_off or single_tenant else {"pass"})
+        receipt.get("status") not in ({"pass", "blocked"} if single_tenant else {"pass"})
         or not isinstance(roster, dict)
         or roster.get("status") != "pass"
     ):
@@ -361,7 +361,6 @@ def validate_deterministic_receipt(
     if not isinstance(stages, list) or len(stages) != len(journey["stages"]):
         raise CanaryError("deterministic #123 receipt does not cover the imported journey")
     for expected, actual in zip(journey["stages"], stages, strict=True):
-        required = not bounded_off or expected["number"] in (1, 2) or (isinstance(actual, dict) and actual.get("status") == "pass")
         evidence = actual.get("evidence") if isinstance(actual, dict) else None
         if (
             not isinstance(actual, dict)
@@ -369,42 +368,25 @@ def validate_deterministic_receipt(
             or actual.get("stage") != expected["id"]
             or actual.get("command") != expected["command"]
             or actual.get("status") not in ({"blocked"} if single_tenant and expected["number"] == _ga_single_tenant().STAGE
-                                            else {"pass"} if required else {"pass", "blocked"})
-            or (required and (not isinstance(evidence, dict)
-                or evidence.get("freshness") != "verified-current"
-                # ga-cells-single-tenant: the ruled stage holds its one declared N/A check blocked, so
-                # its evidence is partial by construction (admits() proved that check is the only gap).
-                or evidence.get("completeness") not in (
-                    {"complete", "partial"} if single_tenant and expected["number"] == _ga_single_tenant().STAGE
-                    else {"complete"})
-                or not evidence.get("uri")))
-            or ((bounded_off or managed_postgres) and required and evidence.get("source") != "live-" + cell.split("/")[0])
+                                            else {"pass"})
+            or not isinstance(evidence, dict)
+            or evidence.get("freshness") != "verified-current"
+            # ga-cells-single-tenant: the ruled stage holds its one declared N/A check blocked, so
+            # its evidence is partial by construction (admits() proved that check is the only gap).
+            or evidence.get("completeness") not in (
+                {"complete", "partial"} if single_tenant and expected["number"] == _ga_single_tenant().STAGE
+                else {"complete"})
+            or not evidence.get("uri")
+            or (managed_postgres and evidence.get("source") != "live-" + cell.split("/")[0])
         ):
             raise CanaryError(
                 f"deterministic #123 receipt stage {expected['id']} is not complete and current"
             )
-    if bounded_off and any(stages[4].get(key) for key in (
-            "jobId", "operationId", "operationInstanceId", "jobStatus", "resourceUri", "jobCreatedAt")):
-        raise CanaryError("Redis-off prerequisite carries contradictory GP execution evidence")
-    if bounded_off and stages[4]["status"] == "pass":
-        # A raw full journey can stop before GP on Redis-off. This prerequisite establishes
-        # setup/auth only; the separate explicit profile must actually issue and verify refusal.
-        # If the raw journey claims GP passed, its own typed refusal remains mandatory.
-        refusal = stages[4].get("topologyRefusal") or {}
-        if (refusal.get("topology") != "redis-off" or refusal.get("code") != "unavailable"
-                or refusal.get("missingDependency") != "redis"
-                or refusal.get("manifestCapability") != "jobs.runner"
-                or refusal.get("manifestReasonCode") != "dependency-unavailable"
-                or refusal.get("rulingStatus") != "ruled"
-                or refusal.get("tool") not in {"honua_validate_plan", "honua_dry_run_plan", "honua_execute_plan"}
-                or any(stages[4].get(key) for key in ("jobId", "operationId", "operationInstanceId", "jobStatus"))):
-            raise CanaryError("Redis-off prerequisite lacks the actual typed jobs.runner dependency refusal")
     return {
         "path": relative_path,
         "sha256": _sha256(resolved),
         "generatedAt": generated,
         "status": "pass",
-        **({"prerequisiteProfile": prerequisite_profile, "sourceStatus": receipt["status"]} if bounded_off else {}),
         **({"prerequisiteProfile": _ga_single_tenant().PROFILE, "sourceStatus": "blocked",
             "ruling": _ga_single_tenant().RULING} if single_tenant else {}),
         "candidateVerified": True,
@@ -473,7 +455,6 @@ class EndpointConfig:
     # that stack enables OIDC and routes every bearer token to the JWT handler.
     api_key_header: str = "bearer"
     tenant: str | None = None
-    historical_ed25519: bool = False
     signing_key_id: str | None = None
 
     @classmethod
@@ -1246,11 +1227,9 @@ class CandidateProxyClient:
         request_body: dict[str, Any],
         provider_events: list[dict[str, Any]],
     ) -> str:
-        historical = self.config.historical_ed25519
-        if not historical:
-            terminal_transcript.validate_v2_transcript(signed, transcript, request_body["certification"])
-        algorithm = "Ed25519" if historical else terminal_transcript.ML_DSA_65
-        key = terminal_transcript.transcript_key(manifest, key_id=signed.get("keyId"), algorithm=algorithm)
+        terminal_transcript.validate_v2_transcript(signed, transcript, request_body["certification"])
+        key = terminal_transcript.transcript_key(manifest, key_id=signed.get("keyId"),
+                                                 algorithm=terminal_transcript.ML_DSA_65)
         if self.config.signing_key_id and key["keyId"] != self.config.signing_key_id:
             raise CanaryError("candidate provenance does not use the retained signing key ID")
         terminal_transcript.validate_transcript_lifetime(transcript, key)
@@ -1267,11 +1246,10 @@ class CandidateProxyClient:
         return digest
 
     def _request_body(self, messages: list[dict[str, str]], certification: dict[str, str]) -> dict:
-        if not self.config.historical_ed25519:
-            tenant = self._proxy_tenant()
-            if not tenant or certification.get("tenantId", tenant) != tenant:
-                raise CanaryError("the certified tenant must match the configured proxy tenant")
-            certification = {**certification, "tenantId": tenant}
+        tenant = self._proxy_tenant()
+        if not tenant or certification.get("tenantId", tenant) != tenant:
+            raise CanaryError("the certified tenant must match the configured proxy tenant")
+        certification = {**certification, "tenantId": tenant}
         request_body = {
                 "provider": "bedrock",
                 "model": self.config.model,
@@ -1406,7 +1384,7 @@ class CandidateProxyClient:
         if any(not isinstance(delta, str) for delta in deltas):
             raise CanaryError("model response content is not text")
         content = "".join(deltas)
-        if not self.config.historical_ed25519 and transcript.get("selectedResponse") != content:
+        if transcript.get("selectedResponse") != content:
             raise CanaryError("signed selected response does not match the terminal SSE text")
         verified_digest = self._verify_provenance(signed, transcript, manifest, request_body, provider_events)
         # Empty or whitespace is a malformed action, not an infrastructure failure.
@@ -2510,9 +2488,7 @@ def _canary_parser() -> argparse.ArgumentParser:
     parser.add_argument("--runtime")
     parser.add_argument("--quantization")
     parser.add_argument("--signing-manifest-sha256")
-    signing = parser.add_mutually_exclusive_group()
-    signing.add_argument("--managed-signing-key-id", help="logical ID of the retained ML-DSA-65 signer")
-    signing.add_argument("--historical-ed25519", action="store_true", help="replay a pinned historical Redis cell")
+    parser.add_argument("--managed-signing-key-id", help="logical ID of the retained ML-DSA-65 signer")
     parser.add_argument("--api-key-env", default="TERMINAL_MODEL_API_KEY")
     parser.add_argument("--api-key-header", choices=tuple(API_KEY_HEADERS), default="bearer",
                         help="present the candidate credential as a bearer token or as X-API-Key")
@@ -2527,7 +2503,7 @@ def _canary_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lock", type=Path, help="platform-lock.json whose bytes must hash to --lock-digest")
     parser.add_argument("--image-proof", type=Path, help="same-job image observation produced by the runner")
     parser.add_argument("--cell", choices=CELLS, default="local-docker")
-    parser.add_argument("--profile", choices=("full-workflow", "redis-off-serving-refusal"), default="full-workflow")
+    parser.add_argument("--profile", choices=("full-workflow",), default="full-workflow")
     parser.add_argument("--guidance", choices=GUIDANCE_MODES, default="full",
                         help="full keeps the reviewed sequence hints; none sends the customer goal only")
     parser.add_argument("--temperature", type=float, help="sampling temperature (default: omit, use provider default)")
@@ -2546,10 +2522,6 @@ def main(argv: list[str] | None = None) -> int:
         return terminal_model_cli_canary.main(supplied)
     parser = _canary_parser()
     args = parser.parse_args(argv)
-    if args.historical_ed25519 != (args.cell in HISTORICAL_REDIS_CELLS):
-        parser.error("historical Ed25519 verification requires an explicitly selected historical Redis cell")
-    if args.profile == "redis-off-serving-refusal" and not args.historical_ed25519:
-        parser.error("Redis refusal is a historical profile")
     if args.cell in MANAGED_POSTGRES_CELLS and (not args.managed_signing_key_id or not args.deterministic_receipt):
         parser.error("the PostgreSQL canary requires a retained signing key ID and deterministic receipt")
     if args.temperature is not None and not 0 <= args.temperature <= 1:
@@ -2576,14 +2548,10 @@ def main(argv: list[str] | None = None) -> int:
         allow_http_cell=args.allow_http_cell,
         api_key_header=args.api_key_header,
     )
-    endpoint = replace(endpoint, historical_ed25519=args.historical_ed25519,
-                       signing_key_id=args.managed_signing_key_id)
+    endpoint = replace(endpoint, signing_key_id=args.managed_signing_key_id)
     if (args.cell in MANAGED_POSTGRES_CELLS
             and not re.fullmatch(r"[0-9a-f]{64}", endpoint.signing_manifest_sha256 or "")):
         parser.error("the PostgreSQL canary requires a protected signing-manifest SHA-256")
-    if args.profile == "redis-off-serving-refusal":
-        import terminal_model_refusal
-        return terminal_model_refusal.main_from_args(args, endpoint)
     try:
         builder = build_receipt_builder(
             manifest_path=args.manifest,

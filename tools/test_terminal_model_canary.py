@@ -17,13 +17,13 @@ import pytest
 
 import yaml
 from jsonschema import Draft202012Validator
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import terminal_model_canary as canary  # noqa: E402
+from terminal_transcript import TRANSCRIPT_V2  # noqa: E402
 
 
 @pytest.mark.parametrize('status', [401, 403, 404, 429, 500, 503])
@@ -451,16 +451,13 @@ def test_local_docker_presents_the_bootstrap_admin_key_as_x_api_key(monkeypatch)
                                    "us.anthropic.claude-sonnet-4-6", "us.anthropic.claude-sonnet-5-5",
                                    "global.anthropic.claude-sonnet-4-5-20250929-v1:0"])
 def test_candidate_proxy_binds_trust_anchor_event_names_and_requested_model(monkeypatch, mutation, model, temperature):
-    key = Ed25519PrivateKey.generate()
-    public = key.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
+    key = MLDSA65PrivateKey.generate()
+    public = key.public_key().public_bytes_raw()
     manifest = {
         "requiredForCertification": True,
         "keys": [{
             "keyId": "candidate-1",
-            "algorithm": "Ed25519",
+            "algorithm": "ML-DSA-65",
             "publicKey": base64.b64encode(public).decode(),
             "fingerprint": f"sha256:{hashlib.sha256(public).hexdigest()}",
         }],
@@ -472,7 +469,8 @@ def test_candidate_proxy_binds_trust_anchor_event_names_and_requested_model(monk
         _endpoint(),
         base_url="http://127.0.0.1:8000/api",
         signing_manifest_sha256=manifest_digest,
-        historical_ed25519=True,
+        signing_key_id="candidate-1",
+        tenant="public",
         model=model,
     )
     untrusted_models = {
@@ -489,6 +487,7 @@ def test_candidate_proxy_binds_trust_anchor_event_names_and_requested_model(monk
         "endpointIdentity": endpoint.validated_base_url(),
         "actionId": "publish",
         "runNonce": "random-run-nonce",
+        "tenantId": "public",
     }
     request_body = {
         "provider": "bedrock",
@@ -514,12 +513,17 @@ def test_candidate_proxy_binds_trust_anchor_event_names_and_requested_model(monk
         canonical_events = canonical_events.replace(b"read layer", b"write layer")
     if mutation == "duplicate-key":
         canonical_events = canonical_events.replace(b'"promptTokens":7', b'"promptTokens":99,"promptTokens":7')
+    issued = datetime.now(timezone.utc) - timedelta(seconds=5)
     transcript = {
+        **TRANSCRIPT_V2,
         **certification,
+        "keyId": "candidate-1",
+        "requestedBy": "fixture-admin",
+        "selectedResponse": "".join(event["text"] for event in provider_events if event["type"] == "TextDelta"),
         "model": "different-model" if mutation == "model" else endpoint.model,
         "provider": "anthropic" if mutation == "provider" else "bedrock",
-        "issuedAt": (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat(),
-        "expiresAt": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+        "issuedAt": issued.isoformat(),
+        "expiresAt": (issued + timedelta(minutes=5)).isoformat(),
         "request": base64.b64encode(
             json.dumps(request_body, sort_keys=True, separators=(",", ":")).encode()
         ).decode(),
@@ -530,13 +534,15 @@ def test_candidate_proxy_binds_trust_anchor_event_names_and_requested_model(monk
     if mutation == "binding":
         transcript_bytes = transcript_bytes.replace(b"random-run-nonce", b"different-nonce")
     signed = {
+        **TRANSCRIPT_V2,
         "keyId": "candidate-1",
+        "signatureAlgorithm": "ML-DSA-65",
         "canonicalTranscript": base64.b64encode(transcript_bytes).decode(),
         "transcriptDigest": hashlib.sha256(transcript_bytes).hexdigest(),
         "signature": base64.b64encode(key.sign(transcript_bytes)).decode(),
     }
     if mutation == "signature":
-        signed["signature"] = base64.b64encode(bytes(64)).decode()
+        signed["signature"] = base64.b64encode(bytes(3309)).decode()
 
     class Response:
         def __init__(self, payload):
@@ -676,8 +682,8 @@ def _http_error(status, problem):
     ({"type": "Error", "errorType": "ThrottlingException"}, "ThrottlingException"),
 ])
 def test_an_unsigned_stream_ending_in_a_provider_error_is_a_transient_failure(monkeypatch, error, code):
-    # Run 41029590939 (aws-ecs/redis-on): Bedrock answered ServiceUnavailableException mid-stream and
-    # the proxy ended the call with message_start, error and nothing signed.
+    # Bedrock answered ServiceUnavailableException mid-stream and the proxy ended the call with
+    # message_start, error and nothing signed.
     client = _sse_client(monkeypatch, f"{_START}\n\nevent: error\ndata: {json.dumps(error)}")
     with pytest.raises(canary.ProviderTransientFailure) as failed:
         client.complete([{"role": "user", "content": "advance"}], {"runNonce": "n"})
@@ -1243,10 +1249,10 @@ def test_loop_handoffs_preserve_error_context_and_multiple_approval_boundaries(m
 
 def test_real_http_signed_studio_stream_and_replay_refusal():
     """Local signer fixture, not a Bedrock call or candidate qualification."""
-    key = Ed25519PrivateKey.generate()
-    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    key = MLDSA65PrivateKey.generate()
+    public = key.public_key().public_bytes_raw()
     manifest = {"requiredForCertification": True, "keys": [{
-        "keyId": "loopback-fixture", "algorithm": "Ed25519",
+        "keyId": "loopback-fixture", "algorithm": "ML-DSA-65",
         "publicKey": base64.b64encode(public).decode(),
         "fingerprint": "sha256:" + hashlib.sha256(public).hexdigest()}]}
     canonical = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
@@ -1279,14 +1285,18 @@ def test_real_http_signed_studio_stream_and_replay_refusal():
                           {"type": "MessageStop", "promptTokens": 13, "completionTokens": 17}]
                 # Encode HTML-sensitive characters the way the server does.
                 event_bytes = canonical(events).replace(b"<", b"\\u003C").replace(b">", b"\\u003E")
-                transcript = {**body["certification"], "provider": "bedrock", "model": body["model"],
-                              "issuedAt": (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat(),
-                              "expiresAt": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+                issued = datetime.now(timezone.utc) - timedelta(seconds=5)
+                transcript = {**TRANSCRIPT_V2, **body["certification"], "keyId": "loopback-fixture",
+                              "requestedBy": "fixture-admin", "selectedResponse": expected_action,
+                              "provider": "bedrock", "model": body["model"],
+                              "issuedAt": issued.isoformat(),
+                              "expiresAt": (issued + timedelta(minutes=5)).isoformat(),
                               "request": base64.b64encode(canonical(body)).decode(),
                               "providerEvents": base64.b64encode(event_bytes).decode(),
                               "terminalResultDigest": base64.b64encode(hashlib.sha256(event_bytes).digest()).decode()}
                 raw = canonical(transcript)
-                signed = {"keyId": "loopback-fixture", "canonicalTranscript": base64.b64encode(raw).decode(),
+                signed = {**TRANSCRIPT_V2, "keyId": "loopback-fixture", "signatureAlgorithm": "ML-DSA-65",
+                          "canonicalTranscript": base64.b64encode(raw).decode(),
                           "transcriptDigest": hashlib.sha256(raw).hexdigest(),
                           "signature": base64.b64encode(key.sign(raw)).decode()}
                 names = ["message_start", "text_delta", "message_stop", "transcript_provenance"]
@@ -1301,7 +1311,7 @@ def test_real_http_signed_studio_stream_and_replay_refusal():
     worker.start()
     try:
         endpoint = replace(_endpoint(), base_url=f"http://127.0.0.1:{server.server_port}/v1/studio/ai/chat",
-                           model="us.anthropic.claude-sonnet-4-6", runtime="bedrock", historical_ed25519=True,
+                           model="us.anthropic.claude-sonnet-4-6", runtime="bedrock", signing_key_id="loopback-fixture", tenant="public",
                            signing_manifest_sha256=hashlib.sha256(canonical(manifest)).hexdigest())
         client = canary.CandidateProxyClient(endpoint)
         binding = {"candidateId": "fixture-candidate", "releaseId": "fixture-release",
@@ -1309,10 +1319,10 @@ def test_real_http_signed_studio_stream_and_replay_refusal():
         content, usage, _, evidence = client.complete([{"role": "user", "content": "inspect"}], binding)
         assert content == expected_action
         assert usage == {"prompt_tokens": 13, "completion_tokens": 17, "total_tokens": 30}
-        assert evidence["bindings"] == binding
+        assert evidence["bindings"] == {**binding, "tenantId": "public"}
         assert [path for path, _, _ in requests] == ["/v1/studio/ai/capabilities", "/v1/studio/ai/chat"]
         assert requests[1][1]["messages"] == [{"role": "user", "content": "inspect"}]
-        assert "x-honua-tenant" not in requests[0][2] and "x-honua-tenant" not in requests[1][2]
+        assert requests[0][2].get("x-honua-tenant") == requests[1][2].get("x-honua-tenant") == "public"
         assert "toolChoice" not in requests[1][1] and "tool_choice" not in requests[1][1]
         with pytest.raises(canary.CanaryError, match="replay"):
             client.complete([{"role": "user", "content": "inspect"}], binding)
@@ -1506,11 +1516,11 @@ def test_receipt_carries_lock_mode_cell_attempt_and_attribution_and_schema_requi
     endpoint = canary.EndpointConfig(None, None, None, "TERMINAL_MODEL_API_KEY", None, None)
     builder = canary.build_receipt_builder(
         manifest_path=MANIFEST, journey_path=JOURNEY, protocol_path=PROTOCOL, endpoint=endpoint,
-        driver_command=None, lock_digest=LOCK, cell="aws-ecs/redis-off", attempt=2)
+        driver_command=None, lock_digest=LOCK, cell="aws-ecs/postgresql", attempt=2)
     canary.unavailable_receipt(builder, endpoint, None)
     receipt = builder.validated_receipt(_schema())
     assert (receipt["mode"], receipt["cell"], receipt["attempt"], receipt["lockDigest"]) == (
-        "genuine-model", "aws-ecs/redis-off", 2, LOCK)
+        "genuine-model", "aws-ecs/postgresql", 2, LOCK)
     assert receipt["failureAttribution"] == "infrastructure"
     assert receipt["completedAt"].endswith("Z")
     schema = _schema()
@@ -1520,7 +1530,7 @@ def test_receipt_carries_lock_mode_cell_attempt_and_attribution_and_schema_requi
         broken = copy.deepcopy(receipt)
         del broken[field]
         assert list(validator.iter_errors(broken)), field
-    for field, value in (("mode", "deterministic"), ("cell", "aws-eks/redis-on"), ("attempt", 3),
+    for field, value in (("mode", "deterministic"), ("cell", "aws-eks/postgresql"), ("attempt", 3),
                          ("lockDigest", "sha256:short"), ("failureAttribution", None)):
         assert list(validator.iter_errors({**receipt, field: value})), field
     passing = {**receipt, "status": "pass", "failureAttribution": None}
@@ -1536,7 +1546,7 @@ def test_receipt_carries_lock_mode_cell_attempt_and_attribution_and_schema_requi
     builder.validate_invariants()
 
 
-@pytest.mark.parametrize("kwargs", [{"lock_digest": "sha256:" + "D" * 64}, {"cell": "aws-eks/redis-off"},
+@pytest.mark.parametrize("kwargs", [{"lock_digest": "sha256:" + "D" * 64}, {"cell": "aws-eks/postgresql"},
                                     {"attempt": 3}])
 def test_builder_refuses_malformed_lock_cell_or_attempt(kwargs):
     with pytest.raises(canary.CanaryError):
@@ -1588,12 +1598,16 @@ def test_cli_binds_the_lock_bytes_and_refuses_an_unbound_or_mismatched_run(tmp_p
     assert digest == "sha256:" + hashlib.sha256(lock.read_bytes()).hexdigest()
 
     out = tmp_path / "bound.json"
+    unverified = tmp_path / "deterministic.json"
+    unverified.write_text("{}", encoding="utf-8")
     assert canary.main(["--output", str(out), "--lock", str(lock), "--lock-digest", digest,
-                        "--cell", "aws-ecs/redis-off", "--historical-ed25519", "--attempt", "2"]) == 1
+                        "--cell", "aws-ecs/postgresql", "--managed-signing-key-id", "managed-signer",
+                        "--signing-manifest-sha256", "a" * 64, "--deterministic-receipt", str(unverified),
+                        "--attempt", "2"]) == 1
     bound = json.loads(out.read_text(encoding="utf-8"))
-    assert (bound["lockDigest"], bound["cell"], bound["attempt"]) == (digest, "aws-ecs/redis-off", 2)
+    assert (bound["lockDigest"], bound["cell"], bound["attempt"]) == (digest, "aws-ecs/postgresql", 2)
     assert bound["status"] == "fail" and bound["failureAttribution"] == "infrastructure"
-    assert "requires the verified same-job deployment receipt" in bound["notices"][0]
+    assert "deterministic #123 receipt" in bound["notices"][0]
 
     out = tmp_path / "mismatch.json"
     assert canary.main(["--output", str(out), "--lock", str(lock), "--lock-digest", LOCK]) == 1
@@ -2357,13 +2371,13 @@ def test_model_journey_report_counts_only_attempts_bound_to_the_lock(tmp_path: P
     def write(number, status, attribution, lock=LOCK):
         written.append(number)
         path = tmp_path / f"model-canary-{len(written)}-{number}.json"
-        path.write_text(json.dumps({"mode": "genuine-model", "cell": "aws-ecs/redis-off", "attempt": number,
+        path.write_text(json.dumps({"mode": "genuine-model", "cell": "local-docker", "attempt": number,
                                     "lockDigest": lock, "status": status, "failureAttribution": attribution,
-                                    "profile": "redis-off-serving-refusal", "executionOutcome": "refused", "functionalGpExecuted": False,
+                                    "profile": "full-workflow", "executionOutcome": "completed", "functionalGpExecuted": True,
                                     "completedAt": f"2026-10-08T12:0{number}:00Z"}), encoding="utf-8")
         return path
 
-    args = dict(cell="aws-ecs/redis-off", lock_digest=LOCK, candidate_digest="e" * 64, run_id="7", run_attempt="1")
+    args = dict(cell="local-docker", lock_digest=LOCK, candidate_digest="e" * 64, run_id="7", run_attempt="1")
     passed = report_tool.build([write(1, "pass", None)], **args)
     assert passed["status"] == "pass"
     assert "first attempt" in passed["why"] and "exact lock" in passed["why"]
@@ -2400,15 +2414,15 @@ def test_model_journey_report_records_an_unbound_run_as_blocked_never_pass(tmp_p
     endpoint = replace(_endpoint(), base_url="http://127.0.0.1:8137/api", signing_manifest_sha256="a" * 64)
     builder = canary.build_receipt_builder(manifest_path=MANIFEST, journey_path=JOURNEY, protocol_path=PROTOCOL,
                                            endpoint=endpoint, driver_command=canary.DEFAULT_DRIVER,
-                                           cell="aws-ecs/redis-off")
-    builder.receipt.update(profile="redis-off-serving-refusal", executionOutcome="refused", functionalGpExecuted=False)
+                                           cell="local-docker")
+    builder.receipt.update(executionOutcome="completed", functionalGpExecuted=True)
     builder.receipt["linkedEvidence"]["deterministicReceipt"] = {"status": "pass"}
     canary.unavailable_receipt(builder, endpoint, canary.DEFAULT_DRIVER)
     builder.receipt["completedAt"] = "2026-10-08T12:01:00Z"
     unbound = tmp_path / "model-canary-1.json"
     unbound.write_text(json.dumps(builder.receipt), encoding="utf-8")
 
-    args = dict(cell="aws-ecs/redis-off", lock_digest=None, candidate_digest="e" * 64, run_id="7", run_attempt="1")
+    args = dict(cell="local-docker", lock_digest=None, candidate_digest="e" * 64, run_id="7", run_attempt="1")
     report = report_tool.build([unbound], **args)
     assert report["status"] == report["overallStatus"] == report["cells"][0]["status"] == "blocked"
     assert report["lockDigest"] is None and report["cells"][0]["attempts"][0]["lockDigest"] is None
@@ -2448,14 +2462,14 @@ def test_model_journey_report_passes_an_image_bound_unbound_run_that_counts_for_
     image = {"reference": "ghcr.io/honua-io/honua-server@sha256:" + "c" * 64, "digest": "sha256:" + "c" * 64,
              "sourceSha": "a" * 40}
     path = tmp_path / "model-canary-1.json"
-    path.write_text(json.dumps({"mode": "genuine-model", "cell": "aws-ecs/redis-off", "attempt": 1,
+    path.write_text(json.dumps({"mode": "genuine-model", "cell": "local-docker", "attempt": 1,
                                 "lockDigest": None, "status": "pass", "failureAttribution": None,
-                                "profile": "redis-off-serving-refusal", "executionOutcome": "refused",
-                                "functionalGpExecuted": False, "completedAt": "2026-10-08T12:01:00Z",
+                                "profile": "full-workflow", "executionOutcome": "completed",
+                                "functionalGpExecuted": True, "completedAt": "2026-10-08T12:01:00Z",
                                 "serverImage": image,
                                 "linkedEvidence": {"deterministicReceipt": {"candidateVerified": True}}}),
                     encoding="utf-8")
-    report = report_tool.build([path], cell="aws-ecs/redis-off", lock_digest=None, candidate_digest="e" * 64,
+    report = report_tool.build([path], cell="local-docker", lock_digest=None, candidate_digest="e" * 64,
                                run_id="7", run_attempt="1")
     row = report["cells"][0]
     assert report["status"] == row["status"] == "pass"
@@ -2466,12 +2480,12 @@ def test_model_journey_report_passes_an_image_bound_unbound_run_that_counts_for_
     assert report["lockDigest"] is None and [a["lockDigest"] for a in row["attempts"]] == [None]
     import check_promotion_readiness as readiness
     from datetime import datetime, timezone
-    receipt = {"cells": [{"cell": "aws-ecs/redis-off", "mode": "genuine-model", "attemptCount": 1,
+    receipt = {"cells": [{"cell": "local-docker", "mode": "genuine-model", "attemptCount": 1,
                           "attempts": [{**{k: row["attempts"][0][k] for k in ("profile", "executionOutcome",
                                          "functionalGpExecuted", "completedAt", "lockDigest")},
                                         "attempt": 1, "status": "pass", "failureAttribution": None}]}]}
     window = (datetime(2026, 10, 8, tzinfo=timezone.utc), datetime(2026, 10, 9, tzinfo=timezone.utc))
-    assert not readiness._journey(receipt, frozenset({"aws-ecs/redis-off"}), "genuine-model", LOCK, *window)
+    assert not readiness._journey(receipt, frozenset({"local-docker"}), "genuine-model", LOCK, *window)
 
 
 # owner ruling canary-http-cell-2026-10-08: plain HTTP only to the provisioned cell host
@@ -2488,7 +2502,7 @@ def test_http_is_admitted_for_exactly_the_provisioned_cell_host_and_recorded():
     assert endpoint.proxy_chat_url() == f"http://{CELL_HOST}/api/v1/studio/ai/chat"
     builder = canary.build_receipt_builder(manifest_path=MANIFEST, journey_path=JOURNEY, protocol_path=PROTOCOL,
                                            endpoint=endpoint, driver_command=None, lock_digest=LOCK,
-                                           cell="aws-ecs/redis-off")
+                                           cell="aws-ecs/postgresql")
     receipt = builder.validated_receipt(_schema())
     assert receipt["endpoint"]["transport"] == "http-cell-allowed"
     assert receipt["endpoint"]["transportHost"] == CELL_HOST
@@ -2525,9 +2539,12 @@ def test_cli_passes_the_cell_host_into_the_receipt(tmp_path: Path, monkeypatch):
     for name in ("TERMINAL_MODEL_NAME", "TERMINAL_MODEL_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     out = tmp_path / "cell.json"
+    unverified = tmp_path / "deterministic.json"
+    unverified.write_text("{}", encoding="utf-8")
     assert canary.main(["--output", str(out), "--base-url", f"http://{CELL_HOST}/api",
-                        "--allow-http-cell", CELL_HOST, "--cell", "aws-ecs/redis-off", "--historical-ed25519",
-                        "--lock-digest", LOCK]) == 1
+                        "--allow-http-cell", CELL_HOST, "--cell", "aws-ecs/postgresql",
+                        "--managed-signing-key-id", "managed-signer", "--signing-manifest-sha256", "a" * 64,
+                        "--deterministic-receipt", str(unverified), "--lock-digest", LOCK]) == 1
     receipt = json.loads(out.read_text(encoding="utf-8"))
     assert (receipt["endpoint"]["transport"], receipt["endpoint"]["transportHost"]) == (
         "http-cell-allowed", CELL_HOST)
@@ -2535,9 +2552,8 @@ def test_cli_passes_the_cell_host_into_the_receipt(tmp_path: Path, monkeypatch):
                         "--base-url", f"http://{CELL_HOST}/api"]) == 2
 
 
-@pytest.mark.parametrize("cell", ["aws-ecs/redis-on", "aws-ecs/redis-off",
-                                  "aws-serverless/redis-on", "aws-serverless/redis-off"])
-def test_all_ga_cells_have_schema_valid_honest_receipts_and_report_identity(tmp_path, cell):
+@pytest.mark.parametrize("cell", ["aws-ecs/postgresql", "aws-serverless/postgresql"])
+def test_cloud_cells_have_schema_valid_honest_receipts_and_report_identity(tmp_path, cell):
     import model_journey_report
     builder = canary.build_receipt_builder(manifest_path=MANIFEST, journey_path=JOURNEY,
         protocol_path=PROTOCOL, endpoint=_endpoint(), driver_command=None, cell=cell, lock_digest=LOCK)
@@ -2550,7 +2566,7 @@ def test_all_ga_cells_have_schema_valid_honest_receipts_and_report_identity(tmp_
         candidate_digest="a" * 64, run_id="1", run_attempt="1")
     assert report["cells"][0]["cell"] == cell
     assert report["status"] == "fail", "topology support does not qualify an unexecuted model"
-    other_cell = "aws-ecs/redis-off" if cell != "aws-ecs/redis-off" else "aws-serverless/redis-off"
+    other_cell = "aws-serverless/postgresql" if cell == "aws-ecs/postgresql" else "aws-ecs/postgresql"
     report = model_journey_report.build([path], cell=other_cell, lock_digest=LOCK,
         candidate_digest="a" * 64, run_id="1", run_attempt="1")
     assert report["status"] == "fail" and "another cell" in report["why"]
@@ -2558,7 +2574,7 @@ def test_all_ga_cells_have_schema_valid_honest_receipts_and_report_identity(tmp_
 
 @pytest.mark.parametrize("mutation", ["missing", "cell", "digest", "origin"])
 def test_cloud_model_refuses_unbound_target_before_driver_setup(tmp_path, monkeypatch, mutation):
-    cell = "aws-ecs/redis-on"
+    cell = "aws-ecs/postgresql"
     builder = canary.build_receipt_builder(manifest_path=MANIFEST, journey_path=JOURNEY,
         protocol_path=PROTOCOL, endpoint=_endpoint(), driver_command=canary.DEFAULT_DRIVER,
         cell=cell, lock_digest=LOCK)
@@ -2567,7 +2583,7 @@ def test_cloud_model_refuses_unbound_target_before_driver_setup(tmp_path, monkey
     deterministic = tmp_path / "deterministic.json"
     target = {"id": cell, "configSha256": hashlib.sha256(config.read_bytes()).hexdigest()}
     if mutation == "cell":
-        target["id"] = "aws-serverless/redis-on"
+        target["id"] = "aws-serverless/postgresql"
     if mutation == "digest":
         target["configSha256"] = "f" * 64
     if mutation == "origin":
@@ -2588,7 +2604,7 @@ def test_cloud_model_refuses_unbound_target_before_driver_setup(tmp_path, monkey
 
 
 def test_cloud_target_reaches_driver_setup_without_claiming_unexecuted_model_success(tmp_path, monkeypatch):
-    cell = "aws-serverless/redis-on"
+    cell = "aws-serverless/postgresql"
     config = tmp_path / "target.json"
     config.write_text(json.dumps({"id": cell, "replicaBaseUrl": "http://127.0.0.1:8000"}))
     deterministic = tmp_path / "deterministic.json"
@@ -2671,22 +2687,41 @@ def test_map_diagnostics_allow_saved_version_replicas_and_both_public_verificati
 
 
 # ga-cells-single-tenant-2026-10-27: the admitted GA journey satisfies the canary prerequisite
-GA_CELL = "aws-ecs/redis-on"
+GA_CELL = "aws-ecs/postgresql"
 TENANT_BLOCKER = "https://github.com/honua-io/honua-release/issues/377"
 
 
-def _single_tenant_deterministic_receipt(cell: str = GA_CELL) -> dict:
-    receipt = _green_deterministic_receipt()
-    receipt.update(status="blocked", mode="live", target={"id": cell, "kind": cell.split("/")[0]})
+def _completed_postgres_receipt(receipt: dict, cell: str = GA_CELL) -> dict:
+    job = {"store": "postgresql", "terminalState": "succeeded", "outputSha256": "sha256:" + "a" * 64,
+           "jobId": "fixture-job"}
+    receipt.update(mode="live", target={"id": cell, "kind": cell.split("/")[0]}, profile="full-workflow",
+                   executionOutcome="completed", functionalGpExecuted=True, jobProof=job)
     for stage in receipt["stages"]:
         stage["evidence"]["source"] = "live-" + cell.split("/")[0]
         stage["checks"] = [{"id": f"{stage['number']}.probe", "status": "pass"}]
+        if stage["stage"] == "bounded-gp":
+            stage["jobId"] = job["jobId"]
+    return receipt
+
+
+def _single_tenant_deterministic_receipt(cell: str = GA_CELL) -> dict:
+    receipt = _completed_postgres_receipt(_green_deterministic_receipt(), cell)
+    receipt.update(status="blocked")
     last = receipt["stages"][7]
     last.update(status="blocked", blockedBy=[TENANT_BLOCKER])
     last["checks"].append({"id": "8.tenant-isolation", "status": "blocked", "blockedBy": [TENANT_BLOCKER]})
     # The live harness records a stage holding a blocked check as partial (run 40843752639).
     last["evidence"]["completeness"] = "partial"
     return receipt
+
+
+def test_admitted_single_tenant_journey_counts_as_completed_postgres_work():
+    journey = canary.load_journey(JOURNEY)
+    receipt = _single_tenant_deterministic_receipt()
+    assert not canary.is_completed_postgres_receipt(receipt, GA_CELL, journey)
+    assert canary.is_completed_postgres_receipt(canary.completion(receipt, GA_CELL), GA_CELL, journey)
+    other = _single_tenant_deterministic_receipt("aws-serverless/postgresql")
+    assert canary.completion(other, "aws-serverless/postgresql") is other
 
 
 def _validate_single_tenant(tmp_path: Path, receipt: dict, cell: str = GA_CELL) -> dict:
@@ -2710,7 +2745,7 @@ def test_green_admitted_single_tenant_journey_is_the_canary_prerequisite(tmp_pat
 @pytest.mark.parametrize("defect", ["preview-cell", "second-blocked", "other-blocker", "stale-evidence",
                                     "partial-elsewhere"])
 def test_red_anything_beyond_the_ruled_admission_is_not_a_prerequisite(tmp_path: Path, defect):
-    cell = "aws-serverless/redis-on" if defect == "preview-cell" else GA_CELL
+    cell = "aws-serverless/postgresql" if defect == "preview-cell" else GA_CELL
     receipt = _single_tenant_deterministic_receipt(cell)
     if defect == "second-blocked":
         receipt["stages"][6].update(status="blocked")
@@ -2736,7 +2771,7 @@ def test_red_without_the_ruling_the_blocked_journey_is_not_a_prerequisite(tmp_pa
 
 
 def test_a_plain_pass_carries_no_single_tenant_declaration(tmp_path: Path):
-    proof = _validate_single_tenant(tmp_path, {**_green_deterministic_receipt()})
+    proof = _validate_single_tenant(tmp_path, _completed_postgres_receipt(_green_deterministic_receipt()))
     assert "prerequisiteProfile" not in proof and "ruling" not in proof
 
 
@@ -2890,7 +2925,9 @@ def _single_tenant_live_run(monkeypatch, tmp_path: Path, *, cell: str = GA_CELL,
                 verdict = ("pass" if set(assertions.values()) == {"pass"}
                            else "fail" if "fail" in assertions.values() else "blocked")
                 return {"status": verdict, "assertions": assertions, "finalUrlProof": "unit-only",
-                        "pixelProof": "unit-only", "canonicalIds": {"test": "unit-only"}}
+                        "pixelProof": "unit-only", "canonicalIds": {"test": "unit-only"},
+                        "jobProof": {"store": "postgresql", "terminalState": "succeeded",
+                                     "outputSha256": "sha256:" + "a" * 64, "jobId": "fixture-job"}}
             assert operation == "teardown"
             return {"status": teardown_status}
 
@@ -3021,6 +3058,8 @@ def test_model_journey_report_names_the_single_tenant_declaration_of_a_ruled_pas
         path.write_text(json.dumps({"mode": "genuine-model", "cell": GA_CELL, "attempt": 1, "lockDigest": LOCK,
             "status": "pass", "failureAttribution": None, "profile": "full-workflow", "executionOutcome": "completed",
             "functionalGpExecuted": True, "completedAt": "2026-10-30T07:20:17Z",
+            "jobProof": {"store": "postgresql", "terminalState": "succeeded",
+                         "outputSha256": "sha256:" + "a" * 64, "jobId": "fixture-job"},
             **({"declaredNotApplicable": declaration} if declaration else {})}), encoding="utf-8")
         return report_tool.build([path], cell=GA_CELL, lock_digest=LOCK, candidate_digest="e" * 64,
                                  run_id="41013398407", run_attempt="1")
@@ -3029,7 +3068,7 @@ def test_model_journey_report_names_the_single_tenant_declaration_of_a_ruled_pas
     assert report["status"] == "pass" and "8.tenant-isolation declared not applicable" in report["why"]
     assert "ga-cells-single-tenant-2026-10-27" in report["why"]
     assert "declared not applicable" not in build(None)["why"]
-    assert build({**declared, "cell": "aws-ecs/redis-off"})["status"] == "fail"
+    assert build({**declared, "cell": "aws-serverless/postgresql"})["status"] == "fail"
 
 
 def test_ruled_run_whose_teardown_fails_keeps_a_valid_failed_receipt(monkeypatch, tmp_path):

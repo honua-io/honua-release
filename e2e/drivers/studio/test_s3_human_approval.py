@@ -20,7 +20,7 @@ def run_s3(fake: fake_candidate.FakeCandidate, https: bool = True) -> dict:
     """Run the S3 driver against the fake and return its scenario row."""
     with tempfile.TemporaryDirectory() as out:
         env = {**os.environ, "E2E_BASE": fake.http_base, "E2E_OUT": out, "E2E_API_KEY": "author-key",
-               "E2E_ADMIN_PASSWORD": fake_candidate.PASSWORD, "E2E_REDIS": "on", "E2E_TLS_DIR": fake.tls_dir,
+               "E2E_ADMIN_PASSWORD": fake_candidate.PASSWORD, "E2E_TLS_DIR": fake.tls_dir,
                "E2E_HTTPS_BASE": fake.https_base if https else ""}
         subprocess.run(["bash", str(HERE / "run.sh")], env=env, capture_output=True, text=True, timeout=300, check=True)
         rows = [json.loads(line) for line in Path(out, "scenarios.jsonl").read_text().splitlines()]

@@ -17,7 +17,7 @@ import time
 
 from run_cloud import REGISTRY
 import cloud_journey
-from targets.base import ProvisionError
+from targets.base import ProvisionError, cell_id
 
 REAP_ATTEMPTS = 12
 REAP_DELAY_SECONDS = 5.0
@@ -28,11 +28,11 @@ def _is_state_lock_error(error: ProvisionError) -> bool:
     return "state lock" in detail and ("acquir" in detail or "locked" in detail)
 
 
-def reap(target, *, redis_enabled: bool, sleep=time.sleep) -> None:
+def reap(target, *, sleep=time.sleep) -> None:
     """Retry only transient Terraform state-lock contention; fail closed on anything else."""
     for attempt in range(1, REAP_ATTEMPTS + 1):
         try:
-            target.teardown(redis_enabled=redis_enabled)
+            target.teardown()
             return
         except ProvisionError as error:
             if not _is_state_lock_error(error) or attempt == REAP_ATTEMPTS:
@@ -47,16 +47,15 @@ def reap(target, *, redis_enabled: bool, sleep=time.sleep) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, choices=sorted(REGISTRY))
-    parser.add_argument("--redis", required=True, choices=("on", "off"))
     args = parser.parse_args()
 
     target = REGISTRY[args.target](run_id=os.environ.get("GITHUB_RUN_ID", "local"))
     # Local journey workspaces and the containing AWS deployment share the same cell lifetime.
     # Try destroy even if workspace cleanup fails.
     try:
-        cloud_journey.cleanup(f"{args.target}/redis-{args.redis}")
+        cloud_journey.cleanup(cell_id(args.target))
     finally:
-        reap(target, redis_enabled=args.redis == "on")
+        reap(target)
     return 0
 
 

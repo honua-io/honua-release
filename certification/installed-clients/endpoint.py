@@ -21,7 +21,7 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent
 SCHEMA = "honua.installed-client-endpoint/v1"
-CELLS = {"aws-ecs/redis-on", "aws-serverless/redis-on"}
+CELLS = {"aws-ecs/postgresql", "aws-serverless/postgresql"}
 ENVIRONMENT = {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "DOTNET_ROOT",
                "DOTNET_CLI_HOME", "DOTNET_CLI_TELEMETRY_OPTOUT", "DOTNET_NOLOGO", "NUGET_PACKAGES"}
 CLOUD_CREDENTIALS = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",

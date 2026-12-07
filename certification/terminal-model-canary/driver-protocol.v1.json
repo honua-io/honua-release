@@ -81,20 +81,5 @@
     "resource_read admits only honua://catalog/processes in bounded-gp and forwards the candidate response",
     "approval must use a principal distinct from the proposer",
     "no operation may report pass from mocked or replayed state"
-  ],
-  "optionalProfiles": {
-    "redis-off-serving-refusal": {
-      "contract": "certification/terminal-model-canary/redis-off-serving-refusal.v1.json",
-      "receiptSchema": "certification/terminal-model-canary/redis-off-receipt.schema.json",
-      "prerequisite": "explicit same-job stages 1-2 serving and stage 5 typed Redis refusal; retain raw sourceStatus; no failed stages",
-      "operations": [
-        "setup",
-        "observe",
-        "execute",
-        "verify",
-        "teardown"
-      ],
-      "outcome": "refused; functionalGpExecuted=false; no full-workflow or GP-completion claim"
-    }
-  }
+  ]
 }

@@ -25,7 +25,7 @@ VERSION = "12345678-1234-1234-1234-123456789012"
 
 def test_same_subject_role_signed_tenants_and_private_storage(tmp_path):
     template = json.loads((local_fixture.Path(local_fixture.__file__).parent / "targets/local-docker.json").read_text())
-    target = cloud_target.build(template, cell="aws-eks/redis-on", endpoint="https://cell.example",
+    target = cloud_target.build(template, cell="aws-serverless/postgresql", endpoint="https://cell.example",
                                 tenant_fixture=True)
     credentials = local_fixture.credentials(target, tmp_path, "https://cell.example", tenant_signing_key=KEY)
     claims = []
@@ -75,10 +75,10 @@ def test_opt_in_stores_secret_outside_terraform_and_binds_immutable_version(monk
     target._root_declares.return_value = True
     run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, json.dumps({"ARN": ARN, "VersionId": VERSION})))
     monkeypatch.delenv("HONUA_CLOUD_TENANT_FIXTURE", raising=False)
-    run_cloud.configure_tenant_fixture(target, "aws-serverless/redis-on", run=run)
+    run_cloud.configure_tenant_fixture(target, "aws-serverless/postgresql", run=run)
     run.assert_not_called()
     monkeypatch.setenv("HONUA_CLOUD_TENANT_FIXTURE", "true")
-    run_cloud.configure_tenant_fixture(target, "aws-serverless/redis-on", run=run)
+    run_cloud.configure_tenant_fixture(target, "aws-serverless/postgresql", run=run)
     command = run.call_args.args[0]
     assert "file:///dev/stdin" in command
     assert target.journey_signing_key == run.call_args.kwargs["input"]
@@ -88,7 +88,7 @@ def test_opt_in_stores_secret_outside_terraform_and_binds_immutable_version(monk
     target._root_declares.return_value = False
     run.reset_mock()
     with pytest.raises(ValueError, match="typed"):
-        run_cloud.configure_tenant_fixture(target, "aws-serverless/redis-on", run=run)
+        run_cloud.configure_tenant_fixture(target, "aws-serverless/postgresql", run=run)
     run.assert_not_called()
 
 
@@ -124,21 +124,20 @@ def test_staged_capture_chains_exact_inputs_and_persists_before_actuation(monkey
     monkeypatch.setenv("GITHUB_WORKFLOW_REF", "honua-io/honua-release/.github/workflows/e2e-cloud-aws.yml@refs/heads/trunk")
     target = types.SimpleNamespace()
     with pytest.raises(ValueError, match="original Terraform"):
-        capture.capture(target, "helm", {"values": {}}, True)
-    capture.capture(target, "terraform", {"arguments": ["-var=region=us-east-1"]}, True)
+        capture.capture(target, "helm", {"values": {}})
+    capture.capture(target, "terraform", {"arguments": ["-var=region=us-east-1"]})
     directory = tmp_path / "cell"
     tf = json.loads((directory / "deployment-terraform-inputs.json").read_text())
     assert (directory / "executed-manifest.yaml").read_text() == "version: exact\n"
     assert not (directory / "deployment-actuation.json").exists()
-    capture.actuating(target, "terraform", True)
-    capture.capture(target, "helm", {"values": {"image": "immutable"}}, True)
+    capture.actuating(target, "terraform")
+    capture.capture(target, "helm", {"values": {"image": "immutable"}})
     inputs = json.loads((directory / "deployment-execution-inputs.json").read_text())
     stages = inputs["deployment"]["configuration"]["stages"]
     assert stages["helm"]["previousStageDigest"] == capture.digest(tf)
     assert stages["terraform"]["configuration"]["arguments"] == ["-var=region=us-east-1"]
-    assert inputs["deployment"]["configuration"]["redisMode"] == "on"
     assert not hasattr(target, "helmStartedAt")
-    capture.actuating(target, "helm", True)
+    capture.actuating(target, "helm")
     actual = json.loads((directory / "deployment-actuation.json").read_text())
     assert tf["capturedAt"] <= actual["terraformStartedAt"] <= stages["helm"]["capturedAt"] <= actual["helmStartedAt"]
 

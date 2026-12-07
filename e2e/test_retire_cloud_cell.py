@@ -33,9 +33,9 @@ def test_ordinary_retirement_retains_original_key_and_reseals_actual_state(tmp_p
     actual = Mock()
     actual.client.return_value.get_caller_identity.return_value = {"Account": "585192672263"}
     target = SimpleNamespace(run_id="12345", region="us-east-1", _cell_dns_leftovers=Mock())
-    variables = ["-var=redis_enabled=true", "-var=name_prefix=original"]
+    variables = ["-var=name_prefix=original"]
     def apply(_root, _module, **kwargs):
-        assert kwargs['variables'] == variables and kwargs['cell'] == 'aws-serverless/redis-on'
+        assert kwargs['variables'] == variables and kwargs['cell'] == 'aws-serverless/postgresql'
         assert kwargs['run_id'] == '12345'
         (root / "terraform.tfstate").write_text('updated private state')
         if failure == 'apply':
@@ -54,7 +54,7 @@ def test_ordinary_retirement_retains_original_key_and_reseals_actual_state(tmp_p
         destination.write_bytes(b'encrypted ciphertext fixture')
         return 'b'*64
     def execute():
-        normal.retire(target, root, variables, True, loader=lambda _: SimpleNamespace(retire=apply),
+        normal.retire(target, root, variables, loader=lambda _: SimpleNamespace(retire=apply),
                       session=actual, sealer=seal)
     if failure:
         with pytest.raises(ValueError):
@@ -65,7 +65,7 @@ def test_ordinary_retirement_retains_original_key_and_reseals_actual_state(tmp_p
     assert receipt == target.retirement_receipt
     assert receipt['originalStateKeyRetained'] is True and receipt['costReconciled'] is False
     assert receipt['recoveryStateSealed'] is (failure != 'seal')
-    assert sealed == [(run_cloud.state_secret_name('aws-serverless/redis-on')+'-retirement-12345-2', 'updated private state')]
+    assert sealed == [(run_cloud.state_secret_name('aws-serverless/postgresql')+'-retirement-12345-2', 'updated private state')]
     assert 'private diagnostic' not in json.dumps(receipt) and 'private state' not in json.dumps(receipt)
     assert receipt['status'] == ('incomplete' if failure else 'compute-retired-cost-and-recovery-pending')
 
@@ -83,7 +83,7 @@ def test_ordinary_retirement_refuses_nontrunk_before_aws_or_state_writes(monkeyp
     monkeypatch.setenv('GITHUB_REF', 'refs/heads/unreviewed')
     loader, sealer, session = Mock(), Mock(), Mock()
     with pytest.raises(RecoveryRefused, match='original protected'):
-        retire(SimpleNamespace(run_id='12345'), tmp_path, [], False,
+        retire(SimpleNamespace(run_id='12345'), tmp_path, [],
                loader=loader, sealer=sealer, session=session)
     loader.assert_not_called()
     sealer.assert_not_called()
@@ -99,13 +99,13 @@ class RecoveryBindingTests(unittest.TestCase):
                          b'    sha: "' + b'b'*40 + b'"\n')
 
     def request(self):
-        return original_request(self.metadata, self.manifest, run_id="39911551529", attempt="1", redis="off")
+        return original_request(self.metadata, self.manifest, run_id="39911551529", attempt="1")
 
     def test_original_completed_run_and_exact_manifest_are_bound(self):
         request = self.request()
         verify_handoff(request, {**request, "target":"aws-serverless", "provisionAttempted":True,
                                  "startedAt":"2026-10-23T06:28:53Z"})
-        self.assertEqual(request["artifactSuffix"], "aws-serverless-redis-off-1")
+        self.assertEqual(request["artifactSuffix"], "aws-serverless-postgresql-1")
 
     def test_running_fork_wrong_attempt_and_wrong_workflow_refuse(self):
         for patch in ({"status":"in_progress"}, {"head_branch":"feature"}, {"run_attempt":2},
@@ -179,11 +179,11 @@ class RecoveryBindingTests(unittest.TestCase):
                 (handoff / 'provision.json').write_text(json.dumps({**request, 'target':'aws-serverless',
                     'provisionAttempted':True, 'startedAt':'2026-10-23T06:28:53Z'}))
                 args = SimpleNamespace(directory=output, original_run=request['runId'], original_attempt='1',
-                    redis='off', handoff=handoff, iac=iac, helper=base/'helper.py', bundle=base/'state.enc',
+                    handoff=handoff, iac=iac, helper=base/'helper.py', bundle=base/'state.enc',
                     account_id='585192672263')
                 target = Mock()
                 target._iac_root.return_value = root
-                target._read_transition_vars.return_value = ['-var=redis_enabled=false']
+                target._read_transition_vars.return_value = ['-var=name_prefix=original']
                 session = Mock()
                 session.client.return_value.get_caller_identity.return_value = {'Account':args.account_id}
                 helper = Mock()
@@ -268,7 +268,7 @@ class RecoveryBindingTests(unittest.TestCase):
             output.mkdir()
             request = self.request()
             # Secrets Manager key *names* (no secret values); literal prefix, asserted equal below.
-            key = 'honua-cloud-cell-state/' + request['runId'] + '-1-aws-serverless-redis-off'
+            key = 'honua-cloud-cell-state/' + request['runId'] + '-1-aws-serverless-postgresql'
             self.assertTrue(key.startswith(run_cloud.STATE_SECRET_PREFIX))
             retained_key = key + '-retirement-555-1'
             request['retainedState'] = {'stateRun': '555', 'stateRunAttempt': '1',
@@ -284,11 +284,11 @@ class RecoveryBindingTests(unittest.TestCase):
                 'recoveryStateSealed': True, 'recoveryStateKey': retained_key,
                 'recoveryStateSha256': hashlib.sha256(bundle.read_bytes()).hexdigest()}))
             args = SimpleNamespace(directory=output, original_run=request['runId'], original_attempt='1',
-                redis='off', handoff=None, retained_receipt=retained, state_run='555', iac=iac,
+                handoff=None, retained_receipt=retained, state_run='555', iac=iac,
                 helper=base/'helper.py', bundle=bundle, account_id='585192672263')
             target = Mock()
             target._iac_root.return_value = root
-            target._read_transition_vars.return_value = ['-var=redis_enabled=false']
+            target._read_transition_vars.return_value = ['-var=name_prefix=original']
             session = Mock()
             session.client.return_value.get_caller_identity.return_value = {'Account': args.account_id}
             session.client.return_value.get_paginator.return_value.paginate.return_value = [{'SecretList': [
@@ -364,16 +364,16 @@ def test_manual_recovery_keeps_a_pinned_helper_after_producers_are_retired():
     assert re.fullmatch(r"[0-9a-f]{40}", _retirement_helper_ref("cloud-cell-retirement.yml"))
 
 
-def _request(run_id="111", attempt="1", redis="off"):
-    return {"runId": run_id, "runAttempt": attempt, "cell": "aws-serverless/redis-" + redis}
+def _request(run_id="111", attempt="1"):
+    return {"runId": run_id, "runAttempt": attempt, "cell": "aws-serverless/postgresql"}
 
 
 def test_retained_state_from_the_original_run_names_its_gate_report_evidence():
     from retire_cloud_cell import retained_state_source
-    assert retained_state_source(_request(redis="on"), "111", {}) == {
+    assert retained_state_source(_request(), "111", {}) == {
         "stateRun": "111", "stateRunAttempt": "1",
-        "stateArtifact": "e2e-cloud-aws-gate-report-aws-serverless-redis-on",
-        "statePath": "cloud-evidence/111/1/aws-serverless/redis-on"}
+        "stateArtifact": "e2e-cloud-aws-gate-report-aws-serverless-postgresql",
+        "statePath": "cloud-evidence/111/1/aws-serverless/postgresql"}
 
 
 def test_retained_state_from_a_recovery_run_must_be_a_completed_trunk_recovery():
@@ -381,7 +381,7 @@ def test_retained_state_from_a_recovery_run_must_be_a_completed_trunk_recovery()
     good = {"id": 222, "run_attempt": 2, "repository": {"full_name": "honua-io/honua-release"},
             "path": ".github/workflows/cloud-cell-retirement.yml", "head_branch": "trunk",
             "event": "workflow_dispatch", "status": "completed"}
-    assert retained_state_source(_request(), "222", good)["stateArtifact"] == "cell-retirement-111-1-off-2"
+    assert retained_state_source(_request(), "222", good)["stateArtifact"] == "cell-retirement-111-1-2"
     for change in ({"status": "in_progress"}, {"head_branch": "fork"}, {"path": ".github/workflows/e2e-cloud-aws.yml"},
                    {"id": 333}, {"repository": {"full_name": "someone/else"}}):
         with pytest.raises(RecoveryRefused):
@@ -391,11 +391,11 @@ def test_retained_state_from_a_recovery_run_must_be_a_completed_trunk_recovery()
 def test_retained_receipt_must_bind_cell_unretired_state_key_and_bundle():
     from retire_cloud_cell import verify_retained_receipt
     source = {"stateRun": "222", "stateRunAttempt": "1"}
-    key = "honua-cloud-cell-state/111-1-aws-serverless-redis-off-retirement-222-1"
+    key = "honua-cloud-cell-state/111-1-aws-serverless-postgresql-retirement-222-1"
     receipt = {**_request(), "recoveryRunId": "222", "recoveryRunAttempt": "1", "terraformRetired": False,
                "recoveryStateSealed": True, "recoveryStateKey": key, "recoveryStateSha256": "c" * 64}
     verify_retained_receipt(_request(), source, receipt, "c" * 64, key)
-    for change in ({"cell": "aws-serverless/redis-on"}, {"runId": "999"}, {"recoveryRunId": "223"},
+    for change in ({"cell": "aws-ecs/postgresql"}, {"runId": "999"}, {"recoveryRunId": "223"},
                    {"terraformRetired": True}, {"recoveryStateSealed": False},
                    {"recoveryStateKey": key.replace("222", "223")}, {"recoveryStateSha256": "d" * 64}):
         with pytest.raises(RecoveryRefused):
@@ -404,7 +404,7 @@ def test_retained_receipt_must_bind_cell_unretired_state_key_and_bundle():
 
 def test_only_the_newest_sealing_key_of_a_cell_may_be_recovered():
     from retire_cloud_cell import latest_sealing_key
-    original = "honua-cloud-cell-state/111-1-aws-serverless-redis-on"
+    original = "honua-cloud-cell-state/111-1-aws-serverless-postgresql"
     rows = [{"Name": original + "-retirement-111-1", "CreatedDate": datetime(2026, 10, 24, tzinfo=timezone.utc)},
             {"Name": original + "-retirement-222-1", "CreatedDate": datetime(2026, 10, 25, tzinfo=timezone.utc)},
             {"Name": original + "-app-key", "CreatedDate": datetime(2026, 10, 26, tzinfo=timezone.utc)}]

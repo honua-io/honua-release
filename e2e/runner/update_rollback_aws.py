@@ -10,8 +10,8 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -46,28 +46,20 @@ def env_key(line):
 # Hermetic retained-controller store (run-local, on the producer runner's loopback). Nothing is
 # standing, so no schema drifts between pairs and an older controller image never meets a store
 # a newer build migrated (honua-server#6477).
-# Pinned by multi-arch index digest (tags noted for review): an upstream retag cannot change the
-# bytes a pair's controller store runs on. Both digests are recorded in the cell receipt.
+# Pinned by multi-arch index digest (tag noted for review): an upstream retag cannot change the
+# bytes a pair's controller store runs on. The digest is recorded in the cell receipt.
 CONTROLLER_STORE_IMAGES = {
     "postgis": "postgis/postgis@sha256:681931a625df344215e9b8998bf34daf146b6a395ceacee4439eb9c85869239f",  # 16-3.4-alpine
-    "redis": "redis@sha256:35011bb2d34be3185c72935a847f25da61094c8a0a207ee17db6a7f8c3de9eb1",  # 7.2-alpine
 }
-CONTROLLER_STORE_PORTS = {"postgis": 55432, "redis": 56379}
+CONTROLLER_STORE_PORTS = {"postgis": 55432}
+SEED_SCRIPT = Path(__file__).resolve().parents[1] / "harness/seed/seed.sh"
 CONTROLLER_PORT, SCHEMA_PROBE_PORT, STORE_MIGRATOR_PORT = 18082, 18083, 18084
 APPROVER_PERMISSIONS = ["admin:read", "admin:approve"]
-KEYRING_MOUNT = "/keyring/keyring.pfx"
 # Keys an optional operator startup supplement may never set: the hermetic store, the derived
 # target/release wiring, the bind address and the bootstrap credential are owned by the producer.
 RESERVED_STARTUP_KEYS = ("connectionstrings__", "controlplane__", "aspnetcore_urls", "honua_admin_password",
                          "honua_skip_migrations", "licensing__mode", "aws_", "operations__secretchannel__",
                          "security__connectionencryption__masterkey", "auditlog__chainverification__key")
-
-
-def redis_store(value):
-    parts = value.split(",")
-    options = dict(part.split("=", 1) for part in parts[1:] if "=" in part)
-    database = next((v for k, v in options.items() if k.lower() == "defaultdatabase"), "0")
-    return parts[0].strip().lower(), database.strip()
 
 
 class AwsRuntime:
@@ -79,7 +71,7 @@ class AwsRuntime:
         # The approver is minted per run in the hermetic controller store (start_controller); an
         # externally supplied key is never trusted, because it cannot exist in a run-local store.
         self.approval_key, self.controller_env = None, controller_env
-        self.store_containers, self.profile_dir, self._profile = [], None, None
+        self.store_containers, self._profile = [], None
         self.serving_fixture, self.mirror_repository = Path(serving_fixture), mirror_repository
         self.workload = centroid_workload(vertices)
         self.process_id = "geometry.centroid"
@@ -87,10 +79,7 @@ class AwsRuntime:
         self.workload_binding = digest(json.dumps(self.workload, sort_keys=True, separators=(",", ":")).encode())
         self.submitted_job = None
         self.controller_name = None
-        self.registered_tasks = []
-        self.retained_batch_definitions = []
         self.deploy = None
-        self.safety = None
         self.updated = False
         self.probe_cleanup_failures = []
 
@@ -116,10 +105,7 @@ class AwsRuntime:
                 "owned application API key required")
         # Reuse the authored fixture parser/oracle used by the journey, never use the candidate's
         # response to define expected data. Both source script and publication manifest are hashed.
-        import cloud_journey
-        cloud_journey.drivers()
-        import refusal_profile
-        self.fixture = refusal_profile.fixture_binding(self.serving_fixture)
+        self.fixture = fixture_binding(self.serving_fixture)
         expected = self.state.get("servingFixtureSha256")
         require(expected == hashlib.sha256(self.serving_fixture.read_bytes()).hexdigest(),
                 "serving fixture does not match the sealed provision handoff")
@@ -141,18 +127,8 @@ class AwsRuntime:
             self.process_id, self.workload, self.expected_feature = fixture["processId"], fixture["execution"], fixture["expectedFeature"]
             self.workload_binding = digest(raw)
         self.journal = self.schema_journal()
-        if self.cell == "aws-ecs/redis-on":
-            contract = self.output_value("operations_contract")
-            self.safety = contract.get("resilience", {}).get("protection_profile", {}).get("execution")
-            # Current maintained contract nests the profile under protection; refuse an older or
-            # incomplete pinned root rather than silently substituting ordinary ECS rolling apply.
-            if self.safety is None:
-                self.safety = contract.get("protection", {}).get("execution")
-            require(isinstance(self.safety, dict) and self.safety.get("backend_name") == "honua-aws-ecs-alb"
-                    and self.safety.get("controller_topology") == "external-retained-controller",
-                    "IaC retained ECS safety contract unavailable")
         self.schema_probe(candidate)
-        if self.cell != "aws-ecs/redis-off":
+        if self.cell != "aws-ecs/postgresql":
             self.start_controller(prior, candidate)
 
     def schema_journal(self, api=None):
@@ -173,10 +149,10 @@ class AwsRuntime:
 
         Only a /32 database ingress rule is added, never an image/alias/task/deploy mutation. The
         rule and probe are owned here and removed even when the compatibility check fails. The
-        probe has no Redis/target catalog and receives no runner AWS credentials.
+        probe has no target catalog and receives no runner AWS credentials.
         Startup secret resolution uses only the explicitly approved controller role.
         """
-        profile, mounts = self.startup_profile()
+        profile = self.startup_profile()
         connection = self.target._connection_string()
         parts = {k.strip().lower(): v.strip() for k, v in (p.split("=", 1) for p in connection.split(";") if "=" in p)}
         host, port = parts.get("host"), int(parts.get("port", "5432"))
@@ -206,7 +182,7 @@ class AwsRuntime:
                 ids = [r["SecurityGroupRuleId"] for r in added.get("SecurityGroupRules", [])]
                 require(bool(ids), "owned database admission identity unavailable")
                 rules.extend((group, identity) for identity in ids)
-            # Production startup only: no durable dispatch, no controller store, no Redis.
+            # Production startup only: no durable dispatch, no controller store.
             lines = list(profile)
             derived = {"ASPNETCORE_URLS": "http://127.0.0.1:%d" % SCHEMA_PROBE_PORT, "HONUA_ADMIN_PASSWORD": self.api.credential,
                        "ConnectionStrings__DefaultConnection": connection, "HONUA_SKIP_MIGRATIONS": "true", "Licensing__Mode": "Disabled"}
@@ -221,7 +197,7 @@ class AwsRuntime:
                 lines = [line for line in lines if env_key(line) not in owned]
                 temporary.write("\n".join(lines + [key + "=" + str(value) for key, value in derived.items()]) + "\n")
             try:
-                checked(self.run, ["docker", "run", "-d", "--name", probe, "--network", "host", "--env-file", str(path), *mounts,
+                checked(self.run, ["docker", "run", "-d", "--name", probe, "--network", "host", "--env-file", str(path),
                                   "--cap-drop", "ALL", "--security-opt", "no-new-privileges", candidate.image],
                         "candidate read-only schema probe could not start", timeout=180)
             finally:
@@ -254,8 +230,6 @@ class AwsRuntime:
         approved_role = os.environ.get("HONUA_UPDATE_ROLLBACK_CONTROLLER_ROLE_ARN", "")
         require(approved_role.startswith("arn:aws:iam::") and ":role/" in approved_role,
                 "operator-approved independent controller role ARN required")
-        if self.safety:
-            require(approved_role == self.safety["controller_role_arn"], "approved controller role differs from maintained IaC safety output")
         credentials = self.aws("sts", "assume-role", "--role-arn", approved_role,
             "--role-session-name", "honua-update-rollback-controller", "--duration-seconds", "3600")["Credentials"]
         return {"AWS_ACCESS_KEY_ID": credentials["AccessKeyId"], "AWS_SECRET_ACCESS_KEY": credentials["SecretAccessKey"],
@@ -264,28 +238,14 @@ class AwsRuntime:
     def startup_profile(self):
         """Run-local Production startup configuration shared by the probe, migrator and controller.
 
-        Mints a PKCS#12 operation key ring (Production with Redis refuses to start without one), an
-        encryption master key and an audit chain key. An optional operator supplement
+        Mints an encryption master key and an audit chain key. An optional operator supplement
         (--controller-env, e.g. telemetry or storage settings) is appended, but it may not set any
         reserved key: the store, target/release wiring and credentials belong to this producer.
-        Returns (env lines, docker mount arguments).
+        Returns the env lines.
         """
         if getattr(self, "_profile", None) is not None:
             return self._profile
-        self.profile_dir = Path(tempfile.mkdtemp(prefix="honua-controller-profile-"))
-        self.profile_dir.chmod(0o700)
-        password = secrets.token_hex(24)
-        key, cert, pfx = (self.profile_dir / name for name in ("keyring.key", "keyring.crt", "keyring.pfx"))
-        checked(self.run, ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert),
-                           "-days", "2", "-subj", "/CN=honua-update-rollback-controller"], "controller key ring generation failed", timeout=60)
-        checked(self.run, ["openssl", "pkcs12", "-export", "-inkey", str(key), "-in", str(cert), "-out", str(pfx),
-                           "-passout", "pass:" + password], "controller key ring export failed", timeout=60)
-        key.unlink(missing_ok=True)
-        if pfx.exists():
-            pfx.chmod(0o644)  # read by the image's non-root user through a read-only mount
         lines = ["ASPNETCORE_ENVIRONMENT=Production",
-                 "Operations__SecretChannel__KeyRingCertificatePath=" + KEYRING_MOUNT,
-                 "Operations__SecretChannel__KeyRingCertificatePassword=" + password,
                  "Security__ConnectionEncryption__MasterKey=" + secrets.token_hex(32),
                  "AuditLog__ChainVerification__Key=" + secrets.token_hex(32)]
         if self.controller_env and Path(self.controller_env).is_file() and Path(self.controller_env).stat().st_size:
@@ -296,14 +256,14 @@ class AwsRuntime:
             require(not any(env_key(line).startswith(RESERVED_STARTUP_KEYS) for line in extra),
                     "controller startup supplement must not override the hermetic store, derived wiring or credentials")
             lines.extend(extra)
-        self._profile = (lines, ["-v", str(pfx) + ":" + KEYRING_MOUNT + ":ro"])
+        self._profile = lines
         return self._profile
 
     def provision_controller_store(self):
-        """Start a run-local PostGIS + Redis reserved for this run's retained controller."""
+        """Start a run-local PostGIS reserved for this run's retained controller."""
         suffix = hashlib.sha256((self.cell + str(os.getpid())).encode()).hexdigest()[:12]
         password = secrets.token_hex(24)
-        pg, redis = "honua-rollback-pg-" + suffix, "honua-rollback-redis-" + suffix
+        pg = "honua-rollback-pg-" + suffix
         with tempfile.NamedTemporaryFile(mode="w", prefix="honua-store-", delete=False) as temporary:
             path = Path(temporary.name)
             path.chmod(0o600)
@@ -315,24 +275,17 @@ class AwsRuntime:
                     "controller store database could not start", timeout=300)
         finally:
             path.unlink(missing_ok=True)
-        self.store_containers.append(redis)
-        checked(self.run, ["docker", "run", "-d", "--name", redis, "-p", "127.0.0.1:%d:6379" % CONTROLLER_STORE_PORTS["redis"],
-                           CONTROLLER_STORE_IMAGES["redis"], "redis-server", "--appendonly", "yes"],
-                "controller store Redis could not start", timeout=300)
-        for probe, message in ((["docker", "exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "honua", "-d", "honua"],
-                                "controller store database not ready"),
-                               (["docker", "exec", redis, "redis-cli", "ping"], "controller store Redis not ready")):
-            for _ in range(60):
-                try:
-                    checked(self.run, probe, message, timeout=30)
-                    break
-                except ProofError:
-                    self.sleep(2)
-            else:
-                raise ProofError(message)
+        probe = ["docker", "exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "honua", "-d", "honua"]
+        for _ in range(60):
+            try:
+                checked(self.run, probe, "controller store database not ready", timeout=30)
+                break
+            except ProofError:
+                self.sleep(2)
+        else:
+            raise ProofError("controller store database not ready")
         return {"ConnectionStrings__DefaultConnection": "Host=127.0.0.1;Port=%d;Database=honua;Username=honua;Password=%s"
-                % (CONTROLLER_STORE_PORTS["postgis"], password),
-                "ConnectionStrings__redis": "127.0.0.1:%d,defaultDatabase=0" % CONTROLLER_STORE_PORTS["redis"]}
+                % (CONTROLLER_STORE_PORTS["postgis"], password)}
 
     def migrate_controller_store(self, prior, store):
         """Let image A itself migrate the fresh store, prove the set matches A, and mint the approver.
@@ -342,7 +295,7 @@ class AwsRuntime:
         exactly A's schema. The approver is a separate principal holding only admin:read +
         admin:approve, created through A's admin API in that store. The migrator is then removed.
         """
-        lines, mounts = self.startup_profile()
+        lines = self.startup_profile()
         derived = {"ASPNETCORE_URLS": "http://127.0.0.1:%d" % STORE_MIGRATOR_PORT, "HONUA_ADMIN_PASSWORD": self.api.credential,
                    "Licensing__Mode": "Disabled", "HONUA_SKIP_MIGRATIONS": "false", **store}
         migrator = "honua-rollback-migrate-" + hashlib.sha256((self.cell + str(os.getpid())).encode()).hexdigest()[:12]
@@ -352,7 +305,7 @@ class AwsRuntime:
             temporary.write("\n".join(lines + [k + "=" + str(v) for k, v in derived.items()]) + "\n")
         self.store_containers.append(migrator)
         try:
-            checked(self.run, ["docker", "run", "-d", "--name", migrator, "--network", "host", "--env-file", str(path), *mounts,
+            checked(self.run, ["docker", "run", "-d", "--name", migrator, "--network", "host", "--env-file", str(path),
                                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", prior.image],
                     "controller store migration (image A) could not start", timeout=180)
         finally:
@@ -397,33 +350,28 @@ class AwsRuntime:
     def start_controller(self, prior, candidate):
         """Retain a separate server process/durable store for the entire switch and rollback.
 
-        The store is hermetic: a run-local PostGIS + Redis that image A migrates itself, with a
+        The store is hermetic: a run-local PostGIS that image A migrates itself, with a
         per-run approver principal minted in it. The controller then runs A with migrations
-        disabled. Target identity/backend parameters come only from this restored IaC root. An
-        explicitly approved role ARN must match the maintained safety output; only that controller
-        assumes it. The runner keeps the provisioning identity for exact Terraform staging.
+        disabled. Target identity/backend parameters come only from this restored IaC root. Only
+        that controller assumes the explicitly approved role ARN. The runner keeps the provisioning identity for exact Terraform staging.
         """
         require(self.api.credential and not self.api.credential.startswith("Bearer "), "controller bootstrap requires the owned API key")
         store = self.provision_controller_store()
-        for cell_redis in self.target._state_secrets(("redis_connection",)):
-            require(redis_store(store["ConnectionStrings__redis"]) != redis_store(cell_redis),
-                    "controller must use an independent durable Redis store, never the candidate execution queue")
         self.store_migration = self.migrate_controller_store(prior, store)
         self.controller_store = {"topology": "hermetic-per-run", "images": dict(CONTROLLER_STORE_IMAGES),
                                  "migratedBy": prior.image, "migration": self.store_migration,
                                  "approverPermissions": list(APPROVER_PERMISSIONS)}
-        lines, mounts = self.startup_profile()
+        lines = self.startup_profile()
         env = "\n".join(lines + [k + "=" + v for k, v in store.items()])
-        target_id = self.safety["target_id"] if self.safety else self.output_value("control_plane_target_id")
-        target_name = (self.safety["parameters"]["aws.ecs.canary_service"] if self.safety
-                       else self.output_value("control_plane_target_name"))
-        backend = "honua-aws-ecs-alb" if self.safety else "honua-gitops-aws-lambda"
-        parameters = dict(self.safety["parameters"]) if self.safety else {
+        target_id = self.output_value("control_plane_target_id")
+        target_name = self.output_value("control_plane_target_name")
+        backend = "honua-gitops-aws-lambda"
+        parameters = {
             "aws.lambda.function_name": self.output_value("lambda_function_name"), "aws.lambda.alias_name": "live",
             "aws.region": self.target.region}
         derived = {"ASPNETCORE_URLS": "http://127.0.0.1:%d" % CONTROLLER_PORT, "HONUA_ADMIN_PASSWORD": self.api.credential,
             "Licensing__Mode": "Disabled", "HONUA_SKIP_MIGRATIONS": "true", "ControlPlane__DeployTargets__0__TargetId": target_id,
-            "ControlPlane__DeployTargets__0__TargetKind": "AwsEcs" if self.safety else "AwsLambda",
+            "ControlPlane__DeployTargets__0__TargetKind": "AwsLambda",
             "ControlPlane__DeployTargets__0__Backend": backend, "ControlPlane__DeployTargets__0__TargetName": target_name,
             "ControlPlane__DeployTargets__0__Environment": "cert", "ControlPlane__DeployTargets__0__RequiresApproval": "true", "ControlPlane__PlatformRelease__Version":
                 candidate.version,
@@ -440,7 +388,7 @@ class AwsRuntime:
             temporary.write(env.rstrip() + "\n" + "\n".join(key + "=" + str(value) for key, value in derived.items()) + "\n")
         try:
             checked(self.run, ["docker", "run", "-d", "--name", self.controller_name, "--network", "host",
-                    "--env-file", str(path), *mounts, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", prior.image],
+                    "--env-file", str(path), "--cap-drop", "ALL", "--security-opt", "no-new-privileges", prior.image],
                     "retained controller startup failed", timeout=180)
         finally:
             path.unlink(missing_ok=True)
@@ -468,51 +416,15 @@ class AwsRuntime:
 
     def stage(self, candidate):
         self.candidate = candidate
-        if self.cell == "aws-ecs/redis-off":
+        if self.cell == "aws-ecs/postgresql":
             return {}
-        if self.safety:
-            cluster, service = self.safety["parameters"]["aws.ecs.cluster"], self.safety["parameters"]["aws.ecs.canary_service"]
-            services = self.aws("ecs", "describe-services", "--cluster", cluster, "--services", service)
-            require(not services.get("failures") and len(services.get("services", [])) == 1, "native ECS target missing")
-            previous = services["services"][0]["taskDefinition"]
-            description = self.aws("ecs", "describe-task-definition", "--task-definition", previous)
-            definition = description["taskDefinition"]
-            # Preserve the entire existing execution contract. Only the server image changes;
-            # register-task-definition output-only fields are removed by the AWS input shape.
-            fields = {"family", "taskRoleArn", "executionRoleArn", "networkMode", "containerDefinitions", "volumes",
-                      "placementConstraints", "requiresCompatibilities", "cpu", "memory", "pidMode", "ipcMode",
-                      "proxyConfiguration", "inferenceAccelerators", "ephemeralStorage", "runtimePlatform", "enableFaultInjection"}
-            definition = {key: value for key, value in definition.items() if key in fields}
-            containers = [c for c in definition["containerDefinitions"] if c.get("essential") is True]
-            require(len(containers) == 1, "ambiguous ECS server container")
-            containers[0]["image"] = candidate.image
-            environment = [entry for entry in containers[0].get("environment", [])
-                           if not entry["name"].lower().startswith("controlplane__platformrelease__")]
-            environment.extend({"name": key, "value": value} for key, value in {
-                "ControlPlane__PlatformRelease__Version": candidate.version,
-                "ControlPlane__PlatformRelease__ServingArtifactReference": candidate.image,
-                "ControlPlane__PlatformRelease__Workers__0__RuntimeProfile": "managed",
-                "ControlPlane__PlatformRelease__Workers__0__ArtifactReference": candidate.image}.items())
-            containers[0]["environment"] = environment
-            result = self.aws("ecs", "register-task-definition", "--cli-input-json", json.dumps(definition))
-            desired = result["taskDefinition"]["taskDefinitionArn"]
-            self.registered_tasks.append(desired)
-        else:
-            previous = self.output_value("control_plane_current_revision")
-            require(str(previous).isdigit() and int(previous) > 0, "published baseline Lambda version missing")
-            require(self.mirror_repository, "approved same-region ECR mirror repository required")
-            require(candidate.lambda_mirrored, "Lambda cell requires a recorded Lambda mirror digest")
-            image = self.mirror_repository + "@" + candidate.lambda_digest
-            if self.cell.endswith("redis-on"):
-                require(self.output_value("gp_batch_prior_definitions_retained") is True,
-                        "maintained IaC must retain prior Batch revisions before worker image staging")
-                definitions = self.output_value("gp_job_definition_arns")
-                require(isinstance(definitions, dict) and set(definitions) == {"s", "m", "l", "xl"}
-                        and all(isinstance(value, str) and value.startswith("arn:aws:batch:") and ":job-definition/" in value
-                                for value in definitions.values()), "owned retained Batch revision identities missing")
-                self.retained_batch_definitions = list(definitions.values())
-            self.target.stage_lambda(image, str(previous), redis_enabled=self.cell.endswith("redis-on"), release=candidate)
-            desired = self.output_value("control_plane_desired_revision")
+        previous = self.output_value("control_plane_current_revision")
+        require(str(previous).isdigit() and int(previous) > 0, "published baseline Lambda version missing")
+        require(self.mirror_repository, "approved same-region ECR mirror repository required")
+        require(candidate.lambda_mirrored, "Lambda cell requires a recorded Lambda mirror digest")
+        image = self.mirror_repository + "@" + candidate.lambda_digest
+        self.target.stage_lambda(image, str(previous), release=candidate)
+        desired = self.output_value("control_plane_desired_revision")
         require(desired != previous, "staged revision did not change")
         return {"previous": previous, "desired": desired}
 
@@ -524,7 +436,7 @@ class AwsRuntime:
         self.updated = True
         if self.deploy:
             return self.deploy.submit(revisions["previous"], revisions["desired"], self.controller_name + "-update")
-        return self.target.update(self.candidate.image, redis_enabled=False, release=self.candidate, capture_evidence=True)
+        return self.target.update(self.candidate.image, release=self.candidate, capture_evidence=True)
 
     def rollback(self, revisions):
         if self.deploy:
@@ -542,15 +454,6 @@ class AwsRuntime:
             native = {"kind": "lambda-alias", "version": alias["FunctionVersion"], "imageDigest": release.lambda_digest}
         else:
             cluster, service = self.output_value("ecs_cluster_name"), self.output_value("ecs_service_name")
-            if self.safety:
-                p = self.safety["parameters"]
-                rules = self.aws("elbv2", "describe-rules", "--rule-arns", p["aws.alb.listener_rule_arn"])["Rules"]
-                groups = [g for rule in rules for a in rule.get("Actions", []) for g in a.get("ForwardConfig", {}).get("TargetGroups", [])
-                          if g.get("Weight", 0) > 0]
-                expected = p["aws.alb.canary_target_group_arn"] if phase == "candidate" else p["aws.alb.stable_target_group_arn"]
-                require(len(groups) == 1 and groups[0]["TargetGroupArn"] == expected, "actual ECS routing is not entirely on the expected revision")
-                if phase == "candidate":
-                    service = p["aws.ecs.canary_service"]
             arns = self.aws("ecs", "list-tasks", "--cluster", cluster, "--service-name", service, "--desired-status", "RUNNING")["taskArns"]
             require(bool(arns), "no actually running ECS tasks")
             result = self.aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *arns)
@@ -593,32 +496,6 @@ class AwsRuntime:
 
     def job(self, identity):
         return self.api.get("/api/v1/admin/jobs/" + urllib.parse.quote(identity, safe=""))
-
-    def refusal(self):
-        code, result = self.api.request("POST", "/ogc/processes/processes/geometry.centroid/execution", centroid_workload(4))
-        forbidden = {"jobId", "jobID", "operationId", "operationInstanceId", "resourceUri", "jobCreatedAt", "jobStatus"}
-        def execution_evidence(value):
-            if isinstance(value, dict):
-                return any(key in forbidden and item or execution_evidence(item) for key, item in value.items())
-            if isinstance(value, list):
-                return any(execution_evidence(item) for item in value)
-            if isinstance(value, str):
-                try:
-                    parsed = json.loads(value)
-                except ValueError:
-                    return False
-                return isinstance(parsed, (dict, list)) and execution_evidence(parsed)
-            return False
-        require(code == 503 and result.get("code") == "dependency-unavailable"
-                and result.get("capability") == "jobs.runner" and result.get("missingDependency") == "redis"
-                and not execution_evidence(result), "Redis-off request did not return a typed nonexecuted Redis refusal")
-        manifest = self.api.get("/api/v1/capabilities/manifest")
-        rows = manifest.get("capabilities", [])
-        runner = [row for row in rows if row.get("id") == "jobs.runner"]
-        require(len(runner) == 1 and runner[0].get("reasonCode") == "dependency-unavailable"
-                and runner[0].get("available") is False, "independent jobs.runner capability does not corroborate refusal")
-        return {"status": "pass", "outcome": "refused", "functionalGpExecuted": False,
-                "code": "dependency-unavailable", "capability": "jobs.runner", "missingDependency": "redis"}
 
     def output(self, identity):
         document = self.api.get("/ogc/processes/jobs/" + urllib.parse.quote(identity, safe="") + "/results")
@@ -688,8 +565,6 @@ class AwsRuntime:
         else:
             cluster = self.output_value("ecs_cluster_name")
             services = [self.output_value("ecs_service_name")]
-            if self.safety:
-                services.append(self.safety["parameters"]["aws.ecs.canary_service"])
             description = self.aws("ecs", "describe-services", "--cluster", cluster, "--services", *services)
             require(not description.get("failures") and len(description.get("services", [])) == len(services),
                     "complete ECS worker service set could not be observed")
@@ -741,30 +616,42 @@ class AwsRuntime:
                 checked(self.run, ["docker", "rm", "-f", self.controller_name], "retained controller cleanup failed", timeout=60)
             except Exception:
                 failures.append("retained-controller")
-        # Only the exact baseline revisions created by this run are retained out of Terraform's
-        # current resource state. All owned jobs are terminal before these are deregistered.
-        if "owned-inflight-job" not in failures:
-            for definition in self.retained_batch_definitions:
-                try:
-                    self.aws("batch", "deregister-job-definition", "--job-definition", definition)
-                except Exception:
-                    failures.append("retained-batch-definition")
-        elif self.retained_batch_definitions:
-            failures.append("retained-batch-definition-awaiting-job")
-        for task in self.registered_tasks:
-            try:
-                self.aws("ecs", "deregister-task-definition", "--task-definition", task)
-            except Exception:
-                failures.append("staged-task-definition")
-        # The hermetic controller store and its key ring never outlive the run.
+        # The hermetic controller store never outlives the run.
         for container in reversed(getattr(self, "store_containers", [])):
             try:
                 checked(self.run, ["docker", "rm", "-f", "-v", container], "controller store cleanup failed", timeout=60)
             except Exception:
                 failures.append("controller-store")
-        if getattr(self, "profile_dir", None):
-            shutil.rmtree(self.profile_dir, ignore_errors=True)
         return failures
+
+
+def fixture_binding(path):
+    """Bind resolved publication IDs to the independent maintained seed SQL, never either response."""
+    raw = Path(path).read_bytes()
+    manifest = json.loads(raw)
+    publication = manifest.get("slice1", {}).get("e2e_src_fs", {})
+    layer = publication.get("layerId")
+    require(publication.get("service") == "e2e" and type(layer) is int and layer >= 0
+            and manifest.get("layers", {}).get("e2e_src_fs") == layer,
+            "retained seed manifest does not bind the authored e2e publication")
+    seed = SEED_SCRIPT.read_bytes()
+    sql = seed.decode("utf-8").split("psql_apply <<'SQL'\n", 1)[1].split("\nSQL\n", 1)[0]
+    match = re.search(r"INSERT INTO honua_data.e2e_src_fs \(name, geom\) VALUES\s*(.*?);", sql, re.S)
+    require(match is not None and "gid   serial PRIMARY KEY" in sql and "DROP TABLE IF EXISTS honua_data.e2e_src_fs;" in sql,
+            "maintained seed SQL no longer matches the reviewed serial Point fixture")
+    values = match.group(1)
+    row = re.compile(r"\('((?:[^']|'')*)',\s*ST_SetSRID\(ST_MakePoint\((-?[0-9.]+),\s*(-?[0-9.]+)\),4326\)\)")
+    rows = list(row.finditer(values))
+    require(len(rows) == 2 and not row.sub("", values).strip(" ,\r\n\t"),
+            "maintained seed Point rows require a reviewed fixture update")
+    expected = [{"id": str(index), "name": m[1].replace("''", "'"),
+                 "geometry": {"type": "Point", "coordinates": [float(m[2]), float(m[3])]}}
+                for index, m in enumerate(rows, 1)]
+    return {"serviceId": "e2e", "layerId": layer, "seedManifestSha256": hashlib.sha256(raw).hexdigest(),
+            "seedScriptSha256": hashlib.sha256(seed).hexdigest(), "seedSqlSha256": hashlib.sha256(sql.encode()).hexdigest(),
+            "expectedFeaturesSha256": hashlib.sha256(json.dumps(expected, sort_keys=True, separators=(",", ":"),
+                                                            allow_nan=False).encode()).hexdigest(),
+            "expectedFeatures": expected}
 
 
 def serving_path(fixture):
@@ -778,32 +665,3 @@ def prove_serving_features(document, fixture):
     actual = sorted(({"id": str(f.get("id")), "name": f.get("properties", {}).get("name"), "geometry": f.get("geometry")}
                      for f in features), key=lambda f: f["id"])
     require(actual == fixture["expectedFeatures"], "served data differs from independent authored fixture")
-
-
-def configure_ecs_safety(target, endpoint, serving_fixture):
-    """Wire the maintained root after seeding, before handing a baseline to any candidate client.
-
-    Role/telemetry identities and bounded timing policy are operator approved. The functional URL
-    targets this run's authored data; its expected body is captured from A only AFTER verifying
-    every feature against the independent source SQL oracle. It never trusts B to define success.
-    """
-    configured = os.environ.get("HONUA_UPDATE_ROLLBACK_ECS_SAFETY", "")
-    require(bool(configured), "operator-approved retained ECS safety/telemetry inputs required")
-    settings = json.loads(configured)
-    allowed = {"controller_role_name", "telemetry_connection_id", "prometheus_canary_job", "observation_window_seconds",
-               "recovery_timeout_seconds", "warmup_seconds", "evidence_grace_seconds", "max_staleness_seconds", "exposure_deadline_seconds"}
-    require(isinstance(settings, dict) and set(settings) <= allowed
-            and {"controller_role_name", "telemetry_connection_id", "prometheus_canary_job"} <= set(settings),
-            "operator ECS safety fields are incomplete or override derived functional proof")
-    import cloud_journey
-    cloud_journey.drivers()
-    import refusal_profile
-    fixture = refusal_profile.fixture_binding(serving_fixture)
-    anonymous = Api(endpoint, "", anonymous=True)
-    document = anonymous.get(serving_path(fixture))
-    prove_serving_features(document, fixture)
-    settings.update(functional_probe_url=endpoint.rstrip("/") + serving_path(fixture),
-                    functional_expected_sha256=hashlib.sha256(anonymous.last_body).hexdigest())
-    require(target._root_declares("deployment_safety"), "pinned ECS root lacks retained controller safety wiring")
-    target._exact_image_apply(os.environ[target.spec.image_env], redis_enabled=True,
-                             extra_vars=("-var=deployment_safety=" + json.dumps(settings, separators=(",", ":")),))

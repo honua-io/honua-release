@@ -317,13 +317,13 @@ def terminal_vector(existing_journey_cell):
 
     manifest, _, raw, _, _ = existing_journey_cell
     receipt = json.loads(next(iter(raw['journeyReceiptBytes'].values())))
-    receipt['target'].update(id='aws-ecs/redis-on', kind='aws-ecs')
-    receipt['server']['image'] = cloud_journey.candidate_image('aws-ecs/redis-on', manifest)
+    receipt['target'].update(id='aws-ecs/postgresql', kind='aws-ecs')
+    receipt['server']['image'] = cloud_journey.candidate_image('aws-ecs/postgresql', manifest)
     for stage in receipt['stages']:
         stage['evidence']['source'] = 'live-aws-ecs'
     receipt_bytes = ascii_canonical_bytes(receipt)
     record = copy.deepcopy(raw['report']['journeyAttempts'][0])
-    record.update(cell='aws-ecs/redis-on', receiptSha256=sha256_hex(receipt_bytes))
+    record.update(cell='aws-ecs/postgresql', receiptSha256=sha256_hex(receipt_bytes))
     record_bytes = ascii_canonical_bytes(record)
     manifest_bytes = raw['executedManifestYaml'].encode()
     generated = timestamp(receipt['generatedAt'])

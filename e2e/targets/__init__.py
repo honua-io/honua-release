@@ -2,7 +2,7 @@
 
 Each target provisions a real honua-server somewhere, exposes its public endpoint, and tears down.
 The canonical parity set runs against that endpoint. The AWS cells (serverless / ECS / EKS) use
-PostgreSQL with managed custody. Historical pinned cells may exercise the former Redis topology.
+PostgreSQL with managed custody.
 """
 from __future__ import annotations
 

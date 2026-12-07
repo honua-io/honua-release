@@ -135,7 +135,6 @@
           "type": "object",
           "required": [
             "postgresql",
-            "redis",
             "object-storage",
             "job-queue",
             "transactional-outbox",

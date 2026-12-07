@@ -41,7 +41,7 @@ STAGE_ARCS = {
 }
 MODEL_JOURNEYS = {"nightly-model-journey", "genuine-model-journey"}
 # Folded journey reports drop stage lists. The raw receipts retained beside them still have them.
-CANARY_RECEIPTS = {"terminal-model-canary-receipt-v1", "terminal-model-redis-off-receipt-v1"}
+CANARY_RECEIPTS = {"terminal-model-canary-receipt-v1"}
 
 
 class CoverageError(ValueError):
@@ -52,8 +52,6 @@ def serving_refusal_only(record):
     """True when the cell only shows serving plus a refusal, or did not execute GP."""
     if not isinstance(record, dict):
         return False
-    if record.get("profile") == "redis-off-serving-refusal":
-        return True
     outcome = record.get("executionOutcome", record.get("outcome"))
     if outcome == "refused" and record.get("functionalGpExecuted") is not True:
         return True

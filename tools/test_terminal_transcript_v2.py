@@ -199,15 +199,14 @@ def test_v2_admits_completed_postgres_gp_evidence(completed_postgres, journey):
 
 
 @pytest.mark.parametrize("change", [
-    {"profile": "redis-off-serving-refusal"},
+    {"profile": "serving-only"},
     {"executionOutcome": "expected-refusal"},
     {"functionalGpExecuted": False},
-    {"target": {"id": "aws-ecs/redis-off"}},
+    {"target": {"id": "aws-serverless/postgresql"}},
     {"stages": [{"stage": "bounded-gp", "jobId": "different-job", "status": "pass"}]},
     {"stages": [{"stage": "connect-service", "jobId": "fixture-job", "status": "pass"}]},
     {"stages": [{"stage": {}, "jobId": "fixture-job", "status": "pass"}]},
-    {"stages": [{"stage": "bounded-gp", "jobId": "fixture-job", "status": "pass", "topologyRefusal": {}}]},
-    {"jobProof": {"store": "redis", "terminalState": "succeeded",
+    {"jobProof": {"store": "memory", "terminalState": "succeeded",
                   "outputSha256": "sha256:" + "a" * 64, "jobId": "fixture-job"}},
 ])
 def test_v2_refuses_refusal_or_unbound_gp_proof(completed_postgres, change, journey):

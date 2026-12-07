@@ -66,8 +66,6 @@ def patch_fixture(tmp_path, age=12, *, server_changed=True):
         for observation in cell['observations']:
             if observation['phase'] in ('baseline', 'rollback'):
                 observation['native']['imageDigest'] = source
-        if cell['actuator'] == 'terraform-exact-apply':
-            cell['rollbackOperation']['imageDigest'] = source
     _write(rollback, value)
     return record, lock, evidence, fixture[3]
 
@@ -226,8 +224,6 @@ def test_patch_rollback_must_use_each_baseline_image_pin(tmp_path, cell):
         for observation in row['observations']:
             if observation['phase'] in ('baseline', 'rollback'):
                 observation['native']['imageDigest'] = forged
-        if row['actuator'] == 'terraform-exact-apply':
-            row['rollbackOperation']['imageDigest'] = forged
         # The stronger trunk observation contract must still pass without baseline binding.
         # Otherwise this negative would no longer prove the patch-specific requirement.
         assert readiness._update_rollback(d, {r['cell']: r['toDigest'] for r in d['cells']})
