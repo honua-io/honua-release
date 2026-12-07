@@ -210,7 +210,9 @@
         "0.1.0-alpha.1",
         "0.1.0-alpha.2",
         "0.1.0-alpha.3",
-        "0.1.0-alpha.4"
+        "0.1.0-alpha.4",
+        "0.1.0-alpha.5",
+        "0.1.0"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.maui/index.json"
@@ -227,7 +229,9 @@
         "0.1.0-alpha.1",
         "0.1.0-alpha.2",
         "0.1.0-alpha.3",
-        "0.1.0-alpha.4"
+        "0.1.0-alpha.4",
+        "0.1.0-alpha.5",
+        "0.1.0"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.offline/index.json"
@@ -244,7 +248,9 @@
         "0.1.0-alpha.1",
         "0.1.0-alpha.2",
         "0.1.0-alpha.3",
-        "0.1.0-alpha.4"
+        "0.1.0-alpha.4",
+        "0.1.0-alpha.5",
+        "0.1.0"
       ],
       "urls": [
         "https://api.nuget.org/v3-flatcontainer/honua.mobile.sdk/index.json"
@@ -288,7 +294,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -296,25 +304,25 @@
       "evidence_class": "downloaded-bytes",
       "files": [
         {
-          "filename": "honua.sdk.6.3.0.nupkg",
-          "sha256": "fe510f105b7aff8aeaa5c571ff724e6f35a1f897b4f1beb6ffb1992dd5ed1f5f",
-          "url": "https://api.nuget.org/v3-flatcontainer/honua.sdk/6.3.0/honua.sdk.6.3.0.nupkg"
+          "filename": "honua.sdk.7.0.0.nupkg",
+          "sha256": "c6bb7994774ff840fecbb150de501949cf43f2cfdbca0327085fc7a895391b38",
+          "url": "https://api.nuget.org/v3-flatcontainer/honua.sdk/7.0.0/honua.sdk.7.0.0.nupkg"
         },
         {
-          "filename": "honua.sdk.6.3.0.snupkg",
-          "sha256": "c6b18d59c3b74061f0d8c0c6a32bd3da628de8e814a15017f395f1b254af13f9",
-          "url": "https://globalcdn.nuget.org/symbol-packages/honua.sdk.6.3.0.snupkg"
+          "filename": "honua.sdk.7.0.0.snupkg",
+          "sha256": "338e230100f2c40693e800efc06c86aaac6b1aac30f7186b9b882ced31e62cb5",
+          "url": "https://globalcdn.nuget.org/symbol-packages/honua.sdk.7.0.0.snupkg"
         }
       ],
       "flat_container_snupkg_status": 404,
       "http_status": 200,
       "id": "nuget:Honua.Sdk-newest",
-      "publication": "nuget.org Honua.Sdk 6.3.0",
+      "publication": "nuget.org Honua.Sdk 7.0.0",
       "urls": [
-        "https://api.nuget.org/v3-flatcontainer/honua.sdk/6.3.0/honua.sdk.6.3.0.nupkg",
-        "https://globalcdn.nuget.org/symbol-packages/honua.sdk.6.3.0.snupkg"
+        "https://api.nuget.org/v3-flatcontainer/honua.sdk/7.0.0/honua.sdk.7.0.0.nupkg",
+        "https://globalcdn.nuget.org/symbol-packages/honua.sdk.7.0.0.snupkg"
       ],
-      "version": "6.3.0"
+      "version": "7.0.0"
     },
     {
       "disposition": "listed",
@@ -354,7 +362,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -395,7 +405,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -436,7 +448,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -477,7 +491,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -518,7 +534,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -559,7 +577,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -600,7 +620,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -641,7 +663,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -682,7 +706,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -723,7 +749,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -764,7 +792,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -805,7 +835,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -846,7 +878,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -887,7 +921,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -928,7 +964,9 @@
         "6.0.1",
         "6.1.0",
         "6.2.0",
-        "6.3.0"
+        "6.3.0",
+        "6.4.0",
+        "7.0.0"
       ]
     },
     {
@@ -1139,6 +1177,6 @@
   },
   "issue": "honua-io/honua-release#57",
   "method": "Anonymous HTTPS with no registry credential; the only Authorization header sent is a GHCR pull token issued to an unauthenticated request. published rows are sha256 of bytes this probe downloaded, except the BSR module archive, which buf.build re-encodes on request: its row is the sha256 of the sorted sha256sum listing of the archive files, and its protos must equal the byte-pinned Geospatial.Grpc 1.0.0 nupkg protos. listed rows are registry indexes only. Blocked rows name the publication and the operator boundary and do not carry package bytes. deferred-experimental rows are channels of a component the platform manifest lists under experimental:; they are not GA evidence and not release blockers. anonymous-oci-manifest rows are container images pulled with an anonymous GHCR token: the digest is the sha256 of the manifest bytes, a multi-arch index also resolves its linux/amd64 manifest, and manifest pins must match. A floating channel tag records observed_* digests that are not compared for drift.",
-  "observed_at": "2026-12-05T16:20:47Z",
+  "observed_at": "2026-12-07T09:34:03Z",
   "schema": "honua.first-publication-preflight/v1"
 }
