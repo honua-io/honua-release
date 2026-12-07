@@ -14,7 +14,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-import jsonschema
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))

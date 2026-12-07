@@ -371,7 +371,7 @@ def stage_fixture():
             'capturedAt': '2026-10-13T00:10:00Z',
             'configuration': {'actualResolvedValuesSha256': 'sha256:' + '2' * 64},
             'previousStageDigest': dq.digest(terraform)}
-    configuration = {'redisMode': 'off', 'stages': {'terraform': terraform, 'helm': helm}}
+    configuration = {'stages': {'terraform': terraform, 'helm': helm}}
     actuation = {'terraformStartedAt': '2026-10-13T00:00:01Z', 'helmStartedAt': '2026-10-13T00:10:01Z'}
     return configuration, actuation
 

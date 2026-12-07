@@ -1,4 +1,4 @@
-"""No agent e2e workflow offers or targets a Redis topology."""
+"""No release workflow offers or targets a Redis topology."""
 import re
 from pathlib import Path
 
@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOWS = sorted((ROOT / '.github/workflows').glob('*agent-e2e*.yml'))
+WORKFLOWS = sorted((ROOT / '.github/workflows').glob('*.yml'))
 REDIS_TOPOLOGY = re.compile(r'redis[-_ ](?:on|off|mode|enabled)\b|--redis\b', re.IGNORECASE)
 
 

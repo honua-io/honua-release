@@ -38,7 +38,7 @@ def cell():
     producer = {**producer, 'runId': '123', 'runAttempt': 1,
                 'runUrl': 'https://github.com/honua-io/honua-release/actions/runs/123'}
     driver, _ = cj.drivers()
-    name = 'aws-eks/redis-off'
+    name = 'aws-eks/postgresql'
     receipt = driver.build_receipt(manifest=manifest,
         journey=driver.load(cj.HERE / 'journey.v1.json'), roster={'status': 'pass'},
         evidence_uri='urn:synthetic:cloud#honua-run=123/1', mode='live',
@@ -62,12 +62,12 @@ def cell():
                                 completeness='complete', observedAt=receipt['generatedAt'])
     driver.validate_receipt(receipt, cj.HERE / 'receipt.schema.json')
     manifest_digest = hashlib.sha256(manifest_text.encode()).hexdigest()
-    path = 'cloud-evidence/123/1/aws-eks/redis-off/receipt-1.json'
+    path = 'cloud-evidence/123/1/aws-eks/postgresql/receipt-1.json'
     text = json.dumps(receipt)
     attempt = {'number': 1, 'cell': name, 'runId': '123', 'runAttempt': '1',
                'candidateDigest': manifest_digest, 'receipt': path,
                'receiptSha256': hashlib.sha256(text.encode()).hexdigest(), 'failureAttribution': None}
-    report = {'cell': name, 'target': 'aws-eks', 'redis': 'redis-off', 'status': 'pass',
+    report = {'cell': name, 'target': 'aws-eks', 'topology': 'postgresql', 'status': 'pass',
               'require_real': True, 'teardown': {'attempted': True, 'completed': True},
               'readiness': {'ready': True}, 'checks': [{'name': 'synthetic', 'status': 'pass'}],
               'journeyAttempts': [attempt], 'cost': {'status': 'pass', 'scope': 'run',
@@ -79,8 +79,8 @@ def cell():
            'actuation': actuation, 'report': report, 'executedManifestYaml': manifest_text,
            'journeyReceiptBytes': {path: text}}
     artifact = {'id': 1234, 'sha256': 'sha256:' + 'c' * 64,
-                'inputsPath': 'cloud-evidence/123/1/aws-eks/redis-off/deployment-execution-inputs.json',
-                'rawReceiptPath': 'cloud-evidence/123/1/aws-eks/redis-off/deployment-cell-receipt.json'}
+                'inputsPath': 'cloud-evidence/123/1/aws-eks/postgresql/deployment-execution-inputs.json',
+                'rawReceiptPath': 'cloud-evidence/123/1/aws-eks/postgresql/deployment-cell-receipt.json'}
     return manifest, inputs, raw, producer, artifact
 
 
@@ -128,12 +128,12 @@ def test_captured_manifest_override_is_paired_and_does_not_change_default(cell):
     attempt = raw['report']['journeyAttempts'][0]
     receipt = json.loads(next(iter(raw['journeyReceiptBytes'].values())))
     kwargs = {'run_id': '123', 'run_attempt': '1'}
-    assert cj.validate_attempt(attempt, receipt, 'aws-eks/redis-off', **kwargs)
-    assert cj.validate_attempt(attempt, receipt, 'aws-eks/redis-off', **kwargs,
+    assert cj.validate_attempt(attempt, receipt, 'aws-eks/postgresql', **kwargs)
+    assert cj.validate_attempt(attempt, receipt, 'aws-eks/postgresql', **kwargs,
                                pinned_manifest=manifest, pinned_manifest_digest=attempt['candidateDigest'])
     for override in ({'pinned_manifest': manifest}, {'pinned_manifest_digest': attempt['candidateDigest']}):
         with pytest.raises(ValueError, match='supplied together'):
-            cj.validate_attempt(attempt, receipt, 'aws-eks/redis-off', **kwargs, **override)
+            cj.validate_attempt(attempt, receipt, 'aws-eks/postgresql', **kwargs, **override)
 
 
 def test_full_cell_capture_must_belong_to_exact_run_attempt(cell):
@@ -148,13 +148,11 @@ def test_full_cell_capture_must_belong_to_exact_run_attempt(cell):
         dq.verify_receipt(envelope, manifest, inputs['deployment'], run, lambda *_: (inputs, raw))
 
 
-def test_supported_projection_requires_both_complete_cells(cell):
+def test_supported_projection_requires_the_complete_cell():
     import validate_platform as vp
-    _manifest, inputs, raw, producer, artifact = cell
-    proof = dq.VerifiedQualification(inputs, dq.record(inputs, raw, producer, artifact))
     matrix = vp._load_yaml(vp.MATRIX_PATH)
     with pytest.raises(dq.QualificationError, match='full verified EKS'):
-        dq.project_verified_matrix(matrix, {'awsEks': dq.VerifiedEksQualification({'redis-off': proof})})
+        dq.project_verified_matrix(matrix, {'awsEks': dq.VerifiedEksQualification({})})
     assert matrix['deploy']['honua-helm']['awsEks']['architectures']['x86_64']['status'] == 'preview'
 
 
@@ -191,45 +189,42 @@ def test_configuration_cannot_borrow_source_or_unobserved_secret_version(cell, c
         dq.verify_eks_configuration(configuration, manifest)
 
 
-def complete_pair(cell):
+def complete_cell(cell):
     import copy
     import validate_platform as vp
     from test_deployment_qualification import run_metadata
     manifest, original_inputs, original_raw, producer, original_artifact = cell
     envelope = vp.OPERATING_ENVELOPE_PATH.read_bytes()
-    proofs = {}
-    for mode in ('off', 'on'):
-        inputs, raw, artifact = copy.deepcopy((original_inputs, original_raw, original_artifact))
-        deployment = inputs['deployment']
-        deployment['operatingEnvelope'] = {'path': dq.ENVELOPE_PATH,
-                                          'sha256': 'sha256:' + hashlib.sha256(envelope).hexdigest()}
-        deployment['configuration']['redisMode'] = mode
-        raw['executionInputs']['digest'] = dq.digest(inputs)
-        name = f'aws-eks/redis-{mode}'
-        raw['report'].update(cell=name, redis=f'redis-{mode}')
-        attempt = raw['report']['journeyAttempts'][0]
-        journey = json.loads(next(iter(raw['journeyReceiptBytes'].values())))
-        journey['target']['id'] = name
-        text = json.dumps(journey)
-        attempt.update(cell=name, receipt=f'cloud-evidence/123/1/{name}/receipt-1.json',
-                       receiptSha256=hashlib.sha256(text.encode()).hexdigest())
-        raw['journeyReceiptBytes'] = {attempt['receipt']: text}
-        artifact['inputsPath'] = f'cloud-evidence/123/1/{name}/deployment-execution-inputs.json'
-        artifact['rawReceiptPath'] = f'cloud-evidence/123/1/{name}/deployment-cell-receipt.json'
-        receipt = dq.record(inputs, raw, producer, artifact)
-        run = {**run_metadata(producer), 'run_started_at': '2026-10-13T00:00:00Z',
-               'updated_at': '2026-10-13T00:11:00Z'}
-        dq.verify_receipt(receipt, manifest, deployment, run, lambda *_: (inputs, raw))
-        proofs[f'redis-{mode}'] = dq.VerifiedQualification(inputs, receipt)
+    inputs, raw, artifact = copy.deepcopy((original_inputs, original_raw, original_artifact))
+    deployment = inputs['deployment']
+    deployment['operatingEnvelope'] = {'path': dq.ENVELOPE_PATH,
+                                      'sha256': 'sha256:' + hashlib.sha256(envelope).hexdigest()}
+    raw['executionInputs']['digest'] = dq.digest(inputs)
+    name = dq.EKS_CELL
+    raw['report'].update(cell=name, topology=dq.EKS_TOPOLOGY)
+    attempt = raw['report']['journeyAttempts'][0]
+    journey = json.loads(next(iter(raw['journeyReceiptBytes'].values())))
+    journey['target']['id'] = name
+    text = json.dumps(journey)
+    attempt.update(cell=name, receipt=f'cloud-evidence/123/1/{name}/receipt-1.json',
+                   receiptSha256=hashlib.sha256(text.encode()).hexdigest())
+    raw['journeyReceiptBytes'] = {attempt['receipt']: text}
+    artifact['inputsPath'] = f'cloud-evidence/123/1/{name}/deployment-execution-inputs.json'
+    artifact['rawReceiptPath'] = f'cloud-evidence/123/1/{name}/deployment-cell-receipt.json'
+    receipt = dq.record(inputs, raw, producer, artifact)
+    run = {**run_metadata(producer), 'run_started_at': '2026-10-13T00:00:00Z',
+           'updated_at': '2026-10-13T00:11:00Z'}
+    dq.verify_receipt(receipt, manifest, deployment, run, lambda *_: (inputs, raw))
+    proofs = {dq.EKS_TOPOLOGY: dq.VerifiedQualification(inputs, receipt)}
     result = dq.VerifiedEksQualification(proofs)
     result.require_current(manifest, envelope)
     return result
 
 
-def test_complete_verified_pair_promotes_only_reviewed_eks_architecture(cell):
+def test_complete_verified_cell_promotes_only_reviewed_eks_architecture(cell):
     import copy
     import validate_platform as vp
-    proof = complete_pair(cell)
+    proof = complete_cell(cell)
     manifest = cell[0]
     matrix = vp._load_yaml(vp.MATRIX_PATH)
     # A real proof cannot silently promote the current Preview policy.

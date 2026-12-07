@@ -22,7 +22,7 @@ import sdk
 import stages
 import discovery
 from gated_approval import PROPOSAL_PENDING, GatedApprovals
-from identities import PRINCIPAL, PRINCIPAL_MAX, TOKEN, _token, identity, principal_identity, principal_shape  # noqa: F401
+from identities import PRINCIPAL, PRINCIPAL_MAX, TOKEN, identity, principal_identity, principal_shape  # noqa: F401
 from transport import (ActionRejected, ExecutionError, Transport, credential_values, describe_fields, describe_tool_error,
                        masked_fields, pending_approval, tool_error)
 

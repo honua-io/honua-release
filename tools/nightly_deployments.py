@@ -130,30 +130,30 @@ def produce_eks(api, prepared_ref: str, out: Path) -> None:
         raise ValueError('unexpected EKS artifact inventory size')
     out.mkdir(parents=True, exist_ok=False)
     records = {}
-    for mode in ('off', 'on'):
-        name = f'e2e-cloud-aws-gate-report-aws-eks-redis-{mode}'
-        matches = [item for item in inventory.get('artifacts', [])
-                   if item.get('name') == name and not item.get('expired')]
-        if len(matches) != 1:
-            raise ValueError(f'expected exactly one actual {mode} cell artifact')
-        artifact = matches[0]
-        directory = out / mode
-        subprocess.run(['gh', 'run', 'download', str(run_id), '--repo', repository,
-                        '--name', name, '--dir', str(directory)], check=True)
-        captures = list(directory.rglob('deployment-execution-inputs.json'))
-        if len(captures) != 1:
-            raise ValueError(f'expected one before-deployment capture for Redis {mode}')
-        capture = captures[0]
-        raw = capture.with_name('deployment-cell-receipt.json')
-        receipt_path = out / f'{mode}-receipt.json'
-        subprocess.run(['python3', str(Path(__file__).with_name('deployment_qualification.py')), 'record',
-                        '--inputs', str(capture), '--raw-receipt', str(raw),
-                        '--artifact-id', str(artifact['id']), '--inputs-path', capture.relative_to(directory).as_posix(),
-                        '--raw-receipt-path', raw.relative_to(directory).as_posix(), '--out', str(receipt_path)], check=True)
-        inputs = qualification.read_json(capture)
-        if inputs['deployment']['target'] != 'awsEks' or inputs['deployment']['configuration']['redisMode'] != mode:
-            raise ValueError('EKS artifact names a different target or Redis mode')
-        records[f'redis-{mode}'] = {'inputs': inputs, 'receipt': qualification.read_json(receipt_path)}
+    topology = qualification.EKS_TOPOLOGY
+    name = f'e2e-cloud-aws-gate-report-aws-eks-{topology}'
+    matches = [item for item in inventory.get('artifacts', [])
+               if item.get('name') == name and not item.get('expired')]
+    if len(matches) != 1:
+        raise ValueError(f'expected exactly one actual {topology} cell artifact')
+    artifact = matches[0]
+    directory = out / topology
+    subprocess.run(['gh', 'run', 'download', str(run_id), '--repo', repository,
+                    '--name', name, '--dir', str(directory)], check=True)
+    captures = list(directory.rglob('deployment-execution-inputs.json'))
+    if len(captures) != 1:
+        raise ValueError(f'expected one before-deployment capture for the {topology} cell')
+    capture = captures[0]
+    raw = capture.with_name('deployment-cell-receipt.json')
+    receipt_path = out / f'{topology}-receipt.json'
+    subprocess.run(['python3', str(Path(__file__).with_name('deployment_qualification.py')), 'record',
+                    '--inputs', str(capture), '--raw-receipt', str(raw),
+                    '--artifact-id', str(artifact['id']), '--inputs-path', capture.relative_to(directory).as_posix(),
+                    '--raw-receipt-path', raw.relative_to(directory).as_posix(), '--out', str(receipt_path)], check=True)
+    inputs = qualification.read_json(capture)
+    if inputs['deployment']['target'] != 'awsEks':
+        raise ValueError('EKS artifact names a different target')
+    records[topology] = {'inputs': inputs, 'receipt': qualification.read_json(receipt_path)}
     (out / 'eks-record.json').write_text(json.dumps({'cells': records}, indent=2, allow_nan=False) + '\n')
 
 
