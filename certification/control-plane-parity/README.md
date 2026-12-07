@@ -49,8 +49,8 @@ Studio publication request, immutable version/content hash and one hashed
 separation-of-duties control, not a real human approval or four-adapter approval
 equivalence claim. No REST mutation substitutes for the terminal.
 
-The rate limiter remains disabled as in the canonical S4 fixture, so this replay
-does not supply live rate-limit accounting evidence or substitute for the
+The S4 fixture leaves the server's general request limiting off (its default), so
+this replay does not supply live rate-limit accounting evidence or substitute for the
 release-scoped acceptance inventory below.
 
 | Release step | This producer exercises | Still required |
