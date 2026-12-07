@@ -14,7 +14,7 @@ from runner.update_rollback import GA_CELLS, ProofError, aggregate, finalize_cel
 
 def collect(reports, prior, candidate, mode, run_id, run_attempt):
     import check_promotion_readiness as readiness
-    require(mode != "qualification" or GA_CELLS == readiness.GA_CELLS,
+    require(mode != "qualification",
             "the historical ECS update/rollback producer cannot qualify PostgreSQL ECS (honua-release#65)")
     paths = sorted(reports.rglob("update-rollback-cell.json"))
     require(len(paths) == len(GA_CELLS), "exactly one independently retained receipt per GA cell required")
