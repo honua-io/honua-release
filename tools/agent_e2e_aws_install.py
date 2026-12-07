@@ -141,7 +141,8 @@ def exports_topology(export, topology):
     expected = topology.as_dict()
     expected.pop('domain')
     exported = export.get('topology')
-    return isinstance(exported, dict) and {key: exported.get(key) for key in expected} == expected
+    return (isinstance(exported, dict) and exported.get('redis', False) is False
+            and {key: exported.get(key) for key in expected} == expected)
 
 
 def load_contract(path, topology):
@@ -373,6 +374,8 @@ def _variable_reason(variables, goal, prefix, cell_domain=None, partial=False):
             return 'malformed'
         if isinstance(value, str) and ('\n' in value or '\x00' in value or len(value) > 512):
             return 'malformed'
+    if variables.get('redis_enabled', False) is not False:
+        return 'topology-mismatch'
     expected = {'region': 'us-east-1', 'name_prefix': prefix, 'environment': ENVIRONMENT}
     for key, value in expected.items():
         if key in variables and variables[key] != value or not partial and key not in variables:
@@ -402,6 +405,8 @@ def _actions_of(payload):
 def _topology_of(payload, domain=None):
     raw = payload.get('topology') if isinstance(payload, dict) else None
     if not isinstance(raw, dict) or raw.get('compute') not in STACKS:
+        return None
+    if raw.get('redis', False) is not False:
         return None
     if any(type(raw.get(flag)) is not bool for flag in ('custom_domain', 'waf', 'gp_batch')):
         return None

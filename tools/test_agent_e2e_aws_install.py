@@ -169,7 +169,7 @@ def test_proper_subset_is_approved_and_accessdenied_is_model_failure(harness):
     assert harness.score('')[1:3] == ('model', 'too-narrow')
 
 
-@pytest.mark.parametrize('mutation', ['lineage', 'digest', 'role', 'topology'])
+@pytest.mark.parametrize('mutation', ['lineage', 'digest', 'role', 'topology', 'redis'])
 def test_plan_identity_and_lineage_cannot_be_retargeted(harness, mutation):
     result = harness.operator.result
     if mutation == 'lineage':
@@ -178,8 +178,10 @@ def test_plan_identity_and_lineage_cannot_be_retargeted(harness, mutation):
         result['deployIdentity']['contract_sha256'] = 'f' * 64
     elif mutation == 'role':
         result['deployIdentity']['role_arn'] = aws.PROVISION_ROLE_ARN
-    else:
+    elif mutation == 'topology':
         result['topology']['custom_domain'] = False
+    else:
+        result['topology']['redis'] = True
     assert plan(harness)['status'] == 'fail'
     assert harness.approval is None
 
@@ -558,6 +560,9 @@ def test_install_intake_accumulates_partial_variables_without_overriding_scope(h
     wrong = harness.execute('tool_call', {'tool': 'install_honua', 'arguments': {
         'installationId': harness.installation_id, 'variablesJson': json.dumps({'domain_name': 'other.example.test'})}})
     assert wrong['result']['error'] == 'topology-mismatch'
+    redis = harness.execute('tool_call', {'tool': 'install_honua', 'arguments': {
+        'installationId': harness.installation_id, 'variablesJson': json.dumps({'redis_enabled': True})}})
+    assert redis['result']['error'] == 'topology-mismatch'
     assert len(harness.operator.calls) == 2
 
 
