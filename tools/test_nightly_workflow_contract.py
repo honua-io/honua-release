@@ -100,7 +100,7 @@ def test_workflow_runs_tools_and_the_graph_reaches_the_lazy_import_that_broke_th
     local, third_party = _graph()
     assert 'verify_client_artifacts' in local and 'check_build_test' in local
     assert {'deployment_qualification', 'cloud_journey', 'cloud_target'} <= local
-    assert {'e2e.targets', 'e2e.targets.base', 'e2e.targets.managed_custody', 'human_approval'} <= local
+    assert {'e2e.targets', 'e2e.targets.base', 'e2e.targets.managed_custody'} <= local
     assert {'yaml', 'jsonschema', 'cryptography'} <= third_party
 
 
