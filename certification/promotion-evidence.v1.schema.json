@@ -267,16 +267,19 @@
         "candidate",
         "observations",
         "updateOperation",
-        "rollbackOperation"
+        "rollbackOperation",
+        "inFlightJob",
+        "jobBeforeUpdate",
+        "jobAfterUpdate",
+        "jobBeforeRollback",
+        "jobAfterRollback",
+        "rollbackInFlightJob"
       ],
       "properties": {
         "cell": {
           "enum": [
-            "aws-ecs/redis-off",
-            "aws-ecs/redis-on",
             "aws-ecs/postgresql",
-            "aws-serverless/redis-off",
-            "aws-serverless/redis-on"
+            "aws-serverless/postgresql"
           ]
         },
         "updateStatus": {
@@ -287,7 +290,6 @@
         },
         "actuator": {
           "enum": [
-            "terraform-exact-apply",
             "honua-aws-ecs-alb",
             "honua-gitops-aws-lambda"
           ]
@@ -412,13 +414,10 @@
           ]
         },
         "executionOutcome": {
-          "enum": [
-            "succeeded",
-            "refused"
-          ]
+          "const": "succeeded"
         },
         "functionalGpExecuted": {
-          "type": "boolean"
+          "const": true
         },
         "cleanup": {
           "type": "object",
@@ -522,43 +521,6 @@
             }
           }
         },
-        "refusals": {
-          "type": "array",
-          "minItems": 3,
-          "maxItems": 3,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "status",
-              "outcome",
-              "functionalGpExecuted",
-              "code",
-              "capability",
-              "missingDependency"
-            ],
-            "properties": {
-              "status": {
-                "const": "pass"
-              },
-              "outcome": {
-                "const": "refused"
-              },
-              "functionalGpExecuted": {
-                "const": false
-              },
-              "code": {
-                "const": "dependency-unavailable"
-              },
-              "capability": {
-                "const": "jobs.runner"
-              },
-              "missingDependency": {
-                "const": "redis"
-              }
-            }
-          }
-        },
         "rollbackInFlightJob": {
           "$ref": "#/$defs/updateRollbackCell/properties/inFlightJob"
         },
@@ -577,24 +539,10 @@
           }
         },
         "updateOperation": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/updateRollbackNativeOperation"
-            },
-            {
-              "$ref": "#/$defs/updateRollbackTerraformOperation"
-            }
-          ]
+          "$ref": "#/$defs/updateRollbackNativeOperation"
         },
         "rollbackOperation": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/updateRollbackNativeOperation"
-            },
-            {
-              "$ref": "#/$defs/updateRollbackTerraformOperation"
-            }
-          ]
+          "$ref": "#/$defs/updateRollbackNativeOperation"
         }
       },
       "allOf": [
@@ -602,23 +550,7 @@
           "if": {
             "properties": {
               "cell": {
-                "const": "aws-ecs/redis-off"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "actuator": {
-                "const": "terraform-exact-apply"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "cell": {
-                "enum": ["aws-ecs/redis-on", "aws-ecs/postgresql"]
+                "const": "aws-ecs/postgresql"
               }
             }
           },
@@ -634,7 +566,7 @@
           "if": {
             "properties": {
               "cell": {
-                "const": "aws-serverless/redis-off"
+                "const": "aws-serverless/postgresql"
               }
             }
           },
@@ -652,139 +584,6 @@
                 "required": [
                   "lambdaImageDigest"
                 ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "cell": {
-                "const": "aws-serverless/redis-on"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "actuator": {
-                "const": "honua-gitops-aws-lambda"
-              },
-              "prior": {
-                "required": [
-                  "lambdaImageDigest"
-                ]
-              },
-              "candidate": {
-                "required": [
-                  "lambdaImageDigest"
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "cell": {
-                "enum": [
-                  "aws-ecs/redis-on",
-                  "aws-ecs/postgresql",
-                  "aws-serverless/redis-on"
-                ]
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "inFlightJob",
-              "jobBeforeUpdate",
-              "jobAfterUpdate",
-              "jobBeforeRollback",
-              "jobAfterRollback",
-              "rollbackInFlightJob"
-            ],
-            "properties": {
-              "executionOutcome": {
-                "const": "succeeded"
-              },
-              "functionalGpExecuted": {
-                "const": true
-              }
-            }
-          },
-          "else": {
-            "required": [
-              "refusals"
-            ],
-            "properties": {
-              "executionOutcome": {
-                "const": "refused"
-              },
-              "functionalGpExecuted": {
-                "const": false
-              }
-            },
-            "not": {
-              "anyOf": [
-                {
-                  "required": [
-                    "inFlightJob"
-                  ]
-                },
-                {
-                  "required": [
-                    "jobBeforeUpdate"
-                  ]
-                },
-                {
-                  "required": [
-                    "jobAfterUpdate"
-                  ]
-                },
-                {
-                  "required": [
-                    "jobBeforeRollback"
-                  ]
-                },
-                {
-                  "required": [
-                    "jobAfterRollback"
-                  ]
-                },
-                {
-                  "required": [
-                    "rollbackInFlightJob"
-                  ]
-                }
-              ]
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "actuator": {
-                "const": "terraform-exact-apply"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "updateOperation": {
-                "$ref": "#/$defs/updateRollbackTerraformOperation"
-              },
-              "rollbackOperation": {
-                "$ref": "#/$defs/updateRollbackTerraformOperation"
-              }
-            }
-          },
-          "else": {
-            "properties": {
-              "updateOperation": {
-                "$ref": "#/$defs/updateRollbackNativeOperation"
-              },
-              "rollbackOperation": {
-                "$ref": "#/$defs/updateRollbackNativeOperation"
               }
             }
           }
@@ -792,7 +591,7 @@
       ]
     },
     "updateRollbackReceipt": {
-      "description": "Actual four-cell AWS update/rollback proof. Redis-on requires a real job running before and after each switch, exactly one successful execution per transition and stable independently verified output. Redis-off requires three explicit typed Redis refusals and never gets GP completion credit. Every cell retains exact image/schema/cleanup/cost proof. Rehearsal records have no qualifying evidence class or signed-lock credit.",
+      "description": "Actual AWS update/rollback proof. Each cell requires a real job running before and after each switch, exactly one successful execution per transition and stable independently verified output, and retains exact image/schema/cleanup/cost proof. Rehearsal records have no qualifying evidence class or signed-lock credit.",
       "type": "object",
       "required": [
         "class",
@@ -1045,29 +844,6 @@
           "pattern": "\\S"
         },
         "providerOperationIdSha256": {
-          "$ref": "#/$defs/digest"
-        }
-      }
-    },
-    "updateRollbackTerraformOperation": {
-      "type": "object",
-      "required": [
-        "actuator",
-        "status",
-        "planSha256",
-        "imageDigest"
-      ],
-      "properties": {
-        "actuator": {
-          "const": "terraform-exact-apply"
-        },
-        "status": {
-          "const": "applied"
-        },
-        "planSha256": {
-          "$ref": "#/$defs/digest"
-        },
-        "imageDigest": {
           "$ref": "#/$defs/digest"
         }
       }

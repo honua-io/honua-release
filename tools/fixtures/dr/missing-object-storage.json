@@ -2,7 +2,7 @@
   "schema": "honua.dr-drill-receipt/v2",
   "scope": "full-platform",
   "status": "pass",
-  "candidateLockDigest": "sha256:0fc446fba833a5d2d1cbe54b1ab61a34741b07f15d7ea7a52f5811aeb1db0e9f",
+  "candidateLockDigest": "sha256:99cfa8094f96c877f6d0db793675fea165ae4cfe100c27ec9911c6a3702ca981",
   "topology": "fixture-all-stores",
   "startedAt": "2026-09-04T00:00:00Z",
   "completedAt": "2026-09-04T00:05:00Z",
@@ -37,34 +37,6 @@
         "readyAt": "2026-09-04T00:03:00Z",
         "instanceBefore": "postgresql-old",
         "instanceAfter": "postgresql-new"
-      }
-    },
-    "object-storage": {
-      "backup": {
-        "id": "fixture-backup-object-storage",
-        "sha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        "primaryStateDestroyed": true,
-        "restoredIntoCleanStore": true
-      },
-      "restartRecovery": {
-        "writtenBeforeRestart": {
-          "stateId": "object-storage-sentinel",
-          "sha256": "sha256:f68b9b65b8ff86eca368c674679928e737ee395defc1159eda9fb10d8aada4f7",
-          "count": 1,
-          "runtimeSurface": "fixture://object-storage/write",
-          "observedAt": "2026-09-04T00:01:00Z"
-        },
-        "readAfterRestart": {
-          "stateId": "object-storage-sentinel",
-          "sha256": "sha256:f68b9b65b8ff86eca368c674679928e737ee395defc1159eda9fb10d8aada4f7",
-          "count": 1,
-          "runtimeSurface": "fixture://object-storage/read",
-          "observedAt": "2026-09-04T00:04:00Z"
-        },
-        "stoppedAt": "2026-09-04T00:02:00Z",
-        "readyAt": "2026-09-04T00:03:00Z",
-        "instanceBefore": "object-storage-old",
-        "instanceAfter": "object-storage-new"
       }
     },
     "job-queue": {

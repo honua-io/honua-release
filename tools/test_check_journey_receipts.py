@@ -115,10 +115,6 @@ class Intake:
                                              "infrastructure" if value["status"] != "pass" else None)}
             if drivers:
                 record["driver"] = drivers[i-1]
-            if cell.endswith("/redis-off"):
-                sys.path.insert(0, str(checker.ROOT / "e2e"))
-                from test_deterministic_refusal_profile import attach_fixture_profile
-                path.write_bytes(attach_fixture_profile(path.parent, value, record))
             attempts.append(record)
         report = {"cell": cell, "status": "pass", "journeyAttempts": attempts}
         self.save(cell, report)
@@ -379,8 +375,7 @@ def test_preview_never_blocks_or_counts(preview_intake, status):
 
 def test_lambda_and_eks_preview_are_explicit_and_cannot_change_ga_denominator():
     # Founder re-tier 2026-10-25: AWS ECS is the only GA cloud target; Lambda joins EKS as Preview.
-    assert set(checker.PREVIEW_CELLS) == {"aws-serverless/postgresql", "aws-serverless/redis-on",
-                                         "aws-serverless/redis-off", "aws-eks/redis-on", "aws-eks/redis-off"}
+    assert set(checker.PREVIEW_CELLS) == {"aws-serverless/postgresql", "aws-eks/postgresql"}
     assert checker.GA_CELLS == ("aws-ecs/postgresql",)
     assert not any("aws-mixed" in cell for cell in (*checker.GA_CELLS, *checker.PREVIEW_CELLS))
 
@@ -503,12 +498,6 @@ def test_failing_lambda_preview_cells_do_not_block_the_ecs_gate(preview_intake):
     assert rows["aws-serverless/postgresql"]["counted"] is False
 
 
-@pytest.fixture
-def archived_intake(tmp_path, monkeypatch):
-    monkeypatch.setattr(checker, "GA_CELLS", ("aws-ecs/redis-off",))
-    return Intake(tmp_path)
-
-
 def test_postgresql_job_proof_is_preserved_and_bound_to_stage_five(intake):
     cell = checker.GA_CELLS[0]
     raw = receipt(cell)
@@ -516,83 +505,6 @@ def test_postgresql_job_proof_is_preserved_and_bound_to_stage_five(intake):
     raw["stages"][4]["jobId"] = "other"
     intake.write(cell, [raw])
     assert_red(intake, "mismatched completed PostgreSQL job proof")
-
-
-@pytest.mark.parametrize("first_status", ["blocked", "pass"])
-def test_historical_profile_retry_survives_collection_but_cannot_qualify(archived_intake, tmp_path, first_status):
-    intake = archived_intake
-    import mint_nightly_lock as mint
-    import check_promotion_readiness as readiness
-    cell = 'aws-ecs/redis-off'
-    first = receipt(cell); first['status'] = first_status
-    for stage in first['stages'][2:] if first_status == 'blocked' else []:
-        stage.update(status='blocked', blockedBy=['honua-release#381'])
-        for check in stage['checks']: check.update(status='blocked', blockedBy=['honua-release#381'])
-        for key in ('jobId', 'operationId', 'operationInstanceId', 'resourceUri', 'jobStatus', 'jobCreatedAt'):
-            stage[key] = None
-    produced = intake.write(cell, [first, receipt(cell)], attributions=['infrastructure', None])
-    first_record = produced['journeyAttempts'][0]
-    sidecar = (intake.directory(cell) / first_record['receipt']).parent / first_record['servingRefusal']['file']
-    value = json.loads(sidecar.read_bytes()); value['status'] = 'fail'; sidecar.write_text(json.dumps(value))
-    first_record['servingRefusal']['sha256'] = hashlib.sha256(sidecar.read_bytes()).hexdigest()
-    intake.save(cell, produced)
-    before = [(intake.directory(cell) / record['receipt']).read_bytes() for record in produced['journeyAttempts']]
-    collected = intake.evaluate()
-    assert collected['status'] == 'pass', collected['why']
-    attempts = collected['cells'][0]['attempts']
-    assert [a['status'] for a in attempts] == ['fail', 'pass']
-    assert attempts[0]['sourceStatus'] == first_status and attempts[0]['failureAttribution'] == 'infrastructure'
-    assert attempts[1]['functionalGpExecuted'] is False and attempts[1]['executionOutcome'] == 'refused'
-    assert before == [(intake.directory(cell) / record['receipt']).read_bytes() for record in produced['journeyAttempts']]
-    lock = tmp_path / 'qualification-lock.json'; lock.write_text('{"testOnly":"bound-bytes"}')
-    report = {'generatedAt': NOW.isoformat(), 'gates': [{'gate': gate, 'status': 'pass'} for gate in set(mint.CLASS_GATES.values())],
-        'candidate': {'train': {'runId': RUN, 'runAttempt': int(RUN_ATTEMPT)},
-                      'artifacts': {'platform-manifest.yaml': {'sha256': intake.digest}}}}
-    declared = mint.declare_evidence(report, lock, [collected])['evidenceReceipts']['deterministic-journey']
-    assert declared['status'] == 'fail'
-    assert not readiness._journey(declared, readiness.GA_CELLS, 'deterministic',
-        declared['lockDigest'], timestamp(STAMP), NOW)
-
-
-def test_legacy_off_receipt_without_explicit_profile_cannot_qualify(archived_intake):
-    intake = archived_intake
-    cell = 'aws-ecs/redis-off'
-    report = intake.write(cell)
-    report['journeyAttempts'][0].pop('servingRefusal')
-    intake.save(cell, report)
-    assert_red(intake, 'missing or changed serving/refusal')
-
-
-def timestamp(value):
-    return datetime.fromisoformat(value.replace('Z', '+00:00'))
-
-
-def test_removing_link_cannot_hide_a_produced_successful_profile(archived_intake):
-    intake = archived_intake
-    cell = 'aws-ecs/redis-off'
-    first = receipt(cell); first['status'] = 'blocked'
-    for stage in first['stages'][2:]:
-        stage.update(status='blocked', blockedBy=['honua-release#381'])
-        for check in stage['checks']: check.update(status='blocked', blockedBy=['honua-release#381'])
-        for key in ('jobId', 'operationId', 'operationInstanceId', 'resourceUri', 'jobStatus', 'jobCreatedAt'):
-            stage[key] = None
-    report = intake.write(cell, [first, receipt(cell)], attributions=['infrastructure', None])
-    record = report['journeyAttempts'][0]
-    path = (intake.directory(cell) / record['receipt']).parent / record['servingRefusal']['file']
-    value = json.loads(path.read_bytes()); value['status'] = 'pass'; path.write_text(json.dumps(value))
-    record['servingRefusal']['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
-    intake.save(cell, report)
-    assert_red(intake, 'after passing receipt')
-    record.pop('servingRefusal'); intake.save(cell, report)
-    assert_red(intake, 'sidecar omitted from attempt history')
-
-
-def test_unreferenced_profile_artifact_cannot_be_omitted_from_history(archived_intake):
-    intake = archived_intake
-    cell = 'aws-ecs/redis-off'; report = intake.write(cell)
-    path = (intake.directory(cell) / report['journeyAttempts'][0]['receipt']).parent
-    (path / 'serving-refusal-unrecorded.json').write_text('{"status":"pass"}')
-    assert_red(intake, 'sidecar omitted from attempt history')
 
 
 def _expression(condition, *, event, workflow):
@@ -635,44 +547,43 @@ def single_tenant_receipt(cell):
 def test_single_tenant_fixture_validates_against_owned_schema():
     validator = Draft202012Validator(checker.load_json(checker.ROOT /
         "certification/terminal-journey/receipt.schema.json"), format_checker=FormatChecker())
-    validator.validate(single_tenant_receipt("aws-ecs/redis-on"))
+    validator.validate(single_tenant_receipt("aws-ecs/postgresql"))
 
 
 def test_green_ruled_ga_cell_admits_the_single_declared_not_applicable_check(tmp_path, monkeypatch):
-    monkeypatch.setattr(checker, "GA_CELLS", ("aws-ecs/redis-on",))
+    monkeypatch.setattr(checker, "GA_CELLS", ("aws-ecs/postgresql",))
     intake = Intake(tmp_path)
-    intake.write("aws-ecs/redis-on", [single_tenant_receipt("aws-ecs/redis-on")])
+    intake.write("aws-ecs/postgresql", [single_tenant_receipt("aws-ecs/postgresql")])
     result = intake.evaluate()
     assert result["status"] == "pass", result["why"]
-    row = next(r for r in result["cells"] if r["cell"] == "aws-ecs/redis-on")
+    row = next(r for r in result["cells"] if r["cell"] == "aws-ecs/postgresql")
     attempt = row["attempts"][0]
     assert attempt["status"] == "pass" and attempt["sourceStatus"] == "blocked"
-    assert attempt["profile"] == "ga-single-tenant"
+    assert attempt["profile"] == "full-workflow"
     assert attempt["ruling"] == "ga-cells-single-tenant-2026-10-27"
     assert attempt["notApplicable"] == ["8.tenant-isolation"]
 
 
 @pytest.mark.parametrize("defect", ["another-check", "another-blocker"])
 def test_red_anything_beyond_the_declared_check_still_fails(tmp_path, defect, monkeypatch):
-    monkeypatch.setattr(checker, "GA_CELLS", ("aws-ecs/redis-on",))
+    monkeypatch.setattr(checker, "GA_CELLS", ("aws-ecs/postgresql",))
     intake = Intake(tmp_path)
-    value = single_tenant_receipt("aws-ecs/redis-on")
+    value = single_tenant_receipt("aws-ecs/postgresql")
     if defect == "another-check":
         value["stages"][6]["status"] = "blocked"
         value["stages"][6]["checks"][0]["status"] = "blocked"
     else:
         value["stages"][7]["blockedBy"] = value["stages"][7]["checks"][-1]["blockedBy"] = [
             "https://github.com/honua-io/honua-release/issues/123"]
-    intake.write("aws-ecs/redis-on", [value])
+    intake.write("aws-ecs/postgresql", [value])
     assert intake.evaluate()["status"] == "fail"
 
 
-def test_red_without_the_ruling_the_declared_check_fails(archived_intake, monkeypatch, tmp_path):
-    intake = archived_intake
+def test_red_without_the_ruling_the_declared_check_fails(intake, monkeypatch, tmp_path):
     sys.path.insert(0, str(checker.ROOT / "e2e"))
     import ga_single_tenant
     empty = tmp_path / "overrides.json"
     empty.write_text(json.dumps({"rulings": {}}))
     monkeypatch.setattr(ga_single_tenant, "DECISION_OVERRIDES", empty)
-    intake.write("aws-ecs/redis-off", [single_tenant_receipt("aws-ecs/redis-off")])
+    intake.write("aws-ecs/postgresql", [single_tenant_receipt("aws-ecs/postgresql")])
     assert intake.evaluate()["status"] == "fail"

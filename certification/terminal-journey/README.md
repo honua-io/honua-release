@@ -12,7 +12,7 @@ this roster.
 | --- | --- |
 | `journey.v1.json` | The eight numbered stages: id, command, the pinned client commands each needs, and its upstream contracts. Imported by #161; never duplicated there. |
 | `receipt.schema.json` | `terminal-journey-receipt-v1`. Binds package integrities, source SHAs, and the server/fixture/config/auth-policy tuple to a per-stage outcome. |
-| `targets/local-docker.json` | Local Docker target. Extends the owned Docker fixture with a second candidate replica, Redis and an authored GeoServices source; the server digest remains manifest-bound. Stage 3 uploads `fixtures/journey-source.geojson` instead of importing from that source. |
+| `targets/local-docker.json` | Local Docker target. Extends the owned Docker fixture with a second candidate replica and an authored GeoServices source; the server digest remains manifest-bound. Stage 3 uploads `fixtures/journey-source.geojson` instead of importing from that source. |
 | `cloud_target.py` | Cloud cell targets (`aws-ecs`, `aws-serverless`, `aws-eks`), generated per attempt by `e2e/cloud_journey.py` from the local fixture. See [Cloud cells](#cloud-cells). |
 | `pins.py` | Consumes the exact #136 `clientArtifacts` from published registry bytes and proves which terminal commands they actually ship. |
 | `probes.py` | Deterministic probe primitives: HTTP, compose lifecycle, and MCP JSON-RPC through the pinned `honua-mcp-proxy`. |
@@ -132,23 +132,6 @@ the cell. Preview and stub cells keep the documented blocked build receipt.
   `awsLambdaEcrDigest`, and the receipt then names the Lambda pin (`awsLambdaImage@awsLambdaDigest`).
 - **Transport.** Unchanged: the shared `probes.credential_transport` rule (HTTPS, loopback, or the
   cell's own load balancer for one attempt).
-- **Redis-off cells.** Under owner ruling `redis-governed-control-plane-2026-10-08` (Redis is a
-  requirement of the governed control plane), a stage on a cell that declares `redis-off` passes by
-  recording the candidate's typed refusal instead of executing: the tool error must carry
-  `code: unavailable` and `missingDependency: redis`, and the capability manifest must report the
-  stage's capability `dependency-unavailable`. The stage row then carries `topologyRefusal` (schema:
-  `receipt.schema.json`) and no canonical identity, because nothing ran, and the receipt target
-  names `redisTopology: redis-off` (the schema refuses a refusal on any other target). Stages 5
-  (`jobs.runner`) and 6-8 (`operations.proposals`) are the ruling as written; the owner extended it
-  to stage 3 on 2026-10-10 (`operations.proposals`: `honua_publish_service` runs through the
-  governed operation runtime, and on a Redis-off Production host it returns the typed durable-store
-  refusal; the ruling names it, so stage 3 also requires `kind: ExecutionFailed` and
-  `retryable: false`). Stage 3 then passes on its datasource and import checks plus the refusal; nothing that
-  needs the published layer is required of it. On a Production Redis-off cell stages 4 and 6-8 have
-  no published layer and stay blocked on it, so the cell receipt is not a pass until those stages
-  can run or are ruled. Any other refusal, a redis-on cell,
-  or a manifest that reports the capability available keeps the failure. A local target can
-  declare `"redisTopology": "redis-off"` for the same treatment.
 
 A failing tool call names what the candidate said: the problem's `type`, `title`, `code`,
 `reasonCode`, `missingDependency`, `capability` and error `kind` as bounded tokens, and its message
@@ -253,7 +236,7 @@ by more than one instance, the check detail says so. It names the instance that
 answered `initialize` and the instances that answered the later requests, and it
 cites the session-affinity defect (honua-server#5629). It never claims affinity
 for a single instance or a response with no header. On run 38119871941, the
-Redis-on ECS cell on two tasks failed with only "requested server-authored view
+ECS cell on two tasks failed with only "requested server-authored view
 identity is missing". The check itself is unchanged.
 
 Both transports reject duplicate JSON keys, invalid/nonstandard JSON, oversized

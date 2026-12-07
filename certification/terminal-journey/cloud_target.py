@@ -33,7 +33,7 @@ import local_fixture
 
 HERE = Path(__file__).resolve().parent
 CLOUD_KINDS = local_fixture.CLOUD_KINDS
-CELL_ID = re.compile(r"(aws-ecs|aws-serverless|aws-eks)/(redis-on|redis-off|postgresql)\Z")
+CELL_ID = re.compile(r"(aws-ecs|aws-serverless|aws-eks)/postgresql\Z")
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}\Z")
 ADMIN_ENV = "HONUA_CLOUD_JOURNEY_ADMIN"
 # The bootstrap credential, the cell datasource and nothing else cross into the candidate
@@ -151,9 +151,7 @@ def _attempt_of(execution):
 def kind_of(cell):
     """The cloud target kind of a cell id, or None when the cell has no cloud target here."""
     match = CELL_ID.match(cell or "")
-    if match and match.groups() != ("aws-eks", "postgresql"):
-        return match.group(1)
-    return None
+    return match.group(1) if match else None
 
 
 def build(template, *, cell, endpoint, tenant_fixture=False):

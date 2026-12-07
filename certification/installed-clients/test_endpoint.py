@@ -30,7 +30,7 @@ def inputs():
         server["awsLambdaImage"] = "ghcr.io/honua-io/honua-server:nightly-lambda-aot-unit-amd64"
         server["awsLambdaDigest"] = "sha256:" + "a" * 64
         server["awsLambdaEcrDigest"] = "pending-ecr-mirror"
-    binding = {"endpoint": "https://candidate.example", "cell": "aws-ecs/redis-on", "runId": "123", "runAttempt": "1",
+    binding = {"endpoint": "https://candidate.example", "cell": "aws-ecs/postgresql", "runId": "123", "runAttempt": "1",
         "candidateDigest": hashlib.sha256(path.read_bytes()).hexdigest(),
         "server": {"sourceSha": manifest["components"]["honua-server"]["sha"], "image": run.server_image_ref(manifest)},
         "fixtureRevision": matrix["fixtureRevision"],
@@ -73,7 +73,7 @@ class EndpointTests(unittest.TestCase):
     def test_exact_context_accepts_both_full_workflow_topologies(self):
         manifest, matrix, context, path = inputs()
         with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "123"}, clear=True):
-            for cell in ("aws-ecs/redis-on", "aws-serverless/redis-on"):
+            for cell in ("aws-ecs/postgresql", "aws-serverless/postgresql"):
                 context["binding"]["cell"] = cell
                 context["binding"]["server"]["image"] = endpoint.cloud_policy().candidate_image(cell, manifest)
                 endpoint.validate_context(context, manifest, matrix, path)
@@ -81,12 +81,12 @@ class EndpointTests(unittest.TestCase):
     def test_generic_lambda_and_raw_mirror_images_cannot_substitute_for_each_other(self):
         manifest, matrix, context, path = inputs()
         policy = endpoint.cloud_policy()
-        generic = policy.candidate_image("aws-ecs/redis-on", manifest)
-        specific = policy.candidate_image("aws-serverless/redis-on", manifest)
+        generic = policy.candidate_image("aws-ecs/postgresql", manifest)
+        specific = policy.candidate_image("aws-serverless/postgresql", manifest)
         self.assertNotEqual(generic, specific)
         with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "123"}, clear=True):
-            for cell, wrong in (("aws-serverless/redis-on", generic), ("aws-ecs/redis-on", specific),
-                               ("aws-serverless/redis-on", "123456789012.dkr.ecr.us-east-1.amazonaws.com/mirror@" + manifest["components"]["honua-server"]["awsLambdaEcrDigest"])):
+            for cell, wrong in (("aws-serverless/postgresql", generic), ("aws-ecs/postgresql", specific),
+                               ("aws-serverless/postgresql", "123456789012.dkr.ecr.us-east-1.amazonaws.com/mirror@" + manifest["components"]["honua-server"]["awsLambdaEcrDigest"])):
                 with self.subTest(cell=cell, image=wrong):
                     context["binding"]["cell"] = cell
                     context["binding"]["server"]["image"] = wrong
@@ -98,7 +98,7 @@ class EndpointTests(unittest.TestCase):
         target = mock.Mock(_workdir=Path("/isolated-iac"))
         target._tf.return_value.stdout = "owned-function"
         server = manifest["components"]["honua-server"]
-        context["binding"]["cell"] = "aws-serverless/redis-on"
+        context["binding"]["cell"] = "aws-serverless/postgresql"
         # The live manifest may carry awsLambdaEcrDigest "pending-ecr-mirror" between a Lambda re-pin
         # and its first mirror (#520). Nothing observed can match it, so no canonical identity exists.
         # The read-back contract below is then proven on a concrete synthetic mirror digest.

@@ -324,11 +324,7 @@ def is_diagnostic(doc: object) -> bool:
         return True
     scope = doc.get("requestedScope")
     if isinstance(scope, dict):
-        target = scope.get("target")
-        redis = scope.get("redis")
-        if target not in (None, "", "all"):
-            return True
-        if redis not in (None, "", "both"):
+        if scope.get("target") not in (None, "", "all"):
             return True
     return False
 

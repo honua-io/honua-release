@@ -14,7 +14,7 @@ spec = importlib.util.spec_from_file_location("installed_cert_na", HERE / "run.p
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
-GA_CELL = "aws-ecs/redis-on"
+GA_CELL = "aws-ecs/postgresql"
 NA_CELLS = {"npm-cli-workflow", "pypi-cli-workflow"}
 
 
@@ -71,7 +71,7 @@ class CloudNotApplicableTests(unittest.TestCase):
     def test_red_not_applicable_off_the_ga_cloud_cells_fails(self):
         ruling = mod.ruled_cloud_not_applicable()
         _, matrix = inputs()
-        for deployment in (None, "aws-serverless/redis-on", "aws-ecs/redis-off", "local-docker"):
+        for deployment in (None, "aws-serverless/postgresql", "aws-eks/postgresql", "local-docker"):
             with self.subTest(deployment=deployment):
                 self.assertEqual(self.status(results(matrix, deployment, ruling), deployment, ruling), "fail")
 
@@ -85,7 +85,7 @@ class CloudNotApplicableTests(unittest.TestCase):
         self.assertEqual(mod.ruled_cloud_not_applicable(Path(missing.name)), {})
 
     def test_red_a_widened_or_non_founder_ruling_is_void(self):
-        for changes in ({"deployment_cells": [GA_CELL, "aws-serverless/redis-on"]},
+        for changes in ({"deployment_cells": [GA_CELL, "aws-serverless/postgresql"]},
                         {"deployment_cells": ["local-docker"]},
                         {"owner": "release coordinator"},
                         {"covered_by": []},
@@ -113,7 +113,7 @@ class CloudNotApplicableTests(unittest.TestCase):
             elif defect == "other-ruling":
                 row["notApplicable"]["ruling"] = "dotnet-declared-blocked-2026-10-26"
             elif defect == "other-cell":
-                row["notApplicable"]["deploymentCell"] = "aws-ecs/redis-off"
+                row["notApplicable"]["deploymentCell"] = "aws-eks/postgresql"
             else:
                 row["steps"] = []
             with self.subTest(defect=defect):
@@ -132,13 +132,13 @@ class CloudNotApplicableTests(unittest.TestCase):
                                    or "does not follow" in v]
         self.assertEqual(na_violations(receipt), [])
         moved = copy.deepcopy(receipt)
-        moved["deployment"] = {"cell": "aws-serverless/redis-on"}
+        moved["deployment"] = {"cell": "aws-serverless/postgresql"}
         self.assertTrue(na_violations(moved))
         self.assertTrue(na_violations(receipt) == [] and mod.verify_receipt(matrix, receipt, not_applicable={}))
 
     def test_execute_leaves_ruled_cells_out_of_the_suite_only_on_the_ga_cloud_cell(self):
         manifest, matrix = inputs()
-        for deployment, excluded in ((GA_CELL, NA_CELLS), ("aws-serverless/redis-on", set())):
+        for deployment, excluded in ((GA_CELL, NA_CELLS), ("aws-serverless/postgresql", set())):
             seen = {}
 
             def suite(manifest, suite_matrix, base, context=None):

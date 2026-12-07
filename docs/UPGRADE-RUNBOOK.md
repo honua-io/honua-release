@@ -245,14 +245,12 @@ Actuators in `ACTUATORS`:
 
 | Cell | Actuator | What the driver checks |
 |---|---|---|
-| `aws-ecs/redis-off` | `terraform-exact-apply` | `terraform_target.rollback` reapplies the retained exact Terraform baseline variables. `update()` refuses every other cell. |
-| `aws-ecs/redis-on` | `honua-aws-ecs-alb` | The ALB listener rule has exactly one target group with weight greater than 0. That ARN is `aws.alb.canary_target_group_arn` in the candidate phase and `aws.alb.stable_target_group_arn` after rollback. Staging copies the running task definition, sets the essential container image to the candidate digest, and sets the `ControlPlane__PlatformRelease__*` environment entries to that image. |
-| `aws-serverless/redis-off` and `aws-serverless/redis-on` | `honua-gitops-aws-lambda` | Preview. Alias name `live` has no `AdditionalVersionWeights`. `ResolvedImageUri` ends with the selected Lambda image digest. Staging pins the alias to the previous version and requires `deregister_on_new_revision=false`. |
+| `aws-ecs/postgresql` | `honua-aws-ecs-alb` | The ALB listener rule has exactly one target group with weight greater than 0. That ARN is `aws.alb.canary_target_group_arn` in the candidate phase and `aws.alb.stable_target_group_arn` after rollback. Staging copies the running task definition, sets the essential container image to the candidate digest, and sets the `ControlPlane__PlatformRelease__*` environment entries to that image. |
+| `aws-serverless/postgresql` | `honua-gitops-aws-lambda` | Preview. Alias name `live` has no `AdditionalVersionWeights`. `ResolvedImageUri` ends with the selected Lambda image digest. Staging pins the alias to the previous version and requires `deregister_on_new_revision=false`. |
 
 In-flight geoprocessing, from the same driver: submit a centroid job and require it still `Running`
 across the switch, then finished exactly once (`attemptCount` 1, and started count equals completed
-count equals 1). A redis-off cell does not run that job. It records the typed `503`
-`dependency-unavailable` refusal for `jobs.runner` / `redis`.
+count equals 1).
 
 `tools/ecs_honua_recovery.py` is proposal-only. It does not mutate AWS, approve, or retry. Its
 scope document is `honua.ecs-recovery-scope/v1`, on an isolated `honua-qual-*` substrate. The

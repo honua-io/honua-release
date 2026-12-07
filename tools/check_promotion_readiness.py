@@ -84,8 +84,6 @@ EVIDENCE_CLASSES = {
 # any required cell.
 ECS_POSTGRES_CELL = "aws-ecs/postgresql"
 GA_CELLS = frozenset({ECS_POSTGRES_CELL})
-# Historical Redis-off receipts record one refusal before update, after update, and after rollback.
-HISTORICAL_UPDATE_ROLLBACK_REFUSAL_COUNT = 3
 EVIDENCE_DETAILS = {
     "ecs-certification": ". PostgreSQL ECS full workflow completed with the exact candidate image",
 }
@@ -118,14 +116,10 @@ def _completed_postgres_workflow(proof: dict[str, Any]) -> bool:
 def _attempt_matches_profile(attempt: dict[str, Any], cell: str, mode: str) -> bool:
     if cell == ECS_POSTGRES_CELL:
         return attempt.get("profile") == "full-workflow"
-    redis_off = cell.endswith("/redis-off")
     if mode == "genuine-model":
-        profile, outcome = (("redis-off-serving-refusal", "refused") if redis_off else ("full-workflow", "completed"))
-        return (attempt.get("profile") == profile and attempt.get("executionOutcome") == outcome
-                and attempt.get("functionalGpExecuted") is (not redis_off)
+        return (attempt.get("profile") == "full-workflow" and attempt.get("executionOutcome") == "completed"
+                and attempt.get("functionalGpExecuted") is True
                 and attempt.get("status") == "pass" and attempt.get("failureAttribution") is None)
-    if mode == "deterministic" and redis_off:
-        return attempt.get("profile") == "redis-off-serving-refusal"
     return True
 
 
@@ -134,8 +128,6 @@ def _terminal_attempt_matches_profile(attempt: dict[str, Any], cell: str, mode: 
         return False
     if cell == ECS_POSTGRES_CELL:
         return _completed_postgres_workflow(attempt) and attempt.get("failureAttribution") is None
-    if mode == "deterministic" and cell.endswith("/redis-off"):
-        return attempt.get("executionOutcome") == "refused" and attempt.get("functionalGpExecuted") is False
     return True
 
 
@@ -181,10 +173,7 @@ def _journey(receipt: dict[str, Any], required: frozenset[str], mode: str,
 
 UPDATE_ROLLBACK_ACTUATORS = {
     ECS_POSTGRES_CELL: "honua-aws-ecs-alb",
-    "aws-ecs/redis-off": "terraform-exact-apply",
-    "aws-ecs/redis-on": "honua-aws-ecs-alb",
-    "aws-serverless/redis-off": "honua-gitops-aws-lambda",
-    "aws-serverless/redis-on": "honua-gitops-aws-lambda",
+    "aws-serverless/postgresql": "honua-gitops-aws-lambda",
 }
 
 
@@ -293,12 +282,6 @@ def _update_rollback_observations(cell):
     update, rollback = cell.get("updateOperation"), cell.get("rollbackOperation")
     if not isinstance(update, dict) or not isinstance(rollback, dict):
         return False
-    if cell["actuator"] == "terraform-exact-apply":
-        for operation, image in ((update, after), (rollback, before)):
-            if (operation.get("actuator") != "terraform-exact-apply" or operation.get("status") != "applied"
-                    or operation.get("imageDigest") != image or not _is_digest(operation.get("planSha256"))):
-                return False
-        return update["planSha256"] != rollback["planSha256"]
     for operation in (update, rollback):
         if (not isinstance(operation.get("operationId"), str) or not operation["operationId"].strip()
                 or not isinstance(operation.get("observedRevision"), str) or not operation["observedRevision"].strip()
@@ -336,18 +319,6 @@ def _update_rollback_job(cell, job, observation_names):
 
 
 def _update_rollback_execution(cell):
-    if cell["cell"].endswith("redis-off"):
-        refusals = cell.get("refusals")
-        allowed = {"status", "outcome", "functionalGpExecuted", "code", "capability", "missingDependency"}
-        jobs = ("inFlightJob", "rollbackInFlightJob", "jobBeforeUpdate", "jobAfterUpdate",
-                "jobBeforeRollback", "jobAfterRollback")
-        return (cell.get("executionOutcome") == "refused" and cell.get("functionalGpExecuted") is False
-                and all(key not in cell for key in jobs)
-                and isinstance(refusals, list) and len(refusals) == HISTORICAL_UPDATE_ROLLBACK_REFUSAL_COUNT
-                and all(isinstance(r, dict) and set(r) == allowed and r.get("status") == "pass"
-                        and r.get("outcome") == "refused" and r.get("functionalGpExecuted") is False
-                        and r.get("code") == "dependency-unavailable" and r.get("capability") == "jobs.runner"
-                        and r.get("missingDependency") == "redis" for r in refusals))
     update, rollback = cell.get("inFlightJob"), cell.get("rollbackInFlightJob")
     return (cell.get("executionOutcome") == "succeeded" and cell.get("functionalGpExecuted") is True
             and _update_rollback_job(cell, update, ("jobBeforeUpdate", "jobAfterUpdate"))

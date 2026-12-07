@@ -87,7 +87,7 @@ Every receipt is one attempt of the `genuine-model` journey on one cell (fix uni
 rc.3 plan). The schema requires:
 
 - `mode` — always `genuine-model`.
-- `cell` — `local-docker`, `aws-ecs/postgresql`, or `aws-serverless/postgresql` (`--cell`). The Redis cell identities remain readable for historical replay. EKS remains Preview.
+- `cell` — `local-docker`, `aws-ecs/postgresql`, or `aws-serverless/postgresql` (`--cell`). EKS remains Preview.
 - `attempt` — `1` or `2` (`--attempt`). Qualification reads attempt 1. Attempt 2 is recorded only after an infrastructure failure on attempt 1, and it does not qualify the cell.
 - `lockDigest` — `sha256:<hex>` of the exact `platform-lock.json` under certification
   (`--lock-digest`). With `--lock <path>` the harness hashes those bytes and fails the receipt if they
@@ -156,10 +156,6 @@ digest in the deterministic receipt. ECS uses the generic Server image. Lambda u
 application principals and revokes them after the attempt. The canary verifies each model action's
 signed transcript with the expected tenant, provider, model, endpoint and request nonce, using the
 v2 manifest's public key and its protected digest. Python verification requires `cryptography>=47.0.0`.
-
-Archived Redis receipts remain readable under their original cell and profile names. A pinned
-historical Ed25519 canary can replay with `--historical-ed25519`. The serving-refusal profile records
-a typed refusal and `functionalGpExecuted: false`, so it cannot satisfy the PostgreSQL GP gate.
 
 Unit and workflow tests establish the verifier and admission behavior. AWS qualification requires
 live, exact-candidate PostgreSQL full-workflow and signed model receipts from the provisioned cells.

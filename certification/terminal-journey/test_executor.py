@@ -725,14 +725,14 @@ OPERATOR_KEY = "hk_operator_0123456789abcdef"
 # The shape honua-server McpToolHelpers.ErrorResult returns: the typed problem mirrored in
 # structuredContent, plus members a receipt must never carry (remediation text, ids, raw content).
 TOOL_ERROR = {"isError": True, "content": [{"type": "text", "text": "{...}"}], "structuredContent": {
-    "status": "error", "code": "unavailable", "missingDependency": "redis", "capability": "operations.proposals",
-    "retryable": False, "remediation": "compose Redis", "proposalId": "proposal-private",
-    "message": f"The operation store requires Redis (caller {OPERATOR_KEY}; apiKey=hk_live_leaked) ",
+    "status": "error", "code": "unavailable", "missingDependency": "object-storage", "capability": "operations.proposals",
+    "retryable": False, "remediation": "configure object storage", "proposalId": "proposal-private",
+    "message": f"The operation store requires object storage (caller {OPERATOR_KEY}; apiKey=hk_live_leaked) ",
     "error": {"kind": "PreconditionFailed", "message": "ignored when the top-level message exists"}}}
 
 
 def test_mcp_tool_error_names_the_typed_problem_in_the_check_detail_and_masks_it():
-    """Run 38052304982 recorded only "candidate returned an MCP tool error" on the Redis-off cell."""
+    """A bare "candidate returned an MCP tool error" hides the typed problem."""
     engine = upload_engine(operator=OPERATOR_KEY)
     engine.resources.update(importTable="imported_journey_source", importSchema="public")
     engine.transport.tool.return_value = copy.deepcopy(TOOL_ERROR)
@@ -740,11 +740,11 @@ def test_mcp_tool_error_names_the_typed_problem_in_the_check_detail_and_masks_it
         engine.execute(3, {"kind": "tool_call", "tool": "honua_publish_service", "arguments": publish_arguments(engine)})
     reason = raised.value.reason
     assert reason.startswith("candidate returned an MCP tool error (")
-    for part in ("code=unavailable", "missingDependency=redis", "capability=operations.proposals",
-                 "kind=PreconditionFailed", "retryable=false", "message=\"The operation store requires Redis"):
+    for part in ("code=unavailable", "missingDependency=object-storage", "capability=operations.proposals",
+                 "kind=PreconditionFailed", "retryable=false", "message=\"The operation store requires object storage"):
         assert part in reason
     assert OPERATOR_KEY not in reason and "hk_live_leaked" not in reason and "[redacted]" in reason
-    assert "proposal-private" not in reason and "compose Redis" not in reason and " " not in reason
+    assert "proposal-private" not in reason and "configure object storage" not in reason and " " not in reason
     # The stage driver turns the error into the failing execution check verbatim.
     engine.transport.tool.return_value = {"isError": True, "content": [{"type": "text", "text": "no envelope"}]}
     with pytest.raises(ExecutionError, match=r"MCP tool error \(message=\"no envelope\"\)"):
@@ -786,7 +786,7 @@ def test_a_json_rpc_tool_refusal_names_its_typed_problem(monkeypatch, tmp_path):
             if method == "tools/list":
                 return {"result": {"_meta": view["metadata"], "tools": view["tools"]}}
             return {"error": {"code": -32603, "message": f"refused for {OPERATOR_KEY}",
-                              "data": {"code": "unavailable", "missingDependency": "redis", "token": "secret"}}}
+                              "data": {"code": "unavailable", "missingDependency": "object-storage", "token": "secret"}}}
 
     monkeypatch.setattr(probes, "McpProxySession", Session)
     proxy = tmp_path / "honua-mcp-proxy"
@@ -794,7 +794,7 @@ def test_a_json_rpc_tool_refusal_names_its_typed_problem(monkeypatch, tmp_path):
     transport = Transport("http://127.0.0.1:8123", proxy, None, tmp_path, {"proposer": OPERATOR_KEY})
     with pytest.raises(ExecutionError) as raised:
         transport.tool("honua_publish_service", {}, view)
-    assert raised.value.reason == ('candidate tool call refused (code=unavailable; missingDependency=redis; '
+    assert raised.value.reason == ('candidate tool call refused (code=unavailable; missingDependency=object-storage; '
                                    'message="refused for [redacted]")')
 
 
@@ -962,7 +962,7 @@ def test_approval_poll_accepts_recorded_pending_executing_succeeded_sequence():
     assert engine.evidence["checks"]["8"]["separation"]["status"] == "pass"
 
 
-# e2e-cloud-aws run 40947860102 (aws-eks/redis-on): the run-signed bearer proposer resolves to
+# e2e-cloud-aws run 40947860102 (aws-eks): the run-signed bearer proposer resolves to
 # honua-server's percent-encoded canonical actor; the API-key approver to `apikey:api-key:<guid>`.
 SIGNED_PROPOSER = "bearer:subject:https%3A%2F%2Fterminal-journey.invalid:journey-author"
 KEY_APPROVER = "apikey:api-key:fe015b41-ea79-4ec1-aedc-5caccf968fe8"
@@ -1027,7 +1027,7 @@ def _approve_with(requested_by, resolved_by=KEY_APPROVER):
 
 
 def test_eks_tenant_proposer_is_the_studio_caller_id_with_its_tenant_suffix():
-    # e2e-cloud-aws run 40981429785 (aws-eks/redis-on): #1075 admitted %XX but not `@tenant:`.
+    # e2e-cloud-aws run 40981429785 (aws-eks): #1075 admitted %XX but not `@tenant:`.
     assert _eks_tenant_proposer() == "subject:https%3A%2F%2Fterminal-journey.invalid:journey-author@tenant:public"
 
 
@@ -1723,199 +1723,6 @@ def test_sdk_refusal_names_only_the_bridge_exception_type(tmp_path, error_type, 
             sdk.invoke({"dll": str(dll)}, "CreateConnectionAsync", [{}], base_url="http://127.0.0.1:1",
                        credential="private")
     assert raised.value.reason == detail
-
-
-# Redis-off cells record governed stages by the typed refusal (owner ruling, decision 3)
-# The refusal honua-server nightly-798d517 returned for honua_publish_service on a Production host
-# without Redis (local reproduction of the run 38052304982 redis-off cell; masked by tool_error).
-PUBLISH_REFUSAL = {"code": "unavailable", "missingDependency": "redis", "kind": "ExecutionFailed",
-                   "retryable": "false", "message": "The operation proposal and approval control plane "
-                   "requires a Redis-backed durable store."}
-GP_REFUSAL = {"code": "unavailable", "missingDependency": "redis", "capability": "jobs.runner",
-              "kind": "PreconditionFailed", "message": "Durable geoprocessing jobs and workflows require a "
-              "Redis-backed job store."}
-
-
-def capability_manifest(available=False, reason="dependency-unavailable"):
-    return {"server": {"deploymentEnvironment": "Production"}, "capabilities": [
-        {"id": capability, "available": available, "reasonCode": reason if not available else None}
-        for capability in ("operations.proposals", "jobs.runner")]}
-
-
-def cell_engine(cell="aws-serverless/redis-off", manifest=None):
-    engine = upload_engine(operator=OPERATOR_KEY)
-    engine.target.update(id=cell, kind=cell.split("/")[0])
-    engine.transport.get_json.return_value = manifest or capability_manifest()
-    engine.evidence["checks"]["3"] = {
-        name: {"id": f"3.{name}", "kind": "artifact", "invocation": name, "status": "pass", "detail": "ok"}
-        for name in ("datasource", "import-complete")}
-    return engine
-
-
-def stage_row(result):
-    row = {"number": result.number, "stage": result.stage, "command": result.command, "status": result.status,
-           "blockedBy": result.blocked_by, "checks": [c.as_receipt() for c in result.checks],
-           **{key: None for key in ("operationId", "operationInstanceId", "correlationId", "auditId",
-                                    "proposalId", "jobId", "resourceUri", "jobStatus", "jobCreatedAt")},
-           "evidence": {"uri": "https://example.invalid/run", "source": "live-aws-serverless",
-                        "freshness": "verified-current", "completeness": "complete",
-                        "observedAt": "2026-10-10T00:00:00Z"}}
-    if result.topology_refusal:
-        row["topologyRefusal"] = result.topology_refusal
-    return row
-
-
-def validate_stage(row):
-    schema = json.loads((Path(__file__).parent / "receipt.schema.json").read_text())
-    jsonschema.validate(row, {"$defs": schema["$defs"], "$ref": "#/$defs/stage"})
-
-
-@pytest.mark.parametrize("number, tool, problem, capability", [
-    (3, "honua_publish_service", PUBLISH_REFUSAL, "operations.proposals"),
-    (5, "honua_validate_plan", GP_REFUSAL, "jobs.runner")])
-def test_redis_off_cell_records_the_typed_refusal_as_the_stage_outcome(number, tool, problem, capability):
-    engine = cell_engine()
-    error = ExecutionError(tool, executor.describe_tool_error(problem), problem=problem)
-    assert engine.record_topology_refusal(number, error)
-    result = engine.result(number)
-    assert result.status == "pass" and result.blocked_by == []
-    assert result.operation_instance_id is None and result.job_id is None
-    refusal = result.topology_refusal
-    assert (refusal["topology"], refusal["missingDependency"], refusal["manifestCapability"],
-            refusal["manifestReasonCode"], refusal["rulingStatus"], refusal["tool"]) == (
-        "redis-off", "redis", capability, "dependency-unavailable", "ruled", tool)
-    assert refusal["deploymentEnvironment"] == "Production"
-    execution = next(c for c in result.checks if c.id == f"{number}.execution")
-    assert "topology: redis-off; " in execution.detail and "missingDependency=redis" in execution.detail
-    assert execution.status == "pass"
-    assert not any(c.id.endswith("canonical-evidence") for c in result.checks)
-    validate_stage(stage_row(result))
-    # Without the refusal record the same stage row may not pass without its canonical identities.
-    row = stage_row(result)
-    del row["topologyRefusal"]
-    with pytest.raises(jsonschema.ValidationError):
-        validate_stage(row)
-
-
-def test_stage_3_passes_on_the_ruled_refusal_with_the_publish_evidence_it_carries():
-    # Owner ruling 2026-10-10 (decision 3 extended to stage 3): the refusal of service.publish on a
-    # Redis-off cell is the stage's pass, recorded with the same evidence as stages 5-8.
-    assert executor.TOPOLOGY_REFUSAL_STAGES[3]["capability"] == "operations.proposals"
-    engine = cell_engine()
-    error = ExecutionError("honua_publish_service", executor.describe_tool_error(PUBLISH_REFUSAL),
-                           problem=PUBLISH_REFUSAL)
-    assert engine.record_topology_refusal(3, error)
-    result = engine.result(3)
-    assert result.status == "pass"
-    assert {c.id: c.status for c in result.checks} == {
-        "3.datasource": "pass", "3.import-complete": "pass", "3.execution": "pass"}
-    refusal = result.topology_refusal
-    assert {key: refusal[key] for key in ("code", "missingDependency", "kind", "manifestCapability",
-                                          "manifestReasonCode", "rulingStatus", "ruling")} == {
-        "code": "unavailable", "missingDependency": "redis", "kind": "ExecutionFailed",
-        "manifestCapability": "operations.proposals", "manifestReasonCode": "dependency-unavailable",
-        "rulingStatus": "ruled", "ruling": executor.REDIS_OFF_RULING}
-    assert refusal["message"].startswith("The operation proposal and approval control plane requires")
-    detail = next(c for c in result.checks if c.id == "3.execution").detail
-    assert detail.startswith("topology: redis-off; honua_publish_service refused with the typed durable-store refusal")
-    assert "reasonCode=dependency-unavailable" in detail and "retryable=false" in detail
-    # A stage 3 refusal recorded under the former pending status is no longer a valid receipt row.
-    row = stage_row(result)
-    with pytest.raises(jsonschema.ValidationError):
-        validate_stage({**row, "topologyRefusal": {**row["topologyRefusal"],
-                                                   "rulingStatus": "extension-pending-owner-ruling"}})
-
-
-@pytest.mark.parametrize("field, value", [("retryable", "true"), ("retryable", None), ("kind", "PreconditionFailed"),
-                                          ("kind", None)])
-def test_stage_3_passes_only_on_the_refusal_the_ruling_names(field, value):
-    # The ruling names kind=ExecutionFailed and retryable=false; any other publish refusal keeps its failure.
-    problem = {key: item for key, item in {**PUBLISH_REFUSAL, field: value}.items() if item is not None}
-    engine = cell_engine()
-    assert not engine.record_topology_refusal(3, ExecutionError("honua_publish_service", "x", problem=problem))
-    assert "topologyRefusals" not in engine.evidence
-
-
-def test_stage_3_refusal_still_requires_the_datasource_and_import_that_ran_before_it():
-    engine = cell_engine()
-    engine.evidence["checks"]["3"].pop("import-complete")
-    assert engine.record_topology_refusal(3, ExecutionError("honua_publish_service", "x", problem=PUBLISH_REFUSAL))
-    assert engine.result(3).status == "blocked"
-
-
-@pytest.mark.parametrize("case", ["redis-on-cell", "local-target", "other-dependency", "not-unavailable",
-                                  "wrong-capability", "manifest-available", "ungoverned-stage", "blocked"])
-def test_anything_but_the_topology_refusal_on_a_redis_off_cell_keeps_its_failure(case):
-    engine = cell_engine(cell="aws-ecs/redis-on" if case == "redis-on-cell" else "aws-serverless/redis-off",
-                         manifest=capability_manifest(available=True) if case == "manifest-available" else None)
-    if case == "local-target":
-        engine.target.update(id="local-docker", kind="local-docker")
-    problem = dict(PUBLISH_REFUSAL)
-    if case == "other-dependency":
-        problem["missingDependency"] = "postgres"
-    if case == "not-unavailable":
-        problem["code"] = "internal"
-    if case == "wrong-capability":
-        problem["capability"] = "jobs.runner"
-    number = 4 if case == "ungoverned-stage" else 3
-    error = ExecutionError("honua_publish_service", "refused", problem=problem, blocked=case == "blocked")
-    assert not engine.record_topology_refusal(number, error)
-    assert "topologyRefusals" not in engine.evidence
-    if case == "manifest-available":
-        assert "does not report operations.proposals dependency-unavailable" in error.reason
-
-
-def test_a_local_target_may_declare_its_redis_topology():
-    engine = cell_engine()
-    engine.target.update(id="local-docker-no-redis", kind="local-docker", redisTopology="redis-off")
-    assert engine.declared_redis_topology() == "redis-off"
-    assert engine.record_topology_refusal(3, ExecutionError("honua_publish_service", "x", problem=PUBLISH_REFUSAL))
-
-
-def test_only_the_governed_stages_may_carry_their_topology_refusal():
-    engine = cell_engine()
-    engine.record_topology_refusal(3, ExecutionError("honua_publish_service", "x", problem=PUBLISH_REFUSAL))
-    row = stage_row(engine.result(3))
-    validate_stage(row)
-    # Stage 4 (style/render) is a Redis-off topology; stage 5 refuses on jobs.runner; 6-8 refuse on
-    # operations.proposals like stage 3.
-    for number in (4, 5):
-        with pytest.raises(jsonschema.ValidationError):
-            validate_stage({**row, "number": number})
-    for number in (6, 7, 8):
-        validate_stage({**row, "number": number})
-
-
-def test_a_ruled_stage_6_refusal_is_recorded_like_stage_5():
-    engine = cell_engine()
-    error = ExecutionError("honua_studio_create_draft", "x", problem={**PUBLISH_REFUSAL, "kind": "PreconditionFailed"})
-    assert engine.record_topology_refusal(6, error)
-    result = engine.result(6)
-    assert result.status == "pass" and result.topology_refusal["rulingStatus"] == "ruled"
-    validate_stage(stage_row(result))
-
-
-def test_a_receipt_may_carry_a_topology_refusal_only_for_a_redis_off_target():
-    engine = cell_engine()
-    engine.record_topology_refusal(3, ExecutionError("honua_publish_service", "x", problem=PUBLISH_REFUSAL))
-    row = stage_row(engine.result(3))
-    schema = json.loads((Path(__file__).parent / "receipt.schema.json").read_text())
-    rule = next(rule for rule in schema["allOf"] if "redis-off" in rule.get("description", ""))
-
-    def check(target):
-        jsonschema.validate({"stages": [row], "target": target}, {"$defs": schema["$defs"], **rule})
-
-    check({"id": "aws-serverless/redis-off", "kind": "aws-serverless", "redisTopology": "redis-off"})
-    check({"id": "local-docker", "kind": "local-docker", "redisTopology": "redis-off"})
-    for target in ({"id": "aws-ecs/redis-on", "kind": "aws-ecs", "redisTopology": "redis-off"},
-                   {"id": "aws-ecs/redis-off", "kind": "aws-ecs"},
-                   {"id": "aws-ecs/redis-on", "kind": "aws-ecs", "redisTopology": "redis-on"}):
-        with pytest.raises(jsonschema.ValidationError):
-            check(target)
-    # The receipt's target names the topology the executor used.
-    assert executor.declared_redis_topology({"id": "aws-ecs/redis-off", "kind": "aws-ecs"}) == "redis-off"
-    assert executor.declared_redis_topology({"id": "local-docker", "kind": "local-docker"}) is None
-    assert executor.declared_redis_topology({"id": "x/redis-off", "kind": "local-docker"}) is None
 
 
 def test_the_run_credentials_are_scrubbed_from_every_retained_error_field():

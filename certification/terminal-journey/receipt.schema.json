@@ -57,8 +57,7 @@
         "configPath": {"type": ["string", "null"]},
         "configSha256": {"anyOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
         "baseUrl": {"type": ["string", "null"]},
-        "composeProject": {"type": ["string", "null"]},
-        "redisTopology": {"description": "The Redis topology the target declares (a cloud cell's id, or a local target's redisTopology). Present only when declared.", "enum": ["redis-on", "redis-off"]}
+        "composeProject": {"type": ["string", "null"]}
       }
     },
 
@@ -264,19 +263,6 @@
       ]
     },
     {
-      "description": "A stage may be recorded by a Redis-off topology refusal only on a receipt whose target declares redis-off; a cloud cell's id must name its redis-off cell.",
-      "if": {"properties": {"stages": {"contains": {"required": ["topologyRefusal"]}}}, "required": ["stages"]},
-      "then": {
-        "required": ["target"],
-        "properties": {"target": {
-          "required": ["redisTopology"],
-          "properties": {"redisTopology": {"const": "redis-off"}},
-          "if": {"properties": {"kind": {"enum": ["aws-ecs", "aws-serverless", "aws-eks"]}}, "required": ["kind"]},
-          "then": {"properties": {"id": {"pattern": "^(aws-ecs|aws-serverless|aws-eks)/redis-off$"}}}
-        }}
-      }
-    },
-    {
       "description": "Build mode never contacts a target and therefore can never report pass.",
       "if": {"properties": {"mode": {"const": "build"}}, "required": ["mode"]},
       "then": {
@@ -334,27 +320,6 @@
       ]
     },
 
-    "topologyRefusal": {
-      "description": "A Redis-off stage recorded by the candidate's typed unavailable refusal instead of an execution (owner ruling redis-governed-control-plane-2026-10-08: Redis is a requirement of the governed control plane). Present only on stages 3 and 5-8 (decision 3 names stages 5-8; the owner extended it to stage 3 on 2026-10-10). The cell must declare redis-off and the capability manifest must report the capability dependency-unavailable; the stage then carries no canonical operation or job identity because nothing ran.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["topology", "ruling", "rulingStatus", "tool", "code", "missingDependency", "manifestCapability", "manifestReasonCode", "deploymentEnvironment"],
-      "properties": {
-        "topology": {"const": "redis-off"},
-        "ruling": {"const": "redis-governed-control-plane-2026-10-08"},
-        "rulingStatus": {"const": "ruled"},
-        "tool": {"type": "string", "minLength": 1},
-        "code": {"const": "unavailable"},
-        "missingDependency": {"const": "redis"},
-        "manifestCapability": {"enum": ["operations.proposals", "jobs.runner"]},
-        "manifestReasonCode": {"const": "dependency-unavailable"},
-        "deploymentEnvironment": {"type": ["string", "null"]},
-        "kind": {"type": "string"},
-        "capability": {"type": "string"},
-        "message": {"type": "string", "maxLength": 256}
-      }
-    },
-
     "stage": {
       "type": "object",
       "additionalProperties": false,
@@ -399,22 +364,9 @@
         "approvalId": {"type": ["string", "null"], "description": "Optional legacy field. The candidate reports approval as proposalId + resolvedBy + the approved replay's auditId, not a separate approval id."},
         "actuatorId": {"type": ["string", "null"], "description": "Optional legacy field. No Honua candidate emits an actuator id."},
         "verificationId": {"type": ["string", "null"], "description": "Optional legacy field. No Honua candidate emits a verification id."},
-        "topologyRefusal": {"$ref": "#/$defs/topologyRefusal"},
         "evidence": {"$ref": "#/$defs/evidence"}
       },
       "allOf": [
-        {
-          "description": "Only stages 3 (operations.proposals), 5 (jobs.runner) and 6-8 (operations.proposals) may be recorded by a Redis-off topology refusal (decision 3, extended to stage 3 by the owner ruling of 2026-10-10).",
-          "if": {"required": ["topologyRefusal"]},
-          "then": {
-            "oneOf": [
-              {"properties": {"number": {"enum": [3, 6, 7, 8]}, "topologyRefusal": {"properties": {
-                "manifestCapability": {"const": "operations.proposals"}}}}},
-              {"properties": {"number": {"const": 5}, "topologyRefusal": {"properties": {
-                "manifestCapability": {"const": "jobs.runner"}}}}}
-            ]
-          }
-        },
         {
           "description": "A blocked stage must name at least one missing upstream dependency.",
           "if": {"properties": {"status": {"const": "blocked"}}, "required": ["status"]},
@@ -462,8 +414,7 @@
               "number": {"enum": [3, 4, 6, 7, 8]},
               "status": {"const": "pass"}
             },
-            "required": ["number", "status"],
-            "not": {"required": ["topologyRefusal"]}
+            "required": ["number", "status"]
           },
           "then": {
             "required": ["operationInstanceId", "correlationId", "auditId"],
@@ -479,8 +430,7 @@
           "description": "A passing bounded-GP stage is keyed on the job runtime's identities, not operation ids: honua_execute_plan returns jobId, resourceUri, status and createdAt.",
           "if": {
             "properties": {"number": {"const": 5}, "status": {"const": "pass"}},
-            "required": ["number", "status"],
-            "not": {"required": ["topologyRefusal"]}
+            "required": ["number", "status"]
           },
           "then": {
             "required": ["jobId", "resourceUri", "jobStatus", "jobCreatedAt"],
@@ -496,8 +446,7 @@
           "description": "Passing proposal and approval stages must carry the server-emitted durable proposal identity. Approval is keyed on it (plus resolvedBy and the approved replay's auditId), not on a separate approval id.",
           "if": {
             "properties": {"number": {"enum": [7, 8]}, "status": {"const": "pass"}},
-            "required": ["number", "status"],
-            "not": {"required": ["topologyRefusal"]}
+            "required": ["number", "status"]
           },
           "then": {
             "required": ["proposalId"],

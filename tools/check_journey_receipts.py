@@ -34,8 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GA_CELLS = ("aws-ecs/postgresql",)
 # aws-mixed is out for 2026.1 rc.3 (no examples/aws-mixed root); restore it when honua-iac#209 lands.
 # Retained Lambda and EKS artifacts are informational when replayed alongside a fresh ECS run.
-PREVIEW_CELLS = ("aws-serverless/postgresql", "aws-serverless/redis-off", "aws-serverless/redis-on",
-                 "aws-eks/redis-off", "aws-eks/redis-on")
+PREVIEW_CELLS = ("aws-serverless/postgresql", "aws-eks/postgresql")
 DRIVERS = ("deterministic", "genuine-model")
 MAX_AGE_SECONDS = 86400
 
@@ -99,7 +98,7 @@ def postgres_profile_metadata(receipt, passed):
     job = validated_job_proof(receipt.get("jobProof"))
     stage = next(s for s in receipt["stages"] if s["stage"] == "bounded-gp")
     if (not job or stage.get("jobId") != job["jobId"] or stage.get("status") != "pass"
-            or "topologyRefusal" in stage or receipt.get("profile") != "full-workflow"
+            or receipt.get("profile") != "full-workflow"
             or receipt.get("executionOutcome") != "completed" or receipt.get("functionalGpExecuted") is not True):
         raise ValueError("missing or mismatched completed PostgreSQL job proof")
     return {**metadata, "executionOutcome": "completed", "functionalGpExecuted": True, "jobProof": job}
@@ -127,7 +126,6 @@ def validate_cell(report, directory, cell, manifest, digest, run_id, run_attempt
         raise ValueError("candidate lacks required client pins")
     history = []
     recorded_paths = set()
-    recorded_profiles = set()
     passed = False
     for record in attempts:
         if passed:
@@ -162,7 +160,7 @@ def validate_cell(report, directory, cell, manifest, digest, run_id, run_attempt
         passed = receipt["status"] == "pass"
         # ga-cells-single-tenant-2026-10-27: on a ruled GA cell the single declared not-applicable
         # check (8.tenant-isolation, #377) is admitted; the raw receipt verdict is kept as sourceStatus.
-        single_tenant = not passed and not cell.endswith("/redis-off") and _ga_single_tenant().admits(receipt, cell)
+        single_tenant = not passed and _ga_single_tenant().admits(receipt, cell)
         passed = passed or single_tenant
         attribution = record.get("failureAttribution")
         if not passed and attribution not in ("model", "infrastructure"):
@@ -182,22 +180,7 @@ def validate_cell(report, directory, cell, manifest, digest, run_id, run_attempt
                     raise ValueError("stage observation postdates receipt")
         profile_metadata = _ga_single_tenant().declaration(cell) if single_tenant else {}
         if cell in MANAGED_POSTGRES_CELLS:
-            profile_metadata = postgres_profile_metadata(receipt, passed)
-        if cell.endswith("/redis-off"):
-            if str(ROOT / "e2e") not in sys.path:
-                sys.path.insert(0, str(ROOT / "e2e"))
-            import deterministic_refusal_profile
-            if record.get("servingRefusal"):
-                recorded_profiles.add((path.parent / f"serving-refusal-{record['number']}.json").resolve())
-            if deterministic_refusal_profile.failed_record(record, receipt, path):
-                profile_metadata = {"profile": "redis-off-serving-refusal"}
-                passed = False
-            else:
-                profile_metadata = deterministic_refusal_profile.validate_record(record, receipt, path,
-                    cell=cell, pinned=manifest, digest=digest, at=at)
-                passed = True
-        if not passed and attribution not in ("model", "infrastructure"):
-            raise ValueError("failed profile attempt is unattributed")
+            profile_metadata = {**profile_metadata, **postgres_profile_metadata(receipt, passed)}
         history.append({"number": record["number"], "status": "pass" if passed else "fail",
                         "sourceStatus": receipt["status"], **profile_metadata,
                         "completedAt": profile_metadata.get("completedAt", receipt["generatedAt"]),
@@ -205,8 +188,6 @@ def validate_cell(report, directory, cell, manifest, digest, run_id, run_attempt
                         "receipt": record["receipt"]})
     if any(path.resolve() not in recorded_paths for path in directory.rglob("receipt-*.json")):
         raise ValueError("receipt file omitted from recorded attempt history")
-    if any(path.resolve() not in recorded_profiles for path in directory.rglob("serving-refusal-*.json")):
-        raise ValueError("produced serving/refusal sidecar omitted from attempt history")
     if not passed or report.get("status") != "pass":
         raise ValueError("cell missing a passing receipt within 2 attempts, or cell skipped/failed")
     return history

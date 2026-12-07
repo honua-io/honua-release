@@ -464,8 +464,7 @@ def verify_terminal123(record_bytes: bytes, receipt_bytes: bytes, manifest_bytes
     require(record.get('receiptSha256') == sha256_hex(receipt_bytes)
             and receipt.get('target', {}).get('baseUrl') == context.endpoint, 'terminal-original-cell-endpoint')
     # The complete supported workflow runs with its durable infrastructure.
-    # The separately maintained redis-off refusal profile does not replace it.
-    cell = 'aws-ecs/redis-on'
+    cell = 'aws-ecs/postgresql'
     require(cloud_journey.validate_attempt(record, receipt, cell, run_id=context.run_id,
         run_attempt=context.run_attempt, at=context.observed_at,
         pinned_manifest=yaml.safe_load(manifest_bytes), pinned_manifest_digest=context.manifest_sha256),

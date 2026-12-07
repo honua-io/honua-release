@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-SUBSTRATES = ("postgresql", "redis", "object-storage", "job-queue",
+SUBSTRATES = ("postgresql", "object-storage", "job-queue",
               "transactional-outbox", "workflow-cursors")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 RECEIPT_MAX_AGE = timedelta(hours=24)
