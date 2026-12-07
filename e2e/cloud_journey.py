@@ -28,7 +28,7 @@ HERE = ROOT / "certification/terminal-journey"
 EVIDENCE = ROOT / "e2e/cloud-evidence"
 # Owner amendment 2026-10-16 supersedes decisions 12/18: EKS is informational Preview.
 # Founder re-tier 2026-10-25: AWS ECS is the only GA cloud target; Lambda (aws-serverless) is Preview.
-GA_CELLS = ("aws-ecs/redis-off",)
+GA_CELLS = ("aws-ecs/postgresql",)
 # aws-mixed is out for 2026.1 rc.3 (no examples/aws-mixed root); restore it when honua-iac#209 lands.
 PREVIEW_TARGETS: tuple[str, ...] = ("aws-serverless", "aws-eks")
 
@@ -72,9 +72,7 @@ def now():
 
 def cell_dir(cell):
     target, _, topology = cell.partition("/")
-    archived = target in (*PREVIEW_TARGETS, "aws-ecs", "aws-serverless", "aws-eks", "stub") and topology in (
-        "redis-on", "redis-off")
-    if not (archived or (target in ("aws-ecs", "aws-serverless") and topology == "postgresql")):
+    if target not in (*PREVIEW_TARGETS, "aws-ecs", "stub") or topology != "postgresql":
         raise ValueError("invalid cloud cell")
     run = EVIDENCE / os.environ.get("GITHUB_RUN_ID", "local") / os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     return run / target / topology
@@ -295,9 +293,8 @@ def observe_ecs_image(target, pinned, *, run=subprocess.run, sleep=None):
     manifest's index digest or its child for the cell architecture (platformDigests, amd64 for
     x86_64); the value returned is the manifest candidate (`candidate_image`), as on Lambda.
 
-    The Redis-on cell runs two MultiNode tasks (#535). A task that is still starting is waited
-    for, and once the wait is over only RUNNING tasks count; on run 38119871941 the Redis-on
-    cell reported no running image while the single-task Redis-off cell matched.
+    A task that is still starting is waited for, and once the wait is over only RUNNING tasks
+    count.
     """
     import time
     sleep = sleep or time.sleep
@@ -617,7 +614,7 @@ def attempt_route(base, number):
 
     Attempt 1's approved publication governs its route for the life of the cell, and the server has
     no admin call that releases it, so the reset cannot remove it. Attempt 2 of e2e-cloud-aws run
-    40947860102 (aws-eks/redis-on) re-proposed /journey-map for its new map item and stage 7 failed:
+    40947860102 (aws-eks) re-proposed /journey-map for its new map item and stage 7 failed:
     "Route '/journey-map' is already claimed by another Studio publication." A retry now publishes
     to <route>-attemptN and reads its published path at the same suffix."""
     return cloud_targets().attempt_route(base, number)
@@ -821,46 +818,15 @@ def attempt(cell, number, endpoint, admin_key, running_image=None, *, image_deta
             "receiptSha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             "failureAttribution": attribution or ("infrastructure" if receipt["status"] != "pass" else None),
             "observedServer": identity}
-    if cell in ("aws-ecs/redis-off", "aws-serverless/redis-off") and endpoint is not None:
-        import deterministic_refusal_profile as profile
-        try:
-            with (admin_credential(admin_key), driver.probes.allow_http_cell(http_cell_host(endpoint)),
-                  driver.pins.candidate_sandbox(), tenant_application_key(tenant_signing_key)):
-                proof = profile.produce(record, path, target_path, adapter=adapter,
-                    pinned=pinned, digest=candidate_digest(), cell=cell)
-        except Exception as exc:
-            proof = {"status": "fail", "why": "profile prerequisite failed: " + type(exc).__name__}
-        sidecar = directory / f"serving-refusal-{number}.json"
-        sidecar.write_text(json.dumps(proof, indent=2) + "\n")
-        record["servingRefusal"] = {"file": sidecar.name, "sha256": hashlib.sha256(sidecar.read_bytes()).hexdigest()}
-        if proof.get("status") != "pass" and record["failureAttribution"] is None:
-            record["failureAttribution"] = "infrastructure"
     return record
 
 
-def profile_blocked(record, raw_path):
-    """A Redis-off attempt whose serving/refusal profile is a documented block (no admissible
-    prerequisite), as opposed to a profile that ran and failed."""
-    import deterministic_refusal_profile as profile
-    return profile.blocked_record(record, Path(raw_path))
-
-
-def qualify_attempt(record, receipt, cell, *, raw_path, run_id, run_attempt,
-                    at=None, pinned_manifest=None, pinned_manifest_digest=None, require_observation=True):
-    """Preserve raw full-workflow verdict; admit only the explicit bounded off profile."""
+def qualify_attempt(record, receipt, cell, *, run_id, run_attempt,
+                    at=None, pinned_manifest=None, pinned_manifest_digest=None):
+    """Preserve the raw full-workflow verdict; admit only the declared GA single-tenant check."""
     passed = validate_attempt(record, receipt, cell, run_id=run_id, run_attempt=run_attempt,
         at=at, pinned_manifest=pinned_manifest, pinned_manifest_digest=pinned_manifest_digest)
-    if cell not in ("aws-ecs/redis-off", "aws-serverless/redis-off"):
-        # ga-cells-single-tenant-2026-10-27: the one declared not-applicable check on a GA cell.
-        return passed or ga_single_tenant.admits(receipt, cell)
-    import deterministic_refusal_profile as profile
-    if profile.failed_record(record, receipt, Path(raw_path)):
-        return False
-    profile.validate_record(record, receipt, Path(raw_path), cell=cell,
-        pinned=manifest() if pinned_manifest is None else pinned_manifest,
-        digest=candidate_digest() if pinned_manifest_digest is None else pinned_manifest_digest,
-        at=at, require_observation=require_observation)
-    return True
+    return passed or ga_single_tenant.admits(receipt, cell)
 
 
 def validate_attempt(record, receipt, cell, *, run_id, run_attempt, at=None,
@@ -1104,13 +1070,8 @@ def aggregate(reports, reports_root, *, require_real, full_scope, run_id, run_at
                 if passed:
                     raise ValueError("attempt recorded after a passing journey")
                 receipt = json.loads(data)
-                passed = qualify_attempt(record, receipt, cell, raw_path=path, run_id=run_id, run_attempt=run_attempt)
+                passed = qualify_attempt(record, receipt, cell, run_id=run_id, run_attempt=run_attempt)
                 attempt_blockers.append(documented_blockers(receipt))
-            recorded_profiles = {(Path(report["artifactDirectory"]) / record["receipt"]).parent
-                / f"serving-refusal-{record['number']}.json" for record in attempts if record.get("servingRefusal")}
-            if any(path.resolve() not in {p.resolve() for p in recorded_profiles}
-                   for path in Path(report["artifactDirectory"]).rglob("serving-refusal-*.json")):
-                raise ValueError("produced serving/refusal sidecar omitted from attempt history")
             cost = report.get("cost", {})
             # Outside require_real a cell that is BLOCKED only by tracked, documented limitations
             # (journey receipts, scenarios, a missing run cost meter) is reported blocked, never

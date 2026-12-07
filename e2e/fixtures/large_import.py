@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic GeoJSON fixtures for cloud scenario S10 large-import (honua-release#548).
 
-The Redis-on fixture is larger than a release cell's background-import threshold, so it is
-generated, never committed (GitHub refuses large blobs, and a regenerated file must match the pin
-byte for byte). The Redis-off fixture is small and committed next to this module. Both are pinned
-here by feature count, byte size and SHA-256; the harness refuses a file whose digest differs.
+The fixture is larger than a release cell's background-import threshold, so it is generated,
+never committed (GitHub refuses large blobs, and a regenerated file must match the pin byte for
+byte). It is pinned here by feature count, byte size and SHA-256; the harness refuses a file whose
+digest differs.
 
 Every byte is a function of the feature index alone: integer arithmetic for the coordinates, fixed
 separators and no floating-point formatting, so two runs on any platform write identical bytes.
@@ -20,9 +20,6 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-
-
 @dataclass(frozen=True)
 class FixturePin:
     name: str
@@ -31,15 +28,10 @@ class FixturePin:
     sha256: str
 
 
-# The positive (Redis-on) fixture: ~82 MiB, inside the release cells' background window
+# ~82 MiB, inside the release cells' background window
 # (BackgroundJobThresholdBytes 64 MiB < bytes <= max(threshold, MaxMemoryBytes) = 100 MiB).
 LARGE = FixturePin(name="s10-large-import.geojson", features=330_000, bytes=85_688_964,
                    sha256="b17954756c76353b1b19452773032d1bd3bdaaac30ab1ace13ff63c9d4c79ca9")
-# The negative (Redis-off) fixture: committed, far below any staging cap, so the request reaches
-# the background-queue decision instead of being refused for size first.
-SMALL = FixturePin(name="s10-redis-off.geojson", features=8, bytes=2_109,
-                   sha256="418a8c0e396d3df484f2ea8b62281852594551c93589ca33158e533feb75d3a3")
-SMALL_PATH = HERE / SMALL.name
 
 _HEADER = b'{"type":"FeatureCollection","name":"s10_large_import","features":[\n'
 _TRAILER = b"\n]}\n"
@@ -109,13 +101,9 @@ def verify(path: Path, pin: FixturePin) -> dict:
 
 
 def materialize(pin: FixturePin, workdir: Path) -> Path:
-    """The pinned fixture as a local file, verified: the large one generated, the small one copied."""
+    """The pinned fixture as a local file, generated and verified."""
     target = Path(workdir) / pin.name
-    if pin is SMALL:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(SMALL_PATH.read_bytes())
-    else:
-        generate(target, pin.features)
+    generate(target, pin.features)
     verify(target, pin)
     return target
 
@@ -123,9 +111,8 @@ def materialize(pin: FixturePin, workdir: Path) -> Path:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--small", action="store_true", help="the Redis-off fixture instead of the large one")
     args = parser.parse_args(argv)
-    pin = SMALL if args.small else LARGE
+    pin = LARGE
     written = generate(args.out, pin.features)
     print(json.dumps({"name": pin.name, **written}))
     return 0 if (written["bytes"], written["sha256"]) == (pin.bytes, pin.sha256) else 1

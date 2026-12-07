@@ -1,6 +1,5 @@
 """Founder ruling ga-cells-single-tenant-2026-10-27: single-tenant GA journey, one declared N/A check."""
 import copy
-import hashlib
 import json
 import sys
 from pathlib import Path
@@ -10,10 +9,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cloud_journey
 import ga_single_tenant as gst
-import model_canary_admission as admission
-from targets.base import ProvisionError
 
-CELL = "aws-ecs/redis-on"
+CELL = "aws-ecs/postgresql"
 KEY = "ab" * 32
 
 
@@ -24,7 +21,7 @@ def stage(number, *checks, status="pass", blocked_by=None):
 
 
 def single_tenant_receipt(cell=CELL):
-    """The shape strict run 40435209970 recorded on aws-ecs/redis-on with the journey single-tenant:
+    """The shape strict run 40435209970 recorded on the GA ECS cell with the journey single-tenant:
     stages 1-8 pass except 8.tenant-isolation, blocked by the tracked second-tenant gap."""
     stages = [stage(n) for n in range(1, 8)]
     stages.append(stage(8, {"id": "8.execution", "status": "pass"}, {"id": "8.rbac-denial", "status": "pass"},
@@ -43,8 +40,8 @@ def ruling_file(tmp_path, **changes):
     return path
 
 
-def test_committed_ruling_lists_exactly_the_ga_ecs_cells():
-    assert gst.ruled_cells() == {"aws-ecs/redis-off", "aws-ecs/redis-on"}
+def test_committed_ruling_lists_exactly_the_ga_ecs_cell():
+    assert gst.ruled_cells() == {"aws-ecs/postgresql"}
     ruling = json.loads(gst.DECISION_OVERRIDES.read_text())["rulings"][gst.RULING]
     assert "founder" in ruling["owner"].lower() and ruling["authority"].startswith("https://github.com/")
 
@@ -57,24 +54,24 @@ def test_green_single_tenant_receipt_with_only_the_declared_check_is_admitted():
 
 def test_green_qualify_attempt_admits_it_on_the_ga_cell(monkeypatch):
     monkeypatch.setattr(cloud_journey, "validate_attempt", lambda *a, **k: False)
-    assert cloud_journey.qualify_attempt({}, single_tenant_receipt(), CELL, raw_path=Path("r"),
+    assert cloud_journey.qualify_attempt({}, single_tenant_receipt(), CELL,
                                          run_id="1", run_attempt="1")
 
 
-@pytest.mark.parametrize("cell", ["aws-serverless/redis-on", "aws-eks/redis-on"])
+@pytest.mark.parametrize("cell", ["aws-serverless/postgresql", "aws-eks/postgresql"])
 def test_red_preview_cells_are_never_admitted(cell, monkeypatch):
     monkeypatch.setattr(cloud_journey, "validate_attempt", lambda *a, **k: False)
     receipt = single_tenant_receipt(cell)
     for item in receipt["stages"]:
         item["evidence"]["source"] = "live-" + cell.split("/")[0]
     assert not gst.admits(receipt, cell)
-    assert not cloud_journey.qualify_attempt({}, receipt, cell, raw_path=Path("r"), run_id="1", run_attempt="1")
+    assert not cloud_journey.qualify_attempt({}, receipt, cell, run_id="1", run_attempt="1")
 
 
 @pytest.mark.parametrize("ruling", [
     None,                                                        # missing ruling
     {"owner": "release coordinator"},                            # not a founder ruling
-    {"cells": ["aws-ecs/redis-on", "aws-serverless/redis-on"]},  # used outside the GA cloud cells
+    {"cells": ["aws-ecs/postgresql", "aws-serverless/postgresql"]},  # used outside the GA cloud cell
     {"cells": []},
     {"not_applicable_checks": ["8.tenant-isolation", "8.rbac-denial"]},
 ])
@@ -106,7 +103,7 @@ def test_red_anything_beyond_the_single_declared_check_is_not_admitted(defect):
     elif defect == "build-mode":
         receipt["mode"] = "build"
     elif defect == "wrong-cell":
-        receipt["target"]["id"] = "aws-ecs/redis-off"
+        receipt["target"]["id"] = "aws-serverless/postgresql"
     elif defect == "passing-raw":
         receipt["status"] = "pass"
     assert not gst.admits(receipt, CELL)
@@ -114,9 +111,8 @@ def test_red_anything_beyond_the_single_declared_check_is_not_admitted(defect):
 
 def test_journey_runs_single_tenant_on_ruled_cells_but_the_issuer_key_is_kept_elsewhere():
     assert gst.journey_tenant_key(CELL, KEY) is None
-    assert gst.journey_tenant_key("aws-ecs/redis-off", KEY) is None
-    assert gst.journey_tenant_key("aws-serverless/redis-on", KEY) == KEY
-    assert gst.journey_tenant_key("aws-eks/redis-on", KEY) == KEY
+    assert gst.journey_tenant_key("aws-serverless/postgresql", KEY) == KEY
+    assert gst.journey_tenant_key("aws-eks/postgresql", KEY) == KEY
 
 
 def test_attempt_builds_a_single_tenant_target_on_a_ruled_cell(monkeypatch, tmp_path):
@@ -139,7 +135,7 @@ def test_attempt_builds_a_single_tenant_target_on_a_ruled_cell(monkeypatch, tmp_
     monkeypatch.setattr(cloud_journey, "cloud_targets", lambda: Targets())
     monkeypatch.setattr(cloud_journey, "manifest", lambda: {})
     monkeypatch.setattr(cloud_journey, "cell_dir", lambda cell: tmp_path)
-    for cell, expected in ((CELL, False), ("aws-serverless/redis-on", True)):
+    for cell, expected in ((CELL, False), ("aws-serverless/postgresql", True)):
         with pytest.raises(RuntimeError, match="stop after"):
             cloud_journey.attempt(cell, 1, "https://cell.example", "admin", tenant_signing_key=KEY)
         assert built["tenant_fixture"] is expected
@@ -150,27 +146,3 @@ def test_the_receipt_fixture_mirrors_the_recorded_run_shape():
     blocked = [(s["number"], c["id"]) for s in receipt["stages"] for c in s["checks"] if c["status"] != "pass"]
     assert blocked == [(8, "8.tenant-isolation")]
     assert copy.deepcopy(receipt) == receipt
-
-
-@pytest.mark.parametrize("receipt_cell", [CELL, "aws-serverless/redis-on"])
-def test_model_canary_prerequisite_lookup_accepts_only_an_admitted_journey(tmp_path, monkeypatch, receipt_cell):
-    directory = tmp_path / "cloud-evidence" / "1" / "1" / "aws-ecs" / "redis-on"
-    directory.mkdir(parents=True)
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
-    monkeypatch.setattr(admission, "E2E_DIR", tmp_path)
-    endpoint = "https://cell.example"
-    config = {"id": CELL, "replicaBaseUrl": endpoint}
-    target = directory / "target-1.json"
-    target.write_text(json.dumps(config))
-    receipt = single_tenant_receipt(receipt_cell)
-    receipt["target"]["configSha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
-    path = directory / "receipt-1.json"
-    path.write_text(json.dumps(receipt))
-    (directory / admission.JOURNEY_NAME).write_text(json.dumps({"journeyAttempts": [
-        {"receipt": str(path.relative_to(tmp_path))}]}))
-
-    if receipt_cell == CELL:
-        assert admission.prerequisite(directory, CELL, "full-workflow", endpoint) == (path, target, config)
-    else:
-        with pytest.raises(ProvisionError, match="deterministic journey did not pass"):
-            admission.prerequisite(directory, CELL, "full-workflow", endpoint)

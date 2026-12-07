@@ -15,12 +15,9 @@
 #             inventory export both WORKS for an admin and is refused for anyone else;
 #         (f) discovery is not authority: every Studio-critical tool still answers tools/call even
 #             though it is outside the bounded default view.
-#       TOPOLOGY: the canonical full catalog is the Redis-on one. On a Redis-off cell honua-server does
-#       not compose the operation proposal store, so the 20 names in
-#       fullCatalog.requiresDurableControlPlane are not projected. When the cell declares Redis off
-#       (E2E_REDIS=off) AND the server confirms it (harness/lib/common.sh resolve_topology), (d)
-#       accepts those 20 as all-present or all-absent and records which; every other name stays exact
-#       in both directions. A topology the server contradicts is itself a failure.
+#       TOPOLOGY: every cell advertises the canonical full catalog, including the names in
+#       fullCatalog.requiresDurableControlPlane. A server that reports an unavailable durable control
+#       plane (harness/lib/common.sh resolve_topology) is itself a failure.
 #       Contract sources: honua-server#3819 (`5bf9410843`) and that repo's
 #       docs/guides/connect/ai-agents-mcp.md ("Workflow views (bounded discovery)").
 #       The rosters live in expected-tools.json (see honua-release#300).
@@ -113,8 +110,6 @@ PAGE_SIZE="$(jq -r '.fullCatalog.pageSize' "$EXPECTED")"
 # Topology. Resolved once, before any roster comparison, and recorded in the evidence whatever it is.
 resolve_topology
 [ -z "$TOPOLOGY_MISMATCH" ] || note_failure "topology: $TOPOLOGY_MISMATCH"
-REDIS_OFF=false
-if [ "$TOPOLOGY_DECLARED" = off ] && [ "$TOPOLOGY" = redis-off ]; then REDIS_OFF=true; fi
 
 # (a) The unnegotiated tools/list IS the bounded default view, served whole in one page.
 #     honua-release#105 and honua-release#300 were both mis-read as server regressions because the
@@ -220,29 +215,10 @@ while :; do
 done
 FULL_LIVE="$(jq -nc --argjson n "$FULL_NAMES" '$n | sort')"
 FULL_LEN="$(jq_or -1 "$FULL_LIVE" 'length')"
-# EXACT set equality against the canonical (Redis-on) roster, both directions. The ONLY relaxation is
-# a confirmed Redis-off topology, and it covers exactly the durable-control-plane names: they are
-# compared as a block (all advertised, as after honua-server S1, or all absent, as before it) and the
-# observed state is recorded. A partial block is neither topology and fails.
+# EXACT set equality against the canonical roster, both directions.
 DURABLE_STATE="required"
-if [ "$REDIS_OFF" = true ]; then
-  DURABLE_SEEN="$(jq -nc --argjson live "$FULL_LIVE" --argjson d "$DURABLE_ONLY" '[$d[] | select(. as $n | $live | index($n))]')"
-  if [ "$DURABLE_SEEN" = "$DURABLE_ONLY" ]; then
-    DURABLE_STATE="advertised"
-  elif [ "$DURABLE_SEEN" = "[]" ]; then
-    DURABLE_STATE="absent"
-  else
-    DURABLE_STATE="partial"
-    note_failure "redis-off: the durable-control-plane tools are partially advertised (all or none is expected); missing $(jq -nc --argjson s "$DURABLE_SEEN" --argjson d "$DURABLE_ONLY" '$d - $s')"
-  fi
-  WANT_FULL_COMPARED="$(jq -nc --argjson w "$WANT_FULL" --argjson d "$DURABLE_ONLY" '$w - $d')"
-  FULL_COMPARED="$(jq -nc --argjson l "$FULL_LIVE" --argjson d "$DURABLE_ONLY" '$l - $d')"
-else
-  WANT_FULL_COMPARED="$WANT_FULL"
-  FULL_COMPARED="$FULL_LIVE"
-fi
-FULL_MISSING="$(jq -nc --argjson live "$FULL_COMPARED" --argjson want "$WANT_FULL_COMPARED" '$want - $live')"
-FULL_EXTRA="$(jq -nc --argjson live "$FULL_COMPARED" --argjson want "$WANT_FULL_COMPARED" '$live - $want')"
+FULL_MISSING="$(jq -nc --argjson live "$FULL_LIVE" --argjson want "$WANT_FULL" '$want - $live')"
+FULL_EXTRA="$(jq -nc --argjson live "$FULL_LIVE" --argjson want "$WANT_FULL" '$live - $want')"
 [ "$FULL_MISSING" = "[]" ] || note_failure "full catalog missing tools: $FULL_MISSING"
 # An extra name is a catalog the committed snapshot does not describe: regenerate expected-tools.json
 # from the booted pinned candidate rather than let the roster drift unrecorded.
@@ -386,11 +362,7 @@ EVIDENCE="$(jq -nc \
 
 if [ "${#FAILURES[@]}" -eq 0 ]; then
   note="bounded default view '$DEF_META_VIEW' ($DEF_META_REVISION) = $DEF_ACTUAL_COUNT tools in 1 page; admin '$FULL_VIEW_NAME' export = $FULL_LEN tools over $PAGES pages (server totalToolCount=$CAPS_TOTAL_TOOLS); anonymous full export denied; all critical tools callable"
-  if [ "$REDIS_OFF" = true ]; then
-    note="$note; topology redis-off (${TOPOLOGY_SIGNAL}: ${TOPOLOGY_REASON}), $(jq_or 0 "$DURABLE_ONLY" 'length') durable-control-plane tools $DURABLE_STATE"
-  else
-    note="$note; topology $TOPOLOGY (declared $TOPOLOGY_DECLARED)"
-  fi
+  note="$note; topology $TOPOLOGY (declared $TOPOLOGY_DECLARED)"
   emit_s2 pass "$note" "$EVIDENCE"
 else
   # A pre-#3819 server trips nearly every check at once, so `why` carries the leading reasons and

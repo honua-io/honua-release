@@ -16,7 +16,7 @@ def test_secret_fixture_stays_in_encrypted_handoff_and_round_trips():
 
 
 def test_missing_fixture_is_blocked_and_never_invokes_an_installer():
-    state = {"cell": "aws-ecs/redis-on"}
+    state = {"cell": "aws-ecs/postgresql"}
     with mock.patch.object(run_cloud, "installed_clients") as adapter:
         row = run_cloud.installed_client_row(state, None, "app-key")
     assert row.status == "blocked"
@@ -28,7 +28,7 @@ def test_blocked_matrix_remains_blocked_with_all_cells_visible():
     results = [{"status": "pass"}] * 34 + [{"status": "blocked"}] * 7
     with mock.patch.object(run_cloud, "installed_clients") as adapter:
         adapter.return_value.run_cloud.return_value = {"status": "blocked", "results": results}
-        row = run_cloud.installed_client_row({"cell": "aws-serverless/redis-on"}, {"secret": "private"}, "app-key")
+        row = run_cloud.installed_client_row({"cell": "aws-serverless/postgresql"}, {"secret": "private"}, "app-key")
     assert row.status == "blocked"
     assert row.evidence["counts"] == {"pass": 34, "blocked": 7, "fail": 0}
     assert "private" not in str(row.evidence)
@@ -37,7 +37,7 @@ def test_blocked_matrix_remains_blocked_with_all_cells_visible():
 def test_candidate_or_install_error_fails_without_echoing_secret():
     with mock.patch.object(run_cloud, "installed_clients") as adapter:
         adapter.return_value.run_cloud.side_effect = ValueError("fixture-password")
-        row = run_cloud.installed_client_row({"cell": "aws-ecs/redis-on"}, {"secret": "private"}, "app-key")
+        row = run_cloud.installed_client_row({"cell": "aws-ecs/postgresql"}, {"secret": "private"}, "app-key")
     assert row.status == "fail"
     assert "ValueError" in row.why
     assert "fixture-password" not in row.why
@@ -49,7 +49,7 @@ def test_approved_http_application_prerequisite_stays_blocked_without_fake_recei
     with mock.patch.object(run_cloud, "installed_clients") as adapter:
         adapter.return_value.PrerequisiteUnavailable = NeedsHttps
         adapter.return_value.run_cloud.side_effect = NeedsHttps("sensitive details")
-        row = run_cloud.installed_client_row({"cell": "aws-ecs/redis-on"}, {"prepared": True}, "app-key")
+        row = run_cloud.installed_client_row({"cell": "aws-ecs/postgresql"}, {"prepared": True}, "app-key")
     assert row.status == "blocked"
     assert "no clients executed" in row.why
     assert "sensitive" not in row.why

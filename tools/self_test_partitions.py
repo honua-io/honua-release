@@ -11,7 +11,7 @@ import pytest
 PARTITION_COUNT = 6
 SELF_TEST_PATHS = (
     "tools/", "e2e/test_licensing.py", "e2e/test_upgrade_chaos.py", "e2e/test_cloud.py",
-    "e2e/test_deterministic_refusal_profile.py", "e2e/test_cost_meter.py", "e2e/test_aws_eks.py",
+    "e2e/test_cost_meter.py", "e2e/test_aws_eks.py",
     "e2e/test_large_import.py", "e2e/test_retire_cloud_cell.py", "e2e/test_ga_single_tenant.py",
     "e2e/test_managed_custody.py",
 )

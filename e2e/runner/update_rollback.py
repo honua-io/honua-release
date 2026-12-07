@@ -29,12 +29,11 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 PENDING_ECR_MIRROR = "pending-ecr-mirror"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 TOKEN = re.compile(r"[A-Za-z0-9_.:-]{1,200}\Z")
-CELLS = {f"{target}/redis-{redis}" for target in ("aws-ecs", "aws-serverless") for redis in ("on", "off")}
+CELLS = {"aws-ecs/postgresql", "aws-serverless/postgresql"}
 # Founder re-tier 2026-10-25: only the AWS ECS cells are GA. A Lambda (aws-serverless) cell can still
 # run as Preview, but the aggregate promotion proof is the GA set.
-GA_CELLS = {"aws-ecs/redis-off"}
-ACTUATORS = {"aws-ecs/redis-off": "terraform-exact-apply", "aws-ecs/redis-on": "honua-aws-ecs-alb",
-             "aws-serverless/redis-off": "honua-gitops-aws-lambda", "aws-serverless/redis-on": "honua-gitops-aws-lambda"}
+GA_CELLS = {"aws-ecs/postgresql"}
+ACTUATORS = {"aws-ecs/postgresql": "terraform-exact-apply", "aws-serverless/postgresql": "honua-gitops-aws-lambda"}
 
 
 class ProofError(ValueError):
@@ -398,32 +397,21 @@ def run_cell(prior, candidate, cell, mode, runtime, *, run_id, run_attempt, slee
                     "attemptCount": 1, "providerOperationIdSha256": digest(json.dumps(identity, sort_keys=True).encode()),
                     "completedAt": final.get("completedAt"), "output": output, "executionEvents": executions}
 
-        if cell.endswith("redis-on"):
-            job_id, identity = begin_job()
-            receipt["jobBeforeUpdate"] = still_running(job_id, identity)
-        else:
-            receipt["executionOutcome"] = "refused"
-            receipt["refusals"] = [runtime.refusal()]
+        job_id, identity = begin_job()
+        receipt["jobBeforeUpdate"] = still_running(job_id, identity)
         receipt["updateOperation"] = runtime.update(revisions)
         receipt["observations"].append(runtime.observe(candidate, "candidate"))
-        if cell.endswith("redis-on"):
-            receipt["jobAfterUpdate"] = still_running(job_id, identity)
-            receipt["inFlightJob"] = finish_job(job_id, identity)
-            receipt["functionalGpExecuted"] = True
-        else:
-            receipt["refusals"].append(runtime.refusal())
+        receipt["jobAfterUpdate"] = still_running(job_id, identity)
+        receipt["inFlightJob"] = finish_job(job_id, identity)
+        receipt["functionalGpExecuted"] = True
         receipt["updateStatus"] = "pass"
-        if cell.endswith("redis-on"):
-            job_id, identity = begin_job()
-            receipt["jobBeforeRollback"] = still_running(job_id, identity)
+        job_id, identity = begin_job()
+        receipt["jobBeforeRollback"] = still_running(job_id, identity)
         receipt["rollbackOperation"] = runtime.rollback(revisions)
         receipt["observations"].append(runtime.observe(prior, "rollback"))
-        if cell.endswith("redis-on"):
-            receipt["jobAfterRollback"] = still_running(job_id, identity)
-            receipt["rollbackInFlightJob"] = finish_job(job_id, identity)
-            receipt["executionOutcome"] = "succeeded"
-        else:
-            receipt["refusals"].append(runtime.refusal())
+        receipt["jobAfterRollback"] = still_running(job_id, identity)
+        receipt["rollbackInFlightJob"] = finish_job(job_id, identity)
+        receipt["executionOutcome"] = "succeeded"
         receipt["rollbackStatus"] = "pass"
         receipt["schemaBoundary"] = {"status": "pass", "outcome": "serving", "schemaVersion": candidate.schema,
                                       "imageDigest": prior.digest_for(cell)}

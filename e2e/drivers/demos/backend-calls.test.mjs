@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CallLog, answeredBy, describeCall, editingFallbackReason, workbenchReach } from "./backend-calls.mjs";
 
-const BASE = "https://38192851328-aws-serverless-redis-off.cert.demo.honua.io";
+const BASE = "https://38192851328-aws-serverless-postgresql.cert.demo.honua.io";
 const QUERY = `${BASE}/rest/services/honua-workbench/FeatureServer/8/query?where=1%3D1&f=json`;
 const GATEWAY = { "content-type": "application/json", "apigw-requestid": "FG8NsgZsIAMEJow=" };
 const SERVER = { "content-type": "application/json", "honua-instance": "2026/10/12/[1]236900e833c6" };
@@ -20,7 +20,7 @@ test("a CORS-blocked call the gateway answered still proves the sample requested
   assert.equal(log.requested("/rest/services/honua-workbench/"), true);
   const reach = workbenchReach(log, "honua-workbench", BASE);
   assert.equal(reach.reached, true);
-  assert.match(reach.why, /^the workbench requested the candidate \(https:\/\/38192851328-aws-serverless-redis-off/);
+  assert.match(reach.why, /^the workbench requested the candidate \(https:\/\/38192851328-aws-serverless-postgresql/);
   assert.match(reach.why, /GET \/rest\/services\/honua-workbench\/FeatureServer\/8\/query\?where=1=1&f=json → 500 \(API Gateway, no server body\); the page could not read it \(net::ERR_FAILED\)/);
   assert.doesNotMatch(reach.why, /apiBase/);
 });
@@ -61,7 +61,7 @@ test("an unanswered request says no response, with the failure text", () => {
 });
 
 test("the editing verdict names the probe and features reads the gateway answered", () => {
-  // redis-off: /odata/Layers 200 (server), then Layers(7)/Features 503 from API Gateway.
+  // /odata/Layers 200 (server), then Layers(7)/Features 503 from API Gateway.
   const log = new CallLog(BASE);
   const layers = `${BASE}/odata/Layers`;
   const features = `${BASE}/odata/Layers(7)/Features?$top=500`;
@@ -74,7 +74,7 @@ test("the editing verdict names the probe and features reads the gateway answere
     'data lane did not go live against the candidate: "data: sample fixture · 27 inspections"; features GET ' +
     "/odata/Layers(7)/Features?$top=500 → 503 (API Gateway, no server body); the page could not read it (net::ERR_FAILED)");
 
-  // redis-on: the Lambda runtime aborted, every probe read is a gateway 500.
+  // the Lambda runtime aborted, every probe read is a gateway 500.
   const on = new CallLog(BASE);
   for (const url of [`${BASE}/odata/Layers`, `${BASE}/api/v1/capabilities/manifest`]) {
     on.request("GET", url);

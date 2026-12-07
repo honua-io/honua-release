@@ -1,6 +1,6 @@
 """gp_batch_native admits only a native GDAL-worker OGC job.
 
-A managed geometry job, a busybox success, and a Redis-off refusal are not evidence.
+A managed geometry job and a busybox success are not evidence.
 These tests call the shipped judge. They do not apply Terraform or start a cloud run.
 """
 from __future__ import annotations
@@ -39,12 +39,6 @@ def test_managed_geometry_job_is_not_native_evidence():
     })
     assert row["status"] == "fail"
     assert "managed geometry" in row["why"]
-
-
-def test_redis_off_refusal_is_not_native_evidence():
-    row = evaluate({"status": "refused", "reason": "redis-off", "api": "ogc-processes"})
-    assert row["status"] == "fail"
-    assert "Redis-off" in row["why"]
 
 
 def test_native_gdal_worker_ogc_job_is_the_only_pass():

@@ -17,7 +17,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { geoprocessingExpectation, judgeRedisOffGeoprocessing, processDetailFailure } from "./gp-topology.mjs";
+import { geoprocessingExpectation, processDetailFailure } from "./gp-topology.mjs";
 import { GpExecutionTrace, gpExecutionSettled } from "./gp-execution.mjs";
 import { CallLog, describeCall, editingFallbackReason, workbenchReach } from "./backend-calls.mjs";
 
@@ -456,7 +456,6 @@ async function checkGeoprocessing(context) {
     record("geoprocessing", "fail", expectation.why, { topology: TOPOLOGY, jobsRunner: JOBS_RUNNER });
     return;
   }
-  if (expectation.mode === "refusal") return checkGeoprocessingRedisOff(context);
   const page = await newPage(context);
   const trace = new GpExecutionTrace(page, BASE);
   try {
@@ -490,9 +489,6 @@ async function checkGeoprocessing(context) {
   }
 }
 
-/* Redis-off: the same page, the same click — but the server must refuse the async execution with the
- * typed capability-unavailable receipt (the S5 contract) and the page must show that refusal, not spin.
- * The execution response is OBSERVED on the network (never intercepted or altered). */
 async function openGeoprocessingRun(page) {
   await page.goto(demoUrl("demo-geoprocessing.html"), { waitUntil: "domcontentloaded", timeout: STEP });
   await waitForAttr(page, "#gp-status", "data-state", "ok");
@@ -511,47 +507,6 @@ async function openGeoprocessingRun(page) {
   if (failure) throw new Error(failure);
   await page.waitForFunction(() => !document.querySelector("#gp-run")?.disabled, null, { timeout: STEP });
   return catalogText;
-}
-
-async function checkGeoprocessingRedisOff(context) {
-  const page = await newPage(context);
-  try {
-    const catalogText = await openGeoprocessingRun(page);
-    const executed = page.waitForResponse(
-      (r) => r.request().method() === "POST" && /\/ogc\/processes\/processes\/[^/?#]+\/execution(?:[?#]|$)/.test(r.url()),
-      { timeout: STEP }
-    ).catch(() => null);
-    await page.locator("#gp-run").click();
-    const response = await executed;
-    const execution = response
-      ? { status: response.status(), body: await response.text().catch(() => null) }
-      : null;
-    // Settled = the page replaced its in-flight "submitting…" pill with a verdict of its own.
-    const settled = await page.waitForFunction(() => {
-      const pill = document.querySelector("#gp-exec-pill")?.textContent?.trim() || "";
-      return pill !== "" && !/submitting/.test(pill);
-    }, null, { timeout: STEP }).then(() => true, () => false);
-    const rendered = await page.evaluate(() => {
-      const summary = document.querySelector("#gp-result-summary");
-      return {
-        pill: document.querySelector("#gp-exec-pill")?.textContent?.trim() || "",
-        summary: summary && summary.style.display !== "none" ? summary.textContent.trim() : "",
-        out: (document.querySelector("#gp-exec-out")?.textContent || "").slice(0, 8000),
-      };
-    });
-    const verdict = judgeRedisOffGeoprocessing({
-      topology: TOPOLOGY, jobsRunner: JOBS_RUNNER, execution, page: { ...rendered, settled },
-    });
-    const evidence = verdict.status === "pass"
-      ? { ...verdict.evidence, catalogText }
-      : diag(page, { ...verdict.evidence, catalogText });
-    record("geoprocessing", verdict.status, verdict.why, evidence);
-  } catch (error) {
-    record("geoprocessing", "fail", `redis-off: geoprocessing demo did not reach the execution step: ${error.message}`,
-      diag(page, { topology: TOPOLOGY, jobsRunner: JOBS_RUNNER }));
-  } finally {
-    await page.close();
-  }
 }
 
 /* ── 4. editing ────────────────────────────────────────────────────────────── */

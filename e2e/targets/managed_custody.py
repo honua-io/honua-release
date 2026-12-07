@@ -24,23 +24,6 @@ _KEY_ARN = re.compile(
 
 
 @dataclass(frozen=True)
-class HistoricalCertificateInputs:
-    declared: tuple[tuple[str, str], ...]
-
-    def require_for_provision(self, target: str, required: tuple[str, ...]) -> None:
-        missing = [env for env, var in self.declared if var in required and not os.environ.get(env, "").strip()]
-        if missing:
-            raise ProvisionError(
-                f"{target}: the pinned root requires {', '.join(missing)} on a Redis-on cell (an "
-                "operator-owned Secrets Manager secret holding the operation key-ring certificate; "
-                "owner step in e2e/README.md)")
-
-    def terraform_args(self) -> list[str]:
-        return [f"-var={var}={os.environ[env].strip()}" for env, var in self.declared
-                if os.environ.get(env, "").strip()]
-
-
-@dataclass(frozen=True)
 class AwsManagedCustody:
     key_ring: str
     connection: str

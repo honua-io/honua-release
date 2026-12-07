@@ -4,12 +4,18 @@ A target is BLOCKED (not failed) when the infra to run it isn't wired — AGENTS
 tier reports BLOCKED, never a fake green, until OIDC creds / a deployable image / the IaC are wired.
 `require_real` (the release train / a nightly run) promotes BLOCKED to a hard failure so the gate can
 genuinely fail once the infra exists.
-
-Managed deployments use PostgreSQL. The Redis toggle is retained for historical pinned targets.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+
+
+TOPOLOGY = "postgresql"
+
+
+def cell_id(target: str) -> str:
+    """A cloud cell's identity: the deploy target and its single PostgreSQL topology."""
+    return f"{target}/{TOPOLOGY}"
 
 
 class ProvisionError(RuntimeError):
@@ -40,14 +46,14 @@ class DeployTarget:
     def availability(self) -> Availability:  # pragma: no cover - interface
         raise NotImplementedError
 
-    def provision(self, redis_enabled: bool = False) -> str:
+    def provision(self) -> str:
         """Provision and return honua-server's public base URL. Raises ProvisionError."""
         raise NotImplementedError  # pragma: no cover - interface
 
-    def teardown(self, redis_enabled: bool | None = None) -> None:
+    def teardown(self) -> None:
         """Best-effort teardown. MUST be safe to call even if provision() partially ran."""
         raise NotImplementedError  # pragma: no cover - interface
 
-    def admit(self, endpoint: str, cidr: str, *, redis_enabled: bool = False) -> None:
+    def admit(self, endpoint: str, cidr: str) -> None:
         """Open the provisioned endpoint to one more runner /32. Public endpoints need nothing."""
         return None

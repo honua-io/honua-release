@@ -23,7 +23,7 @@ def load_helper(path):
     return module
 
 
-def retire(target, root, variables, redis_enabled, *, loader=load_helper, session=None, sealer=None):
+def retire(target, root, variables, *, loader=load_helper, session=None, sealer=None):
     import boto3
     import run_cloud
 
@@ -32,7 +32,7 @@ def retire(target, root, variables, redis_enabled, *, loader=load_helper, sessio
             os.environ.get("GITHUB_REPOSITORY") == "honua-io/honua-release" and
             os.environ.get("GITHUB_RUN_ID") == run_id and run_id.isdecimal() and attempt.isdecimal(),
             "ordinary retirement requires the original protected workflow run")
-    cell = "aws-serverless/redis-" + ("on" if redis_enabled else "off")
+    cell = "aws-serverless/postgresql"
     original_key = run_cloud.state_secret_name(cell)
     recovery_key = original_key + "-retirement-" + run_id + "-" + attempt
     directory = run_cloud.cloud_journey.cell_dir(cell)
@@ -59,7 +59,7 @@ def retire(target, root, variables, redis_enabled, *, loader=load_helper, sessio
         require(result["terraformRetired"] is True, "complete Terraform retirement was not observed")
         receipt.update(terraformRetired=True, destroyCount=result["destroyCount"], planSha256=result["planSha256"])
         receipt["nativeAbsence"] = compute_absence(result, session)
-        target._cell_dns_leftovers(redis_enabled)
+        target._cell_dns_leftovers()
         receipt["status"] = "compute-retired-cost-and-recovery-pending"
     except Exception as error:
         receipt.update(status="incomplete", failureType=type(error).__name__)

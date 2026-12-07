@@ -2,7 +2,6 @@
   "e2e/test_aws_eks.py": 0.166,
   "e2e/test_cloud.py": 79.27,
   "e2e/test_cost_meter.py": 0.01,
-  "e2e/test_deterministic_refusal_profile.py": 0.351,
   "e2e/test_ga_single_tenant.py": 0.03,
   "e2e/test_large_import.py": 28.178,
   "e2e/test_licensing.py": 1.871,

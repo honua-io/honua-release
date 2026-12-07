@@ -57,14 +57,9 @@ rm -rf "$E2E_OUT" 2>/dev/null || true; mkdir -p "$E2E_OUT"
 # shellcheck source=lib/report.sh
 source "$HERE/lib/report.sh"
 
-# The local stack has one topology: the durable control plane on PostgreSQL. The drivers still read
-# E2E_REDIS for the cloud cells, so the local harness pins it and refuses the retired "off" cell.
+# The local stack has one topology: the durable control plane on PostgreSQL.
 export E2E_REPORT_TOPOLOGY=postgresql
-export E2E_REDIS="${E2E_REDIS:-on}"
-case "$E2E_REDIS" in
-  on)  DRIVERS=(mcp protocols studio gp formats console demos) ;;
-  *) echo "run_all.sh: the local stack has a single durable topology; E2E_REDIS must be on, got '$E2E_REDIS'" >&2; exit 2 ;;
-esac
+DRIVERS=(mcp protocols studio gp formats console demos)
 
 cmd_check() {
   echo "== static checks =="

@@ -33,12 +33,6 @@ for extra in ${E2E_COMPOSE_EXTRA:-}; do
   [ -f "$REPO_ROOT/$extra" ] || { echo "boot.sh: E2E_COMPOSE_EXTRA file '$extra' does not exist" >&2; exit 2; }
   COMPOSE+=(-f "$REPO_ROOT/$extra")
 done
-# One local topology (the durable control plane on PostgreSQL). The retired "off" cell is a harness
-# error, never a silent default.
-case "${E2E_REDIS:-on}" in
-  on) ;;
-  *) echo "boot.sh: the local stack has a single durable topology; E2E_REDIS must be on, got '${E2E_REDIS}'" >&2; exit 2 ;;
-esac
 
 E2E_BASE="${E2E_BASE:-http://localhost:${E2E_SERVER_PORT:-8080}}"
 E2E_OUT="${E2E_OUT:-$REPO_ROOT/e2e/out}"

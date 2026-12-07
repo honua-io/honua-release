@@ -12,20 +12,20 @@ import deployment_cell as cell
 
 @pytest.fixture
 def captured(tmp_path):
-    directory = tmp_path / 'cloud-evidence/123/1/aws-eks/redis-off'
+    directory = tmp_path / 'cloud-evidence/123/1/aws-eks/postgresql'
     directory.mkdir(parents=True)
     env = {'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_SHA': 'a' * 40,
            'GITHUB_REPOSITORY': 'honua-io/honua-release'}
     inputs = {'schema': 'honua.deployment-execution-inputs/v1', 'manifest': {'synthetic': True},
               'deployment': {'target': 'awsEks', 'producer': {'repository': env['GITHUB_REPOSITORY'],
                   'sourceRevision': env['GITHUB_SHA'], 'workflow': '.github/workflows/e2e-cloud-aws.yml'},
-                  'configuration': {'redisMode': 'off'}}}
+                  'configuration': {}}}
     (directory / 'deployment-execution-inputs.json').write_text(json.dumps(inputs))
     (directory / 'deployment-actuation.json').write_text('{}')
     (directory / 'executed-manifest.yaml').write_text('synthetic: true\n')
     receipt = '{"status":"fail","synthetic":true}\n'
     (directory / 'receipt-1.json').write_text(receipt)
-    report = {'cell': 'aws-eks/redis-off', 'status': 'fail', 'journeyAttempts': [{
+    report = {'cell': 'aws-eks/postgresql', 'status': 'fail', 'journeyAttempts': [{
         'number': 1, 'receipt': (directory / 'receipt-1.json').relative_to(tmp_path).as_posix(),
         'receiptSha256': hashlib.sha256(receipt.encode()).hexdigest()}]}
     return tmp_path, directory, env, inputs, report
@@ -51,7 +51,7 @@ def test_wrong_identity_or_changed_receipt_refused(captured, change):
     elif change == 'source':
         env['GITHUB_SHA'] = 'b' * 40
     elif change == 'cell':
-        report['cell'] = 'aws-eks/redis-on'
+        report['cell'] = 'aws-ecs/postgresql'
     elif change == 'path':
         report['journeyAttempts'][0]['receipt'] = '../foreign/receipt-1.json'
     elif change == 'bytes':

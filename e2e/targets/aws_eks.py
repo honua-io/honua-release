@@ -12,8 +12,7 @@ Shape of one cell:
   1. terraform apply the honua-iac `examples/aws-eks` root. Every input beyond the cluster basics is
      passed only when the pinned root declares it (terraform rejects an undeclared -var), exactly as
      the TfTargetSpec cells do, so a pin that predates an input keeps working:
-       * the operator-approved KMS key pair for managed custody. Historical pins may declare
-         the Redis dimension (`enable_redis`, ElastiCache) and a Redis-on certificate;
+       * the operator-approved KMS key pair for managed custody;
        * RDS PostgreSQL with PostGIS (`enable_postgis=true`, deletion protection off, reachable from
          the runner's /32 for the PostGIS bootstrap and the fixture seed);
        * the audit hash-chain key secret, the cells' operation policy, licensing and CORS;
@@ -21,8 +20,7 @@ Shape of one cell:
      The API server is published to the runner's /32 only, and the creating OIDC role gets a cluster
      admin access entry so kubectl/helm can drive it.
   2. The runtime Secret (`secret.create=false`) holds the database connection string and admin
-     password. Historical pins also receive the legacy master key and, for Redis-on, the Redis
-     connection string. The latter comes from `redis_connection_string` or the chart's Redis.
+     password. Historical pins also receive the legacy master key.
      An older root without RDS gets the development-only in-cluster PostGIS fixture, which cannot
      pass the journey's TLS datasource stage.
   3. helm upgrade --install of the manifest-pinned chart with the exact manifest-pinned image (by
@@ -59,13 +57,13 @@ from pathlib import Path
 import yaml
 
 from . import terraform_target as _tt
-from .base import Availability, DeployTarget, ProvisionError
+from .base import Availability, DeployTarget, ProvisionError, cell_id
 from .managed_custody import (CHART_CUSTODY_OUTPUT, CHART_CUSTODY_SETTING, CHART_ENV_OUTPUT,
-                              CUSTODY_VAR, AwsManagedCustody, HistoricalCertificateInputs, validate_eks_chart_custody)
+                              CUSTODY_VAR, AwsManagedCustody, validate_eks_chart_custody)
 
 EKS_ROOT = "infrastructure/terraform/examples/aws-eks"
 
-# S10 large-import (honua-release#548): the Redis-on background-import window, from the same cell
+# S10 large-import (honua-release#548): the background-import window, from the same cell
 # input the ECS and serverless roots take (terraform_target.IMPORT_BACKGROUND_THRESHOLD_VAR).
 IMPORT_THRESHOLD_ENV = "Import__Limits__BackgroundJobThresholdBytes"
 IMPORT_THRESHOLD_BYTES = int(_tt.IMPORT_BACKGROUND_THRESHOLD_VAR.split("=", 1)[1])
@@ -75,10 +73,6 @@ IMPORT_THRESHOLD_BYTES = int(_tt.IMPORT_BACKGROUND_THRESHOLD_VAR.split("=", 1)[1
 # — a typo in either would silently stop disabling the key (honua-release#127).
 SECRET_ENCRYPTION_VAR = "cluster_secret_encryption_enabled"
 
-# The root's Redis toggle. The ECS and Lambda roots spell it `redis_enabled`; the EKS root takes
-# `enable_redis`. The first one the pinned root declares carries the cell's Redis dimension.
-REDIS_VARS = ("enable_redis", "redis_enabled")
-
 # Root-declared inputs an ephemeral cell needs, passed only when declared (TfTargetSpec
 # declared_ephemeral_vars): RDS must be destroyable and must carry PostGIS (the server's PostGIS
 # preflight refuses to start otherwise).
@@ -87,7 +81,6 @@ DECLARED_EPHEMERAL_VARS = ("rds_deletion_protection=false", "enable_postgis=true
 # The root outputs this harness reads (`terraform output -json`, in memory, never printed). Each is
 # used only when the pinned root declares it, so an older root keeps the legacy shape.
 DB_OUTPUT = "db_connection_string"            # sensitive; RDS PostGIS, TLS required
-REDIS_OUTPUT = "redis_connection_string"      # sensitive; ElastiCache, Redis-on cells only
 CERTIFICATE_OUTPUT = "certificate_arn"        # the per-run name's ACM certificate
 SERVER_ROLE_OUTPUT = "server_role_arn"        # IAM role the server pods assume
 GP_JOB_ROLE_OUTPUT = "gp_job_role_arn"        # IAM role the geoprocessing Job pods assume
@@ -115,7 +108,7 @@ GP_IMAGE_ENV = "HONUA_GP_BATCH_IMAGE"
 # Secret and ConfigMap through envFrom/secretKeyRef (honua-server#5796, bebaada00:
 # ControlPlane:Kubernetes:DefaultEnvFromSecrets/DefaultEnvFromConfigMaps). The chart's
 # geoprocessing.kubernetesJobs.envFromServer (honua-helm#99) depends on it: an older server ignores the
-# setting and its GP workers start without the database, Redis and master key that this cell keeps in
+# setting and its GP workers start without the database and master key that this cell keeps in
 # its external runtime Secret. The previous pin 93cad86 carried #5780 (the worker-only profile) but
 # predated #5796, so the cell rendered envFromServer=false. The 2026-10-12 re-pin to 0e03bdd06 carries
 # bebaada00 (`git merge-base --is-ancestor bebaada00 0e03bdd06`), so the cell now renders
@@ -123,30 +116,8 @@ GP_IMAGE_ENV = "HONUA_GP_BATCH_IMAGE"
 SERVER_PIN_HONOURS_GP_JOB_ENV_FROM = True
 
 NAMESPACE = "honua-cert"
-# The Redis-on EKS cell runs two server replicas, as the Redis-on ECS cell runs two tasks
-# (terraform_target.REDIS_ON_TASKS): the journey's 6.replica-map re-reads the saved map through the
-# cell endpoint and needs two distinct Honua-Instance ids. On one replica e2e-cloud-aws run
-# 40832572972 recorded "topology served one instance: honua-58766cdf67-qb875 (8 re-reads ...)".
-# The pinned chart renders more than one replica only in the MultiNode topology
-# (templates/validations.yaml: replicaCount > 1 with Deployment__Mode=SingleInstance fails the
-# render), which also needs Redis and shared cloud file storage, so the cell scales only when the
-# operator-owned bucket the ECS cells share is configured and the pinned root can grant the server's
-# workload role that bucket (gp_job_data_bucket_*); anything else keeps one replica (6.replica-map
-# then stays blocked on it) rather than refusing the cell. The replicas fit the two default nodes
-# the root already runs, so the cell's cost does not change.
-REDIS_ON_REPLICAS = _tt.REDIS_ON_TASKS
-FILE_STORAGE_BUCKET_ENV = "HONUA_AWS_CELL_FILE_STORAGE_BUCKET"
-DATA_BUCKET_VARS = ("gp_job_data_bucket_arn", "gp_job_data_bucket_enabled")
-# Database pools for the two replicas. honua-server defaults to MaxConnectionPoolSize 200 and
-# MinConnectionPoolSize 20 per pool, two pools per process; the root's db.t3.micro allows about 84.
-# A root that declares server_max_replicas sizes them itself (modules/aws-eks db-pool-sizing.tf);
-# the pinned root does not, so the cell renders the module's arithmetic for its default class:
-# floor((84 - 5) * 0.85) = 67 usable over (2 + ceil(2 * 0.25)) processes x 2 pools -> 11, kept at 10.
-SERVER_MAX_REPLICAS_VAR = "server_max_replicas"
-MULTI_NODE_POOL_SIZE = 10
 RELEASE = "honua"
 SECRET_NAME = "honua-runtime"
-REDIS_RELEASE = "honua-redis"
 # The service accounts the chart renders with fullnameOverride=RELEASE: serviceAccount.name defaults to
 # the fullname, and geoprocessing.kubernetesJobs.serviceAccount.name to "<fullname>-gp-job".
 SERVER_SERVICE_ACCOUNT = RELEASE
@@ -166,15 +137,6 @@ DNS_RECORD_TTL = 60
 # PostGIS fixture for a root without RDS: the same engine family the local-docker seam tier
 # (e2e/local-docker) certifies against, so the legacy datastore is not a third, untested variant.
 POSTGIS_IMAGE = "postgis/postgis:16-3.4"
-
-# The chart's Redis subchart is the upstream Bitnami chart, whose pinned image tag was withdrawn from
-# the `bitnami` Docker Hub namespace when Bitnami retired its free catalogue; the identical images
-# remain published under `bitnamilegacy`. Pointing the subchart there is the only way to install the
-# chart's OWN Redis path today (every chart version inside honua's `>=18 <21` dependency range points
-# at a withdrawn tag), so the legacy redis-on cell keeps exercising the chart instead of a hand-rolled
-# bypass. Tracked as honua-helm#62: the chart should re-pin or replace the dependency.
-REDIS_IMAGE_REPOSITORY = "bitnamilegacy/redis"
-
 
 STUDIO_END_USER_AUTHORIZATION_ENV = "Studio__EndUserAuthorization__Enabled"
 
@@ -213,15 +175,12 @@ class AwsEksTarget(DeployTarget):
         self._db_password = f"Honua-Cert-Db-Aa1!{secrets.token_urlsafe(32)}"
         self._admin_password = f"Honua-Cert-Admin-Aa1!{secrets.token_urlsafe(32)}"
         self._master_key = f"Honua-Cert-Master-Aa1!{secrets.token_urlsafe(48)}"
-        self._redis_password = f"Honua-Cert-Redis-Aa1!{secrets.token_urlsafe(32)}"
 
-    def _name_prefix(self, redis_enabled: bool) -> str:
-        # Redis mode in the prefix so the redis-on and redis-off EKS cells (same run_id, run in parallel)
-        # provision independent, non-colliding cluster resource names. Bounded to 18 chars. Stored on
-        # provision so teardown reaps the exact same names it applied. The `honuaeks` stem is also the
-        # IAM namespace the release role may create roles and policies in (release-cicd-guardrails).
-        redis_tag = "r" if redis_enabled else "n"
-        return f"honuaeks{redis_tag}{self.run_id[:6]}".lower()[:18]
+    def _name_prefix(self) -> str:
+        # Bounded to 18 chars. Stored on provision so teardown reaps the exact same names it applied.
+        # The `honuaeks` stem is also the IAM namespace the release role may create roles and policies
+        # in (release-cicd-guardrails).
+        return f"honuaeksn{self.run_id[:6]}".lower()[:18]
 
     def _iac_root(self) -> Path | None:
         base = os.environ.get("HONUA_IAC_DIR")
@@ -266,16 +225,9 @@ class AwsEksTarget(DeployTarget):
                 return True
         return False
 
-    def _redis_var(self) -> str | None:
-        return next((name for name in REDIS_VARS if self._root_declares(name)), None)
-
     def _uses_rds(self) -> bool:
         """The pinned root provisions RDS PostgreSQL with PostGIS (the GA datastore)."""
         return self._root_declares("enable_postgis")
-
-    def _uses_elasticache(self) -> bool:
-        """The historical pinned root provisions ElastiCache for the Redis-on cell."""
-        return not self._uses_managed_custody() and self._redis_var() is not None
 
     def _chart_root(self) -> Path | None:
         """The chart directory inside the manifest-pinned honua-helm checkout (repo root or /honua)."""
@@ -328,22 +280,15 @@ class AwsEksTarget(DeployTarget):
     def admin_api_key(self) -> str:
         return self._admin_password
 
-    def _uses_managed_custody(self) -> bool:
+    def uses_managed_custody(self) -> bool:
         managed = self._root_declares(CUSTODY_VAR)
         if managed != self._chart_declares(CHART_CUSTODY_SETTING):
             raise ProvisionError(f"{self.name}: the pinned Terraform root and Helm chart must agree on managed key custody")
         return managed
 
-    def validate_topology(self, redis_enabled: bool) -> bool:
-        """Validate the requested topology and return whether the pins use managed custody."""
-        managed = self._uses_managed_custody()
-        if managed and redis_enabled:
-            raise ProvisionError(f"{self.name}: Redis is retired for managed custody; use the PostgreSQL profile")
-        return managed
-
     def _managed_custody_requirements(self) -> list[str]:
         try:
-            if self._uses_managed_custody():
+            if self.uses_managed_custody():
                 AwsManagedCustody.from_environment()
         except ProvisionError as error:
             return [str(error)]
@@ -419,12 +364,11 @@ class AwsEksTarget(DeployTarget):
 
     def _redact(self, text: str) -> str:
         """Never let a generated credential reach the public Actions log through an error/diagnostic."""
-        hidden = [self._db_password, self._admin_password, self._master_key, self._redis_password,
+        hidden = [self._db_password, self._admin_password, self._master_key,
                   getattr(self, "journey_signing_key", "")]
-        for name in (DB_OUTPUT, REDIS_OUTPUT):
-            value = (self._outputs or {}).get(name)
-            if isinstance(value, str) and value:
-                hidden.append(value)
+        value = (self._outputs or {}).get(DB_OUTPUT)
+        if isinstance(value, str) and value:
+            hidden.append(value)
         for secret_value in hidden:
             if secret_value:
                 text = text.replace(secret_value, "***")
@@ -468,9 +412,9 @@ class AwsEksTarget(DeployTarget):
                 sections.append((title, self._redact(body)))
         return sections
 
-    def _tf_vars(self, redis_enabled: bool, *, destroy: bool = False) -> list[str]:
-        managed = self.validate_topology(redis_enabled)
-        prefix = self._prefix or self._name_prefix(redis_enabled)
+    def _tf_vars(self, *, destroy: bool = False) -> list[str]:
+        managed = self.uses_managed_custody()
+        prefix = self._prefix or self._name_prefix()
         runner_cidr = self._runner_cidr()
         if runner_cidr is None:
             raise ProvisionError(
@@ -500,12 +444,8 @@ class AwsEksTarget(DeployTarget):
         # Owner decision 9: the run id (and cell, and ceiling) on every resource, for Cost Explorer.
         if self._root_declares("tags"):
             from cost_meter import run_tags
-            tags = run_tags(self.run_id, f"{self.name}/redis-{'on' if redis_enabled else 'off'}",
-                            os.environ.get("HONUA_CLOUD_COST_CEILING_USD"))
+            tags = run_tags(self.run_id, cell_id(self.name), os.environ.get("HONUA_CLOUD_COST_CEILING_USD"))
             values.append(f"-var=tags={json.dumps(tags, separators=(',', ':'))}")
-        redis_var = None if managed else self._redis_var()
-        if redis_var:
-            values.append(f"-var={redis_var}={'true' if redis_enabled else 'false'}")
         if self._root_declares("licensing_mode"):
             # 2026.1 ships licensing disabled (honua-release#338), as on the ECS and Lambda cells.
             values.append("-var=licensing_mode=Disabled")
@@ -530,40 +470,14 @@ class AwsEksTarget(DeployTarget):
                       if os.environ.get(env_name, "").strip() and self._root_declares(variable))
         if managed:
             values.append(AwsManagedCustody.from_environment().terraform_arg())
-        elif redis_enabled:
-            certificate = HistoricalCertificateInputs(tuple(
-                (env, var) for env, var in _tt._OPERATION_KEY_RING_ENV_VARS if self._root_declares(var)))
-            if not destroy:
-                certificate.require_for_provision(self.name, _tt._OPERATION_KEY_RING_REQUIRED_VARS)
-            values.extend(certificate.terraform_args())
         if self._root_declares("cors_allowed_origins"):
             values.append("-var=cors_allowed_origins=" + json.dumps([_tt.DEMO_SITE_ORIGIN], separators=(",", ":")))
-        bucket = self._multi_node_bucket(redis_enabled)
-        if bucket is not None:
-            # The server's workload role (and the GP Job role) may use the shared bucket.
-            values += [f"-var=gp_job_data_bucket_arn=arn:aws:s3:::{bucket}", "-var=gp_job_data_bucket_enabled=true"]
-            if self._root_declares(SERVER_MAX_REPLICAS_VAR):
-                values.append(f"-var={SERVER_MAX_REPLICAS_VAR}={REDIS_ON_REPLICAS}")
-        values.extend(self._domain_vars(redis_enabled, destroy=destroy))
+        values.extend(self._domain_vars(destroy=destroy))
         return values
 
-    def _multi_node_bucket(self, redis_enabled: bool) -> str | None:
-        """The operator-owned bucket the Redis-on cell's MultiNode replicas share, or None.
-
-        None (one replica) unless the cell is Redis-on, FILE_STORAGE_BUCKET_ENV is set, the pinned
-        root declares DATA_BUCKET_VARS and the pinned chart declares replicaCount.
-        """
-        bucket = os.environ.get(FILE_STORAGE_BUCKET_ENV, "").strip()
-        if (not redis_enabled or not bucket or not all(self._root_declares(v) for v in DATA_BUCKET_VARS)
-                or not self._chart_declares("replicaCount")):
-            return None
-        if not _tt._S3_BUCKET.fullmatch(bucket):
-            raise ProvisionError(f"{self.name}: {FILE_STORAGE_BUCKET_ENV} is not an S3 bucket name")
-        return bucket
-
-    def cell_domain_label(self, redis_enabled: bool) -> str:
-        """`<run id>-aws-eks-redis-<on|off>`, under the same rules as the ECS cells' label."""
-        return _tt.TerraformTarget.cell_domain_label(self, redis_enabled)
+    def cell_domain_label(self) -> str:
+        """`<run id>-aws-eks`, under the same rules as the ECS cells' label."""
+        return _tt.TerraformTarget.cell_domain_label(self)
 
     def _domain_configured(self) -> tuple[str, str] | None:
         """(zone id, parent) from the repository variables the ECS cells use, or None when unset.
@@ -582,7 +496,7 @@ class AwsEksTarget(DeployTarget):
             raise ProvisionError(f"{self.name}: {_tt.CELL_DNS_PARENT_ENV} is not a DNS name")
         return zone, parent
 
-    def cell_domain(self, redis_enabled: bool) -> tuple[str, str] | None:
+    def cell_domain(self) -> tuple[str, str] | None:
         """(fqdn, hosted zone id) for this cell, or None.
 
         None when the repository variables are unset, or when the pinned root does not yet declare
@@ -596,11 +510,11 @@ class AwsEksTarget(DeployTarget):
         if not (self._root_declares("domain_name") and self._root_declares("route53_zone_id")):
             return None
         zone, parent = configured
-        return f"{self.cell_domain_label(redis_enabled)}.{_tt.CELL_DNS_SUBDOMAIN}.{parent}", zone
+        return f"{self.cell_domain_label()}.{_tt.CELL_DNS_SUBDOMAIN}.{parent}", zone
 
-    def _domain_vars(self, redis_enabled: bool, *, destroy: bool) -> list[str]:
+    def _domain_vars(self, *, destroy: bool) -> list[str]:
         try:
-            domain = self.cell_domain(redis_enabled)
+            domain = self.cell_domain()
         except ProvisionError:
             if destroy:
                 return []  # destroy removes what the state holds whatever the inputs; it never refuses
@@ -643,10 +557,10 @@ class AwsEksTarget(DeployTarget):
         self._change_record(zone, "UPSERT", {"Name": fqdn, "Type": "CNAME", "TTL": DNS_RECORD_TTL,
                                              "ResourceRecords": [{"Value": hostname}]})
 
-    def _delete_cell_record(self, redis_enabled: bool) -> None:
+    def _delete_cell_record(self) -> None:
         """Delete the harness-owned CNAME (exactly as it exists) before the destroy."""
         try:
-            domain = self.cell_domain(redis_enabled)
+            domain = self.cell_domain()
         except ProvisionError:
             return
         if domain is None:
@@ -729,9 +643,9 @@ class AwsEksTarget(DeployTarget):
         except subprocess.CalledProcessError as error:
             raise self._failure("PostGIS readiness/bootstrap", error) from error
 
-    def _install_runtime_secret(self, redis_enabled: bool) -> None:
+    def _install_runtime_secret(self) -> None:
         """Give the chart database and admin credentials through an external Secret."""
-        managed = self.validate_topology(redis_enabled)
+        managed = self.uses_managed_custody()
         if self._uses_rds():
             connection = self._connection_string()
         else:
@@ -745,19 +659,6 @@ class AwsEksTarget(DeployTarget):
             values["Security__ConnectionEncryption__MasterKey"] = self._master_key
         if getattr(self, "journey_signing_key", None):
             values["Oidc__TokenValidation__SymmetricSigningKey"] = self.journey_signing_key
-        if redis_enabled:
-            if self._uses_elasticache():
-                redis = self._output(REDIS_OUTPUT)
-                if not isinstance(redis, str) or not redis:
-                    raise ProvisionError(f"{self.name}: a Redis-on cell needs the root output "
-                                         f"{REDIS_OUTPUT} (ElastiCache), which is empty or undeclared")
-                values["ConnectionStrings__redis"] = redis
-            else:
-                # LEGACY: the chart's own Redis subchart, named deterministically below so the
-                # connection string can be written before the release exists.
-                values["ConnectionStrings__redis"] = (
-                    f"{REDIS_RELEASE}-master:6379,password={self._redis_password}"
-                )
         import deployment_capture
         self._runtime_secret_commitments = deployment_capture.secret_commitments(values)
         self._ensure_namespace()
@@ -828,14 +729,14 @@ class AwsEksTarget(DeployTarget):
             values["geoprocessing"] = {"kubernetesJobs": jobs}
         return values
 
-    def chart_values(self, redis_enabled: bool) -> dict:
+    def chart_values(self) -> dict:
         """The values file rendered from the root's outputs and the pinned chart's declared keys.
 
         Kept apart from the `--set` flags so a value carrying commas, dots or colons (ARNs, policy
         reasons) is never re-parsed by helm's `--set` grammar. No credential is rendered here: the
         runtime Secret holds those.
         """
-        managed = self.validate_topology(redis_enabled)
+        managed = self.uses_managed_custody()
         env: dict[str, str] = {
             # The demo pages' origin (top-demo, S9), as the ECS cells pass cors_allowed_origins.
             "Cors__AllowedOrigins__0": _tt.DEMO_SITE_ORIGIN,
@@ -847,6 +748,10 @@ class AwsEksTarget(DeployTarget):
             # journey stage 6 got HTTP 403 on GET /api/v1/studio/package-families for the proposer
             # on both EKS cells.
             STUDIO_END_USER_AUTHORIZATION_ENV: "true",
+            # S10 large-import (honua-release#548): the same background window as the ECS and
+            # serverless cells (terraform_target.IMPORT_BACKGROUND_THRESHOLD_VAR). The chart takes
+            # server environment directly, so this cell needs no root input for it.
+            IMPORT_THRESHOLD_ENV: str(IMPORT_THRESHOLD_BYTES),
         }
         rendered = self._output(CHART_ENV_OUTPUT)
         if rendered is not None:
@@ -867,35 +772,12 @@ class AwsEksTarget(DeployTarget):
             if any(key in env and env[key] != value for key, value in tenant_env.items()):
                 raise ProvisionError("pinned root supplies a conflicting tenant issuer")
             env.update(tenant_env)
-        if redis_enabled:
-            # S10 large-import (honua-release#548): the same background window as the Redis-on
-            # ECS and serverless cells (terraform_target.IMPORT_BACKGROUND_THRESHOLD_VAR). The chart
-            # takes server environment directly, so this cell needs no root input for it.
-            env[IMPORT_THRESHOLD_ENV] = str(IMPORT_THRESHOLD_BYTES)
         values: dict = {"config": {"env": env}}
         if managed:
             values["security"] = {"managedKeys": validate_eks_chart_custody(
                 self._output(CHART_CUSTODY_OUTPUT), env)}
-        bucket = self._multi_node_bucket(redis_enabled)
-        if bucket is not None:
-            # MultiNode, as the Redis-on ECS cell (honua-iac modules/aws-ecs): Redis comes from the
-            # runtime Secret, objects go to the shared bucket under this cell's own key prefix.
-            values["replicaCount"] = REDIS_ON_REPLICAS
-            env.update({
-                "Deployment__Mode": "MultiNode",
-                "FileStorage__Provider": "AwsS3",
-                "FileStorage__AwsS3__BucketName": bucket,
-                "FileStorage__AwsS3__Region": self.region,
-                "FileStorage__AwsS3__KeyPrefix": _tt.cell_file_storage_prefix(
-                    self._prefix or self._name_prefix(redis_enabled)),
-            })
-            if not self._root_declares(SERVER_MAX_REPLICAS_VAR) and not any(
-                    key.startswith("Limits__Connections__") for key in env):
-                env.update({"Limits__Connections__MaxConnectionPoolSize": str(MULTI_NODE_POOL_SIZE),
-                            "Limits__Connections__MaxConcurrentQueries": str(MULTI_NODE_POOL_SIZE),
-                            "Limits__Connections__MinConnectionPoolSize": str(MULTI_NODE_POOL_SIZE)})
         values.update(self._chart_workload_values(managed=managed))
-        domain = self.cell_domain(redis_enabled)
+        domain = self.cell_domain()
         if domain is not None:
             fqdn, _ = domain
             certificate = self._output(CERTIFICATE_OUTPUT)
@@ -967,8 +849,7 @@ class AwsEksTarget(DeployTarget):
             values["annotations"] = dict(annotations)
         return values
 
-    def _helm_command(self, redis_enabled: bool, chart: Path, values_file: Path | None = None) -> list[str]:
-        managed = self.validate_topology(redis_enabled)
+    def _helm_command(self, chart: Path, values_file: Path | None = None) -> list[str]:
         repository, tag, digest = self._image_values(os.environ["HONUA_ECS_IMAGE"])
         values = [
             "helm", "upgrade", "--install", RELEASE, str(chart),
@@ -988,8 +869,7 @@ class AwsEksTarget(DeployTarget):
             "--set-string", f"secret.name={SECRET_NAME}",
             # The chart's PostgreSQL subchart is development-only and carries no PostGIS.
             "--set", "postgresql.enabled=false",
-            # The harness verifies readiness after installing the release. Historical chart hooks
-            # probe Redis before the subchart exists or require it on a Redis-off cell.
+            # The harness verifies readiness after installing the release.
             "--set", "preflight.enabled=false",
             # PARITY WITH THE ECS CELL: honua-iac's aws example root passes exactly these through
             # `additional_env`. Host validation is off because the plain-HTTP endpoint IS a generated
@@ -999,26 +879,15 @@ class AwsEksTarget(DeployTarget):
             "--set-string", "config.env.HONUA_SERVE_ADMIN_UI=true",
             "--set-string", "config.env.HONUA_ADMIN_UI=true",
         ]
-        chart_redis = redis_enabled and not self._uses_elasticache()
-        if not managed:
-            values += ["--set", f"redis.enabled={'true' if chart_redis else 'false'}"]
-        if chart_redis:
-            values += [
-                "--set-string", f"redis.fullnameOverride={REDIS_RELEASE}",
-                "--set", "redis.auth.enabled=true",
-                "--set-string", f"redis.auth.password={self._redis_password}",
-                # No CSI driver is installed on this ephemeral cluster, so a PVC would never bind.
-                "--set", "redis.master.persistence.enabled=false",
-                "--set-string", f"redis.image.repository={REDIS_IMAGE_REPOSITORY}",
-                # Required by the Bitnami subchart whenever its image is not the withdrawn default.
-                "--set", "global.security.allowInsecureImages=true",
-            ]
+        if not self.uses_managed_custody():
+            # A chart pinned before managed custody enables its Redis subchart unless told not to.
+            values += ["--set", "redis.enabled=false"]
         if values_file is not None:
             values += ["-f", str(values_file)]
         return values
 
-    def _install_chart(self, redis_enabled: bool) -> None:
-        self.validate_topology(redis_enabled)
+    def _install_chart(self) -> None:
+        self.uses_managed_custody()
         chart = self._chart_root()
         if chart is None or not os.environ.get("HONUA_ECS_IMAGE"):
             raise ProvisionError(f"{self.name}: chart or image pin disappeared after the availability check")
@@ -1034,18 +903,16 @@ class AwsEksTarget(DeployTarget):
             raise self._failure("Helm dependency build", error) from error
         with tempfile.TemporaryDirectory(prefix="honua-eks-values-") as scratch:
             values_file = Path(scratch) / "values.json"
-            values = self.chart_values(redis_enabled)
+            values = self.chart_values()
             import deployment_capture
             if deployment_capture.enabled():
                 values["config"]["env"] = deployment_capture.pin_secret_references(values["config"]["env"])
             values_file.write_text(json.dumps(values, indent=2), encoding="utf-8")
-            command = self._helm_command(redis_enabled, chart, values_file)
+            command = self._helm_command(chart, values_file)
             import deployment_capture
             if deployment_capture.enabled():
-                if not self._uses_rds() or (redis_enabled and not self._uses_elasticache()):
-                    raise ProvisionError(
-                        "prepared EKS qualification requires RDS, plus ElastiCache on historical Redis-on cells"
-                    )
+                if not self._uses_rds():
+                    raise ProvisionError("prepared EKS qualification requires RDS")
                 deployment_capture.capture(self, "helm", {
                     "arguments": command, "values": values,
                     "helmSource": deployment_capture.source(chart),
@@ -1053,9 +920,9 @@ class AwsEksTarget(DeployTarget):
                     "runtimeSecretValueCommitments": self._runtime_secret_commitments,
                     "immutableSecretVersionIds": deployment_capture.secret_versions(values),
                     "tenantSigningSecret": getattr(self, "journey_signing_secret", None),
-                }, redis_enabled)
+                })
             try:
-                deployment_capture.actuating(self, "helm", redis_enabled)
+                deployment_capture.actuating(self, "helm")
                 self._run(command, env=self._kube_env())
             except subprocess.CalledProcessError as error:
                 failure = self._failure("Helm install", error)
@@ -1107,7 +974,7 @@ class AwsEksTarget(DeployTarget):
         except subprocess.CalledProcessError as error:
             raise self._failure("LoadBalancer source-range restriction", error) from error
 
-    def grant_operator(self, *, redis_enabled: bool, timeout_seconds: float = 1500.0) -> None:
+    def grant_operator(self, *, timeout_seconds: float = 1500.0) -> None:
         """Let THIS runner drive kubectl: add its own /32 to the cluster's public API CIDRs.
 
         The admit and teardown jobs run on fresh runners (honua-release#381), and the API server was
@@ -1116,7 +983,7 @@ class AwsEksTarget(DeployTarget):
         runner_cidr = self._runner_cidr()
         if runner_cidr is None:
             raise ProvisionError(f"{self.name}: HONUA_AWS_RUNNER_CIDR must be this runner's single IPv4 /32")
-        prefix = self._prefix = self._prefix or self._name_prefix(redis_enabled)
+        prefix = self._prefix = self._prefix or self._name_prefix()
         self._cluster_name = self._cluster_name or f"{prefix}-it-eks"
         self._kubeconfig = self._kubeconfig or Path(tempfile.gettempdir()) / f"{prefix}.kubeconfig"
         region = ["--name", self._cluster_name, "--region", self.region]
@@ -1142,7 +1009,7 @@ class AwsEksTarget(DeployTarget):
         except subprocess.CalledProcessError as error:
             raise self._failure("cluster API access grant", error) from error
 
-    def admit(self, endpoint: str, cidr: str, *, redis_enabled: bool = False) -> None:
+    def admit(self, endpoint: str, cidr: str) -> None:
         """Add the credential-free journey runner's /32 to the chart Service's source ranges."""
         try:
             network = ipaddress.ip_network(cidr.strip(), strict=True)
@@ -1150,7 +1017,7 @@ class AwsEksTarget(DeployTarget):
             raise ProvisionError(f"{self.name}: the journey runner CIDR is not valid") from error
         if network.version != 4 or network.prefixlen != 32:
             raise ProvisionError(f"{self.name}: the journey runner CIDR must be a single IPv4 /32")
-        self.grant_operator(redis_enabled=redis_enabled)
+        self.grant_operator()
         try:
             service = json.loads(self._kubectl("get", "service", RELEASE, "-n", NAMESPACE, "-o", "json").stdout)
             ranges = list((service.get("spec") or {}).get("loadBalancerSourceRanges") or [])
@@ -1232,16 +1099,16 @@ class AwsEksTarget(DeployTarget):
             f"(last: {last})" + (f"\n{diagnostics}" if diagnostics else "")
         )
 
-    def provision(self, redis_enabled: bool = False) -> str:
-        self.validate_topology(redis_enabled)
+    def provision(self) -> str:
+        self.uses_managed_custody()
         root = self._iac_root()
         if root is None:
             raise ProvisionError(f"{self.name}: honua-iac EKS root not found (set HONUA_IAC_DIR)")
         self._workdir = root
         self._outputs = None
-        prefix = self._prefix = self._name_prefix(redis_enabled)
+        prefix = self._prefix = self._name_prefix()
         self._kubeconfig = Path(tempfile.gettempdir()) / f"{prefix}.kubeconfig"
-        tf_vars = self._tf_vars(redis_enabled)
+        tf_vars = self._tf_vars()
         import deployment_capture
         if deployment_capture.enabled():
             deployment_capture.capture(self, "terraform", {
@@ -1249,8 +1116,8 @@ class AwsEksTarget(DeployTarget):
                 "secretVersionObservations": deployment_capture.secret_versions(tf_vars),
                 "tenantFixture": {"enabled": bool(getattr(self, "journey_signing_key", None)),
                                   "signingSecret": getattr(self, "journey_signing_secret", None)},
-            }, redis_enabled)
-        domain = self.cell_domain(redis_enabled)
+            })
+        domain = self.cell_domain()
         if domain is not None:
             print(f"{self.name}: HTTPS cell hostname {domain[0]} (ACM certificate from the root; the "
                   "harness points the name at the Service's load balancer)", flush=True)
@@ -1263,7 +1130,7 @@ class AwsEksTarget(DeployTarget):
                   "(honua-release#203)", flush=True)
         try:
             self._tf(root, "init", "-input=false", "-no-color")
-            deployment_capture.actuating(self, "terraform", redis_enabled)
+            deployment_capture.actuating(self, "terraform")
             self._tf(root, "apply", "-auto-approve", *tf_vars)
             self._cluster_name = self._tf(root, "output", "-raw", "cluster_name").stdout.strip()
         except subprocess.CalledProcessError as error:
@@ -1278,8 +1145,8 @@ class AwsEksTarget(DeployTarget):
 
         if not self._uses_rds():
             self._install_database_fixture()
-        self._install_runtime_secret(redis_enabled)
-        self._install_chart(redis_enabled)
+        self._install_runtime_secret()
+        self._install_chart()
         hostname = self._load_balancer_hostname()
         self._restrict_load_balancer()
         if domain is not None:
@@ -1377,7 +1244,7 @@ class AwsEksTarget(DeployTarget):
             raise ProvisionError(f"{self.name} teardown could not verify {what} was removed: the "
                                  "listing was not JSON") from error
 
-    def _verify_teardown(self, prefix: str, cluster: str, vpc_id: str | None, redis_enabled: bool) -> None:
+    def _verify_teardown(self, prefix: str, cluster: str, vpc_id: str | None) -> None:
         """After a successful destroy: nothing of this cell may remain. Read-only, fail-closed.
 
         The ECS teardown verifies its certificate and records; an EKS cell can also strand what
@@ -1414,14 +1281,13 @@ class AwsEksTarget(DeployTarget):
                           if b.get("VpcId") in vpc_ids]
         if leftovers:
             raise ProvisionError(f"{self.name} teardown left {', '.join(leftovers)} behind")
-        self._cell_dns_leftovers(redis_enabled, run=lambda command, **_: self._run(command, check=False))
+        self._cell_dns_leftovers(run=lambda command, **_: self._run(command, check=False))
 
-    def teardown(self, redis_enabled: bool | None = None) -> None:
+    def teardown(self) -> None:
         root = self._workdir or self._iac_root()
         if root is None:
             return
-        mode = False if redis_enabled is None else redis_enabled
-        prefix = self._prefix = self._prefix or self._name_prefix(mode)
+        prefix = self._prefix = self._prefix or self._name_prefix()
         # The standalone backstop reaper runs in a fresh process after a cancellation, so it
         # reconstructs the cluster/kubeconfig names this cell would have applied.
         self._cluster_name = self._cluster_name or f"{prefix}-it-eks"
@@ -1439,21 +1305,21 @@ class AwsEksTarget(DeployTarget):
         # The cell's name points at the load balancer just deleted; the record is the harness's own.
         # A failure here never blocks the destroy: the leftover check below fails the cell instead.
         try:
-            self._delete_cell_record(mode)
+            self._delete_cell_record()
         except ProvisionError as error:
             print(f"::warning title=cell DNS record::{error}", flush=True)
         vpc_id = self._vpc_id(prefix)
 
-        destroy = self._tf(root, "destroy", "-auto-approve", *self._tf_vars(mode, destroy=True), check=False)
+        destroy = self._tf(root, "destroy", "-auto-approve", *self._tf_vars(destroy=True), check=False)
         if destroy.returncode != 0:
             # One retry, and only after removing the specific thing that makes this destroy fail:
             # the node ENIs the VPC CNI leaks. Anything else is a genuine strand and stays red.
             swept = self._sweep_detached_network_interfaces(prefix)
-            destroy = self._tf(root, "destroy", "-auto-approve", *self._tf_vars(mode, destroy=True), check=False)
+            destroy = self._tf(root, "destroy", "-auto-approve", *self._tf_vars(destroy=True), check=False)
             if destroy.returncode != 0:
                 detail = (destroy.stderr or destroy.stdout or "terraform destroy returned nonzero").strip()
                 raise ProvisionError(
                     f"{self.name} teardown failed after sweeping {swept} detached network "
                     f"interface(s): {self._redact(detail)}"
                 )
-        self._verify_teardown(prefix, self._cluster_name, vpc_id, mode)
+        self._verify_teardown(prefix, self._cluster_name, vpc_id)

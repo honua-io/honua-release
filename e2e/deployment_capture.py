@@ -107,7 +107,10 @@ def pin_secret_references(environment, *, run=subprocess.run):
     return result
 
 
-def capture(target, stage, configuration, redis_enabled):
+EKS_CELL = "aws-eks/postgresql"
+
+
+def capture(target, stage, configuration):
     if not enabled():
         return
     import cloud_journey
@@ -117,8 +120,7 @@ def capture(target, stage, configuration, redis_enabled):
 
     if stage not in ("terraform", "helm"):
         raise ValueError("unsupported deployment stage")
-    cell = f"aws-eks/redis-{'on' if redis_enabled else 'off'}"
-    directory = cloud_journey.cell_dir(cell)
+    directory = cloud_journey.cell_dir(EKS_CELL)
     previous = getattr(target, "_deployment_terraform_capture", None)
     if stage == "helm" and previous is None:
         raise ValueError("Helm inputs require the original Terraform capture")
@@ -144,18 +146,16 @@ def capture(target, stage, configuration, redis_enabled):
                          "workflow": workflow},
             "operatingEnvelope": {"path": "docs/2026.1-operating-envelope.md", "sha256": "sha256:" + hashlib.sha256(
                 (ROOT / "docs/2026.1-operating-envelope.md").read_bytes()).hexdigest()},
-            "configuration": {"redisMode": "on" if redis_enabled else "off",
-                              "stages": {"terraform": previous, "helm": entry}}})
+            "configuration": {"stages": {"terraform": previous, "helm": entry}}})
         target.deployment_execution_inputs = inputs
         write(directory / "deployment-execution-inputs.json", inputs)
 
 
-def actuating(target, stage, redis_enabled):
+def actuating(target, stage):
     if not enabled():
         return
     import cloud_journey
     milestones = getattr(target, "deployment_actuation", {})
     milestones[f"{stage}StartedAt"] = now()
     target.deployment_actuation = milestones
-    write(cloud_journey.cell_dir(f"aws-eks/redis-{'on' if redis_enabled else 'off'}")
-          / "deployment-actuation.json", milestones)
+    write(cloud_journey.cell_dir(EKS_CELL) / "deployment-actuation.json", milestones)

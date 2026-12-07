@@ -66,28 +66,21 @@ server_ready() {
   [ "$code" = "200" ]
 }
 
-# --- topology (Redis-on vs Redis-off) -------------------------------------------------------------
-# Fresh PostgreSQL cells require the full workflow. Archived Redis cells use the historic
-# availability signals to distinguish their full-workflow and serving-only profiles.
+# --- topology (the durable control plane on PostgreSQL) -------------------------------------------
+# Every cell runs the full workflow on its durable control plane; the probes confirm it is available.
 #
-# detect_topology -> sets TOPOLOGY (redis-on|redis-off|unknown), TOPOLOGY_SIGNAL, TOPOLOGY_REASON.
+# detect_topology -> sets TOPOLOGY (available|unavailable|unknown), TOPOLOGY_SIGNAL, TOPOLOGY_REASON.
 # Signals, in order of preference (the first that answers decides):
-#   1. manifest capability `operations.proposals` (honua-server S1 adds it): available=true => on,
-#      available=false => off, reasonCode recorded.
-#   2. GET /api/v1/admin/proposals: 200 => on; 503 typed capability-unavailable => off (its `code`
-#      is the reason, `missingDependency`/`missingEntitlement` names the cause). Read-only.
-#   3. manifest capability `jobs.runner` (same Redis gate, CapabilityManifestService
-#      `requiresDurableJobStore`): available=true => on; available=false with reasonCode
-#      dependency-unavailable|license-required => off. Any other reason says nothing about Redis.
-# Nothing here degrades to redis-off on an unreadable answer: unreadable is `unknown`, and `unknown`
-# never earns a relaxed expectation.
+#   1. manifest capability `operations.proposals`: available=true|false, reasonCode recorded.
+#   2. GET /api/v1/admin/proposals: 200 => available; 503 typed capability-unavailable => unavailable
+#      (its `code` is the reason, `missingDependency`/`missingEntitlement` names the cause). Read-only.
+#   3. manifest capability `jobs.runner` (CapabilityManifestService `requiresDurableJobStore`):
+#      available=true => available; available=false with reasonCode
+#      dependency-unavailable|license-required => unavailable.
+# An unreadable answer is `unknown`, never a relaxed expectation.
 #
 # It also records TOPOLOGY_ENVIRONMENT, the manifest's `server.deploymentEnvironment` (empty when the
-# manifest is unreadable). The host environment decides WHICH operation-instance store a Redis-off
-# server composes (honua-server OperationsServiceCollectionExtensions): Development/Test always get
-# the in-memory VolatileOperationInstanceStore, every other environment gets the fail-closed
-# UnavailableOperationInstanceStore. Drivers whose Redis-off expectation depends on that store read it
-# from here rather than assuming the cloud cells' Production shape.
+# manifest is unreadable).
 detect_topology() {
   TOPOLOGY=unknown; TOPOLOGY_SIGNAL=none; TOPOLOGY_REASON=""; TOPOLOGY_ENVIRONMENT=""
   local manifest="" manifest_code cap avail reason code typ dep
@@ -102,8 +95,8 @@ detect_topology() {
     reason="$(printf '%s' "$cap" | jq -r '.reasonCode // ""' 2>/dev/null || true)"
     TOPOLOGY_SIGNAL="manifest:operations.proposals"
     case "$avail" in
-      true)  TOPOLOGY=redis-on ;;
-      false) TOPOLOGY=redis-off; TOPOLOGY_REASON="${reason:-unspecified}" ;;
+      true)  TOPOLOGY=available ;;
+      false) TOPOLOGY=unavailable; TOPOLOGY_REASON="${reason:-unspecified}" ;;
     esac
     [ "$TOPOLOGY" != unknown ] && return 0
   fi
@@ -111,13 +104,13 @@ detect_topology() {
   api_get "/api/v1/admin/proposals"
   local proposals_code="$HTTP_CODE"
   if [ "$HTTP_CODE" = "200" ]; then
-    TOPOLOGY=redis-on; TOPOLOGY_SIGNAL="admin-proposals:200"; return 0
+    TOPOLOGY=available; TOPOLOGY_SIGNAL="admin-proposals:200"; return 0
   fi
   if [ "$HTTP_CODE" = "503" ]; then
     typ="$(jget '.type // ""')"; code="$(jget '.code // ""')"
     dep="$(jget '.missingDependency // .missingEntitlement // ""')"
     if [ "$typ" = "https://honua.io/problems/capability-unavailable" ] && [ -n "$code" ]; then
-      TOPOLOGY=redis-off; TOPOLOGY_SIGNAL="admin-proposals:503"
+      TOPOLOGY=unavailable; TOPOLOGY_SIGNAL="admin-proposals:503"
       TOPOLOGY_REASON="$code${dep:+ (missing $dep)}"; return 0
     fi
   fi
@@ -127,10 +120,10 @@ detect_topology() {
     avail="$(printf '%s' "$cap" | jq -r '.available' 2>/dev/null || true)"
     reason="$(printf '%s' "$cap" | jq -r '.reasonCode // ""' 2>/dev/null || true)"
     if [ "$avail" = true ]; then
-      TOPOLOGY=redis-on; TOPOLOGY_SIGNAL="manifest:jobs.runner"; return 0
+      TOPOLOGY=available; TOPOLOGY_SIGNAL="manifest:jobs.runner"; return 0
     fi
     if [ "$avail" = false ] && { [ "$reason" = dependency-unavailable ] || [ "$reason" = license-required ]; }; then
-      TOPOLOGY=redis-off; TOPOLOGY_SIGNAL="manifest:jobs.runner"; TOPOLOGY_REASON="$reason"; return 0
+      TOPOLOGY=unavailable; TOPOLOGY_SIGNAL="manifest:jobs.runner"; TOPOLOGY_REASON="$reason"; return 0
     fi
     TOPOLOGY_REASON="jobs.runner available=$avail reasonCode=${reason:-none} does not identify the topology"
   else
@@ -138,32 +131,16 @@ detect_topology() {
   fi
 }
 
-# resolve_topology -> runs detect_topology, then sets TOPOLOGY_DECLARED (E2E_REDIS, default on) and
-# TOPOLOGY_MISMATCH (empty when the server confirms the declared topology, else the reason).
-#   declared on  + detected redis-off      -> mismatch: a Redis-on cell lost its control plane
-#   declared off + detected redis-on       -> mismatch: the cell is not the topology it claims
-#   declared off + detected unknown        -> mismatch: a relaxed expectation needs the server's word
-#   declared on  + detected on|unknown     -> no mismatch; the caller applies the FULL expectation
-# Only `declared off + detected redis-off` licenses a Redis-off expectation.
+# resolve_topology -> runs detect_topology, then sets TOPOLOGY_DECLARED (postgresql) and
+# TOPOLOGY_MISMATCH (empty unless the server reports an unavailable durable control plane).
+# Capability probes measure availability. The job receipt verifies the storage backend.
 resolve_topology() {
   detect_topology
-  TOPOLOGY_DECLARED="${E2E_REDIS:-on}"
+  TOPOLOGY_DECLARED=postgresql
   TOPOLOGY_MISMATCH=""
-  if [ "${E2E_REPORT_TOPOLOGY:-}" = postgresql ]; then
-    TOPOLOGY_DECLARED=postgresql
-    # Capability probes measure availability. The job receipt verifies the storage backend.
-    case "$TOPOLOGY" in
-      redis-on)  TOPOLOGY=available ;;
-      redis-off) TOPOLOGY=unavailable
-                 TOPOLOGY_MISMATCH="PostgreSQL cell reports an unavailable durable control plane ($TOPOLOGY_SIGNAL: $TOPOLOGY_REASON)" ;;
-    esac
-    return 0
+  if [ "$TOPOLOGY" = unavailable ]; then
+    TOPOLOGY_MISMATCH="PostgreSQL cell reports an unavailable durable control plane ($TOPOLOGY_SIGNAL: $TOPOLOGY_REASON)"
   fi
-  case "$TOPOLOGY_DECLARED:$TOPOLOGY" in
-    on:redis-off)  TOPOLOGY_MISMATCH="cell declares Redis on but the server reports no durable control plane ($TOPOLOGY_SIGNAL: $TOPOLOGY_REASON)" ;;
-    off:redis-on)  TOPOLOGY_MISMATCH="cell declares Redis off but the server reports a durable control plane ($TOPOLOGY_SIGNAL)" ;;
-    off:unknown)   TOPOLOGY_MISMATCH="cell declares Redis off but the server did not confirm it: $TOPOLOGY_REASON" ;;
-  esac
 }
 
 # topology_evidence -> one JSON object describing the resolved topology, for scenario evidence.

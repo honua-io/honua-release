@@ -9,7 +9,7 @@ Two effects, both narrow and both fail-closed:
   blocked by the tracked second-tenant gap (#377), and every other check passes, including the
   rest of stages 7 and 8 (proposal and approval). That check is then declared not-applicable.
 
-A missing, malformed or non-founder ruling, or one naming any cell outside the GA aws-ecs cells,
+A missing, malformed or non-founder ruling, or one naming any cell outside the GA aws-ecs cell,
 lists nothing: the journey keeps its tenant mode and every receipt is judged as before.
 """
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 DECISION_OVERRIDES = ROOT / "contracts/release-exceptions.json"
 RULING = "ga-cells-single-tenant-2026-10-27"
-GA_CELLS = frozenset({"aws-ecs/redis-off", "aws-ecs/redis-on"})
+GA_CELLS = frozenset({"aws-ecs/postgresql"})
 CHECK = "8.tenant-isolation"
 STAGE = 8
 BLOCKER = "https://github.com/honua-io/honua-release/issues/377"

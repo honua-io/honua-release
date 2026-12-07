@@ -37,10 +37,9 @@ def write_receipt(report: dict, directory: Path, e2e_dir: Path, *, environ=None)
             or inputs.get("deployment", {}).get("producer") != expected_producer
             or inputs["deployment"].get("target") != "awsEks"):
         raise ValueError("persisted EKS capture belongs to another producer")
-    mode = inputs["deployment"]["configuration"].get("redisMode")
-    cell = f"aws-eks/redis-{mode}"
+    cell = "aws-eks/postgresql"
     expected_directory = e2e_dir / "cloud-evidence" / run_id / attempt / cell
-    if mode not in {"off", "on"} or directory.resolve() != expected_directory.resolve() or report.get("cell") != cell:
+    if directory.resolve() != expected_directory.resolve() or report.get("cell") != cell:
         raise ValueError("persisted EKS capture belongs to another run or cell")
     documents = {}
     for record in report.get("journeyAttempts", []):

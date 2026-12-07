@@ -66,9 +66,7 @@ def run_drivers(endpoint, *, admin_key, out, ready, require_real=False, topology
         E2E_OUT=str(out), E2E_REQUIRE_REAL="1" if require_real else "",
         E2E_SERVER_BOOTED="true" if ready else "false", E2E_SITE_PORT="18099",
         E2E_REPORT_TOPOLOGY=topology)
-    if topology in ("redis-on", "redis-off"):
-        env["E2E_REDIS"] = topology.removeprefix("redis-")
-    elif topology != "postgresql":
+    if topology != "postgresql":
         raise ValueError(f"unknown seam driver topology: {topology}")
     fragments = out / "scenarios.jsonl"
     fragments.write_text("")
