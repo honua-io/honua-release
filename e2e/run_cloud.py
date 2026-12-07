@@ -135,14 +135,17 @@ def installed_clients():
     return sys.modules[name]
 
 
-def _provision_availability(target) -> tuple[Availability, bool]:
+def _provision_availability(target, target_name: str) -> tuple[Availability, bool]:
+    availability = target.availability()
     uses_managed_custody = getattr(target, "uses_managed_custody", None)
-    if uses_managed_custody is not None:
+    if availability.ok and uses_managed_custody is not None:
         try:
-            uses_managed_custody()
+            managed = uses_managed_custody()
         except ProvisionError as error:
             return Availability(ok=False, reason=str(error)), False
-    return target.availability(), True
+        if target_name in TRANSCRIPT_SIGNER_TARGETS and not managed:
+            return Availability(ok=False, reason=f"{target_name}: the pinned root has no managed key custody"), False
+    return availability, True
 
 
 def provision_phase(target, target_name: str, *, require_real: bool,
@@ -155,7 +158,7 @@ def provision_phase(target, target_name: str, *, require_real: bool,
     """
     run_id, run_attempt = _run_identity()
     cell = cell_id(target_name)
-    avail, topology_valid = _provision_availability(target)
+    avail, topology_valid = _provision_availability(target, target_name)
     report: dict = {"gate": "cloud-parity", "target": target_name, "topology": TOPOLOGY, "cell": cell,
                     "require_real": require_real,
                     "evidenceTier": "Preview" if target_name in cloud_journey.PREVIEW_TARGETS else "GA",
@@ -436,9 +439,9 @@ def journey_phase(state: dict, *, admin_key: str, max_attempts: int = 2,
 # cell's small RDS instance after its job reports complete (publish convergence, analyze, autovacuum):
 # CloudWatch shows 300-500 read IOPS and ~50 MB freeable memory in that minute, and ALB target response
 # times of 8-14 s. The demo's live lanes give up at the SDK's 8 s timeout and render once without
-# retrying, so S9-demos-two-protocols failed whenever its first render fell inside that tail. S9 certifies the demo against a serving cell, not
-# latency under the harness's own bulk ingest, so the drivers wait until the demo's own data read is
-# fast again. The wait is bounded and recorded; an unsettled cell still runs every driver and is
+# retrying, so S9-demos-two-protocols failed whenever its first render fell inside that tail. S9
+# certifies the demo against a serving cell, not latency under the harness's own bulk ingest, so the
+# drivers wait until the demo's own data read is fast again. The wait is bounded and recorded; an unsettled cell still runs every driver and is
 # judged on what it actually serves.
 SETTLE_BUDGET_SECONDS = 300.0
 SETTLE_INTERVAL_SECONDS = 5.0

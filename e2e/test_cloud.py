@@ -5754,3 +5754,22 @@ def test_capability_manifest_accepts_a_declared_legacy_id_only_when_the_neutral_
     assert swapped.status == "fail" and "n.neutral" in swapped.why
     back = run(("a.one", True), ("l.legacy", True), auth_caps=[("a.one", True), ("n.neutral", True)])
     assert back.status == "fail" and "n.neutral" in back.why
+
+
+class _CustodyTarget:
+    def __init__(self, managed):
+        self.managed = managed
+
+    def availability(self):
+        from targets.base import Availability
+        return Availability(True, "stub ready")
+
+    def uses_managed_custody(self):
+        return self.managed
+
+
+@pytest.mark.parametrize("target_name,managed,ok", [
+    ("aws-ecs", True, True), ("aws-ecs", False, False), ("aws-serverless", False, False), ("aws-eks", False, True)])
+def test_a_postgresql_cell_requires_a_managed_custody_root(target_name, managed, ok):
+    availability, topology_valid = run_cloud._provision_availability(_CustodyTarget(managed), target_name)
+    assert (availability.ok, topology_valid) == (ok, ok)
