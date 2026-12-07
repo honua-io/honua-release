@@ -101,8 +101,7 @@ These terms are intentionally distinct. Passing one class of proof must not be r
 | Vendor-certified | An external vendor or standards body has completed its formal certification process |
 
 OGC CITE evidence is conformance evidence, not an OGC certification claim until the result is submitted
-through the OGC Compliance Program. Licensed ArcGIS evidence is Honua's ArcGIS compatibility evidence, not
-an Esri-issued certification.
+through the OGC Compliance Program.
 
 ### Required proof for each supported surface
 
@@ -134,7 +133,7 @@ candidate inputs; it reruns any lane whose result cannot be safely reused.
 |---|---|---|---|
 | PR | Prevent local contract and behavior regressions | Changed route/operation tests, Fast integration tests, architecture and matrix drift, client compile/contract tests, inexpensive canonical-client smoke | Change-aware selection, no licensed desktop, no full CITE, no cloud matrix |
 | Nightly | Continuously prove broad interoperability and find drift early | Full server shards, containerized canonical clients, browser suites, SDK matrices, PyQGIS/GDAL, STAC validators, cloud-native validators, scheduled conformance suites | Parallel scheduled lanes, pinned tool caches, bounded fixtures, cloud targets on separate cadence |
-| Release | Certify one immutable candidate | Exact-image CITE, full canonical-client matrix, licensed ArcGIS clients, required desktop/BI evidence, artifact consumption, upgrade, security, provenance, and evidence publication | Reuse only SHA/digest-equivalent fresh results; expensive work runs once per candidate |
+| Release | Certify one immutable candidate | Exact-image CITE, full canonical-client matrix, required desktop/BI evidence, artifact consumption, upgrade, security, provenance, and evidence publication | Reuse only SHA/digest-equivalent fresh results; expensive work runs once per candidate |
 
 PR CI remains deliberately small. Adding a release requirement does not imply adding it to the PR gate.
 
@@ -199,15 +198,15 @@ The following work precedes expansion because a broken or misleading gate cannot
 
 ### Protocol and client plan
 
-#### GeoServices REST and Esri clients
+#### GeoServices REST protocol
 
 | Surface | Required canonical clients | Completion requirement |
 |---|---|---|
-| VectorTileServer | ArcGIS clients and MapLibre | Metadata, style, tile retrieval, and rendering pass |
-| Mobile/Field Maps | Licensed Field Maps run | Authentication, discovery, offline package, edits, and synchronization pass |
+| VectorTileServer | MapLibre | Metadata, style, tile retrieval, and rendering pass |
 
-The Esri matrix is complete when 100% of supported, client-addressable operation cells pass. `not-applicable`
-is allowed only when the client cannot issue the operation; required operations may not certify as `skip`.
+The GeoServices REST protocol matrix is complete when 100% of supported, client-addressable operation cells
+pass. `not-applicable` is allowed only when the client cannot issue the operation; required operations may
+not certify as `skip`.
 
 #### OGC protocols
 
@@ -308,7 +307,7 @@ A platform candidate is Honua-certified only when:
 | Wave | Scope | Exit condition |
 |---|---|---|
 | 0: Trustworthy signals | Federated manifest, validator pinning, CNG repair, Cesium wiring, FlatGeobuf gate, skip/freshness enforcement | Three consecutive complete green nightlies; no orphaned required lane |
-| 1: Existing supported surfaces | Esri skip burn-down, COG, HDF5/NetCDF, Zarr, PMTiles, 3D Tiles, STAC assets, GeoArrow, WPS | Every currently supported surface has its required canonical-client or validator proof |
+| 1: Existing supported surfaces | GeoServices REST skip burn-down, COG, HDF5/NetCDF, Zarr, PMTiles, 3D Tiles, STAC assets, GeoArrow, WPS | Every currently supported surface has its required canonical-client or validator proof |
 | 2: Platform clients | SDK operation matrices, generated gRPC clients, MCP SDK, identity, Portal, and mobile evidence | Cross-repo compatibility matrix is executable for the supported version window |
 | 3: New capabilities | Kerchunk and COPC implementation plus canonical-client certification | Capabilities move from roadmap to supported only after release-tier proof passes |
 | 4: External certification | Exact-RC evidence publication and formal standards/vendor submissions where desired | External claims link to accepted third-party certification artifacts |

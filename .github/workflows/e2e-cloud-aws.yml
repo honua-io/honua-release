@@ -25,11 +25,6 @@ on:
         type: choice
         options: [all, aws-serverless, aws-ecs, aws-eks]
         default: all
-      redis_mode:
-        description: "Redis must remain disabled"
-        type: choice
-        options: ["off"]
-        default: "off"
       cost_ceiling_usd:
         description: "Per-run USD ceiling: the live estimate gates this run; Cost Explorer actuals gate the next"
         type: string
@@ -63,9 +58,6 @@ on:
       target:
         type: string
         default: all
-      redis_mode:
-        type: string
-        default: "off"
       cost_ceiling_usd:
         description: "Per-run USD ceiling: the live estimate gates this run; Cost Explorer actuals gate the next"
         type: string

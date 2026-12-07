@@ -76,7 +76,7 @@ Evidence is invalidated by a change to the server image digest, protocol contrac
 
 | Surface | Required canonical proof |
 |---|---|
-| GeoServices REST and SOAP discovery | Licensed desktop scripting client, ArcGIS API for Python, ArcGIS Maps SDK for .NET, raw REST; explicit SOAP catalog, public URL, auth, service-open, and REST-handoff cells |
+| GeoServices REST and SOAP discovery | Raw REST; explicit SOAP catalog, public URL, auth, service-open, and REST-handoff cells |
 | OGC Features/WFS | OGC CITE plus GDAL/OGR and QGIS; first-party SDKs where shipped |
 | OGC Maps/Tiles/Styles and WMS/WMTS | OGC CITE plus QGIS and OpenLayers or MapLibre according to advertised output |
 | OGC Coverages/WCS | OGC CITE plus GDAL and OWSLib |

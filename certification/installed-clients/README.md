@@ -294,12 +294,9 @@ center, radius, area, centroid, chord coverage, convex traversal, CRS and proces
 provenance, without asking the server geometry engine for expected output.
 
 The required self-test floor runs pure semantic and source-binding controls.
-`execute-plan-redis-controls` also runs the actual Lua against its own isolated
-Redis service, including real active/index/lease/log key types, malformed record
-refusal, and changes outside the projected fields. These are offline controls;
-only retained actual installed-client evidence against the selected immutable
-candidate can qualify the operation. All 82 governed rows, per-operation auth,
-frozen client cohort and global gates remain required. Native/cloud parity,
+These are offline controls; only retained actual installed-client evidence against
+the selected immutable candidate can qualify the operation. All 82 governed rows,
+per-operation auth, frozen client cohort and global gates remain required. Native/cloud parity,
 cancellation/worker cessation and `publish_result` remain separate obligations.
 
 ### Genuine worker result publication
@@ -341,7 +338,7 @@ socket attestation; source/workflow/artifact provenance remains the outer trust
 boundary. Partial `.canonical-publish-result.raw.json` and `.setup.json` files
 must be uploaded even when setup or execution refuses.
 
-The offline Python/Node, actual isolated Redis, and actual isolated PostGIS
+The offline Python/Node and actual isolated PostGIS
 controls supply no candidate or installed-client qualification. Actual two-client
 execution, every operation's authentication facets, frozen cohort reconciliation,
 and all global gates remain required. See

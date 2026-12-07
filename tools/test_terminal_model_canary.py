@@ -905,7 +905,7 @@ def test_workflow_runs_nightly_and_on_call_bound_to_a_lock_for_both_cells():
     assert call["inputs"]["lock_digest"]["required"] is True
     assert "TERMINAL_MODEL_TRANSCRIPT_SIGNING_SEED" not in call["secrets"]
     assert set(triggers["workflow_dispatch"]["inputs"]["target"]["options"]) == {
-        "local-docker", "aws-ecs/redis-off", "endpoint"}
+        "local-docker", "aws-ecs", "endpoint"}
 
     local = workflow["jobs"]["local-docker"]
     assert local["permissions"]["id-token"] == "write"
@@ -945,7 +945,7 @@ def test_workflow_runs_nightly_and_on_call_bound_to_a_lock_for_both_cells():
     cloud = workflow["jobs"]["aws-ecs"]
     assert cloud["uses"] == "./.github/workflows/e2e-cloud-aws.yml"
     assert cloud["with"]["target"] == "aws-ecs"
-    assert cloud["with"]["redis_mode"] == "off"
+    assert "redis_mode" not in cloud["with"]
     assert "inputs.model" in cloud["with"]["bedrock_model"]
     assert cloud["with"]["genuine_model_bedrock"] is True
     assert cloud["with"]["lock_digest"] == "${{ inputs.lock_digest }}"
@@ -1992,7 +1992,7 @@ def test_workflow_dispatch_guidance_defaults_to_full_and_refuses_an_unguided_clo
     assert "inputs.guidance != 'none'" in workflow["jobs"]["aws-ecs"]["if"]
     refused = workflow["jobs"]["unguided-cloud-refused"]
     assert "inputs.guidance == 'none'" in refused["if"]
-    assert "startsWith(inputs.target, 'aws-ecs/redis-')" in refused["if"]
+    assert "inputs.target == 'aws-ecs'" in refused["if"]
 
 
 def test_parser_accepts_one_fenced_json_block_and_names_the_shape_of_a_refusal():

@@ -10,8 +10,7 @@ honua-server sha and fails when the snapshot has drifted from it:
   fullCatalog.tools                     == roster static | projectedAdmin   (missing / extra)
   defaultView.tools                     == roster views.default             (defaultMissing / defaultExtra)
   fullCatalog.requiresDurableControlPlane.tools
-      redis-on  (default)               subset of roster requiresDurableControlPlane
-      redis-off                         == roster requiresDurableControlPlane (the set the driver may
+                                        == roster requiresDurableControlPlane (the set the driver may
                                            accept as absent is the server's, not a hand-kept guess)
   no roster `retired` name anywhere in the expected lists                   (retiredSeen)
   roster schemaVersion                  == 1
@@ -27,7 +26,6 @@ reasons go to stderr.
 
   python tools/check_mcp_roster.py [--manifest platform-manifest.yaml]
       [--expected e2e/drivers/mcp/expected-tools.json] [--roster PATH|URL] [--server-sha SHA]
-      [--topology redis-on|redis-off]
 """
 from __future__ import annotations
 
@@ -47,7 +45,6 @@ SERVER_REPOSITORY = 'honua-io/honua-server'
 ROSTER_PATH = 'docs/gis/data/mcp-tool-roster.v1.json'
 RAW_URL = 'https://raw.githubusercontent.com/{repository}/{sha}/{path}'
 SCHEMA_VERSION = 1
-TOPOLOGIES = ('redis-on', 'redis-off')
 EXIT = {'pass': 0, 'fail': 1, 'error': 2, 'blocked': 3}
 SHA_RE = re.compile(r'^[0-9a-f]{40}$')
 
@@ -146,13 +143,11 @@ def _expected_experimental_omitted(full_catalog: dict) -> list:
     return _names(omitted, 'expected fullCatalog.experimentalOmitted.tools')
 
 
-def check(expected: dict, roster: dict, *, topology: str = 'redis-on', server_sha: str = '') -> dict:
+def check(expected: dict, roster: dict, *, server_sha: str = '') -> dict:
     """Pure comparison. Returns the summary dict; `status` is pass or fail."""
-    if topology not in TOPOLOGIES:
-        raise UsageError(f'unknown topology {topology!r}')
     summary = {
         'status': 'fail', 'serverSha': server_sha, 'rosterServerSha': roster.get('serverSha'),
-        'topology': topology, 'missing': [], 'extra': [], 'defaultMissing': [], 'defaultExtra': [],
+        'missing': [], 'extra': [], 'defaultMissing': [], 'defaultExtra': [],
         'durableMismatch': [], 'retiredSeen': [], 'reasons': [],
     }
     reasons = summary['reasons']
@@ -206,13 +201,13 @@ def check(expected: dict, roster: dict, *, topology: str = 'redis-on', server_sh
                        f"{summary['defaultMissing']}, extra: {summary['defaultExtra']})")
 
     not_in_roster = set(expected_durable) - set(roster_durable)
-    not_in_expected = set(roster_durable) - set(expected_durable) if topology == 'redis-off' else set()
+    not_in_expected = set(roster_durable) - set(expected_durable)
     summary['durableMismatch'] = sorted(not_in_roster | not_in_expected)
     if not_in_roster:
         reasons.append('requiresDurableControlPlane name(s) the roster does not mark durable: '
                        + ', '.join(sorted(not_in_roster)))
     if not_in_expected:
-        reasons.append('redis-off: roster durable-control-plane name(s) missing from the expected '
+        reasons.append('roster durable-control-plane name(s) missing from the expected '
                        'allowed-absent set: ' + ', '.join(sorted(not_in_expected)))
 
     every_expected = (set(expected_full) | set(expected_default) | set(expected_durable)
@@ -232,7 +227,6 @@ def main(argv=None, opener=urllib.request.urlopen) -> int:
     parser.add_argument('--expected', default=str(REPO_ROOT / 'e2e' / 'drivers' / 'mcp' / 'expected-tools.json'))
     parser.add_argument('--roster', help='roster path or URL (default: the artifact at the pinned server sha)')
     parser.add_argument('--server-sha', help='override the pinned honua-server sha')
-    parser.add_argument('--topology', choices=TOPOLOGIES, default='redis-on')
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -248,11 +242,11 @@ def main(argv=None, opener=urllib.request.urlopen) -> int:
             sha = pinned_server_sha(Path(args.manifest))
         expected = load_expected(Path(args.expected))
         roster = load_roster(args.roster or roster_url(sha), opener)
-        summary = check(expected, roster, topology=args.topology, server_sha=sha)
+        summary = check(expected, roster, server_sha=sha)
     except RosterNotPublished:
         message = f'blocked: roster not published at pinned sha {sha}'
         print(message, file=sys.stderr)
-        print(json.dumps({'status': 'blocked', 'serverSha': sha, 'topology': args.topology,
+        print(json.dumps({'status': 'blocked', 'serverSha': sha,
                           'missing': [], 'extra': [], 'durableMismatch': [], 'retiredSeen': [],
                           'reasons': [message]}, indent=2))
         return EXIT['blocked']

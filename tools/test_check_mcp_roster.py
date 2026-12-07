@@ -40,8 +40,8 @@ def reconciled_expected(r: dict | None = None) -> dict:
     omitted = set((expected['fullCatalog'].get('experimentalOmitted') or {}).get('tools') or [])
     expected['fullCatalog']['tools'] = sorted((set(r['static']) | set(r['projectedAdmin'])) - omitted)
     expected['fullCatalog']['requiresDurableControlPlane'] = {
-        '_comment': 'durable-control-plane subset (honua-release#490 shape)',
-        'tools': sorted(set(r['requiresDurableControlPlane']) - CONNECT_IMPORT),
+        '_comment': 'durable-control-plane set (honua-release#490 shape)',
+        'tools': sorted(r['requiresDurableControlPlane']),
     }
     return expected
 
@@ -98,12 +98,11 @@ def test_pass_when_expected_matches_the_roster():
     assert summary['missing'] == summary['extra'] == summary['durableMismatch'] == summary['retiredSeen'] == []
 
 
-def test_committed_expected_tools_matches_the_roster_in_both_topologies():
+def test_committed_expected_tools_matches_the_roster():
     """Regenerated at the 3ecd214 re-pin: the committed snapshot equals the roster, durable block included."""
     committed = json.loads(EXPECTED.read_text(encoding='utf-8'))
-    for topology in cmr.TOPOLOGIES:
-        summary = cmr.check(committed, roster(), topology=topology)
-        assert summary['status'] == 'pass', (topology, summary['reasons'])
+    summary = cmr.check(committed, roster())
+    assert summary['status'] == 'pass', summary['reasons']
     durable = committed['fullCatalog']['requiresDurableControlPlane']['tools']
     # 24 since the 4709145 re-pin added honua_admin_import_upload_object (fixture re-copied at a4bde4b);
     # 26 since the rc.2 final candidate 86286687 added honua_admin_connections_list and
@@ -148,26 +147,22 @@ def test_durable_name_the_roster_does_not_mark_durable_fails():
 
 def test_durable_bare_list_shape_is_read_too():
     expected = reconciled_expected()
-    expected['fullCatalog']['requiresDurableControlPlane'] = ['honua_list_layers']
-    assert cmr.check(expected, roster())['durableMismatch'] == ['honua_list_layers']
+    r = roster()
+    expected['fullCatalog']['requiresDurableControlPlane'] = sorted(r['requiresDurableControlPlane']) + ['honua_list_layers']
+    assert cmr.check(expected, r)['durableMismatch'] == ['honua_list_layers']
 
 
-def test_redis_on_accepts_a_durable_subset():
-    """The #490 snapshot lists 20 of the roster's 23 durable names: a subset is fine on redis-on."""
-    summary = cmr.check(reconciled_expected(), roster(), topology='redis-on')
-    assert summary['status'] == 'pass'
+def durable_subset_expected() -> dict:
+    expected = reconciled_expected()
+    durable = expected['fullCatalog']['requiresDurableControlPlane']
+    durable['tools'] = sorted(set(durable['tools']) - CONNECT_IMPORT)
+    return expected
 
 
-def test_redis_off_requires_the_roster_allowed_absent_set():
-    summary = cmr.check(reconciled_expected(), roster(), topology='redis-off')
+def test_durable_subset_fails_on_the_roster_allowed_absent_set():
+    summary = cmr.check(durable_subset_expected(), roster())
     assert summary['status'] == 'fail'
     assert summary['durableMismatch'] == sorted(CONNECT_IMPORT)
-    assert summary['topology'] == 'redis-off'
-
-    r = roster()
-    expected = reconciled_expected(r)
-    expected['fullCatalog']['requiresDurableControlPlane']['tools'] = sorted(r['requiresDurableControlPlane'])
-    assert cmr.check(expected, r, topology='redis-off')['status'] == 'pass'
 
 
 @pytest.mark.parametrize('where', ['fullCatalog', 'defaultView', 'stage', 'critical'])
@@ -260,8 +255,8 @@ def test_cli_exit_codes_with_a_local_roster(tmp_path, capsys):
     assert cmr.main(['--manifest', pin, '--expected', str(bad_path), '--roster', str(ROSTER_FIXTURE)]) == 1
     assert json.loads(capsys.readouterr().out)['extra'] == ['honua_not_a_tool']
 
-    assert cmr.main(['--manifest', pin, '--expected', str(good), '--roster', str(ROSTER_FIXTURE),
-                     '--topology', 'redis-off']) == 1
+    subset = write(tmp_path, 'subset.json', durable_subset_expected())
+    assert cmr.main(['--manifest', pin, '--expected', str(subset), '--roster', str(ROSTER_FIXTURE)]) == 1
     assert json.loads(capsys.readouterr().out)['durableMismatch'] == sorted(CONNECT_IMPORT)
 
 
@@ -270,7 +265,7 @@ def test_usage_and_io_errors_exit_2(tmp_path, capsys):
     good = write(tmp_path, 'good.json', reconciled_expected())
     assert cmr.main(['--manifest', pin, '--expected', str(good), '--roster', str(tmp_path / 'absent.json')]) == 2
     assert cmr.main(['--manifest', pin, '--expected', str(good), '--server-sha', 'not-a-sha']) == 2
-    assert cmr.main(['--topology', 'redis-maybe']) == 2
+    assert cmr.main(['--unknown-option']) == 2
     empty = write(tmp_path, 'empty.yaml', {'components': {}})
     assert cmr.main(['--manifest', str(empty), '--expected', str(good)]) == 2
     capsys.readouterr()

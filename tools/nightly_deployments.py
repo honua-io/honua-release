@@ -115,7 +115,7 @@ def produce_eks(api, prepared_ref: str, out: Path) -> None:
         raise ValueError('prepared ref must be an immutable snapshot SHA')
     repository, workflow = 'honua-io/honua-release', 'e2e-cloud-aws.yml'
     run_id = dispatch(api, repository, workflow, 'refs/heads/trunk', {
-        'prepared_ref': prepared_ref, 'target': 'aws-eks', 'redis_mode': 'both',
+        'prepared_ref': prepared_ref, 'target': 'aws-eks',
         'require_real': 'true', 'run_iac_live': 'false', 'cost_ceiling_usd': '20',
     })
     print(f'EKS producer: https://github.com/{repository}/actions/runs/{run_id}', flush=True)

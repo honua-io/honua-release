@@ -11,7 +11,7 @@ from mcp_render_validation_controls import runtime
 
 class LiveConfigurationProjectionControls(unittest.TestCase):
     def setUp(self):
-        service = os.environ.get("CONTROL_REDIS_CONTAINER", "")
+        service = os.environ.get("CONTROL_SERVICE_CONTAINER", "")
         if os.environ.get("GITHUB_ACTIONS") != "true" or not re.fullmatch(r"[a-f0-9]{64}", service):
             raise ValueError("configuration controls require the workflow-owned Docker service")
         self.image = self.command(["docker", "inspect", "--format", "{{.Image}}", service]).strip()
@@ -37,7 +37,7 @@ class LiveConfigurationProjectionControls(unittest.TestCase):
         self.containers.append(container)
         self.command(["docker", "start", container])
         binding = runtime()
-        # Explicit projection-only binding; this Redis utility image is not
+        # Explicit projection-only binding; this service image is not
         # represented as an observed Honua server or an eligible candidate.
         binding.update(containerId=container, candidateSourceSha=declaration["candidateSourceSha"],
             candidateImage=declaration["candidateImage"])

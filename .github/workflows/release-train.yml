@@ -46,7 +46,7 @@ on:
       launch_stack_run_id: { required: false, type: string, default: "" }
       runs_itself_run_id: { required: false, type: string, default: "" }
       nightly: { required: false, type: boolean, default: false }
-      # Nightly only (fix unit J3): Bedrock on the ECS Redis-off cell and the genuine-model canary
+      # Nightly only: Bedrock on the ECS cell and the genuine-model canary
       # after its journey, bound to the qualification lock; its row is the nightly-model-journey class.
       genuine_model: { required: false, type: boolean, default: false }
 
