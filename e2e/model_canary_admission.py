@@ -75,7 +75,8 @@ def prerequisite(directory: Path, cell: str, endpoint: str) -> tuple[Path, Path,
 
     journey = canary.load_journey(canary.DEFAULT_JOURNEY)
     deterministic = _passing_deterministic_receipt(
-        directory, accepts=lambda receipt: canary.is_completed_postgres_receipt(receipt, cell, journey))
+        directory,
+        accepts=lambda receipt: canary.is_completed_postgres_receipt(canary.completion(receipt, cell), cell, journey))
     if deterministic is None:
         raise ProvisionError("the cell has no completed PostgreSQL full-workflow receipt with GP proof")
     target, config = _model_canary_target(directory, deterministic, cell, endpoint)

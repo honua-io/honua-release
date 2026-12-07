@@ -262,6 +262,16 @@ def _ga_single_tenant():
     return module
 
 
+def admitted_single_tenant(receipt: dict[str, Any], cell: str) -> bool:
+    """A ruled single-tenant GA cell's journey whose only blocked stage is the declared not-applicable check."""
+    return receipt.get("status") == "blocked" and _ga_single_tenant().admits(receipt, cell)
+
+
+def completion(receipt: dict[str, Any], cell: str) -> dict[str, Any]:
+    """The receipt as completed work: an admitted single-tenant journey counts as passed."""
+    return {**receipt, "status": "pass"} if admitted_single_tenant(receipt, cell) else receipt
+
+
 def is_completed_postgres_receipt(receipt: dict[str, Any], cell: str, journey: dict[str, Any]) -> bool:
     """Identify full current PostgreSQL work; the caller also verifies candidate and stage evidence."""
     target, stages, proof = (receipt.get(name) for name in ("target", "stages", "jobProof"))
@@ -299,12 +309,9 @@ def validate_deterministic_receipt(
     receipt = _load_json(resolved)
     if receipt.get("schemaVersion") != 1 or receipt.get("evidenceKey") != journey.get("evidenceKey"):
         raise CanaryError("deterministic #123 receipt schema or evidence key is invalid")
-    # ga-cells-single-tenant-2026-10-27: a ruled GA cell's journey is admitted with exactly one
-    # declared not-applicable check (8.tenant-isolation, #377); stage 8 alone may then read blocked.
-    single_tenant = receipt.get("status") == "blocked" and _ga_single_tenant().admits(receipt, cell)
+    single_tenant = admitted_single_tenant(receipt, cell)
     managed_postgres = cell in MANAGED_POSTGRES_CELLS
-    completion = {**receipt, "status": "pass"} if single_tenant else receipt
-    if managed_postgres and not is_completed_postgres_receipt(completion, cell, journey):
+    if managed_postgres and not is_completed_postgres_receipt(completion(receipt, cell), cell, journey):
         raise CanaryError("the managed canary requires a completed PostgreSQL full-workflow receipt with GP proof")
     roster = receipt.get("roster")
     if (

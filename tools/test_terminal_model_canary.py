@@ -2715,6 +2715,15 @@ def _single_tenant_deterministic_receipt(cell: str = GA_CELL) -> dict:
     return receipt
 
 
+def test_admitted_single_tenant_journey_counts_as_completed_postgres_work():
+    journey = canary.load_journey(JOURNEY)
+    receipt = _single_tenant_deterministic_receipt()
+    assert not canary.is_completed_postgres_receipt(receipt, GA_CELL, journey)
+    assert canary.is_completed_postgres_receipt(canary.completion(receipt, GA_CELL), GA_CELL, journey)
+    other = _single_tenant_deterministic_receipt("aws-serverless/postgresql")
+    assert canary.completion(other, "aws-serverless/postgresql") is other
+
+
 def _validate_single_tenant(tmp_path: Path, receipt: dict, cell: str = GA_CELL) -> dict:
     path = tmp_path / "artifacts" / "receipt-1.json"
     path.parent.mkdir(exist_ok=True)
