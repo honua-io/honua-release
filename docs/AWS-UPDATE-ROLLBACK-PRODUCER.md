@@ -1,29 +1,26 @@
 # Actual AWS update and rollback producer
 
-`aws-update-rollback.yml` drives the supported deployment actuators in exactly four cells:
-ECS and Lambda, each with Redis on and off. It runs the ordinary baseline journey first,
+`aws-update-rollback.yml` drives the supported deployment actuators in exactly two cells:
+`aws-ecs/postgresql` and `aws-serverless/postgresql` (Lambda). It runs the ordinary baseline journey first,
 then performs A → B → A, observes the actual native routing/image and booted source/contracts,
 checks the independent authored `e2e_src_fs` rows at all three revisions, and always tears down.
-ECS Redis-on uses `honua-aws-ecs-alb` through an independent retained controller; both Lambda
-cells use `honua-gitops-aws-lambda`. ECS Redis-off is explicitly `terraform-exact-apply`.
+ECS uses `honua-aws-ecs-alb` through an independent retained controller; Lambda uses
+`honua-gitops-aws-lambda`.
 Deployment operations are submitted with separate approval credentials. The native reconciler
 must pass its own telemetry/protection policy; the producer does not force promotion.
 
-Each Redis-on transition has its own real durable job. The job must be Running immediately
+Each transition has its own real durable job. The job must be Running immediately
 before and after that switch with unchanged job/provider/worker identity and attempt count one.
 It then must produce one successful worker-start/completion event pair, a stable successful
 terminal record, and a stable independently checked result. The rollback transition repeats the
 same obligations with another job. A job already completed before a switch fails the proof.
-Redis-off instead requires actual typed `dependency-unavailable` / `jobs.runner` / `redis`
-refusals at A, B and restored A, independently confirmed by the capability manifest. Those
-cells explicitly record `executionOutcome: refused`, `functionalGpExecuted: false`, and have
-no in-flight-job record. Refusal never counts as GP completion.
+A refusal never counts as GP completion.
 
 Before any cloud mutation, the admission job authenticates both immutable builds (and both
 signed locks in qualification mode) and admits only identical declared database schema versions.
 It has read-only repository/artifact permissions and no AWS identity.
 Before staging any B image, the producer starts its authenticated generic image against the
-actual cell database with `HONUA_SKIP_MIGRATIONS=true`, no Redis or deploy target catalog,
+actual cell database with `HONUA_SKIP_MIGRATIONS=true`, no deploy target catalog,
 and requires its supported deploy preflight to show zero pending and zero extra migrations.
 A temporary database /32 admission and the probe container are removed in all outcomes.
 The actual A/B/A application preflights must also remain compatible. No undeclared schema
@@ -59,9 +56,8 @@ Use `RELEASE_GH_TOKEN` with the existing cross-repository read access plus image
 read access for opt-in authentication. The ordinary reusable cloud jobs retain their existing
 GITHUB_TOKEN permission floor; no caller's grants are silently raised.
 
-The retained controller's store is **hermetic and per run**. For every Redis-on/Lambda cell the
-producer starts its own digest-pinned PostGIS (`127.0.0.1:55432`) and Redis (`127.0.0.1:56379`, AOF on) on the
-runner. Image A itself migrates that store with its normal startup, and A's own bidirectional
+The retained controller's store is **hermetic and per run**. For every cell the
+producer starts its own digest-pinned PostGIS (`127.0.0.1:55432`) on the runner. Image A itself migrates that store with its normal startup, and A's own bidirectional
 migration plan must then be empty in both directions. A separate approver principal holding only
 `admin:read` + `admin:approve` is minted through A's admin API in that store; it must differ from
 the submitting application key. The migrator is removed, and the controller runs A against the
@@ -69,7 +65,7 @@ store with `HONUA_SKIP_MIGRATIONS=true`. A per-run PKCS#12 operation key ring, m
 audit chain key make up its Production startup profile. Store containers (with volumes) and the
 key ring are removed in every outcome. Nothing is standing, so no store schema drifts between
 pairs and an older controller image never meets a store a newer build migrated
-(honua-server#6477). The controller Redis must still differ from the cell queue.
+(honua-server#6477).
 
 Secret `UPDATE_ROLLBACK_CONTROLLER_ENV` is now an **optional** supplement, such as telemetry or
 storage settings. It may be empty. It may not set connection strings, `ControlPlane__*`, the bind
@@ -78,7 +74,7 @@ master key or the audit chain key. There is no approval-key secret any more. Thi
 not claim the broader self-approval security probe.
 
 Variable `HONUA_UPDATE_ROLLBACK_CONTROLLER_ROLE_ARN` names the operator-approved independent
-role. It must match the maintained ECS safety output for the Redis-on ECS cell. The trusted
+role. It must match the maintained ECS safety output for the ECS cell. The trusted
 server controller and read-only candidate schema probe assume that role; provisioning credentials
 remain in the credentialed controller job. Variable `HONUA_UPDATE_ROLLBACK_ECS_SAFETY` is JSON
 with approved `controller_role_name`, `telemetry_connection_id`, `prometheus_canary_job` and
@@ -105,7 +101,7 @@ The producer verifies those bytes before submitting the real operation and compa
 result to the literal oracle. Preparing that pack is a governed input, not permission to replace
 an expensive operation with fabricated wait/completion evidence.
 
-The Lambda Redis-on run opts into retaining prior Batch definitions. It records all four exact
+The Lambda run opts into retaining prior Batch definitions. It records all four exact
 baseline definition ARNs before image staging, rejects a saved plan that deactivates them, and
 deregisters only those owned revisions after all owned jobs finish or confirmed cancellation.
 Terraform then destroys the current definitions with the remaining ephemeral stack. Failed or
@@ -113,7 +109,7 @@ unconfirmed controller/job/revision cleanup prevents qualification. Ordinary dep
 their existing lifecycle default.
 
 No live qualification is claimed by unit, schema or workflow tests. The remaining execution
-boundary is approved inputs → reviewed trunk dispatch → actual four-cell proof with teardown
+boundary is approved inputs → reviewed trunk dispatch → actual two-cell proof with teardown
 and cost → signed candidate-bound receipt. The broader release/client, security, burn, Windows
 and promotion gates remain independently required. Refs #483 (governed proof and Lambda GA
 bill disposition remain) and #377 (other journey/operate scope remains).
@@ -126,7 +122,6 @@ bill disposition remain) and #377 (other journey/operate scope remains).
 | Before-mutation schema refusal | Read-only B-image probe; both journal directions; incompatible-schema negatives | Actual B startup against each A database, with zero pending/extra scripts |
 | ECS/Lambda actuators | Supported API and saved Terraform-plan adapters; no fallback/backend-substitution controls | Real alias, ALB and task readbacks across A/B/A |
 | In-flight exactly-once GP | Separate per-switch Running/identity/attempt/event/output controls | A genuine workload stays Running across each real switch and completes once |
-| Redis-off nonexecution | Typed HTTP refusal, recursive hidden-job negatives, independent capability manifest | A/B/A refusals in both actual Redis-off topologies; never GP completion |
 | Authored serving data | Expected IDs/names/coordinates from retained seed source, not candidate parity | Exact published fixture rows at actual A/B/A endpoints |
 | Recovery and cleanup | Always-teardown controller; owned job cancellation/revision/probe cleanup; strict missing-cost refusal | No orphaned jobs, revisions, controllers or infrastructure; bounded real cost report |
 
@@ -140,7 +135,5 @@ The promotion consumer also requires the three ordered baseline/candidate/rollba
 observations, bound to distinct authenticated source/manifest identities, A/B/A native
 image readback and one stable authored serving-fixture/schema-journal binding. Native
 switches retain the actual deployment operation, observed revision and provider identity
-hash; Lambda observations must match those exact versions. The explicit ECS Redis-off
-Terraform actuator retains the SHA-256 of each exact saved plan actually applied and its
-image digest. Update and rollback must use different plans. Plan bytes remain private and
-are removed after application; status-only operation summaries cannot qualify.
+hash; Lambda observations must match those exact versions. Status-only operation summaries
+cannot qualify.

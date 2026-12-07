@@ -14,7 +14,6 @@
     },
     "substrates": {
       "postgresql": true,
-      "redis": true,
       "object-storage": true,
       "job-queue": true,
       "transactional-outbox": true,

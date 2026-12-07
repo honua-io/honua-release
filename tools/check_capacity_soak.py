@@ -479,7 +479,7 @@ def evaluate(
     bounds = _mapping(drill_policy.get("maxRecoverySecondsByDependency"))
     if (drill_policy.get("ruling") != DRILL_RULING or drill_policy.get("amends") != DRILL_AMENDS
             or set(bounds) != components or not all(
-                _finite(value) and 0 < value <= {"worker": 19, "database": 36, "redis": 19}.get(name, 0)
+                _finite(value) and 0 < value <= {"worker": 19, "database": 36}.get(name, 0)
                 for name, value in bounds.items())
             or set(drill_policy.get("requiredFaultDependencies") or []) != components
             or drill_policy.get("requireNoDataLoss") is not True or drill_policy.get("requireNoStuckJobs") is not True):

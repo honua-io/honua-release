@@ -139,7 +139,7 @@ def test_diagnostic_run_does_not_count_and_supersedes_an_older_green():
 
 def test_a_diagnostic_run_that_does_not_name_the_candidate_does_not_count():
     diagnostic = {"status": "pass", "certifying": False, "certifyingScope": False,
-                  "requestedScope": {"target": "aws-eks", "redis": "off"}}
+                  "requestedScope": {"target": "aws-eks"}}
     hidden = _eval({"gate-upgrade.yml": {"runs": [
         _run(1, "success", _report(), run_id=1),
         _run(0.1, "success", diagnostic, run_id=2),
@@ -150,7 +150,7 @@ def test_a_diagnostic_run_that_does_not_name_the_candidate_does_not_count():
 
 
 def test_partial_target_does_not_count_even_when_the_workflow_succeeded():
-    report = _report(certifying=True, scope={"target": "aws-ecs", "redis": "off"})
+    report = _report(certifying=True, scope={"target": "aws-ecs"})
     result = _eval({"gate-upgrade.yml": {"runs": [_run(0.2, "success", report)]}}, unbound={})
     assert result["admissible"] is False
     assert "diagnostic or focused run" in result["gates"]["gate-upgrade.yml"]["reason"]
@@ -264,7 +264,7 @@ def test_unbound_latest_green_after_the_pin_is_manifest_pin_bound():
 
 def test_unbound_diagnostic_or_stale_or_missing_run_does_not_pass():
     pin = NOW - dt.timedelta(days=3)
-    diagnostic = {"certifying": False, "requestedScope": {"target": "aws-eks", "redis": "off"}}
+    diagnostic = {"certifying": False, "requestedScope": {"target": "aws-eks"}}
     focused = _eval({"manifest-validate.yml": {"runs": [
         _run(2, "success", run_id=1),
         _run(0.2, "success", diagnostic, run_id=2),

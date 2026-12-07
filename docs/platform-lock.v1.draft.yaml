@@ -552,7 +552,6 @@ disasterRecovery:
     rtoMs: 900000
   substrates:
     postgresql: true
-    redis: false
     object-storage: true
     job-queue: true
     transactional-outbox: true

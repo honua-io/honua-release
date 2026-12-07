@@ -27,7 +27,6 @@ RELEASE = "https://github.com/honua-io/honua-release/issues"
 # executable-stages driver, which is what still has to observe the candidate.
 INSTALLED_CLIENTS = f"{RELEASE}/7"            # installed-client execution engine
 JOURNEY_DRIVER = f"{RELEASE}/123"             # executable stages and per-run observations
-NO_REDIS_VARIANT = f"{RELEASE}/202"           # Redis-optional local install variant
 
 # Tool names each stage needs from the server-authored MCP surface.
 STYLE_TOOLS = ("honua_get_style", "honua_apply_style_preset", "honua_render_map")
@@ -144,8 +143,6 @@ class StageResult:
     verification_id: str | None = None
     # Stage 8: the principal the candidate reported as resolving the proposal.
     resolved_by: str | None = None
-    # A Redis-off stage recorded by the candidate's typed refusal (executor.TOPOLOGY_REFUSAL_STAGES).
-    topology_refusal: dict | None = None
 
     @property
     def first_failure(self) -> Check | None:
@@ -154,7 +151,7 @@ class StageResult:
 
 def completed_gp_job(stages: list[StageResult]) -> dict | None:
     stage = next((result for result in stages if result.stage == "bounded-gp"), None)
-    if (stage and stage.status == "pass" and not stage.topology_refusal and stage.job_proof
+    if (stage and stage.status == "pass" and stage.job_proof
             and stage.job_id and stage.job_proof.get("jobId") == stage.job_id):
         return stage.job_proof
     return None
@@ -488,10 +485,8 @@ def stage_5(observation: Observation, workspace_blockers: Callable[[int], list[s
             "5.2-bounded-buffer-job",
             "mcp-tool",
             "discover and run bounded geometry.buffer; wait/cancel via the canonical job state machine",
-            "the local target composes PostGIS and Honua Server only. Without Redis the "
-            "job runner refuses submission, and the typed refusal contract that would "
-            "make that refusal certifiable is not on the candidate",
-            [NO_REDIS_VARIANT, JOURNEY_DRIVER],
+            "build mode observes the tool surface only; the bounded job runs in live mode",
+            [JOURNEY_DRIVER],
         ),
     ]
 
@@ -520,8 +515,7 @@ def stage_7(observation: Observation, workspace_blockers: Callable[[int], list[s
             "mcp-tool",
             "submit publication; require a durable AwaitingApproval proposal bound to item/version/content hash; poll it",
             "proposal and resource authorization (tenant, owner, scope, nondisclosure) "
-            "is not on the candidate, and the local target has no Redis-backed control "
-            "plane to make the proposal durable",
+            "is not on the candidate",
             [JOURNEY_DRIVER],
         ),
     ]

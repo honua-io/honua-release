@@ -49,19 +49,12 @@ def admission_gaps(receipt: dict[str, Any], *, server_sha: str, server_image: st
         if row.get("status") != "pass":
             gaps.append(f"stage {number} is not pass")
     for number in OPERATION_STAGES:
-        row = by_number[number]
-        if row.get("topologyRefusal"):
-            if number in (7, 8):
-                gaps.append(f"stage {number} is a topology refusal, not an observed operation")
-            continue
         for key in OPERATION_IDS:
-            if not row.get(key):
+            if not by_number[number].get(key):
                 gaps.append(f"stage {number} lacks {key}")
-    stage_five = by_number[5]
-    if not stage_five.get("topologyRefusal"):
-        for key in JOB_IDS:
-            if not stage_five.get(key):
-                gaps.append(f"stage 5 lacks {key}")
+    for key in JOB_IDS:
+        if not by_number[5].get(key):
+            gaps.append(f"stage 5 lacks {key}")
     for number in (7, 8):
         if not by_number[number].get("proposalId"):
             gaps.append(f"stage {number} lacks proposalId")

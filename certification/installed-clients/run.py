@@ -72,7 +72,7 @@ DECLARED_BLOCKED_RULING = "dotnet-declared-blocked-2026-10-26"
 # else, or with the ruling missing or malformed, the row fails.
 CLOUD_NOT_APPLICABLE_RULING = "cloud-cli-workflow-na-2026-10-27"
 CLOUD_NOT_APPLICABLE_SCENARIO = "cli-workflow"
-GA_CLOUD_CELLS = frozenset({"aws-ecs/redis-off", "aws-ecs/redis-on"})
+GA_CLOUD_CELLS = frozenset({"aws-ecs/postgresql"})
 NOT_APPLICABLE = "not-applicable"
 NUGET_ORG = "https://api.nuget.org/v3/index.json"
 DOTNET_PROBE = ROOT / "e2e/scenarios/geoservices_error_surfacing/probes/dotnet/Probe.cs"

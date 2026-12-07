@@ -66,10 +66,9 @@ A lock amendment must be committed before a new qualification soak starts. A bas
 cannot qualify an amended lock: its digest and start time predate the amended freeze. Every
 amendment requires a fresh lock digest and another post-freeze soak.
 
-The lock declares `capacityComponents: [worker, database]` for the Redis-free runtime.
-The worker and database recovery bounds, all eight SLIs, data-integrity checks and job-drain
-requirements remain unchanged. Historical locks without this declaration still require Redis
-saturation, topology and fault recovery; historical receipts cannot qualify the amended lock.
+The lock declares `capacityComponents: [worker, database]`, and the checker accepts no other
+component set. The worker and database recovery bounds, all eight SLIs, data-integrity checks and
+job-drain requirements apply to every receipt.
 The preserved baseline and derivation records describe historical measurements, not a new pass.
 
 ## Receipt
@@ -129,7 +128,7 @@ The producer must emit:
    `profile: soak`, committed `lockSha256`, candidate SHA/image digest, observed server revision,
    and exact UTC `window` of at least 3,600 seconds starting after the freeze and matching
    `steadyStateSeconds`. Include topology (replica ids, failure domains, image digests, database,
-   Redis, GP workers), signing identity/signature, and `producer` repository, workflow path/ref,
+   GP workers), signing identity/signature, and `producer` repository, workflow path/ref,
    source revision, integer run id/attempt, and `https://slsa.dev/provenance/v1` predicate type.
    Require `status: completed`, except that `status: incomplete` is accepted when every sampling
    failure matches the lock's permitted Preview prefixes. This exception changes no other
@@ -139,7 +138,7 @@ The producer must emit:
    digest. Use `populationMode: complete-disjoint-intervals`, sample periods no greater than
    60 seconds, a request count, and gap-free, non-overlapping per-replica/incarnation interval
    deltas. Buckets retain `{count, durationMs, httpStatus, inBandError, protocol}`. Metric rows
-   retain `{at, worker, database, redis, queueAgeSeconds}`; workload rows retain timestamps,
+   retain `{at, worker, database, queueAgeSeconds}`; workload rows retain timestamps,
    locked dimensions, `executionMode: candidate-topology`, and `proxy: false`. Both sample
    series cover the measured window from start to end without gaps beyond the sample period.
    `samplingFailures` must be empty except for the explicit Preview exception. Retain the

@@ -1738,8 +1738,6 @@ evidenceSources:
 # configuration, not assumed:
 #   postgresql            MANDATORY. The server connects to DefaultConnection on boot and runs
 #                         migrations; there is no alternative metadata store.
-#   redis                 NOT COMPOSED. The rc.2 server has no Redis client (honua-server#6809):
-#                         the job queue, change events and workflow state are PostgreSQL-backed.
 #   object-storage        FileStorage:Provider=Local over a named volume. Referenced output and
 #                         attachment bytes live there; the metadata rows that point at them are
 #                         useless without the bytes, so the volume is in the recovery set.
@@ -1762,7 +1760,6 @@ disasterRecovery:
     rtoMs: 900000                      # maximum tolerated recovery time
   substrates:
     postgresql: true
-    redis: false                       # the rc.2 server composes no Redis (honua-server#6809)
     object-storage: true
     job-queue: true
     transactional-outbox: true

@@ -101,7 +101,7 @@ deploy:
           reason: "2026-10-25 founder decision (2026.1 wedge-critical re-tier) supersedes 2026-09-06 ruling A: Lambda is Preview in 2026.1, informational and not GA qualified; AWS ECS stays GA. Security, isolation and integrity floors remain required; pending evidence is not a pass."
           operatingEnvelope: docs/2026.1-operating-envelope.md
     # Sole 2026.1 production target: AWS Launch Stack CloudFormation template,
-    # ECS Fargate ARM64 (Graviton) + RDS PostGIS (Redis off) + Console SPA in S3/CloudFront.
+    # ECS Fargate ARM64 (Graviton) + RDS PostGIS + Console SPA in S3/CloudFront.
     # This scope declaration does not substitute for exact-candidate live evidence.
     awsFargate:
       target: aws-ecs

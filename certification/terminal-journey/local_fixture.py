@@ -362,7 +362,7 @@ def revoke(target, workdir, base_url):
     revoked, failed = [], []
     for name, key_id in sorted(key_ids.items()):
         # One retry: a single stalled request (API Gateway answered 503 after its 30 s integration
-        # timeout on e2e-cloud-aws run 40832719280, aws-serverless/redis-off) must not leave a key
+        # timeout on e2e-cloud-aws run 40832719280, aws-serverless) must not leave a key
         # live when the very next request succeeds. Revoking a revoked key is harmless.
         for attempt in range(REVOKE_ATTEMPTS):
             try:

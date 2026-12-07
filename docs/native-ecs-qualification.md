@@ -1,6 +1,6 @@
 # Native ECS qualification evidence
 
-The release train consumes the Redis-off ECS Fargate qualification for its frozen platform manifest. The producer contract uses the maintained Marketplace CloudFormation Launch Stack, observes the ECS service with `tools/launch_stack_observations.py`, records the installed journey and refusal receipts, and verifies deletion of its disposable stack and resources. The producer must resolve the pinned image to the ECS task platform and verify the running task digest against the frozen manifest’s digest for that CPU architecture.
+The release train consumes the ECS Fargate qualification for its frozen platform manifest. The producer contract uses the maintained Marketplace CloudFormation Launch Stack, observes the ECS service with `tools/launch_stack_observations.py`, records the installed journey and refusal receipts, and verifies deletion of its disposable stack and resources. The producer must resolve the pinned image to the ECS task platform and verify the running task digest against the frozen manifest’s digest for that CPU architecture.
 
 The trusted producer is a successful manual run of `.github/workflows/native-ecs-qualification.yml` on this repository's trunk. Publish one artifact named `native-ecs-qualification-<identity-sha256>` after cleanup. Compute the identity as the SHA-256 of the bare manifest SHA-256 and lock digest, written on separate newline-terminated lines in that order. The evidence has this layout.
 

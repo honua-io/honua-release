@@ -354,7 +354,6 @@ def build_receipt(
                     "approvalId": result.approval_id,
                     "actuatorId": result.actuator_id,
                     "verificationId": result.verification_id,
-                    **({"topologyRefusal": result.topology_refusal} if result.topology_refusal else {}),
                     "evidence": {
                         "uri": evidence_uri,
                         "source": evidence_source,
@@ -403,9 +402,6 @@ def build_receipt(
             "detail": (check.detail if check else "stage failed") or "stage failed",
         }
 
-    from executor import declared_redis_topology
-
-    redis_topology = declared_redis_topology(target)
     job_fields = {}
     if mode == "live" and status == "pass" and kind in ("aws-ecs", "aws-serverless") and target.get("id") == f"{kind}/postgresql":
         job = stagelib.completed_gp_job(stage_results or [])
@@ -426,7 +422,6 @@ def build_receipt(
             "configSha256": _sha256_file(target_path) if target_path else None,
             "baseUrl": target_base_url,
             "composeProject": ((target or {}).get("compose") or {}).get("project"),
-            **({"redisTopology": redis_topology} if redis_topology else {}),
         },
         "status": status,
         "release": manifest["platformRelease"],

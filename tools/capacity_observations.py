@@ -15,9 +15,9 @@ from pathlib import Path
 
 
 def capacity_components(lock):
-    """Only the pinned lock selects dependencies; older locks retain Redis."""
-    components = lock.get('capacityComponents', ['worker', 'database', 'redis'])
-    if components not in (['worker', 'database'], ['worker', 'database', 'redis']):
+    """The pinned lock names the dependencies the soak saturates and the drill faults."""
+    components = lock.get('capacityComponents')
+    if components != ['worker', 'database']:
         raise ValueError('unsupported capacity component policy')
     return tuple(components)
 
@@ -254,7 +254,7 @@ def _validate(lock, receipt, root):
             raise ValueError(f'{name} missing saturation source')
     _equal(receipt['signals']['recoveryTimeSeconds']['recoveryEvidence']['events'], source['recoveries'], 'recovery events')
     # capacity-refreeze-post-sec20-2026-10-28: deliberate refusals are served answers, not outages, and
-    # the database pool is gated on its time-mean utilization; worker and Redis keep their peaks.
+    # the database pool is gated on its time-mean utilization; the worker keeps its peak.
     # Trapezoid-weighted by elapsed time, so densely sampled quiet stretches cannot hide saturation.
     database = [(_time(row['at']), _number(row['database'], high=1)) for row in metrics]
     database_mean = (sum((b[0]-a[0]).total_seconds()*(a[1]+b[1])/2 for a, b in zip(database, database[1:]))

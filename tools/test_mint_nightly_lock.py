@@ -31,7 +31,7 @@ def build_inputs(candidate, tmp_path, *, gate_fixtures=None, missing_post_gate=F
     manifest['status'] = 'rc'
     manifest['disasterRecovery'] = {'topology': 'local-docker-single-tenant',
         'objectives': {'rpoMs': 300000, 'rtoMs': 900000},
-        'substrates': {'postgresql': True, 'redis': True, 'object-storage': True,
+        'substrates': {'postgresql': True, 'object-storage': True,
             'job-queue': True, 'transactional-outbox': True, 'workflow-cursors': True}}
     # Use the filenames in the actual train binding.
     real_paths = [tmp_path / 'platform-manifest.yaml', tmp_path / 'compatibility-matrix.yaml']
@@ -1685,7 +1685,7 @@ def test_lambda_exemption_ends_and_attestation_is_required_again(inputs, candida
                  'ruling-other-image': lambda_ruling_file(tmp_path, out_of_lock_images=['honua-server/image'])
                  }.get(end) or lambda_ruling_file(tmp_path)
     if end == 'ga-journey-cell':
-        monkeypatch.setattr(nightly, 'GA_CELLS', nightly.GA_CELLS | {'aws-serverless/redis-off'})
+        monkeypatch.setattr(nightly, 'GA_CELLS', nightly.GA_CELLS | {'aws-serverless/postgresql'})
     with pytest.raises(ValueError, match='honua-server Lambda: missing sbom'):
         nightly.collect_post_gate(report, *paths, tmp_path / 'collected', registry=NoLambdaLayers(),
             attestations=lambda repo, digest: [] if digest == LAMBDA_DIGEST else publisher_bundles(repo, digest),

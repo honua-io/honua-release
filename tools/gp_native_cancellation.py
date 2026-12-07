@@ -182,7 +182,7 @@ def bootstrap_environment(entries):
 class AwsObserver:
     def __init__(self, config, *, run=subprocess.run, clock=time.time_ns):
         self.config, self.run, self.clock = config, run, clock
-        require(config.get("cell") in ("aws-ecs/redis-on", "aws-serverless/redis-on"), "unsupported lifecycle cell")
+        require(config.get("cell") in ("aws-ecs/postgresql", "aws-serverless/postgresql"), "unsupported lifecycle cell")
         require(re.fullmatch(r"[a-f0-9]{40}", str(config.get("source"))), "full immutable server source required")
         require(re.fullmatch(r"[^\s@]+@sha256:[a-f0-9]{64}", str(config.get("workerImage"))), "immutable native image required")
         require(HEX.fullmatch(str(config.get("policySha256"))) and isinstance(config.get("store"), dict)
@@ -251,7 +251,7 @@ class AwsObserver:
     def preflight(self):
         require(self.authenticated, "native provenance must be authenticated before AWS operations")
         config = self.config
-        if config["cell"] == "aws-serverless/redis-on" and not config.get("workerTask"):
+        if config["cell"] == "aws-serverless/postgresql" and not config.get("workerTask"):
             self.observer = self.task(config["observerTask"], config["observerContainer"])
             return {"observer": self.identity(self.observer), "worker": "pending-provider-attempt", "nativeProvenance": self.provenance}
         worker = self.task(config["workerTask"], config["workerContainer"])
@@ -267,7 +267,7 @@ class AwsObserver:
         mount_floor(ws)
         observer_paths = mount_floor(ospec)
         expected_paths = {config["outputRoot"], config["barrierRoot"], "/run/honua/observer-policy"}
-        if config["cell"] == "aws-ecs/redis-on":
+        if config["cell"] == "aws-ecs/postgresql":
             expected_paths.add(config["scratchRoot"])
         require(observer_paths == expected_paths, "observer has undeclared filesystem mounts")
         require(not ospec.get("environment") and not ospec.get("environmentFiles") and not ospec.get("secrets")
@@ -317,7 +317,7 @@ class AwsObserver:
         for path in (config["outputRoot"], config["barrierRoot"]):
             volumes[path] = efs_mount(wd, ws, path, readonly=False)
             require(efs_mount(od, ospec, path, readonly=True) == volumes[path], "worker/observer EFS identity mismatch")
-        if config["cell"] == "aws-ecs/redis-on":
+        if config["cell"] == "aws-ecs/postgresql":
             require(wt["taskArn"] == ot["taskArn"] and config["workerContainer"] != config["observerContainer"]
                     and wd.get("pidMode") == "task", "worker task PID namespace sidecar required")
             path = config["scratchRoot"]
@@ -427,7 +427,7 @@ class InstalledMcp:
 
 
 def run_cell(config, observer, api, mcp, plan, *, sleep=time.sleep, clock=time.time, polls=60, late_seconds=15):
-    require(config.get("cell") in ("aws-ecs/redis-on", "aws-serverless/redis-on") and 15 <= late_seconds <= 30,
+    require(config.get("cell") in ("aws-ecs/postgresql", "aws-serverless/postgresql") and 15 <= late_seconds <= 30,
             "required cell/late-window contract")
     observer.authenticate()
     initial = observer.preflight()
@@ -447,16 +447,16 @@ def run_cell(config, observer, api, mcp, plan, *, sleep=time.sleep, clock=time.t
                 and timestamp(row["createdAt"]) >= submitted_at - 2, "job completed/retried/stale before native observation")
         if row["status"] == "Running" and row["attemptCount"] == 1:
             try:
-                if config["cell"] == "aws-serverless/redis-on" and row.get("providerOperationId"):
+                if config["cell"] == "aws-serverless/postgresql" and row.get("providerOperationId"):
                     initial = observer.bind_batch(job, row["providerOperationId"])
-                before = observer.observe(job, "before" if config["cell"] == "aws-ecs/redis-on" else "started")
+                before = observer.observe(job, "before" if config["cell"] == "aws-ecs/postgresql" else "started")
                 break
             except ProofError:
                 pass
         sleep(1)
     require(before is not None, "native work never independently observed")
     require(before.get("barrier", {}).get("workerId") == row.get("claimedBy"), "native worker is not canonical claim owner")
-    if config["cell"] == "aws-ecs/redis-on":
+    if config["cell"] == "aws-ecs/postgresql":
         require(before.get("barrier", {}).get("workerId") == row.get("claimedBy")
                 and before.get("process", {}).get("workerId") == row.get("claimedBy"), "native worker is not canonical claim owner")
     else:
@@ -480,14 +480,14 @@ def run_cell(config, observer, api, mcp, plan, *, sleep=time.sleep, clock=time.t
     for _ in range(polls):
         within_budget()
         try:
-            if config["cell"] == "aws-serverless/redis-on":
+            if config["cell"] == "aws-serverless/postgresql":
                 provider_after = observer.batch(job, row["providerOperationId"], stopped=True)
-            after = observer.observe(job, "after" if config["cell"] == "aws-ecs/redis-on" else "store", before.get("process"))
+            after = observer.observe(job, "after" if config["cell"] == "aws-ecs/postgresql" else "store", before.get("process"))
             break
         except ProofError:
             sleep(1)
     require(after is not None, "native cessation/effects never independently observed")
-    if config["cell"] == "aws-ecs/redis-on":
+    if config["cell"] == "aws-ecs/postgresql":
         require(after.get("barrier") == before.get("barrier"), "native entry receipt changed after cancellation")
         require(after.get("process") == {**before["process"], "childAbsent": True}, "original native identity did not cease")
         inventory(after.get("scratchInventory"))
@@ -504,9 +504,9 @@ def run_cell(config, observer, api, mcp, plan, *, sleep=time.sleep, clock=time.t
         require(current.get("jobID", current.get("jobId")) == job and current.get("status") == "dismissed"
                 and status in (404, 410) and not result.get("outputs") and not result.get("results"), "cancelled/late result remains readable")
         if stage == "late":
-            late = observer.observe(job, "after" if config["cell"] == "aws-ecs/redis-on" else "store", before.get("process"))
+            late = observer.observe(job, "after" if config["cell"] == "aws-ecs/postgresql" else "store", before.get("process"))
             require(late.get("store") == after.get("store"), "late store identity changed")
-            if config["cell"] == "aws-ecs/redis-on":
+            if config["cell"] == "aws-ecs/postgresql":
                 require(late.get("barrier") == before.get("barrier"), "late native entry receipt changed")
                 require(late.get("process") == after.get("process"), "late native process identity changed")
                 inventory(late.get("scratchInventory"))

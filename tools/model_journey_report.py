@@ -4,7 +4,7 @@
 tools/mint_nightly_lock.py --declare-evidence reads every `gate-report-journey.json` the train
 retained and builds the `nightly-model-journey` promotion receipt from rows whose attempts all ran
 the `genuine-model` driver. This tool writes a row for one approved AWS GA cell (or the local Docker venue) from
-the canary receipts of one run, in attempt order. Nightly selects ECS Redis-off; GA uses all four.
+the canary receipts of one run, in attempt order.
 
 It fails closed: an attempt bound to another lock digest, another cell, a different mode, out of
 order, or a failed attempt without a model, infrastructure, or undetermined attribution makes the
@@ -39,8 +39,7 @@ else:
     from postgres_job_proof import MANAGED_POSTGRES_CELLS, validated_job_proof
 
 LOCK_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-CELLS = ("local-docker", "aws-ecs/postgresql", "aws-serverless/postgresql", "aws-ecs/redis-off", "aws-ecs/redis-on",
-         "aws-serverless/redis-off", "aws-serverless/redis-on")
+CELLS = ("local-docker", "aws-ecs/postgresql", "aws-serverless/postgresql")
 DRIVER = "genuine-model"
 UNBOUND_WHY = ("no platform lock to bind to (manual dispatch without a lock digest): the canary ran unbound "
                "and its receipt is blocked; it counts for no lock")
@@ -82,7 +81,7 @@ def _attempt(path: Path, number: int, cell: str, lock_digest: str | None) -> dic
     attribution = receipt.get("failureAttribution")
     profile = receipt.get("profile")
     outcome, executed = receipt.get("executionOutcome"), receipt.get("functionalGpExecuted")
-    expected = ("redis-off-serving-refusal", "refused", False) if cell.endswith("/redis-off") else ("full-workflow", "completed", True)
+    expected = ("full-workflow", "completed", True)
     if profile != expected[0]:
         raise ValueError(f"attempt {number}: model profile does not match the declared topology")
     job_proof = None

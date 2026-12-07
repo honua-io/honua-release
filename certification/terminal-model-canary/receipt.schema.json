@@ -65,8 +65,7 @@
     "profile": {"const": "full-workflow"},
     "executionOutcome": {"enum": ["not-completed", "completed"]},
     "functionalGpExecuted": {"enum": [true, null]},
-    "cell": {"enum": ["local-docker", "aws-ecs/postgresql", "aws-serverless/postgresql", "aws-ecs/redis-off", "aws-ecs/redis-on",
-                      "aws-serverless/redis-off", "aws-serverless/redis-on"]},
+    "cell": {"enum": ["local-docker", "aws-ecs/postgresql", "aws-serverless/postgresql"]},
     "attempt": {"enum": [1, 2]},
     "lockDigest": {
       "description": "sha256 of the exact platform-lock.json bytes; a passing lock-bound run also requires verified lock and observed image evidence.",
@@ -348,7 +347,7 @@
       "properties": {
         "profile": {"const": "ga-single-tenant"},
         "ruling": {"const": "ga-cells-single-tenant-2026-10-27"},
-        "cell": {"enum": ["aws-ecs/redis-off", "aws-ecs/redis-on"]},
+        "cell": {"const": "aws-ecs/postgresql"},
         "notApplicable": {"const": ["8.tenant-isolation"]}
       }
     },

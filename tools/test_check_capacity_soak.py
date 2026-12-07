@@ -10,8 +10,7 @@ from digests import file_sha256_hex, sha256_hex
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_PATH = ROOT / "tools" / "fixtures" / "capacity-envelope.redis.v1.json"
-CURRENT_LOCK_PATH = ROOT / "certification" / "capacity-envelope.v1.json"
+LOCK_PATH = ROOT / "certification" / "capacity-envelope.v1.json"
 LOCK = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
 REVISION = "a" * 40
 IMAGE_DIGEST = "sha256:" + "b" * 64
@@ -23,8 +22,7 @@ def _z(value: datetime) -> str:
 
 _FREEZE = max(
     datetime.fromisoformat(value.replace("Z", "+00:00"))
-    for value in (LOCK["frozenAt"], LOCK["receiptContract"]["frozenAt"],
-                  json.loads(CURRENT_LOCK_PATH.read_text())["frozenAt"])
+    for value in (LOCK["frozenAt"], LOCK["receiptContract"]["frozenAt"])
 )
 _START = _FREEZE + timedelta(days=1)
 WINDOW = {"startedAt": _z(_START), "endedAt": _z(_START + timedelta(seconds=3600))}
@@ -44,7 +42,7 @@ def receipt(artifact_root: Path):
     artifacts = {
         "requests": b'{"requests":180000,"errors":1}\n',
         "metrics": b'{"samples":3600}\n',
-        "recovery": b'{"failure":"redis-restart","recovered":true}\n',
+        "recovery": b'{"failure":"worker-restart","recovered":true}\n',
     }
     for name, payload in artifacts.items():
         (artifact_root / f"{name}.json").write_bytes(payload)
@@ -128,10 +126,9 @@ def receipt(artifact_root: Path):
     signals["saturationRatio"]["saturationComponents"] = {
         "worker": {"value": 0.6, "sampleCount": 3600, "rawArtifactIds": ["metrics"]},
         "database": {"value": 0.7, "sampleCount": 3600, "rawArtifactIds": ["metrics"]},
-        "redis": {"value": 0.5, "sampleCount": 3600, "rawArtifactIds": ["metrics"]},
     }
     signals["recoveryTimeSeconds"]["recoveryEvidence"] = {
-        "failure": "redis-restart",
+        "failure": "worker-restart",
         "injectedAt": INJECTED,
         "detectedAt": DETECTED,
         "recoveredAt": RECOVERED,
@@ -157,7 +154,6 @@ def receipt(artifact_root: Path):
                 {"id": "honua-b", "failureDomain": "zone-b", "imageDigest": IMAGE_DIGEST},
             ],
             "database": {"kind": "postgres", "failureDomain": "zone-c"},
-            "redis": {"kind": "redis", "failureDomain": "zone-c"},
             "gpWorkers": 1,
         },
         "producer": {
@@ -185,11 +181,11 @@ def receipt(artifact_root: Path):
                           buckets=[{'count': count, 'durationMs': latency, 'httpStatus': status, 'inBandError': False, 'protocol': 'FeatureServer'}
                                    for count, latency, status in [(3000000, 600, 200), (239999, 630, 200), (1, 630, 500)]])
                      for replica in ('honua-a', 'honua-b')],
-        'metrics': [dict(at=at, worker=.6, database=.7, redis=.5, queueAgeSeconds=5) for at in times],
+        'metrics': [dict(at=at, worker=.6, database=.7, queueAgeSeconds=5) for at in times],
         'workloads': [dict(at=at, dimensions=copy.deepcopy(LOCK['supportedEnvelope']), executionMode='candidate-topology', proxy=False) for at in times],
         'recoveries': [dict(dependency=dependency, failure=dependency+'-restart', probe='authenticated-serving-query',
                             injectedAt=INJECTED, detectedAt=DETECTED, recoveredAt=RECOVERED)
-                       for dependency in ('worker', 'database', 'redis')],
+                       for dependency in ('worker', 'database')],
     })
     source['faultDrill'] = {
         'window': copy.deepcopy(FAULT_WINDOW), 'excludedFromMeasuredWindow': True,
@@ -224,9 +220,9 @@ def receipt(artifact_root: Path):
         elif name == 'queueAgeSeconds':
             signal['observationPopulation']['sampleCount'] = len(times)
         elif name == 'saturationRatio':
-            signal['observationPopulation']['sampleCount'] = len(times)*3
+            signal['observationPopulation']['sampleCount'] = len(times)*2
         elif name == 'recoveryTimeSeconds':
-            signal['observationPopulation']['sampleCount'] = 3
+            signal['observationPopulation']['sampleCount'] = 2
     for name, workload in workloads.items():
         workload["query"] = copy.deepcopy(LOCK["workloadQueries"][name])
         workload["observationPopulation"] = dict(kind="ratio", numerator=len(times), denominator=len(times), sampleCount=len(times))
@@ -323,10 +319,10 @@ def test_recovery_requires_exercised_timeline_and_artifact(tmp_path):
     assert any("recoveryTimeSeconds: recovery evidence" in failure for failure in failures(value, tmp_path))
 
 
-def test_saturation_requires_worker_database_and_redis_observations(tmp_path):
+def test_saturation_requires_worker_and_database_observations(tmp_path):
     value = receipt(tmp_path)
-    value["signals"]["saturationRatio"]["saturationComponents"].pop("redis")
-    assert any("saturationRatio: redis" in failure for failure in failures(value, tmp_path))
+    value["signals"]["saturationRatio"]["saturationComponents"].pop("worker")
+    assert any("saturationRatio: worker" in failure for failure in failures(value, tmp_path))
 
 
 def test_wrong_candidate_image_or_source_built_identity_fails(tmp_path):
@@ -575,7 +571,7 @@ def rewrite_source(value, root, mutate):
     lambda s: s['recoveries'].pop(),
     lambda s: s['recoveries'][0].update(recoveredAt='2026-09-06T10:30:00Z'),
     lambda s: s['candidateIdentity'].update(imageDigest='sha256:'+'c'*64),
-    lambda s: s['metrics'][0].update(redis=.9),
+    lambda s: s['metrics'][0].update(worker=.9),
 ])
 def test_changed_raw_observations_fail_even_with_updated_hash(tmp_path, mutation):
     value = receipt(tmp_path)
@@ -808,7 +804,7 @@ def test_a_drill_that_does_not_recover_within_the_bound_fails(tmp_path):
 def test_a_drill_missing_a_dependency_or_its_evidence_fails(tmp_path):
     value = receipt(tmp_path)
     _set_drill(value, tmp_path, lambda drill: drill['recoveries'].pop())
-    assert any('fault drill: redis fault did not recover' in item for item in failures(value, tmp_path))
+    assert any('fault drill: database fault did not recover' in item for item in failures(value, tmp_path))
     missing = receipt(tmp_path)
     del missing['faultDrill']
     assert any('fault drill: evidence is missing; the drill must run' in item for item in failures(missing, tmp_path))
@@ -889,11 +885,11 @@ def test_a_preview_dimension_cannot_pose_as_ga_evidence(tmp_path):
     assert any('gpWorkers: Preview dimension must be reported as tier preview' in item for item in failures(value, tmp_path))
 
 
-# ── Founder ruling capacity-drill-per-fault-bounds-2026-10-27: worker 19 s, Redis 19 s,
+# ── Founder ruling capacity-drill-per-fault-bounds-2026-10-27: worker 19 s,
 #    Postgres 36 s (53bb94a's measured 32.0 s x 1.10, rounded up) ─────────────────────────
 
 def _recover_after(value, root, dependency, seconds):
-    index = ('worker', 'database', 'redis').index(dependency)
+    index = ('worker', 'database').index(dependency)
     late = _z(datetime.fromisoformat(INJECTED.replace('Z', '+00:00')) + timedelta(seconds=seconds))
     _set_drill(value, root, lambda drill: drill['recoveries'][index].update(recoveredAt=late))
     value['signals']['recoveryTimeSeconds']['value'] = max(seconds, 12)
@@ -903,7 +899,7 @@ def _recover_after(value, root, dependency, seconds):
 
 
 def test_the_recorded_per_fault_bounds_are_the_founders():
-    assert LOCK['drill']['maxRecoverySecondsByDependency'] == {'worker': 19.0, 'database': 36.0, 'redis': 19.0}
+    assert LOCK['drill']['maxRecoverySecondsByDependency'] == {'worker': 19.0, 'database': 36.0}
     assert LOCK['drill']['ruling'] == 'capacity-drill-per-fault-bounds-2026-10-27'
     assert LOCK['thresholds']['recoveryTimeSeconds']['value'] == 36.0
 
@@ -927,12 +923,6 @@ def test_worker_recovering_in_20_seconds_fails(tmp_path):
     result = failures(value, tmp_path)
     assert any('fault drill: worker recovered in 20s, beyond the 19.0s bound' in item for item in result)
     assert not any('recoveryTimeSeconds' in item and 'violates' in item for item in result)
-
-
-def test_redis_recovering_in_20_seconds_fails(tmp_path):
-    value = receipt(tmp_path)
-    _recover_after(value, tmp_path, 'redis', 20)
-    assert any('fault drill: redis recovered in 20s, beyond the 19.0s bound' in item for item in failures(value, tmp_path))
 
 
 # ── Founder ruling capacity-refreeze-post-sec20-2026-10-28 ─────────────────────────────────────
@@ -1084,13 +1074,13 @@ def test_densely_sampled_quiet_tail_cannot_hide_database_saturation(tmp_path):
     start = datetime.fromisoformat(WINDOW["startedAt"].replace("Z", "+00:00"))
     stamp = lambda seconds: (start + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
     def mutate(source):
-        busy = [dict(at=stamp(s), worker=.6, database=1, redis=.5, queueAgeSeconds=5) for s in range(0, 3541, 60)]
-        quiet = [dict(at=stamp(s), worker=.6, database=0, redis=.5, queueAgeSeconds=5) for s in range(3541, 3601)]
+        busy = [dict(at=stamp(s), worker=.6, database=1, queueAgeSeconds=5) for s in range(0, 3541, 60)]
+        quiet = [dict(at=stamp(s), worker=.6, database=0, queueAgeSeconds=5) for s in range(3541, 3601)]
         source["metrics"] = busy + quiet
     count = len(_rewrite_source(value, tmp_path, mutate)["metrics"])
     signals = value["signals"]
     signals["queueAgeSeconds"]["observationPopulation"]["sampleCount"] = count
-    signals["saturationRatio"]["observationPopulation"]["sampleCount"] = count * 3
+    signals["saturationRatio"]["observationPopulation"]["sampleCount"] = count * 2
     for component in signals["saturationRatio"]["saturationComponents"].values():
         component["sampleCount"] = count
     signals["saturationRatio"]["saturationComponents"]["database"]["value"] = 1
