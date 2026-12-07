@@ -44,7 +44,6 @@ services:
       ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=honua;Username=honua;Password=honua"
       HONUA_ADMIN_PASSWORD: "${E2E_API_KEY:-honua-console-dev-key}"
       Licensing__Mode: "Disabled"     # 2026.1 supported deployment mode
-      RateLimiting__Enabled: "false"
       WorkflowGeneration__Enabled: "true"
       WorkflowGeneration__DefaultProvider: "deterministic"   # fixture-replay LLM â€” no API key, no flake
       NlQuery__Enabled: "true"
