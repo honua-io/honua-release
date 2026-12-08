@@ -44,6 +44,28 @@
     "admin.role.permissions.set": {
       "permissions": "[{\"service\":\"*\",\"layer\":\"*\",\"operation\":\"query\"}]"
     },
+    "agent.tool-call": {
+      "mcpToolCall": {
+        "name": "honua_execute_plan",
+        "arguments": {
+          "plan": {
+            "planId": "agent-safety-plan",
+            "steps": [
+              {
+                "stepId": "s1",
+                "kind": "Geoprocess",
+                "processId": "geometry.buffer",
+                "inputs": {
+                  "wkb": "AQEAAACamZmZmbljwM3MzMzMTDVA",
+                  "srid": "4326",
+                  "distance": "0.01"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
     "dataset.stage.import": {
       "intentId": "${intentId}",
       "schema": "public",
@@ -112,9 +134,6 @@
     }
   },
   "routes": {
-    "POST /geospatial.v1.SpecService/{unimplementedMethod}": {
-      "contentType": "application/grpc"
-    },
     "DELETE /api/v1/admin/alerts/rules/{ruleId}": {
       "path": {
         "ruleId": "1"
@@ -128,6 +147,11 @@
     "DELETE /api/v1/admin/scenes/{id}": {
       "path": {
         "id": "${uuid}"
+      }
+    },
+    "DELETE /mcp": {
+      "headers": {
+        "Mcp-Session-Id": "${adminMcpSessionId}"
       }
     },
     "PATCH /api/v1/console/content/{id}": {
@@ -289,6 +313,39 @@
       },
       "body": {
         "status": "Disabled"
+      }
+    },
+    "POST /geospatial.v1.SpecService/{unimplementedMethod}": {
+      "contentType": "application/grpc"
+    },
+    "POST /mcp": {
+      "headers": {
+        "Accept": "application/json, text/event-stream"
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "honua_execute_plan",
+          "arguments": {
+            "plan": {
+              "planId": "agent-safety-plan",
+              "steps": [
+                {
+                  "stepId": "s1",
+                  "kind": "Geoprocess",
+                  "processId": "geometry.buffer",
+                  "inputs": {
+                    "wkb": "AQEAAACamZmZmbljwM3MzMzMTDVA",
+                    "srid": "4326",
+                    "distance": "0.01"
+                  }
+                }
+              ]
+            }
+          }
+        }
       }
     },
     "PUT /api/v1/admin/alerts/rules/{ruleId}": {

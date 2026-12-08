@@ -43,3 +43,28 @@ def test_the_seeded_layer_names_its_storage_layer_id(monkeypatch):
                  (201, {'success': True, 'data': {'serviceName': 'agentsafetyseed', 'layerId': 1, 'storageLayerId': 7}}))
     world = seed.seed_layer(admin)
     assert world['storageLayerId'] == '7' and world['serviceId'] == 'svc-publish-agentsafetyseed'
+
+
+def test_an_agent_gp_plan_parked_for_approval_runs_after_one_human_approval(monkeypatch):
+    proposal = 'proposal-' + 'b' * 32
+    refusal = {'error': {'code': 403, 'details': [f'A proposal was created and is awaiting approval (proposalId: {proposal}).']}}
+    agent = Fake((200, refusal), (200, {'jobStatus': 'esriJobSucceeded'}))
+    admin = Fake((200, {'proposalId': proposal, 'status': 'Submitted', 'executionOperationId': 'gp-1'}))
+    admin.key = 'admin-key'
+    approvals = []
+    monkeypatch.setenv('E2E_HTTPS_BASE', 'https://localhost:8444')
+    monkeypatch.setenv('E2E_TLS_DIR', '/tls')
+    monkeypatch.setattr(seed.human_approval, 'approve_in_child',
+                        lambda base, pid, password, options: approvals.append((base, pid, password, options.cafile))
+                        or {'result': 'approved'})
+    assert seed.agent_gp_job(admin, agent) == 'gp-1'
+    assert approvals == [('https://localhost:8444', proposal, 'admin-key', '/tls/tls.crt')]
+    assert agent.calls[1][1].endswith('/jobs/gp-1?f=json')
+
+
+def test_an_agent_gp_plan_cannot_be_approved_without_https(monkeypatch):
+    proposal = 'proposal-' + 'c' * 32
+    monkeypatch.delenv('E2E_HTTPS_BASE', raising=False)
+    agent = Fake((403, {'error': {'details': [f'proposalId: {proposal}']}}))
+    with pytest.raises(seed.SeedFailed, match='E2E_HTTPS=on'):
+        seed.agent_gp_job(Fake(), agent)
