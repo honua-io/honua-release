@@ -311,8 +311,8 @@ def test_generator_reports_all_current_unresolved_release_work():
     assert "contentDigests" not in joined
     assert draft.lock["contentDigests"] == {
         "geospatialMcp": "sha256:d38f55874c2a51c115dd3bd0a0873f32f13cd8b134157c166df5e7b958ce2895",
-        "catalog": "sha256:bbddf2e4e8d53365c7f9e35b66a7342aedd600fa96aaf5921986f962e9cbdb20",
-        "okf": "sha256:d23aab64bb5ae88274c85bd87f2a8a535761fcff804e8dae0c4c9d154b04ca26",
+        "catalog": "sha256:16794f74cddae11f5d81c9b0b279213c0a7c476f66f5a025316947333e3c88cf",
+        "okf": "sha256:96b1a2e1460fdbaa8d80e4fea6cdb9d1a23709498527f9db65baff1d129aa403",
     }
     # With the server candidate bound, only the post-gate facts remain (qualification marks them pending).
     assert draft.unresolved == [

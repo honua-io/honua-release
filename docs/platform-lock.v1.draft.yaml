@@ -6,15 +6,15 @@ platform:
 sourceInputs:
   platformManifest:
     path: platform-manifest.yaml
-    sha256: sha256:d087b9e0312252e8801a39da2688499bb34869c65a94a05e39366991fb1db996
+    sha256: sha256:5795ec0feaead976cfaa6c64a8ea6c0c76800681dacf8e5562ab0c91f9031b54
   compatibilityMatrix:
     path: compatibility-matrix.yaml
-    sha256: sha256:9be835417ce644fbdcf432282e20563cdbfe07d2586c4dc9b75f4d91a955157a
+    sha256: sha256:a895ea8147edd6f376d77099f7aea05f3228e361b3ef8f3c73c8d99f749c6dff
 components:
   honua-server:
     source:
       repository: https://github.com/honua-io/honua-server
-      revision: 786dc6e3094dab77dd2a8c98d297524e97bd3980
+      revision: 45d2e6e741a94d1091edd6ebb9bd62b872c00792
     contractVersions:
       admin: v1
       metadata: metadata.honua.io/v2alpha1
@@ -31,32 +31,34 @@ components:
       coordinated-release-human-approval: v1
       normalization-envelope: v3
       export-collection: 1.0.0
-      database: '237'
+      license-envelope: '2.0'
+      studio-ai-transcript: '2.0'
+      database: '260'
     artifacts:
     - kind: image
       coordinate: ghcr.io/honua-io/honua-server
-      sourceRevision: 786dc6e3094dab77dd2a8c98d297524e97bd3980
-      digest: sha256:f3010ae672447e74061b66c2a6bbec9478d22e57507f50790657056f62e087f2
+      sourceRevision: 45d2e6e741a94d1091edd6ebb9bd62b872c00792
+      digest: sha256:834d2eda858b78b4130bb3a7ffef2dba056093ac35040ff69cf755106633c1db
       architectures:
       - amd64
       - arm64
       platformDigests:
-        amd64: sha256:150b1466a429087341b7b0a7018a1376c15bb270279afdde3854e6526ada886c
-        arm64: sha256:7de9774a0fde82cb45cf2bc826776b9817f5224eb9943f7c8069f05b87a69bee
+        amd64: sha256:6262e4983ae9f5cea23525fdc13d49a8960152aaf63edeec23cfd49e57f8b30d
+        arm64: sha256:3e9df2414814262e4263b563440fc3049a6c5046b776c932d6fa4e3b831217aa
       version: 2026.1.0-rc.2
     - kind: executor-image
       coordinate: ghcr.io/honua-io/honua-server
       version: 2026.1.0-rc.2
-      sourceRevision: 786dc6e3094dab77dd2a8c98d297524e97bd3980
-      digest: sha256:833d856a740b8f14580568e350218b6933a41a2ce138892ca962eac1433713aa
+      sourceRevision: 45d2e6e741a94d1091edd6ebb9bd62b872c00792
+      digest: sha256:7de1966b74661e5d20587c5651f44c882131563b5142425920ecc97c0c8aa317
       architectures:
       - amd64
       - arm64
       platformDigests:
-        amd64: sha256:a337fe07ab666decfaafa6484f31e5506aa0843e6c0028d601929b63731ce991
-        arm64: sha256:e23b5447e1f33f61fcb43f34f19a5747a39ac3c2cf9107312e4c898ab5005055
+        amd64: sha256:fde9b58f28994ee16c22f021d7b0c71df0e59b65b976506927b84805e61e5ece
+        arm64: sha256:83c65535675fd3e2cf52cdf885c48fea424be271fb14223d405f4631b00efde4
     artifactIdentityModel: published
-    migrationJournalSha256: sha256:c813aca31d45da7cf001d9099a0e11a2de74833c96836ae39cbad65ed029c8f1
+    migrationJournalSha256: sha256:8307ccc4860be29214ce83824fb7068e9525e13fe5b65c91f4abd7cc4c0b88d7
     lifecycleStatus: GA
     supportTier: ga
     releaseVersion: 2026.1.0-rc.2
@@ -528,9 +530,9 @@ components:
     artifactIdentityModel: source-pinned
     lifecycleStatus: Experimental
     supportTier: experimental
-  honua-collect:
+  honua-field:
     source:
-      repository: https://github.com/honua-io/honua-collect
+      repository: https://github.com/honua-io/honua-field
       revision: 7eb948b5e80680e3a4f33c69c671804eebc370fb
     contractVersions: {}
     schemaVersions: {}
@@ -540,8 +542,8 @@ components:
     supportTier: experimental
 contentDigests:
   geospatialMcp: sha256:d38f55874c2a51c115dd3bd0a0873f32f13cd8b134157c166df5e7b958ce2895
-  catalog: sha256:1546aad52247d223ab16090eef0ad59459e93bb2281c4f23745e63ddacc88488
-  okf: sha256:d23aab64bb5ae88274c85bd87f2a8a535761fcff804e8dae0c4c9d154b04ca26
+  catalog: sha256:16794f74cddae11f5d81c9b0b279213c0a7c476f66f5a025316947333e3c88cf
+  okf: sha256:96b1a2e1460fdbaa8d80e4fea6cdb9d1a23709498527f9db65baff1d129aa403
 fixtures: []
 sbom: []
 provenance: []

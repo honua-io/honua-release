@@ -132,7 +132,7 @@ def test_plan_targets_published_sdk_pins_when_components_match(tmp_path):
         published = manifest["clientArtifacts"][artifact]["sourceSha"]
         assert pins[source] == (published, "manifest/frozen")
         assert manifest["components"][component]["sha"] == published
-    assert pins["server-certification"] == ("786dc6e3094dab77dd2a8c98d297524e97bd3980", "manifest/frozen")
+    assert pins["server-certification"] == ("45d2e6e741a94d1091edd6ebb9bd62b872c00792", "manifest/frozen")
     assert plan["receipt_schema_min"] == {"current": "v2", "proposed": "v2"}
     assert plan["bindings"]["PROTOCOL_CERTIFICATION_MATRIX_COMMIT"]["current"] == "pending"
     assert manifest["protocolCertification"]["ledger"]["status"] == "pending"
@@ -1185,6 +1185,24 @@ def test_grpc_ruling_is_rechecked_at_the_2026_11_28_rc2_candidate():
     assert "byte-identical to 83127df7" in recheck
 
 
+def test_grpc_ruling_is_rechecked_at_the_2026_12_08_rc3_candidate():
+    candidate = "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+    document = json.loads((MODULE.ROOT / MODULE.GRPC_OPERATIONS).read_text(encoding="utf-8"))
+    ruling = next(r for r in document["rulings"] if r["id"] == MODULE.GRPC_RULING)
+    verified = ruling["verified_server_commits"]
+    assert verified[verified.index(candidate) - 1] == "786dc6e3094dab77dd2a8c98d297524e97bd3980"
+    added = {"DownloadReplicaPage", "ResolveScene"}
+    assert added.isdisjoint(row["operation"] for row in document["operations"] + document["excluded_operations"])
+    recheck = ruling["evidence"].split("Re-checked at 45d2e6e7", 1)[1]
+    assert all(rpc in recheck for rpc in added)
+    assert "UNIMPLEMENTED for ExecutePlan and ExecutePlanStream" in recheck
+    observation = json.loads((MODULE.ROOT / "e2e/expected-ga-observation.json").read_text(encoding="utf-8"))
+    assert observation["boundCandidate"]["serverSha"] == candidate
+    served = {row["id"]: row for row in observation["capabilities"]}
+    assert all(served[key]["supported"] and served[key]["available"]
+               for key in ("transport.grpc", "transport.native-grpc"))
+
+
 def test_grpc_ruling_is_rechecked_at_the_rc2_final_candidate_server():
     """The 2026-11-20 rc.2 re-pin moves the server to de512e8. Its gRPC surface hash differs from
     532565b's (one HTTP attachment-download route mapped beside FeatureService, and FeatureService
@@ -1200,7 +1218,7 @@ def test_grpc_ruling_is_rechecked_at_the_rc2_final_candidate_server():
     assert commits[commits.index(candidate) - 1:commits.index(candidate) + 1] == [
         "532565bc7215d4b9ce9657bc110cbd0366076e31", candidate]
     manifest = yaml.safe_load((MODULE.ROOT / MODULE.MANIFEST).read_text(encoding="utf-8"))
-    assert manifest["protocolCertification"]["serverCertificationProducerSha"] == "786dc6e3094dab77dd2a8c98d297524e97bd3980"
+    assert manifest["protocolCertification"]["serverCertificationProducerSha"] == "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
     recheck = ruling["evidence"].split("Re-checked at de512e8", 1)[1]
     assert "still returns UNIMPLEMENTED for ExecutePlan and ExecutePlanStream" in recheck
     assert "outside the 2026.1 gRPC denominator" in recheck

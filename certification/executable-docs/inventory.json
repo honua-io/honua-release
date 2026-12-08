@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
-  "platformRelease": "2026.1-rc.2",
+  "platformRelease": "2026.1-rc.3",
   "documents": [
     {
       "id": "honua-sdk-js-readme",
       "repo": "honua-io/honua-sdk-js",
       "path": "README.md",
-      "revision": "9f06d4858ee63a19a7111587cd29a040c2c1441b",
+      "revision": "b37acc4b2dd6190ba18822dec0ab08c9156be28f",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-sdk-js/blob/9f06d4858ee63a19a7111587cd29a040c2c1441b/README.md",
+      "url": "https://github.com/honua-io/honua-sdk-js/blob/b37acc4b2dd6190ba18822dec0ab08c9156be28f/README.md",
       "runtime": "node",
       "docker": false,
       "session": null,
@@ -1822,11 +1822,11 @@
       "id": "honua-server-docs-get-started-quickstart",
       "repo": "honua-io/honua-server",
       "path": "docs/get-started/quickstart.md",
-      "revision": "2ca2797c0d54f363f85b7423594ce65d62f2d4c8",
+      "revision": "a0685f862506daca8b35cf796a6efbbf0233afa7",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-server/blob/2ca2797c0d54f363f85b7423594ce65d62f2d4c8/docs/get-started/quickstart.md",
+      "url": "https://github.com/honua-io/honua-server/blob/a0685f862506daca8b35cf796a6efbbf0233afa7/docs/get-started/quickstart.md",
       "runtime": "python",
       "docker": true,
       "session": "server-get-started",
@@ -1834,7 +1834,7 @@
       "blocks": [
         {
           "index": 0,
-          "line": 146,
+          "line": 138,
           "language": "text",
           "infoString": "text",
           "intent": "file",
@@ -1844,7 +1844,7 @@
         },
         {
           "index": 1,
-          "line": 192,
+          "line": 184,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
@@ -1853,45 +1853,65 @@
         },
         {
           "index": 2,
-          "line": 251,
+          "line": 242,
           "language": "yaml",
           "infoString": "yaml",
           "intent": "file",
           "intentSource": "heuristic",
-          "sha256": "989f51f8178df02123e6c99648833b4eb9ddfe7d800e3800a4ae169418feee87",
+          "sha256": "82acdb38dbd70ffe4a2da9d4c3f38544ea6e0c211957d98d783d8c4f248dbcd2",
           "file": "compose.yaml"
         },
         {
           "index": 3,
-          "line": 363,
+          "line": 359,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "f0edc39fcd8460bccca73cc1536e76759fb064dcc7098aecd532be13111ec04e"
+          "sha256": "72ec517f9e67d5aed2cbfa6b1a087d0516bf5848a30742bf24c66737a09509f9"
         },
         {
           "index": 4,
-          "line": 382,
+          "line": 379,
           "language": "powershell",
           "infoString": "powershell",
           "intent": "alternative",
           "intentSource": "heuristic",
-          "sha256": "a8da6d3a194fad80fcc74cf8b97b2878ddfa4bbe519de9a64d493c645b07de78",
+          "sha256": "cc248e591c73c03a3bbc9483d320b64a289cd2e119032d089e25bba7ff278de9",
           "reason": "powershell is a Windows variant; this lane runs the Linux/macOS instructions"
         },
         {
           "index": 5,
-          "line": 421,
+          "line": 416,
+          "language": "dotenv",
+          "infoString": "dotenv",
+          "intent": "file",
+          "intentSource": "heuristic",
+          "sha256": "f7f9d4bebff1cdc3fa24d8f7929734d7f5f7a9208438a4a3154b68fe7e6363ff",
+          "file": ".env"
+        },
+        {
+          "index": 6,
+          "line": 426,
+          "language": "dotenv",
+          "infoString": "dotenv",
+          "intent": "file",
+          "intentSource": "heuristic",
+          "sha256": "bfa3d0aa1de2117e3e346aca8c82efb4e524dfb39361d2d5d505ac8b69726b0c",
+          "file": ".env"
+        },
+        {
+          "index": 7,
+          "line": 442,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "d2436bef2404852d37923566117b1ed0a26d678db8bdc2609cf148808d732a37"
+          "sha256": "b39284627ae38bddec17e2339a2e95084eb58751beb50f68c9117ec2aa3f7bc2"
         },
         {
-          "index": 6,
-          "line": 441,
+          "index": 8,
+          "line": 452,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
@@ -1899,8 +1919,8 @@
           "sha256": "37314c95ec829697032de866c421070bfe92182cd343ade5ac1cfa146586d850"
         },
         {
-          "index": 7,
-          "line": 464,
+          "index": 9,
+          "line": 475,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
@@ -1908,8 +1928,8 @@
           "sha256": "0081c527235bda649a7a3ceedcf66d1aef0b45bbd9dff73c6b069a1d0b89dee1"
         },
         {
-          "index": 8,
-          "line": 480,
+          "index": 10,
+          "line": 491,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
@@ -1917,8 +1937,8 @@
           "sha256": "b4fd44edaf7a1fe3a073174344803bcc1ecf0de81313efd1e594dcb96af319ad"
         },
         {
-          "index": 9,
-          "line": 489,
+          "index": 11,
+          "line": 500,
           "language": "python",
           "infoString": "python",
           "intent": "file",
@@ -1927,8 +1947,8 @@
           "file": "publish-quickstart.py"
         },
         {
-          "index": 10,
-          "line": 521,
+          "index": 12,
+          "line": 532,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
@@ -1936,8 +1956,8 @@
           "sha256": "c0a39eb8ed526dbaf4dbcfe1d0568d2caaefaa43db59a7af2294cca5b725c8b5"
         },
         {
-          "index": 11,
-          "line": 594,
+          "index": 13,
+          "line": 605,
           "language": "shell",
           "infoString": "bash",
           "intent": "teardown",
@@ -1946,8 +1966,8 @@
           "reason": "stops the reader's stack; run when the session's documents are done"
         },
         {
-          "index": 12,
-          "line": 634,
+          "index": 14,
+          "line": 639,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
@@ -1955,8 +1975,8 @@
           "sha256": "fb5ecea41ab888db236f0ab83f55c2b68e408da158a51616b75d18a8a8324b21"
         },
         {
-          "index": 13,
-          "line": 669,
+          "index": 15,
+          "line": 674,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
@@ -1969,11 +1989,11 @@
       "id": "honua-server-docs-get-started-first-dataset",
       "repo": "honua-io/honua-server",
       "path": "docs/get-started/first-dataset.md",
-      "revision": "ac2e1304179c6f730711076e9a2632eca900967c",
+      "revision": "e64b5773c4638e5ccb90d1e2cd374d4f201ffafd",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-server/blob/ac2e1304179c6f730711076e9a2632eca900967c/docs/get-started/first-dataset.md",
+      "url": "https://github.com/honua-io/honua-server/blob/e64b5773c4638e5ccb90d1e2cd374d4f201ffafd/docs/get-started/first-dataset.md",
       "runtime": "python",
       "docker": true,
       "session": "server-get-started",
@@ -2009,7 +2029,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "e8ce9bc04f1f6ed627fcd73136f85c556b009d6ceeb6c0e149524954b5c3776d",
+          "sha256": "ebc29d2459a4bfb95dbdfc94514d674a50f6e00d5388c5b7048e3ec154a5d0bf",
           "expectedOutput": "{\"success\": true, \"tableName\": \"hawaii_cities\", \"featureCount\": 2, \"schema\": \"honua_data\", \"physicalTableName\": \"imported_hawaii_cities\"}"
         },
         {
@@ -2179,11 +2199,11 @@
       "id": "honua-server-docs-guides-connect-ai-agents-mcp",
       "repo": "honua-io/honua-server",
       "path": "docs/guides/connect/ai-agents-mcp.md",
-      "revision": "329b7bdaa22908be1fe14479147b52840b37fc2c",
+      "revision": "3bedaa652a1b9a00f7ba52789dc247cae1341841",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-server/blob/329b7bdaa22908be1fe14479147b52840b37fc2c/docs/guides/connect/ai-agents-mcp.md",
+      "url": "https://github.com/honua-io/honua-server/blob/3bedaa652a1b9a00f7ba52789dc247cae1341841/docs/guides/connect/ai-agents-mcp.md",
       "runtime": "python",
       "docker": false,
       "session": null,
@@ -2201,7 +2221,7 @@
         },
         {
           "index": 1,
-          "line": 111,
+          "line": 125,
           "language": "json",
           "infoString": "json",
           "intent": "illustrative",
@@ -2211,7 +2231,7 @@
         },
         {
           "index": 2,
-          "line": 142,
+          "line": 156,
           "language": "json",
           "infoString": "json",
           "intent": "illustrative",
@@ -2221,7 +2241,7 @@
         },
         {
           "index": 3,
-          "line": 163,
+          "line": 177,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
@@ -2230,7 +2250,7 @@
         },
         {
           "index": 4,
-          "line": 167,
+          "line": 181,
           "language": "shell",
           "infoString": "bash",
           "intent": "run",
@@ -2244,7 +2264,7 @@
         },
         {
           "index": 5,
-          "line": 400,
+          "line": 414,
           "language": "json",
           "infoString": "json",
           "intent": "illustrative",
@@ -2254,7 +2274,7 @@
         },
         {
           "index": 6,
-          "line": 529,
+          "line": 545,
           "language": "jsonc",
           "infoString": "jsonc",
           "intent": "illustrative",
@@ -2268,11 +2288,11 @@
       "id": "honua-server-docs-get-started-registry-clients",
       "repo": "honua-io/honua-server",
       "path": "docs/get-started/registry-clients.md",
-      "revision": "786dc6e3094dab77dd2a8c98d297524e97bd3980",
+      "revision": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
       "revisionRule": {
         "component": "honua-server"
       },
-      "url": "https://github.com/honua-io/honua-server/blob/786dc6e3094dab77dd2a8c98d297524e97bd3980/docs/get-started/registry-clients.md",
+      "url": "https://github.com/honua-io/honua-server/blob/45d2e6e741a94d1091edd6ebb9bd62b872c00792/docs/get-started/registry-clients.md",
       "runtime": "dotnet",
       "docker": false,
       "session": null,
@@ -2293,11 +2313,11 @@
       "id": "honua-server-docs-sdks-javascript-javascript-getting-started",
       "repo": "honua-io/honua-server",
       "path": "docs/sdks/javascript/javascript-getting-started.md",
-      "revision": "786dc6e3094dab77dd2a8c98d297524e97bd3980",
+      "revision": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
       "revisionRule": {
         "component": "honua-server"
       },
-      "url": "https://github.com/honua-io/honua-server/blob/786dc6e3094dab77dd2a8c98d297524e97bd3980/docs/sdks/javascript/javascript-getting-started.md",
+      "url": "https://github.com/honua-io/honua-server/blob/45d2e6e741a94d1091edd6ebb9bd62b872c00792/docs/sdks/javascript/javascript-getting-started.md",
       "runtime": "node",
       "docker": false,
       "session": null,
@@ -2310,7 +2330,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "ed158319015cda04e459c251591cbb6386d88dc02b5c120f79e4e6053a12bf78"
+          "sha256": "0359573916512b91b636d5d8cacecd773ba7b9ed5cc71825869fe12e15a8a34e"
         },
         {
           "index": 1,
@@ -2319,7 +2339,7 @@
           "infoString": "html",
           "intent": "illustrative",
           "intentSource": "heuristic",
-          "sha256": "bb4ec86d7d3d088e8320e724aa5c883476c53b7a77c8cf26ce8d97b0b73c4f76",
+          "sha256": "482aa59ef95a1efe4769ea9af375d2440a601c76e88ed73f454515db0b14e06e",
           "reason": "html block is not executable by this gate"
         },
         {
@@ -2360,11 +2380,11 @@
       "id": "honua-server-docs-sdks-python-python-getting-started",
       "repo": "honua-io/honua-server",
       "path": "docs/sdks/python/python-getting-started.md",
-      "revision": "786dc6e3094dab77dd2a8c98d297524e97bd3980",
+      "revision": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
       "revisionRule": {
         "component": "honua-server"
       },
-      "url": "https://github.com/honua-io/honua-server/blob/786dc6e3094dab77dd2a8c98d297524e97bd3980/docs/sdks/python/python-getting-started.md",
+      "url": "https://github.com/honua-io/honua-server/blob/45d2e6e741a94d1091edd6ebb9bd62b872c00792/docs/sdks/python/python-getting-started.md",
       "runtime": "python",
       "docker": false,
       "session": null,
@@ -2431,11 +2451,11 @@
       "id": "honua-server-docs-sdks-dotnet-dotnet-getting-started",
       "repo": "honua-io/honua-server",
       "path": "docs/sdks/dotnet/dotnet-getting-started.md",
-      "revision": "786dc6e3094dab77dd2a8c98d297524e97bd3980",
+      "revision": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
       "revisionRule": {
         "component": "honua-server"
       },
-      "url": "https://github.com/honua-io/honua-server/blob/786dc6e3094dab77dd2a8c98d297524e97bd3980/docs/sdks/dotnet/dotnet-getting-started.md",
+      "url": "https://github.com/honua-io/honua-server/blob/45d2e6e741a94d1091edd6ebb9bd62b872c00792/docs/sdks/dotnet/dotnet-getting-started.md",
       "runtime": "dotnet",
       "docker": false,
       "session": null,
@@ -2503,11 +2523,11 @@
       "id": "honua-samples-readme",
       "repo": "honua-io/honua-samples",
       "path": "README.md",
-      "revision": "647d9a5870e2f2c4dc83a790c3baf4658e0c44fc",
+      "revision": "ce53ae15e2ba2a425bd6e56b093060c4c7ea5e15",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-samples/blob/647d9a5870e2f2c4dc83a790c3baf4658e0c44fc/README.md",
+      "url": "https://github.com/honua-io/honua-samples/blob/ce53ae15e2ba2a425bd6e56b093060c4c7ea5e15/README.md",
       "runtime": "node",
       "docker": true,
       "session": null,
@@ -2790,11 +2810,11 @@
       "id": "honua-samples-samples-wms-getmap-check-readme",
       "repo": "honua-io/honua-samples",
       "path": "samples/wms-getmap-check/README.md",
-      "revision": "647d9a5870e2f2c4dc83a790c3baf4658e0c44fc",
+      "revision": "ce53ae15e2ba2a425bd6e56b093060c4c7ea5e15",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-samples/blob/647d9a5870e2f2c4dc83a790c3baf4658e0c44fc/samples/wms-getmap-check/README.md",
+      "url": "https://github.com/honua-io/honua-samples/blob/ce53ae15e2ba2a425bd6e56b093060c4c7ea5e15/samples/wms-getmap-check/README.md",
       "runtime": "node",
       "docker": true,
       "session": null,
@@ -2832,11 +2852,11 @@
       "id": "honua-site-docs",
       "repo": "honua-io/honua-site",
       "path": "docs.html",
-      "revision": "93fd13b5af8e0a9739f2276001052d9e5a1f999a",
+      "revision": "0f0682143fe3d569f302daccd69200a137e189c2",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-site/blob/93fd13b5af8e0a9739f2276001052d9e5a1f999a/docs.html",
+      "url": "https://github.com/honua-io/honua-site/blob/0f0682143fe3d569f302daccd69200a137e189c2/docs.html",
       "runtime": "python",
       "docker": true,
       "session": null,
@@ -2867,11 +2887,11 @@
       "id": "honua-site-docs-playbooks-install-with-docker-index",
       "repo": "honua-io/honua-site",
       "path": "docs/playbooks/install-with-docker/index.md",
-      "revision": "a11adb494824bec38a06d5f6baf5f88dc36b7035",
+      "revision": "0f0682143fe3d569f302daccd69200a137e189c2",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-site/blob/a11adb494824bec38a06d5f6baf5f88dc36b7035/docs/playbooks/install-with-docker/index.md",
+      "url": "https://github.com/honua-io/honua-site/blob/0f0682143fe3d569f302daccd69200a137e189c2/docs/playbooks/install-with-docker/index.md",
       "runtime": "python",
       "docker": true,
       "session": null,
@@ -2915,7 +2935,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "12642e5a796731e06a055f393fbe150166f42ddd5f741287c657aa115ddf44d5"
+          "sha256": "83785e5a0441f12381b52102955e31979ce89992ff55eb96d5088789be0a047c"
         },
         {
           "index": 4,
@@ -2949,7 +2969,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "8692a1f68ba6d207f62aa78d4af666a0cc915fd42f7bee6bc2d967c094157ac1"
+          "sha256": "d789298922ab83e1942d26a88e949d622ddd6c3b9e76b480b4086a6f0ecb26bc"
         },
         {
           "index": 7,
@@ -3008,11 +3028,11 @@
       "id": "honua-site-docs-playbooks-publish-a-service-index",
       "repo": "honua-io/honua-site",
       "path": "docs/playbooks/publish-a-service/index.md",
-      "revision": "a11adb494824bec38a06d5f6baf5f88dc36b7035",
+      "revision": "0f0682143fe3d569f302daccd69200a137e189c2",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-site/blob/a11adb494824bec38a06d5f6baf5f88dc36b7035/docs/playbooks/publish-a-service/index.md",
+      "url": "https://github.com/honua-io/honua-site/blob/0f0682143fe3d569f302daccd69200a137e189c2/docs/playbooks/publish-a-service/index.md",
       "runtime": "python",
       "docker": false,
       "session": null,
@@ -3039,7 +3059,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "7fd32089522ee6fbca2facfcf9a6c40d932823311eafb224944b7071e7e4b32c",
+          "sha256": "f975f0a6cdf5174e2585f0661a895cae73681d5c5bf5de665616bd43eba89cb9",
           "needs": {
             "placeholders": [
               "<CONNECTION_NAME>",
@@ -3104,7 +3124,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "3a7853e8b1f0537e101816ff26c6cc7334dd2ec1ab0e01e8150f0bd6494e2ec2"
+          "sha256": "3c4767ee391730831f492110f7f3b197207c6f87c92877de28fcaaba46b417e4"
         }
       ]
     },
@@ -3112,11 +3132,11 @@
       "id": "honua-site-docs-playbooks-run-a-bounded-gp-job-index",
       "repo": "honua-io/honua-site",
       "path": "docs/playbooks/run-a-bounded-gp-job/index.md",
-      "revision": "98a93793cb243bd87c67ca2e08c921a3399b6f1d",
+      "revision": "0f0682143fe3d569f302daccd69200a137e189c2",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-site/blob/98a93793cb243bd87c67ca2e08c921a3399b6f1d/docs/playbooks/run-a-bounded-gp-job/index.md",
+      "url": "https://github.com/honua-io/honua-site/blob/0f0682143fe3d569f302daccd69200a137e189c2/docs/playbooks/run-a-bounded-gp-job/index.md",
       "runtime": "python",
       "docker": false,
       "session": null,
@@ -3129,7 +3149,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "17bd0f9e1b4b29ef86bdbff3f9f4f9594416fa0f93111bef85a8bc5b596be3d4",
+          "sha256": "6a3450da83c9bdf8583061d11556c71e10cc92394dca28da6f2eedf86d26a6ab",
           "needs": {
             "optionalEnv": [
               "HONUA_ADMIN_PASSWORD"
@@ -3188,11 +3208,11 @@
       "id": "honua-site-docs-geoprocessing-index",
       "repo": "honua-io/honua-site",
       "path": "docs/geoprocessing/index.md",
-      "revision": "fd10981af73bda79b61ef6cb714e89c53d293546",
+      "revision": "0f0682143fe3d569f302daccd69200a137e189c2",
       "revisionRule": {
         "defaultBranch": true
       },
-      "url": "https://github.com/honua-io/honua-site/blob/fd10981af73bda79b61ef6cb714e89c53d293546/docs/geoprocessing/index.md",
+      "url": "https://github.com/honua-io/honua-site/blob/0f0682143fe3d569f302daccd69200a137e189c2/docs/geoprocessing/index.md",
       "runtime": "node",
       "docker": false,
       "session": null,
@@ -3205,7 +3225,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "7ab51b75937d2a9d4bb47507b032636b3d84bdb7b30118dcd77d2ee2113fe398"
+          "sha256": "b4532969da51000a46ac5fc765cdaf884e7c3a18afd5a9629e3cbc0996db2bda"
         },
         {
           "index": 1,
@@ -3228,7 +3248,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "9fce9c4d937476f402e6d6e3296e5023d56a027df8fcf8256d1153d3f24f1174"
+          "sha256": "ad24df6cb6173e1d02683be2647e45568bd2259b818b8d6b70556fb3f4e5106d"
         },
         {
           "index": 3,
@@ -3251,7 +3271,7 @@
           "infoString": "bash",
           "intent": "run",
           "intentSource": "heuristic",
-          "sha256": "a9717a49bb3e23068e95cc97196afc96c809c3408801cb50afb10d6b8d7aea8a"
+          "sha256": "fb1a495bd3324658fc081eb62ff7d848d22b25cf133503728d5197b68e2bcd6a"
         },
         {
           "index": 5,
@@ -3284,12 +3304,12 @@
   ],
   "summary": {
     "documents": 36,
-    "blocks": 249,
+    "blocks": 251,
     "byIntent": {
       "alternative": 1,
       "compile": 7,
       "excluded": 10,
-      "file": 25,
+      "file": 27,
       "illustrative": 19,
       "output": 6,
       "run": 176,
