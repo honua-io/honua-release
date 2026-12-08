@@ -384,8 +384,8 @@ while IFS= read -r body; do
     fi
     printf '%s' "$HTTP_BODY" > "$E2E_OUT/seed-inspections-publication.json"
   fi
-  # FeatureServer routes take the service-layer index (honua-server #7913: from 0 within the
-  # Service); servers before it numbered the index with the storage handle and did not send it.
+  # FeatureServer routes take the service-layer index, numbered from 0 within the Service;
+  # older servers numbered the index with the storage handle and did not send it.
   index="$(jget '.data.serviceLayerIndex // empty')"
   [ -n "$index" ] && [ "$index" != "null" ] || index="$id"
   printf '%s %s %s\n' "$svc" "$id" "$index" >> "$id_file"

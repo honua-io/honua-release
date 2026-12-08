@@ -92,7 +92,7 @@ class PublishedLayer:
     service_name: str
     layer_id: int
     layer_name: str
-    # The Service's FeatureServer layer index (honua-server #7913); None where it equals layer_id.
+    # The layer's index within its Service's FeatureServer; None where it equals layer_id.
     service_layer_index: int | None = None
 
     @property

@@ -11,19 +11,24 @@ import urllib.request
 import uuid
 
 
-def verify(publication: dict[str, Any], request: Callable[..., dict[str, Any]]) -> dict[str, Any]:
-    layer = publication.get("data", publication)
+def _published_layer(layer: dict[str, Any]) -> tuple[int, int]:
+    """The storage handle and the FeatureServer layer index of the managed scratch publication."""
     if layer.get("storageMode") != "managed" or layer.get("serviceName") != "maui-inspections":
         raise ValueError("Scratch publication must report managed storage for maui-inspections")
     # honua-server 5edec5d4 renamed the publish handle storageLayerId; older servers sent layerId.
     layer_id = layer.get("storageLayerId", layer.get("layerId"))
     if isinstance(layer_id, bool) or not isinstance(layer_id, int) or layer_id < 1:
         raise ValueError("Scratch publication has no positive layer id")
-    # FeatureServer routes take the service-layer index (honua-server #7913: from 0 within the
-    # Service). Servers before it numbered that index with the storage handle and did not send it.
+    # FeatureServer routes take the service-layer index, numbered from 0 within the Service. Older
+    # servers numbered that index with the storage handle and did not send it.
     index = layer.get("serviceLayerIndex", layer_id)
     if isinstance(index, bool) or not isinstance(index, int) or index < 0:
         raise ValueError("Scratch publication has an invalid service-layer index")
+    return layer_id, index
+
+
+def verify(publication: dict[str, Any], request: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    layer_id, index = _published_layer(publication.get("data", publication))
     route = f"/rest/services/maui-inspections/FeatureServer/{index}"
     metadata = request(route, {"f": "json"})
     capabilities = {value.strip() for value in metadata.get("capabilities", "").split(",")}

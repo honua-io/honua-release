@@ -153,7 +153,7 @@ def render_manifest(connection_id: str, ids: Mapping[str, int],
     """The existing manifest shape the drivers already read.
 
     `layerId` stays the storage handle (OData, OGC and admin routes). `featureServerLayers` holds
-    each Service's FeatureServer layer index (honua-server #7913); it defaults to the handle for
+    each Service's FeatureServer layer index (numbered from 0 within the Service); it defaults to the handle for
     servers that numbered the index with it."""
     missing = [service for service in (*(row.service_name for row in publications()),) if service not in ids]
     if missing:

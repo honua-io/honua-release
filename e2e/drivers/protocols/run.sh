@@ -15,7 +15,7 @@ fi
 
 SVC="$(jq -r '.service' "$E2E_OUT/seed-manifest.json")"
 LID="$(jq -r '.layers.maui_zoning' "$E2E_OUT/seed-manifest.json")"
-# FeatureServer addresses the Service's layer index (honua-server #7913); OData and OGC use LID.
+# FeatureServer addresses the Service's layer index within the Service; OData and OGC use LID.
 FS_LID="$(jq -r --arg s "$SVC" '.featureServerLayers[$s] // .layers.maui_zoning' "$E2E_OUT/seed-manifest.json")"
 EXPECT=2   # two seeded rows carry zone_code '030'
 
