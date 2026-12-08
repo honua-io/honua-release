@@ -187,6 +187,7 @@ def _probe_gis_clients(
     proxy: nginx_env.ProxyEndpoint, published: common.PublishedLayer, wms_detail: str
 ) -> dict[str, dict[str, str]]:
     svc, lid = published.service_name, published.layer_id
+    fs_lid = published.feature_server_layer
     mvt = nginx_env.proxy_get(proxy, f"/tiles/{lid}/0/0/0.mvt")
     tilejson_r, tilejson = nginx_env.proxy_json(proxy, f"/tiles/{lid}/tile.json")
     ogc_map_q = urllib.parse.urlencode(
@@ -194,10 +195,10 @@ def _probe_gis_clients(
     )
     cesium_r = nginx_env.proxy_get(proxy, f"/ogc/maps/collections/{lid}/map?{ogc_map_q}")
     fs_json_r, fs_json = nginx_env.proxy_json(
-        proxy, f"/rest/services/{svc}/FeatureServer/{lid}/query?where=1=1&outFields=*&f=json"
+        proxy, f"/rest/services/{svc}/FeatureServer/{fs_lid}/query?where=1=1&outFields=*&f=json"
     )
     fs_pbf_r = nginx_env.proxy_get(
-        proxy, f"/rest/services/{svc}/FeatureServer/{lid}/query?where=1=1&f=pbf"
+        proxy, f"/rest/services/{svc}/FeatureServer/{fs_lid}/query?where=1=1&f=pbf"
     )
     ogc_r, ogc_body = nginx_env.proxy_json(proxy, f"/ogc/features/collections/{lid}/items")
     qgis_ok = ogc_r.status == common.HTTP_OK and isinstance(ogc_body, dict) and bool(ogc_body.get("features"))

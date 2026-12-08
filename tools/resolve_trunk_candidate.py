@@ -823,8 +823,14 @@ def migration_tree(github, repository, sha):
 
 
 def migration_floor(paths, repository, sha):
+    """The highest numbered script of the default-deployment journal (see migration_journal).
+
+    The conditional raster set numbers its scripts independently and may run ahead of the
+    server set, so it never raises the floor a default install records."""
     numbers = []
     for path in paths:
+        if not path.startswith(SERVER_MIGRATION_ROOT) or '/' in path.removeprefix(SERVER_MIGRATION_ROOT):
+            continue
         match = re.match(r'(\d+)_', path.rsplit('/', 1)[-1])
         if match:
             numbers.append(int(match.group(1)))

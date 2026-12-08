@@ -138,7 +138,7 @@ def _run_replay(target: TargetConfig, replay_path: Path, timeout_s: float) -> in
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    service_name, layer_id, write_layer_id = _load_seed_targets(args.seed_manifest)
+    service_name, layer_id, write_layer_id, feature_layer_id = _load_seed_targets(args.seed_manifest)
     secrets = (args.admin_key,) if args.admin_key else ()
     target = TargetConfig(
         base_url=args.base_url,
@@ -148,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
         service_name=service_name,
         layer_id=layer_id,
         write_layer_id=write_layer_id,
+        feature_layer_id=feature_layer_id,
     )
     if args.replay is not None:
         return _run_replay(target, args.replay, args.per_case_timeout)

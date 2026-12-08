@@ -15,10 +15,12 @@ fi
 
 SVC="$(jq -r '.service' "$E2E_OUT/seed-manifest.json")"
 LID="$(jq -r '.layers.maui_zoning' "$E2E_OUT/seed-manifest.json")"
+# FeatureServer addresses the Service's layer index (honua-server #7913); OData and OGC use LID.
+FS_LID="$(jq -r --arg s "$SVC" '.featureServerLayers[$s] // .layers.maui_zoning' "$E2E_OUT/seed-manifest.json")"
 EXPECT=2   # two seeded rows carry zone_code '030'
 
 # GeoServices — returnCountOnly
-api_get "/rest/services/$SVC/FeatureServer/$LID/query?where=zone_code%3D%27030%27&returnCountOnly=true&f=json"
+api_get "/rest/services/$SVC/FeatureServer/$FS_LID/query?where=zone_code%3D%27030%27&returnCountOnly=true&f=json"
 GEO="$(jget '.count')"; { [ "$HTTP_CODE" != 200 ] || [ -z "$GEO" ]; } && GEO="ERR:$HTTP_CODE"
 
 # OData — use the canonical layer-scoped feature collection, then apply the

@@ -58,6 +58,26 @@ def test_current_and_legacy_publication_handle_address_the_featureserver_layer(i
                                           "/rest/services/maui-inspections/FeatureServer/7/applyEdits"}
 
 
+def test_service_layer_index_addresses_the_featureserver_layer():
+    def request(path, values, method="GET"):
+        calls.append(path)
+        raise StopIteration
+    calls = []
+    publication = {"serviceName": "maui-inspections", "storageMode": "managed",
+                   "storageLayerId": 7, "serviceLayerIndex": 0}
+    with pytest.raises(StopIteration):
+        proof.verify({"data": publication}, request)
+    assert calls == ["/rest/services/maui-inspections/FeatureServer/0"]
+
+
+@pytest.mark.parametrize("index", [-1, True, "0"])
+def test_invalid_service_layer_index_cannot_pass(index):
+    publication = {"serviceName": "maui-inspections", "storageMode": "managed",
+                   "storageLayerId": 7, "serviceLayerIndex": index}
+    with pytest.raises(ValueError, match="invalid service-layer index"):
+        proof.verify({"data": publication}, lambda *args, **kwargs: {})
+
+
 def test_publication_without_a_handle_cannot_pass():
     with pytest.raises(ValueError, match="no positive layer id"):
         exercise(id_field="serviceLayerIndex")

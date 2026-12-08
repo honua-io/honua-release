@@ -298,4 +298,17 @@ def publish_postgis_layer(spec: PublishSpec) -> common.PublishedLayer:
     )
     layer_id = _extract_layer_id(spec, reply, parsed)
     _configure_service_access(spec, headers)
-    return common.PublishedLayer(conn_id, spec.service_name, layer_id, spec.layer_name)
+    return common.PublishedLayer(conn_id, spec.service_name, layer_id, spec.layer_name,
+                                 _feature_server_index(spec, headers))
+
+
+def _feature_server_index(spec: PublishSpec, headers: dict[str, str]) -> int:
+    """The published layer's index in its Service's FeatureServer layer list."""
+    url = f"{spec.base_url}/rest/services/{spec.service_name}/FeatureServer?f=json"
+    reply, parsed = common.json_request(common.HttpSpec("GET", url, headers))
+    layers = parsed.get("layers") if isinstance(parsed, dict) else None
+    matches = [row.get("id") for row in layers or [] if isinstance(row, dict) and row.get("name") == spec.layer_name]
+    if reply.status != common.HTTP_OK or len(matches) != 1 or isinstance(matches[0], bool) \
+            or not isinstance(matches[0], int) or matches[0] < 0:
+        raise RuntimeError(f"FeatureServer lists no single layer named {spec.layer_name}: HTTP {reply.status}")
+    return matches[0]

@@ -323,6 +323,16 @@ def test_cli_runner_emits_report_with_seed_manifest_and_hides_secret(harness, tm
     assert "Security Regression Gate: PASS" in md_text and ADMIN_TEST_KEY not in md_text
 
 
+def test_seed_manifest_featureserver_index_is_read_separately(tmp_path):
+    manifest = tmp_path / "seed-manifest.json"
+    manifest.write_text(json.dumps({"service": "maui-zoning", "layers": {"maui_zoning": 2},
+                                    "featureServerLayers": {"maui-zoning": 0},
+                                    "demo": {"maui-inspections": {"layerId": 7}}}), encoding="utf-8")
+    assert gate_cli._load_seed_targets(manifest) == ("maui-zoning", "2", "7", "0")
+    manifest.write_text(json.dumps({"service": "maui-zoning", "layers": {"maui_zoning": 2}}), encoding="utf-8")
+    assert gate_cli._load_seed_targets(manifest) == ("maui-zoning", "2", "2", "")
+
+
 def test_outbound_http_tcp_and_policy_regressions_fail_group_1(harness):
     target, faults = harness
     faults.trigger_outbound_hit = True
