@@ -92,6 +92,12 @@ class PublishedLayer:
     service_name: str
     layer_id: int
     layer_name: str
+    # The Service's FeatureServer layer index (honua-server #7913); None where it equals layer_id.
+    service_layer_index: int | None = None
+
+    @property
+    def feature_server_layer(self) -> int:
+        return self.layer_id if self.service_layer_index is None else self.service_layer_index
 
 
 @dataclass(frozen=True)

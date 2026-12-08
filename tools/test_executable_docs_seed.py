@@ -121,6 +121,18 @@ def test_require_http_and_manifest_fail_closed():
     assert "permission refused" in proc.stderr
 
 
+def test_manifest_records_featureserver_layer_indexes():
+    ids = {row.service_name: index + 1 for index, row in enumerate(plan.publications())}
+    legacy = plan.render_manifest("dry-run-connection", ids)
+    assert legacy["featureServerLayers"] == ids
+    current = plan.render_manifest("dry-run-connection", ids, {name: 0 for name in ids})
+    assert current["featureServerLayers"]["maui-zoning"] == 0
+    assert current["demo"]["maui-inspections"] == {"service": "maui-inspections", "layerId": 7,
+                                                   "serviceLayerIndex": 0}
+    with pytest.raises(plan.SeedStepError, match="not a non-negative integer"):
+        plan.render_manifest("dry-run-connection", ids, {"maui-zoning": -1})
+
+
 # honua-server 5edec5d4 renamed the publish acknowledgement's global handle from layerId to
 # storageLayerId. The seed reads the current name and still accepts the old one.
 @pytest.mark.parametrize("id_field", ["storageLayerId", "layerId"])

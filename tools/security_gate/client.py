@@ -45,6 +45,9 @@ class TargetConfig:
     service_name: str = "maui-zoning"
     layer_id: str = "2"
     write_layer_id: str = "7"
+    # FeatureServer routes take the Service's layer index (honua-server #7913); empty means the
+    # server numbers that index with the storage handle in layer_id.
+    feature_layer_id: str = ""
     max_page_size: int = DEFAULT_MAX_PAGE_SIZE
 
 

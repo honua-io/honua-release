@@ -6,7 +6,7 @@ platform:
 sourceInputs:
   platformManifest:
     path: platform-manifest.yaml
-    sha256: sha256:5795ec0feaead976cfaa6c64a8ea6c0c76800681dacf8e5562ab0c91f9031b54
+    sha256: sha256:c336b97e07a859902f6be3d3873ca27e96a0cd08c38b0650bf5a7c269b1f93e0
   compatibilityMatrix:
     path: compatibility-matrix.yaml
     sha256: sha256:a895ea8147edd6f376d77099f7aea05f3228e361b3ef8f3c73c8d99f749c6dff
@@ -33,7 +33,7 @@ components:
       export-collection: 1.0.0
       license-envelope: '2.0'
       studio-ai-transcript: '2.0'
-      database: '260'
+      database: '259'
     artifacts:
     - kind: image
       coordinate: ghcr.io/honua-io/honua-server

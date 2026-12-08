@@ -746,6 +746,16 @@ def test_migration_journal_of_a_fixture_tree_matches_the_hand_computed_hash():
     assert resolver.upgrade_lock_binding.journal_digest(journal) == FIXTURE_JOURNAL_SHA256
 
 
+def test_migration_floor_ignores_the_conditional_raster_set():
+    paths = ['src/Honua.Server/Migrations/258_AddReplicaStorageLayerIds.sql',
+             'src/Honua.Server/Migrations/259_AddStudioDraftExpectedCurrentVersion.sql',
+             'src/Honua.Server/Migrations/nested/300_NotEmbedded.sql',
+             'src/Honua.Db/Postgres/Migrations/260_DropRasterDataPayload.sql']
+    assert resolver.migration_floor(paths, 'honua-io/honua-server', NEW) == '259'
+    with pytest.raises(resolver.ResolutionError, match='no numbered migration'):
+        resolver.migration_floor(paths[-1:], 'honua-io/honua-server', NEW)
+
+
 def test_migration_journal_changes_when_one_script_is_added():
     source = MigrationSource()
     source.paths.append('src/Honua.Server/Migrations/003_AddAnother.sql')

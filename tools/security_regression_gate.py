@@ -58,9 +58,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _load_seed_targets(seed_manifest: Path | None) -> tuple[str, str, str]:
+def _load_seed_targets(seed_manifest: Path | None) -> tuple[str, str, str, str]:
+    """Service, read layer handle, write layer handle and the read layer's FeatureServer index."""
     if seed_manifest is None:
-        return "maui-zoning", "2", "7"
+        return "maui-zoning", "2", "7", ""
     data = json.loads(seed_manifest.read_text(encoding="utf-8"))
     service = str(data.get("service") or "maui-zoning")
     layers = data.get("layers") or {}
@@ -68,7 +69,9 @@ def _load_seed_targets(seed_manifest: Path | None) -> tuple[str, str, str]:
     demo = data.get("demo") or {}
     write_entry = demo.get("maui-inspections") or {}
     write_layer_id = str(write_entry.get("layerId") or layer_id)
-    return service, layer_id, write_layer_id
+    feature_layer = (data.get("featureServerLayers") or {}).get(service)
+    feature_layer_id = "" if feature_layer is None else str(feature_layer)
+    return service, layer_id, write_layer_id, feature_layer_id
 
 
 def _group_readiness(target: TargetConfig, group_name: str) -> CheckOutcome:
@@ -181,7 +184,7 @@ def _write_outputs(out_path: Path, report: dict[str, object], markdown: str) -> 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    service_name, layer_id, write_layer_id = _load_seed_targets(args.seed_manifest)
+    service_name, layer_id, write_layer_id, feature_layer_id = _load_seed_targets(args.seed_manifest)
     secrets = (args.admin_key,) if args.admin_key else ()
     target = TargetConfig(
         base_url=args.base_url,
@@ -193,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         service_name=service_name,
         layer_id=layer_id,
         write_layer_id=write_layer_id,
+        feature_layer_id=feature_layer_id,
         max_page_size=args.max_page_size,
     )
     candidate = {

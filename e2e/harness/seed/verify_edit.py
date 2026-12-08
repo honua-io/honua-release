@@ -19,7 +19,12 @@ def verify(publication: dict[str, Any], request: Callable[..., dict[str, Any]]) 
     layer_id = layer.get("storageLayerId", layer.get("layerId"))
     if isinstance(layer_id, bool) or not isinstance(layer_id, int) or layer_id < 1:
         raise ValueError("Scratch publication has no positive layer id")
-    route = f"/rest/services/maui-inspections/FeatureServer/{layer_id}"
+    # FeatureServer routes take the service-layer index (honua-server #7913: from 0 within the
+    # Service). Servers before it numbered that index with the storage handle and did not send it.
+    index = layer.get("serviceLayerIndex", layer_id)
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        raise ValueError("Scratch publication has an invalid service-layer index")
+    route = f"/rest/services/maui-inspections/FeatureServer/{index}"
     metadata = request(route, {"f": "json"})
     capabilities = {value.strip() for value in metadata.get("capabilities", "").split(",")}
     if not {"Query", "Create", "Update", "Delete"}.issubset(capabilities):
@@ -64,7 +69,7 @@ def verify(publication: dict[str, Any], request: Callable[..., dict[str, Any]]) 
         update_note(original_note)
         readback(attributes)
     return {"status": "pass", "service": "maui-inspections", "layerId": layer_id,
-            "storageMode": "managed", "objectIdField": object_id_field, "objectId": object_id,
+            "serviceLayerIndex": index, "storageMode": "managed", "objectIdField": object_id_field, "objectId": object_id,
             "capabilities": sorted(capabilities), "updateResults": updates,
             "mutationReadBack": True, "originalNoteRestored": True, "geometryReadBackUnchanged": True}
 
