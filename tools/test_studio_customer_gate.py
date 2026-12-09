@@ -12,38 +12,41 @@ def _workflow():
     return yaml.safe_load(Path('.github/workflows/gate-studio-customer-journey.yml').read_text())
 
 
-def _rederive_step(steps):
-    return next(index for index, step in enumerate(steps) if 'platform_lock_bundle.py' in step.get('run', ''))
+ACTION = Path('.github/actions/candidate-lock')
+
+
+def _lock_step(steps):
+    return next(index for index, step in enumerate(steps)
+                if step.get('uses') == './.github/actions/candidate-lock')
 
 
 def test_workflow_installs_lock_validator_dependencies_before_validation():
     steps = _workflow()['jobs']['customer']['steps']
-    validate = _rederive_step(steps)
-    installs = '\n'.join(step.get('run', '') for step in steps[:validate])
+    installs = '\n'.join(step.get('run', '') for step in steps[:_lock_step(steps)])
     assert all(dep in installs.lower() for dep in ('pyyaml', 'jsonschema', 'cryptography'))
 
 
 def test_qualification_lock_is_rederived_from_attested_inputs_with_no_fallback():
-    """A freeze_only lock is unsigned: the gate verifies the attested manifest and matrix, re-derives
-    the lock from those bytes, and requires byte equality plus the dispatched digest."""
+    """A freeze_only lock is unsigned: the shared action verifies the attested manifest and matrix,
+    re-derives the lock from those bytes, and requires byte equality plus the dispatched digest."""
     steps = _workflow()['jobs']['customer']['steps']
-    run = steps[_rederive_step(steps)]['run']
-    assert run.lstrip().startswith('set -euo pipefail')
-    for name in ('platform-manifest.yaml', 'compatibility-matrix.yaml'):
-        assert name in run
-    assert 'gh attestation verify "candidate-lock/$input" --repo' in run
-    assert '--signer-workflow "${{ github.repository }}/.github/workflows/release-train.yml"' in run
-    assert ('--manifest candidate-lock/platform-manifest.yaml --matrix candidate-lock/compatibility-matrix.yaml'
-            in run and '--qualification' in run)
-    assert 'cmp candidate-lock/platform-lock.json "$RUNNER_TEMP/rederived-lock/platform-lock.json"' in run
-    assert '[ "$actual" = "$LOCK_DIGEST" ]' in run
-    # The lock's own unsigned bytes are never trusted through another path.
+    step = steps[_lock_step(steps)]
+    assert step['with'] == {'platform_lock_digest': '${{ inputs.platform_lock_digest }}',
+                            'lock_run_id': '${{ inputs.lock_run_id }}',
+                            'lock_artifact': '${{ inputs.lock_artifact }}',
+                            'token': '${{ secrets.RELEASE_GH_TOKEN }}'}
+    script = (ACTION / 'verify.sh').read_text()
+    assert 'set -euo pipefail' in script
+    assert 'gh attestation verify "$LOCK_DIR/$input" --repo "$SIGNER_REPOSITORY"' in script
+    assert '--signer-workflow "$SIGNER_REPOSITORY/.github/workflows/release-train.yml"' in script
+    assert '--qualification' in script and 'cmp -s "$LOCK_DIR/platform-lock.json"' in script
+    assert '[ "$actual" = "$LOCK_DIGEST" ]' in script
+    assert 'platform-lock.json --repo' not in script and '|| true' not in script
     every_run = '\n'.join(step.get('run', '') for step in steps)
-    assert 'gh attestation verify candidate-lock/platform-lock.json' not in every_run
-    assert '|| true' not in run
+    assert 'gh attestation verify' not in every_run
     gate = next(step['run'] for step in steps if 'studio_customer_gate.py' in step.get('run', ''))
     assert '--manifest candidate-lock/platform-manifest.yaml' in gate
-    assert steps.index(next(s for s in steps if 'studio_customer_gate.py' in s.get('run', ''))) > _rederive_step(steps)
+    assert steps.index(next(s for s in steps if 'studio_customer_gate.py' in s.get('run', ''))) > _lock_step(steps)
 
 
 def test_lock_artifact_defaults_name_the_release_train_artifact():

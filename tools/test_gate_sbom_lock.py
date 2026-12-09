@@ -1,6 +1,6 @@
 """gate-sbom's strict platform BOM on a plain dispatch binds only a verified qualification lock.
 
-The verification is gate-studio-customer-journey.yml's (and gate-upgrade.yml's), step for step."""
+The verification is gate-upgrade.yml's, step for step."""
 from pathlib import Path
 
 import yaml
@@ -16,27 +16,20 @@ def _verify(steps):
     return next(s for s in steps if "platform_lock_bundle.py" in s.get("run", "") and "rederived-lock" in s.get("run", ""))
 
 
-def test_the_lock_verification_is_the_studio_and_upgrade_gates_step_for_step():
+def test_the_lock_verification_is_the_upgrade_gates_step_for_step():
     sbom = _steps("gate-sbom.yml", "platform-sbom")
-    studio = _steps("gate-studio-customer-journey.yml", "customer")
     upgrade = _steps("gate-upgrade.yml", "compose-upgrade")
     verify = _verify(sbom)
     assert verify["run"] == _verify(upgrade)["run"]
     assert verify["env"]["LOCK_DIGEST"] == _verify(upgrade)["env"]["LOCK_DIGEST"]
-    # Same token as the Studio gate, with the job token as a fallback: RELEASE_GH_TOKEN is optional here.
-    assert _verify(studio)["env"]["GH_TOKEN"] == "${{ secrets.RELEASE_GH_TOKEN }}"
+    # The upgrade gate's token, with the job token as a fallback: RELEASE_GH_TOKEN is optional here.
+    assert _verify(upgrade)["env"]["GH_TOKEN"] == "${{ secrets.RELEASE_GH_TOKEN }}"
     assert verify["env"]["GH_TOKEN"] == "${{ secrets.RELEASE_GH_TOKEN || github.token }}"
-    lines = [line.strip() for line in verify["run"].splitlines() if line.strip()]
-    position = 0
-    for line in (line.strip() for line in _verify(studio)["run"].splitlines() if line.strip()):
-        line = line.replace("platform_lock_digest", "lock_digest")
-        assert line in lines[position:], line
-        position = lines.index(line, position) + 1
     assert "|| true" not in verify["run"]
     download = next(s for s in sbom if str(s.get("uses", "")).startswith("actions/download-artifact@")
                     and s.get("with", {}).get("run-id"))
-    studio_download = next(s for s in studio if str(s.get("uses", "")).startswith("actions/download-artifact@"))
-    assert download["uses"] == studio_download["uses"] and download["with"] == studio_download["with"]
+    upgrade_download = next(s for s in upgrade if str(s.get("uses", "")).startswith("actions/download-artifact@"))
+    assert download["uses"] == upgrade_download["uses"] and download["with"] == upgrade_download["with"]
     refuse = next(s for s in sbom if s.get("name") == "Refuse a half-bound dispatch")
     assert "lock_run_id and lock_digest are required together" in refuse["run"]
     order = [sbom.index(s) for s in (refuse, download, verify)]
