@@ -481,7 +481,7 @@ def generate(manifest_path: Path, matrix_path: Path, *, image_inspector=None,
             for component in lock["components"].values()
         ):
             unresolved.append(f"$.components: compatibility contract {contract!r} version {expected!r} has no component declaration")
-    _installer(manifest, lock, refuse, qualification=qualification)
+    _installer(manifest, lock, refuse)
     _release_facts(manifest, lock, refuse, qualification=qualification)
     return Draft(lock=lock, unresolved=unresolved, deferred_until_cut=deferred)
 
@@ -499,9 +499,9 @@ def _console_studio(component: dict[str, Any], entry: dict[str, Any], path: str,
     entry["studio"] = {key: studio[key] for key in STUDIO_FIELDS}
 
 
-def _installer(manifest: dict[str, Any], lock: dict[str, Any], refuse: Any, *, qualification=False) -> None:
-    """The installer commit and candidate package. A qualification draft may carry a pending package, which
-    no receipt can match; a release lock refuses it."""
+def _installer(manifest: dict[str, Any], lock: dict[str, Any], refuse: Any) -> None:
+    """The installer commit and candidate package. The package stays pending until the freeze publishes it;
+    release promise v2 treats a pending value as unbound, so admission refuses it."""
     installer = manifest.get("installer")
     package = installer.get("package") if isinstance(installer, dict) else None
     if not isinstance(package, dict) or not str(installer.get("sha", "")).strip() \
@@ -510,8 +510,6 @@ def _installer(manifest: dict[str, Any], lock: dict[str, Any], refuse: Any, *, q
         return
     lock["installer"] = {"revision": installer["sha"],
                          "package": {key: package[key] for key in INSTALLER_PACKAGE_FIELDS}}
-    if not qualification and "pending" in lock["installer"]["package"].values():
-        refuse("$.installer.package: the candidate package is pending; the freeze must publish and bind it", "AT-CUT")
 
 
 POST_GATE_FIELDS = frozenset({"sbom", "provenance", "notes"})

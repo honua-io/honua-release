@@ -640,10 +640,10 @@ def test_bind_refuses_a_lock_whose_installer_package_differs_from_the_frozen_inp
         bundle.bind(lock, *paths, "2026.1-rc.1")
 
 
-def test_bind_refuses_a_pending_installer_package(candidate):
+def test_bind_refuses_a_lock_without_the_manifest_installer(candidate):
     lock, paths, _ = candidate
     manifest = yaml.safe_load(paths[0].read_text())
-    manifest["installer"]["package"]["url"] = "pending"
+    del manifest["installer"]
     _refreeze(lock, paths, manifest)
-    with pytest.raises(ValueError, match=r"\$\.installer\.package: the candidate package is pending"):
+    with pytest.raises(ValueError, match=r"\$\.installer: the installer commit and candidate package are not declared"):
         bundle.bind(lock, *paths, "2026.1-rc.1")

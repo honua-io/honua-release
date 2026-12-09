@@ -319,10 +319,8 @@ def test_generator_reports_all_current_unresolved_release_work():
         "catalog": "sha256:16794f74cddae11f5d81c9b0b279213c0a7c476f66f5a025316947333e3c88cf",
         "okf": "sha256:96b1a2e1460fdbaa8d80e4fea6cdb9d1a23709498527f9db65baff1d129aa403",
     }
-    # With the server candidate bound, the installer package (published at freeze) and the post-gate
-    # facts remain (qualification marks them pending).
+    # With the server candidate bound, only the post-gate facts remain (qualification marks them pending).
     assert draft.unresolved == [
-        "[AT-CUT] $.installer.package: the candidate package is pending; the freeze must publish and bind it",
         "[AT-CUT] $.fixtures: fixture repository revisions are not declared",
         "[AT-CUT] $.sbom: immutable SBOM references and hashes are not declared",
         "[AT-CUT] $.provenance: immutable provenance references and hashes are not declared",
@@ -333,6 +331,7 @@ def test_generator_reports_all_current_unresolved_release_work():
     assert "[DECISION]" not in joined
     assert draft.lock["components"]["honua-console"]["studio"]["tag"] == "v0.5.9"
     assert draft.lock["installer"]["revision"] == "ce02caf38a092ac9ecd95d919944aac6dae23dbd"
+    assert draft.lock["installer"]["package"]["templateSha256"] == "pending"
     # honua-iac is pinned to its v0.6.4 release (commit archive), so its artifact version resolves.
     assert "honua-iac.artifacts[0]" not in joined
     assert "sourceRevision" not in joined
@@ -1084,11 +1083,13 @@ def test_generator_refuses_a_console_without_its_studio_pin_and_a_server_without
     assert "$.components.honua-server.releaseVersion: the version label" in joined
 
 
-def test_qualification_draft_carries_a_pending_installer_package_without_refusal(tmp_path):
+def test_a_pending_installer_package_is_carried_without_refusal(tmp_path):
+    """Admission, not the lock, refuses a pending package: release promise v2 treats it as unbound."""
     manifest_path, matrix_path = tmp_path / "manifest.yaml", tmp_path / "matrix.yaml"
     manifest_path.write_text(yaml.safe_dump({**evidence_manifest(), "installer": {
         "sha": REVISION, "package": {"url": "pending", "manifestSha256": "pending", "templateSha256": "pending"}}}))
     matrix_path.write_text("contracts: {}\n")
-    draft = generator.generate(manifest_path, matrix_path, qualification=True)
-    assert draft.lock["installer"]["package"]["templateSha256"] == "pending"
-    assert not any("installer" in refusal for refusal in draft.unresolved)
+    for qualification in (True, False):
+        draft = generator.generate(manifest_path, matrix_path, qualification=qualification)
+        assert draft.lock["installer"]["package"]["templateSha256"] == "pending"
+        assert not any("installer" in refusal for refusal in draft.unresolved)
