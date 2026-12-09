@@ -43,7 +43,6 @@ MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
 SECURITY_SUMMARY_ACTORS = frozenset({"mikemcdougall"})
 TRUSTED_EVENTS = frozenset({"workflow_dispatch", "schedule", "repository_dispatch", "workflow_run"})
-LIVENESS_DAYS = 30
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 UNBOUND_VALUES = (None, "", "pending")
@@ -379,26 +378,3 @@ def render_markdown(report: dict) -> str:
     for waiver in report["refusedWaivers"]:
         lines.append(f"\nRefused waiver for `{waiver.get('row')}`: {waiver['refused']}")
     return "\n".join(lines) + "\n"
-
-
-def liveness_problems(contract: dict, last_trunk_success, now: dt.datetime) -> list[str]:
-    """Built rows whose producer workflow is missing or has not passed on trunk within LIVENESS_DAYS.
-
-    `last_trunk_success(repo, workflow)` returns the newest successful trunk run time, or None, and raises
-    FileNotFoundError when the workflow does not exist."""
-    problems = []
-    oldest = now - dt.timedelta(days=LIVENESS_DAYS)
-    for row in contract["rows"]:
-        producer = row["producer"]
-        if producer["state"] != "built" or producer.get("source") == MANIFEST_INPUT:
-            continue
-        for workflow in producer["workflows"]:
-            where = f"release promise row {row['id']}: {producer['repo']}/{workflow}"
-            try:
-                last = last_trunk_success(producer["repo"], workflow)
-            except FileNotFoundError:
-                problems.append(f"{where} does not exist")
-                continue
-            if last is None or last < oldest:
-                problems.append(f"{where} has no successful trunk run in the last {LIVENESS_DAYS} days")
-    return problems

@@ -7,8 +7,8 @@ and passes only with a receipt that carries the candidate ID, executed: true, a 
 failures, and observed identities equal to the lock (tools/release_promise_v2.py). A waiver recorded in
 certification/rulings.v1.json can excuse one waivable row for one candidate.
 
-The train-gate evaluation below (evaluate, matches_candidate and their helpers) is no longer called by
-main(); other tools still import its helpers.
+The train-gate evaluation below (evaluate, matches_candidate and their helpers) serves the tools that
+import its helpers; main() does not call it.
 
 Usage:
   GH_TOKEN=... python3 tools/rc_gate_window.py --platform-lock-file platform-lock.json \\
