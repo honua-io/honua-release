@@ -220,20 +220,37 @@ class Admission:
 
 @dataclass(frozen=True)
 class WorkflowRuns:
+    repo: str
     workflow: str
     runs: list
 
 
-def _names_candidate(run: dict, candidate: Candidate) -> bool:
+def _named_candidates(run: dict) -> set[str]:
     receipt = run.get("receipt")
-    return ((isinstance(receipt, dict) and receipt.get("candidateId") == candidate.id)
-            or candidate.id in str(run.get("display_title") or ""))
+    named = set(DIGEST_RE.findall(str(run.get("display_title") or "")))
+    if isinstance(receipt, dict) and isinstance(receipt.get("candidateId"), str):
+        named.add(receipt["candidateId"])
+    return named
 
 
-def _run_problem(run: dict, workflow: str, admission: Admission) -> str | None:
+def _candidate_runs(runs: list[dict], candidate: Candidate) -> list[dict]:
+    """Runs that name the candidate, plus every later run that names no candidate at all: a re-run that
+    failed before writing its receipt still supersedes an older pass."""
+    naming = [run for run in runs if candidate.id in _named_candidates(run)]
+    starts = [instant(run.get("run_started_at")) for run in naming]
+    if not naming or None in starts:
+        return naming
+    first = min(starts)
+    anonymous = [run for run in runs if not _named_candidates(run)
+                 and (instant(run.get("run_started_at")) or first) > first]
+    return naming + anonymous
+
+
+def _run_problem(run: dict, produced: WorkflowRuns, admission: Admission) -> str | None:
     started, ended = instant(run.get("run_started_at")), instant(run.get("updated_at"))
     if (run.get("status") != "completed" or run.get("head_branch") != "trunk"
-            or run.get("event") not in TRUSTED_EVENTS or run.get("path") != f".github/workflows/{workflow}"):
+            or (run.get("head_repository") or {}).get("full_name") != produced.repo
+            or run.get("event") not in TRUSTED_EVENTS or run.get("path") != f".github/workflows/{produced.workflow}"):
         return "run is not a completed trusted trunk run of the producer"
     if run.get("conclusion") != "success":
         return f"run conclusion {run.get('conclusion')}"
@@ -247,14 +264,14 @@ def _run_problem(run: dict, workflow: str, admission: Admission) -> str | None:
 
 def _workflow_verdict(row: dict, produced: WorkflowRuns, admission: Admission) -> tuple[str | None, dict]:
     workflow = produced.workflow
-    related = [run for run in produced.runs if _names_candidate(run, admission.candidate)]
+    related = _candidate_runs(produced.runs, admission.candidate)
     if not related:
         return f"{workflow}: no run names this candidate", {}
     try:
         run = latest_execution(related)
     except AmbiguousOrder as exc:
         return f"{workflow}: {exc}", {}
-    problem = (_run_problem(run, workflow, admission)
+    problem = (_run_problem(run, produced, admission)
                or receipt_problem(run.get("receipt"), row, admission.candidate))
     return (f"{workflow}: {problem}" if problem else None), run
 
@@ -281,7 +298,8 @@ def evaluate_row(row: dict, record: dict, admission: Admission) -> dict:
         return {**result, "reason": problem} if problem else {**result, "status": "PASS", "reason": "pass"}
     runs = []
     for workflow in producer["workflows"]:
-        problem, run = _workflow_verdict(row, WorkflowRuns(workflow, record.get(workflow) or []), admission)
+        produced = WorkflowRuns(producer["repo"], workflow, record.get(workflow) or [])
+        problem, run = _workflow_verdict(row, produced, admission)
         if problem:
             return {**result, "reason": problem}
         runs.append(run.get("html_url"))

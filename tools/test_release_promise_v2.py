@@ -51,7 +51,8 @@ def run(row_id: str, workflow: str, run_id: int = 1, **changes) -> dict:
              "event": "workflow_dispatch", "path": f".github/workflows/{workflow}",
              "run_started_at": "2026-12-10T10:00:00Z", "updated_at": "2026-12-10T11:00:00Z",
              "html_url": f"https://github.com/honua-io/x/actions/runs/{run_id}",
-             "display_title": f"{row_id} {CANDIDATE.id}", "receipt": receipt(row_id)}
+             "display_title": f"{row_id} {CANDIDATE.id}", "receipt": receipt(row_id),
+             "head_repository": {"full_name": ROWS[row_id]["producer"].get("repo")}}
     found.update(changes)
     return found
 
@@ -129,6 +130,21 @@ def test_a_newer_failed_run_for_the_candidate_supersedes_an_older_pass():
     assert verdict("install", [older, newer])["reason"] == f"{workflow}: run conclusion failure"
 
 
+def test_a_newer_run_that_names_no_candidate_supersedes_an_older_pass():
+    workflow = "candidate-round.yml"
+    older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-09T11:00:00Z")
+    rerun = run("install", workflow, 2, conclusion="failure", receipt=None, display_title="install retry")
+    assert verdict("install", [older, rerun])["reason"] == f"{workflow}: run conclusion failure"
+
+
+def test_a_newer_run_for_another_candidate_does_not_supersede():
+    workflow = "candidate-round.yml"
+    older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-10T11:30:00Z")
+    other = run("install", workflow, 2, conclusion="failure", receipt=None,
+                display_title="install sha256:" + "f" * 64)
+    assert verdict("install", [older, other])["status"] == "PASS"
+
+
 def test_a_green_run_without_a_receipt_fails():
     green = run("install", "candidate-round.yml", receipt=None)
     assert verdict("install", [green])["reason"] == "candidate-round.yml: receipt observedAt is not inside its run"
@@ -137,6 +153,8 @@ def test_a_green_run_without_a_receipt_fails():
 def test_a_run_outside_trunk_or_the_window_fails():
     workflow = "candidate-round.yml"
     assert "trusted trunk run" in verdict("install", [run("install", workflow, head_branch="feature")])["reason"]
+    fork = run("install", workflow, head_repository={"full_name": "someone/honua-release"})
+    assert "trusted trunk run" in verdict("install", [fork])["reason"]
     old = run("install", workflow, run_started_at="2026-11-01T10:00:00Z", updated_at="2026-11-01T11:00:00Z",
               receipt=receipt("install", observedAt="2026-11-01T10:30:00Z"))
     assert "outside the admission window" in verdict("install", [old])["reason"]

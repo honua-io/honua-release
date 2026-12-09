@@ -80,8 +80,10 @@ per row at its root, named by `receipt` in the contract:
 
 A row passes only when:
 
-- the newest completed trunk run of each producer workflow that names the candidate (by receipt or
-  run name) concluded success inside the window, and an older pass never outranks a newer failure;
+- the newest completed trunk run, in the producer's own repository, of each producer workflow that
+  names the candidate (by receipt or run name) concluded success inside the window. A later run that
+  names no candidate, such as a re-run that failed before writing its receipt, also supersedes it, so
+  an older pass never outranks a newer failure;
 - its receipt names this candidate ID, records `executed: true`, a check total above zero and zero
   failed checks, and `status: "pass"`;
 - `observedAt` falls inside that run;
@@ -116,7 +118,9 @@ GH_TOKEN=... python3 tools/rc_gate_window.py --platform-lock-file candidate-lock
   --out gate-window.json --markdown gate-window.md --enforce
 ```
 
-Cross-repository producers need a token with Actions read access to those repositories.
+Cross-repository producers need a token with Actions read access to those repositories. After
+admission, the workflow refuses a `server_image_tag` whose digest, or a `server_sha`, differs from
+the admitted lock.
 
 ## Producer notes: agent-default-deny
 

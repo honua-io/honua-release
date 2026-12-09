@@ -105,6 +105,21 @@ jobs:
           echo "admissible=$([ "$rc" = 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           cat gate-window.md >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      - name: Bind the server image and commit to the admitted lock
+        env:
+          SERVER_SHA: ${{ inputs.server_sha }}
+        run: |
+          set -euo pipefail
+          locked_digest="$(python3 -c 'import json; print(json.load(open("gate-window.json"))["candidate"]["server_digest"])')"
+          locked_sha="$(python3 -c 'import json; print(json.load(open("gate-window.json"))["candidate"]["server_sha"])')"
+          digest="$(tr -d '[:space:]' < server-digest.txt)"
+          if [ "$digest" != "$locked_digest" ]; then
+            echo "::error::server_image_tag resolves to $digest; the admitted lock pins $locked_digest"; exit 1
+          fi
+          if [ -n "$SERVER_SHA" ] && [ "$SERVER_SHA" != "$locked_sha" ]; then
+            echo "::error::server_sha $SERVER_SHA is not the admitted lock's server revision $locked_sha"; exit 1
+          fi
+          echo "$locked_sha" > server-sha.txt
       - name: Snapshot the admitted RC manifest
         env:
           LABEL: ${{ inputs.rc_label }}
@@ -118,16 +133,11 @@ jobs:
       - name: Compile AI guardrails compliance pack and checklist
         env:
           GH_TOKEN: ${{ github.token }}
-          SERVER_SHA: ${{ inputs.server_sha }}
           PLATFORM_LOCK: ${{ inputs.platform_lock }}
           LABEL: ${{ inputs.rc_label }}
         run: |
           set -euo pipefail
-          if [ -n "$SERVER_SHA" ]; then
-            sha="$SERVER_SHA"
-          else
-            sha="$(python3 -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["sha"].strip())')"
-          fi
+          sha="$(tr -d '[:space:]' < server-sha.txt)"
           digest="$(tr -d '[:space:]' < server-digest.txt)"
           python3 tools/ai_compliance_gate.py \
             --server-sha "$sha" \

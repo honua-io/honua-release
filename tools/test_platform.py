@@ -1245,15 +1245,12 @@ def test_candidate_binding_fields_are_required_and_exact(path, value, message):
     assert any(message in error for error in vp.validate(manifest, matrix, None).errors)
 
 
-def test_exact_candidate_refuses_a_pending_installer_package_unless_it_certifies_nothing():
+def test_a_pending_installer_package_is_valid_but_binds_no_promise_identity():
     manifest, _, _ = _bound_sdk_fixture()
     manifest["installer"]["package"]["templateSha256"] = "pending"
     f = vp.Findings()
     vp.check_exact_candidate(manifest, f)
-    assert any("installer.package is pending" in error for error in f.errors)
-    f = vp.Findings()
-    vp.check_exact_candidate(manifest, f, ledger_produced_later=True)
-    assert not any("installer.package" in error for error in f.errors)
+    assert not any("installer" in error for error in f.errors)
 
 
 def test_exact_candidate_refuses_a_studio_pin_the_console_does_not_serve():
@@ -1313,12 +1310,14 @@ def test_a_local_producer_missing_from_the_repository_fails_offline(monkeypatch)
         "release promise row aot-regression: honua-io/honua-release/no-such-gate.yml does not exist"]
 
 
-def test_github_history_maps_a_missing_workflow_and_reads_the_newest_success():
+def test_github_history_maps_a_missing_workflow_and_reads_the_newest_own_repository_success():
     class Client:
         def json(self, path):
             if "missing.yml" in path:
                 raise tr.ReachabilityError("gh: Not Found (HTTP 404)")
-            return {"workflow_runs": [{"created_at": "2026-12-08T21:51:30Z"}]}
+            return {"workflow_runs": [
+                {"created_at": "2026-12-09T08:00:00Z", "head_repository": {"full_name": "someone/honua-server"}},
+                {"created_at": "2026-12-08T21:51:30Z", "head_repository": {"full_name": "honua-io/honua-server"}}]}
     last = vp.github_trunk_success(Client())
     assert last("honua-io/honua-server", "ci.yml") == dt.datetime(2026, 12, 8, 21, 51, 30, tzinfo=dt.timezone.utc)
     with pytest.raises(FileNotFoundError):

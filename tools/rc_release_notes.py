@@ -65,16 +65,15 @@ def render(manifest: dict, gate_md: str, label: str, server_image: str | None, s
         "and the Console. This candidate is for evaluation and feedback. It is admitted under the rc rule "
         "below, not the GA rule, and may contain defects; the known gaps are listed, not hidden."))
     parts.append("\n## Admission rule for this candidate\n")
-    parts.append("Every required release-train gate that publishes a candidate receipt is admitted only by its "
-                 "most recent completed run on `trunk` inside the same 7-day window whose report or receipt names "
-                 "this candidate's honua-server digest, source SHA, and platform lock, with status pass and a "
-                 "qualifying scope (2026-10-30 admission fix). A newer failed or non-certifying run for that same "
-                 "candidate supersedes an older green one. A gate with no such receipt passes only when its most "
-                 "recent completed trunk run is a success, that run started after the commit that pinned this "
-                 "candidate in platform-manifest.yaml, the run is inside the 2026-10-22 window (release#376), and "
-                 "the run is not diagnostic, focused, or partial where the workflow exposes that. The record and "
-                 "this table label that weaker pass \"pass (manifest-pin bound, no receipt)\". A gate with no "
-                 "qualifying run does not pass.\n")
+    parts.append("This candidate is one frozen platform lock; the sha256 of its bytes is the candidate ID. It is "
+                 "admitted under release promise v2 (`certification/release-promise.v2.json`): each of the 15 rows "
+                 "passes only on a receipt that names this candidate ID, records an executed run with a non-zero "
+                 "check count and no failures, and observes the honua-server digest, installer, Console bundle, "
+                 "Studio and SDK identities the platform lock pins. The receipt comes from the newest completed "
+                 "`trunk` run of each producer inside the 7-day window, and a newer failed run supersedes an older "
+                 "green one. A green run without such a receipt does not pass. The only override is a waiver for "
+                 "this candidate ID in `certification/rulings.v1.json`; the install, installed journey, clients "
+                 "through the WAF, live regression, exploratory and open high-security rows cannot be waived.\n")
     parts.append("The AI gates, `gate-agent-e2e` and `terminal-model-canary`, are out of RC admission under the "
                  "2026-10-25 founder re-tier (honua-release#376); their runs are reported as Preview evidence in the "
                  "gate record and never admit or refuse this candidate. The gate-window record describes "

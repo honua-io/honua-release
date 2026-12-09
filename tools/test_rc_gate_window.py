@@ -371,6 +371,9 @@ def test_rc_release_evaluates_the_verified_lock_and_enforces_before_publish():
     assert "needs: gate-window" in workflow
     assert "needs.gate-window.outputs.admissible == 'true'" in workflow
     assert "platform_lock:" in workflow and "lock_run_id:" in workflow
+    bind = workflow.index("Bind the server image and commit to the admitted lock")
+    assert workflow.index("python tools/rc_gate_window.py") < bind < workflow.index("ai_compliance_gate.py")
+    assert '"$digest" != "$locked_digest"' in workflow and '"$SERVER_SHA" != "$locked_sha"' in workflow
 
 
 def test_markdown_names_deferred_gates_and_the_candidate():

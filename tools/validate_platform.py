@@ -528,8 +528,7 @@ def check_exact_candidate(
     protocol-ledger job produces and binds the ledger for this candidate and re-runs the full check
     before the candidate exists, and release-train's freeze_only qualification lock (CLI
     `--protocol-ledger produce`), which authenticates candidate inputs and certifies nothing. It waives
-    only the bound-status requirement and a pending installer package; check_structure still refuses a
-    malformed ledger or package, and no promise receipt can match a pending package.
+    only the bound-status requirement; check_structure still refuses a malformed ledger.
     """
     ledger = (manifest.get("protocolCertification") or {}).get("ledger") or {}
     if ledger.get("status") != "bound" and not ledger_produced_later:
@@ -571,9 +570,6 @@ def check_exact_candidate(
         if source_mode not in {None, "registry"}:
             f.error(f"exact-candidate: {path} cannot use source={source_mode}; checkout/build fallbacks are forbidden")
     _check_no_nightly_versions(manifest, f)
-    package = (manifest.get("installer") or {}).get("package") or {}
-    if PENDING in package.values() and not ledger_produced_later:
-        f.error("exact-candidate: installer.package is pending; the candidate freeze must publish and bind it")
     for name, source in (manifest.get("evidenceSources") or {}).items():
         if source.get("required", True) and not _full_sha(source.get("producerSha")):
             f.error(f"exact-candidate: evidenceSources.{name} lacks a trusted immutable producer pin")
@@ -633,14 +629,15 @@ def github_trunk_success(client: tr.APIClient):
     def last_trunk_success(repo: str, workflow: str):
         if not _local_workflow_exists(repo, workflow):
             raise FileNotFoundError(workflow)
-        path = f"repos/{repo}/actions/workflows/{workflow}/runs?branch=trunk&status=success&per_page=1"
+        path = f"repos/{repo}/actions/workflows/{workflow}/runs?branch=trunk&status=success&per_page=30"
         try:
             runs = client.json(path).get("workflow_runs") or []
         except tr.ReachabilityError as exc:
             if "404" in str(exc) or "Not Found" in str(exc):
                 raise FileNotFoundError(workflow) from exc
             raise
-        return instant(runs[0].get("created_at")) if runs else None
+        own = [run for run in runs if (run.get("head_repository") or {}).get("full_name") == repo]
+        return instant(own[0].get("created_at")) if own else None
     return last_trunk_success
 
 
