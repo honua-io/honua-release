@@ -265,6 +265,9 @@ class JourneyExecutor(GatedApprovals):
         if (name == "honua_studio_reopen_version"
                 and (output.get("operation") or {}).get("status") == "RequiresApproval"):
             output = self.approve_reopen(output)
+        if (name == "honua_execute_plan" and output.get("requiresApproval") is True
+                and output.get("status") in {"AwaitingApproval", "RequiresApproval"}):
+            output = self.approve_plan_execution(output, arguments)
         if number == 6 and name in {"honua_studio_create_draft", "honua_studio_update_draft",
                                      *stages.STUDIO_COMPOSITION_TOOLS}:
             self.record_map_draft(name, arguments, output)

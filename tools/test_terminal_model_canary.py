@@ -941,7 +941,7 @@ def test_workflow_runs_nightly_and_on_call_bound_to_a_lock_for_both_cells():
     env = local["env"]
     assert env["HONUA_CANARY_STUDIO_AI_ENABLED"] == "true"
     assert env["HONUA_CANARY_BEDROCK_REGION"] == "us-east-1"
-    assert "us.anthropic.claude-sonnet-4-6" in env["HONUA_CANARY_BEDROCK_MODEL"]
+    assert env["HONUA_CANARY_BEDROCK_MODEL"] == "${{ inputs.model || 'us.anthropic.claude-opus-5-5' }}"
     for name in ("HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID", "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN",
                  "HONUA_AWS_KMS_KEY_RING_KEY_ARN", "HONUA_AWS_KMS_CONNECTION_KEY_ARN"):
         assert env[name] == "${{ vars." + name + " }}"
@@ -964,7 +964,7 @@ def test_compose_routes_studio_ai_to_bedrock_only_when_the_canary_enables_it():
     assert env["StudioAiProxy__Enabled"] == "${HONUA_CANARY_STUDIO_AI_ENABLED:-false}"
     assert env["StudioAiProxy__DefaultProvider"] == "bedrock"
     assert env["StudioAiProxy__Providers__bedrock__Kind"] == "bedrock"
-    assert "us.anthropic.claude-sonnet-4-6" in env["StudioAiProxy__Providers__bedrock__Model"]
+    assert "us.anthropic.claude-opus-5-5" in env["StudioAiProxy__Providers__bedrock__Model"]
     assert "us-east-1" in env["StudioAiProxy__Providers__bedrock__Region"]
     # The disclosure approval must match the provider the canary configures, exactly.
     assert env["StudioAiProxy__Disclosure__Approvals__0__Provider"] == "bedrock"

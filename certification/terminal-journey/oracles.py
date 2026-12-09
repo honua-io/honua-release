@@ -78,7 +78,8 @@ def prove_buffer(feature, *, x, y, distance, segments=32):
             if match is None:
                 raise ProofError("buffer ordinate differs from independent trigonometric oracle")
             unmatched.remove(match)
-        if math.dist(centroid(ring), (x, y)) > 1e-8:
+        # Relative to the input point: the shoelace sums lose precision at projected magnitudes.
+        if math.hypot(*centroid([(vx - x, vy - y) for vx, vy in ring])) > 1e-8:
             raise ProofError("buffer centroid differs from input point")
     except (KeyError, TypeError, ValueError) as exc:
         if isinstance(exc, ProofError):

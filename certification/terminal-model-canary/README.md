@@ -22,7 +22,7 @@ and requires signed Claude-on-Bedrock provenance. It never calls a provider dire
 - `TERMINAL_MODEL_NAME` — exact Claude model identifier accepted by the candidate's
   Bedrock adapter: an AWS-controlled `anthropic.claude-*` foundation model ID or a
   system inference profile ID prefixed with `us.`, `eu.`, `apac.`, or `global.`
-  (for example, `us.anthropic.claude-sonnet-4-6`). Operator-controlled aliases,
+  (for example, `us.anthropic.claude-opus-5-5`). Operator-controlled aliases,
   custom/imported model ARNs, and application inference profiles cannot certify the
   model family and are rejected. Supply IDs rather than ARNs. See the
   [AWS model ID documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/models-get-info.html).
@@ -44,12 +44,8 @@ all imported stages, enforces a 24-hour freshness window, and exact-matches its 
 #123 client-artifact pins to the candidate manifest. It records the validated receipt's path and hash;
 an arbitrary, stale, blocked, incomplete, or differently pinned receipt fails before model execution.
 
-The workflow `model` input stays free text. When it is empty, the run uses the repository
-variable or the profile named in the workflow. Ids:
-
-- Shipped default, until that workflow default changes: `us.anthropic.claude-sonnet-4-6`
-- Latest models: `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-sonnet-5-5`,
-  `us.openai.gpt-6.1-sol`, `us.openai.gpt-6.1-terra`
+The workflow `model` input stays free text. When it is empty, the run uses the profile named in
+the workflow, `us.anthropic.claude-opus-5-5`. Other ids: `us.openai.gpt-6.1-sol`.
 
 The promise-journey provenance check accepts only `anthropic.claude` ids. Opus 5.5 and
 Sonnet 5.5 match that check. GPT-6.1 Sol and Terra do not, until
@@ -171,6 +167,5 @@ live, exact-candidate PostgreSQL full-workflow and signed model receipts from th
 | variable | `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN` | Immutable ARN of the retained ML-DSA-65 KMS signing key. |
 | variable | `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256` | Independently trusted lowercase SHA-256 of the canonical v2 `transcriptSigning` object. Serialize that object as sorted, compact UTF-8 JSON. |
 | variable | `TERMINAL_MODEL_TENANT` | Candidate tenant for the named endpoint workflow. Required with bearer authentication. |
-| variable | `TERMINAL_MODEL_NAME` (optional) | Bedrock model ID. Defaults to `us.anthropic.claude-sonnet-4-6`. |
 | secret | `TERMINAL_MODEL_API_KEY` | Admin credential for the named endpoint workflow. |
 | secret | `RELEASE_GH_TOKEN` | Fetches pinned client sources for the journey. |

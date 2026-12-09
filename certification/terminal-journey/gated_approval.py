@@ -82,6 +82,33 @@ class GatedApprovals:
         return {"status": handle.get("status"), "applied": handle.get("status") == "Completed",
                 "styleId": arguments.get("styleId"), **{key: handle.get(key) for key in HANDLE_IDS}}
 
+    def approve_plan_execution(self, submitted, arguments):
+        """Agent plan execution is filed as a proposal; the approved proposal names the job it started."""
+        command = "honua_execute_plan"
+        plan = arguments.get("plan") or {}
+        processes = ", ".join(str(step.get("processId") or step.get("kind")) for step in plan.get("steps") or [])
+        gate = GatedCall(5, identity(submitted.get("proposalId"), command), "",
+                         re.compile(re.escape(f"Geoprocessing plan {plan.get('planId')} ({processes})")))
+        caller = self.principal(gate.stage)
+        path = "/api/v1/admin/proposals/" + gate.proposal_id
+        pending = self.pending_gated_proposal(gate, caller)
+        self.transport.http("POST", path + "/approve", principal=caller, expected=(403,))
+        after = self.transport.get_json(path, principal=caller)
+        if any(after.get(key) != pending.get(key) for key in PROPOSAL_STATE):
+            raise ExecutionError("approve as operator", "operator self-approval was not refused without mutation")
+        _, resolution = self.resolve_by_human(pending, caller)
+        final = self.poll("GET approved plan proposal", lambda: self.transport.get_json(path, principal=caller),
+                          lambda value: bool(value.get("executionOperationId"))
+                          or value.get("status") in PROPOSAL_RESOLVED - PROPOSAL_APPROVED)
+        job_id = identity(final.get("executionOperationId"), "GET approved plan proposal")
+        self.evidence.setdefault("operatorApprovals", {})[str(gate.stage)] = {
+            **resolution, "operatorSelfApproval": "denied"}
+        job = self.transport.get_json("/ogc/processes/jobs/" + urllib.parse.quote(job_id, safe=""), principal=caller)
+        if job.get("jobID") != job_id:
+            raise ExecutionError("GET approved plan job", "approved proposal names a job the candidate does not report")
+        return {"jobId": job_id, "status": job.get("status"), "createdAt": job.get("created"),
+                "resourceUri": "honua://jobs/" + job_id}
+
     def _author_tenant(self):
         if self.target.get("kind") == "local-docker":
             return local_fixture.TENANT_FIXTURE["authorTenant"]

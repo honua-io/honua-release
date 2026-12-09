@@ -15,10 +15,15 @@ def verify(publication: dict[str, Any], request: Callable[..., dict[str, Any]]) 
     layer = publication.get("data", publication)
     if layer.get("storageMode") != "managed" or layer.get("serviceName") != "maui-inspections":
         raise ValueError("Scratch publication must report managed storage for maui-inspections")
-    # honua-server 5edec5d4 renamed the publish handle storageLayerId; older servers sent layerId.
-    layer_id = layer.get("storageLayerId", layer.get("layerId"))
-    if isinstance(layer_id, bool) or not isinstance(layer_id, int) or layer_id < 1:
-        raise ValueError("Scratch publication has no positive layer id")
+    # FeatureServer routes take the service's own layer index, not the global storage handle.
+    layer_id = layer.get("serviceLayerIndex")
+    if layer_id is None:
+        listed = request("/rest/services/maui-inspections/FeatureServer", {"f": "json"}).get("layers") or []
+        if len(listed) != 1:
+            raise ValueError("Scratch service does not list exactly one FeatureServer layer")
+        layer_id = listed[0].get("id")
+    if isinstance(layer_id, bool) or not isinstance(layer_id, int) or layer_id < 0:
+        raise ValueError("Scratch publication has no service layer index")
     route = f"/rest/services/maui-inspections/FeatureServer/{layer_id}"
     metadata = request(route, {"f": "json"})
     capabilities = {value.strip() for value in metadata.get("capabilities", "").split(",")}
