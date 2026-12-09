@@ -436,7 +436,7 @@ class JourneyExecutor(GatedApprovals):
             raise ActionRejected(UPLOAD_COMMAND, "fixture dataset has already been uploaded; publish its observed table")
         spec, path = self.fixture_dataset()
         body = {"file": "@" + str(path), "TableName": spec["tableName"],
-                "TargetSrid": str(spec["targetSrid"]), "OverwriteExisting": "true"}
+                "TargetSrid": str(spec["targetSrid"]), "LoadMode": "Replace"}
         if spec.get("targetSchema"):
             body["TargetSchema"] = spec["targetSchema"]
         self.evidence["actions"].setdefault("3", []).append(UPLOAD_COMMAND)
