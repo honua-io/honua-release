@@ -33,6 +33,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -40,7 +41,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -55,8 +56,10 @@ import trunk_reachability as tr  # noqa: E402
 from component_versions import version_map  # noqa: E402
 import platform_version  # noqa: E402
 import deployment_qualification as dq  # noqa: E402
+import release_promise_v2 as promise  # noqa: E402
 from image_platforms import image_coordinate, image_platform_digests, verify_image_platform_digests  # noqa: E402
 from image_requirement import label_rule  # noqa: E402
+from execution_order import instant  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parents[1] / "e2e"))  # after tools/: never shadows a tool module
 import expected_ga_observation as ego  # noqa: E402
 
@@ -317,6 +320,49 @@ def check_structure(manifest: dict, matrix: dict, f: Findings) -> None:
 
     _check_client_artifacts(manifest.get("clientArtifacts"), f)
     _check_evidence_sources(manifest.get("evidenceSources"), f)
+    _check_candidate_binding(manifest, f)
+
+
+PENDING = "pending"
+
+
+def _digest_or_pending(value: object) -> bool:
+    return value == PENDING or bool(DIGEST_RE.fullmatch(str(value or "")))
+
+
+def _check_installer(installer: object, f: Findings) -> None:
+    if not isinstance(installer, dict):
+        f.error("manifest: installer is required: the installer commit and its candidate package")
+        return
+    if not _full_sha(installer.get("sha")):
+        f.error("manifest: installer.sha must be a full 40-character commit SHA")
+    package = installer.get("package")
+    if not isinstance(package, dict):
+        f.error("manifest: installer.package must declare url, manifestSha256 and templateSha256")
+        return
+    url = package.get("url")
+    if url != PENDING and not re.fullmatch(r"https://\S+/", str(url or "")):
+        f.error("manifest: installer.package.url must be the candidate prefix https URL or pending")
+    for key in ("manifestSha256", "templateSha256"):
+        if not _digest_or_pending(package.get(key)):
+            f.error(f"manifest: installer.package.{key} must be sha256:<64hex> or pending")
+
+
+def _check_candidate_binding(manifest: dict, f: Findings) -> None:
+    """The candidate pins the installer, the Console bundle with its Studio release, and the server label."""
+    _check_installer(manifest.get("installer"), f)
+    components = manifest.get("components") or {}
+    server = components.get("honua-server") or {}
+    if not semver.is_semver(str(server.get("releaseVersion", ""))):
+        f.error("manifest: honua-server.releaseVersion must be the exact version label baked into the image")
+    console = components.get("honua-console") or {}
+    if not DIGEST_RE.fullmatch(str(console.get("artifactSha256", ""))) or not console.get("artifactVersion"):
+        f.error("manifest: honua-console must pin its static bundle (artifactSha256 and artifactVersion)")
+    studio = console.get("studio")
+    if (not isinstance(studio, dict) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", str(studio.get("tag", "")))
+            or not DIGEST_RE.fullmatch(str(studio.get("assetSha256", "")))
+            or not _full_sha(studio.get("sourceCommit"))):
+        f.error("manifest: honua-console.studio must pin tag, assetSha256 and sourceCommit")
 
 
 def check_image_label_rules(manifest: dict, f: Findings) -> None:
@@ -482,7 +528,8 @@ def check_exact_candidate(
     protocol-ledger job produces and binds the ledger for this candidate and re-runs the full check
     before the candidate exists, and release-train's freeze_only qualification lock (CLI
     `--protocol-ledger produce`), which authenticates candidate inputs and certifies nothing. It waives
-    only the bound-status requirement; check_structure still refuses a malformed ledger.
+    only the bound-status requirement and a pending installer package; check_structure still refuses a
+    malformed ledger or package, and no promise receipt can match a pending package.
     """
     ledger = (manifest.get("protocolCertification") or {}).get("ledger") or {}
     if ledger.get("status") != "bound" and not ledger_produced_later:
@@ -524,6 +571,9 @@ def check_exact_candidate(
         if source_mode not in {None, "registry"}:
             f.error(f"exact-candidate: {path} cannot use source={source_mode}; checkout/build fallbacks are forbidden")
     _check_no_nightly_versions(manifest, f)
+    package = (manifest.get("installer") or {}).get("package") or {}
+    if PENDING in package.values() and not ledger_produced_later:
+        f.error("exact-candidate: installer.package is pending; the candidate freeze must publish and bind it")
     for name, source in (manifest.get("evidenceSources") or {}).items():
         if source.get("required", True) and not _full_sha(source.get("producerSha")):
             f.error(f"exact-candidate: evidenceSources.{name} lacks a trusted immutable producer pin")
@@ -532,6 +582,7 @@ def check_exact_candidate(
             tr.verify_manifest_pins(manifest, reachability_client)
         except tr.ReachabilityError as exc:
             f.error(f"exact-candidate: {exc}")
+        check_console_studio_lock(manifest, reachability_client, f)
     # R22: once an imaged component's bytes are bound, an exact candidate must name them with the
     # label's platform version. An absent stamp is not a license to attest some other version.
     # A component whose identity is not bound stays optional here; the generator still refuses it,
@@ -552,6 +603,71 @@ def check_exact_candidate(
                 f"exact-candidate: {name}.artifactVersion {comp.get('artifactVersion')!r} must be the "
                 f"platform version {expected_version!r} of platformRelease {release!r} (R22)"
             )
+
+
+STUDIO_LOCK_PATH = "scripts/studio-release.lock.json"
+
+
+def check_console_studio_lock(manifest: dict, client: tr.APIClient, f: Findings) -> None:
+    """The Studio pin is the one the pinned Console commit serves."""
+    console = (manifest.get("components") or {}).get("honua-console") or {}
+    studio = console.get("studio") or {}
+    path = f"repos/honua-io/honua-console/contents/{STUDIO_LOCK_PATH}?ref={console.get('sha')}"
+    try:
+        lock = json.loads(base64.b64decode(client.json(path)["content"]))
+    except (tr.ReachabilityError, KeyError, TypeError, ValueError) as exc:
+        f.error(f"exact-candidate: cannot read the Console Studio lock at the pinned sha: {exc}")
+        return
+    served = {"tag": lock.get("tag"), "assetSha256": "sha256:" + str(lock.get("sha256")),
+              "sourceCommit": lock.get("sourceCommit")}
+    if served != studio:
+        f.error(f"exact-candidate: honua-console.studio {studio} differs from the Console's {STUDIO_LOCK_PATH} {served}")
+
+
+def _local_workflow_exists(repo: str, workflow: str) -> bool:
+    return repo != "honua-io/honua-release" or (REPO_ROOT / ".github" / "workflows" / workflow).is_file()
+
+
+def github_trunk_success(client: tr.APIClient):
+    """last_trunk_success(repo, workflow) for release_promise_v2.liveness_problems, read from the Actions API."""
+    def last_trunk_success(repo: str, workflow: str):
+        if not _local_workflow_exists(repo, workflow):
+            raise FileNotFoundError(workflow)
+        path = f"repos/{repo}/actions/workflows/{workflow}/runs?branch=trunk&status=success&per_page=1"
+        try:
+            runs = client.json(path).get("workflow_runs") or []
+        except tr.ReachabilityError as exc:
+            if "404" in str(exc) or "Not Found" in str(exc):
+                raise FileNotFoundError(workflow) from exc
+            raise
+        return instant(runs[0].get("created_at")) if runs else None
+    return last_trunk_success
+
+
+def check_release_promise(f: Findings, last_trunk_success=None, now: datetime | None = None) -> None:
+    """The v2 contract and rulings are well formed, and every built row's producer exists and passed recently.
+
+    Without `last_trunk_success` only local producer workflows are checked for existence."""
+    try:
+        contract = promise.load_contract()
+        rulings = json.loads(promise.RULINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        f.error(f"release promise: {exc}")
+        return
+    for problem in promise.rulings_problems(rulings):
+        f.error(f"release promise: {problem}")
+    moment = now or datetime.now(timezone.utc)
+    if last_trunk_success is None:
+        def last_trunk_success(repo, workflow):
+            if not _local_workflow_exists(repo, workflow):
+                raise FileNotFoundError(workflow)
+            return moment
+    try:
+        problems = promise.liveness_problems(contract, last_trunk_success, moment)
+    except tr.ReachabilityError as exc:
+        problems = [f"release promise: producer history is unavailable: {exc}"]
+    for problem in problems:
+        f.error(problem)
 
 
 # coherence — the pinned set satisfies the matrix
@@ -876,9 +992,11 @@ def validate(
     ledger_produced_later: bool = False,
     deployment_phase: str = "ga",
     deployment_qualification: dict | None = None,
+    promise_history=None,
 ) -> Findings:
     f = Findings()
     check_structure(manifest, matrix, f)
+    check_release_promise(f, promise_history)
     check_image_label_rules(manifest, f)
     # Coherence/drift assume structure held well enough to read; they no-op on missing pieces.
     check_coherence(manifest, matrix, f)
@@ -940,6 +1058,11 @@ def main(argv: list[str] | None = None) -> int:
                 "SKIP  trunk-reachability checks unavailable offline "
                 "(not running in CI and GITHUB_TOKEN is unset)"
             )
+    promise_history = None
+    if os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"):
+        promise_history = github_trunk_success(tr.GhClient())
+    else:
+        print("SKIP  release promise producer run history unavailable offline (GITHUB_TOKEN is unset)")
     deployment_proof = None
     if args.deployment_qualification:
         try:
@@ -958,6 +1081,7 @@ def main(argv: list[str] | None = None) -> int:
         deployment_phase=args.deployment_phase,
         deployment_qualification=deployment_proof,
         ledger_produced_later=args.protocol_ledger == "produce",
+        promise_history=promise_history,
     )
     if args.exact_candidate:
         check_registry_platform_digests(manifest, f)

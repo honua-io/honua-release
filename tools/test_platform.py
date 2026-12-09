@@ -12,7 +12,9 @@ Run: python -m pytest tools/test_platform.py    (or: python tools/test_platform.
 """
 from __future__ import annotations
 
+import base64
 import copy
+import datetime as dt
 import json
 from functools import partial
 from pathlib import Path
@@ -121,6 +123,10 @@ SDK_ARTIFACTS = {
 }
 
 
+BOUND_INSTALLER_PACKAGE = {"url": "https://example.test/candidates/fixture/",
+                           "manifestSha256": "sha256:" + "d" * 64, "templateSha256": "sha256:" + "e" * 64}
+
+
 def _bound_sdk_fixture():
     manifest, matrix = _real_files()
     manifest["protocolCertification"]["ledger"].update(
@@ -136,6 +142,7 @@ def _bound_sdk_fixture():
     # An exact candidate refuses a bound image that is still unstamped (R22).
     from platform_version import stamp_platform_version
     stamp_platform_version(manifest, manifest["platformRelease"])
+    manifest["installer"]["package"] = BOUND_INSTALLER_PACKAGE
     return manifest, matrix, requirements
 
 
@@ -277,12 +284,21 @@ def test_pending_ledger_allows_catalog_transition_but_cannot_certify():
     assert "exact-candidate: protocol certification ledger must be bound before certification" in f.errors
 
 
+def studio_lock_response(studio):
+    lock = {"tag": studio["tag"], "sha256": studio["assetSha256"].removeprefix("sha256:"),
+            "sourceCommit": studio["sourceCommit"]}
+    return {"content": base64.b64encode(json.dumps(lock).encode()).decode()}
+
+
 class StubCompareClient:
-    def __init__(self, statuses=None, branches=None):
+    def __init__(self, statuses=None, branches=None, studio=None):
         self.statuses = statuses or {}
         self.branches = branches or {}
+        self.studio = studio or _real_files()[0]["components"]["honua-console"]["studio"]
 
     def json(self, path):
+        if "/contents/scripts/studio-release.lock.json?ref=" in path:
+            return studio_lock_response(self.studio)
         if path.endswith("/branches-where-head"):
             return [{"name": name} for name in self.branches.get(path.split("/commits/")[1].split("/")[0], [])]
         if "/compare/" in path:
@@ -1197,3 +1213,113 @@ def test_freeze_only_produce_keeps_every_other_exact_candidate_check(tmp_path, m
     code = vp.main(["--manifest", str(path), "--exact-candidate", "--protocol-ledger", "produce"])
     out = capsys.readouterr().out
     assert code == 1 and "candidate.refSource must be 'trunk'" in out
+
+
+def test_a_manifest_missing_the_installer_fails_validation():
+    manifest, matrix = _real_files()
+    del manifest["installer"]
+    f = vp.validate(manifest, matrix, None)
+    assert any("installer is required" in error for error in f.errors)
+    schema = json.loads((REPO_ROOT / "schemas/platform-manifest.schema.json").read_text())
+    assert any("'installer' is a required property" in error.message
+               for error in Draft202012Validator(schema).iter_errors(manifest))
+
+
+@pytest.mark.parametrize(("path", "value", "message"), [
+    (("installer", "sha"), "trunk", "installer.sha must be a full"),
+    (("installer", "package", "templateSha256"), "sha256:short", "installer.package.templateSha256"),
+    (("installer", "package", "url"), "http://example.test/x/", "installer.package.url"),
+    (("components", "honua-server", "releaseVersion"), None, "honua-server.releaseVersion"),
+    (("components", "honua-console", "studio"), None, "honua-console.studio must pin"),
+    (("components", "honua-console", "artifactSha256"), None, "honua-console must pin its static bundle"),
+])
+def test_candidate_binding_fields_are_required_and_exact(path, value, message):
+    manifest, matrix = _real_files()
+    parent = manifest
+    for key in path[:-1]:
+        parent = parent[key]
+    if value is None:
+        del parent[path[-1]]
+    else:
+        parent[path[-1]] = value
+    assert any(message in error for error in vp.validate(manifest, matrix, None).errors)
+
+
+def test_exact_candidate_refuses_a_pending_installer_package_unless_it_certifies_nothing():
+    manifest, _, _ = _bound_sdk_fixture()
+    manifest["installer"]["package"]["templateSha256"] = "pending"
+    f = vp.Findings()
+    vp.check_exact_candidate(manifest, f)
+    assert any("installer.package is pending" in error for error in f.errors)
+    f = vp.Findings()
+    vp.check_exact_candidate(manifest, f, ledger_produced_later=True)
+    assert not any("installer.package" in error for error in f.errors)
+
+
+def test_exact_candidate_refuses_a_studio_pin_the_console_does_not_serve():
+    manifest, _, _ = _bound_sdk_fixture()
+    served = {**manifest["components"]["honua-console"]["studio"], "tag": "v0.0.1"}
+    f = vp.Findings()
+    vp.check_console_studio_lock(manifest, StubCompareClient(studio=served), f)
+    assert any("differs from the Console's scripts/studio-release.lock.json" in error for error in f.errors)
+    f = vp.Findings()
+    vp.check_console_studio_lock(manifest, StubCompareClient(), f)
+    assert f.ok, f.errors
+
+
+NOW = dt.datetime(2026, 12, 10, tzinfo=dt.timezone.utc)
+
+
+def _promise_findings(history):
+    f = vp.Findings()
+    vp.check_release_promise(f, history, NOW)
+    return f.errors
+
+
+def test_committed_release_promise_and_rulings_are_valid_offline():
+    assert _promise_findings(None) == []
+
+
+def test_a_row_naming_a_missing_workflow_fails_validate():
+    def history(repo, workflow):
+        if workflow == "gate-rc2-aot-soak.yml":
+            raise FileNotFoundError(workflow)
+        return NOW
+    errors = _promise_findings(history)
+    assert errors == ["release promise row aot-soak: honua-io/honua-release/gate-rc2-aot-soak.yml does not exist"]
+
+
+def test_a_row_without_a_successful_run_in_thirty_days_fails_validate():
+    stale = {"ci.yml": NOW - dt.timedelta(days=31), "cite-evidence-report.yml": None}
+    errors = _promise_findings(lambda repo, workflow: stale.get(workflow, NOW))
+    assert errors == [
+        "release promise row full-ci: honua-io/honua-server/ci.yml has no successful trunk run in the last 30 days",
+        "release promise row cite: honua-io/honua-server/cite-evidence-report.yml has no successful trunk run "
+        "in the last 30 days",
+    ]
+
+
+def test_planned_rows_are_not_checked_for_liveness():
+    seen = []
+    _promise_findings(lambda repo, workflow: seen.append(workflow) or NOW)
+    assert "candidate-round.yml" not in seen and "exploratory-receipt.yml" not in seen
+
+
+def test_a_local_producer_missing_from_the_repository_fails_offline(monkeypatch):
+    real = vp.promise.load_contract()
+    real["rows"][8]["producer"]["workflows"] = ["no-such-gate.yml"]
+    monkeypatch.setattr(vp.promise, "load_contract", lambda: real)
+    assert _promise_findings(None) == [
+        "release promise row aot-regression: honua-io/honua-release/no-such-gate.yml does not exist"]
+
+
+def test_github_history_maps_a_missing_workflow_and_reads_the_newest_success():
+    class Client:
+        def json(self, path):
+            if "missing.yml" in path:
+                raise tr.ReachabilityError("gh: Not Found (HTTP 404)")
+            return {"workflow_runs": [{"created_at": "2026-12-08T21:51:30Z"}]}
+    last = vp.github_trunk_success(Client())
+    assert last("honua-io/honua-server", "ci.yml") == dt.datetime(2026, 12, 8, 21, 51, 30, tzinfo=dt.timezone.utc)
+    with pytest.raises(FileNotFoundError):
+        last("honua-io/honua-server", "missing.yml")
