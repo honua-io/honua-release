@@ -11,19 +11,24 @@ import urllib.request
 import uuid
 
 
+def service_layer_index(layer: dict[str, Any], request: Callable[..., dict[str, Any]]) -> int:
+    """FeatureServer routes take the service's own layer index, not the global storage handle."""
+    index = layer.get("serviceLayerIndex")
+    if index is None:
+        listed = request("/rest/services/maui-inspections/FeatureServer", {"f": "json"}).get("layers") or []
+        if len(listed) != 1:
+            raise ValueError("Scratch service does not list exactly one FeatureServer layer")
+        index = listed[0].get("id")
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        raise ValueError("Scratch publication has no service layer index")
+    return index
+
+
 def verify(publication: dict[str, Any], request: Callable[..., dict[str, Any]]) -> dict[str, Any]:
     layer = publication.get("data", publication)
     if layer.get("storageMode") != "managed" or layer.get("serviceName") != "maui-inspections":
         raise ValueError("Scratch publication must report managed storage for maui-inspections")
-    # FeatureServer routes take the service's own layer index, not the global storage handle.
-    layer_id = layer.get("serviceLayerIndex")
-    if layer_id is None:
-        listed = request("/rest/services/maui-inspections/FeatureServer", {"f": "json"}).get("layers") or []
-        if len(listed) != 1:
-            raise ValueError("Scratch service does not list exactly one FeatureServer layer")
-        layer_id = listed[0].get("id")
-    if isinstance(layer_id, bool) or not isinstance(layer_id, int) or layer_id < 0:
-        raise ValueError("Scratch publication has no service layer index")
+    layer_id = service_layer_index(layer, request)
     route = f"/rest/services/maui-inspections/FeatureServer/{layer_id}"
     metadata = request(route, {"f": "json"})
     capabilities = {value.strip() for value in metadata.get("capabilities", "").split(",")}
