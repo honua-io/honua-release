@@ -16,6 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 REVISION = "a" * 40
 DIGEST = "sha256:" + "b" * 64
 NOTES = f"https://github.com/honua-io/honua-release@{REVISION}:release-notes/2026.1.md#{DIGEST}"
+INSTALLER_PACKAGE = {"url": "https://example.test/candidates/fixture/", "manifestSha256": DIGEST,
+                     "templateSha256": DIGEST}
+INSTALLER = {"sha": REVISION, "package": INSTALLER_PACKAGE}
+LOCKED_INSTALLER = {"revision": REVISION, "package": INSTALLER_PACKAGE}
 
 
 def evidence_manifest(**overrides):
@@ -39,7 +43,7 @@ def evidence_manifest(**overrides):
                  "contractVersions": {"sdk": "1"}, "dbSchema": "1",
                  "migrationJournalSha256": DIGEST}
     return {"platformRelease": "2026.1", "components": {"sdk": component},
-            "platformLockEvidence": declared}
+            "installer": INSTALLER, "platformLockEvidence": declared}
 
 
 def draft_of(tmp_path, manifest):
@@ -84,6 +88,7 @@ def valid_lock():
         "sbom": [],
         "provenance": [],
         "notes": NOTES,
+        "installer": LOCKED_INSTALLER,
         "components": {
             "sdk": {
                 "source": {"repository": "https://github.com/honua-io/honua-sdk", "revision": REVISION},
@@ -314,8 +319,10 @@ def test_generator_reports_all_current_unresolved_release_work():
         "catalog": "sha256:16794f74cddae11f5d81c9b0b279213c0a7c476f66f5a025316947333e3c88cf",
         "okf": "sha256:96b1a2e1460fdbaa8d80e4fea6cdb9d1a23709498527f9db65baff1d129aa403",
     }
-    # With the server candidate bound, only the post-gate facts remain (qualification marks them pending).
+    # With the server candidate bound, the installer package (published at freeze) and the post-gate
+    # facts remain (qualification marks them pending).
     assert draft.unresolved == [
+        "[AT-CUT] $.installer.package: the candidate package is pending; the freeze must publish and bind it",
         "[AT-CUT] $.fixtures: fixture repository revisions are not declared",
         "[AT-CUT] $.sbom: immutable SBOM references and hashes are not declared",
         "[AT-CUT] $.provenance: immutable provenance references and hashes are not declared",
@@ -324,6 +331,8 @@ def test_generator_reports_all_current_unresolved_release_work():
     assert "$.notes: immutable release-notes content/reference is not declared" in joined
     assert "notes" not in draft.lock
     assert "[DECISION]" not in joined
+    assert draft.lock["components"]["honua-console"]["studio"]["tag"] == "v0.5.9"
+    assert draft.lock["installer"]["revision"] == "ce02caf38a092ac9ecd95d919944aac6dae23dbd"
     # honua-iac is pinned to its v0.6.4 release (commit archive), so its artifact version resolves.
     assert "honua-iac.artifacts[0]" not in joined
     assert "sourceRevision" not in joined
@@ -1058,3 +1067,28 @@ def test_live_inputs_record_helm_out_of_the_lock_under_the_ruling():
     helm = draft.lock["components"]["honua-helm"]
     assert helm["artifactIdentityModel"] == "preview-out-of-lock" and helm["artifacts"] == []
     assert helm["outOfLock"] == {"ruling": HELM_RULING}
+
+
+def test_lock_schema_requires_the_installer():
+    lock = valid_lock()
+    del lock["installer"]
+    assert_refused(lock, "'installer' is a required property")
+
+
+def test_generator_refuses_a_console_without_its_studio_pin_and_a_server_without_release_version(tmp_path):
+    manifest = yaml.safe_load((ROOT / "platform-manifest.yaml").read_text())
+    del manifest["components"]["honua-console"]["studio"]
+    del manifest["components"]["honua-server"]["releaseVersion"]
+    joined = "\n".join(draft_of(tmp_path, manifest).unresolved)
+    assert "$.components.honua-console.studio: the served Studio tag" in joined
+    assert "$.components.honua-server.releaseVersion: the version label" in joined
+
+
+def test_qualification_draft_carries_a_pending_installer_package_without_refusal(tmp_path):
+    manifest_path, matrix_path = tmp_path / "manifest.yaml", tmp_path / "matrix.yaml"
+    manifest_path.write_text(yaml.safe_dump({**evidence_manifest(), "installer": {
+        "sha": REVISION, "package": {"url": "pending", "manifestSha256": "pending", "templateSha256": "pending"}}}))
+    matrix_path.write_text("contracts: {}\n")
+    draft = generator.generate(manifest_path, matrix_path, qualification=True)
+    assert draft.lock["installer"]["package"]["templateSha256"] == "pending"
+    assert not any("installer" in refusal for refusal in draft.unresolved)

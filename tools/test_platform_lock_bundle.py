@@ -13,7 +13,7 @@ import yaml
 
 import platform_lock_bundle as bundle
 import release_inspect
-from test_platform_lock import valid_lock, REVISION
+from test_platform_lock import valid_lock, INSTALLER, REVISION
 from validate_platform_lock import FLOATING_TAGS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +25,7 @@ def candidate(tmp_path):
     # The bytes and expected digests are external to the BOM implementation.
     data = b"a fixture of published package bytes\n"
     integrity = "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode()
-    manifest = {"platformRelease": "2026.1-rc.1", "status": "rc", "components": {},
+    manifest = {"platformRelease": "2026.1-rc.1", "status": "rc", "components": {}, "installer": INSTALLER,
                 # The frozen inputs declare the release-level facts too; binding compares them.
                 "platformLockEvidence": {
                     "contentDigests": {
@@ -630,3 +630,20 @@ def test_bind_keeps_a_ruled_preview_chart_out_of_the_lock_and_its_ledger(tmp_pat
                              tampered["components"]["honua-helm"], "components.honua-helm")
     finally:
         generate_platform_lock.decision_overrides_path = original
+
+
+def test_bind_refuses_a_lock_whose_installer_package_differs_from_the_frozen_input(candidate):
+    lock, paths, _ = candidate
+    bundle.bind(copy.deepcopy(lock), *paths, "2026.1-rc.1")
+    lock["installer"]["package"]["templateSha256"] = "sha256:" + "9" * 64
+    with pytest.raises(ValueError, match="installer: lock differs from frozen input"):
+        bundle.bind(lock, *paths, "2026.1-rc.1")
+
+
+def test_bind_refuses_a_pending_installer_package(candidate):
+    lock, paths, _ = candidate
+    manifest = yaml.safe_load(paths[0].read_text())
+    manifest["installer"]["package"]["url"] = "pending"
+    _refreeze(lock, paths, manifest)
+    with pytest.raises(ValueError, match=r"\$\.installer\.package: the candidate package is pending"):
+        bundle.bind(lock, *paths, "2026.1-rc.1")

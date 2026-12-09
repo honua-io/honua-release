@@ -4,7 +4,7 @@
   "title": "Honua platform lock v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["lockVersion", "platform", "sourceInputs", "components", "contentDigests", "fixtures", "sbom", "provenance", "notes"],
+  "required": ["lockVersion", "platform", "sourceInputs", "components", "installer", "contentDigests", "fixtures", "sbom", "provenance", "notes"],
   "properties": {
     "profile": {"enum": ["ga", "patch"]},
     "changedComponents": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
@@ -31,6 +31,23 @@
     "components": {
       "type": "object", "minProperties": 1,
       "additionalProperties": {"$ref": "#/$defs/component"}
+    },
+    "installer": {
+      "$comment": "The Launch Stack installer commit and the candidate package published once at freeze.",
+      "type": "object", "additionalProperties": false,
+      "required": ["revision", "package"],
+      "properties": {
+        "revision": {"$ref": "#/$defs/gitRevision"},
+        "package": {
+          "type": "object", "additionalProperties": false,
+          "required": ["url", "manifestSha256", "templateSha256"],
+          "properties": {
+            "url": {"type": "string", "pattern": "^https://[^\\s]+/$"},
+            "manifestSha256": {"$ref": "#/$defs/sha256"},
+            "templateSha256": {"$ref": "#/$defs/sha256"}
+          }
+        }
+      }
     },
     "contentDigests": {
       "type": "object", "additionalProperties": false,
@@ -174,6 +191,16 @@
                 }
               }
             }
+          }
+        },
+        "studio": {
+          "$comment": "Only honua-console declares it: the Studio release its static bundle serves.",
+          "type": "object", "additionalProperties": false,
+          "required": ["tag", "assetSha256", "sourceCommit"],
+          "properties": {
+            "tag": {"type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$"},
+            "assetSha256": {"$ref": "#/$defs/sha256"},
+            "sourceCommit": {"$ref": "#/$defs/gitRevision"}
           }
         },
         "lifecycleStatus": {"enum": ["GA", "Preview", "Experimental", "Excluded"]},

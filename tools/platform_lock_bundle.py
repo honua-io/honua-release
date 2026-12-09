@@ -142,6 +142,8 @@ def bind(lock: dict, manifest: Path, matrix: Path, label: str, *,
             # The Compose executor the shipped package runs (ARC v2 B1) is signed with the server: a missing or
             # mismatched declaration never reaches a signature.
             or ".composeExecutor" in fact
+            or ".studio:" in fact
+            or fact.startswith("$.installer")
         ):
             raise ValueError(refusal)
     _declared(draft.lock["sourceInputs"], lock["sourceInputs"], "sourceInputs")
@@ -150,7 +152,7 @@ def bind(lock: dict, manifest: Path, matrix: Path, label: str, *,
     # compared for equality, not containment: a lock may not add a content digest, fixture
     # revision, SBOM/provenance reference or release-notes reference that the reviewed frozen
     # inputs never declared, and it may not drop one they did.
-    for field in ("contentDigests", "fixtures", "sbom", "provenance", "notes"):
+    for field in ("installer", "contentDigests", "fixtures", "sbom", "provenance", "notes"):
         expected = draft.lock.get(field)
         if expected is None:
             raise ValueError(f"{field}: frozen inputs declare no {field}; the lock cannot introduce one")
