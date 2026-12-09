@@ -39,7 +39,7 @@ def with_server(candidate, compose_executor):
         data['platformLockEvidence'].pop(field, None)
     server = {'repository': 'https://github.com/honua-io/honua-server', 'sha': REV, 'lifecycleStatus': 'GA',
               'image': 'ghcr.io/honua-io/honua-server:nightly-1111111', 'digest': SERVER_INDEX,
-              'artifactVersion': '2026.1.0-rc.1', 'artifactSourceRevision': REV,
+              'artifactVersion': '2026.1.0-rc.1', 'releaseVersion': '2026.1.0-rc.1', 'artifactSourceRevision': REV,
               'architectures': ['amd64', 'arm64'], 'platformDigests': dict(SERVER_PLAT),
               'contractVersions': {'admin': 'v1'}, 'schemaVersions': {'metadata': '2.0.0-alpha.1'}, 'dbSchema': '143',
               'migrationJournalSha256': 'sha256:' + '9' * 64}

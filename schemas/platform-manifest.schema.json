@@ -3,7 +3,7 @@
   "$id": "https://honua.io/schemas/platform-manifest.schema.json",
   "title": "Honua platform manifest",
   "type": "object",
-  "required": ["platformRelease", "status", "candidate", "protocolCertification", "components", "clientArtifacts", "evidenceSources"],
+  "required": ["platformRelease", "status", "candidate", "protocolCertification", "components", "clientArtifacts", "evidenceSources", "installer"],
   "properties": {
     "disasterRecovery": {"$ref": "#/$defs/disasterRecovery"},
     "platformRelease": {"type": "string", "minLength": 1},
@@ -28,7 +28,31 @@
       "type": "object",
       "minProperties": 1,
       "description": "Deployable runtime components only; consumed by BOM and upgrade tooling.",
+      "required": ["honua-server", "honua-console"],
+      "properties": {
+        "honua-server": {"allOf": [{"$ref": "#/$defs/component"}, {"required": ["releaseVersion"]}]},
+        "honua-console": {"allOf": [{"$ref": "#/$defs/component"}, {"required": ["artifactSha256", "artifactVersion", "studio"]}]}
+      },
       "additionalProperties": {"$ref": "#/$defs/component"}
+    },
+    "installer": {
+      "description": "The Launch Stack installer the candidate ships: its commit and the candidate package. Package facts are the literal pending until the candidate freeze publishes the package.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha", "package"],
+      "properties": {
+        "sha": {"$ref": "#/$defs/sha"},
+        "package": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["url", "manifestSha256", "templateSha256"],
+          "properties": {
+            "url": {"anyOf": [{"const": "pending"}, {"type": "string", "pattern": "^https://[^\\s]+/$"}]},
+            "manifestSha256": {"$ref": "#/$defs/pendingDigest"},
+            "templateSha256": {"$ref": "#/$defs/pendingDigest"}
+          }
+        }
+      }
     },
     "experimental": {
       "type": "object",
@@ -71,6 +95,9 @@
       "properties": {
         "sourcePinnedOnly": {"type": "boolean"},
         "outOfLock": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "releaseVersion": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"},
+        "artifactSha256": {"$ref": "#/$defs/digest"},
+        "studio": {"$ref": "#/$defs/studioPin"},
         "imageLabels": {
           "description": "What each platform's image config labels must say before the resolver pins this component's image (tools/image_requirement.py). `required` labels must be declared with the stated value; `whenDeclared` labels may be absent, but a declared value must match.",
           "type": "object", "additionalProperties": false, "minProperties": 1,
@@ -150,6 +177,18 @@
       }
     },
     "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "pendingDigest": {"anyOf": [{"const": "pending"}, {"$ref": "#/$defs/digest"}]},
+    "studioPin": {
+      "description": "The Studio release the Console bundle serves, as recorded in the Console's scripts/studio-release.lock.json.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tag", "assetSha256", "sourceCommit"],
+      "properties": {
+        "tag": {"type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$"},
+        "assetSha256": {"$ref": "#/$defs/digest"},
+        "sourceCommit": {"$ref": "#/$defs/sha"}
+      }
+    },
     "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
     "sourceReference": {
       "type": "object",

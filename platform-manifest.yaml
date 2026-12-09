@@ -786,6 +786,11 @@ components:
     artifactSourceRevision: "249860fe4aa944b67401fc5e4391d1d567adee64"
     artifactSha256: "sha256:d632862da9f0606253d34f1a1b4f7a4548ee2d60509f594e2b486bd4366f3493"
     artifactVersion: "0.0.0-trunk.249860fe4aa9"
+    # The Studio release the bundle serves: scripts/studio-release.lock.json at the pinned sha.
+    studio:
+      tag: "v0.5.9"
+      assetSha256: "sha256:be7ef901bca48f2a43ff31d94f61750cba2eab3d28534724a3efd5074fbfcd68"
+      sourceCommit: "20542c6b915bd425ad8b83147f521743f79fe76e"
     # Image history (the component was a container until 9 Nov):
     # 2026-11-01 ADVANCE (final rc.2 pin): Console #494 (merge c63b37fd) with #521, #525, #526, #528, #532,
     # #534, #536, #537 and the Studio 90bb519 bundle.
@@ -1769,6 +1774,16 @@ disasterRecovery:
     job-queue: true
     transactional-outbox: true
     workflow-cursors: true
+
+# The Launch Stack installer the candidate ships: its commit and the package the candidate freeze
+# publishes to an immutable candidate prefix. Package facts stay "pending" until that publish runs;
+# an exact candidate and the release lock refuse a pending package.
+installer:
+  sha: "ce02caf38a092ac9ecd95d919944aac6dae23dbd"
+  package:
+    url: "pending"
+    manifestSha256: "pending"
+    templateSha256: "pending"
 
 # Experimental + disabled for this release (ADR-0059): present in the binary but deliberately gated
 # OFF and unadvertised in the capability manifest. Explicitly EXCLUDED from the rc.1 certified set —

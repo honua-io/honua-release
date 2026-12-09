@@ -1,26 +1,17 @@
 #!/usr/bin/env python3
-"""rc admission: the newest completed run that actually certifies this candidate.
+"""rc admission: evaluate release promise v2 for one candidate from row receipts only.
 
-The 2026-10-22 window (release#376) still applies: evidence has to be a trunk run inside the last N
-days. It no longer applies to "any build". A required gate is green only when its most recent
-completed run for the exact candidate names that candidate in a report or receipt and certifies it.
+The candidate is its platform-lock.json; the file's sha256 is the candidate ID. Each built row's producer
+workflows are read from trunk history inside the window. The newest run that names the candidate decides,
+and passes only with a receipt that carries the candidate ID, executed: true, a non-zero check count with no
+failures, and observed identities equal to the lock (tools/release_promise_v2.py). A waiver recorded in
+certification/rulings.v1.json can excuse one waivable row for one candidate.
 
-The candidate is the honua-server source SHA, the honua-server image digest, and the platform-lock
-digest, as one identity. The SHA and digest come from the same object; the lock is that object's or
-its parent's. An upgrade receipt counts only its candidate phase, so the prior install and the
-rollback do not certify the previous build. A newer failed run, or a run with certifying:false or a
-partial target, for that same candidate supersedes an older green one. A diagnostic run never counts.
-"Most recent" is the latest execution, not the latest dispatch: a re-run of an older dispatch is newer than
-the dispatches it follows, and runs that overlap the latest one must agree with it.
-A gate whose workflow does not publish a candidate-bound report can still pass, and the record
-says so: "pass (manifest-pin bound, no receipt)". That requires its most recent completed trunk
-run to be a success, started after the honua-release commit that pinned this honua-server sha in
-platform-manifest.yaml, inside the window, and not a diagnostic or focused run where the workflow
-exposes that. A newer failure blocks. A gate with no qualifying run does not pass.
+The train-gate evaluation below (evaluate, matches_candidate and their helpers) serves the tools that
+import its helpers; main() does not call it.
 
 Usage:
-  GH_TOKEN=... python3 tools/rc_gate_window.py --window-days 7 \\
-      --server-sha <40 hex> --server-digest sha256:<64 hex> --platform-lock sha256:<64 hex> \\
+  GH_TOKEN=... python3 tools/rc_gate_window.py --platform-lock-file platform-lock.json \\
       --out gate-window.json --markdown gate-window.md --enforce
 """
 from __future__ import annotations
@@ -32,7 +23,6 @@ import io
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -46,6 +36,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, contenders, instant  # noqa: E402
+import release_promise_v2 as promise  # noqa: E402
 
 API = "https://api.github.com"
 SHA_RE_TEXT = r"[0-9a-f]{40}"
@@ -1103,12 +1094,6 @@ def evaluate(records: dict[str, dict], now: dt.datetime, window_days: float, *,
     }
 
 
-def _parse(value: str | None) -> dt.datetime | None:
-    if not value:
-        return None
-    return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-
-
 def render_markdown(result: dict) -> str:
     candidate = result.get("candidate") or {}
     lines = [
@@ -1158,52 +1143,6 @@ def render_markdown(result: dict) -> str:
     return identity + head + "\n".join(lines) + "\n" + tail
 
 
-def find_pin_time(server_sha: str, manifest: str = "platform-manifest.yaml",
-                  cwd: str | None = None) -> dt.datetime:
-    """Committer time of the first commit whose honua-server sha field is this candidate.
-
-    Uses `git log -G` on the manifest sha line, oldest first, then parses that commit's file.
-    A comment that mentions the sha is not the pin. Raises ValueError when no commit sets the field,
-    so a run cannot be treated as having started after a pin that was never found.
-    """
-    sha = normalize_sha(server_sha)
-    if not sha:
-        raise ValueError("pin lookup needs a full honua-server sha")
-    pattern = f'sha:[[:space:]]*"?{sha}"?'
-    log = subprocess.run(
-        ["git", "--no-pager", "log", "--reverse", "--format=%H%x09%cI", "-G", pattern, "--", manifest],
-        cwd=cwd, capture_output=True, text=True, check=False,
-    )
-    if log.returncode != 0:
-        detail = (log.stderr or log.stdout or "git log failed").strip().splitlines()
-        raise ValueError("cannot find the manifest pin commit: " + (detail[-1] if detail else "git log failed"))
-    for line in log.stdout.splitlines():
-        if "\t" not in line:
-            continue
-        commit, iso = line.split("\t", 1)
-        show = subprocess.run(
-            ["git", "--no-pager", "show", f"{commit}:{manifest}"],
-            cwd=cwd, capture_output=True, text=True, check=False,
-        )
-        if show.returncode != 0 or not show.stdout:
-            continue
-        try:
-            data = yaml.safe_load(show.stdout) or {}
-        except yaml.YAMLError:
-            continue
-        server = ((data.get("components") or {}).get("honua-server") or {}) if isinstance(data, dict) else {}
-        pinned = normalize_sha(server.get("sha") if isinstance(server, dict) else None)
-        if pinned != sha:
-            continue
-        parsed = _parse(iso.strip())
-        if parsed is None:
-            raise ValueError(f"pin commit {commit} has no committer timestamp")
-        return parsed
-    raise ValueError(
-        f"no commit pins honua-server sha {sha} in {manifest}; "
-        "admission cannot prove a run started after the pin")
-
-
 def server_identity(path: str) -> tuple[str, str]:
     """honua-server sha and image digest pinned in platform-manifest.yaml."""
     try:
@@ -1218,100 +1157,122 @@ def server_identity(path: str) -> tuple[str, str]:
     return sha, digest
 
 
-def resolve_candidate(server_sha: str | None, server_digest: str | None,
-                      platform_lock: str | None, platform_lock_file: str | None,
-                      manifest: str) -> Candidate:
-    sha = normalize_sha(server_sha) if server_sha else None
-    digest = normalize_digest(server_digest) if server_digest else None
-    if server_sha and not sha:
-        raise ValueError("--server-sha must be 40 lowercase hex characters")
-    if server_digest and not digest:
-        raise ValueError("--server-digest must be sha256:<64 lowercase hex>")
-    if not sha or not digest:
-        loaded_sha, loaded_digest = server_identity(manifest)
-        sha = sha or loaded_sha
-        digest = digest or loaded_digest
-    if platform_lock and platform_lock_file:
-        raise ValueError("pass only one of --platform-lock and --platform-lock-file")
-    lock = normalize_digest(platform_lock) if platform_lock else None
-    if platform_lock and not lock:
-        raise ValueError("--platform-lock must be sha256:<64 lowercase hex>")
-    if platform_lock_file:
-        try:
-            raw = open(platform_lock_file, "rb").read()
-        except OSError as exc:
-            raise ValueError(f"cannot read platform lock {platform_lock_file}: {exc}") from exc
-        lock = "sha256:" + hashlib.sha256(raw).hexdigest()
-    if not lock:
-        raise ValueError("--platform-lock is required; admission cannot name a candidate without its platform lock")
-    return Candidate(sha, digest, lock)
+
+
+PROMISE_ARTIFACT = "release-promise-receipts"
+_RECEIPT_LIMIT = 1_000_000
+
+
+@dataclass(frozen=True)
+class ReceiptSource:
+    """Where one row's receipt comes from: a producer workflow and the receipt file it uploads."""
+    repo: str
+    workflow: str
+    receipt: str
+
+
+def _promise_receipt(source: ReceiptSource, run_id: int, token: str) -> dict | None:
+    """The row receipt at the root of one run's release-promise-receipts artifact, or None."""
+    listing = _get(f"{API}/repos/{source.repo}/actions/runs/{run_id}/artifacts?per_page=100", token)
+    found = [a for a in listing.get("artifacts") or []
+             if a.get("name") == PROMISE_ARTIFACT and not a.get("expired")]
+    if len(found) != 1 or not 0 < (found[0].get("size_in_bytes") or 0) <= _RECEIPT_LIMIT:
+        return None
+    blob = _get_bytes(f"{API}/repos/{source.repo}/actions/artifacts/{found[0]['id']}/zip", token, _RECEIPT_LIMIT + 1)
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            doc = json.loads(archive.read(source.receipt))
+    except (KeyError, zipfile.BadZipFile, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _producer_runs(source: ReceiptSource, token: str, since: dt.datetime) -> list[dict]:
+    listing = (f"{API}/repos/{source.repo}/actions/workflows/{urllib.parse.quote(source.workflow)}/runs?"
+               + urllib.parse.urlencode({"branch": "trunk", "status": "completed"}))
+    raws, complete = _completed_history(listing, token, since - RERUN_HORIZON)
+    if not complete:
+        return []
+    runs = []
+    for run in map(_slim, raws):
+        if (instant(run.get("updated_at")) or since) >= since:
+            run["receipt"] = _promise_receipt(source, run["id"], token)
+            runs.append(run)
+    return runs
+
+
+def fetch_promise_records(contract: dict, token: str, since: dt.datetime) -> dict:
+    """Trunk runs of every built producer workflow inside the window, each with its row receipt."""
+    records = {}
+    for row in contract["rows"]:
+        producer = row["producer"]
+        if producer["state"] != "built" or producer.get("source") == promise.MANIFEST_INPUT:
+            continue
+        records[row["id"]] = {
+            workflow: _producer_runs(ReceiptSource(producer["repo"], workflow, row["receipt"]), token, since)
+            for workflow in producer["workflows"]}
+    return records
+
+
+def _manifest_input(path: str, actor: str) -> dict:
+    if not path:
+        return {}
+    try:
+        receipt = json.loads(Path(path).read_bytes()[:4097])
+    except (OSError, ValueError):
+        receipt = None
+    return {promise.MANIFEST_INPUT: {"actor": actor, "receipt": receipt}}
+
+
+def _admission_report(args: argparse.Namespace, token: str) -> dict:
+    contract = promise.load_contract(Path(args.promise))
+    rulings = json.loads(Path(args.rulings).read_text(encoding="utf-8"))
+    problems = promise.rulings_problems(rulings)
+    if problems:
+        raise ValueError("; ".join(problems))
+    candidate = promise.Candidate.from_lock(Path(args.platform_lock_file).read_bytes())
+    now = dt.datetime.now(dt.timezone.utc)
+    admission = promise.Admission(candidate, now, dt.timedelta(days=args.window_days or contract["windowDays"]),
+                                  rulings)
+    records = fetch_promise_records(contract, token, now - admission.window)
+    records[promise.SECURITY_SUMMARY_ROW] = _manifest_input(args.security_summary, args.security_summary_actor)
+    report = promise.evaluate(contract, records, admission)
+    report["candidate"] = {"server_sha": candidate.server_sha,
+                           "server_digest": candidate.identities["serverDigest"],
+                           "platform_lock": candidate.id}
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "honua-io/honua-release"))
-    ap.add_argument("--branch", default="trunk")
-    ap.add_argument("--window-days", type=float, default=7)
-    ap.add_argument("--gate", action="append", default=None,
-                    help="workflow file to evaluate (repeatable); default: train gates + AI gates")
-    ap.add_argument("--without-ai-gates", action="store_true")
-    ap.add_argument("--set", choices=("rc", "ga"), default="rc",
-                    help="rc: train gates minus the GA-deferred set, AI gates advisory (default); "
-                         "ga: every gate, AI gates included, required")
-    ap.add_argument("--server-sha", default=None, help="honua-server source SHA; default: platform-manifest.yaml")
-    ap.add_argument("--server-digest", default=None,
-                    help="honua-server image digest sha256:<64 hex>; default: platform-manifest.yaml")
-    ap.add_argument("--platform-lock", default=None, help="sha256:<64 hex> of the candidate platform-lock.json")
-    ap.add_argument("--platform-lock-file", default=None, help="path to platform-lock.json; hashed as the lock digest")
-    ap.add_argument("--manifest", default="platform-manifest.yaml")
+    ap.add_argument("--platform-lock-file", required=True, help="candidate platform-lock.json; its sha256 is the candidate ID")
+    ap.add_argument("--promise", default=str(promise.CONTRACT))
+    ap.add_argument("--rulings", default=str(promise.RULINGS))
+    ap.add_argument("--window-days", type=float, default=None, help="default: the promise's windowDays")
+    ap.add_argument("--security-summary", default="", help="security-open-high receipt supplied by a trusted operator")
+    ap.add_argument("--security-summary-actor", default="", help="authenticated actor supplying that receipt")
     ap.add_argument("--out", default="gate-window.json")
     ap.add_argument("--markdown", default=None)
-    ap.add_argument("--enforce", action="store_true", help="exit 1 unless every required gate is green")
+    ap.add_argument("--enforce", action="store_true", help="exit 1 unless the candidate is admissible")
     args = ap.parse_args(argv)
-    if args.window_days <= 0:
+    if args.window_days is not None and args.window_days <= 0:
         ap.error("--window-days must be positive")
-    try:
-        candidate = resolve_candidate(args.server_sha, args.server_digest, args.platform_lock,
-                                      args.platform_lock_file, args.manifest)
-        pin_at = find_pin_time(candidate.server_sha, args.manifest)
-    except ValueError as exc:
-        print(f"rc gate window: {exc}", file=sys.stderr)
-        return 2
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
         print("GH_TOKEN is required (anonymous Actions API calls 404)", file=sys.stderr)
         return 2
-    advisory: tuple[str, ...] = ()
-    if args.gate:
-        gates = tuple(args.gate)
-    else:
-        gates = ADMISSION_GATES + (ARC_GATE, STUDIO_CUSTOMER_GATE, PROMISE_GATE) + (() if args.without_ai_gates else AI_GATES)
-        if args.set == "rc":
-            gates = tuple(g for g in gates if g not in GA_DEFERRED + GA_ONLY_GATES)
-            advisory = tuple(g for g in RC_ADVISORY if g in gates)
-    now = dt.datetime.now(dt.timezone.utc)
-    since = now - dt.timedelta(days=args.window_days)
-    records = {}
-    for gate in gates:
-        try:
-            records[gate] = fetch_gate_runs(
-                args.repo, gate, token, args.branch, bound=gate in CANDIDATE_BOUND_GATES, since=since)
-        except urllib.error.HTTPError as exc:
-            print(f"rc gate window: {gate}: GitHub API HTTP {exc.code}", file=sys.stderr)
-            return 2
-    result = evaluate(records, now, args.window_days, candidate=candidate, advisory=advisory,
-                      pin_at=pin_at, profile=args.set)
-    result["repo"], result["branch"], result["set"] = args.repo, args.branch, args.set
-    result["deferred_to_ga"] = list(GA_DEFERRED + GA_ONLY_GATES) if args.set == "rc" and not args.gate else []
-    with open(args.out, "w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=2, sort_keys=True)
-    md = render_markdown(result)
+    try:
+        report = _admission_report(args, token)
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        print(f"rc gate window: {exc}", file=sys.stderr)
+        return 2
+    Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    md = promise.render_markdown(report)
     if args.markdown:
-        with open(args.markdown, "w", encoding="utf-8") as fh:
-            fh.write(md)
+        Path(args.markdown).write_text(md, encoding="utf-8")
     print(md)
-    if args.enforce and not result["admissible"]:
-        print(f"rc gate window: {len(result['red'])} gate(s) red: {', '.join(result['red'])}", file=sys.stderr)
+    if args.enforce and not report["admissible"]:
+        print(f"rc gate window: not admissible; red: {', '.join(report['red']) or 'refused waiver'}", file=sys.stderr)
         return 1
     return 0
 

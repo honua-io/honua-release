@@ -162,7 +162,8 @@ def test_the_lock_seeds_a_static_bundle_artifact(tmp_path):
     manifest['components']['honua-console'] = console(
         sha=REVISION, artifactSourceRevision=REVISION, artifactSha256=INNER_SHA,
         artifactVersion='0.0.0-trunk.' + REVISION[:12], contractVersions={'admin': 'v1'},
-        schemaVersions={'diagnostic-bundle': '1.0'})
+        schemaVersions={'diagnostic-bundle': '1.0'},
+        studio={'tag': 'v0.5.9', 'assetSha256': 'sha256:' + 'e' * 64, 'sourceCommit': REVISION})
     draft = draft_of(tmp_path, manifest)
     assert not [item for item in draft.unresolved if 'components.honua-console' in item], draft.unresolved
     assert draft.lock['components']['honua-console']['artifacts'] == [{
