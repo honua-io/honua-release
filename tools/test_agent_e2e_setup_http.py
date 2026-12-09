@@ -79,7 +79,7 @@ def test_upload_sends_source_bytes_without_overwrite_and_retains_before_http(wir
     parts = {part.get_param('name', header='content-disposition'): part.get_payload(decode=True)
              for part in parsed.iter_parts()}
     assert parts == {'file':raw, 'TableName':b'ae_points', 'TargetSchema':b'public', 'SourceSrid':b'3857',
-                     'TargetSrid':b'3857', 'OverwriteExisting':b'false'}
+                     'TargetSrid':b'3857', 'LoadMode':b'CreateOnly'}
     assert reply['observation']['httpStatus'] == 200
     assert reply['observation']['body'] == {'success': True}
     assert wiring.records['response','upload']['intentDigest'] == canonical_digest(wiring.records['intent','upload'])
@@ -271,7 +271,7 @@ def test_all_intent_metadata_is_checked_before_retention(wiring, monkeypatch, fi
                                  '/api/v1/admin/import/%75pload', '/api/v1/admin/./import/upload'])
 def test_json_import_cannot_bypass_create_only_upload(wiring, server, path):
     with pytest.raises(PackError, match='guarded upload'):
-        wiring.client().json('upload', 'POST', path, {'OverwriteExisting': True})
+        wiring.client().json('upload', 'POST', path, {'LoadMode': 'Replace'})
     assert not wiring.records and not server.seen
 
 

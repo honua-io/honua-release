@@ -63,7 +63,7 @@ def test_seeds_actual_source_bytes_and_binds_product_ids(adapter, server):
             parsed = BytesParser(policy=default).parsebytes(('Content-Type: '+headers['Content-Type']+'\r\n\r\n').encode()+body)
             parts = {part.get_param('name', header='content-disposition'): part.get_payload(decode=True)
                      for part in parsed.iter_parts()}
-            assert parts['OverwriteExisting'] == b'false'
+            assert parts['LoadMode'] == b'CreateOnly'
             assert parts['SourceSrid'] == b'3857'
             uploads.append(parts['file'])
             value = {'success': True, 'featureCount': len(json.loads(parts['file'])['features']),

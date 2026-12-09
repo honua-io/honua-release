@@ -230,7 +230,7 @@ class SetupHttp:
         boundary = 'honua-'+digest_bytes(raw)[7:]
         require(boundary.encode() not in raw, 'fixture upload contains multipart boundary')
         fields = {'TableName': table, 'TargetSchema': schema, 'SourceSrid': str(srid),
-                  'TargetSrid': str(srid), 'OverwriteExisting': 'false'}
+                  'TargetSrid': str(srid), 'LoadMode': 'CreateOnly'}
         parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
                  for key, value in fields.items()]
         parts += [f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="fixture.geojson"\r\nContent-Type: application/geo+json\r\n\r\n'.encode(),
