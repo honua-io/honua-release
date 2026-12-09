@@ -82,8 +82,9 @@ A row passes only when:
 
 - the newest completed trunk run, in the producer's own repository, of each producer workflow that
   names the candidate (by receipt or run name) concluded success inside the window. A later run that
-  names no candidate, such as a re-run that failed before writing its receipt, also supersedes it, so
-  an older pass never outranks a newer failure;
+  names no candidate and was dispatched but did not succeed (a retry that failed before writing its
+  receipt) also supersedes it, so an older pass never outranks a newer failure. Routine scheduled runs
+  do not;
 - its receipt names this candidate ID, records `executed: true`, a check total above zero and zero
   failed checks, and `status: "pass"`;
 - `observedAt` falls inside that run;

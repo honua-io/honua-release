@@ -137,6 +137,15 @@ def test_a_newer_run_that_names_no_candidate_supersedes_an_older_pass():
     assert verdict("install", [older, rerun])["reason"] == f"{workflow}: run conclusion failure"
 
 
+def test_routine_runs_without_a_candidate_do_not_supersede_a_pass():
+    workflow = "candidate-round.yml"
+    older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-10T11:30:00Z")
+    scheduled = run("install", workflow, 2, conclusion="failure", receipt=None, display_title="weekly",
+                    event="schedule")
+    green = run("install", workflow, 3, receipt=None, display_title="manual scan")
+    assert verdict("install", [older, scheduled, green])["status"] == "PASS"
+
+
 def test_a_newer_run_for_another_candidate_does_not_supersede():
     workflow = "candidate-round.yml"
     older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-10T11:30:00Z")

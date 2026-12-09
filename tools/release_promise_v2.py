@@ -232,17 +232,22 @@ def _named_candidates(run: dict) -> set[str]:
     return named
 
 
+def _failed_retry(run: dict) -> bool:
+    """A dispatched run that names no candidate and did not succeed: a retry that failed before writing its
+    receipt. Routine scheduled runs and green runs without a receipt are not retries."""
+    return (not _named_candidates(run) and run.get("event") == "workflow_dispatch"
+            and run.get("conclusion") != "success")
+
+
 def _candidate_runs(runs: list[dict], candidate: Candidate) -> list[dict]:
-    """Runs that name the candidate, plus every later run that names no candidate at all: a re-run that
-    failed before writing its receipt still supersedes an older pass."""
+    """Runs that name the candidate, plus every later failed retry, so an older pass never outlives it."""
     naming = [run for run in runs if candidate.id in _named_candidates(run)]
     starts = [instant(run.get("run_started_at")) for run in naming]
     if not naming or None in starts:
         return naming
     first = min(starts)
-    anonymous = [run for run in runs if not _named_candidates(run)
-                 and (instant(run.get("run_started_at")) or first) > first]
-    return naming + anonymous
+    retries = [run for run in runs if _failed_retry(run) and (instant(run.get("run_started_at")) or first) > first]
+    return naming + retries
 
 
 def _run_problem(run: dict, produced: WorkflowRuns, admission: Admission) -> str | None:
