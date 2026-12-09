@@ -1,2 +1,5 @@
 # Release engineering ownership, including this file and every workflow.
 * @mikemcdougall
+# The release promise and its only override: a waiver lands only with the owner's review.
+/certification/release-promise.v2.json @mikemcdougall
+/certification/rulings.v1.json @mikemcdougall
