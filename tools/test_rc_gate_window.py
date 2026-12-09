@@ -4,9 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
-import os
 import re
-import subprocess
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -363,19 +361,16 @@ def test_gate_upgrade_is_ga_deferred_but_still_a_train_gate_and_candidate_bound(
     assert "gate-upgrade.yml" in w.TRAIN_GATES and "gate-upgrade.yml" in w.CANDIDATE_BOUND_GATES
 
 
-def test_rc_release_passes_the_candidate_and_enforces_before_publish():
+def test_rc_release_evaluates_the_verified_lock_and_enforces_before_publish():
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/rc-release.yml").read_text()
     invocation = re.search(r"python tools/rc_gate_window\.py.*?--enforce", workflow, re.DOTALL)
     assert invocation is not None
     body = invocation.group()
-    assert "--without-ai-gates" not in body and "--gate " not in body
-    assert "--server-sha" in body and "--server-digest" in body and "--platform-lock" in body
+    assert "--platform-lock-file candidate-lock/platform-lock.json" in body
+    assert workflow.index("uses: ./.github/actions/candidate-lock") < workflow.index("python tools/rc_gate_window.py")
     assert "needs: gate-window" in workflow
     assert "needs.gate-window.outputs.admissible == 'true'" in workflow
-    assert "platform_lock:" in workflow
-    gate_job, _, publish_job = workflow.partition("\n  publish:")
-    assert "fetch-depth: 0" in gate_job
-    assert "fetch-depth: 0" not in publish_job
+    assert "platform_lock:" in workflow and "lock_run_id:" in workflow
 
 
 def test_markdown_names_deferred_gates_and_the_candidate():
@@ -384,71 +379,6 @@ def test_markdown_names_deferred_gates_and_the_candidate():
     md = w.render_markdown(result)
     assert "Deferred to GA" in md and "gate-upgrade.yml" in md
     assert SHA in md and DIGEST in md and LOCK in md
-
-
-def test_main_refuses_a_candidate_it_cannot_name(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    missing = w.main(["--server-sha", SHA, "--server-digest", DIGEST, "--enforce",
-                      "--out", str(tmp_path / "out.json")])
-    assert missing == 2
-    bad = w.main(["--server-sha", SHA, "--server-digest", DIGEST, "--platform-lock", "latest",
-                  "--enforce", "--out", str(tmp_path / "out.json")])
-    assert bad == 2
-    lock = tmp_path / "platform-lock.json"
-    lock.write_text("{}\n", encoding="utf-8")
-    named = w.resolve_candidate(SHA, DIGEST, None, str(lock), "platform-manifest.yaml")
-    assert named.server_sha == SHA and named.server_digest == DIGEST
-    assert named.platform_lock == "sha256:" + __import__("hashlib").sha256(lock.read_bytes()).hexdigest()
-
-
-def test_main_refuses_when_the_pin_commit_is_missing(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("GH_TOKEN", "not-a-real-token")
-    code = w.main(["--server-sha", SHA, "--server-digest", DIGEST, "--platform-lock", LOCK,
-                   "--out", str(tmp_path / "out.json"), "--manifest", "platform-manifest.yaml"])
-    assert code == 2
-    assert "pin" in capsys.readouterr().err
-    assert not (tmp_path / "out.json").exists()
-
-
-def test_find_pin_time_is_the_commit_that_set_the_server_sha_field(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    sha1 = "1" * 40
-    sha2 = "2" * 40
-    manifest = "platform-manifest.yaml"
-    subprocess.run(["git", "-C", str(repo), "init", "-b", "trunk"], check=True, capture_output=True)
-
-    def commit(message, body, when):
-        (repo / manifest).write_text(body, encoding="utf-8")
-        env = os.environ.copy()
-        env.update({
-            "GIT_AUTHOR_NAME": "Test",
-            "GIT_AUTHOR_EMAIL": "t@example.com",
-            "GIT_COMMITTER_NAME": "Test",
-            "GIT_COMMITTER_EMAIL": "t@example.com",
-            "GIT_AUTHOR_DATE": when,
-            "GIT_COMMITTER_DATE": when,
-        })
-        subprocess.run(["git", "-C", str(repo), "add", manifest], check=True, env=env, capture_output=True)
-        subprocess.run(["git", "-C", str(repo), "commit", "-m", message], check=True, env=env,
-                       capture_output=True)
-
-    commit("pin sha1", f'components:\n  honua-server:\n    sha: "{sha1}"\n', "2026-10-01T00:00:00Z")
-    # The diff line mentions sha2 as `sha: "..."`, which a pickaxe search sees. The field is still sha1.
-    commit("mention sha2 without pinning it",
-           f'components:\n  honua-server:\n    sha: "{sha1}"\n# planned sha: "{sha2}"\n',
-           "2026-10-02T00:00:00Z")
-    commit("pin sha2", f'components:\n  honua-server:\n    sha: "{sha2}"\n', "2026-10-03T00:00:00Z")
-    assert w.find_pin_time(sha2, manifest, cwd=str(repo)) == dt.datetime(2026, 10, 3, tzinfo=dt.timezone.utc)
-    # sha1's pin stays the commit that set the field, including after that line was removed.
-    assert w.find_pin_time(sha1, manifest, cwd=str(repo)) == dt.datetime(2026, 10, 1, tzinfo=dt.timezone.utc)
-    try:
-        w.find_pin_time("e" * 40, manifest, cwd=str(repo))
-    except ValueError as exc:
-        assert "no commit pins" in str(exc)
-    else:
-        raise AssertionError("a missing pin commit must fail closed")
 
 
 def test_artifact_redirect_drops_the_github_token_on_a_different_host():

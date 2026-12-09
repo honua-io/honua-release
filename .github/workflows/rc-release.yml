@@ -1,13 +1,11 @@
-# rc release — admission by a candidate-bound gate window, with manifest-pin binding where no receipt exists.
+# rc release: admission by release promise v2 (certification/release-promise.v2.json), read from receipts.
 #
-# A gate that publishes a candidate receipt is green only when its most recent completed trunk run
-# for THIS candidate certifies it (honua-server digest, source SHA, and platform lock). A newer
-# failure or non-certifying run for that candidate wins over an older green one. A gate with no such
-# receipt passes only as "pass (manifest-pin bound, no receipt)": its most recent completed trunk run
-# is a success, started after the commit that pinned this candidate in platform-manifest.yaml, inside
-# the window, and not diagnostic or focused where that is exposed. A gate with no qualifying run does
-# not pass. This workflow does not run the gates; it reads their trunk history and fails closed.
-# Dry run by default.
+# The candidate is the frozen platform lock; its sha256 is the candidate ID. The lock is verified through
+# .github/actions/candidate-lock, then tools/rc_gate_window.py reads every built row's producer runs on
+# trunk. A row passes only on a receipt that names the candidate ID, records executed: true with a
+# non-zero check count and no failures, and observes identities equal to the lock. Rows whose producer is
+# not built fail closed. The only override is a waiver in certification/rulings.v1.json, and six rows
+# cannot be waived. This workflow does not run producers. Dry run by default.
 name: rc-release
 
 on:
@@ -29,8 +27,19 @@ on:
         required: false
         default: ""
       platform_lock:
-        description: "sha256:<64 hex> of platform-lock.json for the candidate being released"
+        description: "sha256:<64 hex> of platform-lock.json for the candidate being released (the candidate ID)"
         required: true
+      lock_run_id:
+        description: Workflow run holding the frozen candidate lock artifact
+        required: true
+      lock_artifact:
+        description: Artifact holding platform-lock.json and the attested manifest and matrix
+        required: false
+        default: candidate-manifest
+      security_open_high_json:
+        description: "security-open-high receipt from the private tracker count (sanitized JSON; count only)"
+        required: false
+        default: ""
       dry_run:
         description: "true: compute and upload the notes only; false: create the pre-release tag"
         required: false
@@ -49,19 +58,24 @@ jobs:
     permissions:
       contents: read
       actions: read
+      attestations: read
     outputs:
       admissible: ${{ steps.window.outputs.admissible }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Full history: the pin commit is found with git log on platform-manifest.yaml.
-          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" pytest
+      - run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" "cryptography>=45.0" pytest
       - name: Self-test the window logic (it must be able to fail)
-        run: python -m pytest tools/test_rc_gate_window.py tools/test_rc_gate_window_ordering.py tools/test_rc_release_manifest.py -q
+        run: python -m pytest tools/test_release_promise_v2.py tools/test_rc_gate_window.py tools/test_rc_gate_window_ordering.py tools/test_rc_release_manifest.py -q
+      - name: Verify the candidate lock
+        uses: ./.github/actions/candidate-lock
+        with:
+          platform_lock_digest: ${{ inputs.platform_lock }}
+          lock_run_id: ${{ inputs.lock_run_id }}
+          lock_artifact: ${{ inputs.lock_artifact }}
+          token: ${{ secrets.RELEASE_GH_TOKEN }}
       - name: Resolve the server image digest
         env:
           IMAGE: ghcr.io/honua-io/honua-server:${{ inputs.server_image_tag }}
@@ -70,24 +84,23 @@ jobs:
           docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' \
             | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])' > server-digest.txt
           echo "server digest: $(cat server-digest.txt)"
-      - name: Evaluate every train gate against the window
+      - name: Evaluate release promise v2 from receipts
         id: window
         env:
           GH_TOKEN: ${{ github.token }}
           WINDOW_DAYS: ${{ inputs.window_days }}
-          SERVER_SHA: ${{ inputs.server_sha }}
-          PLATFORM_LOCK: ${{ inputs.platform_lock }}
+          SECURITY_OPEN_HIGH_JSON: ${{ inputs.security_open_high_json }}
+          SECURITY_ACTOR: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
-          if [ -n "$SERVER_SHA" ]; then
-            sha="$SERVER_SHA"
-          else
-            sha="$(python3 -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["sha"].strip())')"
+          summary=()
+          if [ -n "$SECURITY_OPEN_HIGH_JSON" ]; then
+            printf '%s' "$SECURITY_OPEN_HIGH_JSON" > "$RUNNER_TEMP/security-open-high.json"
+            summary=(--security-summary "$RUNNER_TEMP/security-open-high.json" --security-summary-actor "$SECURITY_ACTOR")
           fi
-          digest="$(tr -d '[:space:]' < server-digest.txt)"
           rc=0
           python tools/rc_gate_window.py --window-days "$WINDOW_DAYS" \
-            --server-sha "$sha" --server-digest "$digest" --platform-lock "$PLATFORM_LOCK" \
+            --platform-lock-file candidate-lock/platform-lock.json "${summary[@]}" \
             --out gate-window.json --markdown gate-window.md --enforce || rc=$?
           echo "admissible=$([ "$rc" = 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           cat gate-window.md >> "$GITHUB_STEP_SUMMARY"
