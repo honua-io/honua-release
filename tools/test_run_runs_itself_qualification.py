@@ -531,7 +531,11 @@ def test_rows_split_across_steps_merge_into_one_proof(tmp_path):
     config = _config(tmp_path)
     partial = driver.run_qualification(config, _deps(aws, runner, tap), (1, 2, 3, 4, 5, 6))
     assert partial['status'] == 'PARTIAL' and not (config.output_dir / 'runs-itself-proof.json').exists()
-    proof = driver.run_qualification(config, _deps(aws, runner, tap), (9, 10, 11, 12))
+    sleeps: list[float] = []
+    ended = dt.datetime.fromisoformat(partial['rows']['operates-6']['endedAt'])
+    tap.clock.current = ended.replace(second=0) - dt.timedelta(minutes=5)
+    proof = driver.run_qualification(config, _deps(aws, runner, tap, sleep=sleeps.append), (9, 10, 11, 12))
+    assert sleeps and sleeps[0] > 0
     assert proof['status'] == 'PASS' and tuple(proof['rows']) == emitter.OPERATES_IDS
     assert [row for row, _ in invoked] == list(driver.REQUIRED_ROWS)
     assert not (config.output_dir / driver.PARTIAL_ROWS).exists()

@@ -302,6 +302,7 @@ def _execute_row(row: int, config: RunsItselfConfig, deps: RunsItselfDeps) -> tu
         return None, {**entry, 'error': redact(f'Gate harness did not run: {error}')[:ERROR_CHARS]}, deps.utc_now()
     window_end = deps.utc_now()
     entry['exitCode'] = completed.returncode
+    entry['endedAt'] = window_end.isoformat()
     stderr_tail = _save_stderr(row_dir, completed)
     receipt = _receipt_or_none(row, stack_name, row_dir)
     if isinstance(receipt, dict):
@@ -377,7 +378,9 @@ def run_qualification(config: RunsItselfConfig, deps: RunsItselfDeps,
     config.output_dir.mkdir(parents=True, exist_ok=True)
     partial = config.output_dir / PARTIAL_ROWS
     recorded = _load_partial(partial)
-    last_stack_end: dict[str, dt.datetime] = {}
+    # A later step keeps the one-metric-minute gap after the rows an earlier step ran.
+    last_stack_end = {entry['stackName']: dt.datetime.fromisoformat(entry['endedAt'])
+                      for entry in recorded.values() if entry.get('endedAt')}
     for row in rows:
         _wait_fresh_metric_minute(target_stack_for_row(config, row), last_stack_end, deps)
         _, entry, ended_at = _execute_row(row, config, deps)
