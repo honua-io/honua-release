@@ -16,21 +16,11 @@ on:
         description: Immutable sha256 digest of the candidate platform-lock.json bytes
         required: true
         type: string
-      stack_name:
-        description: Primary isolated honua-gate-N stack name (defaults to HONUA_GATE_RUNS_ITSELF_STACK)
+      harness_commit:
+        description: Installer harness commit to run (40 hex); empty pins the current trunk head
         required: false
         type: string
         default: ""
-      budget_stack_name:
-        description: Optional secondary honua-gate-N stack for row 3 budget isolation (defaults to HONUA_GATE_RUNS_ITSELF_BUDGET_STACK)
-        required: false
-        type: string
-        default: ""
-      marketplace_ref:
-        description: Git ref of honua-io/honua-marketplace providing aws/scripts/gate
-        required: false
-        type: string
-        default: "trunk"
 
 permissions:
   contents: read
@@ -45,7 +35,7 @@ jobs:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
     environment: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,7 +45,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Python validation dependencies
+      - name: Install Python dependencies
         run: python -m pip install "pyyaml>=6.0"
 
       - name: Validate gate environment variables and dispatch inputs
@@ -64,32 +54,21 @@ jobs:
           HONUA_GATE_RUNS_ITSELF_ROLE_ARN: ${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}
           HONUA_GATE_RELEASE_ROLE_ARN: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
           HONUA_GATE_LANE_ROLE_ARN: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
-          STACK_NAME: ${{ inputs.stack_name || vars.HONUA_GATE_RUNS_ITSELF_STACK }}
-          BUDGET_STACK_NAME: ${{ inputs.budget_stack_name || vars.HONUA_GATE_RUNS_ITSELF_BUDGET_STACK }}
-          MARKETPLACE_REF: ${{ inputs.marketplace_ref || 'trunk' }}
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+          HARNESS_COMMIT: ${{ inputs.harness_commit }}
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
         run: |
           set -euo pipefail
           missing=()
-          use_direct_role=false
-          if [[ -n "${HONUA_GATE_RUNS_ITSELF_ROLE_ARN:-}" ]]; then
-            use_direct_role=true
-          else
-            missing_legacy=()
-            for name in HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN; do
-              if [[ -z "${!name:-}" ]]; then
-                missing_legacy+=("$name")
-              fi
-            done
-            if (( ${#missing_legacy[@]} > 0 )); then
-              missing+=(HONUA_GATE_RUNS_ITSELF_ROLE_ARN "${missing_legacy[@]}")
+          for name in HONUA_GATE_RUNS_ITSELF_ROLE_ARN HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN \
+                      HONUA_GATE_CFN_ROLE_ARN HONUA_GATE_ADMIN_EMAIL; do
+            if [[ -z "${!name:-}" ]]; then
+              missing+=("$name")
             fi
-          fi
-          if [[ -z "${STACK_NAME:-}" ]]; then
-            missing+=(STACK_NAME)
-          fi
+          done
           if (( ${#missing[@]} > 0 )); then
             echo "::error::Missing required gate environment configuration: ${missing[*]}"
             exit 1
@@ -97,33 +76,72 @@ jobs:
           [[ "$SERVER_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::server_sha must be 40 lowercase hex characters"; exit 1; }
           [[ "$SERVER_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::server_digest must be a sha256 digest"; exit 1; }
           [[ "$LOCK_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::platform_lock_digest must be a sha256 digest"; exit 1; }
-          [[ "$STACK_NAME" =~ ^honua-gate-[1-9][0-9]*$ ]] || { echo "::error::stack_name must match ^honua-gate-[1-9][0-9]*$"; exit 1; }
-          if [[ -n "$BUDGET_STACK_NAME" ]]; then
-            [[ "$BUDGET_STACK_NAME" =~ ^honua-gate-[1-9][0-9]*$ ]] || { echo "::error::budget_stack_name must match ^honua-gate-[1-9][0-9]*$"; exit 1; }
-            if [[ "$BUDGET_STACK_NAME" == "$STACK_NAME" ]]; then
-              echo "::error::budget_stack_name must differ from stack_name"
-              exit 1
-            fi
-          fi
-          if [[ ! "$MARKETPLACE_REF" =~ ^[A-Za-z0-9._/-]{1,128}$ || "$MARKETPLACE_REF" == *".."* ]]; then
-            echo "::error::marketplace_ref must be a safe Git ref"
+          if [[ -n "$HARNESS_COMMIT" && ! "$HARNESS_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::harness_commit must be 40 lowercase hex characters"
             exit 1
           fi
-          echo "use_direct_role=$use_direct_role" >> "$GITHUB_OUTPUT"
-          echo "stack_name=$STACK_NAME" >> "$GITHUB_OUTPUT"
-          echo "budget_stack_name=$BUDGET_STACK_NAME" >> "$GITHUB_OUTPUT"
+          echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout Launch Stack gate harness
+      - name: Checkout the installer harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: honua-io/honua-marketplace
-          ref: ${{ inputs.marketplace_ref || 'trunk' }}
-          path: marketplace
+          ref: ${{ steps.preflight.outputs.harness_ref }}
+          path: harness
           token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
           persist-credentials: false
 
+      - name: Pin the installer harness commit
+        id: harness
+        env:
+          HARNESS_COMMIT: ${{ inputs.harness_commit }}
+        run: |
+          set -euo pipefail
+          sha="$(git -C harness rev-parse HEAD)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Cannot resolve the installer harness commit"; exit 1; }
+          if [[ -n "$HARNESS_COMMIT" && "$sha" != "$HARNESS_COMMIT" ]]; then
+            echo "::error::Checked-out installer harness differs from harness_commit"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Installer harness: $sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Assume release gate OIDC role for the install
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-release-${{ github.run_id }}
+
+      - name: Assume gate lane role for the install
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+          role-chaining: true
+          role-skip-session-tagging: true
+          role-duration-seconds: 3600
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-install-${{ github.run_id }}
+
+      - name: Install fresh default Launch Stacks and the notification tap
+        id: install
+        env:
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+          SERVER_DIGEST: ${{ inputs.server_digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 tools/runs_itself_install.py install \
+            --run-id "$GITHUB_RUN_ID" \
+            --image "ghcr.io/honua-io/honua-server@$SERVER_DIGEST" \
+            --harness harness \
+            --journal-dir "$RUNNER_TEMP/install" \
+            --out "$RUNNER_TEMP/install/stacks.json"
+
       - name: Assume Runs-Itself direct OIDC role
-        if: steps.preflight.outputs.use_direct_role == 'true'
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}
@@ -132,8 +150,30 @@ jobs:
           mask-aws-account-id: true
           role-session-name: honua-gate-runs-itself-${{ github.run_id }}
 
-      - name: Assume release gate OIDC role
-        if: steps.preflight.outputs.use_direct_role != 'true'
+      - name: Run every Runs-Itself row and verify delivered notifications
+        id: qualify
+        env:
+          SERVER_SHA: ${{ inputs.server_sha }}
+          SERVER_DIGEST: ${{ inputs.server_digest }}
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+          HARNESS_SHA: ${{ steps.harness.outputs.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 tools/run_runs_itself_qualification.py \
+            --server-sha "$SERVER_SHA" \
+            --server-digest "$SERVER_DIGEST" \
+            --platform-lock-digest "$LOCK_DIGEST" \
+            --stacks "$RUNNER_TEMP/install/stacks.json" \
+            --harness-sha "$HARNESS_SHA" \
+            --gate-script harness/aws/scripts/gate \
+            --artifacts "$RUNNER_TEMP/gate-receipts" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --region us-east-1 \
+            --out proof
+
+      - name: Assume release gate OIDC role for teardown
+        if: always() && steps.install.outcome != 'skipped'
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
@@ -141,69 +181,50 @@ jobs:
           mask-aws-account-id: true
           role-session-name: honua-gate-release-${{ github.run_id }}
 
-      - name: Assume Runs-Itself qualification lane role
-        if: steps.preflight.outputs.use_direct_role != 'true'
+      - name: Assume gate lane role for teardown
+        if: always() && steps.install.outcome != 'skipped'
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
           role-chaining: true
           role-skip-session-tagging: true
+          role-duration-seconds: 3600
           aws-region: us-east-1
           mask-aws-account-id: true
-          role-session-name: honua-gate-runs-itself-${{ github.run_id }}
+          role-session-name: honua-gate-teardown-${{ github.run_id }}
 
-      - name: Execute Runs-Itself rows 1-6 and 9-12 and verify notifications
-        id: qualify
+      - name: Tear down every stack this run created
+        if: always() && steps.install.outcome != 'skipped'
         env:
-          SERVER_SHA: ${{ inputs.server_sha }}
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
-          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
-          STACK_NAME: ${{ steps.preflight.outputs.stack_name }}
-          BUDGET_STACK_NAME: ${{ steps.preflight.outputs.budget_stack_name }}
         run: |
           set -euo pipefail
-          umask 077
-          args=(
-            --server-sha "$SERVER_SHA"
-            --server-digest "$SERVER_DIGEST"
-            --platform-lock-digest "$LOCK_DIGEST"
-            --stack-name "$STACK_NAME"
-            --gate-script marketplace/aws/scripts/gate
-            --artifacts "$RUNNER_TEMP/gate-receipts"
-            --region us-east-1
-            --out proof
-          )
-          if [[ -n "$BUDGET_STACK_NAME" ]]; then
-            args+=(--budget-stack-name "$BUDGET_STACK_NAME")
-          fi
-          python3 tools/run_runs_itself_qualification.py "${args[@]}"
+          teardown() {
+            python3 tools/runs_itself_install.py teardown \
+              --run-id "$GITHUB_RUN_ID" \
+              --image "ghcr.io/honua-io/honua-server@$SERVER_DIGEST" \
+              --harness harness \
+              --journal-dir "$RUNNER_TEMP/install" \
+              --stack "$1"
+          }
+          status=0
+          teardown "honua-gate-$GITHUB_RUN_ID-tap" || status=1
+          teardown "honua-gate-$GITHUB_RUN_ID" & primary=$!
+          teardown "honua-gate-${GITHUB_RUN_ID}3" & budget=$!
+          wait "$primary" || status=1
+          wait "$budget" || status=1
+          exit "$status"
 
-      - name: Guarantee gate stack safety restoration
-        if: always() && steps.preflight.outcome == 'success'
-        env:
-          SERVER_SHA: ${{ inputs.server_sha }}
-          SERVER_DIGEST: ${{ inputs.server_digest }}
-          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
-          STACK_NAME: ${{ steps.preflight.outputs.stack_name }}
-          BUDGET_STACK_NAME: ${{ steps.preflight.outputs.budget_stack_name }}
-        run: |
-          set -euo pipefail
-          umask 077
-          args=(
-            --cleanup-only
-            --server-sha "$SERVER_SHA"
-            --server-digest "$SERVER_DIGEST"
-            --platform-lock-digest "$LOCK_DIGEST"
-            --stack-name "$STACK_NAME"
-            --gate-script marketplace/aws/scripts/gate
-            --artifacts "$RUNNER_TEMP/gate-receipts"
-            --region us-east-1
-            --out proof
-          )
-          if [[ -n "$BUDGET_STACK_NAME" ]]; then
-            args+=(--budget-stack-name "$BUDGET_STACK_NAME")
-          fi
-          python3 tools/run_runs_itself_qualification.py "${args[@]}"
+      - name: Upload Runs-Itself qualification proof
+        if: always() && hashFiles('proof/runs-itself-proof.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runs-itself-proof
+          path: proof/runs-itself-proof.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Verify emitted Runs-Itself proof against receipt contract
         env:
@@ -218,11 +239,3 @@ jobs:
             --server-digest "$SERVER_DIGEST" \
             --lock-digest "$LOCK_DIGEST" \
             --out "$RUNNER_TEMP/verified-receipts"
-
-      - name: Upload Runs-Itself qualification proof
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: runs-itself-proof
-          path: proof/runs-itself-proof.json
-          if-no-files-found: error
-          retention-days: 14
