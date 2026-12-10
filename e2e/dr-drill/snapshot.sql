@@ -4,7 +4,7 @@ SELECT jsonb_build_object(
   'rows', jsonb_build_object(
     'tenants', (SELECT count(*) FROM pg_namespace WHERE nspname IN ('tenant_alpha','tenant_beta')),
     'layers', (SELECT count(*) FROM honua.layers WHERE layer_id=23401),
-    'features', (SELECT count(*) FROM public.features WHERE layer_id=23401),
+    'features', (SELECT count(*) FROM honua.features WHERE layer_id=23401),
     'jobs', (SELECT count(*) FROM honua.operate_fixture_execution_jobs WHERE operation_id='dr-job-234'),
     'jobLogs', (SELECT count(*) FROM honua.operate_fixture_execution_logs WHERE operation_id='dr-job-234'),
     'alerts', (SELECT count(*) FROM honua.alert_events WHERE dedupe_key='dr-alert-234'),
@@ -15,7 +15,7 @@ SELECT jsonb_build_object(
   'contentChecksums', jsonb_build_object(
     'service', (SELECT md5(row_to_json(x)::text) FROM (SELECT service_name,description,metadata FROM honua.services WHERE service_name='dr_parcels') x),
     'layer', (SELECT md5(row_to_json(x)::text) FROM (SELECT layer_id,layer_name,table_schema,table_name,geometry_type,srid,metadata FROM honua.layers WHERE layer_id=23401) x),
-    'feature', (SELECT md5(row_to_json(x)::text) FROM (SELECT objectid,layer_id,ST_AsEWKT(geometry) geometry,attributes FROM public.features WHERE objectid=2340101) x),
+    'feature', (SELECT md5(row_to_json(x)::text) FROM (SELECT objectid,layer_id,ST_AsEWKT(geometry) geometry,attributes FROM honua.features WHERE objectid=2340101) x),
     'job', (SELECT md5(row_to_json(x)::text) FROM (SELECT operation_id,status,kind,backend,record_json FROM honua.operate_fixture_execution_jobs WHERE operation_id='dr-job-234') x),
     'jobLog', (SELECT md5(row_to_json(x)::text) FROM (SELECT operation_id,fixture_profile,timestamp,level,payload_json FROM honua.operate_fixture_execution_logs WHERE operation_id='dr-job-234') x),
     'alert', (SELECT md5(row_to_json(x)::text) FROM (SELECT dedupe_key,severity,payload FROM honua.alert_events WHERE dedupe_key='dr-alert-234') x),

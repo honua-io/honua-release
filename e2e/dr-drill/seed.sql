@@ -18,13 +18,13 @@ INSERT INTO honua.services(service_name, description, metadata)
 VALUES ('dr_parcels', 'DR drill customer dataset', '{"tenant":"alpha","drFixture":true}');
 INSERT INTO honua.layers(layer_id, layer_name, description, table_schema, table_name,
                          geometry_type, srid, metadata)
-VALUES (23401, 'Restored parcels', 'DR drill layer', 'public', 'features',
+VALUES (23401, 'Restored parcels', 'DR drill layer', 'honua', 'features',
         'Point', 4326, '{"tenant":"alpha","drFixture":true}');
 INSERT INTO honua.service_layers(service_name, layer_id, layer_order)
 VALUES ('dr_parcels', 23401, 0);
 INSERT INTO honua.layer_fields(layer_id, field_name, field_type, field_order, nullable)
 VALUES (23401, 'name', 'esriFieldTypeString', 0, false);
-INSERT INTO public.features(objectid, layer_id, geometry, attributes)
+INSERT INTO honua.features(objectid, layer_id, geometry, attributes)
 VALUES (2340101, 23401, ST_SetSRID(ST_Point(-157.8583, 21.3069), 4326),
         '{"name":"Honolulu restored parcel","tenant":"alpha"}');
 
