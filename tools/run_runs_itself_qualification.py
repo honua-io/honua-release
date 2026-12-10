@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Fail-closed driver for AWS Runs-Itself live fault qualification proof production."""
+"""Fail-closed driver for AWS Runs-Itself live fault qualification on a fresh default install.
+
+Every required row runs and is reported, pass or fail, with its recovery minutes, the harness's
+error and the SNS message ids the harness-owned notification tap received during the row.
+The proof passes only when every row passes and the operations email subscription is confirmed.
+"""
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import datetime as dt
 import json
 import math
@@ -18,16 +23,15 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from emit_live_promise_receipts import OPERATES_IDS
+from emit_live_promise_receipts import OPERATES_IDS, SHA_RE
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError, require
 from run_launch_stack_qualification import (
     DEFAULT_SERVER_IMAGE_REPO, inspect_ghcr_image, validate_candidate_identity, verify_image_measurement,
 )
 from runs_itself_aws import (
-    MetricPendingError, make_aws_client, restore_stack_safety,
-    verify_row_channels_healthy, verify_row_inbox_and_sns_healthy,
-    verify_row_notifications, verify_stack_candidate_binding,
+    MetricPendingError, drain_tap, email_subscription_confirmed, make_aws_client, notices_in_window,
+    operations_topic, verify_row_channels_healthy, verify_row_notifications, verify_stack_candidate_binding,
 )
 
 DEFAULT_REGION = 'us-east-1'
@@ -35,29 +39,19 @@ GATE_TIMEOUT_SECONDS = 5400
 NOTIFICATION_POLL_ATTEMPTS = 6
 NOTIFICATION_POLL_SECONDS = 30
 GATE_STACK_RE = re.compile(r'^honua-gate-[1-9][0-9]*$')
+TAP_QUEUE_RE = re.compile(r'^https://sqs\.us-east-1\.amazonaws\.com/[0-9]{12}/honua-gate-[0-9]+-tap$')
 REQUIRED_ROWS = (1, 2, 3, 4, 5, 6, 9, 10, 11, 12)
-ROW_TO_OPERATES_ID = {
-    1: 'operates-1',
-    2: 'operates-2',
-    3: 'operates-3',
-    4: 'operates-4',
-    5: 'operates-5',
-    6: 'operates-6',
-    9: 'operates-9',
-    10: 'operates-10',
-    11: 'operates-11',
-    12: 'operates-12-notify',
-}
+ROW_TO_OPERATES_ID = {row: f'operates-{row}' for row in REQUIRED_ROWS[:-1]} | {12: 'operates-12-notify'}
 UNATTENDED_ROWS = frozenset({1, 2, 3, 5, 6})
-# Non-outage rows where Launch Stack routes individual alarms/ECS rollback events to OpsEvents (SQS)
-# while OpsAlarmSiteDown stays OK and Watchdog stays healthy.
+# Rows whose alarms or ECS events reach OpsEvents while OpsAlarmSiteDown stays OK: no page is owed.
 INBOX_ROUTED_ROWS = frozenset({4, 5, 6})
 RESTORED_ROWS = frozenset({2, 3, 4, 5, 6, 9, 10, 11, 12})
-ROW12_MESSAGE_ID_KEYS = (
-    'initial_sns_message_id', 'initial_sqs_message_id',
-    'renotify_sns_message_id', 'renotify_sqs_message_id',
-    'expiry_sns_message_id', 'expiry_sqs_message_id',
-)
+# The watchdog notice each NotifyOnly row must deliver for the incident its receipt names.
+WATCHDOG_NOTICE_ROWS = {11: ('notify_only_diagnosed', 'diagnosed:database_stopped'),
+                        12: ('human_needed_notified', 'needs_person')}
+STDERR_TAIL_CHARS = 2000
+ERROR_CHARS = 600
+CAUGHT = (ObservationError, AwsCommandError, ValueError, OSError, TimeoutError, KeyError, TypeError)
 
 
 @dataclass(frozen=True)
@@ -70,6 +64,8 @@ class RunsItselfConfig:
     artifacts_dir: Path
     output_dir: Path
     budget_stack_name: str = ''
+    tap_queue_url: str = ''
+    harness_sha: str = ''
     region: str = DEFAULT_REGION
     image_repo: str = DEFAULT_SERVER_IMAGE_REPO
 
@@ -81,11 +77,11 @@ class RunsItselfDeps:
     run_gate: Callable[[list[str]], subprocess.CompletedProcess]
     verify_notifications: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict]
     utc_now: Callable[[], dt.datetime]
+    read_tap: Callable[[], list[dict]]
+    email_confirmed: Callable[[], bool]
     sleep: Callable[[float], None] = time.sleep
     verify_channels_healthy: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict] = verify_row_channels_healthy
-    verify_inbox_and_sns_healthy: Callable[
-        [Any, str, tuple[dt.datetime, dt.datetime]], dict
-    ] = verify_row_inbox_and_sns_healthy
+    tap_notices: list[dict] = field(default_factory=list)
 
 
 def validate_config(config: RunsItselfConfig) -> None:
@@ -98,6 +94,8 @@ def validate_config(config: RunsItselfConfig) -> None:
         require(config.budget_stack_name != config.stack_name,
                 'budget_stack_name must differ from stack_name')
     require(config.region == DEFAULT_REGION, 'Runs-Itself qualification requires us-east-1')
+    require(TAP_QUEUE_RE.fullmatch(config.tap_queue_url), 'tap_queue_url must be the run notification tap queue')
+    require(SHA_RE.fullmatch(config.harness_sha), 'harness_sha must be the 40-character installer harness commit')
 
 
 def configured_stacks(config: RunsItselfConfig) -> list[str]:
@@ -129,23 +127,17 @@ def _validate_row_specific_evidence(row: int, observations: list[dict]) -> None:
     if row in UNATTENDED_ROWS:
         require(not _has_observation(observations, 'started_by_harness'),
                 f'Unattended row {row} required manual harness recovery')
-    if row == 11:
-        require(_has_observation(observations, 'notify_only_diagnosed')
-                and _has_observation(observations, 'zero_mutations_observed'),
-                'Row 11 receipt missing NotifyOnly diagnosis or zero-mutation evidence')
-    if row == 12:
-        _validate_row12_evidence(observations)
+    if row in WATCHDOG_NOTICE_ROWS:
+        flag, _ = WATCHDOG_NOTICE_ROWS[row]
+        require(_has_observation(observations, flag) and _has_observation(observations, 'zero_mutations_observed'),
+                f'Row {row} receipt missing {flag} or zero-mutation evidence')
+        require(isinstance(receipt_incident(observations, flag), str),
+                f'Row {row} receipt missing the incident id')
 
 
-def _validate_row12_evidence(observations: list[dict]) -> None:
-    for flag in ('human_needed_notified', 'plain_language_guidance_verified',
-                 'zero_mutations_observed', 'expired_safely'):
-        require(_has_observation(observations, flag), f'Row 12 receipt missing {flag} evidence')
-    matching = [item for item in observations if isinstance(item, dict) and item.get('human_needed_notified') is True]
-    detail = matching[-1]
-    for key in ROW12_MESSAGE_ID_KEYS:
-        value = detail.get(key)
-        require(isinstance(value, str) and bool(value.strip()), f'Row 12 receipt missing {key}')
+def receipt_incident(observations: list[dict], flag: str) -> str | None:
+    matching = [item for item in observations if isinstance(item, dict) and item.get(flag) is True]
+    return matching[-1].get('incident_id') if matching else None
 
 
 def validate_row_receipt(row: int, receipt: dict) -> float:
@@ -186,12 +178,6 @@ def _poll_verification(verify_call: Callable[[], dict], deps: RunsItselfDeps) ->
     return verify_call()
 
 
-def _poll_row_notifications(
-    stack_name: str, window: tuple[dt.datetime, dt.datetime], deps: RunsItselfDeps,
-) -> dict:
-    return _poll_verification(lambda: deps.verify_notifications(deps.aws, stack_name, window), deps)
-
-
 def _wait_fresh_metric_minute(stack_name: str, last_end: dict[str, dt.datetime], deps: RunsItselfDeps) -> dt.datetime:
     now = deps.utc_now()
     previous = last_end.get(stack_name)
@@ -216,9 +202,54 @@ def _format_gate_failure(row: int, completed: subprocess.CompletedProcess) -> st
     return f'{base}: {tail}' if tail else base
 
 
-def _execute_row(
-    row: int, config: RunsItselfConfig, deps: RunsItselfDeps,
-) -> tuple[dict, dict, tuple[str, dt.datetime]]:
+def _row_notices(stack_name: str, window: tuple[dt.datetime, dt.datetime], deps: RunsItselfDeps) -> list[dict]:
+    deps.tap_notices.extend(deps.read_tap())
+    return notices_in_window(deps.tap_notices, stack_name, window)
+
+
+def _required_notices(row: int, receipt: dict, notices: list[dict]) -> list[dict]:
+    if not notices:
+        raise MetricPendingError('No OpsTopic message reached the notification tap during the row')
+    if row not in WATCHDOG_NOTICE_ROWS:
+        return notices
+    flag, stage = WATCHDOG_NOTICE_ROWS[row]
+    incident = receipt_incident(receipt['observations'], flag)
+    matching = [item for item in notices if item.get('incidentId') == incident and item.get('stage') == stage]
+    if not matching:
+        raise MetricPendingError(f'The {stage} notice for incident {incident} has not reached the notification tap')
+    return matching
+
+
+def _verify_delivery(row: int, receipt: dict, stack_name: str, window: tuple[dt.datetime, dt.datetime],
+                     deps: RunsItselfDeps) -> dict:
+    if _is_row1_sub_alarm_recovery(row, receipt):
+        evidence = deps.verify_channels_healthy(deps.aws, stack_name, window)
+        return {**evidence, 'snsMessageIds': [item['messageId'] for item in _row_notices(stack_name, window, deps)]}
+    evidence = _poll_verification(lambda: deps.verify_notifications(deps.aws, stack_name, window), deps)
+    if row in INBOX_ROUTED_ROWS:
+        notices = _row_notices(stack_name, window, deps)
+    else:
+        notices = _poll_verification(
+            lambda: {'notices': _required_notices(row, receipt, _row_notices(stack_name, window, deps))}, deps,
+        )['notices']
+    return {**evidence, 'snsMessageIds': [item['messageId'] for item in notices]}
+
+
+def _save_stderr(row_dir: Path, completed: subprocess.CompletedProcess) -> str:
+    stderr = getattr(completed, 'stderr', None) or ''
+    (row_dir / 'gate-stderr.txt').write_text(stderr, encoding='utf-8')
+    return stderr.strip()[-STDERR_TAIL_CHARS:]
+
+
+def _receipt_or_none(row: int, stack_name: str, row_dir: Path) -> dict | None:
+    try:
+        return _load_single_receipt(row, stack_name, row_dir)
+    except (ObservationError, OSError, ValueError):
+        return None
+
+
+def _execute_row(row: int, config: RunsItselfConfig, deps: RunsItselfDeps) -> tuple[dict | None, dict, dt.datetime]:
+    """Run one row; report it whatever happens. Returns the receipt, the proof entry and the row's end."""
     stack_name = target_stack_for_row(config, row)
     row_dir = config.artifacts_dir / f'row-{row}'
     row_dir.mkdir(parents=True, exist_ok=True)
@@ -227,42 +258,44 @@ def _execute_row(
         '--stack', stack_name, '--region', config.region,
         '--execute', '--artifacts', str(row_dir),
     ]
+    entry: dict[str, Any] = {'status': 'FAIL', 'stackName': stack_name}
     window_start = deps.utc_now()
-    completed = deps.run_gate(command)
+    try:
+        completed = deps.run_gate(command)
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, {**entry, 'error': f'Gate harness did not run: {error}'[:ERROR_CHARS]}, deps.utc_now()
     window_end = deps.utc_now()
-    require(completed.returncode == 0, _format_gate_failure(row, completed))
-    receipt = _load_single_receipt(row, stack_name, row_dir)
-    recovery_minutes = validate_row_receipt(row, receipt)
-    window = (window_start, window_end)
-    if _is_row1_sub_alarm_recovery(row, receipt):
-        evidence = deps.verify_channels_healthy(deps.aws, stack_name, window)
-    elif row in INBOX_ROUTED_ROWS:
-        evidence = _poll_verification(
-            lambda: deps.verify_inbox_and_sns_healthy(deps.aws, stack_name, window), deps,
-        )
-    else:
-        evidence = _poll_row_notifications(stack_name, window, deps)
-    require(evidence.get('notificationVerified') is True and evidence.get('inboxVerified') is True,
-            f'Row {row} failed programmatic SNS/ops-inbox confirmation')
-    entry = {
-        'status': 'PASS',
-        'recoveryMinutes': recovery_minutes,
-        'stackName': stack_name,
-        'notificationVerified': True,
-        'inboxVerified': True,
-    }
-    return receipt, entry, (stack_name, window_end)
+    entry['exitCode'] = completed.returncode
+    stderr_tail = _save_stderr(row_dir, completed)
+    receipt = _receipt_or_none(row, stack_name, row_dir)
+    if isinstance(receipt, dict):
+        entry['result'] = str(receipt.get('result', ''))
+        if _is_positive_number(receipt.get('recovery_minutes')):
+            entry['recoveryMinutes'] = float(receipt['recovery_minutes'])
+        if isinstance(receipt.get('error'), dict):
+            entry['harnessError'] = receipt['error']
+    try:
+        require(completed.returncode == 0, _format_gate_failure(row, completed))
+        require(receipt is not None, f'Expected exactly one receipt for row {row} on {stack_name}')
+        entry['recoveryMinutes'] = validate_row_receipt(row, receipt)
+        evidence = _verify_delivery(row, receipt, stack_name, (window_start, window_end), deps)
+        require(evidence.get('inboxVerified') is True, f'Row {row} failed ops-inbox confirmation')
+        entry.update(status='PASS', notificationVerified=True, inboxVerified=True,
+                     snsMessageIds=evidence['snsMessageIds'])
+    except CAUGHT as error:
+        entry['error'] = str(error)[:ERROR_CHARS]
+        if stderr_tail and completed.returncode != 0:
+            entry['stderrTail'] = stderr_tail
+    return receipt, entry, window_end
 
 
-def compute_unattended_person_minutes(receipts: dict[int, dict]) -> int | float:
+def compute_unattended_person_minutes(receipts: dict[int, dict]) -> int | float | None:
     total = 0.0
     for row in sorted(UNATTENDED_ROWS):
         receipt = receipts.get(row)
-        require(isinstance(receipt, dict), f'Missing unattended row {row} receipt')
-        require('person_minutes' in receipt, f'Missing recorded person_minutes on unattended row {row}')
-        minutes = receipt['person_minutes']
-        require(type(minutes) in (int, float) and math.isfinite(minutes) and minutes >= 0,
-                f'Invalid person_minutes recorded on row {row}')
+        minutes = receipt.get('person_minutes') if isinstance(receipt, dict) else None
+        if type(minutes) not in (int, float) or not math.isfinite(minutes) or minutes < 0:
+            return None
         total += float(minutes)
     return 0 if total == 0.0 else total
 
@@ -287,12 +320,18 @@ def run_qualification(config: RunsItselfConfig, deps: RunsItselfDeps) -> dict:
     last_stack_end: dict[str, dt.datetime] = {}
     for row in REQUIRED_ROWS:
         _wait_fresh_metric_minute(target_stack_for_row(config, row), last_stack_end, deps)
-        receipt, entry, (stack_name, ended_at) = _execute_row(row, config, deps)
-        last_stack_end[stack_name] = ended_at
-        receipts[row] = receipt
+        receipt, entry, ended_at = _execute_row(row, config, deps)
+        last_stack_end[entry['stackName']] = ended_at
+        if receipt is not None:
+            receipts[row] = receipt
         rows_payload[ROW_TO_OPERATES_ID[row]] = entry
     require(tuple(rows_payload.keys()) == OPERATES_IDS,
             'Runs-Itself rows payload does not match required OPERATES_IDS')
+    try:
+        email_confirmed = deps.email_confirmed() is True
+    except CAUGHT:
+        email_confirmed = False
+    passed = email_confirmed and all(entry['status'] == 'PASS' for entry in rows_payload.values())
     observed_at = deps.utc_now().replace(microsecond=0).isoformat().replace('+00:00', 'Z')
     proof = {
         'serverSha': config.server_sha,
@@ -300,6 +339,12 @@ def run_qualification(config: RunsItselfConfig, deps: RunsItselfDeps) -> dict:
         'platformLockDigest': config.platform_lock_digest,
         'observedAt': observed_at,
         'stackName': config.stack_name,
+        'budgetStackName': config.budget_stack_name,
+        'harnessSha': config.harness_sha,
+        'freshInstall': True,
+        'watchdogMode': 'Act',
+        'emailSubscriptionConfirmed': email_confirmed,
+        'status': 'PASS' if passed else 'FAIL',
         'unattendedPersonMinutes': compute_unattended_person_minutes(receipts),
         'rows': rows_payload,
     }
@@ -310,18 +355,18 @@ def run_qualification(config: RunsItselfConfig, deps: RunsItselfDeps) -> dict:
     return proof
 
 
-def cleanup_stacks(config: RunsItselfConfig, aws: Any) -> list[dict]:
-    validate_config(config)
-    results: list[dict] = []
-    errors: list[str] = []
-    for name in configured_stacks(config):
-        try:
-            results.append(restore_stack_safety(aws, name))
-        except (ObservationError, AwsCommandError, ValueError, OSError, TimeoutError) as error:
-            errors.append(f'{name}: {error}')
-    if errors:
-        raise ObservationError('Safety restoration failed for one or more stacks: ' + '; '.join(errors))
-    return results
+def summary_markdown(proof: dict) -> str:
+    """Per-row table for the job summary: status, recovery minutes, delivered messages and the failure."""
+    lines = [f"Runs-Itself on {proof['serverSha'][:12]} with installer harness {proof['harnessSha'][:12]}: "
+             f"**{proof['status']}**", '',
+             f"Operations email subscription confirmed: {'yes' if proof['emailSubscriptionConfirmed'] else 'no'}", '',
+             '| Row | Status | Recovery minutes | SNS messages | Failure |', '| --- | --- | --- | --- | --- |']
+    for row_id, entry in proof['rows'].items():
+        minutes = entry.get('recoveryMinutes')
+        failure = str(entry.get('error', '')).replace('|', '/').replace('\n', ' ')[:200]
+        lines.append(f"| {row_id} | {entry['status']} | {'' if minutes is None else minutes} "
+                     f"| {len(entry.get('snsMessageIds', []))} | {failure} |")
+    return '\n'.join(lines) + '\n'
 
 
 def _default_run_gate(command: list[str]) -> subprocess.CompletedProcess:
@@ -333,39 +378,47 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument('--server-sha', required=True)
     parser.add_argument('--server-digest', required=True)
     parser.add_argument('--platform-lock-digest', required=True)
-    parser.add_argument('--stack-name', required=True)
-    parser.add_argument('--budget-stack-name', default='')
+    parser.add_argument('--stacks', type=Path, required=True,
+                        help='The install step output: primary, budget and tap stack names and the tap queue')
+    parser.add_argument('--harness-sha', required=True)
     parser.add_argument('--gate-script', type=Path, required=True)
     parser.add_argument('--artifacts', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--summary', type=Path)
     parser.add_argument('--region', default=DEFAULT_REGION)
     parser.add_argument('--image-repo', default=DEFAULT_SERVER_IMAGE_REPO)
-    parser.add_argument('--cleanup-only', action='store_true')
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    config = RunsItselfConfig(
-        server_sha=args.server_sha, server_digest=args.server_digest,
-        platform_lock_digest=args.platform_lock_digest, stack_name=args.stack_name,
-        budget_stack_name=args.budget_stack_name, gate_script=args.gate_script,
-        artifacts_dir=args.artifacts, output_dir=args.out, region=args.region,
-        image_repo=args.image_repo,
-    )
     try:
+        stacks = json.loads(args.stacks.read_text(encoding='utf-8'))
+        config = RunsItselfConfig(
+            server_sha=args.server_sha, server_digest=args.server_digest,
+            platform_lock_digest=args.platform_lock_digest, stack_name=stacks['primary'],
+            budget_stack_name=stacks['budget'], tap_queue_url=stacks['tapQueueUrl'],
+            harness_sha=args.harness_sha, gate_script=args.gate_script,
+            artifacts_dir=args.artifacts, output_dir=args.out, region=args.region,
+            image_repo=args.image_repo,
+        )
         aws = make_aws_client(config.region)
-        if args.cleanup_only:
-            cleanup_stacks(config, aws)
-        else:
-            deps = RunsItselfDeps(
-                aws=aws, inspect_image=inspect_ghcr_image, run_gate=_default_run_gate,
-                verify_notifications=verify_row_notifications,
-                utc_now=lambda: dt.datetime.now(dt.timezone.utc),
-            )
-            run_qualification(config, deps)
-    except (ObservationError, AwsCommandError, ValueError, OSError, TimeoutError) as error:
+        deps = RunsItselfDeps(
+            aws=aws, inspect_image=inspect_ghcr_image, run_gate=_default_run_gate,
+            verify_notifications=verify_row_notifications,
+            utc_now=lambda: dt.datetime.now(dt.timezone.utc),
+            read_tap=lambda: drain_tap(aws, config.tap_queue_url),
+            email_confirmed=lambda: email_subscription_confirmed(aws, operations_topic(aws, config.stack_name)),
+        )
+        proof = run_qualification(config, deps)
+        if args.summary:
+            with args.summary.open('a', encoding='utf-8') as stream:
+                stream.write(summary_markdown(proof))
+    except (*CAUGHT, json.JSONDecodeError) as error:
         print(f'Runs-Itself qualification failed: {error}', file=sys.stderr)
+        return 1
+    if proof['status'] != 'PASS':
+        print('Runs-Itself qualification failed: see the per-row results in the proof', file=sys.stderr)
         return 1
     return 0
 

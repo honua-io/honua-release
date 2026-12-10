@@ -140,6 +140,12 @@ def emit_runs_itself(context: EmitContext, out: Path) -> list[dict]:
     stack = str(proof.get('stackName', ''))
     if not STACK_RE.fullmatch(stack):
         raise ValueError('Runs-Itself proof requires a honua-gate-* stackName')
+    if not SHA_RE.fullmatch(str(proof.get('harnessSha', ''))):
+        raise ValueError('Runs-Itself proof requires the pinned installer harness commit')
+    if proof.get('freshInstall') is not True or proof.get('watchdogMode') != 'Act':
+        raise ValueError('Runs-Itself proof requires a fresh default install with the watchdog in Act')
+    if proof.get('emailSubscriptionConfirmed') is not True:
+        raise ValueError('Runs-Itself proof requires a confirmed operations email subscription')
     rows_data = proof.get('rows')
     if not isinstance(rows_data, dict):
         raise ValueError('Runs-Itself proof requires a rows mapping')
