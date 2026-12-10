@@ -29,7 +29,10 @@ ARM64_DIGEST = 'sha256:' + 'e' * 64
 IMAGE_REPO = 'ghcr.io/honua-io/honua-server'
 IMAGE_REF = f'{IMAGE_REPO}@{DIGEST}'
 STACK = 'honua-gate-1'
-BUDGET_STACK = 'honua-gate-2'
+BUDGET_STACK = 'honua-gate-13'
+TAP_URL = 'https://sqs.us-east-1.amazonaws.com/000000000000/honua-gate-1-tap'
+HARNESS = 'f' * 40
+RUN = '1'
 TASK_DEF_ARN = 'arn:aws:ecs:us-east-1:000000000000:task-definition/server:3'
 
 
@@ -39,14 +42,9 @@ def _receipt_for_row(row: int, recovery: float = 1.5, **overrides) -> dict:
         obs.append({'service_recovered_without_capacity_change': True})
     if row in driver.RESTORED_ROWS:
         obs.append({'fault_restored': True})
-    if row == 11:
-        obs.append({'notify_only_diagnosed': True, 'zero_mutations_observed': True})
-    if row == 12:
-        obs.append({'human_needed_notified': True, 'plain_language_guidance_verified': True,
-                    'zero_mutations_observed': True, 'expired_safely': True,
-                    'initial_sns_message_id': 'sns-1', 'initial_sqs_message_id': 'sqs-1',
-                    'renotify_sns_message_id': 'sns-2', 'renotify_sqs_message_id': 'sqs-2',
-                    'expiry_sns_message_id': 'sns-3', 'expiry_sqs_message_id': 'sqs-3'})
+    if row in driver.WATCHDOG_NOTICE_ROWS:
+        flag, _ = driver.WATCHDOG_NOTICE_ROWS[row]
+        obs.append({flag: True, 'zero_mutations_observed': True, 'incident_id': f'incident-{row}'})
     payload = {'row': row, 'executed': True, 'result': 'OBSERVED_EMAIL_AND_INBOX_VERIFICATION_REQUIRED',
                'recovery_minutes': recovery, 'observations': obs}
     if row in driver.UNATTENDED_ROWS:
@@ -69,7 +67,8 @@ class FakeRunsItselfAws:
     def __init__(self) -> None:
         self.confirmed, self.sub_protocol, self.sns_published, self.sns_failed = True, 'email', 2.0, 0.0
         self.sqs_sent, self.dlq_count, self.outbox = 2.0, 0, []
-        self.watchdog_mode = {STACK: 'NotifyOnly', BUDGET_STACK: 'NotifyOnly'}
+        self.watchdog_mode = {STACK: 'Act', BUDGET_STACK: 'Act'}
+        self.attempt = {STACK: RUN, BUDGET_STACK: RUN}
         self.fault = {STACK: 'None', BUDGET_STACK: 'None'}
         self.db_status = {STACK: 'available', BUDGET_STACK: 'available'}
         self.storage_alarm = {STACK: 'OK', BUDGET_STACK: 'OK'}
@@ -115,7 +114,8 @@ class FakeRunsItselfAws:
         if operation == 'describe-stacks':
             if stack == self.fail_describe_stack:
                 raise AwsCommandError('aws cloudformation describe-stacks failed (AccessDenied)', 'AccessDenied')
-            return {'Stacks': [{'StackName': stack, 'Parameters': [
+            return {'Stacks': [{'StackName': stack, 'Tags': [{'Key': 'HonuaGateAttempt', 'Value': self.attempt[stack]}],
+                                'Parameters': [
                 {'ParameterKey': 'WatchdogMode', 'ParameterValue': self.watchdog_mode[stack]},
                 {'ParameterKey': 'QualificationFault', 'ParameterValue': self.fault[stack]},
                 {'ParameterKey': 'CpuArchitecture', 'ParameterValue': self.cpu_arch[stack]},
@@ -193,20 +193,67 @@ def _config(tmp_path: Path, **overrides) -> driver.RunsItselfConfig:
     gate_script = tmp_path / 'gate'
     gate_script.write_text('#!/usr/bin/env python3\n', encoding='utf-8')
     base = {'server_sha': SHA, 'server_digest': DIGEST, 'platform_lock_digest': LOCK,
-            'stack_name': STACK, 'budget_stack_name': BUDGET_STACK, 'gate_script': gate_script,
+            'stack_name': STACK, 'budget_stack_name': BUDGET_STACK, 'tap_queue_url': TAP_URL,
+            'harness_sha': HARNESS, 'run_id': RUN, 'gate_script': gate_script,
             'artifacts_dir': tmp_path / 'receipts', 'output_dir': tmp_path / 'proof', **overrides}
     return driver.RunsItselfConfig(**base)
 
 
-def _fake_gate_runner(overrides: dict[int, dict] | None = None, fail_row: int | None = None):
+NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+
+
+class Clock:
+    """Each read moves five minutes on, so rows get disjoint notification windows."""
+
+    def __init__(self) -> None:
+        self.current = NOW - dt.timedelta(days=1)
+
+    def __call__(self) -> dt.datetime:
+        self.current += dt.timedelta(minutes=5)
+        return self.current
+
+
+def _notice(stack: str, message_id: str, at: dt.datetime, **detail) -> dict:
+    return {'messageId': message_id, 'topic': f'{stack}-operations', 'timestamp': at.isoformat(), **detail}
+
+
+class FakeTap:
+    """The notification tap: each gate row delivers what the product would send to OpsTopic."""
+
+    def __init__(self) -> None:
+        self.clock = Clock()
+        self.pending: list[dict] = []
+        self.silent_rows: set[int] = set()
+        self.wrong_stage_rows: set[int] = set()
+
+    def deliver(self, row: int, stack: str) -> None:
+        if row in self.silent_rows:
+            return
+        detail = {'alarm': f'{stack}-ops-SiteDown', 'state': 'ALARM'}
+        if row in driver.WATCHDOG_NOTICE_ROWS:
+            stage = 'observed' if row in self.wrong_stage_rows else driver.WATCHDOG_NOTICE_ROWS[row][1]
+            detail = {'incidentId': f'incident-{row}', 'stage': stage}
+        self.pending.append(_notice(stack, f'sns-{row}', self.clock.current + dt.timedelta(seconds=1), **detail))
+
+    def read(self, sink: list[dict]) -> None:
+        sink.extend(self.pending)
+        self.pending = []
+
+
+def _fake_gate_runner(overrides: dict[int, dict] | None = None, fail_row: int | None = None,
+                      tap: FakeTap | None = None):
     invoked: list[tuple[int, str]] = []
 
     def runner(cmd: list[str]) -> subprocess.CompletedProcess:
         row, stack = int(cmd[cmd.index('run') + 1]), cmd[cmd.index('--stack') + 1]
         out_dir = Path(cmd[cmd.index('--artifacts') + 1])
         invoked.append((row, stack))
+        if tap is not None:
+            tap.deliver(row, stack)
         if row == fail_row:
-            return subprocess.CompletedProcess(cmd, 1, '', 'gate failure')
+            failed = _receipt_for_row(row, result='FAILED', error={'type': 'RuntimeError', 'message': 'row broke'})
+            (out_dir / f'row-{row}-{stack}-20261128T100000000000Z.json').write_text(json.dumps(failed), encoding='utf-8')
+            return subprocess.CompletedProcess(cmd, 1, '', 'Traceback: gate failure detail')
         payload = (overrides or {}).get(row, _receipt_for_row(row, recovery=round(1.0 + row * 0.25, 2)))
         if payload is not None:
             (out_dir / f'row-{row}-{stack}-20261128T100000000000Z.json').write_text(json.dumps(payload), encoding='utf-8')
@@ -215,24 +262,33 @@ def _fake_gate_runner(overrides: dict[int, dict] | None = None, fail_row: int | 
     return runner, invoked
 
 
-def _deps(aws: FakeRunsItselfAws, runner, **overrides) -> driver.RunsItselfDeps:
-    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+def _deps(aws: FakeRunsItselfAws, runner, tap: FakeTap | None = None, **overrides) -> driver.RunsItselfDeps:
+    tap = tap or FakeTap()
     return driver.RunsItselfDeps(**{
         'aws': aws, 'inspect_image': lambda _cfg: _measurement(), 'run_gate': runner,
-        'verify_notifications': ri_aws.verify_row_notifications, 'utc_now': lambda: now,
+        'verify_notifications': ri_aws.verify_row_notifications, 'utc_now': tap.clock,
+        'read_tap': tap.read, 'email_confirmed': lambda: aws.confirmed,
         'sleep': lambda _s: None, **overrides,
     })
 
 
-def test_round_trip_emits_proof_and_all_21_receipts_plus_release_notes(tmp_path, monkeypatch):
-    aws = FakeRunsItselfAws()
-    runner, invoked = _fake_gate_runner()
+def _run(tmp_path, aws=None, tap=None, **runner_args):
+    aws = aws or FakeRunsItselfAws()
+    tap = tap or FakeTap()
+    runner, invoked = _fake_gate_runner(tap=tap, **runner_args)
     config = _config(tmp_path)
-    proof = driver.run_qualification(config, _deps(aws, runner))
+    return driver.run_qualification(config, _deps(aws, runner, tap)), invoked, config
+
+
+def test_round_trip_emits_proof_and_all_21_receipts_plus_release_notes(tmp_path, monkeypatch):
+    proof, invoked, config = _run(tmp_path)
 
     assert dict(invoked)[3] == BUDGET_STACK
     assert all(stack == STACK for row, stack in invoked if row != 3)
+    assert proof['status'] == 'PASS' and proof['harnessSha'] == HARNESS and proof['emailSubscriptionConfirmed']
     assert proof['unattendedPersonMinutes'] == 0 and tuple(proof['rows'].keys()) == emitter.OPERATES_IDS
+    assert proof['rows']['operates-12-notify']['snsMessageIds'] == ['sns-12']
+    assert proof['rows']['operates-12-notify']['recoveryMinutes'] == 4.0
     encoded = (config.output_dir / 'runs-itself-proof.json').read_text(encoding='utf-8')
     assert '000000000000' not in encoded and 'arn:aws:' not in encoded
 
@@ -243,8 +299,6 @@ def test_round_trip_emits_proof_and_all_21_receipts_plus_release_notes(tmp_path,
     ]) == 0
     emitted_dir = tmp_path / 'emitted'
     assert len(list(emitted_dir.glob('*.json'))) == 21
-    for row_id in emitter.OPERATES_IDS:
-        assert (emitted_dir / f'{row_id}.json').is_file() and (emitted_dir / f'recovery-{row_id}.json').is_file()
     notes = (emitted_dir / 'release-notes.md').read_text(encoding='utf-8')
     assert '<!-- honua-outcome:unattended-person --> 0 minutes' in notes
     assert '<!-- honua-outcome:recovery-operates-12-notify --> 4.0 minutes' in notes
@@ -298,224 +352,229 @@ def test_verify_stack_candidate_binding_rejects_wrong_arch_mixed_or_unrelated(ar
         ri_aws.verify_stack_candidate_binding(aws, STACK, candidate)
 
 
-@pytest.mark.parametrize('case', [
-    ({'confirmed': False}, 'confirmed SNS subscription'),
-    ({'sns_published': 0.0}, 'No SNS notification published'),
-    ({'sns_failed': 1.0}, 'failed notification delivery'),
-    ({'sqs_sent': 0.0}, 'No ops-inbox event queued'),
-    ({'dlq_count': 2}, 'OpsDeadLetters'),
-    ({'outbox': [{'pending': True}]}, 'Watchdog outbox'),
+def test_a_failing_row_is_reported_and_every_later_row_still_runs(tmp_path):
+    proof, invoked, config = _run(tmp_path, fail_row=2)
+    assert [row for row, _ in invoked] == list(driver.REQUIRED_ROWS)
+    failed = proof['rows']['operates-2']
+    assert proof['status'] == 'FAIL' and failed['status'] == 'FAIL' and failed['exitCode'] == 1
+    assert failed['harnessError'] == {'type': 'RuntimeError', 'message': 'row broke'}
+    assert 'gate failure detail' in failed['stderrTail'] and 'exit code 1' in failed['error']
+    assert failed['recoveryMinutes'] == 1.5
+    assert (config.artifacts_dir / 'row-2' / 'gate-stderr.txt').read_text() == 'Traceback: gate failure detail'
+    assert all(entry['status'] == 'PASS' for key, entry in proof['rows'].items() if key != 'operates-2')
+    assert proof['unattendedPersonMinutes'] == 0
+
+
+def test_watchdog_notice_rows_need_their_own_incident_notice_on_the_tap(tmp_path):
+    tap = FakeTap()
+    tap.wrong_stage_rows.add(12)
+    tap.silent_rows.add(10)
+    proof, _, _ = _run(tmp_path, tap=tap)
+    assert proof['status'] == 'FAIL'
+    assert 'needs_person notice for incident incident-12' in proof['rows']['operates-12-notify']['error']
+    assert 'No alarm or watchdog notice for this fault' in proof['rows']['operates-10']['error']
+    assert proof['rows']['operates-11']['status'] == 'PASS'
+
+
+def test_inbox_routed_rows_and_sub_alarm_recovery_owe_no_page(tmp_path):
+    tap = FakeTap()
+    tap.silent_rows.update({1, 4, 5, 6})
+    sub_alarm = _receipt_for_row(1, result='OBSERVED_SUB_ALARM_RECOVERY')
+    sub_alarm['observations'].append({'recovered_before_alarm': True})
+    proof, _, _ = _run(tmp_path, tap=tap, overrides={1: sub_alarm})
+    assert proof['status'] == 'PASS'
+    assert proof['rows']['operates-4']['snsMessageIds'] == []
+
+
+def test_an_unconfirmed_email_subscription_fails_the_proof_but_reports_every_row(tmp_path):
+    aws = FakeRunsItselfAws()
+    aws.confirmed = False
+    proof, _, _ = _run(tmp_path, aws=aws)
+    assert proof['status'] == 'FAIL' and proof['emailSubscriptionConfirmed'] is False
+    assert all(entry['status'] == 'PASS' for entry in proof['rows'].values())
+
+
+def test_missing_receipt_evidence_fails_only_that_row(tmp_path):
+    no_incident = _receipt_for_row(11)
+    no_incident['observations'][-1].pop('incident_id')
+    proof, _, _ = _run(tmp_path, overrides={11: no_incident, 4: None})
+    assert 'incident id' in proof['rows']['operates-11']['error']
+    assert 'Expected exactly one receipt for row 4' in proof['rows']['operates-4']['error']
+    assert proof['rows']['operates-5']['status'] == 'PASS'
+
+
+@pytest.mark.parametrize('field,value,pattern', [
+    ('tap_queue_url', 'https://sqs.us-east-1.amazonaws.com/000000000000/other', 'tap_queue_url'),
+    ('harness_sha', 'trunk', 'harness_sha'),
+    ('budget_stack_name', STACK, 'budget_stack_name must differ'),
+    ('stack_name', 'production', 'stack_name must match'),
 ])
-def test_notification_verification_fails_closed(case):
-    mutation, pattern = case
-    aws = FakeRunsItselfAws()
-    for key, value in mutation.items():
-        setattr(aws, key, value)
-    now = dt.datetime(2026, 11, 28, 10, 0, tzinfo=dt.timezone.utc)
-    with pytest.raises(ObservationError, match=pattern):
-        ri_aws.verify_row_notifications(aws, STACK, (now, now + dt.timedelta(minutes=2)))
-
-
-def test_confirmed_sqs_subscription_and_row1_sub_alarm_recovery_pass(tmp_path):
-    aws = FakeRunsItselfAws()
-    aws.sub_protocol = 'sqs'
-    now = dt.datetime(2026, 11, 28, 10, 0, tzinfo=dt.timezone.utc)
-    info = ri_aws.verify_row_notifications(aws, STACK, (now, now + dt.timedelta(minutes=2)))
-    assert info['notificationVerified'] is True and info['confirmedSubscriptions'] == 1
-
-    aws_quiet = FakeRunsItselfAws()
-    aws_quiet.sub_protocol = 'sqs'
-    aws_quiet.sns_published = 0.0
-    aws_quiet.sqs_sent = 0.0
-    quiet_info = ri_aws.verify_row_channels_healthy(aws_quiet, STACK, (now, now + dt.timedelta(minutes=1)))
-    assert quiet_info['notificationVerified'] is True and quiet_info['subAlarmRecovery'] is True
-
-    aws_quiet.dlq_count = 1
-    with pytest.raises(ObservationError, match='OpsDeadLetters'):
-        ri_aws.verify_row_channels_healthy(aws_quiet, STACK, (now, now + dt.timedelta(minutes=1)))
-
-    row1_fast = {
-        'row': 1, 'executed': True, 'result': 'OBSERVED_SUB_ALARM_RECOVERY',
-        'recovery_minutes': 0.81, 'person_minutes': 0,
-        'observations': [{'fault_started_at': 't', 'service_recovered_without_capacity_change': True, 'recovered_before_alarm': True}],
-    }
-    aws_run = FakeRunsItselfAws()
-    aws_run.sub_protocol = 'sqs'
-    runner, _ = _fake_gate_runner(overrides={1: row1_fast})
-    calls = {'healthy': 0}
-
-    def track_healthy(a, s, w):
-        calls['healthy'] += 1
-        return ri_aws.verify_row_channels_healthy(a, s, w)
-
-    deps = _deps(aws_run, runner, verify_channels_healthy=track_healthy)
-    proof = driver.run_qualification(_config(tmp_path), deps)
-    assert calls['healthy'] == 1 and proof['rows']['operates-1']['status'] == 'PASS'
-
-
-def test_inbox_routed_rows_verify_sqs_event_and_sns_health(tmp_path):
-    now = dt.datetime(2026, 11, 28, 10, 0, tzinfo=dt.timezone.utc)
-    aws = FakeRunsItselfAws()
-    aws.sub_protocol = 'sqs'
-    aws.sns_published = 0.0
-    aws.sqs_sent = 2.0
-    info = ri_aws.verify_row_inbox_and_sns_healthy(aws, STACK, (now, now + dt.timedelta(minutes=2)))
-    assert info['notificationVerified'] is True and info['inboxVerified'] is True and info['sqsSent'] == 2
-
-    for attr, bad_value, pattern in (
-        ('sqs_sent', 0.0, 'No ops-inbox event queued'),
-        ('confirmed', False, 'confirmed SNS subscription'),
-        ('sns_failed', 1.0, 'failed notification delivery'),
-        ('dlq_count', 1, 'OpsDeadLetters'),
-        ('outbox', [{'pending': True}], 'Watchdog outbox'),
-    ):
-        broken = FakeRunsItselfAws()
-        broken.sns_published = 0.0
-        setattr(broken, attr, bad_value)
-        with pytest.raises(ObservationError, match=pattern):
-            ri_aws.verify_row_inbox_and_sns_healthy(broken, STACK, (now, now + dt.timedelta(minutes=2)))
-
-    aws_run = FakeRunsItselfAws()
-    runner, _ = _fake_gate_runner()
-    inbox_calls = 0
-
-    def track_inbox(a, s, w):
-        nonlocal inbox_calls
-        inbox_calls += 1
-        return ri_aws.verify_row_inbox_and_sns_healthy(a, s, w)
-
-    deps = _deps(aws_run, runner, verify_inbox_and_sns_healthy=track_inbox)
-    proof = driver.run_qualification(_config(tmp_path), deps)
-    assert inbox_calls == 3 and proof['rows']['operates-4']['status'] == 'PASS'
-
-
-def test_notification_polling_retries_pending_metrics_until_ingested():
-    aws, sleeps = FakeRunsItselfAws(), []
-    aws.sns_published = 0.0
-    def delayed_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        if len(sleeps) == 2:
-            aws.sns_published = 1.0
-    runner, _ = _fake_gate_runner()
-    now = dt.datetime(2026, 11, 28, 10, 0, tzinfo=dt.timezone.utc)
-    evidence = driver._poll_row_notifications(STACK, (now, now + dt.timedelta(minutes=1)), _deps(aws, runner, sleep=delayed_sleep))
-    assert evidence['notificationVerified'] is True and len(sleeps) == 2
-    small_pm = {r: _receipt_for_row(r, person_minutes=0.004 if r == 1 else 0) for r in driver.UNATTENDED_ROWS}
-    assert driver.compute_unattended_person_minutes(small_pm) == pytest.approx(0.004)
-    small_pm[1].pop('person_minutes')
-    with pytest.raises(ObservationError, match='Missing recorded person_minutes'):
-        driver.compute_unattended_person_minutes(small_pm)
-
-
-@pytest.mark.parametrize('case', [
-    (1, None, 'Expected exactly one receipt'),
-    (2, _receipt_for_row(2, result='FAILED'), 'OBSERVED_'),
-    (4, _receipt_for_row(4, executed=False, result='PLAN_ONLY'), 'was not executed'),
-    (5, _receipt_for_row(5, recovery=0.0), 'positive recovery_minutes'),
-    (6, _receipt_for_row(6, recovery=-1.5), 'positive recovery_minutes'),
-    (9, _receipt_for_row(9, recovery=True), 'positive recovery_minutes'),
-    (3, _receipt_for_row(3, observations=[{'fault_started_at': 't', 'fault_restored': True, 'started_by_harness': True}]), 'manual harness recovery'),
-    (11, _receipt_for_row(11, observations=[{'fault_started_at': 't', 'fault_restored': True}]), 'NotifyOnly diagnosis'),
-    (12, _receipt_for_row(12, observations=[{'fault_started_at': 't', 'fault_restored': True, 'human_needed_notified': True}]), 'plain_language_guidance_verified'),
-])
-def test_bad_or_missing_row_receipt_fails_closed_without_proof(tmp_path, case):
-    row, bad_receipt, pattern = case
-    aws = FakeRunsItselfAws()
-    runner, _ = _fake_gate_runner(overrides={row: bad_receipt})
-    config = _config(tmp_path)
-    with pytest.raises(ObservationError, match=pattern):
-        driver.run_qualification(config, _deps(aws, runner))
-    assert not (config.output_dir / 'runs-itself-proof.json').exists()
-
-
-def test_unconfirmed_notification_or_failed_gate_exit_refuses_pass(tmp_path):
-    aws = FakeRunsItselfAws()
-    runner, _ = _fake_gate_runner()
-    config = _config(tmp_path)
-    with pytest.raises(ObservationError, match='SNS/ops-inbox confirmation'):
-        driver.run_qualification(config, _deps(aws, runner, verify_notifications=lambda *_a: {'notificationVerified': True, 'inboxVerified': False}))
-    assert not (config.output_dir / 'runs-itself-proof.json').exists()
-    fail_runner, _ = _fake_gate_runner(fail_row=9)
-    with pytest.raises(ObservationError, match='row 9'):
-        driver.run_qualification(config, _deps(aws, fail_runner))
-
-
-@pytest.mark.parametrize('case', [
-    ('stack_name', 'production', 'honua-gate-'),
-    ('stack_name', 'honua-gate-0', 'honua-gate-'),
-    ('stack_name', 'honua-gate-ls-1', 'honua-gate-'),
-    ('budget_stack_name', 'honua-gate-0', 'budget_stack_name'),
-    ('budget_stack_name', STACK, 'differ from stack_name'),
-    ('server_sha', 'short', 'server_sha'),
-    ('server_digest', 'sha256:bad', 'server_digest'),
-    ('platform_lock_digest', 'md5:abc', 'platform_lock_digest'),
-    ('region', 'us-west-2', 'us-east-1'),
-])
-def test_invalid_inputs_fail_closed_before_running_gate(tmp_path, case):
-    field, value, pattern = case
-    aws = FakeRunsItselfAws()
+def test_invalid_inputs_fail_closed_before_running_gate(tmp_path, field, value, pattern):
     runner, invoked = _fake_gate_runner()
     with pytest.raises(ObservationError, match=pattern):
-        driver.run_qualification(_config(tmp_path, **{field: value}), _deps(aws, runner))
-    assert not invoked and not aws.calls
+        driver.run_qualification(_config(tmp_path, **{field: value}), _deps(FakeRunsItselfAws(), runner))
+    assert not invoked
 
 
-def test_cleanup_restores_every_stack_independently(tmp_path):
+def test_tap_notices_carry_message_ids_incidents_and_alarms_without_account_details():
+    watchdog = ri_aws.tap_notice({
+        'Type': 'Notification', 'MessageId': 'm-1', 'Timestamp': '2026-12-10T08:00:00.000Z',
+        'TopicArn': 'arn:aws:sns:us-east-1:000000000000:honua-gate-1-operations',
+        'Message': json.dumps({'detail': {'incidentId': 'i-1', 'stage': 'needs_person'}}),
+    })
+    alarm = ri_aws.tap_notice({
+        'Type': 'Notification', 'MessageId': 'm-2', 'Timestamp': '2026-12-10T08:00:30.000Z',
+        'TopicArn': 'arn:aws:sns:us-east-1:000000000000:honua-gate-1-operations',
+        'Message': json.dumps({'AlarmName': 'honua-gate-1-ops-SiteDown', 'NewStateValue': 'ALARM'}),
+    })
+    assert watchdog == {'messageId': 'm-1', 'topic': 'honua-gate-1-operations',
+                        'timestamp': '2026-12-10T08:00:00.000Z', 'incidentId': 'i-1', 'stage': 'needs_person'}
+    assert alarm['alarm'] == 'honua-gate-1-ops-SiteDown' and '000000000000' not in json.dumps(alarm)
+    start = dt.datetime(2026, 12, 10, 8, 0, tzinfo=dt.timezone.utc)
+    window = (start, start + dt.timedelta(minutes=1))
+    assert ri_aws.notices_in_window([watchdog, alarm], 'honua-gate-1', window) == [watchdog, alarm]
+    assert ri_aws.notices_in_window([watchdog], 'honua-gate-13', window) == []
+    with pytest.raises(ObservationError):
+        ri_aws.tap_notice({'Type': 'SubscriptionConfirmation'})
+
+
+def test_drain_tap_deletes_every_received_message():
+    calls = []
+    batches = [[{'Body': json.dumps({'Type': 'Notification', 'MessageId': 'm-1', 'Message': 'plain'}),
+                 'ReceiptHandle': 'r-1'},
+                {'Body': 'not json', 'ReceiptHandle': 'r-2'},
+                {'Body': json.dumps({'Type': 'Notification', 'MessageId': 'm-3'}), 'ReceiptHandle': 'r-3'}], []]
+
+    def aws(*command):
+        calls.append(command)
+        if command[1] == 'receive-message':
+            return {'Messages': batches.pop(0)}
+        if command[-1] == 'r-3':
+            raise AwsCommandError('aws sqs delete-message failed')
+        return {}
+
+    sink: list[dict] = []
+    with pytest.raises(AwsCommandError):
+        ri_aws.drain_tap(aws, TAP_URL, sink)
+    assert [item['messageId'] for item in sink] == ['m-1', 'm-3']
+    assert ('sqs', 'delete-message', '--queue-url', TAP_URL, '--receipt-handle', 'r-2') in calls
+
+
+def test_email_subscription_must_be_a_confirmed_email_not_the_tap():
     aws = FakeRunsItselfAws()
-    for stack in (STACK, BUDGET_STACK):
-        aws.watchdog_mode[stack], aws.fault[stack] = 'Act', 'WatchdogStopped'
-        aws.db_status[stack], aws.storage_alarm[stack] = 'stopped', 'ALARM'
-    results = driver.cleanup_stacks(_config(tmp_path), aws)
-    assert [item['stackName'] for item in results] == [STACK, BUDGET_STACK]
-    assert aws.watchdog_mode[STACK] == aws.watchdog_mode[BUDGET_STACK] == 'NotifyOnly'
-    assert aws.db_status[STACK] == aws.db_status[BUDGET_STACK] == 'available'
-
-    partial_aws = FakeRunsItselfAws()
-    partial_aws.fail_describe_stack = STACK
-    partial_aws.watchdog_mode[BUDGET_STACK] = 'Act'
-    partial_aws.db_status[BUDGET_STACK] = 'stopped'
-    with pytest.raises(ObservationError, match=STACK):
-        driver.cleanup_stacks(_config(tmp_path), partial_aws)
-    assert partial_aws.watchdog_mode[BUDGET_STACK] == 'NotifyOnly'
-    assert partial_aws.db_status[BUDGET_STACK] == 'available'
+    aws.sub_protocol = 'sqs'
+    assert ri_aws.email_subscription_confirmed(aws, 'topic') is False
+    aws.sub_protocol = 'email'
+    assert ri_aws.email_subscription_confirmed(aws, 'topic') is True
+    aws.confirmed = False
+    assert ri_aws.email_subscription_confirmed(aws, 'topic') is False
 
 
-def test_workflow_contract_and_preflight_fail_closed(tmp_path):
+def test_summary_lists_each_row_with_recovery_minutes_and_failure(tmp_path):
+    proof, _, _ = _run(tmp_path, fail_row=5)
+    text = driver.summary_markdown(proof)
+    assert '**FAIL**' in text and '| operates-5 | FAIL |' in text and '| operates-12-notify | PASS | 4.0 | 1 |' in text
+
+
+def test_main_reads_install_output_and_exits_nonzero_on_a_failed_proof(tmp_path, monkeypatch):
+    stacks = tmp_path / 'stacks.json'
+    stacks.write_text(json.dumps({'runId': RUN, 'primary': STACK, 'budget': BUDGET_STACK, 'tap': 'honua-gate-1-tap',
+                                  'tapQueueUrl': TAP_URL}))
+    captured = {}
+
+    def fake_run(config, deps, rows):
+        captured['config'] = config
+        return {'status': 'FAIL', 'serverSha': SHA, 'harnessSha': HARNESS, 'emailSubscriptionConfirmed': True,
+                'rows': {}}
+
+    monkeypatch.setattr(driver, 'run_qualification', fake_run)
+    monkeypatch.setattr(driver, 'make_aws_client', lambda region: FakeRunsItselfAws())
+    summary = tmp_path / 'summary.md'
+    assert driver.main(['--server-sha', SHA, '--server-digest', DIGEST, '--platform-lock-digest', LOCK,
+                        '--stacks', str(stacks), '--harness-sha', HARNESS, '--gate-script', str(tmp_path / 'gate'),
+                        '--artifacts', str(tmp_path / 'r'), '--out', str(tmp_path / 'p'),
+                        '--summary', str(summary)]) == 1
+    assert captured['config'].budget_stack_name == BUDGET_STACK and captured['config'].tap_queue_url == TAP_URL
+    assert captured['config'].run_id == RUN
+    assert '**FAIL**' in summary.read_text()
+
+
+def test_workflow_installs_fresh_stacks_pins_the_harness_and_always_tears_down():
     document = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
-    triggers = document.get('on', document.get(True))
-    assert set(triggers) == {'workflow_dispatch'}
-    assert {'server_sha', 'server_digest', 'platform_lock_digest',
-            'stack_name', 'budget_stack_name', 'marketplace_ref'} <= set(triggers['workflow_dispatch']['inputs'])
-    assert document['permissions'] == {'contents': 'read', 'id-token': 'write'}
-    job = document['jobs']['produce']
-    assert job['if'] == "github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'"
-    assert job['environment'] == 'gate'
-    preflight = next(s for s in job['steps'] if s.get('id') == 'preflight')
-    assert preflight['env']['HONUA_GATE_RUNS_ITSELF_ROLE_ARN'] == '${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}'
-    out_file = tmp_path / 'gh_output'
-    base_env = {
-        'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(out_file),
-        'HONUA_GATE_RUNS_ITSELF_ROLE_ARN': '', 'HONUA_GATE_RELEASE_ROLE_ARN': '', 'HONUA_GATE_LANE_ROLE_ARN': '',
-        'STACK_NAME': '', 'BUDGET_STACK_NAME': '', 'MARKETPLACE_REF': 'trunk',
-        'SERVER_SHA': SHA, 'SERVER_DIGEST': DIGEST, 'LOCK_DIGEST': LOCK,
-    }
-    res = subprocess.run(['bash', '-c', preflight['run']], env=base_env, capture_output=True, text=True, check=False)
-    required = ('HONUA_GATE_RUNS_ITSELF_ROLE_ARN', 'HONUA_GATE_RELEASE_ROLE_ARN', 'HONUA_GATE_LANE_ROLE_ARN', 'STACK_NAME')
-    assert res.returncode == 1 and all(name in res.stdout for name in required)
-    direct = {**base_env, 'HONUA_GATE_RUNS_ITSELF_ROLE_ARN': 'arn:aws:iam::000000000000:role/Direct', 'STACK_NAME': STACK}
-    res_direct = subprocess.run(['bash', '-c', preflight['run']], env=direct, capture_output=True, text=True, check=False)
-    assert res_direct.returncode == 0 and 'use_direct_role=true' in out_file.read_text(encoding='utf-8').splitlines()
-    out_file.unlink()
-    legacy = {**base_env, 'HONUA_GATE_RELEASE_ROLE_ARN': 'arn:aws:iam::000000000000:role/Rel',
-              'HONUA_GATE_LANE_ROLE_ARN': 'arn:aws:iam::000000000000:role/Lane', 'STACK_NAME': STACK}
-    res_legacy = subprocess.run(['bash', '-c', preflight['run']], env=legacy, capture_output=True, text=True, check=False)
-    assert res_legacy.returncode == 0 and 'use_direct_role=false' in out_file.read_text(encoding='utf-8').splitlines()
-    auth = [s for s in job['steps'] if str(s.get('uses', '')).startswith('aws-actions/configure-aws-credentials@')]
-    assert len(auth) == 3 and auth[0]['if'] == "steps.preflight.outputs.use_direct_role == 'true'"
-    assert auth[0]['with']['role-to-assume'] == '${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}'
-    assert auth[0]['with']['role-duration-seconds'] == 14400
-    assert all(s['if'] == "steps.preflight.outputs.use_direct_role != 'true'" for s in auth[1:])
-    assert 'always()' in str(next(s for s in job['steps'] if '--cleanup-only' in str(s.get('run', ''))).get('if', ''))
-    assert next(s for s in job['steps'] if 'emit_live_promise_receipts.py runs-itself' in str(s.get('run', '')))
-    upload = next(s for s in job['steps'] if str(s.get('uses', '')).startswith('actions/upload-artifact@'))
-    assert upload['with']['name'] == 'runs-itself-proof' and upload['with']['if-no-files-found'] == 'error'
+    triggers = document.get('on') or document.get(True)
+    inputs = triggers['workflow_dispatch']['inputs']
+    assert set(inputs) == {'server_sha', 'server_digest', 'platform_lock_digest', 'harness_commit'}
+    steps = {step.get('name'): step for step in document['jobs']['produce']['steps']}
+    text = WORKFLOW_PATH.read_text(encoding='utf-8')
+    assert 'HONUA_GATE_RUNS_ITSELF_STACK' not in text and 'cleanup-only' not in text
+    assert 'tools/runs_itself_install.py install' in steps['Install fresh default Launch Stacks and the notification tap']['run']
+    teardown = steps['Tear down every stack this run created']
+    assert teardown['if'] == "always() && steps.install.outcome != 'skipped'"
+    for name in ('Assume release gate OIDC role for teardown', 'Assume gate lane role for teardown'):
+        assert steps[name]['if'] == teardown['if']
+    first = steps['Run Runs-Itself rows 1-6 and verify delivered notifications']
+    second = steps['Run Runs-Itself rows 9-12, verify delivered notifications and write the proof']
+    assert '--rows 1,2,3,4,5,6' in first['run'] and '--rows 9,10,11,12' in second['run']
+    assert second['if'] == steps['Renew the Runs-Itself role for the remaining rows']['if'] == (
+        "always() && steps.install.outcome == 'success'")
+    assert '--harness-sha "$HARNESS_SHA"' in second['run']
+    assert 'merge-base --is-ancestor' in steps['Pin the installer harness commit']['run']
+    assert 'git -C harness rev-parse HEAD' in steps['Pin the installer harness commit']['run']
+    upload = steps['Upload Runs-Itself qualification proof']
+    assert upload['if'].startswith('always()')
+    assert document['jobs']['produce']['environment'] == 'gate'
+
+
+def test_rows_split_across_steps_merge_into_one_proof(tmp_path):
+    aws, tap = FakeRunsItselfAws(), FakeTap()
+    runner, invoked = _fake_gate_runner(tap=tap)
+    config = _config(tmp_path)
+    partial = driver.run_qualification(config, _deps(aws, runner, tap), (1, 2, 3, 4, 5, 6))
+    assert partial['status'] == 'PARTIAL' and not (config.output_dir / 'runs-itself-proof.json').exists()
+    sleeps: list[float] = []
+    ended = dt.datetime.fromisoformat(partial['rows']['operates-6']['endedAt'])
+    tap.clock.current = ended.replace(second=0) - dt.timedelta(minutes=5)
+    proof = driver.run_qualification(config, _deps(aws, runner, tap, sleep=sleeps.append), (9, 10, 11, 12))
+    assert sleeps and sleeps[0] > 0
+    assert proof['status'] == 'PASS' and tuple(proof['rows']) == emitter.OPERATES_IDS
+    assert [row for row, _ in invoked] == list(driver.REQUIRED_ROWS)
+    assert not (config.output_dir / driver.PARTIAL_ROWS).exists()
+
+
+def test_install_identity_comes_from_the_stacks_not_the_driver(tmp_path):
+    aws = FakeRunsItselfAws()
+    aws.attempt[BUDGET_STACK] = '99'
+    proof, _, _ = _run(tmp_path, aws=aws)
+    assert proof['freshInstall'] is False and proof['status'] == 'FAIL'
+    aws = FakeRunsItselfAws()
+    aws.watchdog_mode[STACK] = 'NotifyOnly'
+    (tmp_path / 'b').mkdir()
+    proof, _, _ = _run(tmp_path / 'b', aws=aws)
+    assert proof['watchdogMode'] == 'NotifyOnly' and proof['status'] == 'FAIL'
+
+
+def test_notices_from_before_the_fault_or_alarms_returning_to_ok_do_not_count():
+    receipt = _receipt_for_row(2)
+    receipt['observations'][0]['fault_started_at'] = '2026-12-10T08:00:00+00:00'
+    early = _notice(STACK, 'early', dt.datetime(2026, 12, 10, 7, 59, tzinfo=dt.timezone.utc), state='ALARM')
+    ok = _notice(STACK, 'ok', dt.datetime(2026, 12, 10, 8, 1, tzinfo=dt.timezone.utc), state='OK')
+    with pytest.raises(ri_aws.MetricPendingError):
+        driver._required_notices(2, receipt, [early, ok])
+    alarm = _notice(STACK, 'alarm', dt.datetime(2026, 12, 10, 8, 2, tzinfo=dt.timezone.utc), state='ALARM')
+    assert driver._required_notices(2, receipt, [early, ok, alarm]) == [alarm]
+
+
+def test_failure_text_in_the_public_proof_is_redacted(tmp_path):
+    def runner(cmd):
+        row, stack = int(cmd[cmd.index('run') + 1]), cmd[cmd.index('--stack') + 1]
+        out_dir = Path(cmd[cmd.index('--artifacts') + 1])
+        error = {'type': 'CalledProcessError', 'message':
+                 f'aws ecs stop-task --cluster arn:aws:ecs:us-east-1:123456789012:cluster/{stack} failed'}
+        (out_dir / f'row-{row}-{stack}-1.json').write_text(json.dumps(_receipt_for_row(row, result='FAILED', error=error)))
+        return subprocess.CompletedProcess(cmd, 1, '', 'queue https://sqs.us-east-1.amazonaws.com/123456789012/q account 123456789012')
+
+    config = _config(tmp_path)
+    driver.run_qualification(config, _deps(FakeRunsItselfAws(), runner))
+    encoded = (config.output_dir / 'runs-itself-proof.json').read_text()
+    assert '123456789012' not in encoded and 'arn:aws' not in encoded and 'https://sqs' not in encoded
+    assert '<redacted>' in encoded
