@@ -255,8 +255,9 @@ def _required_notices(row: int, receipt: dict, notices: list[dict]) -> list[dict
     return matching
 
 
-def _verify_delivery(row: int, receipt: dict, stack_name: str, window: tuple[dt.datetime, dt.datetime],
+def _verify_delivery(row: int, receipt: dict, scope: tuple[str, tuple[dt.datetime, dt.datetime]],
                      deps: RunsItselfDeps) -> dict:
+    stack_name, window = scope
     if _is_row1_sub_alarm_recovery(row, receipt):
         evidence = deps.verify_channels_healthy(deps.aws, stack_name, window)
         return {**evidence, 'snsMessageIds': [item['messageId'] for item in _row_notices(stack_name, window, deps)]}
@@ -315,7 +316,7 @@ def _execute_row(row: int, config: RunsItselfConfig, deps: RunsItselfDeps) -> tu
         require(completed.returncode == 0, _format_gate_failure(row, completed))
         require(receipt is not None, f'Expected exactly one receipt for row {row} on {stack_name}')
         entry['recoveryMinutes'] = validate_row_receipt(row, receipt)
-        evidence = _verify_delivery(row, receipt, stack_name, (window_start, window_end), deps)
+        evidence = _verify_delivery(row, receipt, (stack_name, (window_start, window_end)), deps)
         require(evidence.get('inboxVerified') is True, f'Row {row} failed ops-inbox confirmation')
         entry.update(status='PASS', notificationVerified=True, inboxVerified=True,
                      snsMessageIds=evidence['snsMessageIds'])

@@ -156,13 +156,13 @@ def _tags(owned: Any) -> list[str]:
     return [f'Key={tag["Key"]},Value={tag["Value"]}' for tag in (*QUALIFICATION_TAGS, *owned.tags)]
 
 
-def _create(aws: Any, config: InstallConfig, stack_name: str, source: list[str], extra: list[str]) -> str:
+def _create(aws: Any, config: InstallConfig, stack_name: str, arguments: list[str]) -> str:
     with open_attempt(_attempt(config, stack_name), config.image) as owned:
         require(not owned.replay, f'{stack_name} was already created by this run')
         owned.begin_create()
-        response = aws('cloudformation', 'create-stack', '--stack-name', stack_name, *source,
+        response = aws('cloudformation', 'create-stack', '--stack-name', stack_name, *arguments,
                        '--role-arn', config.cfn_role_arn, '--client-request-token', owned.token,
-                       '--tags', *_tags(owned), *extra)
+                       '--tags', *_tags(owned))
         stack_id = response.get('StackId', '')
         require(isinstance(stack_id, str) and bool(stack_id), f'CreateStack returned no StackId for {stack_name}')
         owned.observe(aws, stack_id=stack_id)
@@ -210,15 +210,15 @@ def install(config: InstallConfig, aws: Any, publish: Callable[[InstallConfig], 
             'Caller account or region differs from the gate CloudFormation role')
     stacks = RunStacks(config.run_id)
     publish(config)
-    source = ['--template-url', config.template_url]
-    extra = ['--capabilities', *STACK_CAPABILITIES, '--parameters', *install_parameters(config)]
-    created = {name: _create(aws, config, name, source, extra) for name in stacks.installs}
+    arguments = ['--template-url', config.template_url, '--capabilities', *STACK_CAPABILITIES,
+                 '--parameters', *install_parameters(config)]
+    created = {name: _create(aws, config, name, arguments) for name in stacks.installs}
     for name, stack_id in created.items():
         _wait_created(aws, stack_id, name)
     topics = [_topic_arn(aws, created[name], name) for name in stacks.installs]
     body = config.journal_dir / 'tap.json'
     body.write_text(json.dumps(tap_template(stacks.tap, topics)), encoding='utf-8')
-    tap_id = _create(aws, config, stacks.tap, ['--template-body', f'file://{body}'], [])
+    tap_id = _create(aws, config, stacks.tap, ['--template-body', f'file://{body}'])
     tap = _wait_created(aws, tap_id, stacks.tap)
     outputs = {item.get('OutputKey'): item.get('OutputValue') for item in tap.get('Outputs', [])}
     require(bool(outputs.get('TapQueueUrl')), 'The notification tap exposes no queue URL')
