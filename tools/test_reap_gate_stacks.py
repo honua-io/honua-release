@@ -19,11 +19,14 @@ CONFIG = reaper.ReaperConfig(region='us-east-1', cfn_role_arn='cfn-role')
 MUTATING = {'delete-stack', 'update-stack', 'continue-update-rollback'}
 
 
+OWNED = [{'Key': 'HonuaGate', 'Value': 'true'}, {'Key': 'HonuaGateAttempt', 'Value': '1'}]
+
+
 def stack(name, created=OLD, status='CREATE_COMPLETE', tags=None, protected=False, params=None):
     return {
         'StackName': name, 'StackId': f'id/{name}', 'CreationTime': created, 'StackStatus': status,
         'EnableTerminationProtection': protected,
-        'Tags': [{'Key': 'HonuaGate', 'Value': 'true'}] if tags is None else tags,
+        'Tags': OWNED if tags is None else tags,
         'Parameters': params if params is not None else [
             {'ParameterKey': 'Protection', 'ParameterValue': 'Watch'},
             {'ParameterKey': 'DatabaseDeletionProtection', 'ParameterValue': 'false'},
@@ -90,7 +93,8 @@ def test_only_old_tagged_unkept_unprotected_stacks_are_deleted():
         stack('honua-gate-1'),
         stack('honua-gate-2', created=YOUNG),
         stack('honua-gate-3', tags=[]),
-        stack('honua-gate-4', tags=[{'Key': 'HonuaGate', 'Value': 'true'}, {'Key': 'keep', 'Value': 'x'}]),
+        stack('honua-gate-4', tags=[*OWNED, {'Key': 'keep', 'Value': 'x'}]),
+        stack('honua-gate-shared', tags=[{'Key': 'HonuaGate', 'Value': 'true'}]),
         stack('honua-gate-5', protected=True),
         stack('honua-gate-6', status='UPDATE_IN_PROGRESS'),
         stack('honua-r11'),
@@ -102,6 +106,7 @@ def test_only_old_tagged_unkept_unprotected_stacks_are_deleted():
         'honua-gate-2': 'younger than 6 hours', 'honua-gate-3': 'not tagged HonuaGate=true',
         'honua-gate-4': 'tagged keep', 'honua-gate-5': 'termination protection on',
         'honua-gate-6': 'status UPDATE_IN_PROGRESS',
+        'honua-gate-shared': 'not a disposable run stack (no HonuaGateAttempt tag)',
     }
     deleted = [call for call in fake.calls if call[1] == 'delete-stack']
     assert deleted == [('cloudformation', 'delete-stack', '--stack-name', 'id/honua-gate-1')]

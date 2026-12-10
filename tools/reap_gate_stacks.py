@@ -86,6 +86,8 @@ def skip_reason(stack: dict, now: dt.datetime) -> str | None:
         return 'younger than 6 hours'
     if tags.get('HonuaGate') != 'true':
         return 'not tagged HonuaGate=true'
+    if not tags.get('HonuaGateAttempt'):
+        return 'not a disposable run stack (no HonuaGateAttempt tag)'
     if 'keep' in tags:
         return 'tagged keep'
     if stack.get('EnableTerminationProtection'):

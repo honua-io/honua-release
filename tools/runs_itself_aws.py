@@ -126,16 +126,18 @@ def tap_notice(envelope: dict) -> dict:
     return notice
 
 
-def drain_tap(aws: Any, queue_url: str) -> list[dict]:
-    """Receive and delete every message waiting in the harness-owned notification tap."""
-    notices: list[dict] = []
+def drain_tap(aws: Any, queue_url: str, sink: list[dict]) -> None:
+    """Move every message waiting in the harness-owned tap into `sink`; messages that are not notices are dropped."""
     while True:
         batch = aws('sqs', 'receive-message', '--queue-url', queue_url, '--max-number-of-messages', '10',
                     '--wait-time-seconds', '2', '--visibility-timeout', '60').get('Messages', [])
         if not batch:
-            return notices
+            return
         for message in batch:
-            notices.append(tap_notice(json.loads(message['Body'])))
+            try:
+                sink.append(tap_notice(json.loads(message['Body'])))
+            except (ObservationError, ValueError, TypeError):
+                pass
             aws('sqs', 'delete-message', '--queue-url', queue_url, '--receipt-handle', message['ReceiptHandle'])
 
 

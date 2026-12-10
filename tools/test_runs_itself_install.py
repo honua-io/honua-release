@@ -43,6 +43,9 @@ class FakeAws:
     def scope(self):
         return ACCOUNT, 'us-east-1'
 
+    def prepare_delete(self, stack_id: str) -> None:
+        self.calls.append(('prepare-delete', self._name(stack_id)))
+
     def _stack_id(self, name: str) -> str:
         return f'arn:aws:cloudformation:us-east-1:{ACCOUNT}:stack/{name}/12345678-1234-1234-1234-123456789012'
 
@@ -122,7 +125,7 @@ def test_install_publishes_then_creates_two_default_installs_and_the_tap(tmp_pat
     topics = tap['Resources']['TapPolicy']['Properties']['PolicyDocument']['Statement'][0]['Condition']
     assert len(topics['ArnEquals']['aws:SourceArn']) == 2
     assert tap['Resources']['Tap']['Properties']['QueueName'] == f'honua-gate-{RUN}-tap'
-    assert result['tapQueueUrl'] == f'https://sqs/honua-gate-{RUN}-tap'
+    assert result['tapQueueUrl'] == f'https://sqs/honua-gate-{RUN}-tap' and result['runId'] == RUN
 
 
 def test_a_failed_install_stops_and_teardown_deletes_what_was_started(tmp_path):
@@ -137,13 +140,16 @@ def test_a_failed_install_stops_and_teardown_deletes_what_was_started(tmp_path):
                        f'honua-gate-{RUN}3': 'DELETE_COMPLETE'}
 
 
-def test_teardown_deletes_the_tap_without_lowering_protection_and_one_stack_at_a_time(tmp_path):
+def test_teardown_lowers_protection_only_on_installs_and_deletes_one_named_stack(tmp_path):
     aws = FakeAws()
     config = _config(tmp_path)
     installer.install(config, aws, publish=lambda _c: None)
     assert installer.teardown(config, aws, only=f'honua-gate-{RUN}-tap') == {f'honua-gate-{RUN}-tap': 'DELETE_COMPLETE'}
-    assert not [c for c in aws.calls if c[1] == 'update-stack']
+    assert not [c for c in aws.calls if c[0] == 'prepare-delete']
     assert aws.deleted() == [f'honua-gate-{RUN}-tap']
+    installer.teardown(config, aws, only=f'honua-gate-{RUN}')
+    assert [c for c in aws.calls if c[0] == 'prepare-delete'] == [('prepare-delete', f'honua-gate-{RUN}')]
+    assert aws.deleted() == [f'honua-gate-{RUN}-tap', f'honua-gate-{RUN}']
     with pytest.raises(ObservationError, match='is not a stack of run'):
         installer.teardown(config, aws, only='honua-gate-7')
 

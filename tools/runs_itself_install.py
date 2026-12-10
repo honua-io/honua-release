@@ -96,7 +96,6 @@ class InstallConfig:
 def validate_config(config: InstallConfig) -> None:
     require(RUN_ID_RE.fullmatch(config.run_id), 'run_id must be a positive integer')
     require(config.region == DEFAULT_REGION, 'Runs-Itself installs run in us-east-1')
-    require(ADMIN_EMAIL_RE.fullmatch(config.admin_email), 'HONUA_GATE_ADMIN_EMAIL must be an email address')
     require(config.image.count('@sha256:') == 1, 'The server image must be pinned by digest')
     require(config.account is not None, 'Cannot derive the gate account')
 
@@ -204,6 +203,7 @@ def publish_template(config: InstallConfig, run: Callable[..., Any] = subprocess
 
 def install(config: InstallConfig, aws: Any, publish: Callable[[InstallConfig], None] = publish_template) -> dict:
     validate_config(config)
+    require(ADMIN_EMAIL_RE.fullmatch(config.admin_email), 'HONUA_GATE_ADMIN_EMAIL must be an email address')
     config.journal_dir.mkdir(parents=True, exist_ok=True)
     account, region = aws.scope()
     require((account, region) == (config.account, config.region),
@@ -222,7 +222,7 @@ def install(config: InstallConfig, aws: Any, publish: Callable[[InstallConfig], 
     tap = _wait_created(aws, tap_id, stacks.tap)
     outputs = {item.get('OutputKey'): item.get('OutputValue') for item in tap.get('Outputs', [])}
     require(bool(outputs.get('TapQueueUrl')), 'The notification tap exposes no queue URL')
-    return {'primary': stacks.primary, 'budget': stacks.budget, 'tap': stacks.tap,
+    return {'runId': config.run_id, 'primary': stacks.primary, 'budget': stacks.budget, 'tap': stacks.tap,
             'tapQueueUrl': outputs['TapQueueUrl']}
 
 

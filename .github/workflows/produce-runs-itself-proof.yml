@@ -55,7 +55,7 @@ jobs:
           HONUA_GATE_RELEASE_ROLE_ARN: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
           HONUA_GATE_LANE_ROLE_ARN: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
-          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+          HONUA_GATE_ADMIN_EMAIL_SET: ${{ vars.HONUA_GATE_ADMIN_EMAIL != '' }}
           HARNESS_COMMIT: ${{ inputs.harness_commit }}
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
@@ -64,11 +64,12 @@ jobs:
           set -euo pipefail
           missing=()
           for name in HONUA_GATE_RUNS_ITSELF_ROLE_ARN HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN \
-                      HONUA_GATE_CFN_ROLE_ARN HONUA_GATE_ADMIN_EMAIL; do
+                      HONUA_GATE_CFN_ROLE_ARN; do
             if [[ -z "${!name:-}" ]]; then
               missing+=("$name")
             fi
           done
+          [[ "$HONUA_GATE_ADMIN_EMAIL_SET" == "true" ]] || missing+=(HONUA_GATE_ADMIN_EMAIL)
           if (( ${#missing[@]} > 0 )); then
             echo "::error::Missing required gate environment configuration: ${missing[*]}"
             exit 1
@@ -88,6 +89,7 @@ jobs:
           repository: honua-io/honua-marketplace
           ref: ${{ steps.preflight.outputs.harness_ref }}
           path: harness
+          fetch-depth: 0
           token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
           persist-credentials: false
 
@@ -103,6 +105,8 @@ jobs:
             echo "::error::Checked-out installer harness differs from harness_commit"
             exit 1
           fi
+          git -C harness merge-base --is-ancestor "$sha" origin/trunk \
+            || { echo "::error::The installer harness commit is not on its trunk"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Installer harness: $sha" >> "$GITHUB_STEP_SUMMARY"
 
@@ -150,8 +154,41 @@ jobs:
           mask-aws-account-id: true
           role-session-name: honua-gate-runs-itself-${{ github.run_id }}
 
-      - name: Run every Runs-Itself row and verify delivered notifications
-        id: qualify
+      - name: Run Runs-Itself rows 1-6 and verify delivered notifications
+        id: rows_first
+        env:
+          SERVER_SHA: ${{ inputs.server_sha }}
+          SERVER_DIGEST: ${{ inputs.server_digest }}
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+          HARNESS_SHA: ${{ steps.harness.outputs.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 tools/run_runs_itself_qualification.py \
+            --server-sha "$SERVER_SHA" \
+            --server-digest "$SERVER_DIGEST" \
+            --platform-lock-digest "$LOCK_DIGEST" \
+            --stacks "$RUNNER_TEMP/install/stacks.json" \
+            --harness-sha "$HARNESS_SHA" \
+            --gate-script harness/aws/scripts/gate \
+            --artifacts "$RUNNER_TEMP/gate-receipts" \
+            --rows 1,2,3,4,5,6 \
+            --region us-east-1 \
+            --out proof
+
+      - name: Renew the Runs-Itself role for the remaining rows
+        if: always() && steps.install.outcome == 'success'
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}
+          role-duration-seconds: 14400
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-runs-itself-${{ github.run_id }}
+
+      - name: Run Runs-Itself rows 9-12, verify delivered notifications and write the proof
+        id: rows_second
+        if: always() && steps.install.outcome == 'success'
         env:
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
@@ -169,6 +206,7 @@ jobs:
             --gate-script harness/aws/scripts/gate \
             --artifacts "$RUNNER_TEMP/gate-receipts" \
             --summary "$GITHUB_STEP_SUMMARY" \
+            --rows 9,10,11,12 \
             --region us-east-1 \
             --out proof
 
@@ -197,7 +235,6 @@ jobs:
         if: always() && steps.install.outcome != 'skipped'
         env:
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
-          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
         run: |
           set -euo pipefail

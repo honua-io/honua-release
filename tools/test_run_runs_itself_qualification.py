@@ -32,6 +32,7 @@ STACK = 'honua-gate-1'
 BUDGET_STACK = 'honua-gate-13'
 TAP_URL = 'https://sqs.us-east-1.amazonaws.com/000000000000/honua-gate-1-tap'
 HARNESS = 'f' * 40
+RUN = '1'
 TASK_DEF_ARN = 'arn:aws:ecs:us-east-1:000000000000:task-definition/server:3'
 
 
@@ -66,7 +67,8 @@ class FakeRunsItselfAws:
     def __init__(self) -> None:
         self.confirmed, self.sub_protocol, self.sns_published, self.sns_failed = True, 'email', 2.0, 0.0
         self.sqs_sent, self.dlq_count, self.outbox = 2.0, 0, []
-        self.watchdog_mode = {STACK: 'NotifyOnly', BUDGET_STACK: 'NotifyOnly'}
+        self.watchdog_mode = {STACK: 'Act', BUDGET_STACK: 'Act'}
+        self.attempt = {STACK: RUN, BUDGET_STACK: RUN}
         self.fault = {STACK: 'None', BUDGET_STACK: 'None'}
         self.db_status = {STACK: 'available', BUDGET_STACK: 'available'}
         self.storage_alarm = {STACK: 'OK', BUDGET_STACK: 'OK'}
@@ -112,7 +114,8 @@ class FakeRunsItselfAws:
         if operation == 'describe-stacks':
             if stack == self.fail_describe_stack:
                 raise AwsCommandError('aws cloudformation describe-stacks failed (AccessDenied)', 'AccessDenied')
-            return {'Stacks': [{'StackName': stack, 'Parameters': [
+            return {'Stacks': [{'StackName': stack, 'Tags': [{'Key': 'HonuaGateAttempt', 'Value': self.attempt[stack]}],
+                                'Parameters': [
                 {'ParameterKey': 'WatchdogMode', 'ParameterValue': self.watchdog_mode[stack]},
                 {'ParameterKey': 'QualificationFault', 'ParameterValue': self.fault[stack]},
                 {'ParameterKey': 'CpuArchitecture', 'ParameterValue': self.cpu_arch[stack]},
@@ -191,7 +194,7 @@ def _config(tmp_path: Path, **overrides) -> driver.RunsItselfConfig:
     gate_script.write_text('#!/usr/bin/env python3\n', encoding='utf-8')
     base = {'server_sha': SHA, 'server_digest': DIGEST, 'platform_lock_digest': LOCK,
             'stack_name': STACK, 'budget_stack_name': BUDGET_STACK, 'tap_queue_url': TAP_URL,
-            'harness_sha': HARNESS, 'gate_script': gate_script,
+            'harness_sha': HARNESS, 'run_id': RUN, 'gate_script': gate_script,
             'artifacts_dir': tmp_path / 'receipts', 'output_dir': tmp_path / 'proof', **overrides}
     return driver.RunsItselfConfig(**base)
 
@@ -226,15 +229,15 @@ class FakeTap:
     def deliver(self, row: int, stack: str) -> None:
         if row in self.silent_rows:
             return
-        detail = {}
+        detail = {'alarm': f'{stack}-ops-SiteDown', 'state': 'ALARM'}
         if row in driver.WATCHDOG_NOTICE_ROWS:
             stage = 'observed' if row in self.wrong_stage_rows else driver.WATCHDOG_NOTICE_ROWS[row][1]
             detail = {'incidentId': f'incident-{row}', 'stage': stage}
         self.pending.append(_notice(stack, f'sns-{row}', self.clock.current + dt.timedelta(seconds=1), **detail))
 
-    def read(self) -> list[dict]:
-        delivered, self.pending = self.pending, []
-        return delivered
+    def read(self, sink: list[dict]) -> None:
+        sink.extend(self.pending)
+        self.pending = []
 
 
 def _fake_gate_runner(overrides: dict[int, dict] | None = None, fail_row: int | None = None,
@@ -369,7 +372,7 @@ def test_watchdog_notice_rows_need_their_own_incident_notice_on_the_tap(tmp_path
     proof, _, _ = _run(tmp_path, tap=tap)
     assert proof['status'] == 'FAIL'
     assert 'needs_person notice for incident incident-12' in proof['rows']['operates-12-notify']['error']
-    assert 'No OpsTopic message reached the notification tap' in proof['rows']['operates-10']['error']
+    assert 'No alarm or watchdog notice for this fault' in proof['rows']['operates-10']['error']
     assert proof['rows']['operates-11']['status'] == 'PASS'
 
 
@@ -438,14 +441,23 @@ def test_tap_notices_carry_message_ids_incidents_and_alarms_without_account_deta
 def test_drain_tap_deletes_every_received_message():
     calls = []
     batches = [[{'Body': json.dumps({'Type': 'Notification', 'MessageId': 'm-1', 'Message': 'plain'}),
-                 'ReceiptHandle': 'r-1'}], []]
+                 'ReceiptHandle': 'r-1'},
+                {'Body': 'not json', 'ReceiptHandle': 'r-2'},
+                {'Body': json.dumps({'Type': 'Notification', 'MessageId': 'm-3'}), 'ReceiptHandle': 'r-3'}], []]
 
     def aws(*command):
         calls.append(command)
-        return {'Messages': batches.pop(0)} if command[1] == 'receive-message' else {}
+        if command[1] == 'receive-message':
+            return {'Messages': batches.pop(0)}
+        if command[-1] == 'r-3':
+            raise AwsCommandError('aws sqs delete-message failed')
+        return {}
 
-    assert [item['messageId'] for item in ri_aws.drain_tap(aws, TAP_URL)] == ['m-1']
-    assert ('sqs', 'delete-message', '--queue-url', TAP_URL, '--receipt-handle', 'r-1') in calls
+    sink: list[dict] = []
+    with pytest.raises(AwsCommandError):
+        ri_aws.drain_tap(aws, TAP_URL, sink)
+    assert [item['messageId'] for item in sink] == ['m-1', 'm-3']
+    assert ('sqs', 'delete-message', '--queue-url', TAP_URL, '--receipt-handle', 'r-2') in calls
 
 
 def test_email_subscription_must_be_a_confirmed_email_not_the_tap():
@@ -466,11 +478,11 @@ def test_summary_lists_each_row_with_recovery_minutes_and_failure(tmp_path):
 
 def test_main_reads_install_output_and_exits_nonzero_on_a_failed_proof(tmp_path, monkeypatch):
     stacks = tmp_path / 'stacks.json'
-    stacks.write_text(json.dumps({'primary': STACK, 'budget': BUDGET_STACK, 'tap': 'honua-gate-1-tap',
+    stacks.write_text(json.dumps({'runId': RUN, 'primary': STACK, 'budget': BUDGET_STACK, 'tap': 'honua-gate-1-tap',
                                   'tapQueueUrl': TAP_URL}))
     captured = {}
 
-    def fake_run(config, deps):
+    def fake_run(config, deps, rows):
         captured['config'] = config
         return {'status': 'FAIL', 'serverSha': SHA, 'harnessSha': HARNESS, 'emailSubscriptionConfirmed': True,
                 'rows': {}}
@@ -483,6 +495,7 @@ def test_main_reads_install_output_and_exits_nonzero_on_a_failed_proof(tmp_path,
                         '--artifacts', str(tmp_path / 'r'), '--out', str(tmp_path / 'p'),
                         '--summary', str(summary)]) == 1
     assert captured['config'].budget_stack_name == BUDGET_STACK and captured['config'].tap_queue_url == TAP_URL
+    assert captured['config'].run_id == RUN
     assert '**FAIL**' in summary.read_text()
 
 
@@ -499,8 +512,65 @@ def test_workflow_installs_fresh_stacks_pins_the_harness_and_always_tears_down()
     assert teardown['if'] == "always() && steps.install.outcome != 'skipped'"
     for name in ('Assume release gate OIDC role for teardown', 'Assume gate lane role for teardown'):
         assert steps[name]['if'] == teardown['if']
-    assert '--harness-sha "$HARNESS_SHA"' in steps['Run every Runs-Itself row and verify delivered notifications']['run']
+    first = steps['Run Runs-Itself rows 1-6 and verify delivered notifications']
+    second = steps['Run Runs-Itself rows 9-12, verify delivered notifications and write the proof']
+    assert '--rows 1,2,3,4,5,6' in first['run'] and '--rows 9,10,11,12' in second['run']
+    assert second['if'] == steps['Renew the Runs-Itself role for the remaining rows']['if'] == (
+        "always() && steps.install.outcome == 'success'")
+    assert '--harness-sha "$HARNESS_SHA"' in second['run']
+    assert 'merge-base --is-ancestor' in steps['Pin the installer harness commit']['run']
     assert 'git -C harness rev-parse HEAD' in steps['Pin the installer harness commit']['run']
     upload = steps['Upload Runs-Itself qualification proof']
     assert upload['if'].startswith('always()')
     assert document['jobs']['produce']['environment'] == 'gate'
+
+
+def test_rows_split_across_steps_merge_into_one_proof(tmp_path):
+    aws, tap = FakeRunsItselfAws(), FakeTap()
+    runner, invoked = _fake_gate_runner(tap=tap)
+    config = _config(tmp_path)
+    partial = driver.run_qualification(config, _deps(aws, runner, tap), (1, 2, 3, 4, 5, 6))
+    assert partial['status'] == 'PARTIAL' and not (config.output_dir / 'runs-itself-proof.json').exists()
+    proof = driver.run_qualification(config, _deps(aws, runner, tap), (9, 10, 11, 12))
+    assert proof['status'] == 'PASS' and tuple(proof['rows']) == emitter.OPERATES_IDS
+    assert [row for row, _ in invoked] == list(driver.REQUIRED_ROWS)
+    assert not (config.output_dir / driver.PARTIAL_ROWS).exists()
+
+
+def test_install_identity_comes_from_the_stacks_not_the_driver(tmp_path):
+    aws = FakeRunsItselfAws()
+    aws.attempt[BUDGET_STACK] = '99'
+    proof, _, _ = _run(tmp_path, aws=aws)
+    assert proof['freshInstall'] is False and proof['status'] == 'FAIL'
+    aws = FakeRunsItselfAws()
+    aws.watchdog_mode[STACK] = 'NotifyOnly'
+    (tmp_path / 'b').mkdir()
+    proof, _, _ = _run(tmp_path / 'b', aws=aws)
+    assert proof['watchdogMode'] == 'NotifyOnly' and proof['status'] == 'FAIL'
+
+
+def test_notices_from_before_the_fault_or_alarms_returning_to_ok_do_not_count():
+    receipt = _receipt_for_row(2)
+    receipt['observations'][0]['fault_started_at'] = '2026-12-10T08:00:00+00:00'
+    early = _notice(STACK, 'early', dt.datetime(2026, 12, 10, 7, 59, tzinfo=dt.timezone.utc), state='ALARM')
+    ok = _notice(STACK, 'ok', dt.datetime(2026, 12, 10, 8, 1, tzinfo=dt.timezone.utc), state='OK')
+    with pytest.raises(ri_aws.MetricPendingError):
+        driver._required_notices(2, receipt, [early, ok])
+    alarm = _notice(STACK, 'alarm', dt.datetime(2026, 12, 10, 8, 2, tzinfo=dt.timezone.utc), state='ALARM')
+    assert driver._required_notices(2, receipt, [early, ok, alarm]) == [alarm]
+
+
+def test_failure_text_in_the_public_proof_is_redacted(tmp_path):
+    def runner(cmd):
+        row, stack = int(cmd[cmd.index('run') + 1]), cmd[cmd.index('--stack') + 1]
+        out_dir = Path(cmd[cmd.index('--artifacts') + 1])
+        error = {'type': 'CalledProcessError', 'message':
+                 f'aws ecs stop-task --cluster arn:aws:ecs:us-east-1:123456789012:cluster/{stack} failed'}
+        (out_dir / f'row-{row}-{stack}-1.json').write_text(json.dumps(_receipt_for_row(row, result='FAILED', error=error)))
+        return subprocess.CompletedProcess(cmd, 1, '', 'queue https://sqs.us-east-1.amazonaws.com/123456789012/q account 123456789012')
+
+    config = _config(tmp_path)
+    driver.run_qualification(config, _deps(FakeRunsItselfAws(), runner))
+    encoded = (config.output_dir / 'runs-itself-proof.json').read_text()
+    assert '123456789012' not in encoded and 'arn:aws' not in encoded and 'https://sqs' not in encoded
+    assert '<redacted>' in encoded
