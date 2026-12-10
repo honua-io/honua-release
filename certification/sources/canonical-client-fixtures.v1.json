@@ -9,7 +9,7 @@
         "source": "server-certification",
         "repository": "honua-io/honua-server",
         "path": "tests/seed/base-schema.sql",
-        "commit": "de512e8123bdfbfbe20f692b236e37853b4f8294",
-        "sha256": "sha256:522454f3de0247fa5f8044a7bbc906ba57e44c34f2cece602c91688ee0e1cd63"
+        "commit": "3beff0adb3a753057091ae524a0095ad01303d4d",
+        "sha256": "sha256:bc7401bcf483a7a2ec69ef5d5c21a3ca4c23078cd5bd7799507eff8872b580af"
     }
 }

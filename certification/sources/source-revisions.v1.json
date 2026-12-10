@@ -3,11 +3,11 @@
   "sources": {
     "server": {
       "repository": "honua-io/honua-server",
-      "commit": "de512e8123bdfbfbe20f692b236e37853b4f8294"
+      "commit": "3beff0adb3a753057091ae524a0095ad01303d4d"
     },
     "server-certification": {
       "repository": "honua-io/honua-server",
-      "commit": "de512e8123bdfbfbe20f692b236e37853b4f8294"
+      "commit": "3beff0adb3a753057091ae524a0095ad01303d4d"
     },
     "sdk-dotnet": {
       "repository": "honua-io/honua-sdk-dotnet",
@@ -15,7 +15,7 @@
     },
     "sdk-dotnet-harness": {
       "repository": "honua-io/honua-sdk-dotnet",
-      "commit": "e95922412c881c913d51efe703b603a0dfab8f4c"
+      "commit": "840c8f1fcb5ec05d7a388304441e01e862af7dee"
     },
     "sdk-python": {
       "repository": "honua-io/honua-sdk-python",
@@ -23,7 +23,7 @@
     },
     "sdk-python-harness": {
       "repository": "honua-io/honua-sdk-python",
-      "commit": "35080d91f7e6e362c870ef211c1679d58b9e956d"
+      "commit": "13e27acaa315763e37f92b80c787a0d37cc0b8c7"
     },
     "sdk-js": {
       "repository": "honua-io/honua-sdk-js",
@@ -35,11 +35,11 @@
     },
     "geospatial-grpc": {
       "repository": "honua-io/geospatial-grpc",
-      "commit": "00fca4de0334c6e2304354df7b367faeec5780d6"
+      "commit": "c10a9fbe89c2ee112797fe31e4a68f214d06f1a2"
     },
     "geospatial-mcp": {
       "repository": "honua-io/geospatial-mcp",
-      "commit": "269c7e02f1412d0578623903ecfd34c39d01906c"
+      "commit": "d6505f8ca39f7358fbdf6742a2bcfcd467f1ed05"
     }
   }
 }
