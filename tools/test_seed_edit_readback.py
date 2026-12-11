@@ -13,7 +13,7 @@ spec.loader.exec_module(proof)
 
 def exercise(*, storage="managed", capabilities="Query,Create,Update,Delete", success=True,
              persists=True, restores=True, changes_geometry=False, missing_geometry=False,
-             id_field="storageLayerId"):
+             id_field="serviceLayerIndex", listed=({"id": 0},)):
     calls = []
     attributes = {"objectid": 42, "id": 1, "name": "Kahului Harbor pier 2", "note": "fixture"}
     stored = dict(attributes)
@@ -34,9 +34,13 @@ def exercise(*, storage="managed", capabilities="Query,Create,Update,Delete", su
             assert values["returnGeometry"] == "true"
             return {"features": [{"attributes": dict(stored),
                                    "geometry": None if missing_geometry else dict(geometry)}]}
+        if path.endswith("/FeatureServer"):
+            return {"layers": list(listed)}
         return {"objectIdField": "objectid", "capabilities": capabilities}
 
-    publication = {"serviceName": "maui-inspections", "storageMode": storage, id_field: 7}
+    publication = {"serviceName": "maui-inspections", "storageMode": storage}
+    if id_field:
+        publication[id_field] = 7
     result = proof.verify({"data": publication}, request)
     return result, calls
 
@@ -49,18 +53,26 @@ def test_actual_managed_identity_is_used_and_mutation_is_read_back_then_restored
     assert len(calls) == 6 and calls[-1][1]["objectIds"] == 42
 
 
-@pytest.mark.parametrize("id_field", ["storageLayerId", "layerId"])
-def test_current_and_legacy_publication_handle_address_the_featureserver_layer(id_field):
-    result, calls = exercise(id_field=id_field)
+def test_service_layer_index_addresses_the_featureserver_layer():
+    result, calls = exercise()
     assert result["layerId"] == 7
     assert {call[0] for call in calls} == {"/rest/services/maui-inspections/FeatureServer/7",
                                           "/rest/services/maui-inspections/FeatureServer/7/query",
                                           "/rest/services/maui-inspections/FeatureServer/7/applyEdits"}
 
 
-def test_publication_without_a_handle_cannot_pass():
-    with pytest.raises(ValueError, match="no positive layer id"):
-        exercise(id_field="serviceLayerIndex")
+@pytest.mark.parametrize("id_field", [None, "storageLayerId"])
+def test_without_an_index_the_single_listed_service_layer_is_used(id_field):
+    result, calls = exercise(id_field=id_field)
+    assert result["layerId"] == 0
+    assert calls[0][0] == "/rest/services/maui-inspections/FeatureServer"
+    assert calls[1][0] == "/rest/services/maui-inspections/FeatureServer/0"
+
+
+@pytest.mark.parametrize("listed", [(), ({"id": 0}, {"id": 1}), ({"id": True},)])
+def test_publication_without_one_service_layer_cannot_pass(listed):
+    with pytest.raises(ValueError, match="exactly one FeatureServer layer|no service layer index"):
+        exercise(id_field=None, listed=listed)
 
 
 @pytest.mark.parametrize("kwargs", [{"storage": "source"}, {"capabilities": "Query"},
