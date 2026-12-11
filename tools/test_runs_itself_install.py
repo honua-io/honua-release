@@ -26,6 +26,8 @@ def _config(tmp_path: Path, **overrides) -> installer.InstallConfig:
         'TaskRole': {'Type': 'AWS::IAM::Role', 'Properties': {'AssumeRolePolicyDocument': {}}},
         'ExecutionRole': {'Type': 'AWS::IAM::Role'},
         'OpsTopic': {'Type': 'AWS::SNS::Topic'},
+        'ProtectionTrail': {'Type': 'AWS::CloudTrail::Trail', 'DeletionPolicy': 'RetainExceptOnCreate',
+                            'UpdateReplacePolicy': 'Retain'},
     }}))
     values = {'run_id': RUN, 'image': IMAGE, 'cfn_role_arn': CFN_ROLE, 'admin_email': 'gate@example.org',
               'harness_dir': harness, 'journal_dir': tmp_path / 'install', **overrides}
@@ -105,6 +107,14 @@ def test_bound_template_puts_the_workload_boundary_on_every_role(tmp_path):
     assert {r['Properties']['PermissionsBoundary'] for r in bound['Resources'].values()
             if r['Type'] == 'AWS::IAM::Role'} == {'boundary-arn'}
     assert 'PermissionsBoundary' not in json.dumps(bound['Resources']['OpsTopic'])
+
+
+def test_bound_template_deletes_its_trail_with_the_gate_stack(tmp_path):
+    config = _config(tmp_path)
+    out = tmp_path / 'bound.json'
+    installer.bind_gate_template(config.harness_dir / installer.TEMPLATE_PATH, 'boundary-arn', out)
+    trail = json.loads(out.read_text())['Resources']['ProtectionTrail']
+    assert (trail['DeletionPolicy'], trail['UpdateReplacePolicy']) == ('Delete', 'Delete')
 
 
 def test_install_publishes_then_creates_two_default_installs_and_the_tap(tmp_path):

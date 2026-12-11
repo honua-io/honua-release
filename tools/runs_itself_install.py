@@ -105,12 +105,18 @@ def validate_config(config: InstallConfig) -> None:
 
 
 def bind_gate_template(source: Path, boundary_arn: str, out: Path) -> int:
-    """Write the template as JSON with the gate workload boundary on every IAM role; return the role count."""
+    """Write the template as JSON with the gate workload boundary on every IAM role; return the role count.
+
+    A customer install keeps its CloudTrail trail after the stack is deleted. A gate install deletes it with the
+    stack: the region allows five trails, so trails left by earlier runs would refuse the next install.
+    """
     document = yaml.safe_load(source.read_text(encoding='utf-8'))
     roles = [item for item in document['Resources'].values() if item.get('Type') == 'AWS::IAM::Role']
     require(bool(roles), 'The Launch Stack template declares no IAM roles')
     for role in roles:
         role.setdefault('Properties', {})['PermissionsBoundary'] = boundary_arn
+    for trail in (item for item in document['Resources'].values() if item.get('Type') == 'AWS::CloudTrail::Trail'):
+        trail['DeletionPolicy'] = trail['UpdateReplacePolicy'] = 'Delete'
     out.write_text(json.dumps(document), encoding='utf-8')
     return len(roles)
 
