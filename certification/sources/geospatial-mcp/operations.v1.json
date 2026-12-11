@@ -33,11 +33,11 @@
                        },
                        {
                            "kind":  "tool",
-                           "operation":  "tools/call:create_app_package"
+                           "operation":  "tools/call:create_app"
                        },
                        {
                            "kind":  "tool",
-                           "operation":  "tools/call:create_map_package"
+                           "operation":  "tools/call:create_map"
                        },
                        {
                            "kind":  "tool",
@@ -145,7 +145,7 @@
                        },
                        {
                            "kind":  "resource",
-                           "operation":  "resources/read:App package"
+                           "operation":  "resources/read:App"
                        },
                        {
                            "kind":  "resource",
@@ -153,7 +153,7 @@
                        },
                        {
                            "kind":  "resource",
-                           "operation":  "resources/read:Map package"
+                           "operation":  "resources/read:Map"
                        },
                        {
                            "kind":  "resource",

@@ -74,7 +74,7 @@ def test_incomplete_or_misleading_policy_is_refused(policy, mutation):
 @pytest.mark.parametrize("mutation", ["anonymous-label", "missing-auth", "missing-client-row", "wrong-client-version", "wrong-target", "duplicate-row"])
 def test_catalog_cannot_suppress_or_relabel_auth_obligation(mutation):
     catalog = json.loads((ROOT / "certification/protocol-certification-requirements.v1.json").read_text())
-    row = next(row for row in catalog["requirements"] if row["operation"] == "tools/call:create_map_package")
+    row = next(row for row in catalog["requirements"] if row["operation"] == "tools/call:create_map")
     if mutation == "anonymous-label": row["auth_policy_revision"] = "anonymous-public-v1"
     elif mutation == "missing-auth": row["scenario_facets"].remove("auth")
     elif mutation == "missing-client-row": catalog["requirements"].remove(row)
