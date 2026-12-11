@@ -363,7 +363,6 @@ def _feature_cap_ok(result: HttpResult, max_page_size: int) -> tuple[bool, str]:
 
 
 def _resource_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
-    svc = quote(target.service_name, safe="")
     lid = quote(str(target.layer_id), safe="")
     return (
         _NamedProbe("resource-limits", "oversized-featureserver-page", RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where=1%3D1&resultRecordCount=1000000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES, check_feature_cap=True),

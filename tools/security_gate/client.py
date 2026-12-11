@@ -193,7 +193,11 @@ def resolve_featureserver_layer(target: TargetConfig) -> TargetConfig:
     """Read the seeded service's single FeatureServer layer index from its metadata."""
     svc = quote(target.service_name, safe="")
     result = send_http(target.base_url, RequestSpec("GET", f"/rest/services/{svc}/FeatureServer?f=json"), target.timeout_s)
-    layers = json.loads(result.body).get("layers") if result.status == 200 else None
-    if not isinstance(layers, list) or len(layers) != 1 or not isinstance(layers[0].get("id"), int):
+    try:
+        layers = json.loads(result.body).get("layers") if result.status == 200 else None
+    except (ValueError, AttributeError):
+        layers = None
+    single = layers[0] if isinstance(layers, list) and len(layers) == 1 else None
+    if not isinstance(single, dict) or type(single.get("id")) is not int:
         raise RuntimeError(f"FeatureServer metadata for {target.service_name} does not list exactly one layer (HTTP {result.status})")
-    return replace(target, featureserver_layer=str(layers[0]["id"]))
+    return replace(target, featureserver_layer=str(single["id"]))
