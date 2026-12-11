@@ -184,6 +184,8 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
           JS_VERSION: ${{ steps.pins.outputs.js_version }}
           DOTNET_VERSION: ${{ steps.pins.outputs.dotnet_version }}
+          # No advisory gate before release: NuGet audit findings stay warnings.
+          WarningsNotAsErrors: NU1900;NU1901;NU1902;NU1903;NU1904
         run: |
           set -euo pipefail
           npm install --prefix e2e --no-save --registry https://registry.npmjs.org "@honua/sdk-js@$JS_VERSION"
@@ -192,7 +194,7 @@ jobs:
           mkdir -p "$WORK/feed"
           dotnet nuget update source github-honua -u honua -p "$GH_TOKEN" \
             --store-password-in-clear-text --configfile _e2e-sdk-dotnet/NuGet.config
-          dotnet pack _e2e-sdk-dotnet -c Release -o "$WORK/feed"
+          dotnet pack _e2e-sdk-dotnet -c Release -o "$WORK/feed" -p:WarningsNotAsErrors=NU1900%3BNU1901%3BNU1902%3BNU1903%3BNU1904
           dotnet add e2e/scenarios/geoservices_error_surfacing/probes/dotnet/Probe.csproj \
             package Honua.Sdk.GeoServices --version "$DOTNET_VERSION" --source "$WORK/feed"
 
