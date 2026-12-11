@@ -172,11 +172,25 @@ def _create(aws: Any, config: InstallConfig, stack_name: str, arguments: list[st
         return stack_id
 
 
+def failure_reasons(aws: Any, stack_id: str, limit: int = 4) -> str:
+    """The first resources that failed, oldest first, with CloudFormation's reasons, redacted."""
+    from run_runs_itself_qualification import redact
+    try:
+        events = aws('cloudformation', 'describe-stack-events', '--stack-name', stack_id).get('StackEvents', [])
+    except AwsCommandError:
+        return 'stack events unreadable'
+    failed = [f"{event.get('LogicalResourceId')}: {event.get('ResourceStatusReason')}"
+              for event in reversed(events)
+              if str(event.get('ResourceStatus', '')).endswith('_FAILED') and event.get('ResourceStatusReason')]
+    return redact('; '.join(failed[:limit])) or 'no failed resource event'
+
+
 def _wait_created(aws: Any, stack_id: str, stack_name: str) -> dict:
     try:
         aws('cloudformation', 'wait', 'stack-create-complete', '--stack-name', stack_id)
     except AwsCommandError as error:
-        raise ObservationError(f'{stack_name} did not reach CREATE_COMPLETE: {error}') from None
+        raise ObservationError(f'{stack_name} did not reach CREATE_COMPLETE: {error}; '
+                               f'{failure_reasons(aws, stack_id)}') from None
     stacks = aws('cloudformation', 'describe-stacks', '--stack-name', stack_id).get('Stacks', [])
     require(len(stacks) == 1 and stacks[0].get('StackStatus') == 'CREATE_COMPLETE',
             f'{stack_name} did not reach CREATE_COMPLETE')

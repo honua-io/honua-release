@@ -230,3 +230,22 @@ def test_publish_passes_the_console_bundle_and_versions_each_attempt(tmp_path):
     assert config.template_url.endswith(f'/templates/qualification-{RUN}-2/deploy.yaml')
     with pytest.raises(ObservationError, match='attempt'):
         installer.validate_config(_config(tmp_path, attempt='x'))
+
+
+def test_a_failed_create_names_the_first_failed_resources_without_account_details():
+    def aws(*command):
+        if command[:2] == ('cloudformation', 'wait'):
+            raise AwsCommandError('aws cloudformation wait failed')
+        assert command[:2] == ('cloudformation', 'describe-stack-events')
+        return {'StackEvents': [
+            {'LogicalResourceId': 'Stack', 'ResourceStatus': 'ROLLBACK_IN_PROGRESS', 'ResourceStatusReason': 'x'},
+            {'LogicalResourceId': 'Service', 'ResourceStatus': 'CREATE_FAILED', 'ResourceStatusReason': 'cancelled'},
+            {'LogicalResourceId': 'TaskRole', 'ResourceStatus': 'CREATE_FAILED',
+             'ResourceStatusReason': f'not authorized on arn:aws:iam::{ACCOUNT}:role/x'},
+        ]}
+
+    with pytest.raises(ObservationError) as raised:
+        installer._wait_created(aws, 'stack-id', f'honua-gate-{RUN}')
+    message = str(raised.value)
+    assert message.index('TaskRole: not authorized') < message.index('Service: cancelled')
+    assert ACCOUNT not in message and 'arn:aws' not in message
