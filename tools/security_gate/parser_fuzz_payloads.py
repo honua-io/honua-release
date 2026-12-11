@@ -9,7 +9,7 @@ from typing import Callable
 from urllib.parse import quote
 import zipfile
 
-from .client import RequestSpec, TargetConfig
+from .client import RequestSpec, TargetConfig, featureserver_layer_path
 
 MIN_NEST_DEPTH = 4
 MAX_NEST_DEPTH = 48
@@ -84,10 +84,8 @@ def build_odata_request(rng: random.Random, target: TargetConfig, _index: int) -
 
 
 def build_where_request(rng: random.Random, target: TargetConfig, _index: int) -> RequestSpec:
-    svc = quote(target.service_name, safe="")
-    lid = quote(str(target.layer_id), safe="")
     encoded = quote(_mutate_text(rng, _nested_expr(rng, WHERE_TOKENS)), safe="")
-    return RequestSpec("GET", f"/rest/services/{svc}/FeatureServer/{lid}/query?where={encoded}&f=json")
+    return RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where={encoded}&f=json")
 
 
 def _nested_geojson_bytes(rng: random.Random) -> bytes:

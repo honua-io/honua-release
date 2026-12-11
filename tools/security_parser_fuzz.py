@@ -15,7 +15,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from security_gate.client import TargetConfig  # noqa: E402
+from security_gate.client import TargetConfig, resolve_featureserver_layer  # noqa: E402
 from security_gate.parser_fuzz import (  # noqa: E402
     DEFAULT_BUDGET_S,
     DEFAULT_MAX_CASES_PER_SURFACE,
@@ -149,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         layer_id=layer_id,
         write_layer_id=write_layer_id,
     )
+    target = resolve_featureserver_layer(target)
     if args.replay is not None:
         return _run_replay(target, args.replay, args.per_case_timeout)
     config = FuzzConfig(

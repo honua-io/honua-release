@@ -26,6 +26,7 @@ from security_gate.client import (  # noqa: E402
     CheckOutcome,
     TargetConfig,
     check_readiness,
+    resolve_featureserver_layer,
 )
 
 SCHEMA_VERSION = "honua.security-regression-report/v1"
@@ -195,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         write_layer_id=write_layer_id,
         max_page_size=args.max_page_size,
     )
+    target = resolve_featureserver_layer(target)
     candidate = {
         "serverSha": args.server_sha,
         "serverDigest": args.server_digest,
