@@ -5,7 +5,7 @@
 2026.1 uses `Licensing__Mode=Disabled`: all catalog entitlements active; no edition gating,
 license enforcement or serving-unit metering. Maturity and safety limits still apply.
 
-Platform: `honua-2026.1-rc.2`. Lock canonical SHA-256: `sha256:82361d588993a021ca5180030503a85a9e4a5b5b503341c2961052ac82d9857a`.
+Platform: `honua-2026.1-rc.2`. Lock canonical SHA-256: `sha256:beb40e9d5f7dfe24d53d9717ab8b2b7fcbb6ea61312c0714f73f90932c4756f1`.
 
 Lock completeness: **unqualified — incomplete draft; not a certified release lock.**
 
@@ -18,7 +18,7 @@ SDK/server pairing. Certification requires an exact artifact-pair receipt in the
 | --- | --- | --- | --- |
 | honua-sdk-js | @honua/sdk-js 0.5.2; @honua/mcp-server 0.6.3; @honua/sdk 0.5.2; @honua/sdk-client-compat 0.5.2; @honua/react 0.5.2; @honua/geometry 0.5.2; @honua/app-platform 0.5.2; create-honua-app 0.2.6 | 2026.1.0-rc.2 | declared floor; pairing unqualified |
 | honua-sdk-dotnet | Honua.Sdk 2.2.0 | 2026.1.0-rc.2 | declared floor; pairing unqualified |
-| honua-sdk-python | honua-sdk 0.3.3; honua-admin 0.3.3 | 2026.1.0-rc.2 | declared floor; pairing unqualified |
+| honua-sdk-python | honua-sdk 0.6.0; honua-admin 0.5.0 | 2026.1.0-rc.2 | declared floor; pairing unqualified |
 | geospatial-mcp | https://github.com/honua-io/geospatial-mcp/blob/122b75f2ff811557d04851039f8612af463414b6/spec/schemas/index.json 1.0.0+122b75f2 | 2026.1.0-rc.2 | declared floor; pairing unqualified |
 
 The JavaScript repository also owns `@honua/mcp-server`; its Honua attachment must

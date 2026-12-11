@@ -715,56 +715,55 @@ def main() -> None:
                             "budget_expectations": None,
                         })
                         capability_row_count += 1
-            if capability_row_count == 0:
-                matched_harness = False
-                for assignment in harness_assignments:
-                    if assignment["capability_key"] != capability_key:
-                        continue
-                    matched_harness = True
-                    expected_decision_rows.append({
-                        "capability_key": capability_key,
-                        "surface": assignment["surface"],
-                        "operation": assignment["operation"],
-                        "canonical_client": protocol_harness["canonical_client"],
-                        "client_lane": protocol_harness["client_lane"],
-                        "client_version": f"source@{harness_source_sha}",
-                        "deployment_target": protocol_harness["deployment_target"],
-                        "required_tier": protocol_harness["required_tier"],
-                        "licensed": False,
-                        "entitlement_policy_revision": None,
-                        "addressable_by_client": True,
-                        "addressability_reason": None,
-                        "scenario_facets": assignment["scenario_facets"],
-                        "contract_revision": harness_contract,
-                        "auth_policy_revision": protocol_harness["auth_policy_revision"],
-                        "fixture_revision": f"server-test-fixtures@{harness_source_sha}",
-                        "budget_expectations": None,
-                        "test_ids": assignment["test_ids"],
-                    })
-                # No SDK entrypoint and no harness assignment: the generator records one
-                # unassigned contract under this applicability revision. It is a reviewed
-                # gap, not a harness pass. The harness accounting above still requires
-                # exactly one unproduced owner.
-                if not matched_harness:
-                    expected_decision_rows.append({
-                        "capability_key": capability_key,
-                        "surface": slug(capability_key),
-                        "operation": f"{UNASSIGNED_PROTOCOL_HARNESS_PREFIX}{capability_key}",
-                        "canonical_client": "UNASSIGNED PROTOCOL HARNESS",
-                        "client_lane": f"protocol-harness-gap-{slug(capability_key)}",
-                        "client_version": "policy-v1",
-                        "deployment_target": "local-docker",
-                        "required_tier": "nightly",
-                        "licensed": False,
-                        "entitlement_policy_revision": None,
-                        "addressable_by_client": True,
-                        "addressability_reason": None,
-                        "scenario_facets": ["positive"],
-                        "contract_revision": f"canonical-client-applicability@{applicability['revision']}",
-                        "auth_policy_revision": "unassigned-protocol-harness-v1",
-                        "fixture_revision": FIXTURE,
-                        "budget_expectations": None,
-                    })
+            matched_harness = False
+            for assignment in harness_assignments:
+                if assignment["capability_key"] != capability_key:
+                    continue
+                matched_harness = True
+                expected_decision_rows.append({
+                    "capability_key": capability_key,
+                    "surface": assignment["surface"],
+                    "operation": assignment["operation"],
+                    "canonical_client": protocol_harness["canonical_client"],
+                    "client_lane": protocol_harness["client_lane"],
+                    "client_version": f"source@{harness_source_sha}",
+                    "deployment_target": protocol_harness["deployment_target"],
+                    "required_tier": protocol_harness["required_tier"],
+                    "licensed": False,
+                    "entitlement_policy_revision": None,
+                    "addressable_by_client": True,
+                    "addressability_reason": None,
+                    "scenario_facets": assignment["scenario_facets"],
+                    "contract_revision": harness_contract,
+                    "auth_policy_revision": protocol_harness["auth_policy_revision"],
+                    "fixture_revision": f"server-test-fixtures@{harness_source_sha}",
+                    "budget_expectations": None,
+                    "test_ids": assignment["test_ids"],
+                })
+            # No SDK entrypoint and no harness assignment: the generator records one
+            # unassigned contract under this applicability revision. It is a reviewed
+            # gap, not a harness pass. The harness accounting above still requires
+            # exactly one unproduced owner.
+            if not matched_harness and capability_row_count == 0:
+                expected_decision_rows.append({
+                    "capability_key": capability_key,
+                    "surface": slug(capability_key),
+                    "operation": f"{UNASSIGNED_PROTOCOL_HARNESS_PREFIX}{capability_key}",
+                    "canonical_client": "UNASSIGNED PROTOCOL HARNESS",
+                    "client_lane": f"protocol-harness-gap-{slug(capability_key)}",
+                    "client_version": "policy-v1",
+                    "deployment_target": "local-docker",
+                    "required_tier": "nightly",
+                    "licensed": False,
+                    "entitlement_policy_revision": None,
+                    "addressable_by_client": True,
+                    "addressability_reason": None,
+                    "scenario_facets": ["positive"],
+                    "contract_revision": f"canonical-client-applicability@{applicability['revision']}",
+                    "auth_policy_revision": "unassigned-protocol-harness-v1",
+                    "fixture_revision": FIXTURE,
+                    "budget_expectations": None,
+                })
             continue
         elif classification == "canonical-external-required":
             client_ids = decision.get("clients", [])

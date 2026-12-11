@@ -6,10 +6,10 @@ platform:
 sourceInputs:
   platformManifest:
     path: platform-manifest.yaml
-    sha256: sha256:5795ec0feaead976cfaa6c64a8ea6c0c76800681dacf8e5562ab0c91f9031b54
+    sha256: sha256:eee997bb0446896e41c8c2ce154a3b4d44da0f70c7d9e436c1c228b9260e2c68
   compatibilityMatrix:
     path: compatibility-matrix.yaml
-    sha256: sha256:a895ea8147edd6f376d77099f7aea05f3228e361b3ef8f3c73c8d99f749c6dff
+    sha256: sha256:d73ffc1feac144fc0ca248a734e25918c751dedf983172b5321575d3bd890a92
 components:
   honua-server:
     source:
@@ -84,6 +84,10 @@ components:
     artifactIdentityModel: published
     lifecycleStatus: GA
     supportTier: ga
+    studio:
+      tag: v0.5.9
+      assetSha256: sha256:be7ef901bca48f2a43ff31d94f61750cba2eab3d28534724a3efd5074fbfcd68
+      sourceCommit: 20542c6b915bd425ad8b83147f521743f79fe76e
   honua-sdk-dotnet:
     source:
       repository: https://github.com/honua-io/honua-sdk-dotnet
@@ -336,7 +340,7 @@ components:
   honua-sdk-python:
     source:
       repository: https://github.com/honua-io/honua-sdk-python
-      revision: 21a9ecb952e43ecc1450384e595259b1912f27b3
+      revision: 07281439fe15883700d6906658bb6215d206d43d
     contractVersions:
       protocol-factories: '1'
       grpc: v1
@@ -347,21 +351,21 @@ components:
     artifacts:
     - kind: wheel
       coordinate: honua-sdk
-      version: 0.3.3
-      sourceRevision: 21a9ecb952e43ecc1450384e595259b1912f27b3
-      sha256: sha256:81da261feb5dbb3de986fe233f31ef33953456c109542ef9e5df223ca30db441
+      version: 0.6.0
+      sourceRevision: 07281439fe15883700d6906658bb6215d206d43d
+      sha256: sha256:0ada12db738db84ddd279f1d734751adea76894628f2ee0504786ba7d78b5bf2
     - kind: wheel
       coordinate: honua-admin
-      version: 0.3.3
-      sourceRevision: 21a9ecb952e43ecc1450384e595259b1912f27b3
-      sha256: sha256:c4babfe2b3ad76435f6bf1aa05411437f792e02cc3f191c01841d12c3d744a0d
+      version: 0.5.0
+      sourceRevision: 07281439fe15883700d6906658bb6215d206d43d
+      sha256: sha256:66da3d466426c3b7cfeea0b6b03a91f7940ef594a10727cea524cdb924a8f28c
     artifactIdentityModel: published
     serverCompatibility:
       minimumServerVersion: first-release
       manifests:
       - source:
           repository: https://github.com/honua-io/honua-sdk-python
-          revision: 21a9ecb952e43ecc1450384e595259b1912f27b3
+          revision: 07281439fe15883700d6906658bb6215d206d43d
           path: release/sdk-capability-baseline.json
         sha256: sha256:8ab57cc64c1b4f71486e97c0a44b718d1dae84982414c09a944b4ac3bd02da38
         content:
@@ -396,7 +400,7 @@ components:
         - serve.geoservices-featureserver
         - serve.ogc-api-features
       declarations:
-      - revision: 21a9ecb952e43ecc1450384e595259b1912f27b3
+      - revision: 07281439fe15883700d6906658bb6215d206d43d
         path: release/sdk-capability-baseline.json
         sha256: sha256:ae0711439652ac14c847e4ce6d80d692a0d7c92f0b4da6309e6e6032fe282252
         minimumServerVersion: first-release
@@ -558,3 +562,9 @@ disasterRecovery:
     job-queue: true
     transactional-outbox: true
     workflow-cursors: true
+installer:
+  revision: ce02caf38a092ac9ecd95d919944aac6dae23dbd
+  package:
+    url: pending
+    manifestSha256: pending
+    templateSha256: pending

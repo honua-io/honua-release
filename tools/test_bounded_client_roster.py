@@ -293,6 +293,7 @@ def test_validator_checks_governed_negotiated_geoparquet(
     status, reason, accepted = scenario
     matrix_path = certification_copy / "sources" / "server" / "capability-matrix.v1.json"
     matrix = _load(matrix_path)
+    matrix["capabilities"] = [row for row in matrix["capabilities"] if row["key"] != "format.geoparquet"]
     matrix["capabilities"].append({
         "key": "format.geoparquet",
         "status": status,
