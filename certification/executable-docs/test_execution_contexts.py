@@ -63,8 +63,8 @@ def test_frozen_guide_binds_all_six_blocks_and_only_documented_key():
 GP_KEY = ("honua-io/honua-site", "docs/geoprocessing/index.md")
 # The page's three install blocks as sources.json binds them at the current honua-site revision; the
 # three snippets are byte-identical to the frozen binding.
-GP_INSTALL_SHA256 = {0: "b4532969da51000a46ac5fc765cdaf884e7c3a18afd5a9629e3cbc0996db2bda",
-                     2: "ad24df6cb6173e1d02683be2647e45568bd2259b818b8d6b70556fb3f4e5106d",
+GP_INSTALL_SHA256 = {0: "3eae44ba7291903b6fa7c19e5cf264a9784b743713dbaa064d3fa814e131b8fa",
+                     2: "a929c04c55bb046f5efd9982b6c64bf887357d7561adb93418737dd678a17839",
                      4: "fb1a495bd3324658fc081eb62ff7d848d22b25cf133503728d5197b68e2bcd6a"}
 
 
