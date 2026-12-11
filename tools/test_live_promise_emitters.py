@@ -65,7 +65,7 @@ def test_emit_launch_stack(tmp_path, monkeypatch):
 
 
 RUNS_ITSELF_INSTALL = {'harnessSha': 'f' * 40, 'freshInstall': True, 'watchdogMode': 'Act',
-                       'emailSubscriptionConfirmed': True}
+                       'releaseTier': 'rc', 'notificationTapConfirmed': True, 'emailSubscriptionConfirmed': False}
 
 
 def test_emit_runs_itself(tmp_path, monkeypatch):
@@ -88,7 +88,7 @@ def test_emit_runs_itself(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('change', [
     {'harnessSha': 'trunk'}, {'freshInstall': False}, {'watchdogMode': 'NotifyOnly'},
-    {'emailSubscriptionConfirmed': False},
+    {'notificationTapConfirmed': False}, {'releaseTier': 'beta'}, {'releaseTier': 'ga'},
 ])
 def test_emit_runs_itself_refuses_unpinned_shared_or_unconfirmed_installs(tmp_path, monkeypatch, change):
     monkeypatch.chdir(tmp_path)

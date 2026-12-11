@@ -144,8 +144,13 @@ def emit_runs_itself(context: EmitContext, out: Path) -> list[dict]:
         raise ValueError('Runs-Itself proof requires the pinned installer harness commit')
     if proof.get('freshInstall') is not True or proof.get('watchdogMode') != 'Act':
         raise ValueError('Runs-Itself proof requires a fresh default install with the watchdog in Act')
-    if proof.get('emailSubscriptionConfirmed') is not True:
-        raise ValueError('Runs-Itself proof requires a confirmed operations email subscription')
+    tier = proof.get('releaseTier')
+    if tier not in ('rc', 'ga'):
+        raise ValueError('Runs-Itself proof requires releaseTier rc or ga')
+    if proof.get('notificationTapConfirmed') is not True:
+        raise ValueError('Runs-Itself proof requires a confirmed notification tap subscription')
+    if tier == 'ga' and proof.get('emailSubscriptionConfirmed') is not True:
+        raise ValueError('A GA Runs-Itself proof requires a confirmed operations email subscription')
     rows_data = proof.get('rows')
     if not isinstance(rows_data, dict):
         raise ValueError('Runs-Itself proof requires a rows mapping')
