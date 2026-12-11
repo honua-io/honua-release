@@ -1,6 +1,6 @@
-// Actual factory/fixed runner/wire/oracle with controlled HTTP and Redis reads.
+// Actual factory/fixed runner/wire/oracle with controlled HTTP and store reads.
 // The installed SDK is a controlled package fixture. No published client,
-// Honua image, real Redis, model or candidate receives qualification credit.
+// Honua image, real database, model or candidate receives qualification credit.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
@@ -37,7 +37,7 @@ function setup(mode) {
     assert.ok(realPython.startsWith("/"));
     const proxy = [
       "#!" + realPython,
-      "import base64,json,os,runpy,sys",
+      "import base64,json,os,re,runpy,sys",
       "from pathlib import Path",
       "state=Path(" + JSON.stringify(statePath) + ")",
       "trace=Path(" + JSON.stringify(tracePath) + ")",
@@ -51,26 +51,19 @@ function setup(mode) {
       "if name not in ('mcp_managed_identity_fixture.py','mcp_planning_state.py'): os.execv(real,[real,*args])",
       "sys.path.insert(0,str(Path(script).parent))",
       "import mcp_execute_plan_state as store",
-      "def execute(arguments):",
+      "def owned_database(query):",
+      "    identifier=re.search(r\"id='([0-9a-f-]{36})'::uuid\",query).group(1)",
+      "    item=json.loads(state.read_text())['keys'].get(identifier)",
+      "    return item['rawRecord'] if item else ''",
+      "def read_store(families):",
       "    v=json.loads(state.read_text())",
-      "    if arguments[0]=='GET':",
-      "        identifier=arguments[1].rsplit(':',1)[-1]",
-      "        item=v['keys'].get(identifier)",
-      "        return item['rawRecord'].encode() if item else None",
-      "    if arguments[0]=='EVAL_RO' and arguments[2]=='2':",
-      "        identifier=arguments[-1]; item=v['keys'].get(identifier)",
-      "        live=item and item['record']['RevokedAt'] is None",
-      "        expected=base64.b64decode(item['record']['KeyHash']).hex() if item else ''",
-      "        live=live and arguments[3].endswith(':'+expected)",
-      "        return [identifier.encode() if live else b'', b'1' if live else b'0']",
-      "    if arguments[0]=='EVAL_RO' and arguments[2]=='0':",
-      "        if mode=='dirty-job-store' and len(v['seen'])==7:",
-      "            record={'operationId':'controlled-extra-job','status':0,'createdAt':'2026-10-20T00:00:00Z','spec':{'parameters':{}},'audit':{}}",
-      "            return [[b'jobs',b'controlled-extra-job',json.dumps(record).encode()]]",
-      "        return []",
-      "    raise ValueError('unreviewed controlled Redis command')",
-      "store.redis_command=execute",
-      "store.snapshot.__kwdefaults__['execute']=execute",
+      "    if mode=='dirty-job-store' and len(v['seen'])==7:",
+      "        record={'operationId':'controlled-extra-job','status':0,'createdAt':'2026-10-20T00:00:00Z','spec':{'parameters':{}},'audit':{}}",
+      "        return [[b'jobs',b'controlled-extra-job',json.dumps(record).encode()]]",
+      "    return []",
+      "store.owned_database=owned_database",
+      "store.read_store=read_store",
+      "store.snapshot.__kwdefaults__['execute']=read_store",
       "if name=='mcp_managed_identity_fixture.py':",
       "    action=args[args.index(script)+1]",
       "    profile=args[args.index('--profile')+1]",

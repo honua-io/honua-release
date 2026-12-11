@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mcp_execute_plan_state import redis_command
+from mcp_execute_plan_state import owned_database
 from mcp_ingest_publish_state import database_query
 from mcp_map_package_validation import strict_json
 from mcp_render_validation import inspect_candidate
@@ -29,32 +29,24 @@ def identifier(value):
     return value
 
 
-def workflow_history(target, *, execute=redis_command):
+def workflow_history(target, *, sql=owned_database):
     identifier(target)
-    # Match QueryAsync's actual terminal materialization window, not the
-    # separate per-target converge index: rollback selection pages QueryAsync,
-    # ordered by CreatedAt then OperationId, not completion time.
-    script = """local key='controlplane:workflow:terminal'
-local kind=redis.call('TYPE',key).ok
-if kind=='none' then return {'0',{}} end
-if kind~='zset' then return redis.error_reply('workflow history type differs') end
-local count=redis.call('ZCARD',key)
-local out={}
-local total=0
-for _,id in ipairs(redis.call('ZREVRANGE',key,0,999)) do
- local raw=redis.call('GET','controlplane:workflow:'..id)
- if not raw then return redis.error_reply('history references absent durable operation') end
- total=total+string.len(raw)
- if total>4194304 then return redis.error_reply('workflow history bytes exceed bound') end
- table.insert(out,{id,raw})
-end
-return {tostring(count),out}"""
-    reply = execute(["EVAL", script, "0"])
-    if not isinstance(reply, list) or len(reply) != 2 or not isinstance(reply[0], bytes):
+    # Match QueryAsync's actual terminal materialization window: rollback
+    # selection pages QueryAsync, ordered by CreatedAt then OperationId.
+    query = """SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT json_build_object('count',(SELECT count(*) FROM honua.workflow_operations WHERE NOT active),
+ 'rows',COALESCE((SELECT json_agg(json_build_array(operation_id,record::text) ORDER BY created_at DESC,operation_id DESC)
+  FROM (SELECT operation_id,record,created_at FROM honua.workflow_operations WHERE NOT active
+        ORDER BY created_at DESC,operation_id DESC LIMIT 1000) terminal),'[]'::json))::text;"""
+    reply = strict_json(sql(query))
+    if not isinstance(reply, dict) or set(reply) != {"count", "rows"} or type(reply["count"]) is not int:
         raise ValueError("actual workflow history framing malformed")
-    count, rows = int(reply[0]), reply[1]
+    count, rows = reply["count"], reply["rows"]
     if not 0 <= count <= 5000 or not isinstance(rows, list) or len(rows) != min(count, 1000):
         raise ValueError("actual workflow materialization differs")
+    if sum(len(row[1]) for row in rows if isinstance(row, list) and len(row) == 2 and isinstance(row[1], str)) > 4194304:
+        raise ValueError("workflow history bytes exceed bound")
+    rows = [[item.encode() if isinstance(item, str) else item for item in row] if isinstance(row, list) else row for row in rows]
     retained, seen = [], set()
     for row in rows:
         if not isinstance(row, list) or len(row) != 2 or not all(isinstance(item, bytes) for item in row):
@@ -105,9 +97,11 @@ def member_bytes(raw, member):
     raise ValueError("durable proposal member missing")
 
 
-def observe_proposal(proposal_id, *, execute=redis_command):
+def observe_proposal(proposal_id, *, sql=owned_database):
     identifier(proposal_id)
-    raw = execute(["GET", "controlplane:proposal:" + proposal_id])
+    output = sql("SET TRANSACTION READ ONLY; SELECT record::text FROM honua.operation_proposals WHERE proposal_id="
+                 + "'" + proposal_id.replace("'", "''") + "';").rstrip("\n")
+    raw = output.encode() if output else None
     if not isinstance(raw, bytes):
         raise ValueError("actual durable gateway proposal missing")
     body = strict_json(raw)
@@ -131,7 +125,7 @@ def observe_proposal(proposal_id, *, execute=redis_command):
             "payload": payload}
 
 
-def observe(target, deployment_id, workspace_id, *, password, sql=database_query, redis=redis_command):
+def observe(target, deployment_id, workspace_id, *, password, sql=database_query, store=owned_database):
     target, deployment_id, workspace_id = map(identifier, (target, deployment_id, workspace_id))
     started = datetime.now(timezone.utc).isoformat()
     # Inputs are bounded identifiers above; still quote all SQL literals.
@@ -149,7 +143,7 @@ SELECT jsonb_build_object(
  'workspace',(SELECT to_jsonb(w) FROM honua.gp_workspaces w WHERE workspace_id={literal(workspace_id)}),
  'artifacts',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY artifact_id) FROM (SELECT * FROM honua.gp_workspace_artifacts WHERE workspace_id={literal(workspace_id)} ORDER BY artifact_id LIMIT 2) a),'[]'::jsonb))::text;"""
     stores = strict_json(sql(query, password))
-    history = workflow_history(target, execute=redis)
+    history = workflow_history(target, sql=store)
     return {"schema": "honua.mcp-deployment-workspace-state/v1", "startedAt": started,
             "completedAt": datetime.now(timezone.utc).isoformat(), "targetId": target,
             "deploymentId": deployment_id, "workspaceId": workspace_id,

@@ -20,7 +20,7 @@ real validation result must be executable without violations or approval. This
 is a validation handoff, without execution or model-inference credit.
 
 Both managed keys use normal provisioning, effective-permission readback,
-independent original Redis records and normal revocation. Their original shared
+independent original key-store records and normal revocation. Their original shared
 salt and distinct fingerprints bind every wire request; actual call clocks must
 fall between observed provisioning and revocation. Every call uses a fresh
 observed session. Partial outcomes and ambiguous owned cleanup remain retained
@@ -35,10 +35,10 @@ Python controls rejudge complete synthetic SDK and Inspector wire vectors,
 including coherent output and wrong-caller changes. Node controls recheck every
 transitive source and both complete vectors. Separate factory controls run the
 actual producer, fixed runner, wire observer, normal identity helper and oracle
-against controlled HTTP, package, Docker and Redis observations. They cover a
+against controlled HTTP, package, Docker and store observations. They cover a
 valid journey, false model attribution, session reuse, an extra durable job and
 ambiguous normal revocation. These controls execute no published client, Honua
-image, real model or real Redis service and cannot qualify a candidate.
+image, real model or real database and cannot qualify a candidate.
 
 Direct job cancellation, native AWS worker cessation, later-operation GP fault
 and cancellation, real-model journeys, and the complete candidate matrix remain

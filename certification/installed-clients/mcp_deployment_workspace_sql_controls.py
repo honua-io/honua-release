@@ -33,7 +33,7 @@ CREATE TABLE honua.gp_workspace_artifacts(artifact_id text,workspace_id text,kin
     def observe(self, suffix=""):
         return state.observe("owned-target", "dep-control", "workspace-control", password="unused-controlled-adapter",
                              sql=lambda sql, password: self.query("BEGIN;" + sql + suffix + "COMMIT;"),
-                             redis=lambda arguments: [b"0", []])
+                             store=lambda query: '{"count":0,"rows":[]}')
 
     def provision(self):
         self.query("""INSERT INTO honua.promotion_deployments VALUES ('dep-control','StudioPublishedVersion','22222222-2222-4222-8222-222222222222','studio-route:/maps/control','Active','{"source":{"studioItemId":"11111111-1111-4111-8111-111111111111","studioVersionId":"22222222-2222-4222-8222-222222222222","studioPublicationRequestId":"33333333-3333-4333-8333-333333333333"}}',now(),now());
