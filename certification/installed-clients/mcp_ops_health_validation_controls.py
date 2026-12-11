@@ -11,10 +11,7 @@ from mcp_map_package_validation_controls import control_wire, bind_launch
 from mcp_render_validation_controls import FIXTURE, bootstrap, runtime
 
 
-# The entries honua-server 8cb074f7 registers in a certified (non-Aspire) deployment.
-REAL_CHECK_NAMES = ("alert-dispatch", "alert-evaluation", "audit-chain-integrity", "database",
-                    "feature-change-outbox", "feature-streams", "file-upload", "plugins",
-                    "production-metrics", "redis")
+REAL_CHECK_NAMES = validation.PRODUCT_HEALTH_CHECKS
 
 def timestamp(seconds):
     return (datetime(2026, 10, 19, tzinfo=timezone.utc) + timedelta(seconds=seconds)).isoformat()
@@ -22,11 +19,10 @@ def timestamp(seconds):
 
 def independent(seconds, active=True):
     jobs = [{"jobId": "owned-active", "status": 1 if active else 3, "backend": "local", "sha256": "sha256:" + "1" * 64}]
-    return {"schema": "honua.mcp-ops-health-observation/v1", "startedAt": timestamp(seconds), "completedAt": timestamp(seconds + 1),
+    return {"schema": "honua.mcp-ops-health-observation/v2", "startedAt": timestamp(seconds), "completedAt": timestamp(seconds + 1),
         "databaseIdentity": {"clusterId": "12345678", "database": "honua_test", "user": "honua"},
         "database": {"database": "honua_test", "user": "honua", "probe": 1, "postgis": "3.4 controlled", "area": bootstrap()["areaReadback"]},
-        "databaseProbeDurationMs": 2, "redis": {"ping": "PONG", "cacheRoundtrip": True, "probeRemoved": True,
-        "jobs": jobs, "activeIds": ["owned-active"] if active else []}}
+        "databaseProbeDurationMs": 2, "jobs": jobs}
 
 
 def payload(seconds, active=True):
@@ -157,18 +153,16 @@ class OpsHealthControls(unittest.TestCase):
                 self.refused(changed)
 
     def test_independent_store_or_queue_loss_cannot_be_success(self):
-        for name in ("db-identity", "db-probe", "fixture", "redis-ping", "cache", "cleanup", "active-index", "record-hash", "changed-record", "nonfinite-database-timing"):
+        for name in ("db-identity", "db-probe", "fixture", "unknown-status", "duplicate-job", "record-hash", "changed-record", "nonfinite-database-timing"):
             with self.subTest(name=name):
                 value = controls(); before = value["calls"][0]["before"]
                 if name == "db-identity": before["databaseIdentity"]["database"] = "foreign"
                 elif name == "db-probe": before["database"]["probe"] = False
                 elif name == "fixture": before["database"]["area"] = []
-                elif name == "redis-ping": before["redis"]["ping"] = "fake"
-                elif name == "cache": before["redis"]["cacheRoundtrip"] = False
-                elif name == "cleanup": before["redis"]["probeRemoved"] = False
-                elif name == "active-index": before["redis"]["activeIds"] = []
-                elif name == "record-hash": before["redis"]["jobs"][0]["sha256"] = "missing"
-                elif name == "changed-record": value["calls"][0]["after"]["redis"]["jobs"][0]["sha256"] = "sha256:" + "2" * 64
+                elif name == "unknown-status": before["jobs"][0]["status"] = 6
+                elif name == "duplicate-job": before["jobs"].append(dict(before["jobs"][0]))
+                elif name == "record-hash": before["jobs"][0]["sha256"] = "missing"
+                elif name == "changed-record": value["calls"][0]["after"]["jobs"][0]["sha256"] = "sha256:" + "2" * 64
                 else: before["databaseProbeDurationMs"] = float("nan")
                 self.refused(value)
 
@@ -178,13 +172,13 @@ class OpsHealthControls(unittest.TestCase):
         names = [entry["name"] for entry in value["calls"][0]["result"]["structuredContent"]["health"]["entries"]]
         self.assertNotIn("self", names)
         self.assertTrue(validation.judge(FIXTURE, bootstrap(), value)["positive"])
-        for name in ("database", "redis"):
+        for name in ("database", "feature-change-outbox", "audit-chain-integrity"):
             def drop(body, name=name):
                 body["health"]["entries"] = [entry for entry in body["health"]["entries"] if entry["name"] != name]
             def degrade(body, name=name):
                 next(entry for entry in body["health"]["entries"] if entry["name"] == name)["status"] = "Degraded"
                 body["health"]["status"] = body["overallStatus"] = "Degraded"
-            for transform, message in ((drop, "real database/Redis checks missing"), (degrade, "required health check is not healthy")):
+            for transform, message in ((drop, "real product health checks missing"), (degrade, "required health check is not healthy")):
                 with self.subTest(name=name, change=transform.__name__), self.assertRaisesRegex(ValueError, message):
                     validation.judge(FIXTURE, bootstrap(), mutate_payload(controls(), transform))
 
@@ -239,7 +233,7 @@ class OpsHealthControls(unittest.TestCase):
         for entry in value["calls"]:
             if "before" not in entry: continue
             for key in ("before", "after"):
-                entry[key]["redis"]["jobs"][0]["status"] = 3; entry[key]["redis"]["activeIds"] = []
+                entry[key]["jobs"][0]["status"] = 3
             if entry["method"] == "tools/call":
                 entry["result"]["structuredContent"]["geoprocessing"] = {"available": True, "totalActive": 0, "buckets": []}
                 entry["result"]["content"] = server_content(entry["result"]["structuredContent"])
@@ -367,16 +361,14 @@ class OpsHealthControls(unittest.TestCase):
             else: entry["result"]["contents"][0]["text"] = json.dumps(body)
         self.assertTrue(validation.judge(FIXTURE, bootstrap(), rebind(value))["positive"])
 
-    def test_owned_redis_probe_boundaries_and_census_parsing(self):
-        job = {"operationId": "controlled", "status": 1, "spec": {"backend": "local"}}
-        reply = [b"PONG", b"owned-health-probe", b"1", [[b"jobs", b"controlled", json.dumps(job).encode()]], [b"controlled"]]
+    def test_owned_job_store_census_parsing(self):
+        rows = [{"jobId": "controlled", "status": "Provisioning", "backend": "local", "sha256": "sha256:" + "1" * 64}]
         seen = []
-        result = state.queue_probe("abcdef123456", execute=lambda args: seen.append(args) or reply)
-        self.assertEqual(result["jobs"][0]["status"], 1)
-        self.assertEqual(seen[0][0], "EVAL"); self.assertIn("'NX','PX','5000'", seen[0][1]); self.assertIn("redis.call('DEL',key)", seen[0][1])
-        for broken in ([b"wrong", *reply[1:]], [*reply[:2], b"0", *reply[3:]], [*reply[:3], [[b"jobs", b"wrong", json.dumps(job).encode()]], reply[4]]):
-            with self.assertRaises(ValueError): state.queue_probe("abcdef123456", execute=lambda _: broken)
-        with self.assertRaises(ValueError): state.queue_probe("unowned:';", execute=lambda _: self.fail("must refuse before store use"))
+        result = state.queue_census("controlled-password", sql=lambda query, password: seen.append(query) or json.dumps(rows))
+        self.assertEqual(result[0]["status"], 1)
+        self.assertIn("READ ONLY", seen[0]); self.assertIn("FROM honua.execution_jobs", seen[0])
+        for broken in ([{**rows[0], "status": "Paused"}], [{**rows[0], "jobId": "bad id"}], [{**rows[0], "extra": True}], {"rows": rows}):
+            with self.assertRaises(ValueError): state.queue_census("controlled-password", sql=lambda *_: json.dumps(broken))
 
 
 if __name__ == "__main__":

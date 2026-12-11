@@ -1,5 +1,5 @@
 // Controlled HTTP/API process for offline factory tests. No Honua image,
-// published client, Redis service, model or candidate is executed here.
+// published client, database, model or candidate is executed here.
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";

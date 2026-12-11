@@ -8,7 +8,7 @@ principal, and source dependencies use the same admission as the other
 installed-client MCP producers.
 
 The source observer creates separate owned `admin` and `read:*` API keys through
-the normal managed-identity fixture, verifies their active Redis records and
+the normal managed-identity fixture, verifies their active key-store records and
 effective permissions, and revokes both during cleanup. Their private keys
 stay in separate mode `0600` journals. The public receipts bind one salt and
 each credential fingerprint to the appropriate MCP wire calls; the admin

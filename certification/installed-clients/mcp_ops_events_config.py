@@ -81,7 +81,10 @@ def _parse_manifest_artifacts(manifest_bytes, release_source_sha, candidate_sour
             or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", manifest["platformRelease"])):
         raise ValueError("governed manifest is not bound to the actual selected candidate")
     manifest_serving = digest_reference(server.get("image"), server.get("digest"))
-    alternate = digest_reference(server.get("awsLambdaImage"), server.get("awsLambdaDigest"))
+    # The certified fixture serves the amd64 artifact; the governed arm64 platform artifact is
+    # a real, deliberately different reference for the skewed test target.
+    platforms = server.get("platformDigests")
+    alternate = digest_reference(server.get("image"), platforms.get("arm64") if isinstance(platforms, dict) else None)
     return manifest["platformRelease"], manifest_ref, manifest_serving, alternate
 
 
@@ -94,7 +97,7 @@ def _build_declaration(manifest_bytes, release_version, serving, alternate):
         "ControlPlane__PlatformRelease__Workers__0__RuntimeProfile": MANAGED_RUNTIME_PROFILE,
         "ControlPlane__PlatformRelease__Workers__0__ArtifactReference": serving,
         "ControlPlane__DeployTargets__0__TargetId": TARGET,
-        "ControlPlane__DeployTargets__0__TargetKind": "AwsLambda",
+        "ControlPlane__DeployTargets__0__TargetKind": "AwsEcs",
         "ControlPlane__DeployTargets__0__Environment": "certification-disposable",
         "ControlPlane__DeployTargets__0__TargetName": TARGET,
         "ControlPlane__DeployTargets__0__ArtifactReference": alternate,

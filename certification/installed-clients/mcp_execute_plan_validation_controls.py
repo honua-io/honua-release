@@ -153,7 +153,10 @@ class ExecutionControls(unittest.TestCase):
         self.assert_refused(value)
 
     def test_atomic_census_multiplicity_and_full_hashes(self):
-        self.assertIn("EVAL_RO", state.snapshot.__code__.co_consts)
+        query = state.census_query(("jobs", "results"))
+        self.assertTrue(query.startswith("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;"))
+        self.assertIn("honua.execution_jobs", query); self.assertIn("honua.geoprocessing_result_packages", query)
+        with self.assertRaises(ValueError): state.census_query(("leases",))
         value = controls()["snapshots"]["completed"]
         value["jobs"].append(copy.deepcopy(value["jobs"][0]))
         with self.assertRaises(ValueError): validation.snapshot_output(value)

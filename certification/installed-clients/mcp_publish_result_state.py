@@ -1,8 +1,7 @@
 """Independent, read-only state observations for a genuinely produced result.
 
-Redis records are read atomically with verified key types. Coordination indexes
-and leases are excluded explicitly; durable identity/payload multiplicity stays
-visible. These observations do not by themselves identify a canonical client.
+PostgreSQL store records are read in one REPEATABLE READ snapshot. Leases are
+not store records; durable identity/payload multiplicity stays visible. These observations do not by themselves identify a canonical client.
 """
 from __future__ import annotations
 import hashlib
@@ -12,55 +11,19 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mcp_execute_plan_state import redis_command, SCRIPT as JOB_CENSUS
+from mcp_execute_plan_state import read_store
 from mcp_map_package_validation import strict_json
 from mcp_ingest_publish_state import database_query, observe_target, IDENTITY_SQL
 from mcp_ingest_publish_validation import registry_output, connection_provenance
 
-# Reuse the already controlled job/result selection inside this same Lua call,
-# rather than observing its records at a different instant.
-SCRIPT = "local entries = (function()\n" + JOB_CENSUS + "\nend)()\n" + r'''
-local size = 0
-for _, row in ipairs(entries) do size = size + string.len(row[3]) end
-local selections = {
-  {'workflows','orchestration:run:', 'orchestration:run:*'},
-  {'definitions','orchestration:def:', 'orchestration:def:*'},
-  {'proposals','controlplane:proposal:', 'controlplane:proposal:*'},
-  {'operations','controlplane:operation-instance:', 'controlplane:operation-instance:*'}
-}
-for _, selection in ipairs(selections) do
-  for _, key in ipairs(redis.call('KEYS', selection[3])) do
-    local kind = redis.call('TYPE', key).ok
-    local id = string.sub(key, string.len(selection[2]) + 1)
-    local coordination = false
-    if (selection[1] == 'workflows' and (id == 'active' or string.sub(id,1,3) == 'wf:'))
-        or (selection[1] == 'definitions' and id == 'all')
-        or ((selection[1] == 'proposals' or selection[1] == 'operations') and
-          (id == 'active' or string.sub(id,1,7) == 'active:')) then
-      if kind ~= 'set' then return redis.error_reply('malformed owned active index') end
-      coordination = true
-    elseif selection[1] ~= 'definitions' and string.sub(id,1,6) == 'lease:' then
-      if kind ~= 'string' then return redis.error_reply('malformed owned lease') end
-      coordination = true
-    end
-    if not coordination then
-      if kind ~= 'string' then return redis.error_reply('durable orchestration record is not string') end
-      local value = redis.call('GET',key)
-      size = size + string.len(value)
-      if #entries >= 10000 or size > 8388608 then return redis.error_reply('owned state bound exceeded') end
-      table.insert(entries,{selection[1],id,value})
-    end
-  end
-end
-return entries
-'''
+FAMILIES = ("jobs", "results", "workflows", "definitions", "proposals", "operations")
 
 
-def read_state(*, execute=redis_command):
-    records = execute(["EVAL_RO", SCRIPT, "0"])
+def read_state(*, execute=read_store):
+    records = execute(FAMILIES)
     if not isinstance(records, list) or len(records) > 10000:
         raise ValueError("workflow census is missing/unbounded")
-    families = {key: [] for key in ("jobs", "results", "workflows", "definitions", "proposals", "operations")}
+    families = {key: [] for key in FAMILIES}
     parsed, seen = {}, set()
     for row in records:
         if not isinstance(row, list) or len(row) != 3 or not all(isinstance(v, bytes) for v in row):
@@ -85,7 +48,7 @@ def read_state(*, execute=redis_command):
     return families, parsed
 
 
-def before_run(workflow_id, *, execute=redis_command):
+def before_run(workflow_id, *, execute=read_store):
     if not isinstance(workflow_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}", workflow_id):
         raise ValueError("workflow observer requires bounded actual definition identity")
     census, parsed = read_state(execute=execute)
@@ -95,7 +58,7 @@ def before_run(workflow_id, *, execute=redis_command):
     return {"census": census, "definition": definition}
 
 
-def workflow_state(run_id, workflow_id, *, execute=redis_command):
+def workflow_state(run_id, workflow_id, *, execute=read_store):
     if (not isinstance(run_id, str) or not re.fullmatch(r"wf-[a-f0-9]{32}", run_id)
             or not isinstance(workflow_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}", workflow_id)):
         raise ValueError("workflow observer requires actual bounded public identities")
@@ -227,7 +190,7 @@ def main():
             if not isinstance(password,str) or not password:
                 raise ValueError("owned database credential missing")
             # Each storage observation is internally atomic. These are separate
-            # Redis and SQL cuts after the producer has reached quiescence; this
+            # catalog and store cuts after the producer has reached quiescence; this
             # receipt does not claim a distributed transaction across stores.
             database = database_snapshot(authored,password)
             census, _ = read_state()

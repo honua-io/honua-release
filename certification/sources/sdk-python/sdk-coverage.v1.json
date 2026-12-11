@@ -10,7 +10,139 @@
       "sinceVersion": "unreleased (per-capability first release unverified)",
       "entrypoints": [
         "honua_admin.AsyncHonuaAdminClient",
-        "honua_admin.HonuaAdminClient"
+        "honua_admin.HonuaAdminClient",
+        "honua_admin.SchedulesClient",
+        "honua_admin.AsyncSchedulesClient",
+        "honua_admin.raw.AsyncRawAdminClient",
+        "honua_admin.raw.RawAdminClient"
+      ]
+    },
+    {
+      "key": "ai.agent-operations",
+      "status": "partial",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.agent_tools.ToolRegistry",
+        "honua_sdk.agent_tools.HonuaAgentToolkit",
+        "honua_sdk.agent_tools.AgentSafetyPolicy",
+        "honua_sdk.agent_tools.adapters.to_langchain_tools",
+        "honua_sdk.agent_tools.adapters.to_pydantic_ai_tools"
+      ],
+      "note": "Covers client-side governed agent tool schemas, safety policy guardrails, read-only/approval checks, and LangChain/PydanticAI/MCP adapters. Server-side spec apply and natural-language grounding endpoints are not wrapped."
+    },
+    {
+      "key": "ai.mcp-discovery",
+      "status": "partial",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.agent_tools.ToolRegistry.to_mcp_tools",
+        "honua_sdk.agent_tools.adapters.create_mcp_tool_handlers",
+        "honua_sdk.agent_tools.adapters.register_mcp_tools"
+      ],
+      "note": "Covers MCP tool descriptor generation and mounting governed discovery/query tools onto FastMCP or mcp.server.Server instances. A standalone MCP HTTP/SSE client is not yet exposed."
+    },
+    {
+      "key": "alerts.dwell",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_admin.AlertsClient.create_rule",
+        "honua_admin.AsyncAlertsClient.create_rule",
+        "honua_admin.AlertRuleRequest"
+      ]
+    },
+    {
+      "key": "alerts.enter-exit",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_admin.AlertsClient.create_zone",
+        "honua_admin.AlertsClient.create_rule",
+        "honua_admin.AsyncAlertsClient.create_zone",
+        "honua_admin.AsyncAlertsClient.create_rule"
+      ]
+    },
+    {
+      "key": "alerts.evaluation",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_admin.AlertsClient",
+        "honua_admin.AsyncAlertsClient",
+        "honua_admin.HonuaAdminClient.alerts",
+        "honua_admin.AsyncHonuaAdminClient.alerts"
+      ]
+    },
+    {
+      "key": "alerts.threshold",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_admin.AlertsClient.create_rule",
+        "honua_admin.AsyncAlertsClient.create_rule",
+        "honua_admin.AlertRuleRequest"
+      ]
+    },
+    {
+      "key": "analytics.clustering",
+      "status": "partial",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.geoprocessing.HonuaGeoprocessing.cluster",
+        "honua_sdk.geoprocessing.AsyncHonuaGeoprocessing.cluster"
+      ],
+      "note": "Managed OGC API Processes clustering (analytics.cluster-managed); FeatureServer clustering not wrapped."
+    },
+    {
+      "key": "analytics.density",
+      "status": "partial",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.geoprocessing.HonuaGeoprocessing.density",
+        "honua_sdk.geoprocessing.AsyncHonuaGeoprocessing.density"
+      ],
+      "note": "Managed OGC API Processes density binning (analytics.density-managed); FeatureServer density not wrapped."
+    },
+    {
+      "key": "analytics.h3",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.ogc.HonuaOgcFeatures.h3",
+        "honua_sdk.ogc.AsyncHonuaOgcFeatures.h3",
+        "honua_sdk.protocols.GeoServicesFeatureServerClient.query_h3",
+        "honua_sdk.protocols.AsyncGeoServicesFeatureServerClient.query_h3"
+      ]
+    },
+    {
+      "key": "analytics.spatial-join",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.geoprocessing.HonuaGeoprocessing.spatial_join",
+        "honua_sdk.geoprocessing.AsyncHonuaGeoprocessing.spatial_join"
+      ]
+    },
+    {
+      "key": "analytics.viewshed",
+      "status": "partial",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.geoprocessing.HonuaGeoprocessing.viewshed",
+        "honua_sdk.geoprocessing.AsyncHonuaGeoprocessing.viewshed"
+      ],
+      "note": "OGC API Processes surface.viewshed DEM visibility; scene elevation viewshed endpoint is separate."
+    },
+    {
+      "key": "channels.webhook",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_admin.WebhookChannelsClient",
+        "honua_admin.AsyncWebhookChannelsClient",
+        "honua_admin.WebhookDestinationConfig",
+        "honua_admin.HonuaAdminClient.webhooks",
+        "honua_admin.AsyncHonuaAdminClient.webhooks"
       ]
     },
     {
@@ -25,6 +157,17 @@
       ]
     },
     {
+      "key": "editing.branch-versioning",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.VersionManagementClient",
+        "honua_sdk.protocols.AsyncVersionManagementClient",
+        "honua_sdk.HonuaClient.version_management",
+        "honua_sdk.AsyncHonuaClient.version_management"
+      ]
+    },
+    {
       "key": "editing.featureserver-edits",
       "status": "covered",
       "sinceVersion": "unreleased (per-capability first release unverified)",
@@ -32,6 +175,50 @@
         "honua_sdk.protocols.GeoServicesFeatureServerClient.apply_edits",
         "honua_sdk.AsyncHonuaClient.apply_edits",
         "honua_sdk.AsyncHonuaClient.apply_edits_result"
+      ]
+    },
+    {
+      "key": "fieldops.offline-sync",
+      "status": "partial",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.ReplicaSyncClient",
+        "honua_sdk.protocols.AsyncReplicaSyncClient",
+        "honua_sdk.protocols.LocalReplicaStore",
+        "honua_sdk.HonuaClient.replica_sync",
+        "honua_sdk.AsyncHonuaClient.replica_sync"
+      ],
+      "note": "Covers GeoServices FeatureServer replica lifecycle and delta sync (create, extract changes, synchronize, push/pull), SQLite LocalReplicaStore, and gRPC paged replica sync. Disconnected field-form packages and FieldCollection cursors are not wrapped."
+    },
+    {
+      "key": "format.geoarrow",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.HonuaClient.query_arrow",
+        "honua_sdk.AsyncHonuaClient.query_arrow",
+        "honua_sdk.arrow.decode_arrow_ipc",
+        "honua_sdk.geopandas.arrow_to_geodataframe"
+      ]
+    },
+    {
+      "key": "format.geoparquet",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.HonuaClient.query_parquet",
+        "honua_sdk.AsyncHonuaClient.query_parquet",
+        "honua_sdk.arrow.decode_parquet",
+        "honua_sdk.geopandas.parquet_to_geodataframe"
+      ]
+    },
+    {
+      "key": "geocoding.batch",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.geocoding.HonuaGeocodingClient.batch_geocode",
+        "honua_sdk.async_geocoding.AsyncHonuaGeocodingClient.batch_geocode"
       ]
     },
     {
@@ -53,11 +240,87 @@
       ]
     },
     {
+      "key": "identity.oidc",
+      "status": "partial",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.OidcDiscovery",
+        "honua_sdk.OAuth2PkceAuthProvider",
+        "honua_sdk.AsyncOAuth2PkceAuthProvider",
+        "honua_sdk.ClientCredentialsAuthProvider",
+        "honua_sdk.AsyncClientCredentialsAuthProvider",
+        "honua_sdk.DeviceCodeAuthProvider",
+        "honua_sdk.AsyncDeviceCodeAuthProvider"
+      ],
+      "note": "Covers client-side OIDC discovery and OAuth2 Authorization Code + PKCE, Client Credentials, and Device Code auth providers with automatic token refresh. Control-plane OIDC provider registration is only reachable through honua_admin.raw."
+    },
+    {
+      "key": "identity.portal-sharing",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.portal.HonuaPortalClient",
+        "honua_sdk.async_portal.AsyncHonuaPortalClient",
+        "honua_sdk.AsyncHonuaClient.portal"
+      ]
+    },
+    {
+      "key": "identity.portal-token",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.portal.HonuaPortalClient.generate_token",
+        "honua_sdk.async_portal.AsyncHonuaPortalClient.generate_token"
+      ]
+    },
+    {
+      "key": "import.file",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_admin.HonuaAdminClient.import_dataset",
+        "honua_admin.AsyncHonuaAdminClient.import_dataset",
+        "honua_admin.HonuaAdminClient.upload_file",
+        "honua_admin.AsyncHonuaAdminClient.upload_file"
+      ]
+    },
+    {
+      "key": "operations.proposals",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_admin.HonuaAdminClient.proposals",
+        "honua_admin.AsyncHonuaAdminClient.proposals"
+      ]
+    },
+    {
       "key": "ops.health",
       "status": "covered",
       "sinceVersion": "unreleased (per-capability first release unverified)",
       "entrypoints": [
         "honua_sdk.AsyncHonuaClient.readiness"
+      ]
+    },
+    {
+      "key": "printing.layout-templates",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.PrintingClient.list_templates",
+        "honua_sdk.protocols.AsyncPrintingClient.list_templates",
+        "honua_sdk.HonuaClient.printing",
+        "honua_sdk.AsyncHonuaClient.printing"
+      ]
+    },
+    {
+      "key": "printing.pdf-output",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.PrintingClient.export_map",
+        "honua_sdk.protocols.AsyncPrintingClient.export_map",
+        "honua_sdk.HonuaClient.printing",
+        "honua_sdk.AsyncHonuaClient.printing"
       ]
     },
     {
@@ -70,13 +333,30 @@
       ]
     },
     {
+      "key": "raster.cloud-cog-serving",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.cog.CogSession",
+        "honua_sdk.cog.AsyncCogSession",
+        "honua_sdk.cog.CogClient",
+        "honua_sdk.cog.AsyncCogClient",
+        "honua_sdk.AsyncHonuaClient.cog"
+      ]
+    },
+    {
       "key": "raster.multidim-coverage",
       "status": "partial",
       "sinceVersion": "unreleased (per-capability first release unverified)",
       "entrypoints": [
-        "honua_sdk.protocols.GeoServicesImageServerClient.multidimensional_info"
+        "honua_sdk.protocols.GeoServicesImageServerClient.multidimensional_info",
+        "honua_sdk.protocols.ZarrClient",
+        "honua_sdk.protocols.AsyncZarrClient",
+        "honua_sdk.protocols.HonuaZarrStore",
+        "honua_sdk.HonuaClient.zarr",
+        "honua_sdk.AsyncHonuaClient.zarr"
       ],
-      "note": "Read-only: the client can query dimension/variable metadata for an already-registered multidimensional ImageServer via multidimensionalInfo. There is no client surface to register or configure a NetCDF4/HDF5/Zarr multidimensional coverage -- that is server-admin configuration this SDK's control-plane client does not expose."
+      "note": "Covers ImageServer multidimensionalInfo queries plus data-plane Zarr datacube PNG tiles, Zarr v2/v3 array metadata and bounded chunk reads, xarray/Zarr store mapping, and client-side readiness checks (control-plane store registration lives in honua-admin). NetCDF4/HDF5 registration remains outside the client surface."
     },
     {
       "key": "raster.temporal-mosaic",
@@ -88,6 +368,32 @@
         "honua_sdk.protocols.GeoServicesImageServerClient.get_samples"
       ],
       "note": "mosaic_rule + a single ISO-8601 time instant select a raster temporal mosaic on the ImageServer histogram/statistics/sample analysis operations only. export_image, tile, identify, and query do not accept a typed time/mosaic_rule parameter (only generic extra_params passthrough), so temporal mosaic selection does not extend to raster rendering/export."
+    },
+    {
+      "key": "raster.terrain-rgb",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.TerrainClient.terrain_rgb_metadata",
+        "honua_sdk.protocols.TerrainClient.terrain_rgb_tile",
+        "honua_sdk.protocols.AsyncTerrainClient.terrain_rgb_metadata",
+        "honua_sdk.protocols.AsyncTerrainClient.terrain_rgb_tile",
+        "honua_sdk.protocols.decode_terrain_rgb",
+        "honua_sdk.HonuaClient.terrain",
+        "honua_sdk.AsyncHonuaClient.terrain"
+      ]
+    },
+    {
+      "key": "routing.solve",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.RoutingClient",
+        "honua_sdk.protocols.AsyncRoutingClient",
+        "honua_sdk.protocols.RoutingClient.closest_facility",
+        "honua_sdk.protocols.AsyncRoutingClient.closest_facility",
+        "honua_sdk.AsyncHonuaClient.routing"
+      ]
     },
     {
       "key": "scene.catalog",
@@ -126,6 +432,17 @@
         "honua_sdk.protocols.GeoServicesFeatureServerClient",
         "honua_sdk.protocols.AsyncGeoServicesFeatureServerClient",
         "honua_sdk.AsyncHonuaClient.feature_server"
+      ]
+    },
+    {
+      "key": "serve.geoservices-geocodeserver",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.geocoding.HonuaGeocodingClient",
+        "honua_sdk.async_geocoding.AsyncHonuaGeocodingClient",
+        "honua_sdk.HonuaClient.geocoder",
+        "honua_sdk.AsyncHonuaClient.geocoder"
       ]
     },
     {
@@ -169,6 +486,29 @@
       ]
     },
     {
+      "key": "serve.geoservices-vectortileserver",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.VectorTileServerClient",
+        "honua_sdk.protocols.AsyncVectorTileServerClient",
+        "honua_sdk.HonuaClient.vector_tiles",
+        "honua_sdk.AsyncHonuaClient.vector_tiles"
+      ]
+    },
+    {
+      "key": "serve.grpc",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.grpc.HonuaGrpcClient",
+        "honua_sdk.grpc.HonuaGrpcAsyncClient",
+        "honua_sdk.grpc.AsyncHonuaGrpcClient",
+        "honua_sdk.HonuaClient.grpc",
+        "honua_sdk.AsyncHonuaClient.grpc"
+      ]
+    },
+    {
       "key": "serve.i3s-scene",
       "status": "partial",
       "sinceVersion": "unreleased (per-capability first release unverified)",
@@ -194,7 +534,9 @@
       "sinceVersion": "unreleased (per-capability first release unverified)",
       "entrypoints": [
         "honua_sdk.protocols.OgcCoveragesClient",
-        "honua_sdk.protocols.AsyncOgcCoveragesClient"
+        "honua_sdk.protocols.AsyncOgcCoveragesClient",
+        "honua_sdk.protocols.OgcCoveragesClient.get_coverage",
+        "honua_sdk.protocols.AsyncOgcCoveragesClient.get_coverage"
       ]
     },
     {
@@ -247,6 +589,44 @@
       ]
     },
     {
+      "key": "serve.terrain-quantized-mesh",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.TerrainClient.quantized_mesh_metadata",
+        "honua_sdk.protocols.TerrainClient.quantized_mesh_tile",
+        "honua_sdk.protocols.AsyncTerrainClient.quantized_mesh_metadata",
+        "honua_sdk.protocols.AsyncTerrainClient.quantized_mesh_tile",
+        "honua_sdk.HonuaClient.terrain",
+        "honua_sdk.AsyncHonuaClient.terrain"
+      ]
+    },
+    {
+      "key": "serve.vector-tiles",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.PmtilesClient",
+        "honua_sdk.protocols.AsyncPmtilesClient",
+        "honua_sdk.HonuaClient.pmtiles",
+        "honua_sdk.AsyncHonuaClient.pmtiles",
+        "honua_sdk.protocols.VectorTileServerClient",
+        "honua_sdk.protocols.AsyncVectorTileServerClient",
+        "honua_sdk.HonuaClient.vector_tiles",
+        "honua_sdk.AsyncHonuaClient.vector_tiles"
+      ]
+    },
+    {
+      "key": "serve.wcs",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.WcsClient",
+        "honua_sdk.protocols.AsyncWcsClient",
+        "honua_sdk.AsyncHonuaClient.wcs"
+      ]
+    },
+    {
       "key": "serve.wfs",
       "status": "covered",
       "sinceVersion": "unreleased (per-capability first release unverified)",
@@ -274,6 +654,46 @@
       ]
     },
     {
+      "key": "staticmap.high-dpi",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.StaticMapClient",
+        "honua_sdk.protocols.AsyncStaticMapClient",
+        "honua_sdk.HonuaClient.static_map",
+        "honua_sdk.AsyncHonuaClient.static_map"
+      ]
+    },
+    {
+      "key": "staticmap.large-dimensions",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.StaticMapClient",
+        "honua_sdk.protocols.AsyncStaticMapClient"
+      ]
+    },
+    {
+      "key": "staticmap.rich-overlays",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.StaticMapClient",
+        "honua_sdk.protocols.AsyncStaticMapClient"
+      ]
+    },
+    {
+      "key": "streaming.feature-subscriptions",
+      "status": "partial",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.AsyncFeatureStreamClient",
+        "honua_sdk.AsyncHonuaClient.feature_stream",
+        "honua_sdk.AsyncHonuaClient.realtime"
+      ],
+      "note": "Covers asynchronous WebSocket real-time feature subscriptions, snapshots, reconnect policies, and resume cursors via AsyncFeatureStreamClient. Synchronous streaming and SSE transport fallback are not yet exposed."
+    },
+    {
       "key": "styling.ogc-api-styles",
       "status": "covered",
       "sinceVersion": "unreleased (per-capability first release unverified)",
@@ -282,6 +702,28 @@
         "honua_admin.AsyncHonuaAdminClient.get_stylesheet",
         "honua_admin.AsyncHonuaAdminClient.get_style_metadata",
         "honua_admin.AsyncHonuaAdminClient.update_style"
+      ]
+    },
+    {
+      "key": "temporal.extent-discovery",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.HonuaTemporalClient.capabilities",
+        "honua_sdk.protocols.AsyncHonuaTemporalClient.capabilities",
+        "honua_sdk.protocols.HonuaTemporalClient.feature_timeline",
+        "honua_sdk.protocols.AsyncHonuaTemporalClient.feature_timeline"
+      ]
+    },
+    {
+      "key": "temporal.filtering",
+      "status": "covered",
+      "sinceVersion": "unreleased (per-capability first release unverified)",
+      "entrypoints": [
+        "honua_sdk.protocols.HonuaTemporalClient",
+        "honua_sdk.protocols.AsyncHonuaTemporalClient",
+        "honua_sdk.HonuaClient.temporal",
+        "honua_sdk.AsyncHonuaClient.temporal"
       ]
     }
   ]

@@ -185,7 +185,6 @@ while (await Console.In.ReadLineAsync() is { } line)
             "ServiceUrl must not include credential query parameters; use the credentials object instead." => "source-query-credentials",
             "ServiceUrl resolves to a private, loopback, or unresolvable network address, which is not allowed." => "source-address-rejected",
             "ServiceUrl host is not in the configured Migration:AllowedServiceHostSuffixes allowlist." => "source-host-not-allowed",
-            "Distributed import coordination is unavailable. Retry when Redis is healthy." => "import-coordination-unavailable",
             _ => (string?)null
         };
         // Keep bounded identifiers; response bodies, occurrence details and exception messages

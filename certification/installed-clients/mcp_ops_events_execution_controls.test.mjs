@@ -1,6 +1,6 @@
 // Offline producer control. It runs the real release factory, fixed SDK runner,
 // candidate-wire observer, and pure judge against controlled HTTP/process inputs.
-// It does not execute a published client, Honua image, Redis, or Postgres.
+// It does not execute a published client, Honua image or Postgres.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";

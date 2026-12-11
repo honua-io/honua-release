@@ -1,6 +1,6 @@
-// Actual factory/fixed runner/wire/oracle with controlled HTTP and Redis reads.
+// Actual factory/fixed runner/wire/oracle with controlled HTTP and store reads.
 // The installed SDK is a controlled package fixture. No published client,
-// Honua image, real Redis, model or candidate receives qualification credit.
+// Honua image, real database, model or candidate receives qualification credit.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
@@ -11,6 +11,7 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPlanningDisclosure, planningDependencies, planningOperation } from "./mcp_planning_disclosure.mjs";
 import { prepareControlledInstallation } from "./mcp_map_package_wire_controls.mjs";
+import { controlledProxyPrelude, ownedKeyStoreStub } from "./controls/controlled_python_proxy.mjs";
 
 const source = dirname(fileURLToPath(import.meta.url));
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -36,41 +37,22 @@ function setup(mode) {
     const realPython = spawnSync("python3", ["-c", "import sys;print(sys.executable)"], { encoding: "utf8" }).stdout.trim();
     assert.ok(realPython.startsWith("/"));
     const proxy = [
-      "#!" + realPython,
-      "import base64,json,os,runpy,sys",
-      "from pathlib import Path",
-      "state=Path(" + JSON.stringify(statePath) + ")",
-      "trace=Path(" + JSON.stringify(tracePath) + ")",
-      "real=" + JSON.stringify(realPython),
-      "mode=" + JSON.stringify(mode),
-      "args=sys.argv[1:]",
-      "script=next((arg for arg in args if arg.endswith('.py')),None)",
-      "name=Path(script).name if script else ''",
+      ...controlledProxyPrelude({ realPython, statePath, tracePath, mode }),
       "if name=='mcp_planning_disclosure.py' and '--nonce' in args:",
       "    args[args.index('--nonce')+1]=" + JSON.stringify(nonce),
       "if name not in ('mcp_managed_identity_fixture.py','mcp_planning_state.py'): os.execv(real,[real,*args])",
       "sys.path.insert(0,str(Path(script).parent))",
       "import mcp_execute_plan_state as store",
-      "def execute(arguments):",
+      ...ownedKeyStoreStub,
+      "def read_store(families):",
       "    v=json.loads(state.read_text())",
-      "    if arguments[0]=='GET':",
-      "        identifier=arguments[1].rsplit(':',1)[-1]",
-      "        item=v['keys'].get(identifier)",
-      "        return item['rawRecord'].encode() if item else None",
-      "    if arguments[0]=='EVAL_RO' and arguments[2]=='2':",
-      "        identifier=arguments[-1]; item=v['keys'].get(identifier)",
-      "        live=item and item['record']['RevokedAt'] is None",
-      "        expected=base64.b64decode(item['record']['KeyHash']).hex() if item else ''",
-      "        live=live and arguments[3].endswith(':'+expected)",
-      "        return [identifier.encode() if live else b'', b'1' if live else b'0']",
-      "    if arguments[0]=='EVAL_RO' and arguments[2]=='0':",
-      "        if mode=='dirty-job-store' and len(v['seen'])==7:",
-      "            record={'operationId':'controlled-extra-job','status':0,'createdAt':'2026-10-20T00:00:00Z','spec':{'parameters':{}},'audit':{}}",
-      "            return [[b'jobs',b'controlled-extra-job',json.dumps(record).encode()]]",
-      "        return []",
-      "    raise ValueError('unreviewed controlled Redis command')",
-      "store.redis_command=execute",
-      "store.snapshot.__kwdefaults__['execute']=execute",
+      "    if mode=='dirty-job-store' and len(v['seen'])==7:",
+      "        record={'operationId':'controlled-extra-job','status':0,'createdAt':'2026-10-20T00:00:00Z','spec':{'parameters':{}},'audit':{}}",
+      "        return [[b'jobs',b'controlled-extra-job',json.dumps(record).encode()]]",
+      "    return []",
+      "store.owned_database=owned_database",
+      "store.read_store=read_store",
+      "store.snapshot.__kwdefaults__['execute']=read_store",
       "if name=='mcp_managed_identity_fixture.py':",
       "    action=args[args.index(script)+1]",
       "    profile=args[args.index('--profile')+1]",

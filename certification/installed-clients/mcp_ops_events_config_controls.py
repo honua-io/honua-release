@@ -20,8 +20,7 @@ def manifest():
     return {"platformRelease": "2026.1-rc.2", "candidate": {"ref": SOURCE, "refSource": "trunk"},
         "components": {"honua-server": {"sha": SOURCE,
             "image": "ghcr.io/honua-io/honua-server:nightly-aaaaaaa", "digest": "sha256:" + "1" * 64,
-            "awsLambdaImage": "ghcr.io/honua-io/honua-server:nightly-lambda-aot-aaaaaaa-amd64",
-            "awsLambdaDigest": "sha256:" + "2" * 64}}}
+            "platformDigests": {"amd64": "sha256:" + "3" * 64, "arm64": "sha256:" + "2" * 64}}}}
 
 
 def selected(value=None, **kwargs):
@@ -67,12 +66,12 @@ class OwnedConfigurationControls(unittest.TestCase):
                 selected(**kwargs)
 
     def test_absent_floating_unrelated_or_identical_alternate_artifacts_refuse(self):
-        for key, replacement in (("awsLambdaDigest", None), ("awsLambdaDigest", "sha256:" + "1" * 64),
-                                 ("awsLambdaDigest", "sha256:short"),
-                                 ("awsLambdaImage", "ghcr.io/foreign/server:nightly"),
+        for key, replacement in (("arm64", None), ("arm64", "sha256:" + "1" * 64), ("arm64", "sha256:short"),
+                                 ("platformDigests", None), ("image", "ghcr.io/foreign/server:nightly"),
                                  ("image", "https://foreign.example/image")):
             with self.subTest(key=key, value=replacement):
-                value = manifest(); value["components"]["honua-server"][key] = replacement
+                value = manifest(); server = value["components"]["honua-server"]
+                (server["platformDigests"] if key == "arm64" else server)[key] = replacement
                 with self.assertRaises(ValueError):
                     selected(value)
 
@@ -160,7 +159,7 @@ class OwnedConfigurationControls(unittest.TestCase):
                        lambda v: v["candidate"].update(refSource="branch"),
                        lambda v: v["candidate"].update(extra="unexpected"),
                        lambda v: v["components"]["honua-server"].update(sha="e" * 40),
-                       lambda v: v["components"]["honua-server"].update(awsLambdaDigest="sha256:" + "1" * 64)):
+                       lambda v: v["components"]["honua-server"]["platformDigests"].update(arm64="sha256:" + "1" * 64)):
             value = manifest(); mutate(value)
             with self.assertRaises(ValueError):
                 config.declaration_for_nightly_advance(yaml.safe_dump(value).encode(), release_source_sha=RELEASE,

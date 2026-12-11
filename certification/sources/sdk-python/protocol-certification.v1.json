@@ -2,8 +2,8 @@
   "schema": "honua.sdk-python-protocol-certification/v1",
   "sourceRepository": "honua-io/honua-sdk-python",
   "canonicalClient": "Honua SDK Python",
-  "clientVersion": "0.3.3",
-  "fixtureRevision": "geospatial-grpc@1.0.3",
+  "clientVersion": "0.6.0",
+  "fixtureRevision": "geospatial-grpc@1.6.0",
   "operations": [
     {
       "capability_key": "serve.geoservices-root",

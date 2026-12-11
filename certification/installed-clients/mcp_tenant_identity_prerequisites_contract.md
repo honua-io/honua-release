@@ -116,7 +116,7 @@ soft-deleted globally unique role name cannot be recreated.
 None are installed-client or candidate receipts.
 
 After this prerequisite lands normally, #738 must immediately integrate actual
-managed creation/effective-permission/Redis identity receipts for both callers,
+managed creation/effective-permission/key-store identity receipts for both callers,
 role/configuration observations, real owned publication/workspace positives,
 effective tenant and distinct owner bindings, foreign denials, anonymous/fresh
 sessions and restart/readback. Its final producer and thin consumer must require

@@ -1,5 +1,5 @@
 // Complete original two-client cohort. Semantic-only components never admit rows.
-import { createHash, randomBytes, scryptSync } from "node:crypto";
+import { createHash, createHmac, randomBytes, scryptSync } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmdirSync, existsSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -40,7 +40,8 @@ function readOwnedCredential(path, receipt, salt, profile, serviceId) {
       || value.receiptSha256 !== hash(pythonJson(receipt)) || !/^hnua_[A-Za-z0-9_-]{43}$/.test(value.key ?? "")) throw new Error("private key lost its original public fixture binding");
     const record = JSON.parse(Buffer.from(receipt.identity.recordBytesBase64, "base64").toString("utf8"));
     const fingerprint = `scrypt:${salt}:${scryptSync(value.key, Buffer.from(salt, "hex"), 32, { N: 16384, r: 8, p: 1 }).toString("hex")}`;
-    if (record.KeyHash !== createHash("sha256").update(value.key).digest("base64") || fingerprint !== receipt.identity.credentialFingerprint) throw new Error("private key differs from the independently observed managed record");
+    const digest = record.KeySalt ? createHmac("sha256", Buffer.from(record.KeySalt, "base64")) : createHash("sha256");
+    if (record.KeyHash !== digest.update(value.key).digest("base64") || fingerprint !== receipt.identity.credentialFingerprint) throw new Error("private key differs from the independently observed managed record");
     return value.key;
   } finally { closeSync(descriptor); }
 }
