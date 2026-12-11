@@ -210,6 +210,20 @@
       "surface": "ogcapi-processes",
       "operations": "*",
       "reason": "PyQGIS function grid: every cell is not-client-addressable and never passes."
+    },
+    {
+      "capability_key": "printing.pdf-output",
+      "surface": "sdk-python:printing-pdf-output",
+      "operations": [
+        "honua_sdk.protocols.PrintingClient.export_map",
+        "honua_sdk.protocols.AsyncPrintingClient.export_map",
+        "honua_sdk.HonuaClient.printing",
+        "honua_sdk.AsyncHonuaClient.printing"
+      ],
+      "lanes": [
+        "sdk-python"
+      ],
+      "reason": "Python SDK entrypoint parity (positive, media-schema)."
     }
   ],
   "not_reclassified": {

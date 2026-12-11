@@ -1,4 +1,4 @@
-"""Offline independent Redis projection controls, never candidate evidence."""
+"""Offline independent job-store projection controls, never candidate evidence."""
 from __future__ import annotations
 
 import copy
@@ -33,7 +33,7 @@ class DirectCancelStateControls(unittest.TestCase):
         census = {"schema": "honua.mcp-execution-persisted/v1", "jobs": [
             {"jobId": self.job, "sha256": "sha256:" + hashlib.sha256(raw).hexdigest(), "binding": {}}],
             "results": []}
-        read = lambda command: raw if command == ["GET", "controlplane:job:" + self.job] else None
+        read = lambda families: [[b"jobs", self.job.encode(), raw]] if families == ("jobs",) else []
         inspected = observed if observed is not None else self.runtime
         return observe(self.plan, self.job, "1" * 40, self.runtime["imageReference"],
                        read=read, census=lambda _: census, inspect=lambda *args: inspected,

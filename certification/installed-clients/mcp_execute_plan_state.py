@@ -1,11 +1,11 @@
-"""Independent bounded atomic Redis job/result census for an owned candidate."""
+"""Independent bounded atomic job/result census of an owned candidate's PostgreSQL stores."""
 from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
-import socket
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -14,85 +14,53 @@ from mcp_map_package_validation import strict_json
 from mcp_render_validation import inspect_candidate
 from mcp_style_state import restart
 
-# One read-only Lua execution is atomic: records and results cannot come from
-# different Redis instants. Do not include expiring coordination leases/indexes.
-# The owned certification Redis is isolated, bounded and not a production target.
-SCRIPT = r'''
-local entries = {}
-local size = 0
-for _, key in ipairs(redis.call('KEYS', 'controlplane:job:*')) do
-  local kind = redis.call('TYPE', key).ok
-  -- Explicit store-owned coordination namespaces, with their actual types.
-  local coordination = false
-  if key == 'controlplane:job:active' or string.sub(key, 1, string.len('controlplane:job:active:')) == 'controlplane:job:active:' then
-    if kind ~= 'set' then return redis.error_reply('malformed active index') end
-    coordination = true
-  elseif string.sub(key, 1, string.len('controlplane:job:index:created:')) == 'controlplane:job:index:created:' then
-    if kind ~= 'zset' then return redis.error_reply('malformed created index') end
-    coordination = true
-  elseif string.sub(key, 1, string.len('controlplane:job:lease:')) == 'controlplane:job:lease:' then
-    if kind ~= 'string' then return redis.error_reply('malformed job lease') end
-    coordination = true
-  elseif string.sub(key, 1, string.len('controlplane:job:log:')) == 'controlplane:job:log:' then
-    if kind ~= 'list' then return redis.error_reply('malformed job log') end
-    coordination = true
-  end
-  if not coordination then
-    if kind ~= 'string' then return redis.error_reply('durable record is not a string') end
-    local id = string.sub(key, string.len('controlplane:job:') + 1)
-    local family = 'jobs'
-    if string.sub(key, 1, string.len('controlplane:job:gp-result:')) == 'controlplane:job:gp-result:' then
-      id = string.sub(key, string.len('controlplane:job:gp-result:') + 1)
-      family = 'results'
-    end
-    local value = redis.call('GET', key)
-    size = size + string.len(value)
-    if #entries >= 10000 or size > 8388608 then return redis.error_reply('owned census bound exceeded') end
-    table.insert(entries, {family, id, value})
-  end
-end
-return entries
-'''
+STATUS_CODES = ("Queued", "Provisioning", "Running", "Succeeded", "Failed", "Cancelled")
+MAX_ROWS = 10000
+MAX_BYTES = 8 * 1024 * 1024
+JOB_RECORD = ("jsonb_set(record::jsonb,'{status}',to_jsonb(array_position(ARRAY['"
+              + "','".join(STATUS_CODES) + "'],status)-1))")
+# Each family is one PostgreSQL store table. The status column overrides the
+# record's copy, exactly as the candidate's own job reader does.
+STORE_TABLES = {
+    "jobs": ("operation_id", JOB_RECORD, "honua.execution_jobs"),
+    "results": ("job_id", "package", "honua.geoprocessing_result_packages"),
+    "workflows": ("run_id", "record", "honua.workflow_runs"),
+    "definitions": ("workflow_id", "record", "honua.workflow_definitions"),
+    "proposals": ("proposal_id", "record", "honua.operation_proposals"),
+    "operations": ("operation_instance_id", "record", "honua.operation_instances"),
+}
 
 
-def redis_command(arguments, *, connect=socket.create_connection):
-    encoded = [a.encode() if isinstance(a, str) else a for a in arguments]
-    payload = b"*"+str(len(encoded)).encode()+b"\r\n" + b"".join(b"$"+str(len(a)).encode()+b"\r\n"+a+b"\r\n" for a in encoded)
-    # Fixed loopback destination; no caller-selected URL or forwarded credential.
-    with connect(("127.0.0.1", 6379), timeout=5) as connection:
-        connection.settimeout(10); connection.sendall(payload)
-        stream = connection.makefile("rb")
-        budget = [0]
-        def read():
-            line = stream.readline(1025)
-            if not line.endswith(b"\r\n") or len(line) > 1024:
-                raise ValueError("Redis framing refused")
-            budget[0] += len(line)
-            if budget[0] > 9*1024*1024:
-                raise ValueError("Redis census response oversized")
-            kind, raw = line[:1], line[1:-2]
-            if kind == b"-":
-                raise ValueError("independent Redis observation refused")
-            if kind == b"*":
-                count = int(raw)
-                if not 0 <= count <= 10000:
-                    raise ValueError("Redis census response array unbounded")
-                return [read() for _ in range(count)]
-            if kind == b"$":
-                count = int(raw)
-                if not 0 <= count <= 8*1024*1024 or budget[0]+count > 9*1024*1024:
-                    raise ValueError("Redis census response bytes unbounded")
-                value = stream.read(count+2)
-                budget[0] += len(value)
-                if len(value) != count+2 or value[-2:] != b"\r\n":
-                    raise ValueError("Redis census response truncated")
-                return value[:-2]
-            raise ValueError("Redis census response type refused")
-        return read()
+def census_query(families):
+    if not families or any(family not in STORE_TABLES for family in families):
+        raise ValueError("store census family is not owned")
+    selects = " UNION ALL ".join(
+        f"SELECT '{family}' AS family,{STORE_TABLES[family][0]}::text AS id,"
+        f"{STORE_TABLES[family][1]}::text AS raw FROM {STORE_TABLES[family][2]}" for family in families)
+    # One REPEATABLE READ snapshot: records and results come from the same instant.
+    return ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+            "SELECT COALESCE(json_agg(json_build_array(family,id,raw) ORDER BY family,id),'[]'::json)::text FROM ("
+            + selects + ") entries;")
 
 
-def snapshot(owned_plan_id, *, execute=redis_command):
-    rows = execute(["EVAL_RO", SCRIPT, "0"])
+def owned_database(query):
+    from mcp_ingest_publish_state import database_query
+    return database_query(query, os.environ.get("HONUA_CERT_DB_PASSWORD"))
+
+
+def read_store(families=("jobs", "results"), *, sql=owned_database):
+    rows = strict_json(sql(census_query(families)))
+    if not isinstance(rows, list) or len(rows) > MAX_ROWS:
+        raise ValueError("owned store census bound exceeded")
+    if any(not isinstance(row, list) or len(row) != 3 or not all(isinstance(value, str) for value in row) for row in rows):
+        raise ValueError("owned store census row malformed")
+    if sum(len(row[2]) for row in rows) > MAX_BYTES:
+        raise ValueError("owned store census bytes exceeded")
+    return [[value.encode() for value in row] for row in rows]
+
+
+def snapshot(owned_plan_id, *, execute=read_store):
+    rows = execute(("jobs", "results"))
     if not isinstance(rows, list) or len(rows) > 10000:
         raise ValueError("independent job census missing")
     observed = {"schema": "honua.mcp-execution-persisted/v1", "jobs": [], "results": []}
@@ -100,20 +68,20 @@ def snapshot(owned_plan_id, *, execute=redis_command):
     rows = sorted(rows, key=lambda row: row[0] if isinstance(row, list) and row else b"")
     for row in rows:
         if not isinstance(row, list) or len(row) != 3 or not all(isinstance(v, bytes) for v in row):
-            raise ValueError("Redis census malformed")
+            raise ValueError("store census malformed")
         family, identifier = row[0].decode(), row[1].decode()
         if family not in ("jobs", "results") or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", identifier):
-            raise ValueError("Redis census identity malformed")
+            raise ValueError("store census identity malformed")
         value = strict_json(row[2])
         if not isinstance(value, dict):
-            raise ValueError("Redis durable record malformed")
+            raise ValueError("durable record malformed")
         if family == "jobs":
             if value.get("operationId") != identifier:
-                raise ValueError("Redis job key and durable identity differ")
+                raise ValueError("job key and durable identity differ")
             parameters = value.get("spec", {}).get("parameters")
             audit = value.get("audit")
             if not isinstance(parameters, dict) or not isinstance(audit, dict):
-                raise ValueError("Redis job spec/audit missing")
+                raise ValueError("job spec/audit missing")
             binding = {k: value.get(k) for k in ("operationId", "status", "createdAt")}
             binding.update(idempotencyKey=audit.get("idempotencyKey"), parameters={k: v for k, v in parameters.items() if k.startswith(PREFIX)})
             if parameters.get(PREFIX+"plan_id") == owned_plan_id:

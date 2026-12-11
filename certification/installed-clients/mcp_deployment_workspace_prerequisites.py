@@ -21,7 +21,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mcp_deployment_workspace_state import identifier
-from mcp_execute_plan_state import redis_command
+from mcp_execute_plan_state import read_store
 from mcp_ingest_publish_state import database_query
 from mcp_map_package_validation import strict_json
 from mcp_render_validation import inspect_candidate
@@ -67,7 +67,7 @@ def request(path, credential, *, form=None, open=urlopen, credential_salt=None, 
                        "tenantId":tenant_id,"startedAt":started,"completedAt":datetime.now(timezone.utc).isoformat()} if credential_salt is not None else {})}
 
 
-def create(service_id, label, *, credential, password, http=request, redis=redis_command, sql=database_query, sleep=time.sleep, credential_salt=None, tenant_id=None):
+def create(service_id, label, *, credential, password, http=request, store=read_store, sql=database_query, sleep=time.sleep, credential_salt=None, tenant_id=None):
     identifier(service_id); identifier(label)
     base = "/rest/services/" + quote(service_id, safe="") + "/GPServer/geometry.area"
     form = {"f": "json", "wkb": polygon(), "srid": "3857", "env:workspace": label, "env:overwriteOutput": "false"}
@@ -91,7 +91,7 @@ def create(service_id, label, *, credential, password, http=request, redis=redis
     else:
         raise ValueError("actual GP workspace job observation exhausted")
     output, output_wire = http(base + "/jobs/" + job_id + "/results/outputScalar?f=json", credential, **context)
-    raw = redis(["GET", "controlplane:job:" + job_id])
+    raw = next((row[2] for row in store(("jobs",)) if row[1] == job_id.encode()), None)
     if not isinstance(raw, bytes) or len(raw)>2*1024*1024:
         raise ValueError("real GP job was not durably observed")
     job = strict_json(raw)

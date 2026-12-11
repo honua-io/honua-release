@@ -29,9 +29,8 @@ LayerPersistence and SqlHelpers partials define catalog/copy/projection behavior
 PostgreSqlTableDiscoveryService excludes geometry columns from selected attributes;
 BuildLayerFields appends geometry last, so no synthetic geom attribute is expected;
 QueryFeaturesTool and PostgresStorageMappedFeatureReader define source-backed
-readback. RedisWorkflowRunStore, RedisWorkflowDefinitionStore,
-RedisOperationProposalStore and RedisOperationInstanceStore define observed key
-namespaces and types.
+readback. The PostgreSQL workflow_runs, workflow_definitions, operation_proposals
+and operation_instances tables define the observed store records.
 
 Known boundary: the public MCP outFields description says to omit for all
 fields. The former shared ingest producer's wildcard request needs separate

@@ -16,7 +16,7 @@ CERTIFICATION = ROOT / "certification"
 CATALOG = "protocol-certification-requirements.v1.json"
 DEMOTED = ("alerts.evaluation", "fieldops.offline-sync", "serve.sensorthings")
 PYTHON_CLIENT = "Honua SDK Python"
-PYTHON_VERSION = "0.3.3"
+PYTHON_VERSION = "0.6.0"
 
 
 def load(path: Path) -> dict:
@@ -218,7 +218,7 @@ def test_python_coverage_uses_the_pinned_contract_fixture() -> None:
     contract = load(CERTIFICATION / "sources/sdk-python/protocol-certification.v1.json")
     catalog = load(CERTIFICATION / CATALOG)
     fixture = contract["fixtureRevision"]
-    assert fixture == "geospatial-grpc@1.0.3"
+    assert fixture == "geospatial-grpc@1.6.0"
     rows = [
         row for row in catalog["requirements"]
         if row["canonical_client"] == PYTHON_CLIENT and row["client_version"] == PYTHON_VERSION
@@ -258,7 +258,7 @@ def test_blank_python_fixture_revision_refuses_generation(copied: Path) -> None:
 
 
 SEED = "sources/canonical-client-fixtures.v1.json"
-APPLIED_SEED = "sha256:522454f3de0247fa5f8044a7bbc906ba57e44c34f2cece602c91688ee0e1cd63"
+APPLIED_SEED = "sha256:bc7401bcf483a7a2ec69ef5d5c21a3ca4c23078cd5bd7799507eff8872b580af"
 
 
 def test_dotnet_certification_rows_carry_the_applied_server_seed():
@@ -267,7 +267,7 @@ def test_dotnet_certification_rows_carry_the_applied_server_seed():
     seed = load(CERTIFICATION / SEED)["server_seed"]
     server = load(CERTIFICATION / "sources/source-revisions.v1.json")["sources"]["server-certification"]
     assert seed["commit"] == server["commit"]
-    assert seed["sha256"] == APPLIED_SEED  # tests/seed/base-schema.sql at 8cb074f7
+    assert seed["sha256"] == APPLIED_SEED
     fixtures = {
         row["fixture_revision"] for row in catalog["requirements"]
         if row["client_lane"] == "sdk-dotnet-certification"

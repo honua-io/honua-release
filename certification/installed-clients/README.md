@@ -83,8 +83,7 @@ cannot be used as release evidence.
 
 Fresh ECS qualification uses PostgreSQL. Promotion requires a completed geoprocessing job
 with its terminal state and output digest bound to the candidate. The former ECS and
-Lambda+Batch Terraform cell workflows are retired. Their `redis-on` and `redis-off` names
-identify historical receipts. See the [promotion evidence requirements](../../docs/BURN-IN-PROMOTION.md)
+Lambda+Batch Terraform cell workflows are retired. See the [promotion evidence requirements](../../docs/BURN-IN-PROMOTION.md)
 and the [cloud cell retirement record](../../docs/RETIRED-CLOUD-CELLS.md).
 
 `run.py --endpoint-context <private-context.json> --subset all --evidence-uri <run-uri>` is the
@@ -95,8 +94,7 @@ The endpoint independently advertises its exact source before and after executio
 context alone is not cloud attestation; qualification comes from the trusted workflow's observed
 deployment and retained receipt. The receipt contains the nonsecret deployment binding only.
 
-Historical `redis-off` receipts cover serving and typed refusal. The `redis-on` suites
-covered all 41 matrix cells, including declared blockers. The import-fidelity scorecard
+Historical cell receipts cover serving, typed refusal and all 41 matrix cells, including declared blockers. The import-fidelity scorecard
 retains all 142 supported requirements and ten not-applicable requirements. Reactivating
 a blocked row requires a published-pin replay and a reviewed matrix change. Missing
 fixture prerequisites report blocked. Identity, install and oracle failures report fail.
@@ -282,9 +280,8 @@ wire and separate client diagnostics. Inspector uses the server's actual public
 `setup` discovery view for anonymous execution; missing advertisement or absent
 invocation remains a failure. It never substitutes a raw transport for the CLI.
 
-For historical Redis fixtures, the state observer takes one bounded read-only Lua snapshot of
-job and result records, checks Redis key types, and excludes only the verified
-store-owned coordination namespaces. Malformed durable records fail closed.
+The state observer reads the candidate's PostgreSQL job and result package tables in one
+bounded REPEATABLE READ READ ONLY snapshot. Malformed durable records fail closed.
 Complete bytes are hashed, while only this run's public job/result binding is
 retained. Invalid/anonymous calls, replay, fresh reads and restart must preserve
 the applicable committed census exactly; the positive submission adds exactly
@@ -309,7 +306,7 @@ credential as the canonical client. A dormant schedule runs exactly one authored
 WorkflowOnly process. No setup inserts a job, workflow, result artifact, or
 publication record into a database.
 
-For the historical Redis fixture, the producer retains the actual HTTP setup responses,
+The producer retains the actual HTTP setup responses,
 immutable worker spec, committed JSON receipt, workflow/job/result identities, and exact returned
 artifact. The result must declare `application/json` for its JSON sink receipt.
 It then invokes `publish_result` through the real installed client, performs fresh
@@ -321,7 +318,7 @@ publication layer, public layer index, source row ID, and materialized snapshot
 object ID remain independently bound.
 
 The SQL observer uses one statement for a complete source/catalog/active-graph
-snapshot; its Redis census is independently atomic. These are quiescent cuts,
+snapshot; its store census is a separate atomic snapshot. These are quiescent cuts,
 not a distributed transaction. Prior rows, graph members, full geometry,
 connection hashes, and durable record hashes must survive successful publication.
 Unknown-job/artifact and fresh anonymous attempts must leave the complete

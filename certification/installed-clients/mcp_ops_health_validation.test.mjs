@@ -48,7 +48,7 @@ test("complete offline health proof rejudges both operations and refuses missing
     }
     const missing = structuredClone(control.proof); delete missing.observations.calls[0].before;
     assert.equal(control.verify(missing), false);
-    const fabricated = structuredClone(control.proof); fabricated.observations.calls[0].before.redis.jobs = [];
+    const fabricated = structuredClone(control.proof); fabricated.observations.calls[0].before.jobs = [];
     assert.equal(control.verify(fabricated), false);
     assert.equal(control.api.verifyOpsHealthProof(control.proof, "f".repeat(40), control.proof.candidateImage,
       "tools/call:ops_health", control.proof.canonicalClient, control.proof.clientVersion), false);
@@ -82,7 +82,7 @@ test("health refuses absent disposable ownership before state probe or actual cl
 
 // This controlled HTTP/process test exercises the production producer and real
 // protected semantic oracle. Independent-state observations below are explicit
-// OFFLINE vectors; actual observer commands have separate Redis/PostGIS controls.
+// OFFLINE vectors; actual observer commands have separate PostGIS controls.
 // No stand-in package, Docker program or state vector grants candidate credit.
 for (const mode of ["valid", "fabricated-zero-queue", "cached-after-restart", "reused-session"]) {
   test(`offline HTTP/fixed process/live-health producer and complete oracle: ${mode}`, async () => {

@@ -151,7 +151,7 @@ def full_controls():
                 secret='hnua_'+base64.urlsafe_b64encode(bytes([index])*32).decode().rstrip('=')
                 normal=keys.OfflineNormalApi();identity=managed.ManagedIdentityFixture(admin_credential=keys.PRIVATE_ADMIN,
                     private_path=Path(directory)/f'{index}.private.json',receipt_path=Path(directory)/f'{index}.receipt.json',
-                    inspect_owned=runtime,redis=normal.redis,credential_salt=keys.SALT,profile=profile,
+                    inspect_owned=runtime,store=normal.store,credential_salt=keys.SALT,profile=profile,
                     **({'service_id':SERVICE} if profile=='workspace-reader' else {}))
                 with patch.object(keys,'KEY_ID',key_id),patch.object(keys,'PRIVATE_KEY',secret),patch.object(managed,'build_opener',return_value=normal):identity.create()
                 pending.append((identity,normal,key_id,secret));state['keys'][selector][name]=identity.receipt

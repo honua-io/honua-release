@@ -13,7 +13,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mcp_map_package_validation as wire
 from mcp_render_validation import negative_output
 
-REQUIRED_HEALTH_CHECKS = ("database", "redis")
+# Every check the candidate registers for a PostgreSQL deployment (ProductionHealthChecks).
+PRODUCT_HEALTH_CHECKS = ("alert-dispatch", "alert-evaluation", "audit-chain-integrity", "database", "feature-change-outbox",
+                         "feature-streams", "file-upload", "licensing", "plugins", "production-metrics", "raster-gdal-drivers",
+                         "reverse-proxy-url")
+# The owned fixture's durable dependencies: PostgreSQL and the stores that live in it.
+REQUIRED_HEALTHY_CHECKS = ("audit-chain-integrity", "database", "feature-change-outbox")
 SCHEMA = "honua.mcp-ops-health-scenario/v1"
 OPERATIONS = ["tools/call:ops_health", "resources/read:Ops health"]
 URI = "honua://ops/health"
@@ -52,8 +57,8 @@ def scenario(fixture, bootstrap, nonce, canonical):
 
 
 def census(value, bootstrap):
-    if (not isinstance(value, dict) or set(value) != {"schema", "startedAt", "completedAt", "databaseIdentity", "database", "databaseProbeDurationMs", "redis"}
-            or value["schema"] != "honua.mcp-ops-health-observation/v1"
+    if (not isinstance(value, dict) or set(value) != {"schema", "startedAt", "completedAt", "databaseIdentity", "database", "databaseProbeDurationMs", "jobs"}
+            or value["schema"] != "honua.mcp-ops-health-observation/v2"
             or instant(value["completedAt"]) < instant(value["startedAt"])):
         raise ValueError("independent live health observation missing")
     identity, database = value["databaseIdentity"], value["database"]
@@ -66,28 +71,21 @@ def census(value, bootstrap):
             or not wire.same_json(database["area"], bootstrap["areaReadback"])):
         raise ValueError("actual owned database/PostGIS/fixture identity differs")
     number(value["databaseProbeDurationMs"])
-    redis = value["redis"]
-    if (not isinstance(redis, dict) or set(redis) != {"ping", "cacheRoundtrip", "probeRemoved", "jobs", "activeIds"}
-            or redis["ping"] != "PONG" or redis["cacheRoundtrip"] is not True or redis["probeRemoved"] is not True
-            or not isinstance(redis["jobs"], list) or len(redis["jobs"]) > 10000
-            or not isinstance(redis["activeIds"], list) or len(redis["activeIds"]) > 10000):
-        raise ValueError("actual bounded Redis ping/cache/census missing")
-    identities, active, counts = set(), set(redis["activeIds"]), Counter()
-    if len(active) != len(redis["activeIds"]) or any(not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", item) for item in active):
-        raise ValueError("actual Redis active-index identifiers malformed")
-    for row in redis["jobs"]:
+    jobs = value["jobs"]
+    if not isinstance(jobs, list) or len(jobs) > 10000:
+        raise ValueError("actual bounded job store census missing")
+    identities, counts = set(), Counter()
+    for row in jobs:
         if (not isinstance(row, dict) or set(row) != {"jobId", "status", "backend", "sha256"}
                 or not isinstance(row["jobId"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", row["jobId"])
                 or row["jobId"] in identities or type(row["status"]) is not int or not 0 <= row["status"] < len(STATES)
                 or not isinstance(row["sha256"], str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", row["sha256"])
                 or row["backend"] is not None and not isinstance(row["backend"], str)):
-            raise ValueError("actual Redis job census malformed")
+            raise ValueError("actual job store census malformed")
         identities.add(row["jobId"])
         if row["status"] < 3:
-            if row["jobId"] not in active: raise ValueError("nonterminal durable job absent from live index")
             backend = row["backend"] if row["backend"] and row["backend"].strip() else "unknown"
             counts[(STATES[row["status"]], backend)] += 1
-    if active - identities: raise ValueError("active index references missing durable job")
     return [{"status": status, "backend": backend, "count": count} for (status, backend), count in sorted(counts.items())]
 
 
@@ -157,7 +155,7 @@ def tool_output(result):
 
 def health_output(result, method, before, after, bootstrap):
     expected = census(before, bootstrap)
-    if census(after, bootstrap) != expected or before["databaseIdentity"] != after["databaseIdentity"] or before["redis"]["jobs"] != after["redis"]["jobs"]:
+    if census(after, bootstrap) != expected or before["databaseIdentity"] != after["databaseIdentity"] or before["jobs"] != after["jobs"]:
         raise ValueError("underlying health/queue changed inside observation bracket")
     if method == "tools/call": value = tool_output(result)
     else:
@@ -190,13 +188,12 @@ def health_output(result, method, before, after, bootstrap):
                 or any(not isinstance(key, str) or not isinstance(item, str) for key, item in attestation.items())):
             raise ValueError("output-store attestation schema malformed")
         names.append(entry["name"]); statuses.append(entry["status"]); number(entry.get("durationMs"))
-    # The owned dependencies are probed by the candidate's own database and redis checks
-    # (ProductionHealthChecks). honua-server registers a "self" check only under Aspire
-    # service defaults, which a certified candidate does not use; it proves nothing anyway.
-    if names != sorted(set(names)) or any(name not in names for name in REQUIRED_HEALTH_CHECKS):
-        raise ValueError("real database/Redis checks missing or duplicated")
+    # honua-server registers a "self" check only under Aspire service defaults, which a
+    # certified candidate does not use; it proves nothing anyway.
+    if names != sorted(set(names)) or any(name not in names for name in PRODUCT_HEALTH_CHECKS):
+        raise ValueError("real product health checks missing or duplicated")
     for entry in checks["entries"]:
-        if entry["name"] in REQUIRED_HEALTH_CHECKS and entry["status"] != "Healthy":
+        if entry["name"] in REQUIRED_HEALTHY_CHECKS and entry["status"] != "Healthy":
             raise ValueError("owned candidate required health check is not healthy")
     worst = max(statuses, key=("Healthy", "Degraded", "Unhealthy").index)
     if checks["status"] != worst or value["overallStatus"] != worst:
@@ -205,7 +202,7 @@ def health_output(result, method, before, after, bootstrap):
     if (not isinstance(queue, dict) or set(queue) != {"totalActive", "available", "buckets"} or queue["available"] is not True
             or not wire.same_json(queue["buckets"], expected) or type(queue["totalActive"]) is not int
             or queue["totalActive"] != sum(row["count"] for row in expected)):
-        raise ValueError("health GP queue differs from actual independent Redis census")
+        raise ValueError("health GP queue differs from actual independent job store census")
     latency = value["servingLatency"]
     if not isinstance(latency, dict) or not isinstance(latency.get("protocols"), list):
         raise ValueError("serving latency projection missing")

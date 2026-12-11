@@ -22,7 +22,7 @@ class WorkspaceProfileControls(unittest.TestCase):
             api = OfflineNormalApi()
             managed = fixture.ManagedIdentityFixture(admin_credential=PRIVATE_ADMIN,
                 private_path=Path(directory)/"private.json", receipt_path=Path(directory)/"receipt.json",
-                inspect_owned=runtime, redis=api.redis, credential_salt=SALT,
+                inspect_owned=runtime, store=api.store, credential_salt=SALT,
                 profile="workspace-reader", service_id="owned-fixture")
             with patch.object(fixture, "build_opener", return_value=api):
                 managed.create(); managed.revoke()

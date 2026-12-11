@@ -102,7 +102,7 @@ def apply_output(result, authored, *, dry_run):
             or ("durable" in value and type(value["durable"]) is not bool)):
         raise ValueError("style application is pending, inconsistent or not the authored operation")
     # This field describes operation-instance persistence, not catalog/binding
-    # persistence. Redis-off direct style is supported with durable=false; only
+    # persistence. A direct style handle is supported with durable=false; only
     # independent SQL/fresh reads/restart can prove the association persisted.
     return value
 

@@ -34,6 +34,8 @@ def align_manifest_versions(candidate, versions):
     for source, component, artifact in REBIND.SDK_PRODUCERS:
         manifest["components"][component]["version"] = versions[source]
         manifest["clientArtifacts"][artifact]["version"] = versions[source]
+        if artifact == "honua-sdk-python-wheel":
+            manifest["clientArtifacts"][artifact]["filename"] = f"honua_sdk-{versions[source]}-py3-none-any.whl"
     path.write_text(yaml.safe_dump(manifest, sort_keys=False))
 
 
@@ -234,7 +236,7 @@ def test_applicability_cannot_invent_or_omit_implemented_decisions(candidate, mu
 
 
 def change_client_versions(candidate):
-    versions = {"sdk-js": "0.2.0", "sdk-python": "0.3.3", "sdk-dotnet": "1.11.0"}
+    versions = {"sdk-js": "0.2.0", "sdk-python": "0.5.1", "sdk-dotnet": "1.11.0"}
     for source in ("sdk-js", "sdk-python"):
         path = candidate / "sources" / source / "protocol-certification.v1.json"
         contract = read(path)
@@ -463,7 +465,8 @@ def test_h3_applicability_is_explicit_conditional_and_idempotent(candidate, stat
     generate(candidate)
     result = validate(candidate)
     assert result.returncode == 0, result.stderr
-    rows = [r for r in read(candidate / CATALOG)["requirements"] if r["capability_key"] == "analytics.h3"]
+    rows = [r for r in read(candidate / CATALOG)["requirements"]
+            if r["capability_key"] == "analytics.h3" and r["client_lane"] == "server-protocol-harness"]
     assert len(rows) == (4 if state == "implemented" else 0)
     for row in rows:
         assert row["client_lane"] == "server-protocol-harness"
@@ -539,8 +542,17 @@ def test_terrain_operations_admit_without_inventing_cesium_production(candidate)
     assert "production dispositions differ" in rejected.stderr
 
 
+def drop_python_sdk_coverage(candidate, capability):
+    """Remove the Python SDK entrypoints, so no official SDK row covers the capability."""
+    path = candidate / "sources/sdk-python/sdk-coverage.v1.json"
+    coverage = read(path)
+    coverage["capabilities"] = [row for row in coverage["capabilities"] if row["key"] != capability]
+    write(path, coverage)
+
+
 def stage_reviewed_unassigned_gap(candidate, capability):
     """Implemented source surface, no harness assignment, one reviewed unproduced owner."""
+    drop_python_sdk_coverage(candidate, capability)
     if capability == "analytics.h3":
         add_reviewed_h3_contract(candidate, assignments=False)
         path, data = REBIND.project_canonical_client_applicability(candidate.parent)
@@ -630,6 +642,7 @@ def test_h3_classification_cannot_substitute_for_missing_operation_contract(cand
     # The pinned production file already owns this gap. Removing that owner is what
     # makes a bare applicability decision fail closed.
     drop_unproduced_lane(candidate, "protocol-harness-gap-analytics-h3")
+    drop_python_sdk_coverage(candidate, "analytics.h3")
     add_reviewed_h3_contract(candidate, assignments=False)
     path, data = REBIND.project_canonical_client_applicability(candidate.parent)
     (candidate.parent / path).write_bytes(data)
