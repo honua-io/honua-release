@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import http.client
+import json
 import re
 import ssl
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 DEFAULT_TIMEOUT_S = 15.0
 DEFAULT_READINESS_MS = 5000.0
@@ -45,6 +46,7 @@ class TargetConfig:
     service_name: str = "maui-zoning"
     layer_id: str = "2"
     write_layer_id: str = "7"
+    featureserver_layer: str = "0"
     max_page_size: int = DEFAULT_MAX_PAGE_SIZE
 
 
@@ -179,3 +181,23 @@ def check_readiness(target: TargetConfig, max_ms: float = DEFAULT_READINESS_MS) 
         status=result.status,
         elapsed_ms=elapsed,
     )
+
+
+def featureserver_layer_path(target: TargetConfig) -> str:
+    """FeatureServer routes take the layer's index within its service, not the storage id OGC and OData use."""
+    svc = quote(target.service_name, safe="")
+    return f"/rest/services/{svc}/FeatureServer/{quote(target.featureserver_layer, safe='')}"
+
+
+def resolve_featureserver_layer(target: TargetConfig) -> TargetConfig:
+    """Read the seeded service's single FeatureServer layer index from its metadata."""
+    svc = quote(target.service_name, safe="")
+    result = send_http(target.base_url, RequestSpec("GET", f"/rest/services/{svc}/FeatureServer?f=json"), target.timeout_s)
+    try:
+        layers = json.loads(result.body).get("layers") if result.status == 200 else None
+    except (ValueError, AttributeError):
+        layers = None
+    single = layers[0] if isinstance(layers, list) and len(layers) == 1 else None
+    if not isinstance(single, dict) or type(single.get("id")) is not int:
+        raise RuntimeError(f"FeatureServer metadata for {target.service_name} does not list exactly one layer (HTTP {result.status})")
+    return replace(target, featureserver_layer=str(single["id"]))
