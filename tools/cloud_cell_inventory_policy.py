@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -53,6 +54,20 @@ CANARY_MODELS = [
     "arn:aws:bedrock:us-east-2::foundation-model/openai.gpt-6.1-sol",
     "arn:aws:bedrock:us-west-2::foundation-model/openai.gpt-6.1-sol",
 ]
+APPLIED_CANARY_MODELS = CANARY_MODELS[:12]
+CERTIFICATION_REGION = "us-east-1"
+CUSTODY_KEY_VARIABLES = {
+    "key_ring_key_arn": "HONUA_AWS_KMS_KEY_RING_KEY_ARN",
+    "connection_key_arn": "HONUA_AWS_KMS_CONNECTION_KEY_ARN",
+    "transcript_signing_key_arn": "HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN",
+}
+WRAPPING_PURPOSES = {
+    "key_ring_key_arn": ("CanaryKeyRingWrapping", "Honua.Server.DataProtectionKeyRing.v1"),
+    "connection_key_arn": ("CanarySavedConnectionWrapping", "Honua.Server.SavedConnection.v1"),
+}
+WRAPPING_ACTIONS = ["kms:Encrypt", "kms:Decrypt"]
+SIGNING_ACTIONS = ["kms:Sign", "kms:Verify", "kms:GetPublicKey"]
+KEY_ARN = re.compile(r"arn:aws:kms:[a-z]{2}(-[a-z]+)+-[0-9]:([0-9]{12}):key/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def require(condition, message):
@@ -74,7 +89,44 @@ def write_receipt(path, value):
     os.replace(temporary, path)
 
 
-def desired_policy(before):
+def custody_keys(environment, account):
+    """Key ARNs resolved from the custody aliases, all owned by the deployment account."""
+    keys = {name: environment.get(variable, "") for name, variable in CUSTODY_KEY_VARIABLES.items()}
+    for name, arn in keys.items():
+        match = KEY_ARN.fullmatch(arn)
+        require(match is not None, f"{CUSTODY_KEY_VARIABLES[name]} must be a full KMS key ARN")
+        require(match.group(2) == account, f"{CUSTODY_KEY_VARIABLES[name]} belongs to another account")
+    return keys
+
+
+def custody_statements(keys):
+    rows = [{"Sid": sid, "Effect": "Allow", "Action": WRAPPING_ACTIONS, "Resource": keys[name],
+             "Condition": {"StringEquals": {"kms:EncryptionContext:HonuaPurpose": purpose}}}
+            for name, (sid, purpose) in WRAPPING_PURPOSES.items()]
+    rows.append({"Sid": "CanaryTranscriptSigning", "Effect": "Allow", "Action": SIGNING_ACTIONS,
+                 "Resource": keys["transcript_signing_key_arn"]})
+    rows.append({"Sid": "CustodyKmsOnlyNamedKeysOutsideCertificationRegion", "Effect": "Deny",
+                 "Action": WRAPPING_ACTIONS + SIGNING_ACTIONS, "NotResource": list(keys.values()),
+                 "Condition": {"StringNotEquals": {"aws:RequestedRegion": CERTIFICATION_REGION}}})
+    return rows
+
+
+def applied_policy(before):
+    return guardrail_revision(before, APPLIED_CANARY_MODELS)
+
+
+def desired_policy(before, keys):
+    after = guardrail_revision(before, CANARY_MODELS)
+    region = [row for row in after["Statement"] if row["Sid"] == "CertificationRegionOnly"]
+    require(len(region) == 1 and region[0]["Effect"] == "Deny"
+            and region[0]["Condition"] == {"StringNotEquals": {"aws:RequestedRegion": CERTIFICATION_REGION}},
+            "certification region guardrail snapshot differs")
+    region[0]["NotAction"] = region[0]["NotAction"] + WRAPPING_ACTIONS + SIGNING_ACTIONS
+    after["Statement"].extend(custody_statements(keys))
+    return after
+
+
+def guardrail_revision(before, models):
     after = copy.deepcopy(before)
     rows = [row for row in after["Statement"] if row["Sid"] == "DenyStandingTaggedResources"]
     require(len(rows) == 1 and rows[0] == {
@@ -86,12 +138,12 @@ def desired_policy(before):
     bedrock = [row for row in after["Statement"] if row["Sid"] == "BedrockInvokeOnlyCanaryModel"]
     require(len(bedrock) == 1 and bedrock[0]["Effect"] == "Deny"
             and bedrock[0].get("NotResource") == CANARY_MODELS_BEFORE, "canary model guardrail snapshot differs")
-    bedrock[0]["NotResource"] = list(CANARY_MODELS)
+    bedrock[0]["NotResource"] = list(models)
     return after
 
 
-def validate_plan(plan, original, desired, observed):
-    require(observed in (original, desired), "unreviewed live policy drift")
+def validate_plan(plan, priors, desired, observed):
+    require(observed in [*priors, desired], "unreviewed live policy drift")
     changes = plan.get("resource_changes", [])
     require(len(changes) == 1, "plan must contain exactly the fixed inline policy")
     row = changes[0]
@@ -111,17 +163,29 @@ def validate_plan(plan, original, desired, observed):
             "beforeSha256": digest(observed), "afterSha256": digest(desired)}
 
 
-def confirm_policy(observe, original, desired, *, sleep=time.sleep, attempts=20, delay=3):
-    """Allow bounded IAM propagation of the original revision, never new drift."""
+def confirm_policy(observe, priors, desired, *, sleep=time.sleep, attempts=20, delay=3):
+    """Allow bounded IAM propagation of a reviewed prior revision, never new drift."""
     require(attempts > 0, "positive observation bound required")
     for attempt in range(attempts):
         current = observe()
         if current == desired:
             return True
-        require(current == original, "unreviewed policy observed after apply")
+        require(current in priors, "unreviewed policy observed after apply")
         if attempt + 1 < attempts:
             sleep(delay)
     return False
+
+
+def terraform_runner(work, log, environment):
+    def terraform(*args, output=None):
+        command = ["terraform", "-chdir=" + str(work), *args]
+        with log.open("ab") as errors:
+            if output is None:
+                subprocess.run(command, check=True, stdout=errors, stderr=errors, env=environment)
+            else:
+                with output.open("wb") as stream:
+                    subprocess.run(command, check=True, stdout=stream, stderr=errors, env=environment)
+    return terraform
 
 
 def run(mode):
@@ -133,36 +197,32 @@ def run(mode):
             "honua-io/honua-iac/.github/workflows/release-cell-inventory-policy.yml@refs/heads/trunk",
             "only the checked protected-trunk deployment workflow may execute")
     import boto3
-    require(boto3.client("sts").get_caller_identity()["Account"] == "585192672263", "wrong account")
+    account = boto3.client("sts").get_caller_identity()["Account"]
+    require(account == "585192672263", "wrong account")
+    keys = custody_keys(os.environ, account)
     iam = boto3.client("iam", region_name="us-east-1")
     original = json.loads((SOURCE / "guardrails.before.json").read_text())
-    desired = desired_policy(original)
+    priors = [original, applied_policy(original)]
+    desired = desired_policy(original, keys)
 
     def observe():
         return iam.get_role_policy(RoleName=ROLE, PolicyName=POLICY)["PolicyDocument"]
 
     observed = observe()
-    require(observed in (original, desired), "live policy changed; reconcile source before deployment")
+    require(observed in [*priors, desired], "live policy changed; reconcile source before deployment")
     private = Path(os.environ["RUNNER_TEMP"]) / "cell-inventory-private"
     private.mkdir(mode=0o700, exist_ok=False)
     work = private / "root"
     shutil.copytree(SOURCE, work)
     log = private / "terraform.log"
-
-    def terraform(*args, output=None):
-        with log.open("ab") as errors:
-            if output is None:
-                subprocess.run(["terraform", "-chdir=" + str(work), *args], check=True, stdout=errors, stderr=errors)
-            else:
-                with output.open("wb") as stream:
-                    subprocess.run(["terraform", "-chdir=" + str(work), *args], check=True, stdout=stream, stderr=errors)
+    terraform = terraform_runner(work, log, {**os.environ, **{"TF_VAR_" + name: arn for name, arn in keys.items()}})
 
     terraform("init", "-backend=false", "-input=false", "-lockfile=readonly", "-no-color")
     terraform("validate", "-no-color")
     terraform("plan", "-input=false", "-out=reviewed.tfplan", "-no-color")
     plan_path = private / "plan.json"
     terraform("show", "-json", "reviewed.tfplan", output=plan_path)
-    review = validate_plan(json.loads(plan_path.read_text()), original, desired, observed)
+    review = validate_plan(json.loads(plan_path.read_text()), priors, desired, observed)
     saved = work / "reviewed.tfplan"
     plan_hash = hashlib.sha256(saved.read_bytes()).hexdigest()
     review.update({"schema": "honua.cloud-cell-inventory-policy/v1", "mode": mode,
@@ -179,7 +239,7 @@ def run(mode):
         terraform("apply", "-input=false", "-no-color", "reviewed.tfplan")
         review["applied"] = True
         write_receipt(receipt, review)
-        review["observedDesired"] = confirm_policy(observe, original, desired)
+        review["observedDesired"] = confirm_policy(observe, priors, desired)
         write_receipt(receipt, review)
         require(review["observedDesired"], "live policy did not converge within the observation bound")
     print("Reviewed exactly one fixed inline policy; metadata-only receipt retained.")

@@ -13,6 +13,21 @@ provider "aws" {
   allowed_account_ids = ["585192672263"]
 }
 
+variable "key_ring_key_arn" {
+  description = "Data Protection key-ring wrapping key, resolved from its custody alias."
+  type        = string
+}
+
+variable "connection_key_arn" {
+  description = "Saved-connection wrapping key, resolved from its custody alias."
+  type        = string
+}
+
+variable "transcript_signing_key_arn" {
+  description = "Studio transcript signing key, resolved from its custody alias."
+  type        = string
+}
+
 locals {
   original = jsondecode(file("${path.module}/guardrails.before.json"))
   # Genuine-model canary models. Each entry is the US cross-region inference profile
@@ -42,12 +57,44 @@ locals {
     "arn:aws:bedrock:us-east-2::foundation-model/openai.gpt-6.1-sol",
     "arn:aws:bedrock:us-west-2::foundation-model/openai.gpt-6.1-sol",
   ]
+  wrapping_actions = ["kms:Encrypt", "kms:Decrypt"]
+  signing_actions  = ["kms:Sign", "kms:Verify", "kms:GetPublicKey"]
+  custody_statements = [
+    {
+      Sid       = "CanaryKeyRingWrapping"
+      Effect    = "Allow"
+      Action    = local.wrapping_actions
+      Resource  = var.key_ring_key_arn
+      Condition = { StringEquals = { "kms:EncryptionContext:HonuaPurpose" = "Honua.Server.DataProtectionKeyRing.v1" } }
+    },
+    {
+      Sid       = "CanarySavedConnectionWrapping"
+      Effect    = "Allow"
+      Action    = local.wrapping_actions
+      Resource  = var.connection_key_arn
+      Condition = { StringEquals = { "kms:EncryptionContext:HonuaPurpose" = "Honua.Server.SavedConnection.v1" } }
+    },
+    {
+      Sid      = "CanaryTranscriptSigning"
+      Effect   = "Allow"
+      Action   = local.signing_actions
+      Resource = var.transcript_signing_key_arn
+    },
+    {
+      Sid         = "CustodyKmsOnlyNamedKeysOutsideCertificationRegion"
+      Effect      = "Deny"
+      Action      = concat(local.wrapping_actions, local.signing_actions)
+      NotResource = [var.key_ring_key_arn, var.connection_key_arn, var.transcript_signing_key_arn]
+      Condition   = { StringNotEquals = { "aws:RequestedRegion" = "us-east-1" } }
+    },
+  ]
   desired = merge(local.original, {
-    Statement = [for statement in local.original.Statement : merge(
+    Statement = concat([for statement in local.original.Statement : merge(
       { for key, value in statement : key => value if key != "Action" || statement.Sid != "DenyStandingTaggedResources" },
       statement.Sid == "DenyStandingTaggedResources" ? { NotAction = ["lambda:ListVersionsByFunction"] } : {},
-      statement.Sid == "BedrockInvokeOnlyCanaryModel" ? { NotResource = local.canary_models } : {}
-    )]
+      statement.Sid == "BedrockInvokeOnlyCanaryModel" ? { NotResource = local.canary_models } : {},
+      statement.Sid == "CertificationRegionOnly" ? { NotAction = concat(statement.NotAction, local.wrapping_actions, local.signing_actions) } : {}
+    )], local.custody_statements)
   })
 }
 

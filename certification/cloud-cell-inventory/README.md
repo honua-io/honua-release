@@ -1,13 +1,25 @@
 # Release-cell Lambda version inventory
 
 This root adopts only the existing `honua-release-cicd:release-cicd-guardrails`
-inline policy. It makes two reviewed changes:
+inline policy. It makes three reviewed changes:
 
 1. It exempts `lambda:ListVersionsByFunction` from the standing-resource deny.
 2. It replaces the genuine-model canary's Bedrock allowlist (`BedrockInvokeOnlyCanaryModel`) with
    Claude Sonnet 5.5, Claude Sonnet 4.6 and OpenAI GPT-6.1 Terra. Each model is allowed through its
    US cross-region inference profile and the three member-region foundation models. Claude Sonnet 4.5
    is retired (founder, 2026-10-28). The account itself must still be granted Sonnet 5.5 by AWS.
+
+3. It lets the terminal model canary use its key-custody keys. `kms:Encrypt` and `kms:Decrypt` are
+   allowed on the key-ring and saved-connection wrapping keys only when the `HonuaPurpose`
+   encryption context equals the server's purpose for that key. `kms:Sign`, `kms:Verify` and
+   `kms:GetPublicKey` are allowed on the transcript signing key. These five actions are exempt from
+   the certification-region deny only for those three keys.
+
+The executor reads the three key ARNs, resolved from the custody aliases, from
+`HONUA_AWS_KMS_KEY_RING_KEY_ARN`, `HONUA_AWS_KMS_CONNECTION_KEY_ARN` and
+`HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN`. It refuses values that are not full key ARNs in the
+deployment account. It accepts the original snapshot or the revision that allows only the first
+three canary models as the live starting point.
 
 All other statements, resource conditions, regions, mutation restrictions and existing grants are
 preserved. It adds no role,
