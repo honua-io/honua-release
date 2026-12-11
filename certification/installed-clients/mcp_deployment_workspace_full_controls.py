@@ -196,7 +196,7 @@ def semantic_controls(selector,offset,primary,foreign,before,frozen_history,orig
         '22222222-2222-4222-8222-222222222222':guid(label+'-item'),
         '44444444-4444-4444-8444-444444444444':guid(label+'-version'),
         'dep-'+'6'*32:dep(label),'honua://deployments/dep-'+'6'*32:'honua://deployments/'+dep(label),'map_controlled':'map_'+hashlib.sha256(label.encode()).hexdigest()[:20],
-        'honua://map-packages/map_controlled':'honua://map-packages/map_'+hashlib.sha256(label.encode()).hexdigest()[:20]}
+        'honua://maps/map_controlled':'honua://maps/map_'+hashlib.sha256(label.encode()).hexdigest()[:20]}
     def translated_result(value):
         result=replace(value,changes)
         for item in result.get('content',[]) if isinstance(result,dict) else []:
@@ -265,8 +265,8 @@ def authority_controls(value,selector,offset,primary,foreign,frozen_history,stag
             call=copy.deepcopy(action['call']);identifier=call['id'];arguments=call['params'].get('arguments',{})
             if identifier=='foreign-fixture-map':
                 result=copy.deepcopy(map_responses()[0]);body=result['structuredContent'];identifier_map='map_'+hashlib.sha256(label.encode()).hexdigest()[:20]
-                body.update(packageId=identifier_map,resourceUri='honua://map-packages/'+identifier_map)
-                body['package'].update(mapPackageId=identifier_map,createdAt=at(offset+9));result=BASE_TOOL(body)
+                body.update(mapId=identifier_map,resourceUri='honua://maps/'+identifier_map)
+                body['map'].update(mapId=identifier_map,createdAt=at(offset+9));result=BASE_TOOL(body)
             elif identifier=='foreign-fixture-draft':result=BASE_TOOL({'draftId':guid(label+'-draft'),'generation':1,'operation':legacy.operation()})
             elif identifier=='foreign-fixture-update':
                 context['body']=copy.deepcopy(arguments['body']);result=BASE_TOOL({'draftId':guid(label+'-draft'),'generation':2,'operation':legacy.operation()})

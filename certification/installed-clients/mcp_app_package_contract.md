@@ -2,17 +2,17 @@
 
 Refs honua-release#716 (actual installed-candidate execution remains) and
 geospatial-mcp#122 (thin producer adoption remains). This covers eight original
-catalog rows: create_app_package, App package resources/read, validate_package
+catalog rows: create_app, App resources/read, validate_package
 and preview_package through the official SDK and Inspector. It changes no
 catalog, platform pin, candidate binding or qualification denominator.
 
 The release-owned producer runs immediately after each named client's existing
 execute_plan journey. Its independent oracle rejudges that journey's complete
 raw observations, including the actual generated geometric artifact and durable
-job/result records. It then invokes canonical create_map_package against the
+job/result records. It then invokes canonical create_map against the
 independently bootstrapped published-layer fixture and validates the actual map
 contents, selectors, extent and identity. Only those observed map/artifact IDs
-become the app's mapPackageId and nonempty boundArtifactIds. Runtime configuration
+become the app's mapId and nonempty boundArtifactIds. Runtime configuration
 contains nonempty authored values and the actual buffer artifact reference.
 
 Creation must preserve all composition selectors, runtime configuration, bound

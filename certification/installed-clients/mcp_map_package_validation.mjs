@@ -9,7 +9,7 @@ import { observeCandidateRequest, observedResponse } from "./mcp_candidate_wire.
 import { pathToFileURL } from "node:url";
 
 const required = ["mcp_map_package_validation.py", "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json"];
-const operations = ["tools/call:create_map_package", "resources/read:Map package"];
+const operations = ["tools/call:create_map", "resources/read:Map"];
 const immutable = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const image = (value) => typeof value === "string" && /^[^\s]+@sha256:[a-f0-9]{64}$/.test(value);
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -90,7 +90,7 @@ export function createMapPackageValidation({ directory, sourceSha, sha256, boots
         const first = observed.cases[0].result;
         const output = first?.structuredContent ?? JSON.parse(first?.content?.find((item) => item.type === "text")?.text ?? "null");
         const uri = output?.resourceUri;
-        if (typeof uri !== "string" || !/^honua:\/\/map-packages\/map_[A-Za-z0-9_-]{1,128}$/.test(uri)) throw new Error("map creation supplied no bounded draft URI to read");
+        if (typeof uri !== "string" || !/^honua:\/\/maps\/map_[A-Za-z0-9_-]{1,128}$/.test(uri)) throw new Error("map creation supplied no bounded draft URI to read");
         for (const [id, selected, authenticated] of [["fresh-created", uri, true], ["unknown-package", uri + "-uncreated", true], ["anonymous-created", uri, false]]) {
           const entry = { id, uri: selected, authenticated, result: null, wire: null, client: null };
           observed.reads.push(entry);

@@ -45,8 +45,8 @@ anonymous session, the tool is absent from the union of listed names, no
 `anonymousRefusalEvidence: inspector-anonymous-unlisted`; otherwise it is
 `server-refusal`. If either tool is listed, Inspector must send `tools/call` and
 the server's actual refusal is required. The SDK lane and every other tool
-(including `honua_geocode_address`, `honua_create_map_package` and
-`honua_create_app_package`) still require the server's actual refusal. Candidate runtime
+(including `honua_geocode_address`, `honua_create_map` and
+`honua_create_app`) still require the server's actual refusal. Candidate runtime
 inspection brackets every operation. Incomplete observations, missing setup,
 missing entitlements, client substitution and source drift remain non-pass.
 No edition policy or licensing bypass is introduced.

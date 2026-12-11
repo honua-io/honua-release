@@ -211,8 +211,8 @@ test("D3 observer: discovery-only evidence mode is refused for every other confi
   for (const [name, change] of Object.entries({
     "no-discovery": { observeDiscovery: false }, authenticated: { authenticated: true }, "resources-read": { method: "resources/read", params: { uri: "honua://x" } },
     "geocode_address": { params: { name: "honua_geocode_address", arguments: {} } },
-    "create_map_package": { params: { name: "honua_create_map_package", arguments: {} } },
-    "create_app_package": { params: { name: "honua_create_app_package", arguments: {} } },
+    "create_map": { params: { name: "honua_create_map", arguments: {} } },
+    "create_app": { params: { name: "honua_create_app", arguments: {} } },
     "non-boolean": { anonymousUnlistedRefusal: "yes" } })) {
     await assert.rejects(observeCandidateRequest({ ...base, ...change }), /limited to observed anonymous discovery|fixed owned request/, name);
   }

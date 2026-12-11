@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mcp_render_validation import scenario as fixture_binding, negative_output
 
 SCHEMA = "honua.mcp-map-package-scenario/v1"
-OPERATIONS = ["tools/call:create_map_package", "resources/read:Map package"]
+OPERATIONS = ["tools/call:create_map", "resources/read:Map"]
 WIRE_LIMIT = 2 * 1024 * 1024
 
 
@@ -278,7 +278,7 @@ def scenario(fixture_bytes, bootstrap):
     duplicate = copy.deepcopy(arguments)
     duplicate["sourceBindings"].append(copy.deepcopy(duplicate["sourceBindings"][0]))
     return {key: binding[key] for key in ("fixtureSha256", "bootstrapSha256", "candidateSourceSha", "candidateImage", "runtimeBinding")} | {
-        "schema": SCHEMA, "operations": OPERATIONS, "tool": "honua_create_map_package", "cases": [
+        "schema": SCHEMA, "operations": OPERATIONS, "tool": "honua_create_map", "cases": [
             {"id": "authored-composition", "arguments": arguments, "authenticated": True},
             {"id": "invalid-view", "arguments": reversed_bbox, "authenticated": True},
             {"id": "duplicate-binding", "arguments": duplicate, "authenticated": True},
@@ -370,18 +370,18 @@ def json_tool_output(result):
 
 def created_package(result, arguments):
     output = json_tool_output(result)
-    identifier = output.get("packageId")
+    identifier = output.get("mapId")
     if (output.get("status") != "created" or not isinstance(identifier, str)
             or not re.fullmatch(r"map_[A-Za-z0-9_-]{1,128}", identifier)
-            or output.get("resourceUri") != "honua://map-packages/" + identifier or output.get("warnings") != []):
+            or output.get("resourceUri") != "honua://maps/" + identifier or output.get("warnings") != []):
         raise ValueError("map creation lacks its addressable created draft identity")
-    package = output.get("package")
+    package = output.get("map")
     source = arguments["sourceBindings"][0]
     expected_binding = {"sourceId": source["bindingId"], "protocol": source["protocol"],
                         "locator": {key: source[key] for key in ("url", "serviceId", "layerId")},
                         "filter": source["filter"], "metadata": source["metadata"]}
-    if (not isinstance(package, dict) or package.get("mapPackageId") != identifier
-            or package.get("format") != "honua_map_package.v1" or package.get("status") != "Draft"
+    if (not isinstance(package, dict) or package.get("mapId") != identifier
+            or package.get("format") != "honua_map.v1" or package.get("status") != "Draft"
             or package.get("templateId") != arguments["templateId"] or package.get("themeId") != arguments["themeId"]
             or package.get("styleRefs") != [{"styleId": arguments["styleId"]}]
             or package.get("sourceBindings") != [expected_binding]):
@@ -398,7 +398,7 @@ def created_package(result, arguments):
     return output
 
 
-def resource_output(result, uri, identifier, package_kind="map_package"):
+def resource_output(result, uri, identifier, kind="map"):
     if not isinstance(result, dict) or "error" in result or not isinstance(result.get("contents"), list) or len(result["contents"]) != 1:
         raise ValueError("fresh package read did not return one resource")
     item = result["contents"][0]
@@ -406,8 +406,8 @@ def resource_output(result, uri, identifier, package_kind="map_package"):
             or not isinstance(item.get("text"), str) or "blob" in item):
         raise ValueError("fresh package read lacks bound JSON resource media")
     value = strict_json(item["text"])
-    if (not isinstance(value, dict) or value.get("packageKind") != package_kind or value.get("packageId") != identifier
-            or value.get("resourceUri") != uri or value.get("packageStatus") != "draft"
+    if (not isinstance(value, dict) or value.get("kind") != kind or value.get(kind + "Id") != identifier
+            or value.get("resourceUri") != uri or value.get("status") != "draft"
             or type(value.get("deploymentCount")) is not int or value["deploymentCount"] != 0
             or value.get("deploymentResourceUris") != [] or not isinstance(value.get("provenance"), dict)):
         raise ValueError("fresh resource read did not resolve the created scratch draft")
@@ -626,7 +626,7 @@ def judge(fixture_bytes, bootstrap, observations):
             created = created_package(actual["result"], expected["arguments"])
         else:
             negative_output(actual["result"], "invalid_argument")
-    uri, identifier = created["resourceUri"], created["packageId"]
+    uri, identifier = created["resourceUri"], created["mapId"]
     reads = observations["reads"]
     expected_reads = [("fresh-created", uri, True), ("unknown-package", uri + "-uncreated", True), ("anonymous-created", uri, False)]
     if not isinstance(reads, list) or len(reads) != len(expected_reads):

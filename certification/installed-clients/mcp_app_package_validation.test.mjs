@@ -38,7 +38,7 @@ function setup(live = false) {
     helperSha256: `sha256:${context.sha256["mcp_app_package_validation.py"]}`, observations: fixture.observations };
   const api = createAppPackageValidation(context);
   const verify = (value = proof) => api.verifyAppPackageProof(value, proof.candidateSourceSha, proof.candidateImage,
-    "tools/call:create_app_package", proof.canonicalClient, proof.clientVersion);
+    "tools/call:create_app", proof.canonicalClient, proof.clientVersion);
   return { directory, context, fixture, proof, api, verify, installationRoot, close: () => rmSync(directory, { recursive: true, force: true }) };
 }
 
@@ -73,7 +73,7 @@ for (const mode of ["valid", "mutated-app-content", "mutating-preview", "reused-
       ...raw.reviews.filter(item => item.authenticated).map(item => item.result), ...raw.cases.filter(item => !item.authenticated).map(item => item.result),
       ...raw.reviews.filter(item => !item.authenticated).map(item => item.result)];
     if (mode === "mutated-app-content") {
-      responses[1].structuredContent.package.runtimeConfig = {};
+      responses[1].structuredContent.app.runtimeConfig = {};
       responses[1].content[0].text = JSON.stringify(responses[1].structuredContent);
     }
     if (mode === "mutating-preview") {
@@ -97,7 +97,7 @@ for (const mode of ["valid", "mutated-app-content", "mutating-preview", "reused-
       assert.equal(checks[control.proof.operations[0]].result, mode === "valid" ? "pass" : "fail", JSON.stringify(checks));
       const retained = JSON.parse(readFileSync(`${results}.app-package.raw.json`));
       assert.equal(retained.prerequisites.map.wire.method, "tools/call");
-      assert.equal(candidate.seen[0].params.name, "honua_create_map_package");
+      assert.equal(candidate.seen[0].params.name, "honua_create_map");
       if (mode === "valid") {
         assert.equal(candidate.seen.length, 14);
         for (const operation of control.proof.operations) assert.equal(checks[operation].result, "pass");
