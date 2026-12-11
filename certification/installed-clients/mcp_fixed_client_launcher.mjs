@@ -43,7 +43,7 @@ const ANONYMOUS_DISCOVERY_VIEWS = Object.freeze({
   // package review tools are on review.v1: their descriptors do not fit in setup
   // under the 128 KiB aggregate ceiling. Listing grants no authority.
   setup: ["honua_ingest_dataset", "honua_publish_service", "honua_get_style", "honua_apply_style_preset",
-    "honua_execute_plan", "honua_publish_result", "honua_create_map_package", "honua_create_app_package"],
+    "honua_execute_plan", "honua_publish_result", "honua_create_map", "honua_create_app"],
   review: ["honua_validate_package", "honua_preview_package"],
   operate: ["honua_ops_findings", "honua_alert_events", "honua_operate_events", "honua_ops_health",
     "honua_platform_release_status"],

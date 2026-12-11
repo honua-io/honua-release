@@ -31,7 +31,7 @@ def job_read(uri, job, status, at):
 def result_read(uri, job, package):
     value = {"jobId": job, "resultPackageId": package, "status": "Cancelled", "artifacts": [],
              "totalArtifactCount": 0, "artifactsTruncated": False, "workspaceRefs": [],
-             "mapPackageId": None, "appPackageId": None,
+             "mapId": None, "appId": None,
              "errors": [{"kind": "Cancelled", "message": "Cancelled"}]}
     return {"contents": [{"uri": uri + "/results", "mimeType": "application/json", "text": json.dumps(value)}]}
 

@@ -246,7 +246,7 @@ class DeploymentWorkspaceControls(unittest.TestCase):
             elif mutation == "session": value["calls"][1]["wire"]["initialize"]["response"]["sessionSha256"] = value["calls"][0]["wire"]["initialize"]["response"]["sessionSha256"]
             elif mutation == "client": value["calls"][0]["client"]["launch"]["launcherSha256"] = "sha256:" + "0" * 64
             elif mutation == "anonymous": next(call for call in value["calls"] if call["id"] == "anonymous-deploy")["wire"]["invocation"]["request"]["credentialPresent"] = True
-            else: value["calls"][0]["result"]["structuredContent"]["packageId"] += "-altered"
+            else: value["calls"][0]["result"]["structuredContent"]["mapId"] += "-altered"
             self.refused(value)
 
     def test_foreign_caller_must_be_distinct_and_cannot_read_owned_resources(self):

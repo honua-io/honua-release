@@ -15,7 +15,7 @@ import executor
 import stages
 from transport import ActionRejected, ExecutionError, Transport
 
-BODY = {"format": "honua_map_package.v1", "mapPackageId": "journey-map",
+BODY = {"format": "honua_map.v1", "mapId": "journey-map",
         "sourceBindings": [{"sourceId": "journey", "locator": {"collectionId": "7"}}],
         "mapSpec": {"version": 8, "sources": {"journey": {"data": "/ogc/features/collections/7/items"}},
                     "layers": [{"id": "journey-layer", "type": "circle", "paint": {"circle-radius": 8}}]},
