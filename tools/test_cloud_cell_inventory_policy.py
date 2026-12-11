@@ -6,13 +6,23 @@ import pytest
 import cloud_cell_inventory_policy as inventory
 
 from cloud_cell_inventory_policy import (
-    ADDRESS, CANARY_MODELS, POLICY, READ_ACTION, ROLE, SOURCE, confirm_policy, desired_policy, validate_plan,
+    ADDRESS, APPLIED_CANARY_MODELS, CANARY_MODELS, CUSTODY_KEY_VARIABLES, POLICY, READ_ACTION, ROLE, SOURCE,
+    applied_policy, confirm_policy, custody_keys, desired_policy, validate_plan,
 )
+
+ACCOUNT = "111122223333"
+KEY_ARNS = {variable: f"arn:aws:kms:us-west-2:{ACCOUNT}:key/00000000-0000-4000-8000-00000000000{index}"
+            for index, variable in enumerate(CUSTODY_KEY_VARIABLES.values(), 1)}
+KMS_ACTIONS = ["kms:Encrypt", "kms:Decrypt", "kms:Sign", "kms:Verify", "kms:GetPublicKey"]
+
+
+def keys():
+    return custody_keys(KEY_ARNS, ACCOUNT)
 
 
 def inputs():
     before = json.loads((SOURCE / "guardrails.before.json").read_text())
-    after = desired_policy(before)
+    after = desired_policy(before, keys())
     values = {"name": POLICY, "role": ROLE}
     plan = {"resource_changes": [{"address": ADDRESS, "type": "aws_iam_role_policy", "mode": "managed",
         "change": {"actions": ["update"], "importing": {"id": ROLE + ":" + POLICY},
@@ -23,7 +33,7 @@ def inputs():
 
 def test_only_standing_version_inventory_is_excepted():
     before, after, plan = inputs()
-    assert len(before["Statement"]) == len(after["Statement"])
+    assert len(after["Statement"]) == len(before["Statement"]) + 4
     for old, new in zip(before["Statement"], after["Statement"]):
         if old["Sid"] == "DenyStandingTaggedResources":
             expected = copy.deepcopy(old)
@@ -34,9 +44,42 @@ def test_only_standing_version_inventory_is_excepted():
             expected = copy.deepcopy(old)
             expected["NotResource"] = CANARY_MODELS
             assert new == expected and new["Effect"] == "Deny" and new["Action"] == old["Action"]
+        elif old["Sid"] == "CertificationRegionOnly":
+            assert new == {**old, "NotAction": old["NotAction"] + KMS_ACTIONS}
         else:
             assert old == new
-    assert validate_plan(plan, before, after, before)["actions"] == ["update"]
+    assert validate_plan(plan, [before], after, before)["actions"] == ["update"]
+
+
+def test_custody_grants_are_purpose_bound_to_the_named_keys():
+    before, after, _ = inputs()
+    ring, connection, signing, deny = after["Statement"][len(before["Statement"]):]
+    purpose = "kms:EncryptionContext:HonuaPurpose"
+    assert ring == {"Sid": "CanaryKeyRingWrapping", "Effect": "Allow", "Action": ["kms:Encrypt", "kms:Decrypt"],
+                    "Resource": KEY_ARNS["HONUA_AWS_KMS_KEY_RING_KEY_ARN"],
+                    "Condition": {"StringEquals": {purpose: "Honua.Server.DataProtectionKeyRing.v1"}}}
+    assert connection["Resource"] == KEY_ARNS["HONUA_AWS_KMS_CONNECTION_KEY_ARN"]
+    assert connection["Condition"] == {"StringEquals": {purpose: "Honua.Server.SavedConnection.v1"}}
+    assert signing == {"Sid": "CanaryTranscriptSigning", "Effect": "Allow", "Action": KMS_ACTIONS[2:],
+                       "Resource": KEY_ARNS["HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN"]}
+    assert deny["Effect"] == "Deny" and deny["Action"] == KMS_ACTIONS
+    assert deny["NotResource"] == list(KEY_ARNS.values())
+    assert deny["Condition"] == {"StringNotEquals": {"aws:RequestedRegion": "us-east-1"}}
+
+
+@pytest.mark.parametrize("value", ["", "alias/honua/canary/key-ring", "arn:aws:kms:us-west-2:111122223333:alias/x",
+                                   "arn:aws:kms:us-west-2:444455556666:key/00000000-0000-4000-8000-000000000001"])
+def test_custody_keys_must_be_full_key_arns_in_the_deployment_account(value):
+    with pytest.raises(ValueError, match="HONUA_AWS_KMS_KEY_RING_KEY_ARN"):
+        custody_keys({**KEY_ARNS, "HONUA_AWS_KMS_KEY_RING_KEY_ARN": value}, ACCOUNT)
+
+
+def test_applied_revision_is_an_accepted_prior():
+    before, after, plan = inputs()
+    applied = applied_policy(before)
+    plan["resource_changes"][0]["change"]["before"]["policy"] = json.dumps(applied)
+    assert applied["Statement"][-1]["NotResource"] == APPLIED_CANARY_MODELS
+    assert validate_plan(plan, [before, applied], after, applied)["actions"] == ["update"]
 
 
 def test_completed_update_can_be_reimported_without_resetting_policy():
@@ -44,7 +87,7 @@ def test_completed_update_can_be_reimported_without_resetting_policy():
     change = plan["resource_changes"][0]["change"]
     change["actions"] = ["no-op"]
     change["before"] = copy.deepcopy(change["after"])
-    assert validate_plan(plan, before, after, after)["actions"] == ["no-op"]
+    assert validate_plan(plan, [before], after, after)["actions"] == ["no-op"]
 
 
 @pytest.mark.parametrize("actions", [["create"], ["delete"], ["delete", "create"], ["create", "delete"]])
@@ -52,7 +95,7 @@ def test_creation_deletion_and_replacement_refused(actions):
     before, after, plan = inputs()
     plan["resource_changes"][0]["change"]["actions"] = actions
     with pytest.raises(ValueError, match="in-place"):
-        validate_plan(plan, before, after, before)
+        validate_plan(plan, [before], after, before)
 
 
 @pytest.mark.parametrize("field,value", [("role", "other"), ("name", "other"), ("policy", '{"Statement":[]}')])
@@ -61,7 +104,7 @@ def test_wrong_identity_or_policy_refused(field, value, side):
     before, after, plan = inputs()
     plan["resource_changes"][0]["change"][side][field] = value
     with pytest.raises(ValueError):
-        validate_plan(plan, before, after, before)
+        validate_plan(plan, [before], after, before)
 
 
 def test_undeclared_live_drift_refused():
@@ -69,7 +112,7 @@ def test_undeclared_live_drift_refused():
     drift = copy.deepcopy(before)
     drift["Statement"].pop()
     with pytest.raises(ValueError, match="live policy drift"):
-        validate_plan(plan, before, after, drift)
+        validate_plan(plan, [before], after, drift)
 
 
 @pytest.mark.parametrize("mutation", ["extra", "missing", "import", "address", "deferred", "drift"])
@@ -89,14 +132,14 @@ def test_only_exact_complete_import_plan_allowed(mutation):
     else:
         plan["resource_drift"] = [{}]
     with pytest.raises(ValueError):
-        validate_plan(plan, before, after, before)
+        validate_plan(plan, [before], after, before)
 
 
 def test_readback_allows_original_then_exact_desired_revision():
     before, after, _ = inputs()
     observations = iter([before, before, after])
     sleeps = []
-    assert confirm_policy(lambda: next(observations), before, after, sleep=sleeps.append)
+    assert confirm_policy(lambda: next(observations), [before], after, sleep=sleeps.append)
     assert sleeps == [3, 3]
 
 
@@ -106,7 +149,7 @@ def test_readback_never_accepts_stale_policy_and_stops_at_bound():
     def observe():
         observations.append(True)
         return before
-    assert not confirm_policy(observe, before, after, sleep=sleeps.append, attempts=3)
+    assert not confirm_policy(observe, [before], after, sleep=sleeps.append, attempts=3)
     assert len(observations) == 3 and sleeps == [3, 3]
 
 
@@ -114,7 +157,7 @@ def test_readback_refuses_unreviewed_policy_immediately():
     before, after, _ = inputs()
     sleeps = []
     with pytest.raises(ValueError, match="unreviewed policy"):
-        confirm_policy(lambda: {}, before, after, sleep=sleeps.append)
+        confirm_policy(lambda: {}, [before], after, sleep=sleeps.append)
     assert sleeps == []
 
 
@@ -123,7 +166,7 @@ def test_readback_does_not_hide_api_failure():
     def observe():
         raise RuntimeError("inventory denied")
     with pytest.raises(RuntimeError, match="inventory denied"):
-        confirm_policy(observe, before, after, sleep=lambda _: None)
+        confirm_policy(observe, [before], after, sleep=lambda _: None)
 
 
 @pytest.mark.parametrize("operation", ["fsync", "replace"])
@@ -170,4 +213,4 @@ def test_canary_model_guardrail_snapshot_must_match():
         if row["Sid"] == "BedrockInvokeOnlyCanaryModel":
             row["NotResource"] = row["NotResource"][:-1]
     with pytest.raises(ValueError, match="canary model guardrail snapshot differs"):
-        desired_policy(before)
+        desired_policy(before, keys())
