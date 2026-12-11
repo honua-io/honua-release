@@ -6,15 +6,14 @@ It preserves the original82 denominator and grants no qualification from source
 controls or offline vectors.
 
 Each authenticated live read is bracketed by independent observations of the
-owned loopback Postgres fixture and Redis stores. The bounded atomic Redis probe
-checks ping and cache write/read/delete, hashes actual job records, and reads the
-active index. The oracle derives status/backend buckets independently and rejects
-missing records, fabricated zero queues, changing records within a bracket,
-wrong database/fixture identity, and absent or contradictory evidence postures.
-The temporary probe key has a unique owned prefix and expiry and is deleted
-before the census. Job, result and index records are never written by this probe.
+owned loopback PostgreSQL fixture. One read-only snapshot hashes every durable
+job row (version, status and record) in the candidate's job store. The oracle
+derives status/backend buckets independently and rejects missing records,
+fabricated zero queues, changing records within a bracket, wrong database/fixture
+identity, and absent or contradictory evidence postures. The probe never writes.
 
-The actual health response must expose registered database, Redis and self checks,
+The actual health response must expose every check the product registers for a
+PostgreSQL deployment, with database, feature-change outbox and audit chain healthy,
 truthful worst-status rollup, supported section shapes, and complete live health
 and queue evidence. Other sections retain their actual unavailable, partial or
 not-configured posture. Fresh sessions, exact private credential binding, typed

@@ -69,7 +69,7 @@ export function createOpsHealthValidation({ directory, sourceSha, sha256, bootst
       mkdirSync(dirname(retained), { recursive: true });
       const credentialSalt = randomBytes(16).toString("hex");
       const probe = restart => launch("mcp_ops_health_state.py", ["--candidate-source-sha", candidateSourceSha,
-        "--candidate-image", candidateImage, "--nonce", nonce, "--owned-disposable-candidate", ...(restart ? ["--restart"] : [])], restart ? 190_000 : 90_000);
+        "--candidate-image", candidateImage, "--owned-disposable-candidate", ...(restart ? ["--restart"] : [])], restart ? 190_000 : 90_000);
       try {
         observed.runtimeBefore = inspect(candidateSourceSha, candidateImage);
         const { launchCanonicalClient } = await import(pathToFileURL(join(directory, "mcp_fixed_client_launcher.mjs")).href);
