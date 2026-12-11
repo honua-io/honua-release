@@ -276,12 +276,13 @@ def teardown(config: InstallConfig, aws: Any, only: str = '') -> dict[str, str]:
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('install', 'teardown'))
+    parser.add_argument('command', choices=('install', 'publish', 'teardown'))
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--image', required=True)
     parser.add_argument('--harness', type=Path, required=True)
     parser.add_argument('--journal-dir', type=Path, required=True)
-    parser.add_argument('--out', type=Path, help='install: write the run stack names and tap queue here')
+    parser.add_argument('--out', type=Path,
+                        help='install: write the run stack names and tap queue here; publish: the template URL')
     parser.add_argument('--stack', default='', help='teardown: delete only this stack of the run')
     parser.add_argument('--region', default=DEFAULT_REGION)
     return parser.parse_args(argv)
@@ -297,6 +298,14 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         journal_dir=args.journal_dir, region=args.region,
     )
     try:
+        if args.command == 'publish':
+            validate_config(config)
+            require(args.out is not None, 'publish needs --out')
+            config.journal_dir.mkdir(parents=True, exist_ok=True)
+            publish_template(config)
+            args.out.write_text(config.template_url + '\n', encoding='utf-8')
+            print(f'Published the harness Launch Stack template as {config.template_version}')
+            return 0
         aws = AwsCliAdapter(config)
         if args.command == 'install':
             stacks = install(config, aws)

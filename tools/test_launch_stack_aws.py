@@ -52,7 +52,8 @@ def _preflight_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
         'HONUA_GATE_RELEASE_ROLE_ARN': CFN_ROLE_ARN,
         'HONUA_GATE_LANE_ROLE_ARN': CFN_ROLE_ARN,
         'HONUA_GATE_CFN_ROLE_ARN': CFN_ROLE_ARN,
-        'HONUA_GATE_TEMPLATE_URL': TEMPLATE_URL,
+        'TEMPLATE_URL_OVERRIDE': '',
+        'HARNESS_COMMIT': '',
         'HONUA_GATE_IDENTITY_PROVIDER': '',
         'HONUA_GATE_OIDC_AUTHORITY': '',
         'HONUA_GATE_OIDC_CLIENT_ID': '',
@@ -355,11 +356,11 @@ def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_pa
     env = _preflight_env(
         tmp_path,
         HONUA_GATE_RELEASE_ROLE_ARN='', HONUA_GATE_LANE_ROLE_ARN='',
-        HONUA_GATE_CFN_ROLE_ARN='', HONUA_GATE_TEMPLATE_URL='',
+        HONUA_GATE_CFN_ROLE_ARN='',
     )
     res = subprocess.run(['bash', '-c', preflight['run']], env=env, capture_output=True, text=True, check=False)
     assert res.returncode == 1
-    assert 'HONUA_GATE_RELEASE_ROLE_ARN' in res.stdout and 'HONUA_GATE_TEMPLATE_URL' in res.stdout
+    assert 'HONUA_GATE_RELEASE_ROLE_ARN' in res.stdout
     cleanup_step = next(s for s in job['steps'] if '--cleanup-only' in str(s.get('run', '')))
     assert 'always()' in str(cleanup_step.get('if', ''))
     upload = next(s for s in job['steps'] if str(s.get('uses', '')).startswith('actions/upload-artifact@'))
@@ -369,6 +370,15 @@ def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_pa
     for step in (preflight, qualify_step, cleanup_step):
         for var in OIDC_ENV_VARS:
             assert step['env'].get(var) == f'${{{{ vars.{var} }}}}'
+    assert 'harness_commit' in triggers['workflow_dispatch']['inputs']
+    publish = next(s for s in job['steps'] if s.get('id') == 'template')
+    assert publish['if'] == "inputs.template_url == ''" and 'runs_itself_install.py publish' in publish['run']
+    for step in (qualify_step, cleanup_step):
+        assert step['env']['HONUA_GATE_TEMPLATE_URL'] == '${{ inputs.template_url || steps.template.outputs.url }}'
+    env['TEMPLATE_URL_OVERRIDE'] = 'http://insecure.example/deploy.yaml'
+    env.update(HONUA_GATE_RELEASE_ROLE_ARN='r', HONUA_GATE_LANE_ROLE_ARN='l', HONUA_GATE_CFN_ROLE_ARN='c')
+    res = subprocess.run(['bash', '-c', preflight['run']], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 1 and 'template_url must use https://' in res.stdout
 
 
 @pytest.mark.parametrize('case', [

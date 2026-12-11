@@ -199,3 +199,15 @@ def test_install_parameters_name_only_inputs_the_current_template_declares(tmp_p
     keys = [param.split(',', 1)[0].removeprefix('ParameterKey=')
             for param in installer.install_parameters(_config(tmp_path))]
     assert keys == ['NamePrefix', 'ServerImageUri', 'AdminEmail']
+
+
+def test_publish_command_writes_the_published_template_url_without_installing(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    published = []
+    monkeypatch.setattr(installer, 'publish_template', published.append)
+    out = tmp_path / 'template-url'
+    code = installer.main(['publish', '--run-id', RUN, '--image', IMAGE, '--harness', str(config.harness_dir),
+                           '--journal-dir', str(config.journal_dir), '--out', str(out)],
+                          env={'HONUA_GATE_CFN_ROLE_ARN': CFN_ROLE})
+    assert code == 0 and len(published) == 1
+    assert out.read_text().strip() == config.template_url
