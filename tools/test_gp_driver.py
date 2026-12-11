@@ -29,7 +29,7 @@ def exercise(tmp_path, *, submit_code=201, poll_code=200, result_code=200,
         ring = [[x * 500, y * 500] for x, y in ring]
     outputs = {
         "geometry.area": {"outputScalar": {"value": {
-            "measure": "area", "inputSrid": 3857, "value": 2 if wrong_area else 1,
+            "measure": "area", "inputSrid": 32604, "value": 2 if wrong_area else 1,
         }, "mediaType": "application/json"}},
         "geometry.buffer": {"outputFeatureLayer": {"value": {
             "type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]}, "properties": {},
@@ -50,7 +50,7 @@ def exercise(tmp_path, *, submit_code=201, poll_code=200, result_code=200,
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            assert body["inputs"]["srid"] == 3857
+            assert body["inputs"]["srid"] == 32604
             self.send(submit_code, {"jobID": self.path.split("/")[-2] if job_id == "default" else job_id, "status": "accepted"})
 
         def do_GET(self):

@@ -18,7 +18,8 @@ pytestmark = pytest.mark.skipif(
 
 
 def exercise(tmp_path, collections, *, ogc_count=2, ogc_status=200, catalog_status=200,
-             geo_status=200, odata_status=200):
+             geo_status=200, odata_status=200, service_layers=({"id": 0},)):
+    service_layers = list(service_layers)
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -31,7 +32,9 @@ def exercise(tmp_path, collections, *, ogc_count=2, ogc_status=200, catalog_stat
             status, body = 200, {}
             if target.path == "/healthz/ready":
                 body = {"ready": True}
-            elif target.path == "/rest/services/maui-zoning/FeatureServer/2/query":
+            elif target.path == "/rest/services/maui-zoning/FeatureServer":
+                body = {"layers": service_layers}
+            elif target.path == "/rest/services/maui-zoning/FeatureServer/0/query":
                 status, body = geo_status, {"count": 2}
             elif target.path == "/odata/Layers(2)/Features":
                 status, body = odata_status, {"@odata.count": 2, "value": [{}, {}]}
@@ -77,7 +80,8 @@ def test_numeric_published_collection_executes_same_filter_across_three_protocol
     assert scenario["status"] == "pass"
     assert {row["status"] for row in protocols} == {"pass"}
     by_path = dict(requests)
-    assert by_path["/rest/services/maui-zoning/FeatureServer/2/query"]["where"] == ["zone_code='030'"]
+    assert by_path["/rest/services/maui-zoning/FeatureServer/0/query"]["where"] == ["zone_code='030'"]
+    assert "/rest/services/maui-zoning/FeatureServer/2/query" not in by_path
     assert by_path["/odata/Layers(2)/Features"]["$filter"] == ["zone_code eq '030'"]
     assert by_path["/ogc/features/collections/2/items"]["filter"] == ["zone_code='030'"]
     assert by_path["/ogc/features/collections/2/items"]["filter-lang"] == ["cql2-text"]
@@ -103,3 +107,11 @@ def test_actual_ogc_count_disagreement_fails(tmp_path):
 def test_error_status_with_plausible_success_body_cannot_pass(tmp_path, options):
     scenario, _, _ = exercise(tmp_path, [{"id": "2"}], **options)
     assert scenario["status"] == "blocked"
+
+
+@pytest.mark.parametrize("service_layers", [(), ({"id": 0}, {"id": 1})])
+def test_service_without_exactly_one_feature_layer_never_passes(tmp_path, service_layers):
+    scenario, protocols, requests = exercise(tmp_path, [{"id": "2"}], service_layers=service_layers)
+    assert scenario["status"] == "blocked"
+    assert protocols[0]["status"] == "blocked"
+    assert not any(path.endswith("/FeatureServer/0/query") for path, _ in requests)

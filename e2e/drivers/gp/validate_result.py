@@ -3,11 +3,14 @@ import json
 import math
 import sys
 
+# UTM zone 4N: a projected metre CRS the server measures in plane.
+PLANAR_SRID = 32604
+
 
 def validate(process, outputs):
     if process == "geometry.area":
         result = outputs["outputScalar"]["value"]
-        if result["measure"] != "area" or result["inputSrid"] != 3857:
+        if result["measure"] != "area" or result["inputSrid"] != PLANAR_SRID:
             raise ValueError("area metadata does not identify the metric input")
         if type(result["value"]) not in (int, float) or not math.isclose(result["value"], 1.0, abs_tol=1e-9):
             raise ValueError("unit square must have area 1")
