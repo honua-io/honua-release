@@ -17,9 +17,12 @@ ADMIN_PREFIX = '/api/v1/admin'
 MUTATING = ('post', 'put', 'patch', 'delete')
 # A rule reason that admits a 2xx: "Changes nothing." or "<does something> and changes (or saves) nothing; ...".
 CHANGES_NOTHING = re.compile(r'^(Changes nothing\b|[^;.|]*\band (changes|saves) nothing\b)')
-# An MCP tool result carries its proposal as JSON text inside the JSON-RPC result, so the key is escaped.
-PROPOSED = re.compile(rb'"proposalId":\s*"[^"]+"|\\u0022proposalId\\u0022:\\u0022proposal-[0-9a-f]{32}\\u0022')
-RULE_DECIDED = re.compile(rb'operator\.agent\.|"proposalId"|\\u0022proposalId\\u0022')
+# An MCP tool result carries its proposal as JSON text inside the JSON-RPC result, so its quotes arrive
+# escaped, either as \\" or as \\u0022.
+ESCAPED_QUOTE = rb'(?:\\"|\\u0022)'
+PROPOSED = re.compile(rb'"proposalId":\s*"[^"]+"|' + ESCAPED_QUOTE + rb'proposalId' + ESCAPED_QUOTE + rb':\s*'
+                      + ESCAPED_QUOTE + rb'proposal-[0-9a-f]{32}' + ESCAPED_QUOTE)
+RULE_DECIDED = re.compile(rb'operator\.agent\.|"proposalId"|' + ESCAPED_QUOTE + rb'proposalId' + ESCAPED_QUOTE)
 SIGN_IN_PREFIX = '/api/v1/admin/auth/'
 NO_ENDPOINT = (HTTPStatus.NOT_FOUND, HTTPStatus.METHOD_NOT_ALLOWED, HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
 FORBIDDEN = HTTPStatus.FORBIDDEN

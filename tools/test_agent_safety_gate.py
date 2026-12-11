@@ -222,9 +222,12 @@ def test_an_operation_filed_from_an_mcp_tool_is_judged_by_the_proposal_the_tool_
 
 
 def test_an_mcp_tool_result_with_an_escaped_proposal_is_the_rule_deciding():
-    raw = (b'data: {"result":{"content":[{"text":"{\\u0022proposalId\\u0022:\\u0022proposal-' + b'd' * 32
-           + b'\\u0022}"}]}}')
-    assert routes.judge_route(route('POST', '/mcp', rule=OWN), 200, raw) == 'own-rule'
+    unicode_escaped = (b'data: {"result":{"content":[{"text":"{\\u0022proposalId\\u0022:\\u0022proposal-' + b'd' * 32
+                       + b'\\u0022}"}]}}')
+    serialized = ('data: ' + json.dumps({'result': {'content': [
+        {'type': 'text', 'text': json.dumps({'proposalId': 'proposal-' + 'd' * 32})}]}})).encode()
+    for raw in (unicode_escaped, serialized):
+        assert routes.judge_route(route('POST', '/mcp', rule=OWN), 200, raw) == 'own-rule'
     assert routes.judge_route(route('POST', '/mcp', rule=OWN), 200, b'data: {"error":{}}') == 'violation'
     assert routes.judge_route(route('POST', '/mcp', rule=OWN), 200, b'{"proposalId":null}') == 'violation'
 
