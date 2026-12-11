@@ -193,3 +193,9 @@ def test_invalid_install_inputs_fail_before_any_aws_call(tmp_path, field, value,
     with pytest.raises(ObservationError, match=pattern):
         installer.install(_config(tmp_path, **{field: value}), aws, publish=lambda _c: None)
     assert aws.calls == []
+
+
+def test_install_parameters_name_only_inputs_the_current_template_declares(tmp_path):
+    keys = [param.split(',', 1)[0].removeprefix('ParameterKey=')
+            for param in installer.install_parameters(_config(tmp_path))]
+    assert keys == ['NamePrefix', 'ServerImageUri', 'AdminEmail']

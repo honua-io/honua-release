@@ -686,7 +686,7 @@ components:
       export-collection: "1.0.0"
       license-envelope: "2.0"
       studio-ai-transcript: "2.0"
-      database: "260"
+      database: "259"
     # DB schema floor = highest applied migration in the PINNED source (src/Honua.Server/Migrations/,
     # NNN_ prefix). RE-VERIFIED at 6b6d3b8, not carried forward: none of #3347/#3349/#3352/#3353 adds
     # a migration, so the max is still 106.
@@ -764,8 +764,9 @@ components:
     # RE-CHECKED AT 83127df7 (2026-11-26 RC2 FINAL HARDENED CUT): migrations 224..237 arrived after
     # de512e81; migration_floor is 237 (src/Honua.Server/Migrations/237_AdoptContentPublicationVocabulary.sql)
     # and the declared default-deployment journal has 236 scripts. component-versions.v1.json is unchanged.
-    # RE-CHECKED AT 45d2e6e7 (2026-12-08): migration_floor 260 and the journal digest read with the resolver at the pin.
-    dbSchema: "260"
+    # RE-CHECKED AT 45d2e6e7 (2026-12-08): journal digest read with the resolver at the pin; migration_floor is 259
+    # (259_AddStudioDraftExpectedCurrentVersion.sql). The conditional raster set is outside the default journal.
+    dbSchema: "259"
     # Digest of the exact declared migration set at `sha` (upgrade_lock_binding.journal_digest over
     # resolve_trunk_candidate.migration_journal). gate-upgrade and the platform lock bind this set;
     # it moves in lockstep with `sha` and dbSchema.

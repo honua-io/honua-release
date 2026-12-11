@@ -33,7 +33,7 @@ components:
       export-collection: 1.0.0
       license-envelope: '2.0'
       studio-ai-transcript: '2.0'
-      database: '260'
+      database: '259'
     artifacts:
     - kind: image
       coordinate: ghcr.io/honua-io/honua-server
