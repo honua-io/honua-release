@@ -116,7 +116,6 @@ def _oidc_stack_parameters(config: Any) -> list[str]:
     if resolve_identity_provider(idp, config.region) != EXTERNAL_IDENTITY_PROVIDER:
         return []
     return [
-        f'ParameterKey=IdentityProvider,ParameterValue={EXTERNAL_IDENTITY_PROVIDER}',
         f'ParameterKey=OidcAuthority,ParameterValue={idp.oidc_authority}',
         f'ParameterKey=OidcClientId,ParameterValue={idp.oidc_client_id}',
         f'ParameterKey=OidcClientSecretArn,ParameterValue={idp.oidc_client_secret_arn}',
@@ -128,7 +127,6 @@ def stack_parameters(config: Any, image: str) -> list[str]:
         f'ParameterKey=Protection,ParameterValue={REQUIRED_PROTECTION}',
         f'ParameterKey=WatchdogMode,ParameterValue={REQUIRED_WATCHDOG_MODE}',
         f'ParameterKey=NamePrefix,ParameterValue={REQUIRED_GATE_PREFIX}',
-        f'ParameterKey=BucketNamePrefix,ParameterValue={REQUIRED_GATE_PREFIX}',
         f'ParameterKey=ServerImageUri,ParameterValue={image}',
         f'ParameterKey=AdminEmail,ParameterValue={config.admin_email}',
     ]
