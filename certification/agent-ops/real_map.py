@@ -126,7 +126,7 @@ def prepare_map(*, project: str, compose_file: Path, image_ref: str, base_url: s
                       private_values=(os.environ[operator_env],), timeout=120)
     requester = SetupHttp(base_url, operator_env, identity=identity, authorize=authorize, retain=retain,
                           private_values=(os.environ[controller_env],), timeout=120)
-    body = {'mapPackageId': namespace, 'format': 'honua_map_package.v1',
+    body = {'mapId': namespace, 'format': 'honua_map.v1',
             'sourceBindings': [{'sourceId': 'parcels', 'protocol': 'geoservices_feature_service',
                                 'locator': {'serviceId': service, 'layerId': layer_id}}],
             'mapSpec': {'version': 8,
@@ -135,7 +135,7 @@ def prepare_map(*, project: str, compose_file: Path, image_ref: str, base_url: s
                         'layers': [{'id': 'parcels', 'type': 'fill', 'source': 'parcels'}]},
             'view': {'center': [-157.8583, 21.3069], 'zoom': 5}, 'layers': [], 'widgets': [],
             'controls': [], 'interactions': []}
-    envelope = {'family': 'map', 'schemaVersion': '1.0', 'format': 'honua_map_package.v1',
+    envelope = {'family': 'map', 'schemaVersion': '1.0', 'format': 'honua_map.v1',
                 'bindings': [], 'dependencies': [], 'provenance': [], 'body': body}
     create = setup.json('map-create', 'POST', '/api/v1/studio/package-drafts',
                         {'itemId': item, 'packageKey': namespace, 'workspaceId': namespace,

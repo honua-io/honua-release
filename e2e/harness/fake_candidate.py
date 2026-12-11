@@ -31,7 +31,7 @@ FAMILIES = [
      "supportedOperations": ["publish-request.create"], "publishSupported": True},
     {"family": "analysis", "format": "honua.analysis-content.v1", "currentSchemaVersion": "1",
      "supportedOperations": [], "publishSupported": False, "limitations": ["analysis stops at a content version"]},
-    {"family": "map", "format": "honua_map_package.v1", "currentSchemaVersion": "1",
+    {"family": "map", "format": "honua_map.v1", "currentSchemaVersion": "1",
      "supportedOperations": ["publish-request.create"], "publishSupported": True},
 ]
 # key_approval: "human-only" is the server's contract; "accepted" and "other-403" are regressions.
