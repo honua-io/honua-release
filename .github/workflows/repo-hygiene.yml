@@ -13,4 +13,4 @@ concurrency:
 
 jobs:
   repo-hygiene:
-    uses: honua-io/.github/.github/workflows/repo-hygiene.yml@ad47af2702c4064695f6a1fd35aac5298b5b65fa # v1 - repository hygiene policy interface (three-ticket bundle rule)
+    uses: honua-io/.github/.github/workflows/repo-hygiene.yml@6b996c2290ed6aeef41549a36648282c3d25ff0b # v1 - repository hygiene policy interface (three-ticket bundle rule)
