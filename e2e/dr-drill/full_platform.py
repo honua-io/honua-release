@@ -528,6 +528,7 @@ class TestKms:
         self.container = f"{PROJECT}-kms-service"
 
     def start(self) -> None:
+        self.stop()  # a kept earlier local run leaves its KMS behind
         run("docker", "network", "create", self.network)
         run("docker", "run", "-d", "--name", self.container, "--network", self.network, "--network-alias", "kms",
             "-e", "SERVICES=kms", "-e", "AWS_DEFAULT_REGION=us-east-1",
