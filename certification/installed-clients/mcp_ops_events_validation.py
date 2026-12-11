@@ -461,7 +461,8 @@ def limited_refusal(result):
         raise ValueError("limited reader did not receive the typed tool authorization refusal")
     # Error results are never summarized (honua-server #6901): exactly [json].
     value = wire.structured_text_content(result, summary=False)
-    if (set(value) - {"status", "code", "message", "error", "correlationId"}
+    if (set(value) - {"status", "code", "message", "error", "correlationId", "nextAction"}
+            or not wire.valid_next_action(value)
             or value.get("status") != "error" or value.get("code") != "permission_denied"
             or value.get("message") != "Caller is not authorized to read operational observability."
             or value.get("error") != {"kind": "AuthorizationDenied", "message": value["message"]}

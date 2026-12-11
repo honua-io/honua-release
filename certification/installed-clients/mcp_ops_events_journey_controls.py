@@ -57,9 +57,9 @@ def managed_receipt(role, runtime):
             "revokedAt": None if active else revoked, "observedAt": active_at if active else revoked_at}
 
     provisioned = {"id": identifier, "name": name, "permissions": permissions, "status": "active"}
-    active_effective = {**provisioned, "canAuthenticate": True}
+    active_effective = {**provisioned, "kind": "standard", "canAuthenticate": True}
     revoked_metadata = {**provisioned, "status": "revoked"}
-    revoked_effective = {**revoked_metadata, "canAuthenticate": False}
+    revoked_effective = {**revoked_metadata, "kind": "standard", "canAuthenticate": False}
     paths = ["/api/v1/admin/api-keys/", "/api/v1/admin/api-keys/" + identifier + "/effective-permissions",
         "/api/v1/admin/api-keys/" + identifier + "/revoke", "/api/v1/admin/api-keys/" + identifier + "/effective-permissions"]
     events = []

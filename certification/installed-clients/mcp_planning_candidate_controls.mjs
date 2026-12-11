@@ -61,7 +61,7 @@ const server = createServer(async (request, response) => {
       } else assert.equal(request.method, "GET");
       save();
       const data = metadata(entry);
-      if (match[2] === "effective-permissions") data.canAuthenticate = entry.record.RevokedAt === null;
+      if (match[2] === "effective-permissions") Object.assign(data, { kind: "standard", canAuthenticate: entry.record.RevokedAt === null });
       reply(200, { success: true, data });
       return;
     }
