@@ -165,7 +165,7 @@ live, exact-candidate PostgreSQL full-workflow and signed model receipts from th
 | variable | `HONUA_AWS_KMS_CONNECTION_KEY_ARN` | Immutable ARN of the separate retained symmetric saved-connection key. |
 | variable | `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID` | Transcript key ID advertised in the candidate's v2 signing manifest. |
 | variable | `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN` | Immutable ARN of the retained ML-DSA-65 KMS signing key. |
-| variable | `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256` | Independently trusted lowercase SHA-256 of the canonical v2 `transcriptSigning` object. Serialize that object as sorted, compact UTF-8 JSON. |
+| variable | `TERMINAL_MODEL_SIGNING_MANIFEST_SHA256` | Independently trusted lowercase SHA-256 of the canonical v2 `transcriptSigning` object. Serialize that object as sorted, compact UTF-8 JSON. Before the canary runs, `tools/transcript_signing_manifest.py` rebuilds that object from the KMS public key of `HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN`. It stops the run and prints the key's digest when the variable does not match. |
 | variable | `TERMINAL_MODEL_TENANT` | Candidate tenant for the named endpoint workflow. Required with bearer authentication. |
 | secret | `TERMINAL_MODEL_API_KEY` | Admin credential for the named endpoint workflow. |
 | secret | `RELEASE_GH_TOKEN` | Fetches pinned client sources for the journey. |

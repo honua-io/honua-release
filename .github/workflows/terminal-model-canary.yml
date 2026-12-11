@@ -376,6 +376,21 @@ jobs:
           output-credentials: true
           output-env-credentials: false
 
+      - name: Check the signing manifest digest against the managed signing key
+        if: ${{ steps.aws.outcome == 'success' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        run: |
+          set -euo pipefail
+          response="$RUNNER_TEMP/transcript-signing-public-key.json"
+          aws kms get-public-key --key-id "$HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN" \
+            --region "$(cut -d: -f4 <<<"$HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN")" --output json > "$response"
+          python tools/transcript_signing_manifest.py --kms-response "$response" \
+            --key-arn "$HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ARN" --key-id "$HONUA_AWS_TRANSCRIPT_SIGNING_KEY_ID" \
+            --expected "$TERMINAL_MODEL_SIGNING_MANIFEST_SHA256"
+
       - name: Run the genuine-model canary (Claude on Bedrock via the candidate proxy)
         id: canary
         env:
