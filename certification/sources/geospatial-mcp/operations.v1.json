@@ -1,7 +1,7 @@
 {
     "schema":  "honua.protocol-operation-inventory/v1",
-    "source_sha":  "5e052a76b6485edbe78c3482488c58f66700bd59",
-    "fixture_version":  "conformance@5e052a76b6485edbe78c3482488c58f66700bd59",
+    "source_sha":  "37045cb5c3197167ac24e51d6f43644e4b711631",
+    "fixture_version":  "conformance@37045cb5c3197167ac24e51d6f43644e4b711631",
     "operations":  [
                        {
                            "kind":  "transport",
