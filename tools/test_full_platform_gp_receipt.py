@@ -89,10 +89,11 @@ class ServedStack:
         self.served_properties = served_properties
 
     def request(self, method, path, *args, **kwargs):
-        if path.startswith("/ogc/features/"):
+        if path.startswith("/ogc/features/collections/7/items/3"):
             return {"type": "Feature", "id": 3,
                     "geometry": {"type": "Point", "coordinates": [-156.5, 20.9]},
                     "properties": {"properties": {"name": "dr-inserted-charlie"}}}
+        assert "/FeatureServer/0/query" in path, path
         return {"objectIdFieldName": "objectid", "features": [
             {"attributes": {"objectid": 1, "properties": '{"name": "dr-imported-alpha"}'},
              "geometry": {"x": -156.33, "y": 20.75}},
@@ -105,10 +106,10 @@ class ServedStack:
     {"name": "dr-inserted-charlie"},    # JSON column as an object (servers before #5147)
 ])
 def test_inserted_feature_reads_back_through_featureserver_json_text(drill, served_properties):
-    drill.assert_inserted_feature_served(ServedStack(served_properties), 0, 3)
+    drill.assert_inserted_feature_served(ServedStack(served_properties), 7, 0, 3)
 
 
 @pytest.mark.parametrize("served_properties", ['{"name": "other"}', "not json", '["dr-inserted-charlie"]', None])
 def test_featureserver_row_without_the_inserted_marker_is_refused(drill, served_properties):
     with pytest.raises(RuntimeError, match="served 0 rows"):
-        drill.assert_inserted_feature_served(ServedStack(served_properties), 0, 3)
+        drill.assert_inserted_feature_served(ServedStack(served_properties), 7, 0, 3)
