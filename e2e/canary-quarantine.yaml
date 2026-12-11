@@ -25,11 +25,11 @@
 
 quarantine:
   deployment-revision:
-    issue: https://github.com/honua-io/honua-release/issues/475
+    issue: https://github.com/honua-io/honua-release/issues/1730
     reason: >-
-      The founder holds demo.honua.io on its current build until the rc.2 cut, so the live deployment
-      revision stays behind the manifest's honua-server pin. At the cut the demo moves to the Launch
-      Stack on the cut candidate; this entry must then go stale and be deleted.
+      Founder ruling 2026-12-09: the demo is not repaired in place; it moves to a Launch Stack installed
+      from the certified rc.3 candidate, so its deployment revision stays behind the manifest's
+      honua-server pin until then. When it moves, this entry goes stale and is deleted.
     failureContains: "does not match candidate"
     since: "2026-11-09"
-    reviewBy: "2026-11-30"
+    reviewBy: "2026-12-31"
