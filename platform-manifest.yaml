@@ -1636,7 +1636,7 @@ evidenceSources:
     workflowPath: .github/workflows/cite-evidence-report.yml
     # Pins the workflow revision carrying the reviewed snapshot; the snapshot itself identifies
     # the certified server source and suite run, which the conformance gate checks separately.
-    producerSha: "13ed7bc16e4e532f5311f21efc6729569d6c3322"
+    producerSha: "34c466ed3f2c8b9d124c2252e0a1f8ad8f020614"
     trustedEvents: [workflow_dispatch]
     trustedBranch: trunk
     artifactIdentity: cite-status
