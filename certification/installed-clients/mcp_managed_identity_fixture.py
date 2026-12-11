@@ -219,7 +219,7 @@ class ManagedIdentityFixture:
                 raise ValueError("created managed key differs from restricted request")
             self.key = result["key"]
             effective = self.http("GET", "/api/v1/admin/api-keys/" + self.key_id + "/effective-permissions")
-            if (not isinstance(effective, dict) or set(effective) != {"id", "name", "status", "permissions", "canAuthenticate"} or effective.get("id") != self.key_id or effective.get("name") != self.name
+            if (not isinstance(effective, dict) or set(effective) != {"id", "name", "status", "kind", "permissions", "canAuthenticate"} or effective.get("kind") != "standard" or effective.get("id") != self.key_id or effective.get("name") != self.name
                     or effective.get("permissions") != self.permissions or effective.get("status") != "active"
                     or effective.get("canAuthenticate") is not True):
                 raise ValueError("normal effective-permissions readback differs")
@@ -298,7 +298,7 @@ class ManagedIdentityFixture:
                 self.receipt["revocation"] = managed_record(identifier, self.key, self.permissions, execute=self.store, salt=self.salt, expected_name=self.name, active=False)
         if self.key_id is not None:
             effective = self.http("GET", "/api/v1/admin/api-keys/" + self.key_id + "/effective-permissions")
-            if (not isinstance(effective, dict) or set(effective) != {"id", "name", "status", "permissions", "canAuthenticate"}
+            if (not isinstance(effective, dict) or set(effective) != {"id", "name", "status", "kind", "permissions", "canAuthenticate"} or effective.get("kind") != "standard"
                     or effective.get("id") != self.key_id or effective.get("name") != self.name
                     or effective.get("status") != "revoked" or effective.get("canAuthenticate") is not False
                     or effective.get("permissions") != self.permissions):
@@ -426,7 +426,7 @@ def verify_receipt(receipt, candidate_runtime, profile, *, service_id=None):
                 raise ValueError("normal original revoke response differs")
         if event.get("method") == "GET" and event.get("path") == "/api/v1/admin/api-keys/" + identifier + "/effective-permissions":
             effective.append(value.get("data"))
-    active_effective = {"id": identifier, "name": name, "status": "active", "permissions": permissions, "canAuthenticate": True}
+    active_effective = {"id": identifier, "name": name, "status": "active", "kind": "standard", "permissions": permissions, "canAuthenticate": True}
     revoked_effective = {**active_effective, "status": "revoked", "canAuthenticate": False}
     if (not same_json(effective, [active_effective, revoked_effective]) or not same_json(receipt.get("effectivePermissions"), active_effective)
             or not same_json(receipt.get("revokedEffectivePermissions"), revoked_effective)):
