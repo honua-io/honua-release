@@ -170,3 +170,56 @@ def published_bytes(artifact: dict, github) -> bytes:
 def gh_bytes(path: str) -> bytes:
     """Authenticated binary `gh api` read (artifact downloads redirect to blob storage)."""
     return subprocess.run(['gh', 'api', path], capture_output=True, check=True).stdout
+
+
+def fetch_pinned(github, component: dict, out_dir) -> 'Path':
+    """Write the manifest-pinned bundle and its receipt beside it, as the Launch Stack publisher reads them.
+
+    Only bytes whose sha256 is the manifest's artifactSha256 are written."""
+    from pathlib import Path
+    name = artifact_name(component)
+    repository = str(component.get('repository') or '').removeprefix('https://github.com/')
+    sha = str(component.get('artifactSourceRevision') or '')
+    expected = str(component.get('artifactSha256') or '')
+    if not name or not repository or not sha or not expected:
+        raise Unavailable('the component pins no static bundle (artifact, repository, revision and sha256)')
+    publisher = Publisher(repository, publisher_workflow(component, repository), name)
+    for artifact in candidates(github, publisher, sha):
+        try:
+            receipt, inner = bundle(github, repository, artifact)
+        except Unavailable:
+            continue
+        if 'sha256:' + hashlib.sha256(inner).hexdigest() != expected:
+            continue
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"honua-console-{receipt['version']}.zip"
+        path.write_bytes(inner)
+        path.with_name(path.name + '.json').write_text(json.dumps(receipt), encoding='utf-8')
+        return path
+    raise Unavailable(f'{repository}@{sha}: no {name} artifact holds the pinned bundle {expected}')
+
+
+def main(argv=None) -> int:
+    import argparse
+    import sys
+    import yaml
+    from resolve_trunk_candidate import GitHub
+    parser = argparse.ArgumentParser(description='Fetch the manifest-pinned static bundle.')
+    parser.add_argument('command', choices=('fetch',))
+    parser.add_argument('--manifest', required=True)
+    parser.add_argument('--component', default='honua-console')
+    parser.add_argument('--out', required=True)
+    args = parser.parse_args(argv)
+    with open(args.manifest, encoding='utf-8') as handle:
+        component = (yaml.safe_load(handle).get('components') or {}).get(args.component) or {}
+    try:
+        print(fetch_pinned(GitHub(), component, args.out))
+    except (Unavailable, ValueError) as exc:
+        print(f'static bundle fetch failed: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

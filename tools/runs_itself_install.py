@@ -72,6 +72,8 @@ class InstallConfig:
     harness_dir: Path
     journal_dir: Path
     region: str = DEFAULT_REGION
+    attempt: str = ''
+    console_bundle: Path | None = None
 
     @property
     def account(self) -> str:
@@ -81,7 +83,8 @@ class InstallConfig:
 
     @property
     def template_version(self) -> str:
-        return f'qualification-{self.run_id}'
+        suffix = f'-{self.attempt}' if self.attempt else ''
+        return f'qualification-{self.run_id}{suffix}'
 
     @property
     def template_bucket(self) -> str:
@@ -98,6 +101,7 @@ def validate_config(config: InstallConfig) -> None:
     require(config.region == DEFAULT_REGION, 'Runs-Itself installs run in us-east-1')
     require(config.image.count('@sha256:') == 1, 'The server image must be pinned by digest')
     require(config.account is not None, 'Cannot derive the gate account')
+    require(config.attempt == '' or RUN_ID_RE.fullmatch(config.attempt), 'attempt must be a positive integer')
 
 
 def bind_gate_template(source: Path, boundary_arn: str, out: Path) -> int:
@@ -190,11 +194,12 @@ def publish_template(config: InstallConfig, run: Callable[..., Any] = subprocess
     bound = config.journal_dir / 'deploy.bound.json'
     boundary = f'arn:aws:iam::{config.account}:policy/{WORKLOAD_BOUNDARY}'
     bind_gate_template(config.harness_dir / TEMPLATE_PATH, boundary, bound)
+    console = ['--console-bundle', str(config.console_bundle)] if config.console_bundle else []
     completed = run([
         sys.executable, str(config.harness_dir / PUBLISHER_PATH),
         '--bucket', config.template_bucket, '--version', config.template_version,
         '--region', config.region, '--template', str(bound),
-        '--qualification-faults', '--private-bucket',
+        '--qualification-faults', '--private-bucket', *console,
     ], capture_output=True, text=True, timeout=PUBLISH_TIMEOUT_SECONDS, check=False)
     require(completed.returncode == 0,
             f'Publishing the qualification template failed with exit code {completed.returncode}')
@@ -285,6 +290,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help='install: write the run stack names and tap queue here; publish: the template URL')
     parser.add_argument('--stack', default='', help='teardown: delete only this stack of the run')
     parser.add_argument('--region', default=DEFAULT_REGION)
+    parser.add_argument('--attempt', default='', help='publish: the run attempt, so a re-run publishes a new version')
+    parser.add_argument('--console-bundle', type=Path,
+                        help='publish: honua-console-<version>.zip with its .zip.json receipt beside it')
     return parser.parse_args(argv)
 
 
@@ -295,7 +303,8 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     config = InstallConfig(
         run_id=args.run_id, image=args.image, cfn_role_arn=values.get('HONUA_GATE_CFN_ROLE_ARN', ''),
         admin_email=values.get('HONUA_GATE_ADMIN_EMAIL', ''), harness_dir=args.harness,
-        journal_dir=args.journal_dir, region=args.region,
+        journal_dir=args.journal_dir, region=args.region, attempt=args.attempt,
+        console_bundle=args.console_bundle,
     )
     try:
         if args.command == 'publish':

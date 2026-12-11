@@ -211,3 +211,22 @@ def test_publish_command_writes_the_published_template_url_without_installing(tm
                           env={'HONUA_GATE_CFN_ROLE_ARN': CFN_ROLE})
     assert code == 0 and len(published) == 1
     assert out.read_text().strip() == config.template_url
+
+
+def test_publish_passes_the_console_bundle_and_versions_each_attempt(tmp_path):
+    bundle = tmp_path / 'honua-console-0.0.0-trunk.aaaaaaaaaaaa.zip'
+    config = _config(tmp_path, attempt='2', console_bundle=bundle)
+    config.journal_dir.mkdir(parents=True)
+    seen = {}
+
+    def run(command, **kwargs):
+        seen['command'] = command
+        return subprocess.CompletedProcess(command, 0, '', '')
+
+    installer.publish_template(config, run=run)
+    command = seen['command']
+    assert command[command.index('--console-bundle') + 1] == str(bundle)
+    assert command[command.index('--version') + 1] == f'qualification-{RUN}-2'
+    assert config.template_url.endswith(f'/templates/qualification-{RUN}-2/deploy.yaml')
+    with pytest.raises(ObservationError, match='attempt'):
+        installer.validate_config(_config(tmp_path, attempt='x'))
