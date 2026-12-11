@@ -1,5 +1,11 @@
 mock_provider "aws" {}
 
+variables {
+  key_ring_key_arn           = "arn:aws:kms:us-west-2:111122223333:key/00000000-0000-4000-8000-000000000001"
+  connection_key_arn         = "arn:aws:kms:us-west-2:111122223333:key/00000000-0000-4000-8000-000000000002"
+  transcript_signing_key_arn = "arn:aws:kms:us-west-2:111122223333:key/00000000-0000-4000-8000-000000000003"
+}
+
 override_resource {
   target = aws_iam_role_policy.inventory
   values = { id = "honua-release-cicd:release-cicd-guardrails" }
@@ -45,7 +51,44 @@ run "single_read_exception" {
         "arn:aws:bedrock:us-east-2::foundation-model/openai.gpt-6.1-sol",
         "arn:aws:bedrock:us-west-2::foundation-model/openai.gpt-6.1-sol",
       ] }))
+      ) : statement.Sid == "CertificationRegionOnly" ? (
+      jsonencode(local.desired.Statement[index]) == jsonencode(merge(statement, { NotAction = concat(statement.NotAction, [
+        "kms:Encrypt", "kms:Decrypt", "kms:Sign", "kms:Verify", "kms:GetPublicKey",
+      ]) }))
     ) : jsonencode(statement) == jsonencode(local.desired.Statement[index])])
-    error_message = "Preserve every restriction except the version-inventory read and the canary model allowlist."
+    error_message = "Preserve every restriction except the version-inventory read, the canary model allowlist and the custody key region."
+  }
+
+  assert {
+    condition = jsonencode(slice(local.desired.Statement, length(local.original.Statement), length(local.desired.Statement))) == jsonencode([
+      {
+        Sid       = "CanaryKeyRingWrapping"
+        Effect    = "Allow"
+        Action    = ["kms:Encrypt", "kms:Decrypt"]
+        Resource  = var.key_ring_key_arn
+        Condition = { StringEquals = { "kms:EncryptionContext:HonuaPurpose" = "Honua.Server.DataProtectionKeyRing.v1" } }
+      },
+      {
+        Sid       = "CanarySavedConnectionWrapping"
+        Effect    = "Allow"
+        Action    = ["kms:Encrypt", "kms:Decrypt"]
+        Resource  = var.connection_key_arn
+        Condition = { StringEquals = { "kms:EncryptionContext:HonuaPurpose" = "Honua.Server.SavedConnection.v1" } }
+      },
+      {
+        Sid      = "CanaryTranscriptSigning"
+        Effect   = "Allow"
+        Action   = ["kms:Sign", "kms:Verify", "kms:GetPublicKey"]
+        Resource = var.transcript_signing_key_arn
+      },
+      {
+        Sid         = "CustodyKmsOnlyNamedKeysOutsideCertificationRegion"
+        Effect      = "Deny"
+        Action      = ["kms:Encrypt", "kms:Decrypt", "kms:Sign", "kms:Verify", "kms:GetPublicKey"]
+        NotResource = [var.key_ring_key_arn, var.connection_key_arn, var.transcript_signing_key_arn]
+        Condition   = { StringNotEquals = { "aws:RequestedRegion" = "us-east-1" } }
+      },
+    ])
+    error_message = "Grant only the purpose-bound custody wrapping and transcript signing on the named keys."
   }
 }

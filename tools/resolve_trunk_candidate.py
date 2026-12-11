@@ -823,15 +823,10 @@ def migration_tree(github, repository, sha):
 
 
 def migration_floor(paths, repository, sha):
-    """The highest numbered script of the default-deployment journal (see migration_journal).
-
-    The conditional raster set numbers its scripts independently and may run ahead of the
-    server set, so it never raises the floor a default install records."""
+    """Newest script in the default-deployment journal; the conditional raster set never runs there."""
     numbers = []
-    for path in paths:
-        if not path.startswith(SERVER_MIGRATION_ROOT) or '/' in path.removeprefix(SERVER_MIGRATION_ROOT):
-            continue
-        match = re.match(r'(\d+)_', path.rsplit('/', 1)[-1])
+    for path in default_journal_paths(paths):
+        match = re.match(r'(\d+)_', path.removeprefix(SERVER_MIGRATION_ROOT))
         if match:
             numbers.append(int(match.group(1)))
     if not numbers:
@@ -851,10 +846,15 @@ CONFIGURED_SCHEMA_ADOPTION = 'Honua.Server.Migrations.109_AdoptConfiguredGuarded
 CONFIGURED_SCHEMA_ADOPTION_DECLARATION = 'src/Honua.Server/Startup/ServerCoreSchemaMigrations.cs'
 
 
+def default_journal_paths(paths):
+    return [path for path in paths
+            if path.startswith(SERVER_MIGRATION_ROOT) and '/' not in path.removeprefix(SERVER_MIGRATION_ROOT)]
+
+
 def migration_journal(github, paths, repository, sha):
     """The exact default-deployment journal (script names) declared by the selected server source."""
-    names = [SERVER_MIGRATION_RESOURCE + path.removeprefix(SERVER_MIGRATION_ROOT) for path in paths
-             if path.startswith(SERVER_MIGRATION_ROOT) and '/' not in path.removeprefix(SERVER_MIGRATION_ROOT)]
+    names = [SERVER_MIGRATION_RESOURCE + path.removeprefix(SERVER_MIGRATION_ROOT)
+             for path in default_journal_paths(paths)]
     if CONFIGURED_SCHEMA_ADOPTION not in names:
         raise ResolutionError(f'{repository}@{sha}: {CONFIGURED_SCHEMA_ADOPTION} is gone; '
                               'refusing to guess the default-deployment migration set')

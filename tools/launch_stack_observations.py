@@ -241,7 +241,7 @@ def readiness_group(template, stack=None):
     protocol = props.get('HealthCheckProtocol', 'HTTP')
     hc_port = props.get('HealthCheckPort', 'traffic-port')
     require(props.get('HealthCheckEnabled', True) is True
-            and props.get('HealthCheckPath') == '/healthz/ready'
+            and props.get('HealthCheckPath') == '/healthz/live'
             and protocol == 'HTTP' and hc_port == 'traffic-port'
             and isinstance(matcher, dict) and matcher.get('HttpCode') == '200',
             'Readiness health check differs')

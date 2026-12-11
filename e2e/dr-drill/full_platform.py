@@ -76,6 +76,10 @@ MANIFEST = ROOT / "platform-manifest.yaml"
 VOLUME_HELPER_IMAGE = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))["services"]["db"]["image"]
 ADMIN_KEY = os.environ.get("HONUA_DR_ADMIN_KEY", "honua-dr-drill-admin-key")
 PROJECT = os.environ.get("HONUA_DR_PROJECT", f"honua-dr-full-{os.environ.get('GITHUB_RUN_ID', 'local')}")
+# The managed wrapping keys live in a KMS outside the deployment the drill destroys.
+os.environ.setdefault("HONUA_DR_KMS_NETWORK", f"{PROJECT}-kms")
+KMS_IMAGE = "localstack/localstack:3.6.0"
+KMS_INIT = ROOT / "e2e" / "harness" / "kms-init.sh"
 SERVICE = "dr-sentinel"
 IMPORT_TABLE = "dr_sentinel"
 # The Create capability is what makes the drill's OGC insert legal; the product only accepts an
@@ -313,6 +317,10 @@ def seed_state(stack: Stack) -> None:
     layer_id = published.get("storageLayerId", published.get("layerId"))
     if type(layer_id) is not int:
         raise RuntimeError(f"the dr-sentinel publication returned no storageLayerId: {published}")
+    # FeatureServer addresses a layer by its index within the service; OGC API Features by storage id.
+    service_layer = published.get("serviceLayerIndex")
+    if type(service_layer) is not int:
+        raise RuntimeError(f"the dr-sentinel publication returned no serviceLayerIndex: {published}")
 
     # transactional-outbox: a transactional insert through OGC API Features writes the
     # outbox row in the same transaction as the feature and publishes the durable change event.
@@ -326,11 +334,11 @@ def seed_state(stack: Stack) -> None:
     object_id = int(created["id"])
     # postgresql: the inserted row is the drill's own write, so it must read back through both
     # serving protocols before anything is backed up, not merely be accepted.
-    assert_inserted_feature_served(stack, layer_id, object_id)
+    assert_inserted_feature_served(stack, layer_id, service_layer, object_id)
 
     # object-storage: attachment bytes land in the configured file store, referenced from the row.
     attachment = stack.form_post(
-        f"/rest/services/{SERVICE}/FeatureServer/{layer_id}/{object_id}/addAttachment",
+        f"/rest/services/{SERVICE}/FeatureServer/{service_layer}/{object_id}/addAttachment",
         {"f": "json"}, {"attachment": ("dr-object-storage.txt", b"honua dr drill object bytes\n", "text/plain")})
     attachment_id = attachment["addAttachmentResult"]["objectId"]
 
@@ -369,6 +377,7 @@ def seed_state(stack: Stack) -> None:
          "schedule": {"cronExpression": "0 3 * * *", "timeZone": "UTC", "enabled": True}})["data"]
     stack.state = {
         "layerId": layer_id,
+        "serviceLayerIndex": service_layer,
         "objectId": object_id,
         "attachmentId": attachment_id,
         "jobId": job_id,
@@ -408,7 +417,7 @@ def featureserver_marker_of(attributes) -> str | None:
     return nested.get("name") if isinstance(nested, dict) else None
 
 
-def assert_inserted_feature_served(stack: Stack, layer_id: int, object_id: int) -> None:
+def assert_inserted_feature_served(stack: Stack, layer_id: int, service_layer: int, object_id: int) -> None:
     """The OGC insert reads back by id through OGC API Features and FeatureServer, values intact."""
     item = stack.request("GET", f"/ogc/features/collections/{layer_id}/items/{object_id}?f=json")
     served = {"id": str(item.get("id")), "name": marker_of(item.get("properties")),
@@ -417,7 +426,7 @@ def assert_inserted_feature_served(stack: Stack, layer_id: int, object_id: int) 
     if served != expected:
         raise RuntimeError(f"OGC API Features did not serve the inserted feature back: {served} != {expected}")
     query = stack.request(
-        "GET", f"/rest/services/{SERVICE}/FeatureServer/{layer_id}/query?f=json&where=1%3D1"
+        "GET", f"/rest/services/{SERVICE}/FeatureServer/{service_layer}/query?f=json&where=1%3D1"
                f"&outFields=*&returnGeometry=true&outSR=4326")
     if "error" in query:
         raise RuntimeError(f"FeatureServer query refused: {query['error']}")
@@ -470,10 +479,10 @@ def observe(stack: Stack, substrate: str) -> dict:
                            "SELECT over honua.feature_change_outbox")
     if substrate == "object-storage":
         payload = stack.request(
-            "GET", f"/rest/services/{SERVICE}/FeatureServer/{state['layerId']}/{state['objectId']}"
+            "GET", f"/rest/services/{SERVICE}/FeatureServer/{state['serviceLayerIndex']}/{state['objectId']}"
                    f"/attachments/{state['attachmentId']}", raw=True)
         return observation(f"attachment-{state['attachmentId']}", payload, 1,
-                           f"GET /rest/services/{SERVICE}/FeatureServer/{state['layerId']}/"
+                           f"GET /rest/services/{SERVICE}/FeatureServer/{state['serviceLayerIndex']}/"
                            f"{state['objectId']}/attachments/{state['attachmentId']}")
     if substrate == "job-queue":
         status = stack.request(
@@ -508,6 +517,33 @@ def instance_identities(stack: Stack) -> dict[str, str]:
 
 
 # phase 3: back every enabled substrate up through its own supported path
+
+class TestKms:
+    """The drill's KMS runs outside the compose project, so destroying the deployment keeps its keys."""
+
+    KEY_IDS = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
+
+    def __init__(self) -> None:
+        self.network = os.environ["HONUA_DR_KMS_NETWORK"]
+        self.container = f"{PROJECT}-kms-service"
+
+    def start(self) -> None:
+        self.stop()  # a kept earlier local run leaves its KMS behind
+        run("docker", "network", "create", self.network)
+        run("docker", "run", "-d", "--name", self.container, "--network", self.network, "--network-alias", "kms",
+            "-e", "SERVICES=kms", "-e", "AWS_DEFAULT_REGION=us-east-1",
+            "-v", f"{KMS_INIT}:/etc/localstack/init/ready.d/kms-init.sh:ro", KMS_IMAGE)
+        check = " && ".join(f"awslocal kms describe-key --key-id {key} >/dev/null" for key in self.KEY_IDS)
+        for _ in range(90):
+            if run("docker", "exec", self.container, "sh", "-c", check, check=False).returncode == 0:
+                return
+            time.sleep(2)
+        raise RuntimeError("the drill's test KMS did not create its keys")
+
+    def stop(self) -> None:
+        run("docker", "rm", "-f", self.container, check=False)
+        run("docker", "network", "rm", self.network, check=False)
+
 
 def volume_helper(stack: Stack, volume: str, mount: str, script: str, stdin=None, capture=True):
     """Run a shell snippet against a named volume using the topology's pinned PostGIS image.
@@ -545,15 +581,6 @@ def take_backups(stack: Stack) -> tuple[dict[str, dict], datetime]:
         path = stack.out / "object-storage.tar"
         path.write_bytes(archive)
         backups["object-storage"] = {"id": path.name, "sha256": sha256_hex(archive), "path": path}
-    # Not a substrate of its own: the key ring the job and workflow records are sealed with. A
-    # restored record whose seal no key verifies is unreadable, so the ring is restored with them.
-    if not volume_helper(stack, "honua_keys", "/keys", "ls -A /keys | grep '^key-' | head -1").stdout.strip():
-        raise RuntimeError("the server's data-protection key ring holds no key to back up")
-    archive = volume_helper(stack, "honua_keys", "/keys", "tar -C /keys -cf - . 2>/dev/null").stdout
-    path = stack.out / "data-protection-keys.tar"
-    path.write_bytes(archive)
-    backups["data-protection-keys"] = {"id": path.name, "sha256": sha256_hex(archive), "path": path}
-
     missing = set(stack.substrates) - backups.keys()
     if missing:
         raise RuntimeError("no backup path is implemented for enabled substrate(s): " + ", ".join(sorted(missing)))
@@ -566,7 +593,7 @@ def take_backups(stack: Stack) -> tuple[dict[str, dict], datetime]:
 
 def destroy(stack: Stack) -> datetime:
     log("destroying primary state (containers and every named volume)")
-    volumes = ["db_data", "honua_storage", "honua_keys"]
+    volumes = ["db_data", "honua_storage"]
     stack.compose("down", "-v", "--remove-orphans")
     moment = now()
     surviving = [name for name in volumes if stack.volume_exists(name)]
@@ -578,8 +605,7 @@ def destroy(stack: Stack) -> datetime:
 # phase 5: restore into freshly created, verified-empty stores
 
 def create_clean_volumes(stack: Stack) -> None:
-    for name, mount in (("db_data", "/var/lib/postgresql/data"), ("honua_storage", "/storage"),
-                        ("honua_keys", "/keys")):
+    for name, mount in (("db_data", "/var/lib/postgresql/data"), ("honua_storage", "/storage")):
         run("docker", "volume", "create", stack.volume(name))
         if not stack.volume_is_empty(name, mount):
             raise RuntimeError(f"{name} was not created as a clean store")
@@ -593,8 +619,6 @@ def restore(stack: Stack, backups: dict[str, dict]) -> dict[str, datetime]:
         volume_helper(stack, "honua_storage", "/storage",
                       "tar -C /storage -xf - && chown -R 1001:1001 /storage",
                       stdin=backups["object-storage"]["path"].read_bytes())
-    volume_helper(stack, "honua_keys", "/keys", "tar -C /keys -xf - && chown -R 1001:1001 /keys",
-                  stdin=backups["data-protection-keys"]["path"].read_bytes())
 
     log("starting the clean stores")
     stack.compose("up", "-d", "--wait", "db")
@@ -707,7 +731,9 @@ def main(argv=None) -> int:
     log(f"topology {stack.topology}; enabled substrates: {', '.join(sorted(stack.substrates))}")
 
     started = now()
+    kms = TestKms()
     try:
+        kms.start()
         stack.compose("up", "-d", "--wait")
         stack.wait_healthy("server")
         seed_state(stack)
@@ -731,6 +757,7 @@ def main(argv=None) -> int:
     finally:
         if not args.keep:
             stack.compose("down", "-v", "--remove-orphans", check=False)
+            kms.stop()
 
     substrates = {}
     for substrate in sorted(stack.substrates):

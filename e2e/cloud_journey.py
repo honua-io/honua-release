@@ -547,7 +547,7 @@ def observed_server(identity, running_image, pinned=None):
 # through the cell admin REST API with the cell's admin key, and attempt N re-creates every object
 # through the same SDK and CLI calls attempt 1 used, so the retry proves creation again rather than
 # reusing (and never re-proving) a prior attempt's object. The uploaded table needs nothing: the
-# upload passes OverwriteExisting=true. Studio objects are keyed by the attempt's own workspace id.
+# upload states LoadMode=Replace. Studio objects are keyed by the attempt's own workspace id.
 RETRY_STRATEGY_NOTICE = "Journey retry strategy: delete-and-recreate. "
 CONNECTIONS_PATH = "/api/v1/admin/connections"
 STYLES_PATH = "/ogc/styles"
@@ -599,7 +599,7 @@ def attempt_datasource_name(base, number):
 def attempt_table_name(base, number):
     """Attempt 1 keeps the authored upload table name; a retry imports into its own table.
 
-    The upload passes OverwriteExisting=true, so a retry re-imported into attempt 1's physical
+    The upload states LoadMode=Replace, so a retry re-imported into attempt 1's physical
     table (public.imported_journey_source), and attempt 1's published layer still maps that table.
     service.publish then refused attempt 2 at its layer-conflict check ("A layer already exists for
     this source table"), which the journey recorded as status=Failed at stage 3 on both EKS cells

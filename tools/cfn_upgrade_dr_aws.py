@@ -145,10 +145,9 @@ def create_prior_stack(cfn: Any, config: Any, prior_uri: str) -> dict[str, str]:
         Tags=[{"Key": "HonuaGate", "Value": "true"}],
         Parameters=[
             {"ParameterKey": "CpuArchitecture", "ParameterValue": "ARM64"},
-            {"ParameterKey": "Protection", "ParameterValue": "Hardened"},
+            {"ParameterKey": "Protection", "ParameterValue": "Contain"},
             {"ParameterKey": "WatchdogMode", "ParameterValue": "NotifyOnly"},
             {"ParameterKey": "NamePrefix", "ParameterValue": "honua-gate"},
-            {"ParameterKey": "BucketNamePrefix", "ParameterValue": "honua-gate"},
             {"ParameterKey": "AdminEmail", "ParameterValue": admin_email},
             {"ParameterKey": "ServerImageUri", "ParameterValue": prior_uri},
         ],

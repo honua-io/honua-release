@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 import mcp_deployment_identity_configuration as config
 
-IMAGE="redis:7.2@sha256:29e8589c3f9ba699b5f7aa4b3c7733c58852a3626439e619aa0ee78de08c6ca0"
+IMAGE="postgis/postgis:16-3.4@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5"
 
 class DaemonProjectionControls(unittest.TestCase):
     def execute(self,*args):

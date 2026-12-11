@@ -12,7 +12,7 @@ export const appPackageDependencies = Object.freeze(["mcp_app_package_validation
   "mcp_plan_validation.py", "mcp_style_validation.py", "mcp_ingest_publish_validation.py", "mcp_map_package_validation.py",
   "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs",
   "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json"]);
-const operations = ["tools/call:create_app_package", "resources/read:App package", "tools/call:validate_package", "tools/call:preview_package"];
+const operations = ["tools/call:create_app", "resources/read:App", "tools/call:validate_package", "tools/call:preview_package"];
 const immutable = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const image = value => typeof value === "string" && /^[^\s]+@sha256:[a-f0-9]{64}$/.test(value);
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -84,14 +84,14 @@ export function createAppPackageValidation({ directory, sourceSha, sha256, boots
         // map/artifact references, never trusting the returned ID alone.
         const mapping = { ...python({ "map-scenario": true }), result: null, wire: null, client: null };
         observed.prerequisites.map = mapping;
-        await invoke(mapping, "tools/call", { name: "honua_create_map_package", arguments: mapping.arguments });
+        await invoke(mapping, "tools/call", { name: "honua_create_map", arguments: mapping.arguments });
         const authored = python({ prerequisites: observed.prerequisites });
         if (authored.candidateSourceSha !== candidateSourceSha || authored.candidateImage !== candidateImage
             || authored.canonicalClient !== canonicalClient || authored.clientVersion !== clientVersion) throw new Error("app prerequisite identity differs");
         Object.assign(observed, { ...authored, cases: [], reads: [], reviews: [] });
         const toolCase = async item => {
           const entry = { ...item, result: null, wire: null, client: null }; observed.cases.push(entry);
-          await invoke(entry, "tools/call", { name: "honua_create_app_package", arguments: item.arguments });
+          await invoke(entry, "tools/call", { name: "honua_create_app", arguments: item.arguments });
         };
         for (const item of authored.cases.filter(item => item.authenticated)) await toolCase(item);
         const created = observed.cases[0].result;
@@ -99,7 +99,7 @@ export function createAppPackageValidation({ directory, sourceSha, sha256, boots
         const reviews = python({ prerequisites: observed.prerequisites, created });
         const output = created.structuredContent ?? JSON.parse(created.content.find(item => item.type === "text").text);
         const uri = output.resourceUri;
-        if (typeof uri !== "string" || !/^honua:\/\/app-packages\/app_[A-Za-z0-9_-]{1,128}$/.test(uri)) throw new Error("app supplied no bounded URI");
+        if (typeof uri !== "string" || !/^honua:\/\/apps\/app_[A-Za-z0-9_-]{1,128}$/.test(uri)) throw new Error("app supplied no bounded URI");
         for (const [id, selected, authenticated] of [["fresh-created", uri, true], ["unknown-package", uri + "-uncreated", true], ["anonymous-created", uri, false]]) {
           const entry = { id, uri: selected, authenticated, result: null, wire: null, client: null }; observed.reads.push(entry);
           await invoke(entry, "resources/read", { uri: selected });

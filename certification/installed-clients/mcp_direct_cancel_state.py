@@ -1,4 +1,4 @@
-"""Independent bounded Redis job/result readback for direct cancellation."""
+"""Independent bounded job/result store readback for direct cancellation."""
 from __future__ import annotations
 
 import argparse
@@ -10,13 +10,13 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mcp_execute_plan_state import redis_command, snapshot
+from mcp_execute_plan_state import read_store, snapshot
 from mcp_execute_plan_validation import snapshot_output
 from mcp_map_package_validation import strict_json
 from mcp_render_validation import inspect_candidate
 
 
-def observe(plan_id, job_id, source, image, *, read=redis_command, census=snapshot,
+def observe(plan_id, job_id, source, image, *, read=read_store, census=snapshot,
             inspect=inspect_candidate, clock=lambda: datetime.now(timezone.utc)):
     """Retain selected public provenance, never the job's raw parameter/secret bytes."""
     if (not isinstance(plan_id, str) or not re.fullmatch(r"mcp-direct-cancel-[a-f0-9]{24}", plan_id)
@@ -32,7 +32,7 @@ def observe(plan_id, job_id, source, image, *, read=redis_command, census=snapsh
     snapshot_output(value)
     job = None
     if job_id is not None:
-        raw = read(["GET", "controlplane:job:" + job_id])
+        raw = next((row[2] for row in read(("jobs",)) if row[1] == job_id.encode()), None)
         if not isinstance(raw, bytes) or not 0 < len(raw) <= 8 * 1024 * 1024:
             raise ValueError("owned durable job record is absent or unbounded")
         record = strict_json(raw)

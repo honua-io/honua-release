@@ -74,7 +74,7 @@ def test_incomplete_or_misleading_policy_is_refused(policy, mutation):
 @pytest.mark.parametrize("mutation", ["anonymous-label", "missing-auth", "missing-client-row", "wrong-client-version", "wrong-target", "duplicate-row"])
 def test_catalog_cannot_suppress_or_relabel_auth_obligation(mutation):
     catalog = json.loads((ROOT / "certification/protocol-certification-requirements.v1.json").read_text())
-    row = next(row for row in catalog["requirements"] if row["operation"] == "tools/call:create_map_package")
+    row = next(row for row in catalog["requirements"] if row["operation"] == "tools/call:create_map")
     if mutation == "anonymous-label": row["auth_policy_revision"] = "anonymous-public-v1"
     elif mutation == "missing-auth": row["scenario_facets"].remove("auth")
     elif mutation == "missing-client-row": catalog["requirements"].remove(row)
@@ -90,7 +90,7 @@ def test_complete_catalog_keeps_all_governed_rows():
     VALIDATOR.validate_mcp_authorization(catalog)
     # Server 532565bc: realtime streams are Experimental, so their two licensed rows left.
     # Honua.Sdk 2.2.0 adds 14 .NET rows.
-    assert len(catalog["requirements"]) == 2010
+    assert len(catalog["requirements"]) == 2120
     assert sum(row["licensed"] for row in catalog["requirements"]) == 0
     rows = [row for row in catalog["requirements"] if row["surface"] == "mcp"]
     assert len(rows) == 82

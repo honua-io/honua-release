@@ -146,7 +146,7 @@ def cancelled_results(result, submission):
             or not isinstance(value.get("resultPackageId"), str) or not value["resultPackageId"]
             or value.get("artifacts") != [] or value.get("totalArtifactCount") != 0
             or value.get("artifactsTruncated") is not False or value.get("workspaceRefs") != []
-            or value.get("mapPackageId") is not None or value.get("appPackageId") is not None
+            or value.get("mapId") is not None or value.get("appId") is not None
             or not isinstance(errors, list) or len(errors) != 1 or errors[0].get("kind") != "Cancelled"):
         raise ValueError("cancelled result package emitted output or wrong lifecycle")
     return value

@@ -384,11 +384,7 @@ while IFS= read -r body; do
     fi
     printf '%s' "$HTTP_BODY" > "$E2E_OUT/seed-inspections-publication.json"
   fi
-  # FeatureServer routes take the service-layer index, numbered from 0 within the Service;
-  # older servers numbered the index with the storage handle and did not send it.
-  index="$(jget '.data.serviceLayerIndex // empty')"
-  [ -n "$index" ] && [ "$index" != "null" ] || index="$id"
-  printf '%s %s %s\n' "$svc" "$id" "$index" >> "$id_file"
+  printf '%s %s\n' "$svc" "$id" >> "$id_file"
   echo "   $svc -> layerId $id"
 done < <(python3 "$HERE/plan.py" publish-bodies | jq -c '.[]')
 
@@ -427,14 +423,13 @@ fi
 
 ids_json="$(python3 -c '
 import json, sys
-ids, indexes = {}, {}
+ids = {}
 for line in sys.stdin:
-    service, layer_id, index = line.split()
-    ids[service], indexes[service] = int(layer_id), int(index)
-json.dump({"ids": ids, "indexes": indexes}, sys.stdout, separators=(",", ":"))
+    service, layer_id = line.split()
+    ids[service] = int(layer_id)
+json.dump(ids, sys.stdout, separators=(",", ":"))
 ' < "$id_file")"
-python3 "$HERE/plan.py" render-manifest --connection-id "$CID" \
-  --ids "$(jq -c .ids <<<"$ids_json")" --indexes "$(jq -c .indexes <<<"$ids_json")" > "$E2E_OUT/seed-manifest.json"
+python3 "$HERE/plan.py" render-manifest --connection-id "$CID" --ids "$ids_json" > "$E2E_OUT/seed-manifest.json"
 rm -f "$id_file"
 echo "== seed: wrote $E2E_OUT/seed-manifest.json =="
 cat "$E2E_OUT/seed-manifest.json"

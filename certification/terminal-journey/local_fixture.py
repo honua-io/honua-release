@@ -45,9 +45,10 @@ AUDIENCE = "terminal-journey"
 # Studio author and must NOT resolve to the `admin` role: an admin caller publishes
 # immediately (StudioProposePublicationTool PublishImmediately) and stage 7 would never
 # observe a durable AwaitingApproval proposal. The approver is a separate principal
-# holding only `admin:approve`.
+# holding only `admin:approve`. The viewer is minted before the journey service exists, and the
+# candidate refuses a resource grant naming an absent service, so it reads every service.
 GRANTS = {"operator": ["admin:write"], "proposer": ["write:journey"], "approver": ["admin:approve"],
-          "viewer": ["read:journey"]}
+          "viewer": ["read:*"]}
 # API keys carry only server-stamped roles (ApiKeyAuthenticationHandler), and the server refuses
 # a stored role under any name it stamps (honua-server ReservedRoleNames), so an API key cannot
 # hold StudioDraft grants on a server that reserves them. Where the run signs its own author

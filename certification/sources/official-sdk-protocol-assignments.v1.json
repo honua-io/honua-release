@@ -17,7 +17,7 @@
     },
     {
       "name": "Honua SDK Python",
-      "version": "0.3.3",
+      "version": "0.6.0",
       "lane": "sdk-python-protocol",
       "source": "sdk-python",
       "auth_policy_revision": "anonymous-public-v1"
@@ -57,6 +57,7 @@
     "serve.ogc-api-records",
     "serve.ogc-api-tiles",
     "serve.stac",
+    "serve.terrain-quantized-mesh",
     "serve.vector-tiles",
     "serve.wcs",
     "serve.wfs",

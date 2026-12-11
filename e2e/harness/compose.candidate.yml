@@ -10,7 +10,8 @@ name: honua-e2e-slice1
 
 services:
   db:
-    image: postgis/postgis:16-3.4
+    # E2E_POSTGIS_IMAGE: an ARM64 runner needs a multi-architecture PostGIS build of the same version.
+    image: ${E2E_POSTGIS_IMAGE:-postgis/postgis:16-3.4}
     environment:
       POSTGRES_USER: honua
       POSTGRES_PASSWORD: honua

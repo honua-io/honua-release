@@ -3,11 +3,11 @@
   "sources": {
     "server": {
       "repository": "honua-io/honua-server",
-      "commit": "de512e8123bdfbfbe20f692b236e37853b4f8294"
+      "commit": "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
     },
     "server-certification": {
       "repository": "honua-io/honua-server",
-      "commit": "de512e8123bdfbfbe20f692b236e37853b4f8294"
+      "commit": "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
     },
     "sdk-dotnet": {
       "repository": "honua-io/honua-sdk-dotnet",
@@ -15,15 +15,15 @@
     },
     "sdk-dotnet-harness": {
       "repository": "honua-io/honua-sdk-dotnet",
-      "commit": "e95922412c881c913d51efe703b603a0dfab8f4c"
+      "commit": "35b19b166f25d48c146258d0e87cb191baadd625"
     },
     "sdk-python": {
       "repository": "honua-io/honua-sdk-python",
-      "commit": "21a9ecb952e43ecc1450384e595259b1912f27b3"
+      "commit": "07281439fe15883700d6906658bb6215d206d43d"
     },
     "sdk-python-harness": {
       "repository": "honua-io/honua-sdk-python",
-      "commit": "35080d91f7e6e362c870ef211c1679d58b9e956d"
+      "commit": "08f9cd442184dc67109798314ed41bc70a3e0655"
     },
     "sdk-js": {
       "repository": "honua-io/honua-sdk-js",

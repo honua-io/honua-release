@@ -3,6 +3,7 @@ import base64
 import copy
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import io
 import os
 from contextlib import redirect_stdout, redirect_stderr
@@ -19,6 +20,7 @@ SALT = "a" * 32
 PRIVATE_ADMIN = "controlled-private-admin-credential"
 PRIVATE_KEY = "hnua_" + base64.urlsafe_b64encode(b"k" * 32).decode().rstrip("=")
 KEY_ID = "11111111-1111-4111-8111-111111111111"
+KEY_SALT = b"s" * 32
 
 
 class OfflineNormalApi:
@@ -30,18 +32,9 @@ class OfflineNormalApi:
         self.create_calls = 0
         self.revoke_calls = 0
 
-    def redis(self, args):
-        command, key, *rest = args
-        if command == "GET" and key == "honua:auth:admin-api-key:" + KEY_ID:
-            return json.dumps(self.value).encode() if self.value else None
-        if command == "GET" and key.startswith("honua:auth:admin-api-key:hash:"):
-            return self.index.encode() if self.index else None
-        if command == "EVAL_RO":
-            assert args[2:] == ["2", "honua:auth:admin-api-key:hash:" + hashlib.sha256(PRIVATE_KEY.encode()).hexdigest(), "honua:auth:admin-api-key:active-ids", KEY_ID]
-            assert "redis.call('GET'" in args[1] and "redis.call('SISMEMBER'" in args[1]
-            assert not any("'" + name + "'" in args[1] for name in ("SET", "DEL", "SREM", "SADD"))
-            return [(self.index or "").encode(), b"1" if self.active else b"0"]
-        raise AssertionError("offline observer attempted a mutation/unrelated key")
+    def store(self, identifier):
+        assert identifier == KEY_ID, "offline observer read an unrelated key"
+        return json.dumps(self.value).encode() if self.value else None
 
     def metadata(self):
         return {"id": KEY_ID, "name": self.value["Name"], "permissions": self.value["Permissions"],
@@ -57,11 +50,11 @@ class OfflineNormalApi:
             if self.fault == "ambiguous-empty-create": raise TimeoutError("controlled timeout")
             value = json.loads(request.data)
             now = datetime.now(timezone.utc).isoformat()
-            self.value = {"Id": KEY_ID, "Name": value["name"], "KeyPrefix": PRIVATE_KEY[:12],
-                          "KeyHash": base64.b64encode(hashlib.sha256(PRIVATE_KEY.encode()).digest()).decode(),
-                          "Permissions": value["permissions"], "CreatedAt": now, "UpdatedAt": now,
-                          "ExpiresAt": value["expiresAt"], "LastUsedAt": None, "RevokedAt": None, "RotatedAt": None, "CreatedBy": "controlled-admin"}
-            self.index, self.active = KEY_ID, True
+            self.value = {"Id": KEY_ID, "Name": value["name"], "Permissions": value["permissions"],
+                          "KeyHash": base64.b64encode(hmac.new(KEY_SALT, PRIVATE_KEY.encode(), hashlib.sha256).digest()).decode(),
+                          "KeySalt": base64.b64encode(KEY_SALT).decode(), "CreatedAt": now,
+                          "ExpiresAt": value["expiresAt"], "LastUsedAt": None, "RevokedAt": None}
+            self.active = True
             if self.fault == "timeout-after-create": raise TimeoutError("controlled created-but-unreceived")
             data = {"apiKey": self.metadata(), "key": PRIVATE_KEY}
             if self.fault == "foreign-response-id": data["apiKey"]["id"] = "22222222-2222-4222-8222-222222222222"
@@ -80,8 +73,7 @@ class OfflineNormalApi:
             self.revoke_calls += 1
             if self.fault == "revoke-failure": raise TimeoutError("controlled revoke failure")
             self.value["RevokedAt"] = datetime.now(timezone.utc).isoformat()
-            self.value["UpdatedAt"] = self.value["RevokedAt"]
-            self.index, self.active = None, False
+            self.active = False
             data = self.metadata()
         else: raise AssertionError("unowned normal API request")
         payload = json.dumps({"success": True, "data": data}).encode()
@@ -97,7 +89,7 @@ class ManagedIdentityControls(unittest.TestCase):
     def setup_fixture(self, directory, api, profile="limited-read", inspect=None):
         return fixture.ManagedIdentityFixture(admin_credential=PRIVATE_ADMIN,
             private_path=Path(directory) / "private-key.json", receipt_path=Path(directory) / "public-receipt.json",
-            inspect_owned=inspect or runtime, redis=api.redis, credential_salt=SALT, profile=profile)
+            inspect_owned=inspect or runtime, store=api.store, credential_salt=SALT, profile=profile)
 
     def complete(self, directory, profile="limited-read"):
         api = OfflineNormalApi(); managed = self.setup_fixture(directory, api, profile)
@@ -123,7 +115,6 @@ class ManagedIdentityControls(unittest.TestCase):
                 self.assertNotIn("responseBytesBase64", managed.receipt["events"][0])
 
     def test_actual_cli_private_journal_roundtrip_rejudges_original_terminal_receipt(self):
-        import mcp_execute_plan_state
         import mcp_render_validation
         with tempfile.TemporaryDirectory() as directory:
             api = OfflineNormalApi(); public, errors = io.StringIO(), io.StringIO()
@@ -131,7 +122,7 @@ class ManagedIdentityControls(unittest.TestCase):
                       "--receipt-path", str(Path(directory) / "receipt.json"), "--credential-salt", SALT,
                       "--candidate-source-sha", runtime()["candidateSourceSha"], "--candidate-image", runtime()["candidateImage"],
                       "--owned-disposable-candidate"]
-            with patch.object(fixture, "build_opener", return_value=api), patch.object(mcp_execute_plan_state, "redis_command", side_effect=api.redis), patch.object(mcp_render_validation, "inspect_candidate", side_effect=lambda *args: runtime()), patch.dict(os.environ, {"HONUA_MCP_ADMIN_API_KEY": PRIVATE_ADMIN}), redirect_stdout(public), redirect_stderr(errors):
+            with patch.object(fixture, "build_opener", return_value=api), patch.object(fixture, "key_record", side_effect=api.store), patch.object(mcp_render_validation, "inspect_candidate", side_effect=lambda *args: runtime()), patch.dict(os.environ, {"HONUA_MCP_ADMIN_API_KEY": PRIVATE_ADMIN}), redirect_stdout(public), redirect_stderr(errors):
                 self.assertEqual(fixture.main(["create", *shared]), 0, errors.getvalue())
                 self.assertTrue((Path(directory) / "private.json").exists())
                 self.assertEqual(fixture.main(["revoke", *shared]), 0, errors.getvalue())
@@ -213,7 +204,7 @@ class ManagedIdentityControls(unittest.TestCase):
     def test_original_receipt_mutations_cannot_grant_identity_or_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             managed, api = self.complete(directory)
-            for mutation in ("projection", "raw-record", "record-hash", "fingerprint", "salt", "active-index", "effective-bytes", "effective-bool-alias", "revoke-bytes", "missing-event", "wrong-profile", "key-id", "runtime", "extra-claim", "cleanup"):
+            for mutation in ("projection", "raw-record", "record-hash", "fingerprint", "salt", "active-flag", "effective-bytes", "effective-bool-alias", "revoke-bytes", "missing-event", "wrong-profile", "key-id", "runtime", "extra-claim", "cleanup"):
                 with self.subTest(mutation=mutation):
                     value = copy.deepcopy(managed.receipt)
                     if mutation == "projection": value["identity"]["studioActorId"] = "wrong-owner"
@@ -221,7 +212,7 @@ class ManagedIdentityControls(unittest.TestCase):
                     elif mutation == "record-hash": value["identity"]["recordSha256"] = "sha256:" + "0" * 64
                     elif mutation == "fingerprint": value["identity"]["credentialFingerprint"] = "scrypt:" + SALT + ":" + "0" * 64
                     elif mutation == "salt": value["credentialSalt"] = "b" * 32
-                    elif mutation == "active-index": value["identity"]["hashIndexValue"] = "wrong-key"
+                    elif mutation == "active-flag": value["identity"]["active"] = False
                     elif mutation == "effective-bytes": value["events"][1]["responseBytesBase64"] = base64.b64encode(b"{}").decode()
                     elif mutation == "effective-bool-alias":
                         body = json.loads(base64.b64decode(value["events"][1]["responseBytesBase64"]))

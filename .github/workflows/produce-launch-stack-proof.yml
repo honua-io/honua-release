@@ -22,7 +22,12 @@ on:
         type: string
         default: ""
       template_url:
-        description: Optional HTTPS CloudFormation template URL override (defaults to HONUA_GATE_TEMPLATE_URL)
+        description: Optional HTTPS CloudFormation template URL override (defaults to the pinned harness template)
+        required: false
+        type: string
+        default: ""
+      harness_commit:
+        description: Installer harness commit whose Launch Stack template is published (40 hex); empty pins trunk
         required: false
         type: string
         default: ""
@@ -56,7 +61,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Python validation dependencies
-        run: python -m pip install "pyyaml>=6.0"
+        run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.18"
 
       - name: Validate gate environment variables and dispatch inputs
         id: preflight
@@ -64,7 +69,8 @@ jobs:
           HONUA_GATE_RELEASE_ROLE_ARN: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
           HONUA_GATE_LANE_ROLE_ARN: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
-          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || vars.HONUA_GATE_TEMPLATE_URL }}
+          TEMPLATE_URL_OVERRIDE: ${{ inputs.template_url }}
+          HARNESS_COMMIT: ${{ inputs.harness_commit }}
           HONUA_GATE_IDENTITY_PROVIDER: ${{ vars.HONUA_GATE_IDENTITY_PROVIDER }}
           HONUA_GATE_OIDC_AUTHORITY: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
           HONUA_GATE_OIDC_CLIENT_ID: ${{ vars.HONUA_GATE_OIDC_CLIENT_ID }}
@@ -77,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for name in HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN HONUA_GATE_CFN_ROLE_ARN HONUA_GATE_TEMPLATE_URL; do
+          for name in HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN HONUA_GATE_CFN_ROLE_ARN; do
             if [[ -z "${!name:-}" ]]; then
               missing+=("$name")
             fi
@@ -89,7 +95,15 @@ jobs:
           [[ "$SERVER_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::server_sha must be 40 lowercase hex characters"; exit 1; }
           [[ "$SERVER_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::server_digest must be a sha256 digest"; exit 1; }
           [[ "$LOCK_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::platform_lock_digest must be a sha256 digest"; exit 1; }
-          [[ "$HONUA_GATE_TEMPLATE_URL" =~ ^https:// ]] || { echo "::error::template_url must use https://"; exit 1; }
+          if [[ -n "$TEMPLATE_URL_OVERRIDE" && ! "$TEMPLATE_URL_OVERRIDE" =~ ^https:// ]]; then
+            echo "::error::template_url must use https://"
+            exit 1
+          fi
+          if [[ -n "$HARNESS_COMMIT" && ! "$HARNESS_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::harness_commit must be 40 lowercase hex characters"
+            exit 1
+          fi
+          echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
           if [[ -z "$STACK_SUFFIX" ]]; then
             stack_name="honua-gate-ls-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           elif [[ "$STACK_SUFFIX" == honua-gate-* ]]; then
@@ -118,6 +132,35 @@ jobs:
           PY
           echo "stack_name=$stack_name" >> "$GITHUB_OUTPUT"
 
+      # The proof installs the Launch Stack template under test, not a template published for an
+      # earlier candidate: it publishes the pinned harness copy unless template_url overrides it.
+      - name: Checkout the installer harness
+        if: inputs.template_url == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: honua-io/honua-marketplace
+          ref: ${{ steps.preflight.outputs.harness_ref }}
+          path: harness
+          fetch-depth: 0
+          token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
+          persist-credentials: false
+
+      - name: Pin the installer harness commit
+        if: inputs.template_url == ''
+        env:
+          HARNESS_COMMIT: ${{ inputs.harness_commit }}
+        run: |
+          set -euo pipefail
+          sha="$(git -C harness rev-parse HEAD)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Cannot resolve the installer harness commit"; exit 1; }
+          if [[ -n "$HARNESS_COMMIT" && "$sha" != "$HARNESS_COMMIT" ]]; then
+            echo "::error::Checked-out installer harness differs from harness_commit"
+            exit 1
+          fi
+          git -C harness merge-base --is-ancestor "$sha" origin/trunk \
+            || { echo "::error::The installer harness commit is not on its trunk"; exit 1; }
+          echo "Installer harness: $sha" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Assume release gate OIDC role
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
@@ -136,10 +179,40 @@ jobs:
           mask-aws-account-id: true
           role-session-name: honua-gate-launch-stack-${{ github.run_id }}
 
+      # A default install serves the Console the published template carries: the manifest-pinned bundle.
+      - name: Fetch the manifest-pinned Console bundle
+        if: inputs.template_url == ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          bundle="$(python3 tools/static_bundle.py fetch --manifest platform-manifest.yaml \
+            --component honua-console --out "$RUNNER_TEMP/console")"
+          echo "HONUA_CONSOLE_BUNDLE=$bundle" >> "$GITHUB_ENV"
+
+      - name: Publish the pinned harness Launch Stack template
+        id: template
+        if: inputs.template_url == ''
+        env:
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          SERVER_DIGEST: ${{ inputs.server_digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 tools/runs_itself_install.py publish \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --console-bundle "$HONUA_CONSOLE_BUNDLE" \
+            --image "ghcr.io/honua-io/honua-server@$SERVER_DIGEST" \
+            --harness harness \
+            --journal-dir "$RUNNER_TEMP/template" \
+            --out "$RUNNER_TEMP/template/url"
+          echo "url=$(<"$RUNNER_TEMP/template/url")" >> "$GITHUB_OUTPUT"
+
       - name: Deploy, observe, and tear down disposable Launch Stack
         id: qualify
         env:
-          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || vars.HONUA_GATE_TEMPLATE_URL }}
+          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || steps.template.outputs.url }}
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
           HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
           HONUA_GATE_IDENTITY_PROVIDER: ${{ vars.HONUA_GATE_IDENTITY_PROVIDER }}
@@ -170,9 +243,9 @@ jobs:
           python3 tools/run_launch_stack_qualification.py "${args[@]}"
 
       - name: Guarantee disposable stack teardown
-        if: always() && steps.preflight.outcome == 'success'
+        if: always() && steps.preflight.outcome == 'success' && (inputs.template_url != '' || steps.template.outcome == 'success')
         env:
-          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || vars.HONUA_GATE_TEMPLATE_URL }}
+          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || steps.template.outputs.url }}
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
           HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
           HONUA_GATE_IDENTITY_PROVIDER: ${{ vars.HONUA_GATE_IDENTITY_PROVIDER }}

@@ -79,6 +79,9 @@ jobs:
     needs: [self-tests]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read             # release promise liveness reads producer run history
     steps:
       - name: Require every self-test partition to pass
         env:

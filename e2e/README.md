@@ -142,7 +142,7 @@ and 4 objects have fixed authored names: the `journey_source` secure connection 
 delete-and-recreate. Before attempt N > 1, `cloud_journey.reset_prior_attempt` uses the cell's admin
 key (sent only where the driver's credential rule would send it, never on a redirect) to delete
 attempt N-1's connection by name and its style through the cell admin API. Attempt N then creates both
-again through the journey's own SDK and CLI calls. The upload needs no reset (`OverwriteExisting=true`),
+again through the journey's own SDK and CLI calls. The upload needs no reset (`LoadMode=Replace`),
 and Studio objects are keyed by the attempt's own workspace. Each retried receipt carries a
 `Journey retry strategy: delete-and-recreate.` notice with every outcome. A deletion the cell refuses
 (409 when attempt N-1 had already published a service on the connection) or a listing that fails is

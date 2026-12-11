@@ -301,6 +301,7 @@ def test_the_strict_train_runs_launch_stack_and_runs_itself_qualification():
         'platform_lock_digest': '${{ needs.freeze.outputs.lock_digest }}',
         'source_run_id': '${{ inputs.runs_itself_run_id }}',
         'artifact_name': 'runs-itself-proof',
+        'required_tier': "${{ contains(inputs.platform_label, '-rc') && 'rc' || 'ga' }}",
     }
     assert set(launch_stack['needs']) == {'freeze', 'gate_e2e'}
     assert set(runs_itself['needs']) == {'freeze', 'gate_cloud_parity'}

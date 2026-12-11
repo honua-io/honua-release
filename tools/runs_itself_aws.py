@@ -1,10 +1,10 @@
-"""AWS candidate binding, notification checks, and restoration for Runs-Itself qualification."""
+"""AWS candidate binding and notification checks for Runs-Itself qualification."""
 from __future__ import annotations
 
 import base64
 import datetime as dt
 import json
-import time
+import re
 from typing import Any
 import zlib
 
@@ -92,36 +92,75 @@ def _metric_sum(aws: Any, spec: dict, window: tuple[dt.datetime, dt.datetime]) -
     return float(sum(float(point.get('Sum', 0.0)) for point in response.get('Datapoints', [])))
 
 
-def _confirmed_sns_subscriptions(aws: Any, topic_arn: str) -> int:
+def email_subscription_confirmed(aws: Any, topic_arn: str) -> bool:
+    """The install's operations email: SNS holds it pending until the recipient confirms it."""
     subs = aws('sns', 'list-subscriptions-by-topic', '--topic-arn', topic_arn).get('Subscriptions', [])
-    confirmed = [
-        item for item in subs
-        if str(item.get('SubscriptionArn') or '') not in UNCONFIRMED_SUBSCRIPTION_STATES
-    ]
-    require(len(confirmed) >= 1, 'OpsTopic has no confirmed SNS subscription')
-    return len(confirmed)
+    emails = [item for item in subs if item.get('Protocol') == 'email']
+    return bool(emails) and all(
+        str(item.get('SubscriptionArn') or '') not in UNCONFIRMED_SUBSCRIPTION_STATES for item in emails)
 
 
-def _sns_delivery_metrics(aws: Any, topic_arn: str, window: tuple[dt.datetime, dt.datetime]) -> tuple[float, float]:
+def tap_subscription_confirmed(aws: Any, topic_arn: str, queue_url: str) -> bool:
+    """The harness-owned SQS subscription on the operations topic: SNS confirms it with no person."""
+    match = re.fullmatch(r'https://sqs\.([a-z0-9-]+)\.amazonaws\.com/([0-9]{12})/([A-Za-z0-9_-]+)', queue_url)
+    if not match:
+        return False
+    region, account, name = match.groups()
+    queue_arn = f'arn:aws:sqs:{region}:{account}:{name}'
+    subs = aws('sns', 'list-subscriptions-by-topic', '--topic-arn', topic_arn).get('Subscriptions', [])
+    taps = [item for item in subs if item.get('Protocol') == 'sqs' and item.get('Endpoint') == queue_arn]
+    return bool(taps) and all(
+        str(item.get('SubscriptionArn') or '') not in UNCONFIRMED_SUBSCRIPTION_STATES for item in taps)
+
+
+def _sns_failures(aws: Any, topic_arn: str, window: tuple[dt.datetime, dt.datetime]) -> None:
     topic_name = topic_arn.rsplit(':', 1)[-1]
-    published = _metric_sum(
-        aws, {'namespace': 'AWS/SNS', 'metric': 'NumberOfMessagesPublished',
-              'dim_name': 'TopicName', 'dim_value': topic_name}, window,
-    )
     failed = _metric_sum(
         aws, {'namespace': 'AWS/SNS', 'metric': 'NumberOfNotificationsFailed',
               'dim_name': 'TopicName', 'dim_value': topic_name}, window,
     )
     require(failed == 0.0, 'SNS reported failed notification delivery during fault window')
-    return published, failed
 
 
-def _verify_sns_channel(aws: Any, topic_arn: str, window: tuple[dt.datetime, dt.datetime]) -> dict:
-    confirmed = _confirmed_sns_subscriptions(aws, topic_arn)
-    published, _ = _sns_delivery_metrics(aws, topic_arn, window)
-    if published < 1.0:
-        raise MetricPendingError('No SNS notification published to OpsTopic during fault window')
-    return {'confirmedSubscriptions': confirmed, 'snsPublished': int(published)}
+def tap_notice(envelope: dict) -> dict:
+    """One delivered OpsTopic message: SNS message id, topic name, time and, for watchdog notices, incident and stage."""
+    require(envelope.get('Type') == 'Notification' and isinstance(envelope.get('MessageId'), str),
+            'Notification tap received a message that is not an SNS notification')
+    notice = {'messageId': envelope['MessageId'], 'topic': str(envelope.get('TopicArn', '')).rsplit(':', 1)[-1],
+              'timestamp': str(envelope.get('Timestamp', ''))}
+    try:
+        message = json.loads(envelope.get('Message') or '')
+    except ValueError:
+        return notice
+    if isinstance(message, dict) and isinstance(message.get('detail'), dict):
+        detail = message['detail']
+        notice.update(incidentId=detail.get('incidentId'), stage=detail.get('stage'))
+    elif isinstance(message, dict) and message.get('AlarmName'):
+        notice.update(alarm=message['AlarmName'], state=message.get('NewStateValue'))
+    return notice
+
+
+def drain_tap(aws: Any, queue_url: str, sink: list[dict]) -> None:
+    """Move every message waiting in the harness-owned tap into `sink`; messages that are not notices are dropped."""
+    while True:
+        batch = aws('sqs', 'receive-message', '--queue-url', queue_url, '--max-number-of-messages', '10',
+                    '--wait-time-seconds', '2', '--visibility-timeout', '60').get('Messages', [])
+        if not batch:
+            return
+        for message in batch:
+            try:
+                sink.append(tap_notice(json.loads(message['Body'])))
+            except (ObservationError, ValueError, TypeError):
+                pass
+            aws('sqs', 'delete-message', '--queue-url', queue_url, '--receipt-handle', message['ReceiptHandle'])
+
+
+def notices_in_window(notices: list[dict], stack_name: str, window: tuple[dt.datetime, dt.datetime]) -> list[dict]:
+    start, end = window
+    latest = end + dt.timedelta(seconds=METRIC_PADDING_SECONDS)
+    topic = f'{stack_name}-operations'
+    return [item for item in notices if item['topic'] == topic and item['timestamp']
+            and start <= dt.datetime.fromisoformat(item['timestamp'].replace('Z', '+00:00')) <= latest]
 
 
 def _verify_inbox_clean(aws: Any, resources: dict[str, str]) -> None:
@@ -158,89 +197,22 @@ def _notification_resources(aws: Any, stack_name: str) -> dict[str, str]:
 def verify_row_notifications(
     aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
 ) -> dict:
+    """Inbox delivery for an outage row; the delivered OpsTopic messages are checked from the tap."""
     resources = _notification_resources(aws, stack_name)
-    sns_info = _verify_sns_channel(aws, resources['OpsTopic'], window)
+    _sns_failures(aws, resources['OpsTopic'], window)
     inbox_info = _verify_inbox_channel(aws, resources, window)
-    return {'notificationVerified': True, 'inboxVerified': True, **sns_info, **inbox_info}
-
-
-def _sns_channel_health(
-    aws: Any, resources: dict[str, str], window: tuple[dt.datetime, dt.datetime],
-) -> dict:
-    confirmed = _confirmed_sns_subscriptions(aws, resources['OpsTopic'])
-    published, _ = _sns_delivery_metrics(aws, resources['OpsTopic'], window)
-    return {'confirmedSubscriptions': confirmed, 'snsPublished': int(published)}
-
-
-def verify_row_inbox_and_sns_healthy(
-    aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
-) -> dict:
-    """Verify ops-inbox event delivery plus SNS channel health for non-outage rows (4, 5, 6)."""
-    resources = _notification_resources(aws, stack_name)
-    sns_health = _sns_channel_health(aws, resources, window)
-    inbox_info = _verify_inbox_channel(aws, resources, window)
-    return {'notificationVerified': True, 'inboxVerified': True, 'inboxRoutedRow': True, **sns_health, **inbox_info}
+    return {'inboxVerified': True, **inbox_info}
 
 
 def verify_row_channels_healthy(
     aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
 ) -> dict:
-    """Verify SNS/inbox health without demanding an outage page after sub-alarm recovery."""
+    """SNS and inbox health without demanding a page, after sub-alarm recovery."""
     resources = _notification_resources(aws, stack_name)
-    sns_health = _sns_channel_health(aws, resources, window)
+    _sns_failures(aws, resources['OpsTopic'], window)
     _verify_inbox_clean(aws, resources)
-    return {'notificationVerified': True, 'inboxVerified': True, 'subAlarmRecovery': True, **sns_health}
+    return {'inboxVerified': True, 'subAlarmRecovery': True}
 
 
-def _restore_stack_parameter(aws: Any, stack_name: str, update: tuple[str, str, dict[str, str]]) -> None:
-    key, value, current_params = update
-    params = [
-        {'ParameterKey': name, **({'ParameterValue': value} if name == key else {'UsePreviousValue': True})}
-        for name in current_params
-    ]
-    change_set = f'honua-cleanup-{key.lower()}-{time.time_ns()}'
-    aws('cloudformation', 'create-change-set', '--stack-name', stack_name,
-        '--change-set-name', change_set, '--change-set-type', 'UPDATE', '--use-previous-template',
-        '--capabilities', 'CAPABILITY_IAM', '--parameters', json.dumps(params))
-    aws('cloudformation', 'wait', 'change-set-create-complete',
-        '--stack-name', stack_name, '--change-set-name', change_set)
-    aws('cloudformation', 'execute-change-set', '--stack-name', stack_name, '--change-set-name', change_set)
-    aws('cloudformation', 'wait', 'stack-update-complete', '--stack-name', stack_name)
-
-
-def _restore_database_if_stopped(aws: Any, db_id: str) -> bool:
-    instances = aws('rds', 'describe-db-instances', '--db-instance-identifier', db_id).get('DBInstances', [])
-    if len(instances) == 1 and instances[0].get('DBInstanceStatus') == 'stopped':
-        aws('rds', 'start-db-instance', '--db-instance-identifier', db_id)
-        return True
-    return False
-
-
-def _restore_storage_alarm_if_active(aws: Any, alarm_name: str) -> bool:
-    alarms = aws('cloudwatch', 'describe-alarms', '--alarm-names', alarm_name,
-                 '--alarm-types', 'MetricAlarm').get('MetricAlarms', [])
-    if len(alarms) == 1 and alarms[0].get('StateValue') == 'ALARM':
-        aws('cloudwatch', 'set-alarm-state', '--alarm-name', alarm_name,
-            '--state-value', 'OK', '--state-reason', 'Runs-Itself qualification cleanup')
-        return True
-    return False
-
-
-def restore_stack_safety(aws: Any, stack_name: str) -> dict:
-    stacks = aws('cloudformation', 'describe-stacks', '--stack-name', stack_name).get('Stacks', [])
-    require(len(stacks) == 1, f'Cannot identify gate stack {stack_name}')
-    params = {p['ParameterKey']: p.get('ParameterValue', '') for p in stacks[0].get('Parameters', [])}
-    actions: list[str] = []
-    for key, safe_value in (('WatchdogMode', 'NotifyOnly'), ('QualificationFault', 'None')):
-        if key in params and params[key] != safe_value:
-            _restore_stack_parameter(aws, stack_name, (key, safe_value, params))
-            params[key] = safe_value
-            actions.append(f'{key}={safe_value}')
-    resources = stack_resources(aws, stack_name)
-    if 'Database' in resources and _restore_database_if_stopped(aws, resources['Database']):
-        actions.append('start-db-instance')
-    if 'OpsAlarmDatabaseStorage' in resources and _restore_storage_alarm_if_active(
-        aws, resources['OpsAlarmDatabaseStorage'],
-    ):
-        actions.append('reset-storage-alarm')
-    return {'stackName': stack_name, 'restored': actions}
+def operations_topic(aws: Any, stack_name: str) -> str:
+    return _notification_resources(aws, stack_name)['OpsTopic']

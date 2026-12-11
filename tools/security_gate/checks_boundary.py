@@ -18,6 +18,7 @@ from .client import (
     RequestSpec,
     TargetConfig,
     check_readiness,
+    featureserver_layer_path,
     find_error_leaks,
     send_http,
 )
@@ -228,12 +229,12 @@ def run_outbound_url_checks(target: TargetConfig) -> list[CheckOutcome]:
 
 
 def _parser_baseline_controls(target: TargetConfig) -> tuple[_NamedProbe, ...]:
-    svc, lid = quote(target.service_name, safe=""), quote(str(target.layer_id), safe="")
-    fs_lid = quote(str(target.feature_layer_id or target.layer_id), safe="")
+    lid = quote(str(target.layer_id), safe="")
+    featureserver = featureserver_layer_path(target)
     return (
         _NamedProbe("parser-bounds", "control-ogc-items", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?limit=1&f=json")),
         _NamedProbe("parser-bounds", "control-odata-features", RequestSpec("GET", f"/odata/Layers({lid})/Features?$top=1")),
-        _NamedProbe("parser-bounds", "control-featureserver-query", RequestSpec("GET", f"/rest/services/{svc}/FeatureServer/{fs_lid}/query?where=1%3D1&returnCountOnly=true&f=json")),
+        _NamedProbe("parser-bounds", "control-featureserver-query", RequestSpec("GET", f"{featureserver}/query?where=1%3D1&returnCountOnly=true&f=json")),
     )
 
 
@@ -248,7 +249,6 @@ def _evaluate_baseline_control(target: TargetConfig, probe: _NamedProbe) -> Chec
 def _parser_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
     svc = quote(target.service_name, safe="")
     lid = quote(str(target.layer_id), safe="")
-    fs_lid = quote(str(target.feature_layer_id or target.layer_id), safe="")
     write_lid = quote(str(target.write_layer_id), safe="")
     nested_filter = quote("(" * FILTER_NEST_DEPTH + "a=1" + ")" * FILTER_NEST_DEPTH, safe="")
     bad_cql2 = quote("SELECT * FROM pg_catalog.pg_tables WHERE (((", safe="")
@@ -262,8 +262,8 @@ def _parser_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
         _NamedProbe("parser-bounds", "cql2-deep-nesting", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?filter-lang=cql2-text&filter={nested_filter}")),
         _NamedProbe("parser-bounds", "cql2-invalid-syntax", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?filter-lang=cql2-text&filter={bad_cql2}")),
         _NamedProbe("parser-bounds", "odata-invalid-filter", RequestSpec("GET", f"/odata/Layers({lid})/Features?$filter={bad_odata}")),
-        _NamedProbe("parser-bounds", "featureserver-deep-where", RequestSpec("GET", f"/rest/services/{svc}/FeatureServer/{fs_lid}/query?where={nested_filter}&f=json"), allow_geoservices_envelope=True),
-        _NamedProbe("parser-bounds", "featureserver-invalid-where", RequestSpec("GET", f"/rest/services/{svc}/FeatureServer/{fs_lid}/query?where={bad_where}&f=json"), allow_geoservices_envelope=True),
+        _NamedProbe("parser-bounds", "featureserver-deep-where", RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where={nested_filter}&f=json"), allow_geoservices_envelope=True),
+        _NamedProbe("parser-bounds", "featureserver-invalid-where", RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where={bad_where}&f=json"), allow_geoservices_envelope=True),
         _NamedProbe("parser-bounds", "wfs-nested-xml", RequestSpec("POST", "/wfs", headers={"Content-Type": "application/xml"}, body=nested_xml)),
         _NamedProbe("parser-bounds", "wms-nested-xml", RequestSpec("GET", f"/ogc/services/{svc}/wms?SERVICE=WMS&REQUEST=GetMap&SLD_BODY={wms_xml}")),
         _NamedProbe("parser-bounds", "geojson-deep-nesting", RequestSpec("POST", f"/ogc/features/collections/{write_lid}/items", headers={"Content-Type": "application/geo+json"}, body=nested_geojson)),
@@ -335,9 +335,7 @@ def run_auth_checks(target: TargetConfig) -> list[CheckOutcome]:
 
 
 def _verify_pagination_seed_count(target: TargetConfig) -> CheckOutcome:
-    svc, lid = quote(target.service_name, safe=""), quote(str(target.layer_id), safe="")
-    fs_lid = quote(str(target.feature_layer_id or target.layer_id), safe="")
-    spec = RequestSpec("GET", f"/rest/services/{svc}/FeatureServer/{fs_lid}/query?where=1%3D1&returnCountOnly=true&f=json")
+    spec = RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where=1%3D1&returnCountOnly=true&f=json")
     result, error = _send_safe(target.base_url, spec, target.timeout_s)
     if result is None:
         return _fail_outcome("resource-limits", "pagination-seed-exceeds-cap", error)
@@ -365,11 +363,9 @@ def _feature_cap_ok(result: HttpResult, max_page_size: int) -> tuple[bool, str]:
 
 
 def _resource_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
-    svc = quote(target.service_name, safe="")
     lid = quote(str(target.layer_id), safe="")
-    fs_lid = quote(str(target.feature_layer_id or target.layer_id), safe="")
     return (
-        _NamedProbe("resource-limits", "oversized-featureserver-page", RequestSpec("GET", f"/rest/services/{svc}/FeatureServer/{fs_lid}/query?where=1%3D1&resultRecordCount=1000000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES, check_feature_cap=True),
+        _NamedProbe("resource-limits", "oversized-featureserver-page", RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where=1%3D1&resultRecordCount=1000000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES, check_feature_cap=True),
         _NamedProbe("resource-limits", "oversized-ogc-limit", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?limit=1000000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES, check_feature_cap=True),
         _NamedProbe("resource-limits", "extreme-tile-zoom-30", RequestSpec("GET", f"/ogc/tiles/collections/{lid}/tiles/WebMercatorQuad/30/0/0"), allowed_statuses=TILE_ALLOWED_STATUSES),
         _NamedProbe("resource-limits", "extreme-bbox-query", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?bbox=-180,-90,180,90&limit=1000&f=json"), allowed_statuses=RESOURCE_ALLOWED_STATUSES, check_feature_cap=True),

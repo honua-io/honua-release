@@ -1,6 +1,6 @@
 """Fixed owned-candidate console workflow setup for canonical publish_result.
 
-Only public supported authoring/run endpoints create work. Redis/SQL access is
+Only public supported authoring/run endpoints create work. SQL access is
 read-only independent observation. Never inserts a workflow, job or result.
 """
 from __future__ import annotations

@@ -27,7 +27,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from security_gate.checks_boundary import run_auth_checks, run_outbound_url_checks, run_parser_bound_checks, run_resource_limit_checks  # noqa: E402
-from security_gate.client import HttpResult, TargetConfig, check_readiness, find_error_leaks  # noqa: E402
+from security_gate.client import HttpResult, TargetConfig, check_readiness, find_error_leaks, resolve_featureserver_layer  # noqa: E402
 import security_regression_gate as gate_cli  # noqa: E402
 
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "gate-security-regression.yml"
@@ -76,6 +76,9 @@ class _MockCandidateServer(ThreadingHTTPServer):
     def __init__(self, faults: _FaultConfig) -> None:
         self.faults = faults
         super().__init__(("127.0.0.1", 0), _MockCandidateHandler)
+
+
+FEATURESERVER_LAYER_INDEX = 0
 
 
 class _MockCandidateHandler(BaseHTTPRequestHandler):
@@ -140,6 +143,9 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
         if faults.missing_resources:
             self._reply_json(404, {"error": "not found"})
             return
+        if "/FeatureServer/" in path and path.split("/FeatureServer/")[1].split("/")[0] != str(FEATURESERVER_LAYER_INDEX):
+            self._reply_json(200, {"error": {"code": 400, "message": "Invalid layer"}})
+            return
         params = parse_qs(query)
         is_parser = "filter" in params or "$filter" in params or "SLD_BODY" in params or ("where" in params and params["where"] != ["1=1"])
         if is_parser:
@@ -179,6 +185,9 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith(("/api/v1/admin/", "/api/v1/console/", "/api/v1/operations/")):
             self._reply_json(401, {"error": "unauthorized"})
+            return
+        if parsed.path.endswith("/FeatureServer"):
+            self._reply_json(200, {"layers": [{"id": FEATURESERVER_LAYER_INDEX}]})
             return
         self._handle_parser_or_resource_get(parsed.path, parsed.query)
 
@@ -323,14 +332,14 @@ def test_cli_runner_emits_report_with_seed_manifest_and_hides_secret(harness, tm
     assert "Security Regression Gate: PASS" in md_text and ADMIN_TEST_KEY not in md_text
 
 
-def test_seed_manifest_featureserver_index_is_read_separately(tmp_path):
-    manifest = tmp_path / "seed-manifest.json"
-    manifest.write_text(json.dumps({"service": "maui-zoning", "layers": {"maui_zoning": 2},
-                                    "featureServerLayers": {"maui-zoning": 0},
-                                    "demo": {"maui-inspections": {"layerId": 7}}}), encoding="utf-8")
-    assert gate_cli._load_seed_targets(manifest) == ("maui-zoning", "2", "7", "0")
-    manifest.write_text(json.dumps({"service": "maui-zoning", "layers": {"maui_zoning": 2}}), encoding="utf-8")
-    assert gate_cli._load_seed_targets(manifest) == ("maui-zoning", "2", "2", "")
+def test_featureserver_probes_use_the_service_layer_index_not_the_storage_id(harness):
+    target, _ = harness
+    storage_id_target = TargetConfig(**{**target.__dict__, "layer_id": "2", "featureserver_layer": "2"})
+    outcomes = {item.name: item for item in run_parser_bound_checks(storage_id_target)}
+    assert not outcomes["control-featureserver-query"].passed
+    resolved = resolve_featureserver_layer(storage_id_target)
+    assert resolved.featureserver_layer == str(FEATURESERVER_LAYER_INDEX) and resolved.layer_id == "2"
+    assert all(item.passed for item in run_parser_bound_checks(resolved))
 
 
 def test_outbound_http_tcp_and_policy_regressions_fail_group_1(harness):

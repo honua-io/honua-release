@@ -29,6 +29,12 @@ on:
         description: Artifact name containing runs-itself-proof.json
         required: true
         type: string
+      required_tier:
+        description: Tier of the cut; ga needs a GA proof with the confirmed operations email
+        required: false
+        type: choice
+        options: [rc, ga]
+        default: rc
   workflow_call:
     inputs:
       server_sha:
@@ -51,6 +57,10 @@ on:
         required: false
         type: string
         default: runs-itself-proof
+      required_tier:
+        required: false
+        type: string
+        default: rc
     outputs:
       overall_status:
         value: ${{ jobs.runs-itself.outputs.status }}
@@ -96,9 +106,11 @@ jobs:
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+          REQUIRED_TIER: ${{ inputs.required_tier || 'rc' }}
         run: |
           set -euo pipefail
           python3 tools/emit_live_promise_receipts.py runs-itself \
+            --required-tier "$REQUIRED_TIER" \
             --proof-dir evidence \
             --server-sha "$SERVER_SHA" \
             --server-digest "$SERVER_DIGEST" \

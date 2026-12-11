@@ -25,7 +25,7 @@ def fixture_probe():
         return {"objectIdField": "objectid", "capabilities": "Query,Create,Update,Delete"}
 
     options = ReaderProbe(
-        publication={"serviceName": "maui-inspections", "storageMode": "managed", "layerId": 7},
+        publication={"serviceName": "maui-inspections", "storageMode": "managed", "serviceLayerIndex": 7},
         candidate_journal_digest=journal_digest(CANDIDATE_JOURNAL),
         request=request,
         read_journal=lambda: list(CANDIDATE_JOURNAL),

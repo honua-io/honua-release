@@ -51,6 +51,9 @@ jobs:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    env:
+      # postgis/postgis publishes amd64 only; this pinned multi-architecture build is the same 16-3.4.
+      E2E_POSTGIS_IMAGE: imresamu/postgis:16-3.4@sha256:6da75969915039b7356058b4310d43fde88c275ada982c2dfee29da68445ff4d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

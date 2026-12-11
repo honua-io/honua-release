@@ -72,11 +72,16 @@ jobs:
       # 2026-11-20 harness pin: 5b86bbca (honua-server#8740) is a later trunk merge whose harness
       # gives both servers one data-protection key ring and restores it in the cold-restore drill
       # (#8734); the server and worker under test stay de512e81, the manifest pin.
+      # 2026-12-11 harness pin: 1f5a77a5 (honua-server#10935) is a trunk merge whose harness runs
+      # the servers on managed keys (test KMS) and backs the KMS-wrapped key ring up with
+      # PostgreSQL. Against the 45d2e6e7 candidate its qualification files differ only by that
+      # fix. A server on process-local keys refuses a database already holding protected records,
+      # so the harness must be at least as new as managed key custody.
       - name: Check out the reviewed GP qualification harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: honua-io/honua-server
-          ref: 5b86bbca96abd511f557ea17407208459631956d
+          ref: 1f5a77a5bf40c931362109dd3aca6f42355b58c9
           path: gp-qualification
       - name: Use the immutable candidate inputs
         if: ${{ inputs.candidate_ref }}

@@ -306,7 +306,7 @@ class InspectorAnonymousUnlistedControls(unittest.TestCase):
         value = inspector_observations(operation, None)
         unlisted(value, value["cases"][-1])
         self.refused(value, operation)
-        for tool in ("honua_geocode_address", "honua_create_map_package", "honua_create_app_package", "honua_ingest_dataset"):
+        for tool in ("honua_geocode_address", "honua_create_map", "honua_create_app", "honua_ingest_dataset"):
             with self.subTest(tool=tool):
                 value = inspector_observations(UNLISTED_OPERATIONS[0])
                 item = value["cases"][-1]

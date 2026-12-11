@@ -265,6 +265,9 @@ class JourneyExecutor(GatedApprovals):
         if (name == "honua_studio_reopen_version"
                 and (output.get("operation") or {}).get("status") == "RequiresApproval"):
             output = self.approve_reopen(output)
+        if (name == "honua_execute_plan" and output.get("requiresApproval") is True
+                and output.get("status") in {"AwaitingApproval", "RequiresApproval"}):
+            output = self.approve_plan_execution(output, arguments)
         if number == 6 and name in {"honua_studio_create_draft", "honua_studio_update_draft",
                                      *stages.STUDIO_COMPOSITION_TOOLS}:
             self.record_map_draft(name, arguments, output)
@@ -436,7 +439,7 @@ class JourneyExecutor(GatedApprovals):
             raise ActionRejected(UPLOAD_COMMAND, "fixture dataset has already been uploaded; publish its observed table")
         spec, path = self.fixture_dataset()
         body = {"file": "@" + str(path), "TableName": spec["tableName"],
-                "TargetSrid": str(spec["targetSrid"]), "OverwriteExisting": "true"}
+                "TargetSrid": str(spec["targetSrid"]), "LoadMode": "Replace"}
         if spec.get("targetSchema"):
             body["TargetSchema"] = spec["targetSchema"]
         self.evidence["actions"].setdefault("3", []).append(UPLOAD_COMMAND)

@@ -77,7 +77,7 @@
       "assertions": {
         "live": true
       },
-      "criterion": "Roll back a crashing release, verify recovery and notify inbox and email."
+      "criterion": "Roll back a crashing release, verify recovery and notify the inbox and the operations topic (rc: delivery to the harness-owned subscription; ga: also the operations email)."
     },
     {
       "id": "operates-6",
@@ -122,7 +122,7 @@
       "assertions": {
         "live": true
       },
-      "criterion": "Stopped watchdog heartbeat sends an email within ten minutes."
+      "criterion": "Stopped watchdog heartbeat publishes an operations notice within ten minutes (rc: delivery to the harness-owned subscription; ga: also the operations email)."
     },
     {
       "id": "operates-11",
@@ -152,7 +152,7 @@
       "assertions": {
         "live": true
       },
-      "criterion": "Human-needed event sends plain-language inbox and email, renotifies and expires safely without action."
+      "criterion": "Human-needed event sends a plain-language inbox entry and operations notice (ga: also the operations email), renotifies and expires safely without action."
     },
     {
       "id": "ai-operate",

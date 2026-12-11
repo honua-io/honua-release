@@ -15,7 +15,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from security_gate.client import TargetConfig  # noqa: E402
+from security_gate.client import TargetConfig, resolve_featureserver_layer  # noqa: E402
 from security_gate.parser_fuzz import (  # noqa: E402
     DEFAULT_BUDGET_S,
     DEFAULT_MAX_CASES_PER_SURFACE,
@@ -138,7 +138,7 @@ def _run_replay(target: TargetConfig, replay_path: Path, timeout_s: float) -> in
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    service_name, layer_id, write_layer_id, feature_layer_id = _load_seed_targets(args.seed_manifest)
+    service_name, layer_id, write_layer_id = _load_seed_targets(args.seed_manifest)
     secrets = (args.admin_key,) if args.admin_key else ()
     target = TargetConfig(
         base_url=args.base_url,
@@ -148,8 +148,8 @@ def main(argv: list[str] | None = None) -> int:
         service_name=service_name,
         layer_id=layer_id,
         write_layer_id=write_layer_id,
-        feature_layer_id=feature_layer_id,
     )
+    target = resolve_featureserver_layer(target)
     if args.replay is not None:
         return _run_replay(target, args.replay, args.per_case_timeout)
     config = FuzzConfig(

@@ -12,6 +12,7 @@ Run: python -m pytest tools/test_platform.py    (or: python tools/test_platform.
 """
 from __future__ import annotations
 
+import base64
 import copy
 import json
 from functools import partial
@@ -121,6 +122,10 @@ SDK_ARTIFACTS = {
 }
 
 
+BOUND_INSTALLER_PACKAGE = {"url": "https://example.test/candidates/fixture/",
+                           "manifestSha256": "sha256:" + "d" * 64, "templateSha256": "sha256:" + "e" * 64}
+
+
 def _bound_sdk_fixture():
     manifest, matrix = _real_files()
     manifest["protocolCertification"]["ledger"].update(
@@ -136,6 +141,7 @@ def _bound_sdk_fixture():
     # An exact candidate refuses a bound image that is still unstamped (R22).
     from platform_version import stamp_platform_version
     stamp_platform_version(manifest, manifest["platformRelease"])
+    manifest["installer"]["package"] = BOUND_INSTALLER_PACKAGE
     return manifest, matrix, requirements
 
 
@@ -277,12 +283,21 @@ def test_pending_ledger_allows_catalog_transition_but_cannot_certify():
     assert "exact-candidate: protocol certification ledger must be bound before certification" in f.errors
 
 
+def studio_lock_response(studio):
+    lock = {"tag": studio["tag"], "sha256": studio["assetSha256"].removeprefix("sha256:"),
+            "sourceCommit": studio["sourceCommit"]}
+    return {"content": base64.b64encode(json.dumps(lock).encode()).decode()}
+
+
 class StubCompareClient:
-    def __init__(self, statuses=None, branches=None):
+    def __init__(self, statuses=None, branches=None, studio=None):
         self.statuses = statuses or {}
         self.branches = branches or {}
+        self.studio = studio or _real_files()[0]["components"]["honua-console"]["studio"]
 
     def json(self, path):
+        if "/contents/scripts/studio-release.lock.json?ref=" in path:
+            return studio_lock_response(self.studio)
         if path.endswith("/branches-where-head"):
             return [{"name": name} for name in self.branches.get(path.split("/commits/")[1].split("/")[0], [])]
         if "/compare/" in path:
@@ -687,8 +702,8 @@ def test_structure_accepts_pending_ecr_mirror_sentinel_and_real_digests():
 def test_coherence_pin_out_of_range_fails():
     manifest, matrix = _real_files()
     manifest = copy.deepcopy(manifest)
-    # Bump python past the geoservices ceiling (<0.6.0) without widening the matrix.
-    manifest["components"]["honua-sdk-python"]["version"] = "0.6.0"
+    # Bump python past the geoservices ceiling (<0.7.0) without widening the matrix.
+    manifest["components"]["honua-sdk-python"]["version"] = "0.7.0"
     f = vp.validate(manifest, matrix, None)
     assert not f.ok and any("does NOT satisfy" in e and "honua-sdk-python" in e for e in f.errors)
 
@@ -1197,3 +1212,13 @@ def test_freeze_only_produce_keeps_every_other_exact_candidate_check(tmp_path, m
     code = vp.main(["--manifest", str(path), "--exact-candidate", "--protocol-ledger", "produce"])
     out = capsys.readouterr().out
     assert code == 1 and "candidate.refSource must be 'trunk'" in out
+
+
+def test_a_manifest_missing_the_installer_fails_validation():
+    manifest, matrix = _real_files()
+    del manifest["installer"]
+    f = vp.validate(manifest, matrix, None)
+    assert any("installer is required" in error for error in f.errors)
+    schema = json.loads((REPO_ROOT / "schemas/platform-manifest.schema.json").read_text())
+    assert any("'installer' is a required property" in error.message
+               for error in Draft202012Validator(schema).iter_errors(manifest))

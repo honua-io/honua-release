@@ -47,6 +47,9 @@ def _make_handler(state: _StubState):
             if self.path == "/healthz/ready":
                 self._send(200, b'{"status":"ready"}')
                 return
+            if self.path.endswith("/FeatureServer?f=json"):
+                self._send(200, b'{"layers":[{"id":0}]}')
+                return
             if state.fail_path_substring and state.fail_path_substring in self.path:
                 self._send(500, b"unhandled crash")
                 return

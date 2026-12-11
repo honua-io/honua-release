@@ -246,7 +246,7 @@ class DeploymentWorkspaceControls(unittest.TestCase):
             elif mutation == "session": value["calls"][1]["wire"]["initialize"]["response"]["sessionSha256"] = value["calls"][0]["wire"]["initialize"]["response"]["sessionSha256"]
             elif mutation == "client": value["calls"][0]["client"]["launch"]["launcherSha256"] = "sha256:" + "0" * 64
             elif mutation == "anonymous": next(call for call in value["calls"] if call["id"] == "anonymous-deploy")["wire"]["invocation"]["request"]["credentialPresent"] = True
-            else: value["calls"][0]["result"]["structuredContent"]["packageId"] += "-altered"
+            else: value["calls"][0]["result"]["structuredContent"]["mapId"] += "-altered"
             self.refused(value)
 
     def test_foreign_caller_must_be_distinct_and_cannot_read_owned_resources(self):
@@ -357,22 +357,23 @@ class DeploymentWorkspaceControls(unittest.TestCase):
     def test_readonly_history_observer_uses_actual_global_window_and_refuses_ambiguity(self):
         body = {"operationId": "deploy-1", "kind": 0, "status": 4, "version": 1, "deploy": {"targetId": "owned-target", "desiredRevision": "revision-1", "currentRevision": None}}
         calls = []
-        result = state.workflow_history("owned-target", execute=lambda args: calls.append(args) or [b"1", [[b"deploy-1", json.dumps(body).encode()]]])
+        history = lambda count, rows: json.dumps({"count": count, "rows": rows})
+        result = state.workflow_history("owned-target", sql=lambda query: calls.append(query) or history(1, [["deploy-1", json.dumps(body)]]))
         self.assertEqual(len(result["operations"]), 1)
-        self.assertIn("controlplane:workflow:terminal", calls[0][1]); self.assertNotIn("deploy-succeeded:", calls[0][1])
-        self.assertNotIn("redis.call('SET'", calls[0][1]); self.assertNotIn("redis.call('ZREM'", calls[0][1])
-        for reply in ([b"1", []], [b"0", [[b"deploy-1", json.dumps(body).encode()]]], [b"1", [[b"wrong-id", json.dumps(body).encode()]]]):
-            with self.assertRaises(ValueError): state.workflow_history("owned-target", execute=lambda args: reply)
+        self.assertIn("FROM honua.workflow_operations WHERE NOT active", calls[0]); self.assertIn("READ ONLY", calls[0])
+        self.assertNotIn("INSERT", calls[0]); self.assertNotIn("DELETE", calls[0])
+        for reply in (history(1, []), history(0, [["deploy-1", json.dumps(body)]]), history(1, [["wrong-id", json.dumps(body)]])):
+            with self.assertRaises(ValueError): state.workflow_history("owned-target", sql=lambda query: reply)
 
     def test_actual_nested_plan_bytes_must_match_durable_gateway_seal(self):
         plan = {"summary": "controlled", "executionPayload": json.dumps({"targetId": "owned-target", "desiredRevision": "old", "currentRevision": "new", "priority": 1})}
         plan_bytes = json.dumps(plan, separators=(",", ":")).encode()
         body = {"proposalId": "proposal-controlled", "plan": plan, "sealedPlanHash": hashlib.sha256(plan_bytes).hexdigest()}
         raw = json.dumps(body, separators=(",", ":")).encode()
-        result = state.observe_proposal("proposal-controlled", execute=lambda args: raw)
+        result = state.observe_proposal("proposal-controlled", sql=lambda query: raw.decode() + "\n")
         self.assertEqual(result["planBytesSha256"], hashlib.sha256(plan_bytes).hexdigest())
         changed = copy.deepcopy(body); changed["plan"]["summary"] = "altered"
-        with self.assertRaises(ValueError): state.observe_proposal("proposal-controlled", execute=lambda args: json.dumps(changed).encode())
+        with self.assertRaises(ValueError): state.observe_proposal("proposal-controlled", sql=lambda query: json.dumps(changed))
 
     def test_unknown_observation_fields_and_incomplete_progress_are_not_proof(self):
         value = controls(); value["inventedPassed"] = True; self.refused(value)

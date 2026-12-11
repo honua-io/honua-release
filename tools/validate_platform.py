@@ -55,6 +55,7 @@ import trunk_reachability as tr  # noqa: E402
 from component_versions import version_map  # noqa: E402
 import platform_version  # noqa: E402
 import deployment_qualification as dq  # noqa: E402
+import release_promise_checks as checks  # noqa: E402
 from image_platforms import image_coordinate, image_platform_digests, verify_image_platform_digests  # noqa: E402
 from image_requirement import label_rule  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parents[1] / "e2e"))  # after tools/: never shadows a tool module
@@ -317,6 +318,7 @@ def check_structure(manifest: dict, matrix: dict, f: Findings) -> None:
 
     _check_client_artifacts(manifest.get("clientArtifacts"), f)
     _check_evidence_sources(manifest.get("evidenceSources"), f)
+    checks.check_candidate_binding(manifest, f)
 
 
 def check_image_label_rules(manifest: dict, f: Findings) -> None:
@@ -532,6 +534,7 @@ def check_exact_candidate(
             tr.verify_manifest_pins(manifest, reachability_client)
         except tr.ReachabilityError as exc:
             f.error(f"exact-candidate: {exc}")
+        checks.check_console_studio_lock(manifest, reachability_client, f)
     # R22: once an imaged component's bytes are bound, an exact candidate must name them with the
     # label's platform version. An absent stamp is not a license to attest some other version.
     # A component whose identity is not bound stays optional here; the generator still refuses it,
@@ -940,6 +943,11 @@ def main(argv: list[str] | None = None) -> int:
                 "SKIP  trunk-reachability checks unavailable offline "
                 "(not running in CI and GITHUB_TOKEN is unset)"
             )
+    promise_history = None
+    if os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"):
+        promise_history = checks.github_trunk_success(tr.GhClient())
+    else:
+        print("SKIP  release promise producer run history unavailable offline (GITHUB_TOKEN is unset)")
     deployment_proof = None
     if args.deployment_qualification:
         try:
@@ -959,6 +967,7 @@ def main(argv: list[str] | None = None) -> int:
         deployment_qualification=deployment_proof,
         ledger_produced_later=args.protocol_ledger == "produce",
     )
+    checks.check_release_promise(f, promise_history)
     if args.exact_candidate:
         check_registry_platform_digests(manifest, f)
     evidence_path = REPO_ROOT / "certification" / "conformance-evidence.yaml"

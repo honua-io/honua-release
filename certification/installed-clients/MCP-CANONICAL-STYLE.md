@@ -27,12 +27,12 @@ Source contract checked at server `3c5250084957fae0187aa1933509c7e2d2a9cc82`:
 Historical server `3ecd214c1ce20e96ad4911b6f8447055dee9089d` has the same
 apply/read/persistence contract, but omits the later optional `durable` output.
 An omitted durable field is unknown operation-instance persistence, and `durable=false`
-explicitly identifies the supported Redis-off direct handle whose status cannot be
+explicitly identifies a supported direct handle whose status cannot be
 read back. This field does not describe catalog association persistence. The proof
 retains the actual disclosure for dry-run/apply/replay without inferring a durable
 handle. Association durability is established only by the independent committed
 state, fresh read/render and restart observations. See `McpApplyStylePresetOutput.Durable`
-and `RedisOffDirectStylePresetHostTests` at the source revision above. No selected
+at the source revision above. No selected
 image has yet established this new journey.
 
 The sequence retains setup, initial state, catalog/read, dry run, unchanged state,

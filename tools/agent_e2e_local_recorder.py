@@ -448,7 +448,7 @@ class ControllerRecorder:
         boundary = 'honua-' + hashlib.sha256(raw).hexdigest()
         require(boundary.encode() not in raw, 'fixture upload contains multipart boundary')
         fields = {'TableName': table, 'TargetSchema': schema, 'SourceSrid': str(srid),
-                  'TargetSrid': str(srid), 'OverwriteExisting': 'false'}
+                  'TargetSrid': str(srid), 'LoadMode': 'CreateOnly'}
         parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
                  for key, value in fields.items()]
         parts += [f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="fixture.geojson"\r\n'

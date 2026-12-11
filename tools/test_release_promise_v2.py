@@ -1,0 +1,288 @@
+"""Release promise v2 admits a candidate only from executed, candidate-bound receipts and recorded rulings."""
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import json
+
+import pytest
+
+import rc_gate_window as gate
+import release_promise_v2 as promise
+
+NOW = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+SERVER_DIGEST = "sha256:" + "1" * 64
+BUNDLE_SHA = "sha256:" + "2" * 64
+TEMPLATE_SHA = "sha256:" + "3" * 64
+INSTALLER_SHA = "4" * 40
+LOCK = {
+    "components": {
+        "honua-server": {"source": {"revision": "5" * 40},
+                         "artifacts": [{"kind": "image", "digest": SERVER_DIGEST}]},
+        "honua-console": {"studio": {"tag": "v0.5.9"},
+                          "artifacts": [{"kind": "static-bundle", "sha256": BUNDLE_SHA}]},
+        "honua-sdk-js": {"artifacts": [{"kind": "npm", "coordinate": "@honua/sdk-js", "version": "1.2.3"}]},
+    },
+    "installer": {"revision": INSTALLER_SHA,
+                  "package": {"url": "https://example.invalid/candidates/x/", "manifestSha256": TEMPLATE_SHA,
+                              "templateSha256": TEMPLATE_SHA}},
+}
+LOCK_BYTES = json.dumps(LOCK, sort_keys=True).encode()
+CANDIDATE = promise.Candidate.from_lock(LOCK_BYTES)
+ADMISSION = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7))
+CONTRACT = promise.load_contract()
+ROWS = {row["id"]: row for row in CONTRACT["rows"]}
+OBSERVED = {"serverDigest": SERVER_DIGEST, "installerSha": INSTALLER_SHA, "templateSha256": TEMPLATE_SHA,
+            "consoleBundleSha256": BUNDLE_SHA, "studioTag": "v0.5.9", "sdkVersions": {"@honua/sdk-js": "1.2.3"}}
+
+
+def receipt(row_id: str, **changes) -> dict:
+    doc = {"schema": promise.RECEIPT_SCHEMA, "row": row_id, "candidateId": CANDIDATE.id, "executed": True,
+           "checks": {"total": 12, "failed": 0}, "status": "pass", "observedAt": "2026-12-10T10:30:00Z",
+           "observed": {name: OBSERVED[name] for name in ROWS[row_id]["observes"]}}
+    if row_id == promise.SECURITY_SUMMARY_ROW:
+        doc["openHighFindings"] = 0
+    doc.update(changes)
+    return {key: value for key, value in doc.items() if value is not None}
+
+
+def run(row_id: str, workflow: str, run_id: int = 1, **changes) -> dict:
+    found = {"id": run_id, "status": "completed", "conclusion": "success", "head_branch": "trunk",
+             "event": "workflow_dispatch", "path": f".github/workflows/{workflow}",
+             "run_started_at": "2026-12-10T10:00:00Z", "updated_at": "2026-12-10T11:00:00Z",
+             "html_url": f"https://github.com/honua-io/x/actions/runs/{run_id}",
+             "display_title": f"{row_id} {CANDIDATE.id}", "receipt": receipt(row_id),
+             "head_repository": {"full_name": ROWS[row_id]["producer"].get("repo")}}
+    found.update(changes)
+    return found
+
+
+def built_row(row_id: str) -> dict:
+    row = copy.deepcopy(ROWS[row_id])
+    row["producer"]["state"] = "built"
+    return row
+
+
+def verdict(row_id: str, runs: list[dict] | None = None, **receipt_changes) -> dict:
+    row = built_row(row_id)
+    workflow = row["producer"]["workflows"][0]
+    runs = runs if runs is not None else [run(row_id, workflow, receipt=receipt(row_id, **receipt_changes))]
+    return promise.evaluate_row(row, {workflow: runs}, ADMISSION)
+
+
+def test_committed_contract_has_the_fifteen_founder_rows():
+    assert tuple(ROWS) == promise.ROW_IDS and len(ROWS) == 15
+    assert promise.NON_WAIVABLE == {"install", "journey-installed", "clients-through-waf", "live-regression",
+                                    "exploratory", "security-open-high"}
+    removed = {"tenant-isolation-parity", "postgis-upgrade-recovery", "security-whitehat", "chaos",
+               "operates-8-upgrade", "ai-operate", "ai-publish", "ai-build", "ai-migrate", "ai-injection"}
+    assert not removed & set(ROWS)
+    assert "Eight fault rows" in ROWS["runs-itself"]["criterion"]
+
+
+def test_a_complete_receipt_passes():
+    assert verdict("install")["status"] == "PASS"
+
+
+def test_a_stub_receipt_without_executed_fails():
+    result = verdict("install", executed=None)
+    assert result["status"] == "FAIL" and "executed: true" in result["reason"]
+
+
+@pytest.mark.parametrize("checks", [{"total": 0, "failed": 0}, {"total": 3, "failed": 1}, None,
+                                    {"total": True, "failed": 0}])
+def test_zero_failed_or_missing_checks_fail(checks):
+    assert verdict("install", checks=checks)["status"] == "FAIL"
+
+
+def test_a_receipt_for_another_candidate_fails():
+    other = "sha256:" + "f" * 64
+    assert promise.receipt_problem(receipt("install", candidateId=other), ROWS["install"], CANDIDATE) == \
+        "receipt names another candidate"
+    stale = run("install", "candidate-round.yml", receipt=receipt("install", candidateId=other),
+                display_title=f"install {other}")
+    assert verdict("install", [stale])["reason"] == "candidate-round.yml: no run names this candidate"
+
+
+def test_an_observed_identity_that_differs_from_the_lock_fails():
+    observed = {**receipt("install")["observed"], "serverDigest": "sha256:" + "9" * 64}
+    result = verdict("install", observed=observed)
+    assert result["status"] == "FAIL" and "observed serverDigest differs from the lock" in result["reason"]
+
+
+def test_a_receipt_that_omits_a_required_identity_fails():
+    observed = {key: value for key, value in receipt("install")["observed"].items() if key != "studioTag"}
+    assert "does not observe studioTag" in verdict("install", observed=observed)["reason"]
+
+
+def test_a_lock_without_the_installer_package_fails_every_install_row():
+    lock = copy.deepcopy(LOCK)
+    lock["installer"]["package"]["templateSha256"] = "pending"
+    candidate = promise.Candidate.from_lock(json.dumps(lock).encode())
+    problem = promise.receipt_problem(receipt("install", candidateId=candidate.id), ROWS["install"], candidate)
+    assert problem == "the lock binds no templateSha256"
+
+
+def test_a_newer_failed_run_for_the_candidate_supersedes_an_older_pass():
+    workflow = "candidate-round.yml"
+    older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-09T11:00:00Z")
+    newer = run("install", workflow, 2, conclusion="failure", receipt=None)
+    assert verdict("install", [older, newer])["reason"] == f"{workflow}: run conclusion failure"
+
+
+def test_a_newer_run_that_names_no_candidate_supersedes_an_older_pass():
+    workflow = "candidate-round.yml"
+    older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-09T11:00:00Z")
+    rerun = run("install", workflow, 2, conclusion="failure", receipt=None, display_title="install retry")
+    assert verdict("install", [older, rerun])["reason"] == f"{workflow}: run conclusion failure"
+
+
+def test_routine_runs_without_a_candidate_do_not_supersede_a_pass():
+    workflow = "candidate-round.yml"
+    older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-10T11:30:00Z")
+    scheduled = run("install", workflow, 2, conclusion="failure", receipt=None, display_title="weekly",
+                    event="schedule")
+    green = run("install", workflow, 3, receipt=None, display_title="manual scan")
+    assert verdict("install", [older, scheduled, green])["status"] == "PASS"
+
+
+def test_a_newer_run_for_another_candidate_does_not_supersede():
+    workflow = "candidate-round.yml"
+    older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-10T11:30:00Z")
+    other = run("install", workflow, 2, conclusion="failure", receipt=None,
+                display_title="install sha256:" + "f" * 64)
+    assert verdict("install", [older, other])["status"] == "PASS"
+
+
+def test_a_green_run_without_a_receipt_fails():
+    green = run("install", "candidate-round.yml", receipt=None)
+    assert verdict("install", [green])["reason"] == "candidate-round.yml: receipt observedAt is not inside its run"
+
+
+def test_a_run_outside_trunk_or_the_window_fails():
+    workflow = "candidate-round.yml"
+    assert "trusted trunk run" in verdict("install", [run("install", workflow, head_branch="feature")])["reason"]
+    fork = run("install", workflow, head_repository={"full_name": "someone/honua-release"})
+    assert "trusted trunk run" in verdict("install", [fork])["reason"]
+    old = run("install", workflow, run_started_at="2026-11-01T10:00:00Z", updated_at="2026-11-01T11:00:00Z",
+              receipt=receipt("install", observedAt="2026-11-01T10:30:00Z"))
+    assert "outside the admission window" in verdict("install", [old])["reason"]
+
+
+def test_every_producer_of_a_multi_workflow_row_must_pass():
+    row = ROWS["sdk-contract"]
+    first, second = row["producer"]["workflows"]
+    records = {first: [run("sdk-contract", first)], second: []}
+    result = promise.evaluate_row(row, records, ADMISSION)
+    assert result["reason"] == f"{second}: no run names this candidate"
+    records[second] = [run("sdk-contract", second, 2)]
+    assert promise.evaluate_row(row, records, ADMISSION)["status"] == "PASS"
+
+
+def test_a_planned_producer_fails_closed():
+    result = promise.evaluate_row(ROWS["install"], {}, ADMISSION)
+    assert result == {"id": "install", "group": "fresh-install", "status": "FAIL",
+                      "reason": "producer is not built yet"}
+
+
+def test_security_summary_needs_a_trusted_actor_and_zero_findings():
+    row = ROWS[promise.SECURITY_SUMMARY_ROW]
+    supplied = {"actor": "mikemcdougall", "receipt": receipt(row["id"])}
+    assert promise.evaluate_row(row, {promise.MANIFEST_INPUT: supplied}, ADMISSION)["status"] == "PASS"
+    untrusted = {**supplied, "actor": "someone-else"}
+    assert promise.evaluate_row(row, {promise.MANIFEST_INPUT: untrusted}, ADMISSION)["status"] == "FAIL"
+    found = {**supplied, "receipt": receipt(row["id"], openHighFindings=1)}
+    assert "not zero" in promise.evaluate_row(row, {promise.MANIFEST_INPUT: found}, ADMISSION)["reason"]
+
+
+def waiver(row_id: str, candidate: str = CANDIDATE.id) -> dict:
+    return {"row": row_id, "candidateId": candidate, "reason": "Ruled acceptable for this candidate.",
+            "ruledOn": "2026-12-10"}
+
+
+def report(waivers: list[dict]) -> dict:
+    admission = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7),
+                                  {"schema": promise.RULINGS_SCHEMA, "waivers": waivers})
+    return promise.evaluate(CONTRACT, {}, admission)
+
+
+def test_the_committed_rulings_file_is_valid_and_empty():
+    doc = json.loads(promise.RULINGS.read_text())
+    assert promise.rulings_problems(doc) == [] and doc["waivers"] == []
+
+
+def test_a_waiver_for_journey_installed_is_rejected():
+    assert any("journey-installed cannot be waived" in problem
+               for problem in promise.rulings_problems({"schema": promise.RULINGS_SCHEMA,
+                                                        "waivers": [waiver("journey-installed")]}))
+    result = report([waiver("journey-installed")])
+    row = next(row for row in result["rows"] if row["id"] == "journey-installed")
+    assert row["status"] == "FAIL" and result["refusedWaivers"] and not result["admissible"]
+
+
+def test_a_waiver_for_another_candidate_is_ignored():
+    result = report([waiver("aot-soak", "sha256:" + "e" * 64)])
+    row = next(row for row in result["rows"] if row["id"] == "aot-soak")
+    assert row["status"] == "FAIL" and result["waivers"] == [] and result["refusedWaivers"] == []
+
+
+def test_a_valid_waiver_marks_one_row_waived_and_is_listed():
+    result = report([waiver("aot-soak")])
+    row = next(row for row in result["rows"] if row["id"] == "aot-soak")
+    assert row["status"] == "WAIVED" and result["waivers"] == [waiver("aot-soak")]
+    assert "aot-soak" not in result["red"]
+    assert "Waived `aot-soak`" in promise.render_markdown(result)
+
+
+@pytest.mark.parametrize("bad", [
+    {"row": "aot-soak", "candidateId": "latest", "reason": "x", "ruledOn": "2026-12-10"},
+    {"row": "aot-soak", "candidateId": "sha256:" + "a" * 64, "reason": " ", "ruledOn": "2026-12-10"},
+    {"row": "aot-soak", "candidateId": "sha256:" + "a" * 64, "reason": "x", "ruledOn": "soon"},
+    {"row": "no-such-row", "candidateId": "sha256:" + "a" * 64, "reason": "x", "ruledOn": "2026-12-10"},
+    {"row": "aot-soak", "candidateId": "sha256:" + "a" * 64, "reason": "x", "ruledOn": "2026-12-10", "extra": 1},
+])
+def test_malformed_waivers_are_rulings_problems(bad):
+    assert promise.rulings_problems({"schema": promise.RULINGS_SCHEMA, "waivers": [bad]})
+
+
+def test_a_row_and_candidate_may_be_waived_once():
+    doc = {"schema": promise.RULINGS_SCHEMA, "waivers": [waiver("aot-soak"), waiver("aot-soak")]}
+    assert "rulings: a row and candidate may be waived only once" in promise.rulings_problems(doc)
+
+
+def test_contract_rejects_a_missing_row_or_a_row_without_observed_identities():
+    doc = json.loads(promise.CONTRACT.read_text())
+    doc["rows"] = doc["rows"][:-1]
+    assert promise.contract_problems(doc)
+    doc = json.loads(promise.CONTRACT.read_text())
+    doc["rows"][0]["observes"] = []
+    assert any("observes" in problem for problem in promise.contract_problems(doc))
+
+
+def test_main_admits_nothing_without_receipts(tmp_path, monkeypatch):
+    lock = tmp_path / "platform-lock.json"
+    lock.write_bytes(LOCK_BYTES)
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    monkeypatch.setattr(gate, "fetch_promise_records", lambda contract, token, since: {})
+    out = tmp_path / "gate-window.json"
+    code = gate.main(["--platform-lock-file", str(lock), "--out", str(out), "--enforce"])
+    written = json.loads(out.read_text())
+    assert code == 1 and written["admissible"] is False and len(written["red"]) == 15
+    assert written["candidate"] == {"server_sha": "5" * 40, "server_digest": SERVER_DIGEST,
+                                    "platform_lock": CANDIDATE.id}
+
+
+def test_main_refuses_invalid_rulings(tmp_path, monkeypatch):
+    lock = tmp_path / "platform-lock.json"
+    lock.write_bytes(LOCK_BYTES)
+    rulings = tmp_path / "rulings.json"
+    rulings.write_text(json.dumps({"schema": promise.RULINGS_SCHEMA, "waivers": [waiver("install")]}))
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    code = gate.main(["--platform-lock-file", str(lock), "--rulings", str(rulings),
+                      "--out", str(tmp_path / "out.json")])
+    assert code == 2 and not (tmp_path / "out.json").exists()
+
+
+def test_main_requires_the_lock_file(tmp_path):
+    with pytest.raises(SystemExit):
+        gate.main(["--out", str(tmp_path / "out.json")])

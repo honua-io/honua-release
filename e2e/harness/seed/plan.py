@@ -148,32 +148,22 @@ def _layer_id(value: Any) -> int | None:
     return value
 
 
-def render_manifest(connection_id: str, ids: Mapping[str, int],
-                    indexes: Mapping[str, int] | None = None) -> dict[str, Any]:
-    """The existing manifest shape the drivers already read.
-
-    `layerId` stays the storage handle (OData, OGC and admin routes). `featureServerLayers` holds
-    each Service's FeatureServer layer index (numbered from 0 within the Service); it defaults to the handle for
-    servers that numbered the index with it."""
+def render_manifest(connection_id: str, ids: Mapping[str, int]) -> dict[str, Any]:
+    """The existing manifest shape the drivers already read."""
     missing = [service for service in (*(row.service_name for row in publications()),) if service not in ids]
     if missing:
         raise SeedStepError("render-manifest", 0, f"missing layer ids for {missing}")
     for service, layer_id in ids.items():
         if _layer_id(layer_id) is None:
             raise SeedStepError("render-manifest", 0, f"{service} layer id {layer_id!r} is not a positive integer")
-    indexes = {service: (indexes or {}).get(service, layer_id) for service, layer_id in ids.items()}
-    for service, index in indexes.items():
-        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
-            raise SeedStepError("render-manifest", 0, f"{service} service-layer index {index!r} is not a non-negative integer")
 
     def demo(service: str) -> dict[str, Any]:
-        return {"service": service, "layerId": ids[service], "serviceLayerIndex": indexes[service]}
+        return {"service": service, "layerId": ids[service]}
 
     return {
         "connectionId": connection_id,
         "service": "maui-zoning",
         "layers": {"e2e_src_fs": ids["e2e"], "maui_zoning": ids["maui-zoning"]},
-        "featureServerLayers": dict(sorted(indexes.items())),
         "slice1": {"e2e_src_fs": {"service": "e2e", "layerId": ids["e2e"]}},
         "demo": {
             "maui-parcels": demo("maui-parcels"),
@@ -205,7 +195,6 @@ def main(argv: list[str] | None = None) -> int:
     rendered = sub.add_parser("render-manifest")
     rendered.add_argument("--connection-id", required=True)
     rendered.add_argument("--ids", required=True, help="JSON object of service name to layer id")
-    rendered.add_argument("--indexes", default="{}", help="JSON object of service name to FeatureServer layer index")
     try:
         args = parser.parse_args(argv)
         if args.command == "publish-bodies":
@@ -218,10 +207,7 @@ def main(argv: list[str] | None = None) -> int:
             ids = json.loads(args.ids)
             if not isinstance(ids, dict):
                 raise SeedStepError("render-manifest", 0, "ids must be a JSON object")
-            indexes = json.loads(args.indexes)
-            if not isinstance(indexes, dict):
-                raise SeedStepError("render-manifest", 0, "indexes must be a JSON object")
-            _emit(render_manifest(args.connection_id, ids, indexes))
+            _emit(render_manifest(args.connection_id, ids))
         else:
             parser.error(args.command)
     except (SeedStepError, ValueError, json.JSONDecodeError) as exc:

@@ -13,7 +13,7 @@ import { startControlledCandidate, controlledClient, controlCredential, prepareC
 const original = fileURLToPath(new URL("./", import.meta.url));
 const names = ["mcp_map_package_validation.py", "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json"];
 const candidateSourceSha = "b".repeat(40), candidateImage = `ghcr.io/honua-io/honua-server@sha256:${"c".repeat(64)}`;
-const operations = ["tools/call:create_map_package", "resources/read:Map package"];
+const operations = ["tools/call:create_map", "resources/read:Map"];
 const identity = { candidateSourceSha, candidateImage, canonicalClient: "Official MCP TypeScript SDK", clientVersion: "1.32.1", credential: controlCredential };
 const verify = (api, proof, source = candidateSourceSha, selectedImage = candidateImage, operation = operations[0]) =>
   api.verifyMapPackageProof(proof, source, selectedImage, operation, identity.canonicalClient, identity.clientVersion);
@@ -46,12 +46,12 @@ for (const mode of ["valid", "ignored-view", "wrong-readback", "negative-accepte
       const api = createMapPackageValidation(context), checks = {};
       const results = join(directory, "result.json");
       if (mode === "ignored-view") {
-        responses[0].structuredContent.package.initialView.bbox = [0, 0, 1, 1];
+        responses[0].structuredContent.map.initialView.bbox = [0, 0, 1, 1];
         responses[0].content[0].text = JSON.stringify(responses[0].structuredContent);
       }
       if (mode === "negative-accepted") responses[1].isError = false;
       if (mode === "wrong-readback") {
-        const value = JSON.parse(reads[0].contents[0].text); value.packageId = "map_other"; reads[0].contents[0].text = JSON.stringify(value);
+        const value = JSON.parse(reads[0].contents[0].text); value.mapId = "map_other"; reads[0].contents[0].text = JSON.stringify(value);
       }
       if (mode === "anonymous-accepted") reads[2].error.data.requiresReauthentication = false;
       await api.mapPackageScenarios(async (name, run) => {
@@ -75,9 +75,9 @@ for (const mode of ["valid", "ignored-view", "wrong-readback", "negative-accepte
       if (mode === "anonymous-tool-forwarded-auth") assert.equal(raw.cases[3].wire.invalid, true);
       if (mode === "valid") {
         assert.deepEqual(raw.reads.map(({ uri, authenticated }) => ({ uri, authenticated })), [
-          { uri: "honua://map-packages/map_controlled", authenticated: true },
-          { uri: "honua://map-packages/map_controlled-uncreated", authenticated: true },
-          { uri: "honua://map-packages/map_controlled", authenticated: false }]);
+          { uri: "honua://maps/map_controlled", authenticated: true },
+          { uri: "honua://maps/map_controlled-uncreated", authenticated: true },
+          { uri: "honua://maps/map_controlled", authenticated: false }]);
         for (const operation of operations) {
           const proof = checks[operation].value;
           assert.equal(checks[operation].result, "pass");
@@ -149,7 +149,7 @@ for (const mode of ["valid", "missing-observation", "wrong-uri", "wrong-method",
     const { candidate, restore } = await setup({ responseMutation: mode === "wrong-response-id" ? (frame) => ({ ...frame, id: 2 })
       : mode === "nested-response-id" ? (frame) => ({ ...frame, id: { secret: "row" } }) : undefined });
     let wire, client;
-    const uri = "honua://map-packages/map_controlled", authenticated = mode !== "anonymous-inherited-auth";
+    const uri = "honua://maps/map_controlled", authenticated = mode !== "anonymous-inherited-auth";
     try {
       let result, error;
       try {

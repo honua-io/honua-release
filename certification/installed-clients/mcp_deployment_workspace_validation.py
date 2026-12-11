@@ -53,7 +53,7 @@ def scenario(fixture, bootstrap, nonce, canonical):
 
 def initial_calls(fixture, bootstrap, authored):
     mapping = wire.scenario(fixture, bootstrap)
-    return [tool("honua_create_map_package", mapping["cases"][0]["arguments"], id="create-map"),
+    return [tool("honua_create_map", mapping["cases"][0]["arguments"], id="create-map"),
             tool("honua_studio_create_draft", {"packageKey": authored["packageKey"], "family": "map", "schemaVersion": "1.0"}, id="create-studio-draft")]
 
 
@@ -64,7 +64,7 @@ def studio_update(fixture, bootstrap, authored, mapped, created):
     draft_id = guid(draft.get("draftId"))
     if type(draft.get("generation")) is not int or draft["generation"] != 1:
         raise ValueError("actual Studio draft generation differs")
-    body = copy.deepcopy(output["package"])
+    body = copy.deepcopy(output["map"])
     body.update(status="Ready", title="Authored persisted map", description="Independent published-layer composition.",
                 layers=[{"id": "authored-area", "title": "Owned published area"}], basemap="streets")
     return tool("honua_studio_update_draft", {"body": body, "draftId": draft_id, "generation": 1,

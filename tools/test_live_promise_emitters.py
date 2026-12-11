@@ -64,13 +64,17 @@ def test_emit_launch_stack(tmp_path, monkeypatch):
     assert '<!-- honua-outcome:install-console --> 14.5 minutes' in notes
 
 
+RUNS_ITSELF_INSTALL = {'harnessSha': 'f' * 40, 'freshInstall': True, 'watchdogMode': 'Act',
+                       'releaseTier': 'rc', 'notificationTapConfirmed': True, 'emailSubscriptionConfirmed': False}
+
+
 def test_emit_runs_itself(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pdir = Path('proof')
     pdir.mkdir()
     (pdir / 'runs-itself-proof.json').write_text(json.dumps({
         **_identity(),
-        'stackName': 'honua-gate-rc2', 'unattendedPersonMinutes': 0,
+        'stackName': 'honua-gate-rc2', 'unattendedPersonMinutes': 0, **RUNS_ITSELF_INSTALL,
         'rows': {row_id: {'status': 'PASS', 'recoveryMinutes': 2.0} for row_id in emitter.OPERATES_IDS},
     }))
     assert emitter.main([
@@ -80,6 +84,24 @@ def test_emit_runs_itself(tmp_path, monkeypatch):
     assert (tmp_path / 'out-ri/operates-12-notify.json').is_file()
     notes = (tmp_path / 'out-ri/release-notes.md').read_text()
     assert '<!-- honua-outcome:unattended-person --> 0 minutes' in notes
+
+
+@pytest.mark.parametrize('change', [
+    {'harnessSha': 'trunk'}, {'freshInstall': False}, {'watchdogMode': 'NotifyOnly'},
+    {'notificationTapConfirmed': False}, {'releaseTier': 'beta'}, {'releaseTier': 'ga'},
+])
+def test_emit_runs_itself_refuses_unpinned_shared_or_unconfirmed_installs(tmp_path, monkeypatch, change):
+    monkeypatch.chdir(tmp_path)
+    Path('proof').mkdir()
+    Path('proof/runs-itself-proof.json').write_text(json.dumps({
+        **_identity(), 'stackName': 'honua-gate-1', 'unattendedPersonMinutes': 0, **RUNS_ITSELF_INSTALL, **change,
+        'rows': {row_id: {'status': 'PASS', 'recoveryMinutes': 2.0} for row_id in emitter.OPERATES_IDS},
+    }))
+    with pytest.raises(SystemExit):
+        emitter.main([
+            'runs-itself', '--proof-dir', 'proof', '--server-sha', SHA,
+            '--server-digest', DIGEST, '--lock-digest', LOCK, '--out', 'out-ri',
+        ])
 
 
 def test_emit_whitehat(tmp_path, monkeypatch):
@@ -204,3 +226,17 @@ def test_new_gate_workflows_fetch_authenticated_evidence_and_run_stdlib_only():
         cwd=ROOT, capture_output=True, text=True, check=False,
     )
     assert check.returncode == 0, check.stderr
+
+
+def test_a_ga_cut_refuses_an_rc_runs_itself_proof(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path('proof').mkdir()
+    Path('proof/runs-itself-proof.json').write_text(json.dumps({
+        **_identity(), 'stackName': 'honua-gate-1', 'unattendedPersonMinutes': 0, **RUNS_ITSELF_INSTALL,
+        'rows': {row_id: {'status': 'PASS', 'recoveryMinutes': 2.0} for row_id in emitter.OPERATES_IDS},
+    }))
+    argv = ['runs-itself', '--proof-dir', 'proof', '--server-sha', SHA,
+            '--server-digest', DIGEST, '--lock-digest', LOCK, '--out', 'out']
+    with pytest.raises(SystemExit):
+        emitter.main([*argv, '--required-tier', 'ga'])
+    assert emitter.main(argv) == 0

@@ -52,7 +52,8 @@ def _preflight_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
         'HONUA_GATE_RELEASE_ROLE_ARN': CFN_ROLE_ARN,
         'HONUA_GATE_LANE_ROLE_ARN': CFN_ROLE_ARN,
         'HONUA_GATE_CFN_ROLE_ARN': CFN_ROLE_ARN,
-        'HONUA_GATE_TEMPLATE_URL': TEMPLATE_URL,
+        'TEMPLATE_URL_OVERRIDE': '',
+        'HARNESS_COMMIT': '',
         'HONUA_GATE_IDENTITY_PROVIDER': '',
         'HONUA_GATE_OIDC_AUTHORITY': '',
         'HONUA_GATE_OIDC_CLIENT_ID': '',
@@ -88,7 +89,7 @@ def test_aws_cli_adapter_passes_hardened_params_and_redacts_stderr(tmp_path):
     assert 'Key=HonuaGate,Value=true' in joined and 'ParameterKey=Protection,ParameterValue=Contain' in joined
     assert 'ParameterKey=WatchdogMode,ParameterValue=NotifyOnly' in joined
     assert 'ParameterKey=NamePrefix,ParameterValue=honua-gate' in joined
-    assert 'ParameterKey=BucketNamePrefix,ParameterValue=honua-gate' in joined
+    assert 'BucketNamePrefix' not in joined
     assert f'ParameterKey=ServerImageUri,ParameterValue={IMAGE_REF}' in joined
     assert 'ParameterKey=ConsoleBundleVersion,ParameterValue=2026.1-rc.2' in joined
     assert 'IdentityProvider' not in joined and 'OidcAuthority' not in joined
@@ -112,12 +113,12 @@ def test_aws_cli_adapter_passes_external_oidc_parameters(tmp_path, provider):
     with driver.open_attempt(attempt, IMAGE_REF) as owned:
         assert adapter.create_stack(owned, IMAGE_REF) == STACK_ID
     params = stack_parameters(cfg, IMAGE_REF)
-    assert 'ParameterKey=IdentityProvider,ParameterValue=External' in params
+    assert not any('IdentityProvider' in param for param in params)
     assert f'ParameterKey=OidcAuthority,ParameterValue={OIDC_AUTHORITY}' in params
     assert f'ParameterKey=OidcClientId,ParameterValue={OIDC_CLIENT_ID}' in params
     assert f'ParameterKey=OidcClientSecretArn,ParameterValue={OIDC_SECRET_ARN}' in params
     joined = ' '.join(captured[0])
-    assert 'ParameterKey=IdentityProvider,ParameterValue=External' in joined
+    assert f'ParameterKey=OidcAuthority,ParameterValue={OIDC_AUTHORITY}' in joined
 
 
 @pytest.mark.parametrize('idp', [
@@ -355,11 +356,11 @@ def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_pa
     env = _preflight_env(
         tmp_path,
         HONUA_GATE_RELEASE_ROLE_ARN='', HONUA_GATE_LANE_ROLE_ARN='',
-        HONUA_GATE_CFN_ROLE_ARN='', HONUA_GATE_TEMPLATE_URL='',
+        HONUA_GATE_CFN_ROLE_ARN='',
     )
     res = subprocess.run(['bash', '-c', preflight['run']], env=env, capture_output=True, text=True, check=False)
     assert res.returncode == 1
-    assert 'HONUA_GATE_RELEASE_ROLE_ARN' in res.stdout and 'HONUA_GATE_TEMPLATE_URL' in res.stdout
+    assert 'HONUA_GATE_RELEASE_ROLE_ARN' in res.stdout
     cleanup_step = next(s for s in job['steps'] if '--cleanup-only' in str(s.get('run', '')))
     assert 'always()' in str(cleanup_step.get('if', ''))
     upload = next(s for s in job['steps'] if str(s.get('uses', '')).startswith('actions/upload-artifact@'))
@@ -369,6 +370,15 @@ def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_pa
     for step in (preflight, qualify_step, cleanup_step):
         for var in OIDC_ENV_VARS:
             assert step['env'].get(var) == f'${{{{ vars.{var} }}}}'
+    assert 'harness_commit' in triggers['workflow_dispatch']['inputs']
+    publish = next(s for s in job['steps'] if s.get('id') == 'template')
+    assert publish['if'] == "inputs.template_url == ''" and 'runs_itself_install.py publish' in publish['run']
+    for step in (qualify_step, cleanup_step):
+        assert step['env']['HONUA_GATE_TEMPLATE_URL'] == '${{ inputs.template_url || steps.template.outputs.url }}'
+    env['TEMPLATE_URL_OVERRIDE'] = 'http://insecure.example/deploy.yaml'
+    env.update(HONUA_GATE_RELEASE_ROLE_ARN='r', HONUA_GATE_LANE_ROLE_ARN='l', HONUA_GATE_CFN_ROLE_ARN='c')
+    res = subprocess.run(['bash', '-c', preflight['run']], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 1 and 'template_url must use https://' in res.stdout
 
 
 @pytest.mark.parametrize('case', [

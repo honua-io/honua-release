@@ -26,7 +26,7 @@ candidate. Both original raw journeys, configuration hash and candidate tuple
 are bound before final role cleanup. Four normal managed keys use a common
 salt and distinct key IDs, canonical actors, Studio owners and workspace owners.
 Their public original receipts are independently rejudged through provisioning,
-effective permissions, Redis records/indexes and normal revocation. Private
+effective permissions, stored key rows and normal revocation. Private
 mode600 journals stay outside artifacts; failed cleanup preserves recovery
 journals and a nonsecret recovery-path receipt.
 
@@ -60,11 +60,11 @@ separate unsupported runtime path and does not become supported here.
 
 Actual platform workflow history must already contain two real succeeded Deploy
 operations for the configured owned target. The producer reads the canonical
-Redis terminal materialization window and sorts target matches by creation time
+terminal workflow operation window in PostgreSQL and sorts target matches by creation time
 and ordinal operation ID, matching the production rollback selector. The
 per-target converge index is not the rollback selector. Missing/truncated or
 ambiguous history refuses the implicit rollback positive. No history is created
-by modifying Redis or by approving/submitting a platform operation.
+by writing the store or by approving/submitting a platform operation.
 
 ## Actual product journeys
 
@@ -84,7 +84,7 @@ by modifying Redis or by approving/submitting a platform operation.
    not an extra MCP primary-row claim.
 4. Read actual platform operation IDs through `honua_deploy_operations`; compare
    IDs, revisions, statuses, ordering and truthful evidence posture against the
-   independent Redis observations. Request `honua_propose_rollback` without an
+   independent store observations. Request `honua_propose_rollback` without an
    explicit revision so selection must use actual prior history. Compare the
    new forward proposal's durable gateway payload and audit/idempotency identity.
    Approval remains required. Do not approve, submit, apply or claim actuation.
@@ -108,7 +108,7 @@ health must refuse a positive proof. Offline vectors must explicitly identify
 both their synthetic transport and control data; they earn no candidate credit.
 
 The independent state observer is read-only. It targets only the fixed owned
-loopback database and Redis endpoints, never changes history/indexes, and never
+loopback database, never changes history, and never
 retains private credentials or arbitrary backend parameters.
 
 Refs honua-io/honua-release#729 (producer implementation and actual execution).

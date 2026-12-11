@@ -1,0 +1,45 @@
+name: Candidate lock
+description: Download a frozen candidate platform lock and prove it is the attested candidate with the dispatched digest
+inputs:
+  platform_lock_digest:
+    description: sha256:<64 hex> of the candidate platform-lock.json (the candidate ID)
+    required: true
+  lock_run_id:
+    description: Workflow run holding the frozen lock artifact
+    required: true
+  lock_artifact:
+    description: Artifact holding platform-lock.json and the attested manifest and matrix
+    required: false
+    default: candidate-manifest
+  path:
+    description: Directory to download the lock artifact into
+    required: false
+    default: candidate-lock
+  token:
+    description: Token that verifies the release-train attestations (the lock artifact downloads with the job token)
+    required: true
+outputs:
+  lock_path:
+    description: Verified platform-lock.json
+    value: ${{ steps.verify.outputs.lock_path }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.lock_artifact }}
+        path: ${{ inputs.path }}
+        run-id: ${{ inputs.lock_run_id }}
+        github-token: ${{ github.token }}
+    # The qualification lock (release-train freeze_only) is unsigned by design; its manifest and
+    # matrix are attested. Verify those exact input bytes, re-derive the lock from them and require
+    # the artifact's lock to be byte-identical and to carry the dispatched digest. No fallback.
+    - name: Verify attested candidate inputs and re-derive the qualification lock
+      id: verify
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+        LOCK_DIR: ${{ inputs.path }}
+        SIGNER_REPOSITORY: ${{ github.repository }}
+      run: bash "$GITHUB_ACTION_PATH/verify.sh"

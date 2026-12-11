@@ -37,42 +37,52 @@ def stamp():
     return datetime.now(timezone.utc).isoformat()
 
 
+KEY_RECORD_SQL = ("SET TRANSACTION READ ONLY; SELECT json_build_object('Id',id::text,'Name',name,'Permissions',permissions,"
+                  "'KeyHash',encode(key_hash,'base64'),'KeySalt',encode(key_salt,'base64'),'CreatedAt',created_at,"
+                  "'ExpiresAt',expires_at,'LastUsedAt',last_used_at,'RevokedAt',revoked_at)::text "
+                  "FROM honua.admin_api_keys WHERE id='{}'::uuid;")
+
+
+def key_record(identifier, *, sql=None):
+    """Read one admin key row from the owned candidate's PostgreSQL store."""
+    identifier = guid(identifier)
+    if sql is None:
+        from mcp_execute_plan_state import owned_database as sql
+    output = sql(KEY_RECORD_SQL.format(identifier)).strip()
+    return output.encode() if output else None
+
+
+def key_hash_matches(value, key):
+    stored = base64.b64decode(value["KeyHash"], validate=True)
+    salt = value.get("KeySalt")
+    if salt is None:
+        return hmac.compare_digest(stored, hashlib.sha256(key.encode()).digest())
+    return hmac.compare_digest(stored, hmac.new(base64.b64decode(salt, validate=True), key.encode(), hashlib.sha256).digest())
+
+
 def managed_record(key_id, key, permissions, *, execute, salt, expected_name, active=True):
-    """Read only actual Redis key bytes; never import a caller-claimed identity."""
+    """Read only the actual stored key row; never import a caller-claimed identity."""
     key_id = guid(key_id)
     if not isinstance(key, str) or not key or not re.fullmatch(r"[a-f0-9]{32}", salt):
         raise ValueError("managed private binding malformed")
-    raw = execute(["GET", "honua:auth:admin-api-key:" + key_id])
+    raw = execute(key_id)
     if not isinstance(raw, bytes) or len(raw) > 65536:
         raise ValueError("actual managed key record missing")
-    # This record uses the production context's default PascalCase names.
     from mcp_map_package_validation import strict_json
     value = strict_json(raw)
     if (not isinstance(value, dict) or value.get("Id") != key_id
             or value.get("Permissions") != permissions or value.get("Name") != expected_name
-            or not isinstance(value.get("KeyHash"), str)
-            or not hmac.compare_digest(base64.b64decode(value["KeyHash"], validate=True), hashlib.sha256(key.encode()).digest())):
+            or not isinstance(value.get("KeyHash"), str) or not key_hash_matches(value, key)):
         raise ValueError("actual managed key binding differs")
     expires = value.get("ExpiresAt")
     expired = expires is not None and datetime.fromisoformat(expires.replace("Z", "+00:00")) <= datetime.now(timezone.utc)
-    # The protected bounded RESP reader intentionally accepts bulk bytes and
-    # arrays, not nil/integer responses. Observe both indexes atomically and
-    # return explicit bulk representations without changing that decoder.
-    indexes = execute(["EVAL_RO", "local i=redis.call('GET',KEYS[1]);local m=redis.call('SISMEMBER',KEYS[2],ARGV[1]);return {i or '',tostring(m)}", "2",
-                       "honua:auth:admin-api-key:hash:" + hashlib.sha256(key.encode()).hexdigest(),
-                       "honua:auth:admin-api-key:active-ids", key_id])
-    if (not isinstance(indexes, list) or len(indexes) != 2 or not all(isinstance(value, bytes) for value in indexes)
-            or indexes[1] not in (b"0", b"1")):
-        raise ValueError("actual managed authentication index framing differs")
-    index = indexes[0] or None
-    membership = int(indexes[1])
     if active:
-        if index != key_id.encode() or membership != 1 or value.get("RevokedAt") is not None or expired:
+        if value.get("RevokedAt") is not None or expired:
             raise ValueError("actual managed credential is not active")
-    elif value.get("RevokedAt") is None or index is not None or membership != 0:
+    elif value.get("RevokedAt") is None:
         raise ValueError("actual managed credential revocation missing")
     return {"keyId": key_id, "recordSha256": "sha256:" + hashlib.sha256(raw).hexdigest(), "recordBytesBase64": base64.b64encode(raw).decode(),
-            "permissions": permissions, "active": active, "hashIndexValue": index.decode() if isinstance(index, bytes) else None, "activeIndexMembership": membership,
+            "permissions": permissions, "active": active,
             "canonicalActorId": "apikey:api-key:" + key_id,
             "studioActorId": key_id, "workspaceOwnerId": key_id,
             "credentialFingerprint": "scrypt:" + salt + ":" + hashlib.scrypt(key.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1, dklen=32).hex(),
@@ -99,7 +109,7 @@ class ManagedIdentityFixture:
     adapter supplies its protected runtime inspector, not an arbitrary test hook.
     Injectable transports below exist for explicitly offline failure controls.
     """
-    def __init__(self, *, admin_credential, private_path, inspect_owned, redis, credential_salt, http=None, profile="limited-read", receipt_path=None, service_id=None):
+    def __init__(self, *, admin_credential, private_path, inspect_owned, store, credential_salt, http=None, profile="limited-read", receipt_path=None, service_id=None):
         if not isinstance(admin_credential, str) or not admin_credential or "\n" in admin_credential or "\r" in admin_credential:
             raise ValueError("private admin credential malformed")
         self.permissions = profile_permissions(profile, service_id)
@@ -111,7 +121,7 @@ class ManagedIdentityFixture:
         if self.path == self.receipt_path:
             raise ValueError("private material and public receipt paths must differ")
         self.inspect = inspect_owned
-        self.redis = redis
+        self.store = store
         self.http = http or self.request
         self.name = "mcp-owned-read-" + secrets.token_hex(12)
         self.key = None
@@ -213,7 +223,7 @@ class ManagedIdentityFixture:
                     or effective.get("permissions") != self.permissions or effective.get("status") != "active"
                     or effective.get("canAuthenticate") is not True):
                 raise ValueError("normal effective-permissions readback differs")
-            observed = managed_record(self.key_id, self.key, self.permissions, execute=self.redis, salt=self.salt, expected_name=self.name)
+            observed = managed_record(self.key_id, self.key, self.permissions, execute=self.store, salt=self.salt, expected_name=self.name)
             self.ensure_owned()
             self.receipt.update({"keyId": self.key_id, "provisioned": {key: result["apiKey"].get(key) for key in ("id", "name", "permissions", "status")}, "effectivePermissions": effective, "identity": observed})
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -265,28 +275,27 @@ class ManagedIdentityFixture:
         # A malformed create response is not authority to revoke its supplied ID.
         from mcp_map_package_validation import strict_json
         for identifier in matches:
-            raw = self.redis(["GET", "honua:auth:admin-api-key:" + identifier])
+            raw = self.store(identifier)
             value = strict_json(raw) if isinstance(raw, bytes) and len(raw) <= 65536 else None
             if (not isinstance(value, dict) or value.get("Id") != identifier or value.get("Name") != self.name
                     or value.get("Permissions") != self.permissions or not isinstance(value.get("KeyHash"), str)):
                 raise ValueError("managed revocation ownership is not independently bound")
             key_hash = base64.b64decode(value["KeyHash"], validate=True)
             if len(key_hash) != 32 or (self.key is not None and identifier == self.key_id
-                    and not hmac.compare_digest(key_hash, hashlib.sha256(self.key.encode()).digest())):
+                    and not key_hash_matches(value, self.key)):
                 raise ValueError("managed revocation private key ownership differs")
         for identifier in matches:
             result = self.http("POST", "/api/v1/admin/api-keys/" + identifier + "/revoke")
             if not isinstance(result, dict) or result.get("id") != identifier or result.get("status") != "revoked":
                 raise ValueError("normal managed revocation readback differs")
-            raw = self.redis(["GET", "honua:auth:admin-api-key:" + identifier])
-            from mcp_map_package_validation import strict_json
+            raw = self.store(identifier)
             value = strict_json(raw) if isinstance(raw, bytes) else None
             if (not isinstance(value, dict) or value.get("Id") != identifier or value.get("Name") != self.name
                     or value.get("Permissions") != self.permissions or value.get("RevokedAt") is None):
                 raise ValueError("independent managed revocation missing")
             self.receipt.setdefault("revokedKeyIds", []).append(identifier)
             if identifier == self.key_id and self.key is not None:
-                self.receipt["revocation"] = managed_record(identifier, self.key, self.permissions, execute=self.redis, salt=self.salt, expected_name=self.name, active=False)
+                self.receipt["revocation"] = managed_record(identifier, self.key, self.permissions, execute=self.store, salt=self.salt, expected_name=self.name, active=False)
         if self.key_id is not None:
             effective = self.http("GET", "/api/v1/admin/api-keys/" + self.key_id + "/effective-permissions")
             if (not isinstance(effective, dict) or set(effective) != {"id", "name", "status", "permissions", "canAuthenticate"}
@@ -366,7 +375,7 @@ def verify_receipt(receipt, candidate_runtime, profile, *, service_id=None):
         if not isinstance(fingerprint, str) or not re.fullmatch("scrypt:" + receipt["credentialSalt"] + r":[a-f0-9]{64}", fingerprint):
             raise ValueError("managed shared-salt fingerprint malformed")
         derived = {"keyId": identifier, "recordSha256": observed["recordSha256"], "recordBytesBase64": observed["recordBytesBase64"],
-                   "permissions": permissions, "active": active, "hashIndexValue": identifier if active else None, "activeIndexMembership": 1 if active else 0, "canonicalActorId": "apikey:api-key:" + identifier,
+                   "permissions": permissions, "active": active, "canonicalActorId": "apikey:api-key:" + identifier,
                    "studioActorId": identifier, "workspaceOwnerId": identifier, "credentialFingerprint": fingerprint,
                    "createdAt": value.get("CreatedAt"), "expiresAt": value.get("ExpiresAt"), "lastUsedAt": value.get("LastUsedAt"),
                    "revokedAt": value.get("RevokedAt"), "observedAt": observed["observedAt"]}
@@ -438,13 +447,12 @@ def main(argv=None):
     parser.add_argument("--candidate-image", required=True)
     parser.add_argument("--owned-disposable-candidate", action="store_true", required=True)
     args = parser.parse_args(argv)
-    from mcp_execute_plan_state import redis_command
     from mcp_render_validation import inspect_candidate
     from mcp_map_package_validation import strict_json
     try:
         managed = ManagedIdentityFixture(admin_credential=os.environ.get("HONUA_MCP_ADMIN_API_KEY"),
             private_path=args.private_path, receipt_path=args.receipt_path, credential_salt=args.credential_salt,
-            profile=args.profile, service_id=args.service_id, inspect_owned=lambda: inspect_candidate(args.candidate_source_sha, args.candidate_image), redis=redis_command)
+            profile=args.profile, service_id=args.service_id, inspect_owned=lambda: inspect_candidate(args.candidate_source_sha, args.candidate_image), store=key_record)
         if args.action == "create":
             receipt = managed.create()
         else:
@@ -466,12 +474,12 @@ def main(argv=None):
             # Bind the private journal to the actual current managed record
             # before any revocation. An arbitrary key-ID JSON cannot act here.
             try:
-                managed_record(managed.key_id, managed.key, managed.permissions, execute=redis_command, salt=managed.salt, expected_name=managed.name)
+                managed_record(managed.key_id, managed.key, managed.permissions, execute=key_record, salt=managed.salt, expected_name=managed.name)
             except ValueError:
                 # A previous normal revoke can have committed before a response
                 # or later read failed. Permit cleanup of that exact revoked key;
                 # retained error history still prevents a green final proof.
-                managed_record(managed.key_id, managed.key, managed.permissions, execute=redis_command, salt=managed.salt, expected_name=managed.name, active=False)
+                managed_record(managed.key_id, managed.key, managed.permissions, execute=key_record, salt=managed.salt, expected_name=managed.name, active=False)
             receipt = managed.revoke()
             verify_receipt(receipt, inspect_candidate(args.candidate_source_sha, args.candidate_image), args.profile, service_id=args.service_id)
         print(json.dumps(receipt, sort_keys=True))

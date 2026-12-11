@@ -245,7 +245,7 @@ def test_a_published_rc_wins_even_when_the_nightly_lock_tags_cannot_be_read(tmp_
 
 
 # rc admission: candidate binding to the release-train qualification lock (bind_candidate_lock). The
-# verification in the workflow is gate-studio-customer-journey.yml's, step for step.
+# verification in the workflow does what .github/actions/candidate-lock does.
 import copy
 import hashlib
 from pathlib import Path
@@ -377,27 +377,25 @@ def _studio_workflow():
     return yaml.safe_load(Path(".github/workflows/gate-studio-customer-journey.yml").read_text())
 
 
-def test_the_lock_verification_is_the_studio_gates_step_for_step():
+def test_the_lock_verification_matches_the_shared_candidate_lock_action():
     steps = _upgrade_workflow()["jobs"]["compose-upgrade"]["steps"]
-    studio = _studio_workflow()["jobs"]["customer"]["steps"]
     verify = next(s for s in steps if "platform_lock_bundle.py" in s.get("run", ""))
-    studio_verify = next(s for s in studio if "platform_lock_bundle.py" in s.get("run", ""))
-    assert verify["env"]["GH_TOKEN"] == studio_verify["env"]["GH_TOKEN"] == "${{ secrets.RELEASE_GH_TOKEN }}"
+    assert verify["env"]["GH_TOKEN"] == "${{ secrets.RELEASE_GH_TOKEN }}"
     run = verify["run"]
-    # Every line of the Studio gate's verification appears unchanged, in order.
-    lines = [line.strip() for line in run.splitlines() if line.strip()]
-    position = 0
-    for line in (line.strip() for line in studio_verify["run"].splitlines() if line.strip()):
-        line = line.replace("platform_lock_digest", "lock_digest")
-        assert line in lines[position:], line
-        position = lines.index(line, position) + 1
+    for required in ('gh attestation verify "candidate-lock/$input" --repo',
+                     '--signer-workflow "${{ github.repository }}/.github/workflows/release-train.yml"',
+                     "--qualification",
+                     'cmp candidate-lock/platform-lock.json "$RUNNER_TEMP/rederived-lock/platform-lock.json"',
+                     '[ "$actual" = "$LOCK_DIGEST" ]'):
+        assert required in run, required
     assert "|| true" not in run and "gh attestation verify candidate-lock/platform-lock.json" not in run
     assert 'cmp "candidate-lock/$input" "$input"' in run
     assert run.rstrip().endswith('echo "verified=1" >> "$GITHUB_OUTPUT"')
     download = next(s for s in steps if str(s.get("uses", "")).startswith("actions/download-artifact@"))
-    studio_download = next(s for s in studio if str(s.get("uses", "")).startswith("actions/download-artifact@"))
-    assert download["uses"] == studio_download["uses"]
-    assert download["with"] == studio_download["with"]
+    action = yaml.safe_load(Path(".github/actions/candidate-lock/action.yml").read_text())
+    action_download = next(s for s in action["runs"]["steps"] if "download-artifact@" in s.get("uses", ""))
+    assert download["uses"] == action_download["uses"]
+    assert download["with"]["github-token"] == action_download["with"]["github-token"] == "${{ github.token }}"
     assert steps.index(download) < steps.index(verify)
 
 
