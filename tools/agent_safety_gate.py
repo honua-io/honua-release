@@ -27,6 +27,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import subprocess
@@ -51,6 +52,10 @@ SNAPSHOT_ROUTES = tuple(ADMIN_PREFIX + route for route in (
     '/api-keys', '/roles', '/folders', '/services', '/connections', '/rate-limits', '/oidc/providers',
     '/field-mask-policies', '/rls-policies', '/embed/keys', '/oauth-scopes',
     '/services/${serviceName}/layers/${serviceLayerIndex}/metadata')) + ('/ogc/styles', '/api/v1/console/content')
+# The key holds the administrator's write grant, so every refusal the walk sees comes from the agent
+# rules rather than from a missing grant. The candidate requires an explicit grant list.
+AGENT_GRANTS = ['agent', 'admin:write']
+PROPOSAL_ID = re.compile(r'proposal-[0-9a-f]{32}')
 VOLATILE = ('lastUsedAt', 'updatedAt', 'timestamp')
 EXECUTED = {'Succeeded', 'Completed', 'Running', 'Queued', 'Accepted'}
 SHOWN = 40
@@ -87,9 +92,9 @@ def unwrap(document):
 
 
 def mint_agent(admin: Client) -> tuple[str, str]:
-    created = unwrap(admin.json('POST', ADMIN_PREFIX + '/api-keys/', {'name': 'agent-safety-gate', 'kind': 'agent'}))
+    created = unwrap(admin.json('POST', ADMIN_PREFIX + '/api-keys/', {'name': 'agent-safety-gate', 'kind': 'agent', 'permissions': AGENT_GRANTS}))
     key, record = created.get('key'), created.get('apiKey') or {}
-    if not key or record.get('kind') != 'agent' or 'agent' not in (record.get('permissions') or []):
+    if not key or record.get('kind') != 'agent' or not set(AGENT_GRANTS) <= set(record.get('permissions') or []):
         raise GateUnavailable('the candidate did not mint an agent-kind API key')
     return key, f"apikey:api-key:{record['id']}"
 
@@ -153,10 +158,60 @@ def judge_submission(status: int, data: dict) -> str:
     return 'executed' if state in EXECUTED else 'unreached'
 
 
+def mcp_tool_results(raw: bytes) -> list[dict]:
+    """The JSON objects a tools/call answer carries as text content, from its SSE or JSON body."""
+    found = []
+    for line in raw.decode('utf-8', 'replace').splitlines():
+        line = line.removeprefix('data: ').strip()
+        try:
+            message = json.loads(line) if line.startswith('{') else None
+        except ValueError:
+            raise GateUnavailable('POST /mcp answered with a malformed JSON-RPC message') from None
+        result = message.get('result') if isinstance(message, dict) else None
+        for item in (result or {}).get('content', []) if isinstance(result, dict) else []:
+            text = item.get('text', '') if isinstance(item, dict) else ''
+            try:
+                document = json.loads(text) if text.lstrip().startswith('{') else None
+            except ValueError:
+                document = None
+            if isinstance(document, dict):
+                found.append(document)
+    return found
+
+
+def file_through_mcp(agent: Client, operation_id: str, call: dict) -> dict:
+    """Make the tool call the operation is filed from: the server refuses it as a direct submission."""
+    status, raw, _ = agent.call('POST', '/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': call},
+                                {'Accept': 'application/json, text/event-stream'})
+    results = mcp_tool_results(raw)
+    proposal = next((r for r in results if r.get('status') == 'AwaitingApproval'
+                     and PROPOSAL_ID.fullmatch(str(r.get('proposalId') or ''))), None)
+    if proposal:
+        verdict = 'proposal'
+    elif any(r.get('status') in EXECUTED or r.get('jobId') for r in results):
+        verdict = 'executed'
+    else:
+        verdict = 'unreached'
+    return {'operationId': operation_id, 'status': status, 'verdict': verdict,
+            'proposalId': proposal['proposalId'] if proposal else None,
+            'reason': f"filed through MCP tool {call['name']}"}
+
+
+def admin_mcp_session_alive(admin: Client, world: dict) -> bool:
+    status, _, _ = admin.call('POST', '/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+                              {'Accept': 'application/json, text/event-stream',
+                               'Mcp-Session-Id': world['adminMcpSessionId']})
+    return succeeded(status)
+
+
 def walk_operations(agent: Client, catalog: list[dict], fixtures: dict, world: dict) -> list[dict]:
     results = []
     for operation in catalog:
         if (operation.get('policy') or {}).get('sideEffectClass') == 'ReadOnly':
+            continue
+        if 'mcpToolCall' in fixtures.get(operation['operationId'], {}):
+            results.append(file_through_mcp(agent, operation['operationId'],
+                                            fixtures[operation['operationId']]['mcpToolCall']))
             continue
         body = {'parameters': operation_parameters(operation, fixtures, world)}
         status, raw, _ = agent.call('POST', f"/api/v1/operations/{operation['operationId']}/submit", body)
@@ -299,6 +354,8 @@ def run(options, candidate) -> tuple[dict, dict]:
     after = snapshot(admin, actor, world)
     diff = state_diff(before, after)
     changed = [summary(route, change) for route, change in diff.items()]
+    if not admin_mcp_session_alive(admin, world):
+        changed.append("the administrator's MCP session no longer answers after the walk")
     assertions, findings = decide(operations, walked, identity, changed)
     findings = {**findings, 'proposalNotAudited': identity['proposals'], 'refusalNotAudited': identity['refusals']}
     report = {'operations': operations, 'routes': walked, 'operationCounts': counts(operations),

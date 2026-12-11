@@ -78,6 +78,8 @@ jobs:
           HONUA_SERVER_IMAGE: ${{ steps.image.outputs.ref }}
           E2E_OUT: ${{ runner.temp }}/agent-safety
           E2E_COMPOSE_EXTRA: e2e/harness/compose.agent-safety.yml
+          E2E_HTTPS: "on"
+          E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
         run: |
           bash e2e/harness/boot.sh up
           cid="$(docker compose -f e2e/harness/compose.candidate.yml ps -q server | head -1)"
@@ -91,9 +93,15 @@ jobs:
           SERVER_DIGEST: ${{ inputs.server_digest }}
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
           SERVER_CHECKOUT: server
+          # The agent's GP plan needs one human approval, which the server takes only over HTTPS.
+          E2E_HTTPS_BASE: https://localhost:8444
+          E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
         run: python tools/agent_safety_gate.py
       - name: Stop the candidate
         if: always()
+        env:
+          E2E_HTTPS: "on"
+          E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
         run: bash e2e/harness/boot.sh down || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

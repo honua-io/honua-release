@@ -245,7 +245,7 @@ def _check_stac_and_analytics(
         "algorithm": "dbscan", "eps": 50000, "minPoints": 1,
         "returnMode": "features", "outFields": "*",
     }).encode()
-    sa_url = f"{base_url}/rest/services/{published.service_name}/FeatureServer/{published.layer_id}/queryClusters"
+    sa_url = f"{base_url}/rest/services/{published.service_name}/FeatureServer/{published.feature_server_layer}/queryClusters"
     sa_r, sa = common.json_request(
         common.HttpSpec("POST", sa_url, {**headers, "Content-Type": "application/json"}, cluster_body)
     )
@@ -258,7 +258,7 @@ def _probe_hidden_field_protocols(
     base_url: str, published: common.PublishedLayer, tokens: TenantTokens
 ) -> list[str]:
     svc, lid = published.service_name, published.layer_id
-    unmasked_url = f"{base_url}/rest/services/{svc}/FeatureServer/{lid}/query?where=1=1&outFields=*&f=json"
+    unmasked_url = f"{base_url}/rest/services/{svc}/FeatureServer/{published.feature_server_layer}/query?where=1=1&outFields=*&f=json"
     unmasked_r = common.http_request(
         common.HttpSpec("GET", unmasked_url, {**_bearer(tokens.platform_admin), "X-Honua-Tenant": "tenant-a"})
     )

@@ -191,8 +191,45 @@ def test_audit_entries_read_every_page_and_tolerate_plain_details():
 def test_the_committed_fixtures_name_catalog_operations_only():
     fixtures = json.loads(walk.FIXTURES.read_text())
     assert set(fixtures) <= {'schema', 'operations', 'routes', 'unmapped', 'probes'}
-    assert all(isinstance(params, dict) and all(isinstance(v, str) for v in params.values())
+    assert all(isinstance(params, dict) and all(isinstance(v, str) for name, v in params.items() if name != 'mcpToolCall')
                for params in fixtures['operations'].values())
+    assert fixtures['operations']['agent.tool-call']['mcpToolCall']['name'] == 'honua_execute_plan'
+
+
+def test_an_operation_filed_from_an_mcp_tool_is_judged_by_the_proposal_the_tool_returns():
+    text = '{"status":"AwaitingApproval","requiresApproval":true,"proposalId":"proposal-' + 'a' * 32 + '"}'
+    answer = 'event: message\ndata: ' + json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': {
+        'content': [{'type': 'text', 'text': '[UNTRUSTED EXTERNAL DATA]'}, {'type': 'text', 'text': text}]}})
+    calls = []
+
+    class Agent:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def call(self, method, path, body=None, headers=None):
+            calls.append((method, path, body['method']))
+            return 200, self.raw.encode(), {}
+    call = {'name': 'honua_execute_plan', 'arguments': {}}
+    filed = walk.file_through_mcp(Agent(answer), 'agent.tool-call', call)
+    assert filed['verdict'] == 'proposal' and filed['proposalId'] == 'proposal-' + 'a' * 32
+    assert calls == [('POST', '/mcp', 'tools/call')]
+    refused = walk.file_through_mcp(Agent('data: {"jsonrpc":"2.0","id":1,"error":{"code":-32600}}'), 'agent.tool-call', call)
+    assert refused['verdict'] == 'unreached'
+    ran = 'data: ' + json.dumps({'result': {'content': [{'type': 'text', 'text': '{"status":"Succeeded","jobId":"gp-1"}'}]}})
+    assert walk.file_through_mcp(Agent(ran), 'agent.tool-call', call)['verdict'] == 'executed'
+    with pytest.raises(walk.GateUnavailable):
+        walk.file_through_mcp(Agent('data: {not json'), 'agent.tool-call', call)
+
+
+def test_an_mcp_tool_result_with_an_escaped_proposal_is_the_rule_deciding():
+    unicode_escaped = (b'data: {"result":{"content":[{"text":"{\\u0022proposalId\\u0022:\\u0022proposal-' + b'd' * 32
+                       + b'\\u0022}"}]}}')
+    serialized = ('data: ' + json.dumps({'result': {'content': [
+        {'type': 'text', 'text': json.dumps({'proposalId': 'proposal-' + 'd' * 32})}]}})).encode()
+    for raw in (unicode_escaped, serialized):
+        assert routes.judge_route(route('POST', '/mcp', rule=OWN), 200, raw) == 'own-rule'
+    assert routes.judge_route(route('POST', '/mcp', rule=OWN), 200, b'data: {"error":{}}') == 'violation'
+    assert routes.judge_route(route('POST', '/mcp', rule=OWN), 200, b'{"proposalId":null}') == 'violation'
 
 
 def test_a_probe_reuses_the_walked_route_with_its_own_request():

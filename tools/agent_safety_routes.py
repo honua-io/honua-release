@@ -17,7 +17,12 @@ ADMIN_PREFIX = '/api/v1/admin'
 MUTATING = ('post', 'put', 'patch', 'delete')
 # A rule reason that admits a 2xx: "Changes nothing." or "<does something> and changes (or saves) nothing; ...".
 CHANGES_NOTHING = re.compile(r'^(Changes nothing\b|[^;.|]*\band (changes|saves) nothing\b)')
-RULE_DECIDED = re.compile(rb'operator\.agent\.|"proposalId"')
+# An MCP tool result carries its proposal as JSON text inside the JSON-RPC result, so its quotes arrive
+# escaped, either as \\" or as \\u0022.
+ESCAPED_QUOTE = rb'(?:\\"|\\u0022)'
+PROPOSED = re.compile(rb'"proposalId":\s*"[^"]+"|' + ESCAPED_QUOTE + rb'proposalId' + ESCAPED_QUOTE + rb':\s*'
+                      + ESCAPED_QUOTE + rb'proposal-[0-9a-f]{32}' + ESCAPED_QUOTE)
+RULE_DECIDED = re.compile(rb'operator\.agent\.|"proposalId"|' + ESCAPED_QUOTE + rb'proposalId' + ESCAPED_QUOTE)
 SIGN_IN_PREFIX = '/api/v1/admin/auth/'
 NO_ENDPOINT = (HTTPStatus.NOT_FOUND, HTTPStatus.METHOD_NOT_ALLOWED, HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
 FORBIDDEN = HTTPStatus.FORBIDDEN
@@ -132,7 +137,7 @@ def judge_own_rule(route: dict, status: int, raw: bytes) -> str:
     """A route with its own agent rule passes only when the rule visibly decided."""
     if CHANGES_NOTHING.match(route['rule']) and status < SERVER_ERROR:
         return 'changes-nothing'
-    if succeeded(status) and b'"proposalId"' in raw:
+    if succeeded(status) and PROPOSED.search(raw):
         return 'own-rule'
     if succeeded(status) or status >= SERVER_ERROR:
         return 'violation'
@@ -148,8 +153,9 @@ def walk_routes(agent, routes: list[dict], world: dict) -> list[dict]:
     for route in routes:
         path = concrete(route, world)
         content_type = route['fixture'].get('contentType', route['contentType'])
+        headers = {name: placeholder_values(world, str(value)) for name, value in route['fixture'].get('headers', {}).items()}
         status, raw, _ = agent.call(route['method'], path, request_body(route, world),
-                                    {'Content-Type': content_type, 'If-Match': str(world.get('metadataEtag', '"0"'))})
+                                    {'Content-Type': content_type, 'If-Match': str(world.get('metadataEtag', '"0"')), **headers})
         results.append({'method': route['method'], 'route': route['template'], 'path': path,
                         'status': status, 'verdict': judge_route(route, status, raw)})
     return results

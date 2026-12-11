@@ -61,11 +61,11 @@ def test_frozen_guide_binds_all_six_blocks_and_only_documented_key():
 
 
 GP_KEY = ("honua-io/honua-site", "docs/geoprocessing/index.md")
-# The page's three install blocks after honua-site moved them to the 2026.1 pins (@honua/sdk-js 0.5.2,
-# honua-sdk 0.3.3, Honua.Sdk 2.2.0); the three snippets are byte-identical to the frozen binding.
-GP_INSTALL_SHA256 = {0: "7ab51b75937d2a9d4bb47507b032636b3d84bdb7b30118dcd77d2ee2113fe398",
-                     2: "9fce9c4d937476f402e6d6e3296e5023d56a027df8fcf8256d1153d3f24f1174",
-                     4: "a9717a49bb3e23068e95cc97196afc96c809c3408801cb50afb10d6b8d7aea8a"}
+# The page's three install blocks as sources.json binds them at the current honua-site revision; the
+# three snippets are byte-identical to the frozen binding.
+GP_INSTALL_SHA256 = {0: "3eae44ba7291903b6fa7c19e5cf264a9784b743713dbaa064d3fa814e131b8fa",
+                     2: "a929c04c55bb046f5efd9982b6c64bf887357d7561adb93418737dd678a17839",
+                     4: "fb1a495bd3324658fc081eb62ff7d848d22b25cf133503728d5197b68e2bcd6a"}
 
 
 def test_live_geoprocessing_page_runs_each_language_in_its_own_context():
