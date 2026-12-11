@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { createDirectCancelValidation, directCancelDependencies, directCancelOperation } from "./mcp_direct_cancel_validation.mjs";
 import { inspectorToolArguments } from "./mcp_fixed_client_launcher.mjs";
 import { prepareControlledInstallation } from "./mcp_map_package_wire_controls.mjs";
+import { controlledProxyPrelude, ownedKeyStoreStub } from "./controls/controlled_python_proxy.mjs";
 
 const source = process.env.HONUA_DIRECT_CANCEL_SOURCE_DIR ?? dirname(fileURLToPath(import.meta.url));
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -84,16 +85,7 @@ function setup(mode) {
     const realPython = spawnSync("python3", ["-c", "import sys;print(sys.executable)"], { encoding: "utf8" }).stdout.trim();
     assert.ok(realPython.startsWith("/"));
     const proxy = [
-      "#!" + realPython,
-      "import base64,json,os,re,runpy,sys",
-      "from pathlib import Path",
-      "state=Path(" + JSON.stringify(statePath) + ")",
-      "trace=Path(" + JSON.stringify(tracePath) + ")",
-      "real=" + JSON.stringify(realPython),
-      "mode=" + JSON.stringify(mode),
-      "args=sys.argv[1:]",
-      "script=next((arg for arg in args if arg.endswith('.py')),None)",
-      "name=Path(script).name if script else ''",
+      ...controlledProxyPrelude({ realPython, statePath, tracePath, mode }),
       "with trace.open('a') as output: output.write(json.dumps({'action':'python','name':name})+'\\n')",
       "if name in ('mcp_direct_cancel_validation.py','mcp_direct_cancel_config.py') and '--nonce' in args:",
       "    args[args.index('--nonce')+1]=" + JSON.stringify(nonce),
@@ -114,10 +106,7 @@ function setup(mode) {
       "    params={'honua.geoprocessing.plan_id':plan['planId'],'honua.geoprocessing.process_definitions':'analytics.buffer-aggregate-managed','honua.geoprocessing.output_artifact_kinds':'FeatureLayer'}",
       "    params.update({'honua.geoprocessing.step.0.'+k:x for k,x in plan['steps'][0]['inputs'].items()})",
       "    return {'operationId':job,'status':status,'createdAt':call['result']['structuredContent']['createdAt'],'updatedAt':'2026-10-19T22:01:50Z' if status==5 else '2026-10-19T22:01:05Z','completedAt':'2026-10-19T22:01:50Z' if status==5 else None,'audit':{'requestedBy':actor,'tenantId':None,'idempotencyKey':plan['planId'],'submitterSecurityContext':{'tenantId':v['raw']['tenantId'],'principalId':actor,'ownerActorId':actor,'workspaceOwnerId':actor.removeprefix('apikey:api-key:')}},'spec':{'parameters':params},'artifactReferences':[],'committedEffectReferences':[]}",
-      "def owned_database(query):",
-      "    identifier=re.search(r\"id='([0-9a-f-]{36})'::uuid\",query).group(1)",
-      "    item=json.loads(state.read_text())['keys'].get(identifier)",
-      "    return item['rawRecord'] if item else ''",
+      ...ownedKeyStoreStub,
       "def read_store(families):",
       "    v=json.loads(state.read_text())",
       "    item=job_record(v)",

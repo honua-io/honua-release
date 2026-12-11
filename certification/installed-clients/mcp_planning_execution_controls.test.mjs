@@ -11,6 +11,7 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPlanningDisclosure, planningDependencies, planningOperation } from "./mcp_planning_disclosure.mjs";
 import { prepareControlledInstallation } from "./mcp_map_package_wire_controls.mjs";
+import { controlledProxyPrelude, ownedKeyStoreStub } from "./controls/controlled_python_proxy.mjs";
 
 const source = dirname(fileURLToPath(import.meta.url));
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -36,25 +37,13 @@ function setup(mode) {
     const realPython = spawnSync("python3", ["-c", "import sys;print(sys.executable)"], { encoding: "utf8" }).stdout.trim();
     assert.ok(realPython.startsWith("/"));
     const proxy = [
-      "#!" + realPython,
-      "import base64,json,os,re,runpy,sys",
-      "from pathlib import Path",
-      "state=Path(" + JSON.stringify(statePath) + ")",
-      "trace=Path(" + JSON.stringify(tracePath) + ")",
-      "real=" + JSON.stringify(realPython),
-      "mode=" + JSON.stringify(mode),
-      "args=sys.argv[1:]",
-      "script=next((arg for arg in args if arg.endswith('.py')),None)",
-      "name=Path(script).name if script else ''",
+      ...controlledProxyPrelude({ realPython, statePath, tracePath, mode }),
       "if name=='mcp_planning_disclosure.py' and '--nonce' in args:",
       "    args[args.index('--nonce')+1]=" + JSON.stringify(nonce),
       "if name not in ('mcp_managed_identity_fixture.py','mcp_planning_state.py'): os.execv(real,[real,*args])",
       "sys.path.insert(0,str(Path(script).parent))",
       "import mcp_execute_plan_state as store",
-      "def owned_database(query):",
-      "    identifier=re.search(r\"id='([0-9a-f-]{36})'::uuid\",query).group(1)",
-      "    item=json.loads(state.read_text())['keys'].get(identifier)",
-      "    return item['rawRecord'] if item else ''",
+      ...ownedKeyStoreStub,
       "def read_store(families):",
       "    v=json.loads(state.read_text())",
       "    if mode=='dirty-job-store' and len(v['seen'])==7:",
