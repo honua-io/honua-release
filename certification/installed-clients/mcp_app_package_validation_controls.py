@@ -19,20 +19,20 @@ def control_prerequisites():
     value = {"execution": execution_controls(), "map": copy.deepcopy(map_controls()["cases"][0])}
     item = value["map"]
     item["wire"], item["client"], item["result"] = control_wire("tools/call",
-        {"name": "honua_create_map_package", "arguments": item["arguments"]}, item["result"], 200, True)
+        {"name": "honua_create_map", "arguments": item["arguments"]}, item["result"], 200, True)
     return value
 
 
 def created_response(artifact):
     # Independent expected server projection: exact supported map/app fields,
     # no synthetic bundle, generated files, deployment or runtime execution.
-    package = {"appPackageId": "app_controlled", "format": "honua_app_package.v1", "status": "Draft",
-        "targetSdk": "honua-sdk-js", "templateId": "sdkreg-authored-app-template", "mapPackageId": "map_controlled",
+    package = {"appId": "app_controlled", "format": "honua_app.v1", "status": "Draft",
+        "targetSdk": "honua-sdk-js", "templateId": "sdkreg-authored-app-template", "mapId": "map_controlled",
         "runtimeConfig": {"title": "Authored map and buffer", "showLegend": True, "initialPanel": "map", "bufferArtifactId": artifact},
         "boundArtifacts": [artifact], "sharePolicy": {"visibility": "private", "embed": False, "reviewed": False},
         "generatedFiles": [], "assetManifest": [], "createdAt": "2026-10-19T00:02:00Z"}
-    return envelope({"status": "created", "packageId": "app_controlled", "resourceUri": "honua://app-packages/app_controlled",
-        "package": package, "warnings": []})
+    return envelope({"status": "created", "appId": "app_controlled", "resourceUri": "honua://apps/app_controlled",
+        "app": package, "warnings": []})
 
 
 def review_response(tool, blocked, artifact):
@@ -42,14 +42,14 @@ def review_response(tool, blocked, artifact):
         "affectedArtifact": {"kind": "approval", "path": "/sharePolicy"},
         "evidence": [{"kind": "approval", "expected": "approved", "actual": "not_approved", "path": "/sharePolicy",
             "policyRef": "sdkreg-explicit-approval"}]}]
-    value = {"contractVersion": "honua.package_review.v1", "reviewId": "prv_" + "a" * 32, "packageFamily": "app_package",
+    value = {"contractVersion": "honua.package_review.v1", "reviewId": "prv_" + "a" * 32, "packageFamily": "app",
         "packageId": "app_controlled", "status": "blocked" if blocked else "ready", "canExecute": True,
         "canPublish": not blocked, "requiresApproval": blocked, "checkedAt": "2026-10-19T00:03:00Z", "findings": findings,
-        "links": {}, "resourceRefs": {"app": "honua://app-packages/app_controlled"}}
+        "links": {}, "resourceRefs": {"app": "honua://apps/app_controlled"}}
     if tool == "honua_preview_package":
-        value["previewPlan"] = {"planId": "preview:app_package:app_controlled", "mayMutatePublishedState": False,
-            "operations": [{"operationId": "review", "operationKind": "app_package", "inputRefs": ["map_controlled", artifact],
-                "outputArtifactKinds": ["app_package"], "dependsOn": [], "mayMutatePublishedState": False, "requiredCapabilities": []}]}
+        value["previewPlan"] = {"planId": "preview:app:app_controlled", "mayMutatePublishedState": False,
+            "operations": [{"operationId": "review", "operationKind": "app", "inputRefs": ["map_controlled", artifact],
+                "outputArtifactKinds": ["app"], "dependsOn": [], "mayMutatePublishedState": False, "requiredCapabilities": []}]}
     return envelope(value)
 
 
@@ -58,7 +58,7 @@ def rebind(value):
     for family in ("cases", "reads", "reviews"):
         for item in value[family]:
             if family == "reads": method, params = "resources/read", {"uri": item["uri"]}
-            else: method, params = "tools/call", {"name": item.get("tool", "honua_create_app_package"), "arguments": item["arguments"]}
+            else: method, params = "tools/call", {"name": item.get("tool", "honua_create_app"), "arguments": item["arguments"]}
             item["wire"], item["client"], item["result"] = control_wire(method, params, item["result"], position, item["authenticated"])
             position += 1
     return value
@@ -70,8 +70,8 @@ def controls():
     created = created_response(artifact)
     old = map_responses()
     for item, result in zip(value["cases"], [created, old[1], old[2], old[3]], strict=True): item["result"] = copy.deepcopy(result)
-    uri = "honua://app-packages/app_controlled"
-    view = {"packageKind": "app_package", "packageId": "app_controlled", "resourceUri": uri, "packageStatus": "draft",
+    uri = "honua://apps/app_controlled"
+    view = {"kind": "app", "appId": "app_controlled", "resourceUri": uri, "status": "draft",
         "deploymentCount": 0, "deploymentResourceUris": [], "provenance": {}}
     reads = [{"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(view)}]},
         {"error": {"code": -32002, "message": "Unknown package", "data": {"code": "not_found"}}},
@@ -100,23 +100,23 @@ class AppPackageControls(unittest.TestCase):
                 value = controls()
                 if name in ("execution", "map"): value["prerequisites"][name] = {}
                 elif name == "artifact": value["prerequisites"]["execution"]["snapshots"]["completed"]["results"] = []
-                elif name == "map-view": value["prerequisites"]["map"]["result"]["structuredContent"]["package"]["initialView"]["bbox"] = [0, 0, 1, 1]
+                elif name == "map-view": value["prerequisites"]["map"]["result"]["structuredContent"]["map"]["initialView"]["bbox"] = [0, 0, 1, 1]
                 elif name == "client": value["canonicalClient"] = "MCP Inspector"
                 else: value["runtimeAfter"]["startedAt"] = "2026-10-19T01:00:00Z"
                 self.assert_refused(value)
 
     def test_authored_content_and_closed_posture_cannot_drift_even_with_bound_raw_bytes(self):
-        for field, changed in (("mapPackageId", "map_uncreated"), ("boundArtifacts", ["uncreated"]),
+        for field, changed in (("mapId", "map_uncreated"), ("boundArtifacts", ["uncreated"]),
                 ("runtimeConfig", {}), ("targetSdk", "other"), ("templateId", "ignored"), ("format", "other"),
                 ("status", "Published"), ("sharePolicy", {"visibility": "public", "embed": True, "reviewed": True}),
                 ("sharePolicy", {"visibility": "private", "embed": 0, "reviewed": False}),
                 ("generatedFiles", ["manufactured.js"])):
             with self.subTest(field=field):
-                value = controls(); output = value["cases"][0]["result"]["structuredContent"]; output["package"][field] = changed
+                value = controls(); output = value["cases"][0]["result"]["structuredContent"]; output["app"][field] = changed
                 value["cases"][0]["result"] = envelope(output); self.assert_refused(rebind(value))
 
     def test_fresh_resource_is_exact_draft_metadata_not_package_or_deployment(self):
-        for field, changed in (("packageKind", "map_package"), ("packageId", "app_other"), ("packageStatus", "published"),
+        for field, changed in (("kind", "map"), ("appId", "app_other"), ("status", "published"),
                 ("deploymentCount", 1), ("deploymentResourceUris", ["honua://deployments/fake"])):
             value = controls(); item = value["reads"][0]["result"]["contents"][0]; body = json.loads(item["text"]); body[field] = changed; item["text"] = json.dumps(body)
             self.assert_refused(rebind(value))

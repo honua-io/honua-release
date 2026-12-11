@@ -20,7 +20,7 @@ eight runtime hashes (`mcp_map_package_validation.py`, `mcp_render_validation.py
 `mcp_fixed_client_launcher.mjs`, `mcp_fixed_sdk_runner.mjs`,
 `mcp_fixed_client_manifest.v1.json`) and retained bootstrap path. Its
 `mapPackageScenarios(record, identity)` calls actual
-`honua_create_map_package` with explicit authored bindings, selector IDs, filter,
+`honua_create_map` with explicit authored bindings, selector IDs, filter,
 metadata and the polygon's world-coordinate envelope. It also sends a reversed
 view and duplicate binding and requires typed invalid-argument refusals. A
 separate fresh anonymous creation call must reach the actual tools/call wire
@@ -126,7 +126,7 @@ only and cannot qualify the current release candidate.
 
 The public Inspector CLI currently refreshes discovery before tools/call. No
 supported anonymous-readable workflow view in the inspected server includes
-`create_map_package`; the reserved full view requires authentication. A local
+`create_map`; the reserved full view requires authentication. A local
 `tool_not_found` without the actual anonymous tools/call observation is therefore
 an unresolved qualification/design failure under release issue #695, never
 server refusal evidence. Completed earlier resource observations and the actual

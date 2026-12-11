@@ -89,7 +89,7 @@ def bind_controls(value):
     authored semantic oracle—not an earlier copied-response check—rejects it."""
     value["canonicalClient"], value["clientVersion"] = "Official MCP TypeScript SDK", "1.32.1"
     for position, case in enumerate(value["cases"]):
-        case["wire"], case["client"], case["result"] = control_wire("tools/call", {"name": "honua_create_map_package", "arguments": case["arguments"]}, case["result"], position, case["authenticated"])
+        case["wire"], case["client"], case["result"] = control_wire("tools/call", {"name": "honua_create_map", "arguments": case["arguments"]}, case["result"], position, case["authenticated"])
     for position, read in enumerate(value["reads"], 4):
         read["wire"], read["client"], read["result"] = control_wire("resources/read", {"uri": read["uri"]}, read["result"], position, read["authenticated"])
     return value
@@ -99,7 +99,7 @@ def responses():
     # Explicit independent expected composition, not output from the oracle or
     # a server. In particular bindingId must become sourceId and integer EPSG
     # must become the canonical CRS spelling without losing the authored view.
-    package = {"mapPackageId": "map_controlled", "format": "honua_map_package.v1", "status": "Draft",
+    package = {"mapId": "map_controlled", "format": "honua_map.v1", "status": "Draft",
                "templateId": "sdkreg-authored-template", "themeId": "theme_sdkreg_authored",
                "styleRefs": [{"styleId": "style_sdkreg_authored"}],
                "sourceBindings": [{"sourceId": "authored-area", "protocol": "geoservices_feature_service",
@@ -108,8 +108,8 @@ def responses():
                    "filter": "name = 'block'", "metadata": {"sdkregPurpose": "authored-composition"}}],
                "initialView": {"bbox": [-90, 0, -45, 60], "crs": "EPSG:4326"},
                "createdAt": "2026-10-19T00:00:00Z"}
-    value = {"status": "created", "packageId": "map_controlled", "resourceUri": "honua://map-packages/map_controlled",
-             "warnings": [], "package": package}
+    value = {"status": "created", "mapId": "map_controlled", "resourceUri": "honua://maps/map_controlled",
+             "warnings": [], "map": package}
     def error():
         item = {"status": "error", "code": "invalid_argument", "message": "Controlled authored invalid selector"}
         return {"isError": True, "structuredContent": item, "content": [{"type": "text", "text": json.dumps(item)}]}
@@ -120,9 +120,9 @@ def responses():
 
 
 def reads():
-    uri = "honua://map-packages/map_controlled"
-    value = {"packageKind": "map_package", "packageId": "map_controlled", "resourceUri": uri,
-             "packageStatus": "draft", "deploymentCount": 0, "deploymentResourceUris": [], "provenance": {}}
+    uri = "honua://maps/map_controlled"
+    value = {"kind": "map", "mapId": "map_controlled", "resourceUri": uri,
+             "status": "draft", "deploymentCount": 0, "deploymentResourceUris": [], "provenance": {}}
     return [{"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(value)}]},
             {"error": {"code": -32002, "message": "Controlled unknown package", "data": {"code": "not_found"}}},
             {"error": {"code": -32000, "message": "Controlled unauthenticated read", "data": {
@@ -134,7 +134,7 @@ def observations():
     value["runtimeBefore"], value["runtimeAfter"] = runtime(), runtime()
     for case, result in zip(value["cases"], responses(), strict=True):
         case["result"] = result
-    uri = "honua://map-packages/map_controlled"
+    uri = "honua://maps/map_controlled"
     value["reads"] = [{"id": name, "uri": selected, "authenticated": authenticated, "result": result}
                       for (name, selected, authenticated), result in zip([
                           ("fresh-created", uri, True), ("unknown-package", uri + "-uncreated", True),
@@ -190,7 +190,7 @@ class MapPackageControls(unittest.TestCase):
     def test_ignored_or_changed_geometry_and_selectors_refuse(self):
         for name in ("bbox", "boolean-coordinate", "crs", "binding-id", "protocol", "locator", "filter", "metadata", "style", "theme", "template", "status"):
             with self.subTest(name=name):
-                value = observations(); package = value["cases"][0]["result"]["structuredContent"]["package"]
+                value = observations(); package = value["cases"][0]["result"]["structuredContent"]["map"]
                 if name == "bbox": package["initialView"]["bbox"] = [0, 0, 1, 1]
                 elif name == "boolean-coordinate": package["initialView"]["bbox"][1] = False
                 elif name == "crs": package["initialView"]["crs"] = "EPSG:3857"
@@ -223,12 +223,12 @@ class MapPackageControls(unittest.TestCase):
                 if name == "missing": value["reads"] = []
                 elif name == "uri": item["uri"] += "-other"
                 elif name == "mime": item["mimeType"] = "text/plain"
-                elif name == "id": payload["packageId"] = "map_other"
-                elif name == "status": payload["packageStatus"] = "published"
+                elif name == "id": payload["mapId"] = "map_other"
+                elif name == "status": payload["status"] = "published"
                 elif name == "count": payload["deploymentCount"] = 1
                 elif name == "boolean-count": payload["deploymentCount"] = False
                 elif name == "edges": payload["deploymentResourceUris"] = ["honua://deployments/imaginary"]
-                else: payload["packageKind"] = "app_package"
+                else: payload["kind"] = "app"
                 item["text"] = json.dumps(payload)
                 with self.assertRaises(ValueError): validation.judge(FIXTURE, bootstrap(), bind_controls(value))
 
@@ -251,10 +251,10 @@ class MapPackageControls(unittest.TestCase):
         for name in ("id", "uri", "created", "naive", "warnings", "failed"):
             with self.subTest(name=name):
                 value = observations(); output = value["cases"][0]["result"]["structuredContent"]
-                if name == "id": output["package"]["mapPackageId"] = "map_other"
+                if name == "id": output["map"]["mapId"] = "map_other"
                 elif name == "uri": output["resourceUri"] = "https://unowned.example/maps/map_controlled"
-                elif name == "created": output["package"]["createdAt"] = "tomorrow"
-                elif name == "naive": output["package"]["createdAt"] = "2026-10-19T00:00:00"
+                elif name == "created": output["map"]["createdAt"] = "tomorrow"
+                elif name == "naive": output["map"]["createdAt"] = "2026-10-19T00:00:00"
                 elif name == "warnings": output["warnings"] = [{"code": "sourceNotResolved", "path": "source", "message": "unresolved"}]
                 else: value["cases"][0]["result"]["isError"] = True
                 sync_text(value)
@@ -298,9 +298,9 @@ class MapPackageControls(unittest.TestCase):
                 elif name == "wrong-code": output["code"] = "not_found"
                 elif name == "missing-reauth": output.pop("requiresReauthentication")
                 elif name == "false-reauth": output["requiresReauthentication"] = False
-                elif name == "creation-id": output["packageId"] = "map_unexpected"
-                elif name == "creation-body": output["package"] = {"mapPackageId": "map_unexpected"}
-                elif name == "nested-effect": output["error"]["resourceUri"] = "honua://map-packages/map_unexpected"
+                elif name == "creation-id": output["mapId"] = "map_unexpected"
+                elif name == "creation-body": output["map"] = {"mapId": "map_unexpected"}
+                elif name == "nested-effect": output["error"]["resourceUri"] = "honua://maps/map_unexpected"
                 elif name == "unrelated-error": output["error"]["kind"] = "UnknownDataset"
                 elif name == "missing-structured": result.pop("structuredContent")
                 elif name == "missing-text": result.pop("content")

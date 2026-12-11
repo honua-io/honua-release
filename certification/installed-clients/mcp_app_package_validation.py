@@ -20,7 +20,7 @@ import mcp_execute_plan_validation as execution
 import mcp_map_package_validation as composition
 from mcp_render_validation import negative_output
 
-OPERATIONS = ["tools/call:create_app_package", "resources/read:App package",
+OPERATIONS = ["tools/call:create_app", "resources/read:App",
               "tools/call:validate_package", "tools/call:preview_package"]
 SCHEMA = "honua.mcp-app-package-scenario/v1"
 
@@ -45,13 +45,13 @@ def prerequisites(fixture, bootstrap, value):
     if len(results) != 1:
         raise ValueError("app requires exactly one rejudged real execution artifact")
     package = composition.strict_json(results[0]["result"]["contents"][0]["text"])
-    return judged, mapped["packageId"], package["artifacts"][0]["artifactId"]
+    return judged, mapped["mapId"], package["artifacts"][0]["artifactId"]
 
 
 def scenario(fixture, bootstrap, value):
     judged, map_id, artifact_id = prerequisites(fixture, bootstrap, value)
     arguments = {"templateId": "sdkreg-authored-app-template", "targetSdk": "honua-sdk-js",
-        "mapPackageId": map_id, "boundArtifactIds": [artifact_id],
+        "mapId": map_id, "boundArtifactIds": [artifact_id],
         "runtimeConfig": {"title": "Authored map and buffer", "showLegend": True,
             "initialPanel": "map", "bufferArtifactId": artifact_id}}
     invalid = copy.deepcopy(arguments); invalid["runtimeConfig"] = ["not-an-object"]
@@ -67,15 +67,15 @@ def scenario(fixture, bootstrap, value):
 
 def created_package(result, arguments):
     output = composition.json_tool_output(result)
-    identifier = output.get("packageId")
+    identifier = output.get("appId")
     if (output.get("status") != "created" or not isinstance(identifier, str)
             or not re.fullmatch(r"app_[A-Za-z0-9_-]{1,128}", identifier)
-            or output.get("resourceUri") != "honua://app-packages/" + identifier or output.get("warnings") != []):
+            or output.get("resourceUri") != "honua://apps/" + identifier or output.get("warnings") != []):
         raise ValueError("app creation lacks addressable created draft identity")
-    package = output.get("package")
-    if (not isinstance(package, dict) or package.get("appPackageId") != identifier
-            or package.get("format") != "honua_app_package.v1" or package.get("status") != "Draft"
-            or any(not composition.same_json(package.get(k), arguments[k]) for k in ("templateId", "targetSdk", "mapPackageId", "runtimeConfig"))
+    package = output.get("app")
+    if (not isinstance(package, dict) or package.get("appId") != identifier
+            or package.get("format") != "honua_app.v1" or package.get("status") != "Draft"
+            or any(not composition.same_json(package.get(k), arguments[k]) for k in ("templateId", "targetSdk", "mapId", "runtimeConfig"))
             or package.get("boundArtifacts") != arguments["boundArtifactIds"]
             or not composition.same_json(package.get("sharePolicy"), {"visibility": "private", "embed": False, "reviewed": False})
             or package.get("generatedFiles") != [] or package.get("assetManifest") != []
@@ -94,12 +94,12 @@ def review_cases(created):
     # Exact actual package bytes are sent for review. The canonical generic
     # adapter does not resolve/execute them; assertions concern its declared
     # requirements, approval decisions and read-only plan only.
-    base = {"contractVersion": "honua.package_review.v1", "packageFamily": "app_package",
-        "packageId": created["packageId"], "format": "honua_app_package.v1",
-        "requestedAction": "publish", "packagePayload": created["package"],
+    base = {"contractVersion": "honua.package_review.v1", "packageFamily": "app",
+        "packageId": created["appId"], "format": "honua_app.v1",
+        "requestedAction": "publish", "packagePayload": created["app"],
         "resourceRefs": {"app": created["resourceUri"]}, "requirements": {"dataBindings": [
-            {"id": "authored-map", "sourceId": created["package"]["mapPackageId"], "path": "/mapPackageId", "required": True, "isResolved": True},
-            {"id": "authored-buffer", "sourceId": created["package"]["boundArtifacts"][0], "path": "/boundArtifacts/0", "required": True, "isResolved": True}]},
+            {"id": "authored-map", "sourceId": created["app"]["mapId"], "path": "/mapId", "required": True, "isResolved": True},
+            {"id": "authored-buffer", "sourceId": created["app"]["boundArtifacts"][0], "path": "/boundArtifacts/0", "required": True, "isResolved": True}]},
         "includePassFindings": False}
     blocked = copy.deepcopy(base)
     blocked["requirements"]["approvals"] = [{"required": True, "approved": False,
@@ -112,7 +112,7 @@ def review_cases(created):
 def review_output(result, expected):
     value = composition.json_tool_output(result)
     args = expected["arguments"]; blocked = expected["id"] == "approval-required"
-    if (value.get("contractVersion") != "honua.package_review.v1" or value.get("packageFamily") != "app_package"
+    if (value.get("contractVersion") != "honua.package_review.v1" or value.get("packageFamily") != "app"
             or value.get("packageId") != args["packageId"] or not re.fullmatch(r"prv_[a-f0-9]{32}", value.get("reviewId", ""))
             or value.get("status") != ("blocked" if blocked else "ready")
             or value.get("canExecute") is not True or value.get("canPublish") is not (not blocked)
@@ -138,10 +138,10 @@ def review_output(result, expected):
                     "actual": "not_approved", "path": "/sharePolicy", "policyRef": "sdkreg-explicit-approval"}.items())):
             raise ValueError("approval blocker lacks exact actionable semantic evidence")
     plan = value.get("previewPlan")
-    expected_plan = {"planId": "preview:app_package:" + args["packageId"], "mayMutatePublishedState": False,
-        "operations": [{"operationId": "review", "operationKind": "app_package",
+    expected_plan = {"planId": "preview:app:" + args["packageId"], "mayMutatePublishedState": False,
+        "operations": [{"operationId": "review", "operationKind": "app",
             "inputRefs": [item["sourceId"] for item in args["requirements"]["dataBindings"]],
-            "outputArtifactKinds": ["app_package"], "dependsOn": [], "mayMutatePublishedState": False, "requiredCapabilities": []}]}
+            "outputArtifactKinds": ["app"], "dependsOn": [], "mayMutatePublishedState": False, "requiredCapabilities": []}]}
     if expected["tool"] == "honua_preview_package":
         if not composition.same_json(plan, expected_plan):
             raise ValueError("preview is not the exact read-only generic review plan")
@@ -182,11 +182,11 @@ def judge(fixture, bootstrap, observed):
     for expected, actual in zip(authored["cases"], observed["cases"], strict=True):
         if set(actual) != set(expected) | {"wire", "client", "result"} or any(not composition.same_json(actual[k], v) for k, v in expected.items()):
             raise ValueError("app invocation differs from authored arguments")
-        result = call(actual, "tools/call", {"name": "honua_create_app_package", "arguments": expected["arguments"]}, expected["authenticated"])
+        result = call(actual, "tools/call", {"name": "honua_create_app", "arguments": expected["arguments"]}, expected["authenticated"])
         if expected["id"] == "authored-app": created = created_package(result, expected["arguments"])
         elif expected["authenticated"]: negative_output(result, "invalid_argument")
         else: composition.anonymous_tool_refusal(result)
-    uri, identifier = created["resourceUri"], created["packageId"]
+    uri, identifier = created["resourceUri"], created["appId"]
     expected_reads = [("fresh-created", uri, True), ("unknown-package", uri + "-uncreated", True), ("anonymous-created", uri, False)]
     if not isinstance(observed["reads"], list) or len(observed["reads"]) != 3:
         raise ValueError("app requires fresh, unknown and anonymous resource reads")
@@ -195,7 +195,7 @@ def judge(fixture, bootstrap, observed):
             raise ValueError("app resource invocation differs")
         result = call(actual, "resources/read", {"uri": selected}, auth)
         if name == "fresh-created":
-            composition.resource_output(result, uri, identifier, "app_package")
+            composition.resource_output(result, uri, identifier, "app")
         else: composition.resource_refusal(result, -32002 if auth else -32000, "not_found" if auth else "unauthenticated")
     expected_reviews = review_cases(created)
     if not isinstance(observed["reviews"], list) or len(observed["reviews"]) != len(expected_reviews):
