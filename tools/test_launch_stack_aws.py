@@ -88,7 +88,7 @@ def test_aws_cli_adapter_passes_hardened_params_and_redacts_stderr(tmp_path):
     assert 'Key=HonuaGate,Value=true' in joined and 'ParameterKey=Protection,ParameterValue=Contain' in joined
     assert 'ParameterKey=WatchdogMode,ParameterValue=NotifyOnly' in joined
     assert 'ParameterKey=NamePrefix,ParameterValue=honua-gate' in joined
-    assert 'ParameterKey=BucketNamePrefix,ParameterValue=honua-gate' in joined
+    assert 'BucketNamePrefix' not in joined
     assert f'ParameterKey=ServerImageUri,ParameterValue={IMAGE_REF}' in joined
     assert 'ParameterKey=ConsoleBundleVersion,ParameterValue=2026.1-rc.2' in joined
     assert 'IdentityProvider' not in joined and 'OidcAuthority' not in joined
@@ -112,12 +112,12 @@ def test_aws_cli_adapter_passes_external_oidc_parameters(tmp_path, provider):
     with driver.open_attempt(attempt, IMAGE_REF) as owned:
         assert adapter.create_stack(owned, IMAGE_REF) == STACK_ID
     params = stack_parameters(cfg, IMAGE_REF)
-    assert 'ParameterKey=IdentityProvider,ParameterValue=External' in params
+    assert not any('IdentityProvider' in param for param in params)
     assert f'ParameterKey=OidcAuthority,ParameterValue={OIDC_AUTHORITY}' in params
     assert f'ParameterKey=OidcClientId,ParameterValue={OIDC_CLIENT_ID}' in params
     assert f'ParameterKey=OidcClientSecretArn,ParameterValue={OIDC_SECRET_ARN}' in params
     joined = ' '.join(captured[0])
-    assert 'ParameterKey=IdentityProvider,ParameterValue=External' in joined
+    assert f'ParameterKey=OidcAuthority,ParameterValue={OIDC_AUTHORITY}' in joined
 
 
 @pytest.mark.parametrize('idp', [

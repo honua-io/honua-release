@@ -27,7 +27,9 @@ if ! server_ready; then
   exit 0
 fi
 
-# base64 WKB of a unit square polygon (SRID 3857), computed deterministically with stdlib.
+# base64 WKB of a unit square polygon, computed deterministically with stdlib. The inputs use UTM zone 4N
+# (EPSG:32604), a projected metre CRS the server measures in plane: Web Mercator is measured on the ground,
+# so its unit square is not 1 m2 and its buffer is not a plane circle.
 WKB="$(python3 - <<'PY'
 import struct,base64
 pts=[(0,0),(1,0),(1,1),(0,1),(0,0)]
@@ -65,7 +67,8 @@ run_process() { # process-id inputs-json  -> sets globals ST and RESULTS (NOT vi
   RESULTS="$HTTP_BODY"
 }
 
-declare -A want=( [geometry.area]='{"wkb":"'"$WKB"'","srid":3857}' [geometry.buffer]='{"wkb":"AQEAAAAAAAAAAAAAAAAAAAAAAAAA","srid":3857,"distance":10,"geodesic":false}' )
+GP_SRID=32604
+declare -A want=( [geometry.area]='{"wkb":"'"$WKB"'","srid":'"$GP_SRID"'}' [geometry.buffer]='{"wkb":"AQEAAAAAAAAAAAAAAAAAAAAAAAAA","srid":'"$GP_SRID"',"distance":10,"geodesic":false}' )
 fails=""; evidence="{}"
 for pid in geometry.area geometry.buffer; do
   run_process "$pid" "${want[$pid]}"; st="$ST"

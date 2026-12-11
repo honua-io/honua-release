@@ -115,7 +115,6 @@ def install_parameters(config: InstallConfig) -> list[str]:
     """Template defaults except what the gate account requires: names, the candidate image and the admin."""
     return [
         f'ParameterKey=NamePrefix,ParameterValue={GATE_PREFIX}',
-        f'ParameterKey=BucketNamePrefix,ParameterValue={GATE_PREFIX}',
         f'ParameterKey=ServerImageUri,ParameterValue={config.image}',
         f'ParameterKey=AdminEmail,ParameterValue={config.admin_email}',
     ]

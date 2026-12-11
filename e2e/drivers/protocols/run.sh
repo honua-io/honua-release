@@ -17,9 +17,19 @@ SVC="$(jq -r '.service' "$E2E_OUT/seed-manifest.json")"
 LID="$(jq -r '.layers.maui_zoning' "$E2E_OUT/seed-manifest.json")"
 EXPECT=2   # two seeded rows carry zone_code '030'
 
-# GeoServices — returnCountOnly
-api_get "/rest/services/$SVC/FeatureServer/$LID/query?where=zone_code%3D%27030%27&returnCountOnly=true&f=json"
-GEO="$(jget '.count')"; { [ "$HTTP_CODE" != 200 ] || [ -z "$GEO" ]; } && GEO="ERR:$HTTP_CODE"
+# GeoServices — returnCountOnly. FeatureServer numbers layers from 0 within each service, so the route takes
+# the service's own index for its single layer, not the storage handle OData and OGC use.
+GEO_LAYER=""
+api_get "/rest/services/$SVC/FeatureServer?f=json"
+if [ "$HTTP_CODE" = 200 ]; then
+  GEO_LAYER="$(jget 'if (.layers | length) == 1 then .layers[0].id else empty end')"
+fi
+if [[ "$GEO_LAYER" =~ ^[0-9]+$ ]]; then
+  api_get "/rest/services/$SVC/FeatureServer/$GEO_LAYER/query?where=zone_code%3D%27030%27&returnCountOnly=true&f=json"
+  GEO="$(jget '.count // empty')"; { [ "$HTTP_CODE" != 200 ] || [ -z "$GEO" ]; } && GEO="ERR:$HTTP_CODE"
+else
+  GEO="ERR:service-layer-index"
+fi
 
 # OData — use the canonical layer-scoped feature collection, then apply the
 # same attribute predicate. This avoids asking the cross-layer adapter to
