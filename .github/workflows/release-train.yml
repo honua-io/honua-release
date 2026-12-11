@@ -343,6 +343,7 @@ jobs:
       platform_lock_digest: ${{ needs.freeze.outputs.lock_digest }}
       source_run_id: ${{ inputs.runs_itself_run_id }}
       artifact_name: runs-itself-proof
+      required_tier: ${{ contains(inputs.platform_label, '-rc') && 'rc' || 'ga' }}
     secrets: inherit
 
   gate_conformance:            # c) cross-repo conformance (real, not false-pass; closes mcp#25)

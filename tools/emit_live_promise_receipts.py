@@ -35,6 +35,7 @@ class EmitContext:
     server_digest: str
     lock_digest: str
     now: dt.datetime
+    required_tier: str = 'rc'
 
 
 def _confined_dir(raw: str) -> Path:
@@ -149,6 +150,8 @@ def emit_runs_itself(context: EmitContext, out: Path) -> list[dict]:
         raise ValueError('Runs-Itself proof requires releaseTier rc or ga')
     if proof.get('notificationTapConfirmed') is not True:
         raise ValueError('Runs-Itself proof requires a confirmed notification tap subscription')
+    if context.required_tier == 'ga' and tier != 'ga':
+        raise ValueError('A GA cut needs a GA Runs-Itself proof (release_tier=ga)')
     if tier == 'ga' and proof.get('emailSubscriptionConfirmed') is not True:
         raise ValueError('A GA Runs-Itself proof requires a confirmed operations email subscription')
     rows_data = proof.get('rows')
@@ -230,12 +233,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--server-digest', required=True)
     parser.add_argument('--lock-digest', required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--required-tier', choices=('rc', 'ga'), default='rc',
+                        help='the tier of the cut admitting this proof; ga refuses an rc Runs-Itself proof')
     args = parser.parse_args(argv)
     try:
         proof_dir = _confined_dir(args.proof_dir)
         _validate_identity(args.server_sha, args.server_digest, args.lock_digest)
         now = dt.datetime.now(dt.timezone.utc)
-        context = EmitContext(proof_dir, args.server_sha, args.server_digest, args.lock_digest, now)
+        context = EmitContext(proof_dir, args.server_sha, args.server_digest, args.lock_digest, now,
+                              args.required_tier)
         EMITTERS[args.mode](context, args.out)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f'Live promise receipt rejected: {error}\n')
