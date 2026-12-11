@@ -72,6 +72,8 @@ class InstallConfig:
     harness_dir: Path
     journal_dir: Path
     region: str = DEFAULT_REGION
+    attempt: str = ''
+    console_bundle: Path | None = None
 
     @property
     def account(self) -> str:
@@ -81,7 +83,8 @@ class InstallConfig:
 
     @property
     def template_version(self) -> str:
-        return f'qualification-{self.run_id}'
+        suffix = f'-{self.attempt}' if self.attempt else ''
+        return f'qualification-{self.run_id}{suffix}'
 
     @property
     def template_bucket(self) -> str:
@@ -98,6 +101,7 @@ def validate_config(config: InstallConfig) -> None:
     require(config.region == DEFAULT_REGION, 'Runs-Itself installs run in us-east-1')
     require(config.image.count('@sha256:') == 1, 'The server image must be pinned by digest')
     require(config.account is not None, 'Cannot derive the gate account')
+    require(config.attempt == '' or RUN_ID_RE.fullmatch(config.attempt), 'attempt must be a positive integer')
 
 
 def bind_gate_template(source: Path, boundary_arn: str, out: Path) -> int:
@@ -168,11 +172,25 @@ def _create(aws: Any, config: InstallConfig, stack_name: str, arguments: list[st
         return stack_id
 
 
+def failure_reasons(aws: Any, stack_id: str, limit: int = 4) -> str:
+    """The first resources that failed, oldest first, with CloudFormation's reasons, redacted."""
+    from run_runs_itself_qualification import redact
+    try:
+        events = aws('cloudformation', 'describe-stack-events', '--stack-name', stack_id).get('StackEvents', [])
+    except AwsCommandError:
+        return 'stack events unreadable'
+    failed = [f"{event.get('LogicalResourceId')}: {event.get('ResourceStatusReason')}"
+              for event in reversed(events)
+              if str(event.get('ResourceStatus', '')).endswith('_FAILED') and event.get('ResourceStatusReason')]
+    return redact('; '.join(failed[:limit])) or 'no failed resource event'
+
+
 def _wait_created(aws: Any, stack_id: str, stack_name: str) -> dict:
     try:
         aws('cloudformation', 'wait', 'stack-create-complete', '--stack-name', stack_id)
     except AwsCommandError as error:
-        raise ObservationError(f'{stack_name} did not reach CREATE_COMPLETE: {error}') from None
+        raise ObservationError(f'{stack_name} did not reach CREATE_COMPLETE: {error}; '
+                               f'{failure_reasons(aws, stack_id)}') from None
     stacks = aws('cloudformation', 'describe-stacks', '--stack-name', stack_id).get('Stacks', [])
     require(len(stacks) == 1 and stacks[0].get('StackStatus') == 'CREATE_COMPLETE',
             f'{stack_name} did not reach CREATE_COMPLETE')
@@ -190,11 +208,12 @@ def publish_template(config: InstallConfig, run: Callable[..., Any] = subprocess
     bound = config.journal_dir / 'deploy.bound.json'
     boundary = f'arn:aws:iam::{config.account}:policy/{WORKLOAD_BOUNDARY}'
     bind_gate_template(config.harness_dir / TEMPLATE_PATH, boundary, bound)
+    console = ['--console-bundle', str(config.console_bundle)] if config.console_bundle else []
     completed = run([
         sys.executable, str(config.harness_dir / PUBLISHER_PATH),
         '--bucket', config.template_bucket, '--version', config.template_version,
         '--region', config.region, '--template', str(bound),
-        '--qualification-faults', '--private-bucket',
+        '--qualification-faults', '--private-bucket', *console,
     ], capture_output=True, text=True, timeout=PUBLISH_TIMEOUT_SECONDS, check=False)
     require(completed.returncode == 0,
             f'Publishing the qualification template failed with exit code {completed.returncode}')
@@ -276,14 +295,18 @@ def teardown(config: InstallConfig, aws: Any, only: str = '') -> dict[str, str]:
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('install', 'teardown'))
+    parser.add_argument('command', choices=('install', 'publish', 'teardown'))
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--image', required=True)
     parser.add_argument('--harness', type=Path, required=True)
     parser.add_argument('--journal-dir', type=Path, required=True)
-    parser.add_argument('--out', type=Path, help='install: write the run stack names and tap queue here')
+    parser.add_argument('--out', type=Path,
+                        help='install: write the run stack names and tap queue here; publish: the template URL')
     parser.add_argument('--stack', default='', help='teardown: delete only this stack of the run')
     parser.add_argument('--region', default=DEFAULT_REGION)
+    parser.add_argument('--attempt', default='', help='publish: the run attempt, so a re-run publishes a new version')
+    parser.add_argument('--console-bundle', type=Path,
+                        help='publish: honua-console-<version>.zip with its .zip.json receipt beside it')
     return parser.parse_args(argv)
 
 
@@ -294,9 +317,18 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     config = InstallConfig(
         run_id=args.run_id, image=args.image, cfn_role_arn=values.get('HONUA_GATE_CFN_ROLE_ARN', ''),
         admin_email=values.get('HONUA_GATE_ADMIN_EMAIL', ''), harness_dir=args.harness,
-        journal_dir=args.journal_dir, region=args.region,
+        journal_dir=args.journal_dir, region=args.region, attempt=args.attempt,
+        console_bundle=args.console_bundle,
     )
     try:
+        if args.command == 'publish':
+            validate_config(config)
+            require(args.out is not None, 'publish needs --out')
+            config.journal_dir.mkdir(parents=True, exist_ok=True)
+            publish_template(config)
+            args.out.write_text(config.template_url + '\n', encoding='utf-8')
+            print(f'Published the harness Launch Stack template as {config.template_version}')
+            return 0
         aws = AwsCliAdapter(config)
         if args.command == 'install':
             stacks = install(config, aws)

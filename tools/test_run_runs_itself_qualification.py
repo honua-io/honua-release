@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -66,6 +67,7 @@ class FakeRunsItselfAws:
 
     def __init__(self) -> None:
         self.confirmed, self.sub_protocol, self.sns_published, self.sns_failed = True, 'email', 2.0, 0.0
+        self.tap_confirmed, self.sub_endpoint = True, ''
         self.sqs_sent, self.dlq_count, self.outbox = 2.0, 0, []
         self.watchdog_mode = {STACK: 'Act', BUDGET_STACK: 'Act'}
         self.attempt = {STACK: RUN, BUDGET_STACK: RUN}
@@ -155,7 +157,8 @@ class FakeRunsItselfAws:
     def _handle_ops(self, operation: str, args: tuple[str, ...]) -> dict:
         if operation == 'list-subscriptions-by-topic':
             arn = 'sub-confirmed' if self.confirmed else 'PendingConfirmation'
-            return {'Subscriptions': [{'Protocol': self.sub_protocol, 'SubscriptionArn': arn}]}
+            return {'Subscriptions': [{'Protocol': self.sub_protocol, 'SubscriptionArn': arn,
+                                       'Endpoint': self.sub_endpoint}]}
         if operation == 'get-metric-statistics':
             metric = args[args.index('--metric-name') + 1]
             vals = {'NumberOfMessagesPublished': self.sns_published,
@@ -267,7 +270,7 @@ def _deps(aws: FakeRunsItselfAws, runner, tap: FakeTap | None = None, **override
     return driver.RunsItselfDeps(**{
         'aws': aws, 'inspect_image': lambda _cfg: _measurement(), 'run_gate': runner,
         'verify_notifications': ri_aws.verify_row_notifications, 'utc_now': tap.clock,
-        'read_tap': tap.read, 'email_confirmed': lambda: aws.confirmed,
+        'read_tap': tap.read, 'email_confirmed': lambda: aws.confirmed, 'tap_confirmed': lambda: aws.tap_confirmed,
         'sleep': lambda _s: None, **overrides,
     })
 
@@ -386,12 +389,45 @@ def test_inbox_routed_rows_and_sub_alarm_recovery_owe_no_page(tmp_path):
     assert proof['rows']['operates-4']['snsMessageIds'] == []
 
 
-def test_an_unconfirmed_email_subscription_fails_the_proof_but_reports_every_row(tmp_path):
+def test_an_rc_proof_needs_the_confirmed_tap_not_a_person_confirming_the_email(tmp_path):
     aws = FakeRunsItselfAws()
     aws.confirmed = False
     proof, _, _ = _run(tmp_path, aws=aws)
-    assert proof['status'] == 'FAIL' and proof['emailSubscriptionConfirmed'] is False
+    assert proof['status'] == 'PASS' and proof['releaseTier'] == 'rc'
+    assert proof['notificationTapConfirmed'] is True and proof['emailSubscriptionConfirmed'] is False
+
+
+def test_an_unconfirmed_tap_fails_the_proof_but_reports_every_row(tmp_path):
+    aws = FakeRunsItselfAws()
+    aws.tap_confirmed = False
+    proof, _, _ = _run(tmp_path, aws=aws)
+    assert proof['status'] == 'FAIL' and proof['notificationTapConfirmed'] is False
     assert all(entry['status'] == 'PASS' for entry in proof['rows'].values())
+
+
+def test_a_ga_proof_still_needs_the_confirmed_operations_email(tmp_path):
+    aws = FakeRunsItselfAws()
+    aws.confirmed = False
+    tap = FakeTap()
+    runner, _ = _fake_gate_runner(tap=tap)
+    config = dataclasses.replace(_config(tmp_path), release_tier='ga')
+    proof = driver.run_qualification(config, _deps(aws, runner, tap))
+    assert proof['status'] == 'FAIL' and proof['releaseTier'] == 'ga'
+
+
+def test_tap_subscription_must_be_the_confirmed_sqs_endpoint_of_the_run_queue():
+    aws = FakeRunsItselfAws()
+    aws.sub_protocol = 'sqs'
+    aws.sub_endpoint = 'arn:aws:sqs:us-east-1:000000000000:honua-gate-1-tap'
+    assert ri_aws.tap_subscription_confirmed(aws, 'topic', TAP_URL) is True
+    aws.sub_endpoint = 'arn:aws:sqs:us-east-1:000000000000:someone-else'
+    assert ri_aws.tap_subscription_confirmed(aws, 'topic', TAP_URL) is False
+    aws.sub_endpoint = 'arn:aws:sqs:us-east-1:000000000000:honua-gate-1-tap'
+    aws.confirmed = False
+    assert ri_aws.tap_subscription_confirmed(aws, 'topic', TAP_URL) is False
+    aws.sub_protocol = 'email'
+    aws.confirmed = True
+    assert ri_aws.tap_subscription_confirmed(aws, 'topic', TAP_URL) is False
 
 
 def test_missing_receipt_evidence_fails_only_that_row(tmp_path):
@@ -485,7 +521,7 @@ def test_main_reads_install_output_and_exits_nonzero_on_a_failed_proof(tmp_path,
     def fake_run(config, deps, rows):
         captured['config'] = config
         return {'status': 'FAIL', 'serverSha': SHA, 'harnessSha': HARNESS, 'emailSubscriptionConfirmed': True,
-                'rows': {}}
+                'notificationTapConfirmed': True, 'releaseTier': 'rc', 'rows': {}}
 
     monkeypatch.setattr(driver, 'run_qualification', fake_run)
     monkeypatch.setattr(driver, 'make_aws_client', lambda region: FakeRunsItselfAws())
@@ -503,7 +539,8 @@ def test_workflow_installs_fresh_stacks_pins_the_harness_and_always_tears_down()
     document = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
     triggers = document.get('on') or document.get(True)
     inputs = triggers['workflow_dispatch']['inputs']
-    assert set(inputs) == {'server_sha', 'server_digest', 'platform_lock_digest', 'harness_commit'}
+    assert set(inputs) == {'server_sha', 'server_digest', 'platform_lock_digest', 'harness_commit', 'release_tier'}
+    assert inputs['release_tier']['default'] == 'rc'
     steps = {step.get('name'): step for step in document['jobs']['produce']['steps']}
     text = WORKFLOW_PATH.read_text(encoding='utf-8')
     assert 'HONUA_GATE_RUNS_ITSELF_STACK' not in text and 'cleanup-only' not in text

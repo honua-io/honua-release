@@ -72,15 +72,16 @@ jobs:
       # 2026-11-20 harness pin: 5b86bbca (honua-server#8740) is a later trunk merge whose harness
       # gives both servers one data-protection key ring and restores it in the cold-restore drill
       # (#8734); the server and worker under test stay de512e81, the manifest pin.
-      # This pinned checkout now only binds the manifest before the candidate sha is known. The
-      # lanes run from the candidate's own source: since managed key custody, a server on
-      # process-local keys refuses a database that already holds protected records, and only a
-      # harness at least as new as the server provisions the test key service it needs.
+      # 2026-12-11 harness pin: 1f5a77a5 (honua-server#10935) is a trunk merge whose harness runs
+      # the servers on managed keys (test KMS) and backs the KMS-wrapped key ring up with
+      # PostgreSQL. Against the 45d2e6e7 candidate its qualification files differ only by that
+      # fix. A server on process-local keys refuses a database already holding protected records,
+      # so the harness must be at least as new as managed key custody.
       - name: Check out the reviewed GP qualification harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: honua-io/honua-server
-          ref: 5b86bbca96abd511f557ea17407208459631956d
+          ref: 1f5a77a5bf40c931362109dd3aca6f42355b58c9
           path: gp-qualification
       - name: Use the immutable candidate inputs
         if: ${{ inputs.candidate_ref }}
@@ -136,7 +137,7 @@ jobs:
           echo "server image attestation verified at $verified_ref"
           python tools/check_image_attestation.py --manifest artifacts/gp-candidate/platform-manifest.yaml \
             --attestation artifacts/gp-candidate/image-attestation.json
-      - name: Check out the candidate source (production worker and its GP harness)
+      - name: Check out the matching production worker source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: honua-io/honua-server
@@ -181,10 +182,10 @@ jobs:
           failed=0
           for lane in output-store-dr crash-boundaries; do
             HONUA_GP_LANE="$lane" HONUA_GP_RECEIPT_DIR="$PWD/artifacts/gp-candidate/$lane" \
-              candidate-worker/scripts/qualification/gp-lifecycle-harness.sh || failed=1
+              gp-qualification/scripts/qualification/gp-lifecycle-harness.sh || failed=1
           done
           test "$failed" = 0
-          python candidate-worker/scripts/qualification/gp-candidate-binding.py \
+          python gp-qualification/scripts/qualification/gp-candidate-binding.py \
             --manifest artifacts/gp-candidate/platform-manifest.yaml \
             --summary artifacts/gp-candidate/output-store-dr/summary.json \
             --crash-summary artifacts/gp-candidate/crash-boundaries/summary.json \

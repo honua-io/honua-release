@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import re
 from typing import Any
 import zlib
 
@@ -97,6 +98,19 @@ def email_subscription_confirmed(aws: Any, topic_arn: str) -> bool:
     emails = [item for item in subs if item.get('Protocol') == 'email']
     return bool(emails) and all(
         str(item.get('SubscriptionArn') or '') not in UNCONFIRMED_SUBSCRIPTION_STATES for item in emails)
+
+
+def tap_subscription_confirmed(aws: Any, topic_arn: str, queue_url: str) -> bool:
+    """The harness-owned SQS subscription on the operations topic: SNS confirms it with no person."""
+    match = re.fullmatch(r'https://sqs\.([a-z0-9-]+)\.amazonaws\.com/([0-9]{12})/([A-Za-z0-9_-]+)', queue_url)
+    if not match:
+        return False
+    region, account, name = match.groups()
+    queue_arn = f'arn:aws:sqs:{region}:{account}:{name}'
+    subs = aws('sns', 'list-subscriptions-by-topic', '--topic-arn', topic_arn).get('Subscriptions', [])
+    taps = [item for item in subs if item.get('Protocol') == 'sqs' and item.get('Endpoint') == queue_arn]
+    return bool(taps) and all(
+        str(item.get('SubscriptionArn') or '') not in UNCONFIRMED_SUBSCRIPTION_STATES for item in taps)
 
 
 def _sns_failures(aws: Any, topic_arn: str, window: tuple[dt.datetime, dt.datetime]) -> None:

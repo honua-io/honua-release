@@ -199,3 +199,53 @@ def test_install_parameters_name_only_inputs_the_current_template_declares(tmp_p
     keys = [param.split(',', 1)[0].removeprefix('ParameterKey=')
             for param in installer.install_parameters(_config(tmp_path))]
     assert keys == ['NamePrefix', 'ServerImageUri', 'AdminEmail']
+
+
+def test_publish_command_writes_the_published_template_url_without_installing(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    published = []
+    monkeypatch.setattr(installer, 'publish_template', published.append)
+    out = tmp_path / 'template-url'
+    code = installer.main(['publish', '--run-id', RUN, '--image', IMAGE, '--harness', str(config.harness_dir),
+                           '--journal-dir', str(config.journal_dir), '--out', str(out)],
+                          env={'HONUA_GATE_CFN_ROLE_ARN': CFN_ROLE})
+    assert code == 0 and len(published) == 1
+    assert out.read_text().strip() == config.template_url
+
+
+def test_publish_passes_the_console_bundle_and_versions_each_attempt(tmp_path):
+    bundle = tmp_path / 'honua-console-0.0.0-trunk.aaaaaaaaaaaa.zip'
+    config = _config(tmp_path, attempt='2', console_bundle=bundle)
+    config.journal_dir.mkdir(parents=True)
+    seen = {}
+
+    def run(command, **kwargs):
+        seen['command'] = command
+        return subprocess.CompletedProcess(command, 0, '', '')
+
+    installer.publish_template(config, run=run)
+    command = seen['command']
+    assert command[command.index('--console-bundle') + 1] == str(bundle)
+    assert command[command.index('--version') + 1] == f'qualification-{RUN}-2'
+    assert config.template_url.endswith(f'/templates/qualification-{RUN}-2/deploy.yaml')
+    with pytest.raises(ObservationError, match='attempt'):
+        installer.validate_config(_config(tmp_path, attempt='x'))
+
+
+def test_a_failed_create_names_the_first_failed_resources_without_account_details():
+    def aws(*command):
+        if command[:2] == ('cloudformation', 'wait'):
+            raise AwsCommandError('aws cloudformation wait failed')
+        assert command[:2] == ('cloudformation', 'describe-stack-events')
+        return {'StackEvents': [
+            {'LogicalResourceId': 'Stack', 'ResourceStatus': 'ROLLBACK_IN_PROGRESS', 'ResourceStatusReason': 'x'},
+            {'LogicalResourceId': 'Service', 'ResourceStatus': 'CREATE_FAILED', 'ResourceStatusReason': 'cancelled'},
+            {'LogicalResourceId': 'TaskRole', 'ResourceStatus': 'CREATE_FAILED',
+             'ResourceStatusReason': f'not authorized on arn:aws:iam::{ACCOUNT}:role/x'},
+        ]}
+
+    with pytest.raises(ObservationError) as raised:
+        installer._wait_created(aws, 'stack-id', f'honua-gate-{RUN}')
+    message = str(raised.value)
+    assert message.index('TaskRole: not authorized') < message.index('Service: cancelled')
+    assert ACCOUNT not in message and 'arn:aws' not in message

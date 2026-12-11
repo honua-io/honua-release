@@ -31,6 +31,7 @@ from run_launch_stack_qualification import (
 )
 from runs_itself_aws import (
     MetricPendingError, drain_tap, email_subscription_confirmed, make_aws_client, notices_in_window,
+    tap_subscription_confirmed,
     operations_topic, verify_row_channels_healthy, verify_row_notifications, verify_stack_candidate_binding,
 )
 
@@ -39,6 +40,7 @@ GATE_TIMEOUT_SECONDS = 5400
 NOTIFICATION_POLL_ATTEMPTS = 6
 NOTIFICATION_POLL_SECONDS = 30
 GATE_STACK_RE = re.compile(r'^honua-gate-[1-9][0-9]*$')
+RELEASE_TIERS = ('rc', 'ga')
 TAP_QUEUE_RE = re.compile(r'^https://sqs\.us-east-1\.amazonaws\.com/[0-9]{12}/honua-gate-[0-9]+-tap$')
 REQUIRED_ROWS = (1, 2, 3, 4, 5, 6, 9, 10, 11, 12)
 ROW_TO_OPERATES_ID = {row: f'operates-{row}' for row in REQUIRED_ROWS[:-1]} | {12: 'operates-12-notify'}
@@ -74,6 +76,7 @@ class RunsItselfConfig:
     run_id: str = ''
     region: str = DEFAULT_REGION
     image_repo: str = DEFAULT_SERVER_IMAGE_REPO
+    release_tier: str = 'rc'
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,7 @@ class RunsItselfDeps:
     utc_now: Callable[[], dt.datetime]
     read_tap: Callable[[list[dict]], None]
     email_confirmed: Callable[[], bool]
+    tap_confirmed: Callable[[], bool] = lambda: False
     sleep: Callable[[float], None] = time.sleep
     verify_channels_healthy: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict] = verify_row_channels_healthy
     tap_notices: list[dict] = field(default_factory=list)
@@ -92,6 +96,7 @@ class RunsItselfDeps:
 
 def validate_config(config: RunsItselfConfig) -> None:
     validate_candidate_identity(config)
+    require(config.release_tier in RELEASE_TIERS, 'release_tier must be rc or ga')
     require(GATE_STACK_RE.fullmatch(config.stack_name),
             'stack_name must match ^honua-gate-[1-9][0-9]*$')
     if config.budget_stack_name:
@@ -390,13 +395,14 @@ def run_qualification(config: RunsItselfConfig, deps: RunsItselfDeps,
     rows_payload = {row_id: recorded[row_id] for row_id in OPERATES_IDS if row_id in recorded}
     if tuple(rows_payload) != OPERATES_IDS:
         return {'status': 'PARTIAL', 'rows': rows_payload}
-    try:
-        email_confirmed = deps.email_confirmed() is True
-    except CAUGHT:
-        email_confirmed = False
+    email_confirmed = _confirmed(deps.email_confirmed)
+    tap_confirmed = _confirmed(deps.tap_confirmed)
     fresh = all(item['freshInstall'] for item in installs.values())
     mode = installs[config.stack_name]['watchdogMode']
-    passed = (email_confirmed and fresh and mode == 'Act'
+    # Every row already proves its notices arrived through the tap; the confirmed tap subscription
+    # guards against a silently unsubscribed queue. Only a GA proof also needs a person's email click.
+    delivery = tap_confirmed and (email_confirmed or config.release_tier != 'ga')
+    passed = (delivery and fresh and mode == 'Act'
               and all(entry['status'] == 'PASS' for entry in rows_payload.values()))
     observed_at = deps.utc_now().replace(microsecond=0).isoformat().replace('+00:00', 'Z')
     proof = {
@@ -409,6 +415,8 @@ def run_qualification(config: RunsItselfConfig, deps: RunsItselfDeps,
         'harnessSha': config.harness_sha,
         'freshInstall': fresh,
         'watchdogMode': mode,
+        'releaseTier': config.release_tier,
+        'notificationTapConfirmed': tap_confirmed,
         'emailSubscriptionConfirmed': email_confirmed,
         'status': 'PASS' if passed else 'FAIL',
         'unattendedPersonMinutes': compute_unattended_person_minutes(rows_payload),
@@ -421,11 +429,20 @@ def run_qualification(config: RunsItselfConfig, deps: RunsItselfDeps,
     return proof
 
 
+def _confirmed(check: Callable[[], bool]) -> bool:
+    try:
+        return check() is True
+    except CAUGHT:
+        return False
+
+
 def summary_markdown(proof: dict) -> str:
     """Per-row table for the job summary: status, recovery minutes, delivered messages and the failure."""
     lines = [f"Runs-Itself on {proof['serverSha'][:12]} with installer harness {proof['harnessSha'][:12]}: "
              f"**{proof['status']}**", '',
-             f"Operations email subscription confirmed: {'yes' if proof['emailSubscriptionConfirmed'] else 'no'}", '',
+             f"Notification tap subscription confirmed: {'yes' if proof['notificationTapConfirmed'] else 'no'}; "
+             f"operations email confirmed: {'yes' if proof['emailSubscriptionConfirmed'] else 'no'} "
+             f"(required for {proof['releaseTier']}: {'yes' if proof['releaseTier'] == 'ga' else 'no'})", '',
              '| Row | Status | Recovery minutes | SNS messages | Failure |', '| --- | --- | --- | --- | --- |']
     for row_id, entry in proof['rows'].items():
         minutes = entry.get('recoveryMinutes')
@@ -455,6 +472,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help='Comma-separated rows for this step; later steps of the same run add the rest')
     parser.add_argument('--region', default=DEFAULT_REGION)
     parser.add_argument('--image-repo', default=DEFAULT_SERVER_IMAGE_REPO)
+    parser.add_argument('--release-tier', choices=RELEASE_TIERS, default='rc',
+                        help='ga also requires the confirmed operations email (the manual spot-check)')
     return parser.parse_args(argv)
 
 
@@ -468,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
             budget_stack_name=stacks['budget'], tap_queue_url=stacks['tapQueueUrl'],
             harness_sha=args.harness_sha, run_id=str(stacks['runId']), gate_script=args.gate_script,
             artifacts_dir=args.artifacts, output_dir=args.out, region=args.region,
-            image_repo=args.image_repo,
+            image_repo=args.image_repo, release_tier=args.release_tier,
         )
         aws = make_aws_client(config.region)
         deps = RunsItselfDeps(
@@ -477,6 +496,8 @@ def main(argv: list[str] | None = None) -> int:
             utc_now=lambda: dt.datetime.now(dt.timezone.utc),
             read_tap=lambda sink: drain_tap(aws, config.tap_queue_url, sink),
             email_confirmed=lambda: email_subscription_confirmed(aws, operations_topic(aws, config.stack_name)),
+            tap_confirmed=lambda: tap_subscription_confirmed(
+                aws, operations_topic(aws, config.stack_name), config.tap_queue_url),
         )
         rows = tuple(int(item) for item in args.rows.split(','))
         proof = run_qualification(config, deps, rows)

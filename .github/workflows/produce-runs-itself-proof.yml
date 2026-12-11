@@ -21,6 +21,12 @@ on:
         required: false
         type: string
         default: ""
+      release_tier:
+        description: rc proves delivery through the harness notification tap; ga also needs the confirmed operations email
+        required: false
+        type: choice
+        options: [rc, ga]
+        default: rc
 
 permissions:
   contents: read
@@ -161,6 +167,7 @@ jobs:
           SERVER_DIGEST: ${{ inputs.server_digest }}
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
           HARNESS_SHA: ${{ steps.harness.outputs.sha }}
+          RELEASE_TIER: ${{ inputs.release_tier || 'rc' }}
         run: |
           set -euo pipefail
           umask 077
@@ -174,6 +181,7 @@ jobs:
             --artifacts "$RUNNER_TEMP/gate-receipts" \
             --rows 1,2,3,4,5,6 \
             --region us-east-1 \
+            --release-tier "$RELEASE_TIER" \
             --out proof
 
       - name: Renew the Runs-Itself role for the remaining rows
@@ -194,6 +202,7 @@ jobs:
           SERVER_DIGEST: ${{ inputs.server_digest }}
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
           HARNESS_SHA: ${{ steps.harness.outputs.sha }}
+          RELEASE_TIER: ${{ inputs.release_tier || 'rc' }}
         run: |
           set -euo pipefail
           umask 077
@@ -208,6 +217,7 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY" \
             --rows 9,10,11,12 \
             --region us-east-1 \
+            --release-tier "$RELEASE_TIER" \
             --out proof
 
       - name: Assume release gate OIDC role for teardown
