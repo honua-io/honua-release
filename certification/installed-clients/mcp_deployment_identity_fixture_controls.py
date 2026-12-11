@@ -1,6 +1,6 @@
 """Offline failure controls for the owned two-client cohort coordinator.
 
-Injected transports are not candidate, role API, Redis or tenant evidence.
+Injected transports are not candidate, role API, store or tenant evidence.
 """
 import copy
 import json

@@ -2,7 +2,7 @@
 
 This shared fixture serves the original MCP producers. It creates only the normal
 `admin` or `read:*` managed-key profile through the product API, reads effective
-permissions, independently reads the actual Redis key record and authentication
+permissions, independently reads the actual stored key row and authentication
 indexes, and revokes the owned key through the normal API. It grants no release
 or cloud authority and does not qualify a primary journey.
 
@@ -42,7 +42,7 @@ normal effective tenant/configuration observations, real owned-resource reads,
 and the intended foreign-resource denials. Different key fingerprints alone do
 not prove different tenants or owners. Missing prerequisites remain nonpassing.
 
-Offline API/store controls and workflow-owned Redis controls are source evidence,
+Offline API/store controls and workflow-owned database controls are source evidence,
 not installed-client, fresh-candidate, runtime lifecycle or tenant qualification.
 The original 82 MCP rows and their required facets remain unchanged.
 

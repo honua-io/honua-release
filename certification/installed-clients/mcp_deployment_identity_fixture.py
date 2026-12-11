@@ -18,8 +18,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from mcp_deployment_identity_configuration import declaration,observe_configuration
 from mcp_deployment_identity_role import ManagedRoleFixture,observe_role
-from mcp_managed_identity_fixture import ManagedIdentityFixture,main as managed_main,profile_permissions
-from mcp_execute_plan_state import redis_command
+from mcp_managed_identity_fixture import ManagedIdentityFixture,key_record,main as managed_main,profile_permissions
 from mcp_map_package_validation import strict_json
 from mcp_render_validation import inspect_candidate
 
@@ -100,7 +99,7 @@ def prepare(args,inspect):
                 private,public=paths(root,path,client,key_role)
                 profile="admin" if key_role=="primary" else "workspace-reader"
                 fixture=ManagedIdentityFixture(admin_credential=os.environ.get("HONUA_MCP_ADMIN_API_KEY"),
-                    private_path=private,receipt_path=public,inspect_owned=inspect,redis=redis_command,
+                    private_path=private,receipt_path=public,inspect_owned=inspect,store=key_record,
                     credential_salt=args.credential_salt,profile=profile,
                     **({"service_id":args.service_id} if key_role=="foreign" else {}))
                 created.append((client,key_role,fixture));fixture.create()
@@ -136,7 +135,7 @@ def close(args,inspect):
     role=None
     try:
         # Each key uses its own original private/public journal, source profile,
-        # effective permission and independent Redis ownership checks before revoke.
+        # effective permission and independent key-store ownership checks before revoke.
         for client in CLIENTS:
             for key_role in ROLES:
                 private,public=paths(root,path,client,key_role)
