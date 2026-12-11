@@ -168,6 +168,36 @@ class MapPackageControls(unittest.TestCase):
         no_structured = {"isError": False, "content": [{"type": "text", "text": summary}]}
         with self.assertRaises(ValueError): validation.json_tool_output(no_structured)
 
+    def test_untrusted_result_accepts_only_the_leading_server_notice(self):
+        value = {"dataTrust": "untrusted_external_data", "status": "created"}
+        serialized = json.dumps(value, separators=(",", ":"))
+        notice = validation.UNTRUSTED_DATA_NOTICE
+        for lead in (notice, notice + "\nOps health snapshot returned in structuredContent."):
+            result = {"isError": False, "structuredContent": value,
+                      "content": [{"type": "text", "text": lead}, {"type": "text", "text": serialized}]}
+            self.assertEqual(validation.json_tool_output(result), value)
+            self.assertEqual(validation.structured_text_content(result), value)
+        for content in ([{"type": "text", "text": serialized}, {"type": "text", "text": notice}],
+                        [{"type": "text", "text": "Untrusted data follows."}, {"type": "text", "text": serialized}],
+                        [{"type": "text", "text": serialized}]):
+            result = {"isError": False, "structuredContent": value, "content": content}
+            with self.subTest(content=content[0]["text"][:30]), self.assertRaises(ValueError):
+                validation.structured_text_content(result)
+        trusted = {"isError": False, "structuredContent": {"status": "created"},
+                   "content": [{"type": "text", "text": notice}, {"type": "text", "text": '{"status":"created"}'}]}
+        with self.assertRaises(ValueError): validation.json_tool_output(trusted)
+
+    def test_refusals_accept_only_a_plain_next_action_sentence(self):
+        self.assertTrue(validation.valid_next_action({"code": "not_found"}))
+        self.assertTrue(validation.valid_next_action({"nextAction": "Sign in, then retry."}))
+        for bad in ("", "  ", 7, None, ["Sign in"], "x" * 1025):
+            with self.subTest(bad=str(bad)[:10]): self.assertFalse(validation.valid_next_action({"nextAction": bad}))
+        refusal = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32002, "message": "Map is not a known draft.",
+                   "data": {"code": "not_found", "nextAction": "Check the id with the matching list tool."}}}
+        validation.resource_refusal(refusal, -32002, "not_found")
+        refusal["error"]["data"]["nextAction"] = ""
+        with self.assertRaises(ValueError): validation.resource_refusal(refusal, -32002, "not_found")
+
     def test_json_numeric_round_trip_preserves_value_but_never_boolean_identity(self):
         self.assertTrue(validation.same_json({"bbox": [-90.0, 0.0, -45.0, 60.0]}, {"bbox": [-90, 0, -45, 60]}))
         self.assertFalse(validation.same_json({"bbox": [-90, False, -45, 60]}, {"bbox": [-90.0, 0.0, -45.0, 60.0]}))
