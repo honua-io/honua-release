@@ -57,7 +57,7 @@ def base_template():
                     'TargetType': 'ip',
                     'Port': 8080,
                     'Protocol': 'HTTP',
-                    'HealthCheckPath': '/healthz/ready',
+                    'HealthCheckPath': '/healthz/live',
                     'Matcher': {'HttpCode': '200'},
                 },
             },
@@ -301,6 +301,7 @@ def test_requires_readiness_alarms_healthy_when_present(change):
 
 @pytest.mark.parametrize('field,value', [
     ('HealthCheckPath', '/'),
+    ('HealthCheckPath', '/healthz/ready'),
     ('HealthCheckEnabled', False),
     ('HealthCheckProtocol', 'HTTPS'),
     ('HealthCheckPort', '80'),

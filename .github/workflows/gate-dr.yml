@@ -73,7 +73,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: honua-io/honua-server
-          ref: 5b86bbca96abd511f557ea17407208459631956d
+          ref: 1f5a77a5bf40c931362109dd3aca6f42355b58c9
           path: gp-qualification
       # release#231 WI-8: record the fixture revision git reports for each checkout, for the lock's
       # $.fixtures. Recording never changes this gate's verdict; a missing record refuses the mint.
@@ -212,7 +212,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: honua-io/honua-server
-          ref: 5b86bbca96abd511f557ea17407208459631956d
+          ref: 1f5a77a5bf40c931362109dd3aca6f42355b58c9
           path: gp-qualification
       # release#231 WI-8: record the fixture revision git reports for each checkout, for the lock's
       # $.fixtures. Recording never changes this gate's verdict; a missing record refuses the mint.
