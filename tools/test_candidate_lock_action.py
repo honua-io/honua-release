@@ -85,9 +85,9 @@ def test_a_malformed_digest_fails(workspace, digest):
     assert verify(workspace, digest=digest).returncode != 0
 
 
-def test_studio_gate_and_rc_release_use_the_shared_action():
+def test_rc_release_uses_the_shared_action():
     workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
-    for name in ("gate-studio-customer-journey.yml", "rc-release.yml"):
+    for name in ("rc-release.yml",):
         text = (workflows / name).read_text()
         assert "uses: ./.github/actions/candidate-lock" in text, name
         assert "gh attestation verify" not in text, name

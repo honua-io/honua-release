@@ -503,7 +503,7 @@ jobs:
       # requirements-nightly: the certified-nightly fallback reuses tools/resolve_trunk_candidate.py.
       - run: python -m pip install -r tools/requirements-nightly.txt
 
-      # Candidate binding: the same qualification-lock verification as gate-studio-customer-journey.yml.
+      # Candidate binding: qualification-lock verification.
       - name: Refuse a half-bound dispatch
         if: ${{ inputs.lock_run_id != '' || inputs.lock_digest != '' }}
         env:

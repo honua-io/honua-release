@@ -56,8 +56,6 @@ jobs:
             developer-map-without-skills.json
             developer-app-with-skills.json
             developer-app-without-skills.json
-            studio-publish-layer.json
-            studio-build-app.json
             sentences-install.json
             sentences-publish-layer.json
             sentences-style.json

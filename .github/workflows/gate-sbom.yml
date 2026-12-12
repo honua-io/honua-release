@@ -31,8 +31,7 @@ on:
         options: [bootstrap, strict]
         default: bootstrap
       # A strict platform BOM is derived from the platform lock. On a plain dispatch no lock exists in
-      # the checkout, so strict needs the release-train qualification lock, verified exactly as
-      # gate-upgrade.yml and gate-studio-customer-journey.yml verify it.
+      # the checkout, so strict needs the release-train qualification lock, verified as gate-upgrade.yml does.
       lock_run_id:
         description: "release-train freeze_only run holding the qualification lock (strict on dispatch needs it)"
         required: false
@@ -108,7 +107,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" "cryptography>=45.0" pytest
 
-      # Candidate binding: the same qualification-lock verification as gate-studio-customer-journey.yml.
+      # Candidate binding: qualification-lock verification.
       - name: Refuse a half-bound dispatch
         if: ${{ inputs.lock_run_id != '' || inputs.lock_digest != '' }}
         env:

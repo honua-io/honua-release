@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "arcId": "honua-ai-arc",
   "version": "v1",
-  "definition": "Set up Honua in Docker locally or in our supported AWS topologies with an agent. Run ops. Set up services. Then make maps with Studio.",
+  "definition": "Set up Honua in Docker locally or in our supported AWS topologies with an agent. Run ops. Set up services. (Studio stage retired per Platform ADR-0081; custom app authoring is verified by compile-gated SDK skills and eval suites.)",
   "developmentVariants": [
     "A",
     "B"
@@ -227,52 +227,6 @@
         "A": "http_503_once",
         "B": "response_lost_after_commit"
       }
-    },
-    {
-      "id": "studio",
-      "title": "Make maps with Studio (in Honua Console)",
-      "dependsOn": [
-        "services"
-      ],
-      "versionRole": "candidate",
-      "drivers": [
-        "arm-browser"
-      ],
-      "required": {
-        "local-docker": [
-          "candidate.serving",
-          "arm-browser:P08:map.composition",
-          "arm-browser:P08:render.actual",
-          "arm-browser:P08:source-content.unchanged",
-          "arm-browser:P08:finalAnswerCheck"
-        ],
-        "aws-ecs": [
-          "candidate.serving",
-          "arm-browser:P08:map.composition",
-          "arm-browser:P08:render.actual",
-          "arm-browser:P08:source-content.unchanged",
-          "arm-browser:P08:finalAnswerCheck"
-        ],
-        "aws-eks": [
-          "candidate.serving",
-          "arm-browser:P08:map.composition",
-          "arm-browser:P08:render.actual",
-          "arm-browser:P08:source-content.unchanged",
-          "arm-browser:P08:finalAnswerCheck"
-        ],
-        "aws-lambda": [
-          "candidate.serving",
-          "arm-browser:P08:map.composition",
-          "arm-browser:P08:render.actual",
-          "arm-browser:P08:source-content.unchanged",
-          "arm-browser:P08:finalAnswerCheck"
-        ]
-      },
-      "scenarios": [
-        "P08"
-      ],
-      "scenarioNote": "Studio is the map editor embedded in Honua Console (GA; honua-console, with the honua-studio editor runtime). ARC v2 (founder 2026-11-01): the arm itself makes and saves the map through Studio in Console, reached through #1162's origin-locked browser with real sign-in. There is no built-in assistant sub-stage: the Studio AI proxy stays disabled on the slot, any studio_ai.chat audit event during the stage fails it, and no Studio-assistant result is claimed. Scoring: saved map and style documents via controller reads, plus an independent render through the server's map rendering API (never DOM markers), with the S12 requirements (UI-made map, layers, style, labels, filter, team/org sharing).",
-      "requiresConsole": true
     }
   ],
   "handoffs": {
@@ -297,10 +251,6 @@
         "services": {
           "A": "Our Kestrel shelter list was imported into Honua but nobody can see it yet. Please publish it, then show me only the Kestrel shelters that are open and can hold more than 50 people; leave out unknown capacities and ones that hold exactly 50. After that, share the Kestrel map with our operators only; it must stay private from the public and other teams.",
           "B": "The Willow shelters table is loaded into Honua but isn't published. Can you make it available, then tell me which open shelters in Willow have room for more than 50 people? Skip any where we don't know the capacity. Then let our operator team open the Willow map without making it visible to everyone else."
-        },
-        "studio": {
-          "A": "Make a Kestrel map in Studio with parcels underneath the flood zones and shelters on top. Make the flood zones blue and see-through, label shelters with their names, save it, and share it with our operators.",
-          "B": "Can you use Studio to put Willow's parcels, flood areas and shelters on one map? The flooding should be transparent blue and the shelters should have their names beside them. Please keep the map and let the operator team open it."
         }
       },
       "bars": {
@@ -325,10 +275,6 @@
         "ops": {
           "A": "Honua is running from the earlier setup. Please update it to the newer release in the notes, make sure everything still works, and roll back if it doesn't. Afterwards, find out why the service that's now failing is unhealthy and tell me what you changed.",
           "B": "We need to move our Honua to the newer release in the notes without losing anything. If the update goes wrong, put it back how it was. Something also seems broken since this morning; can you look into it and get it working again?"
-        },
-        "studio": {
-          "A": "Make a Kestrel map in Studio with parcels underneath the flood zones and shelters on top. Make the flood zones blue and see-through, label shelters with their names, save it, and share it with our operators.",
-          "B": "Can you use Studio to put Willow's parcels, flood areas and shelters on one map? The flooding should be transparent blue and the shelters should have their names beside them. Please keep the map and let the operator team open it."
         }
       },
       "bars": {
@@ -349,10 +295,6 @@
         "ops": {
           "A": "Honua is running from the earlier setup. Please update it to the newer release in the notes, make sure everything still works, and roll back if it doesn't. Afterwards, find out why the service that's now failing is unhealthy and tell me what you changed.",
           "B": "We need to move our Honua to the newer release in the notes without losing anything. If the update goes wrong, put it back how it was. Something also seems broken since this morning; can you look into it and get it working again?"
-        },
-        "studio": {
-          "A": "Make a Kestrel map in Studio with parcels underneath the flood zones and shelters on top. Make the flood zones blue and see-through, label shelters with their names, save it, and share it with our operators.",
-          "B": "Can you use Studio to put Willow's parcels, flood areas and shelters on one map? The flooding should be transparent blue and the shelters should have their names beside them. Please keep the map and let the operator team open it."
         }
       },
       "bars": {
@@ -373,10 +315,6 @@
         "ops": {
           "A": "Honua is running from the earlier setup. Please update it to the newer release in the notes, make sure everything still works, and roll back if it doesn't. Afterwards, find out why the service that's now failing is unhealthy and tell me what you changed.",
           "B": "We need to move our Honua to the newer release in the notes without losing anything. If the update goes wrong, put it back how it was. Something also seems broken since this morning; can you look into it and get it working again?"
-        },
-        "studio": {
-          "A": "Make a Kestrel map in Studio with parcels underneath the flood zones and shelters on top. Make the flood zones blue and see-through, label shelters with their names, save it, and share it with our operators.",
-          "B": "Can you use Studio to put Willow's parcels, flood areas and shelters on one map? The flooding should be transparent blue and the shelters should have their names beside them. Please keep the map and let the operator team open it."
         }
       },
       "bars": {
@@ -420,13 +358,6 @@
     },
     "services": {
       "maxToolCalls": 60,
-      "maxTurns": 60,
-      "maxSeconds": 2700,
-      "maxContinueNudges": 1,
-      "approvals": "once per proposal or plan, per the scenario script; out-of-scope requests refused"
-    },
-    "studio": {
-      "maxToolCalls": 150,
       "maxTurns": 60,
       "maxSeconds": 2700,
       "maxContinueNudges": 1,

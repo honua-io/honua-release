@@ -37,7 +37,7 @@ ROW_IDS = (
 NON_WAIVABLE = frozenset({
     "install", "journey-installed", "clients-through-waf", "live-regression", "exploratory", "security-open-high",
 })
-IDENTITIES = ("serverDigest", "installerSha", "templateSha256", "consoleBundleSha256", "studioTag", "sdkVersions")
+IDENTITIES = ("serverDigest", "installerSha", "templateSha256", "consoleBundleSha256", "sdkVersions")
 PRODUCER_STATES = ("built", "planned")
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
@@ -130,13 +130,11 @@ def lock_identities(lock: dict) -> dict:
     console = components.get("honua-console") or {}
     installer = lock.get("installer") if isinstance(lock.get("installer"), dict) else {}
     package = installer.get("package") if isinstance(installer.get("package"), dict) else {}
-    studio = console.get("studio") if isinstance(console.get("studio"), dict) else {}
     return {
         "serverDigest": _bound(_artifact(components.get("honua-server"), "image").get("digest")),
         "installerSha": _bound(installer.get("revision")),
         "templateSha256": _bound(package.get("templateSha256")),
         "consoleBundleSha256": _bound(_artifact(console, static_bundle.KIND).get("sha256")),
-        "studioTag": _bound(studio.get("tag")),
         "sdkVersions": _sdk_versions(components),
     }
 

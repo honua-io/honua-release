@@ -19,8 +19,7 @@ LOCK = {
     "components": {
         "honua-server": {"source": {"revision": "5" * 40},
                          "artifacts": [{"kind": "image", "digest": SERVER_DIGEST}]},
-        "honua-console": {"studio": {"tag": "v0.5.9"},
-                          "artifacts": [{"kind": "static-bundle", "sha256": BUNDLE_SHA}]},
+        "honua-console": {"artifacts": [{"kind": "static-bundle", "sha256": BUNDLE_SHA}]},
         "honua-sdk-js": {"artifacts": [{"kind": "npm", "coordinate": "@honua/sdk-js", "version": "1.2.3"}]},
     },
     "installer": {"revision": INSTALLER_SHA,
@@ -33,7 +32,7 @@ ADMISSION = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7))
 CONTRACT = promise.load_contract()
 ROWS = {row["id"]: row for row in CONTRACT["rows"]}
 OBSERVED = {"serverDigest": SERVER_DIGEST, "installerSha": INSTALLER_SHA, "templateSha256": TEMPLATE_SHA,
-            "consoleBundleSha256": BUNDLE_SHA, "studioTag": "v0.5.9", "sdkVersions": {"@honua/sdk-js": "1.2.3"}}
+            "consoleBundleSha256": BUNDLE_SHA, "sdkVersions": {"@honua/sdk-js": "1.2.3"}}
 
 
 def receipt(row_id: str, **changes) -> dict:
@@ -111,8 +110,8 @@ def test_an_observed_identity_that_differs_from_the_lock_fails():
 
 
 def test_a_receipt_that_omits_a_required_identity_fails():
-    observed = {key: value for key, value in receipt("install")["observed"].items() if key != "studioTag"}
-    assert "does not observe studioTag" in verdict("install", observed=observed)["reason"]
+    observed = {key: value for key, value in receipt("install")["observed"].items() if key != "consoleBundleSha256"}
+    assert "does not observe consoleBundleSha256" in verdict("install", observed=observed)["reason"]
 
 
 def test_a_lock_without_the_installer_package_fails_every_install_row():

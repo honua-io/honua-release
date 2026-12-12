@@ -534,7 +534,6 @@ def check_exact_candidate(
             tr.verify_manifest_pins(manifest, reachability_client)
         except tr.ReachabilityError as exc:
             f.error(f"exact-candidate: {exc}")
-        checks.check_console_studio_lock(manifest, reachability_client, f)
     # R22: once an imaged component's bytes are bound, an exact candidate must name them with the
     # label's platform version. An absent stamp is not a license to attest some other version.
     # A component whose identity is not bound stays optional here; the generator still refuses it,

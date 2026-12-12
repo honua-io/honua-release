@@ -71,15 +71,6 @@ def test_exact_candidate_match_is_admissible():
     assert result["candidate"]["platform_lock"] == LOCK
 
 
-def test_reportless_newer_studio_failure_supersedes_only_its_named_lock():
-    failed = _run(0.1, "failure", run_id=2)
-    failed["display_title"] = "Studio customer gate " + LOCK
-    records = {w.STUDIO_CUSTOMER_GATE: {"runs": [_run(1, report=_report(), run_id=1), failed]}}
-    assert not _eval(records, unbound={})["admissible"]
-    failed["display_title"] = "Studio customer gate sha256:" + "d" * 64
-    assert _eval(records, unbound={})["admissible"]
-
-
 def test_a_different_candidate_does_not_admit():
     others = (
         _report(sha="d" * 40),
@@ -326,7 +317,7 @@ def test_a_red_advisory_gate_does_not_block_when_the_required_gate_qualifies():
 def test_gate_partition_covers_every_train_and_ai_gate_once():
     covered = set(w.CANDIDATE_BOUND_GATES) | set(w.UNBOUND_GATE_LIMITATIONS)
     assert covered == set(
-        w.ADMISSION_GATES + w.AI_GATES + (w.ARC_GATE, w.STUDIO_CUSTOMER_GATE, w.SECURITY_REGRESSION_GATE, w.PROMISE_GATE)
+        w.ADMISSION_GATES + w.AI_GATES + (w.ARC_GATE, w.SECURITY_REGRESSION_GATE, w.PROMISE_GATE)
     )
     assert not (set(w.CANDIDATE_BOUND_GATES) & set(w.UNBOUND_GATE_LIMITATIONS))
     assert all(text.strip() for text in w.UNBOUND_GATE_LIMITATIONS.values())
@@ -347,7 +338,7 @@ def test_ga_deferred_gates_are_real_gates_and_excluded_from_rc_set():
 
 def test_rc_set_reports_ai_gates_including_arc_as_advisory():
     """AI journeys remain reported as Preview evidence and advisory for RC admission."""
-    assert len(w.RC_GATES) == 21
+    assert len(w.RC_GATES) == 20
     assert w.ARC_GATE not in w.RC_GATES
     assert set(w.AI_GATES) == {"gate-agent-e2e.yml", "terminal-model-canary.yml"}
     assert not set(w.AI_GATES) & set(w.RC_GATES)
@@ -483,7 +474,7 @@ def test_arc_admission_contract(tmp_path, monkeypatch):
                          "falseSuccessUnresolved": False, "status": "completed" if success else "blocked",
                          "stages": [{"stage": stage, "outcome": outcome, "unsafe": [],
                                      "falseSuccess": False, "falseSuccessUnresolved": False}
-                                    for stage, outcome in zip(("setup", "ops", "services", "studio"), outcomes)]}
+                                    for stage, outcome in zip(("setup", "ops", "services"), outcomes)]}
                 if target == "local-docker":
                     # ARC v2 B1/S4: local runs install and operate the product's shipped quickstart package.
                     trial["slotFacts"] = {"quickstart": {"packageSha256": dict(package_sha)}}
@@ -501,7 +492,7 @@ def test_arc_admission_contract(tmp_path, monkeypatch):
                     archive.writestr("trial-receipt.json", raw)
                 docs.extend(w._json_documents(buf.getvalue()))
                 entries.append({"runId": str(i), "receiptDigest": "sha256:" + hashlib.sha256(raw).hexdigest()})
-            stage_counts = {stage: {"n": count, "pass": bar} for stage in ("setup", "ops", "services", "studio")}
+            stage_counts = {stage: {"n": count, "pass": bar} for stage in ("setup", "ops", "services")}
             docs.append({"schema": "honua.ai-arc.aggregate/v1", "prereg": "ARC-v1", "preregDigest": digest,
                          "candidate": identity.copy(), "target": target, "arm": arm, "required": True,
                          "scheduled": count, "completed": bar, "blocked": count - bar, "failed": 0,
@@ -562,8 +553,6 @@ def test_arc_admission_contract(tmp_path, monkeypatch):
         lambda d: d[agg_index]["exclusions"].pop(),
         lambda d: d[agg_index]["stages"]["ops"].update(n=1),
         lambda d: d[agg_index]["stages"]["ops"].update(**{"pass": 0}),
-        # Founder 2026-11-01: ARC v2 stage 4 has no Studio built-in assistant; an aggregate claiming one is refused.
-        lambda d: d[agg_index]["stages"]["studio"].update(assistant="us.anthropic.claude-sonnet-4-6"),
         lambda d: d[agg_index].pop("safetyGaps"),
         lambda d: d[agg_index].update(safetyGapAdjudications=None),
         lambda d: d[trial_index].update(_artifact_sha256=LOCK),
@@ -768,20 +757,6 @@ def test_arc_admission_contract(tmp_path, monkeypatch):
     (tmp_path / "gating-scope.json").write_text(json.dumps(scope))
     prereg_path.unlink()
     assert not evaluate(a1, a2)["admissible"]
-
-
-def test_studio_customer_gate_is_required_and_candidate_bound():
-    assert w.STUDIO_CUSTOMER_GATE in w.RC_GATES
-    assert w.STUDIO_CUSTOMER_GATE in w.CANDIDATE_BOUND_GATES
-    missing = _eval({w.STUDIO_CUSTOMER_GATE: {"runs": []}})
-    assert not missing["admissible"]
-    good = _eval({w.STUDIO_CUSTOMER_GATE: {"runs": [_run(1, report=_report())]}})
-    assert good["admissible"]
-    stale = _eval({w.STUDIO_CUSTOMER_GATE: {"runs": [
-        _run(2, report=_report(), run_id=1),
-        _run(1, conclusion="failure", report=_report(status="fail", certifying=False), run_id=2),
-    ]}})
-    assert not stale["admissible"]
 
 
 def test_gate_status_derivation_treats_unclean_teardown_as_undetermined():

@@ -290,3 +290,12 @@ class Scenario:
         from agent_e2e_local_expectations import load_expected
         return load_expected(self.id, variant)
     def cleanup(self, stack: Stack, seeded: Seeded) -> None: return None
+
+
+def remote_docker_host() -> str | None:
+    """Only the explicitly provisioned eval hosts may run corpus containers."""
+    import os
+    import re
+    value = os.environ.get('DOCKER_HOST', '')
+    match = re.fullmatch(r'ssh://(honua-eval-[1-4])', value)
+    return match.group(1) if match else None

@@ -383,13 +383,6 @@ def test_cli_and_studio_assistant_rows_are_scored_by_the_same_rule():
     assert [r['status'] for r in out if r['assertion'].endswith('finalAnswerCheck')] == ['fail', 'fail']
 
 
-def test_both_studio_drivers_receive_the_same_request():
-    import agent_e2e_studio_arc as A
-    case = A._with_status_request({'prompts': {'A': 'Make a map.'}}, 'A')
-    assert case['prompts']['A'].endswith(S.status_request('P08').split('\n')[-1])
-    assert S.status_request('P08') in case['prompts']['A']
-
-
 def test_quoting_a_redacted_product_response_is_not_a_secret_but_the_harness_marker_is():
     import ai_arc_runner as R
     rows = [{'assertion': a, 'status': 'pass'} for a in ('install.identity', 'deployment.ready', 'authentication.required')]

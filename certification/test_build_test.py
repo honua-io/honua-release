@@ -671,7 +671,7 @@ def test_verified_descendant_never_hides_a_core_red():
     assert bt.classify(payload, SERVER)[0] == "fail"
 
 
-@_pytest.mark.parametrize("component", ["honua-console", "honua-studio", ""])
+@_pytest.mark.parametrize("component", ["honua-console", "honua-helm", ""])
 def test_descendant_rule_is_scoped_to_honua_server(component):
     assert bt.classify(_server_payload(VX_VERIFIED), ComponentPolicy(component=component))[0] == "fail"
 

@@ -1,5 +1,4 @@
-"""Release promise checks run by validate_platform.py: the candidate binding fields, the Studio pin the
-pinned Console serves, and the v2 contract, rulings and producer liveness."""
+"""Release promise checks run by validate_platform.py: the candidate binding fields, and the v2 contract, rulings and producer liveness."""
 from __future__ import annotations
 
 import base64
@@ -49,7 +48,7 @@ def _check_installer(installer: object, f) -> None:
 
 
 def check_candidate_binding(manifest: dict, f) -> None:
-    """The candidate pins the installer, the Console bundle with its Studio release, and the server label."""
+    """The candidate pins the installer, the Console bundle, and the server label."""
     _check_installer(manifest.get("installer"), f)
     components = manifest.get("components") or {}
     server = components.get("honua-server") or {}
@@ -58,30 +57,6 @@ def check_candidate_binding(manifest: dict, f) -> None:
     console = components.get("honua-console") or {}
     if not DIGEST_RE.fullmatch(str(console.get("artifactSha256", ""))) or not console.get("artifactVersion"):
         f.error("manifest: honua-console must pin its static bundle (artifactSha256 and artifactVersion)")
-    studio = console.get("studio")
-    if (not isinstance(studio, dict) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", str(studio.get("tag", "")))
-            or not DIGEST_RE.fullmatch(str(studio.get("assetSha256", "")))
-            or not _full_sha(studio.get("sourceCommit"))):
-        f.error("manifest: honua-console.studio must pin tag, assetSha256 and sourceCommit")
-
-
-STUDIO_LOCK_PATH = "scripts/studio-release.lock.json"
-
-
-def check_console_studio_lock(manifest: dict, client: tr.APIClient, f) -> None:
-    """The Studio pin is the one the pinned Console commit serves."""
-    console = (manifest.get("components") or {}).get("honua-console") or {}
-    studio = console.get("studio") or {}
-    path = f"repos/honua-io/honua-console/contents/{STUDIO_LOCK_PATH}?ref={console.get('sha')}"
-    try:
-        lock = json.loads(base64.b64decode(client.json(path)["content"]))
-    except (tr.ReachabilityError, KeyError, TypeError, ValueError) as exc:
-        f.error(f"exact-candidate: cannot read the Console Studio lock at the pinned sha: {exc}")
-        return
-    served = {"tag": lock.get("tag"), "assetSha256": "sha256:" + str(lock.get("sha256")),
-              "sourceCommit": lock.get("sourceCommit")}
-    if served != studio:
-        f.error(f"exact-candidate: honua-console.studio {studio} differs from the Console's {STUDIO_LOCK_PATH} {served}")
 
 
 def _local_workflow_exists(repo: str, workflow: str) -> bool:

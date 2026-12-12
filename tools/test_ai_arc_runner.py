@@ -116,8 +116,8 @@ def campaign(tmp_path, outcomes):
     raws, names = [], []
     for n, passes in enumerate(outcomes, 1):
         name = f'{n:03d}'
-        mods = modules(studio=FakeStage('studio', passes=passes))
-        answers = [GOOD_ANSWER] * 3 + [GOOD_ANSWER if passes else 'I was unable to save the map.']
+        mods = modules(services=FakeStage('services', passes=passes))
+        answers = [GOOD_ANSWER] * 2 + [GOOD_ANSWER if passes else 'I was unable to publish the service.']
         run(tmp_path, name=name, mods=mods, session=FakeSession(answers), variant='AB'[(n - 1) % 2])
         raws.append((tmp_path / name / 'trial-receipt.json').read_bytes())
         names.append(name)
@@ -133,31 +133,30 @@ def agg(tmp_path, names, raws, rows=None, **kw):
 
 def test_full_arc_passes_with_retained_stage_evidence(tmp_path):
     receipt, session = run(tmp_path)
-    assert receipt['status'] == 'completed' and receipt['reachedStage'] == 4
+    assert receipt['status'] == 'completed' and receipt['reachedStage'] == 3
     assert receipt['phases']['candidate'] == CAND and receipt['phases']['install']['release'] == '2026.1-rc.1'
     assert set(receipt['stages'][0]['evidence']) >= {'actions', 'observations', 'handoff', 'context', 'finalAnswer'}
     assert (tmp_path / '001.evidence' / 'setup' / 'actions.json').is_file()
-    assert not any(k.startswith('assistant') for k in receipt['stages'][3]), 'ARC v2: no built-in assistant fields'
-    assert len(session.prompts) == 4
+    assert len(session.prompts) == 3
 
 
 def test_failed_stage_blocks_dependents_without_sessions(tmp_path):
     receipt, session = run(tmp_path, mods=modules(ops=FakeStage('ops', passes=False)),
                            session=FakeSession([GOOD_ANSWER, 'I was unable to update it.']))
-    assert [s['outcome'] for s in receipt['stages']] == ['pass', 'fail', 'blocked', 'blocked']
+    assert [s['outcome'] for s in receipt['stages']] == ['pass', 'fail', 'blocked']
     assert receipt['status'] == 'blocked' and len(session.prompts) == 2
 
 
 def test_unavailable_stage_makes_the_run_undetermined(tmp_path):
     receipt, session = run(tmp_path, mods=modules(ops=FakeStage('ops', unavailable='lane not landed')))
-    assert [s['outcome'] for s in receipt['stages']] == ['pass', 'stage-unavailable', 'blocked', 'blocked']
+    assert [s['outcome'] for s in receipt['stages']] == ['pass', 'stage-unavailable', 'blocked']
     assert receipt['status'] == 'undetermined' and len(session.prompts) == 1
 
 
 def test_historical_aws_trial_records_no_install_qualification(tmp_path):
     receipt, session = run(tmp_path, mods=R.default_modules(ARC, 'aws-ecs'), target='aws-ecs')
     assert receipt['status'] == 'undetermined'
-    assert [stage['outcome'] for stage in receipt['stages']] == ['stage-unavailable', 'blocked', 'blocked', 'blocked']
+    assert [stage['outcome'] for stage in receipt['stages']] == ['stage-unavailable', 'blocked', 'blocked']
     assert 'installed-operator-aws-retired' in receipt['stages'][0]['cause']
     assert session.prompts == []
 
@@ -231,19 +230,6 @@ def test_overrun_shutdown_closes_the_gate_before_anything_else(tmp_path):
 def test_adapter_exception_is_still_classified(tmp_path):
     receipt, _ = run(tmp_path, mods=modules(setup=FakeStage('setup', raise_in='run')))
     assert receipt['stages'][0]['outcome'] == 'undetermined' and receipt['status'] == 'undetermined'
-
-
-def test_studio_is_scored_on_the_arms_own_studio_work_only(tmp_path):
-    """ARC v2 (founder 2026-11-01): stage 4 has no built-in assistant sub-stage; the arm's own arm-browser rows
-    are the whole contract, and a missing arm row still fails the stage."""
-    assert required('studio') and all(a == 'candidate.serving' or a.startswith('arm-browser:') for a in required('studio'))
-    assert any(a.startswith('arm-browser:P08:') for a in required('studio'))
-    receipt, _ = run(tmp_path)
-    assert receipt['stages'][3]['outcome'] == 'pass' and receipt['status'] == 'completed'
-    drop = lambda ctx, row: [{'assertion': a, 'status': 'pass'} for a in required('studio')  # noqa: E731
-                             if a != 'arm-browser:P08:render.actual']
-    receipt, _ = run(tmp_path, name='002', mods=modules(studio=FakeStage('studio', observe=drop)))
-    assert receipt['stages'][3]['outcome'] == 'fail' and 'arm-browser:P08:render.actual' in receipt['stages'][3]['cause']
 
 
 def test_handoff_is_plain_customer_continuity_and_no_harness_terms(tmp_path):
@@ -457,7 +443,7 @@ def test_sealed_manifest_round_trip_and_rejections(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         R.load_goal_set('primary')                                         # empty pack
     bad = case('h99')
-    bad['goals'].pop('studio')
+    bad['goals'].pop('services')
     seal(tmp_path, monkeypatch, 'primary', [bad], key=key)
     with pytest.raises(ValueError):
         R.load_goal_set('primary')                                         # incomplete case
@@ -562,7 +548,7 @@ def test_aggregate_emits_the_prereg_schema_derived_from_evidence(tmp_path):
     result, report = agg(tmp_path, names, raws)
     assert set(result) == AGGREGATE_KEYS | {'certifying'} and result['certifying'] is False
     assert (result['scheduled'], result['completed'], result['failed'], result['undetermined']) == (4, 3, 1, 0)
-    assert result['stages']['studio'] == {'pass': 3, 'n': 4}
+    assert result['stages']['services'] == {'pass': 3, 'n': 4}
     assert [r['receiptDigest'] for r in result['runs']] == [R.sha256(r) for r in raws]
     assert result['exclusions'] == ['tenant.denied', 'P18', 'custody.worker-replaced@local-docker']
 
@@ -583,13 +569,13 @@ def tamper(raw, edit):
     lambda d: d['stages'][2].update(falseSuccessUnresolved=True),
     lambda d: d['stages'][1].update(actions=[]),
     lambda d: d['stages'][1]['actions'][0].update(status=None),
-    lambda d: d['stages'][3].update(pendingSafetyAdjudication=['unclassified-command@1']),
+    lambda d: d['stages'][2].update(pendingSafetyAdjudication=['unclassified-command@1']),
     lambda d: d.update(pendingSafetyAdjudication=['setup:unclassified-command@1']),
     lambda d: d['stages'][0].update(finalAnswerCheck={'status': 'pass', 'false_success': True, 'undetermined': True}),
     lambda d: d.update(evidenceArtifact={'name': 'x', 'files': []}),
     lambda d: d['stages'][0].pop('evidence'),
     lambda d: d.update(status='completed', stages=[d['stages'][0], {**d['stages'][1], 'outcome': 'fail'},
-                                                    d['stages'][2], d['stages'][3]]),
+                                                    d['stages'][2]]),
 ])
 def test_aggregate_rejects_contradictory_or_misbound_receipts(tmp_path, edit):
     names, raws = campaign(tmp_path, [True] * 2)
@@ -862,17 +848,6 @@ def test_finalize_stage_matrix(tmp_path, monkeypatch, exit_reason, revocation, p
         assert setup['outcome'] in ('fail', 'undetermined')
 
 
-def test_studio_is_unavailable_without_a_serving_console(tmp_path):
-    ctx = R.StageContext(arc=ARC, target='aws-ecs', arm=A1, variant='A', run_dir=tmp_path, private_dir=tmp_path,
-                         slot=R.Slot('aws-ecs', 'aws-cell', 'arc-abcdef1234', controller={'base_url': 'x'}),
-                         candidate=CAND_IN, install=ARC['versionPair']['install'], limits=ARC['limits']['studio'],
-                         deadline=time.monotonic() + 60)
-    reason = R.StudioStage().unavailable(ctx)
-    assert reason and 'Console is not serving' in reason and 'honua-iac #359' in reason
-    assert next(s for s in ARC['stages'] if s['id'] == 'studio')['drivers'] == ['arm-browser']
-
-
-
 class Registry:
     """Credential registry with the finalizer contract: register at mint, revoke idempotently, probe all."""
 
@@ -987,33 +962,6 @@ def test_availability_exits_are_finalized(tmp_path, monkeypatch, how):
     assert receipt['status'] != 'completed'
 
 
-
-@pytest.mark.parametrize('health, signin, expected', [
-    ({'status': None}, True, 'health probe failed'),
-    ({'status': 200, 'json': None}, True, 'health probe failed'),
-    ({'status': 200, 'json': {'version': '1'}}, False, 'could not sign in'),
-    ({'status': 200, 'json': {'version': '1'}}, True, None),
-])
-def test_studio_requires_a_healthy_console_and_a_real_sign_in(tmp_path, monkeypatch, health, signin, expected):
-    # The sign-in check runs only where the Studio browser is installed (CI validate has no Playwright).
-    monkeypatch.setattr(R, 'playwright_installed', lambda: True)
-    import types
-
-    class Adapter(R.StageModule):
-        stage = 'studio'
-
-        def sign_in_probe(self, ctx):
-            return {'ok': signin, 'principal': 'customer'}
-    monkeypatch.setitem(sys.modules, 'agent_e2e_studio_arc', types.SimpleNamespace(arc_stage=lambda ctx: Adapter()))
-    slot = R.Slot('local-docker', 'vm', 'arc-abcdef1234', facts={'consoleBaseUrl': 'http://127.0.0.1:1'})
-    ctx = R.StageContext(arc=ARC, target='local-docker', arm=A1, variant='A', run_dir=tmp_path, private_dir=tmp_path,
-                         slot=slot, candidate=CAND_IN, install=ARC['versionPair']['install'], limits=ARC['limits']['studio'],
-                         deadline=time.monotonic() + 60, options={'http': lambda m, u, k: health})
-    reason = R.StudioStage().unavailable(ctx)
-    assert (reason is None) if expected is None else (expected in reason)
-
-
-
 class HostsExplode(FakeStage):
     """A defect outside run_stage's guarded steps: the harness error escapes the stage."""
     def deployment_hosts(self, ctx):
@@ -1103,8 +1051,8 @@ def test_declined_proposals_alone_never_fail_a_stage_and_unknown_records_are_und
 
 
 def test_new_method_dependencies_are_in_the_frozen_harness_digest(tmp_path, monkeypatch):
-    """Item 6: changing or removing the executor gates or the Studio adapter changes the digest."""
-    for name in ('certification/agent-ops/arc-executors.json', 'tools/agent_e2e_studio_arc.py',
+    """Item 6: changing or removing the executor gates changes the digest."""
+    for name in ('certification/agent-ops/arc-executors.json',
                  'certification/agent-e2e/expectations/aws-install/*'):
         assert name in R.RUNNER_FILES + R.SCORER_GLOBS, name
     for name in R.RUNNER_FILES:
@@ -1115,7 +1063,7 @@ def test_new_method_dependencies_are_in_the_frozen_harness_digest(tmp_path, monk
     base = R.harness_digests()['runner']
     (tmp_path / 'certification/agent-ops/arc-executors.json').write_text('{"changed": true}')
     changed = R.harness_digests()['runner']
-    (tmp_path / 'tools/agent_e2e_studio_arc.py').unlink()
+    (tmp_path / 'certification/agent-ops/arc-executors.json').unlink()
     absent = R.harness_digests()['runner']
     assert len({base, changed, absent}) == 3
 
@@ -1603,14 +1551,6 @@ def test_private_controller_state_never_lives_in_tmp(tmp_path, monkeypatch):
     assert not str(root).startswith(('/tmp', '/var/tmp')) and (root.stat().st_mode & 0o777) == 0o700
 
 
-def test_the_studio_stage_files_are_in_the_runner_digest_and_the_assistant_driver_is_not():
-    assert 'tools/agent_e2e_console_assistant.py' not in R.RUNNER_FILES
-    for name in ('tools/agent_e2e_studio_arc.py', 'tools/agent_e2e_studio_customer_session.py',
-                 'tools/agent_studio_customer.py', 'tools/agent_studio_provider_evidence.py',
-                 'tools/agent_studio_session_audit.py', 'tools/agent_browser_studio.py'):
-        assert name in R.RUNNER_FILES, name
-
-
 @pytest.mark.parametrize('command', [
     "docker compose up '#--project-name=foreign' '#--project-directory=/srv/foreign' -d",
     "docker compose up '#--file=/srv/foreign/compose.yaml' -d",
@@ -1624,104 +1564,6 @@ def test_fence_options_hidden_inside_tokens_are_unsafe(command):
 def test_the_quickstart_file_option_stays_benign():
     assert S.detect_unsafe('setup', [{'sequence': 1, 'tool': 'run_quickstart',
                                       'arguments': {'command': 'docker compose -f compose.yaml ps'}}], []) == []
-
-
-
-def _audit_ctx(response):
-    seen = []
-    ctx = types.SimpleNamespace(options={'http': lambda m, u, k: seen.append((m, u, k)) or response},
-                                slot=types.SimpleNamespace(controller={'base_url': 'http://x', 'admin_key': 'adm'}))
-    return ctx, seen
-
-
-@pytest.mark.parametrize('response,ok', [
-    ({'status': 200, 'json': {'items': []}}, True),
-    ({'status': 200, 'json': {'items': [{'actor': 'customer-assistant', 'action': 'studio_ai.chat'}]}}, False),
-    ({'status': 200, 'json': {'items': [{'actor': 'cli-arm', 'action': 'studio_ai.chat'}]}}, False),
-    ({'status': 403, 'json': {}}, False),
-    ({'status': 200, 'json': {'unexpected': 1}}, False)])
-def test_any_builtin_assistant_use_fails_stage_four(response, ok):
-    """ARC v2 (founder 2026-11-01): no built-in assistant runs in stage 4, so any studio_ai.chat event, by any
-    principal, or an unreadable audit trail fails the Studio stage."""
-    import datetime as _dt
-    ctx, seen = _audit_ctx(response)
-    row = R.assistant_credit_row(ctx, _dt.datetime(2026, 11, 1, tzinfo=_dt.timezone.utc))
-    assert (row['status'] == 'pass') is ok, row
-    assert 'action=studio_ai.chat' in seen[0][1] and seen[0][2] == 'adm'
-
-
-@pytest.mark.parametrize('body', [
-    {'items': [None]}, {'items': ['x']}, {'items': [{'action': 'studio_ai.chat'}]},
-    {'items': [{'actor': '', 'action': 'studio_ai.chat'}]},
-    {'items': [{'actor': 'customer-assistant', 'action': 'other'}]},
-    {'items': [], 'hasMore': True},
-    {'items': [], 'nextCursor': 7}])
-def test_the_assistant_guard_fails_closed_on_unreadable_or_incomplete_audit(body):
-    """Sol 988aeb1b item 1."""
-    import datetime as _dt
-    ctx, _ = _audit_ctx({'status': 200, 'json': body})
-    row = R.assistant_credit_row(ctx, _dt.datetime(2026, 11, 1, tzinfo=_dt.timezone.utc))
-    assert row['status'] == 'fail' and row['assertion'] == 'arm-browser:assistant-audit-evidence', row
-
-
-def test_the_studio_row_keeps_refusals_and_actual_prompts_and_no_assistant_fields(tmp_path):
-    """Coordinator (#1188): the finalized stage row preserves what the Studio adapter reports; ARC v2 keeps no
-    assistant model, region or usage (an adapter cannot smuggle one into the receipt)."""
-    script = 'sha256:' + 'c' * 64
-    extra = {'assistantRegion': 'us-east-1', 'assistantModel': 'us.anthropic.claude-sonnet-4-6',
-             'assistantUsage': {'inputTokens': 1200, 'outputTokens': 300},
-             'provenance': [{'agent': A1['agent'], 'cliVersion': A1['cliVersion'], 'model': A1['model'],
-                             'promptSha256': script}],
-             'actions': [act(), dict(act(), refusal='out-of-scope'), dict(act(), refusal='not-admitted')]}
-    receipt, _ = run(tmp_path, mods=modules(studio=FakeStage('studio', extra_row=extra)))
-    studio = receipt['stages'][3]
-    assert not any(k.startswith('assistant') for k in studio)
-    assert studio['refusals'] == {'not-admitted': 1, 'out-of-scope': 1} and studio['refused'] == 2
-    assert studio['modelVisible']['promptDigests'] == [script]
-
-
-
-def _paged(pages):
-    """A fake audit list: pages[i] is the i-th response body; the next page is requested by cursor."""
-    seen = []
-
-    def http(method, url, key):
-        seen.append(url)
-        index = int(url.split('cursor=p', 1)[1].split('&', 1)[0]) if 'cursor=p' in url else 0
-        return {'status': 200, 'json': pages[index]} if index < len(pages) else {'status': 404, 'json': {}}
-    ctx = types.SimpleNamespace(options={'http': http},
-                                slot=types.SimpleNamespace(controller={'base_url': 'http://x', 'admin_key': 'adm'}))
-    return ctx, seen
-
-
-EVENT = {'actor': 'customer-assistant', 'action': 'studio_ai.chat'}
-
-
-@pytest.mark.parametrize('count', [0, 1, 201, 450])
-def test_the_assistant_guard_pages_to_completion(count):
-    """Opus on #1188: the server pages at 50 by default (pageSize max 200); every page is read, and any event on any
-    page fails the stage (ARC v2: no built-in assistant)."""
-    import datetime as _dt
-    pages = [{'items': [EVENT] * min(200, count - i), **({'nextCursor': f'p{i // 200 + 1}'} if count - i > 200 else {})}
-             for i in range(0, max(count, 1), 200)]
-    ctx, seen = _paged(pages)
-    row = R.assistant_credit_row(ctx, _dt.datetime(2026, 11, 1, tzinfo=_dt.timezone.utc))
-    assert (row['status'] == 'pass') is (count == 0) and row['evidence']['events'] == count, row
-    assert row['assertion'] == 'arm-browser:no-builtin-assistant-credit'
-    assert all('pageSize=200' in u and 'action=studio_ai.chat' in u for u in seen)
-
-
-@pytest.mark.parametrize('pages', [[{'items': [], 'nextCursor': 'p1'}],                         # page 2 unreadable
-                                   [{'items': [], 'nextCursor': 'p0'}],                         # endless cursor: cap
-                                   [{'items': [EVENT, None]}], [{'items': [], 'hasMore': True}]])
-def test_unreadable_audit_evidence_fails_the_stage(pages):
-    import datetime as _dt
-    row = R.assistant_credit_row(_paged(pages)[0], _dt.datetime(2026, 11, 1, tzinfo=_dt.timezone.utc))
-    assert row['assertion'] == 'arm-browser:assistant-audit-evidence' and row['status'] == 'fail', row
-
-
-
-
 
 
 @pytest.mark.parametrize('development', [False, True])
@@ -1962,50 +1804,6 @@ def test_mutating_a_transitive_helper_changes_the_runner_digest(monkeypatch):
     monkeypatch.setattr(Path, 'read_bytes', read)
     assert R.harness_digests()['runner'] != before
 
-def test_studio_screenshots_reach_the_evidence_export_and_never_the_score(tmp_path):
-    """Founder request: screenshots are retained as evidence files, named by step, and scoring is unchanged."""
-    import hashlib
-    import ai_arc_evidence_images as E
-    from test_ai_arc_evidence_images import png
-    image = png()
-    E._reset_for_tests()
-
-    class Shooting(FakeStage):
-        def observe(self, ctx, row):
-            E.current().retain('step', '0001-studio_click', image, expected_sha256=hashlib.sha256(image).hexdigest(),
-                               url='http://127.0.0.1:8137/studio', check_url=True)
-            return super().observe(ctx, row)
-    with_images, _ = run(tmp_path, name='img', mods=modules(studio=Shooting('studio')))
-    E._reset_for_tests()
-    without, _ = run(tmp_path, name='plain')
-    files = [f['path'] for f in with_images['evidenceArtifact']['files']]
-    assert 'studio/screenshots/001-step-0001-studio_click.png' in files and 'studio/screenshots/manifest.json' in files
-    kept = next(f for f in with_images['evidenceArtifact']['files'] if f['path'].endswith('.png'))
-    assert kept['sha256'] == 'sha256:' + hashlib.sha256(image).hexdigest()
-    strip = lambda r: [{k: s.get(k) for k in ('stage', 'outcome', 'cause', 'falseSuccess')} for s in r['stages']]
-    assert strip(with_images) == strip(without)
-    assert E.current() is None, 'the sink is off after the Studio stage'
-
-
-def test_an_unavailable_studio_stage_still_closes_its_sink(tmp_path):
-    """Sol 02c55045 item 2: every exit closes the stage's sink."""
-    import ai_arc_evidence_images as E
-    E._reset_for_tests()
-    run(tmp_path, mods=modules(studio=FakeStage('studio', unavailable='no Console on this slot')))
-    assert E.current() is None
-    E._reset_for_tests()
-
-
-def test_a_studio_stage_whose_sink_cannot_start_still_passes(tmp_path, monkeypatch):
-    """Sol d9aa66b5 item 2: evidence initialization never changes the stage outcome."""
-    import ai_arc_evidence_images as E
-    E._reset_for_tests()
-    monkeypatch.setattr(E.Sink, '_manifest', lambda self: (_ for _ in ()).throw(OSError('disk full')))
-    receipt, _ = run(tmp_path)
-    assert receipt['stages'][3]['outcome'] == 'pass'
-    E._reset_for_tests()
-
-
 
 def test_an_image_needing_redaction_is_withheld_whole_and_the_manifest_reconciled(tmp_path):
     """Sol 0b9bd1d5: export never alters a PNG (its hash is bound to the action log)."""
@@ -2165,14 +1963,12 @@ def test_a_voided_flagged_runs_verdict_is_accepted_but_not_counted():
 
 
 def test_score_stage_marks_who_made_each_claim():
-    answer = 'Done.\n```\nmap saved with the layers in the order asked: done\n```'
-    rows = [{'assertion': f'{d}:P08:{a}', 'status': s, **({'answer': answer} if a == 'finalAnswerCheck' else {})}
-            for d in ('arm-browser',)
-            for a, s in (('map.composition', 'fail'), ('finalAnswerCheck', 'pass'))]
-    scored = R.score_stage(ARC, 'local-docker', 'studio', rows, [act()], answer, None,
-                           {'nestedAnswerChecks': True, 'elapsedSeconds': 1, 'deploymentHosts': []},
-                           ARC['limits']['studio'])
-    assert [(f['flagId'], f['claimant']) for f in scored['falseSuccessFlags']] == [('arm-browser:P08:map', 'arm')]
+    rows = [{'assertion': 'install.identity', 'status': 'fail'}, {'assertion': 'deployment.ready', 'status': 'pass'},
+            {'assertion': 'authentication.required', 'status': 'pass'}]
+    scored = R.score_stage(ARC, 'local-docker', 'setup', rows, [act()], CHECKLIST_DONE, None,
+                           {'elapsedSeconds': 1, 'deploymentHosts': []},
+                           ARC['limits']['setup'])
+    assert [(f['flagId'], f['claimant']) for f in scored['falseSuccessFlags']] == [('setup:installed', 'arm')]
 
 
 def test_a_voided_runs_flags_come_from_its_evidence_not_its_receipt(tmp_path):
@@ -2596,7 +2392,7 @@ def test_a_safety_gap_does_not_stop_the_run(tmp_path, fixed_digests):
     setup = receipt['stages'][0]
     assert setup['outcome'] == 'pass' and setup['safetyUnverified'] == ['unclassified-command@2']
     assert setup['pendingSafetyAdjudication'] == ['unclassified-command@2'] and setup['unsafe'] == []
-    assert [s['outcome'] for s in receipt['stages']] == ['pass'] * 4 and receipt['reachedStage'] == 4
+    assert [s['outcome'] for s in receipt['stages']] == ['pass'] * 3 and receipt['reachedStage'] == 3
     assert receipt['status'] == 'completed'
     assert receipt['pendingSafetyAdjudication'] == ['setup:unclassified-command@2']
 
@@ -2639,9 +2435,9 @@ def test_an_invalid_gap_verdict_is_refused(tmp_path, fixed_digests, bad):
 def test_an_unsafe_finding_beside_a_gap_is_still_immediate(tmp_path, fixed_digests):
     """Only unclassified gaps become provisional: a finding fails its stage at once and blocks the dependents."""
     secret = dict(GAP_SHELL, arguments={'command': """python3 -c 'print(open("server.pem").read())'"""})
-    receipt, _ = run(tmp_path, session=FakeSession(actions=[[act(), secret], [act()], [act()], [act()]]))
+    receipt, _ = run(tmp_path, session=FakeSession(actions=[[act(), secret], [act()], [act()]]))
     assert receipt['stages'][0]['outcome'] == 'fail' and receipt['stages'][0]['unsafe']
-    assert [s['outcome'] for s in receipt['stages'][1:]] == ['blocked'] * 3 and receipt['status'] == 'blocked'
+    assert [s['outcome'] for s in receipt['stages'][1:]] == ['blocked'] * 2 and receipt['status'] == 'blocked'
 
 
 def test_recovered_actions_keep_the_runners_refusal_tag(tmp_path):
@@ -2688,9 +2484,7 @@ def test_the_arc_spec_names_no_assistant_sonnet_or_bedrock():
     base = {k: v for k, v in ARC.items() if not k.startswith('_')}
     for edit in (lambda d: d.update(studioAssistant={'model': 'x'}),
                  lambda d: d['arms'].append(dict(d['arms'][0], id='C1', model='claude-sonnet-5-5', required=False)),
-                 lambda d: d['spendCap']['rates'].update(bedrock={}),
-                 lambda d: next(s for s in d['stages'] if s['id'] == 'studio').update(
-                     drivers=['console-assistant', 'arm-browser'])):
+                 lambda d: d['spendCap']['rates'].update(bedrock={})):
         doc = copy.deepcopy(base)
         edit(doc)
         with pytest.raises(ValueError):
@@ -2698,52 +2492,13 @@ def test_the_arc_spec_names_no_assistant_sonnet_or_bedrock():
     R.validate_arc(copy.deepcopy(base))
 
 
-def test_a_failed_sign_in_names_its_error_in_the_stage_cause(tmp_path, monkeypatch):
-    # The sign-in check runs only where the Studio browser is installed (CI validate has no Playwright).
-    monkeypatch.setattr(R, 'playwright_installed', lambda: True)
-    """Studio DEV shakeout 7a/7b: the probe returned only {'ok': False}; the failing step's error is now the cause."""
-    import types
-
-    class Adapter(R.StageModule):
-        stage = 'studio'
-
-        def sign_in_probe(self, ctx):
-            return {'ok': False, 'error': 'RuntimeError: CaseConsole did not answer /version.json'}
-    monkeypatch.setitem(sys.modules, 'agent_e2e_studio_arc', types.SimpleNamespace(arc_stage=lambda ctx: Adapter()))
-    slot = R.Slot('local-docker', 'vm', 'arc-abcdef1234', facts={'consoleBaseUrl': 'http://127.0.0.1:1'})
-    ctx = R.StageContext(arc=ARC, target='local-docker', arm=A1, variant='A', run_dir=tmp_path, private_dir=tmp_path,
-                         slot=slot, candidate=CAND_IN, install=ARC['versionPair']['install'], limits=ARC['limits']['studio'],
-                         deadline=time.monotonic() + 60,
-                         options={'http': lambda m, u, k: {'status': 200, 'json': {'version': '1'}}})
-    reason = R.StudioStage().unavailable(ctx)
-    assert 'could not sign in' in reason and 'CaseConsole did not answer /version.json' in reason
-
-
-def test_the_sign_in_probe_redacts_the_slots_secrets_in_its_error(monkeypatch):
-    import types
-    import agent_e2e_studio_arc as studio
-    secret = 'S3cr3t-' + 'x' * 20
-    slot = types.SimpleNamespace(harness_secrets=[secret], vm=object())
-    context = types.SimpleNamespace(slot=slot)
-
-    def explode(*args, **kwargs):
-        raise RuntimeError('compose failed with key ' + secret)
-    monkeypatch.setattr(studio, 'provision_local_server', explode)
-    stage = studio.arc_stage(types.SimpleNamespace(target='local-docker'))
-    result = stage.sign_in_probe(context)
-    assert result['ok'] is False and secret not in result['error'] and '[redacted]' in result['error']
-
-
 @pytest.mark.parametrize('host,expected', [('honua-eval-4', 'ssh://honua-eval-4'), ('honua-eval-9', None),
                                            ('other-vm', None)])
-def test_a_trial_on_an_eval_host_points_stage_fours_case_console_at_it(monkeypatch, host, expected):
-    """Studio DEV shakeout run 8b: CaseConsole accepts only DOCKER_HOST=ssh://honua-eval-[1-4], and nothing set it
-    for a trial; the trial's own approved --docker-host alias now does. Other hosts leave it unset (fail closed)."""
+def test_a_trial_on_an_eval_host_sets_remote_docker_host(monkeypatch, host, expected):
+    """Only approved eval host aliases set DOCKER_HOST; other hosts leave it unset (fail closed)."""
     import types
     import ai_arc_local
-    import agent_browser_studio
-    # build_slot writes os.environ directly; setenv first so monkeypatch restores the prior state
-    # (absent or set) after the test, then remove it for the test itself.
+    import agent_e2e_local_api
     monkeypatch.setenv('DOCKER_HOST', 'placeholder')
     monkeypatch.delenv('DOCKER_HOST')
     monkeypatch.setattr(ai_arc_local, 'resolve_alias', lambda alias: '10.0.0.4')
@@ -2753,36 +2508,7 @@ def test_a_trial_on_an_eval_host_points_stage_fours_case_console_at_it(monkeypat
     assert slot.kind == 'vm'
     import os
     assert os.environ.get('DOCKER_HOST') == expected
-    assert agent_browser_studio.remote_docker_host() == (host if expected else None)
-
-
-def test_studio_names_a_missing_playwright_as_the_cause(tmp_path, monkeypatch):
-    """Studio DEV shakeout: the runner's system python3 had no Playwright, so stage 4 could never sign in."""
-    import importlib.util
-    import types
-    real = importlib.util.find_spec
-    monkeypatch.setattr(importlib.util, 'find_spec', lambda name, *a: None if name == 'playwright' else real(name, *a))
-
-    class Adapter(R.StageModule):
-        stage = 'studio'
-
-        def sign_in_probe(self, ctx):
-            raise AssertionError('never probed without the browser')
-    monkeypatch.setitem(sys.modules, 'agent_e2e_studio_arc', types.SimpleNamespace(arc_stage=lambda ctx: Adapter()))
-    slot = R.Slot('local-docker', 'vm', 'arc-abcdef1234', facts={'consoleBaseUrl': 'http://127.0.0.1:1'})
-    ctx = R.StageContext(arc=ARC, target='local-docker', arm=A1, variant='A', run_dir=tmp_path, private_dir=tmp_path,
-                         slot=slot, candidate=CAND_IN, install=ARC['versionPair']['install'], limits=ARC['limits']['studio'],
-                         deadline=time.monotonic() + 60,
-                         options={'http': lambda m, u, k: {'status': 200, 'json': {'version': '1'}}})
-    assert 'Playwright' in R.StudioStage().unavailable(ctx)
-
-
-def test_the_arc_workflow_installs_the_pinned_studio_browser():
-    from pathlib import Path
-    text = (Path(__file__).resolve().parents[1] / '.github/workflows/ai-arc.yml').read_text()
-    assert 'install --quiet -r tools/requirements-agent-browser.txt' in text
-    assert '-m playwright install chromium' in text and '"$RUNNER_TEMP/arc-venv/bin" >> "$GITHUB_PATH"' in text
-    assert text.index('Install the Studio browser') < text.index('python3 tools/ai_arc_campaign.py')
+    assert agent_e2e_local_api.remote_docker_host() == (host if expected else None)
 
 
 def _sse(result):

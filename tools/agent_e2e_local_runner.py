@@ -931,7 +931,7 @@ def retain_interrupted_studio_usage(receipt, recorder, runtime, stack, before, c
     """Keep controller-audited counters on a failed assistant session, without making it pass."""
     from agent_studio_session_audit import assistant_usage, snapshot, verify
     from agent_e2e_studio_customer_session import MODEL
-    from agent_browser_studio import remote_docker_host
+    from agent_e2e_local_api import remote_docker_host
     from agent_studio_provider_evidence import inspect_region
     try:
         recorder.set_phase('observe')
@@ -1057,7 +1057,7 @@ def execute_case(*, case_id, scenario, variant, case, candidate_digest, runtime)
             if agent == 'console-assistant':
                 from agent_studio_session_audit import verify_capabilities
                 from agent_e2e_studio_customer_session import MODEL
-                from agent_browser_studio import remote_docker_host
+                from agent_e2e_local_api import remote_docker_host
                 from agent_studio_provider_evidence import retain_region
                 provider = verify_capabilities(recorder, MODEL)
                 region_evidence = retain_region(recorder, remote_docker_host(), stack.compose_project, provider)
@@ -1119,7 +1119,7 @@ def execute_case(*, case_id, scenario, variant, case, candidate_digest, runtime)
         if agent == 'console-assistant':
             from agent_studio_session_audit import assistant_usage
             from agent_e2e_studio_customer_session import MODEL
-            from agent_browser_studio import remote_docker_host
+            from agent_e2e_local_api import remote_docker_host
             from agent_studio_provider_evidence import inspect_region
             identity = runtime._console_identities.get(stack.compose_project) or {}
             try:
@@ -1443,7 +1443,7 @@ class LocalRuntime:
 
     def setup(self, case_id, candidate_digest, needs_approver=False, agent_permissions=('admin:write',)):
         import yaml
-        from agent_browser_studio import remote_docker_host
+        from agent_e2e_local_api import remote_docker_host
         if self.agent in ('claude-cli', 'codex-cli') and remote_docker_host() is None:
             raise ValueError('CLI arms require a remote VM tunnel or an admitted AWS cell; host Docker is disabled')
         if not re.fullmatch(r'P\d\d:[AB]:local-docker', case_id):
@@ -1791,28 +1791,18 @@ class LocalRuntime:
             return stack.extra['_caseConsole'].url
         import yaml
         import static_bundle
-        from agent_browser_studio import CaseConsole, studio_console_image
         from agent_console_bundle_edge import exercised_bundle_custody, start_bound_console
         manifest = yaml.safe_load((self.root / 'platform-manifest.yaml').read_text(encoding='utf-8'))
         component = manifest['components']['honua-console']
         identity = self._console_identities.get(stack.compose_project)
         if identity is None:
             raise ValueError('case has no minted Console customer identity')
-        repository = component['image'].split('@', 1)[0].rsplit(':', 1)[0] if component.get('image') else None
-        if not repository and static_bundle.artifact_name(component):
-            console = start_bound_console(stack, component, identity, loader=getattr(self, 'load_console_bundle', None))
-            custody = ('studioConsoleBoundBundle', exercised_bundle_custody(component))
-        else:
-            pin = studio_console_image()
-            if repository and (repository + '@' + component['digest'] != pin['image']
-                               or component.get('sha') != pin['sourceRevision']):
-                raise ValueError('release manifest Console pin differs from the reviewed Studio case image')
-            console = CaseConsole(stack, pin['image'], edge_secret=identity['edgeSecret'])
-            custody = ('studioConsoleImage', pin)
+        if not static_bundle.artifact_name(component):
+            raise ValueError('honua-console must pin a static bundle artifact (Studio container image retired per ADR-0081)')
+        console = start_bound_console(stack, component, identity, loader=getattr(self, 'load_console_bundle', None))
+        custody = ('studioConsoleBoundBundle', exercised_bundle_custody(component))
         try:
             self.attest(stack, custody[0], custody[1], [])
-            if not repository and custody[0] == 'studioConsoleImage':
-                self.attest(stack, 'studioConsoleBoundBundle', unexercised_bundle(component), [])
         except Exception:
             console.close()
             raise
@@ -2031,18 +2021,7 @@ class LocalRuntime:
         studio_browser = None
         try:
             if stack.extra.get('needsStudioBrowser'):
-                from agent_browser_studio import open_studio_browser
-                server = open_studio_browser(stack, action_log,
-                    identity=self._console_identities.get(stack.compose_project),
-                    scripted_customer=self.agent == 'console-assistant')
-                studio_servers.append(server)
-                register_browser = getattr(self, 'register_studio_browser', None)
-                if callable(register_browser):
-                    register_browser(server)
-                endpoint = server.endpoint
-
-                def studio_browser():
-                    return endpoint
+                raise RuntimeError('Studio browser is retired per Platform ADR-0081')
             context = SessionContext(
                 prompt=prompt, session=number, candidate_release=self.release_id,
                 limits=SessionLimits(self.max_model_calls, self.max_actions, self.max_tokens), tool_view=tool_view,

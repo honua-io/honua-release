@@ -1,4 +1,4 @@
-"""Release promise checks in validate: the Studio pin the Console serves, the v2 contract and rulings, and
+"""Release promise checks in validate: the v2 contract and rulings, and
 producer liveness with an injectable run history."""
 import datetime as dt
 
@@ -15,7 +15,6 @@ from test_platform import StubCompareClient, _bound_sdk_fixture, _real_files
     (("installer", "package", "templateSha256"), "sha256:short", "installer.package.templateSha256"),
     (("installer", "package", "url"), "http://example.test/x/", "installer.package.url"),
     (("components", "honua-server", "releaseVersion"), None, "honua-server.releaseVersion"),
-    (("components", "honua-console", "studio"), None, "honua-console.studio must pin"),
     (("components", "honua-console", "artifactSha256"), None, "honua-console must pin its static bundle"),
 ])
 def test_candidate_binding_fields_are_required_and_exact(path, value, message):
@@ -36,17 +35,6 @@ def test_a_pending_installer_package_is_valid_but_binds_no_promise_identity():
     f = vp.Findings()
     vp.check_exact_candidate(manifest, f)
     assert not any("installer" in error for error in f.errors)
-
-
-def test_exact_candidate_refuses_a_studio_pin_the_console_does_not_serve():
-    manifest, _, _ = _bound_sdk_fixture()
-    served = {**manifest["components"]["honua-console"]["studio"], "tag": "v0.0.1"}
-    f = vp.Findings()
-    checks.check_console_studio_lock(manifest, StubCompareClient(studio=served), f)
-    assert any("differs from the Console's scripts/studio-release.lock.json" in error for error in f.errors)
-    f = vp.Findings()
-    checks.check_console_studio_lock(manifest, StubCompareClient(), f)
-    assert f.ok, f.errors
 
 
 NOW = dt.datetime(2026, 12, 10, tzinfo=dt.timezone.utc)

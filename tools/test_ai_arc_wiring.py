@@ -145,58 +145,6 @@ def test_ops_stage_delegates_through_the_gate(tmp_path):
     assert reason and ('not merged' in reason or 'remote VM slot' in reason)
 
 
-
-def test_studio_requires_candidate_and_fixture_authority(tmp_path):
-    import agent_e2e_studio_arc as studio
-    ctx = ctx_for(tmp_path, 'local-docker', 'studio')
-    stage = studio.arc_stage(ctx)
-    assert 'candidate and controller' in stage.unavailable(ctx)
-    ctx.slot.vm = types.SimpleNamespace(secrets={})
-    assert 'database fixture authority' in stage.unavailable(ctx)
-    assert not hasattr(stage, 'assistant_principals'), 'ARC v2: stage 4 has no built-in assistant'
-
-
-def test_stage_four_runs_only_the_arm_and_keeps_the_studio_ai_proxy_off(tmp_path):
-    """Founder 2026-11-01: no Studio built-in assistant, no Sonnet, no Bedrock. The adapter configures the slot with
-    the Studio AI proxy disabled and no AWS region or provider, and refuses any driver but the CLI arm."""
-    import agent_e2e_studio_arc as studio
-    import inspect
-    source = inspect.getsource(studio)
-    assert 'bedrock' not in source.lower().replace('bedrock region', '') and 'console-assistant' not in source
-    assert not hasattr(studio, 'studio_provider_environment')
-    with pytest.raises(ValueError):
-        studio.driver_assertions('console-assistant', [])
-    with pytest.raises(ValueError):
-        studio.scored_actions('console-assistant', [], [])
-    ctx = ctx_for(tmp_path, 'local-docker', 'studio')
-    stage = studio.arc_stage(ctx)
-    for driver, arm in (('console-assistant', ctx.arm), ('arm-browser', dict(ctx.arm, agent='console-assistant'))):
-        with pytest.raises(ValueError, match='only the CLI arm'):
-            stage._runtime(types.SimpleNamespace(arm=arm), driver)
-    scripts = []
-
-    class Slot:
-        remote_dir, project = '/srv/arc/slot-0', 'arc-abcdef1234'
-
-        def compose(self, *args):
-            return 'docker compose ' + ' '.join(args)
-
-        def ssh(self, script, timeout):
-            scripts.append(script)
-            return types.SimpleNamespace(returncode=0)
-    assert studio.provision_local_server(Slot(), 'k' * 48) == {'studioAiProxy': 'disabled'}
-    # The proxy is off by the server's default (StudioAiProxy:Enabled = false); the harness sets no AI setting.
-    assert 'StudioAiProxy' not in scripts[0] and 'AiExecutionAdmission' not in scripts[0] and 'AWS_REGION' not in scripts[0]
-    assert 'bedrock' not in scripts[0].lower()
-
-
-def test_studio_stage_is_unavailable_without_console_even_with_drivers(tmp_path, monkeypatch):
-    monkeypatch.setitem(sys.modules, 'agent_browser_studio', types.SimpleNamespace())
-    reason = R.StudioStage().unavailable(ctx_for(tmp_path, 'local-docker', 'studio'))
-    assert reason and 'Console is not serving' in reason
-
-
-
 def test_console_in_the_compose_install_is_found_and_tunnelled(tmp_path):
     import ai_arc_local
 
@@ -392,13 +340,6 @@ def test_stage_console_fails_closed_on_any_other_console(case):
         assert slot.scripts == [], 'nothing is started on the slot'
 
 
-def test_a_console_in_the_install_with_another_digest_is_not_studios_surface(tmp_path):
-    ctx = ctx_for(tmp_path, 'local-docker', 'studio')
-    ctx.slot.facts['consoleRejected'] = {'expected': CONSOLE_REF, 'observed': [OLD_6828]}
-    reason = R.StudioStage().unavailable(ctx)
-    assert reason and 'not the arc Console release' in reason
-
-
 EMPTY = {'resources': [], 'accessProbes': [], 'facts': {}}
 
 
@@ -553,19 +494,6 @@ def test_an_overrun_preparation_cannot_start_the_operator_after_finalize():
     with pytest.raises(RuntimeError, match='finalized before'):
         owner.bind()
     assert started == []
-
-
-def test_studio_accepts_only_bound_heldout_fixture_expectations(tmp_path):
-    import agent_e2e_studio_arc as studio
-    ctx = ctx_for(tmp_path, 'local-docker', 'studio')
-    ctx.slot.vm = types.SimpleNamespace(secrets={'POSTGRES_PASSWORD': 'synthetic-only'})
-    ctx.variant = 'H'
-    ctx.case = {'target': 'local-docker', 'fixtures': 'town-A',
-                'goals': {'studio': 'Create the requested synthetic map for the customer.'}}
-    stage = studio.arc_stage(ctx)
-    assert stage.unavailable(ctx) is None
-    ctx.case['fixtures'] = 'unknown-fixture'
-    assert 'frozen expectations' in stage.unavailable(ctx)
 
 
 # development candidate (trunk image on the hosts)
@@ -1075,12 +1003,9 @@ def test_teardown_is_dirty_when_the_volume_listing_fails(tmp_path):
     assert result['status'] == 'dirty'
 
 
-def test_only_the_studio_action_bound_was_raised_and_it_binds_both_arms():
-    """PREREG A18 (revised): stage four's tool-call bound is 150 (DEV 12a ran out at 60; DEV 13b needed 96 actions
-    to reach both saves and ran out at 100 before its final answer); every other bound is the frozen v1 value, and
-    the limits are per stage, never per arm."""
+def test_stage_action_bounds_bind_both_arms():
     limits = ARC['limits']
-    assert limits['studio']['maxToolCalls'] == 150
+    assert set(limits) == {'setup', 'ops', 'services'}
     for stage in ('setup', 'ops', 'services'):
         assert limits[stage]['maxToolCalls'] == 60
     for stage, row in limits.items():

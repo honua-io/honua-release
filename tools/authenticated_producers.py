@@ -41,8 +41,6 @@ MINUTE_SOURCE = {
     "developer-map-without-skills": ("upload-publish", "agent", "A"),
     "developer-app-with-skills": ("build-app", "agent", "D"),
     "developer-app-without-skills": ("build-app", "agent", "A"),
-    "studio-publish-layer": ("upload-publish", "browser", None),
-    "studio-build-app": ("build-app", "browser", None),
 }
 AI_SOURCE = {
     "ai-operate": "recover-incident", "ai-publish": "upload-publish",

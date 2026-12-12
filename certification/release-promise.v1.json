@@ -914,40 +914,6 @@
       "gaMaximum": null
     },
     {
-      "id": "studio-publish-layer",
-      "criterion": "Non-coder publishes a layer in Studio",
-      "unit": "minutes",
-      "repo": "honua-io/honua-release",
-      "workflow": "gate-release-outcomes.yml",
-      "artifact": "release-promise-receipts",
-      "receipt": "studio-publish-layer.json",
-      "required": [
-        "ga"
-      ],
-      "assertions": {
-        "live": true,
-        "releaseNotesReported": true
-      },
-      "gaMaximum": null
-    },
-    {
-      "id": "studio-build-app",
-      "criterion": "Non-coder builds an app in Studio",
-      "unit": "minutes",
-      "repo": "honua-io/honua-release",
-      "workflow": "gate-release-outcomes.yml",
-      "artifact": "release-promise-receipts",
-      "receipt": "studio-build-app.json",
-      "required": [
-        "ga"
-      ],
-      "assertions": {
-        "live": true,
-        "releaseNotesReported": true
-      },
-      "gaMaximum": null
-    },
-    {
       "id": "sentences-install",
       "criterion": "User sentences to an agent to complete install.",
       "unit": "sentences",
