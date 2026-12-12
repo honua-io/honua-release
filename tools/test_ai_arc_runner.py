@@ -453,6 +453,25 @@ def test_sealed_manifest_round_trip_and_rejections(tmp_path, monkeypatch):
         R.load_goal_set('primary')                                         # the reserve is not the primary
 
 
+def test_sealed_manifest_projects_retired_studio_goal_and_rejects_unknown_keys(tmp_path, monkeypatch):
+    legacy_cases = []
+    for n in range(20):
+        row = case(f'h{n:02d}')
+        row['goals']['studio'] = f'Plain customer request number h{n:02d} for the retired map authoring work.'
+        legacy_cases.append(row)
+    key = seal(tmp_path, monkeypatch, 'primary', legacy_cases)
+    primary = R.load_goal_set('primary')
+    assert primary['sealedSha256'] == R.sha256(R.SEALED['primary'].read_bytes())
+    assert len(primary['cases']) == 20
+    assert all(set(entry['goals']) == set(R.STAGES) for entry in primary['cases'].values())
+    assert len(R.schedule(ARC, 'local-docker', A1, primary)) == 20
+    bad = case('h98')
+    bad['goals']['unknown'] = 'Plain customer request number h98 for an unknown extra stage name.'
+    seal(tmp_path, monkeypatch, 'primary', [bad], key=key)
+    with pytest.raises(ValueError):
+        R.load_goal_set('primary')
+
+
 def held_out(tmp_path, monkeypatch, n=20, reserves=1):
     key = seal(tmp_path, monkeypatch, 'primary', [case(f'h{i:02d}') for i in range(n)])
     seal(tmp_path, monkeypatch, 'reserve', [case(f'r{i:02d}') for i in range(reserves)], key=key)

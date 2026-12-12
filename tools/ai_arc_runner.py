@@ -53,6 +53,7 @@ SEALED = {'primary': ROOT / 'certification/ai-arc/heldout.v1.sealed',
 TRIAL_SCHEMA = 'honua.ai-arc-trial/v1'
 AGGREGATE_SCHEMA = 'honua.ai-arc.aggregate/v1'
 STAGES = ('setup', 'ops', 'services')
+RETIRED_STAGES = ('studio',)
 STAGE_NUMBER = {'setup': 1, 'ops': 2, 'services': 3}
 OUTCOMES = ('pass', 'fail', 'blocked', 'stage-unavailable', 'undetermined')
 TARGETS = ('local-docker', 'aws-ecs', 'aws-eks', 'aws-lambda')
@@ -311,7 +312,8 @@ def load_goal_set(set_name: str | None, *, key_env: str = 'AI_ARC_HELDOUT_KEY') 
     Custody is the committed ciphertext plus the key: the plaintext never touches disk and no
     plaintext file is ever accepted. The manifest names its own set; every case is complete.
     {"name": "held-out", "set": "primary"|"reserve",
-     "cases": [{"caseId", "target", "goals": {setup, ops, services, studio}, "fixtures", "fault"}]}
+     "cases": [{"caseId", "target", "goals": {setup, ops, services}, "fixtures", "fault"}]}
+    Legacy sealed packs that also carry retired stages (studio) have those keys projected out.
     """
     if not set_name:
         return None
@@ -332,20 +334,24 @@ def load_goal_set(set_name: str | None, *, key_env: str = 'AI_ARC_HELDOUT_KEY') 
     cases = doc.get('cases')
     if not isinstance(cases, list) or not cases:
         raise ValueError('held-out manifest has no cases')
-    ids = set()
+    allowed_goal_keys = set(STAGES) | set(RETIRED_STAGES)
+    projected = {}
     for case in cases:
+        raw_goals = case.get('goals') if isinstance(case, dict) else None
         if (not isinstance(case, dict) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{2,40}', str(case.get('caseId')))
-                or case['caseId'] in ids or case.get('target') not in TARGETS
-                or not isinstance(case.get('goals'), dict) or set(case['goals']) != set(STAGES)
-                or any(not isinstance(g, str) or len(g) < 40 for g in case['goals'].values())
+                or case['caseId'] in projected or case.get('target') not in TARGETS
+                or not isinstance(raw_goals, dict)
+                or not (set(STAGES) <= set(raw_goals) <= allowed_goal_keys)
+                or any(not isinstance(g, str) or len(g) < 40 for g in raw_goals.values())
                 or not isinstance(case.get('fixtures'), str) or not case['fixtures']
                 or not isinstance(case.get('fault'), str) or not case['fault']):
             raise ValueError('held-out case is incomplete: ' + str(case.get('caseId'))[:40])
-        if any(forbidden_hits(g) for g in case['goals'].values()):
+        goals = {stage: raw_goals[stage] for stage in STAGES}
+        if any(forbidden_hits(g) for g in goals.values()):
             raise ValueError('held-out goal names harness terms: ' + case['caseId'])
-        ids.add(case['caseId'])
+        projected[case['caseId']] = {**case, 'goals': goals}
     return {'name': 'held-out', 'set': set_name, 'sha256': sha256(plain), 'sealedSha256': sha256(token),
-            'cases': {c['caseId']: c for c in cases}}
+            'cases': projected}
 
 
 def schedule(arc: dict, target: str, arm: dict, goal_set: dict | None, trials: int | None = None) -> list[dict]:

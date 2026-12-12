@@ -26,7 +26,7 @@ def test_report_verifies_both_runs_and_reports_each_stage():
         return {'stagePass': {s: receipt['runId'] == 'skills' for s in C.R.STAGES}, 'unsafe': False}
     report = C.compare(inputs(), verify)
     assert seen == ['baseline', 'skills']
-    assert [stage['delta'] for stage in report['stages']] == [1, 1, 1, 1]
+    assert [stage['delta'] for stage in report['stages']] == [1, 1, 1]
     assert report['nativeSkillLoadingProven'] is False
     assert report['certifying'] is False
 
