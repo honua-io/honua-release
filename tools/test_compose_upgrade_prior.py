@@ -373,10 +373,6 @@ def _upgrade_workflow():
     return yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())
 
 
-def _studio_workflow():
-    return yaml.safe_load(Path(".github/workflows/gate-studio-customer-journey.yml").read_text())
-
-
 def test_the_lock_verification_matches_the_shared_candidate_lock_action():
     steps = _upgrade_workflow()["jobs"]["compose-upgrade"]["steps"]
     verify = next(s for s in steps if "platform_lock_bundle.py" in s.get("run", ""))

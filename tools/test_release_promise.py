@@ -402,7 +402,7 @@ def test_ga_promotion_checks_selected_lock_and_retains_measurements(tmp_path, mo
         assert not (tmp_path / 'ga-promise-outcomes.md').exists()
     else:
         exec(script, {})
-        assert (tmp_path / 'ga-promise-outcomes.md').read_text().count('<!-- honua-outcome:') == 35
+        assert (tmp_path / 'ga-promise-outcomes.md').read_text().count('<!-- honua-outcome:') == 33
 
 
 @pytest.mark.parametrize('row_id', sorted(p.SOURCE_DATED_IDS))

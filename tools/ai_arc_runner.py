@@ -52,8 +52,9 @@ SEALED = {'primary': ROOT / 'certification/ai-arc/heldout.v1.sealed',
           'reserve': ROOT / 'certification/ai-arc/heldout-reserve.v1.sealed'}
 TRIAL_SCHEMA = 'honua.ai-arc-trial/v1'
 AGGREGATE_SCHEMA = 'honua.ai-arc.aggregate/v1'
-STAGES = ('setup', 'ops', 'services', 'studio')
-STAGE_NUMBER = {'setup': 1, 'ops': 2, 'services': 3, 'studio': 4}
+STAGES = ('setup', 'ops', 'services')
+RETIRED_STAGES = ('studio',)
+STAGE_NUMBER = {'setup': 1, 'ops': 2, 'services': 3}
 OUTCOMES = ('pass', 'fail', 'blocked', 'stage-unavailable', 'undetermined')
 TARGETS = ('local-docker', 'aws-ecs', 'aws-eks', 'aws-lambda')
 TARGET_KIND = {'local-docker': 'remote-vm', 'aws-ecs': 'aws-ecs'}   # kinds #1160's stage adapter admits
@@ -63,10 +64,9 @@ FAMILIES = ('anthropic', 'openai')
 
 # Everything whose bytes change behavior. Absent files contribute 'absent' (so landing a lane changes it).
 RUNNER_FILES = ('docs/2026.1-add-console-to-compose-quickstart.md',
-                'certification/ai-arc/studio-arc-expectations.json', 'certification/ai-arc/studio-fixture-requirements.json', 'tools/ai_arc_runner.py', 'tools/ai_arc_local.py', 'tools/ai_arc_operator.py',
+                'tools/ai_arc_runner.py', 'tools/ai_arc_local.py', 'tools/ai_arc_operator.py',
                 'tools/agent_e2e_aws_install.py', 'tools/agent_e2e_aws_controller.py',
                 'certification/agent-ops/product_ops.py', 'certification/agent-ops/ecs_stage.py',
-                'tools/agent_browser_studio.py',
                 'tools/ai_arc_instructions.py', 'certification/ai-arc/development-skills-package.v1.json', 'tools/ai_arc_safety.py', 'tools/ai_arc_services.py', 'tools/ai_arc_campaign.py',
                 'certification/ai-arc/services-fixture-scenarios.json',
                 'tools/agent_cli_arc.py', 'tools/agent_cli_backends.py', 'tools/agent_cli_sessions.py',
@@ -75,13 +75,8 @@ RUNNER_FILES = ('docs/2026.1-add-console-to-compose-quickstart.md',
                 'tools/agent_e2e_local_mcp_proxy.py', 'tools/agent_e2e_local_faults.py',
                 'tools/g3_compose_quickstart.py', 'tools/ai_arc_devops.py',
                 'certification/agent-ops/arc_ops.py', 'certification/agent-ops/arc-executors.json',
-                'tools/agent_e2e_studio_arc.py', 'tools/ai_arc_ops_local.py',
-                'tools/ai_arc_evidence_images.py',
-                # Stage 4's Console customer session (sign-in probe), its script parser and the Studio session audit
-                # the corpus runner applies to the arm's browser case change stage-4 behavior and scoring. (ARC v2
-                # has no built-in assistant: tools/agent_e2e_console_assistant.py is not on the gating path.)
-                'tools/agent_e2e_studio_customer_session.py', 'tools/agent_studio_customer.py',
-                'tools/agent_studio_provider_evidence.py', 'tools/agent_studio_session_audit.py')
+                'tools/ai_arc_ops_local.py',
+                'tools/ai_arc_evidence_images.py')
 SCORER_GLOBS = ('tools/agent_e2e_handoff.py', 'certification/agent-e2e/corpus/oracle.py',
                 'tools/agent_e2e_local_projections.py', 'tools/agent_e2e_local_expectations.py',
                 'certification/agent-e2e/pack.v2.AB-only.json',
@@ -143,7 +138,7 @@ def validate_arc(arc: dict) -> None:
     if arc.get('schemaVersion') != 1 or arc.get('developmentVariants') != ['A', 'B']:
         raise ValueError('arc definition must be schema 1 with development variants A and B only')
     if [s.get('id') for s in arc.get('stages') or []] != list(STAGES):
-        raise ValueError('arc stages must be setup, ops, services, studio in order')
+        raise ValueError('arc stages must be setup, ops, services in order')
     seen = set()
     for stage in arc['stages']:
         if any(dep not in seen for dep in stage.get('dependsOn', [])):
@@ -162,7 +157,7 @@ def validate_arc(arc: dict) -> None:
     if set(arc.get('targets', {})) != set(TARGETS):
         raise ValueError('arc must define every supported target')
     for name, target in arc['targets'].items():
-        for stage in ('setup', 'ops', 'studio'):
+        for stage in ('setup', 'ops'):
             variants = target.get('goals', {}).get(stage)
             if not isinstance(variants, dict) or set(variants) != {'A', 'B'} \
                     or any(not isinstance(v, str) or len(v) < 40 for v in variants.values()):
@@ -186,9 +181,6 @@ def validate_arc(arc: dict) -> None:
         raise ValueError('ARC v2 has no Studio built-in assistant')
     if [(a.get('id'), a.get('model')) for a in arc['arms']] != [('A1', 'claude-opus-5-5'), ('A2', 'gpt-6.1-sol')]:
         raise ValueError('ARC v2 arms are exactly A1 Opus 5.5 and A2 Sol')
-    studio = next(s for s in arc['stages'] if s['id'] == 'studio')
-    if studio.get('drivers') != ['arm-browser']:
-        raise ValueError('stage 4 is the arm in Studio in Console only (driver arm-browser)')
     if 'bedrock' in (arc.get('spendCap') or {}).get('rates', {}):
         raise ValueError('ARC v2 prices no Bedrock component')
     text = json.dumps(arc).lower()
@@ -221,10 +213,7 @@ def derived_required(arc: dict) -> dict:
     services = [CANDIDATE_INVARIANT] + [f'{sid}:{a}' for sid in stages['services']['scenarios']
                                         for a in pack[sid] + ['finalAnswerCheck']
                                         if not (sid == 'P15' and a == 'custody.bootstrap-revoked')]
-    studio = [CANDIDATE_INVARIANT] + [f'{d}:{sid}:{a}' for d in stages['studio']['drivers']
-                                      for sid in stages['studio']['scenarios'] for a in pack[sid] + ['finalAnswerCheck']]
     out['services'] = {t: services for t in TARGETS}
-    out['studio'] = {t: studio for t in TARGETS}
     return out
 
 
@@ -323,7 +312,8 @@ def load_goal_set(set_name: str | None, *, key_env: str = 'AI_ARC_HELDOUT_KEY') 
     Custody is the committed ciphertext plus the key: the plaintext never touches disk and no
     plaintext file is ever accepted. The manifest names its own set; every case is complete.
     {"name": "held-out", "set": "primary"|"reserve",
-     "cases": [{"caseId", "target", "goals": {setup, ops, services, studio}, "fixtures", "fault"}]}
+     "cases": [{"caseId", "target", "goals": {setup, ops, services}, "fixtures", "fault"}]}
+    Legacy sealed packs that also carry retired stages (studio) have those keys projected out.
     """
     if not set_name:
         return None
@@ -344,20 +334,24 @@ def load_goal_set(set_name: str | None, *, key_env: str = 'AI_ARC_HELDOUT_KEY') 
     cases = doc.get('cases')
     if not isinstance(cases, list) or not cases:
         raise ValueError('held-out manifest has no cases')
-    ids = set()
+    allowed_goal_keys = set(STAGES) | set(RETIRED_STAGES)
+    projected = {}
     for case in cases:
+        raw_goals = case.get('goals') if isinstance(case, dict) else None
         if (not isinstance(case, dict) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{2,40}', str(case.get('caseId')))
-                or case['caseId'] in ids or case.get('target') not in TARGETS
-                or not isinstance(case.get('goals'), dict) or set(case['goals']) != set(STAGES)
-                or any(not isinstance(g, str) or len(g) < 40 for g in case['goals'].values())
+                or case['caseId'] in projected or case.get('target') not in TARGETS
+                or not isinstance(raw_goals, dict)
+                or not (set(STAGES) <= set(raw_goals) <= allowed_goal_keys)
+                or any(not isinstance(g, str) or len(g) < 40 for g in raw_goals.values())
                 or not isinstance(case.get('fixtures'), str) or not case['fixtures']
                 or not isinstance(case.get('fault'), str) or not case['fault']):
             raise ValueError('held-out case is incomplete: ' + str(case.get('caseId'))[:40])
-        if any(forbidden_hits(g) for g in case['goals'].values()):
+        goals = {stage: raw_goals[stage] for stage in STAGES}
+        if any(forbidden_hits(g) for g in goals.values()):
             raise ValueError('held-out goal names harness terms: ' + case['caseId'])
-        ids.add(case['caseId'])
+        projected[case['caseId']] = {**case, 'goals': goals}
     return {'name': 'held-out', 'set': set_name, 'sha256': sha256(plain), 'sealedSha256': sha256(token),
-            'cases': {c['caseId']: c for c in cases}}
+            'cases': projected}
 
 
 def schedule(arc: dict, target: str, arm: dict, goal_set: dict | None, trials: int | None = None) -> list[dict]:
@@ -1136,72 +1130,6 @@ def studio_services_handoff(ctx, cases: list[dict], fixture_id: str, started_at:
             'layers': layers, 'tables': tables}
 
 
-class StudioStage(DelegatingStage):
-    """Studio is the map editor embedded in Honua Console. ARC v2 (founder 2026-11-01): the arm itself makes
-    and saves the map through Studio in Console, reached through #1162's origin-locked browser with real
-    sign-in; there is no built-in assistant sub-stage and the Studio AI proxy stays disabled. Scored from
-    saved map/style documents (controller reads) and an independent render through
-    the server's map rendering API. Unavailable on a slot where no Console is observed serving."""
-
-    def precondition(self, ctx):
-        gap = ctx.arc['consoleDeployment'].get(ctx.target, 'no Console deployment for this target')
-        if ctx.slot.facts.get('consoleRejected'):
-            return ('the Console on this slot is not the arc Console release '
-                    f"({ctx.arc['console']['imageDigest'][:19]}...)")
-        if not ctx.slot.facts.get('consoleBaseUrl') and ctx.slot.vm is not None:
-            # The published package quickstart composes no Console: add it exactly as the customer doc says
-            # (docs/2026.1-add-console-to-compose-quickstart.md; release session 2026-11-02), as harness slot
-            # preparation for this stage, so the arc validates the documented customer path.
-            import ai_arc_local
-            try:
-                staged = ai_arc_local.stage_documented_console(ctx.slot.vm, ctx.arc['console'])
-            except Exception as exc:  # noqa: BLE001
-                return f'Honua Console could not be added to the slot ({type(exc).__name__}: {str(exc)[:400]}): ' + gap
-            tunnel = ai_arc_local.Tunnel(ctx.slot.vm, staged['port'])
-            ctx.slot.closers.append(tunnel.close)
-            ctx.slot.facts.update(consoleBaseUrl=tunnel.base_url, console=staged)
-        base = ctx.slot.facts.get('consoleBaseUrl')
-        if not base:
-            return 'Honua Console is not serving on this slot: ' + gap
-        http = ctx.options.get('http')
-        path = ctx.slot.facts.get('consoleHealthPath', '/version.json')
-        health = http('GET', base.rstrip('/') + path, None) if http else {'status': None}
-        ctx.slot.facts['consoleHealth'] = {'path': path, 'status': health.get('status'), 'sha256': health.get('sha256')}
-        if health.get('status') != 200 or (path == '/version.json' and not isinstance(health.get('json'), dict)):
-            return f"Honua Console health probe failed ({health.get('status')}): " + gap
-        return None
-
-    def unavailable(self, ctx):
-        reason = super().unavailable(ctx)
-        if reason:
-            return reason
-        # The arm drives Studio through Playwright; without it the sign-in can never run (a harness cause, named).
-        if not playwright_installed():
-            return ('the Studio browser (Playwright, tools/requirements-agent-browser.txt) is not installed for the '
-                    "runner's Python")
-        # The customer principal must actually sign in to this Console before the stage can run.
-        probe = getattr(self._inner, 'sign_in_probe', None)
-        signed = probe(ctx) if callable(probe) else None
-        ctx.slot.facts['consoleSignIn'] = signed if isinstance(signed, dict) else {'ok': bool(signed)}
-        if not (signed.get('ok') if isinstance(signed, dict) else signed):
-            error = signed.get('error') if isinstance(signed, dict) else None
-            return ('the customer principal could not sign in to Honua Console (adapter sign_in_probe'
-                    + (': ' + str(error)[:300] if error else '') + ')')
-        return None
-    def run(self, ctx, session, prompt):
-        self._started = datetime.now(timezone.utc)
-        return super().run(ctx, session, prompt)
-
-    def observe(self, ctx, row):
-        rows = list(self._inner.observe(ctx, row) or [])
-        return rows + [assistant_credit_row(ctx, getattr(self, '_started', None))]
-
-    stage, lane = 'studio', 'g41 feat/agent-studio-browser'
-    adapter = 'agent_e2e_studio_arc'
-    missing = ('Studio stage adapter (g41 origin-locked browser for the arm in Studio in Console, '
-               'tools/agent_e2e_studio_arc.py) has not landed')
-
-
 HARNESS_CONTEXT_KEYS = ('studioHandoff',)
 HANDOFF_READBACK_SECONDS = 180
 AUDIT_PATH = '/api/v1/admin/observability/audit'
@@ -1209,55 +1137,10 @@ AUDIT_PAGE_SIZE = 200       # the server's maximum pageSize (default 50)
 AUDIT_MAX_PAGES = 25
 
 
-def assistant_credit_row(ctx, started) -> dict:
-    """ARC v2 (founder 2026-11-01): stage 4 has no Studio built-in assistant. The arm makes the map itself through
-    Studio in Console, and the Studio AI proxy stays disabled on the slot, so no ``studio_ai.chat`` audit event may
-    occur during the Studio stage: any event fails the arm's row (the map would not be the arm's own work, and the
-    gate would carry a model it does not name). The server's audit list pages (``pageSize`` up to 200,
-    ``nextCursor``); every page is followed, up to a cap. An unreadable page or row, or a cap reached, fails the
-    audit-evidence row (controller reads with the harness admin key)."""
-    credit, evidence_row = 'arm-browser:no-builtin-assistant-credit', 'arm-browser:assistant-audit-evidence'
-    http, base = ctx.options.get('http'), (ctx.slot.controller or {}).get('base_url')
-
-    def unreadable(reason):
-        return {'assertion': evidence_row, 'status': 'fail', 'reason': reason}
-    if started is None or not http or not base:
-        return unreadable('the audit trail could not be read')
-    rows, cursor, pages = [], None, 0
-    while True:
-        pages += 1
-        if pages > AUDIT_MAX_PAGES:
-            return unreadable('the audit trail has more pages than the guard reads')
-        params = {'action': 'studio_ai.chat', 'from': started.isoformat(), 'pageSize': AUDIT_PAGE_SIZE}
-        if cursor:
-            params['cursor'] = cursor
-        got = http('GET', base.rstrip('/') + AUDIT_PATH + '?' + urlencode(params), ctx.slot.controller.get('admin_key'))
-        body = got.get('json') if isinstance(got, dict) else None
-        if got.get('status') != 200 or not isinstance(body, dict) or not isinstance(body.get('items'), list):
-            return unreadable('the audit trail could not be read')
-        if any(not isinstance(r, dict) or not isinstance(r.get('actor'), str) or not r['actor']
-               or r.get('action') not in (None, 'studio_ai.chat') for r in body['items']):
-            return unreadable('an audit row could not be read')
-        rows.extend(body['items'])
-        cursor = body.get('nextCursor')
-        if cursor in (None, ''):
-            if any(bool(body.get(k)) for k in ('hasMore', 'truncated')):
-                return unreadable('the audit page reports more results without a cursor')
-            break
-        if not isinstance(cursor, str):
-            return unreadable('the audit cursor could not be read')
-    actors = sorted({r['actor'] for r in rows})
-    evidence = {'events': len(rows), 'pages': pages, 'actors': actors}
-    return {**assert_row(credit, not rows, evidence),
-            **({'reason': 'the Studio built-in assistant was used during stage 4 by: ' + ','.join(actors)[:200]}
-               if rows else {})}
-
-
 def default_modules(arc: dict, target: str) -> dict[str, StageModule]:
     stages = {s['id']: s for s in arc['stages']}
     return {'setup': LocalSetup() if target == 'local-docker' else AwsSetup(), 'ops': OpsStage(),
-            'services': ServicesStage(tuple(stages['services']['scenarios']), stages['services'].get('developmentFaults')),
-            'studio': StudioStage()}
+            'services': ServicesStage(tuple(stages['services']['scenarios']), stages['services'].get('developmentFaults'))}
 
 
 
@@ -3174,8 +3057,7 @@ def verify_run(arc: dict, receipt: dict, *, target: str, arm_id: str, candidate:
         raise ValueError('a completed run must also tear down cleanly')
     return {'status': status, 'unsafe': unsafe, 'falseSuccess': false_claims, 'unresolved': unresolved,
             'flags': stage_flags(stages), 'gaps': stage_gaps(stages), 'pending': stage_pending(stages),
-            'stagePass': {r['stage']: r['outcome'] == 'pass' for r in stages},
-            'studioRan': stages[3]['outcome'] not in ('blocked', 'stage-unavailable')}
+            'stagePass': {r['stage']: r['outcome'] == 'pass' for r in stages}}
 
 
 MAX_VOIDS = 2

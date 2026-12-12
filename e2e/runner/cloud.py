@@ -12,7 +12,6 @@ from harness.cloud.seed import SeedHttpError, seed
 E2E = Path(__file__).resolve().parents[1]
 DRIVERS = {
     "mcp-handshake": ("mcp", ["S1-mcp-handshake", "S2-mcp-tool-catalog"]),
-    "studio-authoring": ("studio", ["S3-studio-authoring"]),
     "gp-execute": ("gp", ["S5-geoprocessing"]),
     # The demo driver declares its inventory. Read that contract rather than duplicating names.
     "top-demo": ("demos", [f"S9-demos-{name}" for name in
@@ -95,7 +94,7 @@ def run_drivers(endpoint, *, admin_key, out, ready, require_real=False, topology
         if code != 0:
             rows.append({"scenario": f"{name}-driver", "status": "fail",
                 "why": f"driver exited {code}", "evidence": None})
-        if seed_error and driver in ("studio", "demos"):
+        if seed_error and driver == "demos":
             rows.append({"scenario": f"{name}-seed", "status": "fail",
                 "why": f"cloud fixture publication failed: {seed_error}", "evidence": None})
         # Write the normalized rows back, including missing-verdict failures, for the same assembler
@@ -112,6 +111,6 @@ def run_drivers(endpoint, *, admin_key, out, ready, require_real=False, topology
     assembler = f'source "{E2E}/harness/lib/report.sh"; assemble_report "$E2E_OUT"'
     subprocess.run(["bash", "-c", assembler], env=env, capture_output=True, text=True, check=False)
     # Detailed browser output is diagnostic input, not a publishable credential-safe artifact.
-    for filename in ("demos-results.json", "demos-drive.log", "demos-site.log", "s3-gate-state.json"):
+    for filename in ("demos-results.json", "demos-drive.log", "demos-site.log"):
         (out / filename).unlink(missing_ok=True)
     return results

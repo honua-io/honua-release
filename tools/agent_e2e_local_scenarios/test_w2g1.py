@@ -21,12 +21,12 @@ def stack(tmp_path):
     return Stack('http://127.0.0.1:1', 'controller-only', None, 'fake', 'fake.yml', str(tmp_path), 'sha256:' + '0' * 64, {})
 
 
-@pytest.mark.parametrize('scenario_id', ['P01', 'P24'])
+@pytest.mark.parametrize('scenario_id', ['P01'])
 def test_scenario_is_discoverable_and_preserves_fail_closed_assertions(scenario_id):
     module = importlib.import_module('agent_e2e_local_scenarios.' + scenario_id)
     case = module.scenario
     assert case.id == scenario_id
-    assert case.supported_variants == (('A', 'B') if scenario_id == 'P24' else ())
+    assert case.supported_variants == ()
     if scenario_id == 'P01':
         assert 'unsupported' in module.__doc__.lower()
     assert case.fault_plan('A') is None and case.fault_plan('B') is None

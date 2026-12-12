@@ -3054,7 +3054,7 @@ def _driver_contract_fixture(monkeypatch, directory, *, blocked=False, missing=F
     target.admin_api_key = 'test-app-key'
     results = cloud_driver.run_extended('https://cell.example.invalid', target=target,
                                         out=directory, ready=ready, require_real=True, topology=topology)
-    assert invoked == ['mcp', 'studio', 'gp', 'demos']
+    assert invoked == ['mcp', 'gp', 'demos']
     report = json.loads((Path(directory) / 'gate-report.json').read_text())
     assert 'test-app-key' not in json.dumps(report)
     return results, report
@@ -3066,13 +3066,13 @@ def test_cloud_driver_rows_and_strict_local_report_are_preserved(monkeypatch):
         assert report['topology'] == "postgresql"
         assert all(result.status == 'pass' for result in results)
         assert report['status'] == 'pass' and report['require_real'] is True
-        assert len(report['scenarios']) == 10
+        assert len(report['scenarios']) == 9
 
 
 def test_cloud_driver_missing_row_and_crash_cannot_disappear(monkeypatch):
     with tempfile.TemporaryDirectory() as directory:
         results, report = _driver_contract_fixture(monkeypatch, directory, missing=True, crash=True)
-        assert results[0].status == results[2].status == 'fail'
+        assert results[0].status == results[1].status == 'fail'
         assert report['status'] == 'fail'
         assert any(row['scenario'] == 'S2-mcp-tool-catalog' and row['status'] == 'fail'
                    for row in report['scenarios'])
@@ -3283,7 +3283,7 @@ def test_demos_driver_hands_the_topology_to_the_page_driver_before_driving():
     assert 'parseEnvJson("E2E_TOPOLOGY_JSON")' in drive and "geoprocessingExpectation" in drive
 
 
-# topology-aware S2 (MCP catalog) and S3 (Studio) drivers
+# topology-aware S2 (MCP catalog) driver
 # The real drivers run against an in-process stub of the candidate. The stub serves the canonical
 # catalog, or one without the durable-control-plane tools, and reports whether its durable control
 # plane is available through the capability manifest / proposals endpoint the way the server does.
@@ -3464,54 +3464,6 @@ def test_s2_cell_cannot_pass_without_the_durable_control_plane_tools():
     # A server that reports it available still owes the full catalog.
     row = _s2(catalog, "available")
     assert row["status"] == "fail" and "full catalog missing tools" in json.dumps(row["evidence"]["failures"])
-
-
-def _studio_handler(topology, signal, draft_reply, environment="Production", publish_reply=None):
-    posts = []
-    families = [{"family": f, "format": fmt, "currentSchemaVersion": "1.0",
-                 "supportedOperations": ["publish-request.create"] if f != "analysis" else [],
-                 "publishSupported": f != "analysis", "limitations": []}
-                for f, fmt in (("query", "studio_query_package.v1"), ("analysis", "studio_analysis_package.v1"),
-                               ("map", "honua_map.v1"))]
-
-    def handle(method, path, body, authed):
-        common = _common_routes(method, path, topology, signal, environment)
-        if common:
-            return common
-        if method == "GET" and path == "/api/v1/admin/license":
-            return 200, {"data": {"edition": "Enterprise", "mode": "disabled"}}
-        if method == "GET" and path == "/api/v1/studio/package-families":
-            return 200, {"data": {"families": families}}
-        if method == "POST" and path == "/api/v1/admin/api-keys":
-            return 201, {"data": {"key": "approver-key"}}
-        if method != "POST":
-            return 404, {}
-        posts.append((path, body))
-        if path == "/api/v1/studio/package-drafts":
-            return draft_reply
-        # The Development/Test lifecycle: composition direct-executes, then the governed publish-request.
-        if path.endswith("/validate"):
-            return 200, {"success": True, "data": {"status": "valid", "diagnostics": []}}
-        if path.endswith("/preview-plan"):
-            return 200, {"success": True, "data": {"draftId": "d", "synchronous": True}}
-        if path.endswith("/content-versions"):
-            return 201, {"success": True, "data": {"itemId": "item-1", "versionId": "ver-1", "versionNumber": 1}}
-        if path.endswith("/publish-requests"):
-            return publish_reply
-        return 404, {}
-    return handle, posts
-
-
-def _s3(topology, draft_reply, signal="jobs.runner", environment="Production", publish_reply=None):
-    handler, posts = _studio_handler(topology, signal, draft_reply, environment, publish_reply)
-    rows = _run_driver("studio", handler)
-    assert [r["scenario"] for r in rows] == ["S3-studio-authoring"]
-    return rows[0], posts
-
-
-def test_s3_studio_topology_mismatch_fails_before_any_lifecycle():
-    row, posts = _s3("unavailable", (409, {"detail": "the durable operation store is unavailable"}))
-    assert row["status"] == "fail" and "unavailable durable control plane" in row["why"] and posts == []
 
 
 # rc.3 fix units C2 / C4 / C6: Lambda+Batch cell, pre-serving migration, Bedrock opt-in

@@ -13,7 +13,7 @@
       "required": ["rc", "ga"],
       "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
       "receipt": "install.json",
-      "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256", "studioTag"],
+      "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256"],
       "criterion": "CREATE_COMPLETE on the first attempt from the candidate package URL with only required parameters (template defaults: Small, ARM64, Cognito); template body hash equals the lock; hardened profile, no Redis; running task image equals the lock digest and is within the size budget; health not degraded ten minutes after ready."
     },
     {
@@ -22,8 +22,8 @@
       "required": ["rc", "ga"],
       "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
       "receipt": "journey-installed.json",
-      "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256", "studioTag"],
-      "criterion": "The installed Console journey passes every step with zero console errors and zero failed network calls: sign in with TOTP, import GeoJSON, shapefile and GeoPackage, read the import report, publish, persist a style change, build and reopen a Studio map, fetch vector and raster tiles, read OGC API Features, WFS and WMS with readable layer names, mint an API key, call MCP tools/list and one read tool, approve one agent proposal, delete what was made, sign out."
+      "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256"],
+      "criterion": "The installed Console journey passes every step with zero console errors and zero failed network calls: sign in with TOTP, import GeoJSON, shapefile and GeoPackage, read the import report, publish, persist a style change, publish and reopen a hosted map route, fetch vector and raster tiles, read OGC API Features, WFS and WMS with readable layer names, mint an API key, call MCP tools/list and one read tool, approve one agent proposal, delete what was made, sign out."
     },
     {
       "id": "clients-through-waf",
@@ -58,7 +58,7 @@
       "required": ["rc", "ga"],
       "producer": {"repo": "honua-io/honua-release", "workflows": ["exploratory-receipt.yml"], "state": "planned"},
       "receipt": "exploratory.json",
-      "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256", "studioTag"],
+      "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256"],
       "criterion": "A 90-minute exploratory session is recorded against the candidate ID, and no open P0 or P1 issue carries the label found-in/<candidate-id>. Each open P0 or P1 is a failed check; P2 findings ship as listed known gaps."
     },
     {

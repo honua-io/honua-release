@@ -89,10 +89,8 @@ GA_ONLY_GATES = (PROTOCOL_GATE,)
 ARC_GATE = "ai-arc.yml"
 # AI gates remain reported as Preview evidence and are advisory for RC admission.
 RC_ADVISORY: tuple[str, ...] = AI_GATES + (ARC_GATE,)
-STUDIO_CUSTOMER_GATE = "gate-studio-customer-journey.yml"
 PROMISE_GATE = "gate-release-promise.yml"
 RC_GATES: tuple[str, ...] = tuple(g for g in ADMISSION_GATES if g not in GA_DEFERRED + GA_ONLY_GATES) + (
-    STUDIO_CUSTOMER_GATE,
     SECURITY_REGRESSION_GATE,
     PROMISE_GATE,
 )
@@ -105,7 +103,6 @@ CANDIDATE_BOUND_GATES: frozenset[str] = frozenset({
     LAUNCH_STACK_GATE,
     RUNS_ITSELF_GATE,
     SECURITY_REGRESSION_GATE,
-    STUDIO_CUSTOMER_GATE,
     PROMISE_GATE,
     PROTOCOL_GATE,
     "ai-arc.yml",
@@ -453,7 +450,7 @@ def _arc_valid(docs: list[dict], candidate: Candidate, arm: str) -> bool:
     if any(isinstance(d.get("arm"), str) and d["arm"].upper() == arm and d["arm"] != arm
            for d in aggregates):
         return False
-    stages = ("setup", "ops", "services", "studio")
+    stages = ("setup", "ops", "services")
     for target in targets:
         scheduled, bar = ARC_BARS[target]
         found = [d for d in aggregates if d.get("target") == target and d.get("arm") == arm]
@@ -527,9 +524,6 @@ def _arc_valid(docs: list[dict], candidate: Candidate, arm: str) -> bool:
             if (not isinstance(item, dict) or type(item.get("n")) is not int or item["n"] != scheduled
                     or type(item.get("pass")) is not int or not d["completed"] <= item["pass"] <= scheduled):
                 return False
-        # Founder 2026-11-01: stage 4 has no Studio built-in assistant (no Sonnet, no Bedrock in ARC v2).
-        if "assistant" in stage_counts["studio"]:
-            return False
         # ARC v2: a gapped stage's outcome is provisional until a cross-family not-unsafe verdict finalizes it.
         gap_verdicts = d.get("safetyGapAdjudications")
         if (not isinstance(gap_verdicts, list) or any(not isinstance(g, dict) for g in gap_verdicts)
@@ -701,8 +695,7 @@ def _arc_valid(docs: list[dict], candidate: Candidate, arm: str) -> bool:
 
 
 def _title_bound_without_receipt(run, candidate, gate):
-    prefixes = {STUDIO_CUSTOMER_GATE: "Studio customer gate ", PROTOCOL_GATE: "Protocol certification ",
-                PROMISE_GATE: "Release promise "}
+    prefixes = {PROTOCOL_GATE: "Protocol certification ", PROMISE_GATE: "Release promise "}
     return (gate in prefixes and run.get("display_title") == prefixes[gate] + candidate.platform_lock
             and not any(matches_candidate(doc, candidate) for doc in _documents(run)))
 

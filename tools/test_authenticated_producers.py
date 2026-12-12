@@ -219,7 +219,7 @@ def test_outcome_receipts_match_the_contract_and_keep_every_trial(monkeypatch, t
         "clicks-install": 3, "clicks-style": 2,
         "developer-map-with-skills": 2, "developer-map-without-skills": 1,
         "developer-app-with-skills": 3, "developer-app-without-skills": 4,
-        "install-console": 5, "studio-publish-layer": 6, "studio-build-app": 7,
+        "install-console": 5,
         "unattended-person": 0, "recovery-operates-1": 1.5,
     }
     for row_id, row in rows.items():

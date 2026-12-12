@@ -24,7 +24,7 @@ def compare(receipts, verify):
         stages = receipt.get('stages') or []
         if len(stages) != len(R.STAGES) or {s.get('stage') for s in stages} != set(R.STAGES) or any(
                 s.get('outcome') not in ('pass', 'fail') for s in stages):
-            raise ValueError('all four stages must have observed pass/fail outcomes')
+            raise ValueError('all stages must have observed pass/fail outcomes')
     results = [verify(receipt) for receipt in receipts]
     return {'schema': 'honua.ai-arc.instruction-comparison.v1', 'certifying': False,
             'nativeSkillLoadingProven': False, 'instructionLoading': 'project-instructions',

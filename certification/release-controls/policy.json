@@ -181,7 +181,6 @@
         ".NET SDK (Processes)",
         ".NET SDK (Scenes)",
         ".NET SDK (Spec)",
-        ".NET SDK (Studio)",
         "API Compatibility",
         "Admin Bootstrap Sample",
         "Analyze (csharp)",
@@ -206,7 +205,6 @@
       ],
       "required_checks": [
         "JS SDK",
-        "MCP SDK",
         "PR Issue Disposition"
       ],
       "tag_refs": [],
@@ -267,26 +265,6 @@
       ],
       "required_checks": [
         "validate"
-      ],
-      "tag_refs": [],
-      "check_qualification": "existing required contexts; aggregate execution audit pending",
-      "tag_qualification": "publication tag namespace and signing applicability require qualification",
-      "code_owners": [
-        "mikemcdougall"
-      ]
-    },
-    "honua-studio": {
-      "release_refs": [
-        "refs/heads/release/*"
-      ],
-      "required_checks": [
-        "Blazor Web App test host smoke (honua-io/honua-studio#5)",
-        "Browser smoke (mock + live dev modes)",
-        "Build",
-        "Code style",
-        "PR Issue Disposition",
-        "Typecheck",
-        "Unit tests"
       ],
       "tag_refs": [],
       "check_qualification": "existing required contexts; aggregate execution audit pending",

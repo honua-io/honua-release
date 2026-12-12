@@ -363,7 +363,7 @@ def test_studio_controller_audit_event_fails_the_case(candidate, tmp_path, monke
 def test_interrupted_studio_session_retains_audited_usage(candidate, tmp_path, monkeypatch, reason):
     import agent_studio_session_audit as audit
     import agent_studio_provider_evidence as provider
-    import agent_browser_studio as browser
+    import agent_e2e_local_api as browser
 
     class StudioCase(FakeP10):
         def seed(self, stack, variant):

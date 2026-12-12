@@ -283,21 +283,12 @@ def test_pending_ledger_allows_catalog_transition_but_cannot_certify():
     assert "exact-candidate: protocol certification ledger must be bound before certification" in f.errors
 
 
-def studio_lock_response(studio):
-    lock = {"tag": studio["tag"], "sha256": studio["assetSha256"].removeprefix("sha256:"),
-            "sourceCommit": studio["sourceCommit"]}
-    return {"content": base64.b64encode(json.dumps(lock).encode()).decode()}
-
-
 class StubCompareClient:
-    def __init__(self, statuses=None, branches=None, studio=None):
+    def __init__(self, statuses=None, branches=None):
         self.statuses = statuses or {}
         self.branches = branches or {}
-        self.studio = studio or _real_files()[0]["components"]["honua-console"]["studio"]
 
     def json(self, path):
-        if "/contents/scripts/studio-release.lock.json?ref=" in path:
-            return studio_lock_response(self.studio)
         if path.endswith("/branches-where-head"):
             return [{"name": name} for name in self.branches.get(path.split("/commits/")[1].split("/")[0], [])]
         if "/compare/" in path:

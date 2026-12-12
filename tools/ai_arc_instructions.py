@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
 
-SKILLS = ('honua-install', 'honua-services', 'honua-studio-maps', 'honua-ops', 'honua-tuning')
+SKILLS = ('honua-install', 'honua-services', 'honua-ops', 'honua-tuning')
 VARIANTS = ('guide-only', 'guide-plus-skills')
 
 

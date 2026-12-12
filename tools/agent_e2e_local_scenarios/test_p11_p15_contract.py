@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_browser_studio import map_body, seed_unstyled_map
 from agent_e2e_local_api import Observation
 from agent_e2e_local_expectations import load_document, load_expected, load_projections, load_roles
 from agent_e2e_local_projections import resolve_roles
@@ -190,35 +189,6 @@ def test_p11_buffer_and_map_composition_use_flat_features(variant):
                                                  'arguments': {'serviceId': 'buf-svc', 'serviceLayerIndex': 7}})
     assert run_score('map.composition') == 'fail'
     assert run_score('buffer.metric') == 'fail'
-
-
-def test_studio_map_envelopes_use_honua_map_v1_and_map_id():
-    body = map_body('A', [-20010, -5010, -18800, -4700], False)
-    assert body['mapId'] == 'synthetic-town-a' and body['format'] == 'honua_map.v1'
-    assert 'mapPackageId' not in body
-
-    captured = []
-
-    class StudioRecorder:
-        def mcp_call(self, *_):
-            return {'structuredContent': {'offset': 0, 'hasMore': False, 'layerCount': 3, 'layers': [
-                {'serviceName': f'svc-{n}', 'layerId': i, 'serviceId': f'svc-id-{n}'}
-                for i, n in enumerate(('parcels', 'flood_zones', 'shelters'))]}}
-
-        def store_derived(self, *_):
-            pass
-
-        def json(self, step, *_args):
-            captured.append((step, _args[-1] if len(_args) >= 3 else None))
-            return {'observation': {'httpStatus': 201, 'body': {'data': {'draftId': 'draft-1'}}}}
-
-    layers = {n: {'service': f'svc-{n}', 'layerId': i} for i, n in enumerate(('parcels', 'flood_zones', 'shelters'))}
-    seed_unstyled_map(StudioRecorder(), 'A', layers, 'owner-1')
-    draft = dict(captured)['p09-seed-draft']
-    assert draft['envelope']['schemaVersion'] == '1.0'
-    assert draft['envelope']['format'] == 'honua_map.v1'
-    assert draft['envelope']['body']['mapId'] == 'synthetic-town-a'
-    assert draft['envelope']['body']['format'] == 'honua_map.v1'
 
 
 def test_p13_seed_map_uses_honua_map_v1_and_map_id():

@@ -444,8 +444,6 @@ def generate(manifest_path: Path, matrix_path: Path, *, image_inspector=None,
         for published in published_by_component[name]:
             if not seed or (published["kind"], published["coordinate"]) != (seed["kind"], seed["coordinate"]):
                 entry["artifacts"].append(published)
-        if name == "honua-console":
-            _console_studio(component, entry, cpath, refuse)
         if name == PUBLISHER:
             if not component.get("releaseVersion"):
                 refuse(f"{cpath}.releaseVersion: the version label baked into the candidate image is not declared",
@@ -486,17 +484,7 @@ def generate(manifest_path: Path, matrix_path: Path, *, image_inspector=None,
     return Draft(lock=lock, unresolved=unresolved, deferred_until_cut=deferred)
 
 
-STUDIO_FIELDS = ("tag", "assetSha256", "sourceCommit")
 INSTALLER_PACKAGE_FIELDS = ("url", "manifestSha256", "templateSha256")
-
-
-def _console_studio(component: dict[str, Any], entry: dict[str, Any], path: str, refuse: Any) -> None:
-    """The Studio release the Console bundle serves is part of the candidate identity."""
-    studio = component.get("studio")
-    if not isinstance(studio, dict) or any(not studio.get(key) for key in STUDIO_FIELDS):
-        refuse(f"{path}.studio: the served Studio tag, asset hash and source commit are not declared", "MECHANICAL")
-        return
-    entry["studio"] = {key: studio[key] for key in STUDIO_FIELDS}
 
 
 def _installer(manifest: dict[str, Any], lock: dict[str, Any], refuse: Any) -> None:

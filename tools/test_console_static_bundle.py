@@ -207,16 +207,15 @@ def _valid_static_bundle_zip(extra_files=None, *, index_html=None):
     return buffer.getvalue()
 
 
-def test_a_studio_case_serves_the_bound_static_bundle_instead_of_the_frozen_image(tmp_path, monkeypatch):
+def test_a_studio_case_serves_the_bound_static_bundle_instead_of_the_frozen_image(tmp_path):
     from types import SimpleNamespace
-    import agent_browser_studio as studio
+    from agent_console_bundle_edge import CaseConsoleBundle
     from agent_e2e_local_runner import LocalRuntime
     bundle_zip = _valid_static_bundle_zip()
     bundle_sha = 'sha256:' + hashlib.sha256(bundle_zip).hexdigest()
     bound = console(sha=BUNDLED, artifactSourceRevision=BUNDLED, artifactSha256=bundle_sha,
                     artifactVersion='0.0.0-trunk.' + BUNDLED[:12])
     (tmp_path / 'platform-manifest.yaml').write_text(json.dumps({'components': {'honua-console': bound}}))
-    monkeypatch.setattr(studio, 'CaseConsole', lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError('image used')))
     stack = SimpleNamespace(base_url='http://127.0.0.1:18080', admin_key='controller-admin-secret',
                             extra={}, compose_project='g41')
     custody = {}
@@ -229,7 +228,7 @@ def test_a_studio_case_serves_the_bound_static_bundle_instead_of_the_frozen_imag
     url = LocalRuntime.start_console(runtime, stack)
     try:
         assert url.startswith('http://127.0.0.1:')
-        assert isinstance(stack.extra['_caseConsole'], studio.CaseConsoleBundle)
+        assert isinstance(stack.extra['_caseConsole'], CaseConsoleBundle)
         assert 'studioConsoleImage' not in custody
         assert custody == {'studioConsoleBoundBundle': {
             'artifactSha256': bundle_sha, 'sourceRevision': BUNDLED,

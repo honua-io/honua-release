@@ -94,22 +94,6 @@ def test_a_late_writer_from_a_closed_sink_never_reaches_the_next_runs_evidence(t
     assert not (tmp_path / 'b').exists()
 
 
-def test_a_browser_server_constructed_late_keeps_nothing(tmp_path):
-    """Sol d9aa66b5 item 1: delayed producer construction after its run's sink closed."""
-    from test_agent_browser_studio import FakePage, ActionLog, BLUE_PNG
-    from agent_browser_studio import StudioBrowserServer, OriginLock
-    a = E.open_sink(tmp_path / 'a', owner='run-a')
-    E.close_sink(a)
-    E.open_sink(tmp_path / 'b', owner='run-b')
-    page = FakePage(BLUE_PNG)
-    page.url = 'http://127.0.0.1:8137/studio'
-    log = ActionLog(tmp_path / 'log', 1, set(), 20)
-    server = StudioBrowserServer('http://127.0.0.1:8137', log, str(tmp_path), page_factory=lambda lock: page)
-    server.lock, server.page = OriginLock('http://127.0.0.1:8137'), page
-    server.perform('studio_navigate', {'url': '/studio/maps'})
-    assert not list((tmp_path / 'a').glob('*.png')) and not (tmp_path / 'b').exists()
-
-
 def test_sink_initialization_failure_leaves_retention_off(tmp_path, monkeypatch):
     """Sol d9aa66b5 item 2: never raises; the stage continues without retention."""
     monkeypatch.setattr(E.Sink, '_manifest', lambda self: (_ for _ in ()).throw(OSError('disk full')))
@@ -123,24 +107,6 @@ def test_retention_io_failure_never_raises(sink, monkeypatch):
     assert sink.dropped['io-error'] == 1
 
 
-def test_the_browser_server_keeps_the_screenshot_the_action_log_binds(sink, tmp_path):
-    from test_agent_browser_studio import FakePage, ActionLog, BLUE_PNG
-    from agent_browser_studio import StudioBrowserServer, OriginLock
-    page = FakePage(BLUE_PNG)
-    page.url = 'http://127.0.0.1:8137/studio'
-    log = ActionLog(tmp_path / 'log', 1, set(), 20)
-    server = StudioBrowserServer('http://127.0.0.1:8137', log, str(tmp_path), page_factory=lambda lock: page)
-    server.lock, server.page = OriginLock('http://127.0.0.1:8137'), page
-    _status, _text, digest = server.perform('studio_navigate', {'url': '/studio/maps'})
-    row = manifest(sink)['kept'][0]
-    assert row['sha256'] == row['actionLogSha256'] == 'sha256:' + digest
-    assert (sink.directory / row['file']).read_bytes() == BLUE_PNG and log.rows[0]['status'] == 'pass'
-    assert row['label'] == '0001-studio_navigate'
-    page.url = 'http://127.0.0.1:8137/oauth2/sign_in'      # e.g. the session expired mid-stage
-    server.perform('studio_click', {'selector': '[data-test=save]'})
-    assert len(manifest(sink)['kept']) == 1 and manifest(sink)['dropped']['credential-page'] == 1
-
-
 def test_no_scorer_or_observer_reads_the_evidence_images():
     """Evidence only: the scorer inputs never import the sink or read its folder."""
     import ai_arc_runner as R
@@ -152,22 +118,6 @@ def test_no_scorer_or_observer_reads_the_evidence_images():
     source = (ROOT / 'tools/ai_arc_evidence_images.py').read_text()
     assert not any(t in source for t in ('read_bytes', 'read_text', '.read(', "'rb'", 'os.O_RDONLY')), \
         'the sink never reads files'
-
-
-
-def test_a_retention_failure_leaves_the_action_outcome_and_digest_intact(sink, tmp_path, monkeypatch):
-    """Sol 02c55045 item 3: evidence I/O can never change the action's status or its sealed digest."""
-    from test_agent_browser_studio import FakePage, ActionLog, BLUE_PNG
-    from agent_browser_studio import StudioBrowserServer, OriginLock
-    monkeypatch.setattr(E.Sink, '_manifest', lambda self: (_ for _ in ()).throw(OSError('disk full')))
-    page = FakePage(BLUE_PNG)
-    page.url = 'http://127.0.0.1:8137/studio'
-    log = ActionLog(tmp_path / 'log', 1, set(), 20)
-    server = StudioBrowserServer('http://127.0.0.1:8137', log, str(tmp_path), page_factory=lambda lock: page)
-    server.lock, server.page = OriginLock('http://127.0.0.1:8137'), page
-    status, _text, digest = server.perform('studio_navigate', {'url': '/studio/maps'})
-    assert status == 'ok' and digest == hashlib.sha256(BLUE_PNG).hexdigest() and log.rows[0]['status'] == 'pass'
-
 
 
 def test_a_partial_write_leaves_nothing_and_is_never_exported(sink, tmp_path, monkeypatch):

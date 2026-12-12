@@ -38,7 +38,7 @@ class CliRuntime(corpus.LocalRuntime):
 
     def setup(self, case_id, candidate_digest, needs_approver=False, agent_permissions=('admin:write',)):
         if self.target == 'local':
-            from agent_browser_studio import remote_docker_host
+            from agent_e2e_local_api import remote_docker_host
             if remote_docker_host() is None:
                 raise ValueError('CLI arms require a remote VM tunnel or an admitted AWS cell; host Docker is disabled')
             return super().setup(case_id, candidate_digest, needs_approver, agent_permissions)

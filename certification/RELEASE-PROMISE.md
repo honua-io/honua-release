@@ -15,7 +15,6 @@ pins five identities, and every receipt reports what it observed for the ones it
 | `installerSha` | `installer.revision` |
 | `templateSha256` | `installer.package.templateSha256` |
 | `consoleBundleSha256` | `components.honua-console` static-bundle artifact `sha256` |
-| `studioTag` | `components.honua-console.studio.tag` |
 | `sdkVersions` | coordinate to version of every SDK component artifact |
 
 A lock that binds no value for an identity (absent, or the literal `pending`) fails every row that
@@ -72,8 +71,7 @@ per row at its root, named by `receipt` in the contract:
     "serverDigest": "sha256:<64 hexadecimal characters>",
     "installerSha": "<40 hexadecimal characters>",
     "templateSha256": "sha256:<64 hexadecimal characters>",
-    "consoleBundleSha256": "sha256:<64 hexadecimal characters>",
-    "studioTag": "v0.5.9"
+    "consoleBundleSha256": "sha256:<64 hexadecimal characters>"
   }
 }
 ```

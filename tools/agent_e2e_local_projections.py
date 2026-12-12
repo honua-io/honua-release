@@ -88,8 +88,6 @@ def referenced_steps(spec, found=None):
     """Every recorded step a spec reads; evidence hashes are bound to exactly these."""
     found = set() if found is None else found
     if isinstance(spec, dict):
-        if 'studioArcContent' in spec:
-            found.update(spec['studioArcContent'])
         for op in _STEP_OPS:
             if op in spec and isinstance(spec[op], str) and spec[op] != '$step':
                 found.add(spec[op])
@@ -466,9 +464,6 @@ def evaluate(spec, ctx, *, item=None, step=None):
         rows = lambda facts: [{'resourceId': p, 'content': {'sha256': facts[p]}} for p in paths]  # noqa: E731
         require(all(p in before and p in after for p in paths), 'attachment was not staged for this case')
         return {'profile': 'honua.protected-content/v1', 'before': rows(before), 'after': rows(after)}
-    if keys == {'studioArcContent'}:
-        from agent_e2e_studio_arc_sources import source_content
-        return source_content(ctx)
     if keys == {'featureServerFeatures'}:
         record = ctx.record(named(spec['featureServerFeatures']))
         require(record.status == 200 and isinstance(record.json, dict), 'feature read failed')

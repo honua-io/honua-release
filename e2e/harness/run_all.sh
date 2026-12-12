@@ -59,7 +59,7 @@ source "$HERE/lib/report.sh"
 
 # The local stack has one topology: the durable control plane on PostgreSQL.
 export E2E_REPORT_TOPOLOGY=postgresql
-DRIVERS=(mcp protocols studio gp formats console demos)
+DRIVERS=(mcp protocols gp formats console demos)
 
 cmd_check() {
   echo "== static checks =="
@@ -102,10 +102,8 @@ cmd_check() {
   # runs with no images: a refused realm render must be a failing scenario, and a stale project
   # must be removed before the port check.
   bash "$HERE/test_console_s4_driver.sh"
-  # The human approval helper and S3's approval lane, against a fake TLS server: a session approves,
-  # an API-key approval must be the server's 403, and a key approval that succeeds fails S3.
+  # The human approval helper against a fake TLS server: a session approves and an API-key approval returns 403.
   python3 "$HERE/test_human_approval.py"
-  python3 "$E2E_DIR/drivers/studio/test_s3_human_approval.py"
   echo "static checks: OK"
 }
 

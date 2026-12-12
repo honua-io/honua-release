@@ -329,7 +329,6 @@ def test_generator_reports_all_current_unresolved_release_work():
     assert "$.notes: immutable release-notes content/reference is not declared" in joined
     assert "notes" not in draft.lock
     assert "[DECISION]" not in joined
-    assert draft.lock["components"]["honua-console"]["studio"]["tag"] == "v0.5.9"
     assert draft.lock["installer"]["revision"] == "ce02caf38a092ac9ecd95d919944aac6dae23dbd"
     assert draft.lock["installer"]["package"]["templateSha256"] == "pending"
     # honua-iac is pinned to its v0.6.4 release (commit archive), so its artifact version resolves.
@@ -1074,12 +1073,10 @@ def test_lock_schema_requires_the_installer():
     assert_refused(lock, "'installer' is a required property")
 
 
-def test_generator_refuses_a_console_without_its_studio_pin_and_a_server_without_release_version(tmp_path):
+def test_generator_refuses_a_server_without_release_version(tmp_path):
     manifest = yaml.safe_load((ROOT / "platform-manifest.yaml").read_text())
-    del manifest["components"]["honua-console"]["studio"]
     del manifest["components"]["honua-server"]["releaseVersion"]
     joined = "\n".join(draft_of(tmp_path, manifest).unresolved)
-    assert "$.components.honua-console.studio: the served Studio tag" in joined
     assert "$.components.honua-server.releaseVersion: the version label" in joined
 
 

@@ -19,7 +19,7 @@ RC_IDS = frozenset({
     'recovery-operates-12-notify',
 })
 GA_ONLY_IDS = frozenset({
-    *COUNT_UNITS, 'studio-publish-layer', 'studio-build-app',
+    *COUNT_UNITS,
     *(f'developer-{item}-{mode}-skills' for item in ('map', 'app')
       for mode in ('with', 'without')),
 })
