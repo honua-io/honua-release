@@ -24,9 +24,15 @@ def write(tmp_path, text):
 
 def test_every_case_that_did_not_pass_is_a_failed_check(tmp_path):
     result = live.read_junit(write(tmp_path, JUNIT))
-    assert result.counts == {"passed": 1, "failed": 1, "skipped": 1, "xfailed": 1}
+    assert result.counts == {"passed": 1, "failed": 1, "skipped": 1, "xfailed": 1, "missing": 0}
     assert (result.total, result.failed) == (4, 3)
     assert [item["outcome"] for item in result.not_passing] == ["xfailed", "failed", "skipped"]
+
+
+def test_cases_absent_from_a_partial_report_are_failed_checks(tmp_path):
+    junit = write(tmp_path, JUNIT.split("<testcase classname=\"test_writes\"")[0] + "</testsuite></testsuites>")
+    result = live.read_junit(junit, expected_cases=71)
+    assert (result.total, result.failed, result.counts["missing"]) == (71, 70, 70)
 
 
 def test_a_report_with_no_cases_is_refused(tmp_path):
@@ -47,7 +53,8 @@ def test_an_all_green_round_passes_and_writes_summary_and_receipt(tmp_path):
     lock, observed = tmp_path / "lock.json", tmp_path / "observed.json"
     lock.write_bytes(LOCK)
     observed.write_text(json.dumps({"installerSha": "a" * 40}))
-    live.main(["--junit", str(junit), "--summary", str(tmp_path / "s.json"), "--platform-lock-file", str(lock),
+    live.main(["--junit", str(junit), "--summary", str(tmp_path / "s.json"), "--expected-cases", "1",
+               "--platform-lock-file", str(lock),
                "--observed", str(observed), "--out", str(tmp_path / "receipts")])
     receipt = json.loads((tmp_path / "receipts" / "live-regression.json").read_text())
     assert receipt["status"] == "pass" and receipt["checks"] == {"total": 1, "failed": 0}

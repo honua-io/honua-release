@@ -129,5 +129,5 @@ def reader_key(resources, projected_layer) -> str:
 @pytest.fixture(scope="session")
 def revoked_key(resources, projected_layer) -> str:
     key_id, key = resources.create_key("revoked", [f"read:{projected_layer.service}/*"])
-    resources.revoke_key(key_id)
+    assert resources.revoke_key(key_id) == 200
     return key

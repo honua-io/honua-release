@@ -23,7 +23,7 @@ from pathlib import Path
 import release_promise_v2 as promise
 
 ROW = "live-regression"
-OUTCOMES = ("passed", "failed", "skipped", "xfailed")
+OUTCOMES = ("passed", "failed", "skipped", "xfailed", "missing")
 
 
 @dataclass
@@ -49,7 +49,8 @@ def _outcome(case: ElementTree.Element) -> str:
     return "xfailed" if skipped.get("type") == "pytest.xfail" else "skipped"
 
 
-def read_junit(path: Path) -> RoundResult:
+def read_junit(path: Path, expected_cases: int = 0) -> RoundResult:
+    """Cases the full suite collects but the report lacks (a filtered or interrupted run) count as missing."""
     result = RoundResult()
     for case in ElementTree.parse(path).getroot().iter("testcase"):
         outcome = _outcome(case)
@@ -58,6 +59,7 @@ def read_junit(path: Path) -> RoundResult:
             result.not_passing.append({"case": f"{case.get('classname')}::{case.get('name')}", "outcome": outcome})
     if not result.total:
         raise ValueError(f"{path} records no executed cases")
+    result.counts["missing"] = max(0, expected_cases - result.total)
     return result
 
 
@@ -82,12 +84,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--junit", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
+    parser.add_argument("--expected-cases", type=int, default=0,
+                        help="cases the full suite collects; required with --platform-lock-file")
     parser.add_argument("--platform-lock-file", type=Path)
     parser.add_argument("--observed", type=Path, help="JSON object of identities observed on the installed stack")
     parser.add_argument("--observed-at", default=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     parser.add_argument("--out", type=Path, default=Path("receipts"))
     args = parser.parse_args(argv)
-    result = read_junit(args.junit)
+    if args.platform_lock_file and args.expected_cases <= 0:
+        parser.error("--expected-cases is required with --platform-lock-file")
+    result = read_junit(args.junit, args.expected_cases)
     _write(args.summary, summary(result))
     if args.platform_lock_file:
         if not args.observed:

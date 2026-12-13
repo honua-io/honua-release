@@ -74,10 +74,12 @@ def test_gsr_idempotency_key_replays_and_refuses_a_different_payload(stack, proj
     key, name = unique("gsr-key"), unique("idem_gsr")
     first = gsr_apply_edits(stack, projected_layer, [gsr_point(name)], {"Idempotency-Key": key})
     replay = gsr_apply_edits(stack, projected_layer, [gsr_point(name)], {"Idempotency-Key": key})
-    different = gsr_apply_edits(stack, projected_layer, [gsr_point(unique("other"))], {"Idempotency-Key": key})
+    other = unique("other")
+    different = gsr_apply_edits(stack, projected_layer, [gsr_point(other)], {"Idempotency-Key": key})
     assert first.json()["addResults"] == replay.json()["addResults"]
     assert different.json()["error"]["code"] == 409
     assert gsr_count(stack, projected_layer, f"name='{name}'") == 1
+    assert gsr_count(stack, projected_layer, f"name='{other}'") == 0
 
 
 @pytest.mark.found_live("honua-server#11083")
@@ -85,10 +87,12 @@ def test_grpc_idempotency_key_replays_and_refuses_a_different_payload(stack, grp
     key, name = unique("grpc-key"), unique("idem_grpc")
     first = grpc.call("ApplyEdits", grpc_add(projected_layer, name, key))
     replay = grpc.call("ApplyEdits", grpc_add(projected_layer, name, key))
-    different = grpc.call("ApplyEdits", grpc_add(projected_layer, unique("other"), key))
+    other = unique("other")
+    different = grpc.call("ApplyEdits", grpc_add(projected_layer, other, key))
     assert first.messages[0]["addResults"] == replay.messages[0]["addResults"]
     assert different.grpc_status == "3" and "different" in (different.grpc_message or "")
     assert gsr_count(stack, projected_layer, f"name='{name}'") == 1
+    assert gsr_count(stack, projected_layer, f"name='{other}'") == 0
 
 
 @pytest.mark.found_live("honua-server#11043")

@@ -1,19 +1,15 @@
 name: live-round
 run-name: Live round ${{ inputs.stack_label || 'dev stack' }} (${{ github.event_name }})
 # The scripted live round (e2e/live-round): every finding from a live hunt is a case here. It creates
-# and removes its own layers on the target stack. Nightly against the dev Launch Stack; dispatch or call
-# it with another stack at the cut. Expected failures are open findings: they keep the nightly green
-# but count as failed checks in the summary and in any live-regression receipt.
+# and removes its own layers on the target stack. Nightly and on dispatch it targets the dev Launch Stack;
+# a cut workflow calls it with the candidate stack's URL and that stack's own key. Expected failures are
+# open findings: they keep the nightly green but count as failed checks in the summary and in any
+# live-regression receipt, as do cases the suite collects but the report lacks.
 on:
   schedule:
     - cron: "41 7 * * *"
   workflow_dispatch:
     inputs:
-      stack_url:
-        description: Stack base URL (empty uses the HONUA_LIVE_ROUND_URL variable, the dev stack)
-        required: false
-        type: string
-        default: ""
       stack_label:
         description: Name for the run title
         required: false
@@ -37,7 +33,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: live-round-${{ inputs.stack_url || 'dev' }}
+  group: live-round-${{ inputs.stack_url || vars.HONUA_LIVE_ROUND_URL }}
   cancel-in-progress: false
 env:
   GEOSPATIAL_GRPC_SHA: 3c114e12c7e3f310bf2be75fbf11c4dad5b94108
@@ -72,13 +68,15 @@ jobs:
           [[ -n "$HONUA_LIVE_URL" && -n "$HONUA_LIVE_API_KEY" ]] \
             || { echo "::error::No stack URL or API key: set HONUA_LIVE_ROUND_URL and HONUA_LIVE_ROUND_API_KEY"; exit 1; }
           mkdir -p artifacts/live-round
+          python -m pytest e2e/live-round --collect-only -q | sed -nE 's/^([0-9]+) tests? collected.*/\1/p' \
+            > artifacts/live-round/expected-cases
           python -m pytest e2e/live-round -q -rfEX --junitxml=artifacts/live-round/live-round.xml
       - name: Summarise
         if: always() && hashFiles('artifacts/live-round/live-round.xml') != ''
         run: |
           set -euo pipefail
           python3 tools/live_round_receipt.py --junit artifacts/live-round/live-round.xml \
-            --summary artifacts/live-round/live-round.json
+            --expected-cases "$(cat artifacts/live-round/expected-cases)" --summary artifacts/live-round/live-round.json
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
           result = json.load(open("artifacts/live-round/live-round.json"))

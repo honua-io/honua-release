@@ -111,8 +111,9 @@ class RoundResources:
         files = {"File": (f"{suffix}.geojson", json.dumps(collection), "application/geo+json")}
         report = self.stack.json("POST", "/api/v1/admin/import/upload", files=files,
                                  data={"TableName": self.name(suffix)})
+        if report.get("physicalTableName"):
+            self.tables.append(report["physicalTableName"])
         assert report.get("success") and report.get("failedFeatureCount") == 0, report
-        self.tables.append(report["physicalTableName"])
         return report
 
     def publish(self, imported: dict, request: PublishRequest) -> PublishedLayer:
@@ -136,15 +137,15 @@ class RoundResources:
         self.keys.append(data["apiKey"]["id"])
         return data["apiKey"]["id"], data["key"]
 
-    def revoke_key(self, key_id: str) -> None:
-        self.stack.request("POST", f"/api/v1/admin/api-keys/{key_id}/revoke")
+    def revoke_key(self, key_id: str) -> int:
+        return self.stack.request("POST", f"/api/v1/admin/api-keys/{key_id}/revoke").status_code
 
     def remove_all(self) -> list[str]:
         """Delete everything this round made; returns what could not be removed."""
         leftovers = []
         base = f"/api/v1/admin/connections/{self.connection_id}"
         for key_id in self.keys:
-            self.revoke_key(key_id)
+            leftovers += self._attempt(f"key {key_id}", lambda: self.revoke_key(key_id), (200, 204))
         for layer in reversed(self.layers):
             leftovers += self._delete(f"{base}/layers/{layer}", f"layer {layer}")
         for service in self.services:
@@ -154,5 +155,12 @@ class RoundResources:
         return leftovers
 
     def _delete(self, path: str, label: str) -> list[str]:
-        response = self.stack.request("DELETE", path)
-        return [] if response.status_code in (200, 204, 404) else [f"{label}: {response.status_code}"]
+        return self._attempt(label, lambda: self.stack.request("DELETE", path).status_code, (200, 204, 404))
+
+    @staticmethod
+    def _attempt(label: str, action, accepted: tuple[int, ...]) -> list[str]:
+        try:
+            status = action()
+        except requests.RequestException as error:
+            return [f"{label}: {error.__class__.__name__}"]
+        return [] if status in accepted else [f"{label}: {status}"]

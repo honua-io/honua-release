@@ -16,7 +16,7 @@ PAGE = 7
 
 
 def near(actual, expected, tolerance) -> bool:
-    return all(abs(a - e) <= tolerance for a, e in zip(actual, expected))
+    return len(actual) == len(expected) and all(abs(a - e) <= tolerance for a, e in zip(actual, expected))
 
 
 @pytest.mark.found_live("honua-server#10172")
@@ -87,24 +87,41 @@ def test_gsr_wfs_and_stac_world_extents_match_every_point(stack, source_layer):
     assert stac["numberMatched"] == POINT_COUNT
 
 
+WEST_HALF = (ANCHOR["x"] - 10, ANCHOR["y"] - 10, ANCHOR["x"] + 112.5, ANCHOR["y"] + 1000)
+
+
+def test_a_native_box_over_the_west_half_excludes_the_east_half(stack, source_layer):
+    box = ",".join(str(value) for value in WEST_HALF)
+    ogc = ogc_features(stack, source_layer, f"bbox={box}&limit=1&bbox-crs={OGC_CRS.format(PROJECTED_SRID)}")
+    gsr = gsr_query(stack, source_layer, returnCountOnly="true", geometry=box, inSR=PROJECTED_SRID,
+                    geometryType="esriGeometryEnvelope")
+    assert (ogc["numberMatched"], gsr["count"]) == (POINT_COUNT // 2, POINT_COUNT // 2)
+
+
+MAX_PAGES = POINT_COUNT // PAGE + 2
+
+
 def walk_ogc(stack, layer) -> list:
     names, url = [], f"{layer.ogc_items}?limit={PAGE}&sortby=cat"
-    while url:
+    for _ in range(MAX_PAGES):
+        if not url:
+            return names
         page = stack.get(url.replace(stack.base_url, "")).json()
         names += [feature["properties"]["name"] for feature in page["features"]]
         url = next((link["href"] for link in page.get("links", []) if link.get("rel") == "next"), None)
-    return names
+    pytest.fail(f"OGC paging still had a next link after {MAX_PAGES} pages")
 
 
 def walk_gsr(stack, layer) -> list:
     names, offset = [], 0
-    while True:
+    for _ in range(MAX_PAGES):
         page = gsr_query(stack, layer, where="1=1", outFields="name", orderByFields="cat",
                          resultOffset=offset, resultRecordCount=PAGE)
         names += [feature["attributes"]["name"] for feature in page["features"]]
         offset += PAGE
         if not page.get("exceededTransferLimit"):
             return names
+    pytest.fail(f"GeoServices paging still exceeded the transfer limit after {MAX_PAGES} pages")
 
 
 def walk_odata(stack, layer) -> list:
