@@ -3,9 +3,8 @@
 Refused-key cases spend the round's failed-login budget and run last (conftest.py)."""
 from __future__ import annotations
 
-import http.client
 import json
-from urllib.parse import urlsplit
+import subprocess
 
 import pytest
 
@@ -57,19 +56,18 @@ def test_gsr_refuses_an_unknown_key_in_its_error_envelope(stack, failed_logins):
 
 @pytest.mark.found_live("honua-server#11094")
 @pytest.mark.failed_login
-@pytest.mark.xfail(reason="honua-server#11094: the refusal answers id null without Content-Length", strict=False)
-def test_mcp_refusal_echoes_the_request_id_on_a_chunked_body(stack, failed_logins):
+@pytest.mark.xfail(reason="honua-server#11094: a refusal sent before the body is read answers id null", strict=False)
+def test_mcp_refusal_echoes_the_request_id_on_a_streamed_body(stack, failed_logins):
+    """curl streams a chunked body behind Expect: 100-continue, so the server refuses before reading it."""
     failed_logins.spend()
-    target = urlsplit(stack.base_url)
-    connection_type = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
-    connection = connection_type(target.netloc, timeout=60)
-    connection.request("POST", target.path + "/mcp", body=iter([json.dumps(MCP_INITIALIZE).encode()]),
-                       headers={"X-API-Key": NOT_A_KEY, "Content-Type": "application/json",
-                                "Accept": "application/json, text/event-stream", "User-Agent": stack.session.headers["User-Agent"]},
-                       encode_chunked=True)
-    response = connection.getresponse()
-    body = json.loads(response.read() or b"{}")
-    assert response.status == 401 and body.get("id") == MCP_INITIALIZE["id"]
+    completed = subprocess.run(
+        ["curl", "-sS", "-A", stack.session.headers["User-Agent"], "-H", f"X-API-Key: {NOT_A_KEY}",
+         "-H", "Transfer-Encoding: chunked", "-H", "Content-Type: application/json",
+         "-H", "Accept: application/json, text/event-stream", "-w", "\n%{http_code}",
+         "--data-binary", "@-", stack.url("/mcp")],
+        input=json.dumps(MCP_INITIALIZE).encode(), capture_output=True, check=True, timeout=60)
+    body, status = completed.stdout.decode().rsplit("\n", 1)
+    assert status == "401" and json.loads(body).get("id") == MCP_INITIALIZE["id"]
 
 
 @pytest.mark.parametrize("protocol", ["odata", "wfs"])
