@@ -41,7 +41,7 @@
       "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
       "receipt": "runs-itself.json",
       "observes": ["serverDigest", "installerSha", "templateSha256"],
-      "criterion": "Eight fault rows pass on a second fresh stack with the installer at the lock's commit, one check per fault: task stop, wedge, database stop, storage, WAF, watchdog, NotifyOnly and notifications."
+      "criterion": "The ten fault rows of produce-runs-itself-proof.yml (operates 1-6, 9-11 and 12-notify) pass on a second fresh stack with the installer at the lock's commit, one check per fault, covering task stop, wedge, database stop, storage, WAF, watchdog, NotifyOnly and notifications."
     },
     {
       "id": "live-regression",

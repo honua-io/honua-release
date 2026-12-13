@@ -45,7 +45,7 @@ All fifteen rows are required for RC and GA.
 
 The fresh-install rows run on a Launch Stack installed from the candidate package with template
 defaults (Small, ARM64, Cognito); other sizes and identity options are not qualified for rc.3.
-`runs-itself` covers eight fault rows. Exploratory findings block only at P0 and P1; P2 findings ship
+`runs-itself` covers the ten fault rows of `produce-runs-itself-proof.yml`. Exploratory findings block only at P0 and P1; P2 findings ship
 as known gaps in the notes.
 
 A row whose producer `state` is `planned` stays in the contract and fails closed until its producer
