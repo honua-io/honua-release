@@ -162,7 +162,9 @@ second attempt. Dispatch a new round instead.
 
 Both producers install a qualification template the harness publishes for the run, not the
 candidate's installer package, so `templateSha256` differs from the lock until the round installs from
-the package. The Runs-Itself proof records no template identity yet.
+the package. The Runs-Itself proof records, as `templateSha256`, the sha256 of the template body its
+primary stack was created from, hashed by the same rule as `observed.json`; it leaves the field out
+when CloudFormation does not return that body.
 
 One parameter differs from the template defaults: the round's stack signs in through the gate test
 identity provider (`IdentityProvider=External`), because a stack with its own Cognito user pool
