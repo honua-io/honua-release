@@ -21,8 +21,8 @@ from urllib.parse import urlsplit
 
 import yaml
 
-import readers
-from readers import Reading, Target
+import waf_readers as readers
+from waf_readers import Reading, Target
 
 sys.path.insert(0, str(readers.ROOT / "e2e" / "live-round"))
 from live_stack import PublishRequest, RoundResources, StackClient  # noqa: E402

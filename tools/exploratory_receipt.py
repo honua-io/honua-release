@@ -93,10 +93,13 @@ def search_open_findings(label: str, priority: str, fetch: Callable[..., dict] =
     return result['total_count']
 
 
-def exploratory_checks(session_held: bool, label: str,
-                       count_open: Callable[[str, str], int] = search_open_findings) -> tuple[int, int]:
-    open_findings = sum(count_open(label, priority) for priority in BLOCKING_PRIORITIES)
-    return 1 + max(1, open_findings), (0 if session_held else 1) + open_findings
+def open_findings(label: str, count_open: Callable[[str, str], int] = search_open_findings) -> int:
+    return sum(count_open(label, priority) for priority in BLOCKING_PRIORITIES)
+
+
+def exploratory_checks(session_failures: int, findings: int) -> tuple[int, int]:
+    """One session check, and one failed check per open finding (one passed check when there are none)."""
+    return 1 + max(1, findings), session_failures + findings
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -108,9 +111,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         label = finding_label(args.candidate_id)
-        held = session_recorded(args.session_record, args.candidate_id)
+        session_failures = 0 if session_recorded(args.session_record, args.candidate_id) else 1
         require_whole_organization()
-        checks = exploratory_checks(held, label)
+        checks = exploratory_checks(session_failures, open_findings(label))
         observed = rounds.read_json(args.observed) or {}
         document = rounds.receipt(ROW, args.lock.read_bytes(), observed, checks)
         args.out.mkdir(parents=True, exist_ok=True)

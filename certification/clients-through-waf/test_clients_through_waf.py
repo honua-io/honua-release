@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-import readers
-import run
-from readers import Reading, Target
+import clients_through_waf as run
+import waf_readers as readers
+from waf_readers import Reading, Target
 
 KEY = "s3cr3t-key-value"
 ORIGIN = "https://stack.example.test"

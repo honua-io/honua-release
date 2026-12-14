@@ -5,8 +5,9 @@ The stack signs in through the gate test identity provider. Its test operator si
 stack's own authorization-code flow, exchanges the server session for an operator bearer and mints a
 named API key that expires within hours. The stack's sealed administrator credential is never read.
 
-Every credential is masked in the job log before it is written to the job environment file; nothing
-is printed or written anywhere else.
+The operator's password never leaves this process except into the environment of the one command it
+runs as the operator, from which the cloud credentials are removed. A minted key is masked in the job
+log before it is written to the job environment file; nothing is printed or written anywhere else.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import argparse
 import datetime as dt
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from http import HTTPStatus
 import json
 import os
 from pathlib import Path
@@ -214,7 +216,7 @@ def require_gate_stack(origin: str, read: Callable[..., dict] = aws_json) -> Non
 def sync_callbacks(read: Callable[..., dict] = aws_json) -> None:
     with tempfile.TemporaryDirectory() as scratch:
         result = read('lambda', 'invoke', '--function-name', CALLBACK_SYNC_FUNCTION, str(Path(scratch) / 'out'))
-    if result.get('FunctionError') or result.get('StatusCode') != 200:
+    if result.get('FunctionError') or result.get('StatusCode') != HTTPStatus.OK:
         raise SessionError('the gate callback sync failed')
 
 
@@ -225,31 +227,51 @@ def _session() -> Any:
     return session
 
 
-def _environment_operator() -> Operator:
-    return Operator(os.environ['HONUA_GATE_OPERATOR_USERNAME'], os.environ['HONUA_GATE_OPERATOR_PASSWORD'],
-                    os.environ['HONUA_GATE_IDP_ORIGIN'])
+def gate_operator(stack_url: str) -> tuple[str, Operator]:
+    origin = stack_origin(stack_url)
+    require_gate_stack(origin)
+    identity_provider = identity_provider_origin(_session(), os.environ.get('HONUA_GATE_OIDC_AUTHORITY', ''))
+    return origin, read_operator(identity_provider)
+
+
+def operator_environment(environment: dict[str, str], operator: Operator) -> dict[str, str]:
+    """The command's environment: the operator's sign-in, and no cloud credentials."""
+    kept = {name: value for name, value in environment.items() if not name.startswith('AWS_')}
+    return {**kept, 'HONUA_GATE_OPERATOR_USERNAME': operator.username,
+            'HONUA_GATE_OPERATOR_PASSWORD': operator.password, 'HONUA_GATE_IDP_ORIGIN': operator.identity_provider}
+
+
+def run_as_operator(stack_url: str, command: list[str]) -> int:
+    if not command:
+        raise SessionError('as-operator needs a command after --')
+    _, operator = gate_operator(stack_url)
+    print(f'::add-mask::{command_data(operator.password)}', flush=True)
+    return subprocess.run(command, env=operator_environment(dict(os.environ), operator), check=False).returncode
+
+
+def mint_operator_key(stack_url: str, request: tuple[str, int]) -> None:
+    origin, operator = gate_operator(stack_url)
+    session = _session()
+    key_id, key = mint_key(session, origin, operator_bearer(session, origin, operator), request)
+    export({'HONUA_GATE_STACK_KEY': key, 'HONUA_GATE_STACK_KEY_ID': key_id}, ('HONUA_GATE_STACK_KEY',))
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('action', choices=('sync-callbacks', 'operator', 'mint-key', 'revoke-key'))
+    parser.add_argument('action', choices=('sync-callbacks', 'as-operator', 'mint-key', 'revoke-key'))
     parser.add_argument('--stack-url', default=os.environ.get('HONUA_GATE_STACK_URL', ''))
     parser.add_argument('--key-name', default='')
     parser.add_argument('--hours', type=int, default=4)
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    split = arguments.index('--') if '--' in arguments else len(arguments)
+    args, command = parser.parse_args(arguments[:split]), arguments[split + 1:]
     try:
         if args.action == 'sync-callbacks':
             sync_callbacks()
-        elif args.action == 'operator':
-            require_gate_stack(stack_origin(args.stack_url))
-            operator = read_operator(identity_provider_origin(_session(), os.environ.get('HONUA_GATE_OIDC_AUTHORITY', '')))
-            export({'HONUA_GATE_OPERATOR_USERNAME': operator.username, 'HONUA_GATE_OPERATOR_PASSWORD': operator.password,
-                    'HONUA_GATE_IDP_ORIGIN': operator.identity_provider}, ('HONUA_GATE_OPERATOR_PASSWORD',))
+        elif args.action == 'as-operator':
+            return run_as_operator(args.stack_url, command)
         elif args.action == 'mint-key':
-            origin, session = stack_origin(args.stack_url), _session()
-            bearer = operator_bearer(session, origin, _environment_operator())
-            key_id, key = mint_key(session, origin, bearer, (args.key_name, args.hours))
-            export({'HONUA_GATE_STACK_KEY': key, 'HONUA_GATE_STACK_KEY_ID': key_id}, ('HONUA_GATE_STACK_KEY',))
+            mint_operator_key(args.stack_url, (args.key_name, args.hours))
         else:
             revoke_key(_session(), stack_origin(args.stack_url),
                        (os.environ['HONUA_GATE_STACK_KEY_ID'], os.environ['HONUA_GATE_STACK_KEY']))

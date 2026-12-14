@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+from http import HTTPStatus
 import json
 import os
 from pathlib import Path
@@ -108,7 +109,7 @@ def settled_health(install: dict, probe: Callable[[str], int], sleep: Callable[[
     remaining = HEALTH_SETTLE_SECONDS - (dt.datetime.now(dt.timezone.utc) - ready_at).total_seconds()
     if remaining > 0:
         sleep(remaining)
-    return probe(install['stackUrl'].rstrip('/') + '/healthz/ready') == 200
+    return probe(install['stackUrl'].rstrip('/') + '/healthz/ready') == HTTPStatus.OK
 
 
 def journey_checks(result: dict | None) -> tuple[int, int]:

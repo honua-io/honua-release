@@ -36,13 +36,13 @@ def comment(body, issue_url=ON_ISSUE):
 
 def test_a_recorded_session_with_no_blocking_findings_passes():
     assert exploratory.session_recorded(RECORD, CANDIDATE.id, records(comment(RECORDED)))
-    assert exploratory.exploratory_checks(True, 'found-in/x', counts({})) == (2, 0)
+    assert exploratory.exploratory_checks(0, exploratory.open_findings('found-in/x', counts({}))) == (2, 0)
 
 
 def test_each_open_p0_or_p1_is_a_failed_check():
-    assert exploratory.exploratory_checks(True, 'found-in/x',
-                                          counts({'priority/P0': 1, 'priority/P1': 2})) == (4, 3)
-    assert exploratory.exploratory_checks(False, 'found-in/x', counts({})) == (2, 1)
+    findings = exploratory.open_findings('found-in/x', counts({'priority/P0': 1, 'priority/P1': 2}))
+    assert exploratory.exploratory_checks(0, findings) == (4, 3)
+    assert exploratory.exploratory_checks(1, 0) == (2, 1)
 
 
 @pytest.mark.parametrize('record,bodies', [

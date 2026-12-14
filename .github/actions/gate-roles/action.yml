@@ -1,0 +1,26 @@
+name: Gate roles
+description: Assume the release gate OIDC role, then the chained gate lane role, for one job's gate stack work.
+inputs:
+  release_role:
+    description: Release gate OIDC role
+    required: true
+  lane_role:
+    description: Gate lane role, chained from the release role
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: ${{ inputs.release_role }}
+        aws-region: us-east-1
+        mask-aws-account-id: true
+        role-session-name: honua-gate-release-${{ github.run_id }}
+    - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: ${{ inputs.lane_role }}
+        role-chaining: true
+        role-skip-session-tagging: true
+        aws-region: us-east-1
+        mask-aws-account-id: true
+        role-session-name: honua-gate-operator-${{ github.run_id }}

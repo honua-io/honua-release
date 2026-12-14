@@ -93,7 +93,7 @@ jobs:
             certification/installed-clients/test_regression_human_approval.py \
             certification/installed-clients/interop/test_interop_human_approval.py \
             certification/installed-clients/test_endpoint.py e2e/test_installed_clients_cloud.py \
-            certification/installed-clients/test_cloud_not_applicable.py certification/clients-through-waf/test_run.py -q
+            certification/installed-clients/test_cloud_not_applicable.py certification/clients-through-waf/test_clients_through_waf.py -q
       # Qualification is explicit until every external prerequisite has a complete fresh proof.
       # Incomplete receipts are uploaded and fail; they never reactivate the blocked matrix row.
       - name: Install the independent vector reader
@@ -277,7 +277,7 @@ jobs:
           RESULT: ${{ runner.temp }}/round/clients-through-waf.json
         run: |
           set -uo pipefail
-          python certification/clients-through-waf/run.py --manifest platform-manifest.yaml --out "$RESULT"
+          python certification/clients-through-waf/clients_through_waf.py --manifest platform-manifest.yaml --out "$RESULT"
           [[ -s "$RESULT" ]] || { echo "::error::The client readers wrote no result"; exit 1; }
           status=$(jq -r 'if .checks.failed == 0 then "pass" else "fail" end' "$RESULT")
           echo "status=$status" >> "$GITHUB_OUTPUT"

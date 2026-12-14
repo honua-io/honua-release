@@ -193,3 +193,11 @@ def test_a_mask_registers_the_literal_value(capsys, tmp_path, monkeypatch):
     gate.export({'HONUA_GATE_STACK_KEY': 'a%0Ab'}, ('HONUA_GATE_STACK_KEY',))
     assert capsys.readouterr().out == '::add-mask::a%250Ab\n'
     assert (tmp_path / 'env').read_text() == 'HONUA_GATE_STACK_KEY=a%0Ab\n'
+
+
+def test_the_operator_command_gets_the_sign_in_and_no_cloud_credentials():
+    environment = {'PATH': '/bin', 'AWS_ACCESS_KEY_ID': 'a', 'AWS_SESSION_TOKEN': 't', 'HONUA_GATE_STACK_URL': ORIGIN}
+    command = gate.operator_environment(environment, OPERATOR)
+    assert not [name for name in command if name.startswith('AWS_')]
+    assert command['HONUA_GATE_OPERATOR_PASSWORD'] == 'operator-password'
+    assert command['HONUA_GATE_IDP_ORIGIN'] == 'https://idp.example' and command['PATH'] == '/bin'

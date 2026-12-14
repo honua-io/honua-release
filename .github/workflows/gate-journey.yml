@@ -130,6 +130,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Require the receipts run and the candidate
+        env:
+          RECEIPTS_RUN_ID: ${{ inputs.receipts_run_id }}
+          RECEIPTS_RUN_ATTEMPT: ${{ inputs.receipts_run_attempt }}
+          CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
+        run: |
+          [[ -n "$RECEIPTS_RUN_ID" && -n "$RECEIPTS_RUN_ATTEMPT" && -n "$CANDIDATE_DIGEST" ]] \
+            || { echo "::error::Judging receipts needs receipts_run_id, receipts_run_attempt and candidate_digest"; exit 1; }
       - name: Install checker dependencies
         run: python -m pip install pyyaml jsonschema pytest
       - name: Test receipt rejection rules
@@ -254,22 +262,25 @@ jobs:
           python -m pip install --quiet "requests>=2.31"
           npm ci
           npx --no-install playwright install --with-deps chromium
-      - uses: ./.github/actions/gate-operator
+      - uses: ./.github/actions/gate-roles
         with:
           release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
           lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
-          oidc_authority: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
-          stack_url: ${{ inputs.stack_url }}
+      # The journey alone gets the operator's sign-in, and runs without the cloud credentials.
       - name: Run the installed journey as the stack's test operator
         id: journey
         working-directory: console/e2e/playwright
         env:
           HONUA_GATE_STACK_URL: ${{ inputs.stack_url }}
+          HONUA_GATE_OIDC_AUTHORITY: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
           HONUA_GATE_RECEIPT_PATH: ${{ runner.temp }}/round/journey-installed.json
         run: |
           set -uo pipefail
-          npm run e2e:gate
+          python3 "$GITHUB_WORKSPACE/tools/gate_stack_session.py" as-operator -- npm run e2e:gate
           code=$?
+          for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; do
+            echo "$name=" >> "$GITHUB_ENV"
+          done
           [[ -s "$HONUA_GATE_RECEIPT_PATH" ]] || { echo "::error::The installed journey wrote no result"; exit 1; }
           echo "status=$(jq -r 'if .passed then "pass" else "fail" end' "$HONUA_GATE_RECEIPT_PATH")" >> "$GITHUB_OUTPUT"
           exit "$code"

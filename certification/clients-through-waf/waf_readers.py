@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -139,7 +140,7 @@ def read_requests(target: Target) -> Reading:
                 return Reading(client, None, forbidden, agent, "a next link left the stack origin")
             response = session.get(url, headers={"X-API-Key": target.key}, timeout=HTTP_TIMEOUT_SECONDS)
             agent = response.request.headers.get("User-Agent")
-            forbidden += response.status_code == 403
+            forbidden += response.status_code == HTTPStatus.FORBIDDEN
             if not response.ok:
                 return Reading(client, None, forbidden, agent, f"HTTP {response.status_code}: {response.text[:200]}")
             page = response.json()

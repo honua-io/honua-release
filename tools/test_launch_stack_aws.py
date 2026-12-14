@@ -63,6 +63,7 @@ def _preflight_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
         'LOCK_DIGEST': LOCK_DIGEST,
         'STACK_SUFFIX': '',
         'CONSOLE_BUNDLE_VERSION': '',
+        'KEEP_STACK': 'false',
     }
     base.update(overrides)
     return base
@@ -344,7 +345,8 @@ def test_disable_deletion_protection_overrides_existing_db_param_and_resumes_in_
 def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_path):
     document = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
     triggers = document.get('on', document.get(True))
-    assert set(triggers) == {'workflow_dispatch'}
+    assert set(triggers) == {'workflow_dispatch', 'workflow_call'}
+    assert triggers['workflow_call']['inputs']['keep_stack']['default'] is False
     assert {'server_sha', 'server_digest', 'platform_lock_digest',
             'stack_suffix', 'template_url', 'console_bundle_version'} <= set(triggers['workflow_dispatch']['inputs'])
     assert document['permissions'] == {'contents': 'read', 'id-token': 'write'}
@@ -363,8 +365,9 @@ def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_pa
     assert 'HONUA_GATE_RELEASE_ROLE_ARN' in res.stdout
     cleanup_step = next(s for s in job['steps'] if '--cleanup-only' in str(s.get('run', '')))
     assert 'always()' in str(cleanup_step.get('if', ''))
-    upload = next(s for s in job['steps'] if str(s.get('uses', '')).startswith('actions/upload-artifact@'))
-    assert upload['with']['name'] == 'launch-stack-proof' and upload['with']['if-no-files-found'] == 'error'
+    upload = next(s for s in job['steps'] if str(s.get('uses', '')).startswith('actions/upload-artifact@')
+                  and s['with']['name'] == 'launch-stack-proof')
+    assert upload['with']['if-no-files-found'] == 'error' and '!inputs.keep_stack' in upload['if']
 
     qualify_step = next(s for s in job['steps'] if s.get('id') == 'qualify')
     for step in (preflight, qualify_step, cleanup_step):
@@ -379,6 +382,9 @@ def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_pa
     env.update(HONUA_GATE_RELEASE_ROLE_ARN='r', HONUA_GATE_LANE_ROLE_ARN='l', HONUA_GATE_CFN_ROLE_ARN='c')
     res = subprocess.run(['bash', '-c', preflight['run']], env=env, capture_output=True, text=True, check=False)
     assert res.returncode == 1 and 'template_url must use https://' in res.stdout
+    env.update(KEEP_STACK='true', TEMPLATE_URL_OVERRIDE='https://example.test/deploy.yaml')
+    res = subprocess.run(['bash', '-c', preflight['run']], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 1 and 'kept stack installs the pinned harness template' in res.stdout
 
 
 @pytest.mark.parametrize('case', [

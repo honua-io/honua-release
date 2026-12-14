@@ -20,7 +20,7 @@ and removed with the `e2e/live-round` admin helpers; the API key travels only in
 Host tools: `ogrinfo`, `/usr/bin/python3` with `qgis.core`, Node 22 with npm, pip.
 
 ```bash
-python certification/clients-through-waf/run.py --manifest platform-manifest.yaml --out result.json
+python certification/clients-through-waf/clients_through_waf.py --manifest platform-manifest.yaml --out result.json
 ```
 
 Exit 0 when the result was written after the readers ran (read the checks for the verdict); exit 1 when
