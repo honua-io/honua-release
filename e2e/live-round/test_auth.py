@@ -75,7 +75,7 @@ def test_a_read_only_key_cannot_write(stack, projected_layer, reader_key, protoc
         point = (f'<gml:Point srsName="urn:ogc:def:crs:EPSG::{PROJECTED_SRID}"><gml:pos>{ANCHOR["x"]} '
                  f'{ANCHOR["y"]}</gml:pos></gml:Point>')
         response = stack.post("/wfs", key=reader_key, headers={"Content-Type": "text/xml"},
-                              data=wfs_insert(projected_layer, "denied", point))
+                              data=wfs_insert(stack, projected_layer, "denied", point))
     assert response.status_code == 403
 
 

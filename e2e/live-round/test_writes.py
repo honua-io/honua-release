@@ -9,7 +9,7 @@ import pytest
 
 from conftest import ANCHOR, PROJECTED_SRID
 from live_stack import OGC_CRS
-from probes import counts_by_name, gsr_count, gsr_query, odata_values
+from probes import counts_by_name, gsr_count, gsr_query, odata_values, wfs_namespace
 
 VERTEX_LIMIT = 50_000
 PARALLEL_WRITERS = 8
@@ -140,10 +140,10 @@ def test_gsr_refuses_a_malformed_geometry_per_feature(stack, projected_layer, ge
     assert result["success"] is False and result.get("error")
 
 
-def wfs_insert(layer, name: str, geometry_gml: str) -> str:
+def wfs_insert(stack, layer, name: str, geometry_gml: str) -> str:
     namespace = layer.wfs_type.split(":")[0]
     return (f'<wfs:Transaction service="WFS" version="2.0.0" xmlns:wfs="http://www.opengis.net/wfs/2.0" '
-            f'xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:{namespace}="{namespace}"><wfs:Insert>'
+            f'xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:{namespace}="{wfs_namespace(stack, layer)}"><wfs:Insert>'
             f'<{layer.wfs_type}><{namespace}:name>{name}</{namespace}:name><{namespace}:geometry>{geometry_gml}'
             f'</{namespace}:geometry></{layer.wfs_type}></wfs:Insert></wfs:Transaction>')
 
@@ -171,7 +171,7 @@ def test_z_geometry_writes_succeed_on_a_z_layer(stack, z_line_layer, protocol):
     elif protocol == "odata":
         response = stack.post(z_line_layer.odata_features, json={"name": "z_odata", "Geometry": geometry})
     else:
-        response = stack.post("/wfs", data=wfs_insert(z_line_layer, "z_wfs", z_line_gml()), headers={"Content-Type": "text/xml"})
+        response = stack.post("/wfs", data=wfs_insert(stack, z_line_layer, "z_wfs", z_line_gml()), headers={"Content-Type": "text/xml"})
     assert response.status_code < 300 and "Exception" not in response.text, response.text[:400]
     rows = odata_values(stack, z_line_layer, f"$filter=name eq 'z_{protocol}'")
     assert rows, f"z_{protocol} was not stored"
