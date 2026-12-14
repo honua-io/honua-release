@@ -80,18 +80,70 @@ def test_runs_itself_counts_one_check_per_fault_row():
     assert rounds.runs_itself_checks(None) == (10, 10)
 
 
-def test_observed_identities_hash_the_template_body_the_stack_was_created_from(tmp_path):
-    bundle = tmp_path / 'console.zip'
-    bundle.write_bytes(b'bundle')
-    observed = rounds.observed_identities(INSTALL, {'TemplateBody': 'deployed'}, rounds.InstalledFrom(bundle, '4' * 40))
-    assert observed['templateSha256'] == 'sha256:' + hashlib.sha256(b'deployed').hexdigest()
-    assert observed['consoleBundleSha256'].startswith('sha256:') and observed['installerSha'] == '4' * 40
-    with pytest.raises(ValueError):
-        rounds.observed_identities(INSTALL, {}, rounds.InstalledFrom(bundle, '4' * 40))
+PACKAGE_YAML = b'Resources:\n  A:\n    Type: x\n'
+PACKAGE_JSON = b'{\n  "Resources": {"A": {"Type": "x"}},\n  "\xc3\xa9": 1\n}\n'
+CONSOLE_HEX = '5' * 64
+
+
+def _package(tmp_path, template: bytes, digests: dict | None = None) -> rounds.InstalledFrom:
+    (tmp_path / 'deploy.yaml').write_bytes(template)
+    manifest = {'version': 'rc', 'sha256': {'console.zip': CONSOLE_HEX} if digests is None else digests}
+    (tmp_path / 'manifest.json').write_text(json.dumps(manifest))
+    return rounds.InstalledFrom(tmp_path, '4' * 40)
+
+
+def test_deployed_template_hash_is_the_body_or_its_canonical_json():
+    assert rounds.deployed_template_sha256({'TemplateBody': 'deployed'}) == \
+        'sha256:' + hashlib.sha256(b'deployed').hexdigest()
     canonical = b'{"Resources":{"A":{"Type":"x"}},"\xc3\xa9":1}'
-    json_body = rounds.observed_identities(INSTALL, {'TemplateBody': {'\u00e9': 1, 'Resources': {'A': {'Type': 'x'}}}},
-                                           rounds.InstalledFrom(bundle, '4' * 40))
-    assert json_body['templateSha256'] == 'sha256:' + hashlib.sha256(canonical).hexdigest()
+    assert rounds.deployed_template_sha256({'TemplateBody': {'\u00e9': 1, 'Resources': {'A': {'Type': 'x'}}}}) == \
+        'sha256:' + hashlib.sha256(canonical).hexdigest()
+    with pytest.raises(ValueError):
+        rounds.deployed_template_sha256({})
+
+
+def test_observed_identities_are_the_package_the_stack_was_created_from(tmp_path):
+    observed = rounds.observed_identities(INSTALL, {'TemplateBody': PACKAGE_YAML.decode()}, _package(tmp_path, PACKAGE_YAML))
+    assert observed == {'serverDigest': INSTALL['imageDigest'], 'installerSha': '4' * 40,
+                        'templateSha256': 'sha256:' + hashlib.sha256(PACKAGE_YAML).hexdigest(),
+                        'consoleBundleSha256': 'sha256:' + CONSOLE_HEX}
+
+
+def test_a_json_body_matches_the_package_file_parsed_and_keeps_the_package_hash(tmp_path):
+    body = {'TemplateBody': {'\u00e9': 1, 'Resources': {'A': {'Type': 'x'}}}}
+    observed = rounds.observed_identities(INSTALL, body, _package(tmp_path, PACKAGE_JSON))
+    assert observed['templateSha256'] == 'sha256:' + hashlib.sha256(PACKAGE_JSON).hexdigest()
+    with pytest.raises(ValueError, match='not created from the candidate installer package'):
+        rounds.observed_identities(INSTALL, {'TemplateBody': {'Resources': {}}}, _package(tmp_path, PACKAGE_JSON))
+    with pytest.raises(ValueError, match='not created from the candidate installer package'):
+        rounds.observed_identities(INSTALL, body, _package(tmp_path, PACKAGE_YAML))
+
+
+@pytest.mark.parametrize('body', [PACKAGE_YAML.decode() + ' ', 'Resources: {}\n'])
+def test_a_string_body_must_be_byte_equal_to_the_package_template(tmp_path, body):
+    with pytest.raises(ValueError, match='not created from the candidate installer package'):
+        rounds.observed_identities(INSTALL, {'TemplateBody': body}, _package(tmp_path, PACKAGE_YAML))
+
+
+def test_no_body_or_no_packaged_console_is_refused(tmp_path):
+    with pytest.raises(ValueError, match='no original template body'):
+        rounds.observed_identities(INSTALL, {}, _package(tmp_path, PACKAGE_YAML))
+    with pytest.raises(ValueError, match='console.zip'):
+        rounds.observed_identities(INSTALL, {'TemplateBody': PACKAGE_YAML.decode()},
+                                   _package(tmp_path, PACKAGE_YAML, {'deploy.yaml': '6' * 64}))
+
+
+def test_observed_command_writes_the_package_identities_or_fails_closed(tmp_path, capsys):
+    source = _package(tmp_path, PACKAGE_YAML)
+    (tmp_path / 'install.json').write_text(json.dumps(INSTALL))
+    (tmp_path / 'deployed.json').write_text(json.dumps({'TemplateBody': PACKAGE_YAML.decode()}))
+    argv = ['observed', '--install', str(tmp_path / 'install.json'), '--deployed-template', str(tmp_path / 'deployed.json'),
+            '--package', str(source.package), '--installer-sha', '4' * 40, '--out', str(tmp_path / 'observed.json')]
+    assert rounds.main(argv) == 0
+    assert json.loads((tmp_path / 'observed.json').read_text())['consoleBundleSha256'] == 'sha256:' + CONSOLE_HEX
+    (tmp_path / 'deployed.json').write_text(json.dumps({'TemplateBody': 'Resources: {}\n'}))
+    assert rounds.main(argv) == 1
+    assert '::error::round receipts observed' in capsys.readouterr().err
 
 
 def test_runs_itself_reports_only_what_its_own_proof_recorded():

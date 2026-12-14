@@ -374,17 +374,23 @@ def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_pa
         for var in OIDC_ENV_VARS:
             assert step['env'].get(var) == f'${{{{ vars.{var} }}}}'
     assert 'harness_commit' in triggers['workflow_dispatch']['inputs']
-    publish = next(s for s in job['steps'] if s.get('id') == 'template')
-    assert publish['if'] == "inputs.template_url == ''" and 'runs_itself_install.py publish' in publish['run']
+    package = next(s for s in job['steps'] if s.get('id') == 'package')
+    assert package['if'] == "inputs.template_url == ''" and 'tools/installer_package.py' in package['run']
+    assert not any('runs_itself_install.py publish' in str(s.get('run', '')) for s in job['steps'])
+    step_ids = [s.get('id') for s in job['steps']]
+    assert step_ids.index('preflight') < step_ids.index('package') < step_ids.index('qualify')
     for step in (qualify_step, cleanup_step):
-        assert step['env']['HONUA_GATE_TEMPLATE_URL'] == '${{ inputs.template_url || steps.template.outputs.url }}'
+        assert step['env']['HONUA_GATE_TEMPLATE_URL'] == '${{ inputs.template_url || steps.package.outputs.template_url }}'
+    assert "steps.package.outcome == 'success'" in cleanup_step['if']
+    kept = next(s for s in job['steps'] if s.get('id') == 'kept')
+    assert '--package "$RUNNER_TEMP/package"' in kept['run'] and '--console-bundle' not in kept['run']
     env['TEMPLATE_URL_OVERRIDE'] = 'http://insecure.example/deploy.yaml'
     env.update(HONUA_GATE_RELEASE_ROLE_ARN='r', HONUA_GATE_LANE_ROLE_ARN='l', HONUA_GATE_CFN_ROLE_ARN='c')
     res = subprocess.run(['bash', '-c', preflight['run']], env=env, capture_output=True, text=True, check=False)
     assert res.returncode == 1 and 'template_url must use https://' in res.stdout
     env.update(KEEP_STACK='true', TEMPLATE_URL_OVERRIDE='https://example.test/deploy.yaml')
     res = subprocess.run(['bash', '-c', preflight['run']], env=env, capture_output=True, text=True, check=False)
-    assert res.returncode == 1 and 'kept stack installs the pinned harness template' in res.stdout
+    assert res.returncode == 1 and 'kept stack installs the candidate installer package' in res.stdout
 
 
 @pytest.mark.parametrize('case', [

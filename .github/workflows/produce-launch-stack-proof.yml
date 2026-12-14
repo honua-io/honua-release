@@ -22,7 +22,7 @@ on:
         type: string
         default: ""
       template_url:
-        description: Optional HTTPS CloudFormation template URL override (defaults to the pinned harness template)
+        description: Optional HTTPS CloudFormation template URL override (defaults to the candidate installer package)
         required: false
         type: string
         default: ""
@@ -112,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$KEEP_STACK" == "true" && ( -n "$TEMPLATE_URL_OVERRIDE" || -n "$CONSOLE_BUNDLE_VERSION" ) ]]; then
-            echo "::error::A kept stack installs the pinned harness template with its pinned Console bundle"
+            echo "::error::A kept stack installs the candidate installer package with the Console bundle it carries"
             exit 1
           fi
           missing=()
@@ -165,8 +165,13 @@ jobs:
           PY
           echo "stack_name=$stack_name" >> "$GITHUB_OUTPUT"
 
-      # The proof installs the Launch Stack template under test, not a template published for an
-      # earlier candidate: it publishes the pinned harness copy unless template_url overrides it.
+      # The proof installs the candidate's installer package, verified against the manifest pins, unless
+      # template_url overrides it. While the freeze has not published the package, no stack is installed.
+      - name: Fetch and verify the candidate installer package
+        id: package
+        if: inputs.template_url == ''
+        run: python3 tools/installer_package.py --manifest platform-manifest.yaml --out "$RUNNER_TEMP/package"
+
       - name: Checkout the installer harness
         if: inputs.template_url == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -214,40 +219,10 @@ jobs:
           mask-aws-account-id: true
           role-session-name: honua-gate-launch-stack-${{ github.run_id }}
 
-      # A default install serves the Console the published template carries: the manifest-pinned bundle.
-      - name: Fetch the manifest-pinned Console bundle
-        if: inputs.template_url == ''
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
-        run: |
-          set -euo pipefail
-          bundle="$(python3 tools/static_bundle.py fetch --manifest platform-manifest.yaml \
-            --component honua-console --out "$RUNNER_TEMP/console")"
-          echo "HONUA_CONSOLE_BUNDLE=$bundle" >> "$GITHUB_ENV"
-
-      - name: Publish the pinned harness Launch Stack template
-        id: template
-        if: inputs.template_url == ''
-        env:
-          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
-          SERVER_DIGEST: ${{ inputs.server_digest }}
-        run: |
-          set -euo pipefail
-          umask 077
-          python3 tools/runs_itself_install.py publish \
-            --run-id "$GITHUB_RUN_ID" \
-            --attempt "$GITHUB_RUN_ATTEMPT" \
-            --console-bundle "$HONUA_CONSOLE_BUNDLE" \
-            --image "ghcr.io/honua-io/honua-server@$SERVER_DIGEST" \
-            --harness harness \
-            --journal-dir "$RUNNER_TEMP/template" \
-            --out "$RUNNER_TEMP/template/url"
-          echo "url=$(<"$RUNNER_TEMP/template/url")" >> "$GITHUB_OUTPUT"
-
       - name: Deploy, observe, and tear down disposable Launch Stack
         id: qualify
         env:
-          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || steps.template.outputs.url }}
+          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || steps.package.outputs.template_url }}
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
           HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
           HONUA_GATE_IDENTITY_PROVIDER: ${{ vars.HONUA_GATE_IDENTITY_PROVIDER }}
@@ -294,7 +269,7 @@ jobs:
             --stack-name "$(jq -r .stackName proof/launch-stack-install.json)" > "$RUNNER_TEMP/deployed-template.json"
           python3 tools/round_receipts.py observed --install proof/launch-stack-install.json \
             --deployed-template "$RUNNER_TEMP/deployed-template.json" \
-            --console-bundle "$HONUA_CONSOLE_BUNDLE" --installer-sha "$INSTALLER_SHA" --out proof/observed.json
+            --package "$RUNNER_TEMP/package" --installer-sha "$INSTALLER_SHA" --out proof/observed.json
           echo "stack_url=$(jq -r .stackUrl proof/launch-stack-install.json)" >> "$GITHUB_OUTPUT"
 
       - name: Upload the kept stack's install facts
@@ -309,9 +284,9 @@ jobs:
           retention-days: 14
 
       - name: Guarantee disposable stack teardown
-        if: always() && !inputs.keep_stack && steps.preflight.outcome == 'success' && (inputs.template_url != '' || steps.template.outcome == 'success')
+        if: always() && !inputs.keep_stack && steps.preflight.outcome == 'success' && (inputs.template_url != '' || steps.package.outcome == 'success')
         env:
-          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || steps.template.outputs.url }}
+          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || steps.package.outputs.template_url }}
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
           HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
           HONUA_GATE_IDENTITY_PROVIDER: ${{ vars.HONUA_GATE_IDENTITY_PROVIDER }}
