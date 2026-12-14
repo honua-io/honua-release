@@ -37,14 +37,12 @@ def grpc_add(layer, name: str, key: str = "") -> dict:
     return {**request, "idempotencyKey": key} if key else request
 
 
-@pytest.mark.found_live("honua-server#10971")
 def test_a_gsr_add_reads_back_on_every_protocol(stack, projected_layer):
     name = unique("xw_gsr")
     assert gsr_apply_edits(stack, projected_layer, [gsr_point(name)]).json()["addResults"][0]["success"]
     assert counts_by_name(stack, projected_layer, name) == {"gsr": 1, "ogc": 1, "odata": 1, "wfs": 1}
 
 
-@pytest.mark.found_live("honua-server#10971")
 def test_a_grpc_add_reads_back_on_every_protocol(stack, grpc, projected_layer):
     name = unique("xw_grpc")
     result = grpc.call("ApplyEdits", grpc_add(projected_layer, name))
@@ -69,7 +67,6 @@ def test_an_odata_attribute_patch_reads_back_on_gsr(stack, projected_layer):
     assert gsr_count(stack, projected_layer, f"name='{name}' AND score=99") == 1
 
 
-@pytest.mark.found_live("honua-server#11085")
 def test_gsr_idempotency_key_replays_and_refuses_a_different_payload(stack, projected_layer):
     key, name = unique("gsr-key"), unique("idem_gsr")
     first = gsr_apply_edits(stack, projected_layer, [gsr_point(name)], {"Idempotency-Key": key})
@@ -82,7 +79,6 @@ def test_gsr_idempotency_key_replays_and_refuses_a_different_payload(stack, proj
     assert gsr_count(stack, projected_layer, f"name='{other}'") == 0
 
 
-@pytest.mark.found_live("honua-server#11083")
 def test_grpc_idempotency_key_replays_and_refuses_a_different_payload(stack, grpc, projected_layer):
     key, name = unique("grpc-key"), unique("idem_grpc")
     first = grpc.call("ApplyEdits", grpc_add(projected_layer, name, key))
@@ -95,7 +91,6 @@ def test_grpc_idempotency_key_replays_and_refuses_a_different_payload(stack, grp
     assert gsr_count(stack, projected_layer, f"name='{other}'") == 0
 
 
-@pytest.mark.found_live("honua-server#11043")
 def test_parallel_unconditional_grpc_updates_all_apply(stack, grpc, projected_layer):
     name = unique("conc")
     object_id = gsr_apply_edits(stack, projected_layer, [gsr_point(name)]).json()["addResults"][0]["objectId"]
@@ -121,7 +116,6 @@ def test_odata_if_match_lets_exactly_one_racing_writer_win(stack, projected_laye
     assert statuses.count(412) == PARALLEL_WRITERS - 1 and statuses[0] < 300, statuses
 
 
-@pytest.mark.found_live("honua-server#11042")
 def test_ogc_and_odata_name_the_vertex_limit(stack, projected_layer):
     points = [[ANCHOR["x"] + index * 0.01, ANCHOR["y"], 1.0] for index in range(VERTEX_LIMIT + 1)]
     geometry = {"type": "MultiPoint", "coordinates": points}
@@ -164,7 +158,6 @@ Z_WRITE_REFUSED = pytest.mark.xfail(reason="honua-server#11092: Z geometry write
                                     strict=False)
 
 
-@pytest.mark.found_live("honua-server#11092")
 @pytest.mark.parametrize("protocol", [
     pytest.param("ogc", marks=Z_WRITE_REFUSED),
     pytest.param("odata", marks=Z_WRITE_REFUSED),

@@ -19,7 +19,6 @@ def near(actual, expected, tolerance) -> bool:
     return len(actual) == len(expected) and all(abs(a - e) <= tolerance for a, e in zip(actual, expected))
 
 
-@pytest.mark.found_live("honua-server#10172")
 def test_import_keeps_the_source_crs_and_z(projected_import):
     assert projected_import["storedSrid"] == PROJECTED_SRID
     assert projected_import["reprojected"] is False
@@ -145,7 +144,6 @@ def test_paging_on_a_non_unique_sort_returns_every_feature_once(stack, source_la
     assert len(names) == POINT_COUNT and len(set(names)) == POINT_COUNT
 
 
-@pytest.mark.found_live("honua-server#11045")
 @pytest.mark.parametrize("layer_fixture", ["source_layer", "projected_layer"])
 def test_every_wfs_geometry_has_a_unique_gml_id(stack, request, layer_fixture):
     geometries, ids = gml_geometry_ids(wfs_get(stack, request.getfixturevalue(layer_fixture), count=20))
@@ -160,7 +158,6 @@ def test_layer_index_and_catalog_id_name_the_same_layer(stack, projected_layer):
     assert collection["id"] == str(projected_layer.catalog_id)
 
 
-@pytest.mark.found_live("honua-server#10955")
 def test_temporal_column_filters_on_gsr_ogc_and_stac(stack, projected_layer):
     first_ten_days = ("2026-01-01T00:00:00Z", "2026-01-10T23:59:59Z")
     millis = "1767225600000,1768089599000"

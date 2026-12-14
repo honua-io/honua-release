@@ -29,7 +29,6 @@ def temporal_window(stack, projected_layer):
     return before, current_generation(stack, projected_layer)
 
 
-@pytest.mark.found_live("honua-server#11084")
 @pytest.mark.parametrize("limit", [2, TEMPORAL_ADDS])
 def test_temporal_diff_summary_counts_what_it_returns(stack, projected_layer, temporal_window, limit):
     before, after = temporal_window
@@ -40,7 +39,6 @@ def test_temporal_diff_summary_counts_what_it_returns(stack, projected_layer, te
     assert summary["total"] == TEMPORAL_ADDS
 
 
-@pytest.mark.found_live("honua-server#10964")
 def test_temporal_as_of_returns_attributes(stack, projected_layer, temporal_window):
     response = stack.get(projected_layer.temporal + "/as-of", params={"generation": temporal_window[0], "limit": 2})
     assert response.ok, response.text[:300]

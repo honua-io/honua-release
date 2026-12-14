@@ -24,11 +24,9 @@ class StackClient:
     def url(self, path: str) -> str:
         return self.base_url + path
 
-    def request(self, method: str, path: str, *, key: str | None = None, anonymous: bool = False,
-                **kwargs) -> requests.Response:
+    def request(self, method: str, path: str, *, key: str | None = None, **kwargs) -> requests.Response:
         headers = dict(kwargs.pop("headers", None) or {})
-        if not anonymous:
-            headers.setdefault("X-API-Key", self.api_key if key is None else key)
+        headers.setdefault("X-API-Key", self.api_key if key is None else key)
         return self.session.request(method, self.url(path), headers=headers, timeout=TIMEOUT_SECONDS, **kwargs)
 
     def get(self, path: str, **kwargs) -> requests.Response:

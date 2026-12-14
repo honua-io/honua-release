@@ -17,7 +17,6 @@ MCP_INITIALIZE = {"jsonrpc": "2.0", "id": 42, "method": "initialize", "params": 
     "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "live-round", "version": "1"}}}
 
 
-@pytest.mark.found_live("honua-server#10841")
 @pytest.mark.failed_login
 @pytest.mark.parametrize("path", [
     "/ogc/features/collections",
@@ -32,21 +31,18 @@ def test_an_unknown_key_gets_401(stack, failed_logins, path):
     assert response.status_code == 401 and has_document(response)
 
 
-@pytest.mark.found_live("honua-server#11073")
 @pytest.mark.failed_login
 def test_a_blank_key_gets_401(stack, failed_logins):
     failed_logins.spend()
     assert stack.get("/ogc/features", key="").status_code == 401
 
 
-@pytest.mark.found_live("honua-server#11073")
 @pytest.mark.failed_login
 def test_a_revoked_key_gets_401(stack, failed_logins, revoked_key):
     failed_logins.spend()
     assert stack.get("/stac/search?limit=1", key=revoked_key).status_code == 401
 
 
-@pytest.mark.found_live("honua-server#11073")
 @pytest.mark.failed_login
 def test_gsr_refuses_an_unknown_key_in_its_error_envelope(stack, failed_logins):
     failed_logins.spend()
@@ -54,7 +50,6 @@ def test_gsr_refuses_an_unknown_key_in_its_error_envelope(stack, failed_logins):
     assert error.get("code") == 499
 
 
-@pytest.mark.found_live("honua-server#11094")
 @pytest.mark.failed_login
 @pytest.mark.xfail(reason="honua-server#11094: a refusal sent before the body is read answers id null", strict=False)
 def test_mcp_refusal_echoes_the_request_id_on_a_streamed_body(stack, failed_logins):
