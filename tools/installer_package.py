@@ -17,9 +17,10 @@ from pathlib import Path
 import re
 import sys
 from typing import Callable
-from urllib.parse import urlsplit
 
 import yaml
+
+from candidate_prefix import is_candidate_prefix
 
 PENDING = 'pending'
 PACKAGE_PINS = ('url', 'manifestSha256', 'templateSha256')
@@ -35,15 +36,6 @@ Fetch = Callable[[str], bytes]
 
 class PackageError(ValueError):
     """The candidate installer package is unpublished, unreachable or not the pinned bytes."""
-
-
-def is_candidate_prefix(url: object) -> bool:
-    """An https prefix ending in / that carries no credentials, query or fragment to send or log."""
-    if not isinstance(url, str) or any(character.isspace() for character in url):
-        return False
-    parts = urlsplit(url)
-    return (parts.scheme == 'https' and bool(parts.hostname) and '@' not in parts.netloc
-            and parts.path.endswith('/') and not parts.query and not parts.fragment and '#' not in url)
 
 
 def published_package(manifest: dict) -> dict:

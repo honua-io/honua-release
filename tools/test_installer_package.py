@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 import installer_package as pkg
+from candidate_prefix import is_candidate_prefix
 
 PREFIX = 'https://packages.example.test/candidate/abc/'
 TEMPLATE = b'Resources:\n  A:\n    Type: x\n'
@@ -141,5 +142,5 @@ def test_the_live_fetch_sends_no_ambient_credentials_and_follows_no_redirects(mo
     'https://candidates.example/r c3/',
 ])
 def test_a_prefix_that_could_carry_credentials_or_extra_parts_is_refused(url):
-    assert not pkg.is_candidate_prefix(url)
-    assert pkg.is_candidate_prefix('https://candidates.example/rc3/')
+    assert not is_candidate_prefix(url)
+    assert is_candidate_prefix('https://candidates.example/rc3/')

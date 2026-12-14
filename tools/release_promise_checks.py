@@ -7,8 +7,8 @@ import json
 import re
 from pathlib import Path
 
-import installer_package
 import release_promise_v2 as promise
+from candidate_prefix import is_candidate_prefix
 import semver
 import trunk_reachability as tr
 from execution_order import instant
@@ -41,7 +41,7 @@ def _check_installer(installer: object, f) -> None:
         f.error("manifest: installer.package must declare url, manifestSha256 and templateSha256")
         return
     url = package.get("url")
-    if url != PENDING and not installer_package.is_candidate_prefix(url):
+    if url != PENDING and not is_candidate_prefix(url):
         f.error("manifest: installer.package.url must be the candidate prefix https URL or pending")
     for key in ("manifestSha256", "templateSha256"):
         if not _digest_or_pending(package.get(key)):
