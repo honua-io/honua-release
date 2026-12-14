@@ -1,0 +1,94 @@
+name: live-round
+run-name: Live round ${{ inputs.stack_label || 'dev stack' }} (${{ github.event_name }})
+# The scripted live round (e2e/live-round): every finding from a live hunt is a case here. It creates
+# and removes its own layers on the target stack. Nightly and on dispatch it targets the dev Launch Stack;
+# a cut workflow calls it with the candidate stack's URL and that stack's own key. Expected failures are
+# open findings: they keep the nightly green but count as failed checks in the summary and in any
+# live-regression receipt, as do cases the suite collects but the report lacks.
+on:
+  schedule:
+    - cron: "41 7 * * *"
+  workflow_dispatch:
+    inputs:
+      stack_label:
+        description: Name for the run title
+        required: false
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      stack_url:
+        required: true
+        type: string
+      stack_label:
+        required: false
+        type: string
+        default: candidate
+    secrets:
+      live_round_api_key:
+        required: true
+    outputs:
+      summary_artifact:
+        value: ${{ jobs.round.outputs.artifact }}
+permissions:
+  contents: read
+concurrency:
+  group: live-round-${{ inputs.stack_url || vars.HONUA_LIVE_ROUND_URL }}
+  cancel-in-progress: false
+env:
+  GEOSPATIAL_GRPC_SHA: 3c114e12c7e3f310bf2be75fbf11c4dad5b94108
+jobs:
+  round:
+    if: github.repository == 'honua-io/honua-release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact: live-round-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: honua-io/geospatial-grpc
+          ref: ${{ env.GEOSPATIAL_GRPC_SHA }}
+          path: .protos
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet -r e2e/live-round/requirements.txt
+      - name: Run the live round
+        env:
+          HONUA_LIVE_URL: ${{ inputs.stack_url || vars.HONUA_LIVE_ROUND_URL }}
+          HONUA_LIVE_API_KEY: ${{ secrets.live_round_api_key || secrets.HONUA_LIVE_ROUND_API_KEY }}
+          HONUA_LIVE_PROTO_ROOT: ${{ github.workspace }}/.protos
+        run: |
+          set -euo pipefail
+          [[ -n "$HONUA_LIVE_URL" && -n "$HONUA_LIVE_API_KEY" ]] \
+            || { echo "::error::No stack URL or API key: set HONUA_LIVE_ROUND_URL and HONUA_LIVE_ROUND_API_KEY"; exit 1; }
+          mkdir -p artifacts/live-round
+          python -m pytest e2e/live-round --collect-only -q | sed -nE 's/^([0-9]+) tests? collected.*/\1/p' \
+            > artifacts/live-round/expected-cases
+          python -m pytest e2e/live-round -q -rfEX --junitxml=artifacts/live-round/live-round.xml
+      - name: Summarise
+        if: always() && hashFiles('artifacts/live-round/live-round.xml') != ''
+        run: |
+          set -euo pipefail
+          python3 tools/live_round_receipt.py --junit artifacts/live-round/live-round.xml \
+            --expected-cases "$(cat artifacts/live-round/expected-cases)" --summary artifacts/live-round/live-round.json
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          result = json.load(open("artifacts/live-round/live-round.json"))
+          print(f"Live round: {result['checks']['total']} cases, {result['checks']['failed']} not passing")
+          print("")
+          for case in result["notPassing"]:
+              print(f"- `{case['case']}`: {case['outcome']}")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: live-round-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/live-round/
+          if-no-files-found: warn
+          retention-days: 30

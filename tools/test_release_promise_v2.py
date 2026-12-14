@@ -9,6 +9,7 @@ import pytest
 
 import rc_gate_window as gate
 import release_promise_v2 as promise
+from emit_live_promise_receipts import OPERATES_IDS
 
 NOW = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
 SERVER_DIGEST = "sha256:" + "1" * 64
@@ -76,7 +77,8 @@ def test_committed_contract_has_the_fifteen_founder_rows():
     removed = {"tenant-isolation-parity", "postgis-upgrade-recovery", "security-whitehat", "chaos",
                "operates-8-upgrade", "ai-operate", "ai-publish", "ai-build", "ai-migrate", "ai-injection"}
     assert not removed & set(ROWS)
-    assert "Eight fault rows" in ROWS["runs-itself"]["criterion"]
+    assert "ten fault rows" in ROWS["runs-itself"]["criterion"]
+    assert len(OPERATES_IDS) == 10
 
 
 def test_a_complete_receipt_passes():
