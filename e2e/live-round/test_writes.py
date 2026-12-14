@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import pytest
 
@@ -140,11 +141,18 @@ def test_gsr_refuses_a_malformed_geometry_per_feature(stack, projected_layer, ge
     assert result["success"] is False and result.get("error")
 
 
-def wfs_insert(stack, layer, name: str, geometry_gml: str) -> str:
+@dataclass(frozen=True)
+class WfsFeature:
+    """One feature for a WFS-T Insert: its name attribute and its GML geometry."""
+    name: str
+    geometry_gml: str
+
+
+def wfs_insert(stack, layer, feature: WfsFeature) -> str:
     namespace = layer.wfs_type.split(":")[0]
     return (f'<wfs:Transaction service="WFS" version="2.0.0" xmlns:wfs="http://www.opengis.net/wfs/2.0" '
             f'xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:{namespace}="{wfs_namespace(stack, layer)}"><wfs:Insert>'
-            f'<{layer.wfs_type}><{namespace}:name>{name}</{namespace}:name><{namespace}:geometry>{geometry_gml}'
+            f'<{layer.wfs_type}><{namespace}:name>{feature.name}</{namespace}:name><{namespace}:geometry>{feature.geometry_gml}'
             f'</{namespace}:geometry></{layer.wfs_type}></wfs:Insert></wfs:Transaction>')
 
 
@@ -171,7 +179,7 @@ def test_z_geometry_writes_succeed_on_a_z_layer(stack, z_line_layer, protocol):
     elif protocol == "odata":
         response = stack.post(z_line_layer.odata_features, json={"name": "z_odata", "Geometry": geometry})
     else:
-        response = stack.post("/wfs", data=wfs_insert(stack, z_line_layer, "z_wfs", z_line_gml()), headers={"Content-Type": "text/xml"})
+        response = stack.post("/wfs", data=wfs_insert(stack, z_line_layer, WfsFeature("z_wfs", z_line_gml())), headers={"Content-Type": "text/xml"})
     assert response.status_code < 300 and "Exception" not in response.text, response.text[:400]
     rows = odata_values(stack, z_line_layer, f"$filter=name eq 'z_{protocol}'")
     assert rows, f"z_{protocol} was not stored"

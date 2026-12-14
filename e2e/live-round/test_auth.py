@@ -10,7 +10,7 @@ import pytest
 
 from conftest import ANCHOR, PROJECTED_SRID
 from probes import has_document
-from test_writes import wfs_insert
+from test_writes import WfsFeature, wfs_insert
 
 NOT_A_KEY = "hnua_liveRoundNotARealKeyAAAAAAAAAAAAAAAAAAA"
 MCP_INITIALIZE = {"jsonrpc": "2.0", "id": 42, "method": "initialize", "params": {
@@ -75,7 +75,7 @@ def test_a_read_only_key_cannot_write(stack, projected_layer, reader_key, protoc
         point = (f'<gml:Point srsName="urn:ogc:def:crs:EPSG::{PROJECTED_SRID}"><gml:pos>{ANCHOR["x"]} '
                  f'{ANCHOR["y"]}</gml:pos></gml:Point>')
         response = stack.post("/wfs", key=reader_key, headers={"Content-Type": "text/xml"},
-                              data=wfs_insert(stack, projected_layer, "denied", point))
+                              data=wfs_insert(stack, projected_layer, WfsFeature("denied", point)))
     assert response.status_code == 403
 
 
