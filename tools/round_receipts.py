@@ -91,6 +91,11 @@ def _json_document(content: bytes) -> object:
         return None
 
 
+def _canonical_json(document: object) -> str:
+    """Type-preserving JSON text: true and 1, or 1 and 1.0, stay different."""
+    return json.dumps(document, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+
+
 def packaged_template_sha256(get_template: dict, package_template: bytes) -> str:
     """The package template's sha256, once the stack's original template body is that file.
 
@@ -101,7 +106,7 @@ def packaged_template_sha256(get_template: dict, package_template: bytes) -> str
     if isinstance(body, str) and body:
         installed = body.encode('utf-8') == package_template
     elif isinstance(body, dict) and body:
-        installed = _json_document(package_template) == body
+        installed = _canonical_json(_json_document(package_template)) == _canonical_json(body)
     else:
         raise ValueError('the stack returned no original template body')
     if not installed:

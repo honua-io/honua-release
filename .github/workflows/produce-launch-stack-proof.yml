@@ -89,7 +89,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Python validation dependencies
-        run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.18" "requests>=2.31"
+        run: python -m pip install -r tools/requirements-validation.txt "requests>=2.31"
 
       - name: Validate gate environment variables and dispatch inputs
         id: preflight
@@ -166,11 +166,18 @@ jobs:
           echo "stack_name=$stack_name" >> "$GITHUB_OUTPUT"
 
       # The proof installs the candidate's installer package, verified against the manifest pins, unless
-      # template_url overrides it. While the freeze has not published the package, no stack is installed.
+      # template_url overrides it. The pins count only when this checkout regenerates the requested lock;
+      # while the freeze has not published the package, no stack is installed.
       - name: Fetch and verify the candidate installer package
         id: package
         if: inputs.template_url == ''
-        run: python3 tools/installer_package.py --manifest platform-manifest.yaml --out "$RUNNER_TEMP/package"
+        env:
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/round_receipts.py lock --manifest platform-manifest.yaml --candidate-id "$LOCK_DIGEST" \
+            --out "$RUNNER_TEMP/package-lock/platform-lock.json" > /dev/null
+          python3 tools/installer_package.py --manifest platform-manifest.yaml --out "$RUNNER_TEMP/package"
 
       - name: Checkout the installer harness
         if: inputs.template_url == ''

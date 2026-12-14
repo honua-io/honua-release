@@ -180,3 +180,9 @@ def test_the_lock_is_regenerated_into_a_directory_that_does_not_exist_yet(tmp_pa
     lock = tmp_path / 'lock' / 'platform-lock.json'
     monkeypatch.setattr(rounds, 'ensure_lock', lambda out, manifest: out.write_bytes(LOCK_BYTES))
     assert rounds.regenerate_lock(tmp_path / 'platform-manifest.yaml', CANDIDATE.id, lock)['candidate_id'] == CANDIDATE.id
+
+
+def test_a_json_body_with_other_value_types_is_not_the_package_template():
+    package = json.dumps({'Resources': {'A': {'Enabled': True, 'Count': 1}}}).encode()
+    with pytest.raises(ValueError):
+        rounds.packaged_template_sha256({'TemplateBody': {'Resources': {'A': {'Enabled': 1, 'Count': 1.0}}}}, package)

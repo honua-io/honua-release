@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import sys
 from typing import Callable
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -28,13 +29,21 @@ CONSOLE_ARCHIVE = 'console.zip'
 FETCH_TIMEOUT_SECONDS = 60
 DIGEST_RE = re.compile(r'sha256:[0-9a-f]{64}')
 HEX_DIGEST_RE = re.compile(r'[0-9a-f]{64}')
-PREFIX_URL_RE = re.compile(r'https://\S+/')
 
 Fetch = Callable[[str], bytes]
 
 
 class PackageError(ValueError):
     """The candidate installer package is unpublished, unreachable or not the pinned bytes."""
+
+
+def is_candidate_prefix(url: object) -> bool:
+    """An https prefix ending in / that carries no credentials, query or fragment to send or log."""
+    if not isinstance(url, str) or any(character.isspace() for character in url):
+        return False
+    parts = urlsplit(url)
+    return (parts.scheme == 'https' and bool(parts.hostname) and '@' not in parts.netloc
+            and parts.path.endswith('/') and not parts.query and not parts.fragment and '#' not in url)
 
 
 def published_package(manifest: dict) -> dict:
@@ -45,8 +54,9 @@ def published_package(manifest: dict) -> dict:
     if pending:
         raise PackageError('the candidate freeze has not published the installer package (installer.package '
                            f'{", ".join(pending)} pending), so no stack can be installed from the candidate')
-    if not PREFIX_URL_RE.fullmatch(str(package['url'])):
-        raise PackageError('installer.package.url must be the candidate prefix https URL ending in /')
+    if not is_candidate_prefix(package['url']):
+        raise PackageError('installer.package.url must be a candidate prefix: https, ending in /, with no '
+                           'user information, query or fragment')
     for name in ('manifestSha256', 'templateSha256'):
         if not DIGEST_RE.fullmatch(str(package[name])):
             raise PackageError(f'installer.package.{name} must be sha256:<64 hex>')

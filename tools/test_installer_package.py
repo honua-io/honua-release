@@ -134,3 +134,13 @@ def test_the_live_fetch_sends_no_ambient_credentials_and_follows_no_redirects(mo
     with pytest.raises(pkg.PackageError, match=f'HTTP {HTTPStatus.FOUND}'):
         pkg.anonymous_https_get(PREFIX + 'manifest.json')
     assert seen['trust_env'] is False and seen['allow_redirects'] is False
+
+
+@pytest.mark.parametrize('url', [
+    'https://user:secret@candidates.example/rc3/', 'https://candidates.example/rc3/?x=1',
+    'https://candidates.example/rc3/#part', 'https://candidates.example/rc3', 'http://candidates.example/rc3/',
+    'https://candidates.example/r c3/',
+])
+def test_a_prefix_that_could_carry_credentials_or_extra_parts_is_refused(url):
+    assert not pkg.is_candidate_prefix(url)
+    assert pkg.is_candidate_prefix('https://candidates.example/rc3/')
