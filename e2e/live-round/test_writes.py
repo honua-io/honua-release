@@ -154,15 +154,14 @@ def z_line_gml() -> str:
             f'<gml:posList>{positions}</gml:posList></gml:LineString>')
 
 
-Z_WRITE_REFUSED = pytest.mark.xfail(reason="honua-server#11092: Z geometry writes refused on OGC, OData and WFS-T",
-                                    strict=False)
+def positions(coordinates) -> list[list[float]]:
+    """Every position of a GeoJSON coordinate array, at any nesting depth."""
+    if coordinates and isinstance(coordinates[0], (int, float)):
+        return [coordinates]
+    return [position for part in coordinates for position in positions(part)]
 
 
-@pytest.mark.parametrize("protocol", [
-    pytest.param("ogc", marks=Z_WRITE_REFUSED),
-    pytest.param("odata", marks=Z_WRITE_REFUSED),
-    pytest.param("wfs", marks=Z_WRITE_REFUSED),
-])
+@pytest.mark.parametrize("protocol", ["ogc", "odata", "wfs"])
 def test_z_geometry_writes_succeed_on_a_z_layer(stack, z_line_layer, protocol):
     geometry = {"type": "LineString", "coordinates": Z_LINE}
     if protocol == "ogc":
@@ -175,4 +174,6 @@ def test_z_geometry_writes_succeed_on_a_z_layer(stack, z_line_layer, protocol):
         response = stack.post("/wfs", data=wfs_insert(z_line_layer, "z_wfs", z_line_gml()), headers={"Content-Type": "text/xml"})
     assert response.status_code < 300 and "Exception" not in response.text, response.text[:400]
     rows = odata_values(stack, z_line_layer, f"$filter=name eq 'z_{protocol}'")
-    assert rows and len(rows[0]["Geometry"]["coordinates"][0]) == 3
+    assert rows, f"z_{protocol} was not stored"
+    stored = positions(rows[-1]["Geometry"]["coordinates"])
+    assert [position[2] for position in stored] == pytest.approx([point[2] for point in Z_LINE]), stored
