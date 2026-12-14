@@ -52,8 +52,7 @@ def _write_manifest(tmp_path, document: dict):
     {'url': PREFIX, 'templateSha256': 'sha256:' + '1' * 64},
     None,
 ])
-def test_a_pending_or_missing_package_fails_before_any_network_call(tmp_path, capsys, monkeypatch, package):
-    monkeypatch.delenv('GITHUB_OUTPUT', raising=False)
+def test_a_pending_or_missing_package_fails_before_any_network_call(tmp_path, capsys, package):
     host = _host()
     manifest = _write_manifest(tmp_path, {'installer': {'sha': '4' * 40, **({'package': package} if package else {})}})
     assert pkg.main(['--manifest', str(manifest), '--out', str(tmp_path / 'out')], fetch=host) == 1
