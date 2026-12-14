@@ -6,8 +6,9 @@ candidate ID: label names are limited to 50 characters) and `priority/P0` or `pr
 honua-io repository. Each open one is a failed check. Only counts are written: no issue titles,
 numbers or repository names, because some trackers are private.
 
-The session record is a honua-io issue, or a comment on one, whose text names the full candidate ID.
-A search GitHub reports as incomplete is an error, never a count of zero.
+The session record is a honua-io issue, or a comment on that issue, whose text names the full candidate
+ID and states `Session minutes: <n>`. The search counts only when the token sees every repository in
+the organization and GitHub reports the search complete; otherwise it is an error, never zero.
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ import round_receipts as rounds  # noqa: E402
 
 ROW = 'exploratory'
 MINIMUM_SESSION_MINUTES = 90
+ORGANIZATION = 'honua-io'
+SESSION_MINUTES_RE = re.compile(r'^\s*Session minutes:\s*([0-9]+)\s*$', re.IGNORECASE | re.MULTILINE)
 BLOCKING_PRIORITIES = ('priority/P0', 'priority/P1')
 RECORD_RE = re.compile(r'^https://github\.com/honua-io/([A-Za-z0-9._-]+)/issues/([0-9]+)(?:#issuecomment-([0-9]+))?$')
 CANDIDATE_RE = re.compile(r'^sha256:([0-9a-f]{64})$')
@@ -51,15 +54,35 @@ def record_text(record: str, fetch: Callable[..., dict] = gh_json) -> str | None
     if not match:
         return None
     repository, number, comment = match.groups()
-    path = (f'repos/honua-io/{repository}/issues/comments/{comment}' if comment
-            else f'repos/honua-io/{repository}/issues/{number}')
-    return str(fetch(path).get('body') or '')
+    issue = f'repos/{ORGANIZATION}/{repository}/issues/{number}'
+    if not comment:
+        return str(fetch(issue).get('body') or '')
+    found = fetch(f'repos/{ORGANIZATION}/{repository}/issues/comments/{comment}')
+    on_issue = str(found.get('issue_url') or '').lower().endswith('/' + issue.lower())
+    return str(found.get('body') or '') if on_issue else None
 
 
-def session_recorded(session: tuple[str, int], candidate_id: str, fetch: Callable[..., dict] = gh_json) -> bool:
-    record, minutes = session
-    text = record_text(record, fetch) if minutes >= MINIMUM_SESSION_MINUTES else None
-    return text is not None and candidate_id in text
+def session_recorded(record: str, candidate_id: str, fetch: Callable[..., dict] = gh_json) -> bool:
+    text = record_text(record, fetch) or ''
+    minutes = [int(value) for value in SESSION_MINUTES_RE.findall(text)]
+    return candidate_id in text and len(minutes) == 1 and minutes[0] >= MINIMUM_SESSION_MINUTES
+
+
+def count_visible_repositories() -> int:
+    result = subprocess.run(['gh', 'api', '--paginate', f'orgs/{ORGANIZATION}/repos?type=all&per_page=100',
+                             '--jq', 'length'], capture_output=True, text=True, timeout=120, check=False,
+                            stdin=subprocess.DEVNULL)
+    if result.returncode != 0:
+        raise ValueError('listing the organization repositories failed')
+    return sum(int(line) for line in result.stdout.split())
+
+
+def require_whole_organization(fetch: Callable[..., dict] = gh_json,
+                               visible: Callable[[], int] = count_visible_repositories) -> None:
+    organization = fetch(f'orgs/{ORGANIZATION}')
+    public, private = organization.get('public_repos'), organization.get('total_private_repos')
+    if type(public) is not int or type(private) is not int or visible() != public + private:
+        raise ValueError('the search token does not see every organization repository')
 
 
 def search_open_findings(label: str, priority: str, fetch: Callable[..., dict] = gh_json) -> int:
@@ -79,14 +102,14 @@ def exploratory_checks(session_held: bool, label: str,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--candidate-id', required=True)
-    parser.add_argument('--session-record', required=True, help='the issue or discussion that records the session')
-    parser.add_argument('--session-minutes', type=int, required=True)
+    parser.add_argument('--session-record', required=True, help='the issue, or issue comment, that records the session')
     for name in ('--lock', '--observed', '--out'):
         parser.add_argument(name, type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         label = finding_label(args.candidate_id)
-        held = session_recorded((args.session_record, args.session_minutes), args.candidate_id)
+        held = session_recorded(args.session_record, args.candidate_id)
+        require_whole_organization()
         checks = exploratory_checks(held, label)
         observed = rounds.read_json(args.observed) or {}
         document = rounds.receipt(ROW, args.lock.read_bytes(), observed, checks)

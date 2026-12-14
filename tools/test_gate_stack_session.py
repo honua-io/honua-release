@@ -13,7 +13,7 @@ LOGIN_PAGE = '''<html><body>
 <input type="hidden" name="_csrf" value="csrf-1"/><input name="username"/><input type="password" name="password"/>
 </form><form method="post" action="/other"><input type="hidden" name="_csrf" value="second"/></form>
 </body></html>'''
-OPERATOR = gate.Operator('honua-gate-admin', 'operator-password')
+OPERATOR = gate.Operator('honua-gate-admin', 'operator-password', 'https://idp.example')
 
 
 class Response:
@@ -123,7 +123,7 @@ def test_operator_comes_from_the_gate_identity_secret_only():
         calls.append(command)
         return {'SecretString': json.dumps({'username': 'honua-gate-admin', 'password': 'p'})}
 
-    assert gate.read_operator(read) == gate.Operator('honua-gate-admin', 'p')
+    assert gate.read_operator('https://idp.example', read) == gate.Operator('honua-gate-admin', 'p', 'https://idp.example')
     assert calls == [('secretsmanager', 'get-secret-value', '--secret-id', 'honua-gate/idp/admin')]
 
 
@@ -161,3 +161,28 @@ def test_a_sign_in_form_that_posts_to_another_host_gets_no_password():
     with pytest.raises(gate.SessionError):
         gate.operator_bearer(session, ORIGIN, OPERATOR)
     assert not [call for call in session.calls if 'collector.example' in call[1]]
+
+
+def test_the_stack_cannot_send_the_operator_to_another_identity_provider():
+    elsewhere = 'https://collector.example/login?client_id=c'
+    session = FakeSession(overrides={
+        ('POST', f'{ORIGIN}/api/v1/admin/auth/providers/oidc/authorize-url'): Response(200, {'authorizeUrl': elsewhere})})
+    with pytest.raises(gate.SessionError):
+        gate.operator_bearer(session, ORIGIN, OPERATOR)
+    assert not [call for call in session.calls if 'collector.example' in call[1]]
+
+
+def test_the_identity_provider_origin_comes_from_its_discovery_document():
+    authority = 'https://issuer.example/pool'
+    discovery = Response(200, {'authorization_endpoint': 'https://idp.example/oauth2/authorize'})
+    session = FakeSession(overrides={('GET', f'{authority}/.well-known/openid-configuration'): discovery})
+    assert gate.identity_provider_origin(session, authority) == 'https://idp.example'
+    with pytest.raises(gate.SessionError):
+        gate.identity_provider_origin(session, 'http://issuer.example/pool')
+
+
+def test_a_multiline_secret_is_refused_before_anything_is_printed(capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv('GITHUB_ENV', str(tmp_path / 'env'))
+    with pytest.raises(gate.SessionError):
+        gate.export({'HONUA_GATE_OPERATOR_PASSWORD': 'first\nsecond'}, ('HONUA_GATE_OPERATOR_PASSWORD',))
+    assert capsys.readouterr().out == '' and not (tmp_path / 'env').exists()

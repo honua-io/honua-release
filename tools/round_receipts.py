@@ -59,8 +59,14 @@ def sha256_of(path: Path) -> str:
 
 
 def deployed_template_sha256(get_template: dict) -> str:
-    """The hash of the template body the stack was created from, as CloudFormation returns it."""
+    """The hash of the template body the stack was created from, as CloudFormation returns it.
+
+    The CLI returns a JSON template as an object, so a JSON body is hashed in its canonical form:
+    sorted keys, no insignificant whitespace, UTF-8.
+    """
     body = get_template.get('TemplateBody')
+    if isinstance(body, dict) and body:
+        body = json.dumps(body, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
     if not isinstance(body, str) or not body:
         raise ValueError('the stack returned no original template body')
     return 'sha256:' + hashlib.sha256(body.encode('utf-8')).hexdigest()

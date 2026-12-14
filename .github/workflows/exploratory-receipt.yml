@@ -12,13 +12,9 @@ on:
         required: true
         type: string
       session_record:
-        description: The honua-io issue, or issue comment, URL that records the session and names the full candidate ID
+        description: "The honua-io issue, or issue comment, URL that records the session: it names the full candidate ID and states 'Session minutes: <n>'"
         required: true
         type: string
-      session_minutes:
-        description: Session length in minutes
-        required: true
-        type: number
       install_run_id:
         description: The trunk candidate-round run whose installed stack the session explored
         required: true
@@ -75,14 +71,13 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
           CANDIDATE_ID: ${{ inputs.platform_lock_digest }}
           SESSION_RECORD: ${{ inputs.session_record }}
-          SESSION_MINUTES: ${{ inputs.session_minutes }}
         run: |
           set -euo pipefail
           [[ -n "$GH_TOKEN" ]] || { echo "::error::RELEASE_GH_TOKEN is required to count findings in every honua-io repository"; exit 1; }
           cmp -s round/round-lock/platform-lock.json "$RUNNER_TEMP/lock/platform-lock.json" \
             || { echo "::error::The explored install belongs to another candidate"; exit 1; }
           python3 tools/exploratory_receipt.py --candidate-id "$CANDIDATE_ID" --session-record "$SESSION_RECORD" \
-            --session-minutes "$SESSION_MINUTES" --lock "$RUNNER_TEMP/lock/platform-lock.json" \
+            --lock "$RUNNER_TEMP/lock/platform-lock.json" \
             --observed round/round-install/observed.json --out receipts | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

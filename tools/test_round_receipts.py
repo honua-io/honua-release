@@ -88,6 +88,10 @@ def test_observed_identities_hash_the_template_body_the_stack_was_created_from(t
     assert observed['consoleBundleSha256'].startswith('sha256:') and observed['installerSha'] == '4' * 40
     with pytest.raises(ValueError):
         rounds.observed_identities(INSTALL, {}, bundle, '4' * 40)
+    canonical = b'{"Resources":{"A":{"Type":"x"}},"\xc3\xa9":1}'
+    json_body = rounds.observed_identities(INSTALL, {'TemplateBody': {'\u00e9': 1, 'Resources': {'A': {'Type': 'x'}}}},
+                                           bundle, '4' * 40)
+    assert json_body['templateSha256'] == 'sha256:' + hashlib.sha256(canonical).hexdigest()
 
 
 def test_runs_itself_reports_only_what_its_own_proof_recorded():

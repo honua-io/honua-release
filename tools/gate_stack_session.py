@@ -45,6 +45,7 @@ class SessionError(RuntimeError):
 class Operator:
     username: str
     password: str
+    identity_provider: str
 
 
 class LoginForm(HTMLParser):
@@ -94,15 +95,34 @@ def _authorize_url(session: Any, origin: str) -> tuple[str, str]:
     return provider, response.json()['authorizeUrl']
 
 
+def https_origin(url: str) -> str:
+    parts = urlsplit(url)
+    return f'{parts.scheme}://{parts.netloc}' if parts.scheme == 'https' and parts.netloc else ''
+
+
+def identity_provider_origin(session: Any, authority: str) -> str:
+    """Where the gate identity provider signs people in, from its own discovery document."""
+    if not https_origin(authority):
+        raise SessionError('the gate OIDC authority must be an https URL')
+    discovery = checked(session.get(authority.rstrip('/') + '/.well-known/openid-configuration',
+                                    timeout=HTTP_TIMEOUT_SECONDS), 'identity provider discovery').json()
+    origin = https_origin(str(discovery.get('authorization_endpoint') or ''))
+    if not origin:
+        raise SessionError('the identity provider publishes no https authorization endpoint')
+    return origin
+
+
 def _authorization_code(session: Any, authorize_url: str, operator: Operator, origin: str) -> dict:
+    if https_origin(authorize_url) != operator.identity_provider:
+        raise SessionError('the stack sends sign-in to another identity provider')
     page = checked(session.get(authorize_url, timeout=HTTP_TIMEOUT_SECONDS), 'sign-in page')
     form = LoginForm()
     form.feed(page.text)
     if not form.action:
         raise SessionError('the sign-in page has no sign-in form')
     target = urljoin(page.url, form.action)
-    if urlsplit(target).netloc != urlsplit(page.url).netloc or urlsplit(target).scheme != 'https':
-        raise SessionError('the sign-in form posts to another host')
+    if https_origin(page.url) != operator.identity_provider or https_origin(target) != operator.identity_provider:
+        raise SessionError('the sign-in form is not on the gate identity provider')
     login = session.post(target, timeout=HTTP_TIMEOUT_SECONDS, allow_redirects=False,
                          data={**form.fields, 'username': operator.username, 'password': operator.password})
     checked(login, 'operator sign-in', (302, 303))
@@ -147,13 +167,13 @@ def revoke_key(session: Any, origin: str, key: tuple[str, str]) -> None:
 
 def export(variables: dict[str, str], masked: tuple[str, ...]) -> None:
     """Mask before writing: a value reaches the job environment file only after the log hides it."""
+    for name, value in variables.items():
+        if '\n' in value or '\r' in value:
+            raise SessionError(f'{name} is not a single line')
     for name in masked:
         print(f'::add-mask::{variables[name]}', flush=True)
     with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as stream:
-        for name, value in variables.items():
-            if '\n' in value or '\r' in value:
-                raise SessionError(f'{name} is not a single line')
-            stream.write(f'{name}={value}\n')
+        stream.writelines(f'{name}={value}\n' for name, value in variables.items())
 
 
 def aws_json(*command: str, runner: Callable[..., Any] = subprocess.run) -> dict:
@@ -164,9 +184,9 @@ def aws_json(*command: str, runner: Callable[..., Any] = subprocess.run) -> dict
     return json.loads(result.stdout) if result.stdout.strip() else {}
 
 
-def read_operator(read: Callable[..., dict] = aws_json) -> Operator:
+def read_operator(identity_provider: str, read: Callable[..., dict] = aws_json) -> Operator:
     secret = json.loads(read('secretsmanager', 'get-secret-value', '--secret-id', OPERATOR_SECRET)['SecretString'])
-    return Operator(secret['username'], secret['password'])
+    return Operator(secret['username'], secret['password'], identity_provider)
 
 
 def front_door(stack: dict) -> str | None:
@@ -201,7 +221,8 @@ def _session() -> Any:
 
 
 def _environment_operator() -> Operator:
-    return Operator(os.environ['HONUA_GATE_OPERATOR_USERNAME'], os.environ['HONUA_GATE_OPERATOR_PASSWORD'])
+    return Operator(os.environ['HONUA_GATE_OPERATOR_USERNAME'], os.environ['HONUA_GATE_OPERATOR_PASSWORD'],
+                    os.environ['HONUA_GATE_IDP_ORIGIN'])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -216,9 +237,9 @@ def main(argv: list[str] | None = None) -> int:
             sync_callbacks()
         elif args.action == 'operator':
             require_gate_stack(stack_origin(args.stack_url))
-            operator = read_operator()
-            export({'HONUA_GATE_OPERATOR_USERNAME': operator.username,
-                    'HONUA_GATE_OPERATOR_PASSWORD': operator.password}, ('HONUA_GATE_OPERATOR_PASSWORD',))
+            operator = read_operator(identity_provider_origin(_session(), os.environ.get('HONUA_GATE_OIDC_AUTHORITY', '')))
+            export({'HONUA_GATE_OPERATOR_USERNAME': operator.username, 'HONUA_GATE_OPERATOR_PASSWORD': operator.password,
+                    'HONUA_GATE_IDP_ORIGIN': operator.identity_provider}, ('HONUA_GATE_OPERATOR_PASSWORD',))
         elif args.action == 'mint-key':
             origin, session = stack_origin(args.stack_url), _session()
             bearer = operator_bearer(session, origin, _environment_operator())

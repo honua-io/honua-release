@@ -12,6 +12,9 @@ inputs:
   stack_url:
     description: The stack's https origin; the operator signs in only to a live gate stack's front door
     required: true
+  oidc_authority:
+    description: The gate identity provider's OIDC authority; the password is typed only on its sign-in page
+    required: true
   key_name:
     description: Mint an admin API key of this gate-<run>-<purpose> name and export HONUA_GATE_STACK_KEY
     required: false
@@ -37,6 +40,7 @@ runs:
       shell: bash
       env:
         HONUA_GATE_STACK_URL: ${{ inputs.stack_url }}
+        HONUA_GATE_OIDC_AUTHORITY: ${{ inputs.oidc_authority }}
       run: |
         set -euo pipefail
         python3 "$GITHUB_WORKSPACE/tools/gate_stack_session.py" operator

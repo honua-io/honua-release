@@ -267,6 +267,7 @@ jobs:
         with:
           release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
           lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+          oidc_authority: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
           stack_url: ${{ inputs.stack_url }}
           key_name: gate-${{ github.run_id }}-clients
       - name: Read the layer with each pinned client

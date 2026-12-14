@@ -133,7 +133,8 @@ the installer commit come from that lock.
    installer's template with its defaults and the manifest-pinned Console bundle, runs the same
    image, Hardened, Redis-off and HTTPS checks as the standalone proof, and leaves the ready stack
    running. It records the identities it installed (`observed.json`: image digest, installer commit,
-   the sha256 of the template body CloudFormation returns for the stack, and the Console bundle sha256)
+   the sha256 of the template body CloudFormation returns for the stack, a JSON body in canonical form
+   with sorted keys and no insignificant whitespace, and the Console bundle sha256)
    and registers the stack's sign-in callback with the gate test identity provider.
 2. `journey-installed` (`gate-journey.yml`), `clients-through-waf` (`gate-installed-clients.yml`)
    and `live-regression` (`live-round.yml`) run on that stack in parallel. Each job signs in as the
@@ -168,11 +169,13 @@ for no second factor, so the journey signs in without an authenticator code. Qua
 default and its authenticator sign-in needs a test operator the gate can create in the stack's pool.
 
 `exploratory-receipt.yml` writes the `exploratory` receipt after a recorded session of at least 90
-minutes on a round's installed stack: the dispatch names the session record, a honua-io issue or
-issue comment whose text names the full candidate ID, and that round's run, whose recorded install
-identities the receipt reports. The session length is the tester's statement. Open P0 and P1 issues labelled
+minutes on a round's installed stack. The dispatch names the session record and that round's run,
+whose recorded install identities the receipt reports. The record is a honua-io issue, or a comment
+on that issue, whose text names the full candidate ID and states `Session minutes: <n>`, the tester's
+own statement of the session's length. Open P0 and P1 issues labelled
 `found-in/<first 12 hexadecimal characters of the candidate ID>` in any honua-io repository are
-failed checks; only their count is written.
+failed checks; only their count is written. The search counts only when its token sees every
+repository in the organization and GitHub reports it complete.
 
 ## Producer notes: agent-default-deny
 
