@@ -3,7 +3,8 @@
 
 `lock` regenerates the qualification lock from the checked-out manifest and refuses any bytes whose
 sha256 is not the dispatched candidate ID. `observed` records the identities the round's install
-actually used: the template body its stack was created from, as CloudFormation returns it. Each row command turns one producer's own result file into that row's receipt; a
+actually used: the candidate installer package, once the template body CloudFormation returns for the
+stack is that package's entry template. Each row command turns one producer's own result file into that row's receipt; a
 missing or unreadable result is an executed row with every check failed, never a pass.
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ from typing import Any, Callable, NamedTuple
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
 
+import installer_package  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
 from kept_gate_receipt import ensure_lock  # noqa: E402
 
@@ -45,6 +47,7 @@ def read_json(path: Path) -> dict | None:
 
 
 def regenerate_lock(manifest: Path, candidate_id: str, out: Path) -> dict:
+    out.parent.mkdir(parents=True, exist_ok=True)
     ensure_lock(out, manifest)
     lock_bytes = out.read_bytes()
     if promise.candidate_id(lock_bytes) != candidate_id:
@@ -53,10 +56,6 @@ def regenerate_lock(manifest: Path, candidate_id: str, out: Path) -> dict:
     return {'candidate_id': candidate.id, 'server_sha': candidate.server_sha or '',
             'server_digest': candidate.identities['serverDigest'] or '',
             'installer_sha': candidate.identities['installerSha'] or ''}
-
-
-def sha256_of(path: Path) -> str:
-    return 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def deployed_template_sha256(get_template: dict) -> str:
@@ -74,8 +73,8 @@ def deployed_template_sha256(get_template: dict) -> str:
 
 
 class InstalledFrom(NamedTuple):
-    """What the round installed the stack from: the Console bundle file and the installer commit."""
-    console_bundle: Path
+    """What the round installed the stack from: the verified installer package directory and the installer commit."""
+    package: Path
     installer_sha: str
 
 
@@ -85,10 +84,42 @@ class Measured(NamedTuple):
     checks: tuple[int, int]
 
 
+def _json_document(content: bytes) -> object:
+    try:
+        return json.loads(content)
+    except ValueError:
+        return None
+
+
+def _canonical_json(document: object) -> str:
+    """Type-preserving JSON text: true and 1, or 1 and 1.0, stay different."""
+    return json.dumps(document, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+
+
+def packaged_template_sha256(get_template: dict, package_template: bytes) -> str:
+    """The package template's sha256, once the stack's original template body is that file.
+
+    CloudFormation returns a YAML body as the submitted string and a JSON body as an object, so a string
+    must be byte-equal to the file and an object equal to the file parsed as JSON.
+    """
+    body = get_template.get('TemplateBody')
+    if isinstance(body, str) and body:
+        installed = body.encode('utf-8') == package_template
+    elif isinstance(body, dict) and body:
+        installed = _canonical_json(_json_document(package_template)) == _canonical_json(body)
+    else:
+        raise ValueError('the stack returned no original template body')
+    if not installed:
+        raise ValueError('the stack was not created from the candidate installer package template')
+    return installer_package.sha256_digest(package_template)
+
+
 def observed_identities(install: dict, deployed_template: dict, source: InstalledFrom) -> dict:
+    package_template = (source.package / installer_package.ENTRY_TEMPLATE).read_bytes()
+    package_manifest = (source.package / installer_package.PACKAGE_MANIFEST).read_bytes()
     return {'serverDigest': install['imageDigest'], 'installerSha': source.installer_sha,
-            'templateSha256': deployed_template_sha256(deployed_template),
-            'consoleBundleSha256': sha256_of(source.console_bundle)}
+            'templateSha256': packaged_template_sha256(deployed_template, package_template),
+            'consoleBundleSha256': installer_package.packaged_console_sha256(package_manifest)}
 
 
 def runs_itself_observed(proof: dict | None) -> dict:
@@ -193,8 +224,10 @@ def main(argv: list[str] | None = None) -> int:
     lock.add_argument('--candidate-id', required=True)
     lock.add_argument('--out', type=Path, required=True)
     observed = commands.add_parser('observed')
-    for name in ('--install', '--deployed-template', '--console-bundle', '--out'):
+    for name in ('--install', '--deployed-template', '--out'):
         observed.add_argument(name, type=Path, required=True)
+    observed.add_argument('--package', type=Path, required=True,
+                          help='the directory tools/installer_package.py wrote the verified package files to')
     observed.add_argument('--installer-sha', required=True)
     row = commands.add_parser('row')
     row.add_argument('row', choices=('install', 'journey-installed', 'clients-through-waf', 'live-regression',
@@ -211,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'observed':
             identities = observed_identities(json.loads(args.install.read_text(encoding='utf-8')),
                                              json.loads(args.deployed_template.read_text(encoding='utf-8')),
-                                             InstalledFrom(args.console_bundle, args.installer_sha))
+                                             InstalledFrom(args.package, args.installer_sha))
             _write(args.out, identities)
         else:
             document = receipt(args.row, args.lock.read_bytes(), Measured(_row_observed(args), _row_checks(args)))

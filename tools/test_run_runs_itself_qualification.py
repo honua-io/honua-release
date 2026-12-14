@@ -18,6 +18,7 @@ from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError
 import run_launch_stack_qualification as ls_driver
 import run_runs_itself_qualification as driver
+import round_receipts
 import runs_itself_aws as ri_aws
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +80,7 @@ class FakeRunsItselfAws:
         self.running_digest = {STACK: ARM64_DIGEST, BUDGET_STACK: ARM64_DIGEST}
         self.extra_task_digests: dict[str, list[str]] = {}
         self.fail_describe_stack: str | None = None
+        self.unreadable_template = False
         self.calls: list[tuple[str, str, tuple[str, ...]]] = []
 
     def _state_raw(self) -> str:
@@ -124,6 +126,8 @@ class FakeRunsItselfAws:
                 {'ParameterKey': 'ServerImageUri', 'ParameterValue': self.declared_image[stack]},
             ]}]}
         if operation == 'get-template':
+            if self.unreadable_template and '--template-stage' in args:
+                raise AwsCommandError('aws cloudformation get-template failed (AccessDenied)', 'AccessDenied')
             return {'TemplateBody': {'Resources': {'ServerTask': {'Type': 'AWS::ECS::TaskDefinition', 'Properties': {
                 'RequiresCompatibilities': ['FARGATE'], 'NetworkMode': 'awsvpc',
                 'RuntimePlatform': {'CpuArchitecture': {'Ref': 'CpuArchitecture'}, 'OperatingSystemFamily': 'LINUX'},
@@ -588,6 +592,24 @@ def test_install_identity_comes_from_the_stacks_not_the_driver(tmp_path):
     (tmp_path / 'b').mkdir()
     proof, _, _ = _run(tmp_path / 'b', aws=aws)
     assert proof['watchdogMode'] == 'NotifyOnly' and proof['status'] == 'FAIL'
+
+
+def test_proof_records_the_hash_of_the_template_the_primary_stack_was_created_from(tmp_path):
+    aws = FakeRunsItselfAws()
+    proof, _, _ = _run(tmp_path, aws=aws)
+    expected = round_receipts.deployed_template_sha256(aws._handle_cloudformation('get-template', ('--stack-name', STACK)))
+    assert proof['templateSha256'] == expected
+    assert ('cloudformation', 'get-template', ('--stack-name', STACK, '--template-stage', 'Original')) in aws.calls
+    assert round_receipts.runs_itself_observed(proof)['templateSha256'] == expected
+
+
+def test_an_unreadable_template_leaves_the_identity_absent_rather_than_guessed(tmp_path):
+    aws = FakeRunsItselfAws()
+    aws.unreadable_template = True
+    proof, _, _ = _run(tmp_path, aws=aws)
+    assert 'templateSha256' not in proof
+    assert 'templateSha256' not in round_receipts.runs_itself_observed(proof)
+    assert driver.installed_template_identity(lambda *_: {'TemplateBody': ''}, STACK) == {}
 
 
 def test_notices_from_before_the_fault_or_alarms_returning_to_ok_do_not_count():

@@ -29,6 +29,7 @@ from launch_stack_observations import ObservationError, require
 from run_launch_stack_qualification import (
     DEFAULT_SERVER_IMAGE_REPO, inspect_ghcr_image, validate_candidate_identity, verify_image_measurement,
 )
+from round_receipts import deployed_template_sha256
 from runs_itself_aws import (
     MetricPendingError, drain_tap, email_subscription_confirmed, make_aws_client, notices_in_window,
     tap_subscription_confirmed,
@@ -357,6 +358,15 @@ def _verify_candidate_stacks(config: RunsItselfConfig, deps: RunsItselfDeps) -> 
     return installs
 
 
+def installed_template_identity(aws: Any, stack_name: str) -> dict:
+    """The hash of the template the stack was created from; empty when CloudFormation cannot say."""
+    try:
+        deployed = aws('cloudformation', 'get-template', '--stack-name', stack_name, '--template-stage', 'Original')
+        return {'templateSha256': deployed_template_sha256(deployed)}
+    except (*CAUGHT, AttributeError):
+        return {}
+
+
 def install_identity(aws: Any, stack_name: str, run_id: str) -> dict:
     """Whether this run installed the stack, and the watchdog mode the install carries."""
     stack = aws('cloudformation', 'describe-stacks', '--stack-name', stack_name)['Stacks'][0]
@@ -380,6 +390,7 @@ def run_qualification(config: RunsItselfConfig, deps: RunsItselfDeps,
     require(rows and set(rows) <= set(REQUIRED_ROWS), 'rows must be required Runs-Itself rows')
     require(config.gate_script.is_file(), 'Gate harness script does not exist')
     installs = _verify_candidate_stacks(config, deps)
+    template = installed_template_identity(deps.aws, config.stack_name)
     config.output_dir.mkdir(parents=True, exist_ok=True)
     partial = config.output_dir / PARTIAL_ROWS
     recorded = _load_partial(partial)
@@ -413,6 +424,7 @@ def run_qualification(config: RunsItselfConfig, deps: RunsItselfDeps,
         'stackName': config.stack_name,
         'budgetStackName': config.budget_stack_name,
         'harnessSha': config.harness_sha,
+        **template,
         'freshInstall': fresh,
         'watchdogMode': mode,
         'releaseTier': config.release_tier,
