@@ -69,6 +69,7 @@ class QualificationConfig:
     console_bundle_version: str = ''
     admin_email: str = DEFAULT_ADMIN_EMAIL
     identity_provider: IdentityProviderConfig = field(default_factory=IdentityProviderConfig)
+    keep_stack: bool = False
 
 
 @dataclass(frozen=True)
@@ -223,17 +224,18 @@ def _probe_console_ready(origin: str, deps: QualificationDeps) -> dict:
     raise ObservationError('Console and readiness HTTPS endpoints did not become ready with hardened HSTS')
 
 
-def _verify_launch_stack_journey(stack_id: str, started: float, deps: QualificationDeps) -> float:
+def _verify_launch_stack_journey(stack_id: str, started: float, deps: QualificationDeps) -> tuple[float, str]:
     response = describe_with_retry(deps.aws, stack_id)
     stack = one(response.get('Stacks'), 'Missing or ambiguous qualified stack')
     summaries = resource_summaries(deps.aws, stack_id)
     template = stack_template(deps.aws, stack_id)
     verify_redis_off(summaries, template, stack)
     verify_hardened_profile(stack, summaries, template)
-    _probe_console_ready(extract_frontend_origin(stack), deps)
+    origin = extract_frontend_origin(stack)
+    _probe_console_ready(origin, deps)
     elapsed_seconds = deps.clock() - started
     require(elapsed_seconds >= 0, 'Clock moved backwards during Launch Stack installation')
-    return round(elapsed_seconds / 60.0, 2)
+    return round(elapsed_seconds / 60.0, 2), origin
 
 
 def _deployed_variant_size(measurement: ImageMeasurement, cpu_architecture: str) -> int:
@@ -242,13 +244,10 @@ def _deployed_variant_size(measurement: ImageMeasurement, cpu_architecture: str)
     return measurement.platform_sizes[arch]
 
 
-def _build_proof(
+def _installed_facts(
     config: QualificationConfig, measurement: ImageMeasurement, outcome: dict,
 ) -> dict:
     installation = outcome['installation']
-    cleanup = outcome['cleanup']
-    require(cleanup.get('stackStatus') == 'DELETE_COMPLETE' and cleanup.get('remainingResources') == [],
-            'Stack teardown did not confirm DELETE_COMPLETE with zero remaining resources')
     return {
         'serverSha': config.server_sha,
         'imageDigest': config.server_digest,
@@ -265,11 +264,27 @@ def _build_proof(
         'cpuArchitecture': installation['cpuArchitecture'],
         'resolvedPlatformImageDigest': installation['resolvedPlatformImageDigest'],
         'healthyTaskCount': installation['healthyTaskCount'],
+    }
+
+
+def _build_proof(
+    config: QualificationConfig, measurement: ImageMeasurement, outcome: dict,
+) -> dict:
+    cleanup = outcome['cleanup']
+    require(cleanup.get('stackStatus') == 'DELETE_COMPLETE' and cleanup.get('remainingResources') == [],
+            'Stack teardown did not confirm DELETE_COMPLETE with zero remaining resources')
+    return {
+        **_installed_facts(config, measurement, outcome),
         'cleanup': {
             'stackStatus': cleanup['stackStatus'],
             'remainingResources': cleanup['remainingResources'],
         },
     }
+
+
+def _write_json(path: Path, document: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
 
 
 def run_qualification(config: QualificationConfig, deps: QualificationDeps) -> dict:
@@ -285,7 +300,7 @@ def run_qualification(config: QualificationConfig, deps: QualificationDeps) -> d
         'platformDigests': measurement.platform_digests,
     }
     started = deps.clock()
-    timings: list[float] = []
+    journeys: list[tuple[float, str]] = []
     readiness_wait = ReadinessWait(
         attempts=READINESS_WAIT_ATTEMPTS,
         poll_seconds=READINESS_WAIT_POLL_SECONDS,
@@ -294,19 +309,21 @@ def run_qualification(config: QualificationConfig, deps: QualificationDeps) -> d
     result = qualify_installation(
         deps.aws, candidate, QualificationRun(
             attempt=attempt,
-            run_journey=lambda stack_id: timings.append(_verify_launch_stack_journey(stack_id, started, deps)),
+            run_journey=lambda stack_id: journeys.append(_verify_launch_stack_journey(stack_id, started, deps)),
             readiness_wait=readiness_wait,
+            keep_ready_stack=config.keep_stack,
         ),
     )
-    require(len(timings) == 1, 'Launch Stack readiness journey did not complete')
+    require(len(journeys) == 1, 'Launch Stack readiness journey did not complete')
+    minutes, origin = journeys[0]
     observed_at = deps.utc_now().replace(microsecond=0).isoformat().replace('+00:00', 'Z')
-    proof = _build_proof(config, measurement, {
-        **result, 'observedAt': observed_at, 'installConsoleMinutes': timings[0],
-    })
-    config.output_dir.mkdir(parents=True, exist_ok=True)
-    (config.output_dir / 'launch-stack-proof.json').write_text(
-        json.dumps(proof, indent=2) + '\n', encoding='utf-8',
-    )
+    outcome = {**result, 'observedAt': observed_at, 'installConsoleMinutes': minutes}
+    if config.keep_stack:
+        installed = {**_installed_facts(config, measurement, outcome), 'stackUrl': origin}
+        _write_json(config.output_dir / 'launch-stack-install.json', installed)
+        return installed
+    proof = _build_proof(config, measurement, outcome)
+    _write_json(config.output_dir / 'launch-stack-proof.json', proof)
     return proof
 
 
@@ -353,6 +370,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument('--oidc-client-id', default='')
     parser.add_argument('--oidc-client-secret-arn', default='')
     parser.add_argument('--cleanup-only', action='store_true')
+    parser.add_argument('--keep-stack', action='store_true',
+                        help='leave the ready stack for a later teardown and write launch-stack-install.json')
     return parser.parse_args(argv)
 
 
@@ -371,6 +390,7 @@ def _config_from_env(args: argparse.Namespace) -> QualificationConfig:
         console_bundle_version=args.console_bundle_version,
         admin_email=os.environ.get('HONUA_GATE_ADMIN_EMAIL', '') or DEFAULT_ADMIN_EMAIL,
         identity_provider=identity_provider_from_env(os.environ, idp_overrides),
+        keep_stack=args.keep_stack,
     )
 
 

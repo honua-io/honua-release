@@ -224,6 +224,20 @@ def test_round_trip_emits_proof_accepted_by_live_promise_receipt_emitter(tmp_pat
     assert '<!-- honua-outcome:install-console --> 14.5 minutes' in (tmp_path / 'receipts/release-notes.md').read_text()
 
 
+def test_kept_stack_writes_its_url_and_install_facts_without_deleting(tmp_path):
+    aws = FakeQualificationAws()
+    config = _config(tmp_path, keep_stack=True)
+    installed = driver.run_qualification(config, _deps(aws))
+
+    assert installed['stackUrl'].startswith('https://')
+    assert installed['stackName'] == STACK and installed['protectionProfile'] == 'Hardened'
+    assert 'cleanup' not in installed
+    assert aws.create_count == 1 and aws.delete_count == 0
+    assert not (config.output_dir / 'launch-stack-proof.json').exists()
+    encoded = (config.output_dir / 'launch-stack-install.json').read_text(encoding='utf-8')
+    assert '000000000000' not in encoded and 'arn:aws:' not in encoded
+
+
 def test_teardown_runs_and_disables_protection_when_console_probe_fails(tmp_path):
     aws = FakeQualificationAws()
     config = _config(tmp_path)

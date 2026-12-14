@@ -109,6 +109,27 @@ def test_returns_matching_platform_and_cleanup_evidence(attempt):
     assert aws.delete_count == 1
 
 
+def test_kept_ready_stack_is_not_deleted(attempt):
+    aws = LifecycleAws()
+    run = QualificationRun(attempt=attempt, run_journey=lambda _: None, keep_ready_stack=True)
+    result = qualify_installation(aws, CANDIDATE, run)
+    assert result['stackId'] == STACK_ID
+    assert result['cleanup'] is None
+    assert aws.delete_count == 0
+
+
+def test_kept_stack_is_still_deleted_when_its_journey_fails(attempt):
+    aws = LifecycleAws()
+
+    def fail_journey(_):
+        raise ObservationError('journey failed')
+
+    run = QualificationRun(attempt=attempt, run_journey=fail_journey, keep_ready_stack=True)
+    with pytest.raises(ObservationError):
+        qualify_installation(aws, CANDIDATE, run)
+    assert aws.delete_count == 1
+
+
 @pytest.mark.parametrize('observed', [DIGEST, CANDIDATE['imageDigest']])
 def test_qualify_accepts_child_or_pinned_index_digest(attempt, observed):
     aws = LifecycleAws()

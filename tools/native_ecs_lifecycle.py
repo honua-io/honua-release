@@ -31,6 +31,8 @@ class QualificationRun:
     attempt: Any
     run_journey: Callable[[str], Any]
     readiness_wait: ReadinessWait = field(default_factory=ReadinessWait)
+    # A kept stack outlives this call: a separate teardown deletes it after the round that uses it.
+    keep_ready_stack: bool = False
 
 
 def resource_identities(resources):
@@ -171,12 +173,15 @@ def qualify_installation(aws, candidate, run):
             stack_id = owned.observe(aws)['StackId']
         else:
             owned.observe(aws, stack_id=stack_id)
+        ready = False
         try:
             aws('cloudformation', 'wait', 'stack-create-complete', '--stack-name', stack_id)
             observation = observe_ready_stack(aws, (owned.stack_name, stack_id), readiness_wait)
             installation = verify_installation(observation, image, platform_digests)
             run.run_journey(stack_id)
+            ready = True
         finally:
-            cleanup = cleanup_stack(aws, owned, owned.observe(aws, stack_id=stack_id))
+            cleanup = None if ready and run.keep_ready_stack else cleanup_stack(
+                aws, owned, owned.observe(aws, stack_id=stack_id))
     return {'stackId': stack_id, 'installedAt': installation['completedAt'],
             'installation': installation, 'cleanup': cleanup}
