@@ -33,6 +33,8 @@ HTTP_TIMEOUT_SECONDS = 30
 KEY_NAME_RE = re.compile(r'^gate-[a-z0-9-]{1,100}$')
 ORIGIN_RE = re.compile(r'^https://[a-z0-9.-]+$')
 MAX_KEY_HOURS = 8
+GATE_STACK_PREFIX = 'honua-gate-'
+LIVE_STACK_STATUSES = ('CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE')
 
 
 class SessionError(RuntimeError):
@@ -84,8 +86,8 @@ def _authorize_url(session: Any, origin: str) -> tuple[str, str]:
     config = checked(session.get(f'{origin}/api/v1/admin/auth/config', timeout=HTTP_TIMEOUT_SECONDS),
                      'auth config').json()
     providers = config.get('providers') or []
-    if len(providers) != 1:
-        raise SessionError(f'expected one sign-in provider, found {len(providers)}')
+    if not providers:
+        raise SessionError('the stack offers no sign-in provider')
     provider = providers[0]['key']
     response = checked(session.post(f'{origin}/api/v1/admin/auth/providers/{provider}/authorize-url',
                                     json={}, timeout=HTTP_TIMEOUT_SECONDS), 'authorize URL')
@@ -98,7 +100,10 @@ def _authorization_code(session: Any, authorize_url: str, operator: Operator, or
     form.feed(page.text)
     if not form.action:
         raise SessionError('the sign-in page has no sign-in form')
-    login = session.post(urljoin(page.url, form.action), timeout=HTTP_TIMEOUT_SECONDS, allow_redirects=False,
+    target = urljoin(page.url, form.action)
+    if urlsplit(target).netloc != urlsplit(page.url).netloc or urlsplit(target).scheme != 'https':
+        raise SessionError('the sign-in form posts to another host')
+    login = session.post(target, timeout=HTTP_TIMEOUT_SECONDS, allow_redirects=False,
                          data={**form.fields, 'username': operator.username, 'password': operator.password})
     checked(login, 'operator sign-in', (302, 303))
     callback = urlsplit(login.headers.get('Location', ''))
@@ -164,6 +169,23 @@ def read_operator(read: Callable[..., dict] = aws_json) -> Operator:
     return Operator(secret['username'], secret['password'])
 
 
+def front_door(stack: dict) -> str | None:
+    outputs = {item.get('OutputKey'): item.get('OutputValue') for item in stack.get('Outputs') or []}
+    url = outputs.get('HonuaUrl') or outputs.get('ConsoleUrl') or ''
+    parts = urlsplit(url)
+    return f'{parts.scheme}://{parts.netloc}' if parts.scheme == 'https' else None
+
+
+def require_gate_stack(origin: str, read: Callable[..., dict] = aws_json) -> None:
+    """The operator's password goes only to the front door of a live gate stack in the gate account."""
+    for stack in read('cloudformation', 'describe-stacks').get('Stacks') or []:
+        tags = {item.get('Key'): item.get('Value') for item in stack.get('Tags') or []}
+        if (stack.get('StackName', '').startswith(GATE_STACK_PREFIX) and tags.get('HonuaGate') == 'true'
+                and stack.get('StackStatus') in LIVE_STACK_STATUSES and front_door(stack) == origin):
+            return
+    raise SessionError('the stack URL is not the front door of a live gate stack')
+
+
 def sync_callbacks(read: Callable[..., dict] = aws_json) -> None:
     with tempfile.TemporaryDirectory() as scratch:
         result = read('lambda', 'invoke', '--function-name', CALLBACK_SYNC_FUNCTION, str(Path(scratch) / 'out'))
@@ -193,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == 'sync-callbacks':
             sync_callbacks()
         elif args.action == 'operator':
+            require_gate_stack(stack_origin(args.stack_url))
             operator = read_operator()
             export({'HONUA_GATE_OPERATOR_USERNAME': operator.username,
                     'HONUA_GATE_OPERATOR_PASSWORD': operator.password}, ('HONUA_GATE_OPERATOR_PASSWORD',))

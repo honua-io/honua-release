@@ -1,5 +1,5 @@
 name: Live round
-description: Run the scripted live round (e2e/live-round) against one stack and upload its JUnit report and summary
+description: Run the scripted live round (e2e/live-round) against one stack and upload its summary; the JUnit report, which can quote request arguments, stays on the runner
 inputs:
   stack_url:
     description: The stack's base URL
@@ -60,6 +60,6 @@ runs:
       if: always()
       with:
         name: ${{ inputs.artifact }}
-        path: artifacts/live-round/
+        path: artifacts/live-round/live-round.json
         if-no-files-found: warn
         retention-days: 30

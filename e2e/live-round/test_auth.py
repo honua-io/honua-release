@@ -40,7 +40,8 @@ def test_a_blank_key_gets_401(stack, failed_logins):
 @pytest.mark.failed_login
 def test_a_revoked_key_gets_401(stack, failed_logins, revoked_key):
     failed_logins.spend()
-    assert stack.get("/stac/search?limit=1", key=revoked_key).status_code == 401
+    status = stack.get("/stac/search?limit=1", key=revoked_key).status_code
+    assert status == 401
 
 
 @pytest.mark.failed_login

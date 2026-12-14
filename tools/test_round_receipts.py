@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+
 import datetime as dt
 import json
 
@@ -78,13 +80,20 @@ def test_runs_itself_counts_one_check_per_fault_row():
     assert rounds.runs_itself_checks(None) == (10, 10)
 
 
-def test_observed_identities_hash_the_installed_template_and_bundle(tmp_path):
-    template, bundle = tmp_path / 'deploy.yaml', tmp_path / 'console.zip'
-    template.write_bytes(b'template')
+def test_observed_identities_hash_the_template_body_the_stack_was_created_from(tmp_path):
+    bundle = tmp_path / 'console.zip'
     bundle.write_bytes(b'bundle')
-    observed = rounds.observed_identities(INSTALL, template, bundle, '4' * 40)
-    assert observed['templateSha256'] == rounds.sha256_of(template)
+    observed = rounds.observed_identities(INSTALL, {'TemplateBody': 'deployed'}, bundle, '4' * 40)
+    assert observed['templateSha256'] == 'sha256:' + hashlib.sha256(b'deployed').hexdigest()
     assert observed['consoleBundleSha256'].startswith('sha256:') and observed['installerSha'] == '4' * 40
+    with pytest.raises(ValueError):
+        rounds.observed_identities(INSTALL, {}, bundle, '4' * 40)
+
+
+def test_runs_itself_reports_only_what_its_own_proof_recorded():
+    proof = {'imageDigest': 'sha256:' + '1' * 64, 'harnessSha': '4' * 40}
+    assert rounds.runs_itself_observed(proof) == {'serverDigest': proof['imageDigest'], 'installerSha': '4' * 40}
+    assert rounds.runs_itself_observed(None) == {}
 
 
 def test_the_lock_must_regenerate_to_the_dispatched_candidate(tmp_path):
@@ -103,3 +112,9 @@ def test_row_command_writes_a_failed_receipt_when_the_result_is_missing(tmp_path
                         '--out', str(tmp_path / 'receipts')]) == 0
     written = json.loads((tmp_path / 'receipts/clients-through-waf.json').read_text())
     assert written['status'] == 'fail' and written['checks'] == {'total': 1, 'failed': 1}
+
+
+def test_a_runs_itself_proof_without_its_template_identity_is_not_admitted():
+    observed = rounds.runs_itself_observed({'imageDigest': OBSERVED['serverDigest'], 'harnessSha': OBSERVED['installerSha']})
+    document = rounds.receipt('runs-itself', LOCK_BYTES, observed, (10, 0))
+    assert admitted('runs-itself', document)['status'] != 'PASS'

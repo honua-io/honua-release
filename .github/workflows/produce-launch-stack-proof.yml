@@ -290,8 +290,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/gate_stack_session.py sync-callbacks
+          aws cloudformation get-template --region us-east-1 --output json --template-stage Original \
+            --stack-name "$(jq -r .stackName proof/launch-stack-install.json)" > "$RUNNER_TEMP/deployed-template.json"
           python3 tools/round_receipts.py observed --install proof/launch-stack-install.json \
-            --template harness/aws/cloudformation/container-product/deploy.yaml \
+            --deployed-template "$RUNNER_TEMP/deployed-template.json" \
             --console-bundle "$HONUA_CONSOLE_BUNDLE" --installer-sha "$INSTALLER_SHA" --out proof/observed.json
           echo "stack_url=$(jq -r .stackUrl proof/launch-stack-install.json)" >> "$GITHUB_OUTPUT"
 

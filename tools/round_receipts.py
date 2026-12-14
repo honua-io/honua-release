@@ -3,7 +3,7 @@
 
 `lock` regenerates the qualification lock from the checked-out manifest and refuses any bytes whose
 sha256 is not the dispatched candidate ID. `observed` records the identities the round's install
-actually used. Each row command turns one producer's own result file into that row's receipt; a
+actually used: the template body its stack was created from, as CloudFormation returns it. Each row command turns one producer's own result file into that row's receipt; a
 missing or unreadable result is an executed row with every check failed, never a pass.
 """
 from __future__ import annotations
@@ -58,9 +58,26 @@ def sha256_of(path: Path) -> str:
     return 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def observed_identities(install: dict, template: Path, console_bundle: Path, installer_sha: str) -> dict:
+def deployed_template_sha256(get_template: dict) -> str:
+    """The hash of the template body the stack was created from, as CloudFormation returns it."""
+    body = get_template.get('TemplateBody')
+    if not isinstance(body, str) or not body:
+        raise ValueError('the stack returned no original template body')
+    return 'sha256:' + hashlib.sha256(body.encode('utf-8')).hexdigest()
+
+
+def observed_identities(install: dict, deployed_template: dict, console_bundle: Path, installer_sha: str) -> dict:
     return {'serverDigest': install['imageDigest'], 'installerSha': installer_sha,
-            'templateSha256': sha256_of(template), 'consoleBundleSha256': sha256_of(console_bundle)}
+            'templateSha256': deployed_template_sha256(deployed_template),
+            'consoleBundleSha256': sha256_of(console_bundle)}
+
+
+def runs_itself_observed(proof: dict | None) -> dict:
+    """Runs-Itself installs its own stacks, so only its own proof says what they ran."""
+    proof = proof or {}
+    recorded = {'serverDigest': proof.get('imageDigest'), 'installerSha': proof.get('harnessSha'),
+                'templateSha256': proof.get('templateSha256')}
+    return {name: value for name, value in recorded.items() if isinstance(value, str)}
 
 
 def receipt(row: str, lock_bytes: bytes, observed: dict, checks: tuple[int, int]) -> dict:
@@ -133,6 +150,12 @@ def _row_checks(args: argparse.Namespace) -> tuple[int, int]:
     return counted_checks(result)
 
 
+def _row_observed(args: argparse.Namespace) -> dict:
+    if args.row == 'runs-itself':
+        return runs_itself_observed(read_json(args.result) if args.result else None)
+    return (read_json(args.observed) if args.observed else None) or {}
+
+
 def _write(path: Path, document: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2, sort_keys=True) + '\n', encoding='utf-8')
@@ -151,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     lock.add_argument('--candidate-id', required=True)
     lock.add_argument('--out', type=Path, required=True)
     observed = commands.add_parser('observed')
-    for name in ('--install', '--template', '--console-bundle', '--out'):
+    for name in ('--install', '--deployed-template', '--console-bundle', '--out'):
         observed.add_argument(name, type=Path, required=True)
     observed.add_argument('--installer-sha', required=True)
     row = commands.add_parser('row')
@@ -159,18 +182,20 @@ def main(argv: list[str] | None = None) -> int:
                                      'runs-itself'))
     row.add_argument('--result', type=Path, help="the producer's own result file (for live-regression its "
                      "live-round.json summary); absent when the producer job did not succeed")
-    for name in ('--lock', '--observed', '--out'):
+    for name in ('--lock', '--out'):
         row.add_argument(name, type=Path, required=True)
+    row.add_argument('--observed', type=Path, help="the round install's observed.json (not for runs-itself)")
     args = parser.parse_args(argv)
     try:
         if args.command == 'lock':
             _outputs(regenerate_lock(args.manifest, args.candidate_id, args.out))
         elif args.command == 'observed':
             identities = observed_identities(json.loads(args.install.read_text(encoding='utf-8')),
-                                             args.template, args.console_bundle, args.installer_sha)
+                                             json.loads(args.deployed_template.read_text(encoding='utf-8')),
+                                             args.console_bundle, args.installer_sha)
             _write(args.out, identities)
         else:
-            document = receipt(args.row, args.lock.read_bytes(), read_json(args.observed) or {}, _row_checks(args))
+            document = receipt(args.row, args.lock.read_bytes(), _row_observed(args), _row_checks(args))
             _write(args.out / f'{args.row}.json', document)
             print(f"{args.row}: {document['checks']['total']} checks, {document['checks']['failed']} failed")
     except (OSError, ValueError, KeyError) as error:

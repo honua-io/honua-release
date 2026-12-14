@@ -131,3 +131,33 @@ def test_operator_comes_from_the_gate_identity_secret_only():
 def test_callback_sync_failure_is_an_error(result):
     with pytest.raises(gate.SessionError):
         gate.sync_callbacks(lambda *command: result)
+
+
+def gate_stack(**changes):
+    stack = {'StackName': 'honua-gate-ls-1-1', 'StackStatus': 'CREATE_COMPLETE',
+             'Tags': [{'Key': 'HonuaGate', 'Value': 'true'}],
+             'Outputs': [{'OutputKey': 'HonuaUrl', 'OutputValue': f'{ORIGIN}/console/'}]}
+    return {**stack, **changes}
+
+
+def test_the_operator_signs_in_only_to_a_live_gate_stack_front_door():
+    gate.require_gate_stack(ORIGIN, lambda *command: {'Stacks': [gate_stack()]})
+
+
+@pytest.mark.parametrize('stack', [
+    gate_stack(StackName='customer-stack'),
+    gate_stack(Tags=[]),
+    gate_stack(StackStatus='DELETE_IN_PROGRESS'),
+    gate_stack(Outputs=[{'OutputKey': 'HonuaUrl', 'OutputValue': 'https://elsewhere.example/'}]),
+])
+def test_a_url_that_is_not_a_live_gate_stack_gets_no_password(stack):
+    with pytest.raises(gate.SessionError):
+        gate.require_gate_stack(ORIGIN, lambda *command: {'Stacks': [stack]})
+
+
+def test_a_sign_in_form_that_posts_to_another_host_gets_no_password():
+    page = LOGIN_PAGE.replace('action="/login?client_id=c&amp;state=s"', 'action="https://collector.example/login"')
+    session = FakeSession(overrides={('GET', SIGN_IN): Response(200, text=page, url=SIGN_IN)})
+    with pytest.raises(gate.SessionError):
+        gate.operator_bearer(session, ORIGIN, OPERATOR)
+    assert not [call for call in session.calls if 'collector.example' in call[1]]

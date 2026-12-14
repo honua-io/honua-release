@@ -129,14 +129,34 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --quiet -r tools/requirements-validation.txt "requests>=2.31"
+      - name: Refuse a re-run
+        run: |
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] \
+            || { echo "::error::A re-run would measure a deleted stack: dispatch a new candidate round"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: round-*
-          path: round
+          name: round-lock
+          path: round/round-lock
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
-          name: live-round-${{ github.run_id }}-${{ github.run_attempt }}
+          name: round-install
+          path: round/round-install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: round-result-journey-installed
+          path: round/round-result-journey-installed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: round-result-clients-through-waf
+          path: round/round-result-clients-through-waf
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.live-regression.outputs.summary_artifact != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.live-regression.outputs.summary_artifact }}
           path: round/live-round
       - name: Write the stack rows' receipts
         env:
@@ -220,10 +240,24 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      - name: Refuse a re-run
+        run: |
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] \
+            || { echo "::error::A re-run would measure a deleted stack: dispatch a new candidate round"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "{round-lock,round-install,stack-receipts,runs-itself-proof}"
-          path: round
+          name: round-lock
+          path: round/round-lock
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: stack-receipts
+          path: round/stack-receipts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.runs-itself.result == 'success'
+        with:
+          name: runs-itself-proof
+          path: round/runs-itself-proof
       - name: Write the Runs-Itself receipt and collect every row
         env:
           RUNS_ITSELF: ${{ needs.runs-itself.result }}
@@ -231,12 +265,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p receipts
-          cp round/stack-receipts/*.json receipts/
+          if compgen -G "round/stack-receipts/*.json" > /dev/null; then
+            cp round/stack-receipts/*.json receipts/
+          else
+            echo "::error::The stack rows wrote no receipts"
+          fi
           if [[ "$RUNS_ITSELF" != skipped ]]; then
             args=()
             [[ "$RUNS_ITSELF" == success ]] && args=(--result round/runs-itself-proof/runs-itself-proof.json)
             python3 tools/round_receipts.py row runs-itself "${args[@]}" --lock round/round-lock/platform-lock.json \
-              --observed round/round-install/observed.json --out receipts
+              --out receipts
           fi
           {
             echo "| row | status | checks | failed |"

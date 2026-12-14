@@ -10,9 +10,8 @@ inputs:
     description: Gate lane role, chained from the release role; it may read the test operator only
     required: true
   stack_url:
-    description: The stack's https origin; required with key_name
-    required: false
-    default: ""
+    description: The stack's https origin; the operator signs in only to a live gate stack's front door
+    required: true
   key_name:
     description: Mint an admin API key of this gate-<run>-<purpose> name and export HONUA_GATE_STACK_KEY
     required: false
@@ -36,6 +35,8 @@ runs:
         role-session-name: honua-gate-operator-${{ github.run_id }}
     - name: Take the test operator and drop the cloud credentials
       shell: bash
+      env:
+        HONUA_GATE_STACK_URL: ${{ inputs.stack_url }}
       run: |
         set -euo pipefail
         python3 "$GITHUB_WORKSPACE/tools/gate_stack_session.py" operator

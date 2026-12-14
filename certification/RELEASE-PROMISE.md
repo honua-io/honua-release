@@ -133,8 +133,8 @@ the installer commit come from that lock.
    installer's template with its defaults and the manifest-pinned Console bundle, runs the same
    image, Hardened, Redis-off and HTTPS checks as the standalone proof, and leaves the ready stack
    running. It records the identities it installed (`observed.json`: image digest, installer commit,
-   template and Console bundle sha256) and registers the stack's sign-in callback with the gate test
-   identity provider.
+   the sha256 of the template body CloudFormation returns for the stack, and the Console bundle sha256)
+   and registers the stack's sign-in callback with the gate test identity provider.
 2. `journey-installed` (`gate-journey.yml`), `clients-through-waf` (`gate-installed-clients.yml`)
    and `live-regression` (`live-round.yml`) run on that stack in parallel. Each job signs in as the
    stack's test operator through the stack's own sign-in flow and, where it needs one, mints an
@@ -142,7 +142,8 @@ the installer commit come from that lock.
    A key never leaves the job that minted it, because GitHub drops a masked job output; the
    stack's sealed administrator credential is never read. The cloud credentials are dropped before
    the clients or the browser run.
-3. `runs-itself` calls `produce-runs-itself-proof.yml` on its own fresh stacks at the same time.
+3. `runs-itself` calls `produce-runs-itself-proof.yml` on its own fresh stacks at the same time. Its
+   receipt reports only the identities its own proof records.
 4. `stack-receipts` writes the four stack rows' receipts (`tools/round_receipts.py`). Only a row job
    that succeeded hands its result file to its receipt; any other outcome is an executed row with its
    checks failed. The install receipt probes readiness ten minutes or more after the stack was ready.
@@ -153,6 +154,13 @@ the installer commit come from that lock.
    after six hours.
 6. `promise-receipts` adds the Runs-Itself receipt and uploads `release-promise-receipts`.
 
+A round is not re-run: its stack is gone once the first attempt ends, so the receipt jobs refuse a
+second attempt. Dispatch a new round instead.
+
+Both producers install a qualification template the harness publishes for the run, not the
+candidate's installer package, so `templateSha256` differs from the lock until the round installs from
+the package. The Runs-Itself proof records no template identity yet.
+
 One parameter differs from the template defaults: the round's stack signs in through the gate test
 identity provider (`IdentityProvider=External`), because a stack with its own Cognito user pool
 invites its operator by email and the gate holds no way to read that invitation. That provider asks
@@ -160,8 +168,9 @@ for no second factor, so the journey signs in without an authenticator code. Qua
 default and its authenticator sign-in needs a test operator the gate can create in the stack's pool.
 
 `exploratory-receipt.yml` writes the `exploratory` receipt after a recorded session of at least 90
-minutes on a round's installed stack: the dispatch names the session record and that round's run,
-whose recorded install identities the receipt reports. Open P0 and P1 issues labelled
+minutes on a round's installed stack: the dispatch names the session record, a honua-io issue or
+issue comment whose text names the full candidate ID, and that round's run, whose recorded install
+identities the receipt reports. The session length is the tester's statement. Open P0 and P1 issues labelled
 `found-in/<first 12 hexadecimal characters of the candidate ID>` in any honua-io repository are
 failed checks; only their count is written.
 
