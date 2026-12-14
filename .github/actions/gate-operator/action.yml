@@ -1,0 +1,53 @@
+name: Gate stack operator
+description: >-
+  Sign in to an installed gate stack as its test operator, optionally mint a named API key that expires
+  within hours, then drop the cloud credentials so the steps that follow hold only the stack's own.
+inputs:
+  release_role:
+    description: Release gate OIDC role
+    required: true
+  lane_role:
+    description: Gate lane role, chained from the release role; it may read the test operator only
+    required: true
+  stack_url:
+    description: The stack's https origin; required with key_name
+    required: false
+    default: ""
+  key_name:
+    description: Mint an admin API key of this gate-<run>-<purpose> name and export HONUA_GATE_STACK_KEY
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: ${{ inputs.release_role }}
+        aws-region: us-east-1
+        mask-aws-account-id: true
+        role-session-name: honua-gate-release-${{ github.run_id }}
+    - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: ${{ inputs.lane_role }}
+        role-chaining: true
+        role-skip-session-tagging: true
+        aws-region: us-east-1
+        mask-aws-account-id: true
+        role-session-name: honua-gate-operator-${{ github.run_id }}
+    - name: Take the test operator and drop the cloud credentials
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_WORKSPACE/tools/gate_stack_session.py" operator
+        for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; do
+          echo "$name=" >> "$GITHUB_ENV"
+        done
+    - name: Mint the stack key
+      if: inputs.key_name != ''
+      shell: bash
+      env:
+        HONUA_GATE_STACK_URL: ${{ inputs.stack_url }}
+        KEY_NAME: ${{ inputs.key_name }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_WORKSPACE/tools/gate_stack_session.py" mint-key --key-name "$KEY_NAME"

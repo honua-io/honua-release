@@ -40,6 +40,7 @@ on:
         default: false
       authored_source_manifest: { required: false, type: string, default: "" }
       platform_label: { required: false, type: string, default: "dev-local" }
+      stack_url: { description: "An installed gate stack's https origin: read it through its CDN and WAF instead", required: false, type: string, default: "" }
   workflow_call:
     inputs:
       platform_lock_digest: { description: "Signed candidate manifest digest for promise receipts", required: false, type: string, default: "" }
@@ -47,10 +48,11 @@ on:
       authored_source_manifest: { required: false, type: string, default: "" }
       candidate_ref: { required: false, type: string, default: "" }
       platform_label: { required: false, type: string, default: "dev-local" }
+      stack_url: { description: "An installed gate stack's https origin: read it through its CDN and WAF instead", required: false, type: string, default: "" }
     outputs:
       overall_status:
         description: "pass | fail | blocked"
-        value: ${{ jobs.report.outputs.overall_status }}
+        value: ${{ jobs.report.outputs.overall_status || jobs.installed.outputs.status }}
 
 permissions:
   contents: read
@@ -58,6 +60,7 @@ permissions:
 
 jobs:
   suite:
+    if: ${{ !inputs.stack_url }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -90,7 +93,7 @@ jobs:
             certification/installed-clients/test_regression_human_approval.py \
             certification/installed-clients/interop/test_interop_human_approval.py \
             certification/installed-clients/test_endpoint.py e2e/test_installed_clients_cloud.py \
-            certification/installed-clients/test_cloud_not_applicable.py -q
+            certification/installed-clients/test_cloud_not_applicable.py certification/clients-through-waf/test_run.py -q
       # Qualification is explicit until every external prerequisite has a complete fresh proof.
       # Incomplete receipts are uploaded and fail; they never reactivate the blocked matrix row.
       - name: Install the independent vector reader
@@ -154,7 +157,7 @@ jobs:
 
   report:
     needs: suite
-    if: always()
+    if: ${{ always() && !inputs.stack_url }}
     runs-on: ubuntu-latest
     outputs:
       overall_status: ${{ steps.assemble.outputs.overall_status }}
@@ -230,3 +233,65 @@ jobs:
           gate: gate-installed-clients
           status: ${{ steps.assemble.outputs.overall_status }}
           lock_digest: ${{ inputs.platform_lock_digest }}
+
+  # clients-through-waf: the pinned published clients read a layer through an installed stack's CDN and
+  # WAF with their own default user agents. Its result file is uploaded for the caller's promise receipt.
+  installed:
+    name: Published clients through an installed stack's CDN and WAF
+    if: ${{ inputs.stack_url != '' && github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk' }}
+    environment: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      status: ${{ steps.read.outputs.status || 'fail' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.3"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the readers
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gdal-bin qgis python3-qgis
+          python -m pip install --quiet -r e2e/requirements.txt requests "pyyaml>=6.0"
+      - uses: ./.github/actions/gate-operator
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+          stack_url: ${{ inputs.stack_url }}
+          key_name: gate-${{ github.run_id }}-clients
+      - name: Read the layer with each pinned client
+        id: read
+        env:
+          HONUA_GATE_STACK_URL: ${{ inputs.stack_url }}
+          RESULT: ${{ runner.temp }}/round/clients-through-waf.json
+        run: |
+          set -uo pipefail
+          python certification/clients-through-waf/run.py --manifest platform-manifest.yaml --out "$RESULT"
+          [[ -s "$RESULT" ]] || { echo "::error::The client readers wrote no result"; exit 1; }
+          status=$(jq -r 'if .checks.failed == 0 then "pass" else "fail" end' "$RESULT")
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          jq -r '.readers[] | "| \(.id) | \(.status) | \(.featureCount) of \(.expectedCount) | \(.forbidden403) |"' "$RESULT" \
+            | { echo "| reader | status | features | 403s |"; echo "|---|---|---|---|"; cat; } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$status" == pass ]] || { echo "::error::A client did not read the layer through the CDN and WAF"; exit 1; }
+      - name: Revoke the stack key
+        if: always() && env.HONUA_GATE_STACK_KEY_ID != ''
+        env:
+          HONUA_GATE_STACK_URL: ${{ inputs.stack_url }}
+        run: python3 tools/gate_stack_session.py revoke-key
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: round-result-clients-through-waf
+          path: ${{ runner.temp }}/round/clients-through-waf.json
+          if-no-files-found: ignore
+          retention-days: 14

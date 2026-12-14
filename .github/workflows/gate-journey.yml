@@ -5,25 +5,38 @@ on:
     inputs:
       receipts_run_id:
         description: Run containing the per-cell e2e-cloud-aws-gate-report artifacts
-        required: true
+        required: false
+        default: ""
         type: string
       receipts_run_attempt:
         description: Exact producer run attempt (reruns cannot reuse earlier attempts)
-        required: true
+        required: false
+        default: ""
         type: string
       candidate_digest:
         description: SHA-256 of the exact candidate platform-manifest.yaml bytes
-        required: true
+        required: false
+        default: ""
         type: string
       candidate_bundle:
         description: Consume candidate-manifest from this train run instead of the checkout
         required: false
         default: true
         type: boolean
+      stack_url:
+        description: An installed gate stack's https origin; the Console journey runs on it instead of judging receipts
+        required: false
+        default: ""
+        type: string
+      console_ref:
+        description: honua-console ref whose installed journey runs on the stack
+        required: false
+        default: trunk
+        type: string
     outputs:
       overall_status:
         description: pass | fail
-        value: ${{ jobs.journey.outputs.status }}
+        value: ${{ jobs.journey.outputs.status || jobs.installed.outputs.status }}
   # Standalone run on trunk (the train is the only caller and has never reached this gate). The
   # gate judges the named trunk e2e-cloud-aws run against the exact manifest bytes that run
   # consumed, taken from its head commit; every check below is the one the train runs.
@@ -43,6 +56,16 @@ on:
         required: false
         type: string
         default: ""
+      stack_url:
+        description: An installed gate stack's https origin; the Console journey runs on it instead of judging receipts
+        required: false
+        type: string
+        default: ""
+      console_ref:
+        description: honua-console ref whose installed journey runs on the stack
+        required: false
+        type: string
+        default: trunk
 
 permissions:
   contents: read
@@ -54,7 +77,7 @@ jobs:
     # Under workflow_call github.event_name is the caller's, and a hand-dispatched nightly is
     # workflow_dispatch too: only this workflow's own dispatch takes its candidate here. The train
     # already uploaded candidate-manifest; a second upload of that name fails the run's journey.
-    if: ${{ github.event_name == 'workflow_dispatch' && github.workflow == 'gate-journey' }}
+    if: ${{ !inputs.stack_url && github.event_name == 'workflow_dispatch' && github.workflow == 'gate-journey' }}
     runs-on: ubuntu-latest
     outputs:
       digest: ${{ steps.manifest.outputs.digest }}
@@ -97,7 +120,7 @@ jobs:
   journey:
     needs: candidate
     # workflow_call skips `candidate` (the train supplies its own candidate-manifest artifact).
-    if: ${{ !cancelled() && needs.candidate.result != 'failure' }}
+    if: ${{ !inputs.stack_url && !cancelled() && needs.candidate.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -194,3 +217,64 @@ jobs:
         env:
           STATUS: ${{ steps.check.outputs.status || 'fail' }}
         run: test "$STATUS" = pass
+
+  # journey-installed: one operator's first day on an installed stack, as the stack's test operator.
+  # Its result file is uploaded whether or not the journey passed, for the caller's promise receipt.
+  installed:
+    name: Installed Console journey on a gate stack
+    if: ${{ inputs.stack_url != '' && github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk' }}
+    environment: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      status: ${{ steps.journey.outputs.status || 'fail' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: honua-io/honua-console
+          ref: ${{ inputs.console_ref }}
+          path: console
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.3"
+      - name: Install the journey
+        working-directory: console/e2e/playwright
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet "requests>=2.31"
+          npm ci
+          npx --no-install playwright install --with-deps chromium
+      - uses: ./.github/actions/gate-operator
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+      - name: Run the installed journey as the stack's test operator
+        id: journey
+        working-directory: console/e2e/playwright
+        env:
+          HONUA_GATE_STACK_URL: ${{ inputs.stack_url }}
+          HONUA_GATE_RECEIPT_PATH: ${{ runner.temp }}/round/journey-installed.json
+        run: |
+          set -uo pipefail
+          npm run e2e:gate
+          code=$?
+          [[ -s "$HONUA_GATE_RECEIPT_PATH" ]] || { echo "::error::The installed journey wrote no result"; exit 1; }
+          echo "status=$(jq -r 'if .passed then "pass" else "fail" end' "$HONUA_GATE_RECEIPT_PATH")" >> "$GITHUB_OUTPUT"
+          exit "$code"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: round-result-journey-installed
+          path: ${{ runner.temp }}/round/journey-installed.json
+          if-no-files-found: ignore
+          retention-days: 14

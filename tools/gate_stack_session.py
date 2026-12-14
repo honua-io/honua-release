@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Credentials for one installed gate stack, taken the way an operator takes them.
+
+The stack signs in through the gate test identity provider. Its test operator signs in through the
+stack's own authorization-code flow, exchanges the server session for an operator bearer and mints a
+named API key that expires within hours. The stack's sealed administrator credential is never read.
+
+Every credential is masked in the job log before it is written to the job environment file; nothing
+is printed or written anywhere else.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+from dataclasses import dataclass
+from html.parser import HTMLParser
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from typing import Any, Callable
+from urllib.parse import parse_qs, urljoin, urlsplit
+
+REGION = 'us-east-1'
+OPERATOR_SECRET = 'honua-gate/idp/admin'
+CALLBACK_SYNC_FUNCTION = 'honua-gate-reaper-callbacks'
+CALLBACK_PATH = '/admin/auth/callback'
+USER_AGENT = 'honua-gate-round/1'
+HTTP_TIMEOUT_SECONDS = 30
+KEY_NAME_RE = re.compile(r'^gate-[a-z0-9-]{1,100}$')
+ORIGIN_RE = re.compile(r'^https://[a-z0-9.-]+$')
+MAX_KEY_HOURS = 8
+
+
+class SessionError(RuntimeError):
+    """A sign-in or key step failed; the message names the step and status, never a credential."""
+
+
+@dataclass(frozen=True)
+class Operator:
+    username: str
+    password: str
+
+
+class LoginForm(HTMLParser):
+    """The hosted sign-in form: its action and hidden fields."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.action: str | None = None
+        self.fields: dict[str, str] = {}
+        self._inside = False
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        attributes = dict(attrs)
+        if tag == 'form' and self.action is None and attributes.get('method', '').lower() == 'post':
+            self.action, self._inside = attributes.get('action'), True
+        elif tag == 'input' and self._inside and attributes.get('type') == 'hidden' and attributes.get('name'):
+            self.fields[attributes['name']] = attributes.get('value') or ''
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == 'form':
+            self._inside = False
+
+
+def checked(response: Any, step: str, expected: tuple[int, ...] = (200,)) -> Any:
+    if response.status_code not in expected:
+        raise SessionError(f'{step} returned HTTP {response.status_code}')
+    return response
+
+
+def stack_origin(raw: str) -> str:
+    parts = urlsplit(raw.strip())
+    origin = f'{parts.scheme}://{parts.netloc}'
+    if not ORIGIN_RE.fullmatch(origin) or parts.path not in ('', '/') or parts.query or parts.fragment:
+        raise SessionError('the stack URL must be an https origin')
+    return origin
+
+
+def _authorize_url(session: Any, origin: str) -> tuple[str, str]:
+    config = checked(session.get(f'{origin}/api/v1/admin/auth/config', timeout=HTTP_TIMEOUT_SECONDS),
+                     'auth config').json()
+    providers = config.get('providers') or []
+    if len(providers) != 1:
+        raise SessionError(f'expected one sign-in provider, found {len(providers)}')
+    provider = providers[0]['key']
+    response = checked(session.post(f'{origin}/api/v1/admin/auth/providers/{provider}/authorize-url',
+                                    json={}, timeout=HTTP_TIMEOUT_SECONDS), 'authorize URL')
+    return provider, response.json()['authorizeUrl']
+
+
+def _authorization_code(session: Any, authorize_url: str, operator: Operator, origin: str) -> dict:
+    page = checked(session.get(authorize_url, timeout=HTTP_TIMEOUT_SECONDS), 'sign-in page')
+    form = LoginForm()
+    form.feed(page.text)
+    if not form.action:
+        raise SessionError('the sign-in page has no sign-in form')
+    login = session.post(urljoin(page.url, form.action), timeout=HTTP_TIMEOUT_SECONDS, allow_redirects=False,
+                         data={**form.fields, 'username': operator.username, 'password': operator.password})
+    checked(login, 'operator sign-in', (302, 303))
+    callback = urlsplit(login.headers.get('Location', ''))
+    if f'{callback.scheme}://{callback.netloc}' != origin or callback.path != CALLBACK_PATH:
+        raise SessionError('sign-in did not return to the stack callback')
+    query = parse_qs(callback.query)
+    if 'code' not in query or 'state' not in query:
+        raise SessionError('the sign-in callback carries no authorization code')
+    return {'grantType': 'authorization_code', 'code': query['code'][0], 'state': query['state'][0]}
+
+
+def operator_bearer(session: Any, origin: str, operator: Operator) -> str:
+    provider, authorize_url = _authorize_url(session, origin)
+    grant = _authorization_code(session, authorize_url, operator, origin)
+    checked(session.post(f'{origin}/api/v1/admin/auth/providers/{provider}/token', json=grant,
+                         timeout=HTTP_TIMEOUT_SECONDS), 'code exchange', (200, 204))
+    csrf = checked(session.get(f'{origin}/api/v1/admin/auth/csrf', timeout=HTTP_TIMEOUT_SECONDS),
+                   'antiforgery token').json()['requestToken']
+    bearer = checked(session.post(f'{origin}/api/v1/admin/auth/bearer', json={}, timeout=HTTP_TIMEOUT_SECONDS,
+                                  headers={'X-Honua-CSRF': csrf}), 'operator bearer').json()
+    return bearer['accessToken']
+
+
+def mint_key(session: Any, origin: str, bearer: str, request: tuple[str, int]) -> tuple[str, str]:
+    name, hours = request
+    if not KEY_NAME_RE.fullmatch(name) or not 0 < hours <= MAX_KEY_HOURS:
+        raise SessionError(f'key name must match {KEY_NAME_RE.pattern} and expire within {MAX_KEY_HOURS} hours')
+    expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours)
+    body = {'name': name, 'permissions': ['admin'], 'expiresAt': expires.strftime('%Y-%m-%dT%H:%M:%SZ')}
+    response = checked(session.post(f'{origin}/api/v1/admin/api-keys', json=body, timeout=HTTP_TIMEOUT_SECONDS,
+                                    headers={'Authorization': f'Bearer {bearer}'}), 'mint API key', (200, 201))
+    data = response.json()['data']
+    return data['apiKey']['id'], data['key']
+
+
+def revoke_key(session: Any, origin: str, key: tuple[str, str]) -> None:
+    key_id, secret = key
+    checked(session.post(f'{origin}/api/v1/admin/api-keys/{key_id}/revoke', timeout=HTTP_TIMEOUT_SECONDS,
+                         headers={'X-API-Key': secret}), 'revoke API key', (200, 204))
+
+
+def export(variables: dict[str, str], masked: tuple[str, ...]) -> None:
+    """Mask before writing: a value reaches the job environment file only after the log hides it."""
+    for name in masked:
+        print(f'::add-mask::{variables[name]}', flush=True)
+    with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as stream:
+        for name, value in variables.items():
+            if '\n' in value or '\r' in value:
+                raise SessionError(f'{name} is not a single line')
+            stream.write(f'{name}={value}\n')
+
+
+def aws_json(*command: str, runner: Callable[..., Any] = subprocess.run) -> dict:
+    result = runner(['aws', '--region', REGION, '--output', 'json', *command],
+                    capture_output=True, text=True, timeout=120, check=False)
+    if result.returncode != 0:
+        raise SessionError(f'aws {command[0]} {command[1]} failed')
+    return json.loads(result.stdout) if result.stdout.strip() else {}
+
+
+def read_operator(read: Callable[..., dict] = aws_json) -> Operator:
+    secret = json.loads(read('secretsmanager', 'get-secret-value', '--secret-id', OPERATOR_SECRET)['SecretString'])
+    return Operator(secret['username'], secret['password'])
+
+
+def sync_callbacks(read: Callable[..., dict] = aws_json) -> None:
+    with tempfile.TemporaryDirectory() as scratch:
+        result = read('lambda', 'invoke', '--function-name', CALLBACK_SYNC_FUNCTION, str(Path(scratch) / 'out'))
+    if result.get('FunctionError') or result.get('StatusCode') != 200:
+        raise SessionError('the gate callback sync failed')
+
+
+def _session() -> Any:
+    import requests
+    session = requests.Session()
+    session.headers['User-Agent'] = USER_AGENT
+    return session
+
+
+def _environment_operator() -> Operator:
+    return Operator(os.environ['HONUA_GATE_OPERATOR_USERNAME'], os.environ['HONUA_GATE_OPERATOR_PASSWORD'])
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('action', choices=('sync-callbacks', 'operator', 'mint-key', 'revoke-key'))
+    parser.add_argument('--stack-url', default=os.environ.get('HONUA_GATE_STACK_URL', ''))
+    parser.add_argument('--key-name', default='')
+    parser.add_argument('--hours', type=int, default=4)
+    args = parser.parse_args(argv)
+    try:
+        if args.action == 'sync-callbacks':
+            sync_callbacks()
+        elif args.action == 'operator':
+            operator = read_operator()
+            export({'HONUA_GATE_OPERATOR_USERNAME': operator.username,
+                    'HONUA_GATE_OPERATOR_PASSWORD': operator.password}, ('HONUA_GATE_OPERATOR_PASSWORD',))
+        elif args.action == 'mint-key':
+            origin, session = stack_origin(args.stack_url), _session()
+            bearer = operator_bearer(session, origin, _environment_operator())
+            key_id, key = mint_key(session, origin, bearer, (args.key_name, args.hours))
+            export({'HONUA_GATE_STACK_KEY': key, 'HONUA_GATE_STACK_KEY_ID': key_id}, ('HONUA_GATE_STACK_KEY',))
+        else:
+            revoke_key(_session(), stack_origin(args.stack_url),
+                       (os.environ['HONUA_GATE_STACK_KEY_ID'], os.environ['HONUA_GATE_STACK_KEY']))
+    except (SessionError, KeyError, ValueError, OSError) as error:
+        print(f'::error::gate stack session {args.action}: {type(error).__name__}: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
