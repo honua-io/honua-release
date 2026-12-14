@@ -186,3 +186,10 @@ def test_a_multiline_secret_is_refused_before_anything_is_printed(capsys, tmp_pa
     with pytest.raises(gate.SessionError):
         gate.export({'HONUA_GATE_OPERATOR_PASSWORD': 'first\nsecond'}, ('HONUA_GATE_OPERATOR_PASSWORD',))
     assert capsys.readouterr().out == '' and not (tmp_path / 'env').exists()
+
+
+def test_a_mask_registers_the_literal_value(capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv('GITHUB_ENV', str(tmp_path / 'env'))
+    gate.export({'HONUA_GATE_STACK_KEY': 'a%0Ab'}, ('HONUA_GATE_STACK_KEY',))
+    assert capsys.readouterr().out == '::add-mask::a%250Ab\n'
+    assert (tmp_path / 'env').read_text() == 'HONUA_GATE_STACK_KEY=a%0Ab\n'

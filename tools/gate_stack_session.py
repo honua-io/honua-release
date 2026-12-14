@@ -165,13 +165,18 @@ def revoke_key(session: Any, origin: str, key: tuple[str, str]) -> None:
                          headers={'X-API-Key': secret}), 'revoke API key', (200, 204))
 
 
+def command_data(value: str) -> str:
+    """The runner percent-decodes workflow-command data, so a literal % must reach it escaped."""
+    return value.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+
+
 def export(variables: dict[str, str], masked: tuple[str, ...]) -> None:
     """Mask before writing: a value reaches the job environment file only after the log hides it."""
     for name, value in variables.items():
         if '\n' in value or '\r' in value:
             raise SessionError(f'{name} is not a single line')
     for name in masked:
-        print(f'::add-mask::{variables[name]}', flush=True)
+        print(f'::add-mask::{command_data(variables[name])}', flush=True)
     with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as stream:
         stream.writelines(f'{name}={value}\n' for name, value in variables.items())
 
