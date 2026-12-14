@@ -59,7 +59,7 @@
       "producer": {"repo": "honua-io/honua-release", "workflows": ["exploratory-receipt.yml"], "state": "planned"},
       "receipt": "exploratory.json",
       "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256"],
-      "criterion": "A 90-minute exploratory session is recorded against the candidate ID, and no open P0 or P1 issue carries the label found-in/<candidate-id>. Each open P0 or P1 is a failed check; P2 findings ship as listed known gaps."
+      "criterion": "A 90-minute exploratory session is recorded against the candidate ID, and no open P0 or P1 issue carries the label found-in/<the candidate ID's first 12 hexadecimal characters>. Each open P0 or P1 is a failed check; P2 findings ship as listed known gaps."
     },
     {
       "id": "full-ci",

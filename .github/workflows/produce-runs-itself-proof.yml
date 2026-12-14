@@ -27,6 +27,25 @@ on:
         type: choice
         options: [rc, ga]
         default: rc
+  # A candidate round runs the fault rows on its second fresh stack set.
+  workflow_call:
+    inputs:
+      server_sha:
+        required: true
+        type: string
+      server_digest:
+        required: true
+        type: string
+      platform_lock_digest:
+        required: true
+        type: string
+      harness_commit:
+        required: true
+        type: string
+      release_tier:
+        required: false
+        type: string
+        default: rc
 
 permissions:
   contents: read
