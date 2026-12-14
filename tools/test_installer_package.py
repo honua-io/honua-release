@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 from http import HTTPStatus
 import json
+import sys
+import types
 
 import pytest
 import yaml
@@ -120,17 +122,25 @@ def test_the_packaged_console_digest_comes_from_the_package_manifest():
 
 
 def test_the_live_fetch_sends_no_ambient_credentials_and_follows_no_redirects(monkeypatch):
-    import requests
     seen = {}
 
     class Response:
         status_code, content = HTTPStatus.FOUND, b''
 
-    def get(session, url, **kwargs):
-        seen.update(trust_env=session.trust_env, **kwargs)
-        return Response()
+    class Session:
+        trust_env = True
 
-    monkeypatch.setattr(requests.Session, 'get', get)
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url, **kwargs):
+            seen.update(trust_env=self.trust_env, **kwargs)
+            return Response()
+
+    monkeypatch.setitem(sys.modules, 'requests', types.SimpleNamespace(Session=Session, RequestException=OSError))
     with pytest.raises(pkg.PackageError, match=f'HTTP {HTTPStatus.FOUND}'):
         pkg.anonymous_https_get(PREFIX + 'manifest.json')
     assert seen['trust_env'] is False and seen['allow_redirects'] is False
