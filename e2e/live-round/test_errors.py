@@ -5,10 +5,6 @@ import pytest
 
 from probes import gsr_query, has_document
 
-OPEN_EMPTY_BODIES = pytest.mark.xfail(reason="honua-server#11093: empty refusal bodies remain on these routes",
-                                      strict=False)
-
-
 @pytest.mark.parametrize("params, named", [
     ({"orderByFields": "nope DESC"}, "orderByFields"),
     ({"geometry": "0,0,1,1", "spatialRel": "notARelation"}, "spatialRel"),
@@ -45,16 +41,17 @@ def test_a_wrong_method_is_refused_with_a_body_and_allow(stack, projected_layer,
 
 
 @pytest.mark.parametrize("method, path", [
-    pytest.param("PUT", "/wms", marks=OPEN_EMPTY_BODIES),
-    pytest.param("DELETE", "/wmts", marks=OPEN_EMPTY_BODIES),
+    ("PUT", "/ogc/services/{service}/wms?service=WMS&request=GetCapabilities"),
+    ("DELETE", "/ogc/services/{service}/wmts?service=WMTS&request=GetCapabilities"),
     ("GET", "{temporal}/as-of?generation=-5"),
-    pytest.param("PUT", "{temporal}/capabilities", marks=OPEN_EMPTY_BODIES),
-    pytest.param("GET", "/api/nope", marks=OPEN_EMPTY_BODIES),
-    pytest.param("GET", "/ogc/nope", marks=OPEN_EMPTY_BODIES),
-    pytest.param("GET", "/rest/nope", marks=OPEN_EMPTY_BODIES),
+    ("GET", "{temporal}/as-of?generation=abc"),
+    ("PUT", "{temporal}/capabilities"),
+    ("GET", "/api/nope"),
+    ("GET", "/ogc/nope"),
+    ("GET", "/rest/nope"),
 ])
 def test_every_refusal_carries_a_body(stack, projected_layer, method, path):
-    response = stack.request(method, path.format(temporal=projected_layer.temporal))
+    response = stack.request(method, path.format(temporal=projected_layer.temporal, service=projected_layer.service))
     assert 400 <= response.status_code < 500 and has_document(response)
 
 
