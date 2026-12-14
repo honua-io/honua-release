@@ -44,7 +44,9 @@ All fifteen rows are required for RC and GA.
 | `security-open-high` | tracker count | manifest input from a trusted operator | no |
 
 The fresh-install rows run on a Launch Stack installed from the candidate package with template
-defaults (Small, ARM64, Cognito); other sizes and identity options are not qualified for rc.3.
+defaults (Small, ARM64) and the gate test identity provider; other sizes are not qualified for rc.3.
+Sign-in through the template's default Cognito pool with an authenticator code is covered by the
+recorded clean-account install on the rc.3 path, not by these rows.
 `runs-itself` covers the ten fault rows of `produce-runs-itself-proof.yml`. Exploratory findings block only at P0 and P1; P2 findings ship
 as known gaps in the notes.
 
@@ -165,8 +167,8 @@ the package. The Runs-Itself proof records no template identity yet.
 One parameter differs from the template defaults: the round's stack signs in through the gate test
 identity provider (`IdentityProvider=External`), because a stack with its own Cognito user pool
 invites its operator by email and the gate holds no way to read that invitation. That provider asks
-for no second factor, so the journey signs in without an authenticator code. Qualifying the Cognito
-default and its authenticator sign-in needs a test operator the gate can create in the stack's pool.
+for no second factor, so the journey signs in without an authenticator code. The recorded
+clean-account install on the rc.3 path covers the Cognito default and its authenticator sign-in.
 
 `exploratory-receipt.yml` writes the `exploratory` receipt after a recorded session of at least 90
 minutes on a round's installed stack. The dispatch names the session record and that round's run,
