@@ -44,7 +44,9 @@ All fifteen rows are required for RC and GA.
 | `security-open-high` | tracker count | manifest input from a trusted operator | no |
 
 The fresh-install rows run on a Launch Stack installed from the candidate package with template
-defaults (Small, ARM64, Cognito); other sizes and identity options are not qualified for rc.3.
+defaults (Small, ARM64) and the gate test identity provider; other sizes are not qualified for rc.3.
+Sign-in through the template's default Cognito pool with an authenticator code is covered by the
+recorded clean-account install on the rc.3 path, not by these rows.
 `runs-itself` covers the ten fault rows of `produce-runs-itself-proof.yml`. Exploratory findings block only at P0 and P1; P2 findings ship
 as known gaps in the notes.
 
@@ -120,6 +122,63 @@ GH_TOKEN=... python3 tools/rc_gate_window.py --platform-lock-file candidate-lock
 Cross-repository producers need a token with Actions read access to those repositories. After
 admission, the workflow refuses a `server_image_tag` whose digest, or a `server_sha`, differs from
 the admitted lock.
+
+## Producer notes: the candidate round
+
+`candidate-round.yml` measures `install`, `journey-installed`, `clients-through-waf`,
+`live-regression` and `runs-itself` for one candidate ID, given on dispatch or regenerated from the
+trunk manifest on its weekly schedule. Its first job regenerates the qualification lock from the
+checked-out manifest and refuses bytes whose sha256 is not the candidate ID; the server image and
+the installer commit come from that lock.
+
+1. `install` calls `produce-launch-stack-proof.yml` with `keep_stack`. It installs the pinned
+   installer's template with its defaults and the manifest-pinned Console bundle, runs the same
+   image, Hardened, Redis-off and HTTPS checks as the standalone proof, and leaves the ready stack
+   running. It records the identities it installed (`observed.json`: image digest, installer commit,
+   the sha256 of the template body CloudFormation returns for the stack, a JSON body in canonical form
+   with sorted keys and no insignificant whitespace, and the Console bundle sha256)
+   and registers the stack's sign-in callback with the gate test identity provider.
+2. `journey-installed` (`gate-journey.yml`), `clients-through-waf` (`gate-installed-clients.yml`)
+   and `live-regression` (`live-round.yml`) run on that stack in parallel. Each job signs in as the
+   stack's test operator through the stack's own sign-in flow and, where it needs one, mints an
+   admin API key named for the run that expires within four hours and is revoked when the job ends.
+   A key never leaves the job that minted it, because GitHub drops a masked job output; the
+   stack's sealed administrator credential is never read. The cloud credentials are dropped before
+   the clients or the browser run.
+3. `runs-itself` calls `produce-runs-itself-proof.yml` on its own fresh stacks at the same time. Its
+   receipt reports only the identities its own proof records.
+4. `stack-receipts` writes the four stack rows' receipts (`tools/round_receipts.py`). Only a row job
+   that succeeded hands its result file to its receipt; any other outcome is an executed row with its
+   checks failed. The install receipt probes readiness ten minutes or more after the stack was ready.
+5. `teardown` deletes the round stack (`tools/reap_gate_stacks.py --stack`, which accepts only the
+   stack whose `HonuaGateAttempt` tag is this run's). It runs whatever the rows did, lowers deletion
+   protection through the template's own parameters as the reaper does, and reports any retained
+   database snapshot. `reap-gate-stacks.yml` deletes a gate stack a cancelled runner left behind
+   after six hours.
+6. `promise-receipts` adds the Runs-Itself receipt and uploads `release-promise-receipts`.
+
+A round is not re-run: its stack is gone once the first attempt ends, so the receipt jobs refuse a
+second attempt. Dispatch a new round instead.
+
+Both producers install a qualification template the harness publishes for the run, not the
+candidate's installer package, so `templateSha256` differs from the lock until the round installs from
+the package. The Runs-Itself proof records no template identity yet.
+
+One parameter differs from the template defaults: the round's stack signs in through the gate test
+identity provider (`IdentityProvider=External`), because a stack with its own Cognito user pool
+invites its operator by email and the gate holds no way to read that invitation. That provider asks
+for no second factor, so the journey signs in without an authenticator code. The recorded
+clean-account install on the rc.3 path covers the Cognito default and its authenticator sign-in.
+
+`exploratory-receipt.yml` writes the `exploratory` receipt after a recorded session of at least 90
+minutes on a round's installed stack. The dispatch names the session record and that round's run,
+whose recorded install identities the receipt reports. Dispatch that round with
+`exploration_minutes` (up to 240) to keep its stack for the session before teardown. The record is a honua-io issue, or a comment
+on that issue, whose text names the full candidate ID and states `Session minutes: <n>`, the tester's
+own statement of the session's length. Open P0 and P1 issues labelled
+`found-in/<first 12 hexadecimal characters of the candidate ID>` in any honua-io repository are
+failed checks; only their count is written. The search counts only when its token sees every
+repository in the organization and GitHub reports it complete.
 
 ## Producer notes: agent-default-deny
 

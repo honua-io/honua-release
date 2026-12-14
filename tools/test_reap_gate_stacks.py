@@ -181,6 +181,34 @@ def test_time_budget_stops_new_deletions_and_reports_the_rest():
     assert report.failed == [{'stack': 'honua-gate-16', 'reason': 'deletion time budget spent; next run'}]
 
 
+class MissingStackAws(FakeAws):
+    def _describe_stacks(self, args):
+        raise AwsCommandError('aws cloudformation describe-stacks failed (ValidationError)', 'ValidationError')
+
+
+def test_run_teardown_deletes_its_own_young_stack():
+    fake = FakeAws([stack('honua-gate-cr-9', created=YOUNG)])
+    report = reaper.tear_down(fake, ('honua-gate-cr-9', '1'), CONFIG)
+    assert report.reaped == [{'stack': 'honua-gate-cr-9', 'status': 'DELETE_COMPLETE'}]
+
+
+def test_run_teardown_refuses_a_stack_of_another_attempt():
+    fake = FakeAws([stack('honua-gate-cr-9', created=YOUNG)])
+    try:
+        reaper.tear_down(fake, ('honua-gate-cr-9', '2'), CONFIG)
+    except reaper.ObservationError as error:
+        assert 'attempt 2' in str(error)
+    else:
+        raise AssertionError('a stack of another attempt was deleted')
+    assert 'delete-stack' not in fake.operations()
+
+
+def test_run_teardown_of_a_stack_never_created_passes():
+    report = reaper.tear_down(MissingStackAws([]), ('honua-gate-cr-9', '1'), CONFIG)
+    assert report.skipped == [{'stack': 'honua-gate-cr-9', 'reason': 'not created or already deleted'}]
+    assert not report.failed
+
+
 def test_summary_and_exit_code(tmp_path, monkeypatch):
     summary = tmp_path / 'summary.md'
     monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(summary))

@@ -1,0 +1,313 @@
+name: candidate-round
+run-name: Candidate round ${{ inputs.platform_lock_digest || 'for the pinned manifest' }} (${{ github.event_name }})
+# The fresh-install promise rows for one candidate (certification/RELEASE-PROMISE.md). One stack is
+# installed from the candidate's pinned installer with template defaults and kept for the round: the
+# installed Console journey, the published clients through its CDN and WAF and the live round run on
+# it, then it is deleted. Runs-Itself installs its own stacks and runs its fault rows in parallel.
+# Every row writes its receipt into release-promise-receipts, failed or not; the teardown job runs
+# even when a row fails, and reap-gate-stacks removes any stack a cancelled runner left behind.
+on:
+  workflow_dispatch:
+    inputs:
+      platform_lock_digest:
+        description: Candidate ID, the sha256 of the qualification lock this trunk's manifest regenerates (empty takes it from the manifest)
+        required: false
+        type: string
+        default: ""
+      runs_itself:
+        description: Also run the Runs-Itself fault rows on a second set of fresh stacks (about five hours)
+        required: false
+        type: boolean
+        default: true
+      exploration_minutes:
+        description: Keep the installed stack this many minutes (up to 240) for the exploratory session before teardown
+        required: false
+        type: number
+        default: 0
+  schedule:
+    - cron: "23 9 * * 1"
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+  id-token: write
+
+concurrency:
+  group: candidate-round
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      candidate_id: ${{ steps.lock.outputs.candidate_id }}
+      server_sha: ${{ steps.lock.outputs.server_sha }}
+      server_digest: ${{ steps.lock.outputs.server_digest }}
+      installer_sha: ${{ steps.lock.outputs.installer_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      - name: Regenerate the candidate lock
+        id: lock
+        env:
+          CANDIDATE_ID: ${{ inputs.platform_lock_digest }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CANDIDATE_ID" ]]; then
+            CANDIDATE_ID="$(cd tools && python3 -c 'from pathlib import Path; from promise_dispatch import qualification_lock_digest; print(qualification_lock_digest(Path("../platform-manifest.yaml")))')"
+          fi
+          python3 tools/round_receipts.py lock --manifest platform-manifest.yaml --candidate-id "$CANDIDATE_ID" \
+            --out "$RUNNER_TEMP/lock/platform-lock.json"
+          echo "Candidate \`$CANDIDATE_ID\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-lock
+          path: ${{ runner.temp }}/lock/platform-lock.json
+          if-no-files-found: error
+          retention-days: 14
+
+  install:
+    needs: candidate
+    uses: ./.github/workflows/produce-launch-stack-proof.yml
+    with:
+      server_sha: ${{ needs.candidate.outputs.server_sha }}
+      server_digest: ${{ needs.candidate.outputs.server_digest }}
+      platform_lock_digest: ${{ needs.candidate.outputs.candidate_id }}
+      harness_commit: ${{ needs.candidate.outputs.installer_sha }}
+      keep_stack: true
+    secrets: inherit
+
+  journey-installed:
+    needs: install
+    uses: ./.github/workflows/gate-journey.yml
+    with:
+      stack_url: ${{ needs.install.outputs.stack_url }}
+    secrets: inherit
+
+  clients-through-waf:
+    needs: install
+    uses: ./.github/workflows/gate-installed-clients.yml
+    with:
+      stack_url: ${{ needs.install.outputs.stack_url }}
+      platform_label: candidate-round
+    secrets: inherit
+
+  live-regression:
+    needs: install
+    uses: ./.github/workflows/live-round.yml
+    with:
+      stack_url: ${{ needs.install.outputs.stack_url }}
+      stack_label: candidate round
+      gate_stack: true
+    secrets: inherit
+
+  runs-itself:
+    needs: candidate
+    if: github.event_name == 'schedule' || inputs.runs_itself
+    uses: ./.github/workflows/produce-runs-itself-proof.yml
+    with:
+      server_sha: ${{ needs.candidate.outputs.server_sha }}
+      server_digest: ${{ needs.candidate.outputs.server_digest }}
+      platform_lock_digest: ${{ needs.candidate.outputs.candidate_id }}
+      harness_commit: ${{ needs.candidate.outputs.installer_sha }}
+    secrets: inherit
+
+  # The exploratory session runs on this round's stack, so a dispatch may hold it before teardown.
+  exploration:
+    needs: install
+    if: github.event_name == 'workflow_dispatch' && inputs.exploration_minutes > 0
+    runs-on: ubuntu-latest
+    timeout-minutes: 250
+    steps:
+      - name: Hold the stack for the exploratory session
+        env:
+          MINUTES: ${{ inputs.exploration_minutes }}
+          STACK_URL: ${{ needs.install.outputs.stack_url }}
+        run: |
+          set -euo pipefail
+          [[ "$MINUTES" =~ ^[0-9]+$ && "$MINUTES" -le 240 ]] || { echo "::error::exploration_minutes must be 0 to 240"; exit 1; }
+          echo "Exploratory session on $STACK_URL until $(date -u -d "+${MINUTES} minutes" +%H:%MZ)" >> "$GITHUB_STEP_SUMMARY"
+          sleep "$((MINUTES * 60))"
+
+  # Only a producer job that succeeded hands its result to a receipt; any other outcome is a failed row.
+  stack-receipts:
+    needs: [candidate, install, journey-installed, clients-through-waf, live-regression]
+    if: always() && needs.candidate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt "requests>=2.31"
+      - name: Refuse a re-run
+        run: |
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] \
+            || { echo "::error::A re-run would measure a deleted stack: dispatch a new candidate round"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: round-lock
+          path: round/round-lock
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: round-install
+          path: round/round-install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: round-result-journey-installed
+          path: round/round-result-journey-installed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: round-result-clients-through-waf
+          path: round/round-result-clients-through-waf
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.live-regression.outputs.summary_artifact != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.live-regression.outputs.summary_artifact }}
+          path: round/live-round
+      - name: Write the stack rows' receipts
+        env:
+          INSTALL: ${{ needs.install.result }}
+          JOURNEY: ${{ needs.journey-installed.result }}
+          CLIENTS: ${{ needs.clients-through-waf.result }}
+          LIVE: ${{ needs.live-regression.result }}
+        run: |
+          set -euo pipefail
+          row() {
+            local name="$1" outcome="$2" result="$3" args=()
+            [[ "$outcome" == success ]] && args=(--result "$result")
+            python3 tools/round_receipts.py row "$name" "${args[@]}" --lock round/round-lock/platform-lock.json \
+              --observed round/round-install/observed.json --out receipts
+          }
+          row install "$INSTALL" round/round-install/launch-stack-install.json
+          row journey-installed "$JOURNEY" round/round-result-journey-installed/journey-installed.json
+          row clients-through-waf "$CLIENTS" round/round-result-clients-through-waf/clients-through-waf.json
+          row live-regression "$LIVE" round/live-round/live-round.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stack-receipts
+          path: receipts/
+          if-no-files-found: error
+          retention-days: 14
+
+  teardown:
+    needs: [install, stack-receipts, exploration]
+    if: always() && needs.install.result != 'skipped'
+    environment: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet "pyyaml>=6.0"
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-release-${{ github.run_id }}
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+          role-chaining: true
+          role-skip-session-tagging: true
+          role-duration-seconds: 3600
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-teardown-${{ github.run_id }}
+      # A re-run keeps the stack name of the attempt that installed it; its attempt tag follows the name.
+      - name: Delete the round stack
+        env:
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          STACK_NAME: ${{ needs.install.outputs.stack_name || format('honua-gate-ls-{0}-{1}', github.run_id, github.run_attempt) }}
+        run: |
+          set -euo pipefail
+          [[ "$STACK_NAME" =~ ^honua-gate-ls-${GITHUB_RUN_ID}-([0-9]+)$ ]] \
+            || { echo "::error::Unexpected round stack name"; exit 1; }
+          python3 tools/reap_gate_stacks.py --stack "$STACK_NAME" \
+            --attempt-id "run-${GITHUB_RUN_ID}-attempt-${BASH_REMATCH[1]}" --out "$RUNNER_TEMP/teardown.json"
+      - name: Drop the deleted stack's sign-in callback
+        if: always()
+        run: python3 tools/gate_stack_session.py sync-callbacks
+
+  promise-receipts:
+    needs: [candidate, stack-receipts, runs-itself, teardown]
+    if: always() && needs.candidate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      - name: Refuse a re-run
+        run: |
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] \
+            || { echo "::error::A re-run would measure a deleted stack: dispatch a new candidate round"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: round-lock
+          path: round/round-lock
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: stack-receipts
+          path: round/stack-receipts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.runs-itself.result == 'success'
+        with:
+          name: runs-itself-proof
+          path: round/runs-itself-proof
+      - name: Write the Runs-Itself receipt and collect every row
+        env:
+          RUNS_ITSELF: ${{ needs.runs-itself.result }}
+          STACK_TEARDOWN: ${{ needs.teardown.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p receipts
+          if compgen -G "round/stack-receipts/*.json" > /dev/null; then
+            cp round/stack-receipts/*.json receipts/
+          else
+            echo "::error::The stack rows wrote no receipts"
+          fi
+          if [[ "$RUNS_ITSELF" != skipped ]]; then
+            args=()
+            [[ "$RUNS_ITSELF" == success ]] && args=(--result round/runs-itself-proof/runs-itself-proof.json)
+            python3 tools/round_receipts.py row runs-itself "${args[@]}" --lock round/round-lock/platform-lock.json \
+              --out receipts
+          fi
+          {
+            echo "| row | status | checks | failed |"
+            echo "|---|---|---|---|"
+            jq -r '"| \(.row) | \(.status) | \(.checks.total) | \(.checks.failed) |"' receipts/*.json
+            echo ""
+            echo "Round stack teardown: $STACK_TEARDOWN"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-promise-receipts
+          path: receipts/
+          if-no-files-found: error
+          retention-days: 14

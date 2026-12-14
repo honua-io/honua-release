@@ -36,6 +36,31 @@ on:
         required: false
         type: string
         default: ""
+  # A candidate round keeps the ready stack for its own jobs and deletes it in its own teardown job.
+  workflow_call:
+    inputs:
+      server_sha:
+        required: true
+        type: string
+      server_digest:
+        required: true
+        type: string
+      platform_lock_digest:
+        required: true
+        type: string
+      harness_commit:
+        required: true
+        type: string
+      keep_stack:
+        description: Leave the ready stack running and report its URL; the caller tears it down
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      stack_url:
+        value: ${{ jobs.produce.outputs.stack_url }}
+      stack_name:
+        value: ${{ jobs.produce.outputs.stack_name }}
 
 permissions:
   contents: read
@@ -51,6 +76,9 @@ jobs:
     environment: gate
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    outputs:
+      stack_url: ${{ steps.kept.outputs.stack_url }}
+      stack_name: ${{ steps.preflight.outputs.stack_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,7 +89,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Python validation dependencies
-        run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.18"
+        run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.18" "requests>=2.31"
 
       - name: Validate gate environment variables and dispatch inputs
         id: preflight
@@ -80,8 +108,13 @@ jobs:
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
           STACK_SUFFIX: ${{ inputs.stack_suffix }}
           CONSOLE_BUNDLE_VERSION: ${{ inputs.console_bundle_version }}
+          KEEP_STACK: ${{ inputs.keep_stack == true }}
         run: |
           set -euo pipefail
+          if [[ "$KEEP_STACK" == "true" && ( -n "$TEMPLATE_URL_OVERRIDE" || -n "$CONSOLE_BUNDLE_VERSION" ) ]]; then
+            echo "::error::A kept stack installs the pinned harness template with its pinned Console bundle"
+            exit 1
+          fi
           missing=()
           for name in HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN HONUA_GATE_CFN_ROLE_ARN; do
             if [[ -z "${!name:-}" ]]; then
@@ -146,6 +179,7 @@ jobs:
           persist-credentials: false
 
       - name: Pin the installer harness commit
+        id: harness
         if: inputs.template_url == ''
         env:
           HARNESS_COMMIT: ${{ inputs.harness_commit }}
@@ -159,6 +193,7 @@ jobs:
           fi
           git -C harness merge-base --is-ancestor "$sha" origin/trunk \
             || { echo "::error::The installer harness commit is not on its trunk"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Installer harness: $sha" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Assume release gate OIDC role
@@ -224,6 +259,7 @@ jobs:
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
           STACK_NAME: ${{ steps.preflight.outputs.stack_name }}
           CONSOLE_BUNDLE_VERSION: ${{ inputs.console_bundle_version }}
+          KEEP_STACK: ${{ inputs.keep_stack == true }}
         run: |
           set -euo pipefail
           umask 077
@@ -240,10 +276,40 @@ jobs:
           if [[ -n "$CONSOLE_BUNDLE_VERSION" ]]; then
             args+=(--console-bundle-version "$CONSOLE_BUNDLE_VERSION")
           fi
+          if [[ "$KEEP_STACK" == "true" ]]; then
+            args+=(--keep-stack)
+          fi
           python3 tools/run_launch_stack_qualification.py "${args[@]}"
 
+      # The stack signs in through the gate identity provider, which accepts only registered callbacks.
+      - name: Register the kept stack's sign-in callback and record what it installed
+        id: kept
+        if: inputs.keep_stack
+        env:
+          INSTALLER_SHA: ${{ steps.harness.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 tools/gate_stack_session.py sync-callbacks
+          aws cloudformation get-template --region us-east-1 --output json --template-stage Original \
+            --stack-name "$(jq -r .stackName proof/launch-stack-install.json)" > "$RUNNER_TEMP/deployed-template.json"
+          python3 tools/round_receipts.py observed --install proof/launch-stack-install.json \
+            --deployed-template "$RUNNER_TEMP/deployed-template.json" \
+            --console-bundle "$HONUA_CONSOLE_BUNDLE" --installer-sha "$INSTALLER_SHA" --out proof/observed.json
+          echo "stack_url=$(jq -r .stackUrl proof/launch-stack-install.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the kept stack's install facts
+        if: inputs.keep_stack
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-install
+          path: |
+            proof/launch-stack-install.json
+            proof/observed.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Guarantee disposable stack teardown
-        if: always() && steps.preflight.outcome == 'success' && (inputs.template_url != '' || steps.template.outcome == 'success')
+        if: always() && !inputs.keep_stack && steps.preflight.outcome == 'success' && (inputs.template_url != '' || steps.template.outcome == 'success')
         env:
           HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || steps.template.outputs.url }}
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
@@ -272,6 +338,7 @@ jobs:
             --out proof
 
       - name: Verify emitted Launch Stack proof against receipt contract
+        if: ${{ !inputs.keep_stack }}
         env:
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
@@ -286,6 +353,7 @@ jobs:
             --out "$RUNNER_TEMP/verified-receipts"
 
       - name: Upload Launch Stack qualification proof
+        if: ${{ !inputs.keep_stack }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launch-stack-proof

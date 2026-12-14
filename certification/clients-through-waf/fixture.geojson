@@ -1,0 +1,103 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -157.8583,
+     21.3069
+    ]
+   },
+   "properties": {
+    "name": "Honolulu",
+    "elevation_m": 5
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -155.0868,
+     19.7241
+    ]
+   },
+   "properties": {
+    "name": "Hilo",
+    "elevation_m": 12
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -156.47,
+     20.8893
+    ]
+   },
+   "properties": {
+    "name": "Kahului",
+    "elevation_m": 8
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -159.3711,
+     21.9811
+    ]
+   },
+   "properties": {
+    "name": "Lihue",
+    "elevation_m": 63
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -155.9969,
+     19.64
+    ]
+   },
+   "properties": {
+    "name": "Kailua-Kona",
+    "elevation_m": 3
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -157.0226,
+     21.0906
+    ]
+   },
+   "properties": {
+    "name": "Kaunakakai",
+    "elevation_m": 4
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     -156.9273,
+     20.8275
+    ]
+   },
+   "properties": {
+    "name": "Lanai City",
+    "elevation_m": 494
+   }
+  }
+ ]
+}

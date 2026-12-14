@@ -425,9 +425,10 @@ def test_cli_writes_failure_report_and_exits_nonzero(tmp_path):
 def test_reusable_workflow_downloads_named_run_and_enforces_report():
     workflow = yaml.safe_load((checker.ROOT / ".github/workflows/gate-journey.yml").read_text())
     call = workflow[True]["workflow_call"]
-    assert call["inputs"]["receipts_run_id"]["required"]
-    assert call["inputs"]["candidate_digest"]["required"]
+    assert {"receipts_run_id", "receipts_run_attempt", "candidate_digest"} <= set(call["inputs"])
     steps = workflow["jobs"]["journey"]["steps"]
+    required = next(s for s in steps if s.get("name") == "Require the receipts run and the candidate")
+    assert all(f'-n "${name}"' in required["run"] for name in ("RECEIPTS_RUN_ID", "RECEIPTS_RUN_ATTEMPT", "CANDIDATE_DIGEST"))
     download = next(s for s in steps if s.get("name") == "Download per-cell receipts from the named run")
     assert download["with"]["run-id"] == "${{ inputs.receipts_run_id }}"
     assert download["with"]["merge-multiple"] is False
@@ -507,10 +508,11 @@ def test_postgresql_job_proof_is_preserved_and_bound_to_stage_five(intake):
     assert_red(intake, "mismatched completed PostgreSQL job proof")
 
 
-def _expression(condition, *, event, workflow):
-    """Evaluate a simple Actions `if:` over github.event_name / github.workflow."""
+def _expression(condition, *, event, workflow, stack_url=""):
+    """Evaluate a simple Actions `if:` over github.event_name / github.workflow / inputs.stack_url."""
     text = condition.strip().removeprefix("${{").removesuffix("}}").strip()
     text = text.replace("github.event_name", repr(event)).replace("github.workflow", repr(workflow))
+    text = text.replace("inputs.stack_url", repr(stack_url))
     text = text.replace("&&", " and ").replace("||", " or ").replace("!=", " != ")
     text = re.sub(r"!(?!=)", " not ", text)
     return eval(text, {"__builtins__": {}}, {})  # noqa: S307 - literals only
@@ -526,6 +528,8 @@ def test_train_call_never_runs_the_standalone_candidate_job(event):
     assert not _expression(condition, event=event, workflow="nightly-certification")
     assert not _expression(condition, event=event, workflow="release-train")
     assert _expression(condition, event="workflow_dispatch", workflow="gate-journey")
+    assert not _expression(condition, event="workflow_dispatch", workflow="gate-journey",
+                           stack_url="https://stack.example")
 
 
 # founder ruling ga-cells-single-tenant-2026-10-27 (e2e/ga_single_tenant.py)

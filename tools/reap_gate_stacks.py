@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Delete honua-gate stacks that outlived their run: cancelled runners never reach their teardown step."""
+"""Delete honua-gate stacks that outlived their run: cancelled runners never reach their teardown step.
+
+With --stack and --attempt-id it is the teardown of one run's own stack, at any age.
+"""
 from __future__ import annotations
 
 import argparse
@@ -190,6 +193,31 @@ def reap(aws: Any, options: tuple[ReaperConfig, bool], clock: Clock = Clock()) -
     return report
 
 
+def owned_run_stack(aws: Any, name: str, attempt_id: str) -> dict | None:
+    """The run's stack, or None when it was never created or is already deleted."""
+    try:
+        stack = _describe(aws, name)
+    except AwsCommandError as error:
+        if error.error_code == 'ValidationError':
+            return None
+        raise
+    tags = {item.get('Key'): item.get('Value') for item in stack.get('Tags') or []}
+    if tags.get('HonuaGate') != 'true' or tags.get('HonuaGateAttempt') != attempt_id:
+        raise ObservationError(f'{name} is not a gate stack of attempt {attempt_id}')
+    return stack
+
+
+def tear_down(aws: Any, run_stack: tuple[str, str], config: ReaperConfig) -> ReapReport:
+    name, attempt_id = run_stack
+    report = ReapReport()
+    stack = owned_run_stack(aws, name, attempt_id)
+    if stack is None:
+        report.skipped.append({'stack': name, 'reason': 'not created or already deleted'})
+    else:
+        _reap_one(aws, stack, (config, False), report)
+    return report
+
+
 def step_summary(report: ReapReport) -> str:
     lines = ['## honua-gate stack reaper', '', '| Stack | Outcome | Detail |', '| --- | --- | --- |']
     lines += [f"| {item['stack']} | reaped | {item['status']} |" for item in report.reaped]
@@ -219,14 +247,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--region', default=DEFAULT_REGION)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--stack', help='tear down only this run stack, at any age (needs --attempt-id)')
+    parser.add_argument('--attempt-id', help='the HonuaGateAttempt tag the run stack must carry')
     args = parser.parse_args(argv)
+    if bool(args.stack) != bool(args.attempt_id) or (args.stack and args.dry_run):
+        parser.error('--stack and --attempt-id go together, without --dry-run')
     role_arn = os.environ.get('HONUA_GATE_CFN_ROLE_ARN', '')
     if not role_arn and not args.dry_run:
         print('HONUA_GATE_CFN_ROLE_ARN is required', file=sys.stderr)
         return 2
     config = ReaperConfig(region=args.region, cfn_role_arn=role_arn)
     try:
-        report = reap(AwsCliAdapter(config), (config, args.dry_run))
+        aws = AwsCliAdapter(config)
+        report = (tear_down(aws, (args.stack, args.attempt_id), config) if args.stack
+                  else reap(aws, (config, args.dry_run)))
     except (AwsCommandError, ObservationError, TimeoutError) as error:
         print(f'Gate stack reaper failed: {error}', file=sys.stderr)
         return 1
