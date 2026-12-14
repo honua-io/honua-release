@@ -10,7 +10,7 @@ import pytest
 
 from conftest import ANCHOR, PROJECTED_SRID
 from probes import has_document
-from test_writes import wfs_insert
+from test_writes import WfsFeature, wfs_insert
 
 NOT_A_KEY = "hnua_liveRoundNotARealKeyAAAAAAAAAAAAAAAAAAA"
 MCP_INITIALIZE = {"jsonrpc": "2.0", "id": 42, "method": "initialize", "params": {
@@ -51,15 +51,17 @@ def test_gsr_refuses_an_unknown_key_in_its_error_envelope(stack, failed_logins):
 
 
 @pytest.mark.failed_login
-@pytest.mark.xfail(reason="honua-server#11094: a refusal sent before the body is read answers id null", strict=False)
 def test_mcp_refusal_echoes_the_request_id_on_a_streamed_body(stack, failed_logins):
-    """curl streams a chunked body behind Expect: 100-continue, so the server refuses before reading it."""
+    """curl uploads the body from stdin with no Content-Length: chunked on HTTP/1.1, a plain stream on HTTP/2.
+
+    A hand-set Transfer-Encoding header would make curl chunk-frame the body inside HTTP/2 DATA frames,
+    so the server would receive invalid JSON and rightly answer id null."""
     failed_logins.spend()
     completed = subprocess.run(
         ["curl", "-sS", "-A", stack.session.headers["User-Agent"], "-H", f"X-API-Key: {NOT_A_KEY}",
-         "-H", "Transfer-Encoding: chunked", "-H", "Content-Type: application/json",
+         "-H", "Content-Type: application/json",
          "-H", "Accept: application/json, text/event-stream", "-w", "\n%{http_code}",
-         "--data-binary", "@-", stack.url("/mcp")],
+         "-X", "POST", "-T", "-", stack.url("/mcp")],
         input=json.dumps(MCP_INITIALIZE).encode(), capture_output=True, check=True, timeout=60)
     body, status = completed.stdout.decode().rsplit("\n", 1)
     assert status == "401" and json.loads(body).get("id") == MCP_INITIALIZE["id"]
@@ -73,7 +75,7 @@ def test_a_read_only_key_cannot_write(stack, projected_layer, reader_key, protoc
         point = (f'<gml:Point srsName="urn:ogc:def:crs:EPSG::{PROJECTED_SRID}"><gml:pos>{ANCHOR["x"]} '
                  f'{ANCHOR["y"]}</gml:pos></gml:Point>')
         response = stack.post("/wfs", key=reader_key, headers={"Content-Type": "text/xml"},
-                              data=wfs_insert(projected_layer, "denied", point))
+                              data=wfs_insert(stack, projected_layer, WfsFeature("denied", point)))
     assert response.status_code == 403
 
 

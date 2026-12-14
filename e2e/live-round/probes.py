@@ -40,6 +40,12 @@ def wfs_get(stack, layer, **params) -> str:
     return response.text
 
 
+def wfs_namespace(stack, layer) -> str:
+    """The target namespace the stack publishes for a layer's WFS feature type."""
+    text = wfs_get(stack, layer, request="DescribeFeatureType")
+    return re.search(r'targetNamespace="([^"]+)"', text).group(1)
+
+
 def wfs_hits(stack, layer, **params) -> int:
     text = wfs_get(stack, layer, resultType="hits", **params)
     return int(re.search(r'numberMatched="(\d+)"', text).group(1))
