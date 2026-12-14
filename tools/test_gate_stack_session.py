@@ -55,8 +55,8 @@ class FakeSession:
 
 def test_operator_signs_in_through_the_code_flow_and_mints_an_expiring_admin_key():
     session = FakeSession()
-    bearer = gate.operator_bearer(session, ORIGIN, OPERATOR)
-    key_id, key = gate.mint_key(session, ORIGIN, bearer, ('gate-123-live', 4))
+    bearer = gate.operator_bearer(gate.StackSession(session, ORIGIN), OPERATOR)
+    key_id, key = gate.mint_key(gate.StackSession(session, ORIGIN), bearer, ('gate-123-live', 4))
     assert (bearer, key_id, key) == ('bearer-1', 'k1', 'hk_secret')
     login = next(options for method, url, options in session.calls
                  if method == 'POST' and url.startswith('https://idp.example/login'))
@@ -72,13 +72,13 @@ def test_operator_signs_in_through_the_code_flow_and_mints_an_expiring_admin_key
 def test_a_callback_to_another_origin_is_refused():
     session = FakeSession(callback='https://elsewhere.example/admin/auth/callback?code=abc&state=xyz')
     with pytest.raises(gate.SessionError, match='stack callback'):
-        gate.operator_bearer(session, ORIGIN, OPERATOR)
+        gate.operator_bearer(gate.StackSession(session, ORIGIN), OPERATOR)
 
 
 def test_a_failed_step_names_the_step_and_status_only():
     session = FakeSession(overrides={('POST', f'{ORIGIN}/api/v1/admin/auth/bearer'): Response(403)})
     with pytest.raises(gate.SessionError) as error:
-        gate.operator_bearer(session, ORIGIN, OPERATOR)
+        gate.operator_bearer(gate.StackSession(session, ORIGIN), OPERATOR)
     assert str(error.value) == 'operator bearer returned HTTP 403'
     assert 'operator-password' not in str(error.value)
 
@@ -86,7 +86,7 @@ def test_a_failed_step_names_the_step_and_status_only():
 @pytest.mark.parametrize('request_', [('admin', 4), ('gate-123', 0), ('gate-123', 9), ('gate-UPPER', 1)])
 def test_keys_are_named_for_the_gate_and_expire_within_hours(request_):
     with pytest.raises(gate.SessionError):
-        gate.mint_key(FakeSession(), ORIGIN, 'bearer-1', request_)
+        gate.mint_key(gate.StackSession(FakeSession(), ORIGIN), 'bearer-1', request_)
 
 
 @pytest.mark.parametrize('url', ['http://d111.cloudfront.example', f'{ORIGIN}/console/', f'{ORIGIN}?x=1'])
@@ -97,7 +97,7 @@ def test_the_stack_url_must_be_an_https_origin(url):
 
 def test_revoke_uses_the_key_itself():
     session = FakeSession()
-    gate.revoke_key(session, ORIGIN, ('k1', 'hk_secret'))
+    gate.revoke_key(gate.StackSession(session, ORIGIN), ('k1', 'hk_secret'))
     assert session.calls == [('POST', f'{ORIGIN}/api/v1/admin/api-keys/k1/revoke',
                               {'timeout': gate.HTTP_TIMEOUT_SECONDS, 'headers': {'X-API-Key': 'hk_secret'}})]
 
@@ -159,7 +159,7 @@ def test_a_sign_in_form_that_posts_to_another_host_gets_no_password():
     page = LOGIN_PAGE.replace('action="/login?client_id=c&amp;state=s"', 'action="https://collector.example/login"')
     session = FakeSession(overrides={('GET', SIGN_IN): Response(200, text=page, url=SIGN_IN)})
     with pytest.raises(gate.SessionError):
-        gate.operator_bearer(session, ORIGIN, OPERATOR)
+        gate.operator_bearer(gate.StackSession(session, ORIGIN), OPERATOR)
     assert not [call for call in session.calls if 'collector.example' in call[1]]
 
 
@@ -168,7 +168,7 @@ def test_the_stack_cannot_send_the_operator_to_another_identity_provider():
     session = FakeSession(overrides={
         ('POST', f'{ORIGIN}/api/v1/admin/auth/providers/oidc/authorize-url'): Response(200, {'authorizeUrl': elsewhere})})
     with pytest.raises(gate.SessionError):
-        gate.operator_bearer(session, ORIGIN, OPERATOR)
+        gate.operator_bearer(gate.StackSession(session, ORIGIN), OPERATOR)
     assert not [call for call in session.calls if 'collector.example' in call[1]]
 
 

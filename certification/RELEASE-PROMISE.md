@@ -170,7 +170,8 @@ default and its authenticator sign-in needs a test operator the gate can create 
 
 `exploratory-receipt.yml` writes the `exploratory` receipt after a recorded session of at least 90
 minutes on a round's installed stack. The dispatch names the session record and that round's run,
-whose recorded install identities the receipt reports. The record is a honua-io issue, or a comment
+whose recorded install identities the receipt reports. Dispatch that round with
+`exploration_minutes` (up to 240) to keep its stack for the session before teardown. The record is a honua-io issue, or a comment
 on that issue, whose text names the full candidate ID and states `Session minutes: <n>`, the tester's
 own statement of the session's length. Open P0 and P1 issues labelled
 `found-in/<first 12 hexadecimal characters of the candidate ID>` in any honua-io repository are

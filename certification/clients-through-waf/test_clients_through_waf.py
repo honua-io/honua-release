@@ -96,7 +96,7 @@ def test_check_passes_only_on_oracle_count_and_no_403():
 
 def test_a_raising_reader_fails_alone_and_cleanup_runs(stack, tmp_path):
     resources = stack(FakeResources(), (("first", broken), ("second", counting(3))))
-    document, readers_ran = run.certify(ORIGIN, KEY, {}, FIXTURE)
+    document, readers_ran = run.certify(run.StackAccess(ORIGIN, KEY), {}, FIXTURE)
     statuses = {check["id"]: check["status"] for check in document["readers"]}
     assert readers_ran and resources.removed
     assert statuses == {"first": "fail", "second": "pass"}
@@ -106,14 +106,14 @@ def test_a_raising_reader_fails_alone_and_cleanup_runs(stack, tmp_path):
 
 def test_cleanup_leftovers_are_a_failed_check(stack):
     stack(FakeResources(leftovers=["layer 42: 500"]), (("only", counting(3)),))
-    document, _ = run.certify(ORIGIN, KEY, {}, FIXTURE)
+    document, _ = run.certify(run.StackAccess(ORIGIN, KEY), {}, FIXTURE)
     assert document["cleanup"]["status"] == "fail"
     assert document["checks"] == {"total": 2, "failed": 1}
 
 
 def test_publish_failure_fails_every_reader_and_still_cleans_up(stack):
     resources = stack(FakeResources(publish_error=AssertionError("import refused")), (("a", counting(3)), ("b", counting(3))))
-    document, readers_ran = run.certify(ORIGIN, KEY, {}, FIXTURE)
+    document, readers_ran = run.certify(run.StackAccess(ORIGIN, KEY), {}, FIXTURE)
     assert not readers_ran and resources.removed
     assert document["checks"] == {"total": 3, "failed": 2}
     assert all("import refused" in check["detail"] for check in document["readers"])
@@ -121,7 +121,7 @@ def test_publish_failure_fails_every_reader_and_still_cleans_up(stack):
 
 def test_result_file_never_holds_the_key(stack, tmp_path):
     stack(FakeResources(), (("leaky", broken),))
-    document, _ = run.certify(ORIGIN, KEY, {}, FIXTURE)
+    document, _ = run.certify(run.StackAccess(ORIGIN, KEY), {}, FIXTURE)
     out = tmp_path / "result.json"
     run.write_result(out, document, KEY)
     assert KEY not in out.read_text()

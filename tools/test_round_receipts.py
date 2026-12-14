@@ -26,14 +26,14 @@ def admitted(row_id: str, document: dict) -> dict:
     ('install', (7, 0)), ('journey-installed', (15, 0)), ('clients-through-waf', (7, 0)), ('runs-itself', (10, 0)),
 ])
 def test_a_passing_row_receipt_is_admitted_for_its_candidate(row_id, checks):
-    document = rounds.receipt(row_id, LOCK_BYTES, OBSERVED, checks)
+    document = rounds.receipt(row_id, LOCK_BYTES, rounds.Measured(OBSERVED, checks))
     assert document['candidateId'] == CANDIDATE.id and document['status'] == 'pass'
     assert set(document['observed']) == set(built_row(row_id)['observes'])
     assert admitted(row_id, document)['status'] == 'PASS'
 
 
 def test_a_row_with_a_failed_check_is_refused():
-    document = rounds.receipt('clients-through-waf', LOCK_BYTES, OBSERVED, (7, 1))
+    document = rounds.receipt('clients-through-waf', LOCK_BYTES, rounds.Measured(OBSERVED, (7, 1)))
     assert document['status'] == 'fail'
     assert admitted('clients-through-waf', document)['status'] != 'PASS'
 
@@ -83,14 +83,14 @@ def test_runs_itself_counts_one_check_per_fault_row():
 def test_observed_identities_hash_the_template_body_the_stack_was_created_from(tmp_path):
     bundle = tmp_path / 'console.zip'
     bundle.write_bytes(b'bundle')
-    observed = rounds.observed_identities(INSTALL, {'TemplateBody': 'deployed'}, bundle, '4' * 40)
+    observed = rounds.observed_identities(INSTALL, {'TemplateBody': 'deployed'}, rounds.InstalledFrom(bundle, '4' * 40))
     assert observed['templateSha256'] == 'sha256:' + hashlib.sha256(b'deployed').hexdigest()
     assert observed['consoleBundleSha256'].startswith('sha256:') and observed['installerSha'] == '4' * 40
     with pytest.raises(ValueError):
-        rounds.observed_identities(INSTALL, {}, bundle, '4' * 40)
+        rounds.observed_identities(INSTALL, {}, rounds.InstalledFrom(bundle, '4' * 40))
     canonical = b'{"Resources":{"A":{"Type":"x"}},"\xc3\xa9":1}'
     json_body = rounds.observed_identities(INSTALL, {'TemplateBody': {'\u00e9': 1, 'Resources': {'A': {'Type': 'x'}}}},
-                                           bundle, '4' * 40)
+                                           rounds.InstalledFrom(bundle, '4' * 40))
     assert json_body['templateSha256'] == 'sha256:' + hashlib.sha256(canonical).hexdigest()
 
 
@@ -120,5 +120,5 @@ def test_row_command_writes_a_failed_receipt_when_the_result_is_missing(tmp_path
 
 def test_a_runs_itself_proof_without_its_template_identity_is_not_admitted():
     observed = rounds.runs_itself_observed({'imageDigest': OBSERVED['serverDigest'], 'harnessSha': OBSERVED['installerSha']})
-    document = rounds.receipt('runs-itself', LOCK_BYTES, observed, (10, 0))
+    document = rounds.receipt('runs-itself', LOCK_BYTES, rounds.Measured(observed, (10, 0)))
     assert admitted('runs-itself', document)['status'] != 'PASS'

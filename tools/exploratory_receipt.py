@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         require_whole_organization()
         checks = exploratory_checks(session_failures, open_findings(label))
         observed = rounds.read_json(args.observed) or {}
-        document = rounds.receipt(ROW, args.lock.read_bytes(), observed, checks)
+        document = rounds.receipt(ROW, args.lock.read_bytes(), rounds.Measured(observed, checks))
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / f'{ROW}.json').write_text(json.dumps(document, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     except (OSError, ValueError) as error:

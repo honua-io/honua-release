@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import sys
 import time
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
@@ -73,10 +73,22 @@ def deployed_template_sha256(get_template: dict) -> str:
     return 'sha256:' + hashlib.sha256(body.encode('utf-8')).hexdigest()
 
 
-def observed_identities(install: dict, deployed_template: dict, console_bundle: Path, installer_sha: str) -> dict:
-    return {'serverDigest': install['imageDigest'], 'installerSha': installer_sha,
+class InstalledFrom(NamedTuple):
+    """What the round installed the stack from: the Console bundle file and the installer commit."""
+    console_bundle: Path
+    installer_sha: str
+
+
+class Measured(NamedTuple):
+    """One row's observed identities and its (total, failed) checks."""
+    observed: dict
+    checks: tuple[int, int]
+
+
+def observed_identities(install: dict, deployed_template: dict, source: InstalledFrom) -> dict:
+    return {'serverDigest': install['imageDigest'], 'installerSha': source.installer_sha,
             'templateSha256': deployed_template_sha256(deployed_template),
-            'consoleBundleSha256': sha256_of(console_bundle)}
+            'consoleBundleSha256': sha256_of(source.console_bundle)}
 
 
 def runs_itself_observed(proof: dict | None) -> dict:
@@ -87,8 +99,8 @@ def runs_itself_observed(proof: dict | None) -> dict:
     return {name: value for name, value in recorded.items() if isinstance(value, str)}
 
 
-def receipt(row: str, lock_bytes: bytes, observed: dict, checks: tuple[int, int]) -> dict:
-    total, failed = checks
+def receipt(row: str, lock_bytes: bytes, measured: Measured) -> dict:
+    observed, (total, failed) = measured
     observes = next(item['observes'] for item in promise.load_contract()['rows'] if item['id'] == row)
     return {'schema': promise.RECEIPT_SCHEMA, 'row': row, 'candidateId': promise.candidate_id(lock_bytes),
             'executed': True, 'checks': {'total': total, 'failed': failed},
@@ -199,10 +211,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == 'observed':
             identities = observed_identities(json.loads(args.install.read_text(encoding='utf-8')),
                                              json.loads(args.deployed_template.read_text(encoding='utf-8')),
-                                             args.console_bundle, args.installer_sha)
+                                             InstalledFrom(args.console_bundle, args.installer_sha))
             _write(args.out, identities)
         else:
-            document = receipt(args.row, args.lock.read_bytes(), _row_observed(args), _row_checks(args))
+            document = receipt(args.row, args.lock.read_bytes(), Measured(_row_observed(args), _row_checks(args)))
             _write(args.out / f'{args.row}.json', document)
             print(f"{args.row}: {document['checks']['total']} checks, {document['checks']['failed']} failed")
     except (OSError, ValueError, KeyError) as error:

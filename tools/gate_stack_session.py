@@ -50,6 +50,13 @@ class Operator:
     identity_provider: str
 
 
+@dataclass(frozen=True)
+class StackSession:
+    """One HTTP session with one stack's https origin."""
+    session: Any
+    origin: str
+
+
 class LoginForm(HTMLParser):
     """The hosted sign-in form: its action and hidden fields."""
 
@@ -85,14 +92,14 @@ def stack_origin(raw: str) -> str:
     return origin
 
 
-def _authorize_url(session: Any, origin: str) -> tuple[str, str]:
-    config = checked(session.get(f'{origin}/api/v1/admin/auth/config', timeout=HTTP_TIMEOUT_SECONDS),
+def _authorize_url(stack: StackSession) -> tuple[str, str]:
+    config = checked(stack.session.get(f'{stack.origin}/api/v1/admin/auth/config', timeout=HTTP_TIMEOUT_SECONDS),
                      'auth config').json()
     providers = config.get('providers') or []
     if not providers:
         raise SessionError('the stack offers no sign-in provider')
     provider = providers[0]['key']
-    response = checked(session.post(f'{origin}/api/v1/admin/auth/providers/{provider}/authorize-url',
+    response = checked(stack.session.post(f'{stack.origin}/api/v1/admin/auth/providers/{provider}/authorize-url',
                                     json={}, timeout=HTTP_TIMEOUT_SECONDS), 'authorize URL')
     return provider, response.json()['authorizeUrl']
 
@@ -114,10 +121,10 @@ def identity_provider_origin(session: Any, authority: str) -> str:
     return origin
 
 
-def _authorization_code(session: Any, authorize_url: str, operator: Operator, origin: str) -> dict:
+def _authorization_code(stack: StackSession, authorize_url: str, operator: Operator) -> dict:
     if https_origin(authorize_url) != operator.identity_provider:
         raise SessionError('the stack sends sign-in to another identity provider')
-    page = checked(session.get(authorize_url, timeout=HTTP_TIMEOUT_SECONDS), 'sign-in page')
+    page = checked(stack.session.get(authorize_url, timeout=HTTP_TIMEOUT_SECONDS), 'sign-in page')
     form = LoginForm()
     form.feed(page.text)
     if not form.action:
@@ -125,11 +132,11 @@ def _authorization_code(session: Any, authorize_url: str, operator: Operator, or
     target = urljoin(page.url, form.action)
     if https_origin(page.url) != operator.identity_provider or https_origin(target) != operator.identity_provider:
         raise SessionError('the sign-in form is not on the gate identity provider')
-    login = session.post(target, timeout=HTTP_TIMEOUT_SECONDS, allow_redirects=False,
+    login = stack.session.post(target, timeout=HTTP_TIMEOUT_SECONDS, allow_redirects=False,
                          data={**form.fields, 'username': operator.username, 'password': operator.password})
     checked(login, 'operator sign-in', (302, 303))
     callback = urlsplit(login.headers.get('Location', ''))
-    if f'{callback.scheme}://{callback.netloc}' != origin or callback.path != CALLBACK_PATH:
+    if f'{callback.scheme}://{callback.netloc}' != stack.origin or callback.path != CALLBACK_PATH:
         raise SessionError('sign-in did not return to the stack callback')
     query = parse_qs(callback.query)
     if 'code' not in query or 'state' not in query:
@@ -137,33 +144,33 @@ def _authorization_code(session: Any, authorize_url: str, operator: Operator, or
     return {'grantType': 'authorization_code', 'code': query['code'][0], 'state': query['state'][0]}
 
 
-def operator_bearer(session: Any, origin: str, operator: Operator) -> str:
-    provider, authorize_url = _authorize_url(session, origin)
-    grant = _authorization_code(session, authorize_url, operator, origin)
-    checked(session.post(f'{origin}/api/v1/admin/auth/providers/{provider}/token', json=grant,
+def operator_bearer(stack: StackSession, operator: Operator) -> str:
+    provider, authorize_url = _authorize_url(stack)
+    grant = _authorization_code(stack, authorize_url, operator)
+    checked(stack.session.post(f'{stack.origin}/api/v1/admin/auth/providers/{provider}/token', json=grant,
                          timeout=HTTP_TIMEOUT_SECONDS), 'code exchange', (200, 204))
-    csrf = checked(session.get(f'{origin}/api/v1/admin/auth/csrf', timeout=HTTP_TIMEOUT_SECONDS),
+    csrf = checked(stack.session.get(f'{stack.origin}/api/v1/admin/auth/csrf', timeout=HTTP_TIMEOUT_SECONDS),
                    'antiforgery token').json()['requestToken']
-    bearer = checked(session.post(f'{origin}/api/v1/admin/auth/bearer', json={}, timeout=HTTP_TIMEOUT_SECONDS,
+    bearer = checked(stack.session.post(f'{stack.origin}/api/v1/admin/auth/bearer', json={}, timeout=HTTP_TIMEOUT_SECONDS,
                                   headers={'X-Honua-CSRF': csrf}), 'operator bearer').json()
     return bearer['accessToken']
 
 
-def mint_key(session: Any, origin: str, bearer: str, request: tuple[str, int]) -> tuple[str, str]:
+def mint_key(stack: StackSession, bearer: str, request: tuple[str, int]) -> tuple[str, str]:
     name, hours = request
     if not KEY_NAME_RE.fullmatch(name) or not 0 < hours <= MAX_KEY_HOURS:
         raise SessionError(f'key name must match {KEY_NAME_RE.pattern} and expire within {MAX_KEY_HOURS} hours')
     expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours)
     body = {'name': name, 'permissions': ['admin'], 'expiresAt': expires.strftime('%Y-%m-%dT%H:%M:%SZ')}
-    response = checked(session.post(f'{origin}/api/v1/admin/api-keys', json=body, timeout=HTTP_TIMEOUT_SECONDS,
+    response = checked(stack.session.post(f'{stack.origin}/api/v1/admin/api-keys', json=body, timeout=HTTP_TIMEOUT_SECONDS,
                                     headers={'Authorization': f'Bearer {bearer}'}), 'mint API key', (200, 201))
     data = response.json()['data']
     return data['apiKey']['id'], data['key']
 
 
-def revoke_key(session: Any, origin: str, key: tuple[str, str]) -> None:
+def revoke_key(stack: StackSession, key: tuple[str, str]) -> None:
     key_id, secret = key
-    checked(session.post(f'{origin}/api/v1/admin/api-keys/{key_id}/revoke', timeout=HTTP_TIMEOUT_SECONDS,
+    checked(stack.session.post(f'{stack.origin}/api/v1/admin/api-keys/{key_id}/revoke', timeout=HTTP_TIMEOUT_SECONDS,
                          headers={'X-API-Key': secret}), 'revoke API key', (200, 204))
 
 
@@ -251,8 +258,8 @@ def run_as_operator(stack_url: str, command: list[str]) -> int:
 
 def mint_operator_key(stack_url: str, request: tuple[str, int]) -> None:
     origin, operator = gate_operator(stack_url)
-    session = _session()
-    key_id, key = mint_key(session, origin, operator_bearer(session, origin, operator), request)
+    stack = StackSession(_session(), origin)
+    key_id, key = mint_key(stack, operator_bearer(stack, operator), request)
     export({'HONUA_GATE_STACK_KEY': key, 'HONUA_GATE_STACK_KEY_ID': key_id}, ('HONUA_GATE_STACK_KEY',))
 
 
@@ -273,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == 'mint-key':
             mint_operator_key(args.stack_url, (args.key_name, args.hours))
         else:
-            revoke_key(_session(), stack_origin(args.stack_url),
+            revoke_key(StackSession(_session(), stack_origin(args.stack_url)),
                        (os.environ['HONUA_GATE_STACK_KEY_ID'], os.environ['HONUA_GATE_STACK_KEY']))
     except (SessionError, KeyError, ValueError, OSError) as error:
         print(f'::error::gate stack session {args.action}: {type(error).__name__}: {error}', file=sys.stderr)

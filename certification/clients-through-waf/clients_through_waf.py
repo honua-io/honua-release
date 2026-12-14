@@ -16,8 +16,7 @@ import secrets
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable
-from urllib.parse import urlsplit
+from typing import Any, Callable, NamedTuple
 
 import yaml
 
@@ -25,6 +24,8 @@ import waf_readers as readers
 from waf_readers import Reading, Target
 
 sys.path.insert(0, str(readers.ROOT / "e2e" / "live-round"))
+sys.path.insert(0, str(readers.ROOT / "tools"))
+from gate_stack_session import SessionError, stack_origin as gate_stack_origin  # noqa: E402
 from live_stack import PublishRequest, RoundResources, StackClient  # noqa: E402
 
 SCHEMA = "honua.clients-through-waf-result/v1"
@@ -47,11 +48,16 @@ class HarnessError(RuntimeError):
     """The harness could not reach the point where readers run."""
 
 
+class StackAccess(NamedTuple):
+    origin: str
+    key: str
+
+
 def stack_origin(url: str) -> str:
-    parts = urlsplit(url.strip())
-    if parts.scheme != "https" or not parts.netloc or parts.path.strip("/") or parts.query:
-        raise HarnessError(f"{URL_ENV} must be an https origin with no path")
-    return f"https://{parts.netloc}"
+    try:
+        return gate_stack_origin(url)
+    except SessionError as error:
+        raise HarnessError(f"{URL_ENV}: {error}") from error
 
 
 def load_pins(manifest: Path) -> dict[str, Any]:
@@ -79,8 +85,9 @@ def reader_check(reader_id: str, reading: Reading, oracle: int) -> dict[str, Any
             "status": "pass" if passed else "fail", "detail": reading.detail[-readers.DETAIL_CHARS:]}
 
 
-def run_reader(reader_id: str, reader: Callable[[Target], Reading], target: Target, oracle: int) -> dict[str, Any]:
+def run_reader(entry: tuple[str, Callable[[Target], Reading]], target: Target, oracle: int) -> dict[str, Any]:
     """One reader's check; a reader that raises fails its own check and never stops the others."""
+    reader_id, reader = entry
     try:
         reading = reader(target)
     except Exception as error:  # noqa: BLE001 - every client failure is an observation
@@ -104,8 +111,9 @@ def cleanup_check(resources: RoundResources | None) -> dict[str, Any]:
     return {"id": "cleanup", "status": "fail" if leftovers else "pass", "detail": detail}
 
 
-def result_document(origin: str | None, oracle: int, checks: list[dict[str, Any]], cleanup: dict[str, Any]) -> dict[str, Any]:
+def result_document(origin: str | None, checks: list[dict[str, Any]], cleanup: dict[str, Any]) -> dict[str, Any]:
     failed = sum(check["status"] != "pass" for check in [*checks, cleanup])
+    oracle = checks[0]["expectedCount"] if checks else None
     return {"schema": SCHEMA, "stackOrigin": origin, "oracle": oracle,
             "checks": {"total": len(checks) + 1, "failed": failed}, "readers": checks, "cleanup": cleanup}
 
@@ -119,8 +127,9 @@ def publish_fixture(resources: RoundResources, fixture: dict[str, Any]):
     return resources.publish(imported, PublishRequest(resources.name("svc"), LAYER_NAME, "Point"))
 
 
-def certify(origin: str, key: str, pins: dict[str, Any], fixture: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+def certify(stack: StackAccess, pins: dict[str, Any], fixture: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """The result document, and whether the readers ran at all."""
+    origin, key = stack
     oracle = len(fixture["features"])
     resources = None
     with tempfile.TemporaryDirectory(prefix="clients-through-waf-") as work:
@@ -134,11 +143,11 @@ def certify(origin: str, key: str, pins: dict[str, Any], fixture: dict[str, Any]
             checks, readers_ran = read_layer(target, oracle), True
         finally:
             cleanup = cleanup_check(resources)
-    return result_document(origin, oracle, checks, cleanup), readers_ran
+    return result_document(origin, checks, cleanup), readers_ran
 
 
 def read_layer(target: Target, oracle: int) -> list[dict[str, Any]]:
-    return [run_reader(reader_id, reader, target, oracle) for reader_id, reader in READERS]
+    return [run_reader(entry, target, oracle) for entry in READERS]
 
 
 def write_result(path: Path, document: dict[str, Any], key: str) -> None:
@@ -171,11 +180,11 @@ def main(argv: list[str] | None = None) -> int:
             raise HarnessError(f"{readers.KEY_ENV} is not set")
         pins = load_pins(args.manifest)
     except HarnessError as error:
-        document = result_document(None, oracle, failed_readers(oracle, str(error)), cleanup_check(None))
+        document = result_document(None, failed_readers(oracle, str(error)), cleanup_check(None))
         write_result(args.out, document, key)
         print(error, file=sys.stderr)
         return 1
-    document, readers_ran = certify(origin, key, pins, fixture)
+    document, readers_ran = certify(StackAccess(origin, key), pins, fixture)
     write_result(args.out, document, key)
     summarize(redacted(document, key))
     return 0 if readers_ran else 1

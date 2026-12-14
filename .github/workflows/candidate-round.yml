@@ -19,6 +19,11 @@ on:
         required: false
         type: boolean
         default: true
+      exploration_minutes:
+        description: Keep the installed stack this many minutes (up to 240) for the exploratory session before teardown
+        required: false
+        type: number
+        default: 0
   schedule:
     - cron: "23 9 * * 1"
 
@@ -115,6 +120,23 @@ jobs:
       harness_commit: ${{ needs.candidate.outputs.installer_sha }}
     secrets: inherit
 
+  # The exploratory session runs on this round's stack, so a dispatch may hold it before teardown.
+  exploration:
+    needs: install
+    if: github.event_name == 'workflow_dispatch' && inputs.exploration_minutes > 0
+    runs-on: ubuntu-latest
+    timeout-minutes: 250
+    steps:
+      - name: Hold the stack for the exploratory session
+        env:
+          MINUTES: ${{ inputs.exploration_minutes }}
+          STACK_URL: ${{ needs.install.outputs.stack_url }}
+        run: |
+          set -euo pipefail
+          [[ "$MINUTES" =~ ^[0-9]+$ && "$MINUTES" -le 240 ]] || { echo "::error::exploration_minutes must be 0 to 240"; exit 1; }
+          echo "Exploratory session on $STACK_URL until $(date -u -d "+${MINUTES} minutes" +%H:%MZ)" >> "$GITHUB_STEP_SUMMARY"
+          sleep "$((MINUTES * 60))"
+
   # Only a producer job that succeeded hands its result to a receipt; any other outcome is a failed row.
   stack-receipts:
     needs: [candidate, install, journey-installed, clients-through-waf, live-regression]
@@ -184,7 +206,7 @@ jobs:
           retention-days: 14
 
   teardown:
-    needs: [install, stack-receipts]
+    needs: [install, stack-receipts, exploration]
     if: always() && needs.install.result != 'skipped'
     environment: gate
     runs-on: ubuntu-latest
