@@ -47,6 +47,7 @@ def read_json(path: Path) -> dict | None:
 
 
 def regenerate_lock(manifest: Path, candidate_id: str, out: Path) -> dict:
+    out.parent.mkdir(parents=True, exist_ok=True)
     ensure_lock(out, manifest)
     lock_bytes = out.read_bytes()
     if promise.candidate_id(lock_bytes) != candidate_id:

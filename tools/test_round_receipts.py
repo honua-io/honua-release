@@ -174,3 +174,9 @@ def test_a_runs_itself_proof_without_its_template_identity_is_not_admitted():
     observed = rounds.runs_itself_observed({'imageDigest': OBSERVED['serverDigest'], 'harnessSha': OBSERVED['installerSha']})
     document = rounds.receipt('runs-itself', LOCK_BYTES, rounds.Measured(observed, (10, 0)))
     assert admitted('runs-itself', document)['status'] != 'PASS'
+
+
+def test_the_lock_is_regenerated_into_a_directory_that_does_not_exist_yet(tmp_path, monkeypatch):
+    lock = tmp_path / 'lock' / 'platform-lock.json'
+    monkeypatch.setattr(rounds, 'ensure_lock', lambda out, manifest: out.write_bytes(LOCK_BYTES))
+    assert rounds.regenerate_lock(tmp_path / 'platform-manifest.yaml', CANDIDATE.id, lock)['candidate_id'] == CANDIDATE.id
