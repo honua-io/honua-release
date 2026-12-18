@@ -15,4 +15,4 @@ concurrency:
 
 jobs:
   commit-hygiene:
-    uses: honua-io/.github/.github/workflows/commit-hygiene.yml@238e7feb9a4b0b344388cdb0bc5a85561acec9c5 # v1.0.0
+    uses: honua-io/.github/.github/workflows/commit-hygiene.yml@6b996c2290ed6aeef41549a36648282c3d25ff0b # v1.0.0
