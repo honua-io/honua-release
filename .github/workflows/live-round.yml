@@ -1,15 +1,13 @@
 name: live-round
 run-name: Live round ${{ inputs.stack_label || 'dev stack' }} (${{ github.event_name }})
 # The scripted live round (e2e/live-round): every finding from a live hunt is a case here. It creates
-# and removes its own layers on the target stack. Nightly and on dispatch it targets the dev Launch Stack;
+# and removes its own layers on the target stack. On dispatch it targets a configured dev Launch Stack;
 # a cut workflow calls it with the candidate stack's URL and that stack's own key, and a candidate round
 # calls it with a gate stack's URL only (gate_stack): the round signs in to that stack as its test
 # operator and mints its own short-lived key. Expected failures are
-# open findings: they keep the nightly green but count as failed checks in the summary and in any
+# open findings: they keep a manual dev run green but count as failed checks in the summary and in any
 # live-regression receipt, as do cases the suite collects but the report lacks.
 on:
-  schedule:
-    - cron: "41 7 * * *"
   workflow_dispatch:
     inputs:
       stack_label:
