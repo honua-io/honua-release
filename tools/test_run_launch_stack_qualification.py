@@ -207,6 +207,7 @@ def test_round_trip_emits_proof_accepted_by_live_promise_receipt_emitter(tmp_pat
     assert proof['redis'] is False and proof['defaultImage'] == 'postgis-only'
     assert proof['protectionProfile'] == 'Hardened' and proof['publishedAotImage'] is True
     assert proof['imageSizeBytes'] == 260_000_000 and proof['installConsoleMinutes'] == 14.5
+    assert proof['imageSizeMethod'] == 'verified-uncompressed-layer-bytes'
     assert proof['cleanup'] == {'stackStatus': 'DELETE_COMPLETE', 'remainingResources': []}
     assert aws.create_count == aws.delete_count == 1
     assert aws.unprotected_db and aws.unprotected_alb
@@ -324,16 +325,30 @@ def test_bad_image_measurement_fails_closed_before_stack_create(tmp_path, case):
 
 
 def test_inspect_ghcr_image_validates_both_amd64_and_arm64_variants(tmp_path):
+    from test_release_image_budget import _write_oci_archive
+
     pulled = []
-    sizes = {AMD64_DIGEST: 240_000_000, ARM64_DIGEST: 265_000_000}
+    layers = {AMD64_DIGEST: [b'a' * 24_000, b'b' * 6_000], ARM64_DIGEST: [b'c' * 26_500]}
+    config_ids = {}
+    for digest, variant_layers in layers.items():
+        config_ids[digest] = _write_oci_archive(
+            tmp_path / f'{digest.split(":")[1]}.tar',
+            variant_layers,
+            'application/vnd.oci.image.layer.v1.tar+gzip',
+        )
 
     def fake_docker(argv, **_kwargs):
         if argv[1] == 'pull':
             pulled.append((argv[4], argv[5]))
             return subprocess.CompletedProcess(argv, 0, '', '')
+        if argv[1:3] == ['image', 'save']:
+            out_path = Path(argv[argv.index('--output') + 1])
+            digest = argv[-1].split('@')[1]
+            out_path.write_bytes((tmp_path / f'{digest.split(":")[1]}.tar').read_bytes())
+            return subprocess.CompletedProcess(argv, 0, '', '')
         ref = argv[3]
         digest = ref.split('@')[1]
-        doc = [{'RepoDigests': [ref], 'Size': sizes[digest], 'Config': {'Labels': {
+        doc = [{'Id': config_ids[digest], 'RepoDigests': [ref], 'Size': 128_000_000, 'Config': {'Labels': {
             'org.opencontainers.image.revision': SHA,
             'honua.runtime.compilation': 'native-aot',
             'honua.store.profile': 'postgis',
@@ -347,7 +362,7 @@ def test_inspect_ghcr_image_validates_both_amd64_and_arm64_variants(tmp_path):
     )
     assert pulled == [('linux/amd64', f'{IMAGE_REPO}@{AMD64_DIGEST}'),
                       ('linux/arm64', f'{IMAGE_REPO}@{ARM64_DIGEST}')]
-    assert measured.platform_sizes == {'amd64': 240_000_000, 'arm64': 265_000_000}
+    assert measured.platform_sizes == {'amd64': 30_000, 'arm64': 26_500}
 
 
 def _break_hardened_control(aws: FakeQualificationAws, control: str) -> None:

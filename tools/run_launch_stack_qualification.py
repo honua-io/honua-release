@@ -23,6 +23,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 from emit_live_promise_receipts import DIGEST_RE, RC_IMAGE_SIZE_BUDGET, SHA_RE, STACK_RE
 from image_platforms import image_platform_digests, registry_image_platform_digests
+from oci_image_size import VERIFIED_UNCOMPRESSED_SIZE_METHOD, measure_uncompressed_image_bytes
 from launch_stack_aws import (
     AwsCliAdapter, AwsCommandError, IdentityProviderConfig, extract_frontend_origin,
     identity_provider_from_env, resolve_identity_provider, verify_hardened_profile, verify_redis_off,
@@ -159,7 +160,12 @@ def _inspect_platform_variant(
             f'Pulled linux/{arch} image is not compiled as native-aot')
     require(labels.get('honua.store.profile') == 'postgis',
             f'Pulled linux/{arch} image store profile is not postgis')
-    size = image_doc.get('Size')
+    try:
+        size = measure_uncompressed_image_bytes(child_ref, image_doc, runner)
+    except (ValueError, OSError) as error:
+        raise ObservationError(
+            f'Pulled linux/{arch} AOT image uncompressed size could not be measured: {error}'
+        ) from None
     require(type(size) is int and 0 < size <= RC_IMAGE_SIZE_BUDGET,
             f'Pulled linux/{arch} AOT image size exceeds RC budget or is invalid')
     return size
@@ -260,6 +266,7 @@ def _installed_facts(
         'protectionProfile': HARDENED_PROFILE,
         'publishedAotImage': measurement.published_aot,
         'imageSizeBytes': _deployed_variant_size(measurement, installation['cpuArchitecture']),
+        'imageSizeMethod': VERIFIED_UNCOMPRESSED_SIZE_METHOD,
         'installConsoleMinutes': outcome['installConsoleMinutes'],
         'cpuArchitecture': installation['cpuArchitecture'],
         'resolvedPlatformImageDigest': installation['resolvedPlatformImageDigest'],

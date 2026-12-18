@@ -16,12 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'certification'))
 import rc2_rigor as rigor
 import release_adversarial as adversarial
 import release_outcomes as outcomes
+from oci_image_size import IMAGE_SIZE_BUDGETS, VERIFIED_UNCOMPRESSED_SIZE_METHOD
 
 DIGEST_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
 SHA_RE = re.compile(r'^[0-9a-f]{40}$')
 STACK_RE = re.compile(r'^honua-gate-[a-zA-Z0-9-]+$')
 REPORT_RE = re.compile(r'^[a-z0-9-]+\.md$')
-RC_IMAGE_SIZE_BUDGET = 370_000_000
+RC_IMAGE_SIZE_BUDGET = IMAGE_SIZE_BUDGETS['rc']
 REQUIRED_WHITEHAT_REVIEWS = 2
 OPERATES_IDS = tuple(
     [*(f'operates-{i}' for i in (1, 2, 3, 4, 5, 6, 9, 10, 11)), 'operates-12-notify']
@@ -111,9 +112,13 @@ def emit_launch_stack(context: EmitContext, out: Path) -> list[dict]:
     stack = str(proof.get('stackName', ''))
     if not STACK_RE.fullmatch(stack):
         raise ValueError('Launch Stack proof requires a honua-gate-* stackName')
+    budget = IMAGE_SIZE_BUDGETS[context.required_tier]
     size = proof.get('imageSizeBytes')
-    if type(size) is not int or not 0 < size <= RC_IMAGE_SIZE_BUDGET:
-        raise ValueError('Launch Stack AOT image size exceeds RC budget or is invalid')
+    if type(size) is not int or not 0 < size <= budget:
+        raise ValueError(f'Launch Stack AOT image size exceeds {context.required_tier.upper()} budget or is invalid')
+    method = proof.get('imageSizeMethod')
+    if method is not None and method != VERIFIED_UNCOMPRESSED_SIZE_METHOD:
+        raise ValueError('Launch Stack AOT image size must use verified-uncompressed-layer-bytes')
     if (proof.get('orchestrator') != 'ecs' or proof.get('redis') is not False
             or proof.get('defaultImage') != 'postgis-only'
             or proof.get('protectionProfile') != 'Hardened'
@@ -125,6 +130,8 @@ def emit_launch_stack(context: EmitContext, out: Path) -> list[dict]:
     aot = {**_base_receipt(context, 'cloud-image-aot', stack, source_observed),
            'imageSizeBytes': size,
            'assertions': {'live': True, 'publishedAotImage': True, 'sizeBudgetMet': True}}
+    if method == VERIFIED_UNCOMPRESSED_SIZE_METHOD:
+        aot['imageSizeMethod'] = method
     hardened = {**_base_receipt(context, 'security-hardened', stack, source_observed),
                 'assertions': {'live': True, 'protectionProfile': 'Hardened'}}
     install_min = _outcome_receipt(
