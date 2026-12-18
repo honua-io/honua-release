@@ -7,8 +7,6 @@
   ops       the installed server's /mcp ops and proposal tools (adapter: certification/agent-ops/arc_ops.py).
   services  the #1152 corpus runner's cases on the arc's own stack (tools/ai_arc_services.py).
 
-Studio stage was retired per Platform ADR-0081.
-
 The model session for each stage is #1160's ``agent_cli_arc.run_stage`` for the arm, with only
 that stage's product MCP surface. The runner owns slots, approvals, observers, the frozen stage
 contract (required assertions, product-action provenance, candidate readback, limits) and every
