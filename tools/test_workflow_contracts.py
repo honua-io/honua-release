@@ -621,23 +621,24 @@ def test_promotion_verifies_current_trust_and_never_creates_a_lightweight_tag():
     assert 'signed-tag-receipt.json' in signing
 
 
-def _run_promote_tag_dispatch(tmp_path: Path, step_run: str, env: dict[str, str]) -> tuple[subprocess.CompletedProcess, list[str]]:
-    stub_bin = tmp_path / "bin"
+def _run_promote_tag_dispatch(
+    tmp_path: Path, step_run: str, digest: str, env: dict[str, str]
+) -> tuple[subprocess.CompletedProcess, list[str]]:
+    tmp_path.mkdir(exist_ok=True)
+    manifest = {"components": {"honua-server": {"digest": digest}}}
+    (tmp_path / "finalized-manifest.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    stub_bin, recorded = tmp_path / "bin", tmp_path / "gh-args.json"
     stub_bin.mkdir(exist_ok=True)
-    recorded = tmp_path / "gh-args.json"
     gh_stub = stub_bin / "gh"
     gh_stub.write_text(
-        f"#!{sys.executable}\n"
-        "import json, sys\n"
-        f"open({str(recorded)!r}, 'w').write(json.dumps(sys.argv[1:]))\n",
+        f"#!{sys.executable}\nimport json, sys\nopen({str(recorded)!r}, 'w').write(json.dumps(sys.argv[1:]))\n",
         encoding="utf-8",
     )
     gh_stub.chmod(0o755)
     script = step_run.replace("python -c", f'"{sys.executable}" -c')
     run_env = {**os.environ, **env, "PATH": f"{stub_bin}:{os.environ.get('PATH', '')}"}
     result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=run_env, capture_output=True, text=True)
-    args = json.loads(recorded.read_text(encoding="utf-8")) if recorded.exists() else []
-    return result, args
+    return result, json.loads(recorded.read_text(encoding="utf-8")) if recorded.exists() else []
 
 
 def test_promotion_dispatches_server_ga_container_tag_promotion(tmp_path: Path):
@@ -646,33 +647,22 @@ def test_promotion_dispatches_server_ga_container_tag_promotion(tmp_path: Path):
     steps = workflow["jobs"]["promote"]["steps"]
     publish = next(i for i, s in enumerate(steps) if "gh release create" in s.get("run", ""))
     dispatch = next(i for i, s in enumerate(steps) if "gh workflow run promote-server-tags.yml" in s.get("run", ""))
-    assert publish < dispatch
     step = steps[dispatch]
-    assert not _neutralised(step) and "if" not in step
+    assert publish < dispatch and not _neutralised(step) and "if" not in step
     assert step["env"] == {"GH_TOKEN": "${{ secrets.RELEASE_GH_TOKEN }}", "BASE": "${{ steps.finalize.outputs.base }}"}
-
+    if os.name == "nt":
+        return
     digest = "sha256:" + "a" * 64
-    (tmp_path / "finalized-manifest.yaml").write_text(
-        yaml.safe_dump({"components": {"honua-server": {"digest": digest}}}), encoding="utf-8"
-    )
-    ok, args = _run_promote_tag_dispatch(tmp_path, step["run"], {"GH_TOKEN": "token", "BASE": "2026.1"})
+    ok, args = _run_promote_tag_dispatch(tmp_path / "ok", step["run"], digest, {"GH_TOKEN": "token", "BASE": "2026.1"})
     assert ok.returncode == 0, ok.stderr
     assert args == [
         "workflow", "run", "promote-server-tags.yml", "--repo", "honua-io/honua-server", "--ref", "trunk",
         "-f", f"server_aot_digest={digest}", "-f", "release_version=2026.1", "-f", "channel=ga", "-f", "dry_run=false",
     ]
-
-    for idx, (case_digest, env) in enumerate((
-        (digest, {"GH_TOKEN": "", "BASE": "2026.1"}),
-        (digest, {"GH_TOKEN": "token", "BASE": "2026.1-rc.2"}),
-        ("latest", {"GH_TOKEN": "token", "BASE": "2026.1"}),
-    )):
-        case_dir = tmp_path / f"bad-{idx}"
-        case_dir.mkdir()
-        (case_dir / "finalized-manifest.yaml").write_text(
-            yaml.safe_dump({"components": {"honua-server": {"digest": case_digest}}}), encoding="utf-8"
-        )
-        res, recorded = _run_promote_tag_dispatch(case_dir, step["run"], env)
+    bad = ((digest, {"GH_TOKEN": "", "BASE": "2026.1"}), (digest, {"GH_TOKEN": "token", "BASE": "2026.1-rc.2"}),
+           ("latest", {"GH_TOKEN": "token", "BASE": "2026.1"}))
+    for idx, (case_digest, env) in enumerate(bad):
+        res, recorded = _run_promote_tag_dispatch(tmp_path / f"bad-{idx}", step["run"], case_digest, env)
         assert res.returncode != 0 and recorded == []
 
 

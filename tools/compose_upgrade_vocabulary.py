@@ -31,6 +31,8 @@ COUNT_PAIRS = (
     ("objectStorageBindings", "storageBindings", "distinctBindings"),
 )
 EXPECTED_DUAL_ALIAS_KINDS = ["graph", "publications", "resources"]
+EXPECTED_HISTORY_ITEM_COUNT = 3
+MAPLIBRE_STYLE_VERSION = 8
 STYLE_CHANGE_SUMMARY = "forward-only vocabulary metadata probe"
 
 
@@ -38,7 +40,7 @@ def style_payload(layer_id: int) -> dict:
     source_id = f"layer-{layer_id}"
     return {
         "mapLibreStyle": {
-            "version": 8,
+            "version": MAPLIBRE_STYLE_VERSION,
             "sources": {
                 source_id: {
                     "type": "vector",
@@ -188,8 +190,8 @@ def _validate_views_and_history(snapshot: dict) -> None:
         raise ProbeError("honua.metadata_v2_history_items function is missing")
     alias = snapshot.get("historyAliasCheck")
     if (not isinstance(alias, dict)
-            or alias.get("canonicalOnlyCount") != 3
-            or alias.get("dualAliasCount") != 3
+            or alias.get("canonicalOnlyCount") != EXPECTED_HISTORY_ITEM_COUNT
+            or alias.get("dualAliasCount") != EXPECTED_HISTORY_ITEM_COUNT
             or alias.get("dualAliasKinds") != EXPECTED_DUAL_ALIAS_KINDS):
         raise ProbeError("metadata_v2_history_items failed canonical/legacy alias deduplication")
 
@@ -224,7 +226,7 @@ def seed(apis: ProbeApis, manifest: dict, db_snapshot: dict) -> dict:
     returned_doc = style["mapLibreStyle"]
     sources = returned_doc.get("sources")
     if (style != updated
-            or returned_doc.get("version") != 8
+            or returned_doc.get("version") != MAPLIBRE_STYLE_VERSION
             or returned_doc.get("layers") != payload["mapLibreStyle"]["layers"]
             or not isinstance(sources, dict) or f"layer-{layer_id}" not in sources
             or style.get("changeSummary") != STYLE_CHANGE_SUMMARY):
