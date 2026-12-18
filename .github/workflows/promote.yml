@@ -24,6 +24,9 @@
 #   6. sign the GA publication tag at the RC's certified source SHA with gitsign (Sigstore keyless, THIS
 #      workflow's OIDC identity; founder decision D11), push it, verify the PUBLISHED tag with
 #      `gitsign verify-tag` against the trust policy's identity and issuer, then create its GitHub Release
+#   7. dispatch honua-io/honua-server's promote-server-tags.yml with the finalized manifest's certified
+#      Native AOT digest so GHCR GA tags (:2026.1, :latest, :latest-aot) move inside honua-server's
+#      protected release-promote environment without giving promote.yml packages: write
 
 name: promote
 run-name: "promote ${{ inputs.platform_label }} (from run ${{ inputs.train_run_id }})"
@@ -502,3 +505,31 @@ jobs:
             AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md \
             AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md.bundle
           echo "Released Honua ${BASE} as tag ${TAG}."
+
+      - name: Dispatch honua-server GA container tag promotion
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
+          BASE: ${{ steps.finalize.outputs.base }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || {
+            echo "::error::RELEASE_GH_TOKEN is required to dispatch promote-server-tags.yml in honua-io/honua-server"
+            exit 1
+          }
+          SERVER_AOT_DIGEST="$(python -c 'import yaml; print(yaml.safe_load(open("finalized-manifest.yaml"))["components"]["honua-server"]["digest"])')"
+          [[ "$SERVER_AOT_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo "::error::finalized-manifest.yaml components.honua-server.digest must be sha256:<64 lowercase hex>"
+            exit 1
+          }
+          [[ "$BASE" =~ ^[0-9]{4}\.[0-9]+(\.[0-9]+)?$ ]] || {
+            echo "::error::invalid GA release_version: $BASE"
+            exit 1
+          }
+          gh workflow run promote-server-tags.yml \
+            --repo honua-io/honua-server \
+            --ref trunk \
+            -f "server_aot_digest=$SERVER_AOT_DIGEST" \
+            -f "release_version=$BASE" \
+            -f "channel=ga" \
+            -f "dry_run=false"
+          echo "Dispatched promote-server-tags.yml for Honua ${BASE} (${SERVER_AOT_DIGEST})."
