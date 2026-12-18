@@ -73,7 +73,7 @@ variables and the remote URL (`probes.proxy_environment`). An anonymous
 session carries no `SDKREG_*`, `E2E_*` or `HONUA_*` credential. An authenticated session carries its one
 `HONUA_API_KEY`. Each SDK runner starts from the same startup variables plus `SDKREG_PLAN` and only the
 keys that runner reads: Python and .NET get `SDKREG_API_KEY`; JavaScript gets `SDKREG_API_KEY` and
-`SDKREG_PROPOSER_KEY` (the Studio principal). The .NET runner also receives the installer runtime
+`SDKREG_PROPOSER_KEY` (the map-proposal principal). The .NET runner also receives the installer runtime
 locations (`DOTNET_ROOT`, `DOTNET_CLI_HOME`, `DOTNET_CLI_TELEMETRY_OPTOUT`, `DOTNET_NOLOGO`,
 `DOTNET_MULTILEVEL_LOOKUP`, `DOTNET_ROLL_FORWARD`, `NUGET_PACKAGES`, `NUGET_HTTP_CACHE_PATH`) when they
 are set. No runner receives the operator bearer, the database password, the approver key, or any other
@@ -102,7 +102,7 @@ All steps run against the one booted candidate, in contract order. The scenarios
   `honua-sdk` reads that job by its id (`HonuaGeoprocessing.job`) and its result
   (`HonuaGeoprocessing.results`); the ring must be that polygon's buffer at the fixture distance,
   vertices and edges.
-- **`interop-proposal-approval`.** `@honua/sdk-js` creates a Studio map draft as the proposer, saves a
+- **`interop-proposal-approval`.** `@honua/sdk-js` creates a map draft as the proposer, saves a
   version and requests its publication.
   - `honua admin operate approveOperationProposal --profile proposer` must fail with the server's 403.
   - The separate approver approves; `getOperationProposal` must show it requested by the proposer and

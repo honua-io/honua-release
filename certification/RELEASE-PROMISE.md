@@ -220,5 +220,16 @@ this row; the receipt's `scope` field says so.
 
 ## v1
 
-`release-promise.v1.json` is kept as history. rc admission no longer evaluates it; the
-`tools/release_promise.py` path that still reads it is to be removed.
+`release-promise.v1.json` is kept as history until its remaining Python consumers migrate to v2 or
+are retired. RC admission (`rc-release.yml` / `tools/rc_gate_window.py`) evaluates only
+`release-promise.v2.json`.
+
+Before deleting `certification/release-promise.v1.json`, retire or migrate these referencing files:
+
+- `tools/release_promise.py` and `tools/test_release_promise.py`
+- `tools/release_outcomes.py`
+- `tools/authenticated_producers.py`
+- `tools/promise_dispatch.py`
+- `tools/ai_compliance_gate.py`
+- `tools/ga_capabilities.py`
+- `tools/test_security_private_summary.py`

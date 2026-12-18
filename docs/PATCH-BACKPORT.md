@@ -3,7 +3,7 @@
 Trunk is where a patch is written. `release/2026.1` receives only a reviewed cherry-pick.
 [honua-release#380](https://github.com/honua-io/honua-release/issues/380) requires that branch
 after an accepted RC and before GA. Creating it is not part of the backport workflow, and it is
-not done while 2026.1-rc.2 is being cut.
+not done while an RC is being cut.
 
 ## Founder or release-session step
 
