@@ -664,6 +664,8 @@ CU_MAP_STATE=""
 CU_MAP_RECEIPT="$OUT/compose-maps.json"
 CU_CREDENTIAL_STATE=""
 CU_CREDENTIAL_RECEIPT="$OUT/compose-credentials.json"
+CU_VOCABULARY_STATE=""
+CU_VOCABULARY_RECEIPT="$OUT/compose-vocabulary.json"
 CU_NAME=compose-upgrade-rollback
 CU_BACKUP="$OUT/compose-pre-upgrade.dump"
 CU_APPROVAL_OVERRIDE="$OUT/compose-approve-contract.override.yml"
@@ -747,6 +749,20 @@ cu_credentials() { cu_preservation CREDENTIAL credentials "$1"; }
 cu_maps() { cu_preservation MAP maps "$1"; }
 cu_services() { cu_preservation SERVICE services "$1"; }
 
+cu_vocabulary() {
+  local mode="$1"
+  local snapshot="$OUT/compose-vocabulary-$mode-db.json" sql
+  [ "${COMPOSE_UPGRADE_VOCABULARY_PROOF:-false}" = true ] || return 0
+  if [ "$mode" = seed ]; then
+    CU_VOCABULARY_STATE="$(mktemp -d)" || return 1
+  fi
+  sql="$(python3 tools/compose_upgrade_vocabulary.py db-sql)" || return 1
+  db_exec "$sql" > "$snapshot" || return 1
+  E2E_BASE="${E2E_BASE:-http://localhost:8080}" E2E_API_KEY="$API_KEY" python3 tools/compose_upgrade_vocabulary.py "$mode" \
+    --state "$CU_VOCABULARY_STATE/state.json" --manifest "$SEED_DIR/seed-manifest.json" \
+    --db-snapshot "$snapshot" --receipt "$CU_VOCABULARY_RECEIPT"
+}
+
 cu_write_observed() {
   jq -n --arg before "$CU_BEFORE_VERSIONS" --arg after "$CU_AFTER_VERSIONS" \
     --arg schema "$CU_CANDIDATE_SCHEMA" --arg declared "$CANDIDATE_DB_SCHEMA" --arg priorSchema "$CU_PRIOR_SCHEMA" \
@@ -757,8 +773,9 @@ cu_write_observed() {
     --argjson services "$(cat "$CU_SERVICE_RECEIPT" 2>/dev/null || echo '{}')" \
     --argjson maps "$(cat "$CU_MAP_RECEIPT" 2>/dev/null || echo '{}')" \
     --argjson credentials "$(cat "$CU_CREDENTIAL_RECEIPT" 2>/dev/null || echo '{}')" \
+    --argjson vocabulary "$(cat "$CU_VOCABULARY_RECEIPT" 2>/dev/null || echo '{}')" \
     --arg fault "$COMPOSE_FAULT" --arg platform "$COMPOSE_PLATFORM" \
-    '{platform:$platform,injectedFault:$fault,credentials:$credentials,maps:$maps,services:$services,
+    '{platform:$platform,injectedFault:$fault,credentials:$credentials,maps:$maps,services:$services,vocabulary:$vocabulary,
       schemaVersionsRows:{beforeUpgrade:$before,afterUpgrade:$after},observedSchema:$schema,
       declaredCandidateSchema:$declared,priorSchema:$priorSchema,
       seededRows:{expected:"e2e_src_fs=2 maui_zoning=12",beforeUpgrade:$beforeCounts,afterUpgrade:$afterCounts,
@@ -799,7 +816,7 @@ cu_verify_restart() {
   CU_RESTART_JOURNAL=true
   cmp -s "$before_sums" "$sums" || { cu_fail "candidate restart changed seeded rows"; return 1; }
   CU_RESTART_ROWS=true
-  cu_services verify && cu_maps verify && cu_credentials verify || { cu_fail "candidate restart changed preserved resources"; return 1; }
+  cu_services verify && cu_maps verify && cu_credentials verify && cu_vocabulary verify || { cu_fail "candidate restart changed preserved resources"; return 1; }
   CU_RESTART_PRESERVATION=true
 }
 
@@ -835,6 +852,7 @@ run_compose_upgrade_rollback() {
   cu_services seed || { cu_fail "could not capture published service and feature state"; return 1; }
   cu_maps seed || { cu_fail "could not seed saved map draft/version"; return 1; }
   cu_credentials seed || { cu_fail "could not seed the credential preservation probe"; return 1; }
+  cu_vocabulary seed || { cu_fail "could not seed or verify vocabulary metadata baseline"; return 1; }
   capture_state "$before_journal" "$before_sums" || { cu_fail "could not capture the seeded prior state"; return 1; }
   CU_BEFORE_VERSIONS="$(wc -l < "$before_journal" | tr -d ' ')"
   CU_PRIOR_SCHEMA="$(cu_schema)" || CU_PRIOR_SCHEMA=""
@@ -903,6 +921,7 @@ run_compose_upgrade_rollback() {
   cu_services verify || { cu_fail "published service or feature content did not survive the upgrade"; return 1; }
   cu_maps verify || { cu_fail "saved map draft/version did not survive the upgrade"; return 1; }
   cu_credentials verify || { cu_fail "stored connection or API key did not survive the upgrade"; return 1; }
+  cu_vocabulary verify || { cu_fail "vocabulary metadata views or styles did not survive the upgrade"; return 1; }
   echo "UPGRADE VERIFIED: $journal_phrase, schema $CU_PRIOR_SCHEMA -> $CU_CANDIDATE_SCHEMA, seeded rows $CU_AFTER_COUNTS (checksums matched)"
 
   cu_verify_restart "$upgrade_image" "$after_journal" "$after_sums" || return 1
@@ -915,6 +934,7 @@ cleanup() {
   [ -z "$CU_CREDENTIAL_STATE" ] || rm -rf -- "$CU_CREDENTIAL_STATE"
   [ -z "$CU_SERVICE_STATE" ] || rm -rf -- "$CU_SERVICE_STATE"
   [ -z "$CU_MAP_STATE" ] || rm -rf -- "$CU_MAP_STATE"
+  [ -z "$CU_VOCABULARY_STATE" ] || rm -rf -- "$CU_VOCABULARY_STATE"
   [ -z "$LOCK_HOLDER_PID" ] || kill "$LOCK_HOLDER_PID" >/dev/null 2>&1 || true
   [ -z "$PARTIAL_JOB_PID" ] || kill "$PARTIAL_JOB_PID" >/dev/null 2>&1 || true
   if [[ "$PARTIAL_BACKEND_PID" =~ ^[0-9]+$ ]]; then

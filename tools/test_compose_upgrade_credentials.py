@@ -152,11 +152,14 @@ def proof():
 
 
 def receipt(observed):
+    from test_compose_upgrade_forward import vocabulary_proof
     from test_compose_upgrade_services import proof as service_proof
     from test_compose_upgrade_maps import proof as map_proof
     pair, phases = evidence()
     return cu.build_receipt(pair, scenario="normal", status="pass", why="harness passed",
-                            observed={**forward_observed(), "services": service_proof(), "maps": map_proof(), **observed}, phases=phases, harness={}, run="run", commit="commit")
+                            observed={**forward_observed(), "services": service_proof(), "maps": map_proof(),
+                                      "vocabulary": vocabulary_proof(), **observed},
+                            phases=phases, harness={}, run="run", commit="commit")
 
 
 @pytest.mark.parametrize("value", [None, {}, [], "pass", {"status": "pass"}, {"schema": 1, "status": "fail"}])
