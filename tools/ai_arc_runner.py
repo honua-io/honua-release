@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""End-to-end AI arc runner (prereg ARC-v1): one agent arm, one deployment, four stages.
+"""End-to-end AI arc runner (prereg ARC-v1): one agent arm, one deployment, three active stages.
 
   setup     local-docker: the published quickstart through #1160's ``run_quickstart`` shell on a
             runner-owned VM slot (tools/ai_arc_local.py). AWS: the pinned honua-devops release
             (tools/ai_arc_operator.py) with the g43 approver/observer adapter.
   ops       the installed server's /mcp ops and proposal tools (adapter: certification/agent-ops/arc_ops.py).
   services  the #1152 corpus runner's cases on the arc's own stack (tools/ai_arc_services.py).
-  studio    the arm itself in Studio in Console (adapter: tools/agent_e2e_studio_arc.py); no built-in assistant.
+
+Studio stage was retired per Platform ADR-0081.
 
 The model session for each stage is #1160's ``agent_cli_arc.run_stage`` for the arm, with only
 that stage's product MCP surface. The runner owns slots, approvals, observers, the frozen stage
-contract (required assertions, product-action provenance, candidate readback, both Studio
-drivers, limits) and every receipt. A missing piece is ``stage-unavailable`` (the run is then
-``undetermined``), never a pass and never the model's failure.
+contract (required assertions, product-action provenance, candidate readback, limits) and every
+receipt. A missing piece is ``stage-unavailable`` (the run is then ``undetermined``), never a
+pass and never the model's failure.
 
 Receipts: per run ``honua.ai-arc-trial/v1``; per target x arm ``honua.ai-arc.aggregate/v1`` exactly
 as the prereg specifies (plus ``certifying`` for the admission validator), derived from the run receipts' retained stage evidence, never from their totals.
@@ -3519,10 +3520,7 @@ def build_slot(target: str, args, run_index: int = 0) -> Slot:
     resolved = ai_arc_local.resolve_alias(match.group(1))
     vm = ai_arc_local.VmSlot(host=resolved, user=args.ssh_user, identity_file=args.ssh_identity,
                              known_hosts=args.known_hosts, project=project, index=args.slot_index)
-    # Stage four's per-customer CaseConsole (agent_browser_studio.CaseConsole) runs its pinned Console container on
-    # the slot's own engine and accepts only an approved eval host in DOCKER_HOST. Nothing set it for a trial, so
-    # stage 4 could never start its Console (Studio DEV shakeout run 8b: "Console requires an approved remote eval
-    # Docker host"). The trial's own --docker-host alias is that engine; anything else is left unset (fail closed).
+    # Bind DOCKER_HOST to the trial's approved remote eval host alias; anything else stays unset (fail closed).
     if re.fullmatch(r'honua-eval-[1-4]', match.group(1)):
         os.environ['DOCKER_HOST'] = 'ssh://' + match.group(1)
     return Slot(target=target, kind='vm', project=project, vm=vm)

@@ -227,7 +227,7 @@ jobs:
           if-no-files-found: warn
 
   # Boot the local Honua Server and PostGIS containers, then
-  #    drive MCP, AI Studio, GP, three-protocol parity, and per-format coverage against it. Cheap,
+  #    drive MCP, GP, three-protocol parity, and per-format coverage against it. Cheap,
   #    PR-runnable. Nightly / release-train runs set require_real so BLOCKED becomes a hard FAIL.
   slice1:
     runs-on: ubuntu-24.04
