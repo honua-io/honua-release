@@ -28,7 +28,7 @@ import type {
   HonuaAgentViewport,
   SetVisibilityArgs,
 } from "@honua/sdk-js/agent-tools";
-import type { FeatureSelectionTarget, FilterClause } from "@honua/sdk-js/exploration";
+import type { FeatureSelectionTarget, FilterClause } from "@honua/sdk-js/runtime";
 import { mountSource } from "@honua/sdk-js/map";
 import type { MountedSource } from "@honua/sdk-js/map";
 import { classBreaksRenderer, heatmapRenderer, uniqueValueRenderer } from "@honua/sdk-js/style";
@@ -342,6 +342,7 @@ function describe(value: unknown): Record<string, unknown> {
 }
 
 function clauseToFilter(clause: FilterClause): QueryFilterExpression {
+  if (clause.expression !== undefined) return clause.expression;
   const property = { kind: "property" as const, name: clause.field };
   const literal = (value: unknown) => ({ kind: "literal" as const, value: value as string | number | boolean | null });
   switch (clause.operator) {
@@ -504,8 +505,8 @@ const runtime: HonuaAgentRuntime = {
     const bbox = Array.isArray(layer["bbox"]) ? (layer["bbox"] as [number, number, number, number]) : undefined;
     const baseQuery: Query = {
       pagination: { limit },
-      returnGeometry: true,
-      outSr: 4326,
+      includeGeometry: true,
+      crs: 4326,
       ...(bbox ? { spatialFilter: envelope(bbox[0], bbox[1], bbox[2], bbox[3]) } : {}),
       ...(typeof layer["where"] === "string" ? { where: layer["where"] as string } : {}),
     };

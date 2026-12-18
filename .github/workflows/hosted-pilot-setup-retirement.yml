@@ -32,7 +32,7 @@ jobs:
         run: git ls-files --error-unmatch certification/agent-e2e/setup-key-retirement-handoff.json
       - name: Install bounded private dispatch SDK
         run: python -m pip install 'boto3>=1.40,<2'
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.AGENT_E2E_DISPATCH_ROLE_ARN }}
           aws-region: us-east-1
