@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
 
 import compose_ga_rc1_gate as gate
 
@@ -103,19 +102,8 @@ def test_unknown_failure_does_not_invent_passed_phases():
     assert {receipt["phases"][phase] for phase in gate.UPGRADE_PHASES} == {"fail"}
 
 
-def _triggers(document):
-    # PyYAML 1.1 parses the unquoted Actions key `on` as boolean true.
-    triggers = document.get("on", document.get(True))
-    assert isinstance(triggers, dict)
-    return triggers
-
-
-def test_workflow_is_dispatchable_and_not_part_of_the_cloud_gate():
-    document = yaml.safe_load((ROOT / ".github/workflows/gate-compose-ga-rc1.yml").read_text(encoding="utf-8"))
-    assert set(_triggers(document)) == {"workflow_dispatch"}
-    text = (ROOT / ".github/workflows/gate-compose-ga-rc1.yml").read_text(encoding="utf-8")
-    assert "e2e/harness/compose-ga-rc1-gate.sh" in text
-    assert "e2e-cloud-aws" not in text
+def test_retired_rc1_workflow_is_removed_and_harness_remains_isolated():
+    assert not (ROOT / ".github/workflows/gate-compose-ga-rc1.yml").exists()
     for name in ("e2e-cloud-aws.yml", "e2e-cloud-aws-cell.yml", "nightly-certification.yml"):
         assert "gate-compose-ga-rc1" not in (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
     script = (ROOT / "e2e/harness/compose-ga-rc1-gate.sh").read_text(encoding="utf-8")

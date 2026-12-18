@@ -7,16 +7,21 @@ own lock; promotion requires the selected lock's burn, qualification and protect
 approval. Publication retains certified bytes and does not rebuild artifacts or move
 package, container or Helm channels. Gates can fail and cannot be overridden.
 
-**2026.1 rc.2 certification scope (founder ruling, 2026-11-09):** the sole production
-deployment target is AWS ECS Fargate with RDS PostGIS and Console hosted in
-S3/CloudFront, using the `honua-iac` ECS stack. The required deployment cell is
-`aws-ecs/postgresql`.
-Lambda and Kubernetes/Helm are **not certified in 2026.1 rc.2** and their optional evidence
-cannot block or replace ECS evidence. Docker Compose remains the local evaluation path,
-not a certified production target. This scope supersedes earlier Compose/Lambda/Helm
-certification requirements below. x86_64 is the only certified architecture.
-Read `origin/trunk` or immutable revisions when checking sources. The manifest and
-compatibility matrix describe each lock's exact scope.
+**2026.1 certification scope (release-promise v2, founder rulings 2026-12-08):** the sole
+production deployment target is **AWS ECS on Fargate ARM64 (`linux/arm64`)** with RDS PostGIS
+and Console hosted in S3/CloudFront, installed via the AWS CloudFormation Launch Stack
+candidate package (zero Redis, Hardened default profile). RC and GA admission evaluate the 15
+rows of [`certification/release-promise.v2.json`](../certification/release-promise.v2.json)
+(see [`certification/RELEASE-PROMISE.md`](../certification/RELEASE-PROMISE.md)) through
+`rc-release.yml` / `tools/rc_gate_window.py` using candidate-bound receipts from
+`candidate-round.yml`, `exploratory-receipt.yml`, `produce-runs-itself-proof.yml`, the
+candidate-image gates, and `security-open-high`.
+Lambda and Kubernetes/Helm are **not certified in 2026.1** and their optional evidence
+cannot block or replace Launch Stack ECS ARM64 evidence. Docker Compose remains the local
+evaluation path, not a certified production target. Embedded Studio is retired per Platform
+ADR-0081. This scope supersedes earlier Compose/Lambda/Helm/x86_64 certification notes below.
+Read `origin/trunk` or immutable revisions when checking sources. The manifest,
+compatibility matrix, and frozen `platform-lock.json` describe each candidate's exact scope.
 
 ## Roles and evidence
 
@@ -84,7 +89,7 @@ fallback. GA admission also requires the installed candidate server version and 
 `versionEvidence` observations and candidate image identity. This does not establish a
 platform-wide version audit or installed data-preservation proof.
 
-The GA Compose cell requires `mapEvidence` from the durable Studio store. It creates a
+The legacy GA Compose cell requires `mapEvidence` from the durable map store. It creates a
 map draft and immutable version on rc.2, records their identifiers and full saved envelope
 snapshots outside uploaded artifacts, then reads the same records after upgrading. The
 candidate must preserve map content, seeded layer references, viewport, ownership and version

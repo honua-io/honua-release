@@ -25,7 +25,6 @@ honua-sdk-dotnet:
     - .NET SDK (Processes)
     - .NET SDK (Scenes)
     - .NET SDK (Spec)
-    - .NET SDK (Studio)
     - API Compatibility
   .github/workflows/conformance.yml: [Contract Conformance (pinned)]
 honua-sdk-js:

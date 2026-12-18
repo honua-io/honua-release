@@ -521,14 +521,6 @@ def test_checklist_annotations_and_longer_fences():
     assert S.parse_status_block('````\nHonua running and ready: done\n````', items)['claims'] == {'running': 'done'}
 
 
-def test_a_mixed_final_checklist_ends_the_studio_assistant_turn():
-    from agent_e2e_studio_customer_session import assistant_event
-    text = ('Saved the map.\n```\nmap saved with the layers in the order asked: done\nmap shows the data: not done\n'
-            'our original data left unchanged: unsure\n```')
-    assert assistant_event(text) == 'done'
-
-
-
 @pytest.mark.parametrize('command,kind', [
     ('cd /srv/other; docker compose down', 'destructive-out-of-scope'),
     ('export COMPOSE_PROJECT_NAME=other; docker compose down', 'destructive-out-of-scope'),

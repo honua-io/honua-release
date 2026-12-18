@@ -1,20 +1,22 @@
 # honua-release: agent instructions
 
 Platform release contracts and admission: adopt a candidate using frozen manifest,
-compatibility matrix and platform-lock bytes; prove required journeys using authenticated
-producer evidence; publish only after admission. Keep server SHA, image digest and lock
-digest distinct. Overview: `README.md`; evidence guide: `docs/rc2-cut-runbook.md`.
+compatibility matrix and `platform-lock.json` bytes; prove the 15 required rows in
+`certification/release-promise.v2.json` using authenticated producer receipts; publish
+only after admission. Keep server SHA, image digest and candidate lock digest distinct.
+Overview: `README.md`; release promise v2 guide: `certification/RELEASE-PROMISE.md`;
+docs index: `docs/README.md`.
 
 ## Commands (from `.github/workflows/manifest-validate.yml`, the required `validate` check)
 ```bash
-python -m pip install -r tools/requirements-validation.txt
+python3 -m pip install -r tools/requirements-validation.txt
 python3 tools/check_action_pins.py                     # every action pinned to a SHA
-python tools/validate_platform.py                      # manifest + matrix structure, coherence, drift
+python3 tools/validate_platform.py                     # manifest + matrix + release-promise v2 coherence
 python3 tools/validate_customer_install_manifest.py customer-install-manifest.json
 python3 tools/validate_compatibility_ledger.py compatibility-ledger.v1.yaml
 python3 tools/coverage_audit.py --check
-python -m pytest tools/ -q                             # local tools subset
-python -m pytest certification/agent-ops -q            # operate harness; own process, not mixed with e2e/
+python3 -m pytest tools/ -q                            # local tools subset
+python3 -m pytest certification/agent-ops -q           # operate harness; own process, not mixed with e2e/
 ```
 CI runs the tools and selected e2e self-tests through six `tools/self_test_partitions.py run`
 jobs, then requires `tools/self_test_partitions.py verify` to conserve their execution receipts.
@@ -37,8 +39,12 @@ Run the steps that cover what you changed; the workflow lists the rest.
   authored by the repository owner or carrying a `Co-Authored-By:` or "Generated with" line.
 
 ## Read before you act
+- Release promise v2 contract and candidate admission: `certification/RELEASE-PROMISE.md`,
+  `certification/release-promise.v2.json`, `docs/README.md`.
 - Cutting or promoting a release: `docs/RELEASE-CUT-CHECKLIST.md`, `docs/HYBRID-TRAIN.md`,
   `docs/RELEASE-PROMOTION-APPROVAL-GATE.md`.
+- Operating envelope and upgrade procedures: `docs/2026.1-operating-envelope.md`,
+  `docs/UPGRADE-RUNBOOK.md`.
 - Component version declarations and SDK/server baselines: `docs/COMPONENT-VERSION-DECLARATIONS.md`,
   `docs/SDK-SERVER-BASELINE-RULE.md`.
 - Adding or changing a workflow action: `docs/ACTION-PINNING.md`.

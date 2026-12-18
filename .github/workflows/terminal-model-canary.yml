@@ -20,10 +20,6 @@
 name: Terminal model canary harness
 
 on:
-  schedule:
-    # 08:45 UTC: after the nightly deterministic local-docker (07:00) and cloud (07:17) journeys.
-    # The schedule supplies no inputs and runs the local-docker canary bound to the server image it runs.
-    - cron: "45 8 * * *"
   workflow_dispatch:
     inputs:
       target:

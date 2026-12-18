@@ -2,8 +2,8 @@ name: AI arc
 run-name: AI arc ${{ inputs.arm }} (${{ inputs.targets }}, ${{ inputs.goal_set }}) ${{ inputs.lock_digest }}
 
 # One run per arm (the arm is in the run name, the inputs and every aggregate). Each arc run is one
-# agent arm working on ONE deployment through setup, ops, services and Studio; see
-# certification/ai-arc/README.md. One campaign job per target schedules the runs (three concurrent
+# agent arm working on ONE deployment through setup, ops and services (Studio stage retired per
+# Platform ADR-0081); see certification/ai-arc/README.md. One campaign job per target schedules the runs (three concurrent
 # slots per VM host for local-docker) and pauses for adjudication after any undetermined run before
 # starting another (prereg void policy), then writes the target x arm honua.ai-arc.aggregate/v1
 # receipt. Receipts and aggregate go in the small ai-arc-campaign-<arm>-<target> artifact the

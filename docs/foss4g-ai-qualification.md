@@ -53,7 +53,7 @@ cases by itself. Qualification needs operational repair, GP-to-map and the
 remaining interaction/fault adapters, an authenticated pilot receipt producer,
 pilot dispatch integration, a live candidate matrix, cleanup qualification and
 five representative user sessions. Component unit tests, build/style checks,
-smoke tests and a Console-vendored Studio artifact are supporting evidence.
+smoke tests and Console static bundle checks are supporting evidence (embedded Studio is retired per Platform ADR-0081).
 They require verified artifact provenance and installed-candidate execution
 before they can qualify this pilot. Source review and a post-merge audit do not
 establish historical pre-merge clearance or installed acceptance.

@@ -6,9 +6,10 @@ whether the selected pair can enter runtime qualification. They report `blocked`
 managed PostgreSQL restore proof is available. See the [server upgrade and rollback guide](https://github.com/honua-io/honua-server/blob/trunk/docs/guides/deploy/upgrade-and-rollback.md)
 and [founder decision D9](https://github.com/honua-io/honua-release/issues/950).
 
-For 2026.1 rc.2, the [release cut scope](RELEASE-CUT-CHECKLIST.md) limits production
-certification to AWS ECS. Compose remains a local evaluation path. The Helm examples apply to
-releases that publish a compatible chart. rc.2 publishes no Helm chart.
+For 2026.1, the [release cut scope](RELEASE-CUT-CHECKLIST.md) limits production
+certification to AWS ECS on Fargate ARM64 via the Launch Stack. Compose remains a local
+evaluation path. The Helm examples apply to releases that publish a compatible chart.
+2026.1 publishes no Helm chart.
 
 **2026.1 GA qualification baseline.** The Compose upgrade gate requires the published rc.2
 server image, resolved by immutable digest, as the source for a `2026.1.0` candidate. Both
@@ -20,7 +21,7 @@ from the admin capabilities endpoint, and its pulled image must carry the same
 `org.opencontainers.image.version` label. Missing or mismatched versions fail admission,
 even when the upgrade itself succeeds. The receipt records both observations and verifies
 that they came from the selected amd64 candidate image. This check covers the server; it
-does not certify Console, Studio, CLI or documentation version surfaces.
+does not certify Console, CLI or documentation version surfaces.
 
 ## 1. Identify the exact release artefacts
 
@@ -197,7 +198,7 @@ retain their separate prior-selection policy; they do not qualify the rc.2-to-GA
 See [GA-UPGRADE-QUALIFICATION.md](GA-UPGRADE-QUALIFICATION.md) for the installed quickstart
 and platform-version evidence required in addition to this Compose receipt.
 
-**Pinned rc.1 proof.** `gate-compose-ga-rc1` (workflow dispatch only, not part of `e2e-cloud-aws`)
+**Historical rc.1 proof (legacy).** `gate-compose-ga-rc1` (retired/historical workflow, not part of `e2e-cloud-aws`)
 installs the server image the `2026.1-rc.1` release notes publish, and refuses to run if that digest
 no longer matches the pin in `tools/compose_ga_rc1_gate.py`. It loads the real e2e seed, upgrades to
 a newer trunk build (a supplied digest, or a JIT image built from honua-server trunk when none is

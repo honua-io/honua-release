@@ -1,5 +1,8 @@
 # Development comparison of operating instructions
 
+> **Historical development reference:** Studio tasks and `honua-studio-maps` referenced
+> below predate Platform ADR-0081 (Studio retirement).
+
 The local AI-arc runner accepts `--instruction-variant guide-only` (default) or
 `--instruction-variant guide-plus-skills`. Use this to measure instruction content
 on setup, operations, services and Studio tasks. It does not demonstrate native

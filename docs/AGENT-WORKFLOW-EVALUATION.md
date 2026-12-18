@@ -2,13 +2,14 @@
 
 Evaluate an installed Honua workflow using discovered CLI, SDK and MCP operations.
 A procedure or fixture is not an observation. Candidate adoption, proof and
-publication follow the [candidate evidence guide](rc2-cut-runbook.md); do not
+publication follow the [release promise v2 guide](../certification/RELEASE-PROMISE.md); do not
 change release pins or the customer install manifest to make an evaluation pass.
 
 The [agent-map harness](../e2e/agent-map/README.md) calls Bedrock directly and
 renders hardcoded public-demo sources. It cannot install ECS, publish or persist
-a map, roll back, or tear down. Its output cannot prove the installed server's
-StudioAi adapter or a complete workflow. Record it separately from installed
+a map, roll back, or tear down. Its output cannot prove an installed server's
+canonical MCP workflow or a complete deployment lifecycle (server-side StudioAi
+proxying is retired per Platform ADR-0081). Record it separately from installed
 product evidence. An absent or denied operation blocks that step; a demo URL or
 invented command is not a substitute.
 
@@ -33,9 +34,11 @@ Verify the deployed boundaries and all reachable identities before provisioning:
 - Standing and demo resources, other runs and other regions are protected from
   mutation. Read-only policy simulation must return the expected explicit denies
   without missing context; actual deployed negative-test evidence is also required.
-- The workload can invoke the approved model and cannot invoke unrelated models.
-  Test through the installed StudioAi adapter as well as checking IAM; simulation
-  alone cannot prove entitlement, inference routing or application configuration.
+- The external agent identity can invoke the approved model and cannot invoke
+  unrelated models (per Platform ADR-0081, Honua Server performs no outbound LLM
+  inference or StudioAi proxying). Test model routing alongside IAM checks;
+  simulation alone cannot prove entitlement, inference routing or application
+  configuration.
 - Current and prior images are distinct immutable `@sha256:` references. Registry
   read-back confirms both, and running task read-back checks the pulled digest,
   including the platform child digest for a multi-architecture image.
@@ -148,6 +151,6 @@ receipts for each stage; transport probes and fixture-only results do not prove
 those operations ran. The browser map harness does not implement that complete
 durable journey, so record its missing stages explicitly.
 
-Local checks cannot prove cloud IAM, notifications, model entitlement, installed
-StudioAi, registry inputs, billing, ECS install/rollback or cloud teardown. Collect
-separate observations for each cloud requirement before claiming completion.
+Local checks cannot prove cloud IAM, notifications, model entitlement, registry
+inputs, billing, ECS install/rollback or cloud teardown. Collect separate
+observations for each cloud requirement before claiming completion.

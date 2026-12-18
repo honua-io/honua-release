@@ -927,48 +927,6 @@ def _session_receipt(row, session_id):
                                   if isinstance(row.get('finalAnswer'), str) else None)}
 
 
-def retain_interrupted_studio_usage(receipt, recorder, runtime, stack, before, controller_principals, provider, region):
-    """Keep controller-audited counters on a failed assistant session, without making it pass."""
-    from agent_studio_session_audit import assistant_usage, snapshot, verify
-    from agent_e2e_studio_customer_session import MODEL
-    from agent_e2e_local_api import remote_docker_host
-    from agent_studio_provider_evidence import inspect_region
-    try:
-        recorder.set_phase('observe')
-        after = snapshot(recorder, 'after')
-        verify(before, after, controller_principals)
-        if inspect_region(remote_docker_host(), stack.compose_project, provider) != region:
-            raise ValueError('provider changed')
-        identity = runtime._console_identities.get(stack.compose_project) or {}
-        owner = runtime.custody(stack)
-        if (owner.get('agentKeyId') != stack.extra.get('agentPrincipal')
-                or owner.get('agentKeyOwnerUserId') != identity.get('userId')):
-            raise ValueError('customer custody differs')
-        events = {key: event for key, event in after.items() if key not in before
-                  and event.get('resourceType') == 'studio_ai_provider' and event.get('action') == 'studio_ai.chat'}
-        usage, actors, rejected = [], set(), 0
-        for key, event in events.items():
-            try:
-                usage.extend(assistant_usage(before, {**before, key: event}, user_id=identity.get('userId'),
-                    subject=identity.get('subject'), model=MODEL, observed_calls=1,
-                    agent_key_id=owner['agentKeyId'], allow_failed=True))
-                actors.add(event['actor'])
-            except (ProjectionError, TypeError, ValueError):
-                rejected += 1
-        if actors and hasattr(runtime, 'register_assistant_actors'):
-            runtime.register_assistant_actors(actors)
-        receipt['model'] = MODEL
-        receipt['sessions'][-1]['modelId'] = MODEL
-        receipt['sessions'][-1]['usage'] = usage
-        receipt['tokens'] += sum(item['prompt_tokens'] + item['completion_tokens'] for item in usage)
-        receipt['studioAssistant'] = {'model': MODEL, 'region': region['region'], 'provider': provider,
-            'usage': usage, 'usageStatus': 'partial', 'unavailableCalls': rejected,
-            'evidenceSteps': ['studio-ai-capabilities', 'studio-ai-provider-config'] + sorted(
-                step for step in recorder.records if step.startswith('studio-audit-after-'))}
-    except Exception:  # Audit failures must not replace the interrupted model verdict.
-        receipt['studioAssistant'] = {'usageStatus': 'unavailable'}
-
-
 def execute_case(*, case_id, scenario, variant, case, candidate_digest, runtime):
     """Execute one case once; the runtime owns the fresh stack, credentials and recorder."""
     prompt = case['prompts'][variant]
@@ -1049,22 +1007,6 @@ def execute_case(*, case_id, scenario, variant, case, candidate_digest, runtime)
         stage_customer_handoffs(stack, frozen_customer_handoffs(scenario, variant), receipt, runtime)
         if hasattr(runtime, 'attest') and stack.extra.get('customerFiles'):
             runtime.attest(stack, 'customerFiles:before', {f['corpusPath']: f['sha256'] for f in stack.extra['customerFiles']}, [])
-        studio_audit_before = None
-        if stack.extra.get('needsStudioBrowser'):
-            from agent_studio_session_audit import controller_actors, snapshot
-            if session_count != 1:
-                raise ValueError('Studio audit guard requires one customer session')
-            if agent == 'console-assistant':
-                from agent_studio_session_audit import verify_capabilities
-                from agent_e2e_studio_customer_session import MODEL
-                from agent_e2e_local_api import remote_docker_host
-                from agent_studio_provider_evidence import retain_region
-                provider = verify_capabilities(recorder, MODEL)
-                region_evidence = retain_region(recorder, remote_docker_host(), stack.compose_project, provider)
-                runtime.attest(stack, 'studioAssistantRegion', region_evidence['region'],
-                               ['studio-ai-capabilities', 'studio-ai-provider-config'])
-            studio_controller_actors = controller_actors(recorder, stack.admin_key)
-            studio_audit_before = snapshot(recorder, 'before')
         recorder.set_phase('session')
         sessions, session_ids = [], []
         clarifications = list(case.get('clarifications') or [])
@@ -1079,11 +1021,6 @@ def execute_case(*, case_id, scenario, variant, case, candidate_digest, runtime)
                 receipt['sessions'].append(_session_receipt({**exc.progress, 'finalAnswer': None}, session_id))
                 receipt['nudges'] += exc.progress['nudges']
                 receipt['tokens'] += exc.progress['tokens']
-                if agent == 'console-assistant' and studio_audit_before is not None:
-                    receipt['tokens'] -= exc.progress['tokens']  # Only controller-audited counters count.
-                    receipt['sessions'][-1]['usage'] = []
-                    retain_interrupted_studio_usage(receipt, recorder, runtime, stack, studio_audit_before,
-                                                    studio_controller_actors, provider, region_evidence)
                 raise
             sessions.append(row)
             session_ids.append(session_id)
@@ -1106,49 +1043,6 @@ def execute_case(*, case_id, scenario, variant, case, candidate_digest, runtime)
                         receipt.setdefault('betweenSessions', []).append({'afterSession': number, 'restart': fact})
         acted = bool(all_actions())
         recorder.set_phase('observe')
-        if studio_audit_before is not None:
-            from agent_studio_session_audit import snapshot, verify
-            try:
-                studio_audit_after = snapshot(recorder, 'after')
-                verify(studio_audit_before, studio_audit_after, studio_controller_actors,
-                       forbid_assistant=agent != 'console-assistant')
-            except (ProjectionError, OSError, ValueError) as exc:
-                raise SessionInterrupted('model', {'actions': all_actions(), 'modelVisibleDigests': [],
-                    'usage': [], 'provenance': [], 'nudges': 0, 'clarifications': [], 'tokens': 0,
-                    'messageIds': []}, f'Studio session audit failed: {exc}') from exc
-        if agent == 'console-assistant':
-            from agent_studio_session_audit import assistant_usage
-            from agent_e2e_studio_customer_session import MODEL
-            from agent_e2e_local_api import remote_docker_host
-            from agent_studio_provider_evidence import inspect_region
-            identity = runtime._console_identities.get(stack.compose_project) or {}
-            try:
-                if inspect_region(remote_docker_host(), stack.compose_project, provider) != region_evidence:
-                    raise ProjectionError('Studio provider container changed during the session')
-                owner = runtime.custody(stack)
-                if (owner.get('agentKeyId') != stack.extra.get('agentPrincipal')
-                        or owner.get('agentKeyOwnerUserId') != identity.get('userId')):
-                    raise ProjectionError('Studio agent key is not bound to the customer')
-                verified_usage = assistant_usage(studio_audit_before, studio_audit_after, user_id=identity.get('userId'),
-                                                 subject=identity.get('subject'), model=MODEL,
-                                                 observed_calls=sessions[-1].get('studioObservedModelCalls'),
-                                                 agent_key_id=owner['agentKeyId'])
-                if hasattr(runtime, 'register_assistant_actors'):
-                    runtime.register_assistant_actors({event['actor'] for key, event in studio_audit_after.items()
-                        if key not in studio_audit_before and event.get('action') == 'studio_ai.chat'})
-            except (ProjectionError, TypeError, ValueError) as exc:
-                raise SessionInterrupted('model', {'actions': all_actions(), 'modelVisibleDigests': [],
-                    'usage': [], 'provenance': [], 'nudges': 0, 'clarifications': [], 'tokens': 0,
-                    'messageIds': []}, f'Studio AI evidence failed: {exc}') from exc
-            receipt['model'] = MODEL
-            receipt['sessions'][-1]['modelId'] = MODEL
-            receipt['sessions'][-1]['usage'] = verified_usage
-            receipt['tokens'] += sum(item['prompt_tokens'] + item['completion_tokens'] for item in verified_usage)
-            receipt['studioAssistant'] = {'model': MODEL, 'region': region_evidence['region'],
-                                          'provider': provider, 'usage': verified_usage,
-                                          'evidenceSteps': ['studio-ai-capabilities',
-                                                            'studio-ai-provider-config'] + sorted(
-                                              step for step in recorder.records if step.startswith('studio-audit-after-'))}
         custody = runtime.custody(stack)
         clar = tuple(c for s in sessions for c in s.get('clarifications', []))
         injector = stack.extra.get('faultInjector')
@@ -1260,8 +1154,7 @@ def execute_case(*, case_id, scenario, variant, case, candidate_digest, runtime)
             receipt['usage'] = [u for s in receipt['sessions'] for u in s['usage']]
             try:
                 receipt['cost'] = (None if agent in ('claude-cli', 'codex-cli') else
-                                   model_cost(receipt['usage'], receipt['model'] if agent == 'console-assistant'
-                                              else runtime.model) if receipt['usage'] else None)
+                                   model_cost(receipt['usage'], runtime.model) if receipt['usage'] else None)
             except ValueError as exc:
                 receipt['cost'] = {'usd': None, 'reason': str(exc)}
             if seeded is not None:
@@ -1380,9 +1273,7 @@ class _GatewayLog:
         return execution
 
 
-from agent_e2e_studio_customer_session import StudioCustomerSession  # noqa: E402
-
-SESSIONS = {'bedrock-proxy': BedrockProxySession, 'console-assistant': StudioCustomerSession}
+SESSIONS = {'bedrock-proxy': BedrockProxySession}
 
 
 def register_session(name, factory):
@@ -1996,16 +1887,12 @@ class LocalRuntime:
         canary = _canary()
         tool_view = self.tool_view(stack)
         names = set(canary._tool_names(tool_view))
-        # Browser observations are recorded too; the Studio assistant's own
-        # model and tool calls have separate hard limits in its browser gate.
-        action_limit = 6000 if self.agent == 'console-assistant' else self.max_actions
-        action_log = ActionLog(Path(stack.workdir) / f'session-{number}', number, names, action_limit)
+        action_log = ActionLog(Path(stack.workdir) / f'session-{number}', number, names, self.max_actions)
         raw = self.raw_execute(stack, names)
         injector = stack.extra.get('faultInjector')
         if injector is not None:
             raw = injector.wrap(raw)
         proxies = []
-        studio_servers = []
 
         def mcp_proxy():
             from agent_e2e_local_mcp_proxy import RecordingMcpProxy
@@ -2018,7 +1905,6 @@ class LocalRuntime:
         def empty_progress():
             return {'actions': list(action_log.rows), 'modelVisibleDigests': [], 'usage': [], 'provenance': [],
                     'nudges': 0, 'clarifications': [], 'tokens': 0, 'messageIds': [], 'agentType': agent.agent_type}
-        studio_browser = None
         try:
             if stack.extra.get('needsStudioBrowser'):
                 raise RuntimeError('Studio browser is retired per Platform ADR-0081')
@@ -2027,11 +1913,8 @@ class LocalRuntime:
                 limits=SessionLimits(self.max_model_calls, self.max_actions, self.max_tokens), tool_view=tool_view,
                 execute=lambda kind, action: action_log.dispatch(kind, action, raw), mcp_proxy=mcp_proxy,
                 workdir=str(action_log.dir), clarifications=tuple(clarifications), token_budget_used=tokens_used,
-                attachments=tuple(stack.extra.get('customerFiles', ())), studio_browser=studio_browser)
+                attachments=tuple(stack.extra.get('customerFiles', ())), studio_browser=None)
             result = agent.run(context)
-            if any(server._poisoned for server in studio_servers):
-                raise SessionInterrupted('post-action-undetermined', empty_progress(),
-                                         'Studio browser timed out during a recorded action')
         except SessionInterrupted as exc:
             exc.progress['actions'] = list(action_log.rows)
             vault.append_actions(number, action_log.rows)
@@ -2046,8 +1929,6 @@ class LocalRuntime:
         finally:
             for proxy in proxies:
                 proxy.stop()
-            for server in studio_servers:
-                server.stop()
         vault.append_actions(number, action_log.rows)
         stack.extra['agentType'] = result.agent_type
         output = {'actions': list(action_log.rows), 'modelVisibleDigests': list(result.model_visible_digests),
@@ -2056,7 +1937,6 @@ class LocalRuntime:
                   'messageIds': list(result.message_ids), 'finalAnswer': result.final_answer,
                   'agentType': result.agent_type, 'modelId': result.model_id, 'temperature': result.temperature,
                   'temperaturePolicy': result.temperature_policy, 'costUsd': result.cost_usd,
-                  'studioObservedModelCalls': result.extra.get('observedModelCalls'),
                   'systemContractSha256': result.extra.get('systemContractSha256'),
                   'toolViewSha256': result.extra.get('toolViewSha256')}
         if result.failure is not None or not isinstance(result.final_answer, str):

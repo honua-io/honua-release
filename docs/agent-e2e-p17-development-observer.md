@@ -1,5 +1,8 @@
 # P17 development denial observer
 
+> **Historical development reference:** Documents legacy Studio development-observer
+> bindings retained while existing `tools/agent_e2e_*` modules migrate post-ADR-0081.
+
 This extends the existing Studio native development producer under issue #623.
 It does not activate a campaign or qualify the frozen 252-case release pack.
 P16 key lifecycle and P19 injection remain unsupported. Frozen packs, expected

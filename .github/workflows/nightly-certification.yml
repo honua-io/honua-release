@@ -6,9 +6,6 @@
 name: nightly-certification
 
 on:
-  schedule:
-    # 11:15 UTC, after the weekday DR drill window. The schedule supplies no inputs.
-    - cron: "15 11 * * *"
   workflow_dispatch:
 
 # Each job declares the scopes it needs.

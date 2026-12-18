@@ -1051,7 +1051,7 @@
     },
     {
       "id": "clicks-install",
-      "criterion": "Clicks to complete install; clicks include typed fields in Console and Studio.",
+      "criterion": "Clicks to complete install; clicks include typed fields in Console.",
       "unit": "clicks",
       "repo": "honua-io/honua-release",
       "workflow": "gate-release-outcomes.yml",
@@ -1068,7 +1068,7 @@
     },
     {
       "id": "clicks-publish-layer",
-      "criterion": "Clicks to complete publish-layer; clicks include typed fields in Console and Studio.",
+      "criterion": "Clicks to complete publish-layer; clicks include typed fields in Console.",
       "unit": "clicks",
       "repo": "honua-io/honua-release",
       "workflow": "gate-release-outcomes.yml",
@@ -1085,7 +1085,7 @@
     },
     {
       "id": "clicks-style",
-      "criterion": "Clicks to complete style; clicks include typed fields in Console and Studio.",
+      "criterion": "Clicks to complete style; clicks include typed fields in Console.",
       "unit": "clicks",
       "repo": "honua-io/honua-release",
       "workflow": "gate-release-outcomes.yml",
@@ -1102,7 +1102,7 @@
     },
     {
       "id": "clicks-share",
-      "criterion": "Clicks to complete share; clicks include typed fields in Console and Studio.",
+      "criterion": "Clicks to complete share; clicks include typed fields in Console.",
       "unit": "clicks",
       "repo": "honua-io/honua-release",
       "workflow": "gate-release-outcomes.yml",
@@ -1119,7 +1119,7 @@
     },
     {
       "id": "clicks-build-app",
-      "criterion": "Clicks to complete build-app; clicks include typed fields in Console and Studio.",
+      "criterion": "Clicks to complete build-app; clicks include typed fields in Console.",
       "unit": "clicks",
       "repo": "honua-io/honua-release",
       "workflow": "gate-release-outcomes.yml",
@@ -1136,7 +1136,7 @@
     },
     {
       "id": "clicks-sign-in-roles",
-      "criterion": "Clicks to complete sign-in-roles; clicks include typed fields in Console and Studio.",
+      "criterion": "Clicks to complete sign-in-roles; clicks include typed fields in Console.",
       "unit": "clicks",
       "repo": "honua-io/honua-release",
       "workflow": "gate-release-outcomes.yml",
@@ -1153,7 +1153,7 @@
     },
     {
       "id": "clicks-recover-incident",
-      "criterion": "Clicks to complete recover-incident; clicks include typed fields in Console and Studio.",
+      "criterion": "Clicks to complete recover-incident; clicks include typed fields in Console.",
       "unit": "clicks",
       "repo": "honua-io/honua-release",
       "workflow": "gate-release-outcomes.yml",
@@ -1170,7 +1170,7 @@
     },
     {
       "id": "clicks-migrate-service",
-      "criterion": "Clicks to complete migrate-service; clicks include typed fields in Console and Studio.",
+      "criterion": "Clicks to complete migrate-service; clicks include typed fields in Console.",
       "unit": "clicks",
       "repo": "honua-io/honua-release",
       "workflow": "gate-release-outcomes.yml",
