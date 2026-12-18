@@ -24,6 +24,7 @@ from candidate_prefix import is_candidate_prefix
 
 PENDING = 'pending'
 PACKAGE_PINS = ('url', 'manifestSha256', 'templateSha256')
+PACKAGE_SECTIONS = {'customer': 'package', 'qualification': 'qualificationPackage'}
 ENTRY_TEMPLATE = 'deploy.yaml'
 PACKAGE_MANIFEST = 'manifest.json'
 CONSOLE_ARCHIVE = 'console.zip'
@@ -38,20 +39,38 @@ class PackageError(ValueError):
     """The candidate installer package is unpublished, unreachable or not the pinned bytes."""
 
 
-def published_package(manifest: dict) -> dict:
-    """The `installer.package` pins, refused while the candidate freeze has not published them."""
+def _section_label(kind: str) -> tuple[str, str]:
+    section = PACKAGE_SECTIONS.get(kind)
+    if section is None:
+        raise PackageError(f'unknown installer package kind: {kind!r}')
+    return section, f'installer.{section}'
+
+
+def _check_distinct(installer: dict) -> None:
+    customer = installer.get('package') if isinstance(installer.get('package'), dict) else {}
+    qualification = installer.get('qualificationPackage') if isinstance(installer.get('qualificationPackage'), dict) else {}
+    for key in ('url', 'templateSha256'):
+        if customer.get(key) not in (None, '', PENDING) and qualification.get(key) == customer.get(key):
+            raise PackageError(f'installer.qualificationPackage.{key} must differ from installer.package.{key}')
+
+
+def published_package(manifest: dict, kind: str = 'customer') -> dict:
+    """The installer package pins for `kind`, refused while the candidate freeze has not published them."""
+    section, label = _section_label(kind)
     installer = manifest.get('installer') if isinstance(manifest.get('installer'), dict) else {}
-    package = installer.get('package') if isinstance(installer.get('package'), dict) else {}
+    package = installer.get(section) if isinstance(installer.get(section), dict) else {}
     pending = [name for name in PACKAGE_PINS if package.get(name) in (None, '', PENDING)]
     if pending:
-        raise PackageError('the candidate freeze has not published the installer package (installer.package '
+        noun = 'installer package' if kind == 'customer' else 'qualification installer package'
+        raise PackageError(f'the candidate freeze has not published the {noun} ({label} '
                            f'{", ".join(pending)} pending), so no stack can be installed from the candidate')
     if not is_candidate_prefix(package['url']):
-        raise PackageError('installer.package.url must be a candidate prefix: https, ending in /, with no '
+        raise PackageError(f'{label}.url must be a candidate prefix: https, ending in /, with no '
                            'user information, query or fragment')
     for name in ('manifestSha256', 'templateSha256'):
         if not DIGEST_RE.fullmatch(str(package[name])):
-            raise PackageError(f'installer.package.{name} must be sha256:<64 hex>')
+            raise PackageError(f'{label}.{name} must be sha256:<64 hex>')
+    _check_distinct(installer)
     return package
 
 
@@ -78,16 +97,16 @@ def packaged_console_sha256(manifest_bytes: bytes) -> str:
     return 'sha256:' + digest
 
 
-def verified_package(package: dict, fetch: Fetch) -> dict[str, bytes]:
+def verified_package(package: dict, fetch: Fetch, label: str = 'installer.package') -> dict[str, bytes]:
     """The package manifest and entry template, each proven to be the pinned bytes."""
     manifest_bytes = fetch(package['url'] + PACKAGE_MANIFEST)
     if sha256_digest(manifest_bytes) != package['manifestSha256']:
-        raise PackageError(f'{PACKAGE_MANIFEST} does not match installer.package.manifestSha256')
+        raise PackageError(f'{PACKAGE_MANIFEST} does not match {label}.manifestSha256')
     if 'sha256:' + str(manifest_digests(manifest_bytes).get(ENTRY_TEMPLATE)) != package['templateSha256']:
-        raise PackageError(f'{PACKAGE_MANIFEST} does not record installer.package.templateSha256 for {ENTRY_TEMPLATE}')
+        raise PackageError(f'{PACKAGE_MANIFEST} does not record {label}.templateSha256 for {ENTRY_TEMPLATE}')
     template_bytes = fetch(package['url'] + ENTRY_TEMPLATE)
     if sha256_digest(template_bytes) != package['templateSha256']:
-        raise PackageError(f'{ENTRY_TEMPLATE} does not match installer.package.templateSha256')
+        raise PackageError(f'{ENTRY_TEMPLATE} does not match {label}.templateSha256')
     return {PACKAGE_MANIFEST: manifest_bytes, ENTRY_TEMPLATE: template_bytes}
 
 
@@ -105,13 +124,23 @@ def anonymous_https_get(url: str) -> bytes:
     return response.content
 
 
-def fetch_package(manifest_path: Path, out: Path, fetch: Fetch) -> str:
-    """Write the verified package files to `out` and return the entry template URL."""
-    package = published_package(yaml.safe_load(manifest_path.read_text(encoding='utf-8')) or {})
-    files = verified_package(package, fetch)
+def _write_files(files: dict[str, bytes], out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
         (out / name).write_bytes(content)
+
+
+def fetch_package(manifest_path: Path, out: Path, fetch: Fetch) -> str:
+    """Write the verified customer package files to `out` and return the entry template URL."""
+    return fetch_qualification_or_customer(manifest_path, out, ('customer', fetch))
+
+
+def fetch_qualification_or_customer(manifest_path: Path, out: Path, target: tuple[str, Fetch]) -> str:
+    """Write the verified package files for `kind` to `out` and return the entry template URL."""
+    kind, fetch = target
+    _, label = _section_label(kind)
+    package = published_package(yaml.safe_load(manifest_path.read_text(encoding='utf-8')) or {}, kind)
+    _write_files(verified_package(package, fetch, label), out)
     return package['url'] + ENTRY_TEMPLATE
 
 
@@ -127,9 +156,11 @@ def main(argv: list[str] | None = None, fetch: Fetch = anonymous_https_get) -> i
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--kind', choices=tuple(PACKAGE_SECTIONS), default='customer',
+                        help='which installer package to verify: customer or qualification')
     args = parser.parse_args(argv)
     try:
-        _report(fetch_package(args.manifest, args.out, fetch))
+        _report(fetch_qualification_or_customer(args.manifest, args.out, (args.kind, fetch)))
     except (OSError, ValueError, yaml.YAMLError) as error:
         print(f'::error::installer package: {error}', file=sys.stderr)
         return 1

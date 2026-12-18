@@ -73,9 +73,10 @@ def deployed_template_sha256(get_template: dict) -> str:
 
 
 class InstalledFrom(NamedTuple):
-    """What the round installed the stack from: the verified installer package directory and the installer commit."""
+    """What the round installed the stack from: verified package directories and installer commit."""
     package: Path
     installer_sha: str
+    qualification_package: Path | None = None
 
 
 class Measured(NamedTuple):
@@ -117,16 +118,30 @@ def packaged_template_sha256(get_template: dict, package_template: bytes) -> str
 def observed_identities(install: dict, deployed_template: dict, source: InstalledFrom) -> dict:
     package_template = (source.package / installer_package.ENTRY_TEMPLATE).read_bytes()
     package_manifest = (source.package / installer_package.PACKAGE_MANIFEST).read_bytes()
+    console_sha = installer_package.packaged_console_sha256(package_manifest)
+    if source.qualification_package is None:
+        return {'serverDigest': install['imageDigest'], 'installerSha': source.installer_sha,
+                'templateSha256': packaged_template_sha256(deployed_template, package_template),
+                'consoleBundleSha256': console_sha}
+    qual_template = (source.qualification_package / installer_package.ENTRY_TEMPLATE).read_bytes()
+    qual_manifest = (source.qualification_package / installer_package.PACKAGE_MANIFEST).read_bytes()
+    qual_sha = packaged_template_sha256(deployed_template, qual_template)
+    customer_sha = installer_package.sha256_digest(package_template)
+    if qual_sha == customer_sha:
+        raise ValueError('qualification template must differ from the customer installer package template')
+    if installer_package.packaged_console_sha256(qual_manifest) != console_sha:
+        raise ValueError('qualification package console.zip differs from the customer installer package')
     return {'serverDigest': install['imageDigest'], 'installerSha': source.installer_sha,
-            'templateSha256': packaged_template_sha256(deployed_template, package_template),
-            'consoleBundleSha256': installer_package.packaged_console_sha256(package_manifest)}
+            'templateSha256': customer_sha, 'qualificationTemplateSha256': qual_sha,
+            'consoleBundleSha256': console_sha}
 
 
 def runs_itself_observed(proof: dict | None) -> dict:
     """Runs-Itself installs its own stacks, so only its own proof says what they ran."""
     proof = proof or {}
     recorded = {'serverDigest': proof.get('imageDigest'), 'installerSha': proof.get('harnessSha'),
-                'templateSha256': proof.get('templateSha256')}
+                'templateSha256': proof.get('templateSha256'),
+                'qualificationTemplateSha256': proof.get('qualificationTemplateSha256')}
     return {name: value for name, value in recorded.items() if isinstance(value, str)}
 
 
@@ -216,7 +231,7 @@ def _outputs(values: dict) -> None:
         stream.writelines(f'{name}={value}\n' for name, value in values.items())
 
 
-def main(argv: list[str] | None = None) -> int:
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
     lock = commands.add_parser('lock')
@@ -228,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
         observed.add_argument(name, type=Path, required=True)
     observed.add_argument('--package', type=Path, required=True,
                           help='the directory tools/installer_package.py wrote the verified package files to')
+    observed.add_argument('--qualification-package', type=Path,
+                          help='the directory tools/installer_package.py --kind qualification wrote to')
     observed.add_argument('--installer-sha', required=True)
     row = commands.add_parser('row')
     row.add_argument('row', choices=('install', 'journey-installed', 'clients-through-waf', 'live-regression',
@@ -237,14 +254,19 @@ def main(argv: list[str] | None = None) -> int:
     for name in ('--lock', '--out'):
         row.add_argument(name, type=Path, required=True)
     row.add_argument('--observed', type=Path, help="the round install's observed.json (not for runs-itself)")
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
     try:
         if args.command == 'lock':
             _outputs(regenerate_lock(args.manifest, args.candidate_id, args.out))
         elif args.command == 'observed':
             identities = observed_identities(json.loads(args.install.read_text(encoding='utf-8')),
                                              json.loads(args.deployed_template.read_text(encoding='utf-8')),
-                                             InstalledFrom(args.package, args.installer_sha))
+                                             InstalledFrom(args.package, args.installer_sha,
+                                                           args.qualification_package))
             _write(args.out, identities)
         else:
             document = receipt(args.row, args.lock.read_bytes(), Measured(_row_observed(args), _row_checks(args)))

@@ -91,7 +91,7 @@
       }
     },
     "installer": {
-      "$comment": "The Launch Stack installer commit and the candidate package published once at freeze. Until then the package is pending; release promise v2 treats a pending value as unbound, so no fresh-install row can pass.",
+      "$comment": "The Launch Stack installer commit, the customer package and the gate qualification package published at freeze. Pending values are unbound in release promise v2, so no fresh-install row can pass until published.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -103,39 +103,10 @@
           "$ref": "#/$defs/gitRevision"
         },
         "package": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "url",
-            "manifestSha256",
-            "templateSha256"
-          ],
-          "properties": {
-            "url": {
-              "type": "string",
-              "pattern": "^(pending|https://[^\\s]+/)$"
-            },
-            "manifestSha256": {
-              "oneOf": [
-                {
-                  "const": "pending"
-                },
-                {
-                  "$ref": "#/$defs/sha256"
-                }
-              ]
-            },
-            "templateSha256": {
-              "oneOf": [
-                {
-                  "const": "pending"
-                },
-                {
-                  "$ref": "#/$defs/sha256"
-                }
-              ]
-            }
-          }
+          "$ref": "#/$defs/installerPackage"
+        },
+        "qualificationPackage": {
+          "$ref": "#/$defs/installerPackage"
         }
       }
     },
@@ -281,6 +252,41 @@
     },
     "digest": {
       "$ref": "#/$defs/sha256"
+    },
+    "installerPackage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "manifestSha256",
+        "templateSha256"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^(pending|https://[^\\s]+/)$"
+        },
+        "manifestSha256": {
+          "oneOf": [
+            {
+              "const": "pending"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
+        },
+        "templateSha256": {
+          "oneOf": [
+            {
+              "const": "pending"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
+        }
+      }
     },
     "inputIdentity": {
       "type": "object",

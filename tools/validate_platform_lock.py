@@ -118,6 +118,24 @@ def _validate_release_facts(lock: dict[str, Any], f: Findings) -> None:
             f.error("$.notes", str(exc))
 
 
+def _validate_installer(lock: dict[str, Any], f: Findings) -> None:
+    installer = lock.get("installer")
+    if not isinstance(installer, dict):
+        return
+    package = installer.get("package")
+    qualification = installer.get("qualificationPackage")
+    if not (isinstance(package, dict) and isinstance(qualification, dict)):
+        return
+    for key in ("url", "templateSha256"):
+        if package.get(key) not in (None, "pending") and qualification.get(key) == package.get(key):
+            f.error(f"$.installer.qualificationPackage.{key}", f"must differ from installer.package.{key}")
+
+
+def _validate_lock_metadata(lock: dict[str, Any], f: Findings) -> None:
+    _validate_release_facts(lock, f)
+    _validate_installer(lock, f)
+
+
 def validate(lock: dict[str, Any]) -> Findings:
     f = Findings()
     schema = json.loads(LOCK_SCHEMA.read_text(encoding="utf-8"))
@@ -142,7 +160,7 @@ def validate(lock: dict[str, Any]) -> Findings:
             if CARRIED_FORWARD_RE.search(value):
                 f.error(path, "carried-forward markers are forbidden")
 
-    _validate_release_facts(lock, f)
+    _validate_lock_metadata(lock, f)
 
     components = lock.get("components")
     if not isinstance(components, dict) or not components:

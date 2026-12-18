@@ -15,6 +15,7 @@ NOW = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
 SERVER_DIGEST = "sha256:" + "1" * 64
 BUNDLE_SHA = "sha256:" + "2" * 64
 TEMPLATE_SHA = "sha256:" + "3" * 64
+QUALIFICATION_TEMPLATE_SHA = "sha256:" + "6" * 64
 INSTALLER_SHA = "4" * 40
 LOCK = {
     "components": {
@@ -25,7 +26,10 @@ LOCK = {
     },
     "installer": {"revision": INSTALLER_SHA,
                   "package": {"url": "https://example.invalid/candidates/x/", "manifestSha256": TEMPLATE_SHA,
-                              "templateSha256": TEMPLATE_SHA}},
+                              "templateSha256": TEMPLATE_SHA},
+                  "qualificationPackage": {"url": "https://example.invalid/candidates/x-qual/",
+                                           "manifestSha256": QUALIFICATION_TEMPLATE_SHA,
+                                           "templateSha256": QUALIFICATION_TEMPLATE_SHA}},
 }
 LOCK_BYTES = json.dumps(LOCK, sort_keys=True).encode()
 CANDIDATE = promise.Candidate.from_lock(LOCK_BYTES)
@@ -33,6 +37,7 @@ ADMISSION = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7))
 CONTRACT = promise.load_contract()
 ROWS = {row["id"]: row for row in CONTRACT["rows"]}
 OBSERVED = {"serverDigest": SERVER_DIGEST, "installerSha": INSTALLER_SHA, "templateSha256": TEMPLATE_SHA,
+            "qualificationTemplateSha256": QUALIFICATION_TEMPLATE_SHA,
             "consoleBundleSha256": BUNDLE_SHA, "sdkVersions": {"@honua/sdk-js": "1.2.3"}}
 
 

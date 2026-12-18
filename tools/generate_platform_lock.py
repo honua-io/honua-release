@@ -485,19 +485,44 @@ def generate(manifest_path: Path, matrix_path: Path, *, image_inspector=None,
 
 
 INSTALLER_PACKAGE_FIELDS = ("url", "manifestSha256", "templateSha256")
+INSTALLER_PENDING = "pending"
+
+
+def _installer_package_entry(mapping: Any, path: str, refuse: Any) -> dict[str, Any] | None:
+    if not isinstance(mapping, dict) or any(not mapping.get(key) for key in INSTALLER_PACKAGE_FIELDS):
+        refuse(f"{path}: url, manifestSha256 and templateSha256 are required", "MECHANICAL")
+        return None
+    return {key: mapping[key] for key in INSTALLER_PACKAGE_FIELDS}
+
+
+def _check_distinct_packages(customer: dict[str, Any], qualification: dict[str, Any], refuse: Any) -> None:
+    for key in ("url", "templateSha256"):
+        if customer[key] != INSTALLER_PENDING and qualification[key] == customer[key]:
+            refuse(f"$.installer.qualificationPackage.{key}: must differ from installer.package.{key}", "MECHANICAL")
 
 
 def _installer(manifest: dict[str, Any], lock: dict[str, Any], refuse: Any) -> None:
-    """The installer commit and candidate package. The package stays pending until the freeze publishes it;
-    release promise v2 treats a pending value as unbound, so admission refuses it."""
+    """The installer commit, customer package and optional qualification package.
+
+    Pending values stay pending until the freeze publishes them; release promise v2 treats a
+    pending value as unbound, so admission refuses it.
+    """
     installer = manifest.get("installer")
-    package = installer.get("package") if isinstance(installer, dict) else None
-    if not isinstance(package, dict) or not str(installer.get("sha", "")).strip() \
-            or any(not package.get(key) for key in INSTALLER_PACKAGE_FIELDS):
+    if not isinstance(installer, dict) or not str(installer.get("sha", "")).strip():
         refuse("$.installer: the installer commit and candidate package are not declared", "MECHANICAL")
         return
-    lock["installer"] = {"revision": installer["sha"],
-                         "package": {key: package[key] for key in INSTALLER_PACKAGE_FIELDS}}
+    package = _installer_package_entry(installer.get("package"), "$.installer.package", refuse)
+    if package is None:
+        return
+    entry: dict[str, Any] = {"revision": installer["sha"], "package": package}
+    if "qualificationPackage" in installer:
+        qualification = _installer_package_entry(
+            installer.get("qualificationPackage"), "$.installer.qualificationPackage", refuse
+        )
+        if qualification is not None:
+            _check_distinct_packages(package, qualification, refuse)
+            entry["qualificationPackage"] = qualification
+    lock["installer"] = entry
 
 
 POST_GATE_FIELDS = frozenset({"sbom", "provenance", "notes"})

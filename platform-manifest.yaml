@@ -1771,12 +1771,17 @@ disasterRecovery:
     transactional-outbox: true
     workflow-cursors: true
 
-# The Launch Stack installer the candidate ships: its commit and the package the candidate freeze
-# publishes to an immutable candidate prefix. Package facts stay "pending" until that publish runs;
-# an exact candidate and the release lock refuse a pending package.
+# The Launch Stack installer the candidate ships: its commit, the customer package and the
+# qualification package (fault switch, gate IAM permissions boundary, deletable CloudTrail)
+# that the candidate freeze publishes to immutable candidate prefixes. Package facts stay
+# "pending" until that publish runs; gate installs and release promise v2 refuse a pending package.
 installer:
   sha: "ce02caf38a092ac9ecd95d919944aac6dae23dbd"
   package:
+    url: "pending"
+    manifestSha256: "pending"
+    templateSha256: "pending"
+  qualificationPackage:
     url: "pending"
     manifestSha256: "pending"
     templateSha256: "pending"

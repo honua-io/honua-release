@@ -37,6 +37,7 @@ PUBLISHER_PATH = Path('aws/scripts/publish-launch-stack.py')
 ROLE_ARN_RE = re.compile(r'^arn:aws:iam::([0-9]{12}):role/[A-Za-z0-9+=,.@/_-]+$')
 RUN_ID_RE = re.compile(r'^[1-9][0-9]{0,19}$')
 ADMIN_EMAIL_RE = re.compile(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+TEMPLATE_URL_RE = re.compile(r'^https://[^\s\x00-\x1f]+/deploy\.yaml$')
 QUALIFICATION_TAGS = ({'Key': 'HonuaGate', 'Value': 'true'}, {'Key': 'honua:qualification', 'Value': 'true'})
 PUBLISH_TIMEOUT_SECONDS = 900
 
@@ -74,6 +75,7 @@ class InstallConfig:
     region: str = DEFAULT_REGION
     attempt: str = ''
     console_bundle: Path | None = None
+    qualification_template_url: str = ''
 
     @property
     def account(self) -> str:
@@ -92,6 +94,8 @@ class InstallConfig:
 
     @property
     def template_url(self) -> str:
+        if self.qualification_template_url:
+            return self.qualification_template_url
         return (f'https://{self.template_bucket}.s3.{self.region}.amazonaws.com/'
                 f'templates/{self.template_version}/deploy.yaml')
 
@@ -102,6 +106,9 @@ def validate_config(config: InstallConfig) -> None:
     require(config.image.count('@sha256:') == 1, 'The server image must be pinned by digest')
     require(config.account is not None, 'Cannot derive the gate account')
     require(config.attempt == '' or RUN_ID_RE.fullmatch(config.attempt), 'attempt must be a positive integer')
+    if config.qualification_template_url:
+        require(TEMPLATE_URL_RE.fullmatch(config.qualification_template_url),
+                'template_url must be a verified qualification deploy.yaml https URL')
 
 
 def bind_gate_template(source: Path, boundary_arn: str, out: Path) -> int:
@@ -233,7 +240,8 @@ def install(config: InstallConfig, aws: Any, publish: Callable[[InstallConfig], 
     require((account, region) == (config.account, config.region),
             'Caller account or region differs from the gate CloudFormation role')
     stacks = RunStacks(config.run_id)
-    publish(config)
+    if not config.qualification_template_url:
+        publish(config)
     arguments = ['--template-url', config.template_url, '--capabilities', *STACK_CAPABILITIES,
                  '--parameters', *install_parameters(config)]
     created = {name: _create(aws, config, name, arguments) for name in stacks.installs}
@@ -313,6 +321,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument('--attempt', default='', help='publish: the run attempt, so a re-run publishes a new version')
     parser.add_argument('--console-bundle', type=Path,
                         help='publish: honua-console-<version>.zip with its .zip.json receipt beside it')
+    parser.add_argument('--template-url', default='',
+                        help='install: verified qualification package deploy.yaml URL; skips per-run publish')
     return parser.parse_args(argv)
 
 
@@ -324,7 +334,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         run_id=args.run_id, image=args.image, cfn_role_arn=values.get('HONUA_GATE_CFN_ROLE_ARN', ''),
         admin_email=values.get('HONUA_GATE_ADMIN_EMAIL', ''), harness_dir=args.harness,
         journal_dir=args.journal_dir, region=args.region, attempt=args.attempt,
-        console_bundle=args.console_bundle,
+        console_bundle=args.console_bundle, qualification_template_url=args.template_url,
     )
     try:
         if args.command == 'publish':

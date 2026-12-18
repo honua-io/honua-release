@@ -1,9 +1,10 @@
 name: candidate-round
 run-name: Candidate round ${{ inputs.platform_lock_digest || 'for the pinned manifest' }} (${{ github.event_name }})
 # The fresh-install promise rows for one candidate (certification/RELEASE-PROMISE.md). One stack is
-# installed from the candidate's pinned installer with template defaults and kept for the round: the
-# installed Console journey, the published clients through its CDN and WAF and the live round run on
-# it, then it is deleted. Runs-Itself installs its own stacks and runs its fault rows in parallel.
+# installed from the candidate's lock-bound qualification package with template defaults and kept for
+# the round: the installed Console journey, the published clients through its CDN and WAF and the
+# live round run on it, then it is deleted. Runs-Itself installs its own stacks from the same
+# qualification package and runs its fault rows in parallel.
 # Every row writes its receipt into release-promise-receipts, failed or not; the teardown job runs
 # even when a row fails, and reap-gate-stacks removes any stack a cancelled runner left behind.
 on:

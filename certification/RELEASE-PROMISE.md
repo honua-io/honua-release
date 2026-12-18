@@ -6,20 +6,22 @@ admission from row receipts only: a workflow's colour never satisfies a row.
 ## Candidate identity
 
 A candidate is one frozen `platform-lock.json`. The sha256 of its bytes is the candidate ID. The lock
-pins five identities, and every receipt reports what it observed for the ones its row names
+pins six identities, and every receipt reports what it observed for the ones its row names
 (`observes` in the contract):
 
 | Identity | Read from the lock |
 |---|---|
 | `serverDigest` | `components.honua-server` image artifact `digest` |
 | `installerSha` | `installer.revision` |
-| `templateSha256` | `installer.package.templateSha256` |
+| `templateSha256` | `installer.package.templateSha256` (customer package) |
+| `qualificationTemplateSha256` | `installer.qualificationPackage.templateSha256` (gate qualification package) |
 | `consoleBundleSha256` | `components.honua-console` static-bundle artifact `sha256` |
 | `sdkVersions` | coordinate to version of every SDK component artifact |
 
 A lock that binds no value for an identity (absent, or the literal `pending`) fails every row that
-observes it. The installer package stays `pending` in `platform-manifest.yaml` until the candidate
-freeze publishes the package; a pending package therefore fails all fresh-install rows.
+observes it. `installer.package` and `installer.qualificationPackage` stay `pending` in
+`platform-manifest.yaml` until the candidate freeze publishes both packages; pending or colliding
+packages therefore fail all fresh-install rows.
 
 ## Rows
 
@@ -73,6 +75,7 @@ per row at its root, named by `receipt` in the contract:
     "serverDigest": "sha256:<64 hexadecimal characters>",
     "installerSha": "<40 hexadecimal characters>",
     "templateSha256": "sha256:<64 hexadecimal characters>",
+    "qualificationTemplateSha256": "sha256:<64 hexadecimal characters>",
     "consoleBundleSha256": "sha256:<64 hexadecimal characters>"
   }
 }
@@ -131,15 +134,17 @@ trunk manifest on its weekly schedule. Its first job regenerates the qualificati
 checked-out manifest and refuses bytes whose sha256 is not the candidate ID; the server image and
 the installer commit come from that lock.
 
-1. `install` calls `produce-launch-stack-proof.yml` with `keep_stack`. It installs the candidate
-   installer package's `deploy.yaml` with its defaults and the Console bundle the package carries,
-   runs the same image, Hardened, Redis-off and HTTPS checks as the standalone proof, and leaves the
-   ready stack running. It records the identities it installed (`observed.json`: image digest,
-   installer commit, the package's `templateSha256` and the `console.zip` sha256 its `manifest.json`
-   lists) and registers the stack's sign-in callback with the gate test identity provider. The
-   template identity is recorded only when the body CloudFormation returns for the stack is the
-   package file: byte-equal for a string body, or for a JSON object equal to the file parsed as
-   JSON; any other body fails the install job.
+1. `install` calls `produce-launch-stack-proof.yml` with `keep_stack`. It verifies both the
+   customer package (`installer.package`) and the distinct qualification package
+   (`installer.qualificationPackage`), installs the gate stack from the qualification package's
+   `deploy.yaml` with its defaults and the Console bundle both packages carry, runs the same image,
+   Hardened, Redis-off and HTTPS checks as the standalone proof, and leaves the ready stack running.
+   It records the identities it verified and installed (`observed.json`: image digest, installer
+   commit, customer `templateSha256`, deployed `qualificationTemplateSha256`, and the `console.zip`
+   sha256 both `manifest.json` files list) and registers the stack's sign-in callback with the gate
+   test identity provider. The qualification template identity is recorded only when the body
+   CloudFormation returns for the stack is the qualification package file: byte-equal for a string
+   body, or for a JSON object equal to the file parsed as JSON; any other body fails the install job.
 2. `journey-installed` (`gate-journey.yml`), `clients-through-waf` (`gate-installed-clients.yml`)
    and `live-regression` (`live-round.yml`) run on that stack in parallel. Each job signs in as the
    stack's test operator through the stack's own sign-in flow and, where it needs one, mints an
@@ -147,7 +152,10 @@ the installer commit come from that lock.
    A key never leaves the job that minted it, because GitHub drops a masked job output; the
    stack's sealed administrator credential is never read. The cloud credentials are dropped before
    the clients or the browser run.
-3. `runs-itself` calls `produce-runs-itself-proof.yml` on its own fresh stacks at the same time. Its
+3. `runs-itself` calls `produce-runs-itself-proof.yml` on its own fresh stack set installed from the
+   same lock-bound qualification package (`installer.qualificationPackage`) at the same time. Before
+   running faults it verifies each stack's original CloudFormation template body against the
+   verified qualification package file and records `qualificationTemplateSha256` in its proof; its
    receipt reports only the identities its own proof records.
 4. `stack-receipts` writes the four stack rows' receipts (`tools/round_receipts.py`). Only a row job
    that succeeded hands its result file to its receipt; any other outcome is an executed row with its
@@ -162,18 +170,26 @@ the installer commit come from that lock.
 A round is not re-run: its stack is gone once the first attempt ends, so the receipt jobs refuse a
 second attempt. Dispatch a new round instead.
 
-The Launch Stack producer installs from the candidate installer package
-(`tools/installer_package.py`). It downloads `manifest.json` and `deploy.yaml` from the
-`installer.package` prefix without credentials and installs only when the manifest's sha256 is
-`manifestSha256` and both the manifest and the template's own sha256 give `templateSha256`. While any
-`installer.package` pin is `pending`, it fails before any network call: the candidate freeze has not
-published the package, so no stack is installed from the candidate. A dispatch that names an https
-`template_url` installs that template instead, and a kept stack refuses the override. Runs-Itself
-still installs the qualification template the harness publishes for its run, so its `templateSha256`
-differs from the lock until it installs from the package too. Its proof records, as
-`templateSha256`, the sha256 of the template body CloudFormation returns for its primary stack, a
-JSON body in canonical form with sorted keys and no insignificant whitespace; it leaves the field
-out when CloudFormation does not return that body.
+Candidate freeze in `honua-marketplace` publishes two distinct immutable packages from the pinned
+`installer.sha` commit and records both `{url, manifestSha256, templateSha256}` blocks in
+`platform-manifest.yaml`:
+
+- `installer.package`: the customer package (no fault switch, no gate IAM permissions boundary,
+  customer CloudTrail retention).
+- `installer.qualificationPackage`: the gate qualification copy built from the same commit,
+  `console.zip` bundle and server image pin, with the Runs-Itself fault switch
+  (`--qualification-faults`), the gate IAM permissions boundary on every `AWS::IAM::Role` via
+  `Fn::Sub` (`arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/HonuaGateWorkloadBoundary`,
+  keeping account IDs out of the public template), and CloudTrail `DeletionPolicy`/`UpdateReplacePolicy`
+  set to `Delete`.
+
+Both `produce-launch-stack-proof.yml` and `produce-runs-itself-proof.yml` verify the candidate
+package prefix through `tools/installer_package.py` without credentials: `manifest.json` must hash
+to `manifestSha256`, and both `manifest.json` and `deploy.yaml` must give `templateSha256`. While
+any required pin is `pending`, or if `installer.package` and `installer.qualificationPackage` share
+the same URL or template hash, verification fails before any network call. A dispatch to
+`produce-launch-stack-proof.yml` that names an https `template_url` installs that template instead,
+and a kept stack refuses the override.
 
 One parameter differs from the template defaults: the round's stack signs in through the gate test
 identity provider (`IdentityProvider=External`), because a stack with its own Cognito user pool

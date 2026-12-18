@@ -30,22 +30,34 @@ def _digest_or_pending(value: object) -> bool:
     return value == PENDING or bool(DIGEST_RE.fullmatch(str(value or "")))
 
 
+def _check_installer_package(package: object, label: str, f) -> dict | None:
+    if not isinstance(package, dict):
+        f.error(f"manifest: {label} must declare url, manifestSha256 and templateSha256")
+        return None
+    url = package.get("url")
+    if url != PENDING and not is_candidate_prefix(url):
+        f.error(f"manifest: {label}.url must be the candidate prefix https URL or pending")
+    for key in ("manifestSha256", "templateSha256"):
+        if not _digest_or_pending(package.get(key)):
+            f.error(f"manifest: {label}.{key} must be sha256:<64hex> or pending")
+    return package
+
+
 def _check_installer(installer: object, f) -> None:
     if not isinstance(installer, dict):
         f.error("manifest: installer is required: the installer commit and its candidate package")
         return
     if not _full_sha(installer.get("sha")):
         f.error("manifest: installer.sha must be a full 40-character commit SHA")
-    package = installer.get("package")
-    if not isinstance(package, dict):
-        f.error("manifest: installer.package must declare url, manifestSha256 and templateSha256")
+    package = _check_installer_package(installer.get("package"), "installer.package", f)
+    if "qualificationPackage" not in installer:
         return
-    url = package.get("url")
-    if url != PENDING and not is_candidate_prefix(url):
-        f.error("manifest: installer.package.url must be the candidate prefix https URL or pending")
-    for key in ("manifestSha256", "templateSha256"):
-        if not _digest_or_pending(package.get(key)):
-            f.error(f"manifest: installer.package.{key} must be sha256:<64hex> or pending")
+    qualification = _check_installer_package(installer.get("qualificationPackage"), "installer.qualificationPackage", f)
+    if package is None or qualification is None:
+        return
+    for key in ("url", "templateSha256"):
+        if package.get(key) not in (None, PENDING) and qualification.get(key) == package.get(key):
+            f.error(f"manifest: installer.qualificationPackage.{key} must differ from installer.package.{key}")
 
 
 def check_candidate_binding(manifest: dict, f) -> None:

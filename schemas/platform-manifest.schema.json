@@ -36,22 +36,14 @@
       "additionalProperties": {"$ref": "#/$defs/component"}
     },
     "installer": {
-      "description": "The Launch Stack installer the candidate ships: its commit and the candidate package. Package facts are the literal pending until the candidate freeze publishes the package.",
+      "description": "The Launch Stack installer the candidate ships: its commit, the customer candidate package, and the gate qualification package. Package facts are the literal pending until the candidate freeze publishes both packages.",
       "type": "object",
       "additionalProperties": false,
       "required": ["sha", "package"],
       "properties": {
         "sha": {"$ref": "#/$defs/sha"},
-        "package": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["url", "manifestSha256", "templateSha256"],
-          "properties": {
-            "url": {"anyOf": [{"const": "pending"}, {"type": "string", "pattern": "^https://[^\\s]+/$"}]},
-            "manifestSha256": {"$ref": "#/$defs/pendingDigest"},
-            "templateSha256": {"$ref": "#/$defs/pendingDigest"}
-          }
-        }
+        "package": {"$ref": "#/$defs/installerPackage"},
+        "qualificationPackage": {"$ref": "#/$defs/installerPackage"}
       }
     },
     "experimental": {
@@ -178,6 +170,16 @@
     "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
     "pendingDigest": {"anyOf": [{"const": "pending"}, {"$ref": "#/$defs/digest"}]},
     "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "installerPackage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "manifestSha256", "templateSha256"],
+      "properties": {
+        "url": {"anyOf": [{"const": "pending"}, {"type": "string", "pattern": "^https://[^\\s]+/$"}]},
+        "manifestSha256": {"$ref": "#/$defs/pendingDigest"},
+        "templateSha256": {"$ref": "#/$defs/pendingDigest"}
+      }
+    },
     "sourceReference": {
       "type": "object",
       "required": ["repository", "revision"],
