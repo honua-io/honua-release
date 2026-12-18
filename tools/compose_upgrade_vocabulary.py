@@ -6,8 +6,6 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 from compose_upgrade_credentials import Api, ProbeError, preservation_evidence, write_private
 from compose_upgrade_maps import snapshot_hash, snapshot_hash_fields
@@ -123,22 +121,6 @@ SELECT json_build_object(
 
 
 class AdminStyleApi(Api):
-    def put(self, path: str, body: dict):
-        request = Request(
-            self.base + path,
-            data=json.dumps(body).encode(),
-            headers={"X-API-Key": self.key, "Content-Type": "application/json"},
-            method="PUT",
-        )
-        try:
-            with urlopen(request, timeout=30) as response:
-                document = json.load(response)
-        except HTTPError as error:
-            raise ProbeError(f"admin style update rejected (HTTP {error.code})") from None
-        except (URLError, TimeoutError, OSError, ValueError):
-            raise ProbeError("admin style update failed or returned invalid JSON") from None
-        return self.unwrap(document)
-
     def _parse_style(self, value) -> dict:
         if not isinstance(value, dict):
             raise ProbeError("layer style metadata response is invalid")
@@ -152,7 +134,7 @@ class AdminStyleApi(Api):
         }
 
     def put_style(self, layer_id: int, payload: dict) -> dict:
-        return self._parse_style(self.put(f"/metadata/layers/{layer_id}/style", payload))
+        return self._parse_style(self.request(f"/metadata/layers/{layer_id}/style", payload, method="PUT"))
 
     def get_style(self, layer_id: int) -> dict:
         return self._parse_style(self.request(f"/metadata/layers/{layer_id}/style"))

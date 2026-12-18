@@ -27,10 +27,10 @@ class Api:
         self.base = base.rstrip("/") + "/api/v1/admin"
         self.key = key
 
-    def request(self, path: str, body=None):
+    def request(self, path: str, body=None, method: str | None = None):
         payload = None if body is None else json.dumps(body).encode()
         request = Request(self.base + path, data=payload, headers={
-            "X-API-Key": self.key, "Content-Type": "application/json"})
+            "X-API-Key": self.key, "Content-Type": "application/json"}, method=method)
         try:
             with urlopen(request, timeout=30) as response:
                 document = json.load(response)
