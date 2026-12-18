@@ -50,6 +50,7 @@ on:
       - "tools/test_compose_upgrade_services.py"
       - "tools/compose_upgrade_credentials.py"
       - "tools/test_compose_upgrade_credentials.py"
+      - "tools/compose_upgrade_vocabulary.py"
       - "tools/compose_upgrade_version.py"
       - "tools/test_compose_upgrade_version.py"
       - "tools/test_compose_upgrade_ga_baseline.py"
@@ -629,6 +630,7 @@ jobs:
           COMPOSE_UPGRADE_SERVICE_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
           COMPOSE_UPGRADE_MAP_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
           COMPOSE_UPGRADE_CREDENTIAL_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
+          COMPOSE_UPGRADE_VOCABULARY_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
           HONUA_CANDIDATE_DB_SCHEMA: ${{ steps.pair.outputs.candidate_schema }}
           HONUA_CANDIDATE_SOURCE_REVISION: ${{ steps.pull.outputs.candidate_revision_label }}
           GH_TOKEN: ${{ github.token }}

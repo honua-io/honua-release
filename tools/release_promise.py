@@ -18,6 +18,7 @@ import rc2_rigor
 import release_outcomes as outcomes
 import release_adversarial as adversarial
 from execution_order import AmbiguousOrder, contenders, instant
+from oci_image_size import IMAGE_SIZE_BUDGETS
 
 CONTRACT = Path(__file__).resolve().parents[1] / 'certification/release-promise.v1.json'
 WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / '.github/workflows'
@@ -41,7 +42,6 @@ SECURITY_SUMMARY_FIELDS = frozenset({
     'platformLockDigest', 'observedAt', 'assertions', 'openHighFindings',
 })
 MAX_MANIFEST_INPUT_BYTES = 4096
-IMAGE_SIZE_BUDGETS = {'rc': 370_000_000, 'ga': 220_000_000}
 # Rows whose verdict rests on older source evidence; its time must stay inside the window too.
 SOURCE_DATED_IDS = frozenset({'operates-capacity', 'ga-capabilities'})
 COMPANIONS = {'contract-compat': ['gate-contract-live.yml'],

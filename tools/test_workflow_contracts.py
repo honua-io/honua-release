@@ -621,6 +621,53 @@ def test_promotion_verifies_current_trust_and_never_creates_a_lightweight_tag():
     assert 'signed-tag-receipt.json' in signing
 
 
+def _run_promote_tag_dispatch(tmp_path: Path, step_run: str, digest: str, env: dict[str, str]):
+    tmp_path.mkdir(exist_ok=True)
+    (tmp_path / "finalized-manifest.yaml").write_text(
+        yaml.safe_dump({"components": {"honua-server": {"digest": digest}}}), encoding="utf-8")
+    stub_bin, recorded, gh_out = tmp_path / "bin", tmp_path / "gh-args.json", tmp_path / "gh-out"
+    stub_bin.mkdir(exist_ok=True)
+    gh_out.touch()
+    gh_stub = stub_bin / "gh"
+    gh_stub.write_text(
+        f"#!{sys.executable}\nimport json, sys\nopen({str(recorded)!r}, 'w').write(json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8")
+    gh_stub.chmod(0o755)
+    script = step_run.replace("python -c", f'"{sys.executable}" -c')
+    run_env = {**os.environ, **env, "GITHUB_OUTPUT": str(gh_out), "PATH": f"{stub_bin}:{os.environ.get('PATH', '')}"}
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=run_env, capture_output=True, text=True)
+    return result, json.loads(recorded.read_text(encoding="utf-8")) if recorded.exists() else []
+
+
+def test_promotion_dispatches_server_ga_container_tag_promotion(tmp_path: Path):
+    workflow = _workflow("promote.yml")
+    assert workflow["permissions"] == {"contents": "write", "id-token": "write", "actions": "read"}
+    steps = workflow["jobs"]["promote"]["steps"]
+    preflight = next(i for i, s in enumerate(steps) if s.get("id") == "server_tag_preflight")
+    sign_tag = next(i for i, s in enumerate(steps) if "tag_signing.py" in s.get("run", "") and " sign " in s.get("run", ""))
+    publish = next(i for i, s in enumerate(steps) if "gh release create" in s.get("run", ""))
+    dispatch = next(i for i, s in enumerate(steps) if "gh workflow run promote-server-tags.yml" in s.get("run", ""))
+    step, pre_step = steps[dispatch], steps[preflight]
+    assert preflight < sign_tag < publish < dispatch and not _neutralised(step) and not _neutralised(pre_step)
+    assert "if" not in step and "if" not in pre_step
+    assert step["env"] == pre_step["env"] == {"GH_TOKEN": "${{ secrets.RELEASE_GH_TOKEN }}", "BASE": "${{ steps.finalize.outputs.base }}"}
+    assert "gh release download" in steps[publish]["run"] and "cmp -s" in steps[publish]["run"]
+    if os.name == "nt":
+        return
+    digest = "sha256:" + "a" * 64
+    pre_ok, _ = _run_promote_tag_dispatch(tmp_path / "pre-ok", pre_step["run"], digest, {"GH_TOKEN": "token", "BASE": "2026.1"})
+    assert pre_ok.returncode == 0 and f"server_aot_digest={digest}" in (tmp_path / "pre-ok" / "gh-out").read_text()
+    ok, args = _run_promote_tag_dispatch(tmp_path / "ok", step["run"], digest, {"GH_TOKEN": "token", "BASE": "2026.1"})
+    assert ok.returncode == 0 and args == [
+        "workflow", "run", "promote-server-tags.yml", "--repo", "honua-io/honua-server", "--ref", "trunk",
+        "-f", f"server_aot_digest={digest}", "-f", "release_version=2026.1", "-f", "channel=ga", "-f", "dry_run=false",
+    ]
+    for idx, (d, env) in enumerate(((digest, {"GH_TOKEN": "", "BASE": "2026.1"}), (digest, {"GH_TOKEN": "t", "BASE": "2026.1-rc.2"}), ("latest", {"GH_TOKEN": "t", "BASE": "2026.1"}))):
+        assert _run_promote_tag_dispatch(tmp_path / f"pre-bad-{idx}", pre_step["run"], d, env)[0].returncode != 0
+        res, rec = _run_promote_tag_dispatch(tmp_path / f"bad-{idx}", step["run"], d, env)
+        assert res.returncode != 0 and rec == []
+
+
 def test_promotion_request_uses_the_scoped_claude_app_identity():
     workflow = _workflow("request-promotion.yml")
     triggers = _triggers(workflow)

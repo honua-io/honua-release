@@ -29,8 +29,9 @@ def forward_observed():
 
 
 def receipt(pair, phases, **overrides):
+    from test_compose_upgrade_forward import vocabulary_proof
     from test_compose_upgrade_services import proof as service_proof
-    inputs = dict(scenario="normal", status="pass", why="upgrade succeeded", observed={**forward_observed(), "services": service_proof(), "maps": map_proof(), "credentials": {"schema": 1, "status": "pass",
+    inputs = dict(scenario="normal", status="pass", why="upgrade succeeded", observed={**forward_observed(), "services": service_proof(), "maps": map_proof(), "vocabulary": vocabulary_proof(), "credentials": {"schema": 1, "status": "pass",
                       "connectionId": "00000000-0000-0000-0000-000000000001",
                       "apiKeyId": "00000000-0000-0000-0000-000000000002",
                       "checks": dict.fromkeys(("connectionUnchanged", "storedCredentialHealthy",

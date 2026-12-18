@@ -24,6 +24,9 @@
 #   6. sign the GA publication tag at the RC's certified source SHA with gitsign (Sigstore keyless, THIS
 #      workflow's OIDC identity; founder decision D11), push it, verify the PUBLISHED tag with
 #      `gitsign verify-tag` against the trust policy's identity and issuer, then create its GitHub Release
+#   7. dispatch honua-io/honua-server's promote-server-tags.yml with the finalized manifest's certified
+#      Native AOT digest so GHCR GA tags (:2026.1, :latest, :latest-aot) move inside honua-server's
+#      protected release-promote environment without giving promote.yml packages: write
 
 name: promote
 run-name: "promote ${{ inputs.platform_label }} (from run ${{ inputs.train_run_id }})"
@@ -402,6 +405,28 @@ jobs:
           cp "$RUNNER_TEMP/ai-compliance/ai-guardrails-evidence-pack.json" ai-guardrails-evidence-pack.json
           cp "$RUNNER_TEMP/ai-compliance/AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md" AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md
 
+      - name: Preflight honua-server GA container tag promotion
+        id: server_tag_preflight
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
+          BASE: ${{ steps.finalize.outputs.base }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || {
+            echo "::error::RELEASE_GH_TOKEN is required to dispatch promote-server-tags.yml in honua-io/honua-server"
+            exit 1
+          }
+          SERVER_AOT_DIGEST="$(python -c 'import yaml; print(yaml.safe_load(open("finalized-manifest.yaml"))["components"]["honua-server"]["digest"])')"
+          [[ "$SERVER_AOT_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo "::error::finalized-manifest.yaml components.honua-server.digest must be sha256:<64 lowercase hex>"
+            exit 1
+          }
+          [[ "$BASE" =~ ^[0-9]{4}\.[0-9]+(\.[0-9]+)?$ ]] || {
+            echo "::error::invalid GA release_version: $BASE"
+            exit 1
+          }
+          echo "server_aot_digest=$SERVER_AOT_DIGEST" >> "$GITHUB_OUTPUT"
+
       # Founder decision D11: the publication tag is signed keyless by THIS workflow's OIDC identity
       # (https://github.com/honua-io/honua-release/.github/workflows/promote.yml@refs/heads/trunk),
       # only after release-promotion approval and the all-green finalize above. No key exists.
@@ -466,12 +491,24 @@ jobs:
       - name: Create the platform release for the verified signed tag
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_SERVER_DIGEST: ${{ steps.server_tag_preflight.outputs.server_aot_digest }}
         run: |
           set -euo pipefail
           TAG="${{ steps.finalize.outputs.tag }}"
           BASE="${{ steps.finalize.outputs.base }}"
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "::error::release $TAG already exists — refusing to overwrite a published platform release"
+          if RELEASE_JSON="$(gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft 2>/dev/null)"; then
+            IS_DRAFT="$(python -c 'import json, sys; print("true" if json.loads(sys.argv[1]).get("isDraft") else "false")' "$RELEASE_JSON")"
+            EXISTING_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/existing-release.XXXXXX")"
+            trap 'rm -rf "$EXISTING_DIR"' EXIT
+            if [[ "$IS_DRAFT" == "false" ]] \
+              && gh release download "$TAG" --repo "${{ github.repository }}" \
+                -p platform-lock.json -p finalized-manifest.yaml --dir "$EXISTING_DIR" >/dev/null 2>&1 \
+              && cmp -s "$EXISTING_DIR/platform-lock.json" candidate/platform-lock.json \
+              && [[ "$(python -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["components"]["honua-server"]["digest"])' "$EXISTING_DIR/finalized-manifest.yaml")" == "$EXPECTED_SERVER_DIGEST" ]]; then
+              echo "::notice::release $TAG already exists with verified certified assets; resuming post-publication dispatch."
+              exit 0
+            fi
+            echo "::error::release $TAG already exists with mismatched certified assets — refusing to overwrite or resume"
             exit 1
           fi
           gh release create "$TAG" \
@@ -502,3 +539,31 @@ jobs:
             AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md \
             AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md.bundle
           echo "Released Honua ${BASE} as tag ${TAG}."
+
+      - name: Dispatch honua-server GA container tag promotion
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
+          BASE: ${{ steps.finalize.outputs.base }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || {
+            echo "::error::RELEASE_GH_TOKEN is required to dispatch promote-server-tags.yml in honua-io/honua-server"
+            exit 1
+          }
+          SERVER_AOT_DIGEST="$(python -c 'import yaml; print(yaml.safe_load(open("finalized-manifest.yaml"))["components"]["honua-server"]["digest"])')"
+          [[ "$SERVER_AOT_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo "::error::finalized-manifest.yaml components.honua-server.digest must be sha256:<64 lowercase hex>"
+            exit 1
+          }
+          [[ "$BASE" =~ ^[0-9]{4}\.[0-9]+(\.[0-9]+)?$ ]] || {
+            echo "::error::invalid GA release_version: $BASE"
+            exit 1
+          }
+          gh workflow run promote-server-tags.yml \
+            --repo honua-io/honua-server \
+            --ref trunk \
+            -f "server_aot_digest=$SERVER_AOT_DIGEST" \
+            -f "release_version=$BASE" \
+            -f "channel=ga" \
+            -f "dry_run=false"
+          echo "Dispatched promote-server-tags.yml for Honua ${BASE} (${SERVER_AOT_DIGEST})."

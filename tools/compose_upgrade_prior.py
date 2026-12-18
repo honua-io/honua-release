@@ -67,6 +67,7 @@ from compose_upgrade_forward import forward_evidence
 from compose_upgrade_credentials import credential_evidence
 from compose_upgrade_maps import map_evidence
 from compose_upgrade_services import service_evidence
+from compose_upgrade_vocabulary import vocabulary_evidence
 from compose_upgrade_version import version_evidence
 
 SCHEMA = "honua.upgrade-compose-receipt/v1"
@@ -343,11 +344,13 @@ def build_receipt(pair: dict, *, scenario: str, status: str, why: str, observed:
     credentials = credential_evidence(pair, observed)
     maps = map_evidence(pair, observed)
     services = service_evidence(pair, observed)
+    vocabulary = vocabulary_evidence(pair, observed)
     forward = forward_evidence(pair, observed, phases)
     if scenario == "normal" and status == "pass":
         status, why = preservation_verdict(why, (
             ("candidate version", version), ("credential preservation", credentials),
             ("saved map preservation", maps), ("published service preservation", services),
+            ("vocabulary metadata preservation", vocabulary),
             ("forward upgrade", forward)))
     return {
         "schema": SCHEMA,
@@ -380,6 +383,7 @@ def build_receipt(pair: dict, *, scenario: str, status: str, why: str, observed:
         "credentialEvidence": credentials,
         "mapEvidence": maps,
         "serviceEvidence": services,
+        "vocabularyEvidence": vocabulary,
         "forwardEvidence": forward,
         "phases": phases,
         "workflow": {"run": run, "commit": commit},
