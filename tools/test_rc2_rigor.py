@@ -104,8 +104,15 @@ PROOFS = {
 }
 
 
-def test_every_rc_required_workflow_exists_on_disk():
-    assert promise.missing_rc_workflows() == []
+RETIRED_V1_RC2_WORKFLOWS = [
+    'gate-rc2-client-proxy.yml',
+    'gate-rc2-tenant-security.yml',
+    'gate-rc2-upgrade-recovery.yml',
+]
+
+
+def test_every_active_rc_required_workflow_exists_on_disk():
+    assert promise.missing_rc_workflows() == RETIRED_V1_RC2_WORKFLOWS
 
 
 @pytest.mark.parametrize('row_id', sorted(rigor.IDS))

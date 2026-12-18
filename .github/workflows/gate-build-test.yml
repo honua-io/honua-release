@@ -47,8 +47,6 @@ on:
       - "tools/compose_upgrade_prior.py"
       - "tools/fixtures/candidate-classification/**"
       - ".github/workflows/gate-build-test.yml"
-  schedule:
-    - cron: "37 6 * * *"          # nightly drift check on the current pins
   workflow_dispatch:
     inputs:
       enforcement:

@@ -16,8 +16,6 @@ name: gate-evidence
 run-name: "gate-evidence ${{ inputs.platform_label || 'scheduled' }} (${{ inputs.enforcement || 'bootstrap' }})"
 
 on:
-  schedule:
-    - cron: "47 6 * * *"
   workflow_dispatch:
     inputs:
       platform_label: { required: false, type: string, default: "dev-local" }

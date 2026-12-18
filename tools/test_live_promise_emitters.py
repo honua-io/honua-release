@@ -24,10 +24,12 @@ NEW_EVIDENCE_WORKFLOWS = (
     'gate-runs-itself.yml',
     'gate-whitehat.yml',
     'gate-rc2-aot-regression.yml',
+    'gate-rc2-aot-soak.yml',
+)
+RETIRED_RC2_WORKFLOWS = (
     'gate-rc2-upgrade-recovery.yml',
     'gate-rc2-client-proxy.yml',
     'gate-rc2-tenant-security.yml',
-    'gate-rc2-aot-soak.yml',
 )
 
 
@@ -213,6 +215,8 @@ def test_fetch_verified_evidence_rejects_symlinks_and_empty_dirs(tmp_path):
 
 
 def test_new_gate_workflows_fetch_authenticated_evidence_and_run_stdlib_only():
+    for name in RETIRED_RC2_WORKFLOWS:
+        assert not (ROOT / '.github/workflows' / name).exists(), name
     for name in NEW_EVIDENCE_WORKFLOWS:
         text = (ROOT / '.github/workflows' / name).read_text(encoding='utf-8')
         assert 'actions: read' in text, name

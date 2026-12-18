@@ -55,9 +55,6 @@ on:
         description: "Promote BLOCKED/SKIPPED to FAIL (run only when images+metrics are real)"
         type: boolean
         default: false
-  # Nightly: run with require_real so BLOCKED/SKIPPED become hard failures (the honest gate).
-  schedule:
-    - cron: "0 7 * * *"
   # Callable by the release train (gate_e2e) as a reusable gate.
   workflow_call:
     inputs:

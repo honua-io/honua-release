@@ -161,10 +161,11 @@ def test_train_judges_a_published_receipt_but_never_runs_for_a_cancelled_night()
     assert not evaluate(condition, {**ready, 'needs.dr.outputs.receipt_url': ''}, needs_ok=False)
 
 
-def test_nightly_is_scheduled_and_takes_no_hand_supplied_input():
+def test_nightly_is_dispatch_only_and_takes_no_hand_supplied_input():
     nightly = workflow()
     triggers = nightly['triggers']
-    assert triggers['schedule'] == [{'cron': '15 11 * * *'}]
+    assert 'schedule' not in triggers
+    assert 'workflow_dispatch' in triggers
     assert not (triggers['workflow_dispatch'] or {}).get('inputs')
     assert 'workflow_call' not in triggers
     assert nightly['concurrency']['cancel-in-progress'] is False

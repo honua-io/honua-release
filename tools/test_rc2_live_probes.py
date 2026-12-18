@@ -12,7 +12,6 @@ import threading
 import urllib.parse
 
 import pytest
-import yaml
 
 import rc2_live_nginx as nginx_env
 import rc2_live_probes_common as common
@@ -380,16 +379,6 @@ def test_tenant_isolation_fails_closed_on_inconclusive_500_or_transport_error(mo
         tenant_probe._probe_studio_tenant_isolation("http://127.0.0.1:1", tokens, pub)
 
 
-def test_live_probes_workflow_contract_matches_gate_artifacts():
+def test_retired_rc2_live_probes_workflow_is_removed():
     root = Path(__file__).resolve().parents[1]
-    wf = yaml.safe_load((root / ".github/workflows/rc2-rigor-live-probes.yml").read_text(encoding="utf-8"))
-    triggers = wf.get("on") or wf.get(True)
-    inputs = triggers["workflow_dispatch"]["inputs"]
-    expected = {
-        "server_sha", "server_digest", "arm64_digest",
-        "platform_lock_digest", "prior_rc_image_digest", "postgis_image", "only",
-    }
-    assert expected <= set(inputs)
-    assert set(wf["jobs"]) == {"postgis-upgrade-recovery", "gis-clients-proxy", "tenant-isolation-parity"}
-    for job in wf["jobs"].values():
-        assert job["runs-on"] == "ubuntu-24.04-arm"
+    assert not (root / ".github/workflows/rc2-rigor-live-probes.yml").exists()
