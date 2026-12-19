@@ -8,7 +8,7 @@ import { dirname, resolve, join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const LOCK = 'f5887d6988174649c33e466ca6dc6ddc139310b83230a6510f7491c90b9f6ac3';
+const LOCK = '7f8c2f48bcb71afc4f170680b0bdac4fd9d33667cffaeb36a93a4b2cc65f1703';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 async function fileHash(path) { const result = createHash('sha256'); for await (const bytes of createReadStream(path)) result.update(bytes); return result.digest('hex'); }
 const fail = category => { throw Error(category); };

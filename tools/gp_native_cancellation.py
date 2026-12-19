@@ -33,7 +33,7 @@ HEX = re.compile(r"[a-f0-9]{64}\Z")
 # Neither operator configuration nor an observer-selected arbitrary path may
 # redefine the executable that satisfies the gdal.ogr2ogr qualification cell.
 NATIVE_OGR_EXECUTABLES = frozenset(("/usr/bin/ogr2ogr", "/usr/local/bin/ogr2ogr"))
-CLIENT_LOCK = "f5887d6988174649c33e466ca6dc6ddc139310b83230a6510f7491c90b9f6ac3"
+CLIENT_LOCK = "7f8c2f48bcb71afc4f170680b0bdac4fd9d33667cffaeb36a93a4b2cc65f1703"
 
 
 def sha(raw):
