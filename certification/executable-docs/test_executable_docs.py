@@ -406,7 +406,7 @@ def test_js_sdk_readme_is_the_github_copy():
     assert recorded["revisionRule"] == {"defaultBranch": True}
     assert recorded["revision"] != "965c013637722cb70d1a781c3d2d4f6537e6bf44"
     install = next(b for b in recorded["blocks"] if b["index"] == 0)
-    # The published 0.2.10 fence is gone; the GitHub README leads with the current SDK install.
+    # The inventory must track the GitHub README, never the published package README's fence.
     assert all(b["sha256"] != "b588b8fa84ab980f00d00fc55afcb4c3ff355e6d63ec77e3d849d5a92d936b6c"
                for b in recorded["blocks"])
     assert install["sha256"] == "7b00edd010410831ad87da6900b1e5175af889485541a73c9edab4380203f871"
