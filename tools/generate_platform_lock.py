@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from candidate_prefix import package_collisions
 from component_versions import version_map
 from image_platforms import image_platform_digests, registry_image_platform_digests, verify_image_platform_digests
 from platform_version import CHART_IDENTITY_FIELDS, IMAGED_COMPONENTS, PRERELEASE, artifact_version
@@ -487,17 +488,38 @@ def generate(manifest_path: Path, matrix_path: Path, *, image_inspector=None,
 INSTALLER_PACKAGE_FIELDS = ("url", "manifestSha256", "templateSha256")
 
 
+def _installer_package_entry(mapping: Any, path: str, refuse: Any) -> dict[str, Any] | None:
+    if not isinstance(mapping, dict) or any(not mapping.get(key) for key in INSTALLER_PACKAGE_FIELDS):
+        refuse(f"{path}: url, manifestSha256 and templateSha256 are required", "MECHANICAL")
+        return None
+    return {key: mapping[key] for key in INSTALLER_PACKAGE_FIELDS}
+
+
 def _installer(manifest: dict[str, Any], lock: dict[str, Any], refuse: Any) -> None:
-    """The installer commit and candidate package. The package stays pending until the freeze publishes it;
-    release promise v2 treats a pending value as unbound, so admission refuses it."""
+    """The installer commit, customer package and optional qualification package.
+
+    Pending values stay pending until the freeze publishes them; release promise v2 treats a
+    pending value as unbound, so admission refuses it.
+    """
     installer = manifest.get("installer")
-    package = installer.get("package") if isinstance(installer, dict) else None
-    if not isinstance(package, dict) or not str(installer.get("sha", "")).strip() \
-            or any(not package.get(key) for key in INSTALLER_PACKAGE_FIELDS):
+    if not isinstance(installer, dict) or not str(installer.get("sha", "")).strip():
         refuse("$.installer: the installer commit and candidate package are not declared", "MECHANICAL")
         return
-    lock["installer"] = {"revision": installer["sha"],
-                         "package": {key: package[key] for key in INSTALLER_PACKAGE_FIELDS}}
+    package = _installer_package_entry(installer.get("package"), "$.installer.package", refuse)
+    if package is None:
+        return
+    entry: dict[str, Any] = {"revision": installer["sha"], "package": package}
+    lock["installer"] = entry
+    if "qualificationPackage" not in installer:
+        return
+    qualification = _installer_package_entry(
+        installer.get("qualificationPackage"), "$.installer.qualificationPackage", refuse
+    )
+    if qualification is None:
+        return
+    for key in package_collisions(package, qualification):
+        refuse(f"$.installer.qualificationPackage.{key}: must differ from installer.package.{key}", "MECHANICAL")
+    entry["qualificationPackage"] = qualification
 
 
 POST_GATE_FIELDS = frozenset({"sbom", "provenance", "notes"})

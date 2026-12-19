@@ -37,7 +37,10 @@ ROW_IDS = (
 NON_WAIVABLE = frozenset({
     "install", "journey-installed", "clients-through-waf", "live-regression", "exploratory", "security-open-high",
 })
-IDENTITIES = ("serverDigest", "installerSha", "templateSha256", "consoleBundleSha256", "sdkVersions")
+IDENTITIES = (
+    "serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256",
+    "consoleBundleSha256", "sdkVersions",
+)
 PRODUCER_STATES = ("built", "planned")
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
@@ -130,10 +133,17 @@ def lock_identities(lock: dict) -> dict:
     console = components.get("honua-console") or {}
     installer = lock.get("installer") if isinstance(lock.get("installer"), dict) else {}
     package = installer.get("package") if isinstance(installer.get("package"), dict) else {}
+    qualification = (installer.get("qualificationPackage")
+                     if isinstance(installer.get("qualificationPackage"), dict) else {})
+    template_sha = _bound(package.get("templateSha256"))
+    qualification_sha = _bound(qualification.get("templateSha256"))
+    if template_sha is not None and qualification_sha == template_sha:
+        qualification_sha = None
     return {
         "serverDigest": _bound(_artifact(components.get("honua-server"), "image").get("digest")),
         "installerSha": _bound(installer.get("revision")),
-        "templateSha256": _bound(package.get("templateSha256")),
+        "templateSha256": template_sha,
+        "qualificationTemplateSha256": qualification_sha,
         "consoleBundleSha256": _bound(_artifact(console, static_bundle.KIND).get("sha256")),
         "sdkVersions": _sdk_versions(components),
     }

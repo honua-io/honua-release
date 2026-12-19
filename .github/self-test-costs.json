@@ -315,6 +315,7 @@
   "tools/test_protocol_parity_driver.py": 5.18,
   "tools/test_protocol_producer_context.py": 0.869,
   "tools/test_python_wheel_governance.py": 0.147,
+  "tools/test_qualification_package.py": 0.1,
   "tools/test_raw_geometry_lane.py": 0.116,
   "tools/test_rc_gate_window.py": 0.859,
   "tools/test_rc_gate_window_ordering.py": 0.028,

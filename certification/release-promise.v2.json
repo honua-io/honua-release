@@ -13,8 +13,8 @@
       "required": ["rc", "ga"],
       "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
       "receipt": "install.json",
-      "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256"],
-      "criterion": "CREATE_COMPLETE on the first attempt from the candidate package URL with only required parameters (template defaults: Small, ARM64) and the gate test identity provider (IdentityProvider=External); template body hash equals the lock; hardened profile, no Redis; running task image equals the lock digest and is within the size budget; health not degraded ten minutes after ready."
+      "observes": ["serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256", "consoleBundleSha256"],
+      "criterion": "CREATE_COMPLETE on the first attempt from the candidate qualification package URL with only required parameters (template defaults: Small, ARM64) and the gate test identity provider (IdentityProvider=External); deployed template body equals the lock's qualificationTemplateSha256 while the distinct customer package (templateSha256) and matching Console bundle are verified; hardened profile, no Redis; running task image equals the lock digest and is within the size budget; health not degraded ten minutes after ready."
     },
     {
       "id": "journey-installed",
@@ -22,7 +22,7 @@
       "required": ["rc", "ga"],
       "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
       "receipt": "journey-installed.json",
-      "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256"],
+      "observes": ["serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256", "consoleBundleSha256"],
       "criterion": "The installed Console journey passes every step with zero console errors and zero failed network calls: sign in as the stack's test operator through the gate test identity provider, import GeoJSON, shapefile and GeoPackage, read the import report, publish, persist a style change, publish and reopen a hosted map route, fetch vector and raster tiles, read OGC API Features, WFS and WMS with readable layer names, mint an API key, call MCP tools/list and one read tool, approve one agent proposal, delete what was made, sign out."
     },
     {
@@ -31,7 +31,7 @@
       "required": ["rc", "ga"],
       "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
       "receipt": "clients-through-waf.json",
-      "observes": ["serverDigest", "installerSha", "templateSha256"],
+      "observes": ["serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256"],
       "criterion": "PyQGIS, GDAL, python-requests with the pinned Python SDK, and Node with the pinned MCP server package and JS SDK each read the journey layer through the CDN and WAF with their own default user agent: zero 403 responses and feature counts equal to the oracle."
     },
     {
@@ -40,8 +40,8 @@
       "required": ["rc", "ga"],
       "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
       "receipt": "runs-itself.json",
-      "observes": ["serverDigest", "installerSha", "templateSha256"],
-      "criterion": "The ten fault rows of produce-runs-itself-proof.yml (operates 1-6, 9-11 and 12-notify) pass on a second fresh stack with the installer at the lock's commit, one check per fault, covering task stop, wedge, database stop, storage, WAF, watchdog, NotifyOnly and notifications."
+      "observes": ["serverDigest", "installerSha", "qualificationTemplateSha256"],
+      "criterion": "The ten fault rows of produce-runs-itself-proof.yml (operates 1-6, 9-11 and 12-notify) pass on a second fresh stack set installed from the lock-bound qualification package at the lock's installer commit, one check per fault, covering task stop, wedge, database stop, storage, WAF, watchdog, NotifyOnly and notifications."
     },
     {
       "id": "live-regression",
@@ -49,7 +49,7 @@
       "required": ["rc", "ga"],
       "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
       "receipt": "live-regression.json",
-      "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256"],
+      "observes": ["serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256", "consoleBundleSha256"],
       "criterion": "Every scripted case for a bug found on a live stack passes. An issue found on a live stack closes only when its case is in this pack."
     },
     {
@@ -58,7 +58,7 @@
       "required": ["rc", "ga"],
       "producer": {"repo": "honua-io/honua-release", "workflows": ["exploratory-receipt.yml"], "state": "planned"},
       "receipt": "exploratory.json",
-      "observes": ["serverDigest", "installerSha", "templateSha256", "consoleBundleSha256"],
+      "observes": ["serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256", "consoleBundleSha256"],
       "criterion": "A 90-minute exploratory session is recorded against the candidate ID, and no open P0 or P1 issue carries the label found-in/<the candidate ID's first 12 hexadecimal characters>. Each open P0 or P1 is a failed check; P2 findings ship as listed known gaps."
     },
     {

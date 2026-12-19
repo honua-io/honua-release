@@ -29,7 +29,8 @@ from launch_stack_observations import ObservationError, require
 from run_launch_stack_qualification import (
     DEFAULT_SERVER_IMAGE_REPO, inspect_ghcr_image, validate_candidate_identity, verify_image_measurement,
 )
-from round_receipts import deployed_template_sha256
+import installer_package
+from round_receipts import deployed_template_sha256, packaged_template_sha256
 from runs_itself_aws import (
     MetricPendingError, drain_tap, email_subscription_confirmed, make_aws_client, notices_in_window,
     tap_subscription_confirmed,
@@ -78,6 +79,7 @@ class RunsItselfConfig:
     region: str = DEFAULT_REGION
     image_repo: str = DEFAULT_SERVER_IMAGE_REPO
     release_tier: str = 'rc'
+    qualification_package: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -358,13 +360,32 @@ def _verify_candidate_stacks(config: RunsItselfConfig, deps: RunsItselfDeps) -> 
     return installs
 
 
-def installed_template_identity(aws: Any, stack_name: str) -> dict:
-    """The hash of the template the stack was created from; empty when CloudFormation cannot say."""
+def installed_template_identity(aws: Any, stack_name: str, qualification_package: Path | None = None) -> dict:
+    """The hash of the template the stack was created from.
+
+    When a verified qualification package directory is supplied, the stack's original template body
+    must match that package's deploy.yaml or qualification fails closed.
+    """
+    if qualification_package is not None:
+        package_template = (qualification_package / installer_package.ENTRY_TEMPLATE).read_bytes()
+        deployed = aws('cloudformation', 'get-template', '--stack-name', stack_name, '--template-stage', 'Original')
+        try:
+            return {'qualificationTemplateSha256': packaged_template_sha256(deployed, package_template)}
+        except ValueError as error:
+            raise ObservationError(f'{stack_name}: {error}') from None
     try:
         deployed = aws('cloudformation', 'get-template', '--stack-name', stack_name, '--template-stage', 'Original')
         return {'templateSha256': deployed_template_sha256(deployed)}
     except (*CAUGHT, AttributeError):
         return {}
+
+
+def _verify_qualification_templates(config: RunsItselfConfig, deps: RunsItselfDeps) -> dict:
+    if config.qualification_package is None:
+        return installed_template_identity(deps.aws, config.stack_name)
+    identities = [installed_template_identity(deps.aws, name, config.qualification_package)
+                  for name in configured_stacks(config)]
+    return identities[0]
 
 
 def install_identity(aws: Any, stack_name: str, run_id: str) -> dict:
@@ -390,7 +411,7 @@ def run_qualification(config: RunsItselfConfig, deps: RunsItselfDeps,
     require(rows and set(rows) <= set(REQUIRED_ROWS), 'rows must be required Runs-Itself rows')
     require(config.gate_script.is_file(), 'Gate harness script does not exist')
     installs = _verify_candidate_stacks(config, deps)
-    template = installed_template_identity(deps.aws, config.stack_name)
+    template = _verify_qualification_templates(config, deps)
     config.output_dir.mkdir(parents=True, exist_ok=True)
     partial = config.output_dir / PARTIAL_ROWS
     recorded = _load_partial(partial)
@@ -486,6 +507,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument('--image-repo', default=DEFAULT_SERVER_IMAGE_REPO)
     parser.add_argument('--release-tier', choices=RELEASE_TIERS, default='rc',
                         help='ga also requires the confirmed operations email (the manual spot-check)')
+    parser.add_argument('--qualification-package', type=Path,
+                        help='Verified qualification package directory from tools/installer_package.py')
     return parser.parse_args(argv)
 
 
@@ -500,6 +523,7 @@ def main(argv: list[str] | None = None) -> int:
             harness_sha=args.harness_sha, run_id=str(stacks['runId']), gate_script=args.gate_script,
             artifacts_dir=args.artifacts, output_dir=args.out, region=args.region,
             image_repo=args.image_repo, release_tier=args.release_tier,
+            qualification_package=args.qualification_package,
         )
         aws = make_aws_client(config.region)
         deps = RunsItselfDeps(

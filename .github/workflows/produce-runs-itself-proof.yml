@@ -71,7 +71,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Python dependencies
-        run: python -m pip install "pyyaml>=6.0"
+        run: python -m pip install -r tools/requirements-validation.txt "pyyaml>=6.0" "requests>=2.31"
 
       - name: Validate gate environment variables and dispatch inputs
         id: preflight
@@ -107,6 +107,19 @@ jobs:
             exit 1
           fi
           echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
+
+      # Install from the lock-bound qualification package (fault switch, gate IAM boundary, deletable
+      # CloudTrail). While installer.qualificationPackage is pending, fail before assuming AWS roles.
+      - name: Fetch and verify the candidate qualification package
+        id: package
+        env:
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/round_receipts.py lock --manifest platform-manifest.yaml --candidate-id "$LOCK_DIGEST" \
+            --out "$RUNNER_TEMP/package-lock/platform-lock.json" > /dev/null
+          python3 tools/installer_package.py --manifest platform-manifest.yaml \
+            --kind qualification --out "$RUNNER_TEMP/qualification-package"
 
       - name: Checkout the installer harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -159,6 +172,7 @@ jobs:
         env:
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
           HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+          HONUA_GATE_TEMPLATE_URL: ${{ steps.package.outputs.template_url }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
         run: |
           set -euo pipefail
@@ -167,6 +181,7 @@ jobs:
             --run-id "$GITHUB_RUN_ID" \
             --image "ghcr.io/honua-io/honua-server@$SERVER_DIGEST" \
             --harness harness \
+            --template-url "$HONUA_GATE_TEMPLATE_URL" \
             --journal-dir "$RUNNER_TEMP/install" \
             --out "$RUNNER_TEMP/install/stacks.json"
 
@@ -197,6 +212,7 @@ jobs:
             --stacks "$RUNNER_TEMP/install/stacks.json" \
             --harness-sha "$HARNESS_SHA" \
             --gate-script harness/aws/scripts/gate \
+            --qualification-package "$RUNNER_TEMP/qualification-package" \
             --artifacts "$RUNNER_TEMP/gate-receipts" \
             --rows 1,2,3,4,5,6 \
             --region us-east-1 \
@@ -232,6 +248,7 @@ jobs:
             --stacks "$RUNNER_TEMP/install/stacks.json" \
             --harness-sha "$HARNESS_SHA" \
             --gate-script harness/aws/scripts/gate \
+            --qualification-package "$RUNNER_TEMP/qualification-package" \
             --artifacts "$RUNNER_TEMP/gate-receipts" \
             --summary "$GITHUB_STEP_SUMMARY" \
             --rows 9,10,11,12 \

@@ -1,9 +1,13 @@
 import json
+from pathlib import Path
 
 import pytest
+import yaml
 
 import live_round_receipt as live
 import release_promise_v2 as promise
+
+ROOT = Path(__file__).resolve().parents[1]
 
 JUNIT = """<?xml version="1.0"?>
 <testsuites><testsuite name="pytest">
@@ -59,3 +63,10 @@ def test_an_all_green_round_passes_and_writes_summary_and_receipt(tmp_path):
     receipt = json.loads((tmp_path / "receipts" / "live-regression.json").read_text())
     assert receipt["status"] == "pass" and receipt["checks"] == {"total": 1, "failed": 0}
     assert json.loads((tmp_path / "s.json").read_text())["checks"] == {"total": 1, "failed": 0}
+
+
+def test_live_round_workflow_keeps_dispatch_and_call_without_schedule():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/live-round.yml").read_text(encoding="utf-8"))
+    triggers = workflow.get("on") or workflow.get(True)
+    assert "schedule" not in triggers
+    assert {"workflow_call", "workflow_dispatch"} <= set(triggers)

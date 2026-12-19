@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from candidate_prefix import package_collisions
 from component_versions import FLOATING_TAGS
 
 from release_facts import (
@@ -118,6 +119,19 @@ def _validate_release_facts(lock: dict[str, Any], f: Findings) -> None:
             f.error("$.notes", str(exc))
 
 
+def _validate_installer(lock: dict[str, Any], f: Findings) -> None:
+    installer = lock.get("installer")
+    if not isinstance(installer, dict):
+        return
+    for key in package_collisions(installer.get("package"), installer.get("qualificationPackage")):
+        f.error(f"$.installer.qualificationPackage.{key}", f"must differ from installer.package.{key}")
+
+
+def _validate_lock_metadata(lock: dict[str, Any], f: Findings) -> None:
+    _validate_release_facts(lock, f)
+    _validate_installer(lock, f)
+
+
 def validate(lock: dict[str, Any]) -> Findings:
     f = Findings()
     schema = json.loads(LOCK_SCHEMA.read_text(encoding="utf-8"))
@@ -142,7 +156,7 @@ def validate(lock: dict[str, Any]) -> Findings:
             if CARRIED_FORWARD_RE.search(value):
                 f.error(path, "carried-forward markers are forbidden")
 
-    _validate_release_facts(lock, f)
+    _validate_lock_metadata(lock, f)
 
     components = lock.get("components")
     if not isinstance(components, dict) or not components:
