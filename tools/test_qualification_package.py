@@ -206,6 +206,18 @@ def test_runs_itself_qualification_verifies_stacks_against_qualification_package
                                     _ri_deps(aws, runner, tap))
 
 
+@pytest.mark.parametrize(("customer", "qual", "expected"), [
+    (None, {"url": QUAL_URL}, []),
+    ({"url": "", "templateSha256": "pending"}, {"url": "", "templateSha256": "pending"}, []),
+    ({"url": CUSTOMER_URL, "templateSha256": DIGEST}, {"url": QUAL_URL, "templateSha256": QUAL_DIGEST}, []),
+    ({"url": CUSTOMER_URL, "templateSha256": DIGEST}, {"url": CUSTOMER_URL, "templateSha256": QUAL_DIGEST}, ["url"]),
+    ({"url": CUSTOMER_URL, "templateSha256": DIGEST}, {"url": CUSTOMER_URL, "templateSha256": DIGEST},
+     ["url", "templateSha256"]),
+])
+def test_package_collisions_handles_unbound_and_colliding_fields_consistently(customer, qual, expected):
+    assert pkg.package_collisions(customer, qual) == expected
+
+
 def test_gate_workflows_wire_qualification_package_verification():
     launch = yaml.safe_load((ROOT / ".github/workflows/produce-launch-stack-proof.yml").read_text(encoding="utf-8"))
     launch_steps = {step.get("id"): step for step in launch["jobs"]["produce"]["steps"] if step.get("id")}

@@ -24,6 +24,8 @@ from candidate_prefix import is_candidate_prefix
 
 PENDING = 'pending'
 PACKAGE_PINS = ('url', 'manifestSha256', 'templateSha256')
+DISTINCT_PACKAGE_FIELDS = ('url', 'templateSha256')
+UNBOUND_PACKAGE_VALUES = (None, '', PENDING)
 PACKAGE_SECTIONS = {'customer': 'package', 'qualification': 'qualificationPackage'}
 ENTRY_TEMPLATE = 'deploy.yaml'
 PACKAGE_MANIFEST = 'manifest.json'
@@ -46,12 +48,19 @@ def _section_label(kind: str) -> tuple[str, str]:
     return section, f'installer.{section}'
 
 
+def package_collisions(customer: object, qualification: object) -> list[str]:
+    """Fields that are concrete and equal in both the customer and qualification packages."""
+    if not (isinstance(customer, dict) and isinstance(qualification, dict)):
+        return []
+    return [
+        key for key in DISTINCT_PACKAGE_FIELDS
+        if customer.get(key) not in UNBOUND_PACKAGE_VALUES and qualification.get(key) == customer.get(key)
+    ]
+
+
 def _check_distinct(installer: dict) -> None:
-    customer = installer.get('package') if isinstance(installer.get('package'), dict) else {}
-    qualification = installer.get('qualificationPackage') if isinstance(installer.get('qualificationPackage'), dict) else {}
-    for key in ('url', 'templateSha256'):
-        if customer.get(key) not in (None, '', PENDING) and qualification.get(key) == customer.get(key):
-            raise PackageError(f'installer.qualificationPackage.{key} must differ from installer.package.{key}')
+    for key in package_collisions(installer.get('package'), installer.get('qualificationPackage')):
+        raise PackageError(f'installer.qualificationPackage.{key} must differ from installer.package.{key}')
 
 
 def published_package(manifest: dict, kind: str = 'customer') -> dict:

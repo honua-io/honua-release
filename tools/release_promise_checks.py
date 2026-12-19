@@ -9,6 +9,7 @@ from pathlib import Path
 
 import release_promise_v2 as promise
 from candidate_prefix import is_candidate_prefix
+from installer_package import package_collisions
 import semver
 import trunk_reachability as tr
 from execution_order import instant
@@ -53,11 +54,8 @@ def _check_installer(installer: object, f) -> None:
     if "qualificationPackage" not in installer:
         return
     qualification = _check_installer_package(installer.get("qualificationPackage"), "installer.qualificationPackage", f)
-    if package is None or qualification is None:
-        return
-    for key in ("url", "templateSha256"):
-        if package.get(key) not in (None, PENDING) and qualification.get(key) == package.get(key):
-            f.error(f"manifest: installer.qualificationPackage.{key} must differ from installer.package.{key}")
+    for key in package_collisions(package, qualification):
+        f.error(f"manifest: installer.qualificationPackage.{key} must differ from installer.package.{key}")
 
 
 def check_candidate_binding(manifest: dict, f) -> None:

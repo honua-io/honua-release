@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from component_versions import FLOATING_TAGS
+from installer_package import package_collisions
 
 from release_facts import (
     CONTENT_DIGEST_FACTS,
@@ -122,13 +123,8 @@ def _validate_installer(lock: dict[str, Any], f: Findings) -> None:
     installer = lock.get("installer")
     if not isinstance(installer, dict):
         return
-    package = installer.get("package")
-    qualification = installer.get("qualificationPackage")
-    if not (isinstance(package, dict) and isinstance(qualification, dict)):
-        return
-    for key in ("url", "templateSha256"):
-        if package.get(key) not in (None, "pending") and qualification.get(key) == package.get(key):
-            f.error(f"$.installer.qualificationPackage.{key}", f"must differ from installer.package.{key}")
+    for key in package_collisions(installer.get("package"), installer.get("qualificationPackage")):
+        f.error(f"$.installer.qualificationPackage.{key}", f"must differ from installer.package.{key}")
 
 
 def _validate_lock_metadata(lock: dict[str, Any], f: Findings) -> None:

@@ -18,6 +18,7 @@ from typing import Any
 
 from component_versions import version_map
 from image_platforms import image_platform_digests, registry_image_platform_digests, verify_image_platform_digests
+from installer_package import package_collisions
 from platform_version import CHART_IDENTITY_FIELDS, IMAGED_COMPONENTS, PRERELEASE, artifact_version
 
 from release_facts import (
@@ -485,7 +486,6 @@ def generate(manifest_path: Path, matrix_path: Path, *, image_inspector=None,
 
 
 INSTALLER_PACKAGE_FIELDS = ("url", "manifestSha256", "templateSha256")
-INSTALLER_PENDING = "pending"
 
 
 def _installer_package_entry(mapping: Any, path: str, refuse: Any) -> dict[str, Any] | None:
@@ -493,12 +493,6 @@ def _installer_package_entry(mapping: Any, path: str, refuse: Any) -> dict[str, 
         refuse(f"{path}: url, manifestSha256 and templateSha256 are required", "MECHANICAL")
         return None
     return {key: mapping[key] for key in INSTALLER_PACKAGE_FIELDS}
-
-
-def _check_distinct_packages(customer: dict[str, Any], qualification: dict[str, Any], refuse: Any) -> None:
-    for key in ("url", "templateSha256"):
-        if customer[key] != INSTALLER_PENDING and qualification[key] == customer[key]:
-            refuse(f"$.installer.qualificationPackage.{key}: must differ from installer.package.{key}", "MECHANICAL")
 
 
 def _installer(manifest: dict[str, Any], lock: dict[str, Any], refuse: Any) -> None:
@@ -515,14 +509,17 @@ def _installer(manifest: dict[str, Any], lock: dict[str, Any], refuse: Any) -> N
     if package is None:
         return
     entry: dict[str, Any] = {"revision": installer["sha"], "package": package}
-    if "qualificationPackage" in installer:
-        qualification = _installer_package_entry(
-            installer.get("qualificationPackage"), "$.installer.qualificationPackage", refuse
-        )
-        if qualification is not None:
-            _check_distinct_packages(package, qualification, refuse)
-            entry["qualificationPackage"] = qualification
     lock["installer"] = entry
+    if "qualificationPackage" not in installer:
+        return
+    qualification = _installer_package_entry(
+        installer.get("qualificationPackage"), "$.installer.qualificationPackage", refuse
+    )
+    if qualification is None:
+        return
+    for key in package_collisions(package, qualification):
+        refuse(f"$.installer.qualificationPackage.{key}: must differ from installer.package.{key}", "MECHANICAL")
+    entry["qualificationPackage"] = qualification
 
 
 POST_GATE_FIELDS = frozenset({"sbom", "provenance", "notes"})
