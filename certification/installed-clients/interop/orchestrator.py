@@ -45,6 +45,7 @@ import probes  # noqa: E402
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 import judge  # noqa: E402
 import mcp_layer_address  # noqa: E402
+import mcp_proposal  # noqa: E402
 
 PLAN = json.loads(open(os.environ["SDKREG_PLAN"], encoding="utf-8").read())
 BASE = PLAN["baseUrl"]
@@ -69,6 +70,8 @@ API = {
         "read": "honua-mcp-proxy tools/call honua_query_features",
         "render": "honua-mcp-proxy tools/call honua_render_map",
         "buffer-submit": "honua-mcp-proxy tools/call honua_execute_plan (geometry.buffer)",
+        "buffer-approve": "Console password session: open approval-review, approve with the review capability (e2e/harness/lib/human_approval.py)",
+        "buffer-job": "honua-mcp-proxy resources/read honua://proposals/{proposalId}",
         "job-status": "honua_sdk.HonuaGeoprocessing.job",
         "job-result": "honua_sdk.HonuaGeoprocessing.results",
     },
@@ -361,6 +364,13 @@ def mcp_tool(session: probes.McpProxySession, name: str, arguments: dict[str, An
     return mcp_tool_call(session, name, arguments)["structuredContent"]
 
 
+def mcp_resource(session: probes.McpProxySession, uri: str) -> dict[str, Any]:
+    try:
+        return mcp_proposal.read_json_resource(session.request, uri)
+    except mcp_proposal.McpResourceError as exc:
+        raise StepError({"type": exc.kind, "status": None}) from None
+
+
 def imported_attributes(raw: Any) -> dict[str, Any] | None:
     """``gid`` and ``name`` from one queried feature.
 
@@ -410,11 +420,14 @@ class Interop:
                 "publish-layer", connectionId=PLAN["connectionId"], schema=handoff["schema"], table=handoff["table"],
                 layerName=handoff["layerName"], service=handoff["service"], geometryType=handoff["geometryType"]))
             if type(observed.get("layerId")) is int:
-                state["layer"] = observed["layerId"]
+                state["published"] = True
             return observed
         step(scenario, "publish", publish, state)
 
         def query() -> dict[str, Any]:
+            # FeatureServer addresses a layer by the id its service document lists, not the storage handle.
+            state["layer"] = outcome(self.python.call(
+                "service-layer-index", service=handoff["service"], layerName=handoff["layerName"]))["layerId"]
             observed = outcome(self.python.call("query-features", service=handoff["service"], layerId=state["layer"],
                                                 fields=handoff["fields"]))
             rows = observed.get("features") or []
@@ -423,7 +436,7 @@ class Interop:
             # The object ids travel in the observation too: the ids step is judged against them (managed layer).
             return {"features": [{key: row.get(key) for key in ("attributes", "x", "y", "objectId")} for row in rows],
                     "objectIdField": state["oidField"]}
-        step(scenario, "query", query, state, ("layer",))
+        step(scenario, "query", query, state, ("published",))
         step(scenario, "ids", lambda: outcome(self.python.call("query-ids", service=handoff["service"], layerId=state["layer"])),
              state, ("layer",))
         step(scenario, "count", lambda: outcome(self.python.call("query-count", service=handoff["service"], layerId=state["layer"])),
@@ -482,7 +495,8 @@ class Interop:
             return {key: published.get(key) for key in ("layerId", "layerName", "serviceName", "enabled", "geometryType")}
         step(scenario, "publish", publish, state, ("table",))
 
-        with mcp_session(self.proxy, self.root) as session:
+        # Proposal-gated plan execution requires a server-managed API key rather than the bootstrap credential.
+        with mcp_session(self.proxy, self.proposer or self.root) as session:
             def initialized() -> None:
                 if "session" not in state:
                     session.initialize()
@@ -531,12 +545,21 @@ class Interop:
                         "outputs": ["FeatureLayer"],
                         "steps": [{"stepId": "buffer", "kind": "Geoprocess", "processId": buffer["processId"], "inputs": {
                             "wkb": judge.polygon_wkb(state["polygon"]), "srid": "4326", "distance": str(buffer["distance"]),
-                            "geodesic": "false"}}]}
+                            "geodesic": "false", "unit": buffer.get("unit", "degrees")}}]}
                 content = mcp_tool(session, "honua_execute_plan", {"plan": plan, "idempotencyKey": f"sdkreg-interop-{time.time_ns()}"})
-                if content.get("jobId"):
-                    state["job"] = content["jobId"]
-                return {"jobId": content.get("jobId"), "status": content.get("status")}
+                if isinstance(content.get("proposalId"), str) and content["proposalId"]:
+                    state["proposal"] = content["proposalId"]
+                return {key: content.get(key) for key in ("proposalId", "status", "requiresApproval", "jobId")}
             step(scenario, "buffer-submit", submit, state, ("polygon",))
+            step(scenario, "buffer-approve", lambda: approve_as_person(state), state, ("proposal",))
+
+            def proposal_job() -> dict[str, Any]:
+                resolved = mcp_proposal.poll_approved_job(
+                    lambda uri: mcp_resource(session, uri), state["proposal"], area["buffer"]["pollTimeoutSeconds"])
+                if resolved.get("jobId"):
+                    state["job"] = resolved["jobId"]
+                return resolved
+            step(scenario, "buffer-job", proposal_job, state, ("proposal", "approved"))
 
         step(scenario, "job-status", lambda: outcome(self.python.call(
             "job-status", timeout=area["buffer"]["pollTimeoutSeconds"] + 60, jobId=state["job"],

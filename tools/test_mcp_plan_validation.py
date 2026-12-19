@@ -31,7 +31,7 @@ def test_authored_request_pair_changes_only_wkb():
     valid, invalid = [item["arguments"]["plan"] for item in value["cases"]]
     assert valid["steps"][0]["kind"] == "Geoprocess"
     assert valid["steps"][0]["processId"] == "geometry.buffer"
-    assert valid["steps"][0]["inputs"]["srid"] == "3857"
+    assert valid["steps"][0]["inputs"]["srid"] == "32604"
     assert valid["steps"][0]["inputs"]["distance"] == "500.0"
     repaired = copy.deepcopy(invalid)
     repaired["steps"][0]["inputs"]["wkb"] = valid["steps"][0]["inputs"]["wkb"]

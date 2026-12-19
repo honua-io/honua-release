@@ -40,5 +40,15 @@ def test_publish_harness_prefers_the_current_handle():
 
 
 def test_publish_without_a_handle_fails_the_run():
-    with pytest.raises(regression.RegressionError, match="returned no layer id"):
+    with pytest.raises(regression.RegressionError, match="returned no storage layer id and service layer index"):
         regression.publish_harness(FakeApi(None), FIXTURE, [], "pw")
+
+
+def test_publish_without_a_service_layer_index_fails_the_run():
+    api = FakeApi("storageLayerId")
+    request = api.request
+    api.request = lambda method, path, body=None: (
+        request(method, path, body) if path.endswith("/connections/") else {"storageLayerId": 1}
+    )
+    with pytest.raises(regression.RegressionError, match="returned no storage layer id and service layer index"):
+        regression.publish_harness(api, FIXTURE, [], "pw")

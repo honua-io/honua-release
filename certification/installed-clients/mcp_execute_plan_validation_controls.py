@@ -35,7 +35,7 @@ def controls():
     ring = [[cx+distance*math.cos(i*math.tau/64), cy+distance*math.sin(i*math.tau/64)] for i in range(64)]
     ring.append(ring[0])
     feature = {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]}, "properties": {
-        "processId": "geometry.buffer", "inputSrid": 3857, "bufferDistance": distance}}
+        "processId": "geometry.buffer", "inputSrid": spec["srid"], "bufferDistance": distance}}
     identifier = "gp-" + hashlib.sha256(authored["arguments"]["idempotencyKey"].encode()).hexdigest()[:24]
     uri = "honua://jobs/"+identifier
     timestamp = "2026-10-19T00:01:00+00:00"

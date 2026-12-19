@@ -47,6 +47,15 @@ def rows_of(payload: dict[str, Any], fields: list[str]) -> list[dict[str, Any]]:
     return rows
 
 
+def service_layer_index(args: dict[str, Any]) -> dict[str, Any]:
+    """GeoServicesFeatureServerClient.metadata: the FeatureServer layer id the service document lists for the layer."""
+    layers = ROOT.feature_server(args["service"]).metadata().get("layers") or []
+    ids = [layer.get("id") for layer in layers if layer.get("name") == args["layerName"]]
+    if len(ids) != 1 or type(ids[0]) is not int:
+        raise LookupError(f"the service document lists {len(ids)} layers named {args['layerName']!r}")
+    return {"layerId": ids[0]}
+
+
 def query_features(args: dict[str, Any]) -> dict[str, Any]:
     """GeoServicesFeatureServerClient.query: every row, its attributes, ordinates and object id."""
     payload = ROOT.feature_server(args["service"]).query(args["layerId"], where="1=1", out_fields="*")
@@ -129,6 +138,7 @@ def identity_revoked(args: dict[str, Any]) -> dict[str, Any]:
 
 
 OPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "service-layer-index": service_layer_index,
     "query-features": query_features, "query-ids": query_ids, "query-count": query_count,
     "job-status": job_status, "job-result": job_result,
     "identity-use": identity_use, "identity-revoked": identity_revoked,

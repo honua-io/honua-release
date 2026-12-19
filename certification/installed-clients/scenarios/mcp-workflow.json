@@ -61,23 +61,33 @@
     },
     {
       "id": "buffer-submit",
-      "oracle": "mcp-job-accepted",
-      "description": "tools/call honua_execute_plan with a geometry.buffer step for the fixture point; a job id is returned."
+      "oracle": "mcp-plan-proposed",
+      "description": "tools/call honua_execute_plan with a geometry.buffer step for the fixture point; the server records a proposal awaiting approval and starts no job."
     },
     {
       "id": "buffer-replay",
-      "oracle": "mcp-job-replayed",
-      "description": "Replay the identical plan with the same idempotency key; receive the original job ID, not a second job."
+      "oracle": "mcp-plan-replayed",
+      "description": "Replay the identical plan with the same idempotency key before approval; receive the original proposal ID, not a second proposal."
+    },
+    {
+      "id": "buffer-approve",
+      "oracle": "human-approved",
+      "description": "A person approves the buffer proposal in a Console password session over HTTPS with its review capability."
+    },
+    {
+      "id": "buffer-job",
+      "oracle": "mcp-proposal-job",
+      "description": "Read honua://proposals/{proposalId} until the approved proposal reports its executionOperationId (the job ID)."
     },
     {
       "id": "buffer-poll",
       "oracle": "mcp-job-succeeded",
-      "description": "Read the submitted job until terminal; its ID matches the submission and status is Succeeded."
+      "description": "Read the approved job until terminal; its ID matches the proposal's executionOperationId and status is Succeeded."
     },
     {
       "id": "buffer-result",
       "oracle": "mcp-buffer-result",
-      "description": "Read all result chunks; require the original job ID, Completed status, no errors or truncation and an artifact ID, then verify buffer geometry independently."
+      "description": "Read all result chunks; require the approved job ID, Completed status, no errors or truncation and an artifact ID, then verify buffer geometry independently."
     }
   ],
   "receiptFields": [
@@ -105,6 +115,8 @@
       "buffer-dry-run": "honua-mcp-proxy tools/call honua_dry_run_plan (geometry.buffer)",
       "buffer-submit": "honua-mcp-proxy tools/call honua_execute_plan (geometry.buffer)",
       "buffer-replay": "honua-mcp-proxy tools/call honua_execute_plan (same idempotency key)",
+      "buffer-approve": "Console password session: open approval-review, approve with the review capability (e2e/harness/lib/human_approval.py)",
+      "buffer-job": "honua-mcp-proxy resources/read honua://proposals/{proposalId}",
       "buffer-poll": "honua-mcp-proxy resources/read honua://jobs/{jobId}",
       "buffer-result": "honua-mcp-proxy resources/read honua://jobs/{jobId}/results"
     }

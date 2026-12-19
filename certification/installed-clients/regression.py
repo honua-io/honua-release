@@ -258,21 +258,24 @@ def publish_harness(api: AdminApi, fixture: dict[str, Any], slugs: list[str], db
     if not connection_id:
         raise RegressionError("harness datasource has no id")
 
-    def publish(table: str, service: str, layer: str, geometry: str, **extra: Any) -> int:
+    def publish(table: str, service: str, layer: str, geometry: str, **extra: Any) -> dict[str, Any]:
+        """The storage handle addresses OGC, STAC and admin routes; FeatureServer routes take the service layer index."""
         published = api.request("POST", f"/api/v1/admin/connections/{connection_id}/layers", {
             "schema": "honua_data", "table": table, "layerName": layer, "serviceName": service,
             "geometryColumn": "geom", "geometryType": geometry, "primaryKey": "gid", "srid": 4326,
             "enabled": True, **extra})
-        # honua-server 5edec5d4 renamed the publish handle storageLayerId; older servers sent layerId.
-        layer_id = published.get("storageLayerId", published.get("layerId")) if isinstance(published, dict) else None
-        if type(layer_id) is not int:
-            raise RegressionError(f"harness publish of {service} returned no layer id")
-        return layer_id
+        if not isinstance(published, dict):
+            raise RegressionError(f"harness publish of {service} returned no layer")
+        storage_id = published.get("storageLayerId", published.get("layerId"))
+        index = published.get("serviceLayerIndex")
+        if type(storage_id) is not int or type(index) is not int:
+            raise RegressionError(f"harness publish of {service} returned no storage layer id and service layer index")
+        return {"service": service, "layerId": storage_id, "serviceLayerIndex": index}
 
     sites, area, edits = fixture["sites"], fixture["area"], fixture["edits"]
     published = {
-        "sites": {"service": sites["service"], "layerId": publish(sites["table"], sites["service"], sites["layerName"], sites["geometryType"])},
-        "area": {"service": area["service"], "layerId": publish(area["table"], area["service"], area["layerName"], area["geometryType"])},
+        "sites": publish(sites["table"], sites["service"], sites["layerName"], sites["geometryType"]),
+        "area": publish(area["table"], area["service"], area["layerName"], area["geometryType"]),
         "edits": {},
     }
     for slug in slugs:
@@ -281,10 +284,10 @@ def publish_harness(api: AdminApi, fixture: dict[str, Any], slugs: list[str], db
         # published SDKs' publish requests can declare them yet, so the harness publishes it.
         # The scenario also adds and lists attachments: since honua-server#6135 (#6202) the
         # attachment routes refuse a layer that does not declare attachment support (HTTP 400).
-        published["edits"][slug] = {"service": service, "layerId": publish(
+        published["edits"][slug] = publish(
             edits["tablePrefix"] + slug, service, edits["layerName"], edits["geometryType"],
             storageMode="managed", capabilities=["Query", "Create", "Update", "Delete"],
-            supportsAttachments=True)}
+            supportsAttachments=True)
     return published
 
 
@@ -332,13 +335,13 @@ def build_plan(fixture: dict[str, Any], published: dict[str, Any], slug: str, sc
         "baseUrl": base_url.rstrip("/"),
         "client": slug,
         "scenarios": [{"id": sid, "steps": [step["id"] for step in scenarios[sid]["steps"]]} for sid in scenario_ids],
-        "sites": {"service": published["sites"]["service"], "layerId": published["sites"]["layerId"],
+        "sites": {"service": published["sites"]["service"], "layerId": published["sites"]["serviceLayerIndex"],
                   "collectionId": str(published["sites"]["layerId"]), "where": oracles.where_clause(sites["filter"]),
                   "bbox": sites["bbox"], "itemId": str(in_bbox[0]["gid"]) if in_bbox else "1",
                   "fields": list(sites["fields"])},
         "area": {"collectionId": str(published["area"]["layerId"]), "service": published["area"]["service"],
-                 "layerId": published["area"]["layerId"], **area["tiles"]},
-        "edits": {"service": edit_layer.get("service"), "layerId": edit_layer.get("layerId"),
+                 "layerId": published["area"]["serviceLayerIndex"], **area["tiles"]},
+        "edits": {"service": edit_layer.get("service"), "layerId": edit_layer.get("serviceLayerIndex"),
                   "fields": list(edits["fields"]), "add": edits["add"], "update": edits["update"],
                   "delete": edits["delete"], "attachment": edits["attachment"]},
         "lifecycle": {"connectionName": lifecycle["connectionPrefix"] + slug, "database": lifecycle["database"],
@@ -480,6 +483,11 @@ ORACLES: dict[str, Callable[..., tuple[bool, str]]] = {
     "mcp-full-catalog": lambda o, f, p, obs, s: oracles.oracle_mcp_full_catalog(o, load_tool_roster(), _observed_names(obs, s, "default-tools-list")),
     "map-render": lambda o, f, p, obs, s: oracles.oracle_map_render(o, f),
     "mcp-job-accepted": lambda o, f, p, obs, s: oracles.oracle_mcp_job_accepted(o),
+    "mcp-plan-proposed": lambda o, f, p, obs, s: oracles.oracle_mcp_plan_proposed(o),
+    "mcp-plan-replayed": lambda o, f, p, obs, s: oracles.oracle_mcp_plan_replayed(
+        o, obs.get((s, "buffer-submit"), {}).get("observed", {})),
+    "mcp-proposal-job": lambda o, f, p, obs, s: oracles.oracle_mcp_proposal_job(
+        o, obs.get((s, "buffer-submit"), {}).get("observed", {})),
     "mcp-process-catalog": lambda o, f, p, obs, s: oracles.oracle_mcp_process_catalog(o, f),
     "mcp-plan-valid": lambda o, f, p, obs, s: oracles.oracle_mcp_plan_valid(o),
     "mcp-plan-invalid": lambda o, f, p, obs, s: oracles.oracle_mcp_plan_invalid(o),
@@ -487,9 +495,9 @@ ORACLES: dict[str, Callable[..., tuple[bool, str]]] = {
     "mcp-job-replayed": lambda o, f, p, obs, s: oracles.oracle_mcp_bound_job(
         o, obs.get((s, "buffer-submit"), {}).get("observed", {})),
     "mcp-job-succeeded": lambda o, f, p, obs, s: oracles.oracle_mcp_bound_job(
-        o, obs.get((s, "buffer-submit"), {}).get("observed", {}), terminal=True),
+        o, obs.get((s, "buffer-job"), {}).get("observed", {}), terminal=True),
     "mcp-buffer-result": lambda o, f, p, obs, s: oracles.oracle_mcp_buffer_result(
-        o, f, obs.get((s, "buffer-submit"), {}).get("observed", {})),
+        o, f, obs.get((s, "buffer-job"), {}).get("observed", {})),
 }
 
 

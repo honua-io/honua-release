@@ -12,6 +12,7 @@ from unittest import mock
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 import oracles  # noqa: E402
+import mcp_proposal  # noqa: E402
 import test_regression as suite  # noqa: E402
 
 load_driver = suite.load_driver
@@ -30,6 +31,7 @@ class HumanApprovalTests(unittest.TestCase):
     def test_approval_must_come_from_a_console_password_session(self):
         ok = lambda observed: oracles.oracle_human_approved(observed)[0]  # noqa: E731
         self.assertTrue(ok({"result": "approved", "status": "Succeeded", "approvalChannel": "console-interactive-password"}))
+        self.assertTrue(ok({"result": "approved", "status": "Submitted", "approvalChannel": "console-interactive-password"}))
         self.assertFalse(ok({"result": "approved", "status": "Succeeded", "approvalChannel": None}))
         self.assertFalse(ok({"result": "refused", "stage": "session", "httpStatus": 401}))
 
@@ -59,6 +61,33 @@ class HumanApprovalTests(unittest.TestCase):
         self.assertEqual(approve["observed"]["approvalChannel"], "console-interactive-password")
         child.assert_called_once_with("https://localhost:8444", "proposal-1", "admin-password", "/tls.crt")
         self.assertTrue(state["approved"])
+
+    def test_mcp_proposal_polls_until_execution_job_id_and_stops_on_failure(self):
+        reads = iter([
+            {"status": "AwaitingApproval"},
+            {"status": "Executing"},
+            {"status": "Submitted", "executionOperationId": "gp-42"},
+        ])
+        with mock.patch.object(mcp_proposal.time, "sleep"):
+            resolved = mcp_proposal.poll_approved_job(lambda uri: next(reads), "proposal-7", 30)
+        self.assertEqual(resolved, {"proposalId": "proposal-7", "status": "Submitted", "jobId": "gp-42"})
+        with mock.patch.object(mcp_proposal.time, "sleep"):
+            failed = mcp_proposal.poll_approved_job(lambda uri: {"status": "Rejected"}, "proposal-8", 30)
+        self.assertEqual(failed, {"proposalId": "proposal-8", "status": "Rejected", "jobId": None})
+
+    def test_mcp_approve_in_session_requires_https_and_password(self):
+        with self.assertRaises(mcp_proposal.ApprovalUnavailable):
+            mcp_proposal.approve_in_session({}, "proposal-1", "pw")
+        with self.assertRaises(mcp_proposal.ApprovalUnavailable):
+            mcp_proposal.approve_in_session({"humanApproval": {"baseUrl": "https://localhost:8444"}}, "proposal-1", "")
+        plan = {"humanApproval": {"baseUrl": "https://localhost:8444", "cafile": "/ca.pem"}}
+        reply = {"result": "approved", "status": "Submitted", "approvalChannel": "console-interactive-password",
+                 "secret": "never-echoed"}
+        with mock.patch.object(mcp_proposal.human_approval, "approve_in_child", return_value=reply) as child:
+            result = mcp_proposal.approve_in_session(plan, "proposal-1", "pw")
+        child.assert_called_once_with("https://localhost:8444", "proposal-1", "pw", "/ca.pem")
+        self.assertNotIn("secret", result)
+        self.assertEqual(result["status"], "Submitted")
 
 
 if __name__ == "__main__":

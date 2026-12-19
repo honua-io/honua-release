@@ -117,6 +117,15 @@ def layer_id_of(layer: Any) -> int:
     return found if found is not None else layer.layer_id
 
 
+def service_layer_index(client: HonuaClient, service: str, layer_name: str) -> int:
+    """The FeatureServer layer id: the one the service document lists for the layer, not the storage handle."""
+    layers = client.feature_server(service).metadata().get("layers") or []
+    ids = [layer.get("id") for layer in layers if layer.get("name") == layer_name]
+    if len(ids) != 1 or type(ids[0]) is not int:
+        raise LookupError(f"the {service} service document lists {len(ids)} layers named {layer_name!r}")
+    return ids[0]
+
+
 def count_of(client: HonuaClient, service: str, layer_id: int, where: str = "1=1") -> dict[str, Any]:
     """The documented count API: HonuaClient.query(return_count_only=True)."""
     result = client.query(service, protocol="geoservices-feature-service", layer_id=layer_id, where=where, return_count_only=True)
@@ -205,7 +214,8 @@ def run_admin(state: dict[str, Any]) -> None:
 
     def served() -> dict[str, Any]:
         with data_client(api_key=API_KEY) as client:
-            return rows_of(client, life["service"], state["layer"])
+            state["featureLayer"] = service_layer_index(client, life["service"], life["layerName"])
+            return rows_of(client, life["service"], state["featureLayer"])
 
     def unpublish() -> dict[str, Any]:
         summary = admin.set_layer_enabled(state["connection"], state["layer"], False, life["service"])
@@ -214,7 +224,7 @@ def run_admin(state: dict[str, Any]) -> None:
 
     def refused() -> dict[str, Any]:
         with data_client(api_key=API_KEY) as client:
-            payload = client.feature_server(life["service"]).query(state["layer"], where="1=1")
+            payload = client.feature_server(life["service"]).query(state["featureLayer"], where="1=1")
             return {"returned": len(payload.get("features") or [])}
 
     try:
@@ -224,7 +234,7 @@ def run_admin(state: dict[str, Any]) -> None:
         step(scenario, "list", listed, state, ("layer",))
         step(scenario, "served", served, state, ("layer",))
         step(scenario, "unpublish", unpublish, state, ("layer",))
-        step(scenario, "unpublished-refused", refused, state, ("unpublished",))
+        step(scenario, "unpublished-refused", refused, state, ("unpublished", "featureLayer"))
     finally:
         admin.close()
 

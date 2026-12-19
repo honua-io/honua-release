@@ -55,14 +55,44 @@
       "id": "buffer-submit",
       "client": "honua-mcp-server",
       "api": "honua-mcp-proxy tools/call honua_execute_plan (geometry.buffer)",
-      "oracle": "interop-mcp-job-accepted",
+      "oracle": "interop-mcp-plan-proposed",
       "consumes": [
         {
           "step": "read",
           "handoff": "polygon"
         }
       ],
-      "description": "Buffer the polygon the proxy read by the fixture distance (a Geoprocess geometry.buffer step); the server accepts a job."
+      "description": "Propose buffering the polygon the proxy read by the fixture distance (a Geoprocess geometry.buffer step); the server records a proposal awaiting approval and starts no job."
+    },
+    {
+      "id": "buffer-approve",
+      "client": "console-session",
+      "api": "Console password session: open approval-review, approve with the review capability (e2e/harness/lib/human_approval.py)",
+      "oracle": "human-approved",
+      "consumes": [
+        {
+          "step": "buffer-submit",
+          "handoff": "proposal"
+        }
+      ],
+      "description": "A person approves the buffer proposal in a Console password session over HTTPS with its review capability."
+    },
+    {
+      "id": "buffer-job",
+      "client": "honua-mcp-server",
+      "api": "honua-mcp-proxy resources/read honua://proposals/{proposalId}",
+      "oracle": "interop-mcp-proposal-job",
+      "consumes": [
+        {
+          "step": "buffer-submit",
+          "handoff": "proposal"
+        },
+        {
+          "step": "buffer-approve",
+          "handoff": "approval"
+        }
+      ],
+      "description": "Read the approved proposal through the proxy until it reports its executionOperationId (the job id)."
     },
     {
       "id": "job-status",
@@ -71,11 +101,11 @@
       "oracle": "interop-job-succeeded",
       "consumes": [
         {
-          "step": "buffer-submit",
+          "step": "buffer-job",
           "handoff": "job id"
         }
       ],
-      "description": "Read the agent's job by its id through the Python SDK until it is terminal; it succeeded."
+      "description": "Read the approved job by its id through the Python SDK until it is terminal; it succeeded."
     },
     {
       "id": "job-result",
@@ -84,7 +114,7 @@
       "oracle": "interop-area-buffer",
       "consumes": [
         {
-          "step": "buffer-submit",
+          "step": "buffer-job",
           "handoff": "job id"
         }
       ],

@@ -317,6 +317,8 @@ def run_npm(cli: Cli, state: dict[str, Any]) -> None:
                               "--body", body, "--yes", "--json"], admin)
         published = published.get("data", published)
         state["layer"] = published["layerId"]
+        if type(published.get("serviceLayerIndex")) is int:
+            state["featureLayer"] = published["serviceLayerIndex"]
         return {key: published.get(key) for key in ("layerId", "layerName", "serviceName", "enabled")}
     step("npm", "publish", publish, state, ("connection",))
 
@@ -330,9 +332,9 @@ def run_npm(cli: Cli, state: dict[str, Any]) -> None:
         ["query", f"{sites['service']}/{sites['layerId']}", "--where", sites["where"], "--format", "geojson"], data)), state)
 
     def served() -> dict[str, Any]:
-        counted = cli.json(["query", f"{life['service']}/{state['layer']}", "--count", "--json"], data)
+        counted = cli.json(["query", f"{life['service']}/{state['featureLayer']}", "--count", "--json"], data)
         return {"count": counted.get("count")}
-    step("npm", "served", served, state, ("layer",))
+    step("npm", "served", served, state, ("featureLayer",))
 
     def served_before_approval() -> bool:
         """The proposed service must not be served until the approver acts (unknown service: exit 1, 404)."""
@@ -384,9 +386,9 @@ def run_npm(cli: Cli, state: dict[str, Any]) -> None:
     step("npm", "unpublish", unpublish, state, ("layer",))
 
     def refused() -> dict[str, Any]:
-        document = cli.json(["query", f"{life['service']}/{state['layer']}", "--format", "geojson"], data)
+        document = cli.json(["query", f"{life['service']}/{state['featureLayer']}", "--format", "geojson"], data)
         return {"features": len(document.get("features") or [])}
-    step("npm", "unpublished-refused", refused, state, ("unpublished",))
+    step("npm", "unpublished-refused", refused, state, ("unpublished", "featureLayer"))
 
 
 def run_pypi(cli: Cli, state: dict[str, Any]) -> None:
@@ -441,7 +443,13 @@ def run_pypi(cli: Cli, state: dict[str, Any]) -> None:
         ["query", sites["service"], str(sites["layerId"]), "--where", sites["where"]], data)), state)
 
     def served() -> dict[str, Any]:
-        counted = cli.json(["query", life["service"], str(state["layer"]), "--count", "--json"], data)
+        # FeatureServer addresses the layer by the id the service document lists, not the storage handle.
+        layers = [layer for layer in cli.json(["layers", life["service"], "--format", "json"], data)
+                  if layer.get("name") == life["layerName"]]
+        if len(layers) != 1:
+            raise RuntimeError(f"the service lists {len(layers)} layers named {life['layerName']!r}")
+        state["featureLayer"] = layers[0]["id"]
+        counted = cli.json(["query", life["service"], str(state["featureLayer"]), "--count", "--json"], data)
         return {"count": counted.get("count")}
     step("pypi", "served", served, state, ("layer",))
 
@@ -488,9 +496,9 @@ def run_pypi(cli: Cli, state: dict[str, Any]) -> None:
     step("pypi", "unpublish", unpublish, state, ("layer",))
 
     def refused() -> dict[str, Any]:
-        document = cli.json(["query", life["service"], str(state["layer"])], data)
+        document = cli.json(["query", life["service"], str(state["featureLayer"])], data)
         return {"features": len(document.get("features") or [])}
-    step("pypi", "unpublished-refused", refused, state, ("unpublished",))
+    step("pypi", "unpublished-refused", refused, state, ("unpublished", "featureLayer"))
 
 
 def main() -> int:

@@ -225,6 +225,18 @@ async Task<JsonObject> RowCount(IHonuaFeatureServerClient client, string service
     return new JsonObject { ["count"] = response.Features?.Count };
 }
 
+// FeatureServer addresses a layer by the id its service document lists, not the storage handle.
+async Task<int> ServiceLayerIndex(string service, string layerName)
+{
+    var info = await featureServer.GetServiceInfoAsync(service);
+    var ids = info.Layers?.Where(layer => layer.Name == layerName).Select(layer => Convert.ToInt32(layer.Id)).ToList() ?? [];
+    if (ids.Count != 1)
+    {
+        throw new InvalidOperationException($"the {service} service document lists {ids.Count} layers named '{layerName}'");
+    }
+    return ids[0];
+}
+
 async Task RunAuth(Dictionary<string, object> state)
 {
     const string scenario = "sdk-auth";
@@ -298,7 +310,11 @@ async Task RunAdmin(Dictionary<string, object> state)
             }).ToArray()),
         };
     }, "layer");
-    await Step(state, scenario, "served", () => RowCount(featureServer, service, (int)state["layer"]), "layer");
+    await Step(state, scenario, "served", async () =>
+    {
+        state["featureLayer"] = await ServiceLayerIndex(service, life["layerName"]!.GetValue<string>());
+        return await RowCount(featureServer, service, (int)state["featureLayer"]);
+    }, "layer");
     await Step(state, scenario, "unpublish", async () =>
     {
         var summary = await admin.SetLayerEnabledAsync((string)state["connection"], (int)state["layer"], false, service);
@@ -307,9 +323,9 @@ async Task RunAdmin(Dictionary<string, object> state)
     }, "layer");
     await Step(state, scenario, "unpublished-refused", async () =>
     {
-        var response = await featureServer.QueryAsync(service, (int)state["layer"], everything);
+        var response = await featureServer.QueryAsync(service, (int)state["featureLayer"], everything);
         return new JsonObject { ["returned"] = response.Features?.Count };
-    }, "unpublished");
+    }, "unpublished", "featureLayer");
 }
 
 async Task RunGeoServices(Dictionary<string, object> state)
