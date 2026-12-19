@@ -292,3 +292,33 @@ def test_main_refuses_invalid_rulings(tmp_path, monkeypatch):
 def test_main_requires_the_lock_file(tmp_path):
     with pytest.raises(SystemExit):
         gate.main(["--out", str(tmp_path / "out.json")])
+
+
+def test_gate_release_promise_workflow_evaluates_v2_from_verified_lock():
+    import yaml
+    wf_path = promise.ROOT / ".github/workflows/gate-release-promise.yml"
+    wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    steps = wf["jobs"]["promises"]["steps"]
+    eval_step = next(s for s in steps if s.get("name") == "Evaluate authenticated live producer receipts")
+    assert "tools/rc_gate_window.py" in eval_step["run"]
+    assert "--enforce" in eval_step["run"]
+    assert "tools/release_promise.py" not in eval_step["run"]
+    assert any(s.get("uses") == "./.github/actions/candidate-lock" for s in steps)
+    assert any("tools/round_receipts.py lock" in (s.get("run") or "") for s in steps)
+
+
+def test_security_summary_v2_row_is_reusable_by_admitted_report_check():
+    import release_promise as v1
+    row = ROWS[promise.SECURITY_SUMMARY_ROW]
+    supplied = {"actor": "mikemcdougall", "receipt": receipt(row["id"])}
+    sec = promise.evaluate_row(row, {promise.MANIFEST_INPUT: supplied}, ADMISSION)
+    assert sec["status"] == "PASS" and sec["actor"] == "mikemcdougall" and len(sec["summarySha256"]) == 64
+    v2_report = {"schema": promise.REPORT_SCHEMA, "candidateId": CANDIDATE.id,
+                 "candidate": {"server_sha": CANDIDATE.server_sha, "server_digest": SERVER_DIGEST,
+                               "platform_lock": CANDIDATE.id},
+                 "rows": [sec]}
+    run_rec = {"actor": "mikemcdougall", "reports": [v2_report]}
+    v1_candidate = gate.Candidate(CANDIDATE.server_sha, SERVER_DIGEST, CANDIDATE.id)
+    assert v1._admitted_security_row_valid(run_rec, v1_candidate, NOW) == sec
+    mismatched = {**v2_report, "candidateId": "sha256:" + "0" * 64}
+    assert v1._admitted_security_row_valid({"actor": "mikemcdougall", "reports": [mismatched]}, v1_candidate, NOW) is None

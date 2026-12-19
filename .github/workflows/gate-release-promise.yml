@@ -1,17 +1,39 @@
+# Release promise v2 gate: evaluates certification/release-promise.v2.json for one candidate from
+# authenticated producer receipts and recorded rulings (tools/rc_gate_window.py).
 name: gate-release-promise
 run-name: Release promise ${{ inputs.platform_lock_digest }}
 on:
   workflow_dispatch:
     inputs:
-      server_sha:
-        required: true
-        type: string
-      server_digest:
-        required: true
-        type: string
       platform_lock_digest:
+        description: sha256:<64 hex> of the candidate platform-lock.json (the candidate ID)
         required: true
         type: string
+      lock_run_id:
+        description: Optional workflow run holding the frozen lock artifact (empty regenerates from manifest)
+        required: false
+        type: string
+        default: ''
+      lock_artifact:
+        description: Artifact holding platform-lock.json and the attested manifest and matrix
+        required: false
+        type: string
+        default: candidate-manifest
+      window_days:
+        description: Rolling window (days) a producer run must fall inside
+        required: false
+        type: string
+        default: '7'
+      server_sha:
+        description: Optional honua-server source SHA; verified against the candidate lock when supplied
+        required: false
+        type: string
+        default: ''
+      server_digest:
+        description: Optional honua-server image digest; verified against the candidate lock when supplied
+        required: false
+        type: string
+        default: ''
       profile:
         type: choice
         options: [rc, ga]
@@ -23,15 +45,29 @@ on:
         default: ''
   workflow_call:
     inputs:
-      server_sha:
-        required: true
-        type: string
-      server_digest:
-        required: true
-        type: string
       platform_lock_digest:
         required: true
         type: string
+      lock_run_id:
+        required: false
+        type: string
+        default: ''
+      lock_artifact:
+        required: false
+        type: string
+        default: candidate-manifest
+      window_days:
+        required: false
+        type: string
+        default: '7'
+      server_sha:
+        required: false
+        type: string
+        default: ''
+      server_digest:
+        required: false
+        type: string
+        default: ''
       profile:
         type: string
         default: rc
@@ -45,31 +81,82 @@ on:
 permissions:
   contents: read
   actions: read
+  attestations: read
 jobs:
   promises:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - run: python -m pip install PyYAML
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      - name: Self-test release promise v2 admission
+        run: python -m pytest tools/test_release_promise_v2.py tools/test_rc_gate_window.py tools/test_rc_gate_window_ordering.py -q
+      - name: Verify the frozen candidate lock
+        if: ${{ inputs.lock_run_id != '' }}
+        uses: ./.github/actions/candidate-lock
+        with:
+          platform_lock_digest: ${{ inputs.platform_lock_digest }}
+          lock_run_id: ${{ inputs.lock_run_id }}
+          lock_artifact: ${{ inputs.lock_artifact }}
+          token: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
+      - name: Regenerate and verify the candidate lock from manifest
+        if: ${{ inputs.lock_run_id == '' }}
+        env:
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/round_receipts.py lock --manifest platform-manifest.yaml \
+            --candidate-id "$LOCK_DIGEST" --out candidate-lock/platform-lock.json
       - name: Evaluate authenticated live producer receipts
         env:
           GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+          WINDOW_DAYS: ${{ inputs.window_days }}
           PROFILE: ${{ inputs.profile }}
           SECURITY_SUMMARY_JSON: ${{ inputs.security_summary_json }}
           SECURITY_SUMMARY_ACTOR: ${{ github.triggering_actor }}
-        run: >-
-          python tools/release_promise.py --server-sha "$SERVER_SHA"
-          --server-digest "$SERVER_DIGEST" --platform-lock "$LOCK_DIGEST"
-          --profile "$PROFILE"
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "tools")
+          import release_promise_v2 as promise
+
+          candidate = promise.Candidate.from_lock(Path("candidate-lock/platform-lock.json").read_bytes())
+          if candidate.id != os.environ["LOCK_DIGEST"]:
+              raise SystemExit(f"candidate lock id {candidate.id} does not match {os.environ['LOCK_DIGEST']}")
+          server_sha = os.environ.get("SERVER_SHA", "").strip()
+          if server_sha and server_sha != candidate.server_sha:
+              raise SystemExit(f"server_sha {server_sha} does not match lock {candidate.server_sha}")
+          server_digest = os.environ.get("SERVER_DIGEST", "").strip()
+          if server_digest and server_digest != candidate.identities["serverDigest"]:
+              raise SystemExit(f"server_digest {server_digest} does not match lock {candidate.identities['serverDigest']}")
+          PYTHON
+          summary=()
+          if [ -n "$SECURITY_SUMMARY_JSON" ]; then
+            printf '%s' "$SECURITY_SUMMARY_JSON" > "$RUNNER_TEMP/security-open-high.json"
+            summary=(--security-summary "$RUNNER_TEMP/security-open-high.json" --security-summary-actor "$SECURITY_SUMMARY_ACTOR")
+          fi
+          rc=0
+          python tools/rc_gate_window.py --window-days "$WINDOW_DAYS" \
+            --platform-lock-file candidate-lock/platform-lock.json "${summary[@]}" \
+            --out release-promise-report.json --markdown release-promise-report.md --enforce || rc=$?
+          if [ -f release-promise-report.md ]; then
+            cat release-promise-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $rc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: release-promise-report
-          path: release-promise-report.json
+          path: |
+            release-promise-report.json
+            release-promise-report.md
           if-no-files-found: error
