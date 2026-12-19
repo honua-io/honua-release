@@ -96,10 +96,10 @@ def test_grpc_lanes_are_bound_to_the_published_packages():
         row for row in REQUIREMENTS["requirements"]
         if row["surface"] == "grpc" and row["client_lane"] in {"grpc-dotnet", "grpc-python", "grpc-typescript"}
     ]
-    assert {row["client_version"] for row in rows} == {"1.0.3"}
-    assert {row["contract_revision"] for row in rows} == {"geospatial-grpc@00fca4de0334c6e2304354df7b367faeec5780d6"}
+    assert {row["client_version"] for row in rows} == {"1.7.0"}
+    assert {row["contract_revision"] for row in rows} == {"geospatial-grpc@c10a9fbe89c2ee112797fe31e4a68f214d06f1a2"}
     assert {row["fixture_revision"] for row in rows} == {
-        "geospatial-grpc-conformance@1.0.5+18e609cfa23d20ba4f0aa9b3db7ee67f6c451d95"
+        "geospatial-grpc-conformance@1.7.0+c10a9fbe89c2ee112797fe31e4a68f214d06f1a2"
     }
 
 

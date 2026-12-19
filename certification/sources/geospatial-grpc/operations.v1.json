@@ -1,27 +1,27 @@
 {
     "schema":  "honua.protocol-operation-inventory/v1",
-    "source_sha":  "00fca4de0334c6e2304354df7b367faeec5780d6",
-    "fixture_version":  "1.0.5",
-    "fixture_source_sha":  "18e609cfa23d20ba4f0aa9b3db7ee67f6c451d95",
-    "client_identity_ruling":  "2026-09-29 operator ruling: certify the installed clients customers use. Each generated-client lane is bound to the published v1.0.3 package (tag v1.0.3, commit 00fca4de; the contract revision) and is executed against the v1.0.5 conformance fixtures (tag v1.0.5, commit 18e609cf): positive and negative fixtures for all 14 governed RPCs. v1.0.4 and v1.0.5 change fixtures and the certification harness only; their geospatial.v1 protos are identical to v1.0.3.",
+    "source_sha":  "c10a9fbe89c2ee112797fe31e4a68f214d06f1a2",
+    "fixture_version":  "1.7.0",
+    "fixture_source_sha":  "c10a9fbe89c2ee112797fe31e4a68f214d06f1a2",
+    "client_identity_ruling":  "2026-09-29 operator ruling: certify the installed clients customers use. Each generated-client lane is bound to the published v1.7.0 package (tag v1.7.0, commit c10a9fbe; the contract revision) and is executed against the v1.7.0 conformance fixtures for the 14 governed 2026.1 RPCs.",
     "published_clients":  {
         "grpc-dotnet":  {
             "package":  "Geospatial.Grpc",
-            "version":  "1.0.3",
+            "version":  "1.7.0",
             "registry":  "https://api.nuget.org/v3/index.json",
-            "digest":  "sha256:8b26754f72487978759a0f5bc2703f5eff4cf43a77a301943cb6e2328df49b14"
+            "digest":  "sha256:8bdb98867b81e78e79f75bb4ebc523e41827fe12eeb1580ee783c3aa4c33a7d5"
         },
         "grpc-python":  {
             "package":  "geospatial-grpc",
-            "version":  "1.0.3",
+            "version":  "1.7.0",
             "registry":  "https://pypi.org/pypi/geospatial-grpc/json",
-            "digest":  "sha256:9c225843767d60bb82a24a35fc7e4de24299530d24ab4fdb709b6c093a366ebb"
+            "digest":  "sha256:ea08dc8a8be8a46d73b2c96aca077bae5f0b879482ed26488f3b8cb3d5a4d2a5"
         },
         "grpc-typescript":  {
             "package":  "@honua/geospatial-grpc",
-            "version":  "1.0.3",
+            "version":  "1.7.0",
             "registry":  "https://registry.npmjs.org/@honua/geospatial-grpc",
-            "integrity":  "sha512-5Ugjvk89MSgdJ52+bGv6nB7AWhAjTLo0JLmxoWDtbNhK8aYN7lQP9nNpQKI4Y2Hi4T8nPNWhtp+pNs74rE488Q=="
+            "integrity":  "sha512-WwcWxuonRICy9vOv98eN59a2V4Gd7Xk1bcqKH5yTuKVqWqaiwsKkUcV4nkkGExqwIX9vymxv9wEbi8jDYbmbWg=="
         }
     },
     "operations":  [
