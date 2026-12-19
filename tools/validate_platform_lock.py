@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from candidate_prefix import package_collisions
 from component_versions import FLOATING_TAGS
-from installer_package import package_collisions
 
 from release_facts import (
     CONTENT_DIGEST_FACTS,

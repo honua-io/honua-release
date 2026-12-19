@@ -3,6 +3,10 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
+PENDING = 'pending'
+DISTINCT_PACKAGE_FIELDS = ('url', 'templateSha256')
+UNBOUND_PACKAGE_VALUES = (None, '', PENDING)
+
 
 def is_candidate_prefix(url: object) -> bool:
     """An https prefix ending in / that carries no credentials, query or fragment to send or log."""
@@ -11,3 +15,13 @@ def is_candidate_prefix(url: object) -> bool:
     parts = urlsplit(url)
     return (parts.scheme == 'https' and bool(parts.hostname) and '@' not in parts.netloc
             and parts.path.endswith('/') and not parts.query and not parts.fragment and '#' not in url)
+
+
+def package_collisions(customer: object, qualification: object) -> list[str]:
+    """Fields that are concrete and equal in both the customer and qualification packages."""
+    if not (isinstance(customer, dict) and isinstance(qualification, dict)):
+        return []
+    return [
+        key for key in DISTINCT_PACKAGE_FIELDS
+        if customer.get(key) not in UNBOUND_PACKAGE_VALUES and qualification.get(key) == customer.get(key)
+    ]

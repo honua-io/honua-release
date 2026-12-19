@@ -8,8 +8,7 @@ import re
 from pathlib import Path
 
 import release_promise_v2 as promise
-from candidate_prefix import is_candidate_prefix
-from installer_package import package_collisions
+from candidate_prefix import is_candidate_prefix, package_collisions
 import semver
 import trunk_reachability as tr
 from execution_order import instant

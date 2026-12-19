@@ -16,9 +16,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from candidate_prefix import package_collisions
 from component_versions import version_map
 from image_platforms import image_platform_digests, registry_image_platform_digests, verify_image_platform_digests
-from installer_package import package_collisions
 from platform_version import CHART_IDENTITY_FIELDS, IMAGED_COMPONENTS, PRERELEASE, artifact_version
 
 from release_facts import (
