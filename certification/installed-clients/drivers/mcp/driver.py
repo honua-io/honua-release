@@ -28,6 +28,7 @@ import probes  # noqa: E402
 sys.path.insert(0, str(ROOT / "certification" / "installed-clients"))
 from mcp_layer_address import address_for_service, query_arguments, render_layer, rendered_image  # noqa: E402
 from mcp_plan_validation import buffer_plan  # noqa: E402
+import mcp_proposal  # noqa: E402
 
 PLAN = json.loads(open(os.environ["SDKREG_PLAN"], encoding="utf-8").read())
 BASE = PLAN["baseUrl"]
@@ -50,6 +51,8 @@ API = {
     "buffer-dry-run": "honua-mcp-proxy tools/call honua_dry_run_plan (geometry.buffer)",
     "buffer-replay": "honua-mcp-proxy tools/call honua_execute_plan (same idempotency key)",
     "buffer-submit": "honua-mcp-proxy tools/call honua_execute_plan (geometry.buffer)",
+    "buffer-approve": "Console password session: open approval-review, approve with the review capability (e2e/harness/lib/human_approval.py)",
+    "buffer-job": "honua-mcp-proxy resources/read honua://proposals/{proposalId}",
     "buffer-poll": "honua-mcp-proxy resources/read honua://jobs/{jobId}",
     "buffer-result": "honua-mcp-proxy resources/read honua://jobs/{jobId}/results",
 }
@@ -92,14 +95,10 @@ def session(proxy: str, key: str = "") -> probes.McpProxySession:
 
 
 def result_of(response: dict[str, Any]) -> dict[str, Any]:
-    if "error" in response:
-        error = response["error"]
-        data = error.get("data") if isinstance(error.get("data"), dict) else {}
-        raise RpcError(str(data.get("code") or error.get("code")))
-    result = response.get("result")
-    if not isinstance(result, dict):
-        raise RpcError("malformed-result")
-    return result
+    try:
+        return mcp_proposal.unwrap_rpc_result(response)
+    except mcp_proposal.McpResourceError as exc:
+        raise RpcError(exc.kind) from None
 
 
 def tool_call(mcp: probes.McpProxySession, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -116,31 +115,10 @@ def tool(mcp: probes.McpProxySession, name: str, arguments: dict[str, Any]) -> d
 
 
 def resource(mcp: probes.McpProxySession, uri: str) -> dict[str, Any]:
-    chunks: list[str] = []
-    cursor = None
-    seen: set[str] = set()
-    size = 0
-    for _ in range(MAX_PAGES):
-        result = result_of(mcp.request("resources/read", {"uri": uri, **({"cursor": cursor} if cursor else {})}))
-        contents = result.get("contents") or []
-        if (len(contents) != 1 or contents[0].get("uri") != uri
-                or not isinstance(contents[0].get("text"), str)):
-            raise RpcError("malformed-resource")
-        chunk = contents[0]["text"]
-        size += len(chunk)
-        if size > 8_000_000:
-            raise RpcError("resource-too-large")
-        chunks.append(chunk)
-        cursor = result.get("nextCursor")
-        if cursor is None:
-            document = json.loads("".join(chunks))
-            if not isinstance(document, dict):
-                raise RpcError("malformed-resource-document")
-            return document
-        if not isinstance(cursor, str) or not cursor or cursor in seen:
-            raise RpcError("invalid-resource-cursor")
-        seen.add(cursor)
-    raise RpcError("unbounded-pagination")
+    try:
+        return mcp_proposal.read_json_resource(mcp.request, uri)
+    except mcp_proposal.McpResourceError as exc:
+        raise RpcError(exc.kind) from None
 
 
 def view_of(result: dict[str, Any]) -> dict[str, Any]:
@@ -228,55 +206,84 @@ def run(proxy: str) -> None:
             return rendered_image(result)
         step("render", render, state)
 
-        run_gp(operator, processes)
+    # Proposal-gated plan execution requires a server-managed API key rather than the bootstrap credential.
+    proposer_key = os.environ.get("SDKREG_PROPOSER_KEY") or key
+    with session(proxy, proposer_key) as proposer:
+        initialized(proposer.initialize())
+        run_gp(proposer, processes)
 
 
-def run_gp(operator: probes.McpProxySession, processes: dict[str, Any]) -> None:
+def _proposal_summary(content: dict[str, Any]) -> dict[str, Any]:
+    return {key: content.get(key) for key in ("proposalId", "status", "requiresApproval", "jobId")}
+
+
+def _poll_job_status(proposer: probes.McpProxySession, job_id: str, timeout_seconds: float) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        job = resource(proposer, f"honua://jobs/{job_id}")
+        if job.get("status") in TERMINAL_JOB_STATES or time.monotonic() > deadline:
+            return {"jobId": job.get("jobId"), "status": job.get("status")}
+        time.sleep(1)
+
+
+def _read_buffer_result(proposer: probes.McpProxySession, job_id: str) -> dict[str, Any]:
+    package = resource(proposer, f"honua://jobs/{job_id}/results")
+    artifacts = [item for item in package.get("artifacts") or [] if item.get("kind") == "FeatureLayer"]
+    if len(artifacts) != 1:
+        raise RpcError(f"{len(artifacts)}-feature-layer-artifacts")
+    uri = artifacts[0].get("uri") or ""
+    prefix = "data:application/geo+json;base64,"
+    if not uri.startswith(prefix):
+        raise RpcError("artifact-not-inline-geojson")
+    return {"geometry": json.loads(base64.b64decode(uri[len(prefix):], validate=True)),
+            "jobId": package.get("jobId"), "status": package.get("status"),
+            "artifactId": artifacts[0].get("artifactId"), "errors": package.get("errors"),
+            "artifactsTruncated": package.get("artifactsTruncated")}
+
+
+def run_gp(proposer: probes.McpProxySession, processes: dict[str, Any]) -> None:
     """Run the release GP lifecycle through an initialized installed-proxy session."""
     state: dict[str, Any] = {}
     plan = buffer_plan(processes)
     submission = {"plan": plan, "idempotencyKey": f"sdkreg-mcp-buffer-{time.time_ns()}"}
-
-    step("process-catalog", lambda: resource(operator, "honua://catalog/processes"), state)
-    step("buffer-validate", lambda: tool(operator, "honua_validate_plan", {"plan": plan}), state)
     invalid = copy.deepcopy(plan)
     invalid["steps"][0]["inputs"]["wkb"] = "not-base64"
-    step("buffer-invalid", lambda: tool(operator, "honua_validate_plan", {"plan": invalid}), state)
-    step("buffer-dry-run", lambda: tool(operator, "honua_dry_run_plan", {"plan": plan}), state)
+
+    step("process-catalog", lambda: resource(proposer, "honua://catalog/processes"), state)
+    step("buffer-validate", lambda: tool(proposer, "honua_validate_plan", {"plan": plan}), state)
+    step("buffer-invalid", lambda: tool(proposer, "honua_validate_plan", {"plan": invalid}), state)
+    step("buffer-dry-run", lambda: tool(proposer, "honua_dry_run_plan", {"plan": plan}), state)
 
     def submit() -> dict[str, Any]:
-        content = tool(operator, "honua_execute_plan", submission)
-        if content.get("jobId"):
-            state["job"] = content["jobId"]
-        return {"jobId": content.get("jobId"), "status": content.get("status")}
+        content = tool(proposer, "honua_execute_plan", submission)
+        if isinstance(content.get("proposalId"), str) and content["proposalId"]:
+            state["proposal"] = content["proposalId"]
+        return _proposal_summary(content)
     step("buffer-submit", submit, state)
-    step("buffer-replay", lambda: tool(operator, "honua_execute_plan", submission), state, ("job",))
+    step("buffer-replay", lambda: _proposal_summary(tool(proposer, "honua_execute_plan", submission)), state, ("proposal",))
+
+    def approve() -> dict[str, Any]:
+        result = mcp_proposal.approve_in_session(PLAN, state["proposal"], os.environ.get("SDKREG_ADMIN_PASSWORD", ""))
+        if result.get("result") == "approved":
+            state["approved"] = True
+        return result
+    step("buffer-approve", approve, state, ("proposal",))
+
+    def proposal_job() -> dict[str, Any]:
+        resolved = mcp_proposal.poll_approved_job(
+            lambda uri: resource(proposer, uri), state["proposal"], processes["pollTimeoutSeconds"])
+        if resolved.get("jobId"):
+            state["job"] = resolved["jobId"]
+        return resolved
+    step("buffer-job", proposal_job, state, ("proposal", "approved"))
 
     def poll() -> dict[str, Any]:
-        deadline = time.monotonic() + processes["pollTimeoutSeconds"]
-        while True:
-            job = resource(operator, f"honua://jobs/{state['job']}")
-            if job.get("status") in TERMINAL_JOB_STATES or time.monotonic() > deadline:
-                if job.get("status") == "Succeeded":
-                    state["succeeded"] = True
-                return {"jobId": job.get("jobId"), "status": job.get("status")}
-            time.sleep(1)
+        observed = _poll_job_status(proposer, state["job"], processes["pollTimeoutSeconds"])
+        if observed.get("status") == "Succeeded":
+            state["succeeded"] = True
+        return observed
     step("buffer-poll", poll, state, ("job",))
-
-    def result() -> dict[str, Any]:
-        package = resource(operator, f"honua://jobs/{state['job']}/results")
-        artifacts = [item for item in package.get("artifacts") or [] if item.get("kind") == "FeatureLayer"]
-        if len(artifacts) != 1:
-            raise RpcError(f"{len(artifacts)}-feature-layer-artifacts")
-        uri = artifacts[0].get("uri") or ""
-        prefix = "data:application/geo+json;base64,"
-        if not uri.startswith(prefix):
-            raise RpcError("artifact-not-inline-geojson")
-        return {"geometry": json.loads(base64.b64decode(uri[len(prefix):], validate=True)),
-                "jobId": package.get("jobId"), "status": package.get("status"),
-                "artifactId": artifacts[0].get("artifactId"), "errors": package.get("errors"),
-                "artifactsTruncated": package.get("artifactsTruncated")}
-    step("buffer-result", result, state, ("succeeded",))
+    step("buffer-result", lambda: _read_buffer_result(proposer, state["job"]), state, ("succeeded",))
 
 
 def main() -> int:

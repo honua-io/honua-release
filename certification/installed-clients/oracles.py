@@ -484,7 +484,7 @@ def oracle_key_approval_refused(observation: dict[str, Any]) -> tuple[bool, str]
 def oracle_human_approved(observed: dict[str, Any]) -> tuple[bool, str]:
     """A person approved through a Console password session with the proposal's review capability."""
     result, status, channel = observed.get("result"), observed.get("status"), observed.get("approvalChannel")
-    ok = result == "approved" and status in {"Succeeded", "Approved", "Applied"} and channel == HUMAN_APPROVAL_CHANNEL
+    ok = result == "approved" and status in {"Succeeded", "Approved", "Applied", "Submitted"} and channel == HUMAN_APPROVAL_CHANNEL
     if result != "approved":
         return False, (f"the human approval session was {result!r} at {observed.get('stage')!r} "
                        f"(HTTP {observed.get('httpStatus')!r})")
@@ -592,6 +592,32 @@ def oracle_mcp_dry_run(observed: dict[str, Any]) -> tuple[bool, str]:
     ok = ("FeatureLayer" in (observed.get("estimatedArtifacts") or [])
           and isinstance(observed.get("sideEffects"), list) and not observed.get("jobId"))
     return ok, "dry run must preview a FeatureLayer without reporting an executed job"
+
+
+def oracle_mcp_plan_proposed(observed: dict[str, Any]) -> tuple[bool, str]:
+    proposal_id, status = observed.get("proposalId"), observed.get("status")
+    ok = (status == "AwaitingApproval" and observed.get("requiresApproval") is True
+          and isinstance(proposal_id, str) and bool(proposal_id) and observed.get("jobId") is None)
+    if ok:
+        return True, f"plan recorded as a proposal awaiting approval (status {status!r}, no job started)"
+    return False, (f"plan execution returned status {status!r}, requiresApproval {observed.get('requiresApproval')!r}, "
+                   f"proposalId present: {bool(proposal_id)}, jobId present: {observed.get('jobId') is not None}")
+
+
+def oracle_mcp_plan_replayed(observed: dict[str, Any], submitted: dict[str, Any]) -> tuple[bool, str]:
+    original = submitted.get("proposalId")
+    proposed, _ = oracle_mcp_plan_proposed(observed)
+    ok = proposed and isinstance(original, str) and bool(original) and observed.get("proposalId") == original
+    return ok, "replayed plan must return the original proposal awaiting approval with no job started"
+
+
+def oracle_mcp_proposal_job(observed: dict[str, Any], submitted: dict[str, Any]) -> tuple[bool, str]:
+    original, job_id, status = submitted.get("proposalId"), observed.get("jobId"), observed.get("status")
+    ok = (isinstance(original, str) and bool(original) and observed.get("proposalId") == original
+          and isinstance(job_id, str) and bool(job_id) and status in {"Submitted", "Succeeded"})
+    if ok:
+        return True, f"approved proposal resolved to a job (status {status!r})"
+    return False, f"approved proposal status {status!r}, jobId present: {bool(job_id)}"
 
 
 def oracle_mcp_bound_job(observed: dict[str, Any], submitted: dict[str, Any], *, terminal: bool = False) -> tuple[bool, str]:

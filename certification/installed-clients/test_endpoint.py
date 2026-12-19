@@ -42,8 +42,9 @@ def inputs():
         "database": {"host": "private-db", "port": 5432, "databaseName": "honua", "username": "fixture",
                      "provider": "PostGIS", "sslRequired": True, "sslMode": "Require"},
         "dbPassword": "database-secret", "bearer": "bearer-secret", "published": {
-            "sites": {"service": "sdkreg-sites", "layerId": 1}, "area": {"service": "sdkreg-area", "layerId": 2},
-            "edits": {"python": {"service": "sdkreg-edits-python", "layerId": 3}}},
+            "sites": {"service": "sdkreg-sites", "layerId": 1, "serviceLayerIndex": 0},
+            "area": {"service": "sdkreg-area", "layerId": 2, "serviceLayerIndex": 0},
+            "edits": {"python": {"service": "sdkreg-edits-python", "layerId": 3, "serviceLayerIndex": 0}}},
         "principals": {"proposer": {"key": "proposer-secret", "id": "proposer-id"}},
         "interopPrincipals": {"approver": {"key": "approver-secret", "id": "approver-id"}},
         "interopContext": {"connectionId": "fixture-connection", "tag": "fixture"}}

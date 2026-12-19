@@ -38,8 +38,13 @@ from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[4]
 # The shared stdio MCP session the installed-client MCP cells use, and the human approval session.
-sys.path[:0] = [str(ROOT / "certification" / "terminal-journey"), str(ROOT / "e2e" / "harness" / "lib")]
+sys.path[:0] = [
+    str(ROOT / "certification" / "installed-clients"),
+    str(ROOT / "certification" / "terminal-journey"),
+    str(ROOT / "e2e" / "harness" / "lib"),
+]
 import human_approval  # noqa: E402
+import mcp_proposal  # noqa: E402
 import probes  # noqa: E402
 
 PLAN = json.loads(open(os.environ["SDKREG_PLAN"], encoding="utf-8").read())
@@ -213,14 +218,13 @@ class Refusals:
 
 def approve_as_person(state: dict[str, Any]) -> dict[str, Any]:
     """The approval a person makes in a Console password session, which no installed command can hold."""
-    human = PLAN.get("humanApproval") or {}
-    password = os.environ.get("SDKREG_ADMIN_PASSWORD", "")
-    if not human.get("baseUrl") or not password:
-        raise Unsupported("the human approval session needs the candidate's HTTPS endpoint and the administrator password")
-    result = human_approval.approve_in_child(human["baseUrl"], state["proposal"], password, human.get("cafile"))
+    try:
+        result = mcp_proposal.approve_in_session(PLAN, state["proposal"], os.environ.get("SDKREG_ADMIN_PASSWORD", ""))
+    except mcp_proposal.ApprovalUnavailable as exc:
+        raise Unsupported(str(exc)) from exc
     if result.get("result") == "approved":
         state["approved"] = True
-    return {key: result.get(key) for key in ("result", "status", "approvalChannel", "stage", "httpStatus")}
+    return result
 
 
 def page_rows(document: Any) -> list[dict[str, Any]]:
@@ -317,6 +321,8 @@ def run_npm(cli: Cli, state: dict[str, Any]) -> None:
                               "--body", body, "--yes", "--json"], admin)
         published = published.get("data", published)
         state["layer"] = published["layerId"]
+        if type(published.get("serviceLayerIndex")) is int:
+            state["featureLayer"] = published["serviceLayerIndex"]
         return {key: published.get(key) for key in ("layerId", "layerName", "serviceName", "enabled")}
     step("npm", "publish", publish, state, ("connection",))
 
@@ -330,9 +336,9 @@ def run_npm(cli: Cli, state: dict[str, Any]) -> None:
         ["query", f"{sites['service']}/{sites['layerId']}", "--where", sites["where"], "--format", "geojson"], data)), state)
 
     def served() -> dict[str, Any]:
-        counted = cli.json(["query", f"{life['service']}/{state['layer']}", "--count", "--json"], data)
+        counted = cli.json(["query", f"{life['service']}/{state['featureLayer']}", "--count", "--json"], data)
         return {"count": counted.get("count")}
-    step("npm", "served", served, state, ("layer",))
+    step("npm", "served", served, state, ("featureLayer",))
 
     def served_before_approval() -> bool:
         """The proposed service must not be served until the approver acts (unknown service: exit 1, 404)."""
@@ -384,9 +390,9 @@ def run_npm(cli: Cli, state: dict[str, Any]) -> None:
     step("npm", "unpublish", unpublish, state, ("layer",))
 
     def refused() -> dict[str, Any]:
-        document = cli.json(["query", f"{life['service']}/{state['layer']}", "--format", "geojson"], data)
+        document = cli.json(["query", f"{life['service']}/{state['featureLayer']}", "--format", "geojson"], data)
         return {"features": len(document.get("features") or [])}
-    step("npm", "unpublished-refused", refused, state, ("unpublished",))
+    step("npm", "unpublished-refused", refused, state, ("unpublished", "featureLayer"))
 
 
 def run_pypi(cli: Cli, state: dict[str, Any]) -> None:
@@ -441,7 +447,13 @@ def run_pypi(cli: Cli, state: dict[str, Any]) -> None:
         ["query", sites["service"], str(sites["layerId"]), "--where", sites["where"]], data)), state)
 
     def served() -> dict[str, Any]:
-        counted = cli.json(["query", life["service"], str(state["layer"]), "--count", "--json"], data)
+        # FeatureServer addresses the layer by the id the service document lists, not the storage handle.
+        layers = [layer for layer in cli.json(["layers", life["service"], "--format", "json"], data)
+                  if layer.get("name") == life["layerName"]]
+        if len(layers) != 1:
+            raise RuntimeError(f"the service lists {len(layers)} layers named {life['layerName']!r}")
+        state["featureLayer"] = layers[0]["id"]
+        counted = cli.json(["query", life["service"], str(state["featureLayer"]), "--count", "--json"], data)
         return {"count": counted.get("count")}
     step("pypi", "served", served, state, ("layer",))
 
@@ -488,9 +500,9 @@ def run_pypi(cli: Cli, state: dict[str, Any]) -> None:
     step("pypi", "unpublish", unpublish, state, ("layer",))
 
     def refused() -> dict[str, Any]:
-        document = cli.json(["query", life["service"], str(state["layer"])], data)
+        document = cli.json(["query", life["service"], str(state["featureLayer"])], data)
         return {"features": len(document.get("features") or [])}
-    step("pypi", "unpublished-refused", refused, state, ("unpublished",))
+    step("pypi", "unpublished-refused", refused, state, ("unpublished", "featureLayer"))
 
 
 def main() -> int:

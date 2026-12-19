@@ -93,7 +93,7 @@ def rounded_buffer(envelope, distance, per_corner=8):
 
 
 def plan():
-    published = {"sites": {"service": "sdkreg-sites", "layerId": 7}}
+    published = {"sites": {"service": "sdkreg-sites", "layerId": 7, "serviceLayerIndex": 0}}
     principals = {"proposer": {"id": "p-id", "key": "hnua_proposer_secret"}, "approver": {"id": "a-id", "key": "hnua_approver_secret"}}
     return engine.build_plan(FIXTURE, SUITE_FIXTURE, {"connectionId": "conn-1", "tag": "abc123"}, published, sorted(SCENARIOS),
                              SCENARIOS, "http://candidate:8080/", principals=principals)
@@ -170,7 +170,8 @@ class ContractTests(unittest.TestCase):
         # (b) honua CLI imports and publishes -> MCP renders and buffers -> Python reads the job.
         self.assertTrue(clients("interop-import-render-buffer", "import")[1].startswith("honua admin import"))
         self.assertTrue(all(clients("interop-import-render-buffer", s)[1].startswith("honua-mcp-proxy")
-                            for s in ("read", "render", "buffer-submit")))
+                            for s in ("read", "render", "buffer-submit", "buffer-job")))
+        self.assertEqual(clients("interop-import-render-buffer", "buffer-approve")[0], judge.HUMAN_SESSION)
         self.assertEqual(clients("interop-import-render-buffer", "job-result")[0], "honua-sdk-python-wheel")
         # (c) JS proposes -> the admin CLI's key approvals are refused -> a person approves in Console -> .NET verifies.
         self.assertEqual(clients("interop-proposal-approval", "request-publication")[0], "honua-sdk-js")
@@ -887,6 +888,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(p["principals"], {"proposerId": "p-id", "approverId": "a-id"})
         self.assertEqual(p["handoff"]["table"], "sdkreg_interop_handoff_abc123")
         self.assertEqual(p["proposal"]["route"], "/sdkreg-interop-map-abc123")
+        self.assertEqual((p["sites"]["layerId"], p["sites"]["collectionId"]), (0, "7"))
         self.assertIn("/ogc/features/collections/7/items", json.dumps(p["proposal"]["envelope"]["body"]))
         self.assertNotIn("{sitesCollectionId}", text)
         self.assertEqual(p["baseUrl"], "http://candidate:8080")
@@ -932,7 +934,7 @@ class WiringTests(unittest.TestCase):
 
     def test_receipt_rows_may_name_their_client(self):
         cells = [CELLS["interop-import-render-buffer"]]
-        steps = [{"step": step["id"], "client": LABELS[step["client"]], "api": step["api"], "status": "pass", "oracle": "x"}
+        steps = [{"step": step["id"], "client": judge.client_label(LABELS, step["client"]), "api": step["api"], "status": "pass", "oracle": "x"}
                  for step in SCENARIOS["interop-import-render-buffer"]["steps"]]
         result = {"cell": "interop-import-render-buffer", "status": "pass", "steps": steps}
         self.assertEqual(run.verify_suite_steps(cells, {"interop-import-render-buffer": result}), [])

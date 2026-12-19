@@ -149,9 +149,10 @@ refusal, a FeatureLayer dry run, and replay of the same idempotency key returnin
 original job. Polling and result packages must identify that submitted job; failed,
 truncated, unidentified, or error-bearing result packages fail certification.
 
-All SDK and MCP buffer fixtures use EPSG:3857 and a 500-metre distance around
-`[10, 20]`. The independent oracle checks closed finite coordinates, vertex radius,
-centering, polygon area and boundary chords. Correct-radius diamonds, holes and
+All SDK and MCP buffer fixtures use UTM zone 4N (EPSG:32604, a projected metre CRS
+buffered in plane) and a 500-metre distance around `[10, 20]`. The independent oracle
+checks closed finite coordinates, vertex radius, centering, polygon area and boundary
+chords. Correct-radius diamonds, holes and
 non-finite coordinates cannot pass as circles.
 
 The S5 OGC seam driver also rejects missing job IDs, unknown/failed/dismissed states,

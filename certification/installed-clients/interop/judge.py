@@ -556,6 +556,9 @@ ORACLES: dict[str, Callable[..., tuple[bool, str]]] = {
     "interop-area-features": lambda o, f, p, obs, s: oracle_area_features(o, f),
     "interop-area-render": lambda o, f, p, obs, s: oracle_area_render(o, f),
     "interop-mcp-job-accepted": lambda o, f, p, obs, s: oracles.oracle_mcp_job_accepted(o),
+    "interop-mcp-plan-proposed": lambda o, f, p, obs, s: oracles.oracle_mcp_plan_proposed(o),
+    "interop-mcp-proposal-job": lambda o, f, p, obs, s: oracles.oracle_mcp_proposal_job(
+        o, obs.get((s, "buffer-submit"), {}).get("observed", {})),
     "interop-job-succeeded": lambda o, f, p, obs, s: oracles.oracle_job_succeeded(o),
     "interop-area-buffer": lambda o, f, p, obs, s: oracle_area_buffer(o, f),
     "interop-draft-valid": lambda o, f, p, obs, s: oracle_draft_valid(o, f),

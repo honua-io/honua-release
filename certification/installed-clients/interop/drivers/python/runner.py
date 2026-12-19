@@ -15,7 +15,13 @@ import os
 import sys
 import time
 import traceback
+from pathlib import Path
 from typing import Any, Callable
+
+_INSTALLED_CLIENTS = str(Path(__file__).resolve().parents[3])
+if _INSTALLED_CLIENTS not in sys.path:
+    sys.path.insert(0, _INSTALLED_CLIENTS)
+from feature_layer_index import service_layer_index as lookup_service_layer_index  # noqa: E402
 
 from honua_sdk import HonuaClient  # noqa: E402
 
@@ -45,6 +51,11 @@ def rows_of(payload: dict[str, Any], fields: list[str]) -> list[dict[str, Any]]:
         rows.append({"attributes": {field: attributes.get(field) for field in fields}, "x": geometry.get("x"),
                      "y": geometry.get("y"), "objectId": attributes.get(oid) if oid else None})
     return rows
+
+
+def service_layer_index(args: dict[str, Any]) -> dict[str, Any]:
+    """GeoServicesFeatureServerClient.metadata: the FeatureServer layer id the service document lists for the layer."""
+    return {"layerId": lookup_service_layer_index(ROOT, args["service"], args["layerName"])}
 
 
 def query_features(args: dict[str, Any]) -> dict[str, Any]:
@@ -129,6 +140,7 @@ def identity_revoked(args: dict[str, Any]) -> dict[str, Any]:
 
 
 OPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "service-layer-index": service_layer_index,
     "query-features": query_features, "query-ids": query_ids, "query-count": query_count,
     "job-status": job_status, "job-result": job_result,
     "identity-use": identity_use, "identity-revoked": identity_revoked,

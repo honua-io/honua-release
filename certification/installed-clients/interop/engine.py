@@ -45,13 +45,14 @@ def build_plan(fixture: dict[str, Any], suite_fixture: dict[str, Any], context: 
     tag = context["tag"]
     handoff, area, proposal, identity = (fixture[key] for key in ("handoff", "area", "proposal", "identity"))
     sites_layer = published["sites"]["layerId"]
+    sites_index = published["sites"]["serviceLayerIndex"]
     return {
         "schemaVersion": 1,
         "baseUrl": base_url.rstrip("/"),
         "tag": tag,
         "connectionId": context["connectionId"],
         "scenarios": [{"id": sid, "steps": [step["id"] for step in scenarios[sid]["steps"]]} for sid in scenario_ids],
-        "sites": {"service": published["sites"]["service"], "layerId": sites_layer, "collectionId": str(sites_layer)},
+        "sites": {"service": published["sites"]["service"], "layerId": sites_index, "collectionId": str(sites_layer)},
         "handoff": {"schema": SCHEMA, "table": handoff["tablePrefix"] + tag, "service": handoff["servicePrefix"] + tag,
                     "layerName": handoff["layerName"], "geometryType": handoff["geometryType"],
                     "fields": list(handoff["fields"]), "edit": handoff["edit"]},

@@ -457,11 +457,15 @@ class HarnessTests(unittest.TestCase):
         self.assertIn(f'Oidc__Generic__ClientId: "{claims["aud"]}"', overlay)
 
     def test_plan_carries_no_credentials(self):
-        published = {"sites": {"service": "sdkreg-sites", "layerId": 1}, "area": {"service": "sdkreg-area", "layerId": 2},
-                     "edits": {"js": {"service": "sdkreg-edits-js", "layerId": 3}}}
+        published = {"sites": {"service": "sdkreg-sites", "layerId": 11, "serviceLayerIndex": 0},
+                     "area": {"service": "sdkreg-area", "layerId": 12, "serviceLayerIndex": 0},
+                     "edits": {"js": {"service": "sdkreg-edits-js", "layerId": 13, "serviceLayerIndex": 0}}}
         plan = regression.build_plan(FIXTURE, published, "js", list(SCENARIOS), SCENARIOS, "http://localhost:8080/")
         text = json.dumps(plan)
         self.assertNotIn("password", text.lower())
+        self.assertEqual((plan["sites"]["layerId"], plan["sites"]["collectionId"]), (0, "11"))
+        self.assertEqual((plan["area"]["layerId"], plan["area"]["collectionId"]), (0, "12"))
+        self.assertEqual(plan["edits"]["layerId"], 0)
         self.assertEqual(plan["sites"]["where"], "rank >= 30")
         self.assertEqual(plan["sites"]["itemId"], "3")
         env = regression.driver_env({"SDKREG_STALE": "x", "PATH": "/bin"}, api_key="k", bearer="b", db_password="p",
@@ -497,8 +501,9 @@ class HarnessTests(unittest.TestCase):
         manifest, matrix = run.load_inputs(run.ROOT / "platform-manifest.yaml", run.DEFAULT_MATRIX)
         matrix["cells"] = [c for c in matrix["cells"] if c["id"] == "npm-sdk-stac"]
         stdout = json.dumps(passing_observations()[("sdk-stac", "search")])
-        published = {"sites": {"service": "sdkreg-sites", "layerId": 1}, "area": {"service": "sdkreg-area", "layerId": 2},
-                     "edits": {"js": {"service": "sdkreg-edits-js", "layerId": 3}}}
+        published = {"sites": {"service": "sdkreg-sites", "layerId": 1, "serviceLayerIndex": 0},
+                     "area": {"service": "sdkreg-area", "layerId": 2, "serviceLayerIndex": 0},
+                     "edits": {"js": {"service": "sdkreg-edits-js", "layerId": 3, "serviceLayerIndex": 0}}}
         with mock.patch.dict(os.environ, {"HONUA_SERVER_URL": "http://127.0.0.1:9", "SDKREG_SIGNING_KEY": "k" * 48}, clear=True), \
                 mock.patch.object(run, "install_suite_client", return_value=(True, "ok", ["node", "driver.mjs"], {})), \
                 mock.patch.object(regression, "seed"), mock.patch.object(regression, "publish_harness", return_value=published), \
@@ -525,7 +530,8 @@ class HarnessTests(unittest.TestCase):
 PRINCIPALS = {"proposer": {"id": "key-proposer", "key": "secret-proposer"}, "approver": {"id": "key-approver", "key": "secret-approver"}}
 # The actor a builtin administrator's Console password session resolves a proposal as.
 HUMAN_ACTOR = "adminsession:subject:-:00000000-0000-0000-0000-000000000002"
-WORKFLOW_PUBLISHED = {"sites": {"service": "sdkreg-sites", "layerId": 1}, "area": {"service": "sdkreg-area", "layerId": 2}, "edits": {}}
+WORKFLOW_PUBLISHED = {"sites": {"service": "sdkreg-sites", "layerId": 1, "serviceLayerIndex": 0},
+                      "area": {"service": "sdkreg-area", "layerId": 2, "serviceLayerIndex": 0}, "edits": {}}
 
 
 def workflow_cell(cell_id):
@@ -598,8 +604,10 @@ def passing_mcp_observations(setup=None):
         "buffer-invalid": {"observed": {"isExecutable": False, "violations": [{"code": "INVALID_PARAMETER_VALUE",
             "fieldPath": "steps[buffer].inputs.wkb", "message": "expected base64-encoded WKB"}]}},
         "buffer-dry-run": {"observed": {"estimatedArtifacts": ["FeatureLayer"], "sideEffects": []}},
-        "buffer-submit": {"observed": {"jobId": "gp-1", "status": "Queued"}},
-        "buffer-replay": {"observed": {"jobId": "gp-1", "status": "Running"}},
+        "buffer-submit": {"observed": {"proposalId": "proposal-gp-1", "status": "AwaitingApproval", "requiresApproval": True, "jobId": None}},
+        "buffer-replay": {"observed": {"proposalId": "proposal-gp-1", "status": "AwaitingApproval", "requiresApproval": True, "jobId": None}},
+        "buffer-approve": {"observed": {"result": "approved", "status": "Submitted", "approvalChannel": "console-interactive-password"}},
+        "buffer-job": {"observed": {"proposalId": "proposal-gp-1", "status": "Submitted", "jobId": "gp-1"}},
         "buffer-poll": {"observed": {"jobId": "gp-1", "status": "Succeeded"}},
         "buffer-result": {"observed": {"jobId": "gp-1", "status": "Completed", "artifactId": "a-1", "errors": [], "artifactsTruncated": False, "geometry": {"type": "Feature", "properties": {"inputSrid": FIXTURE["processes"]["srid"], "processId": FIXTURE["processes"]["processId"]}, "geometry": {"type": "Polygon", "coordinates": [ring + [ring[0]]]}}}},
     })
@@ -723,7 +731,22 @@ class WorkflowTests(unittest.TestCase):
             "buffer-invalid": [{"isExecutable": True, "violations": []}, {"isExecutable": False, "violations": []}],
             "buffer-dry-run": [{"estimatedArtifacts": [], "sideEffects": []},
                                {"estimatedArtifacts": ["FeatureLayer"], "sideEffects": [], "jobId": "unexpected"}],
-            "buffer-replay": [{"jobId": "gp-2", "status": "Queued"}, {"jobId": "gp-1", "status": "Failed"}],
+            "buffer-submit": [
+                {"proposalId": "proposal-gp-1", "status": "AwaitingApproval", "requiresApproval": True, "jobId": "gp-1"},
+                {"proposalId": None, "status": "AwaitingApproval", "requiresApproval": True, "jobId": None},
+            ],
+            "buffer-replay": [
+                {"proposalId": "proposal-gp-2", "status": "AwaitingApproval", "requiresApproval": True, "jobId": None},
+                {"proposalId": "proposal-gp-1", "status": "AwaitingApproval", "requiresApproval": True, "jobId": "gp-1"},
+            ],
+            "buffer-approve": [
+                {"result": "refused", "stage": "review", "httpStatus": 403},
+                {"result": "approved", "status": "Submitted", "approvalChannel": None},
+            ],
+            "buffer-job": [
+                {"proposalId": "proposal-gp-2", "status": "Submitted", "jobId": "gp-1"},
+                {"proposalId": "proposal-gp-1", "status": "Failed", "jobId": None},
+            ],
             "buffer-poll": [{"jobId": "gp-2", "status": "Succeeded"}, {"jobId": "gp-1", "status": "Cancelled"}],
         }
         for step, bad_values in mutations.items():
@@ -745,7 +768,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_mcp_buffer_metadata_must_identify_the_process_and_crs(self):
         for properties in ({}, {"inputSrid": 4326, "processId": "geometry.buffer"},
-                           {"inputSrid": 3857, "processId": "geometry.area"}):
+                           {"inputSrid": FIXTURE["processes"]["srid"], "processId": "geometry.area"}):
             observed = passing_mcp_observations()[("mcp-workflow", "buffer-result")]["observed"]
             observed["geometry"]["properties"] = properties
             self.assertFalse(oracles.oracle_mcp_buffer_result(observed, FIXTURE, {"jobId": "gp-1"})[0])

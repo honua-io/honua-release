@@ -171,13 +171,15 @@ async function runAdmin(state) {
       },
     }));
     state.layer = published.layerId;
+    // FeatureServer addresses the layer by its service layer index, not the storage handle.
+    if (Number.isInteger(published.serviceLayerIndex)) state.featureLayer = published.serviceLayerIndex;
     return { layerId: published.layerId, layerName: published.layerName, serviceName: published.serviceName, enabled: published.enabled };
   }, ["connection"]);
   await step(state, scenario, "list", async () => {
     const layers = await listAll(admin, "getPublishedLayers", { path: { id: state.connection }, query: { serviceName: life.service } });
     return { layers: layers.map((layer) => ({ layerId: layer.layerId, enabled: layer.enabled, layerName: layer.layerName })) };
   }, ["layer"]);
-  await step(state, scenario, "served", async () => rowCount(dataClient({ apiKey }).featureLayer(life.service, state.layer)), ["layer"]);
+  await step(state, scenario, "served", async () => rowCount(dataClient({ apiKey }).featureLayer(life.service, state.featureLayer)), ["featureLayer"]);
   await step(state, scenario, "unpublish", async () => {
     const summary = unwrap(await admin.call("setLayerEnabled", {
       path: { id: state.connection, storageLayerId: state.layer }, query: { serviceName: life.service }, body: { enabled: false },
@@ -186,9 +188,9 @@ async function runAdmin(state) {
     return { layerId: summary.layerId ?? summary.storageLayerId, enabled: summary.enabled };
   }, ["layer"]);
   await step(state, scenario, "unpublished-refused", async () => {
-    const response = await dataClient({ apiKey }).featureLayer(life.service, state.layer).queryFeatures({ where: "1=1" });
+    const response = await dataClient({ apiKey }).featureLayer(life.service, state.featureLayer).queryFeatures({ where: "1=1" });
     return { returned: response.features?.length ?? null };
-  }, ["unpublished"]);
+  }, ["unpublished", "featureLayer"]);
 }
 
 async function runGeoServices(state) {

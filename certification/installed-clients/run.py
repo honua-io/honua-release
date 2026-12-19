@@ -838,7 +838,7 @@ def run_suite(manifest: dict[str, Any], matrix: dict[str, Any], base: Path, endp
             admin_key = os.environ.get("E2E_API_KEY", DEFAULT_ADMIN_KEY)
             api = regression.AdminApi(server, admin_key)
             published = regression.publish_harness(api, fixture, slugs, FIXTURE_DB_PASSWORD)
-            if workflow_slugs:
+            if workflow_slugs or "npm-mcp-workflow" in drivers:
                 principals = regression.mint_principals(api, secrets.token_hex(4))
             signing_key = os.environ.get("SDKREG_SIGNING_KEY")
             if not signing_key:
@@ -872,7 +872,7 @@ def run_suite(manifest: dict[str, Any], matrix: dict[str, Any], base: Path, endp
                                              [cell["scenario"] for cell in group], scenarios, server, principals=workflow)
         else:
             slug = regression.SUITE_DRIVERS[driver]
-            workflow = principals if regression.DRIVER_CLIENTS[driver][0] == "cli" else None
+            workflow = principals if regression.DRIVER_CLIENTS[driver][0] in ("cli", "mcp") else None
             plan = regression.build_plan(fixture, published, slug, [cell["scenario"] for cell in group], scenarios, server,
                                          principals=workflow)
         plan_path = work / "plan.json"

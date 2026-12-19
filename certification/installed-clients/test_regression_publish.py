@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import feature_layer_index  # noqa: E402
 import regression  # noqa: E402
 
 FIXTURE = {
@@ -40,5 +41,35 @@ def test_publish_harness_prefers_the_current_handle():
 
 
 def test_publish_without_a_handle_fails_the_run():
-    with pytest.raises(regression.RegressionError, match="returned no layer id"):
+    with pytest.raises(regression.RegressionError, match="returned no storage layer id and service layer index"):
         regression.publish_harness(FakeApi(None), FIXTURE, [], "pw")
+
+
+def test_publish_without_a_service_layer_index_fails_the_run():
+    api = FakeApi("storageLayerId")
+    request = api.request
+    api.request = lambda method, path, body=None: (
+        request(method, path, body) if path.endswith("/connections/") else {"storageLayerId": 1}
+    )
+    with pytest.raises(regression.RegressionError, match="returned no storage layer id and service layer index"):
+        regression.publish_harness(api, FIXTURE, [], "pw")
+
+
+def test_service_layer_index_resolves_unique_int_and_rejects_bad_metadata():
+    class FakeClient:
+        def __init__(self, layers):
+            self._layers = layers
+
+        def feature_server(self, service):
+            assert service == "sdkreg-sites"
+            return self
+
+        def metadata(self):
+            return {"layers": self._layers}
+
+    assert feature_layer_index.service_layer_index(
+        FakeClient([{"id": 0, "name": "other"}, {"id": 2, "name": "sites"}]), "sdkreg-sites", "sites"
+    ) == 2
+    for bad in ([], [{"id": 0, "name": "sites"}, {"id": 1, "name": "sites"}], [{"id": True, "name": "sites"}], [{"id": "0", "name": "sites"}]):
+        with pytest.raises(LookupError):
+            feature_layer_index.service_layer_index(FakeClient(bad), "sdkreg-sites", "sites")
