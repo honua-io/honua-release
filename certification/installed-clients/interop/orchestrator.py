@@ -327,14 +327,13 @@ class Refusals:
 
 def approve_as_person(state: dict[str, Any]) -> dict[str, Any]:
     """The approval a person makes in a Console password session, which no installed client can hold."""
-    human = PLAN.get("humanApproval") or {}
-    password = os.environ.get("SDKREG_ADMIN_PASSWORD", "")
-    if not human.get("baseUrl") or not password:
-        raise Unsupported("the human approval session needs the candidate's HTTPS endpoint and the administrator password")
-    result = human_approval.approve_in_child(human["baseUrl"], state["proposal"], password, human.get("cafile"))
+    try:
+        result = mcp_proposal.approve_in_session(PLAN, state["proposal"], os.environ.get("SDKREG_ADMIN_PASSWORD", ""))
+    except mcp_proposal.ApprovalUnavailable as exc:
+        raise Unsupported(str(exc)) from exc
     if result.get("result") == "approved":
         state["approved"] = True
-    return {key: result.get(key) for key in ("result", "status", "approvalChannel", "stage", "httpStatus")}
+    return result
 
 
 def unwrap(document: Any) -> Any:
@@ -369,6 +368,29 @@ def mcp_resource(session: probes.McpProxySession, uri: str) -> dict[str, Any]:
         return mcp_proposal.read_json_resource(session.request, uri)
     except mcp_proposal.McpResourceError as exc:
         raise StepError({"type": exc.kind, "status": None}) from None
+
+
+def _ensure_mcp_initialized(session: probes.McpProxySession, state: dict[str, Any]) -> None:
+    if "session" not in state:
+        session.initialize()
+        state["session"] = True
+
+
+def _extract_imported_polygons(features: list[Any]) -> tuple[list[Any], list[Any]]:
+    rings: list[Any] = []
+    attributes: list[Any] = []
+    for feature in features:
+        if not isinstance(feature, dict):
+            rings.append(None)
+            attributes.append(None)
+            continue
+        coordinates = judge.polygon_rings(feature.get("geometry"))
+        rings.append(coordinates[0] if coordinates else None)
+        raw = feature.get("attributes")
+        if not isinstance(raw, dict):
+            raw = feature.get("properties")
+        attributes.append(imported_attributes(raw))
+    return rings, attributes
 
 
 def imported_attributes(raw: Any) -> dict[str, Any] | None:
@@ -454,113 +476,95 @@ class Interop:
         step(scenario, "read-back", lambda: outcome(self.dotnet.call(
             "query-features", service=handoff["service"], layerId=state["layer"], fields=handoff["fields"])), state, ("layer",))
 
+    def _upload_area(self, state: dict[str, Any]) -> dict[str, Any]:
+        area, admin = PLAN["area"], {"HONUA_ADMIN_KEY": self.root}
+        document = {"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"gid": feature["gid"], "name": feature["name"]},
+             "geometry": {"type": "Polygon", "coordinates": [[list(point) for point in
+                                                               [*judge.envelope_ring(feature["envelope"]),
+                                                                judge.envelope_ring(feature["envelope"])[0]]]]}}
+            for feature in area["features"]]}
+        path = self.cli.workdir / area["fileName"]
+        path.write_text(json.dumps(document))
+        result = unwrap(self.cli.json(["admin", "import", "uploadImportFile", "--body",
+                                       json.dumps({"file": f"@{path}", "TableName": area["tableName"]}), "--yes", "--json"], admin))
+        if isinstance(result.get("physicalTableName"), str) and isinstance(result.get("schema"), str):
+            state["table"] = (result["schema"], result["physicalTableName"])
+        return {key: result.get(key) for key in ("success", "featureCount", "physicalTableName", "schema")}
+
+    def _publish_area(self, state: dict[str, Any]) -> dict[str, Any]:
+        area, admin, (schema, table) = PLAN["area"], {"HONUA_ADMIN_KEY": self.root}, state["table"]
+        listing = unwrap(self.cli.json(["admin", "connect", "getConnectionTables", "--path", f"id={PLAN['connectionId']}",
+                                        "--json"], admin))
+        tables = listing.get("tables") if isinstance(listing, dict) else listing
+        match = [row for row in tables or [] if isinstance(row, dict) and (row.get("schema"), row.get("table")) == (schema, table)]
+        if len(match) != 1:
+            raise StepError({"type": "ImportedTableNotDiscovered", "status": None})
+        keys = [column.get("name") for column in match[0].get("columns") or [] if column.get("isPrimaryKey")]
+        body = self.cli.private_file("area-layer.json", json.dumps({
+            "schema": schema, "table": table, "layerName": area["layerName"], "serviceName": area["service"],
+            "geometryColumn": match[0].get("geometryColumn"), "geometryType": area["geometryType"],
+            "primaryKey": keys[0] if len(keys) == 1 else None, "srid": 4326, "enabled": True}))
+        published = unwrap(self.cli.json(["admin", "publish", "publishLayer", "--path", f"id={PLAN['connectionId']}",
+                                          "--body", f"@{body}", "--yes", "--json"], admin))
+        if type(published.get("layerId")) is int:
+            state["layer"] = published["layerId"]
+        return {key: published.get(key) for key in ("layerId", "layerName", "serviceName", "enabled", "geometryType")}
+
+    def _read_area(self, session: probes.McpProxySession, state: dict[str, Any]) -> dict[str, Any]:
+        _ensure_mcp_initialized(session, state)
+        target = mcp_layer_address.address_for_service(
+            lambda arguments: mcp_tool(session, "honua_list_layers", arguments), PLAN["area"]["service"])
+        content = mcp_tool(session, "honua_query_features", mcp_layer_address.query_arguments(target, where="1=1", limit=100))
+        features = content.get("features") if isinstance(content.get("features"), list) else []
+        rings, attributes = _extract_imported_polygons(features)
+        if len(rings) == 1 and isinstance(rings[0], list):
+            state["polygon"] = judge.polygon_rings(features[0].get("geometry"))
+        return {"rings": rings, "attributes": attributes}
+
+    def _render_area(self, session: probes.McpProxySession, state: dict[str, Any]) -> dict[str, Any]:
+        _ensure_mcp_initialized(session, state)
+        area = PLAN["area"]
+        spec = area["render"]
+        target = mcp_layer_address.address_for_service(
+            lambda arguments: mcp_tool(session, "honua_list_layers", arguments), area["service"])
+        result = mcp_tool_call(session, "honua_render_map", {
+            "layers": [mcp_layer_address.render_layer(target)], "bbox": spec["bbox"], "bboxSrid": 4326,
+            "width": spec["width"], "height": spec["height"], "transparent": True, "maxInlineBytes": 1024 * 1024})
+        return mcp_layer_address.rendered_image(result)
+
+    def _submit_buffer_plan(self, session: probes.McpProxySession, state: dict[str, Any]) -> dict[str, Any]:
+        _ensure_mcp_initialized(session, state)
+        buffer = PLAN["area"]["buffer"]
+        plan = {"planId": f"sdkreg-interop-buffer-{PLAN['tag']}", "intentId": f"sdkreg-interop-buffer-{PLAN['tag']}",
+                "outputs": ["FeatureLayer"],
+                "steps": [{"stepId": "buffer", "kind": "Geoprocess", "processId": buffer["processId"], "inputs": {
+                    "wkb": judge.polygon_wkb(state["polygon"]), "srid": "4326", "distance": str(buffer["distance"]),
+                    "geodesic": "false", "unit": buffer.get("unit", "degrees")}}]}
+        content = mcp_tool(session, "honua_execute_plan", {"plan": plan, "idempotencyKey": f"sdkreg-interop-{time.time_ns()}"})
+        if isinstance(content.get("proposalId"), str) and content["proposalId"]:
+            state["proposal"] = content["proposalId"]
+        return {key: content.get(key) for key in ("proposalId", "status", "requiresApproval", "jobId")}
+
+    def _resolve_buffer_job(self, session: probes.McpProxySession, state: dict[str, Any]) -> dict[str, Any]:
+        resolved = mcp_proposal.poll_approved_job(
+            lambda uri: mcp_resource(session, uri), state["proposal"], PLAN["area"]["buffer"]["pollTimeoutSeconds"])
+        if resolved.get("jobId"):
+            state["job"] = resolved["jobId"]
+        return resolved
+
     # (b) honua CLI imports and publishes -> MCP proxy reads, renders and buffers -> Python reads the job
     def import_render_buffer(self) -> None:
         scenario, area, state = "interop-import-render-buffer", PLAN["area"], {}
-        admin = {"HONUA_ADMIN_KEY": self.root}
-
-        def imported() -> dict[str, Any]:
-            document = {"type": "FeatureCollection", "features": [
-                {"type": "Feature", "properties": {"gid": feature["gid"], "name": feature["name"]},
-                 "geometry": {"type": "Polygon", "coordinates": [[list(point) for point in
-                                                                   [*judge.envelope_ring(feature["envelope"]),
-                                                                    judge.envelope_ring(feature["envelope"])[0]]]]}}
-                for feature in area["features"]]}
-            path = self.cli.workdir / area["fileName"]
-            path.write_text(json.dumps(document))
-            result = unwrap(self.cli.json(["admin", "import", "uploadImportFile", "--body",
-                                           json.dumps({"file": f"@{path}", "TableName": area["tableName"]}), "--yes", "--json"], admin))
-            if isinstance(result.get("physicalTableName"), str) and isinstance(result.get("schema"), str):
-                state["table"] = (result["schema"], result["physicalTableName"])
-            return {key: result.get(key) for key in ("success", "featureCount", "physicalTableName", "schema")}
-        step(scenario, "import", imported, state)
-
-        def publish() -> dict[str, Any]:
-            schema, table = state["table"]
-            listing = unwrap(self.cli.json(["admin", "connect", "getConnectionTables", "--path", f"id={PLAN['connectionId']}",
-                                            "--json"], admin))
-            tables = listing.get("tables") if isinstance(listing, dict) else listing
-            match = [row for row in tables or [] if isinstance(row, dict) and (row.get("schema"), row.get("table")) == (schema, table)]
-            if len(match) != 1:
-                raise StepError({"type": "ImportedTableNotDiscovered", "status": None})
-            keys = [column.get("name") for column in match[0].get("columns") or [] if column.get("isPrimaryKey")]
-            body = self.cli.private_file("area-layer.json", json.dumps({
-                "schema": schema, "table": table, "layerName": area["layerName"], "serviceName": area["service"],
-                "geometryColumn": match[0].get("geometryColumn"), "geometryType": area["geometryType"],
-                "primaryKey": keys[0] if len(keys) == 1 else None, "srid": 4326, "enabled": True}))
-            published = unwrap(self.cli.json(["admin", "publish", "publishLayer", "--path", f"id={PLAN['connectionId']}",
-                                              "--body", f"@{body}", "--yes", "--json"], admin))
-            if type(published.get("layerId")) is int:
-                state["layer"] = published["layerId"]
-            return {key: published.get(key) for key in ("layerId", "layerName", "serviceName", "enabled", "geometryType")}
-        step(scenario, "publish", publish, state, ("table",))
-
+        step(scenario, "import", lambda: self._upload_area(state), state)
+        step(scenario, "publish", lambda: self._publish_area(state), state, ("table",))
         # Proposal-gated plan execution requires a server-managed API key rather than the bootstrap credential.
         with mcp_session(self.proxy, self.proposer or self.root) as session:
-            def initialized() -> None:
-                if "session" not in state:
-                    session.initialize()
-                    state["session"] = True
-
-            def read() -> dict[str, Any]:
-                initialized()
-                target = mcp_layer_address.address_for_service(
-                    lambda arguments: mcp_tool(session, "honua_list_layers", arguments), area["service"])
-                content = mcp_tool(session, "honua_query_features", mcp_layer_address.query_arguments(
-                    target, where="1=1", limit=100))
-                features = content.get("features") if isinstance(content.get("features"), list) else []
-                rings: list[Any] = []
-                attributes: list[Any] = []
-                for feature in features:
-                    if not isinstance(feature, dict):
-                        rings.append(None)
-                        attributes.append(None)
-                        continue
-                    coordinates = judge.polygon_rings(feature.get("geometry"))
-                    rings.append(coordinates[0] if coordinates else None)
-                    raw = feature.get("attributes")
-                    if not isinstance(raw, dict):
-                        raw = feature.get("properties")
-                    attributes.append(imported_attributes(raw))
-                if len(rings) == 1 and isinstance(rings[0], list):
-                    state["polygon"] = judge.polygon_rings(features[0].get("geometry"))
-                return {"rings": rings, "attributes": attributes}
-            step(scenario, "read", read, state, ("layer",))
-
-            def render() -> dict[str, Any]:
-                initialized()
-                spec = area["render"]
-                target = mcp_layer_address.address_for_service(
-                    lambda arguments: mcp_tool(session, "honua_list_layers", arguments), area["service"])
-                result = mcp_tool_call(session, "honua_render_map", {
-                    "layers": [mcp_layer_address.render_layer(target)], "bbox": spec["bbox"], "bboxSrid": 4326,
-                    "width": spec["width"], "height": spec["height"], "transparent": True, "maxInlineBytes": 1024 * 1024})
-                return mcp_layer_address.rendered_image(result)
-            step(scenario, "render", render, state, ("layer",))
-
-            def submit() -> dict[str, Any]:
-                initialized()
-                buffer = area["buffer"]
-                plan = {"planId": f"sdkreg-interop-buffer-{PLAN['tag']}", "intentId": f"sdkreg-interop-buffer-{PLAN['tag']}",
-                        "outputs": ["FeatureLayer"],
-                        "steps": [{"stepId": "buffer", "kind": "Geoprocess", "processId": buffer["processId"], "inputs": {
-                            "wkb": judge.polygon_wkb(state["polygon"]), "srid": "4326", "distance": str(buffer["distance"]),
-                            "geodesic": "false", "unit": buffer.get("unit", "degrees")}}]}
-                content = mcp_tool(session, "honua_execute_plan", {"plan": plan, "idempotencyKey": f"sdkreg-interop-{time.time_ns()}"})
-                if isinstance(content.get("proposalId"), str) and content["proposalId"]:
-                    state["proposal"] = content["proposalId"]
-                return {key: content.get(key) for key in ("proposalId", "status", "requiresApproval", "jobId")}
-            step(scenario, "buffer-submit", submit, state, ("polygon",))
+            step(scenario, "read", lambda: self._read_area(session, state), state, ("layer",))
+            step(scenario, "render", lambda: self._render_area(session, state), state, ("layer",))
+            step(scenario, "buffer-submit", lambda: self._submit_buffer_plan(session, state), state, ("polygon",))
             step(scenario, "buffer-approve", lambda: approve_as_person(state), state, ("proposal",))
-
-            def proposal_job() -> dict[str, Any]:
-                resolved = mcp_proposal.poll_approved_job(
-                    lambda uri: mcp_resource(session, uri), state["proposal"], area["buffer"]["pollTimeoutSeconds"])
-                if resolved.get("jobId"):
-                    state["job"] = resolved["jobId"]
-                return resolved
-            step(scenario, "buffer-job", proposal_job, state, ("proposal", "approved"))
-
+            step(scenario, "buffer-job", lambda: self._resolve_buffer_job(session, state), state, ("proposal", "approved"))
         step(scenario, "job-status", lambda: outcome(self.python.call(
             "job-status", timeout=area["buffer"]["pollTimeoutSeconds"] + 60, jobId=state["job"],
             timeoutSeconds=area["buffer"]["pollTimeoutSeconds"])), state, ("job",))

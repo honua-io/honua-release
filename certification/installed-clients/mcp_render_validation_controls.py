@@ -155,7 +155,8 @@ class RenderControls(unittest.TestCase):
             def request(self, method, path, body):
                 api_calls.append((method, path, body))
                 if path == "/api/v1/admin/connections/": return {"connectionId": "allocated-connection"}
-                return {"layerId": 17 if body["table"] == "sdkreg_area" else 16}
+                if body["table"] == "sdkreg_area": return {"storageLayerId": 17, "serviceLayerIndex": 3}
+                return {"storageLayerId": 16, "serviceLayerIndex": 0}
 
         receipt = bootstrap_module.provision(FIXTURE, candidate_source_sha=SOURCE, candidate_image=IMAGE,
             database_password="private-db-password", api_key="private-api-key", base_url="http://localhost:8080",

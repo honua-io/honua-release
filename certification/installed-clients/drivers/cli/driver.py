@@ -38,8 +38,13 @@ from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[4]
 # The shared stdio MCP session the installed-client MCP cells use, and the human approval session.
-sys.path[:0] = [str(ROOT / "certification" / "terminal-journey"), str(ROOT / "e2e" / "harness" / "lib")]
+sys.path[:0] = [
+    str(ROOT / "certification" / "installed-clients"),
+    str(ROOT / "certification" / "terminal-journey"),
+    str(ROOT / "e2e" / "harness" / "lib"),
+]
 import human_approval  # noqa: E402
+import mcp_proposal  # noqa: E402
 import probes  # noqa: E402
 
 PLAN = json.loads(open(os.environ["SDKREG_PLAN"], encoding="utf-8").read())
@@ -213,14 +218,13 @@ class Refusals:
 
 def approve_as_person(state: dict[str, Any]) -> dict[str, Any]:
     """The approval a person makes in a Console password session, which no installed command can hold."""
-    human = PLAN.get("humanApproval") or {}
-    password = os.environ.get("SDKREG_ADMIN_PASSWORD", "")
-    if not human.get("baseUrl") or not password:
-        raise Unsupported("the human approval session needs the candidate's HTTPS endpoint and the administrator password")
-    result = human_approval.approve_in_child(human["baseUrl"], state["proposal"], password, human.get("cafile"))
+    try:
+        result = mcp_proposal.approve_in_session(PLAN, state["proposal"], os.environ.get("SDKREG_ADMIN_PASSWORD", ""))
+    except mcp_proposal.ApprovalUnavailable as exc:
+        raise Unsupported(str(exc)) from exc
     if result.get("result") == "approved":
         state["approved"] = True
-    return {key: result.get(key) for key in ("result", "status", "approvalChannel", "stage", "httpStatus")}
+    return result
 
 
 def page_rows(document: Any) -> list[dict[str, Any]]:

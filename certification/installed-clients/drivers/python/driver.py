@@ -13,7 +13,13 @@ import os
 import sys
 import time
 import traceback
+from pathlib import Path
 from typing import Any, Callable
+
+_INSTALLED_CLIENTS = str(Path(__file__).resolve().parents[2])
+if _INSTALLED_CLIENTS not in sys.path:
+    sys.path.insert(0, _INSTALLED_CLIENTS)
+from feature_layer_index import service_layer_index  # noqa: E402
 
 PLAN = json.loads(open(os.environ["SDKREG_PLAN"], encoding="utf-8").read())
 BASE = PLAN["baseUrl"]
@@ -115,15 +121,6 @@ def layer_id_of(layer: Any) -> int:
     """honua-admin 0.3.x names the publishing-reply id ``storage_layer_id``; older wheels said ``layer_id``."""
     found = getattr(layer, "storage_layer_id", None)
     return found if found is not None else layer.layer_id
-
-
-def service_layer_index(client: HonuaClient, service: str, layer_name: str) -> int:
-    """The FeatureServer layer id: the one the service document lists for the layer, not the storage handle."""
-    layers = client.feature_server(service).metadata().get("layers") or []
-    ids = [layer.get("id") for layer in layers if layer.get("name") == layer_name]
-    if len(ids) != 1 or type(ids[0]) is not int:
-        raise LookupError(f"the {service} service document lists {len(ids)} layers named {layer_name!r}")
-    return ids[0]
 
 
 def count_of(client: HonuaClient, service: str, layer_id: int, where: str = "1=1") -> dict[str, Any]:

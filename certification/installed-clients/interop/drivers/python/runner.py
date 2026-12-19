@@ -15,7 +15,13 @@ import os
 import sys
 import time
 import traceback
+from pathlib import Path
 from typing import Any, Callable
+
+_INSTALLED_CLIENTS = str(Path(__file__).resolve().parents[3])
+if _INSTALLED_CLIENTS not in sys.path:
+    sys.path.insert(0, _INSTALLED_CLIENTS)
+from feature_layer_index import service_layer_index as lookup_service_layer_index  # noqa: E402
 
 from honua_sdk import HonuaClient  # noqa: E402
 
@@ -49,11 +55,7 @@ def rows_of(payload: dict[str, Any], fields: list[str]) -> list[dict[str, Any]]:
 
 def service_layer_index(args: dict[str, Any]) -> dict[str, Any]:
     """GeoServicesFeatureServerClient.metadata: the FeatureServer layer id the service document lists for the layer."""
-    layers = ROOT.feature_server(args["service"]).metadata().get("layers") or []
-    ids = [layer.get("id") for layer in layers if layer.get("name") == args["layerName"]]
-    if len(ids) != 1 or type(ids[0]) is not int:
-        raise LookupError(f"the service document lists {len(ids)} layers named {args['layerName']!r}")
-    return {"layerId": ids[0]}
+    return {"layerId": lookup_service_layer_index(ROOT, args["service"], args["layerName"])}
 
 
 def query_features(args: dict[str, Any]) -> dict[str, Any]:
