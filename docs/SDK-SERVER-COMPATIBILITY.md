@@ -5,7 +5,7 @@
 2026.1 uses `Licensing__Mode=Disabled`: all catalog entitlements active; no edition gating,
 license enforcement or serving-unit metering. Maturity and safety limits still apply.
 
-Platform: `honua-2026.1-rc.2`. Lock canonical SHA-256: `sha256:f4f2df4633642ccb18e50687e8731fcab347d56865c3348aaec3c02a3227bfb2`.
+Platform: `honua-2026.1-rc.2`. Lock canonical SHA-256: `sha256:40781b5b4bd102dfa8cca9b46aa425d828456b17cc11d97834f2a0e5061e11c7`.
 
 Lock completeness: **unqualified — incomplete draft; not a certified release lock.**
 

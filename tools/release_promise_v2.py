@@ -306,8 +306,14 @@ def evaluate_row(row: dict, record: dict, admission: Admission) -> dict:
     if producer["state"] != "built":
         return {**result, "reason": "producer is not built yet"}
     if producer.get("source") == MANIFEST_INPUT:
-        problem = _manifest_input_verdict(row, record.get(MANIFEST_INPUT), admission)
-        return {**result, "reason": problem} if problem else {**result, "status": "PASS", "reason": "pass"}
+        supplied = record.get(MANIFEST_INPUT)
+        problem = _manifest_input_verdict(row, supplied, admission)
+        if problem:
+            return {**result, "reason": problem}
+        receipt = supplied["receipt"]
+        canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return {**result, "status": "PASS", "reason": "pass", "observedAt": receipt["observedAt"],
+                "actor": supplied["actor"], "summarySha256": hashlib.sha256(canonical).hexdigest()}
     runs = []
     for workflow in producer["workflows"]:
         produced = WorkflowRuns(producer["repo"], workflow, record.get(workflow) or [])

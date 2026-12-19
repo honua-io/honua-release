@@ -405,11 +405,12 @@ def test_js_sdk_readme_is_the_github_copy():
                     if d["id"] == "honua-sdk-js-readme")
     assert recorded["revisionRule"] == {"defaultBranch": True}
     assert recorded["revision"] != "965c013637722cb70d1a781c3d2d4f6537e6bf44"
-    doctor = next(b for b in recorded["blocks"] if b["index"] == 10)
-    # The published 0.2.10 fence. The GitHub README's fence installs the CLI and the devkit first.
-    assert doctor["sha256"] != "b588b8fa84ab980f00d00fc55afcb4c3ff355e6d63ec77e3d849d5a92d936b6c"
-    assert doctor["sha256"] == "0cc9c00365141f5deefb89d259bedb19f6bf60aec23f81a46a380ad921ec7d91"
-    assert doctor["intent"] == "run"
+    install = next(b for b in recorded["blocks"] if b["index"] == 0)
+    # The inventory must track the GitHub README, never the published package README's fence.
+    assert all(b["sha256"] != "b588b8fa84ab980f00d00fc55afcb4c3ff355e6d63ec77e3d849d5a92d936b6c"
+               for b in recorded["blocks"])
+    assert install["sha256"] == "7b00edd010410831ad87da6900b1e5175af889485541a73c9edab4380203f871"
+    assert install["intent"] == "run"
 
 
 def test_npm_published_revision_follows_provenance_when_git_head_is_absent():
@@ -1340,7 +1341,7 @@ def test_public_feature_sample_binds_its_exact_documented_service_token():
     code = "export HONUA_BASE_URL=http://localhost:8080\nexport HONUA_SAMPLE_SERVICE=your-feature-service\n"
     block = extract("```bash\n" + code + "```\n", "markdown")[0]
     # Last commit that changed this README. The samples branch tip moves without it.
-    assert document["revision"] == "290aa90e2957950f294df27e3271944ca2134631"
+    assert document["revision"] == "3b27b23424783780923da2b9c7d767303e7bc77f"
     assert block.sha256 == document["blocks"][0]["sha256"]
     variables = load_vars(HERE / "vars", ident)
     assert set(variables["substitute"]) == {"your-feature-service"}

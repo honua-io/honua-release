@@ -219,13 +219,27 @@ def _admitted_security_summary(token: str, now: dt.datetime) -> list[dict]:
     return records
 
 
+def _admitted_report_matches(doc: dict, candidate: w.Candidate) -> bool:
+    schema = doc.get('schema')
+    if schema == 'honua.release-promise-report/v1':
+        return w.matches_candidate(doc, candidate)
+    if schema == 'honua.release-promise-report/v2':
+        bound = doc.get('candidate')
+        return (doc.get('candidateId') == candidate.platform_lock
+                and isinstance(bound, dict)
+                and bound.get('server_sha') == candidate.server_sha
+                and bound.get('server_digest') == candidate.server_digest
+                and bound.get('platform_lock') == candidate.platform_lock)
+    return False
+
+
 def _admitted_security_row_valid(run: dict, candidate: w.Candidate, now: dt.datetime) -> dict | None:
     actor = run.get('actor', '')
     docs = run.get('reports', [])
     if actor not in SECURITY_SUMMARY_ACTORS or len(docs) != 1:
         return None
     doc = docs[0]
-    if doc.get('schema') != 'honua.release-promise-report/v1' or not w.matches_candidate(doc, candidate):
+    if not _admitted_report_matches(doc, candidate):
         return None
     rows = doc.get('rows')
     if not isinstance(rows, list):

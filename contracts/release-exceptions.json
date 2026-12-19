@@ -1,23 +1,6 @@
 {
   "schema_version": 1,
   "rulings": {
-    "sdk-attestation-exception-2026-10-27": {
-      "owner": "Mike McDougall (founder)",
-      "artifacts": [
-        {
-          "component": "geospatial-grpc",
-          "kind": "nuget",
-          "coordinate": "Geospatial.Grpc",
-          "version": "1.0.3",
-          "digest": "sha256:8b26754f72487978759a0f5bc2703f5eff4cf43a77a301943cb6e2328df49b14",
-          "owner": "Mike McDougall",
-          "reason": "published before attestation workflows existed; cannot be attested retroactively",
-          "expires": "first attested release of geospatial-grpc",
-          "target": "2026.1.1"
-        }
-      ],
-      "authority": "https://github.com/honua-io/honua-release/issues/1004#issuecomment-6431806943"
-    },
     "cng-preview-producer-2026-10-27": {
       "owner": "Mike McDougall (founder)",
       "preview_producers": [

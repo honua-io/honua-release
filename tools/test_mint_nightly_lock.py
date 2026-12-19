@@ -1588,18 +1588,10 @@ def test_ruling_entries_must_be_exact_owned_and_dated(inputs, tmp_path, change, 
 
 def test_recorded_ruling_names_exactly_the_current_pins():
     # Re-pinning a component must drop its entry: a stale entry is a ruling for bytes that no
-    # longer ship, and the newer bytes need attestations.
-    root = Path(attestation_exceptions.__file__).resolve().parents[1]
-    lock = nightly.generate(root / 'platform-manifest.yaml', root / 'compatibility-matrix.yaml').lock
-    pinned = {(name, artifact['kind'], artifact['coordinate'], str(artifact.get('version', '')),
-               attestation_exceptions.lock_digest(artifact))
-              for name, entry in lock['components'].items() for artifact in entry['artifacts']}
+    # longer ship, and the newer bytes need attestations. All pinned components now carry
+    # publisher attestations, so no active attestation exceptions remain.
     ruled_keys = set(attestation_exceptions.load())
-    assert ruled_keys and ruled_keys <= pinned
-    # honua-iac and geospatial-mcp left the set once their pins carried publisher attestations, and
-    # the JS and Python SDKs when they were re-pinned to attested 0.4.0 / 0.3.2 publications, and
-    # the .NET SDK when it was re-pinned to the attested Honua.Sdk 2.2.0.
-    assert {key[0] for key in ruled_keys} == {'geospatial-grpc'}
+    assert ruled_keys == set()
 
 
 @pytest.mark.parametrize('listed, minted', [(True, True), (False, False)])

@@ -2,10 +2,10 @@
   "schema": "honua.coverage-audit-summary/v1",
   "meaning": "Inventory and source-review status only; never an executed pass rate or release verdict.",
   "requirements_revision": "2026-10-26-complete.27",
-  "requirements_digest": "sha256:3cda2285599979ca17c55ebd86364091aac97e4970b3c26d64b8034b5e10f22f",
+  "requirements_digest": "sha256:f142156cc15d5468c54b229d59b7f1285a73b9f01a99a9077a8981adf72bf63e",
   "production_digest": "sha256:8eb8b6de76f4c70a3cbb467871ea55ec1ccc05690fbeca12b6b663d07286d412",
   "audit_digest": "sha256:324ea9f8b8d6f9609ea97f49a49300bb1c12dcac458b46e3c8047e51c733f8e6",
-  "rows_digest": "sha256:ff045b3aa4a33dff5ce4c81bc0fbe72240dde39e7487ceafee69ab5d788182cc",
+  "rows_digest": "sha256:59358d333e2c8b8dd1da70b8d4833e55c06760495bac4b9de4fa8659b10e8f0d",
   "rows": 2120,
   "non_licensed_rows": 2120,
   "external_licensed_rows": 0,
@@ -57,7 +57,7 @@
       },
       "governed": {
         "repository": "honua-io/geospatial-grpc",
-        "commit": "00fca4de0334c6e2304354df7b367faeec5780d6"
+        "commit": "c10a9fbe89c2ee112797fe31e4a68f214d06f1a2"
       },
       "same_revision": false
     },
