@@ -54,7 +54,11 @@ as known gaps in the notes.
 
 A row whose producer `state` is `planned` stays in the contract and fails closed until its producer
 is built. `tools/validate_platform.py` fails the required `validate` check when a `built` row names a
-workflow that does not exist, or one with no successful trunk run in the last 30 days.
+workflow that does not exist, or one with no successful trunk run in the last 30 days. That check
+reads no receipts, so a live row is not an admitted one: `full-ci`, `cite` and `aot-soak` are live
+there while their producers write no receipt that can pass (see
+[Producer changes owed by honua-server](#producer-changes-owed-by-honua-server)), and so is
+`sdk-contract` while the installed-clients suite has no SDK `import` step.
 
 ## Receipts
 
@@ -135,6 +139,14 @@ Promotion refuses a bundle whose two locks bind different identities or honua-se
 enforces every row on the qualification lock. It evaluates the `security-open-high` receipt from the
 newest founder-dispatched `gate-release-promise.yml` run for that candidate again.
 
+Promotion runs the burn-in readiness check (`docs/BURN-IN-PROMOTION.md`) first, and that check still
+requires the qualifying classes `genuine-model-journey`, `update-rollback` and `cite`. None of them can be
+supplied: `tools/fetch_promotion_evidence.py` trusts no producer for `genuine-model-journey` or `cite`, and
+`tools/collect_update_rollback.py` refuses the qualification mode that uploads the `update-rollback`
+receipt. Every promotion therefore stops at the fetch step, before the release promises are evaluated,
+until the owner either rules that the v2 rows replace these classes or their producers are built.
+`tools/test_promotion_class_producers.py` holds that list.
+
 ### Producing a minted candidate's receipts
 
 A nightly-minted lock is derived from the snapshot commit the night pushed to
@@ -155,7 +167,8 @@ and matrix before anything reads them. This keeps working when trunk's pins move
 3. The founder dispatches `gate-release-promise.yml` with the minting run as `lock_run_id` and the
    security summary.
 
-The honua-server rows (`full-ci`, `cite`) are produced in that repository. A candidate frozen with
+The honua-server rows (`full-ci`, `cite`) are produced in that repository and do not yet write
+receipts (see [Producer changes owed by honua-server](#producer-changes-owed-by-honua-server)). A candidate frozen with
 `freeze_only` has no snapshot: its producers read trunk's manifest, so trunk's pins must not move until its
 receipts exist.
 
@@ -259,10 +272,28 @@ a failing receipt.
   classes of each of the .NET, Python and JS SDKs. The `honua` command line ships in the SDK packages but
   does not count. The suite has no such `import` step for any of the three SDKs yet (its one import is
   `honua admin import`), so the `sdk-contract` row fails until it does.
-- `gate-rc2-aot-soak.yml` needs `architecture` and `platformDigest` in the soak proof.
+- `gate-rc2-aot-soak.yml` reads `architecture` and `platformDigest` from the soak proof, which the
+  honua-server producer does not write yet, so `aot-soak` fails for every candidate until it does.
 - `gate-rc2-aot-regression.yml`, `gate-rc2-aot-soak.yml` and `gate-sbom.yml` need a proof run or a
   frozen lock run, so an operator dispatches them. `dispatch-promise-producers.yml` starts the others
   daily and whenever the pins change.
+
+## Producer changes owed by honua-server
+
+These rows fail for every candidate until honua-server changes its producers. This repository cannot
+make them pass.
+
+- `full-ci` (`ci.yml`): accept the candidate ID on dispatch and put it in the run name, then upload a
+  `release-promise-receipts` artifact with `full-ci.json` at its root. `checks.total` counts the
+  certification lanes that ran, `checks.failed` those that did not conclude success, and
+  `observed.serverDigest` is the image index digest built from the candidate source commit.
+- `cite` (`cite-evidence-report.yml`): the same, with `cite.json`. `checks.total` counts the CITE tests
+  executed, `checks.failed` counts failed and skipped tests, and `observed.serverDigest` is the index
+  digest of the image the suites ran against.
+- `aot-soak` (`scripts/ci/emit_rc2_rigor_proof.py`, `build_aot_soak_proof`, run by
+  `rc2-rigor-producers.yml`): add `architecture` (`amd64` or `arm64`, the platform the soak ran) and
+  `platformDigest` (that platform's child manifest digest of the candidate index, resolved the way the
+  AOT regression proof resolves each architecture's `platformDigest`).
 
 ## Producer notes: agent-default-deny
 

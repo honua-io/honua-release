@@ -18,16 +18,8 @@ on:
         required: false
         type: string
         default: ""
-      source_repo:
-        description: Authenticated repository that produced the evidence artifact
-        required: false
-        type: choice
-        options:
-          - honua-io/honua-release
-          - honua-io/honua-server
-        default: honua-io/honua-server
       source_run_id:
-        description: Completed trunk or nightly-candidate run ID containing the proof artifact
+        description: Completed honua-server rc2-rigor-producers.yml run ID containing the proof artifact
         required: true
         type: string
       artifact_name:
@@ -75,13 +67,12 @@ jobs:
       - name: Retrieve authenticated AOT soak proof artifact
         env:
           GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
-          SOURCE_REPO: ${{ inputs.source_repo }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
           ARTIFACT_NAME: ${{ inputs.artifact_name }}
         run: |
           set -euo pipefail
           python3 tools/fetch_verified_evidence.py \
-            --repo "$SOURCE_REPO" \
+            --repo honua-io/honua-server \
             --workflow rc2-rigor-producers.yml \
             --run-id "$SOURCE_RUN_ID" \
             --artifact "$ARTIFACT_NAME" \

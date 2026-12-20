@@ -95,3 +95,11 @@ def test_the_agent_gate_still_uploads_the_compliance_receipt_beside_the_row():
 @pytest.mark.parametrize('gate', GATES)
 def test_the_daily_dispatcher_accounts_for_the_producer(gate):
     assert f'{gate}.yml' in promise_dispatch.DISPATCHED.keys() | promise_dispatch.EXCLUDED.keys()
+
+
+@pytest.mark.parametrize('gate', ['gate-rc2-aot-regression', 'gate-rc2-aot-soak'])
+def test_the_aot_gates_read_proof_only_from_the_server_producer(gate):
+    workflow = artifacts.load(artifacts.WORKFLOWS / f'{gate}.yml')
+    fetch, = [step['run'] for step in steps(gate) if 'fetch_verified_evidence.py' in step.get('run', '')]
+    assert 'source_repo' not in artifacts.triggers(workflow)['workflow_dispatch']['inputs']
+    assert '--repo honua-io/honua-server' in fetch and '--workflow rc2-rigor-producers.yml' in fetch
