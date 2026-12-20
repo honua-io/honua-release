@@ -34,6 +34,10 @@ SCANNED_ARCHITECTURES = ('amd64', 'arm64')
 REQUIRED_SCAN_SEVERITY = 'CRITICAL'
 SDK_PACKAGES = ('Honua.Sdk', 'honua-sdk', '@honua/sdk-js')
 SDK_OPERATIONS = ('import', 'publish', 'query')
+# Suite cells whose every step runs the SDK's own client classes.
+SDK_DRIVERS = frozenset({'npm-sdk', 'pypi-sdk', 'nuget-sdk'})
+INTEROP_DRIVER = 'interop'
+COMMAND_LINE_CLIENT = 'honua'
 
 
 def published_packages(manifest: dict) -> dict[str, str]:
@@ -173,10 +177,22 @@ def measure_contract(evidence: Evidence) -> Outcome:
                    {**evidence.registries.packages(evidence.manifest), **observed_schema_versions(evidence)})
 
 
+def _ran_sdk_classes(cell: dict, step: dict) -> bool:
+    """False for the command-line client, which ships in the SDK package and so carries the SDK's name."""
+    if cell.get('target') != INTEROP_DRIVER:
+        return cell.get('target') in SDK_DRIVERS
+    called = str(step.get('api') or '').split()
+    return bool(called) and called[0] != COMMAND_LINE_CLIENT
+
+
 def _operation_passed(suite: dict, client: str, operation: str) -> bool:
-    """True when the installed client ran the operation against the candidate and every attempt passed."""
+    """True when the SDK's own classes ran the operation against the candidate and every attempt passed.
+
+    An interop step names its client; every other step ran the client its cell installed.
+    """
     attempts = [step.get('status') for cell in suite.get('results') or [] for step in cell.get('steps') or []
-                if step.get('client') == client and step.get('step') == operation]
+                if step.get('step') == operation and _ran_sdk_classes(cell, step)
+                and step.get('client', f"{cell.get('package')} {cell.get('version')}") == client]
     return bool(attempts) and set(attempts) == {'pass'}
 
 

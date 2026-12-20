@@ -11,7 +11,12 @@ on:
   workflow_dispatch:
     inputs:
       platform_lock_digest:
-        description: Candidate ID, the sha256 of the qualification lock this trunk's manifest regenerates (empty takes it from the manifest)
+        description: Candidate ID, the sha256 of the qualification lock the manifest regenerates (empty takes it from the manifest)
+        required: false
+        type: string
+        default: ""
+      candidate_ref:
+        description: Nightly candidate snapshot commit whose manifest and matrix to test; empty uses this trunk's
         required: false
         type: string
         default: ""
@@ -52,6 +57,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the immutable candidate inputs
+        if: ${{ inputs.candidate_ref }}
+        uses: ./.github/actions/candidate-input
+        with:
+          candidate_ref: ${{ inputs.candidate_ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -83,6 +93,7 @@ jobs:
       server_digest: ${{ needs.candidate.outputs.server_digest }}
       platform_lock_digest: ${{ needs.candidate.outputs.candidate_id }}
       harness_commit: ${{ needs.candidate.outputs.installer_sha }}
+      candidate_ref: ${{ inputs.candidate_ref }}
       keep_stack: true
     secrets: inherit
 
@@ -99,6 +110,7 @@ jobs:
     with:
       stack_url: ${{ needs.install.outputs.stack_url }}
       platform_label: candidate-round
+      candidate_ref: ${{ inputs.candidate_ref }}
     secrets: inherit
 
   live-regression:
@@ -119,6 +131,7 @@ jobs:
       server_digest: ${{ needs.candidate.outputs.server_digest }}
       platform_lock_digest: ${{ needs.candidate.outputs.candidate_id }}
       harness_commit: ${{ needs.candidate.outputs.installer_sha }}
+      candidate_ref: ${{ inputs.candidate_ref }}
     secrets: inherit
 
   # The exploratory session runs on this round's stack, so a dispatch may hold it before teardown.

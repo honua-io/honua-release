@@ -451,7 +451,7 @@ def test_workflow_contract_enforces_pins_seeding_https_digests_restarts_and_arti
     triggers, steps = security_workflow_steps
     assert {"server_sha", "server_digest", "platform_lock_digest"} <= set(triggers["workflow_dispatch"]["inputs"])
     assert set(triggers) == {"workflow_dispatch"}, "the promise dispatcher starts the daily candidate run"
-    uses_values = [step["uses"] for step in steps if "uses" in step]
+    uses_values = [step["uses"] for step in steps if "uses" in step and not step["uses"].startswith("./")]
     assert uses_values and all(SHA_PIN_RE.fullmatch(value) for value in uses_values)
     serialized = WORKFLOW_PATH.read_text(encoding="utf-8")
     for required in ("compose.security-regression.yml", "RepoDigests", "RestartCount", "seed/seed.sh",

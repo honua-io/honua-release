@@ -57,10 +57,19 @@ def _gate(name, digest=None):
     return {'gate': name, 'status': 'pass', 'decided': 'pass', **({'imageDigest': digest} if digest else {})}
 
 
+SUITE_DRIVERS = {'@honua/sdk-js': 'npm-sdk', 'honua-sdk': 'pypi-sdk', 'Honua.Sdk': 'nuget-sdk'}
+
+
 def _cell(package, *steps):
-    client = f'{package} {PACKAGES[package]}'
-    return {'cell': package, 'package': package, 'version': PACKAGES[package], 'status': 'pass',
-            'steps': [{'step': step, 'client': client, 'status': 'pass'} for step in steps]}
+    return {'cell': package, 'target': SUITE_DRIVERS.get(package, 'pypi-admin'), 'package': package,
+            'version': PACKAGES[package], 'status': 'pass',
+            'steps': [{'step': step, 'api': f'HonuaClient.{step}', 'status': 'pass'} for step in steps]}
+
+
+def _handover(step, client, api, status='pass'):
+    """A cross-client cell installed under one package whose step another client may run."""
+    return {'cell': 'handover', 'target': 'interop', 'package': '@honua/sdk-js', 'version': PACKAGES['@honua/sdk-js'],
+            'status': status, 'steps': [{'step': step, 'client': f'{client} {PACKAGES[client]}', 'api': api, 'status': status}]}
 
 
 def passing(gate):
@@ -183,6 +192,38 @@ def test_one_failed_check_fails_the_row(gate, path, value):
     assert problem(gate, replaced(passing(gate), path, value))
 
 
+def _suite_with(*cells, without=None):
+    """The passing suite with one SDK's `without` step removed and `cells` added."""
+    evidence = passing('gate-contract-live')
+    results = evidence.results['clients']['results']
+    if without:
+        package, operation = without
+        for cell in results:
+            if cell['package'] == package:
+                cell['steps'] = [step for step in cell['steps'] if step['step'] != operation]
+    results.extend(cells)
+    return evidence
+
+
+@pytest.mark.parametrize('package', rows.SDK_PACKAGES)
+@pytest.mark.parametrize('operation', rows.SDK_OPERATIONS)
+def test_a_command_line_step_is_no_sdk_operation(package, operation):
+    missing = (package, operation)
+    command = f'honua admin {operation} --yes'
+    assert problem('gate-contract-live', _suite_with(without=missing))
+    assert problem('gate-contract-live', _suite_with(_handover(operation, package, command), without=missing))
+    workflow = {**_cell(package, operation), 'target': 'npm-cli'}
+    assert problem('gate-contract-live', _suite_with(workflow, without=missing))
+    assert problem('gate-contract-live', _suite_with(_handover(operation, package, ''), without=missing))
+
+
+def test_a_handover_step_counts_for_the_client_that_ran_it_and_not_for_its_cell():
+    missing = ('honua-sdk', 'import')
+    assert problem('gate-contract-live', _suite_with(_handover('import', 'honua-sdk', 'honua_sdk.Client.upload'), without=missing)) is None
+    assert problem('gate-contract-live', _suite_with(_handover('import', 'Honua.Sdk', 'IClient.Upload'), without=missing))
+    assert problem('gate-contract-live', _suite_with(_handover('import', 'honua-sdk', 'honua_sdk.Client.upload', 'fail')))
+
+
 @pytest.mark.parametrize('gate', ['gate-contract', 'gate-contract-live'])
 def test_sdk_versions_must_cover_every_locked_coordinate(gate):
     changed = rows.Registries(**{**vars(REGISTRIES), 'document_sha256': lambda url: 'sha256:' + '0' * 64})
@@ -231,19 +272,3 @@ def test_the_manifest_packages_and_schema_documents_are_the_locked_sdk_versions(
     cells = json.loads((ROOT / 'certification/installed-clients/matrix.json').read_text())['cells']
     assert {manifest['clientArtifacts'][cell['artifact']]['package'] for cell in cells
             if cell['status'] == 'active'} == set(packages)
-
-
-# The installed-client suite has no step for these operations yet, so the live sdk-contract receipt fails.
-MISSING_SDK_OPERATIONS = {('honua-sdk', 'import'), ('Honua.Sdk', 'import')}
-
-
-def test_the_installed_suite_lacks_only_the_known_sdk_operations(manifest):
-    suite = ROOT / 'certification/installed-clients'
-    scenarios = {doc['id']: doc for doc in map(json.loads, (path.read_text() for path in (suite / 'scenarios').glob('*.json')))}
-    covered = set()
-    for cell in json.loads((suite / 'matrix.json').read_text())['cells']:
-        if cell['status'] == 'active':
-            covered |= {(manifest['clientArtifacts'].get(step.get('client') or cell['artifact'], {}).get('package'), step['id'])
-                        for step in scenarios.get(cell['scenario'], {}).get('steps', [])}
-    wanted = {(package, operation) for package in rows.SDK_PACKAGES for operation in rows.SDK_OPERATIONS}
-    assert wanted - covered == MISSING_SDK_OPERATIONS

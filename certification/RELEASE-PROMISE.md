@@ -135,12 +135,36 @@ Promotion refuses a bundle whose two locks bind different identities or honua-se
 enforces every row on the qualification lock. It evaluates the `security-open-high` receipt from the
 newest founder-dispatched `gate-release-promise.yml` run for that candidate again.
 
+### Producing a minted candidate's receipts
+
+A nightly-minted lock is derived from the snapshot commit the night pushed to
+`refs/nightly-candidates/<sha>`, not from trunk's manifest, so its producers must be told that commit.
+The night's `protocol_ledger` job prints it in its summary. Every producer takes it as `candidate_ref`:
+`.github/actions/candidate-input` checks the snapshot's trunk lineage and replaces the checkout's manifest
+and matrix before anything reads them. This keeps working when trunk's pins move during the burn.
+
+1. Dispatch `dispatch-promise-producers.yml` with `candidate_ref`. It starts `gate-contract.yml`,
+   `gate-contract-live.yml`, `gate-security.yml`, `gate-agent-safety.yml` and
+   `gate-security-regression.yml`, and prints the `platform_lock_digest` it derived. That digest must be
+   the sha256 of the bundle's `qualification-lock.json`. The run fails if a busy producer was skipped;
+   dispatch that producer again with `only`.
+2. Dispatch the others with the same `candidate_ref` and `platform_lock_digest`: `candidate-round.yml`,
+   then `exploratory-receipt.yml` after the session; `gate-rc2-aot-regression.yml` and
+   `gate-rc2-aot-soak.yml` with the honua-server proof run; and `gate-sbom.yml` with
+   `enforcement=strict`, `lock_digest` and the minting run as `lock_run_id`.
+3. The founder dispatches `gate-release-promise.yml` with the minting run as `lock_run_id` and the
+   security summary.
+
+The honua-server rows (`full-ci`, `cite`) are produced in that repository. A candidate frozen with
+`freeze_only` has no snapshot: its producers read trunk's manifest, so trunk's pins must not move until its
+receipts exist.
+
 ## Producer notes: the candidate round
 
 `candidate-round.yml` measures `install`, `journey-installed`, `clients-through-waf`,
 `live-regression` and `runs-itself` for one candidate ID, given on dispatch or regenerated from the
 trunk manifest on its weekly schedule. Its first job regenerates the qualification lock from the
-checked-out manifest and refuses bytes whose sha256 is not the candidate ID; the server image and
+checked-out manifest, or from the snapshot `candidate_ref` names, and refuses bytes whose sha256 is not the candidate ID; the server image and
 the installer commit come from that lock.
 
 1. `install` calls `produce-launch-stack-proof.yml` with `keep_stack`. It verifies both the
@@ -220,7 +244,7 @@ repository in the organization and GitHub reports it complete.
 
 `tools/image_row_receipt.py` writes the receipt of every candidate-image row this repository produces.
 Each gate passes it the result files it wrote and the image digest it tested. The tool regenerates the
-lock from the checked-out manifest and refuses bytes whose sha256 is not the candidate ID. A missing
+lock from the checked-out manifest, or the snapshot `candidate_ref` names, and refuses bytes whose sha256 is not the candidate ID. A missing
 result file, a candidate mismatch or a zero count is a failed check, so a green gate run can still carry
 a failing receipt.
 
@@ -231,9 +255,10 @@ a failing receipt.
 - `sdkVersions` comes from registry bytes checked against the manifest pins (`gate-contract.yml`) or
   from the packages `gate-installed-clients.yml` installed (`gate-contract-live.yml`). Both hash the
   published schema index.
-- `gate-contract-live.yml` requires a passing `import`, `publish` and `query` step for each of the
-  .NET, Python and JS SDKs. The suite has no `import` step for Python or .NET yet, so the
-  `sdk-contract` row fails until it does.
+- `gate-contract-live.yml` requires a passing `import`, `publish` and `query` step run by the client
+  classes of each of the .NET, Python and JS SDKs. The `honua` command line ships in the SDK packages but
+  does not count. The suite has no such `import` step for any of the three SDKs yet (its one import is
+  `honua admin import`), so the `sdk-contract` row fails until it does.
 - `gate-rc2-aot-soak.yml` needs `architecture` and `platformDigest` in the soak proof.
 - `gate-rc2-aot-regression.yml`, `gate-rc2-aot-soak.yml` and `gate-sbom.yml` need a proof run or a
   frozen lock run, so an operator dispatches them. `dispatch-promise-producers.yml` starts the others

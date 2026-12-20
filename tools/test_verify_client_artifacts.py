@@ -522,3 +522,28 @@ def test_verifier_cli_reports_a_registry_outage_with_its_own_exit_status(monkeyp
     monkeypatch.setattr(vca, 'verify_manifest', outage)
     assert vca.main(['--manifest', str(manifest)]) == 75
     assert 'TRANSIENT' in capsys.readouterr().out
+
+
+DOCUMENT_COMMIT = 'a' * 40
+
+
+def test_a_commit_pinned_document_is_hashed_from_its_published_bytes(monkeypatch):
+    asked = []
+    monkeypatch.setattr(vca, '_request', lambda url: asked.append(url) or b'{"schemas": []}')
+    digest = vca.published_document_sha256(
+        f'https://github.com/honua-io/geospatial-mcp/blob/{DOCUMENT_COMMIT}/spec/schemas/index.json')
+    assert digest == 'sha256:' + hashlib.sha256(b'{"schemas": []}').hexdigest()
+    assert asked == [f'https://raw.githubusercontent.com/honua-io/geospatial-mcp/{DOCUMENT_COMMIT}/spec/schemas/index.json']
+
+
+@pytest.mark.parametrize('url', [
+    'https://github.com/honua-io/geospatial-mcp/blob/trunk/spec/schemas/index.json',
+    f'https://github.com/honua-io/geospatial-mcp/blob/{DOCUMENT_COMMIT[:12]}/spec/schemas/index.json',
+    f'https://github.com/elsewhere/geospatial-mcp/blob/{DOCUMENT_COMMIT}/spec/schemas/index.json',
+    f'https://github.com.example/honua-io/geospatial-mcp/blob/{DOCUMENT_COMMIT}/spec/schemas/index.json',
+    f'https://raw.githubusercontent.com/honua-io/geospatial-mcp/{DOCUMENT_COMMIT}/spec/schemas/index.json',
+])
+def test_a_document_that_is_not_commit_pinned_in_the_organization_is_never_fetched(monkeypatch, url):
+    monkeypatch.setattr(vca, '_request', lambda _: pytest.fail('fetched'))
+    with pytest.raises(vca.VerificationError, match='not pinned to a commit'):
+        vca.published_document_sha256(url)

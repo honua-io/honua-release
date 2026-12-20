@@ -217,3 +217,46 @@ def test_unreadable_manifest_and_failed_train_lookup_fail_the_dispatcher(tmp_pat
 
 def test_without_a_digest_gate_dr_still_reads_the_drill_it_was_given():
     assert dict(dispatch.plan({}, '', {'gate-dr.yml'}, '9')) == {'gate-dr.yml': {'producer_run_id': '9'}}
+
+
+SNAPSHOT = 'd' * 40
+
+
+def test_a_candidate_snapshot_dispatches_the_promotion_producers_with_that_snapshot(monkeypatch, tmp_path):
+    monkeypatch.setattr(dispatch, 'qualification_lock_digest', lambda manifest: DIGEST)
+    commands, manifest = [], write_manifest(tmp_path / 'm.yaml')
+    argv = ['--manifest', str(manifest), '--dispatch', '--candidate-ref', SNAPSHOT]
+    assert dispatch.main(argv, run=fake_gh(commands)) == 0
+    dispatched = {command[3]: command for command in commands if command[:3] == ['gh', 'workflow', 'run']}
+    assert set(dispatched) == dispatch.promotion_workflows() & dispatch.DISPATCHED.keys()
+    for workflow, command in dispatched.items():
+        assert f'candidate_ref={SNAPSHOT}' in command and f'platform_lock_digest={DIGEST}' in command
+        assert 'candidate_ref' in dispatch_inputs(workflow)
+
+
+@pytest.mark.parametrize('busy', ['gate-contract.yml', 'release-train.yml'])
+def test_a_producer_skipped_for_a_snapshot_fails_so_it_can_be_rerun(monkeypatch, tmp_path, busy):
+    monkeypatch.setattr(dispatch, 'qualification_lock_digest', lambda manifest: DIGEST)
+    manifest = write_manifest(tmp_path / 'm.yaml')
+    argv = ['--manifest', str(manifest), '--dispatch', '--candidate-ref', SNAPSHOT]
+    assert dispatch.main(argv, run=fake_gh([], busy={busy})) == 1
+
+
+@pytest.mark.parametrize('argv', [['--candidate-ref', 'trunk'], ['--candidate-ref', SNAPSHOT, '--dr-producer-run', '9'],
+                                  ['--candidate-ref', SNAPSHOT, '--only', 'gate-docs.yml']])
+def test_an_unusable_snapshot_request_is_refused(tmp_path, argv):
+    with pytest.raises(SystemExit):
+        dispatch.main(['--manifest', str(write_manifest(tmp_path / 'm.yaml')), *argv])
+
+
+def test_a_snapshot_whose_lock_cannot_be_derived_dispatches_nothing(tmp_path):
+    commands, manifest = [], write_manifest(tmp_path / 'm.yaml', digest='pending')
+    assert dispatch.main(['--manifest', str(manifest), '--dispatch', '--candidate-ref', SNAPSHOT], run=fake_gh(commands)) == 1
+    assert not [command for command in commands if command[:3] == ['gh', 'workflow', 'run']]
+
+
+def test_the_dispatcher_adopts_the_snapshot_it_dispatches():
+    job = yaml.safe_load((ROOT / '.github/workflows/dispatch-promise-producers.yml').read_text())['jobs']['dispatch']
+    names = [str(step.get('uses')) for step in job['steps']]
+    assert names.index('./.github/actions/candidate-input') == 1
+    assert '--candidate-ref "$CANDIDATE_REF"' in job['steps'][-1]['run']
