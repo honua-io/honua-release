@@ -25,6 +25,12 @@ inputs:
   proof:
     default: ""
     description: Validated DR receipt or candidate-bound Launch Stack upgrade proof
+  results:
+    default: ""
+    description: Result files of a gate that measures a release promise v2 row, one name=path per line
+  tested_digest:
+    default: ""
+    description: Multi-architecture index digest the gate ran, for a gate that boots the candidate
 runs:
   using: composite
   steps:
@@ -39,11 +45,14 @@ runs:
         SERVER_SHA: ${{ inputs.server_sha }}
         IMAGE_DIGEST: ${{ inputs.image_digest }}
         PROOF: ${{ inputs.proof }}
+        RESULTS: ${{ inputs.results }}
+        TESTED_DIGEST: ${{ inputs.tested_digest }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         # An absent lock is regenerated from the consumed manifest (kept_gate_receipt.ensure_lock),
         # which needs the validation toolchain; producer report jobs install only PyYAML.
-        if [ "$STATUS" = "pass" ] && [ ! -f "$LOCK" ]; then
+        if [ -n "$RESULTS" ] || { [ "$STATUS" = "pass" ] && [ ! -f "$LOCK" ]; }; then
           python -m pip install --quiet -r tools/requirements-validation.txt
         fi
         args=()
@@ -52,6 +61,16 @@ runs:
         python tools/kept_gate_receipt.py --gate "$GATE" --status "$STATUS" \
           --lock "$LOCK" --lock-digest "$LOCK_DIGEST" --server-sha "$SERVER_SHA" --image-digest "$IMAGE_DIGEST" \
           --out "$RUNNER_TEMP/release-promise-receipts" "${args[@]}"
+        if [ -n "$RESULTS" ]; then
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          measured=()
+          while IFS= read -r result; do
+            if [ -n "$result" ]; then measured+=(--result "$result"); fi
+          done <<< "$RESULTS"
+          if [ -n "$TESTED_DIGEST" ]; then measured+=(--tested "index=$TESTED_DIGEST"); fi
+          python tools/image_row_receipt.py --gate "$GATE" --candidate-id "$LOCK_DIGEST" --manifest "$MANIFEST" \
+            --lock "$LOCK" "${measured[@]}" --out "$RUNNER_TEMP/release-promise-receipts"
+        fi
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: release-promise-receipts

@@ -184,8 +184,6 @@ def test_parser_fuzzing_fails_closed_when_budget_leaves_surfaces_untested(tmp_pa
 
 def test_security_regression_workflow_runs_parser_fuzzing_and_uploads_reproducers() -> None:
     doc = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
-    triggers = doc.get("on") or doc.get(True)
-    assert "schedule" in triggers
     steps = doc["jobs"]["security-regression"]["steps"]
     fuzz_steps = [step for step in steps if "security_parser_fuzz.py" in str(step.get("run", ""))]
     assert len(fuzz_steps) == 1

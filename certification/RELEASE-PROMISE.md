@@ -207,6 +207,29 @@ own statement of the session's length. Open P0 and P1 issues labelled
 failed checks; only their count is written. The search counts only when its token sees every
 repository in the organization and GitHub reports it complete.
 
+## Producer notes: the candidate image rows
+
+`tools/image_row_receipt.py` writes the receipt of every candidate-image row this repository produces.
+Each gate passes it the result files it wrote and the image digest it tested. The tool regenerates the
+lock from the checked-out manifest and refuses bytes whose sha256 is not the candidate ID. A missing
+result file, a candidate mismatch or a zero count is a failed check, so a green gate run can still carry
+a failing receipt.
+
+- `serverDigest` is reported only when every digest the gate tested is the pinned index, or is that
+  index's child for the architecture according to the registry.
+- `gate-contract.yml` reads source, not the image. It reports `serverDigest` only when both images'
+  revision label is the pinned honua-server commit.
+- `sdkVersions` comes from registry bytes checked against the manifest pins (`gate-contract.yml`) or
+  from the packages `gate-installed-clients.yml` installed (`gate-contract-live.yml`). Both hash the
+  published schema index.
+- `gate-contract-live.yml` requires a passing `import`, `publish` and `query` step for each of the
+  .NET, Python and JS SDKs. The suite has no `import` step for Python or .NET yet, so the
+  `sdk-contract` row fails until it does.
+- `gate-rc2-aot-soak.yml` needs `architecture` and `platformDigest` in the soak proof.
+- `gate-rc2-aot-regression.yml`, `gate-rc2-aot-soak.yml` and `gate-sbom.yml` need a proof run or a
+  frozen lock run, so an operator dispatches them. `dispatch-promise-producers.yml` starts the others
+  daily and whenever the pins change.
+
 ## Producer notes: agent-default-deny
 
 `gate-agent-safety.yml` (`tools/agent_safety_gate.py`) implements `security-agent-default-deny`

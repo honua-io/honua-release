@@ -105,23 +105,34 @@ def verify_proof_identity_and_age(
     return str(raw_time).strip()
 
 
-def _valid_aot_arch(entry: object) -> str | None:
-    if not isinstance(entry, dict) or not _all_true(entry, AOT_REQUIRED_FLAGS):
-        return None
-    digest = entry.get('platformDigest')
-    if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
-        return None
-    if not _is_int(entry.get('unhandledExceptions')) or entry['unhandledExceptions'] != 0:
-        return None
-    return digest
+def _aot_arch_checks(entry: object) -> dict[str, bool]:
+    found = entry if isinstance(entry, dict) else {}
+    digest, exceptions = found.get('platformDigest'), found.get('unhandledExceptions')
+    return {**{flag: found.get(flag) is True for flag in AOT_REQUIRED_FLAGS},
+            'platformDigest': isinstance(digest, str) and bool(DIGEST_RE.fullmatch(digest)),
+            'unhandledExceptions': _is_int(exceptions) and exceptions == 0}
+
+
+def aot_platform_digests(doc: dict) -> dict[str, object]:
+    arches = doc.get('architectures')
+    if not isinstance(arches, dict):
+        return {}
+    return {arch: entry.get('platformDigest') for arch, entry in arches.items() if isinstance(entry, dict)}
+
+
+def aot_checks(doc: dict) -> dict[str, bool]:
+    """Every check of the multi-architecture regression by name, true when the proof shows it passed."""
+    arches = doc.get('architectures')
+    arches = arches if isinstance(arches, dict) else {}
+    digests = list(aot_platform_digests(doc).values())
+    return {'architectures': set(arches) == AOT_ARCHES,
+            'distinctPlatformDigests': len({str(digest) for digest in digests}) == len(AOT_ARCHES),
+            **{f'{arch}.{name}': passed for arch in sorted(AOT_ARCHES)
+               for name, passed in _aot_arch_checks(arches.get(arch)).items()}}
 
 
 def _valid_aot_multiarch(doc: dict) -> bool:
-    arches = doc.get('architectures')
-    if not isinstance(arches, dict) or set(arches) != AOT_ARCHES:
-        return False
-    digests = [_valid_aot_arch(arches[arch]) for arch in AOT_ARCHES]
-    return all(digests) and len(set(digests)) == len(AOT_ARCHES)
+    return all(aot_checks(doc).values())
 
 
 def _valid_postgis_upgrade(doc: dict) -> bool:
@@ -198,23 +209,23 @@ def _valid_soak_latency(doc: dict) -> bool:
             and p50 <= p95 <= p99)
 
 
+def soak_checks(doc: dict) -> dict[str, bool]:
+    """Every condition of the memory-capped soak by name, true when the proof shows it held."""
+    duration, total, workloads = doc.get('durationSeconds'), doc.get('totalRequests'), doc.get('workloadsCovered')
+    return {
+        'duration': _is_positive_finite(duration) and duration >= MIN_SOAK_SECONDS,
+        'swapDisabled': doc.get('swapDisabled') is True,
+        'oomKills': _is_int(doc.get('oomKillCount')) and doc['oomKillCount'] == 0,
+        'http5xx': _is_int(doc.get('http5xxCount')) and doc['http5xxCount'] == 0,
+        'requestVolume': _is_int(total) and total >= MIN_SOAK_REQUESTS,
+        'workloads': isinstance(workloads, list) and REQUIRED_SOAK_WORKLOADS <= set(workloads),
+        'memory': _valid_soak_memory(doc),
+        'latency': _valid_soak_latency(doc),
+    }
+
+
 def _valid_aot_memory_soak(doc: dict) -> bool:
-    duration = doc.get('durationSeconds')
-    if not _is_positive_finite(duration) or duration < MIN_SOAK_SECONDS:
-        return False
-    if doc.get('swapDisabled') is not True:
-        return False
-    if not (_is_int(doc.get('oomKillCount')) and doc['oomKillCount'] == 0):
-        return False
-    if not (_is_int(doc.get('http5xxCount')) and doc['http5xxCount'] == 0):
-        return False
-    total = doc.get('totalRequests')
-    if not _is_int(total) or total < MIN_SOAK_REQUESTS:
-        return False
-    workloads = doc.get('workloadsCovered')
-    if not isinstance(workloads, list) or not REQUIRED_SOAK_WORKLOADS <= set(workloads):
-        return False
-    return _valid_soak_memory(doc) and _valid_soak_latency(doc)
+    return all(soak_checks(doc).values())
 
 
 VALIDATORS = {

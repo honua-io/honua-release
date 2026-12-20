@@ -1,5 +1,5 @@
 name: gate-rc2-aot-regression
-run-name: RC2 multi-arch Native AOT regression ${{ inputs.server_sha }}
+run-name: RC2 multi-arch Native AOT regression ${{ inputs.platform_lock_digest }}
 
 on:
   workflow_dispatch:
@@ -38,6 +38,7 @@ on:
 permissions:
   contents: read
   actions: read
+  packages: read
 
 concurrency:
   group: gate-rc2-aot-regression-${{ github.ref }}
@@ -55,6 +56,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Retrieve authenticated multi-arch Native AOT proof artifact
         env:
           GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
@@ -65,6 +72,7 @@ jobs:
           set -euo pipefail
           python3 tools/fetch_verified_evidence.py \
             --repo "$SOURCE_REPO" \
+            --workflow rc2-rigor-producers.yml \
             --run-id "$SOURCE_RUN_ID" \
             --artifact "$ARTIFACT_NAME" \
             --out evidence
@@ -83,6 +91,14 @@ jobs:
             --server-digest "$SERVER_DIGEST" \
             --lock-digest "$LOCK_DIGEST" \
             --out receipts
+      - name: Emit the candidate-bound release promise receipt
+        env:
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+          PROOF_FILE: ${{ inputs.proof_file }}
+        run: |
+          set -euo pipefail
+          python3 tools/image_row_receipt.py --gate gate-rc2-aot-regression --candidate-id "$LOCK_DIGEST" \
+            --result "proof=evidence/$PROOF_FILE" --out receipts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-promise-receipts

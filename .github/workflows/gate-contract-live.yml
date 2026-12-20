@@ -14,7 +14,7 @@
 #            failed, or the declaration is unreadable. bootstrap tolerates it; strict fails.
 
 name: gate-contract-live
-run-name: "gate-contract-live ${{ inputs.platform_label }} (${{ inputs.enforcement }})"
+run-name: "gate-contract-live ${{ inputs.platform_lock_digest || inputs.platform_label }} (${{ inputs.enforcement }})"
 
 on:
   workflow_dispatch:
@@ -54,6 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       overall_status: ${{ steps.verdict.outputs.status }}
+      tested_digest: ${{ steps.boot.outputs.tested_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Use the immutable candidate inputs
@@ -114,6 +115,7 @@ jobs:
             if docker image inspect --format '{{join .RepoDigests "\n"}}' "$(docker inspect --format '{{.Image}}' "$cid")" \
                 | grep -qxF "${repo}@${HONUA_SERVER_IMAGE##*@}"; then
               booted=true
+              echo "tested_digest=${HONUA_SERVER_IMAGE##*@}" >> "$GITHUB_OUTPUT"
             else
               why="the running server container is not ${HONUA_SERVER_IMAGE}"
             fi
@@ -191,10 +193,54 @@ jobs:
           if [ "$status" != pass ] && [ "$ENFORCEMENT" = strict ]; then
             echo "::error::strict enforcement requires contract-live to pass (status: $status)"; exit 1
           fi
+
+  # The published .NET, Python and JS SDKs, installed at the locked versions, drive the candidate.
+  installed-clients:
+    if: ${{ inputs.platform_lock_digest != '' }}
+    permissions:
+      contents: read
+      packages: read
+      id-token: write         # gate-installed-clients declares it for its installed-stack job
+    uses: ./.github/workflows/gate-installed-clients.yml
+    with:
+      candidate_ref: ${{ inputs.candidate_ref }}
+      platform_label: ${{ inputs.platform_label }}
+    secrets: inherit
+
+  receipt:
+    needs: [live, installed-clients]
+    if: ${{ !cancelled() && inputs.platform_lock_digest != '' && needs.live.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the immutable candidate inputs
+        if: ${{ inputs.candidate_ref }}
+        uses: ./.github/actions/candidate-input
+        with:
+          candidate_ref: ${{ inputs.candidate_ref }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: contract-live-report
+          path: results
+      # Without the suite's receipt the SDK checks are recorded as failed.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: installed-clients-receipt
+          path: results
       - name: Emit candidate-bound release promise receipt
-        if: ${{ success() && (inputs.platform_lock_digest) }}
+        if: ${{ success() }}
         uses: ./.github/actions/kept-gate-receipt
         with:
           gate: gate-contract-live
-          status: ${{ steps.verdict.outputs.status }}
+          status: ${{ needs.live.outputs.overall_status }}
           lock_digest: ${{ inputs.platform_lock_digest }}
+          tested_digest: ${{ needs.live.outputs.tested_digest }}
+          results: |
+            live=results/contract-live-report.json
+            clients=results/installed-client-certification.json

@@ -26,16 +26,13 @@ sys.path.insert(0, str(TOOLS_DIR))
 import installer_package  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
 from kept_gate_receipt import ensure_lock  # noqa: E402
+from promise_receipt import Measured, receipt, write_json, write_receipt  # noqa: E402
 
 INSTALL_CHECKS = ('create-complete', 'redis-off', 'hardened-profile', 'running-image-digest',
                   'image-size-budget', 'https-ready', 'healthy-ten-minutes-after-ready')
 HEALTH_SETTLE_SECONDS = 600
 RUNS_ITSELF_ROWS = ('operates-1', 'operates-2', 'operates-3', 'operates-4', 'operates-5', 'operates-6',
                     'operates-9', 'operates-10', 'operates-11', 'operates-12-notify')
-
-
-def utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 def read_json(path: Path) -> dict | None:
@@ -77,12 +74,6 @@ class InstalledFrom(NamedTuple):
     package: Path
     installer_sha: str
     qualification_package: Path | None = None
-
-
-class Measured(NamedTuple):
-    """One row's observed identities and its (total, failed) checks."""
-    observed: dict
-    checks: tuple[int, int]
 
 
 def _json_document(content: bytes) -> object:
@@ -143,15 +134,6 @@ def runs_itself_observed(proof: dict | None) -> dict:
                 'templateSha256': proof.get('templateSha256'),
                 'qualificationTemplateSha256': proof.get('qualificationTemplateSha256')}
     return {name: value for name, value in recorded.items() if isinstance(value, str)}
-
-
-def receipt(row: str, lock_bytes: bytes, measured: Measured) -> dict:
-    observed, (total, failed) = measured
-    observes = next(item['observes'] for item in promise.load_contract()['rows'] if item['id'] == row)
-    return {'schema': promise.RECEIPT_SCHEMA, 'row': row, 'candidateId': promise.candidate_id(lock_bytes),
-            'executed': True, 'checks': {'total': total, 'failed': failed},
-            'status': 'pass' if total > 0 and failed == 0 else 'fail', 'observedAt': utc_now(),
-            'observed': {name: observed[name] for name in observes if name in observed}}
 
 
 def install_checks(install: dict | None, healthy: Callable[[], bool]) -> tuple[int, int]:
@@ -221,11 +203,6 @@ def _row_observed(args: argparse.Namespace) -> dict:
     return (read_json(args.observed) if args.observed else None) or {}
 
 
-def _write(path: Path, document: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-
-
 def _outputs(values: dict) -> None:
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
         stream.writelines(f'{name}={value}\n' for name, value in values.items())
@@ -267,11 +244,10 @@ def main(argv: list[str] | None = None) -> int:
                                              json.loads(args.deployed_template.read_text(encoding='utf-8')),
                                              InstalledFrom(args.package, args.installer_sha,
                                                            args.qualification_package))
-            _write(args.out, identities)
+            write_json(args.out, identities)
         else:
             document = receipt(args.row, args.lock.read_bytes(), Measured(_row_observed(args), _row_checks(args)))
-            _write(args.out / f'{args.row}.json', document)
-            print(f"{args.row}: {document['checks']['total']} checks, {document['checks']['failed']} failed")
+            write_receipt(args.out, document)
     except (OSError, ValueError, KeyError) as error:
         print(f'::error::round receipts {args.command}: {error}', file=sys.stderr)
         return 1

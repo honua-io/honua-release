@@ -450,7 +450,7 @@ def security_workflow_steps():
 def test_workflow_contract_enforces_pins_seeding_https_digests_restarts_and_artifact(security_workflow_steps):
     triggers, steps = security_workflow_steps
     assert {"server_sha", "server_digest", "platform_lock_digest"} <= set(triggers["workflow_dispatch"]["inputs"])
-    assert any(item.get("cron") == "0 9 * * 0" for item in triggers["schedule"])
+    assert set(triggers) == {"workflow_dispatch"}, "the promise dispatcher starts the daily candidate run"
     uses_values = [step["uses"] for step in steps if "uses" in step]
     assert uses_values and all(SHA_PIN_RE.fullmatch(value) for value in uses_values)
     serialized = WORKFLOW_PATH.read_text(encoding="utf-8")

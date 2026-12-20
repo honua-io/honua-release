@@ -23,7 +23,8 @@ from typing import Callable
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
 
-import round_receipts as rounds  # noqa: E402
+from promise_receipt import Measured, receipt, write_receipt  # noqa: E402
+from round_receipts import read_json  # noqa: E402
 
 ROW = 'exploratory'
 MINIMUM_SESSION_MINUTES = 90
@@ -114,14 +115,13 @@ def main(argv: list[str] | None = None) -> int:
         session_failures = 0 if session_recorded(args.session_record, args.candidate_id) else 1
         require_whole_organization()
         checks = exploratory_checks(session_failures, open_findings(label))
-        observed = rounds.read_json(args.observed) or {}
-        document = rounds.receipt(ROW, args.lock.read_bytes(), rounds.Measured(observed, checks))
-        args.out.mkdir(parents=True, exist_ok=True)
-        (args.out / f'{ROW}.json').write_text(json.dumps(document, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        observed = read_json(args.observed) or {}
+        document = receipt(ROW, args.lock.read_bytes(), Measured(observed, checks))
+        write_receipt(args.out, document)
     except (OSError, ValueError) as error:
         print(f'::error::exploratory receipt: {error}', file=sys.stderr)
         return 1
-    print(f"{ROW}: {document['checks']['total']} checks, {document['checks']['failed']} failed; findings label {label}")
+    print(f'findings label {label}')
     return 0
 
 

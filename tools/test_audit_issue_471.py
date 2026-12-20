@@ -87,7 +87,7 @@ def test_scan_reports_cannot_pass_partial_duplicate_or_failed_coverage(tmp_path,
     for i, name in enumerate(selected):
         (fragments / f"{i}.json").write_text(json.dumps({"gate": name, "status": "pass", "why": "tested"}))
     step = _step(workflow, "report", "Assemble gate-report.json")
-    env = {"PLATFORM_LABEL": "2026.1-rc.1", "ENFORCEMENT": enforcement,
+    env = {"PLATFORM_LABEL": "2026.1-rc.1", "ENFORCEMENT": enforcement, "SEVERITY": "CRITICAL",
            "RUN_URL": "https://example.test/run/1", "GITHUB_OUTPUT": str(tmp_path / "output"),
            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
            "IMAGE_RESULT": "failure" if problem == "failed-image" else "success",
@@ -110,7 +110,7 @@ def test_passing_scans_require_successful_findings_verification(tmp_path, enforc
     for name in _fragment_names("gate-security.yml"):
         (fragments / f"{name}.json").write_text(json.dumps({"gate": name, "status": "pass", "why": "tested"}))
     step = _step("gate-security.yml", "report", "Assemble gate-report.json")
-    env = {"PLATFORM_LABEL": "2026.1-rc.1", "ENFORCEMENT": enforcement,
+    env = {"PLATFORM_LABEL": "2026.1-rc.1", "ENFORCEMENT": enforcement, "SEVERITY": "CRITICAL",
            "RUN_URL": "https://example.test/run/1", "GITHUB_OUTPUT": str(tmp_path / "output"),
            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), "IMAGE_RESULT": "success",
            "OTHER_RESULT": "success", "FINDINGS_RESULT": result, "FINDINGS_STATUS": status}

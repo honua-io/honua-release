@@ -25,6 +25,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / 'certification/release-promise.v1.json'
+CONTRACT_V2 = ROOT / 'certification/release-promise.v2.json'
 REPO = 'honua-io/honua-release'
 REF = 'trunk'
 
@@ -42,6 +43,7 @@ DISPATCHED = {
     'gate-executable-docs.yml': {},
     'gate-source-facts.yml': {'server_sha': '{server_sha}', 'server_digest': '{server_digest}'},
     'gate-agent-safety.yml': {'server_sha': '{server_sha}', 'server_digest': '{server_digest}'},
+    'gate-security-regression.yml': {'server_sha': '{server_sha}', 'server_digest': '{server_digest}'},
     'gate-ga-capabilities.yml': {'server_sha': '{server_sha}', 'server_digest': '{server_digest}'},
 }
 EXCLUDED = {
@@ -55,12 +57,13 @@ EXCLUDED = {
     'gate-protocol-certification.yml': 'matrix inputs come from the nightly protocol ledger',
     'capacity-soak.yml': 'long soak on a sized stack (GA only)',
     'gate-release-outcomes.yml': 'outcome evaluation on an installed stack',
-    'gate-rc2-aot-regression.yml': 'multi-arch live Native AOT container regression pass',
+    'gate-rc2-aot-regression.yml': 'needs the honua-server multi-arch Native AOT proof run',
     'gate-rc2-upgrade-recovery.yml': 'prior-RC PostGIS migration upgrade and degraded-startup drill',
     'gate-rc2-client-proxy.yml': 'real GIS client and HTTPS reverse-proxy smoke matrix',
     'gate-rc2-tenant-security.yml': 'single-tenant parity and multi-tenant isolation matrix',
-    'gate-rc2-aot-soak.yml': '10-minute memory-capped Native AOT mixed-load soak',
-    'gate-security-regression.yml': 'ARM64 container HTTP security regression suite (scheduled and workflow_dispatch)',
+    'gate-rc2-aot-soak.yml': 'needs the honua-server memory-capped soak proof run',
+    'candidate-round.yml': 'installs a fresh stack for one dispatched candidate',
+    'exploratory-receipt.yml': 'needs the recorded exploratory session',
     'gate-ai-compliance.yml': 'compiles AI guardrails compliance pack after candidate promise receipts complete',
 }
 IN_FLIGHT = {'queued', 'in_progress', 'waiting', 'requested', 'pending'}
@@ -71,10 +74,13 @@ SHA = re.compile(r'^[0-9a-f]{40}$')
 DIGEST = re.compile(r'^sha256:[0-9a-f]{64}$')
 
 
-def contract_workflows(contract: Path = CONTRACT) -> set[str]:
+def contract_workflows(contract: Path = CONTRACT, contract_v2: Path = CONTRACT_V2) -> set[str]:
+    """Every workflow of this repository that produces a row of either release promise."""
     document = json.loads(contract.read_text())
     rows = document['rows'] + document['outcomes']
-    return {name for row in rows for name in (row.get('workflow'), *row.get('additionalWorkflows', [])) if name}
+    producers = [row['producer'] for row in json.loads(contract_v2.read_text())['rows']]
+    return ({name for row in rows for name in (row.get('workflow'), *row.get('additionalWorkflows', [])) if name}
+            | {name for producer in producers if producer.get('repo') == REPO for name in producer['workflows']})
 
 
 def qualification_lock_digest(manifest: Path, generate=None) -> str:

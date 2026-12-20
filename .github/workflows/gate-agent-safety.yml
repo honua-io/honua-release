@@ -7,7 +7,7 @@
 # proposal, every inventory route was called, no direct route call succeeded, the proposals and
 # refusals name the agent in the audit, and the administrator state is unchanged.
 name: gate-agent-safety
-run-name: Agent safety ${{ inputs.server_sha }}
+run-name: Agent safety ${{ inputs.platform_lock_digest }}
 on:
   workflow_dispatch:
     inputs:
@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - run: python -m pip install PyYAML
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt
       # The candidate's committed agent route rule list says which governed routes apply their own
       # agent rule. Only a commit already on honua-server trunk is accepted.
       - name: Fetch the candidate's agent route rules and route inventory
@@ -74,6 +74,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Boot the exact candidate
+        id: boot
         env:
           HONUA_SERVER_IMAGE: ${{ steps.image.outputs.ref }}
           E2E_OUT: ${{ runner.temp }}/agent-safety
@@ -86,6 +87,7 @@ jobs:
           repo="${HONUA_SERVER_IMAGE%%@*}"
           docker image inspect --format '{{join .RepoDigests "\n"}}' "$(docker inspect --format '{{.Image}}' "$cid")" \
             | grep -qxF "${repo}@${HONUA_SERVER_IMAGE##*@}" || { echo "the running server is not ${HONUA_SERVER_IMAGE}" >&2; exit 1; }
+          echo "tested_digest=${HONUA_SERVER_IMAGE##*@}" >> "$GITHUB_OUTPUT"
       # The walk seeds the state its fixtures name (tools/agent_safety_seed.py) before it starts.
       - name: Walk every mutating route as an agent
         env:
@@ -103,11 +105,22 @@ jobs:
           E2E_HTTPS: "on"
           E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
         run: bash e2e/harness/boot.sh down || true
+      - name: Emit the candidate-bound release promise receipts
+        if: ${{ !cancelled() }}
+        env:
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+          TESTED_DIGEST: ${{ steps.boot.outputs.tested_digest }}
+        run: |
+          set -euo pipefail
+          python tools/image_row_receipt.py --gate gate-agent-safety --candidate-id "$LOCK_DIGEST" \
+            --result verdict=security-agent-default-deny.json --result report=agent-safety-report.json \
+            --tested "index=$TESTED_DIGEST" --out receipts
+          if [ -f security-agent-default-deny.json ]; then cp security-agent-default-deny.json receipts/; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: release-promise-receipts
-          path: security-agent-default-deny.json
+          path: receipts/
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

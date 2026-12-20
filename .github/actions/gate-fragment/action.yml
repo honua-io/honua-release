@@ -33,6 +33,10 @@ inputs:
       Empty (default) keeps the original `gate-fragment-<gate>` name; e.g. `cert-` namespaces them.
     required: false
     default: ""
+  image_digest:
+    description: "Digest of the image this gate pulled and examined; recorded as imageDigest when set"
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -45,6 +49,7 @@ runs:
         SOURCE: ${{ inputs.source }}
         WHY: ${{ inputs.why }}
         ENF: ${{ inputs.enforcement }}
+        IMAGE_DIGEST: ${{ inputs.image_digest }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         set -euo pipefail
@@ -60,7 +65,9 @@ runs:
           --arg why "$WHY" \
           --arg enforcement "$ENF" \
           --arg evidence "$RUN_URL" \
-          '{gate:$gate, status:$status, source:$source, why:$why, enforcement:$enforcement, evidence_url:$evidence}' \
+          --arg image "$IMAGE_DIGEST" \
+          '{gate:$gate, status:$status, source:$source, why:$why, enforcement:$enforcement, evidence_url:$evidence}
+           + (if $image == "" then {} else {imageDigest:$image} end)' \
           > "$RUNNER_TEMP/fragments/$GATE.json"
         cat "$RUNNER_TEMP/fragments/$GATE.json"
 

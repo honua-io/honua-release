@@ -17,7 +17,7 @@
 # gates in one train run).
 
 name: gate-security
-run-name: "gate-security ${{ inputs.platform_label }} (${{ inputs.enforcement }})"
+run-name: "gate-security ${{ inputs.platform_lock_digest || inputs.platform_label }} (${{ inputs.enforcement }})"
 
 on:
   # Daily strict runs with the promise digest come from dispatch-promise-producers.yml; a
@@ -122,6 +122,7 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u honua --password-stdin >/dev/null 2>&1 || true
           if [ -n "$IMG" ] && docker pull --platform "linux/${{ matrix.architecture }}" "$IMG" >/tmp/pull.log 2>&1; then
             echo "pulled=1" >> "$GITHUB_OUTPUT"
+            echo "image_digest=${IMG##*@}" >> "$GITHUB_OUTPUT"
           else
             echo "pulled=0" >> "$GITHUB_OUTPUT"; echo "image unpullable (expected if private/not built):"; tail -n 3 /tmp/pull.log || true
           fi
@@ -161,6 +162,7 @@ jobs:
           gate: security-image-${{ matrix.component }}-${{ matrix.architecture }}
           status: ${{ env.status || 'fail' }}
           source: ${{ env.source || 'image' }}
+          image_digest: ${{ steps.pull.outputs.image_digest }}
           why: ${{ env.why || 'job crashed before recording a result' }}
           enforcement: ${{ inputs.enforcement }}
           prefix: sec-
@@ -328,7 +330,8 @@ jobs:
           if [ "$FINDINGS_RESULT" = "success" ] && [ "$FINDINGS_STATUS" = "pass" ]; then
             FINDINGS=pass
           fi
-          jq --arg status "$FINDINGS" '
+          jq --arg status "$FINDINGS" --arg severity "$SEVERITY" '
+            .severity = $severity |
             .gates += [{gate:"security-findings", status:$status, decided:$status,
                         source:"findings-verifier",
                         why:(if $status=="pass" then "required findings verification passed"
@@ -368,5 +371,6 @@ jobs:
         uses: ./.github/actions/kept-gate-receipt
         with:
           gate: gate-security
+          results: gate-report=out/gate-report.json
           status: ${{ steps.assemble.outputs.overall_status }}
           lock_digest: ${{ inputs.platform_lock_digest }}

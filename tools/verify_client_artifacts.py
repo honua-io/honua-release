@@ -98,6 +98,14 @@ def _sha256_pin(data: bytes) -> str:
     return f"sha256:{hashlib.sha256(data).hexdigest()}"
 
 
+def published_document_sha256(url: str) -> str:
+    """The sha256 of a file named by its GitHub page at an immutable commit."""
+    match = re.fullmatch(r"https://github\.com/(honua-io/[\w.-]+)/blob/([0-9a-f]{40}/.+)", url)
+    if not match:
+        raise VerificationError(f"document is not pinned to a commit: {url}")
+    return _sha256_pin(_request(f"https://raw.githubusercontent.com/{match.group(1)}/{match.group(2)}"))
+
+
 def _sha512_sri(data: bytes) -> str:
     encoded = base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
     return f"sha512-{encoded}"
