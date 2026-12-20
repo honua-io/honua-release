@@ -126,6 +126,15 @@ Cross-repository producers need a token with Actions read access to those reposi
 admission, the workflow refuses a `server_image_tag` whose digest, or a `server_sha`, differs from
 the admitted lock.
 
+## Running promotion
+
+`promote.yml` evaluates the same contract through `tools/promotion_promises.py` before it publishes.
+Producers run before the minting train adds its post-gate references, so their receipts name the
+`qualification-lock.json` retained in the certified bundle, not the published `platform-lock.json`.
+Promotion refuses a bundle whose two locks bind different identities or honua-server commits, then
+enforces every row on the qualification lock. It evaluates the `security-open-high` receipt from the
+newest founder-dispatched `gate-release-promise.yml` run for that candidate again.
+
 ## Producer notes: the candidate round
 
 `candidate-round.yml` measures `install`, `journey-installed`, `clients-through-waf`,
