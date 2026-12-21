@@ -284,7 +284,7 @@ jobs:
           set -uo pipefail
           python certification/clients-through-waf/clients_through_waf.py --manifest platform-manifest.yaml --out "$RESULT"
           [[ -s "$RESULT" ]] || { echo "::error::The client readers wrote no result"; exit 1; }
-          status=$(jq -r 'if .checks.failed == 0 then "pass" else "fail" end' "$RESULT")
+          status=$(jq -r 'if .checks.total > 0 and .checks.failed == 0 then "pass" else "fail" end' "$RESULT")
           echo "status=$status" >> "$GITHUB_OUTPUT"
           jq -r '.readers[] | "| \(.id) | \(.status) | \(.featureCount) of \(.expectedCount) | \(.forbidden403) |"' "$RESULT" \
             | { echo "| reader | status | features | 403s |"; echo "|---|---|---|---|"; cat; } >> "$GITHUB_STEP_SUMMARY"
