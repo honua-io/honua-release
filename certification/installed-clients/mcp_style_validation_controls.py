@@ -12,6 +12,7 @@ import mcp_style_validation as validation
 import mcp_style_state as state
 from mcp_render_validation_controls import FIXTURE, bootstrap, runtime, SOURCE, IMAGE
 from mcp_map_package_validation_controls import control_wire
+from mcp_result_frame_vectors import frame_variants
 
 
 def envelope(value, error=False):
@@ -141,6 +142,14 @@ def change_output(entry, **values):
 
 
 class StyleControls(unittest.TestCase):
+    def test_framed_fixed_notice_and_half_framed_server_results(self):
+        for label, value, refused in frame_variants(controls, lambda value: value["calls"], rebind):
+            with self.subTest(server=label):
+                if refused:
+                    with self.assertRaises((ValueError, KeyError, TypeError)): validation.judge(FIXTURE, bootstrap(), value)
+                else:
+                    self.assertTrue(validation.judge(FIXTURE, bootstrap(), value))
+
     def test_style_text_is_exactly_the_server_shape(self):
         # honua-server #6901: [json], or [summary, json] once the JSON reaches 1024 characters.
         large = {"styleId": "authored", "layers": [{"id": n, "paint": {"fill-color": "#" + "a" * 6}, "note": "x" * 40} for n in range(20)]}

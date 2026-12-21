@@ -54,6 +54,8 @@ import time
 import urllib.error
 import urllib.request
 
+from mcp_result_view import unframe_resource_result
+
 DEFAULT_REVISION = '8628668794df9f0c22a490e59cedaee409cc1bdd'
 EXECUTOR_COMPOSE = 'docs/get-started/compose.executor.yaml'
 MARKER = 'public.arc_ops_marker'
@@ -134,7 +136,7 @@ class Manager:
             if raw.startswith(('event:', 'data:')):
                 raw = '\n'.join(line[5:].strip() for line in raw.splitlines() if line.startswith('data:'))
             try:
-                contents = json.loads(raw)['result']['contents']
+                contents = unframe_resource_result(json.loads(raw)['result'])['contents']
                 value = json.loads(contents[0]['text'])
             except (ValueError, KeyError, IndexError, TypeError):
                 return None

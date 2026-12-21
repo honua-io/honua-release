@@ -309,7 +309,7 @@ def check_capability_manifest(endpoint: str, fetch: Fetcher, *, expected: dict |
                               frozen_server: dict | None = None) -> CheckResult:
     """Live capability-manifest check (honua-release#61): GET {endpoint}/api/v1/capabilities/manifest
     and assert every id in the committed expected-GA list (e2e/expected-ga-manifest.json, minus its
-    `excluded` — currently `security.mtls`/`alerts.geofence`, both deliberately gated) is
+    `excluded` — reviewed surfaces that are deliberately gated or experimental) is
     `supported=true`. When `authenticated_fetch` is supplied (an admin-X-API-Key-bearing Fetcher) the
     SAME ids must additionally be `available=true` (except the file's `availabilityGated` ids, which
     stay asserted `supported=true` only); unauthenticated callers get an `available` count as

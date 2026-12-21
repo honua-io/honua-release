@@ -15,7 +15,7 @@ const names = ["fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_execute_plan_st
   "mcp_ingest_publish_validation.mjs", "mcp_ingest_publish_validation.py", "mcp_map_package_validation.mjs", "mcp_map_package_validation.py",
   "mcp_plan_validation.py", "mcp_render_bootstrap.py", "mcp_render_validation.mjs", "mcp_render_validation.py", "mcp_style_state.py",
   "mcp_style_validation.mjs", "mcp_style_validation.py", "oracles.py", "regression.py", "render_png.py",
-  "mcp_publish_result_validation.mjs", "mcp_publish_result_validation.py", "mcp_publish_result_state.py", "mcp_publish_result_setup.py"];
+  "mcp_publish_result_validation.mjs", "mcp_publish_result_validation.py", "mcp_publish_result_state.py", "mcp_publish_result_setup.py", "mcp_result_frame.py", "mcp_result_frame.mjs"];
 const operations = ["tools/call:publish_result"];
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 function setup() {

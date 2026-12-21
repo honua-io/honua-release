@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mcp_execute_plan_validation as execution
 import mcp_map_package_validation as composition
 from mcp_render_validation import negative_output
+from mcp_result_frame import unframe_resource_result
 
 OPERATIONS = ["tools/call:create_app", "resources/read:App",
               "tools/call:validate_package", "tools/call:preview_package"]
@@ -44,7 +45,7 @@ def prerequisites(fixture, bootstrap, value):
     results = [c for c in value["execution"]["calls"] if c["id"] == "restarted-results"]
     if len(results) != 1:
         raise ValueError("app requires exactly one rejudged real execution artifact")
-    package = composition.strict_json(results[0]["result"]["contents"][0]["text"])
+    package = composition.strict_json(unframe_resource_result(results[0]["result"])["contents"][0]["text"])
     return judged, mapped["mapId"], package["artifacts"][0]["artifactId"]
 
 

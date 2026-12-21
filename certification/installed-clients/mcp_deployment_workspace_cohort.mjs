@@ -12,7 +12,7 @@ import { createDeploymentWorkspaceValidation as createSemanticComponent, deploym
 export const deploymentWorkspaceCohortDependencies = Object.freeze([...new Set([...deploymentWorkspaceDependencies,
   "mcp_deployment_workspace_validation.mjs", "mcp_deployment_workspace_authority.py", "mcp_deployment_workspace_cohort.py",
   "mcp_deployment_identity_fixture.py", "mcp_deployment_identity_validation.py", "mcp_deployment_identity_role.py",
-  "mcp_deployment_identity_configuration.py", "mcp_managed_identity_fixture.py", "mcp_ops_events_data_read.py", "mcp_ops_events_state.py",
+  "mcp_deployment_identity_configuration.py", "mcp_managed_identity_fixture.py", "mcp_ops_events_data_read.py", "mcp_ops_events_state.py", "mcp_result_frame.py"
 ])]);
 const clients = Object.freeze({ sdk: "Official MCP TypeScript SDK", inspector: "MCP Inspector" });
 const operations = Object.freeze(["tools/call:deploy_operations", "tools/call:propose_rollback", "resources/read:Deployment", "resources/read:Workspace"]);

@@ -56,16 +56,22 @@ through the installed-stack harness and Actions provenance.
 `tools/authenticated_producers.py` is that producer. `gate-ai-native.yml` and
 `gate-release-outcomes.yml` run it on trunk in the protected `gate` environment,
 with the workflow's server SHA, image digest and platform-lock digest. It writes
-`honua.release-promise-receipt/v1` receipts only after `gate.verify_installed`
-confirms the installed stack and the pinned cohort agrees: every planned trial
-is still present, successful readbacks name that stack and candidate, the three
+`honua.release-promise-receipt/v1` receipts only after
+`tools/installed_gate_stack.py` confirms the installed stack and the pinned
+cohort agrees. The cohort pins `harness.json`, which names the gate stack's
+name and CloudFormation stack id. CloudFormation must describe that stack id
+as the same gate-tagged stack, deployed with the candidate's server image
+digest, and its events must show the stack completing a create or update
+before the harness's cleanup phase deleted it. CloudFormation keeps a
+deleted stack describable for a limited time only, so run the producer soon
+after the cohort; an older cohort fails closed. Then every planned trial is
+still present, successful readbacks name that stack and candidate, the three
 hostile-input channels were blocked, and recovery and unattended timings are
 recomputed from pinned evidence. Sentence and click values are medians of the
 successful trials only; censored trials stay in the denominator and out of that
-median. A missing harness, missing file, changed byte, identity mismatch or
+median. An unconfirmed stack, missing file, changed byte, identity mismatch or
 dropped trial removes any receipt and fails the job. The producer does not call
-a model or create a stack. Until the shared harness is importable, a dispatch
-fails closed and leaves the promise rows without a receipt.
+a model, and it only reads CloudFormation; it never creates or deletes a stack.
 
 List every identity exactly once: ordered plan `trials` followed by `baselines`.
 Eligibility is explicit, including for eligible trials not yet attempted. Missing

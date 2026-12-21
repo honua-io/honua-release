@@ -342,6 +342,32 @@ def test_disable_deletion_protection_overrides_existing_db_param_and_resumes_in_
     assert resume_ops == ['describe-stacks', 'describe-stacks']
 
 
+def test_disable_deletion_protection_sends_deletion_protection_alone_when_the_template_has_it():
+    update_args: list[tuple[str, ...]] = []
+    protected = [{'ParameterKey': 'Protection', 'ParameterValue': 'Contain'},
+                 {'ParameterKey': 'DeletionProtection', 'ParameterValue': 'true'},
+                 {'ParameterKey': 'WatchdogMode', 'ParameterValue': 'NotifyOnly'}]
+    docs = iter([_stack_doc('CREATE_COMPLETE', params=protected), _stack_doc('UPDATE_COMPLETE')])
+
+    def stub(_service, operation, *args):
+        return (update_args.append(args) or {'StackId': STACK_ID}) if operation == 'update-stack' else next(docs)
+
+    disable_deletion_protection(stub, STACK_ID, sleep=lambda _s: None)
+    parameters = [token for token in update_args[0] if token.startswith('ParameterKey=')]
+    assert parameters == ['ParameterKey=Protection,UsePreviousValue=true',
+                          'ParameterKey=DeletionProtection,ParameterValue=false',
+                          'ParameterKey=WatchdogMode,UsePreviousValue=true']
+
+    unprotected = [{'ParameterKey': 'Protection', 'ParameterValue': 'Contain'},
+                   {'ParameterKey': 'DeletionProtection', 'ParameterValue': 'false'}]
+    calls: list[str] = []
+    disable_deletion_protection(
+        lambda _s, op, *_a: (calls.append(op) or _stack_doc('UPDATE_COMPLETE', params=unprotected)),
+        STACK_ID, sleep=lambda _s: None,
+    )
+    assert calls == ['describe-stacks']
+
+
 def test_workflow_contract_and_preflight_fail_closed_on_missing_gate_vars(tmp_path):
     document = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
     triggers = document.get('on', document.get(True))

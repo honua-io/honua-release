@@ -8,6 +8,7 @@ import unittest
 import mcp_app_package_validation as validation
 from mcp_execute_plan_validation_controls import controls as execution_controls
 from mcp_map_package_validation_controls import control_wire, observations as map_controls, responses as map_responses
+from mcp_result_frame_vectors import frame_variants
 from mcp_render_validation_controls import FIXTURE, bootstrap
 
 
@@ -85,6 +86,14 @@ def controls():
 
 
 class AppPackageControls(unittest.TestCase):
+    def test_framed_fixed_notice_and_half_framed_server_results(self):
+        for label, value, refused in frame_variants(controls, lambda value: value["cases"] + value["reads"] + value["reviews"], rebind):
+            with self.subTest(server=label):
+                if refused:
+                    with self.assertRaises((ValueError, KeyError, TypeError)): validation.judge(FIXTURE, bootstrap(), value)
+                else:
+                    self.assertTrue(validation.judge(FIXTURE, bootstrap(), value))
+
     def assert_refused(self, value):
         with self.assertRaises((ValueError, KeyError, TypeError)):
             validation.judge(FIXTURE, bootstrap(), value)

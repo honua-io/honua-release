@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { lifecycle } from './gp_native_mcp.mjs';
+import { fixedNoticeToolResult, frameToolResult, halfFramedToolResult } from '../certification/installed-clients/mcp_result_frame_fixture.mjs';
+
+const framings = { framed: frameToolResult, 'fixed-notice': fixedNoticeToolResult, 'half-framed': halfFramedToolResult };
 
 async function run(mode, operation = 'cancel') {
   const calls = [];
@@ -23,6 +26,7 @@ async function run(mode, operation = 'cancel') {
       result = { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: mode === 'contradictory' ? { ...value, jobId: 'other' } : value,
         ...(mode === 'tool-error' ? { isError: true } : {}) };
       if (mode === 'empty') result = { content: [] };
+      if (framings[mode]) result = framings[mode](result);
     }
     response.writeHead(200, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
@@ -46,7 +50,13 @@ test('actual installed SDK submits and repeats cancellation without claiming ces
   assert.equal(cancelled.calls.filter(x => x.body.method === 'tools/call').length, 2);
   assert.ok(cancelled.calls.every(x => x.key === 'control'));
 });
-for (const [mode, reason] of [['missing-tool', 'missing-tool'], ['cursor-loop', 'incomplete-discovery'],
+for (const mode of ['framed', 'fixed-notice']) {
+  test(`SDK reads a ${mode} result as its enclosed output`, async () => {
+    assert.equal((await run(mode, 'submit')).value.jobId, 'job-1');
+    assert.equal((await run(mode)).value.responses.length, 2);
+  });
+}
+for (const [mode, reason] of [['half-framed', 'framed tool result does not close with its boundary marker'], ['missing-tool', 'missing-tool'], ['cursor-loop', 'incomplete-discovery'],
   ['wrong-job', 'invalid-acknowledgement'], ['false-ack', 'invalid-acknowledgement'],
   ['completed', 'invalid-acknowledgement'], ['readable-result', 'invalid-acknowledgement'],
   ['contradictory', 'contradictory-output'], ['tool-error', 'tool-error'], ['empty', 'missing-output']]) {

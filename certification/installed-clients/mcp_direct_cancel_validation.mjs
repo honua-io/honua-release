@@ -6,7 +6,7 @@ import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
-import { observeCandidateRequest, observedResponse } from "./mcp_candidate_wire.mjs";
+import { observeCandidateRequest, observedResponse, resourceJson, toolOutput } from "./mcp_candidate_wire.mjs";
 
 export const directCancelDependencies = Object.freeze([
   "mcp_direct_cancel_validation.py", "mcp_direct_cancel_state.py", "mcp_direct_cancel_config.py",
@@ -15,7 +15,7 @@ export const directCancelDependencies = Object.freeze([
   "mcp_style_validation.py", "mcp_style_state.py", "mcp_ingest_publish_validation.py",
   "mcp_ingest_publish_state.py", "mcp_map_package_validation.py", "mcp_render_validation.py",
   "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs",
-  "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json",
+  "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"
 ]);
 export const directCancelOperation = "tools/call:cancel_job";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -150,7 +150,7 @@ export function createDirectCancelValidation({ directory, sourceSha, sha256, boo
         await tool("limited-pre", "honua_cancel_job", { jobId: setup.fakeJobId }, "limited");
         observed.snapshots.preflight = state(setup);
         const submission = await tool("execute", "honua_execute_plan", setup.arguments);
-        const identity = submission?.structuredContent;
+        const identity = toolOutput(submission);
         if (submission?.isError === true || typeof identity?.jobId !== "string"
             || !/^gp-[a-f0-9]{24,32}$/.test(identity.jobId)
             || identity.resourceUri !== `honua://jobs/${identity.jobId}`)
@@ -160,10 +160,7 @@ export function createDirectCancelValidation({ directory, sourceSha, sha256, boo
         let running = false;
         for (let index = 0; index < 40; index++) {
           const result = await jobRead(`poll-running-${index}`, uri);
-          const content = result?.contents?.[0];
-          if (content?.mimeType !== "application/json" || content?.uri !== uri || typeof content.text !== "string")
-            throw new Error("direct cancellation did not read the original job");
-          const status = JSON.parse(content.text).status;
+          const { status } = resourceJson(result, uri);
           if (["Succeeded", "Failed", "Cancelled"].includes(status))
             throw new Error("direct cancellation job became terminal before an actual Running observation");
           if (status === "Running") { running = true; break; }
@@ -183,10 +180,7 @@ export function createDirectCancelValidation({ directory, sourceSha, sha256, boo
         let cancelled = false;
         for (let index = 0; index < 80; index++) {
           const result = await jobRead(`poll-terminal-${index}`, uri);
-          const content = result?.contents?.[0];
-          if (content?.mimeType !== "application/json" || content?.uri !== uri || typeof content.text !== "string")
-            throw new Error("direct cancellation lost original job readback");
-          const status = JSON.parse(content.text).status;
+          const { status } = resourceJson(result, uri);
           if (["Succeeded", "Failed"].includes(status))
             throw new Error("direct cancellation reached wrong terminal state");
           if (status === "Cancelled") { cancelled = true; break; }

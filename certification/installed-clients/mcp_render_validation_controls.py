@@ -14,6 +14,7 @@ import zlib
 
 import mcp_render_bootstrap as bootstrap_module
 import mcp_render_validation as validation
+from mcp_result_frame_vectors import frame_variants
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = (HERE / "fixture.v1.json").read_bytes()
@@ -96,6 +97,14 @@ def observations():
 
 
 class RenderControls(unittest.TestCase):
+    def test_framed_fixed_notice_and_half_framed_server_results(self):
+        for label, value, refused in frame_variants(observations, lambda value: value["cases"], lambda value: value):
+            with self.subTest(server=label):
+                if refused:
+                    with self.assertRaises((ValueError, KeyError, TypeError)): validation.judge(FIXTURE, bootstrap(), value)
+                else:
+                    self.assertTrue(validation.judge(FIXTURE, bootstrap(), value))
+
     def test_authored_geometry_and_all_three_requests_pass(self):
         observed = observations()
         layer = observed["cases"][0]["arguments"]["layers"][0]

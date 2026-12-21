@@ -17,6 +17,7 @@ from agent_e2e_fixture_database import FixtureDatabase, ident
 from agent_e2e_pack import PackError, canonical_digest
 from agent_e2e_scenario_operations import data, token
 from agent_e2e_studio_observer import instant
+from mcp_result_view import FrameError, unframe_tool_result
 
 CREATE = 'honua_workspace_create_dataset_import_task'
 SUBMIT = 'honua_workspace_submit_dataset_import'
@@ -25,6 +26,14 @@ SUBMIT = 'honua_workspace_submit_dataset_import'
 def require(condition, reason):
     if not condition:
         raise PackError(reason)
+
+
+def native_result(worker_result):
+    """The model action's tool result as an unframed server sends it."""
+    try:
+        return unframe_tool_result(worker_result.get('agentResult', {}).get('content', {}))
+    except FrameError:
+        raise PackError('model action result is partly framed') from None
 
 
 class SqlImportedDataset:
@@ -153,7 +162,7 @@ class DatasetImportObserver:
         require(self.eligible(action), 'import observation requires an actual selected canonical workspace action')
         arguments, tool = action['input'].get('arguments', {}), action['input']['name']
         require(arguments.get('workspaceId') == self.binding['workspaceId'], 'model selected another import workspace')
-        result = worker_result.get('agentResult', {}).get('content', {})
+        result = native_result(worker_result)
         require(result.get('isError', False) is False and isinstance(result.get('structuredContent'), dict),
                 'model import action lacks native structured output')
         value, prefix = result['structuredContent'], 'import-'+dispatch['actionId'][:32]

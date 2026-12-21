@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mcp_render_validation import scenario as fixture_binding, negative_output
 from mcp_map_package_validation import (strict_json, same_json, json_tool_output,
     observed_wire, client_observation, anonymous_tool_refusal, resource_refusal, wire_frame, structured_text_content)
+from mcp_result_frame import unframe_resource_result
 
 OPERATIONS = ["tools/call:ingest_dataset", "tools/call:publish_service", "resources/read:Published service"]
 SCHEMA = "honua.mcp-ingest-publish-scenario/v1"
@@ -160,7 +161,7 @@ def failed_publication(result, arguments, completed):
 
 
 def resource_output(result, published, snapshot):
-    content = result.get("contents") if isinstance(result, dict) else None
+    content = unframe_resource_result(result).get("contents")
     if (not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict)
             or content[0].get("uri") != published["serviceUri"] or content[0].get("mimeType") != "application/json"
             or not isinstance(content[0].get("text"), str)):

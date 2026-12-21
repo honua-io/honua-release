@@ -6,14 +6,14 @@ import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
-import { observeCandidateRequest, observedResponse } from "./mcp_candidate_wire.mjs";
+import { observeCandidateRequest, observedResponse, toolOutput } from "./mcp_candidate_wire.mjs";
 
 export const opsEventsDependencies = Object.freeze([
   "mcp_ops_events_validation.py", "mcp_ops_events_data_read.py", "mcp_ops_events_state.py", "mcp_ops_events_config.py", "mcp_ops_events_setup.py",
   "mcp_managed_identity_fixture.py", "mcp_execute_plan_state.py", "mcp_execute_plan_validation.py", "mcp_plan_validation.py",
   "mcp_style_validation.py", "mcp_ingest_publish_validation.py", "mcp_map_package_validation.py", "mcp_render_validation.py",
   "render_png.py", "mcp_style_state.py", "mcp_ingest_publish_state.py", "fixture.v1.json", "mcp_candidate_wire.mjs",
-  "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json",
+  "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"
 ]);
 const operations = ["tools/call:ops_findings", "tools/call:alert_events", "tools/call:operate_events", "resources/read:Ops findings"];
 const immutable = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
@@ -139,7 +139,7 @@ export function createOpsEventsValidation({ directory, sourceSha, sha256, bootst
           const frame = observedResponse(transport.wire.invocation);
           entry.result = Object.hasOwn(frame, "error") ? frame : frame.result;
           if (positive) entry.after = probe(false);
-          if (entry.id === "alerts-first") cursor = entry.result?.structuredContent?.nextCursor;
+          if (entry.id === "alerts-first") cursor = toolOutput(entry.result)?.nextCursor;
         }
       } finally {
         for (const role of ["limited", "full"]) if (fixtures[role]) {
