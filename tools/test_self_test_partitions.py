@@ -64,6 +64,8 @@ def test_partition_environments_preserve_signing_and_pins(manifest_jobs):
         setup = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-python@"))
         assert setup["with"]["cache"] == "pip"
         assert setup["with"]["cache-dependency-path"] == "tools/requirements-validation.txt"
+        node = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-node@"))
+        assert node["with"]["node-version"] == "22.23.3"
 
 
 def test_partition_scope_includes_required_release_contracts():
@@ -105,7 +107,7 @@ def receipts():
     module = load_partition_runner()
     inventory = [f"tools/test_{file}.py::test_value" for file in range(12)]
     return [{"partition": index, "inventory": inventory, "selected": selected,
-             "executed": selected, "exitCode": 0}
+             "executed": selected, "skipped": [], "exitCode": 0}
             for index, selected in enumerate(module.partition_inventory(inventory, {}))]
 
 
@@ -113,10 +115,25 @@ def test_receipt_conservation_accepts_only_a_complete_execution():
     load_partition_runner().verify_receipts(receipts())
 
 
+def test_receipt_conservation_tracks_allowlisted_skips_separately_from_executed():
+    module = load_partition_runner()
+    allowed = "tools/test_agent_e2e_fixture_database.py::test_opt_in"
+    inventory = [f"tools/test_{file}.py::test_value" for file in range(11)] + [allowed]
+    values = [{"partition": index, "inventory": inventory, "selected": selected,
+               "executed": [node for node in selected if node != allowed],
+               "skipped": [node for node in selected if node == allowed], "exitCode": 0}
+              for index, selected in enumerate(module.partition_inventory(inventory, {}))]
+    module.verify_receipts(values)
+
+
 @pytest.mark.parametrize("damage,reason", [
     ("missing", "missing or duplicate"), ("duplicate", "missing or duplicate"),
     ("overlap", "exactly once"), ("omission", "exactly once"),
     ("collection-drift", "collection drift"), ("failed", "partition failed"),
+    ("bool-exit-code", "partition failed"), ("float-exit-code", "partition failed"),
+    ("bool-partition", "missing or duplicate"), ("missing-skipped", "missing skipped"),
+    ("bad-skipped-type", "skipped entries"),
+    ("unexpected-skip", "unexpected skipped"), ("double-counted-skip", "both executed and skipped"),
     ("not-executed", "full selection"), ("empty", "nonempty and unique"),
     ("invalid-index", "missing or duplicate"),
 ])
@@ -134,11 +151,32 @@ def test_receipt_conservation_refuses_false_green(damage, reason):
         values[0]["inventory"] = values[0]["inventory"][:-1]
     elif damage == "failed":
         values[0]["exitCode"] = 1
+    elif damage == "bool-exit-code":
+        values[0]["exitCode"] = False
+    elif damage == "float-exit-code":
+        values[0]["exitCode"] = 0.0
+    elif damage == "bool-partition":
+        values[0]["partition"] = False
+    elif damage == "missing-skipped":
+        values[0].pop("skipped")
+    elif damage == "bad-skipped-type":
+        values[0]["skipped"] = None
+    elif damage == "unexpected-skip":
+        node = values[0]["executed"].pop()
+        values[0]["skipped"] = [node]
+    elif damage == "double-counted-skip":
+        allowed = "tools/test_agent_e2e_fixture_database.py::test_opt_in"
+        values[0]["inventory"] = [*values[0]["inventory"], allowed]
+        for value in values[1:]:
+            value["inventory"] = values[0]["inventory"]
+        values[0]["selected"].append(allowed)
+        values[0]["executed"].append(allowed)
+        values[0]["skipped"].append(allowed)
     elif damage == "not-executed":
         values[0]["executed"] = []
     elif damage == "empty":
         for value in values:
-            value.update(inventory=[], selected=[], executed=[])
+            value.update(inventory=[], selected=[], executed=[], skipped=[])
     else:
         values[0]["partition"] = -1
     with pytest.raises(ValueError, match=reason):
@@ -161,7 +199,8 @@ def fixture_runner(root):
     return script
 
 
-@pytest.mark.parametrize("mode", ["success", "failure", "subtest-failure", "setup-only"])
+@pytest.mark.parametrize("mode", ["success", "failure", "subtest-failure", "setup-only",
+                                  "unexpected-skip", "body-skip"])
 def test_workflow_entrypoint_conserves_real_outcomes(tmp_path, mode):
     script = fixture_runner(tmp_path)
     cases = [1, -1] if mode == "subtest-failure" else [1, 2]
@@ -172,9 +211,12 @@ def test_workflow_entrypoint_conserves_real_outcomes(tmp_path, mode):
     if mode in ("failure", "setup-only"):
         with (tmp_path / "tools/test_example.py").open("a") as stream:
             stream.write("def test_injected_failure():\n    assert False\n")
-    else:
+    elif mode == "unexpected-skip":
         with (tmp_path / "tools/test_example.py").open("a") as stream:
             stream.write("import pytest\n@pytest.mark.skip(reason='fixture skip')\ndef test_skip():\n    assert False\n")
+    elif mode == "body-skip":
+        with (tmp_path / "tools/test_example.py").open("a") as stream:
+            stream.write("import pytest\ndef test_body_skip():\n    pytest.skip('body skip')\n")
     outputs = tmp_path / "receipts"
     outputs.mkdir()
     environment = {key: value for key, value in os.environ.items() if key != "PYTEST_ADDOPTS"}
@@ -186,7 +228,8 @@ def test_workflow_entrypoint_conserves_real_outcomes(tmp_path, mode):
         outcomes.append(subprocess.run([sys.executable, str(script), "run", str(index), "--output", str(output)],
                                        cwd=tmp_path, env=environment, capture_output=True, text=True))
     expected = {"success": [0] * 6, "failure": [0, 0, 0, 0, 0, 1],
-                "subtest-failure": [0, 0, 0, 0, 0, 1], "setup-only": [1] * 6}
+                "subtest-failure": [0, 0, 0, 0, 0, 1], "setup-only": [1] * 6,
+                "unexpected-skip": [0, 0, 0, 0, 0, 1], "body-skip": [0, 0, 0, 0, 0, 1]}
     assert sorted(result.returncode for result in outcomes) == expected[mode], outcomes
     values = [json.loads(path.read_text()) for path in sorted(outputs.glob("*.json"))]
     assert values[0]["selected"]
@@ -197,6 +240,10 @@ def test_workflow_entrypoint_conserves_real_outcomes(tmp_path, mode):
     if mode == "failure":
         failed = next(value for value in values if value["exitCode"] == 1)
         assert "tools/test_example.py::test_injected_failure" in failed["selected"]
+    elif mode in ("unexpected-skip", "body-skip"):
+        target = "tools/test_example.py::test_skip" if mode == "unexpected-skip" else "tools/test_example.py::test_body_skip"
+        assert target in values[0]["skipped"]
+        assert target not in values[0]["executed"]
 
 
 def test_workflow_entrypoint_requires_the_scheduling_input(tmp_path):
