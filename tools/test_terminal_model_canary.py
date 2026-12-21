@@ -1014,6 +1014,48 @@ def test_driver_adapter_rejects_a_response_missing_protocol_fields(tmp_path: Pat
         adapter.invoke("setup", {})
 
 
+@pytest.mark.parametrize("case", [
+    (
+        {"status": "blocked", "errorCategory": "ExecutionError"},
+        "; driverError=ExecutionError",
+        None,
+    ),
+    (
+        {
+            "status": "blocked",
+            "errorCategory": "ExecutionError",
+            "error": "compose key custody\npassword=hunter2 missing vars",
+        },
+        "; driverError=ExecutionError: compose key custody password=[REDACTED] missing vars",
+        "hunter2",
+    ),
+    (
+        {"status": "blocked", "errorCategory": "private-sentinel", "error": "secret-payload"},
+        "; structuredFailure=false",
+        "secret-payload",
+    ),
+])
+def test_driver_adapter_surfaces_redacted_driver_error_on_incomplete_setup(
+    tmp_path: Path, case: tuple[dict, str, str | None]
+):
+    payload, expected, forbidden = case
+    driver = tmp_path / "blocked_driver.py"
+    driver.write_text(
+        f"import json, sys\njson.load(sys.stdin)\nprint(json.dumps({payload!r}))\n",
+        encoding="utf-8",
+    )
+    adapter = canary.DriverAdapter(driver, json.loads(PROTOCOL.read_text(encoding="utf-8")))
+
+    with pytest.raises(canary.CanaryError) as exc_info:
+        adapter.invoke("setup", {})
+
+    message = str(exc_info.value)
+    assert "omitted required fields" in message
+    assert message.endswith(expected)
+    if forbidden is not None:
+        assert forbidden not in message
+
+
 def test_harness_source_imports_stage_ids_instead_of_duplicating_them():
     journey = json.loads(JOURNEY.read_text(encoding="utf-8"))
     source = (REPO_ROOT / "tools" / "terminal_model_canary.py").read_text(encoding="utf-8")
