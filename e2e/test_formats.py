@@ -27,7 +27,7 @@ def test_docker_user_args_are_portable(monkeypatch):
     assert formats.docker_user_args() == []
 
 
-def test_filegdb_fixture_is_a_gdb_zip(monkeypatch, tmp_path):
+def _configure_formats(monkeypatch, tmp_path):
     formats = _load_formats_module()
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
@@ -35,17 +35,23 @@ def test_filegdb_fixture_is_a_gdb_zip(monkeypatch, tmp_path):
     monkeypatch.setattr(formats, "FIX", fixtures)
     monkeypatch.setattr(formats, "WORK", tmp_path / "samples")
     formats.WORK.mkdir()
+    return formats
 
-    class Result:
-        returncode = 0
-        stderr = b""
+
+class _OkResult:
+    returncode = 0
+    stderr = b""
+
+
+def test_filegdb_fixture_is_a_gdb_zip(monkeypatch, tmp_path):
+    formats = _configure_formats(monkeypatch, tmp_path)
 
     def fake_run(command, **_kwargs):
         assert "OpenFileGDB" in command
         gdb = formats.WORK / "sample.gdb"
         gdb.mkdir()
         (gdb / "a00000001.gdbtable").write_bytes(b"fixture")
-        return Result()
+        return _OkResult()
 
     monkeypatch.setattr(formats.subprocess, "run", fake_run)
     archive = formats.gdal_filegdb_zip()
@@ -100,3 +106,44 @@ def test_csv_read_declares_the_source_crs_its_wkt_column_cannot_carry(monkeypatc
     status, count, note = formats.read_csv()
     assert (status, count) == ("pass", 2), note
     assert seen == [("sample.csv", {"SourceSrid": "4326"}, "text/csv")]
+
+
+def test_gdal_image_is_digest_pinned_off_alpine_small():
+    formats = _load_formats_module()
+    assert "@sha256:" in formats.GDAL_IMAGE
+    assert "alpine-small" not in formats.GDAL_IMAGE
+    assert not formats.GDAL_IMAGE.endswith(":latest")
+
+
+def test_gdal_convert_passes_driver_and_extra_args(monkeypatch, tmp_path):
+    formats = _configure_formats(monkeypatch, tmp_path)
+    seen = []
+
+    def fake_run(command, **_kwargs):
+        seen.append(command)
+        (formats.WORK / "sample.geoparquet").write_bytes(b"PAR1")
+        return _OkResult()
+
+    monkeypatch.setattr(formats.subprocess, "run", fake_run)
+    out = formats.gdal_convert("Parquet", "sample.geoparquet", ["-lco", "GEOMETRY_ENCODING=WKB"])
+    assert out == formats.WORK / "sample.geoparquet"
+    assert len(seen) == 1
+    assert seen[0][-6:] == ["-f", "Parquet", "/d/sample.geoparquet", "/d/source.geojson", "-lco", "GEOMETRY_ENCODING=WKB"]
+
+
+def test_gdal_shapefile_zip_falls_back_to_host_zip(monkeypatch, tmp_path):
+    formats = _configure_formats(monkeypatch, tmp_path)
+
+    def fake_run(_command, **_kwargs):
+        shpdir = formats.WORK / "shp"
+        shpdir.mkdir()
+        (shpdir / "layer.shp").write_bytes(b"shp")
+        return _OkResult()
+
+    monkeypatch.setattr(formats.subprocess, "run", fake_run)
+    archive = formats.gdal_shapefile_zip()
+    assert archive is not None
+
+    import zipfile
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.namelist() == ["layer.shp"]
