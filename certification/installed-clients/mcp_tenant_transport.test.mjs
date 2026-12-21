@@ -34,7 +34,7 @@ async function candidate() {
 function installation() {
   const directory=mkdtempSync(join(tmpdir(),"release-explicit-tenant-controls-"));
   for(const name of ["mcp_fixed_client_launcher.mjs","mcp_fixed_sdk_runner.mjs","mcp_fixed_client_manifest.v1.json",
-    "mcp_map_package_validation.py","mcp_render_validation.py","render_png.py"])copyFileSync(join(here,name),join(directory,name));
+    "mcp_map_package_validation.py","mcp_render_validation.py","render_png.py", "mcp_result_frame.py"])copyFileSync(join(here,name),join(directory,name));
   const manifestPath=join(directory,"mcp_fixed_client_manifest.v1.json");
   const root=prepareControlledInstallation(directory,manifestPath);
   const manifest=JSON.parse(readFileSync(manifestPath));const selected=manifest.clients.inspector;

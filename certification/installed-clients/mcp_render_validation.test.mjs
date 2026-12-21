@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { createRenderValidation, createRenderBootstrap } from "./mcp_render_validation.mjs";
 
 const original = fileURLToPath(new URL("./", import.meta.url));
-const names = ["mcp_render_validation.py", "render_png.py", "fixture.v1.json"];
+const names = ["mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_result_frame.py"];
 const sha256 = Object.fromEntries(names.map((name) => [name, createHash("sha256").update(readFileSync(join(original, name))).digest("hex")]));
 const candidateSourceSha = "b".repeat(40), candidateImage = `ghcr.io/honua-io/honua-server@sha256:${"c".repeat(64)}`;
 
@@ -101,7 +101,7 @@ test("valid proof then source mutation refuses before callbacks or Python execut
 });
 
 test("bootstrap delegates only after every setup dependency is verified", () => {
-  const files = ["mcp_render_bootstrap.py", "regression.py", "oracles.py", "mcp_plan_validation.py", "render_png.py", "fixture.v1.json", "mcp_render_validation.py"];
+  const files = ["mcp_render_bootstrap.py", "regression.py", "oracles.py", "mcp_plan_validation.py", "render_png.py", "fixture.v1.json", "mcp_render_validation.py", "mcp_result_frame.py"];
   for (const changed of files) {
     const directory = mkdtempSync(join(tmpdir(), "release-render-bootstrap-source-"));
     try {
