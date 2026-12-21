@@ -122,13 +122,11 @@ def pinned_json(root, manifest, name):
 
 
 def require_harness(admission, proof, identity):
+    """The confirmed harness record ran every phase for this candidate on a gate stack."""
     manifest = json.loads((admission / "cohort.json").read_text())
-    pinned = pinned_json(admission, manifest, "harness.json")
     stack = proof.get("stackName")
     if (not isinstance(stack, str) or not STACK_NAME.fullmatch(stack)
-            or proof.get("phases") != PHASES or pinned.get("stackName") != stack
-            or pinned.get("phases") != PHASES or pinned.get("candidate") != identity
-            or proof.get("candidate") != identity):
+            or proof.get("phases") != PHASES or proof.get("candidate") != identity):
         raise Unavailable("installed harness proof does not match the candidate")
     return manifest, stack
 

@@ -33,7 +33,8 @@ def describe_stack(stack_id: str) -> dict:
 
 def pinned_harness_record(admission: Path) -> dict:
     manifest = json.loads((admission / "cohort.json").read_text())
-    pinned = (manifest.get("files") or {}).get(HARNESS_RECORD)
+    require(isinstance(manifest, dict) and isinstance(manifest.get("files"), dict), "the cohort pins no files")
+    pinned = manifest["files"].get(HARNESS_RECORD)
     try:
         path = confined(admission, HARNESS_RECORD)
     except (OSError, ValueError) as error:
