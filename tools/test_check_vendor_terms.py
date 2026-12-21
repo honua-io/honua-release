@@ -495,6 +495,25 @@ def test_committed_allowlist_loads():
     assert entries and all(entry.reason and entry.owner for entry in entries)
 
 
+GEOVOLUMES_I3S_MEDIA_TYPE = "application/vnd.esri.i3s.json"
+
+
+@pytest.mark.parametrize("path, excepted", [
+    ("src/Honua.Protocols/Scene/GeoVolumes/GeoVolumeCollectionProjection.cs", True),
+    ("tests/dotnet/Honua.Protocols.Scene.Tests/Source/GeoVolumesEndpointTests.cs", True),
+    ("src/Honua.Protocols/Scene/I3s/I3sSceneServerEndpoints.cs", False),
+])
+def test_committed_allowlist_covers_the_geovolumes_i3s_media_type_only_in_its_two_files(path, excepted):
+    allowlist = vt.load_allowlist(vt.ALLOWLIST)
+    line = f'    internal const string I3sMediaType = "{GEOVOLUMES_I3S_MEDIA_TYPE}";\n'
+    hits = vt.Classifier("honua-server", VOCABULARY, allowlist).classify_text(path, line)
+    hit = only(hits, "esri")
+    assert hit.cls == "avoidable"
+    assert (hit.exception is not None) == excepted
+    prose = vt.Classifier("honua-server", VOCABULARY, allowlist).classify_text(path, "// esri media type\n")
+    assert only(prose, "esri").exception is None
+
+
 # Confidential terms covered by requirement R30.
 
 @pytest.mark.parametrize("path, line, token, category", [
