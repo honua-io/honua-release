@@ -213,10 +213,14 @@ the installer commit come from that lock.
    that succeeded hands its result file to its receipt; any other outcome is an executed row with its
    checks failed. The install receipt probes readiness ten minutes or more after the stack was ready.
 5. `teardown` deletes the round stack (`tools/reap_gate_stacks.py --stack`, which accepts only the
-   stack whose `HonuaGateAttempt` tag is this run's). It runs whatever the rows did, lowers deletion
-   protection through the template's own parameters as the reaper does, and reports any retained
-   database snapshot. `reap-gate-stacks.yml` deletes a gate stack a cancelled runner left behind
-   after six hours.
+   stack whose `HonuaGateAttempt` tag is this run's). It runs whatever the rows did and lowers
+   deletion protection through the template's own parameters as the reaper does: `DeletionProtection=false`
+   alone, or `Protection=Watch` with `DatabaseDeletionProtection=false` on a template without that input.
+   A stack from the customer installer package keeps its `honua-protection-<stack-uuid>` CloudTrail trail
+   and the trail's bucket on delete; the teardown stops and deletes the trail, empties every version
+   from the bucket and deletes it with its policy. It reports every other retained resource and any
+   retained database snapshot. `reap-gate-stacks.yml` deletes a gate stack a cancelled runner left
+   behind after six hours, with the same cleanup.
 6. `promise-receipts` adds the Runs-Itself receipt and uploads `release-promise-receipts`.
 
 A round is not re-run: its stack is gone once the first attempt ends, so the receipt jobs refuse a

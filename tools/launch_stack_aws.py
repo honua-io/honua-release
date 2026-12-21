@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from launch_stack_observations import ObservationError, one, require
 from launch_stack_profile import (
     COMPLETE_STATUSES, ELASTICACHE_PREFIX, PROTECTED_STAGES, REDIS_TOKEN, REQUIRED_PROTECTION,
-    verify_hardened_profile, verify_redis_off,
+    unprotect_overrides, verify_hardened_profile, verify_redis_off,
 )
 from native_ecs_attempt import AmbiguousStackCreate, OwnedAttempt, RetryableStackRead, describe_with_retry
 
@@ -29,7 +29,6 @@ UPDATABLE_STACK_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPD
 UPDATE_IN_PROGRESS_STATUSES = frozenset({'UPDATE_IN_PROGRESS', 'UPDATE_COMPLETE_CLEANUP_IN_PROGRESS'})
 SKIP_UNPROTECT_STATUSES = frozenset({'ROLLBACK_COMPLETE', 'CREATE_FAILED', 'DELETE_IN_PROGRESS', 'DELETE_COMPLETE'})
 STACK_CAPABILITIES = ('CAPABILITY_IAM', 'CAPABILITY_NAMED_IAM', 'CAPABILITY_AUTO_EXPAND')
-UNPROTECT_OVERRIDES = {'Protection': 'Watch', 'DatabaseDeletionProtection': 'false'}
 NO_UPDATES_MESSAGE = 'no updates are to be performed'
 AWS_ERROR_CODE_RE = re.compile(r'An error occurred \(([^)]+)\)')
 ACCOUNT_ID_RE = re.compile(r'^[0-9]{12}$')
@@ -246,12 +245,17 @@ def _describe_stack(aws: Any, stack_id: str) -> dict:
     return one(response.get('Stacks'), 'Missing or ambiguous stack while disabling deletion protection')
 
 
+def _stack_parameter_values(stack: dict) -> dict:
+    return {p.get('ParameterKey'): p.get('ParameterValue') for p in (stack.get('Parameters') or [])}
+
+
 def _is_unprotected(stack: dict) -> bool:
-    params = {p.get('ParameterKey'): p.get('ParameterValue') for p in (stack.get('Parameters') or [])}
-    return all(params.get(key) == value for key, value in UNPROTECT_OVERRIDES.items())
+    params = _stack_parameter_values(stack)
+    return all(params.get(key) == value for key, value in unprotect_overrides(params).items())
 
 
 def _unprotect_parameters(stack: dict) -> list[str]:
+    overrides = unprotect_overrides(_stack_parameter_values(stack))
     seen: set[str] = set()
     args: list[str] = []
     for param in (stack.get('Parameters') or []):
@@ -260,12 +264,12 @@ def _unprotect_parameters(stack: dict) -> list[str]:
             continue
         seen.add(key)
         entry = (
-            f'ParameterKey={key},ParameterValue={UNPROTECT_OVERRIDES[key]}'
-            if key in UNPROTECT_OVERRIDES
+            f'ParameterKey={key},ParameterValue={overrides[key]}'
+            if key in overrides
             else f'ParameterKey={key},UsePreviousValue=true'
         )
         args.append(entry)
-    for key, value in UNPROTECT_OVERRIDES.items():
+    for key, value in overrides.items():
         if key not in seen:
             args.append(f'ParameterKey={key},ParameterValue={value}')
     return args

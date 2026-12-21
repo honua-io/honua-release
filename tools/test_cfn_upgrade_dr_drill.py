@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -221,3 +222,59 @@ def test_gate_dr_and_gate_upgrade_consume_cfn_drill_proof():
     assert "cfn_upgrade_run_id" in upg_text
     assert "produce-cfn-upgrade-dr-proof.yml" in upg_text
     assert "frozen-lock/platform-lock.json" in nightly_text
+
+
+class FakeDrillCfn:
+    def __init__(self, parameters):
+        self.stack = {"StackId": "arn:aws:cloudformation:us-east-1:000000000000:stack/honua-gate-udr-1/9a1b",
+                      "StackStatus": "CREATE_COMPLETE", "Parameters": parameters}
+        self.calls = []
+
+    def describe_stacks(self, StackName):
+        return {"Stacks": [self.stack]}
+
+    def update_stack(self, **kwargs):
+        self.calls.append(("update_stack", kwargs["Parameters"]))
+
+    def delete_stack(self, **kwargs):
+        self.calls.append(("delete_stack", kwargs["StackName"]))
+
+    def get_waiter(self, name):
+        return type("Waiter", (), {"wait": lambda _self, **_kwargs: self.calls.append(("wait", name))})()
+
+
+class FakeDrillRds:
+    def describe_db_instances(self):
+        return {"DBInstances": []}
+
+    def describe_db_snapshots(self, SnapshotType):
+        return {"DBSnapshots": []}
+
+
+@pytest.mark.parametrize("parameters, sent", [
+    ([{"ParameterKey": "Protection", "ParameterValue": "Contain"},
+      {"ParameterKey": "DatabaseDeletionProtection", "ParameterValue": "true"}],
+     [{"ParameterKey": "Protection", "ParameterValue": "Watch"},
+      {"ParameterKey": "DatabaseDeletionProtection", "ParameterValue": "false"}]),
+    ([{"ParameterKey": "Protection", "ParameterValue": "Contain"},
+      {"ParameterKey": "DeletionProtection", "ParameterValue": "true"}],
+     [{"ParameterKey": "Protection", "UsePreviousValue": True},
+      {"ParameterKey": "DeletionProtection", "ParameterValue": "false"}]),
+], ids=["old-template", "new-template"])
+def test_drill_cleanup_unprotects_for_the_template_then_removes_a_retained_trail(monkeypatch, parameters, sent):
+    import cfn_upgrade_dr_aws as aws_drill
+
+    cfn = FakeDrillCfn(parameters)
+    clients = {"cloudformation": cfn, "rds": FakeDrillRds()}
+    monkeypatch.setitem(sys.modules, "boto3", type("Boto3", (), {
+        "client": staticmethod(lambda service, region_name: clients[service])}))
+    monkeypatch.setenv("HONUA_GATE_CFN_ROLE_ARN", "cfn-role")
+    monkeypatch.setattr(aws_drill, "AwsJsonTransport", lambda region: ("transport", region))
+    monkeypatch.setattr(aws_drill, "remove_retained_trails",
+                        lambda transport, stack_id: cfn.calls.append(("remove_retained_trails", transport, stack_id)))
+    aws_drill.cleanup_resources(type("Config", (), {"stack_name": "honua-gate-udr-1", "region": "us-east-1"})())
+    assert cfn.calls == [
+        ("update_stack", sent), ("wait", "stack_update_complete"),
+        ("delete_stack", "honua-gate-udr-1"), ("wait", "stack_delete_complete"),
+        ("remove_retained_trails", ("transport", "us-east-1"), cfn.stack["StackId"]),
+    ]
