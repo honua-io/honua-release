@@ -5,7 +5,7 @@ Producer receipts name the qualification lock, because they run before the minti
 post-gate references to the published lock. Both locks are retained in the certified bundle. They must
 bind the same identities and honua-server commit, and the qualification lock is then evaluated by
 tools/rc_gate_window.py. The security-open-high receipt is the one a security-summary actor supplied to the
-newest gate-release-promise run for that candidate; it is evaluated again here, not trusted as a verdict.
+gate-release-promise run for that candidate that executed last; it is evaluated again here, not trusted as a verdict.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import urllib.parse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import rc_gate_window as window  # noqa: E402
+from execution_order import AmbiguousOrder, instant, latest_execution  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
 
 REPO = 'honua-io/honua-release'
@@ -48,14 +49,21 @@ def _security_summary_run(run: dict, candidate_id: str) -> bool:
 
 
 def attested_security_summary(candidate_id: str, token: str, since: dt.datetime) -> tuple[str, dict] | None:
-    """The actor and receipt of the newest evaluation of this candidate a security-summary actor dispatched, or None."""
+    """The actor and receipt of the evaluation of this candidate that executed last, or None.
+
+    A re-run keeps its dispatch time, so the history reaches back to the re-run horizon and order is read from
+    execution. Only runs a security-summary actor dispatched count, and an unknown order yields None."""
     listing = (f'{window.API}/repos/{REPO}/actions/workflows/{window.PROMISE_GATE}/runs?'
                + urllib.parse.urlencode({'branch': 'trunk', 'status': 'completed'}))
-    history, complete = window._completed_history(listing, token, since)
-    runs = [run for run in history if _security_summary_run(run, candidate_id)]
+    history, complete = window._completed_history(listing, token, since - window.RERUN_HORIZON)
+    runs = [run for run in history if _security_summary_run(run, candidate_id)
+            and (instant(run.get('updated_at')) or since) >= since]
     if not complete or not runs:
         return None
-    newest = max(runs, key=lambda run: run['created_at'])
+    try:
+        newest = latest_execution(runs)
+    except AmbiguousOrder:
+        return None
     report = window._promise_receipt(REPORT, newest['id'], token) or {}
     receipts = [row.get('receipt') for row in report.get('rows') or [] if row.get('id') == promise.SECURITY_SUMMARY_ROW]
     if report.get('candidateId') != candidate_id or len(receipts) != 1 or not isinstance(receipts[0], dict):

@@ -240,7 +240,7 @@ def observed_server_digest(evidence: Evidence, tested: dict[str, object]) -> str
     published = {INDEX: image['digest']}
     if set(tested) != {INDEX}:
         published.update(evidence.registries.platforms(image['coordinate'], image['digest']))
-    matches = all(published.get(architecture) == digest for architecture, digest in tested.items())
+    matches = all(digest and published.get(architecture) == digest for architecture, digest in tested.items())
     return image['digest'] if matches else None
 
 

@@ -29,6 +29,7 @@ def ago(minutes):
 def gate_run(run_id, minutes=10, **changes):
     return {'id': run_id, 'status': 'completed', 'conclusion': 'failure', 'event': 'workflow_dispatch',
             'head_branch': 'trunk', 'path': f'.github/workflows/{window.PROMISE_GATE}', 'created_at': ago(minutes),
+            'run_started_at': ago(minutes), 'updated_at': ago(minutes - 1),
             'head_repository': {'full_name': promotion.REPO}, 'display_title': f'Release promise {QUALIFIED.id}',
             'actor': {'login': FOUNDER}, 'triggering_actor': {'login': FOUNDER}, **changes}
 
@@ -133,6 +134,33 @@ def test_a_bundle_without_a_qualification_lock_is_refused(bundle):
         'other-receipt', 'no-report', 'newest-decides'])
 def test_the_open_high_row_needs_the_founders_newest_receipt_for_this_candidate(bundle, history, reports):
     bundle.history, bundle.reports = history, reports
+    assert bundle.enforce() == 1
+    assert bundle.red() == [promise.SECURITY_SUMMARY_ROW]
+
+
+def test_a_later_re_run_of_an_earlier_dispatch_replaces_the_newer_dispatch(bundle):
+    rerun = gate_run(1, minutes=50, run_started_at=ago(3), updated_at=ago(2))
+    bundle.history, bundle.reports = [gate_run(2, minutes=10), rerun], {1: gate_report(openHighFindings=2), 2: gate_report()}
+    assert bundle.enforce() == 1
+    assert bundle.red() == [promise.SECURITY_SUMMARY_ROW]
+
+
+def test_a_dispatch_before_the_window_counts_when_it_was_re_run_inside_it(bundle):
+    days = promise.load_contract()['windowDays'] + 1
+    bundle.history = [gate_run(1, minutes=days * 24 * 60, run_started_at=ago(10), updated_at=ago(9))]
+    assert bundle.enforce() == 0
+    bundle.history = [gate_run(1, minutes=days * 24 * 60)]
+    assert bundle.enforce() == 1
+
+
+@pytest.mark.parametrize('second', [
+    {'run_started_at': ago(10), 'updated_at': ago(9)},
+    {'run_started_at': ago(12), 'updated_at': ago(8)},
+    {'run_started_at': None},
+    {'updated_at': 'yesterday'},
+], ids=['tie', 'overlap', 'no-start', 'invalid-update'])
+def test_an_unknown_execution_order_supplies_no_summary(bundle, second):
+    bundle.history, bundle.reports = [gate_run(1), gate_run(2, minutes=30, **second)], {1: gate_report(), 2: gate_report()}
     assert bundle.enforce() == 1
     assert bundle.red() == [promise.SECURITY_SUMMARY_ROW]
 

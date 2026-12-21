@@ -196,6 +196,19 @@ def test_one_failed_check_fails_the_row(gate, path, value):
     assert problem(gate, replaced(passing(gate), path, value))
 
 
+@pytest.mark.parametrize('architecture', ['aarch64', 'arm64'])
+def test_a_soak_proof_without_a_tested_digest_cannot_claim_the_server_digest(architecture):
+    proof = {**passing('gate-rc2-aot-soak').results['proof'], 'architecture': architecture}
+    del proof['platformDigest']
+    evidence = passing('gate-rc2-aot-soak')._replace(results={'proof': proof})
+    assert 'serverDigest' not in rows.build_receipt('gate-rc2-aot-soak', evidence)['observed']
+    assert problem('gate-rc2-aot-soak', evidence)
+
+
+def test_a_soak_proof_on_an_unpublished_architecture_cannot_claim_the_server_digest():
+    assert problem('gate-rc2-aot-soak', replaced(passing('gate-rc2-aot-soak'), ['proof', 'architecture'], 'aarch64'))
+
+
 def _suite_with(*cells, without=None):
     """The passing suite with one SDK's `without` step removed and `cells` added."""
     evidence = passing('gate-contract-live')
