@@ -18,12 +18,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Callable
+from typing import Callable, NamedTuple
 
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
+sys.path.insert(0, str(TOOLS_DIR.parent / 'certification'))
 
-from promise_receipt import Measured, receipt, write_receipt  # noqa: E402
+from execution_order import instant  # noqa: E402
+from promise_receipt import Measured, verified_receipt, write_receipt  # noqa: E402
 from round_receipts import read_json  # noqa: E402
 
 ROW = 'exploratory'
@@ -33,6 +35,12 @@ SESSION_MINUTES_RE = re.compile(r'^\s*Session minutes:\s*([0-9]+)\s*$', re.IGNOR
 BLOCKING_PRIORITIES = ('priority/P0', 'priority/P1')
 RECORD_RE = re.compile(r'^https://github\.com/honua-io/([A-Za-z0-9._-]+)/issues/([0-9]+)(?:#issuecomment-([0-9]+))?$')
 CANDIDATE_RE = re.compile(r'^sha256:([0-9a-f]{64})$')
+
+
+class SessionExpectation(NamedTuple):
+    """What a valid exploratory session record must name and postdate."""
+    candidate_id: str
+    not_before: str | None = None
 
 
 def finding_label(candidate_id: str) -> str:
@@ -50,23 +58,44 @@ def gh_json(*arguments: str) -> dict:
     return json.loads(result.stdout)
 
 
-def record_text(record: str, fetch: Callable[..., dict] = gh_json) -> str | None:
+def fetch_session_record(record: str, fetch: Callable[..., dict] = gh_json) -> dict | None:
     match = RECORD_RE.fullmatch(record)
     if not match:
         return None
     repository, number, comment = match.groups()
     issue = f'repos/{ORGANIZATION}/{repository}/issues/{number}'
     if not comment:
-        return str(fetch(issue).get('body') or '')
+        found = fetch(issue)
+        return None if not isinstance(found, dict) or 'pull_request' in found else found
     found = fetch(f'repos/{ORGANIZATION}/{repository}/issues/comments/{comment}')
-    on_issue = str(found.get('issue_url') or '').lower().endswith('/' + issue.lower())
-    return str(found.get('body') or '') if on_issue else None
+    on_issue = isinstance(found, dict) and str(found.get('issue_url') or '').lower().endswith('/' + issue.lower())
+    return found if on_issue else None
 
 
-def session_recorded(record: str, candidate_id: str, fetch: Callable[..., dict] = gh_json) -> bool:
-    text = record_text(record, fetch) or ''
+def record_text(record: str, fetch: Callable[..., dict] = gh_json) -> str | None:
+    found = fetch_session_record(record, fetch)
+    return str(found.get('body') or '') if found is not None else None
+
+
+def _names_candidate(text: str, candidate_id: str) -> bool:
+    return bool(re.search(rf'(?<![0-9a-f]){re.escape(candidate_id)}(?![0-9a-f])', text))
+
+
+def _record_fresh(found: dict, not_before: str | None) -> bool:
+    if not not_before:
+        return True
+    floor, created = instant(not_before), instant(found.get('created_at'))
+    return floor is not None and created is not None and created >= floor
+
+
+def session_recorded(record: str, expected: str | SessionExpectation, fetch: Callable[..., dict] = gh_json) -> bool:
+    goal = expected if isinstance(expected, SessionExpectation) else SessionExpectation(expected)
+    found = fetch_session_record(record, fetch)
+    if found is None or not _record_fresh(found, goal.not_before):
+        return False
+    text = str(found.get('body') or '')
     minutes = [int(value) for value in SESSION_MINUTES_RE.findall(text)]
-    return candidate_id in text and len(minutes) == 1 and minutes[0] >= MINIMUM_SESSION_MINUTES
+    return _names_candidate(text, goal.candidate_id) and len(minutes) == 1 and minutes[0] >= MINIMUM_SESSION_MINUTES
 
 
 def count_visible_repositories() -> int:
@@ -107,16 +136,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--candidate-id', required=True)
     parser.add_argument('--session-record', required=True, help='the issue, or issue comment, that records the session')
+    parser.add_argument('--not-before', help='UTC ISO timestamp the session record must not predate')
     for name in ('--lock', '--observed', '--out'):
         parser.add_argument(name, type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         label = finding_label(args.candidate_id)
-        session_failures = 0 if session_recorded(args.session_record, args.candidate_id) else 1
+        if args.not_before and instant(args.not_before) is None:
+            raise ValueError('--not-before must be a UTC ISO timestamp')
+        goal = SessionExpectation(args.candidate_id, args.not_before)
+        session_failures = 0 if session_recorded(args.session_record, goal) else 1
         require_whole_organization()
         checks = exploratory_checks(session_failures, open_findings(label))
-        observed = read_json(args.observed) or {}
-        document = receipt(ROW, args.lock.read_bytes(), Measured(observed, checks))
+        observed = read_json(args.observed)
+        if observed is None:
+            raise ValueError(f'{args.observed} is missing or not a JSON object')
+        document = verified_receipt(ROW, args.lock.read_bytes(), Measured(observed, checks))
         write_receipt(args.out, document)
     except (OSError, ValueError) as error:
         print(f'::error::exploratory receipt: {error}', file=sys.stderr)

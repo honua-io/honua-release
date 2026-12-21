@@ -7,12 +7,54 @@ import json
 
 import pytest
 
+import promise_receipt
 import release_promise_v2 as promise
 import round_receipts as rounds
 from test_release_promise_v2 import ADMISSION, CANDIDATE, LOCK_BYTES, OBSERVED, built_row, run
 
-INSTALL = {'imageDigest': OBSERVED['serverDigest'], 'stackUrl': 'https://d111.cloudfront.example',
-           'observedAt': '2026-12-10T10:00:00Z'}
+INSTALL = {
+    'serverSha': CANDIDATE.server_sha,
+    'imageDigest': OBSERVED['serverDigest'],
+    'platformLockDigest': CANDIDATE.id,
+    'stackUrl': 'https://d111.cloudfront.example',
+    'observedAt': '2026-12-10T10:00:00Z',
+    'orchestrator': 'ecs',
+    'redis': False,
+    'defaultImage': 'postgis-only',
+    'protectionProfile': 'Hardened',
+    'publishedAotImage': True,
+    'imageSizeBytes': 200_000_000,
+    'cpuArchitecture': 'ARM64',
+    'resolvedPlatformImageDigest': 'sha256:' + '7' * 64,
+    'healthyTaskCount': 1,
+}
+
+
+def _waf_result(**changes) -> dict:
+    readers = [{'id': name, 'client': name, 'userAgent': name, 'forbidden403': 0,
+                'featureCount': 7, 'expectedCount': 7, 'status': 'pass', 'detail': ''}
+               for name in rounds.WAF_READERS]
+    base = {'schema': rounds.WAF_SCHEMA, 'stackOrigin': INSTALL['stackUrl'], 'oracle': 7,
+            'checks': {'total': 7, 'failed': 0}, 'readers': readers,
+            'cleanup': {'id': 'cleanup', 'status': 'pass', 'detail': 'removed'}}
+    return {**base, **changes}
+
+
+def _live_result(**changes) -> dict:
+    base = {'schema': rounds.LIVE_ROUND_SCHEMA, 'checks': {'total': 3, 'failed': 0},
+            'counts': {'passed': 3, 'failed': 0, 'skipped': 0, 'xfailed': 0, 'missing': 0},
+            'notPassing': []}
+    return {**base, **changes}
+
+
+def _runs_itself_proof(**changes) -> dict:
+    rows = {row: {'status': 'PASS'} for row in rounds.RUNS_ITSELF_ROWS}
+    base = {'serverSha': CANDIDATE.server_sha, 'imageDigest': OBSERVED['serverDigest'],
+            'platformLockDigest': CANDIDATE.id, 'harnessSha': OBSERVED['installerSha'],
+            'qualificationTemplateSha256': OBSERVED['qualificationTemplateSha256'],
+            'status': 'PASS', 'freshInstall': True, 'watchdogMode': 'Act',
+            'notificationTapConfirmed': True, 'rows': rows}
+    return {**base, **changes}
 
 
 def admitted(row_id: str, document: dict) -> dict:
@@ -26,14 +68,14 @@ def admitted(row_id: str, document: dict) -> dict:
     ('install', (7, 0)), ('journey-installed', (15, 0)), ('clients-through-waf', (7, 0)), ('runs-itself', (10, 0)),
 ])
 def test_a_passing_row_receipt_is_admitted_for_its_candidate(row_id, checks):
-    document = rounds.receipt(row_id, LOCK_BYTES, rounds.Measured(OBSERVED, checks))
+    document = promise_receipt.receipt(row_id, LOCK_BYTES, rounds.Measured(OBSERVED, checks))
     assert document['candidateId'] == CANDIDATE.id and document['status'] == 'pass'
     assert set(document['observed']) == set(built_row(row_id)['observes'])
     assert admitted(row_id, document)['status'] == 'PASS'
 
 
 def test_a_row_with_a_failed_check_is_refused():
-    document = rounds.receipt('clients-through-waf', LOCK_BYTES, rounds.Measured(OBSERVED, (7, 1)))
+    document = promise_receipt.receipt('clients-through-waf', LOCK_BYTES, rounds.Measured(OBSERVED, (7, 1)))
     assert document['status'] == 'fail'
     assert admitted('clients-through-waf', document)['status'] != 'PASS'
 
@@ -42,6 +84,30 @@ def test_an_install_with_no_facts_fails_every_check():
     assert rounds.install_checks(None, lambda: True) == (7, 7)
     assert rounds.install_checks(INSTALL, lambda: False) == (7, 1)
     assert rounds.install_checks(INSTALL, lambda: True) == (7, 0)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('redis', True),
+    ('protectionProfile', 'Basic'),
+    ('publishedAotImage', False),
+    ('defaultImage', 'full'),
+    ('imageSizeBytes', 400_000_000),
+    ('healthyTaskCount', 0),
+    ('orchestrator', 'lambda'),
+    ('cpuArchitecture', 'SPARC'),
+    ('resolvedPlatformImageDigest', 'not-a-digest'),
+    ('stackUrl', 'http://insecure.example'),
+])
+def test_install_checks_fail_when_any_required_fact_is_invalid(field, value):
+    bad = {**INSTALL, field: value}
+    total, failed = rounds.install_checks(bad, lambda: True)
+    assert total == 7 and failed >= 1
+
+
+def test_settled_health_fails_closed_on_missing_or_bad_timestamp():
+    assert rounds.settled_health({**INSTALL, 'observedAt': 'not-a-time'}, lambda url: 200) is False
+    assert rounds.settled_health({**INSTALL, 'observedAt': None}, lambda url: 200) is False
+    assert rounds.settled_health({**INSTALL, 'stackUrl': 'http://insecure.example'}, lambda url: 200) is False
 
 
 def test_health_is_probed_ten_minutes_after_ready():
@@ -59,9 +125,50 @@ def test_health_is_probed_ten_minutes_after_ready():
     ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': ['a', 'b', 'c']}, (3, 0)),
     ({'executed': True, 'passed': False, 'expectedCheckCount': 3, 'checks': ['a']}, (3, 2)),
     ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': ['a', 'a']}, (3, 2)),
+    ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': 'abc'}, (1, 1)),
+    ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': ['a', 'b', '']}, (3, 3)),
+    ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': ['a', 'b', 'c'],
+      'row': 'other'}, (3, 1)),
+    ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': ['a', 'b', 'c'],
+      'checkCount': 2}, (3, 1)),
+    ({'executed': True, 'passed': True, 'expectedCheckCount': True, 'checks': ['a']}, (1, 1)),
 ])
 def test_journey_checks_come_from_the_console_journey_receipt(result, checks):
     assert rounds.journey_checks(result) == checks
+
+
+def test_clients_through_waf_checks_validate_readers_oracle_and_cleanup():
+    assert rounds.clients_through_waf_checks(_waf_result()) == (7, 0)
+    assert rounds.clients_through_waf_checks(None) == (1, 1)
+    assert rounds.clients_through_waf_checks(_waf_result(schema='wrong')) == (1, 1)
+    forged_cleanup = _waf_result(cleanup={'id': 'cleanup', 'status': 'fail'})
+    assert rounds.clients_through_waf_checks(forged_cleanup) == (7, 1)
+    bad_reader = _waf_result()
+    bad_reader['readers'][0]['forbidden403'] = 1
+    assert rounds.clients_through_waf_checks(bad_reader) == (7, 1)
+    missing_reader = _waf_result()
+    missing_reader['readers'].pop()
+    assert rounds.clients_through_waf_checks(missing_reader) == (7, 7)
+    mismatch_count = _waf_result()
+    mismatch_count['readers'][1]['featureCount'] = 6
+    assert rounds.clients_through_waf_checks(mismatch_count) == (7, 1)
+
+
+def test_live_regression_checks_validate_schema_counts_and_not_passing():
+    assert rounds.live_regression_checks(_live_result()) == (3, 0)
+    assert rounds.live_regression_checks(None) == (1, 1)
+    assert rounds.live_regression_checks(_live_result(schema='wrong')) == (1, 1)
+    forged = _live_result(counts={'passed': 2, 'failed': 1, 'skipped': 0, 'xfailed': 0, 'missing': 0},
+                          notPassing=[{'case': 'a', 'outcome': 'failed'}])
+    assert rounds.live_regression_checks(forged)[1] >= 1
+    bad_not_passing = _live_result(checks={'total': 3, 'failed': 1},
+                                   counts={'passed': 2, 'failed': 1, 'skipped': 0, 'xfailed': 0, 'missing': 0},
+                                   notPassing=[])
+    assert rounds.live_regression_checks(bad_not_passing) == (3, 1)
+    passing_with_missing = _live_result(checks={'total': 3, 'failed': 1},
+                                        counts={'passed': 2, 'failed': 0, 'skipped': 0, 'xfailed': 0, 'missing': 1},
+                                        notPassing=[])
+    assert rounds.live_regression_checks(passing_with_missing) == (3, 1)
 
 
 @pytest.mark.parametrize('result,checks', [
@@ -73,11 +180,37 @@ def test_counted_checks_never_pass_an_empty_or_inconsistent_result(result, check
 
 
 def test_runs_itself_counts_one_check_per_fault_row():
-    rows = {row: {'status': 'PASS'} for row in rounds.RUNS_ITSELF_ROWS}
-    assert rounds.runs_itself_checks({'rows': rows}) == (10, 0)
-    rows['operates-3'] = {'status': 'FAIL'}
-    assert rounds.runs_itself_checks({'rows': rows}) == (10, 1)
+    proof = _runs_itself_proof()
+    assert rounds.runs_itself_checks(proof) == (10, 0)
+    proof['rows']['operates-3'] = {'status': 'FAIL'}
+    assert rounds.runs_itself_checks(proof) == (10, 1)
     assert rounds.runs_itself_checks(None) == (10, 10)
+
+
+@pytest.mark.parametrize('change', [
+    {'status': 'FAIL'},
+    {'freshInstall': False},
+    {'watchdogMode': 'NotifyOnly'},
+    {'notificationTapConfirmed': False},
+])
+def test_runs_itself_checks_fail_when_proof_invariants_fail(change):
+    total, failed = rounds.runs_itself_checks(_runs_itself_proof(**change))
+    assert total == 10 and failed >= 1
+
+
+def test_build_row_receipt_fails_on_missing_observed_or_wrong_candidate_binding():
+    missing_obs = {k: v for k, v in OBSERVED.items() if k != 'consoleBundleSha256'}
+    doc = rounds.build_row_receipt('install', LOCK_BYTES, (missing_obs, INSTALL, (7, 0)))
+    assert doc['status'] == 'fail' and doc['checks']['failed'] == 1
+    stale_install = {**INSTALL, 'platformLockDigest': 'sha256:' + 'f' * 64}
+    doc = rounds.build_row_receipt('install', LOCK_BYTES, (OBSERVED, stale_install, (7, 0)))
+    assert doc['status'] == 'fail' and doc['checks']['failed'] == 1
+    stale_proof = _runs_itself_proof(harnessSha='0' * 40)
+    doc = rounds.build_row_receipt('runs-itself', LOCK_BYTES, (OBSERVED, stale_proof, (10, 0)))
+    assert doc['status'] == 'fail' and doc['checks']['failed'] == 1
+    good_proof = _runs_itself_proof()
+    doc = rounds.build_row_receipt('runs-itself', LOCK_BYTES, (OBSERVED, good_proof, (10, 0)))
+    assert doc['status'] == 'pass' and doc['checks'] == {'total': 10, 'failed': 0}
 
 
 PACKAGE_YAML = b'Resources:\n  A:\n    Type: x\n'
@@ -172,7 +305,7 @@ def test_row_command_writes_a_failed_receipt_when_the_result_is_missing(tmp_path
 
 def test_a_runs_itself_proof_without_its_template_identity_is_not_admitted():
     observed = rounds.runs_itself_observed({'imageDigest': OBSERVED['serverDigest'], 'harnessSha': OBSERVED['installerSha']})
-    document = rounds.receipt('runs-itself', LOCK_BYTES, rounds.Measured(observed, (10, 0)))
+    document = promise_receipt.receipt('runs-itself', LOCK_BYTES, rounds.Measured(observed, (10, 0)))
     assert admitted('runs-itself', document)['status'] != 'PASS'
 
 
