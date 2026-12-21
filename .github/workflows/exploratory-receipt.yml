@@ -60,8 +60,11 @@ jobs:
           set -euo pipefail
           [[ "$INSTALL_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::install_run_id must be a run ID"; exit 1; }
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$INSTALL_RUN_ID" > install-run.json
-          jq -e '.path == ".github/workflows/candidate-round.yml" and .head_branch == "trunk"' install-run.json \
-            || { echo "::error::install_run_id is not a trunk candidate round"; exit 1; }
+          jq -e '.path == ".github/workflows/candidate-round.yml" and .head_branch == "trunk"
+            and .head_repository.full_name == "honua-io/honua-release" and .status == "completed"
+            and (.event == "workflow_dispatch" or .event == "schedule" or .event == "repository_dispatch" or .event == "workflow_run")' \
+            install-run.json \
+            || { echo "::error::install_run_id is not a completed trusted trunk candidate round"; exit 1; }
           python3 tools/round_receipts.py lock --manifest platform-manifest.yaml --candidate-id "$CANDIDATE_ID" \
             --out "$RUNNER_TEMP/lock/platform-lock.json" > /dev/null
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -87,6 +90,7 @@ jobs:
           cmp -s round/round-lock/platform-lock.json "$RUNNER_TEMP/lock/platform-lock.json" \
             || { echo "::error::The explored install belongs to another candidate"; exit 1; }
           python3 tools/exploratory_receipt.py --candidate-id "$CANDIDATE_ID" --session-record "$SESSION_RECORD" \
+            --not-before "$(jq -er '.run_started_at' install-run.json)" \
             --lock "$RUNNER_TEMP/lock/platform-lock.json" \
             --observed round/round-install/observed.json --out receipts | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

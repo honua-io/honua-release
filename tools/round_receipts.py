@@ -22,17 +22,24 @@ from typing import Any, Callable, NamedTuple
 
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
+sys.path.insert(0, str(TOOLS_DIR.parent / 'certification'))
 
 import installer_package  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
+from emit_live_promise_receipts import RC_IMAGE_SIZE_BUDGET  # noqa: E402
+from execution_order import instant  # noqa: E402
 from kept_gate_receipt import ensure_lock  # noqa: E402
-from promise_receipt import Measured, receipt, write_json, write_receipt  # noqa: E402
+from promise_receipt import Measured, verified_receipt, write_json, write_receipt  # noqa: E402
 
 INSTALL_CHECKS = ('create-complete', 'redis-off', 'hardened-profile', 'running-image-digest',
                   'image-size-budget', 'https-ready', 'healthy-ten-minutes-after-ready')
 HEALTH_SETTLE_SECONDS = 600
 RUNS_ITSELF_ROWS = ('operates-1', 'operates-2', 'operates-3', 'operates-4', 'operates-5', 'operates-6',
                     'operates-9', 'operates-10', 'operates-11', 'operates-12-notify')
+WAF_SCHEMA = 'honua.clients-through-waf-result/v1'
+WAF_READERS = ('gdal', 'pyqgis', 'python-requests', 'python-sdk', 'node-js-sdk', 'node-mcp')
+LIVE_ROUND_SCHEMA = 'honua.live-round-result/v1'
+LIVE_ROUND_OUTCOMES = ('passed', 'failed', 'skipped', 'xfailed', 'missing')
 
 
 def read_json(path: Path) -> dict | None:
@@ -136,30 +143,87 @@ def runs_itself_observed(proof: dict | None) -> dict:
     return {name: value for name, value in recorded.items() if isinstance(value, str)}
 
 
+def _positive_int(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
+def _install_facts_ok(install: dict) -> dict[str, bool]:
+    size = install.get('imageSizeBytes')
+    digest_ok = all(bool(promise.DIGEST_RE.fullmatch(str(install.get(key) or '')))
+                    for key in ('imageDigest', 'resolvedPlatformImageDigest'))
+    url = install.get('stackUrl')
+    return {
+        'create-complete': (install.get('orchestrator') == 'ecs'
+                            and install.get('cpuArchitecture') in ('ARM64', 'X86_64')
+                            and _positive_int(install.get('healthyTaskCount'))
+                            and install.get('defaultImage') == 'postgis-only'
+                            and install.get('publishedAotImage') is True),
+        'redis-off': install.get('redis') is False,
+        'hardened-profile': install.get('protectionProfile') == 'Hardened',
+        'running-image-digest': digest_ok,
+        'image-size-budget': _positive_int(size) and size <= RC_IMAGE_SIZE_BUDGET,
+        'https-ready': isinstance(url, str) and url.startswith('https://'),
+    }
+
+
 def install_checks(install: dict | None, healthy: Callable[[], bool]) -> tuple[int, int]:
-    """Deployment fails closed on the first six checks, so install facts exist only when all six held."""
+    """Check the seven install facts plus settled readiness; missing facts fail every check."""
     total = len(INSTALL_CHECKS)
-    if install is None:
+    if not isinstance(install, dict):
         return total, total
-    return total, 0 if healthy() else 1
+    checks = _install_facts_ok(install)
+    checks['healthy-ten-minutes-after-ready'] = checks['https-ready'] and bool(healthy())
+    return total, sum(not passed for passed in checks.values())
 
 
 def settled_health(install: dict, probe: Callable[[str], int], sleep: Callable[[float], None] = time.sleep) -> bool:
-    ready_at = dt.datetime.fromisoformat(install['observedAt'].replace('Z', '+00:00'))
+    ready_at = instant(install.get('observedAt'))
+    url = install.get('stackUrl')
+    if ready_at is None or not isinstance(url, str) or not url.startswith('https://'):
+        return False
     remaining = HEALTH_SETTLE_SECONDS - (dt.datetime.now(dt.timezone.utc) - ready_at).total_seconds()
     if remaining > 0:
         sleep(remaining)
-    return probe(install['stackUrl'].rstrip('/') + '/healthz/ready') == HTTPStatus.OK
+    return probe(url.rstrip('/') + '/healthz/ready') == HTTPStatus.OK
 
 
 def journey_checks(result: dict | None) -> tuple[int, int]:
-    if result is None or result.get('executed') is not True:
+    if not isinstance(result, dict) or result.get('executed') is not True:
         return 1, 1
     expected = result.get('expectedCheckCount')
-    if type(expected) is not int or expected <= 0:
+    raw_checks = result.get('checks')
+    if not _positive_int(expected) or not isinstance(raw_checks, list):
         return 1, 1
-    passed = len(set(result.get('checks') or []))
-    return expected, 0 if result.get('passed') is True and passed == expected else max(1, expected - passed)
+    if any(not isinstance(item, str) or not item.strip() for item in raw_checks):
+        return expected, expected
+    row_ok = 'row' not in result or result.get('row') == 'journey-installed'
+    count_ok = 'checkCount' not in result or result.get('checkCount') == len(raw_checks)
+    passed = len(set(raw_checks))
+    ok = row_ok and count_ok and result.get('passed') is True and passed == expected
+    return expected, 0 if ok else max(1, expected - min(passed, expected))
+
+
+def _waf_reader_ok(entry: dict, oracle: int) -> bool:
+    return (entry.get('status') == 'pass' and type(entry.get('forbidden403')) is int
+            and entry['forbidden403'] == 0 and type(entry.get('featureCount')) is int
+            and entry['featureCount'] == oracle and type(entry.get('expectedCount')) is int
+            and entry['expectedCount'] == oracle)
+
+
+def clients_through_waf_checks(result: dict | None) -> tuple[int, int]:
+    if not isinstance(result, dict) or result.get('schema') != WAF_SCHEMA:
+        return 1, 1
+    oracle, readers, cleanup = result.get('oracle'), result.get('readers'), result.get('cleanup')
+    if not _positive_int(oracle) or not isinstance(readers, list) or not isinstance(cleanup, dict):
+        return 1, 1
+    total = len(WAF_READERS) + 1
+    by_id = {entry.get('id'): entry for entry in readers if isinstance(entry, dict)}
+    if len(by_id) != len(readers) or set(by_id) != set(WAF_READERS):
+        return total, total
+    failed = sum(not _waf_reader_ok(by_id[name], oracle) for name in WAF_READERS)
+    failed += int(not (cleanup.get('id') == 'cleanup' and cleanup.get('status') == 'pass'))
+    declared = counted_checks(result)
+    return total, failed if declared == (total, failed) else max(1, failed)
 
 
 def counted_checks(result: dict | None) -> tuple[int, int]:
@@ -170,12 +234,48 @@ def counted_checks(result: dict | None) -> tuple[int, int]:
     return total, failed
 
 
+def live_regression_checks(result: dict | None) -> tuple[int, int]:
+    if not isinstance(result, dict) or result.get('schema') != LIVE_ROUND_SCHEMA:
+        return 1, 1
+    total, failed = counted_checks(result)
+    counts, not_passing = result.get('counts'), result.get('notPassing')
+    if (not isinstance(counts, dict) or set(counts) != set(LIVE_ROUND_OUTCOMES)
+            or any(type(v) is not int or v < 0 for v in counts.values()) or not isinstance(not_passing, list)):
+        return total, total
+    consistent = (sum(counts.values()) == total and total - counts['passed'] == failed
+                  and len(not_passing) == failed - counts['missing']
+                  and all(isinstance(item, dict) for item in not_passing))
+    return total, failed if consistent else max(1, failed)
+
+
 def runs_itself_checks(proof: dict | None) -> tuple[int, int]:
     rows = (proof or {}).get('rows')
     if not isinstance(rows, dict):
         return len(RUNS_ITSELF_ROWS), len(RUNS_ITSELF_ROWS)
     passed = [row for row in RUNS_ITSELF_ROWS if isinstance(rows.get(row), dict) and rows[row].get('status') == 'PASS']
-    return len(RUNS_ITSELF_ROWS), len(RUNS_ITSELF_ROWS) - len(passed)
+    failed = len(RUNS_ITSELF_ROWS) - len(passed)
+    invariants_ok = (proof.get('status') == 'PASS' and proof.get('freshInstall') is True
+                     and proof.get('watchdogMode') == 'Act' and proof.get('notificationTapConfirmed') is True)
+    return len(RUNS_ITSELF_ROWS), failed if invariants_ok else max(1, failed)
+
+
+def candidate_binding_failures(row: str, result: dict | None, lock_bytes: bytes) -> int:
+    """Count candidate identity mismatches on proofs that carry their own binding fields."""
+    if not isinstance(result, dict) or row not in ('install', 'runs-itself'):
+        return 0
+    candidate = promise.Candidate.from_lock(lock_bytes)
+    expected = {'platformLockDigest': candidate.id, 'serverSha': candidate.server_sha,
+                'imageDigest': candidate.identities['serverDigest']}
+    if row == 'runs-itself':
+        expected['harnessSha'] = candidate.identities['installerSha']
+    return sum(expected[key] is None or result.get(key) != expected[key] for key in expected)
+
+
+def build_row_receipt(row: str, lock_bytes: bytes, measured: tuple[dict, dict | None, tuple[int, int]]) -> dict:
+    """Build a row receipt enforcing candidate binding and every observed identity."""
+    observed, result, (total, failed) = measured
+    binding_failed = candidate_binding_failures(row, result, lock_bytes)
+    return verified_receipt(row, lock_bytes, Measured(observed, (total + binding_failed, failed + binding_failed)))
 
 
 def _http_status(url: str) -> int:
@@ -186,15 +286,17 @@ def _http_status(url: str) -> int:
         return 0
 
 
-def _row_checks(args: argparse.Namespace) -> tuple[int, int]:
+def _row_checks(args: argparse.Namespace) -> tuple[dict | None, tuple[int, int]]:
     result = read_json(args.result) if args.result else None
     if args.row == 'install':
-        return install_checks(result, lambda: settled_health(result, _http_status))
+        return result, install_checks(result, lambda: settled_health(result, _http_status))
     if args.row == 'journey-installed':
-        return journey_checks(result)
+        return result, journey_checks(result)
+    if args.row == 'clients-through-waf':
+        return result, clients_through_waf_checks(result)
     if args.row == 'runs-itself':
-        return runs_itself_checks(result)
-    return counted_checks(result)
+        return result, runs_itself_checks(result)
+    return result, live_regression_checks(result)
 
 
 def _row_observed(args: argparse.Namespace) -> dict:
@@ -246,7 +348,8 @@ def main(argv: list[str] | None = None) -> int:
                                                            args.qualification_package))
             write_json(args.out, identities)
         else:
-            document = receipt(args.row, args.lock.read_bytes(), Measured(_row_observed(args), _row_checks(args)))
+            result, checks = _row_checks(args)
+            document = build_row_receipt(args.row, args.lock.read_bytes(), (_row_observed(args), result, checks))
             write_receipt(args.out, document)
     except (OSError, ValueError, KeyError) as error:
         print(f'::error::round receipts {args.command}: {error}', file=sys.stderr)
