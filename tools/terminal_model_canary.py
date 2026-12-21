@@ -1669,8 +1669,11 @@ class DriverAdapter:
         required = operation_contract.get("requiredResponse")
         if not isinstance(required, list) or any(field not in response for field in required):
             missing = [field for field in required or [] if field not in response]
-            cause = (f"; driver reported {response.get('errorCategory') or 'an error'}: "
-                     f"{str(response['error'])[:240]}" if response.get("error") else "")
+            cause = (
+                driver_failure_diagnostic(response)
+                if response.get("error") or response.get("errorCategory")
+                else ""
+            )
             raise CanaryError(f"#123 driver {operation} response omitted required fields: {missing}{cause}")
         return response
 
