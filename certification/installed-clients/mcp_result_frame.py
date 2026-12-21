@@ -136,10 +136,8 @@ def unframe_tool_result(result):
     return _unframe_fixed_notice(result, blocks)
 
 
-def _notice_item(item, uri, boundary, text):
-    return (isinstance(item, dict) and set(item) == {"uri", "mimeType", "text", "_meta"} and item["uri"] == uri
-            and item["mimeType"] == "text/plain" and item["text"] == text
-            and item["_meta"] == {"dataTrust": NOTICE_TRUST, "boundary": boundary})
+def _notice_item(uri, boundary, text):
+    return {"uri": uri, "mimeType": "text/plain", "text": text, "_meta": {"dataTrust": NOTICE_TRUST, "boundary": boundary}}
 
 
 def _resource_framed(contents):
@@ -161,9 +159,9 @@ def unframe_resource_result(result):
     _require(isinstance(boundary, str) and BOUNDARY.fullmatch(boundary) is not None,
              "framed resource result has no valid boundary")
     uri = contents[0].get("uri")
-    _require(isinstance(uri, str) and _notice_item(contents[0], uri, boundary, opening_notice(boundary)),
+    _require(isinstance(uri, str) and contents[0] == _notice_item(uri, boundary, opening_notice(boundary)),
              "framed resource result does not open with its boundary notice")
-    _require(_notice_item(contents[-1], uri, boundary, closing_marker(boundary)),
+    _require(contents[-1] == _notice_item(uri, boundary, closing_marker(boundary)),
              "framed resource result does not close with its boundary marker")
     data = contents[1:-1]
     _require(all(item.get("_meta") == {"dataTrust": DATA_TRUST, "boundary": boundary} for item in data),

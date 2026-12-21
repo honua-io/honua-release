@@ -99,10 +99,7 @@ export function unframeToolResult(result) {
   return unframeFixedNotice(result, blocks);
 }
 
-const noticeItem = (item, uri, boundary, text) => object(item)
-  && isDeepStrictEqual(Object.keys(item).sort(), ["_meta", "mimeType", "text", "uri"]) && item.uri === uri
-  && item.mimeType === "text/plain" && item.text === text
-  && isDeepStrictEqual(item._meta, { dataTrust: NOTICE_TRUST, boundary });
+const noticeItem = (uri, boundary, text) => ({ uri, mimeType: "text/plain", text, _meta: { dataTrust: NOTICE_TRUST, boundary } });
 
 const resourceFramed = (contents) => contents.some((item) => object(item) && (
   (object(item._meta) && (Object.hasOwn(item._meta, "boundary") || item._meta.dataTrust === NOTICE_TRUST))
@@ -117,9 +114,9 @@ export function unframeResourceResult(result) {
   const boundary = object(contents[0]._meta) ? contents[0]._meta.boundary : undefined;
   require(typeof boundary === "string" && BOUNDARY.test(boundary), "framed resource result has no valid boundary");
   const { uri } = contents[0];
-  require(typeof uri === "string" && noticeItem(contents[0], uri, boundary, openingNotice(boundary)),
+  require(typeof uri === "string" && isDeepStrictEqual(contents[0], noticeItem(uri, boundary, openingNotice(boundary))),
     "framed resource result does not open with its boundary notice");
-  require(noticeItem(contents.at(-1), uri, boundary, closingMarker(boundary)),
+  require(isDeepStrictEqual(contents.at(-1), noticeItem(uri, boundary, closingMarker(boundary))),
     "framed resource result does not close with its boundary marker");
   const data = contents.slice(1, -1);
   require(data.every((item) => isDeepStrictEqual(item._meta, { dataTrust: DATA_TRUST, boundary })),
