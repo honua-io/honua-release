@@ -27,6 +27,7 @@ from mcp_ops_events_config import (
     declaration_for_nightly_advance as declare_nightly_advance_configuration,
 )
 from mcp_render_validation import negative_output
+from mcp_result_frame import unframe_resource_result, unframe_tool_result
 
 FINDINGS_URI = "honua://ops/findings"
 FINDINGS_SOURCE = "honua_ops_findings"
@@ -141,7 +142,8 @@ def scenario(fixture_bytes, bootstrap, setup, declaration, nonce, canonical_clie
 
 def payload(result, summary, *, resource=False):
     if resource:
-        if not isinstance(result, dict) or set(result) != {"contents"}:
+        result = unframe_resource_result(result)
+        if set(result) != {"contents"}:
             raise ValueError("findings resource wrapper differs")
         items = result["contents"]
         if (not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict)
@@ -149,7 +151,8 @@ def payload(result, summary, *, resource=False):
                 or items[0]["uri"] != FINDINGS_URI or items[0]["mimeType"] != "application/json"):
             raise ValueError("findings resource URI/media differs")
         return wire.strict_json(items[0]["text"])
-    if (not isinstance(result, dict) or set(result) - {"isError", "content", "structuredContent"}
+    result = unframe_tool_result(result)
+    if (set(result) - {"isError", "content", "structuredContent"}
             or result.get("isError", False) is not False or not isinstance(result.get("structuredContent"), dict)
             or not isinstance(result.get("content"), list)):
         raise ValueError("operate tool lacks complete structured payload")
@@ -455,7 +458,8 @@ def context(value, fixture, bootstrap, setup, declaration, runtime, full_identit
 
 def limited_refusal(result):
     """A valid managed reader must receive authorization denial, never reauth."""
-    if (not isinstance(result, dict) or set(result) != {"isError", "content", "structuredContent"}
+    result = unframe_tool_result(result)
+    if (set(result) != {"isError", "content", "structuredContent"}
             or result["isError"] is not True or not isinstance(result["structuredContent"], dict)
             or not isinstance(result["content"], list)):
         raise ValueError("limited reader did not receive the typed tool authorization refusal")

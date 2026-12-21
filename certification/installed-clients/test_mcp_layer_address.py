@@ -3,6 +3,7 @@ from pathlib import Path
 import unittest
 
 import mcp_layer_address as address
+from mcp_result_frame_vectors import assert_tool_frames
 
 
 ROOT = Path(__file__).resolve().parent
@@ -96,6 +97,14 @@ class RenderedImageTests(unittest.TestCase):
             ],
         }
         self.assertEqual(address.rendered_image(result), {"png": "iVBORw0KGgo=", "mimeType": "image/png"})
+
+    def test_reads_the_image_from_every_frame(self):
+        result = {
+            "isError": False,
+            "structuredContent": {"format": "image/png", "image": {"format": "image/png", "width": 1, "height": 1}},
+            "content": [{"type": "text", "text": "Rendered"}, {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}],
+        }
+        assert_tool_frames(self, address.rendered_image, result)
 
     def test_falls_back_to_structured_base64_when_no_image_block_is_present(self):
         result = {

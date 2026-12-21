@@ -22,6 +22,7 @@ from mcp_plan_validation import oracle_mcp_plan_valid, tool_output as validation
 from mcp_render_validation import scenario as fixture_binding
 from mcp_style_validation import tool_output
 from mcp_deployment_identity_configuration import declaration, verify_configuration
+from mcp_result_frame import unframe_resource_result, unframe_tool_result
 
 OPERATION = "tools/call:cancel_job"
 PROCESS = "analytics.buffer-aggregate-managed"
@@ -91,7 +92,7 @@ def scenario(fixture_bytes, bootstrap, nonce, canonical_client):
 
 
 def catalog(result):
-    contents = result.get("contents") if isinstance(result, dict) else None
+    contents = unframe_resource_result(result).get("contents")
     if (not isinstance(contents, list) or len(contents) != 1 or not isinstance(contents[0], dict)
             or set(contents[0]) != {"uri", "mimeType", "text"} or contents[0]["uri"] != CATALOG
             or contents[0]["mimeType"] != "application/json"):
@@ -113,7 +114,8 @@ def refusal(result, *, anonymous=False, same_tenant=False):
     # A same-tenant read-only denial is permission, not a cross-tenant miss.
     codes = ("permission_denied", "forbidden") if same_tenant else (
         "invalid_argument", "permission_denied", "forbidden", "not_found")
-    value = result.get("structuredContent") if isinstance(result, dict) else None
+    result = unframe_tool_result(result)
+    value = result.get("structuredContent")
     if (result.get("isError") is not True or not isinstance(value, dict)
             or value.get("status") != "error" or value.get("code") not in codes
             or not isinstance(value.get("message"), str) or not value["message"]):

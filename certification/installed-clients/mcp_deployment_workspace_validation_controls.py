@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import mcp_deployment_workspace_validation as validation
 import mcp_deployment_workspace_state as state
 import mcp_deployment_workspace_store_oracle as store
+from mcp_result_frame_vectors import assert_tool_frames
 from mcp_map_package_validation_controls import control_wire, bind_launch, CONTROL_SALT, responses as map_responses
 from mcp_render_validation_controls import FIXTURE, bootstrap, runtime
 
@@ -218,6 +219,11 @@ class DeploymentWorkspaceControls(unittest.TestCase):
                        lambda r: r["content"][0].update(text="Other summary.")):
             changed = copy.deepcopy(result); change(changed)
             with self.assertRaises(ValueError): validation.deploy_tool_output(changed)
+
+    def test_deploy_operations_read_every_frame(self):
+        large = {"items": [{"id": f"op-{n}", "status": "Succeeded", "detail": "x" * 60} for n in range(20)]}
+        for value in ({"items": []}, large):
+            assert_tool_frames(self, validation.deploy_tool_output, tool_output(value))
 
     def refused(self, value):
         with self.assertRaises((ValueError, TypeError, KeyError, AttributeError)):
