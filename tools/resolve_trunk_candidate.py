@@ -843,12 +843,26 @@ def migration_floor(paths, repository, sha):
 SERVER_MIGRATION_ROOT = 'src/Honua.Server/Migrations/'
 SERVER_MIGRATION_RESOURCE = 'Honua.Server.Migrations.'
 CONFIGURED_SCHEMA_ADOPTION = 'Honua.Server.Migrations.109_AdoptConfiguredGuardedSchema.sql'
-CONFIGURED_SCHEMA_ADOPTION_DECLARATION = 'src/Honua.Server/Startup/ServerCoreSchemaMigrations.cs'
+CONFIGURED_SCHEMA_ADOPTION_DECLARATIONS = (
+    'src/Honua.Server/Startup/CoreSchemaMigrationManifests.cs',
+    'src/Honua.Server/Startup/ServerCoreSchemaMigrations.cs',
+)
 
 
 def default_journal_paths(paths):
     return [path for path in paths
             if path.startswith(SERVER_MIGRATION_ROOT) and '/' not in path.removeprefix(SERVER_MIGRATION_ROOT)]
+
+
+def _read_adoption_declaration(github, repository, sha):
+    for path in CONFIGURED_SCHEMA_ADOPTION_DECLARATIONS:
+        try:
+            return path, github.file(repository, sha, path).decode('utf-8')
+        except (KeyError, TypeError, ValueError) as exc:
+            if getattr(exc, 'status', None) == 404 and path != CONFIGURED_SCHEMA_ADOPTION_DECLARATIONS[-1]:
+                continue
+            raise
+    raise AssertionError('unreachable')
 
 
 def migration_journal(github, paths, repository, sha):
@@ -858,9 +872,9 @@ def migration_journal(github, paths, repository, sha):
     if CONFIGURED_SCHEMA_ADOPTION not in names:
         raise ResolutionError(f'{repository}@{sha}: {CONFIGURED_SCHEMA_ADOPTION} is gone; '
                               'refusing to guess the default-deployment migration set')
-    declaration = github.file(repository, sha, CONFIGURED_SCHEMA_ADOPTION_DECLARATION).decode('utf-8')
+    declaration_path, declaration = _read_adoption_declaration(github, repository, sha)
     if f'"{CONFIGURED_SCHEMA_ADOPTION}"' not in declaration:
-        raise ResolutionError(f'{repository}@{sha}: {CONFIGURED_SCHEMA_ADOPTION_DECLARATION} no longer names '
+        raise ResolutionError(f'{repository}@{sha}: {declaration_path} no longer names '
                               f'{CONFIGURED_SCHEMA_ADOPTION}; refusing to guess the default-deployment migration set')
     return [name for name in names if name != CONFIGURED_SCHEMA_ADOPTION]
 

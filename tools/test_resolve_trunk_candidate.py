@@ -705,7 +705,8 @@ CONTENT_FILES = {resolver.OKF_CONTENT_SOURCE[1]: b'{"version": "honua.okf-bundle
 class MigrationSource:
     """The selected honua-server tree: two numbered roots plus files DbUp never embeds."""
 
-    def __init__(self, paths=None, declaration=ADOPTION_DECLARATION, truncated=False, schema_versions=None):
+    def __init__(self, paths=None, declaration=ADOPTION_DECLARATION, truncated=False, schema_versions=None,
+                 declaration_path='src/Honua.Server/Startup/CoreSchemaMigrationManifests.cs'):
         self.paths = paths if paths is not None else [
             'src/Honua.Server/Migrations/002_AddThing.sql',
             'src/Honua.Server/Migrations/001_CreateHonuaSchema.sql',
@@ -713,9 +714,10 @@ class MigrationSource:
             'src/Honua.Server/Migrations/README.md',
             'src/Honua.Server/Migrations/Archive/000_NotEmbedded.sql',
             'src/Honua.Db/Postgres/Migrations/001_CreateRasterTables.sql',
-            'src/Honua.Server/Startup/ServerCoreSchemaMigrations.cs',
+            declaration_path,
         ]
         self.declaration, self.truncated, self.reads = declaration, truncated, []
+        self.declaration_path = declaration_path
         self.schema_versions = {} if schema_versions is None else schema_versions
 
     def json(self, path):
@@ -732,7 +734,8 @@ class MigrationSource:
             return CONTENT_FILES[path]
         if path == resolver.SERVER_CAPABILITY_KEYS[1]:
             return SERVER_CAPABILITY_KEYS
-        assert path == 'src/Honua.Server/Startup/ServerCoreSchemaMigrations.cs'
+        if path != self.declaration_path:
+            raise resolver.ResolutionError(f'404: {path}', status=404)
         return self.declaration
 
 
@@ -744,6 +747,17 @@ def test_migration_journal_of_a_fixture_tree_matches_the_hand_computed_hash():
     assert sorted(journal) == ['Honua.Server.Migrations.001_CreateHonuaSchema.sql',
                                'Honua.Server.Migrations.002_AddThing.sql']
     assert resolver.upgrade_lock_binding.journal_digest(journal) == FIXTURE_JOURNAL_SHA256
+
+
+def test_migration_journal_falls_back_to_legacy_declaration_path_on_404():
+    source = MigrationSource(declaration_path='src/Honua.Server/Startup/ServerCoreSchemaMigrations.cs')
+    paths = resolver.migration_tree(source, 'honua-io/honua-server', NEW)
+    journal = resolver.migration_journal(source, paths, 'honua-io/honua-server', NEW)
+    assert resolver.upgrade_lock_binding.journal_digest(journal) == FIXTURE_JOURNAL_SHA256
+    assert source.reads[-2:] == [
+        'src/Honua.Server/Startup/CoreSchemaMigrationManifests.cs',
+        'src/Honua.Server/Startup/ServerCoreSchemaMigrations.cs',
+    ]
 
 
 def test_migration_floor_ignores_the_conditional_raster_set_numbered_ahead_of_the_journal():
