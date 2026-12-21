@@ -298,6 +298,34 @@ def test_verify_hardened_profile_fails_closed(mutation):
         verify_hardened_profile(stack, summaries, tpl)
 
 
+def _deletion_protection_template(default: str = 'true') -> dict:
+    """The hardened template after DatabaseDeletionProtection became one DeletionProtection input."""
+    tpl = hardened_template()
+    tpl['Parameters'].pop('DatabaseDeletionProtection')
+    tpl['Parameters']['DeletionProtection'] = {'Type': 'String', 'Default': default}
+    tpl['Conditions']['ProtectDatabase']['Fn::Or'][1] = {'Fn::Equals': [{'Ref': 'DeletionProtection'}, 'true']}
+    return tpl
+
+
+def _deletion_protection_stack(value: str | None) -> dict:
+    stack = _base_stack()
+    params = [p for p in stack['Parameters'] if p['ParameterKey'] != 'DatabaseDeletionProtection']
+    if value is not None:
+        params.append({'ParameterKey': 'DeletionProtection', 'ParameterValue': value})
+    stack['Parameters'] = params
+    return stack
+
+
+def test_verify_hardened_profile_reads_the_deletion_protection_input():
+    verify_hardened_profile(_deletion_protection_stack('true'), _hardened_resources(), _deletion_protection_template())
+    with pytest.raises(ObservationError, match='DeletionProtection'):
+        verify_hardened_profile(_deletion_protection_stack('false'), _hardened_resources(),
+                                _deletion_protection_template())
+    with pytest.raises(ObservationError, match='DeletionProtection'):
+        verify_hardened_profile(_deletion_protection_stack(None), _hardened_resources(),
+                                _deletion_protection_template(default='false'))
+
+
 def test_verify_hardened_profile_accepts_imported_web_acl_outside_us_east_1():
     tpl = hardened_template()
     stack = _base_stack(WebAclArn='arn:aws:wafv2:us-east-1:000000000000:global/webacl/imported/1234')

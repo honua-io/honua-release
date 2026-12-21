@@ -5,6 +5,7 @@ import datetime as dt
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 import reap_gate_stacks as reaper
@@ -51,12 +52,18 @@ class FakeAws:
         handler = getattr(self, '_' + operation.replace('-', '_'), None)
         return handler(args) if handler else {}
 
-    def _list_stacks(self, _args):
-        return {'StackSummaries': [{'StackName': s['StackName'], 'StackId': s['StackId']}
-                                   for s in self.stacks.values()]}
+    def _list_stacks(self, args):
+        statuses = set(args[args.index('--stack-status-filter') + 1:]) - {'--next-token'}
+        return {'StackSummaries': [{'StackName': s['StackName'], 'StackId': s['StackId'],
+                                    'DeletionTime': s.get('DeletionTime')}
+                                   for s in self.stacks.values() if s['StackStatus'] in statuses]}
 
     def _describe_stacks(self, args):
-        return {'Stacks': [self._by_ref(args[args.index('--stack-name') + 1])]}
+        ref = args[args.index('--stack-name') + 1]
+        item = self._by_ref(ref)
+        if item['StackStatus'] == 'DELETE_COMPLETE' and ref == item['StackName']:
+            raise AwsCommandError('aws cloudformation describe-stacks failed (ValidationError)', 'ValidationError')
+        return {'Stacks': [item]}
 
     def _delete_stack(self, args):
         item = self._by_ref(args[args.index('--stack-name') + 1])
@@ -205,7 +212,7 @@ def test_run_teardown_refuses_a_stack_of_another_attempt():
 
 def test_run_teardown_of_a_stack_never_created_passes():
     report = reaper.tear_down(MissingStackAws([]), ('honua-gate-cr-9', '1'), CONFIG)
-    assert report.skipped == [{'stack': 'honua-gate-cr-9', 'reason': 'not created or already deleted'}]
+    assert report.skipped == [{'stack': 'honua-gate-cr-9', 'reason': 'not created'}]
     assert not report.failed
 
 
@@ -237,3 +244,183 @@ def test_workflow_uses_the_gate_environment_and_chained_lane_role():
     assert assumed[1]['role-chaining'] is True
     reap_step = next(step for step in job['steps'] if 'reap_gate_stacks.py' in step.get('run', ''))
     assert reap_step['env']['HONUA_GATE_CFN_ROLE_ARN'] == '${{ vars.HONUA_GATE_CFN_ROLE_ARN }}'
+
+
+TRAIL_STACK_ID = 'arn:aws:cloudformation:us-east-1:000000000000:stack/honua-gate-20/5f2c'
+TRAIL_TEMPLATE = {'Resources': {
+    'ProtectionTrailBucket': {'Type': 'AWS::S3::Bucket', 'DeletionPolicy': 'Retain'},
+    'ProtectionTrailBucketPolicy': {'Type': 'AWS::S3::BucketPolicy', 'DeletionPolicy': 'RetainExceptOnCreate',
+                                    'Properties': {'Bucket': {'Ref': 'ProtectionTrailBucket'}}},
+    'ProtectionTrail': {'Type': 'AWS::CloudTrail::Trail', 'DeletionPolicy': 'RetainExceptOnCreate',
+                        'Properties': {'S3BucketName': {'Ref': 'ProtectionTrailBucket'}}},
+    'StackKey': {'Type': 'AWS::KMS::Key', 'DeletionPolicy': 'Retain'},
+}}
+OLD_TEMPLATE_PARAMS = [{'ParameterKey': 'Protection', 'ParameterValue': 'Contain'},
+                       {'ParameterKey': 'DatabaseDeletionProtection', 'ParameterValue': 'true'}]
+NEW_TEMPLATE_PARAMS = [{'ParameterKey': 'Protection', 'ParameterValue': 'Contain'},
+                       {'ParameterKey': 'DeletionProtection', 'ParameterValue': 'true'}]
+TRAIL_OPERATIONS = ['delete-trail', 'list-object-versions', 'delete-objects', 'delete-bucket']
+
+
+def _deleted_resource(logical_id, resource_type, physical_id, status='DELETE_SKIPPED'):
+    return {'LogicalResourceId': logical_id, 'ResourceType': resource_type,
+            'PhysicalResourceId': physical_id, 'ResourceStatus': status}
+
+
+def _package_resources(package, trail_name='honua-protection-5f2c'):
+    """What a deleted stack lists: the customer package keeps its trail, the qualification package deletes it."""
+    trail_status = 'DELETE_SKIPPED' if package == 'customer' else 'DELETE_COMPLETE'
+    return [
+        _deleted_resource('ProtectionTrail', 'AWS::CloudTrail::Trail', trail_name, trail_status),
+        _deleted_resource('ProtectionTrailBucket', 'AWS::S3::Bucket', 'gate-trail-bucket'),
+        _deleted_resource('ProtectionTrailBucketPolicy', 'AWS::S3::BucketPolicy', 'gate-trail-policy'),
+        _deleted_resource('StackKey', 'AWS::KMS::Key', 'key-1'),
+        _deleted_resource('Database', 'AWS::RDS::DBInstance', 'db-1', 'DELETE_COMPLETE'),
+    ]
+
+
+class TrailAws(FakeAws):
+    """One stack with its deleted resources; `bucket` holds versions and `errors` codes to raise per operation."""
+
+    def __init__(self, trail_stack, resources, scenario=None):
+        super().__init__([trail_stack])
+        scenario = scenario or {}
+        self.resources = resources
+        self.versions = list(scenario.get('versions', [{'Key': 'AWSLogs/a.json.gz', 'VersionId': 'v1'}]))
+        self.markers = [{'Key': 'AWSLogs/b.json.gz', 'VersionId': 'm1'}]
+        self.errors = {key: list(value) for key, value in scenario.get('errors', {}).items()}
+
+    def __call__(self, *command):
+        pending = self.errors.get(command[1])
+        if pending:
+            self.calls.append(command)
+            code = pending.pop(0)
+            raise AwsCommandError(f'aws {command[0]} {command[1]} failed ({code})', code)
+        return super().__call__(*command)
+
+    def _list_stack_resources(self, _args):
+        return {'StackResourceSummaries': self.resources}
+
+    def _get_template(self, _args):
+        return {'TemplateBody': TRAIL_TEMPLATE}
+
+    def _list_object_versions(self, _args):
+        return {'Versions': self.versions, 'DeleteMarkers': self.markers}
+
+    def _delete_objects(self, args):
+        deleted = json.loads(args[args.index('--delete') + 1])['Objects']
+        self.versions = [item for item in self.versions if item not in deleted]
+        self.markers = [item for item in self.markers if item not in deleted]
+        return {}
+
+
+def _trail_stack(params):
+    return {**stack('honua-gate-20', params=params), 'StackId': TRAIL_STACK_ID}
+
+
+@pytest.mark.parametrize('params', [OLD_TEMPLATE_PARAMS, NEW_TEMPLATE_PARAMS], ids=['old-template', 'new-template'])
+@pytest.mark.parametrize('package', ['customer', 'qualification'])
+def test_teardown_removes_the_trail_only_a_customer_package_stack_keeps(params, package):
+    fake = TrailAws(_trail_stack(params), _package_resources(package))
+    report = reaper.tear_down(fake, ('honua-gate-20', '1'), CONFIG)
+    update = next(call for call in fake.calls if call[1] == 'update-stack')
+    if params is NEW_TEMPLATE_PARAMS:
+        assert 'ParameterKey=DeletionProtection,ParameterValue=false' in update
+        assert 'ParameterKey=Protection,UsePreviousValue=true' in update
+        assert not any('DatabaseDeletionProtection' in token for token in update)
+    else:
+        assert 'ParameterKey=Protection,ParameterValue=Watch' in update
+        assert 'ParameterKey=DatabaseDeletionProtection,ParameterValue=false' in update
+    operations = fake.operations()
+    after_delete = operations[operations.index('delete-stack'):]
+    assert report.failed == []
+    retained = ['StackKey']
+    if package == 'customer':
+        assert [op for op in after_delete if op in TRAIL_OPERATIONS] == TRAIL_OPERATIONS
+        assert ('cloudtrail', 'delete-trail', '--name', 'honua-protection-5f2c') in fake.calls
+        assert ('s3api', 'delete-bucket', '--bucket', 'gate-trail-bucket') in fake.calls
+        deleted = json.loads(next(call for call in fake.calls if call[1] == 'delete-objects')[-1])['Objects']
+        assert deleted == [{'Key': 'AWSLogs/a.json.gz', 'VersionId': 'v1'}, {'Key': 'AWSLogs/b.json.gz', 'VersionId': 'm1'}]
+        assert report.removed_trails == [
+            {'stack': 'honua-gate-20', 'trail': 'honua-protection-5f2c', 'bucket': 'gate-trail-bucket'}]
+    else:
+        assert not set(TRAIL_OPERATIONS + ['get-template']) & set(operations)
+        assert report.removed_trails == []
+        retained = ['ProtectionTrailBucket', 'ProtectionTrailBucketPolicy', 'StackKey']
+    assert report.retained == [{'stack': 'honua-gate-20', 'resources': retained}]
+
+
+def test_a_retained_trail_of_another_stack_is_refused_untouched():
+    fake = TrailAws(_trail_stack(NEW_TEMPLATE_PARAMS), _package_resources('customer', 'honua-protection-other'))
+    report = reaper.tear_down(fake, ('honua-gate-20', '1'), CONFIG)
+    assert 'honua-protection-other' in report.failed[0]['reason']
+    assert not set(TRAIL_OPERATIONS) & set(fake.operations())
+
+
+def test_trail_bucket_is_emptied_in_batches_and_again_when_a_late_log_arrives():
+    versions = [{'Key': f'AWSLogs/{index}.json.gz', 'VersionId': f'v{index}'}
+                for index in range(reaper.DELETE_OBJECTS_BATCH + 1)]
+    fake = TrailAws(_trail_stack(NEW_TEMPLATE_PARAMS), _package_resources('customer'),
+                    {'versions': versions, 'errors': {'delete-bucket': ['BucketNotEmpty']}})
+    report = reaper.tear_down(fake, ('honua-gate-20', '1'), CONFIG)
+    batches = [json.loads(call[-1])['Objects'] for call in fake.calls if call[1] == 'delete-objects']
+    assert [len(batch) for batch in batches] == [reaper.DELETE_OBJECTS_BATCH, 2]
+    assert fake.operations().count('delete-bucket') == 2
+    assert fake.operations().count('list-object-versions') == 2
+    assert report.failed == [] and report.removed_trails[0]['bucket'] == 'gate-trail-bucket'
+
+
+def test_trail_cleanup_finishes_what_an_earlier_teardown_started():
+    fake = TrailAws(_trail_stack(NEW_TEMPLATE_PARAMS), _package_resources('customer'), {'errors': {
+        'delete-trail': ['TrailNotFoundException'], 'list-object-versions': ['NoSuchBucket'],
+        'delete-bucket': ['NoSuchBucket'],
+    }})
+    report = reaper.tear_down(fake, ('honua-gate-20', '1'), CONFIG)
+    assert report.failed == [] and 'delete-objects' not in fake.operations()
+
+
+def test_a_failed_trail_cleanup_fails_the_teardown(tmp_path, monkeypatch):
+    monkeypatch.setenv('HONUA_GATE_CFN_ROLE_ARN', 'cfn-role')
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
+    fake = TrailAws(_trail_stack(NEW_TEMPLATE_PARAMS), _package_resources('customer'),
+                    {'errors': {'delete-trail': ['AccessDeniedException']}})
+    monkeypatch.setattr(reaper, 'AwsCliAdapter', lambda config: fake)
+    out = tmp_path / 'teardown.json'
+    assert reaper.main(['--stack', 'honua-gate-20', '--attempt-id', '1', '--out', str(out)]) == 1
+    payload = json.loads(out.read_text())
+    assert payload['reaped'] == [{'stack': 'honua-gate-20', 'status': 'DELETE_COMPLETE'}]
+    assert 'AccessDeniedException' in payload['failed'][0]['reason']
+
+
+def _deleted_trail_stack(deleted_at):
+    return {**_trail_stack(NEW_TEMPLATE_PARAMS), 'StackStatus': 'DELETE_COMPLETE', 'DeletionTime': deleted_at}
+
+
+def test_a_rerun_teardown_removes_the_trail_an_earlier_attempt_left_on_its_deleted_stack():
+    fake = TrailAws(_deleted_trail_stack(YOUNG), _package_resources('customer'))
+    report = reaper.tear_down(fake, ('honua-gate-20', '1'), CONFIG)
+    assert report.skipped == [{'stack': 'honua-gate-20', 'reason': 'already deleted'}]
+    assert 'delete-stack' not in fake.operations()
+    assert ('cloudtrail', 'delete-trail', '--name', 'honua-protection-5f2c') in fake.calls
+    assert report.removed_trails[0]['bucket'] == 'gate-trail-bucket' and report.failed == []
+
+    other_attempt = TrailAws(_deleted_trail_stack(YOUNG), _package_resources('customer'))
+    report = reaper.tear_down(other_attempt, ('honua-gate-20', '2'), CONFIG)
+    assert report.skipped == [{'stack': 'honua-gate-20', 'reason': 'not created'}]
+    assert 'delete-trail' not in other_attempt.operations()
+
+
+def test_the_sweep_retries_the_trail_of_a_recently_deleted_stack_only():
+    recent = TrailAws(_deleted_trail_stack(YOUNG), _package_resources('customer'))
+    report = run(recent)
+    assert report.removed_trails == [
+        {'stack': 'honua-gate-20', 'trail': 'honua-protection-5f2c', 'bucket': 'gate-trail-bucket'}]
+    assert report.retained == [] and report.reaped == []
+
+    old = TrailAws(_deleted_trail_stack((NOW - dt.timedelta(hours=25)).isoformat()), _package_resources('customer'))
+    run(old)
+    assert 'delete-trail' not in old.operations()
+
+    dry = TrailAws(_deleted_trail_stack(YOUNG), _package_resources('customer'))
+    run(dry, dry_run=True)
+    assert not set(TRAIL_OPERATIONS) & set(dry.operations())

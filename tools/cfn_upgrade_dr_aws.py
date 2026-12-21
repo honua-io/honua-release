@@ -11,13 +11,16 @@ from typing import Any, Callable
 import urllib.parse
 import urllib.request
 
+from launch_stack_aws import AwsJsonTransport
+from launch_stack_profile import unprotect_overrides
+from reap_gate_stacks import remove_retained_trails
+
 DEFAULT_ADMIN_EMAIL = "launch-stack-gate@honua.io"
 DEFAULT_DRILL_COLLECTION = "honua_upgrade_dr_probe"
 HTTP_TIMEOUT_SECONDS = 20
 READY_POLL_ATTEMPTS = 20
 READY_POLL_SECONDS = 15
 CFN_CAPABILITIES = ("CAPABILITY_IAM", "CAPABILITY_NAMED_IAM", "CAPABILITY_AUTO_EXPAND")
-UNPROTECT_OVERRIDES = {"Protection": "Watch", "DatabaseDeletionProtection": "false"}
 SKIP_UNPROTECT_STATUSES = frozenset({"DELETE_IN_PROGRESS", "DELETE_COMPLETE", "CREATE_FAILED", "ROLLBACK_COMPLETE"})
 SEED_FEATURES = (
     {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-157.858, 21.307]},
@@ -251,15 +254,16 @@ def run_rds_snapshot_restore(
 def _disable_deletion_protection(cfn: Any, stack_name: str, stack: dict[str, Any]) -> None:
     if stack.get("StackStatus") in SKIP_UNPROTECT_STATUSES:
         return
+    overrides = unprotect_overrides(item["ParameterKey"] for item in stack.get("Parameters") or [])
     params, seen = [], set()
     for item in stack.get("Parameters") or []:
         key = item["ParameterKey"]
         seen.add(key)
         params.append(
-            {"ParameterKey": key, "ParameterValue": UNPROTECT_OVERRIDES[key]}
-            if key in UNPROTECT_OVERRIDES else {"ParameterKey": key, "UsePreviousValue": True}
+            {"ParameterKey": key, "ParameterValue": overrides[key]}
+            if key in overrides else {"ParameterKey": key, "UsePreviousValue": True}
         )
-    for key, value in UNPROTECT_OVERRIDES.items():
+    for key, value in overrides.items():
         if key not in seen:
             params.append({"ParameterKey": key, "ParameterValue": value})
     try:
@@ -293,3 +297,6 @@ def cleanup_resources(config: Any) -> None:
     _disable_deletion_protection(cfn, config.stack_name, stack)
     cfn.delete_stack(StackName=config.stack_name, RoleARN=os.environ["HONUA_GATE_CFN_ROLE_ARN"])
     cfn.get_waiter("stack_delete_complete").wait(StackName=config.stack_name)
+    _, kept = remove_retained_trails(AwsJsonTransport(config.region), stack["StackId"])
+    if kept:
+        print(f"::warning::{config.stack_name} left resources its template retains: {' '.join(kept)}")
