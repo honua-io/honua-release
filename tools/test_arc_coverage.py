@@ -132,7 +132,7 @@ def test_serving_refusal_journey_does_not_cover_gp_or_operate(tmp_path):
 def test_full_workflow_journey_covers_gp_only_as_bounded_gp(tmp_path):
     table = _table({
         "source": "terminal-model-canary",
-        "gate": "genuine-model-journey",
+        "gate": "nightly-model-journey",
         "runId": "901",
         "cells": [{
             "cell": "aws-ecs/postgresql",
@@ -164,7 +164,7 @@ def test_full_workflow_journey_covers_gp_only_as_bounded_gp(tmp_path):
 
 def test_passed_stages_fill_their_arcs_and_gp_still_needs_execution(tmp_path):
     table = _table({
-        "gate": "genuine-model-journey",
+        "gate": "nightly-model-journey",
         "runId": "902",
         "cells": [{
             "cell": "aws-eks/postgresql",
@@ -219,7 +219,7 @@ def test_raw_canary_receipt_keeps_the_stages_the_folded_report_drops(tmp_path):
     """journey-gate-report artifacts retain model-canary receipts next to the folded row."""
     _write(tmp_path / "gate-report-journey.json", {
         "source": "terminal-model-canary",
-        "gate": "genuine-model-journey",
+        "gate": "nightly-model-journey",
         "runId": "777",
         "generatedAt": WHEN,
         "cells": [{

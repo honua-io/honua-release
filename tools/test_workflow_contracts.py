@@ -1073,7 +1073,6 @@ def test_train_report_emits_every_r21_declaration_and_mint_uploads_each_receipt(
     NIGHTLY_EXPECTED = ('build-test', 'contract', 'sbom', 'security', 'upgrade', 'capacity-soak', 'dr',
                         'ecs-certification', 'protocol-ledger', 'deterministic-journey', 'nightly-model-journey',
                         'executable-docs', 'installed-clients')
-    QUALIFYING_EXPECTED = ('genuine-model-journey', 'update-rollback', 'cite')
     train = _workflow('release-train.yml')['jobs']['report']['steps']
     binding = next(step for step in train if step.get('name') == 'Bind the report to the exact candidate and train identity')
     assert 'mint_nightly_lock.py --declare-evidence' in binding['run']
@@ -1083,21 +1082,20 @@ def test_train_report_emits_every_r21_declaration_and_mint_uploads_each_receipt(
     for name in NIGHTLY_EXPECTED:
         assert uploads['promotion-receipt-' + name]['path'] == f'nightly-lock/promotion-receipts/{name}/receipt.json'
         assert uploads['promotion-receipt-' + name]['if-no-files-found'] == 'error'
-    for name in QUALIFYING_EXPECTED:
-        assert 'promotion-receipt-' + name not in uploads
+    assert {name for name in uploads if name and name.startswith('promotion-receipt-')} == {
+        'promotion-receipt-' + name for name in NIGHTLY_EXPECTED}
     assert uploads['certified-candidate']['path'] == 'final-certified/'
     assert uploads['certified-candidate']['if-no-files-found'] == 'error'
     assert any(step.get('with', {}).get('name') == 'qualified-candidate' for step in mint)
 
 
-def test_report_declaration_command_emits_all_seventeen_classes(tmp_path):
+def test_report_declaration_command_emits_every_required_class(tmp_path):
     import json
     import subprocess
 
     NIGHTLY_EXPECTED = ('build-test', 'contract', 'sbom', 'security', 'upgrade', 'capacity-soak', 'dr',
                         'ecs-certification', 'protocol-ledger', 'deterministic-journey', 'nightly-model-journey',
                         'executable-docs', 'installed-clients')
-    QUALIFYING_EXPECTED = ('genuine-model-journey', 'update-rollback', 'cite')
     report = {'generatedAt': '2026-09-30T06:04:00Z', 'gates': [],
               'candidate': {'train': {'runId': '4242', 'runAttempt': 1},
                             'artifacts': {'platform-manifest.yaml': {'sha256': 'a' * 64}}}}
@@ -1124,9 +1122,7 @@ def test_report_declaration_command_emits_all_seventeen_classes(tmp_path):
             'kind': 'nightly', 'receipt': f'promotion-receipts/{name}/receipt.json',
             'freshUntil': '2026-10-07T06:04:00Z'}
         assert emitted['evidenceReceipts'][name]['class'] == name
-    for name in QUALIFYING_EXPECTED:
-        assert emitted['evidenceDeclarations'][name] == {'kind': 'qualifying', 'receipt': None, 'freshUntil': None}
-        assert name not in emitted['evidenceReceipts']
+    assert set(emitted['evidenceDeclarations']) == set(emitted['evidenceReceipts']) == set(NIGHTLY_EXPECTED)
 
 
 def _posix_bash():

@@ -84,7 +84,7 @@ and workflows finish migrating.
 
 - [`UPGRADE-CHAOS.md`](UPGRADE-CHAOS.md) — Database upgrade chaos hunt contract (`gate-upgrade-chaos.yml`)
 - [`ECS-SURGE-DRILL.md`](ECS-SURGE-DRILL.md) — ECS disaster surge drill measurement contract
-- [`AWS-UPDATE-ROLLBACK-PRODUCER.md`](AWS-UPDATE-ROLLBACK-PRODUCER.md) — AWS update and rollback producer (`aws-update-rollback.yml`)
+- [`AWS-UPDATE-ROLLBACK-PRODUCER.md`](AWS-UPDATE-ROLLBACK-PRODUCER.md) — AWS update and rollback rehearsal (`aws-update-rollback.yml`)
 - [`RETIRED-CLOUD-CELLS.md`](RETIRED-CLOUD-CELLS.md) — Retired Terraform cloud cells and historical evidence boundary
 
 ### Agent evaluation, FOSS4G pilot, and pre-ADR-0081 development notes

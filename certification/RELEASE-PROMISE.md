@@ -139,13 +139,19 @@ Promotion refuses a bundle whose two locks bind different identities or honua-se
 enforces every row on the qualification lock. It evaluates the `security-open-high` receipt from the
 newest founder-dispatched `gate-release-promise.yml` run for that candidate again.
 
-Promotion runs the burn-in readiness check (`docs/BURN-IN-PROMOTION.md`) first, and that check still
-requires the qualifying classes `genuine-model-journey`, `update-rollback` and `cite`. None of them can be
-supplied: `tools/fetch_promotion_evidence.py` trusts no producer for `genuine-model-journey` or `cite`, and
-`tools/collect_update_rollback.py` refuses the qualification mode that uploads the `update-rollback`
-receipt. Every promotion therefore stops at the fetch step, before the release promises are evaluated,
-until the owner either rules that the v2 rows replace these classes or their producers are built.
-`tools/test_promotion_class_producers.py` holds that list.
+Promotion runs the burn-in readiness check (`docs/BURN-IN-PROMOTION.md`) first. Every evidence class
+that check requires is uploaded by the minting train, the only producer `tools/fetch_promotion_evidence.py`
+trusts; `tools/test_promotion_class_producers.py` requires that of each class. The check no longer
+requires `genuine-model-journey`, `update-rollback` or `cite` (founder ruling, 20 December 2026): the
+v2 rows `cite` and `journey-installed` are enforced here instead.
+
+Promotion is still refused for every candidate, for two reasons this change does not remove:
+
+- The minting train writes the `ecs-certification` receipt as `blocked` until a producer retains the
+  candidate-bound PostgreSQL ECS workflow proof (honua-release#65), and a lock is not minted without a
+  passing receipt for it.
+- The six fresh-install rows have `planned` producers, and `full-ci`, `cite` and `aot-soak` write no
+  receipt that can pass (see [Producer changes owed by honua-server](#producer-changes-owed-by-honua-server)).
 
 ### Producing a minted candidate's receipts
 

@@ -166,13 +166,11 @@ def test_promote_enforces_the_contract_before_it_checks_out_the_candidate():
     assert 'ga-promise-report.md' in steps[position['finalize']]['run']
 
 
-# No workflow may supply these required classes, so a promotion that declares them is refused.
-CLASSES_WITHOUT_A_PRODUCER = {'genuine-model-journey', 'cite'}
 PLANNED_ROWS = {'install', 'journey-installed', 'clients-through-waf', 'runs-itself', 'live-regression', 'exploratory'}
 
 
-def test_every_required_class_has_a_producer_or_is_a_known_gap():
-    assert set(readiness.EVIDENCE_CLASSES) - set(fetcher.RECEIPT_PRODUCERS) == CLASSES_WITHOUT_A_PRODUCER
+def test_every_required_class_has_a_producer():
+    assert set(readiness.EVIDENCE_CLASSES) == set(fetcher.RECEIPT_PRODUCERS)
     for name, (workflows, _) in fetcher.RECEIPT_PRODUCERS.items():
         uploaded = [path for path in workflows
                     if f'name: promotion-receipt-{name}\n' in (ROOT / path).read_text(encoding='utf-8')]

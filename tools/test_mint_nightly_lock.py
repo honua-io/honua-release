@@ -695,17 +695,16 @@ def test_cli_refuses_to_stamp_or_mint_without_synced_history(inputs, tmp_path):
 NIGHTLY_EXPECTED = ('build-test', 'contract', 'sbom', 'security', 'upgrade', 'capacity-soak', 'dr',
                     'ecs-certification', 'protocol-ledger', 'deterministic-journey', 'nightly-model-journey',
                     'executable-docs', 'installed-clients')
-QUALIFYING_EXPECTED = ('genuine-model-journey', 'update-rollback', 'cite')
 
 
-def test_minted_layout_retains_every_declared_receipt_and_no_qualifying_receipt(inputs, tmp_path):
+def test_minted_layout_retains_every_declared_receipt(inputs, tmp_path):
     report, paths = inputs
     output = tmp_path / 'minted'
     mint(report, paths, tmp_path / 'history', output, signer=signer)
     retained = json.loads((output / 'gate-report.json').read_text())
     digest = 'sha256:' + _sha256(output / 'platform-lock.json')
     assert set(retained['evidenceClasses']) == set(NIGHTLY_EXPECTED)
-    assert set(retained['evidenceDeclarations']) == set(NIGHTLY_EXPECTED + QUALIFYING_EXPECTED)
+    assert set(retained['evidenceDeclarations']) == set(NIGHTLY_EXPECTED)
     for name in NIGHTLY_EXPECTED:
         declaration = retained['evidenceDeclarations'][name]
         receipt = json.loads((output / declaration['receipt']).read_text())
@@ -716,13 +715,10 @@ def test_minted_layout_retains_every_declared_receipt_and_no_qualifying_receipt(
         assert receipt['freshUntil'] == declaration['freshUntil']
         assert (datetime.fromisoformat(receipt['freshUntil'].replace('Z', '+00:00')) -
                 datetime.fromisoformat(receipt['completedAt'].replace('Z', '+00:00'))).days == 7
-    for name in QUALIFYING_EXPECTED:
-        assert retained['evidenceDeclarations'][name] == {'kind': 'qualifying', 'receipt': None, 'freshUntil': None}
-        assert not (output / 'promotion-receipts' / name).exists()
     assert len(list((output / 'promotion-receipts').glob('*/receipt.json'))) == len(NIGHTLY_EXPECTED) == 13
 
 
-@pytest.mark.parametrize('mutation', ['missing-class', 'wrong-lock', 'model-other-lock', 'forged-qualifying', 'expiry'])
+@pytest.mark.parametrize('mutation', ['missing-class', 'wrong-lock', 'model-other-lock', 'undeclared-class', 'expiry'])
 def test_receipt_gaps_refuse_before_signing(inputs, tmp_path, mutation):
     report, paths = inputs
     if mutation == 'missing-class':
@@ -732,11 +728,11 @@ def test_receipt_gaps_refuse_before_signing(inputs, tmp_path, mutation):
     elif mutation == 'model-other-lock':
         # Advisory evidence is still retained only when it is bound to this lock and run.
         report['evidenceReceipts']['nightly-model-journey']['lockDigest'] = 'sha256:' + 'a' * 64
-    elif mutation == 'forged-qualifying':
-        report['evidenceDeclarations']['cite']['receipt'] = 'forged.json'
+    elif mutation == 'undeclared-class':
+        report['evidenceDeclarations']['cite'] = {'kind': 'qualifying', 'receipt': None, 'freshUntil': None}
     elif mutation == 'expiry':
         report['evidenceReceipts']['contract']['freshUntil'] = '2099-01-01T00:00:00Z'
-    refuses_before_signing(report, paths, tmp_path, 'receipt|qualifying|declarations')
+    refuses_before_signing(report, paths, tmp_path, 'receipt|declarations')
 
 
 def test_missing_model_observation_cannot_be_turned_into_a_passing_receipt(inputs, tmp_path):
@@ -1312,7 +1308,7 @@ def test_collection_token_and_unsigned_freeze_are_fail_closed():
     lambda data: data['components']['sdk'].update(version='9.9.9'),
     lambda data: data['platformLockEvidence']['contentDigests'].clear(),
     lambda data: data['platformLockEvidence']['fixtures'][0].update(revision='b' * 40),
-    lambda data: data['platformLockEvidence']['evidenceDeclarations']['cite'].update(receipt='hand.json'),
+    lambda data: data['platformLockEvidence']['evidenceDeclarations']['contract'].update(receipt='hand.json'),
 ])
 def test_promotion_rejects_any_manifest_change_outside_observed_declarations(inputs, tmp_path, mutation):
     from platform_lock_bundle import bind_post_gate

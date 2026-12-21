@@ -147,9 +147,9 @@ and never requires it. It stays a GA gate; GA admission requires the rc.2 baseli
   function/alias and before/after/rollback versions, executed serving assertions and teardown inventory
   and outcomes. Re-read contracts from the booted candidate. A source-built substitute or health-only
   receipt cannot discharge the bill's application upgrade/rollback items.
-- [ ] Produce fresh CITE evidence against this lock during the burn, with immutable provenance
-  and bounds of at most 14 days. Every qualifying class is declared and bound to this digest; no class
-  is carried forward from another lock or hand-minted outside a workflow.
+- [ ] The release promise v2 `cite` row passes for this candidate; promotion enforces it. Every
+  promotion evidence class is declared and bound to this digest; no class is carried forward from
+  another lock or hand-minted outside a workflow.
 - Preserve Lambda Preview labeling consistency (informational for rc.2). The matrix row is `preview` / `pending`; supported
   status requires the full passed bill and a real HTTPS `qualificationReceipt` bound by
   `qualification_candidate_digest` to the exact manifest. A receipt reference alone is insufficient.

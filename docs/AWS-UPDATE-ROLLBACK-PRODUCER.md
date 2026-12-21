@@ -1,4 +1,8 @@
-# Actual AWS update and rollback producer
+# Actual AWS update and rollback rehearsal
+
+Promotion consumes no update/rollback receipt (founder ruling, 20 December 2026: the
+`update-rollback` evidence class is no longer required). `aws-update-rollback.yml` runs diagnostic
+rehearsals only, and `tools/collect_update_rollback.py` refuses any other mode.
 
 `aws-update-rollback.yml` drives the supported deployment actuators in exactly two cells:
 `aws-ecs/postgresql` and `aws-serverless/postgresql` (Lambda). It runs the ordinary baseline journey first,
@@ -16,8 +20,8 @@ terminal record, and a stable independently checked result. The rollback transit
 same obligations with another job. A job already completed before a switch fails the proof.
 A refusal never counts as GP completion.
 
-Before any cloud mutation, the admission job authenticates both immutable builds (and both
-signed locks in qualification mode) and admits only identical declared database schema versions.
+Before any cloud mutation, the admission job authenticates both immutable builds and admits only
+identical declared database schema versions.
 It has read-only repository/artifact permissions and no AWS identity.
 Before staging any B image, the producer starts its authenticated generic image against the
 actual cell database with `HONUA_SKIP_MIGRATIONS=true`, no deploy target catalog,
@@ -35,19 +39,11 @@ remain required, including real DNS, application key-ring/audit/storage referenc
 Select an IaC pin containing the retained ECS safety and typed release-identity contract and
 honua-iac#258's Batch revision-retention contract. A stale root fails before its image update.
 
-Two modes remain separate:
-
-- `rehearsal`: `baseline_ref` is an exact reviewed prepared-deployment SHA and
-  `candidate_run_id` retains B's `prepared-deployment` artifact. Both distinct server builds
-  need real GitHub image attestations. The Lambda child is authenticated through membership in
-  its attested parent index, and its ECR mirror must preserve those manifest bytes. This emits
-  only diagnostic rehearsal output, without promotion class, signed-lock identity or RC credit.
-- `qualification`: `baseline_ref` selects A's nightly candidate; `baseline_run_id` and
-  `candidate_run_id` retain two distinct real `certified-candidate` bundles with authentic
-  signed locks. Both locks must bind the retained manifests and exact server builds. Only a
-  successful complete four-cell run with actual cleanup/cost evidence emits and attests
-  `promotion-receipt-update-rollback`. The trusted fetcher accepts that artifact only from this
-  workflow's successful default-branch dispatch. No rehearsed receipt can satisfy that class.
+`baseline_ref` is an exact reviewed prepared-deployment SHA and `candidate_run_id` retains B's
+`prepared-deployment` artifact. Both distinct server builds need real GitHub image attestations.
+The Lambda child is authenticated through membership in its attested parent index, and its ECR
+mirror must preserve those manifest bytes. The run emits only diagnostic rehearsal output, without
+promotion class, signed-lock identity or RC credit.
 
 Both manifests must declare the real release version, `dbSchema`, complete `contractVersions`,
 source SHA, generic index and platform digests, ECS architecture, Lambda child architecture,
@@ -91,7 +87,7 @@ Only the explicit image, alias and typed release identity fields change. No priv
 included in a public receipt or artifact allowlist.
 
 The default real workload is a symmetric polygon centroid with an independent origin oracle.
-There is no synthetic hold hook: if it finishes too quickly, qualification fails honestly.
+There is no synthetic hold hook: if it finishes too quickly, the rehearsal fails honestly.
 For a sufficiently long reviewed workload, commit a reviewed `certification/update-rollback-workload.json` in the trusted workflow source
 (or retain `update-rollback-workload.json` in B's prepared/certified bundle) and bind its exact bytes in **both** retained manifests as
 `updateRollbackWorkload: {sha256: 'sha256:<digest>'}`. The pack has exactly `schema`
@@ -105,20 +101,18 @@ The Lambda run opts into retaining prior Batch definitions. It records all four 
 baseline definition ARNs before image staging, rejects a saved plan that deactivates them, and
 deregisters only those owned revisions after all owned jobs finish or confirmed cancellation.
 Terraform then destroys the current definitions with the remaining ephemeral stack. Failed or
-unconfirmed controller/job/revision cleanup prevents qualification. Ordinary deployments retain
+unconfirmed controller/job/revision cleanup fails the rehearsal. Ordinary deployments retain
 their existing lifecycle default.
 
-No live qualification is claimed by unit, schema or workflow tests. The remaining execution
-boundary is approved inputs → reviewed trunk dispatch → actual two-cell proof with teardown
-and cost → signed candidate-bound receipt. The broader release/client, security, burn, Windows
-and promotion gates remain independently required. Refs #483 (governed proof and Lambda GA
-bill disposition remain) and #377 (other journey/operate scope remains).
+No live run is claimed by unit or workflow tests. The remaining execution boundary is approved
+inputs → reviewed trunk dispatch → actual two-cell rehearsal with teardown and cost. Refs #483 and
+#377 (other journey/operate scope remains).
 
-## Coverage and remaining qualification
+## Coverage and remaining execution
 
 | Obligation | Local source controls | Actual execution still required |
 | --- | --- | --- |
-| Exact A/B provenance and lock identity | Real CLI adapters; attestation/index/lock mismatch negatives | Two approved attested builds; GA additionally two distinct certified signed locks |
+| Exact A/B provenance | Real CLI adapters; attestation/index mismatch negatives | Two approved attested builds |
 | Before-mutation schema refusal | Read-only B-image probe; both journal directions; incompatible-schema negatives | Actual B startup against each A database, with zero pending/extra scripts |
 | ECS/Lambda actuators | Supported API and saved Terraform-plan adapters; no fallback/backend-substitution controls | Real alias, ALB and task readbacks across A/B/A |
 | In-flight exactly-once GP | Separate per-switch Running/identity/attempt/event/output controls | A genuine workload stays Running across each real switch and completes once |
@@ -131,9 +125,9 @@ operator role/approval/telemetry binding, cleanup or cost measurement has been e
 Those remain owned by #483; broader journey/operate requirements remain in #377. The retained
 Batch source prerequisite is honua-iac#258, and the first-release coordination issue remains #376.
 
-The promotion consumer also requires the three ordered baseline/candidate/rollback
+The collector also requires the three ordered baseline/candidate/rollback
 observations, bound to distinct authenticated source/manifest identities, A/B/A native
 image readback and one stable authored serving-fixture/schema-journal binding. Native
 switches retain the actual deployment operation, observed revision and provider identity
 hash; Lambda observations must match those exact versions. Status-only operation summaries
-cannot qualify.
+fail the rehearsal.

@@ -30,19 +30,24 @@ no later than burn start. `rcTrainRunId` names that same run. Its retained `gate
 `platform-lock.json` and `run.json` must agree with the record. The report must contain all required
 passing gate receipts; its original freshness is checked at minting time.
 
-`evidenceClasses` declares every consumed class as `nightly` or `qualifying`. `evidence` contains exactly
-one run reference per declared class, with `class`, `runId`, `completedAt`, `status` and `lockDigest`.
-The checker requires these classes and refuses an undeclared, missing, duplicate or reclassified class:
+`evidenceClasses` declares every consumed class as `nightly`. `evidence` contains exactly one run
+reference per declared class, with `class`, `runId`, `completedAt`, `status` and `lockDigest`.
+The checker requires these thirteen classes and refuses an undeclared, missing, duplicate or
+reclassified class:
 
-| Tier | Required classes |
-| --- | --- |
-| Nightly | `build-test`, `contract`, `sbom`, `security`, `upgrade`, `capacity-soak`, `dr`, `ecs-certification`, `protocol-ledger`, `deterministic-journey`, `nightly-model-journey`, `executable-docs` |
-| Qualifying | `genuine-model-journey`, `update-rollback`, `cite` |
+`build-test`, `contract`, `sbom`, `security`, `upgrade`, `capacity-soak`, `dr`, `ecs-certification`,
+`protocol-ledger`, `deterministic-journey`, `nightly-model-journey`, `executable-docs`,
+`installed-clients`.
 
-Nightly classes come from the minting train and appear in its report's `evidenceClasses` array.
-Qualifying classes are produced against the selected lock during its burn. Every retained receipt must
-bind the selected digest; evidence from another lock cannot be carried forward. Additional consumed
-classes require an explicit tier declaration and a retained receipt too.
+Every class comes from the minting train and appears in its report's `evidenceClasses` array. Every
+retained receipt must bind the selected digest; evidence from another lock cannot be carried forward.
+An additional consumed class must be declared and retained too, and refuses unless the checker has a
+freshness maximum and the fetcher an allowlisted producer for it.
+
+Founder ruling, 20 December 2026: promotion readiness no longer requires the classes
+`genuine-model-journey`, `update-rollback` and `cite`. The release promise v2 rows `cite` and
+`journey-installed`, which `promote.yml` enforces, cover the certificate and the installed journey.
+No class is produced during the burn; the burn is observed by the canaries below.
 
 The required production qualification cell is `aws-ecs/postgresql` on ECS Fargate with RDS
 PostGIS. Lambda and EKS observations remain informational.
@@ -50,17 +55,13 @@ PostGIS. Lambda and EKS observations remain informational.
 - `ecs-certification` requires the exact Server OCI digest from the signed lock's retained platform
   manifest and completed PostgreSQL workflow proof. The aggregate `cloud-parity` verdict alone
   does not qualify the candidate.
-- `deterministic-journey`, `nightly-model-journey`, and `genuine-model-journey` require the
+- `deterministic-journey` and `nightly-model-journey` require the
   completed eight-stage workflow on the PostgreSQL cell. A passing attempt records
   `profile: full-workflow`, `executionOutcome: completed`, `functionalGpExecuted: true`, and
   `jobProof` with `store: postgresql`, a nonempty `jobId`, `terminalState: succeeded`, and
   `outputSha256` for the durable GP output. The ECS certification receipt carries the same
   completion fields. The journey reads `Honua-Job-Store: postgresql` from the successful status
   response for that job ID. The server sets this header when it reads the job row from PostgreSQL.
-- `update-rollback` requires observed ECS routing from signed baseline to signed candidate and back,
-  two distinct GP jobs sustained across the respective transitions and completing exactly once,
-  and a verified schema rollback boundary. The cell's `updateStatus` and `rollbackStatus` must
-  both pass.
 
 Each journey cell records `mode`, `attemptCount`, and the complete ordered `attempts` array.
 Each attempt records its consecutive number, completion time, status, and lock digest. A
@@ -70,8 +71,7 @@ infrastructure retry remains diagnostic. Skipped, missing, out-of-period, or wro
 fail qualification.
 
 The live ECS qualification receipt stays blocked while the PostgreSQL producer is pending.
-The producer must retain the exact candidate and workflow proof. Genuine-model evidence also
-requires a trusted producer with lock-bound attempts. [ECS PostgreSQL producer (#65)](https://github.com/honua-io/honua-release/issues/65), [Genuine-model evidence binding (#481)](https://github.com/honua-io/honua-release/issues/481).
+The producer must retain the exact candidate and workflow proof. [ECS PostgreSQL producer (#65)](https://github.com/honua-io/honua-release/issues/65).
 
 The cost reading is cell evidence, not a promotion class (owner decision 9, honua-release#519). Each
 cell's gate report carries `cost`, the run carries `finalCost`, and earlier runs appear under
@@ -111,17 +111,13 @@ Promotion is allowed from hour 48 until any evidence passes its freshness bound.
 72-hour deadline and no requirement for later strict trains against newer trunk heads. Every retained
 evidence receipt supplies a workflow-produced `freshUntil` UTC timestamp. The checker refuses missing,
 expired or invalid bounds and future receipts. It also caps each bound at a policy maximum measured
-from the receipt's completion, so no receipt can hold the promotion window open:
+from the receipt's completion, so no receipt can hold the promotion window open. The maximum is seven
+days for every required class.
 
-| Classes | Maximum `freshUntil` after completion |
-| --- | --- |
-| All nightly classes, `genuine-model-journey`, `update-rollback` | 7 days |
-| `cite` | 14 days |
-
-A producer may set a shorter bound. A declared class with no maximum in the checker refuses. Nightly
+A producer may set a shorter bound. A declared class with no maximum in the checker refuses. The
 evidence completes at minting, so a lock must start its burn within five days of minting to reach hour
-48 before its nightly evidence expires. If qualifying evidence expires, obtain fresh workflow evidence
-for the same lock; a newer lock never substitutes for it.
+48 before its evidence expires. Expired evidence closes the promotion window for that lock; select a
+newer certified lock.
 
 ## Retained artifact contract and integration
 
@@ -135,38 +131,12 @@ The checker reads these paths under `--evidence-dir`:
 | `canary-sequence.json` | Complete canary ledger, including failed runs |
 
 A class receipt repeats the record reference fields and adds `kind` and `freshUntil`. Journey receipts
-add `cells` with the attempt ledger above. The update/rollback receipt adds top-level `updateStatus` and
-`rollbackStatus`, `fromLockDigest` (retained lock), `toLockDigest` (selected candidate lock),
-and `cells`, exactly one for each GA cell. The two lock digests must differ and
-`toLockDigest` must equal the receipt's `lockDigest`. A first-release self-rollback does not qualify.
-Each cell requires:
+add `cells` with the attempt ledger above. The ECS certification receipt's `candidateImageDigest` is
+checked against the image pin resolved from the selected lock and the retained minting train's
+`platform-manifest.yaml`; its bytes must match `sourceInputs.platformManifest.sha256` in that lock,
+and the pin must equal the lock's sole server image artifact.
 
-- `updateStatus` and `rollbackStatus`, both `pass`.
-- `actuator`: `honua-aws-ecs-alb` for the retained controller on `aws-ecs/postgresql`, or
-  `honua-gitops-aws-lambda` for `aws-serverless/postgresql`.
-- Different immutable image `fromDigest` and `toDigest` values.
-- `inFlightJob`: a nonempty `jobId`, `initialState: running`, and `terminalStates`
-  containing exactly one of `succeeded`, `failed`, or `cancelled`. This records terminal observations;
-  it does not alone prove exactly-once effects.
-- `schemaBoundary`: `status: pass`, the observed candidate `schemaVersion`, and
-  `imageDigest` equal to the rollback image `fromDigest`. `outcome` is `serving` or
-  `refused-cleanly`; a clean refusal also requires its `reasonCode`.
-
-The receipt shape is `#/$defs/updateRollbackReceipt` in
-`certification/promotion-evidence.v1.schema.json`; promotion record entries remain artifact
-references. The checker enforces cross-field equality/inequality and the four distinct cells,
-which standard JSON Schema cannot express by comparing arbitrary sibling values.
-Target image pins are resolved from the selected lock and the retained minting train's
-`platform-manifest.yaml`; its bytes must match `sourceInputs.platformManifest.sha256` in that
-lock. ECS `toDigest` is the generic server image digest, also checked against the lock's sole
-server image artifact. Lambda `toDigest` is `awsLambdaEcrDigest`, the deployed mirror pin, not
-the GHCR source digest. Missing or pending mirror pins refuse. Producers must include the shared
-`runId`, `completedAt`, `status`, `kind` and `freshUntil` receipt envelope.
-
-These requirements do not create evidence: release#483 still needs the actual controller,
-Terraform update/rollback phase, in-flight GP observations, and two certified-lock cloud runs.
- Successful Actions metadata must match each recorded qualifying
-completion time; nightly receipt production must fall within the minting run lifetime. These are retained workflow artifacts, never hand-minted summaries. The fetcher must
+Receipt production must fall within the minting run lifetime. These are retained workflow artifacts, never hand-minted summaries. The fetcher must
 verify producer workflow identity, successful run metadata, artifact integrity and complete sequence
 coverage before invoking the checker. Lock signature verification remains a separate mandatory gate.
 
@@ -181,30 +151,26 @@ scheduled `nightly-certification.yml`, and each recorded canary is a successful 
 run. It downloads the minting train's `certified-candidate` artifact, which carries the selected lock's
 exact bytes, and each class receipt from the artifact `promotion-receipt-<class>` on the run the record
 names. That run must be a successful default-branch run of the class's allowlisted producer
-(`RECEIPT_PRODUCERS`): nightly classes come only from the minting workflows, and a class with no
-allowlisted producer refuses, so qualifying classes refuse until their producers are registered. Each
+(`RECEIPT_PRODUCERS`): every required class comes only from the minting workflows, and a class with no
+allowlisted producer refuses. Each
 artifact is extracted in isolation and only its expected file is kept (the whole candidate bundle for the
 train), so artifact contents never replace the Actions `run.json`. It builds `canary-sequence.json` from every completed canary (scheduled or dispatched) since a day before
 minting, reading each run's `candidateLock.digest`. A run that failed before binding a lock is recorded
 with a null digest. An earlier failed attempt of a re-run canary is kept as an unattributed failure, so a
 successful re-run cannot erase it. A missing receipt is left missing, and the checker refuses it.
 
-The nightly report declares the eleven nightly class names in `evidenceClasses`, and all fifteen
-classes in `evidenceDeclarations`. Each nightly declaration names its retained receipt and seven-day
-`freshUntil`; qualifying declarations have a null receipt and freshness bound. The report retains the
-nightly receipt payloads in `evidenceReceipts`. Minting checks every payload against the minted lock's
+The nightly report declares the thirteen class names in `evidenceClasses` and in
+`evidenceDeclarations`. Each declaration names its retained receipt and seven-day `freshUntil`. The
+report retains the receipt payloads in `evidenceReceipts`. Minting checks every payload against the minted lock's
 exact byte digest before signing. Missing, wrong-lock or failed evidence mints nothing; a deterministic
 journey cannot stand in for the nightly genuine-model observation.
 
 The train retains its pre-mint inputs as `qualified-candidate`. Only a successful mint uploads the
 final `certified-candidate`, combining those exact manifest/matrix bytes with the signed minted lock
-and report, and the eleven `promotion-receipt-<class>` artifacts containing `receipt.json`. Journey
+and report, and the thirteen `promotion-receipt-<class>` artifacts containing `receipt.json`. Journey
 receipts preserve the workflow's recorded attempt timestamps, driver and failure attribution.
 
-**Producers remaining in #386/#381:** qualifying class producers must upload their receipts during burn, and
-`demo-canary.yml` binds its evidence to trunk's committed `platform-lock.json` rather than the deployed
-selected lock. Until they do, the checker refuses every record, so promotion fails closed. The fetcher
-and checker do not certify a live burn or move a channel.
+The fetcher and checker do not certify a live burn or move a channel.
 
 `request-promotion.yml` runs hourly. `fetch_promotion_evidence.py candidates` lists committed records
 at or past hour 48 that have no published release and no promotion request that is pending or was made
@@ -223,13 +189,11 @@ Preview qualification is informational; failed or unknown cleanup, leaked run-ow
 
 ## Owner-approved patch profile (2026-10-17)
 
-First mint stays on trusted trunk. Protect maintenance branches only after an accepted RC and before GA. A patch lock declares `profile: patch`, exact `changedComponents`, and `baselineLockDigest`; its promotion record repeats `profile: patch` and names the authenticated prior certified artifact in `baseline: {runId, lockDigest, releaseTag}`. The baseline must match the exact lock asset of an actual published GA/maintenance release, in the same major/minor series and with a strictly lower patch version (the first patch starts from `honua-2026.1.0`). The checker compares complete component identities, not merely version strings. A successful older nightly is insufficient. Pre-GA patch rehearsals are explicitly non-promotable diagnostics; no short-burn promotion is possible before GA. Require one strict train, at least 12 hours on the actually deployed selected lock, two consecutive scheduled six-hour canaries and mandatory actual AWS update/rollback. GA retains 48 hours and seven canaries. Human approval and App dispatch remain unchanged; promotion publishes the same bytes.
+First mint stays on trusted trunk. Protect maintenance branches only after an accepted RC and before GA. A patch lock declares `profile: patch`, exact `changedComponents`, and `baselineLockDigest`; its promotion record repeats `profile: patch` and names the authenticated prior certified artifact in `baseline: {runId, lockDigest, releaseTag}`. The baseline must match the exact lock asset of an actual published GA/maintenance release, in the same major/minor series and with a strictly lower patch version (the first patch starts from `honua-2026.1.0`). The checker compares complete component identities, not merely version strings. A successful older nightly is insufficient. Pre-GA patch rehearsals are explicitly non-promotable diagnostics; no short-burn promotion is possible before GA. Require one strict train, at least 12 hours on the actually deployed selected lock and two consecutive scheduled six-hour canaries. GA retains 48 hours and seven canaries. Human approval and App dispatch remain unchanged; promotion publishes the same bytes.
 
-Required evidence classes are unchanged. Changed components need fresh evidence. The conservative initial reuse policy admits only `cite` (server): an evidence row declares the exact policy `reusedComponents`, and its original authenticated receipt carries `componentIdentities` equal to both signed locks. Shared fixtures/content digests must be identical, the receipt must bind the authenticated baseline, and the original completion/expiry and class maximum apply. No security, build, journey, rollback or arbitrary class is reusable. Missing producer allowlists still refuse; this patch does not invent live qualifying producers. Reuse cannot renew freshness.
+Required evidence classes are unchanged, and every class comes from the patch lock's own minting train. No evidence is reused from the baseline.
 
-The patch mint producer is not implemented by this consumer slice. An end-to-end non-promotable pre-GA patch rehearsal, baseline-certified artifact retention, deployed-lock canary producer binding, and maintenance branch protection remain execution obligations under #380/#386. Code tests do not perform them. Before first public RC, use two distinct immutable attested rehearsal builds for actual AWS transitions; GA still requires two distinct certified signed locks. A self-loop never qualifies.
-
-**Current consumer limitation:** certificate reuse eligibility is not complete client-only or Helm-only patch promotion proof. The standing real-AWS rollback contract requires different server images in every GA cell. Patch rollback now binds every source image to the authenticated published baseline and every destination image to the selected lock; a self-image transition cannot qualify. Consequently unchanged-runtime patches are not promotable through this consumer today. Generalizing that transition proof and implementing the patch mint producer require separate reviewed work; this slice does not claim a generic operational patch path.
+The patch mint producer is not implemented by this consumer slice. An end-to-end non-promotable pre-GA patch rehearsal, baseline-certified artifact retention, deployed-lock canary producer binding, and maintenance branch protection remain execution obligations under #380/#386. Code tests do not perform them.
 
 ## Selected deployed-lock demo canary (initial ECS adapter)
 
@@ -241,4 +205,4 @@ Activation requires operator-approved variables `DEMO_CANARY_READ_ROLE_ARN`, `DE
 
 The initial adapter requires a stable ECS service, one IP target group, direct public Route53 aliases to its active ALB and an HTTPS listener whose forwarding rules all select that group. Live endpoint DNS must match the ALB. Every healthy target must be a running service task; the named server container must report the selected immutable image index or its verified architecture child digest. Bound public and authenticated probes refuse redirects, preventing responses or admin headers from reaching another origin. The workflow repeats observation after the probes and refuses a changed deployment. Missing inputs, unsupported topology, incomplete observations, mismatched images or unavailable AWS reads fail closed. The envelope preserves passing, blocked and failed probe verdicts and records the observed deployment identity with the selected lock. A bound blocked/quarantined or failed observation also fails the workflow after writing that truthful envelope, so the complete burn ledger cannot erase the interruption after later green slots. Unbound daily diagnostics retain their existing behavior.
 
-The ECS demo producer supplies burn observations. Public RC still requires candidate-bound PostgreSQL ECS workflow and update/rollback receipts, Lambda and Batch qualification, CITE and client compatibility receipts, and AWS functional acceptance. #475 tracks existing demo failures.
+The ECS demo producer supplies burn observations. Public RC still requires the candidate-bound PostgreSQL ECS workflow receipt and the release promise v2 rows. #475 tracks existing demo failures.

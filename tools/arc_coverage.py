@@ -39,7 +39,7 @@ STAGE_ARCS = {
     "publication-proposal": ("publish",),
     "separate-principal-approval": ("publish",),
 }
-MODEL_JOURNEYS = {"nightly-model-journey", "genuine-model-journey"}
+MODEL_JOURNEYS = {"nightly-model-journey"}
 # Folded journey reports drop stage lists. The raw receipts retained beside them still have them.
 CANARY_RECEIPTS = {"terminal-model-canary-receipt-v1"}
 

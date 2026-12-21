@@ -18,39 +18,20 @@ ECS_IMAGE = "sha256:" + "b" * 64
 LAMBDA_IMAGE = "sha256:" + "c" * 64
 
 
-def test_ecs_only_rollback_receipt_passes_schema_and_readiness(tmp_path):
-    fixture = _fixture(tmp_path)
-    path = _receipt(fixture, 'update-rollback')
-    def remove_lambda(receipt):
-        for cell in receipt['cells']:
-            for phase in ('prior', 'candidate'):
-                cell[phase].pop('lambdaImageDigest')
-    _edit(path, remove_lambda)
-    schema = json.loads((Path(__file__).resolve().parents[1] / 'certification/promotion-evidence.v1.schema.json').read_text())
-    validator = Draft202012Validator({'$defs': schema['$defs'], '$ref': '#/$defs/updateRollbackRelease'})
-    receipt = json.loads(path.read_text())
-    for cell in receipt['cells']:
-        for phase in ('prior', 'candidate'):
-            validator.validate(cell[phase])
-    assert _decision(fixture)['status'] == 'pass'
-
 # Expectations are written out here rather than read from the module under test, so
 # dropping a class, journey or cell from the checker fails these tests.
 NIGHTLY_CLASSES = ("build-test", "contract", "sbom", "security", "upgrade", "capacity-soak", "dr",
                    "ecs-certification", "protocol-ledger", "deterministic-journey", "nightly-model-journey",
                    "executable-docs", "installed-clients")
-QUALIFYING_CLASSES = ("genuine-model-journey", "update-rollback", "cite")
-CLASSES = {**dict.fromkeys(NIGHTLY_CLASSES, "nightly"), **dict.fromkeys(QUALIFYING_CLASSES, "qualifying")}
+CLASSES = dict.fromkeys(NIGHTLY_CLASSES, "nightly")
 # Founder re-tier 2026-10-25: AWS ECS is the only GA cloud target; Lambda and EKS are Preview.
 GA_CELLS = ("aws-ecs/postgresql",)
 LAMBDA_PREVIEW_CELLS = ("aws-serverless/postgresql",)
 JOURNEYS = {
     "deterministic-journey": ("deterministic", GA_CELLS),
     "nightly-model-journey": ("genuine-model", GA_CELLS),
-    "genuine-model-journey": ("genuine-model", GA_CELLS),
 }
-MAX_FRESHNESS_DAYS = {**dict.fromkeys(NIGHTLY_CLASSES, 7), "genuine-model-journey": 7,
-                      "update-rollback": 7, "cite": 14}
+MAX_FRESHNESS_DAYS = dict.fromkeys(NIGHTLY_CLASSES, 7)
 JOURNEY_CELL_CASES = [(name, cell) for name, (_, cells) in JOURNEYS.items() for cell in cells]
 
 
@@ -69,17 +50,17 @@ def _postgres_workflow():
                          "outputSha256": "sha256:" + "1" * 64}}
 
 
-def _update_cell(cell, candidate_lock=None):
+def _update_cell(cell):
     actuator = {"aws-ecs/postgresql": "honua-aws-ecs-alb", "aws-serverless/postgresql": "honua-gitops-aws-lambda"}[cell]
     result = {"cell": cell, "updateStatus": "pass", "rollbackStatus": "pass", "actuator": actuator,
             "fromDigest": "sha256:" + "a" * 64, "toDigest": LAMBDA_IMAGE if cell.startswith("aws-serverless/") else ECS_IMAGE,
             "schemaBoundary": {"status": "pass", "outcome": "serving", "schemaVersion": "128",
                                "imageDigest": "sha256:" + "a" * 64},
             "cleanup": {"status": "pass"}, "cost": {"status": "pass"}}
-    result["prior"] = {"manifestDigest": "sha256:" + "a" * 64, "lockDigest": OTHER_LOCK,
+    result["prior"] = {"manifestDigest": "sha256:" + "a" * 64,
                        "sourceRevision": "a" * 40, "schemaVersion": "128", "imageDigest": result["fromDigest"],
                        "lambdaImageDigest": result["fromDigest"]}
-    result["candidate"] = {"manifestDigest": "sha256:" + "b" * 64, "lockDigest": candidate_lock,
+    result["candidate"] = {"manifestDigest": "sha256:" + "b" * 64,
                            "sourceRevision": "b" * 40, "schemaVersion": "128", "imageDigest": ECS_IMAGE,
                            "lambdaImageDigest": LAMBDA_IMAGE}
     fixture = {"serviceId": "e2e", "layerId": 7, **dict.fromkeys(
@@ -144,9 +125,8 @@ def _fixture(tmp_path, *, age=54, minted=None):
     canaries = copy.deepcopy(observed[-7:])
     _write(evidence / "canary-sequence.json", {"lockDigest": digest, "runs": observed})
     rows = []
-    for index, (name, tier) in enumerate(CLASSES.items()):
-        run_id = "101" if tier == "nightly" else str(401 + index)
-        completed = mint if tier == "nightly" else burn + timedelta(hours=12)
+    for name, tier in CLASSES.items():
+        run_id, completed = "101", mint
         row = {"class": name, "runId": run_id, "completedAt": _stamp(completed), "status": "pass", "lockDigest": digest}
         rows.append(row)
         receipt = {**row, "kind": tier, "freshUntil": _stamp(completed + timedelta(days=7))}
@@ -158,10 +138,6 @@ def _fixture(tmp_path, *, age=54, minted=None):
                                  "attempts": [{"attempt": 1, "status": "pass", "lockDigest": digest,
                                                "completedAt": row["completedAt"],
                                                **_postgres_workflow()}]} for cell in cells]
-        if name == "update-rollback":
-            receipt.update(cells=[_update_cell(cell, digest) for cell in GA_CELLS],
-                           fromLockDigest=OTHER_LOCK, toLockDigest=digest,
-                           updateStatus="pass", rollbackStatus="pass")
         root = evidence / "evidence" / name / run_id
         _write(root / "receipt.json", receipt)
         _write(root / "run.json", {"updated_at": row["completedAt"], "status": "completed", "conclusion": "success"})
@@ -308,7 +284,7 @@ def test_evidence_declaration_rules(tmp_path, mutation):
     record, _, evidence, _ = fixture
     if mutation == "undeclared-receipt": record["evidence"].append({**record["evidence"][0], "class": "unreviewed"})
     elif mutation == "undeclared-train-class": _edit(evidence / "trains/101/gate-report.json", lambda r: r["evidenceClasses"].append("unreviewed"))
-    elif mutation == "reclassified": record["evidenceClasses"]["cite"] = "nightly"
+    elif mutation == "reclassified": record["evidenceClasses"]["security"] = "qualifying"
     elif mutation == "duplicate": record["evidence"].append(copy.deepcopy(record["evidence"][0]))
     _failed(fixture, "evidence-declarations")
 
@@ -320,39 +296,30 @@ def test_receipt_from_another_lock_is_refused_for_every_class(tmp_path, name):
     _failed(fixture, f"evidence:{name}")
 
 
-@pytest.mark.parametrize("mutation", ["missing", "failed", "stale", "no-bound", "before-burn", "wrong-run", "metadata", "over-14-days"])
-def test_qualifying_receipt_rules(tmp_path, mutation):
+@pytest.mark.parametrize("mutation", ["missing", "failed", "stale", "no-bound", "wrong-run", "metadata", "over-7-days"])
+def test_class_receipt_rules(tmp_path, mutation):
     fixture = _fixture(tmp_path)
-    path = _receipt(fixture, "cite")
+    path = _receipt(fixture, "security")
     if mutation == "missing": path.unlink()
     elif mutation == "failed": _edit(path, lambda r: r.update(status="skipped"))
     elif mutation == "stale": _edit(path, lambda r: r.update(freshUntil=_stamp(NOW - timedelta(seconds=1))))
     elif mutation == "no-bound": _edit(path, lambda r: r.pop("freshUntil"))
-    elif mutation == "before-burn":
-        row = next(r for r in fixture[0]["evidence"] if r["class"] == "cite")
-        row["completedAt"] = _stamp(NOW - timedelta(hours=55))
-        _edit(path, lambda r: r.update(completedAt=row["completedAt"]))
-        _edit(path.parent / "run.json", lambda r: r.update(updated_at=row["completedAt"]))
     elif mutation == "wrong-run": _edit(path, lambda r: r.update(runId="999"))
     elif mutation == "metadata": _edit(path.parent / "run.json", lambda r: r.update(conclusion="cancelled"))
-    elif mutation == "over-14-days": _edit(path, lambda r: r.update(freshUntil=_stamp(NOW + timedelta(days=15))))
-    _failed(fixture, "evidence:cite")
+    elif mutation == "over-7-days": _edit(path, lambda r: r.update(freshUntil=_stamp(NOW + timedelta(days=8))))
+    _failed(fixture, "evidence:security")
 
 
-@pytest.mark.parametrize("run_minutes, passes", [
-    ((-30, 5), True), ((0, 0), True), ((1, 5), False), ((-30, -1), False)])
-def test_a_qualifying_receipt_completes_inside_its_run(tmp_path, run_minutes, passes):
-    started, ended = run_minutes
+def test_a_receipt_from_a_run_other_than_the_minting_train_is_refused(tmp_path):
     fixture = _fixture(tmp_path)
-    run = _receipt(fixture, "cite").parent / "run.json"
-    completed = next(row["completedAt"] for row in fixture[0]["evidence"] if row["class"] == "cite")
-    instant = datetime.fromisoformat(completed.replace("Z", "+00:00"))
-    _edit(run, lambda r: r.update(created_at=_stamp(instant + timedelta(minutes=started)),
-                                  updated_at=_stamp(instant + timedelta(minutes=ended))))
-    if passes:
-        assert _decision(fixture)["status"] == "pass"
-    else:
-        _failed(fixture, "evidence:cite")
+    record, _, evidence, _ = fixture
+    row = next(row for row in record["evidence"] if row["class"] == "security")
+    source = evidence / "evidence/security/101"
+    row["runId"] = "402"
+    _write(evidence / "evidence/security/402/receipt.json",
+           {**json.loads((source / "receipt.json").read_text()), "runId": "402"})
+    (evidence / "evidence/security/402/run.json").write_text((source / "run.json").read_text())
+    _failed(fixture, "evidence:security")
 
 
 @pytest.mark.parametrize("name", list(JOURNEYS))
@@ -411,14 +378,13 @@ def test_second_attempt_pass_and_preview_failure_are_allowed(tmp_path, attributi
     _edit(_receipt(fixture, "deterministic-journey"), change)
     def preview(receipt):
         receipt["cells"].append({"cell": "aws-eks/postgresql", "status": "fail"})
-    for name in ("nightly-model-journey", "genuine-model-journey"):
-        _edit(_receipt(fixture, name), preview)
+    _edit(_receipt(fixture, "nightly-model-journey"), preview)
     assert _decision(fixture)["status"] == "pass"
 
 
-@pytest.mark.parametrize("name", ["nightly-model-journey", "genuine-model-journey"])
 @pytest.mark.parametrize("attribution", ["model", "infrastructure", "undetermined"])
-def test_genuine_model_promotion_reads_only_the_first_attempt(tmp_path, name, attribution):
+def test_genuine_model_promotion_reads_only_the_first_attempt(tmp_path, attribution):
+    name = "nightly-model-journey"
     fixture = _fixture(tmp_path)
     def change(receipt):
         for cell in receipt["cells"]:
@@ -429,12 +395,6 @@ def test_genuine_model_promotion_reads_only_the_first_attempt(tmp_path, name, at
                                 {**attempt, "attempt": 2}]
     _edit(_receipt(fixture, name), change)
     _failed(fixture, f"evidence:{name}")
-
-
-def test_update_and_rollback_must_both_pass_all_ga_cells(tmp_path):
-    fixture = _fixture(tmp_path)
-    _edit(_receipt(fixture, "update-rollback"), lambda r: r.update(rollbackStatus="fail"))
-    _failed(fixture, "evidence:update-rollback")
 
 
 def test_cli_refuses_missing_retained_evidence_and_writes_decision(tmp_path):
@@ -482,19 +442,8 @@ def test_any_expired_evidence_closes_promotion_window(tmp_path, name):
 
 def test_expiry_boundary_is_inclusive(tmp_path):
     fixture = _fixture(tmp_path)
-    _edit(_receipt(fixture, "cite"), lambda receipt: receipt.update(freshUntil=_stamp(NOW)))
+    _edit(_receipt(fixture, "security"), lambda receipt: receipt.update(freshUntil=_stamp(NOW)))
     assert _decision(fixture)["status"] == "pass"
-
-
-@pytest.mark.parametrize("mutation", ["missing-cell", "preview-substitute", "update-failed"])
-def test_update_rollback_coverage_cannot_be_substituted(tmp_path, mutation):
-    fixture = _fixture(tmp_path)
-    def change(receipt):
-        if mutation == "missing-cell": receipt["cells"].pop()
-        elif mutation == "preview-substitute": receipt["cells"][0]["cell"] = "aws-eks/postgresql"
-        else: receipt["updateStatus"] = "fail"
-    _edit(_receipt(fixture, "update-rollback"), change)
-    _failed(fixture, "evidence:update-rollback")
 
 
 @pytest.mark.parametrize("content", ['{"status":"fail","status":"pass"}', '{"status":NaN}', '[]'])
@@ -521,9 +470,9 @@ def test_schema_rejects_unclassified_and_reclassified_required_classes(tmp_path)
     validator = Draft202012Validator(schema)
     Draft202012Validator.check_schema(schema)
     assert validator.is_valid(record)
-    record["evidenceClasses"]["cite"] = "nightly"
+    record["evidenceClasses"]["security"] = "qualifying"
     assert not validator.is_valid(record)
-    del record["evidenceClasses"]["cite"]
+    del record["evidenceClasses"]["security"]
     assert not validator.is_valid(record)
 
 
@@ -639,36 +588,6 @@ def test_declared_class_without_a_freshness_policy_refuses(tmp_path):
     assert decision["checks"]["evidence:extra-scan"]["status"] == "fail"
 
 
-@pytest.mark.parametrize("mutation", ["dict-all-failed", "names-only", "cell-update-failed",
-                                      "cell-rollback-failed", "cell-status-missing", "duplicate-cell",
-                                      "extra-preview-cell", "extra-lambda-preview-cell"])
-def test_update_rollback_status_is_checked_per_ga_cell(tmp_path, mutation):
-    fixture = _fixture(tmp_path)
-    def change(receipt):
-        cells = receipt["cells"]
-        if mutation == "dict-all-failed":
-            receipt["cells"] = {cell: {"updateStatus": "fail", "rollbackStatus": "fail"} for cell in GA_CELLS}
-        elif mutation == "names-only": receipt["cells"] = list(GA_CELLS)
-        elif mutation == "cell-update-failed": cells[0]["updateStatus"] = "fail"
-        elif mutation == "cell-rollback-failed": cells[0]["rollbackStatus"] = "skipped"
-        elif mutation == "cell-status-missing": del cells[0]["rollbackStatus"]
-        elif mutation == "duplicate-cell": cells.append(copy.deepcopy(cells[0]))
-        elif mutation == "extra-preview-cell":
-            cells.append({"cell": "aws-eks/postgresql", "updateStatus": "pass", "rollbackStatus": "pass"})
-        elif mutation == "extra-lambda-preview-cell":
-            cells.append(_update_cell("aws-serverless/postgresql"))
-    _edit(_receipt(fixture, "update-rollback"), change)
-    _failed(fixture, "evidence:update-rollback")
-
-
-@pytest.mark.parametrize("cell", GA_CELLS)
-def test_update_rollback_requires_every_ga_cell(tmp_path, cell):
-    fixture = _fixture(tmp_path)
-    _edit(_receipt(fixture, "update-rollback"), lambda receipt: receipt.update(
-        cells=[row for row in receipt["cells"] if row["cell"] != cell]))
-    _failed(fixture, "evidence:update-rollback")
-
-
 def test_canary_ledger_matches_record_by_identity_not_json_shape(tmp_path):
     fixture = _fixture(tmp_path)
     def github_shape(sequence):
@@ -720,95 +639,8 @@ def test_nightly_receipt_production_must_fall_within_the_minting_run(position, t
     assert decision['checks']['evidence:contract']['status'] == ('pass' if position == 'inside' else 'fail')
 
 
-@pytest.mark.parametrize("cell_name", GA_CELLS)
-@pytest.mark.parametrize("mutation", ["missing-actuator", "wrong-actuator", "same-image", "invalid-image",
-                                     "missing-job", "empty-job", "not-in-flight", "nonterminal", "empty-terminal", "multiple-terminal",
-                                     "missing-boundary", "wrong-boundary-image", "missing-schema", "unproved-refusal"])
-def test_update_rollback_requires_actuator_transition_job_and_schema_proof(tmp_path, cell_name, mutation):
-    fixture = _fixture(tmp_path)
-    def mutate(receipt):
-        cell = next(row for row in receipt["cells"] if row["cell"] == cell_name)
-        if mutation == "missing-actuator": del cell["actuator"]
-        elif mutation == "wrong-actuator": cell["actuator"] = "fake-deploy"
-        elif mutation == "same-image": cell["toDigest"] = cell["fromDigest"]
-        elif mutation == "invalid-image": cell["fromDigest"] = "latest"
-        elif mutation == "missing-job": del cell["inFlightJob"]
-        elif mutation == "empty-job": cell["inFlightJob"]["jobId"] = " "
-        elif mutation == "not-in-flight": cell["inFlightJob"]["initialState"] = "succeeded"
-        elif mutation == "nonterminal": cell["inFlightJob"]["terminalStates"] = ["running"]
-        elif mutation == "empty-terminal": cell["inFlightJob"]["terminalStates"] = []
-        elif mutation == "multiple-terminal": cell["inFlightJob"]["terminalStates"] = ["succeeded", "succeeded"]
-        elif mutation == "missing-boundary": del cell["schemaBoundary"]
-        elif mutation == "wrong-boundary-image": cell["schemaBoundary"]["imageDigest"] = cell["toDigest"]
-        elif mutation == "missing-schema": del cell["schemaBoundary"]["schemaVersion"]
-        elif mutation == "unproved-refusal": cell["schemaBoundary"]["outcome"] = "refused-cleanly"
-    _edit(_receipt(fixture, "update-rollback"), mutate)
-    _failed(fixture, "evidence:update-rollback")
-
-
-@pytest.mark.parametrize("mutation", ["missing-from", "self-lock", "wrong-candidate", "invalid-from"])
-def test_update_rollback_requires_two_distinct_candidate_bound_locks(tmp_path, mutation):
-    fixture = _fixture(tmp_path)
-    def mutate(receipt):
-        if mutation == "missing-from": del receipt["fromLockDigest"]
-        elif mutation == "self-lock": receipt["fromLockDigest"] = receipt["toLockDigest"]
-        elif mutation == "wrong-candidate": receipt["toLockDigest"] = "sha256:" + "e" * 64
-        else: receipt["fromLockDigest"] = "unattested-tag"
-    _edit(_receipt(fixture, "update-rollback"), mutate)
-    _failed(fixture, "evidence:update-rollback")
-
-
-def test_update_rollback_clean_schema_refusal_is_explicit(tmp_path):
-    fixture = _fixture(tmp_path)
-    def mutate(receipt):
-        receipt["cells"][0]["schemaBoundary"].update(outcome="refused-cleanly", reasonCode="schema-newer-than-runtime")
-    _edit(_receipt(fixture, "update-rollback"), mutate)
-    assert _decision(fixture)["status"] == "pass"
-
-
-def test_update_rollback_receipt_schema_requires_every_structural_proof_field(tmp_path):
-    fixture = _fixture(tmp_path)
-    receipt = json.loads(_receipt(fixture, "update-rollback").read_text())
-    schema = json.loads((Path(__file__).resolve().parents[1] / "certification/promotion-evidence.v1.schema.json").read_text())
-    validator = Draft202012Validator({"$ref": "#/$defs/updateRollbackReceipt", "$defs": schema["$defs"]})
-    Draft202012Validator.check_schema(schema)
-    assert validator.is_valid(receipt)
-    for field in ("actuator", "fromDigest", "toDigest", "inFlightJob", "schemaBoundary", "prior", "candidate", "observations", "updateOperation", "rollbackOperation"):
-        bad = copy.deepcopy(receipt)
-        index = next(i for i, cell in enumerate(bad["cells"]) if field in cell)
-        del bad["cells"][index][field]
-        assert not validator.is_valid(bad), field
-    bad = copy.deepcopy(receipt)
-    bad["cells"][0]["actuator"] = "honua-gitops-aws-lambda"
-    assert not validator.is_valid(bad)
-    # Sibling inequality and cell uniqueness are semantic checks, not JSON Schema $data extensions.
-    receipt["cells"][0]["toDigest"] = receipt["cells"][0]["fromDigest"]
-    assert not readiness._update_rollback(receipt, {cell: _update_cell(cell)["toDigest"] for cell in GA_CELLS})
-
-
-@pytest.mark.parametrize("cell_name", GA_CELLS)
-@pytest.mark.parametrize("digest", ["sha256:" + "e" * 64, "sha256:" + "d" * 64])
-def test_update_rollback_rejects_valid_but_unbound_target_images(tmp_path, cell_name, digest):
-    fixture = _fixture(tmp_path)
-    def change(receipt):
-        cell = next(cell for cell in receipt["cells"] if cell["cell"] == cell_name)
-        cell["toDigest"] = digest
-    _edit(_receipt(fixture, "update-rollback"), change)
-    _failed(fixture, "evidence:update-rollback")
-
-
-def test_update_rollback_rejects_arbitrary_valid_pairs_on_all_cells(tmp_path):
-    fixture = _fixture(tmp_path)
-    def change(receipt):
-        for cell in receipt["cells"]:
-            cell.update(fromDigest="sha256:" + "e" * 64, toDigest="sha256:" + "f" * 64)
-            cell["schemaBoundary"]["imageDigest"] = cell["fromDigest"]
-    _edit(_receipt(fixture, "update-rollback"), change)
-    _failed(fixture, "evidence:update-rollback")
-
-
 @pytest.mark.parametrize("mutation", ["missing-manifest", "tampered-manifest", "missing-binding", "missing-server", "wrong-lock-image"])
-def test_update_rollback_requires_retained_candidate_image_inputs(tmp_path, mutation):
+def test_ecs_certification_requires_retained_candidate_image_inputs(tmp_path, mutation):
     fixture = _fixture(tmp_path)
     manifest = fixture[2] / "trains/101/platform-manifest.yaml"
     if mutation == "missing-manifest":
@@ -821,13 +653,11 @@ def test_update_rollback_requires_retained_candidate_image_inputs(tmp_path, muta
         if mutation == "missing-binding": del lock["sourceInputs"]
         elif mutation == "wrong-lock-image": lock["components"]["honua-server"]["artifacts"][0]["digest"] = OTHER_LOCK
         elif mutation == "missing-server": del data["components"]["honua-server"]
-        elif mutation == "missing-mirror": del data["components"]["honua-server"]["awsLambdaEcrDigest"]
-        elif mutation == "pending-mirror": data["components"]["honua-server"]["awsLambdaEcrDigest"] = "pending-ecr-mirror"
         manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
         if "sourceInputs" in lock:
             lock["sourceInputs"]["platformManifest"]["sha256"] = "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
         _write(fixture[1], lock)
-    _failed(fixture, "evidence:update-rollback")
+    _failed(fixture, "evidence:ecs-certification")
 
 
 def _drop_lambda_mirror(fixture, value):
@@ -844,11 +674,11 @@ def _drop_lambda_mirror(fixture, value):
 
 
 @pytest.mark.parametrize("mirror", [None, "pending-ecr-mirror"])
-def test_lambda_preview_mirror_pin_does_not_gate_update_rollback(tmp_path, mirror):
+def test_lambda_preview_mirror_pin_does_not_gate_ecs_certification(tmp_path, mirror):
     # Founder re-tier 2026-10-25: Lambda is Preview, so its mirror pin cannot block the ECS GA proof.
     fixture = _fixture(tmp_path)
     _drop_lambda_mirror(fixture, mirror)
-    assert _decision(fixture)["checks"]["evidence:update-rollback"]["status"] == "pass"
+    assert _decision(fixture)["checks"]["evidence:ecs-certification"]["status"] == "pass"
 
 
 @pytest.mark.parametrize("mirror", [None, "pending-ecr-mirror"])
@@ -857,10 +687,10 @@ def test_lambda_mirror_pin_is_required_again_if_lambda_returns_to_ga(tmp_path, m
     fixture = _fixture(tmp_path)
     _drop_lambda_mirror(fixture, mirror)
     with pytest.raises(readiness.ReadinessError, match="Lambda mirror pin"):
-        readiness._update_rollback_target_images(fixture[1], fixture[2] / "trains/101/platform-manifest.yaml")
+        readiness._candidate_target_images(fixture[1], fixture[2] / "trains/101/platform-manifest.yaml")
 
 
-@pytest.mark.parametrize("journey", ["deterministic-journey", "genuine-model-journey"])
+@pytest.mark.parametrize("journey", ["deterministic-journey", "nightly-model-journey"])
 def test_lambda_preview_journey_cells_are_neither_required_nor_counted(tmp_path, journey):
     fixture = _fixture(tmp_path)
     receipt = json.loads(_receipt(fixture, journey).read_text())
@@ -871,37 +701,6 @@ def test_lambda_preview_journey_cells_are_neither_required_nor_counted(tmp_path,
     lambda_row["attempts"][-1]["status"] = "fail"
     _edit(_receipt(fixture, journey), lambda r: r["cells"].append(lambda_row))
     assert _decision(fixture)["checks"][f"evidence:{journey}"]["status"] == "pass"
-
-
-@pytest.mark.parametrize("field", ["runId", "completedAt", "status", "kind", "freshUntil"])
-def test_update_rollback_schema_requires_shared_receipt_envelope(tmp_path, field):
-    fixture = _fixture(tmp_path)
-    receipt = json.loads(_receipt(fixture, "update-rollback").read_text())
-    schema = json.loads((Path(__file__).resolve().parents[1] / "certification/promotion-evidence.v1.schema.json").read_text())
-    validator = Draft202012Validator({"$ref": "#/$defs/updateRollbackReceipt", "$defs": schema["$defs"]})
-    assert validator.is_valid(receipt)
-    del receipt[field]
-    assert not validator.is_valid(receipt)
-
-
-@pytest.mark.parametrize("mutation", ["before-completed", "after-completed", "different-job", "duplicate-start", "duplicate-terminal", "retry", "missing-oracle", "wrong-output"])
-def test_postgres_update_rollback_requires_real_switch_and_unique_output_proof(tmp_path, mutation):
-    fixture = _fixture(tmp_path)
-    assert _decision(fixture)["status"] == "pass"
-
-    def mutate(receipt):
-        cell = receipt["cells"][0]
-        if mutation == "before-completed": cell["jobBeforeUpdate"]["state"] = "succeeded"
-        elif mutation == "after-completed": cell["jobAfterRollback"]["state"] = "succeeded"
-        elif mutation == "different-job": cell["jobBeforeRollback"]["jobId"] = "other"
-        elif mutation == "duplicate-start": cell["inFlightJob"]["executionEvents"]["started"] = 2
-        elif mutation == "duplicate-terminal": cell["inFlightJob"]["executionEvents"]["completed"] = 2
-        elif mutation == "retry": cell["inFlightJob"]["attemptCount"] = 2
-        elif mutation == "missing-oracle": del cell["inFlightJob"]["output"]["oracle"]
-        else: cell["inFlightJob"]["output"]["sha256"] = "self-reported"
-
-    _edit(_receipt(fixture, "update-rollback"), mutate)
-    _failed(fixture, "evidence:update-rollback")
 
 
 @pytest.mark.parametrize("mutation", ["missing", "duplicate", "retry", "different-job", "bad-output", "same-job"])
