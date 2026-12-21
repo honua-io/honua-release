@@ -29,6 +29,8 @@ from launch_stack_observations import ObservationError
 DEFAULT_REGION = 'us-east-1'
 GATE_PREFIX = 'honua-gate-'
 MAX_AGE = dt.timedelta(hours=6)
+# A trail removal that failed after its stack was deleted is retried while the stack is this recent.
+RECENT_DELETION = dt.timedelta(hours=24)
 DELETION_BUDGET_SECONDS = 45 * 60
 TRAIL_NAME_PREFIX = 'honua-protection-'
 TRAIL_TYPE = 'AWS::CloudTrail::Trail'
@@ -81,11 +83,11 @@ def _parse_time(value: Any) -> dt.datetime:
     return dt.datetime.fromisoformat(str(value).replace('Z', '+00:00'))
 
 
-def listed_gate_stacks(aws: Any) -> list[dict]:
+def listed_gate_stacks(aws: Any, statuses: list[str] = LISTED_STATUSES) -> list[dict]:
     stacks: list[dict] = []
     token = None
     while True:
-        args = ['--stack-status-filter', *LISTED_STATUSES]
+        args = ['--stack-status-filter', *statuses]
         if token:
             args += ['--next-token', token]
         page = aws('cloudformation', 'list-stacks', *args)
@@ -288,19 +290,46 @@ def _reap_one(aws: Any, stack: dict, options: tuple[ReaperConfig, bool], report:
         return
     report.reaped.append({'stack': name, 'status': 'DELETE_COMPLETE'})
     report.leftovers += retained_snapshots(aws, name)
+    kept = _finish_deleted(aws, stack, report)
+    if kept:
+        report.retained.append({'stack': name, 'resources': kept})
+
+
+def _finish_deleted(aws: Any, stack: dict, report: ReapReport) -> list[str]:
+    """Remove a deleted stack's retained trail; return the other resources its template retained."""
+    name = stack['StackName']
     try:
         removed, kept = remove_retained_trails(aws, stack['StackId'])
     except (AwsCommandError, ObservationError, TimeoutError) as error:
         report.failed.append({'stack': name, 'reason': f'deleted, but its retained trail was not removed: {error}'})
-        return
+        return []
     report.removed_trails += [{'stack': name, **item} for item in removed]
-    if kept:
-        report.retained.append({'stack': name, 'resources': kept})
+    return kept
+
+
+def _attempt_tag(stack: dict) -> str | None:
+    tags = {item.get('Key'): item.get('Value') for item in stack.get('Tags') or []}
+    return tags.get('HonuaGateAttempt') if tags.get('HonuaGate') == 'true' else None
+
+
+def recently_deleted(aws: Any, now: dt.datetime) -> list[dict]:
+    """Disposable gate stacks deleted within RECENT_DELETION, described by their unique stack id."""
+    recent = [summary for summary in listed_gate_stacks(aws, ['DELETE_COMPLETE'])
+              if summary.get('DeletionTime') and now - _parse_time(summary['DeletionTime']) <= RECENT_DELETION]
+    stacks = [_describe(aws, summary['StackId']) for summary in recent]
+    return [stack for stack in stacks if _attempt_tag(stack)]
+
+
+def _finish_recent_deletions(aws: Any, now: dt.datetime, report: ReapReport) -> None:
+    for stack in recently_deleted(aws, now):
+        _finish_deleted(aws, stack, report)
 
 
 def reap(aws: Any, options: tuple[ReaperConfig, bool], clock: Clock = Clock()) -> ReapReport:
     report = ReapReport()
     started, now = clock.monotonic(), clock.now()
+    if not options[1]:
+        _finish_recent_deletions(aws, now, report)
     for summary in listed_gate_stacks(aws):
         stack = _describe(aws, summary.get('StackId') or summary['StackName'])
         reason = skip_reason(stack, now)
@@ -321,20 +350,32 @@ def owned_run_stack(aws: Any, name: str, attempt_id: str) -> dict | None:
         if error.error_code == 'ValidationError':
             return None
         raise
-    tags = {item.get('Key'): item.get('Value') for item in stack.get('Tags') or []}
-    if tags.get('HonuaGate') != 'true' or tags.get('HonuaGateAttempt') != attempt_id:
+    if _attempt_tag(stack) != attempt_id:
         raise ObservationError(f'{name} is not a gate stack of attempt {attempt_id}')
     return stack
+
+
+def deleted_run_stack(aws: Any, name: str, attempt_id: str) -> dict | None:
+    """The run's most recently deleted stack of that name, by unique id, when it carries the attempt tag."""
+    deleted = [summary for summary in listed_gate_stacks(aws, ['DELETE_COMPLETE']) if summary['StackName'] == name]
+    if not deleted:
+        return None
+    latest = max(deleted, key=lambda summary: _parse_time(summary['DeletionTime']))
+    stack = _describe(aws, latest['StackId'])
+    return stack if _attempt_tag(stack) == attempt_id else None
 
 
 def tear_down(aws: Any, run_stack: tuple[str, str], config: ReaperConfig) -> ReapReport:
     name, attempt_id = run_stack
     report = ReapReport()
     stack = owned_run_stack(aws, name, attempt_id)
-    if stack is None:
-        report.skipped.append({'stack': name, 'reason': 'not created or already deleted'})
-    else:
+    if stack is not None:
         _reap_one(aws, stack, (config, False), report)
+        return report
+    deleted = deleted_run_stack(aws, name, attempt_id)
+    report.skipped.append({'stack': name, 'reason': 'already deleted' if deleted else 'not created'})
+    if deleted:
+        _finish_deleted(aws, deleted, report)
     return report
 
 

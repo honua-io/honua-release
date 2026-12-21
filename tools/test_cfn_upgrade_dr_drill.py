@@ -251,7 +251,7 @@ class FakeDrillRds:
         return {"DBSnapshots": []}
 
 
-@pytest.mark.parametrize("parameters, sent", [
+@pytest.mark.parametrize("case", [
     ([{"ParameterKey": "Protection", "ParameterValue": "Contain"},
       {"ParameterKey": "DatabaseDeletionProtection", "ParameterValue": "true"}],
      [{"ParameterKey": "Protection", "ParameterValue": "Watch"},
@@ -261,9 +261,10 @@ class FakeDrillRds:
      [{"ParameterKey": "Protection", "UsePreviousValue": True},
       {"ParameterKey": "DeletionProtection", "ParameterValue": "false"}]),
 ], ids=["old-template", "new-template"])
-def test_drill_cleanup_unprotects_for_the_template_then_removes_a_retained_trail(monkeypatch, capsys, parameters,
-                                                                                 sent):
+def test_drill_cleanup_unprotects_for_the_template_then_removes_a_retained_trail(monkeypatch, capsys, case):
     import cfn_upgrade_dr_aws as aws_drill
+
+    parameters, sent = case
 
     cfn = FakeDrillCfn(parameters)
     clients = {"cloudformation": cfn, "rds": FakeDrillRds()}
