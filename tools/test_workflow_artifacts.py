@@ -63,6 +63,38 @@ def test_a_collision_between_two_called_gates_is_found(tmp_path, monkeypatch):
         assert len(artifacts.collisions(artifacts.run_uploads(train))) == expected
 
 
+def test_a_matrix_calling_a_reusable_workflow_is_expanded_per_cell(tmp_path, monkeypatch):
+    workflows = tmp_path / '.github/workflows'
+    workflows.mkdir(parents=True)
+    (workflows / 'gate.yml').write_text(
+        'on: {workflow_call: {inputs: {suffix: {type: string}}}}\n'
+        'jobs: {verify: {steps: [{uses: actions/upload-artifact@v7, with: {name: receipts}}]}}\n')
+    train = workflows / 'train.yml'
+    train.write_text('on: push\njobs:\n  gate:\n    strategy: {matrix: {arch: [x64, arm64]}}\n'
+                     '    uses: ./.github/workflows/gate.yml\n    with: {suffix: "${{ matrix.arch }}"}\n')
+    monkeypatch.setattr(artifacts, 'ROOT', tmp_path)
+    assert len(artifacts.collisions(artifacts.run_uploads(train))) == 1
+
+
+def test_a_name_built_from_shared_env_or_needs_is_still_compared():
+    shared = [artifacts.Upload('${{ env.RECEIPTS }}', 'w/a', 'w/a#0'), artifacts.Upload('${{ env.RECEIPTS }}', 'w/b', 'w/b#0'),
+              artifacts.Upload('${{ needs.plan.outputs.n }}', 'w/a', 'w/a#1'),
+              artifacts.Upload('${{ needs.plan.outputs.n }}', 'w/b', 'w/b#1')]
+    assert len(artifacts.collisions(shared)) == 2
+
+
+def test_matrix_cells_follow_include_and_exclude():
+    job = {'strategy': {'matrix': {'os': ['linux', 'windows'], 'arch': ['x64', 'arm64'],
+                                   'exclude': [{'os': 'windows', 'arch': 'arm64'}],
+                                   'include': [{'os': 'linux', 'label': 'l'}, {'os': 'mac', 'arch': 'arm64'}]}}}
+    assert artifacts.matrix_values(job) == [
+        {'matrix.os': 'linux', 'matrix.arch': 'x64', 'matrix.label': 'l'},
+        {'matrix.os': 'linux', 'matrix.arch': 'arm64', 'matrix.label': 'l'},
+        {'matrix.os': 'windows', 'matrix.arch': 'x64'},
+        {'matrix.os': 'mac', 'matrix.arch': 'arm64'},
+    ]
+
+
 @pytest.mark.parametrize('expression, value', [
     ("inputs.name || 'fallback'", 'fallback'), ("inputs.on && 'yes' || 'no'", 'yes'), ("!inputs.on", False),
     ("inputs.on == true", True), ("inputs.name != ''", False), ("needs.x.result && false", False),

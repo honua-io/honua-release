@@ -56,7 +56,7 @@ def _results_for(gate, candidate, server_image):
 
 
 @pytest.mark.parametrize('gate', sorted(rows.PRODUCERS))
-def test_an_image_row_is_reported_for_a_lock_the_checkout_does_not_derive(gate, snapshot, tmp_path, monkeypatch):
+def test_an_image_row_is_reported_for_a_lock_the_checkout_does_not_derive(gate, snapshot, tmp_path):
     manifest, candidate, lock = snapshot
     server_image = next(item for item in lock['components']['honua-server']['artifacts'] if item['kind'] == 'image')
     documents = {item['coordinate']: item['sha256'] for component in lock['components'].values()
@@ -67,16 +67,17 @@ def test_an_image_row_is_reported_for_a_lock_the_checkout_does_not_derive(gate, 
         packages=lambda pinned: {pin['package']: pin['version'] for pin in pinned['clientArtifacts'].values()},
         document_sha256=documents.get)
     results, tested = _results_for(gate, candidate, server_image)
-    monkeypatch.setattr(rows, 'Evidence', functools.partial(rows.Evidence, registries=registries))
     argv = ['--gate', gate, '--candidate-id', candidate.id, '--out', str(tmp_path / 'receipts')]
     for name, document in results.items():
         (tmp_path / f'{name}.json').write_text(json.dumps(document))
         argv += ['--result', f'{name}={tmp_path / name}.json']
     for architecture, digest in tested.items():
         argv += ['--tested', f'{architecture}={digest}']
-    assert rows.main([*argv, '--manifest', str(artifacts.ROOT / 'platform-manifest.yaml')]) == 1
-    assert not (tmp_path / 'receipts').exists()
-    assert rows.main([*argv, '--manifest', str(manifest)]) == 0
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rows, 'Evidence', functools.partial(rows.Evidence, registries=registries))
+        assert rows.main([*argv, '--manifest', str(artifacts.ROOT / 'platform-manifest.yaml')]) == 1
+        assert not (tmp_path / 'receipts').exists()
+        assert rows.main([*argv, '--manifest', str(manifest)]) == 0
     row = rows.PRODUCERS[gate].row
     receipt = json.loads((tmp_path / f'receipts/{row}.json').read_text())
     assert promise.receipt_problem(receipt, CONTRACT_ROWS[row], candidate) is None

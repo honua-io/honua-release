@@ -4,8 +4,8 @@
 Producer receipts name the qualification lock, because they run before the minting train adds its
 post-gate references to the published lock. Both locks are retained in the certified bundle. They must
 bind the same identities and honua-server commit, and the qualification lock is then evaluated by
-tools/rc_gate_window.py. The security-open-high receipt is the one the founder supplied to the newest
-gate-release-promise run for that candidate; it is evaluated again here, not trusted as a verdict.
+tools/rc_gate_window.py. The security-open-high receipt is the one a security-summary actor supplied to the
+newest gate-release-promise run for that candidate; it is evaluated again here, not trusted as a verdict.
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def qualified_candidate(train_root: Path) -> promise.Candidate:
     return qualified
 
 
-def _founder_run(run: dict, candidate_id: str) -> bool:
+def _security_summary_run(run: dict, candidate_id: str) -> bool:
     """A trunk gate run for this candidate that a trusted operator both dispatched and, if re-run, re-ran."""
     dispatcher = (run.get('actor') or {}).get('login')
     return (run.get('event') == 'workflow_dispatch' and candidate_id in str(run.get('display_title'))
@@ -48,11 +48,11 @@ def _founder_run(run: dict, candidate_id: str) -> bool:
 
 
 def attested_security_summary(candidate_id: str, token: str, since: dt.datetime) -> tuple[str, dict] | None:
-    """The actor and receipt of the newest founder-dispatched evaluation of this candidate, or None."""
+    """The actor and receipt of the newest evaluation of this candidate a security-summary actor dispatched, or None."""
     listing = (f'{window.API}/repos/{REPO}/actions/workflows/{window.PROMISE_GATE}/runs?'
                + urllib.parse.urlencode({'branch': 'trunk', 'status': 'completed'}))
     history, complete = window._completed_history(listing, token, since)
-    runs = [run for run in history if _founder_run(run, candidate_id)]
+    runs = [run for run in history if _security_summary_run(run, candidate_id)]
     if not complete or not runs:
         return None
     newest = max(runs, key=lambda run: run['created_at'])

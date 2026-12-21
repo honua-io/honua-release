@@ -1,6 +1,7 @@
 """The live sdk-contract receipt reads the rows the installed-client suite really writes."""
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -41,10 +42,15 @@ def _passing_cells(suite, manifest, matrix):
 
 @pytest.fixture(scope='module')
 def suite_receipt():
-    suite = _load_suite()
     manifest = yaml.safe_load((ROOT / 'platform-manifest.yaml').read_text(encoding='utf-8'))
     matrix = json.loads((SUITE / 'matrix.json').read_text(encoding='utf-8'))
     with pytest.MonkeyPatch.context() as patch:
+        # Other certification suites have modules of the same names (oracles, judge); the suite must import its own.
+        for folder in (SUITE / 'interop', SUITE):
+            patch.syspath_prepend(str(folder))
+            for sibling in folder.glob('*.py'):
+                patch.delitem(sys.modules, sibling.stem, raising=False)
+        suite = _load_suite()
         for module in (suite._regression(), suite._interop().judge):
             patch.setattr(module, 'judge_step', lambda *_: (True, 'matches the fixture'))
         patch.setattr(suite, 'run_suite', lambda pins, cells, _base: _passing_cells(suite, pins, cells))

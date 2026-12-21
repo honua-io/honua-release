@@ -67,8 +67,8 @@ def summary(result: RoundResult) -> dict:
             "counts": result.counts, "notPassing": result.not_passing}
 
 
-def round_receipt(result: RoundResult, lock_bytes: bytes, observed: dict, observed_at: str) -> dict:
-    return {**receipt(ROW, lock_bytes, Measured(observed, (result.total, result.failed))), "observedAt": observed_at}
+def round_receipt(result: RoundResult, lock_bytes: bytes, observed: dict) -> dict:
+    return receipt(ROW, lock_bytes, Measured(observed, (result.total, result.failed)))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -90,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.observed:
             parser.error("--observed is required with --platform-lock-file")
         observed = json.loads(args.observed.read_text(encoding="utf-8"))
-        write_receipt(args.out, round_receipt(result, args.platform_lock_file.read_bytes(), observed, args.observed_at))
+        write_receipt(args.out, round_receipt(result, args.platform_lock_file.read_bytes(), observed) | {"observedAt": args.observed_at})
     print(f"live round: {result.total} cases, {result.failed} not passing")
     return 0
 

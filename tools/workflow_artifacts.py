@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / '.github/workflows'
 UPLOAD = 'actions/upload-artifact@'
 DEFAULT_ARTIFACT = 'artifact'
-# These differ between the jobs of one run, so equal text does not mean an equal name.
-JOB_LOCAL = re.compile(r'\$\{\{.*\b(?:matrix|steps|needs|env|job|runner|strategy)\.')
+# These differ between the jobs of one run, so equal text does not mean an equal name. Workflow `env` and
+# `needs` outputs can be shared by several jobs, so they do not make a name job-local.
+JOB_LOCAL = re.compile(r'\$\{\{.*\b(?:matrix|steps|job|runner|strategy)\.')
 
 
 @dataclass(frozen=True)
@@ -59,12 +60,26 @@ def matrix_values(job: dict) -> list[dict]:
     if not isinstance(matrix, dict):
         return [{}]
     axes = {name: cells for name, cells in matrix.items() if name not in ('include', 'exclude')}
-    include = matrix.get('include') or []
-    if any(not isinstance(cells, list) for cells in [*axes.values(), include]):
+    include, exclude = matrix.get('include') or [], matrix.get('exclude') or []
+    if any(not isinstance(cells, list) for cells in [*axes.values(), include, exclude]):
         return [{}]
     cells = [dict(zip(axes, combination)) for combination in itertools.product(*axes.values())] if axes else []
-    cells += include if not axes else []
+    cells = [cell for cell in cells if not any(_matches(cell, rule) for rule in exclude)]
+    for extra in include:
+        cells = _with_include(cells, extra, set(axes))
     return [_flat('matrix', cell) for cell in cells] or [{}]
+
+
+def _matches(cell: dict, rule: dict) -> bool:
+    return all(cell.get(name) == value for name, value in rule.items())
+
+
+def _with_include(cells: list[dict], extra: dict, axes: set[str]) -> list[dict]:
+    """GitHub's `include`: extend every cell it fits without overwriting an axis value, else add a cell."""
+    fits = [cell for cell in cells if all(cell.get(name, value) == value for name, value in extra.items() if name in axes)]
+    if not fits:
+        return [*cells, dict(extra)]
+    return [{**cell, **extra} if cell in fits else cell for cell in cells]
 
 
 def _flat(prefix: str, value: object) -> dict:
@@ -103,13 +118,14 @@ def run_uploads(workflow: Path, inputs: dict | None = None, caller: str = '') ->
             continue
         place = Place(f'{workflow.name}/{name}', f'{caller or workflow.name}/{name}')
         uses = str(job.get('uses') or '')
-        if uses.startswith('./'):
-            callee = ROOT / uses
-            declared = (triggers(load(callee))['workflow_call'] or {}).get('inputs')
-            found += run_uploads(callee, called_inputs(declared, job.get('with') or {}, values), place.path)
-            continue
         for cell in matrix_values(job):
-            found += _step_uploads(job.get('steps') or [], {**values, **cell}, place)
+            cell_values = {**values, **cell}
+            if uses.startswith('./'):
+                callee = ROOT / uses
+                declared = (triggers(load(callee))['workflow_call'] or {}).get('inputs')
+                found += run_uploads(callee, called_inputs(declared, job.get('with') or {}, cell_values), place.path)
+            else:
+                found += _step_uploads(job.get('steps') or [], cell_values, place)
     return found
 
 

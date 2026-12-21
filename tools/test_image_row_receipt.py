@@ -66,10 +66,14 @@ def _cell(package, *steps):
             'steps': [{'step': step, 'api': f'HonuaClient.{step}', 'status': 'pass'} for step in steps]}
 
 
-def _handover(step, client, api, status='pass'):
+def _handover(step, client, api):
     """A cross-client cell installed under one package whose step another client may run."""
     return {'cell': 'handover', 'target': 'interop', 'package': '@honua/sdk-js', 'version': PACKAGES['@honua/sdk-js'],
-            'status': status, 'steps': [{'step': step, 'client': f'{client} {PACKAGES[client]}', 'api': api, 'status': status}]}
+            'status': 'pass', 'steps': [{'step': step, 'client': f'{client} {PACKAGES[client]}', 'api': api, 'status': 'pass'}]}
+
+
+def _failing(cell):
+    return {**cell, 'status': 'fail', 'steps': [{**step, 'status': 'fail'} for step in cell['steps']]}
 
 
 def passing(gate):
@@ -221,7 +225,7 @@ def test_a_handover_step_counts_for_the_client_that_ran_it_and_not_for_its_cell(
     missing = ('honua-sdk', 'import')
     assert problem('gate-contract-live', _suite_with(_handover('import', 'honua-sdk', 'honua_sdk.Client.upload'), without=missing)) is None
     assert problem('gate-contract-live', _suite_with(_handover('import', 'Honua.Sdk', 'IClient.Upload'), without=missing))
-    assert problem('gate-contract-live', _suite_with(_handover('import', 'honua-sdk', 'honua_sdk.Client.upload', 'fail')))
+    assert problem('gate-contract-live', _suite_with(_failing(_handover('import', 'honua-sdk', 'honua_sdk.Client.upload'))))
 
 
 @pytest.mark.parametrize('gate', ['gate-contract', 'gate-contract-live'])

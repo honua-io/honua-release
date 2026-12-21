@@ -339,9 +339,10 @@ def test_qualifying_receipt_rules(tmp_path, mutation):
     _failed(fixture, "evidence:cite")
 
 
-@pytest.mark.parametrize("started, ended, passes", [
-    (-30, 5, True), (0, 0, True), (1, 5, False), (-30, -1, False)])
-def test_a_qualifying_receipt_completes_inside_its_run(tmp_path, started, ended, passes):
+@pytest.mark.parametrize("run_minutes, passes", [
+    ((-30, 5), True), ((0, 0), True), ((1, 5), False), ((-30, -1), False)])
+def test_a_qualifying_receipt_completes_inside_its_run(tmp_path, run_minutes, passes):
+    started, ended = run_minutes
     fixture = _fixture(tmp_path)
     run = _receipt(fixture, "cite").parent / "run.json"
     completed = next(row["completedAt"] for row in fixture[0]["evidence"] if row["class"] == "cite")
