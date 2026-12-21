@@ -48,13 +48,15 @@ def is_excluded(relative_path):
     return any(pattern.match(relative_path) for pattern in EXCLUDED_PATTERNS)
 
 
+def _discover_in_dir(root, top):
+    paths = (path.relative_to(root).as_posix() for path in sorted((root / top).rglob("test_*.py")))
+    return [relative for relative in paths if not is_excluded(relative)]
+
+
 def discover_test_files(root):
     found = []
     for top in SCAN_ROOTS:
-        for path in sorted((root / top).rglob("test_*.py")):
-            relative = path.relative_to(root).as_posix()
-            if not is_excluded(relative):
-                found.append(relative)
+        found.extend(_discover_in_dir(root, top))
     return found
 
 
@@ -79,33 +81,45 @@ def _steps_in_yaml(document):
         yield from (step for step in runs.get("steps") or [] if isinstance(step, dict))
 
 
+def _yaml_steps(path):
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return list(_steps_in_yaml(doc))
+
+
+def _local_action_dir(step):
+    uses = str(step.get("uses", ""))
+    if not uses.startswith("./.github/actions/"):
+        return None
+    return uses.split("@", 1)[0].removeprefix("./")
+
+
 def _load_active_steps(root):
     workflow_steps = []
-    used_actions = set()
     for path in sorted((root / ".github/workflows").glob("*.yml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        for step in _steps_in_yaml(doc):
-            workflow_steps.append(step)
-            uses = str(step.get("uses", ""))
-            if uses.startswith("./.github/actions/"):
-                used_actions.add(uses.split("@", 1)[0].removeprefix("./"))
+        workflow_steps.extend(_yaml_steps(path))
+    used_actions = {action for step in workflow_steps if (action := _local_action_dir(step))}
     for action_dir in sorted(used_actions):
         action_file = root / action_dir / "action.yml"
         if action_file.is_file():
-            doc = yaml.safe_load(action_file.read_text(encoding="utf-8")) or {}
-            workflow_steps.extend(_steps_in_yaml(doc))
+            workflow_steps.extend(_yaml_steps(action_file))
     return workflow_steps
+
+
+def _pytest_command_targets(command, working_dir):
+    targets = set()
+    for raw in command.split():
+        token = raw.strip("\"'")
+        if token.startswith("-"):
+            continue
+        full = f"{working_dir}/{token}" if working_dir and not token.startswith(working_dir) else token
+        targets.add(full.rstrip("/"))
+    return targets
 
 
 def _pytest_targets(run_text, working_dir):
     targets = set()
     for match in re.finditer(r"pytest\s+([^\n;|&#]+)", run_text):
-        for raw in match.group(1).split():
-            token = raw.strip("\"'")
-            if token.startswith("-"):
-                continue
-            full = f"{working_dir}/{token}" if working_dir and not token.startswith(working_dir) else token
-            targets.add(full.rstrip("/"))
+        targets.update(_pytest_command_targets(match.group(1), working_dir))
     return targets
 
 
@@ -113,21 +127,20 @@ def _unittest_targets(run_text, working_dir):
     targets = set()
     for match in re.finditer(r"unittest\s+discover\s+([^\n;|&#]+)", run_text):
         dir_match = re.search(r"-s\s+(\S+)", match.group(1))
-        if dir_match:
-            raw = dir_match.group(1).strip("\"'").rstrip("/")
-            targets.add(f"{working_dir}/{raw}" if working_dir and not raw.startswith(working_dir) else raw)
+        if not dir_match:
+            continue
+        raw = dir_match.group(1).strip("\"'").rstrip("/")
+        targets.add(f"{working_dir}/{raw}" if working_dir and not raw.startswith(working_dir) else raw)
     return targets
 
 
 def _extract_harness_scripts(root, steps):
-    scripts = []
-    for step in steps:
-        run_text = str(step.get("run", ""))
-        if "e2e/harness/run_all.sh" in run_text:
-            harness = root / "e2e/harness/run_all.sh"
-            if harness.is_file():
-                scripts.append(("e2e/harness", harness.read_text(encoding="utf-8")))
-    return scripts
+    harness = root / "e2e/harness/run_all.sh"
+    if not harness.is_file():
+        return []
+    if not any("e2e/harness/run_all.sh" in str(step.get("run", "")) for step in steps):
+        return []
+    return [("e2e/harness", harness.read_text(encoding="utf-8"))]
 
 
 def collect_workflow_coverage(root):
