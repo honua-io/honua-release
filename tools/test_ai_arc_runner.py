@@ -2576,6 +2576,23 @@ def test_a_json_block_beside_a_summary_carries_the_data_and_nothing_less_does(re
     assert R.mcp_result_visible_in_text(result) is visible
 
 
+@pytest.mark.parametrize('result,visible', [(FULL, True), (BROWSER, True), (SUMMARY_THEN_JSON, True), (SUMMARY, False),
+                                            (SUMMARY_ONLY_TWO_BLOCKS, False)])
+def test_a_framed_tool_result_is_judged_on_its_enclosed_data(result, visible):
+    from mcp_frame_fixtures import fixed_notice_tool_result, frame_tool_result
+    assert R.mcp_result_visible_in_text(frame_tool_result(result)) is visible
+    assert R.mcp_result_visible_in_text(fixed_notice_tool_result(result)) is visible
+
+
+def test_a_partly_framed_tool_result_shows_neither_arm_its_data():
+    from mcp_frame_fixtures import half_framed_tool_result
+    assert R.mcp_result_visible_in_text(half_framed_tool_result(FULL)) is False
+
+
+def test_the_shared_unframing_rules_are_bound_into_the_runner_digest():
+    assert {'tools/mcp_result_view.py', 'certification/installed-clients/mcp_result_frame.py'} <= set(R._runner_closure())
+
+
 def test_recorded_responses_with_hidden_data_are_counted_per_stage(tmp_path):
     session = tmp_path / 'services' / 'cases' / 'case-1' / 'session-1'
     session.mkdir(parents=True)

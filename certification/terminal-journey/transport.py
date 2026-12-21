@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -13,6 +14,9 @@ import urllib.request
 from pathlib import Path
 
 import discovery
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
+from mcp_result_view import FrameError, unframe_error, unframe_resource_result, unframe_tool_result  # noqa: E402
 
 MAX_BYTES = 4 * 1024 * 1024
 # Above the 30 s integration ceiling of an API Gateway HTTP API (and the 30 s Lambda timeout the
@@ -169,6 +173,14 @@ def tool_error(result, secrets=()):
     return masked_fields({**values, "message": message}, secrets)
 
 
+def unframed(command, read, value):
+    """The value as an unframed server sends it; a partly framed value is refused."""
+    try:
+        return read(value)
+    except FrameError as exc:
+        raise ExecutionError(command, "candidate result is partly framed") from exc
+
+
 def describe_tool_error(fields):
     if not fields:
         return "candidate returned an MCP tool error without a typed problem"
@@ -298,7 +310,7 @@ class Transport:
             result = response.get("result")
             if "error" in response or not isinstance(result, dict):
                 # A JSON-RPC error carries the same typed problem in error.data; name it (masked).
-                error = response.get("error") if isinstance(response.get("error"), dict) else {}
+                error = unframed(name, unframe_error, response["error"]) if isinstance(response.get("error"), dict) else {}
                 data = error.get("data") if isinstance(error.get("data"), dict) else {}
                 if has_execution_evidence(response):
                     # Fixed diagnostic only: private identities/output never enter the receipt.
@@ -307,6 +319,7 @@ class Transport:
                                     self.secret_values())
                 raise ExecutionError(name, "candidate tool call refused"
                                      + (f" ({describe_fields(fields)})" if fields else ""), problem=fields)
+            result = unframed(name, unframe_tool_result, result)
             if "isError" in result and type(result["isError"]) is not bool:
                 raise ExecutionError(name, "candidate tool result has a nonboolean error marker")
             if result.get("isError") is True and has_execution_evidence(without_resume_resource(result)):
@@ -337,7 +350,7 @@ class Transport:
             response = session.request("resources/read", {"uri": uri})
             if "error" in response or not isinstance(response.get("result"), dict):
                 raise ExecutionError("resource read", "candidate resource read refused")
-            return response["result"]
+            return unframed("resource read", unframe_resource_result, response["result"])
 
     def secret_values(self):
         return credential_values(self.credentials) + [v.removeprefix("Bearer ")

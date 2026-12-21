@@ -1196,3 +1196,48 @@ def test_an_applied_or_unresolved_harness_approval_is_never_unbound(tmp_path, re
     sc.approvals = [{'tool': CONVERGE[0], 'proposalId': 'p', 'at': 1, 'operationStatus': None,
                      'operationId': None, **receipt}]
     assert stage_for(sc).unbound(ctx(tmp_path)) == []
+
+
+PROPOSAL_URI = 'honua://proposals/p-1'
+PROPOSAL_READ = {'contents': [{'uri': PROPOSAL_URI, 'mimeType': 'application/json',
+                               'text': json.dumps({'proposalId': 'p-1', 'operationInstanceId': 'op-1'})}]}
+
+
+class RecordedResponse:
+    def __init__(self, body):
+        self.body, self.headers = json.dumps(body).encode(), {'Mcp-Session-Id': 'session-1'}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def read(self, _limit):
+        return self.body
+
+
+class ResourceOpener:
+    """Answers the manager's initialize, initialized and resources/read posts with one fixed read result."""
+
+    def __init__(self, read):
+        self.read = read
+
+    def open(self, req, timeout):
+        method = json.loads(req.data)['method']
+        return RecordedResponse({'jsonrpc': '2.0', 'id': 3, 'result': self.read} if method == 'resources/read' else {})
+
+
+def read_with(read):
+    return O.Manager('http://manager.invalid', opener=ResourceOpener(read)).read_resource(PROPOSAL_URI, 'key')
+
+def test_a_proposal_read_is_unframed_before_its_document_is_parsed():
+    from mcp_frame_fixtures import frame_resource_result
+    expected = {'proposalId': 'p-1', 'operationInstanceId': 'op-1'}
+    assert read_with(PROPOSAL_READ) == expected
+    assert read_with(frame_resource_result(PROPOSAL_READ, PROPOSAL_URI)) == expected
+
+
+def test_a_partly_framed_proposal_read_is_refused():
+    from mcp_frame_fixtures import half_framed_resource_result
+    assert read_with(half_framed_resource_result(PROPOSAL_READ, PROPOSAL_URI)) is None
