@@ -57,7 +57,7 @@ def test_cloud_proof_dispatch_checks_returned_run(branch):
         {"id": 42, "event": "workflow_dispatch", "head_branch": branch,
          "path": ".github/workflows/produce-launch-stack-proof.yml"},
     ])
-    inputs = {"server_sha": SHA, "server_digest": DIGEST, "platform_lock_digest": LOCK}
+    inputs = {"server_sha": SHA, "server_digest": DIGEST, "platform_lock_digest": LOCK, "candidate_ref": SHA}
     if branch == "trunk":
         assert nightly_receipts.dispatch_cloud_proof(
             api, REPO, nightly_receipts.LAUNCH_STACK_WORKFLOW, inputs

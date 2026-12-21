@@ -218,10 +218,10 @@ def dispatch_cloud_proof(api, repository: str, workflow: str, inputs: dict[str, 
     _repository(repository)
     if workflow not in (LAUNCH_STACK_WORKFLOW, RUNS_ITSELF_WORKFLOW):
         raise ValueError(f'unsupported cloud proof workflow {workflow!r}')
-    if (not SHA.fullmatch(inputs.get('server_sha', ''))
+    if (any(not SHA.fullmatch(inputs.get(name, '')) for name in ('server_sha', 'candidate_ref'))
             or not DIGEST.fullmatch(inputs.get('server_digest', ''))
             or not DIGEST.fullmatch(inputs.get('platform_lock_digest', ''))):
-        raise ValueError('cloud proof requires exact server_sha, server_digest, and platform_lock_digest')
+        raise ValueError('cloud proof requires exact server_sha, server_digest, platform_lock_digest and candidate_ref')
     run_id = dispatch(api, repository, workflow, 'refs/heads/trunk', inputs)
     verify_run(dispatched_run(api, repository, run_id), run_id=run_id,
                workflow=workflow, head_branch='trunk')
@@ -520,6 +520,7 @@ def main(argv=None, api=None) -> int:
     cloud.add_argument('--server-sha', required=True)
     cloud.add_argument('--server-digest', required=True)
     cloud.add_argument('--platform-lock-digest', required=True)
+    cloud.add_argument('--candidate-ref', required=True)
     wait = commands.add_parser('wait')
     wait.add_argument('--repository', required=True)
     wait.add_argument('--run-id', required=True, type=int)
@@ -560,6 +561,7 @@ def main(argv=None, api=None) -> int:
                 'server_sha': args.server_sha,
                 'server_digest': args.server_digest,
                 'platform_lock_digest': args.platform_lock_digest,
+                'candidate_ref': args.candidate_ref,
             }))
         elif args.command == 'wait':
             run = wait_for_run(api, _repository(args.repository), args.run_id, timeout=args.timeout)

@@ -45,6 +45,8 @@ PRODUCER_STATES = ("built", "planned")
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
 SECURITY_SUMMARY_ACTORS = frozenset({"mikemcdougall"})
+SECURITY_SUMMARY_FIELDS = ("schema", "row", "candidateId", "executed", "checks", "status", "observedAt", "observed",
+                           "openHighFindings")
 TRUSTED_EVENTS = frozenset({"workflow_dispatch", "schedule", "repository_dispatch", "workflow_run"})
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -313,7 +315,8 @@ def evaluate_row(row: dict, record: dict, admission: Admission) -> dict:
         receipt = supplied["receipt"]
         canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return {**result, "status": "PASS", "reason": "pass", "observedAt": receipt["observedAt"],
-                "actor": supplied["actor"], "summarySha256": hashlib.sha256(canonical).hexdigest()}
+                "actor": supplied["actor"], "summarySha256": hashlib.sha256(canonical).hexdigest(),
+                "receipt": {name: receipt[name] for name in SECURITY_SUMMARY_FIELDS if name in receipt}}
     runs = []
     for workflow in producer["workflows"]:
         produced = WorkflowRuns(producer["repo"], workflow, record.get(workflow) or [])

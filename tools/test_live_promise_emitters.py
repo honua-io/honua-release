@@ -197,6 +197,18 @@ def test_fetch_verified_evidence_accepts_trunk_run_and_rejects_untrusted(tmp_pat
             fetcher.verify_run_metadata(bad_meta, NOW)
 
 
+@pytest.mark.parametrize('path, accepted', [('.github/workflows/rc2-rigor-producers.yml', True),
+                                            ('.github/workflows/ci.yml', False), (None, False)])
+def test_fetch_verified_evidence_accepts_only_the_named_producer(path, accepted):
+    source = fetcher.EvidenceSource('honua-io/honua-server', '7', 'proof', 'rc2-rigor-producers.yml')
+    fetcher.validate_source(source)
+    if accepted:
+        fetcher.verify_producer({'path': path}, source)
+        return
+    with pytest.raises(ValueError, match='not a run of rc2-rigor-producers.yml'):
+        fetcher.verify_producer({'path': path}, source)
+
+
 def test_fetch_verified_evidence_rejects_symlinks_and_empty_dirs(tmp_path):
     empty = tmp_path / 'empty'
     empty.mkdir()

@@ -294,6 +294,7 @@ def test_the_strict_train_runs_launch_stack_and_runs_itself_qualification():
         'platform_lock_digest': '${{ needs.freeze.outputs.lock_digest }}',
         'source_run_id': '${{ inputs.launch_stack_run_id }}',
         'artifact_name': 'launch-stack-proof',
+        'receipt_artifact': 'launch-stack-promise-receipts',
     }
     assert runs_itself['uses'] == './.github/workflows/gate-runs-itself.yml'
     assert runs_itself['with'] == {
@@ -302,6 +303,7 @@ def test_the_strict_train_runs_launch_stack_and_runs_itself_qualification():
         'platform_lock_digest': '${{ needs.freeze.outputs.lock_digest }}',
         'source_run_id': '${{ inputs.runs_itself_run_id }}',
         'artifact_name': 'runs-itself-proof',
+        'receipt_artifact': 'runs-itself-promise-receipts',
         'required_tier': "${{ contains(inputs.platform_label, '-rc') && 'rc' || 'ga' }}",
     }
     assert set(launch_stack['needs']) == {'freeze', 'gate_e2e'}

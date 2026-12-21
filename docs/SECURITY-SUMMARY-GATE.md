@@ -30,13 +30,14 @@ manifest input:
   `openHighFindings == 0`, so nonzero counts are never placed in public Actions logs), or
   supply `security_summary_json` when dispatching as the founder. The workflow passes
   `SECURITY_SUMMARY_ACTOR: ${{ github.triggering_actor }}`.
-- In `promote.yml` (GA promotion): passes `--reuse-admitted-security-summary` so the
-  independent promotion actor does not deadlock with the `release-promotion` approval
-  check (`check_release_promotion_approval.py`); `release_promise.py` reads the latest
-  completed `gate-release-promise.yml` trunk run and rechecks its founder-attested
-  `security-open-high` row against the promoted candidate. Any newer gate dispatch,
-  whether for another candidate or by a non-founder, blocks GA promotion until the
-  founder re-dispatches for this candidate.
+- In `promote.yml` (GA promotion): nothing is passed, so the independent promotion actor does not
+  deadlock with the `release-promotion` approval check (`check_release_promotion_approval.py`).
+  `tools/promotion_promises.py` takes the receipt the founder supplied to the newest
+  `gate-release-promise.yml` run for the promoted candidate from that run's report and evaluates it
+  again: candidate, window, observed identities and zero open findings. A run that someone else
+  dispatched or re-ran is ignored. The AI compliance step still reads every recent
+  `gate-release-promise.yml` run, so a newer dispatch for another candidate or by a non-founder blocks
+  GA promotion until the founder re-dispatches for this candidate.
 
 `tools/release_promise.py` enforces exact canonical candidate identity, seven-day freshness,
 `assertions: {"privateScoped": true}`, integer-zero `openHighFindings`, founder actor

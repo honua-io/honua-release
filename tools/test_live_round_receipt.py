@@ -45,24 +45,36 @@ def test_a_report_with_no_cases_is_refused(tmp_path):
 
 
 def test_the_receipt_binds_the_candidate_and_fails_on_open_findings(tmp_path):
+    from test_release_promise_v2 import LOCK_BYTES, OBSERVED
     result = live.read_junit(write(tmp_path, JUNIT))
-    receipt = live.receipt(result, LOCK, {"serverDigest": "sha256:" + "0" * 64}, "2026-12-13T00:00:00Z")
-    assert receipt["candidateId"] == promise.candidate_id(LOCK)
+    receipt = live.round_receipt(result, LOCK_BYTES, OBSERVED)
+    assert receipt["candidateId"] == promise.candidate_id(LOCK_BYTES)
     assert (receipt["row"], receipt["schema"], receipt["status"]) == ("live-regression", promise.RECEIPT_SCHEMA, "fail")
     assert receipt["checks"] == {"total": 4, "failed": 3}
+    unbound = live.round_receipt(result, LOCK, {"serverDigest": "sha256:" + "0" * 64})
+    assert unbound["status"] == "fail" and unbound["checks"] == {"total": 9, "failed": 8}
 
 
 def test_an_all_green_round_passes_and_writes_summary_and_receipt(tmp_path):
+    from test_release_promise_v2 import LOCK_BYTES, OBSERVED
     junit = write(tmp_path, JUNIT.split("<testcase classname=\"test_writes\"")[0] + "</testsuite></testsuites>")
     lock, observed = tmp_path / "lock.json", tmp_path / "observed.json"
-    lock.write_bytes(LOCK)
-    observed.write_text(json.dumps({"installerSha": "a" * 40}))
+    lock.write_bytes(LOCK_BYTES)
+    observed.write_text(json.dumps(OBSERVED))
     live.main(["--junit", str(junit), "--summary", str(tmp_path / "s.json"), "--expected-cases", "1",
                "--platform-lock-file", str(lock),
                "--observed", str(observed), "--out", str(tmp_path / "receipts")])
     receipt = json.loads((tmp_path / "receipts" / "live-regression.json").read_text())
     assert receipt["status"] == "pass" and receipt["checks"] == {"total": 1, "failed": 0}
     assert json.loads((tmp_path / "s.json").read_text())["checks"] == {"total": 1, "failed": 0}
+
+
+def test_a_green_round_with_mismatched_observed_fails_its_receipt(tmp_path):
+    from test_release_promise_v2 import LOCK_BYTES, OBSERVED
+    junit = write(tmp_path, JUNIT.split("<testcase classname=\"test_writes\"")[0] + "</testsuite></testsuites>")
+    result = live.read_junit(junit, expected_cases=1)
+    receipt = live.round_receipt(result, LOCK_BYTES, {**OBSERVED, "serverDigest": "sha256:" + "9" * 64})
+    assert receipt["status"] == "fail" and receipt["checks"] == {"total": 2, "failed": 1}
 
 
 def test_live_round_workflow_keeps_dispatch_and_call_without_schedule():

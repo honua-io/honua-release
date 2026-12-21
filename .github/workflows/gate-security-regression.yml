@@ -5,9 +5,10 @@
 # parser bounds, auth/CSRF/header boundaries, pagination/tile/burst limits, zero container restarts,
 # and sanitized production error responses.
 name: gate-security-regression
-run-name: "Security regression ${{ inputs.server_sha || 'scheduled' }}"
+run-name: "Security regression ${{ inputs.platform_lock_digest || inputs.server_sha || 'manifest pin' }}"
 
 on:
+  # Daily runs with the promise digest come from dispatch-promise-producers.yml.
   workflow_dispatch:
     inputs:
       server_sha:
@@ -25,6 +26,11 @@ on:
         required: false
         type: string
         default: ""
+      candidate_ref:
+        description: Nightly candidate snapshot commit whose manifest and matrix to test; empty uses this trunk's
+        required: false
+        type: string
+        default: ""
       fuzz_seed:
         description: "Optional integer seed for deterministic parser fuzzing"
         required: false
@@ -35,8 +41,6 @@ on:
         required: false
         type: string
         default: "60"
-  schedule:
-    - cron: "0 9 * * 0"
 
 permissions:
   contents: read
@@ -59,12 +63,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Use the immutable candidate inputs
+        if: ${{ inputs.candidate_ref }}
+        uses: ./.github/actions/candidate-input
+        with:
+          candidate_ref: ${{ inputs.candidate_ref }}
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - name: Install YAML dependency
-        run: python -m pip install PyYAML
+      - name: Install the validation dependencies
+        run: python -m pip install --quiet -r tools/requirements-validation.txt
 
       - name: Resolve the candidate ARM64 image@digest
         id: image
@@ -127,6 +137,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Boot the exact candidate
+        id: boot
         env:
           HONUA_SERVER_IMAGE: ${{ steps.image.outputs.ref }}
           E2E_OUT: ${{ runner.temp }}/security-regression
@@ -141,6 +152,7 @@ jobs:
           docker image inspect --format '{{join .RepoDigests "\n"}}' "$(docker inspect --format '{{.Image}}' "$cid")" \
             | grep -qxF "${repo}@${HONUA_SERVER_IMAGE##*@}" || { echo "the running server is not ${HONUA_SERVER_IMAGE}" >&2; exit 1; }
           curl -fsS http://127.0.0.1:18089/audit > /dev/null
+          echo "tested_digest=${HONUA_SERVER_IMAGE##*@}" >> "$GITHUB_OUTPUT"
 
       - name: Seed candidate fixtures
         env:
@@ -179,8 +191,7 @@ jobs:
             --server-digest "$SERVER_DIGEST" \
             --lock-digest "$LOCK_DIGEST" \
             --architecture arm64 \
-            --out security-regression-report.json \
-            --receipt-out receipts/security-regression.json
+            --out security-regression-report.json
 
       - name: Run bounded parser fuzzing across six parser surfaces
         env:
@@ -207,6 +218,7 @@ jobs:
           cid="$(docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.https.yml -f e2e/harness/compose.security-regression.yml ps -q server | head -1)"
           restarts="$(docker inspect --format '{{.RestartCount}}' "$cid")"
           echo "Server container RestartCount=${restarts}"
+          printf '{"restartCount": %d}\n' "$restarts" > container.json
           test "$restarts" -eq 0
 
       - name: Stop the candidate
@@ -239,10 +251,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Emit the candidate-bound release promise receipt
+        id: receipt
+        if: ${{ !cancelled() && steps.image.outputs.lock_digest != '' }}
+        env:
+          LOCK_DIGEST: ${{ steps.image.outputs.lock_digest }}
+          TESTED_DIGEST: ${{ steps.boot.outputs.tested_digest }}
+        run: |
+          python3 tools/image_row_receipt.py --gate gate-security-regression --candidate-id "$LOCK_DIGEST" \
+            --result report=security-regression-report.json --result fuzz=parser-fuzz-report.json \
+            --result container=container.json --tested "arm64=$TESTED_DIGEST" --out receipts
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ success() && steps.image.outputs.lock_digest != '' }}
+        if: ${{ !cancelled() && steps.receipt.outcome == 'success' }}
         with:
           name: release-promise-receipts
-          path: receipts/security-regression.json
+          path: receipts/
           if-no-files-found: error
           retention-days: 14

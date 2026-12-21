@@ -216,14 +216,14 @@ each fails through its own assertion.
 ## 7. AWS ECS (GA) and Lambda (Preview)
 
 Founder re-tier 2026-10-25: only the `aws-ecs` cells are GA. Lambda (`aws-serverless`) can still
-run as Preview. The aggregate promotion proof is the GA set (`GA_CELLS` in
-`e2e/runner/update_rollback.py`). This section is the operator reading of that driver. It does
+run as Preview. The aggregate rehearsal proof covers the GA set (`GA_CELLS` in
+`e2e/runner/update_rollback.py`); promotion consumes no update/rollback receipt. This section is the operator reading of that driver. It does
 not add a gate. The Compose gate in section 6 stays the required runtime proof (founder decision
 D9). A deployment running nginx does not prove a Honua server rollback.
 Use receipts from the actual server image and required deployment topology.
 
-`preflight` refuses a schema mismatch before any provider mutation. Qualification mode needs two
-distinct signed locks. A rehearsal must not claim lock qualification: both lock digests are absent.
+`preflight` refuses a schema mismatch before any provider mutation. `aws-update-rollback.yml` runs
+rehearsals only. A rehearsal must not claim lock qualification: both lock digests are absent.
 
 The customer deploy API is `DeployApi` in `e2e/runner/update_rollback.py`. Prefix
 `/api/v1/admin/deploy`.

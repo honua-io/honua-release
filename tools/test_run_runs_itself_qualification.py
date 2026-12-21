@@ -543,7 +543,8 @@ def test_workflow_installs_fresh_stacks_pins_the_harness_and_always_tears_down()
     document = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
     triggers = document.get('on') or document.get(True)
     inputs = triggers['workflow_dispatch']['inputs']
-    assert set(inputs) == {'server_sha', 'server_digest', 'platform_lock_digest', 'harness_commit', 'release_tier'}
+    assert set(inputs) == {'server_sha', 'server_digest', 'platform_lock_digest', 'candidate_ref', 'harness_commit',
+                           'release_tier'}
     assert inputs['release_tier']['default'] == 'rc'
     steps = {step.get('name'): step for step in document['jobs']['produce']['steps']}
     text = WORKFLOW_PATH.read_text(encoding='utf-8')

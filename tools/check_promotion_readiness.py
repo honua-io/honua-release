@@ -71,14 +71,13 @@ def _load(path: Path, field: str) -> dict[str, Any]:
     return value
 
 
-# R21: required classes and their production tier. Additional consumed classes must
-# be explicitly declared too; declarations cannot change these mandated tiers.
-EVIDENCE_CLASSES = {
-    **dict.fromkeys(("build-test", "contract", "sbom", "security", "upgrade",
-                     "capacity-soak", "dr", "ecs-certification", "protocol-ledger",
-                     "deterministic-journey", "nightly-model-journey", "executable-docs", "installed-clients"), "nightly"),
-    **dict.fromkeys(("genuine-model-journey", "update-rollback", "cite"), "qualifying"),
-}
+# R21: every required class is produced by the minting train. An additional consumed class
+# must be declared too, and refuses unless it has a freshness maximum below.
+NIGHTLY = "nightly"
+EVIDENCE_CLASSES = dict.fromkeys(
+    ("build-test", "contract", "sbom", "security", "upgrade",
+     "capacity-soak", "dr", "ecs-certification", "protocol-ledger",
+     "deterministic-journey", "nightly-model-journey", "executable-docs", "installed-clients"), NIGHTLY)
 # Founder re-tier 2026-10-25: AWS ECS is the only GA cloud target. Lambda (aws-serverless) joins
 # EKS/Helm (owner amendment 2026-10-16) as informational Preview. Preview evidence cannot replace
 # any required cell.
@@ -90,18 +89,11 @@ EVIDENCE_DETAILS = {
 # Policy maximum between a receipt's completion and its freshUntil. A producer may set a
 # shorter bound but never a longer one, so the promotion window always closes. A declared
 # class without a maximum here refuses.
-MAX_FRESHNESS = {
-    **dict.fromkeys(("build-test", "contract", "sbom", "security", "upgrade",
-                     "capacity-soak", "dr", "ecs-certification", "protocol-ledger",
-                     "deterministic-journey", "nightly-model-journey", "executable-docs", "installed-clients",
-                     "genuine-model-journey", "update-rollback"), timedelta(days=7)),
-    "cite": timedelta(days=14),
-}
+MAX_FRESHNESS = dict.fromkeys(EVIDENCE_CLASSES, timedelta(days=7))
 CANARY_SLOT = timedelta(hours=6, minutes=30)
 JOURNEYS = {
     "deterministic-journey": ("deterministic", GA_CELLS),
     "nightly-model-journey": ("genuine-model", GA_CELLS),
-    "genuine-model-journey": ("genuine-model", GA_CELLS),
 }
 
 
@@ -181,7 +173,7 @@ def _is_digest(value: Any) -> bool:
     return isinstance(value, str) and SHA256_RE.fullmatch(value) is not None
 
 
-def _update_rollback_target_images(lock_path: Path, manifest_path: Path) -> dict[str, str]:
+def _candidate_target_images(lock_path: Path, manifest_path: Path) -> dict[str, str]:
     """Resolve deployment pins from the signed lock and its retained, hash-bound inputs."""
     lock = _load(lock_path, "selected lock")
     inputs = lock.get("sourceInputs")
@@ -209,27 +201,6 @@ def _update_rollback_target_images(lock_path: Path, manifest_path: Path) -> dict
             or needs_lambda and not _is_digest(lambda_mirror)):
         raise ReadinessError("candidate ECS image or Lambda mirror pin is missing or inconsistent")
     return {cell: lambda_mirror if cell.startswith("aws-serverless/") else ecs for cell in GA_CELLS}
-
-
-def _update_rollback(receipt: dict[str, Any], target_images: dict[str, str],
-                     baseline_images: dict[str, str] | None = None) -> bool:
-    """Refuse status-only/self-rollback proof; every GA cell binds its real actuator.
-
-    Lock signatures and retained workflow artifact integrity are checked by the
-    existing fetch/publication gates, not inferred from these claimed fields.
-    """
-    cells = receipt.get("cells")
-    from_lock, to_lock = receipt.get("fromLockDigest"), receipt.get("toLockDigest")
-    if (set(target_images) != GA_CELLS
-            or not isinstance(cells, list) or any(not isinstance(cell, dict) for cell in cells)
-            or receipt.get("updateStatus") != "pass" or receipt.get("rollbackStatus") != "pass"
-            or not _is_digest(from_lock) or not _is_digest(to_lock)
-            or from_lock == to_lock or to_lock != receipt.get("lockDigest")):
-        return False
-    if any(not isinstance(cell.get("prior"), dict) or not isinstance(cell.get("candidate"), dict)
-           or cell["prior"].get("lockDigest") != from_lock or cell["candidate"].get("lockDigest") != to_lock for cell in cells):
-        return False
-    return _update_rollback_cells(cells, target_images, baseline_images)
 
 
 def _update_rollback_observations(cell):
@@ -326,8 +297,8 @@ def _update_rollback_execution(cell):
             and (cell["cell"] != ECS_POSTGRES_CELL or update["jobId"] != rollback["jobId"]))
 
 
-def _update_rollback_cells(cells, target_images, baseline_images=None):
-    """Shared structural execution floor; a rehearsal has no lock-binding or promotion credit."""
+def _update_rollback_cells(cells, target_images):
+    """Structural execution floor for an update/rollback rehearsal; it earns no promotion credit."""
     if not isinstance(cells, list) or any(not isinstance(cell, dict) for cell in cells):
         return False
     names = [cell.get("cell") for cell in cells]
@@ -341,7 +312,6 @@ def _update_rollback_cells(cells, target_images, baseline_images=None):
                 or cell.get("actuator") != UPDATE_ROLLBACK_ACTUATORS[cell["cell"]]
                 or not _is_digest(before) or not _is_digest(after) or before == after
                 or after != target_images.get(cell["cell"])
-                or (baseline_images is not None and before != baseline_images.get(cell["cell"]))
                 or not isinstance(boundary, dict)):
             return False
         if (cell.get("cleanup", {}).get("status") != "pass" or cell.get("cost", {}).get("status") != "pass"
@@ -385,20 +355,17 @@ def _journey_credit(receipt, required, journey_ok):
     return gp_credit, operate_credit, excluded, false_claim
 
 
-def _candidate_evidence_ok(name, receipt, policy, candidate_files):
-    if name not in ("ecs-certification", "update-rollback"):
-        return True
-    target_images = _update_rollback_target_images(*candidate_files)
-    if name == "ecs-certification":
-        image = target_images.get(ECS_POSTGRES_CELL)
-        return (receipt.get("cell") == ECS_POSTGRES_CELL and bool(image)
-                and receipt.get("candidateImageDigest") == image and _completed_postgres_workflow(receipt))
-    if policy["name"] != "patch":
-        return _update_rollback(receipt, target_images)
-    baseline = policy["baselineRoot"]
-    baseline_images = _update_rollback_target_images(baseline / "platform-lock.json", baseline / "platform-manifest.yaml")
-    return (receipt.get("fromLockDigest") == policy["baselineDigest"]
-            and _update_rollback(receipt, target_images, baseline_images))
+def _completed_in_run(completed: datetime, run: dict[str, Any]) -> bool:
+    """A receipt is written by a step of its run, so it completes after the run starts and before it ends."""
+    ended = _time(run.get("updated_at"), "run updated_at")
+    started = _time(run["created_at"], "run created_at") if "created_at" in run else ended
+    return started <= completed <= ended
+
+
+def _ecs_certification_ok(receipt, candidate_files):
+    image = _candidate_target_images(*candidate_files).get(ECS_POSTGRES_CELL)
+    return (receipt.get("cell") == ECS_POSTGRES_CELL and bool(image)
+            and receipt.get("candidateImageDigest") == image and _completed_postgres_workflow(receipt))
 
 
 def evaluate(
@@ -425,7 +392,7 @@ def evaluate(
     actual_digest = _digest(lock_path)
     check("lock-digest", isinstance(digest, str) and SHA256_RE.fullmatch(digest) is not None and digest == actual_digest,
           f"recorded={digest!r}; selected={actual_digest}")
-    from patch_promotion_policy import profile, reused_receipt
+    from patch_promotion_policy import profile
     policy = profile(record, _load(lock_path, "selected lock"), evidence_dir)
     burn_start = _time(lock.get("burnStartedAt"), "lock.burnStartedAt")
     age = now - burn_start
@@ -465,7 +432,7 @@ def evaluate(
     declarations = record.get("evidenceClasses")
     declaration_ok = (isinstance(declarations, dict)
                       and all(isinstance(key, str) and re.fullmatch(r"[a-z][a-z0-9-]*", key)
-                              and value in ("nightly", "qualifying") for key, value in declarations.items())
+                              and value == NIGHTLY for key, value in declarations.items())
                       and all(declarations.get(key) == value for key, value in EVIDENCE_CLASSES.items()))
     declarations = declarations if isinstance(declarations, dict) else {}
     gp_credit, operate_credit, excluded, false_claim = [], [], [], False
@@ -477,9 +444,9 @@ def evaluate(
                        and len(set(classes)) == len(classes) and set(classes) == set(declarations)
                        and isinstance(consumed, list) and all(isinstance(key, str) for key in consumed)
                        and len(set(consumed)) == len(consumed)
-                       and set(consumed) == {key for key, tier in declarations.items() if tier == "nightly"})
+                       and set(consumed) == set(declarations))
     check("evidence-declarations", bool(declaration_ok),
-          "every consumed class is declared nightly or qualifying; all R21 classes are required")
+          "every consumed class is declared nightly; all R21 classes are required")
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("class"), str):
             continue
@@ -496,37 +463,29 @@ def evaluate(
             receipt = _load(root / "receipt.json", name)
             metadata = _load(root / "run.json", f"{name} metadata")
             expiry = _time(receipt.get("freshUntil"), f"{name} freshUntil")
-            tier = declarations[name]
-            reused = reused_receipt(name, row, receipt, metadata, policy, now)
-            bound_digest = reused or digest
             ok &= (row.get("status") == receipt.get("status") == "pass"
-                   and row.get("lockDigest") == receipt.get("lockDigest") == bound_digest
-                   and receipt.get("class") == name and receipt.get("kind") == tier
+                   and row.get("lockDigest") == receipt.get("lockDigest") == digest
+                   and receipt.get("class") == name and receipt.get("kind") == NIGHTLY
                    and str(receipt.get("runId")) == run_id
                    and receipt.get("completedAt") == row.get("completedAt")
                    and metadata.get("status") == "completed" and metadata.get("conclusion") == "success"
                    and completed <= now <= expiry and expiry > completed)
-            if tier == "nightly":
-                ok &= (run_id == rc_run_id and completed <= train_time
-                       and _time(metadata.get("created_at", metadata.get("updated_at")), "run created_at")
-                       <= completed <= _time(metadata.get("updated_at"), "run updated_at"))
-                earliest, latest = train_time - timedelta(hours=24), completed
-            else:
-                ok &= (completed <= now if reused else burn_start <= completed <= now) and row.get("completedAt") == metadata.get("updated_at")
-                earliest, latest = burn_start, completed
+            ok &= _completed_in_run(completed, metadata)
+            ok &= run_id == rc_run_id and completed <= train_time
             ok &= name in MAX_FRESHNESS and expiry - completed <= MAX_FRESHNESS.get(name, timedelta(0))
             if name in JOURNEYS:
                 mode, required = JOURNEYS[name]
-                journey_ok = _journey(receipt, required, mode, digest, earliest, latest)
+                journey_ok = _journey(receipt, required, mode, digest, train_time - timedelta(hours=24), completed)
                 ok &= journey_ok
-                if name in ("nightly-model-journey", "genuine-model-journey"):
+                if name == "nightly-model-journey":
                     gp, operate, denied, claimed = _journey_credit(receipt, required, journey_ok)
                     gp_credit.extend(gp)
                     operate_credit.extend(operate)
                     excluded.extend(denied)
                     false_claim |= claimed
-            ok &= _candidate_evidence_ok(
-                name, receipt, policy, (lock_path, evidence_dir / "trains" / rc_run_id / "platform-manifest.yaml"))
+            if name == "ecs-certification":
+                ok &= _ecs_certification_ok(
+                    receipt, (lock_path, evidence_dir / "trains" / rc_run_id / "platform-manifest.yaml"))
         except (ReadinessError, OSError, TypeError):
             ok = False
         check(f"evidence:{name}", bool(ok), detail)

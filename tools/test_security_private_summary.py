@@ -197,10 +197,9 @@ def test_gate_release_promise_and_promote_wiring():
     assert gate_step['env']['SECURITY_SUMMARY_ACTOR'] == '${{ github.triggering_actor }}'
 
     promote_wf = yaml.safe_load((ROOT / '.github/workflows/promote.yml').read_text())
-    promote_step = next(s for s in promote_wf['jobs']['promote']['steps']
-                        if s.get('name') == 'Enforce current GA release promises')
-    assert "'--reuse-admitted-security-summary'" in promote_step['run']
-    assert 'SECURITY_SUMMARY_ACTOR' not in (promote_step.get('env') or {})
+    promote_step = next(s for s in promote_wf['jobs']['promote']['steps'] if s.get('id') == 'promises')
+    assert 'tools/promotion_promises.py' in promote_step['run']
+    assert 'SECURITY_SUMMARY_ACTOR' not in promote_step['env']
 
 
 def _promise_gate_run(**overrides):

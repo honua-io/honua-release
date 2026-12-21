@@ -16,16 +16,6 @@ from test_platform_lock_bundle import candidate
 from test_check_promotion_readiness import NOW, OTHER_LOCK, _fixture, _stamp
 
 REPO = "honua-io/honua-release"
-QUALIFY = ".github/workflows/qualify.yml"
-QUALIFYING_CLASSES = ("genuine-model-journey", "update-rollback", "cite")
-
-
-@pytest.fixture(autouse=True)
-def qualifying_producers(monkeypatch):
-    """No qualifying producer has landed yet (#386/#381); register a stand-in for these tests."""
-    for name in QUALIFYING_CLASSES:
-        monkeypatch.setitem(fetcher.RECEIPT_PRODUCERS, name, ((QUALIFY,), ("workflow_dispatch",)))
-
 
 class FakeGitHub(fetcher.GitHub):
     """Actions metadata and artifacts served from a readiness fixture's retained layout."""
@@ -41,9 +31,6 @@ class FakeGitHub(fetcher.GitHub):
         self.artifacts[(train["runId"], "certified-candidate")] = [
             path for path in (evidence / "trains" / train["runId"]).iterdir() if path.name != "run.json"]
         for row in record["evidence"]:
-            if row["runId"] not in self.runs:
-                self.add_run(row["runId"], row["completedAt"], path=QUALIFY,
-                             event="workflow_dispatch")
             self.artifacts[(row["runId"], f"promotion-receipt-{row['class']}")] = [
                 evidence / "evidence" / row["class"] / row["runId"] / "receipt.json"]
         for run in json.loads((evidence / "canary-sequence.json").read_text())["runs"]:
@@ -142,48 +129,25 @@ def test_minting_train_without_retained_lock_refuses(tmp_path):
 def test_missing_class_receipt_is_left_for_the_checker_to_refuse(tmp_path):
     fixture = _fixture(tmp_path / "source")
     gh = FakeGitHub(fixture)
-    row = next(row for row in fixture[0]["evidence"] if row["class"] == "cite")
-    del gh.artifacts[(row["runId"], "promotion-receipt-cite")]
+    row = next(row for row in fixture[0]["evidence"] if row["class"] == "security")
+    del gh.artifacts[(row["runId"], "promotion-receipt-security")]
     decision = _fetch_and_check(tmp_path, fixture, gh)
     assert decision["status"] == "refused"
-    assert decision["checks"]["evidence:cite"]["status"] == "fail"
-
-
-def test_qualifying_receipt_from_a_failed_or_foreign_run_refuses(tmp_path):
-    fixture = _fixture(tmp_path / "source")
-    gh = FakeGitHub(fixture)
-    row = next(row for row in fixture[0]["evidence"] if row["class"] == "update-rollback")
-    gh.runs[row["runId"]]["head_branch"] = "feature/forged-proof"
-    with pytest.raises(fetcher.FetchError, match="identity"):
-        fetcher.fetch(fixture[0], gh, tmp_path / "fetched")
-
-
-@pytest.mark.parametrize("field,value", [("path", ".github/workflows/other.yml"), ("event", "push")])
-def test_qualifying_receipt_from_a_run_outside_its_producer_allowlist_refuses(tmp_path, field, value):
-    fixture = _fixture(tmp_path / "source")
-    gh = FakeGitHub(fixture)
-    row = next(row for row in fixture[0]["evidence"] if row["class"] == "cite")
-    gh.runs[row["runId"]][field] = value
-    with pytest.raises(fetcher.FetchError, match="identity"):
-        fetcher.fetch(fixture[0], gh, tmp_path / "fetched")
+    assert decision["checks"]["evidence:security"]["status"] == "fail"
 
 
 def test_class_without_an_allowlisted_producer_refuses(tmp_path, monkeypatch):
     fixture = _fixture(tmp_path / "source")
     gh = FakeGitHub(fixture)
-    monkeypatch.delitem(fetcher.RECEIPT_PRODUCERS, "cite")
-    with pytest.raises(fetcher.FetchError, match="cite has no allowlisted producer"):
+    monkeypatch.delitem(fetcher.RECEIPT_PRODUCERS, "security")
+    with pytest.raises(fetcher.FetchError, match="security has no allowlisted producer"):
         fetcher.fetch(fixture[0], gh, tmp_path / "fetched")
 
 
-def test_qualifying_classes_have_no_producer_until_one_lands():
-    # Fail closed: the shipped allowlist names only the minting workflows, for nightly classes.
-    assert set(readiness.EVIDENCE_CLASSES) - set(QUALIFYING_CLASSES) == set(fetcher.NIGHTLY_CLASSES)
-    with pytest.MonkeyPatch.context() as patch:
-        for name in QUALIFYING_CLASSES:
-            patch.delitem(fetcher.RECEIPT_PRODUCERS, name)
-        assert fetcher.RECEIPT_PRODUCERS == dict.fromkeys(
-            fetcher.NIGHTLY_CLASSES, (fetcher.MINTING_WORKFLOWS, fetcher.MINTING_EVENTS))
+def test_only_the_minting_workflows_may_produce_a_required_class():
+    assert set(readiness.EVIDENCE_CLASSES) == set(fetcher.NIGHTLY_CLASSES)
+    assert fetcher.RECEIPT_PRODUCERS == dict.fromkeys(
+        fetcher.NIGHTLY_CLASSES, (fetcher.MINTING_WORKFLOWS, fetcher.MINTING_EVENTS))
 
 
 def test_nightly_receipt_must_come_from_a_minting_workflow(tmp_path):
@@ -191,7 +155,7 @@ def test_nightly_receipt_must_come_from_a_minting_workflow(tmp_path):
     gh = FakeGitHub(fixture)
     row = next(row for row in fixture[0]["evidence"] if row["class"] == "build-test")
     row["runId"] = "777"
-    gh.add_run("777", row["completedAt"], path=QUALIFY, event="workflow_dispatch")
+    gh.add_run("777", row["completedAt"], path=fetcher.CANARY_WORKFLOW, event="workflow_dispatch")
     gh.artifacts[("777", "promotion-receipt-build-test")] = [tmp_path / "unused.json"]
     with pytest.raises(fetcher.FetchError, match="identity"):
         fetcher.fetch(fixture[0], gh, tmp_path / "fetched")
@@ -205,18 +169,18 @@ def test_artifact_contents_cannot_replace_actions_run_metadata(tmp_path):
     forged.write_text(json.dumps({"updated_at": "2020-01-01T00:00:00Z", "conclusion": "success"}))
     extra = tmp_path / "forged" / "notes.txt"
     extra.write_text("not part of the receipt")
-    rows = [row for row in fixture[0]["evidence"] if row["class"] == "cite"]
-    for key in [(rows[0]["runId"], "promotion-receipt-cite"), ("101", "certified-candidate"),
+    rows = [row for row in fixture[0]["evidence"] if row["class"] == "security"]
+    for key in [(rows[0]["runId"], "promotion-receipt-security"), ("101", "certified-candidate"),
                 (fixture[0]["demoCanaries"][0]["runId"], "live-canary-evidence")]:
         gh.artifacts[key] = [*gh.artifacts[key], forged, extra]
     out = tmp_path / "fetched"
     fetcher.fetch(fixture[0], gh, out)
     canary = fixture[0]["demoCanaries"][0]["runId"]
-    for root, run_id in ((out / "evidence/cite" / rows[0]["runId"], rows[0]["runId"]),
+    for root, run_id in ((out / "evidence/security" / rows[0]["runId"], rows[0]["runId"]),
                          (out / "trains/101", "101"), (out / "canaries" / canary, canary)):
         assert json.loads((root / "run.json").read_text()) == gh.runs[run_id]
     # Receipts and canaries keep only their named file; the candidate keeps its bundle files.
-    assert sorted(p.name for p in (out / "evidence/cite" / rows[0]["runId"]).iterdir()) == ["receipt.json", "run.json"]
+    assert sorted(p.name for p in (out / "evidence/security" / rows[0]["runId"]).iterdir()) == ["receipt.json", "run.json"]
     assert sorted(p.name for p in (out / "canaries" / canary).iterdir()) == ["live-canary-evidence.json", "run.json"]
     assert (out / "trains/101/notes.txt").is_file()
     assert _fetch_and_check(tmp_path / "again", fixture, gh)["status"] == "pass"
@@ -425,8 +389,7 @@ def _add_postgres_workflow_to_fixture(journeys):
 
 
 # The recorded layout tests the actual minter and retained producer timestamps.
-@pytest.mark.parametrize('qualifying', [False, True])
-def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(tmp_path, monkeypatch, recorded_run, qualifying):
+def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(tmp_path, monkeypatch, recorded_run):
     report, paths, metadata, journeys = recorded_run
     lock = tmp_path / 'qualification-lock.json'
     journeys = _add_postgres_workflow_to_fixture(_bind_recorded_models(journeys, lock))
@@ -448,8 +411,7 @@ def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(tmp_path, mon
     fixture = _fixture(tmp_path / 'recorded-layout')
     record, _, evidence, _ = fixture
     old_digest = record['lock']['digest']
-    # The burn observations/qualifying receipts below are independently handwritten
-    # checker fixtures. Replace only their test candidate binding with the real minted bytes.
+    # The burn observations below are independently handwritten checker fixtures. Replace only their test candidate binding with the real minted bytes.
     for path in evidence.rglob('*.json'):
         path.write_text(path.read_text().replace(old_digest, digest))
     record = json.loads(json.dumps(record).replace(old_digest, digest))
@@ -461,14 +423,9 @@ def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(tmp_path, mon
     record['strictTrains'] = [{'runId': '4242', 'completedAt': '2026-09-30T06:05:00Z',
                               'lockDigest': digest, 'status': 'pass'}]
     for row in record['evidence']:
-        if row['class'] in ('build-test', 'contract', 'sbom', 'security', 'upgrade', 'capacity-soak',
-                            'dr', 'ecs-certification', 'protocol-ledger', 'deterministic-journey',
-                            'nightly-model-journey', 'executable-docs', 'installed-clients'):
-            row.update(runId='4242', completedAt='2026-09-30T06:04:00Z')
-            gh.artifacts[('4242', 'promotion-receipt-' + row['class'])] = [
-                minted / 'promotion-receipts' / row['class'] / 'receipt.json']
-        elif not qualifying:
-            del gh.artifacts[(row['runId'], 'promotion-receipt-' + row['class'])]
+        row.update(runId='4242', completedAt='2026-09-30T06:04:00Z')
+        gh.artifacts[('4242', 'promotion-receipt-' + row['class'])] = [
+            minted / 'promotion-receipts' / row['class'] / 'receipt.json']
     out = tmp_path / 'fetched-recorded'
     fetcher.fetch(record, gh, out)
     assert (out / 'trains/4242/platform-lock.json').read_bytes() == (minted / 'platform-lock.json').read_bytes()
@@ -486,15 +443,8 @@ def test_recorded_minting_run_uploads_fetch_into_a_complete_layout(tmp_path, mon
     carried = json.loads((out / 'evidence/deterministic-journey/4242/receipt.json').read_text())['cells']
     assert [row['cell'] for row in carried] == ['aws-ecs/postgresql']
     assert all(row['attemptCount'] == 1 and row['attempts'][0]['status'] == 'pass' for row in carried)
-    if qualifying:
-        # This recorded mint exercises package publication only: its lock has no
-        # honua-server image or Lambda mirror. Handwritten qualifying receipts must
-        # not turn that SDK-only bundle into deploy/update proof. All retained
-        # minting evidence and the other qualifying checks remain valid.
-        assert decision['status'] == 'refused'
-        failed = {name for name, check in decision['checks'].items() if check['status'] == 'fail'}
-        assert failed == {'evidence:ecs-certification', 'evidence:update-rollback'}, decision['checks']
-    else:
-        assert decision['status'] == 'refused'
-        for name in ('genuine-model-journey', 'update-rollback', 'cite'):
-            assert decision['checks']['evidence:' + name]['status'] == 'fail'
+    # This recorded mint exercises package publication only: its lock has no honua-server
+    # image, so the SDK-only bundle cannot stand in for ECS deploy proof.
+    assert decision['status'] == 'refused'
+    failed = {name for name, check in decision['checks'].items() if check['status'] == 'fail'}
+    assert failed == {'evidence:ecs-certification'}, decision['checks']

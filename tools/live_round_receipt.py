@@ -13,14 +13,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import json
 import sys
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import release_promise_v2 as promise
+from promise_receipt import Measured, utc_now, verified_receipt, write_json, write_receipt
 
 ROW = "live-regression"
 OUTCOMES = ("passed", "failed", "skipped", "xfailed", "missing")
@@ -68,16 +67,8 @@ def summary(result: RoundResult) -> dict:
             "counts": result.counts, "notPassing": result.not_passing}
 
 
-def receipt(result: RoundResult, lock_bytes: bytes, observed: dict, observed_at: str) -> dict:
-    candidate = promise.Candidate.from_lock(lock_bytes)
-    return {"schema": promise.RECEIPT_SCHEMA, "row": ROW, "candidateId": candidate.id, "executed": True,
-            "checks": {"total": result.total, "failed": result.failed},
-            "status": "pass" if result.failed == 0 else "fail", "observedAt": observed_at, "observed": observed}
-
-
-def _write(path: Path, document: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+def round_receipt(result: RoundResult, lock_bytes: bytes, observed: dict) -> dict:
+    return verified_receipt(ROW, lock_bytes, Measured(observed, (result.total, result.failed)))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -88,19 +79,18 @@ def main(argv: list[str] | None = None) -> int:
                         help="cases the full suite collects; required with --platform-lock-file")
     parser.add_argument("--platform-lock-file", type=Path)
     parser.add_argument("--observed", type=Path, help="JSON object of identities observed on the installed stack")
-    parser.add_argument("--observed-at", default=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    parser.add_argument("--observed-at", default=utc_now())
     parser.add_argument("--out", type=Path, default=Path("receipts"))
     args = parser.parse_args(argv)
     if args.platform_lock_file and args.expected_cases <= 0:
         parser.error("--expected-cases is required with --platform-lock-file")
     result = read_junit(args.junit, args.expected_cases)
-    _write(args.summary, summary(result))
+    write_json(args.summary, summary(result))
     if args.platform_lock_file:
         if not args.observed:
             parser.error("--observed is required with --platform-lock-file")
         observed = json.loads(args.observed.read_text(encoding="utf-8"))
-        _write(args.out / f"{ROW}.json", receipt(result, args.platform_lock_file.read_bytes(), observed,
-                                                 args.observed_at))
+        write_receipt(args.out, round_receipt(result, args.platform_lock_file.read_bytes(), observed) | {"observedAt": args.observed_at})
     print(f"live round: {result.total} cases, {result.failed} not passing")
     return 0
 

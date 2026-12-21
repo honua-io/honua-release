@@ -1,14 +1,7 @@
 """Owner-approved patch policy; authenticated inputs are retained by the existing fetcher."""
 from __future__ import annotations
 
-from datetime import datetime
 import re
-
-# Reuse is conservative: whole-platform/security/journey/rollback evidence is never reused.
-# The certificate class covers the named runtime identity plus all shared fixtures.
-REUSE_COMPONENTS = {
-    "cite": frozenset({"honua-server"}),
-}
 
 
 def profile(record, selected, evidence_dir):
@@ -71,57 +64,4 @@ def profile(record, selected, evidence_dir):
     actual = {c for c in set(before) | set(after) if before.get(c) != after.get(c)}
     if set(changed) != actual:
         raise ReadinessError("changedComponents does not match the complete baseline component diff")
-    return {"name": name, "hours": 12, "canaries": 2, "baseline": previous,
-            "selected": selected, "baselineDigest": digest, "changed": actual,
-            "baselineRoot": root, "selectedRoot": evidence_dir / "trains" / str(record["rcTrainRunId"])}
-
-
-def reused_receipt(name, row, receipt, metadata, policy, now: datetime):
-    """No new freshness window and no caller-selected narrow component coverage."""
-    if "reusedComponents" not in row:
-        return None
-    from check_promotion_readiness import ReadinessError, _time
-    covered = REUSE_COMPONENTS.get(name)
-    declared = row.get("reusedComponents")
-    if (policy["name"] != "patch" or covered is None or not isinstance(declared, list)
-            or len(declared) != len(set(declared)) or set(declared) != covered
-            or covered & policy["changed"]):
-        raise ReadinessError("class or changed component is ineligible for evidence reuse")
-    from fetch_promotion_evidence import _identity, RECEIPT_PRODUCERS, FetchError
-    if name not in RECEIPT_PRODUCERS:
-        raise ReadinessError("reused evidence has no allowlisted producer")
-    try:
-        _identity(metadata, "honua-io/honua-release", "trunk", str(row["runId"]), *RECEIPT_PRODUCERS[name])
-    except FetchError as exc:
-        raise ReadinessError("reused evidence producer identity refused") from exc
-    before, after = policy["baseline"], policy["selected"]
-    for key in ("fixtures", "contentDigests"):
-        if key not in before or before[key] != after.get(key):
-            raise ReadinessError("reused evidence shared fixture/content identity changed or missing")
-    identities = receipt.get("componentIdentities")
-    if not isinstance(identities, dict) or set(identities) != covered:
-        raise ReadinessError("reused receipt must retain every policy-covered component identity")
-    import hashlib
-    import yaml
-    manifests = []
-    for lock, root in ((before, policy["baselineRoot"]), (after, policy["selectedRoot"])):
-        try:
-            payload = (root / "platform-manifest.yaml").read_bytes()
-            binding = lock["sourceInputs"]["platformManifest"]["sha256"]
-            if "sha256:" + hashlib.sha256(payload).hexdigest() != binding:
-                raise ReadinessError("reused evidence manifest bytes are not bound by the source lock")
-            manifest = yaml.safe_load(payload)
-            manifests.append(manifest["components"])
-        except (OSError, KeyError, TypeError, yaml.YAMLError) as exc:
-            raise ReadinessError("reused evidence requires retained hash-bound component manifests") from exc
-    for component in covered:
-        identity = before["components"].get(component)
-        manifest_identity = manifests[0].get(component)
-        if (not manifest_identity or manifest_identity != manifests[1].get(component)
-                or not identity or identity != after["components"].get(component) or identity != identities[component]):
-            raise ReadinessError("reused component/artifact identity differs")
-    if row.get("lockDigest") != policy["baselineDigest"] or receipt.get("lockDigest") != policy["baselineDigest"]:
-        raise ReadinessError("reused receipt does not bind the authenticated baseline lock")
-    if not _time(receipt.get("completedAt"), "reused completedAt") <= now <= _time(receipt.get("freshUntil"), "reused freshUntil"):
-        raise ReadinessError("reused evidence is stale or future-dated")
-    return policy["baselineDigest"]
+    return {"name": name, "hours": 12, "canaries": 2}
