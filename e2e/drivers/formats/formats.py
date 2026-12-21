@@ -191,10 +191,9 @@ def gdal_shapefile_zip() -> Path | None:
     z = WORK / "sample_shp.zip"
     if z.exists() and z.stat().st_size > 0:
         return z
-    # zip missing in the small image — build the zip on the host from the produced .shp parts.
+    # Fallback when zip is not installed in the GDAL image.
     shpdir = WORK / "shp"
     if shpdir.is_dir() and any(shpdir.iterdir()):
-        import zipfile
         with zipfile.ZipFile(z, "w") as zf:
             for p in shpdir.iterdir():
                 zf.write(p, p.name)
@@ -296,7 +295,6 @@ def main():
     r, _, n = do_read("KML", gdal_convert("KML", "sample.kml"), ctype="application/vnd.google-earth.kml+xml")
     emit("KML", r, "na", "na", n); passed += r == "pass"
 
-    # GeoParquet / GeoArrow / GeoBuf — sample generation needs GDAL drivers absent from the small image.
     r, _, n = do_read(
         "GeoParquet",
         gdal_convert("Parquet", "sample.geoparquet", ["-lco", "GEOMETRY_ENCODING=WKB"]),
@@ -304,7 +302,6 @@ def main():
     emit("GeoParquet", r, "na", "na", n + " (WKB GeoParquet upload)")
     passed += r == "pass"
 
-    # FileGDB — read-capable (OpenFileGDB) but sample generation is not automated here.
     r, _, n = do_read("FileGDB", gdal_filegdb_zip())
     emit("FileGDB", r, "na", "na", n + " (.gdb.zip upload)")
     passed += r == "pass"
