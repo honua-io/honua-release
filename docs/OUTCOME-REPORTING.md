@@ -61,7 +61,8 @@ with the workflow's server SHA, image digest and platform-lock digest. It writes
 cohort agrees. The cohort pins `harness.json`, which names the gate stack's
 name and CloudFormation stack id. CloudFormation must describe that stack id
 as the same gate-tagged stack, deployed with the candidate's server image
-digest and deleted by the harness's cleanup phase. CloudFormation keeps a
+digest, and its events must show the stack completing a create or update
+before the harness's cleanup phase deleted it. CloudFormation keeps a
 deleted stack describable for a limited time only, so run the producer soon
 after the cohort; an older cohort fails closed. Then every planned trial is
 still present, successful readbacks name that stack and candidate, the three

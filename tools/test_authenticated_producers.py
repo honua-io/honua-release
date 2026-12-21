@@ -135,9 +135,9 @@ def window(document):
 
 
 def test_unconfirmed_installed_stack_leaves_no_receipt(monkeypatch, tmp_path):
-    def unanswered(_stack_id):
+    def unanswered(_command, _stack_id):
         raise installed_gate_stack.ObservationError("no answer")
-    monkeypatch.setattr(installed_gate_stack, "describe_stack", unanswered)
+    monkeypatch.setattr(installed_gate_stack, "cloudformation", unanswered)
     monkeypatch.chdir(tmp_path)
     environment(monkeypatch)
     admission = tmp_path / "admission"

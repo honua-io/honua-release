@@ -29,6 +29,12 @@ def described_stack(**changes):
     return {"Stacks": [stack]}
 
 
+def stack_events(status="CREATE_COMPLETE"):
+    return {"StackEvents": [
+        {"PhysicalResourceId": STACK_ID, "ResourceType": "AWS::CloudFormation::Stack", "ResourceStatus": "DELETE_COMPLETE"},
+        {"PhysicalResourceId": STACK_ID, "ResourceType": "AWS::CloudFormation::Stack", "ResourceStatus": status}]}
+
+
 @pytest.fixture
 def admission(tmp_path):
     root = tmp_path / "admission"
@@ -37,16 +43,21 @@ def admission(tmp_path):
     return root
 
 
-def answer(monkeypatch, response):
+def answer(monkeypatch, response, events=None):
     asked = []
-    monkeypatch.setattr(installed, "describe_stack", lambda stack_id: asked.append(stack_id) or response)
+    responses = {"describe-stacks": response, "describe-stack-events": events or stack_events()}
+
+    def cloudformation(command, stack_id):
+        asked.append(stack_id)
+        return responses[command]
+    monkeypatch.setattr(installed, "cloudformation", cloudformation)
     return asked
 
 
 def test_a_deleted_gate_stack_that_served_the_candidate_confirms_the_pinned_record(monkeypatch, admission):
     asked = answer(monkeypatch, described_stack())
     record = installed.verify_installed(admission, candidate())
-    assert asked == [STACK_ID]
+    assert asked == [STACK_ID, STACK_ID]
     assert record["stackName"] == STACK and record["candidate"] == CANDIDATE
 
 
@@ -60,6 +71,12 @@ def test_a_deleted_gate_stack_that_served_the_candidate_confirms_the_pinned_reco
 def test_any_other_stack_is_refused(monkeypatch, admission, changes):
     answer(monkeypatch, described_stack(**changes))
     with pytest.raises(installed.ObservationError):
+        installed.verify_installed(admission, candidate())
+
+
+def test_a_stack_that_was_deleted_without_ever_deploying_is_refused(monkeypatch, admission):
+    answer(monkeypatch, described_stack(), stack_events(status="CREATE_FAILED"))
+    with pytest.raises(installed.ObservationError, match="never completed its deployment"):
         installed.verify_installed(admission, candidate())
 
 
@@ -85,11 +102,12 @@ def test_a_record_without_a_gate_stack_id_never_asks_cloudformation(monkeypatch,
 
 
 def fake_aws(directory, response):
-    """An `aws` on PATH that answers describe-stacks the way CloudFormation would."""
+    """An `aws` on PATH that answers describe-stacks and describe-stack-events the way CloudFormation would."""
     directory.mkdir()
-    (directory / "response.json").write_text(json.dumps(response))
+    (directory / "describe-stacks.json").write_text(json.dumps(response))
+    (directory / "describe-stack-events.json").write_text(json.dumps(stack_events()))
     script = directory / "aws"
-    script.write_text(f"#!/bin/sh\ncat '{directory / 'response.json'}'\n")
+    script.write_text(f"#!/bin/sh\ncat '{directory}'/\"$6\".json\n")
     script.chmod(0o755)
     return directory
 
