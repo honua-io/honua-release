@@ -27,7 +27,7 @@ def test_docker_user_args_are_portable(monkeypatch):
     assert formats.docker_user_args() == []
 
 
-def test_filegdb_fixture_is_a_gdb_zip(monkeypatch, tmp_path):
+def _configure_formats(monkeypatch, tmp_path):
     formats = _load_formats_module()
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
@@ -35,17 +35,23 @@ def test_filegdb_fixture_is_a_gdb_zip(monkeypatch, tmp_path):
     monkeypatch.setattr(formats, "FIX", fixtures)
     monkeypatch.setattr(formats, "WORK", tmp_path / "samples")
     formats.WORK.mkdir()
+    return formats
 
-    class Result:
-        returncode = 0
-        stderr = b""
+
+class _OkResult:
+    returncode = 0
+    stderr = b""
+
+
+def test_filegdb_fixture_is_a_gdb_zip(monkeypatch, tmp_path):
+    formats = _configure_formats(monkeypatch, tmp_path)
 
     def fake_run(command, **_kwargs):
         assert "OpenFileGDB" in command
         gdb = formats.WORK / "sample.gdb"
         gdb.mkdir()
         (gdb / "a00000001.gdbtable").write_bytes(b"fixture")
-        return Result()
+        return _OkResult()
 
     monkeypatch.setattr(formats.subprocess, "run", fake_run)
     archive = formats.gdal_filegdb_zip()
@@ -100,22 +106,6 @@ def test_csv_read_declares_the_source_crs_its_wkt_column_cannot_carry(monkeypatc
     status, count, note = formats.read_csv()
     assert (status, count) == ("pass", 2), note
     assert seen == [("sample.csv", {"SourceSrid": "4326"}, "text/csv")]
-
-
-def _configure_formats(monkeypatch, tmp_path):
-    formats = _load_formats_module()
-    fixtures = tmp_path / "fixtures"
-    fixtures.mkdir()
-    (fixtures / "source.geojson").write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
-    monkeypatch.setattr(formats, "FIX", fixtures)
-    monkeypatch.setattr(formats, "WORK", tmp_path / "samples")
-    formats.WORK.mkdir()
-    return formats
-
-
-class _OkResult:
-    returncode = 0
-    stderr = b""
 
 
 def test_gdal_image_is_digest_pinned_off_alpine_small():
