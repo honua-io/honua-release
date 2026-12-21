@@ -8,7 +8,7 @@ import unittest
 import mcp_ops_health_validation as validation
 import mcp_ops_health_state as state
 from mcp_map_package_validation_controls import control_wire, bind_launch
-from mcp_result_frame_variants import frame_variants
+from mcp_result_frame_vectors import frame_variants
 from mcp_render_validation_controls import FIXTURE, bootstrap, runtime
 
 

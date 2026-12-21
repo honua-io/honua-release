@@ -126,6 +126,9 @@ def unframe_tool_result(result):
         return _unframe_bounded(result, content, boundary)
     signals = _signals(blocks)
     if not signals:
+        structured = result.get("structuredContent")
+        _require(not isinstance(structured, dict) or structured.get("dataTrust") != DATA_TRUST,
+                 "framed tool result has marked structured output but no notice")
         return result
     _require(not any((_text(blocks[index]) or "").startswith((OPENING, CLOSING)) for index in signals),
              "framed tool result has no trust metadata")

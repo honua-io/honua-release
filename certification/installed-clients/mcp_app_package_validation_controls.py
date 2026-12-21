@@ -8,7 +8,7 @@ import unittest
 import mcp_app_package_validation as validation
 from mcp_execute_plan_validation_controls import controls as execution_controls
 from mcp_map_package_validation_controls import control_wire, observations as map_controls, responses as map_responses
-from mcp_result_frame_variants import frame_variants
+from mcp_result_frame_vectors import frame_variants
 from mcp_render_validation_controls import FIXTURE, bootstrap
 
 

@@ -69,7 +69,7 @@ test("frame signals without the layout are refused", () => {
   const signals = [(x) => x.content.unshift({ type: "text", text: `[UNTRUSTED DATA BEGIN ${BOUNDARY}] notice` }),
     (x) => x.content.push({ type: "text", text: closingMarker(BOUNDARY) }),
     (x) => x.content.push({ type: "text", text: FIXED_NOTICE }),
-    (x) => { x._meta = { dataTrust: DATA_TRUST }; }];
+    (x) => { x._meta = { dataTrust: DATA_TRUST }; }, (x) => { x.structuredContent.dataTrust = DATA_TRUST; }];
   for (const mutate of signals) {
     const result = plain();
     mutate(result);

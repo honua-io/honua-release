@@ -13,7 +13,7 @@ import unittest
 import mcp_map_package_validation as validation
 from mcp_render_validation_controls import FIXTURE, bootstrap, runtime
 from mcp_result_frame import FIXED_NOTICE
-from mcp_result_frame_variants import frame_variants
+from mcp_result_frame_vectors import frame_variants
 
 HERE = Path(__file__).resolve().parent
 CREDENTIAL = "controlled-private-key"

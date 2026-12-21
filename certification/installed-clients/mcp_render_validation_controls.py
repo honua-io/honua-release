@@ -14,7 +14,7 @@ import zlib
 
 import mcp_render_bootstrap as bootstrap_module
 import mcp_render_validation as validation
-from mcp_result_frame_variants import frame_variants
+from mcp_result_frame_vectors import frame_variants
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = (HERE / "fixture.v1.json").read_bytes()

@@ -91,7 +91,10 @@ export function unframeToolResult(result) {
   }
   const blocks = Array.isArray(result.content) ? result.content : [];
   const found = signals(blocks);
-  if (found.length === 0) return result;
+  if (found.length === 0) {
+    require(!isMarked(result.structuredContent), "framed tool result has marked structured output but no notice");
+    return result;
+  }
   require(!found.some((index) => startsWithAny(blocks[index].text, [OPENING, CLOSING])), "framed tool result has no trust metadata");
   return unframeFixedNotice(result, blocks);
 }

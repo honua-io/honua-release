@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mcp_map_package_validation as wire
 from mcp_render_validation import negative_output
-from mcp_result_frame import unframe_resource_result
+from mcp_result_frame import unframe_resource_result, unframe_tool_result
 
 # Every check the candidate registers for a PostgreSQL deployment (ProductionHealthChecks).
 PRODUCT_HEALTH_CHECKS = ("alert-dispatch", "alert-evaluation", "audit-chain-integrity", "database", "feature-change-outbox",
@@ -144,7 +144,7 @@ def posture(value, generated, observation_end):
 
 
 def tool_output(result):
-    result = wire.tool_data(result)
+    result = unframe_tool_result(result)
     if (result.get("isError", False) is not False
             or set(result) - {"isError", "structuredContent", "content"}
             or not isinstance(result.get("structuredContent"), dict)

@@ -20,7 +20,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mcp_render_validation import scenario as fixture_binding, negative_output
-from mcp_result_frame import DATA_TRUST, unframe_error, unframe_resource_result, unframe_tool_result
+from mcp_result_frame import unframe_error, unframe_resource_result, unframe_tool_result
 
 SCHEMA = "honua.mcp-map-package-scenario/v1"
 OPERATIONS = ["tools/call:create_map", "resources/read:Map"]
@@ -294,15 +294,6 @@ def scenario(fixture_bytes, bootstrap):
 LARGE_PAYLOAD_SUMMARY = re.compile(r"Structured result \(([0-9]{1,3}(?:,[0-9]{3})*) chars\) returned in "
                                    r"structuredContent; text summary elided to conserve context\.")
 INLINE_TEXT_THRESHOLD = 1024
-def tool_data(result):
-    """The data a tool result encloses; structured output marked untrusted must arrive inside a frame."""
-    data = unframe_tool_result(result)
-    structured = data.get("structuredContent")
-    if data is result and isinstance(structured, dict) and structured.get("dataTrust") == DATA_TRUST:
-        raise ValueError("untrusted structured tool result lacks its data notice")
-    return data
-
-
 def valid_next_action(container):
     """Refusals may carry one plain-language nextAction sentence (honua-server McpRefusalNextAction)."""
     return "nextAction" not in container or (isinstance(container["nextAction"], str) and 0 < len(container["nextAction"].strip()) <= 1024)
@@ -323,7 +314,7 @@ def structured_text_content(result, *, summary=None, summary_limit=16384, text_l
     A framed or noticed result is judged on the data it encloses.
     Returns structuredContent.
     """
-    result = tool_data(result)
+    result = unframe_tool_result(result)
     value = result.get("structuredContent")
     content = result.get("content")
     if not isinstance(value, dict) or not isinstance(content, list) or len(content) not in (1, 2):
@@ -364,7 +355,7 @@ def large_payload_summary(text, value):
 def json_tool_output(result):
     if not isinstance(result, dict) or result.get("isError", False) is not False:
         raise ValueError("map composition requires a successful tool envelope")
-    result = tool_data(result)
+    result = unframe_tool_result(result)
     values = []
     if "structuredContent" in result:
         values.append(result["structuredContent"])
@@ -433,7 +424,7 @@ def resource_output(result, uri, identifier, kind="map"):
 def anonymous_tool_refusal(result):
     # tools/call reports execution denial as an isError result; resources/read
     # uses a JSON-RPC error. Both must retain their actual wire representation.
-    result = tool_data(result)
+    result = unframe_tool_result(result)
     if (result.get("isError") is not True
             or set(result) != {"isError", "structuredContent", "content"}
             or not isinstance(result.get("structuredContent"), dict)):

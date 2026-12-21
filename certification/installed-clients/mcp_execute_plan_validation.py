@@ -14,10 +14,10 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mcp_plan_validation import buffer_plan
 from mcp_render_validation import scenario as fixture_binding
-from mcp_map_package_validation import strict_json, same_json, client_observation, anonymous_tool_refusal, resource_refusal, tool_data
+from mcp_map_package_validation import strict_json, same_json, client_observation, anonymous_tool_refusal, resource_refusal
 from mcp_ingest_publish_validation import invocation_wire
 from mcp_style_validation import tool_output
-from mcp_result_frame import unframe_resource_result
+from mcp_result_frame import unframe_resource_result, unframe_tool_result
 
 SCHEMA = "honua.mcp-execute-plan-scenario/v1"
 OPERATION = "tools/call:execute_plan"
@@ -152,7 +152,7 @@ def results_output(result, submission, fixture_bytes):
 def invalid_refusal(result):
     if not isinstance(result, dict) or result.get("isError") is not True:
         raise ValueError("invalid plan did not produce a tool refusal")
-    result = tool_data(result)
+    result = unframe_tool_result(result)
     value = result.get("structuredContent")
     text = result.get("content")
     if (not isinstance(value, dict) or value.get("status") != "error" or value.get("code") != "invalid_argument"

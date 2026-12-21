@@ -82,7 +82,8 @@ class ToolResultControls(unittest.TestCase):
         signals = [lambda result: result["content"].insert(0, {"type": "text", "text": f"[UNTRUSTED DATA BEGIN {BOUNDARY}] notice"}),
                    lambda result: result["content"].append({"type": "text", "text": frame.closing_marker(BOUNDARY)}),
                    lambda result: result["content"].append({"type": "text", "text": frame.FIXED_NOTICE}),
-                   lambda result: result.__setitem__("_meta", {"dataTrust": frame.DATA_TRUST})]
+                   lambda result: result.__setitem__("_meta", {"dataTrust": frame.DATA_TRUST}),
+                   lambda result: result["structuredContent"].__setitem__("dataTrust", frame.DATA_TRUST)]
         for mutate in signals:
             result = plain()
             mutate(result)
