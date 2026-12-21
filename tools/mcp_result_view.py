@@ -24,10 +24,3 @@ FrameError = _frame.FrameError
 unframe_tool_result = _frame.unframe_tool_result
 unframe_resource_result = _frame.unframe_resource_result
 unframe_error = _frame.unframe_error
-
-
-def structured_output(result):
-    """The structuredContent of a tool result as an unframed server sends it; None when there is none."""
-    if not isinstance(result, dict):
-        return None
-    return unframe_tool_result(result).get('structuredContent')

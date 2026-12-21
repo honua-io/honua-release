@@ -254,6 +254,7 @@ def main():
             'fixtureProducerSha256':digest(HERE/'fixture.mjs'),
             'requestProducerSha256':digest(HERE/'request.mjs'),
             'layerIdentityProducerSha256':digest(HERE/'layer-identity.mjs'),
+            'resultFrameProducerSha256':digest(RESULT_FRAME),
             'scope':'bounded-setup-style-only', 'port':19819})
         print('PREPARED: verified published pair and exact installer pin; no server started')
         return

@@ -51,7 +51,7 @@ def _signals(items):
 
 
 def _without_marker(value):
-    if not isinstance(value, dict) or value.get("dataTrust") != DATA_TRUST:
+    if not _is_marked(value):
         return value
     return {key: item for key, item in value.items() if key != "dataTrust"}
 
@@ -69,7 +69,12 @@ def _unmarked_mirror(block, structured):
     return {**block, "text": candidate} if mirrors else block
 
 
-def _data_result(result, content, structured_marked):
+def _is_marked(value):
+    return isinstance(value, dict) and value.get("dataTrust") == DATA_TRUST
+
+
+def _data_result(result, content):
+    structured_marked = _is_marked(result.get("structuredContent"))
     _require(not isinstance(result.get("structuredContent"), dict) or structured_marked,
              "framed tool result has unmarked structured output")
     data = {key: value for key, value in result.items() if key not in ("_meta", "content", "structuredContent")}
@@ -87,7 +92,8 @@ def _split_lead(first, notice):
 
 
 def _only_text(block):
-    return isinstance(block, dict) and block.get("type") == "text" and set(block) == {"type", "text"}
+    return (isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+            and set(block) == {"type", "text"})
 
 
 def _unframe_bounded(result, content, boundary):
@@ -101,15 +107,12 @@ def _unframe_bounded(result, content, boundary):
     _require(all(isinstance(block, dict) and boundary not in json.dumps(block) for block in data),
              "framed tool data repeats the response boundary")
     _require(not _signals(data), "framed tool data carries a frame marker")
-    structured = result.get("structuredContent")
-    return _data_result(result, data, isinstance(structured, dict) and structured.get("dataTrust") == DATA_TRUST)
+    return _data_result(result, data)
 
 
 def _unframe_fixed_notice(result, content):
     _require(_signals(content) == [0] and _only_text(content[0]), "framed tool result has a misplaced fixed notice")
-    data = _split_lead(content[0], FIXED_NOTICE) + content[1:]
-    structured = result.get("structuredContent")
-    return _data_result(result, data, isinstance(structured, dict) and structured.get("dataTrust") == DATA_TRUST)
+    return _data_result(result, _split_lead(content[0], FIXED_NOTICE) + content[1:])
 
 
 def unframe_tool_result(result):
@@ -126,18 +129,11 @@ def unframe_tool_result(result):
         return _unframe_bounded(result, content, boundary)
     signals = _signals(blocks)
     if not signals:
-        structured = result.get("structuredContent")
-        _require(not isinstance(structured, dict) or structured.get("dataTrust") != DATA_TRUST,
-                 "framed tool result has marked structured output but no notice")
+        _require(not _is_marked(result.get("structuredContent")), "framed tool result has marked structured output but no notice")
         return result
     _require(not any((_text(blocks[index]) or "").startswith((OPENING, CLOSING)) for index in signals),
              "framed tool result has no trust metadata")
     return _unframe_fixed_notice(result, blocks)
-
-
-def tool_output_is_framed(result):
-    """True when the result carries either frame layout, so its data is marked untrusted."""
-    return unframe_tool_result(result) is not result
 
 
 def _notice_item(item, uri, boundary, text):

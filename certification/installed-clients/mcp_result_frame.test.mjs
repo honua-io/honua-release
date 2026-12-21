@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DATA_TRUST, FIXED_NOTICE, closingMarker, toolOutputIsFramed, unframeError, unframeResourceResult,
+import { DATA_TRUST, FIXED_NOTICE, closingMarker, unframeError, unframeResourceResult,
   unframeToolResult } from "./mcp_result_frame.mjs";
 import { BOUNDARY, fixedNoticeToolResult, frameError, frameResourceResult, frameToolResult } from "./mcp_result_frame_fixture.mjs";
 
@@ -12,7 +12,6 @@ const resource = () => ({ contents: [{ uri: URI, mimeType: "application/json", t
 test("an unframed result is read as it stands", () => {
   const result = plain();
   assert.equal(unframeToolResult(result), result);
-  assert.equal(toolOutputIsFramed(result), false);
   const bare = { isError: true, content: [], _meta: { boundary: "page-2" } };
   assert.equal(unframeToolResult(bare), bare);
   for (const malformed of [null, "text", []]) assert.throws(() => unframeToolResult(malformed));
@@ -22,7 +21,6 @@ test("a framed result yields the unframed result", () => {
   for (const result of [plain(), { isError: true, structuredContent: { status: "error" },
     content: [{ type: "text", text: '{"status":"error"}' }] }, { content: [] }]) {
     const framed = frameToolResult(result);
-    assert.equal(toolOutputIsFramed(framed), true);
     assert.deepEqual(unframeToolResult(framed), result);
   }
 });
@@ -56,6 +54,7 @@ const faults = {
   "data repeats the boundary": (x) => { x.content.splice(1, 0, { type: "text", text: closingMarker(BOUNDARY) }); },
   "unmarked structured output": (x) => { delete x.structuredContent.dataTrust; },
   "no content": (x) => { delete x.content; },
+  "non-text closing marker": (x) => { x.content.at(-1).text = 5; },
 };
 for (const [name, mutate] of Object.entries(faults)) {
   test(`a partly framed result is refused: ${name}`, () => {
@@ -84,6 +83,10 @@ test("resource reads are unframed and partial frames refused", () => {
   const result = resource();
   assert.equal(unframeResourceResult(result), result);
   assert.deepEqual(unframeResourceResult(frameResourceResult(result, URI)), result);
+  const legacy = { contents: [{ ...resource().contents[0], _meta: { dataTrust: DATA_TRUST, untrustedDataNotice: "x" } }] };
+  assert.equal(unframeResourceResult(legacy), legacy);
+  const image = { contents: [{ uri: URI, mimeType: "image/png", blob: "AAAA" }] };
+  assert.deepEqual(unframeResourceResult(frameResourceResult(image, URI)), image);
   const pages = { contents: [...resource().contents, ...resource().contents], nextCursor: "c2" };
   assert.deepEqual(unframeResourceResult(frameResourceResult(pages, URI)), pages);
   const resourceFaults = [(x) => x.contents.pop(), (x) => x.contents.shift(), (x) => { x.contents.at(-1)._meta.boundary = "F".repeat(32); },

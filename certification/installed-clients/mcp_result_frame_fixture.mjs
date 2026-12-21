@@ -1,10 +1,9 @@
 // Builds framed, fixed-notice and half-framed wire fixtures the way the server writes them, for offline controls.
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { DATA_TRUST, FIXED_NOTICE, NOTICE_TRUST, closingMarker, openingNotice } from "./mcp_result_frame.mjs";
+import { DATA_TRUST, FIXED_NOTICE, MARKED_JSON_PREFIX, NOTICE_TRUST, closingMarker, openingNotice } from "./mcp_result_frame.mjs";
 
 export const BOUNDARY = "0123456789ABCDEF0123456789ABCDEF";
-const MARKED_JSON_PREFIX = `{"dataTrust":"${DATA_TRUST}"`;
 const freshBoundary = () => randomBytes(16).toString("hex").toUpperCase();
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 

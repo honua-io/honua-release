@@ -25,7 +25,6 @@ class ToolResultControls(unittest.TestCase):
     def test_unframed_result_is_read_as_it_stands(self):
         result = plain()
         self.assertIs(frame.unframe_tool_result(result), result)
-        self.assertFalse(frame.tool_output_is_framed(result))
         bare = {"isError": True, "content": [], "_meta": {"boundary": "page-2"}}
         self.assertIs(frame.unframe_tool_result(bare), bare)
         for malformed in (None, "text", []):
@@ -37,7 +36,6 @@ class ToolResultControls(unittest.TestCase):
                 {"type": "text", "text": '{"status":"error"}'}]}, {"content": []}):
             with self.subTest(result=result):
                 framed = frame_tool_result(result)
-                self.assertTrue(frame.tool_output_is_framed(framed))
                 self.assertEqual(frame.unframe_tool_result(framed), result)
 
     def test_fixed_notice_result_yields_the_unframed_result(self):
@@ -71,6 +69,7 @@ class ToolResultControls(unittest.TestCase):
             "data repeats the boundary": lambda result: result["content"].insert(1, {"type": "text", "text": frame.closing_marker(BOUNDARY)}),
             "unmarked structured output": lambda result: result["structuredContent"].pop("dataTrust"),
             "no content": lambda result: result.pop("content"),
+            "non-text closing marker": lambda result: result["content"][-1].__setitem__("text", 5),
         }
         for name, mutate in faults.items():
             with self.subTest(name=name), self.assertRaises(frame.FrameError):
@@ -100,6 +99,10 @@ class ResourceResultControls(unittest.TestCase):
         result = resource()
         self.assertIs(frame.unframe_resource_result(result), result)
         self.assertEqual(frame.unframe_resource_result(frame_resource_result(result, URI)), result)
+        legacy = {"contents": [{**resource()["contents"][0], "_meta": {"dataTrust": frame.DATA_TRUST, "untrustedDataNotice": "x"}}]}
+        self.assertIs(frame.unframe_resource_result(legacy), legacy)
+        image = {"contents": [{"uri": URI, "mimeType": "image/png", "blob": "AAAA"}]}
+        self.assertEqual(frame.unframe_resource_result(frame_resource_result(image, URI)), image)
         pages = {"contents": resource()["contents"] * 2, "nextCursor": "c2"}
         self.assertEqual(frame.unframe_resource_result(frame_resource_result(pages, URI)), pages)
 
