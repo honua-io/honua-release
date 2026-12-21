@@ -12,6 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mcp_map_package_validation as wire
 from mcp_render_validation import negative_output
+from mcp_result_frame import unframe_resource_result
 
 # Every check the candidate registers for a PostgreSQL deployment (ProductionHealthChecks).
 PRODUCT_HEALTH_CHECKS = ("alert-dispatch", "alert-evaluation", "audit-chain-integrity", "database", "feature-change-outbox",
@@ -143,7 +144,8 @@ def posture(value, generated, observation_end):
 
 
 def tool_output(result):
-    if (not isinstance(result, dict) or result.get("isError", False) is not False
+    result = wire.tool_data(result)
+    if (result.get("isError", False) is not False
             or set(result) - {"isError", "structuredContent", "content"}
             or not isinstance(result.get("structuredContent"), dict)
             or not isinstance(result.get("content"), list)):
@@ -159,7 +161,7 @@ def health_output(result, method, before, after, bootstrap):
         raise ValueError("underlying health/queue changed inside observation bracket")
     if method == "tools/call": value = tool_output(result)
     else:
-        contents = result.get("contents") if isinstance(result, dict) else None
+        contents = unframe_resource_result(result).get("contents")
         if not isinstance(contents, list) or len(contents) != 1 or contents[0].get("uri") != URI or contents[0].get("mimeType") != "application/json":
             raise ValueError("health resource lacks exact JSON media/URI")
         value = wire.strict_json(contents[0]["text"])
