@@ -810,13 +810,16 @@ def test_a_json_rpc_tool_refusal_names_its_typed_problem(monkeypatch, tmp_path, 
                                    'message="refused for [redacted]")')
 
 
-def test_tool_and_resource_results_reach_the_executor_as_their_enclosed_data(monkeypatch, tmp_path):
+def test_tool_results_reach_the_executor_as_their_enclosed_data(monkeypatch, tmp_path):
     for result in (PUBLISH_RESULT, frames.frame_tool_result(PUBLISH_RESULT), frames.fixed_notice_tool_result(PUBLISH_RESULT)):
         transport = proxy_transport(monkeypatch, tmp_path, {"result": result})
         assert transport.tool("honua_publish_service", {}, SETUP_VIEW) == PUBLISH_RESULT
+
+
+def test_resource_reads_reach_the_model_with_their_frame(monkeypatch, tmp_path):
     for read in (CATALOG_READ, frames.frame_resource_result(CATALOG_READ, CATALOG_URI)):
         transport = proxy_transport(monkeypatch, tmp_path, {"result": read})
-        assert transport.resource_read(CATALOG_URI, SETUP_VIEW) == CATALOG_READ
+        assert transport.resource_read(CATALOG_URI, SETUP_VIEW) == read
 
 
 def test_partly_framed_results_and_errors_are_refused(monkeypatch, tmp_path):

@@ -350,7 +350,8 @@ class Transport:
             response = session.request("resources/read", {"uri": uri})
             if "error" in response or not isinstance(response.get("result"), dict):
                 raise ExecutionError("resource read", "candidate resource read refused")
-            return unframed("resource read", unframe_resource_result, response["result"])
+            unframed("resource read", unframe_resource_result, response["result"])
+            return response["result"]
 
     def secret_values(self):
         return credential_values(self.credentials) + [v.removeprefix("Bearer ")
