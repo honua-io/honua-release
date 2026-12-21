@@ -16,6 +16,33 @@ SELF_TEST_PATHS = (
     "e2e/test_managed_custody.py",
 )
 
+# Opt-in PostgreSQL tests run in the dedicated database job; the remaining four are
+# existing environment-gated or empty-parameter skips awaiting follow-up wiring.
+ALLOWED_SKIPS = (
+    "tools/hosted_pilot/fixture_import_handoff_test.py::",
+    "tools/hosted_pilot/fixture_provisioner_postgres_test.py::",
+    "tools/hosted_pilot/native_bootstrap_postgres_test.py::",
+    "tools/test_agent_e2e_fixture_database.py::",
+    "tools/test_agent_e2e_import_cleanup_database.py::",
+    "tools/test_agent_e2e_import_cleanup_recovery.py::",
+    "tools/test_agent_e2e_import_database.py::",
+    "tools/test_agent_e2e_local_sql_live.py::",
+    "tools/test_agent_e2e_studio_bootstrap_database.py::",
+    "tools/test_agent_e2e_studio_database.py::",
+    "tools/test_agent_e2e_studio_tenant_database.py::",
+    "e2e/test_cloud.py::test_cell_operation_policy_literal_is_accepted_by_terraform_for_the_iac_type",
+    "tools/test_agent_e2e_aws_install.py::test_real_binary_catalog_and_development_issuer",
+    "tools/test_check_journey_receipts.py::test_each_cell_passes_on_its_own_targets_evidence_and_not_on_ecs_evidence[NOTSET]",
+    "tools/test_g3_compose_quickstart.py::test_live_public_quickstart_when_the_server_checkout_is_present",
+)
+
+
+def is_allowed_skip(nodeid, allowed_skips=ALLOWED_SKIPS):
+    return any(
+        nodeid == entry or (entry.endswith("::") and nodeid.startswith(entry))
+        for entry in allowed_skips
+    )
+
 
 def require_unique_inventory(inventory):
     if not inventory or len(inventory) != len(set(inventory)):
@@ -47,6 +74,7 @@ class PartitionSelection:
         self.inventory = []
         self.selected = []
         self.executed = []
+        self.skipped = []
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config, items):
@@ -58,13 +86,23 @@ class PartitionSelection:
         config.hook.pytest_deselected(items=deselected)
 
     def pytest_runtest_logreport(self, report):
-        is_test_call = report.when == "call" and not hasattr(report, "context")
-        if is_test_call or (report.when == "setup" and report.skipped):
-            self.executed.append(report.nodeid)
+        if report.when == "call" and not hasattr(report, "context"):
+            target = self.skipped if report.skipped else self.executed
+            target.append(report.nodeid)
+        elif report.when == "setup" and report.skipped:
+            self.skipped.append(report.nodeid)
 
 
-def require_complete_execution(selected, executed):
-    if not selected or Counter(executed) != Counter(selected):
+def require_complete_execution(selected, executed, skipped=()):
+    if not isinstance(skipped, (list, tuple)) or any(not isinstance(node, str) for node in skipped):
+        raise ValueError("self-test skipped entries must be a list of strings")
+    unexpected = sorted({node for node in skipped if not is_allowed_skip(node)})
+    if unexpected:
+        raise ValueError(f"unexpected skipped self-tests: {', '.join(unexpected)}")
+    overlap = sorted(set(executed) & set(skipped))
+    if overlap:
+        raise ValueError(f"self-test nodes recorded as both executed and skipped: {', '.join(overlap)}")
+    if not selected or Counter(executed) + Counter(skipped) != Counter(selected):
         raise ValueError("self-test partition did not execute its full selection")
 
 
@@ -88,17 +126,20 @@ def run_partition(root, partition, output):
         sys.path[:] = previous_import_path
     if exit_code == 0:
         try:
-            require_complete_execution(selection.selected, selection.executed)
+            require_complete_execution(selection.selected, selection.executed, selection.skipped)
         except ValueError as error:
             print(error, file=sys.stderr)
             exit_code = 1
     output.write_text(json.dumps({"partition": partition, "inventory": selection.inventory,
                                   "selected": selection.selected, "executed": sorted(selection.executed),
+                                  "skipped": sorted(selection.skipped),
                                   "exitCode": exit_code}, indent=2) + "\n")
     return exit_code
 
 
 def verify_receipts(receipts):
+    if not receipts or any(type(receipt.get("partition")) is not int for receipt in receipts):
+        raise ValueError("missing or duplicate self-test partitions")
     indexes = sorted(receipt["partition"] for receipt in receipts)
     if len(receipts) != PARTITION_COUNT or indexes != list(range(PARTITION_COUNT)):
         raise ValueError("missing or duplicate self-test partitions")
@@ -106,11 +147,14 @@ def verify_receipts(receipts):
     require_unique_inventory(inventory)
     selected = []
     for receipt in receipts:
-        if receipt["exitCode"] != 0:
+        exit_code = receipt.get("exitCode")
+        if type(exit_code) is not int or exit_code != 0:
             raise ValueError("self-test partition failed")
         if receipt["inventory"] != inventory:
             raise ValueError("self-test collection drift between partitions")
-        require_complete_execution(receipt["selected"], receipt["executed"])
+        if "skipped" not in receipt:
+            raise ValueError("self-test receipt missing skipped list")
+        require_complete_execution(receipt["selected"], receipt["executed"], receipt["skipped"])
         selected.extend(receipt["selected"])
     if Counter(selected) != Counter(inventory):
         raise ValueError("self-test selections must cover the inventory exactly once")

@@ -59,6 +59,9 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: tools/requirements-validation.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.3"
       - name: Install deps
         run: python -m pip install -r tools/requirements-validation.txt
       # CI must reject a missing verifier instead of skipping keyless tag verification.
