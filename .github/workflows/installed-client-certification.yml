@@ -72,6 +72,9 @@ jobs:
         run: |
           control_failures=0
           run_control() { "$@" || control_failures=1; }
+          run_control python -B certification/installed-clients/mcp_result_frame_controls.py
+          run_control node --test certification/installed-clients/mcp_result_frame.test.mjs
+          run_control node --test certification/installed-clients/mcp_candidate_wire.test.mjs
           run_control python -B certification/installed-clients/mcp_ops_events_state_controls.py
           run_control python -B certification/installed-clients/mcp_ops_events_config_controls.py
           run_control python -B certification/installed-clients/mcp_ops_events_setup_controls.py

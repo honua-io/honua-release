@@ -10,6 +10,7 @@ from agent_e2e_import_backend import Session, identity
 from agent_e2e_import_observer import CREATE
 from agent_e2e_import_source import contribute_selected_source, original_source
 from agent_e2e_pack import PackError, canonical_digest, load_json
+from mcp_frame_fixtures import fixed_notice_tool_result, frame_tool_result, half_framed_tool_result
 from test_agent_e2e_import_observer import imported
 from test_agent_e2e_scenario_backend import adapter
 from test_agent_e2e_setup_http import server
@@ -30,13 +31,15 @@ def exact_source(imported):
 
 
 @pytest.fixture
-def contribution(imported, adapter):
+def contribution(imported, adapter, request):
+    wire = getattr(request, 'param', lambda result: result)
     row = exact_source(imported)
     context = {**adapter.http.context, 'caseId': 'P04:A:aws-ecs', 'campaignMode': 'development'}
     imported.observer.http.context = copy.deepcopy(context)
     for reserved in adapter.durable.state['ledger']['entries']:
         reserved['caseId'] = context['caseId']
     action, _, worker = imported.execute(CREATE, imported.create, observe=False)
+    worker['agentResult']['content'] = wire(worker['agentResult']['content'])
     dispatch = {'ordinal': 1, 'actionId': canonical_digest({**identity(context),
         'componentBindingDigest': context['componentBindingDigest'], 'ordinal': 1})[7:], 'requestDigest': canonical_digest(action)}
     selected = imported.observer.selected(action, dispatch, worker)
@@ -66,6 +69,19 @@ def test_only_original_model_created_task_and_exact_selected_bytes_reach_private
     assert call['task_reference'] == contribution.kwargs['selected']['nativeReferences']['task']
     assert all(method == 'GET' for method, path, *_ in server.seen if path != '/mcp')
     assert len([row for row in server.seen if row[1] == '/mcp' and CREATE.encode() in row[3]]) == 1
+
+
+@pytest.mark.parametrize('contribution', [frame_tool_result, fixed_notice_tool_result], indirect=True)
+def test_a_framed_model_task_reaches_the_contributor_as_its_enclosed_data(contribution):
+    assert contribute_selected_source(**contribution.kwargs) == {'inputPreparationOnly': True}
+
+
+def test_a_partly_framed_model_task_never_reaches_the_contributor(contribution):
+    records = contribution.kwargs['durable'].state['scenarioOperations']
+    worker = records[contribution.session.phase_key('model-result-1')]['value']
+    worker['agentResult']['content'] = half_framed_tool_result(worker['agentResult']['content'])
+    with pytest.raises(PackError, match='partly framed'): contribute_selected_source(**contribution.kwargs)
+    assert not contribution.calls
 
 
 @pytest.mark.parametrize('change', ['other-producer', 'different-action', 'claimed-result', 'missing-task-get',

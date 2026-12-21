@@ -20,6 +20,7 @@ from mcp_style_validation import tool_output
 from mcp_plan_validation import buffer_plan, oracle_mcp_plan_valid, tool_output as validation_output
 from mcp_managed_identity_fixture import verify_receipt
 from mcp_execute_plan_validation import snapshot_output
+from mcp_result_frame import unframe_resource_result
 
 OPERATION = "tools/call:plan_analysis"
 PROMPT = "Show open hospitals within 1 km of flood zones as a linked map, table, and chart."
@@ -129,7 +130,8 @@ CATALOG_PAGE_LIMIT = 32
 
 
 def catalog_page(result):
-    items = result.get("contents") if isinstance(result, dict) else None
+    result = unframe_resource_result(result)
+    items = result.get("contents")
     if (not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict)
             or set(result) - {"contents", "nextCursor", "_meta"}
             or set(items[0]) != {"uri", "mimeType", "text"} or items[0]["uri"] != CATALOG

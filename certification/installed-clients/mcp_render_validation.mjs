@@ -9,8 +9,8 @@ import { isDeepStrictEqual } from "node:util";
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const immutableSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const imageDigest = (value) => typeof value === "string" && /^[^\s]+@sha256:[a-f0-9]{64}$/.test(value);
-const required = ["mcp_render_validation.py", "render_png.py", "fixture.v1.json"];
-const setupFiles = ["mcp_render_bootstrap.py", "regression.py", "oracles.py", "mcp_plan_validation.py", "render_png.py", "fixture.v1.json", "mcp_render_validation.py"];
+const required = ["mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_result_frame.py"];
+const setupFiles = ["mcp_render_bootstrap.py", "regression.py", "oracles.py", "mcp_plan_validation.py", "render_png.py", "fixture.v1.json", "mcp_render_validation.py", "mcp_result_frame.py"];
 
 export function createRenderBootstrap({ directory, sourceSha, sha256 }) {
   if (!immutableSha(sourceSha) || !sha256 || typeof sha256 !== "object"

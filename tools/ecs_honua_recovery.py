@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
 from digests import ascii_canonical_bytes, sha256_digest  # noqa: E402
 from release_rollback import atomic_write  # noqa: E402
 from image_platforms import registry_image_platform_digests, verify_image_platform_digests  # noqa: E402
+from mcp_result_view import FrameError, unframe_tool_result  # noqa: E402
 
 CREDENTIAL_ENVS = ("HONUA_ECS_QUAL_PROPOSER_KEY", "HONUA_ECS_QUAL_DATA_KEY")
 
@@ -177,8 +178,12 @@ class Http:
             self.protocol = negotiated
             self.request("/mcp", {"jsonrpc": "2.0", "method": "notifications/initialized"})
         reply = self.request("/mcp", {"jsonrpc": "2.0", "id": self.sequence, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
-        result = reply.get("result", {})
-        require(not result.get("isError") and "error" not in reply, "canonical tool refused; inspect server audit")
+        require("error" not in reply, "canonical tool refused; inspect server audit")
+        try:
+            result = unframe_tool_result(reply.get("result", {}))
+        except FrameError:
+            raise QualificationError("canonical tool result is partly framed") from None
+        require(not result.get("isError"), "canonical tool refused; inspect server audit")
         if result.get("structuredContent") is not None:
             return result["structuredContent"]
         content = result.get("content", [])

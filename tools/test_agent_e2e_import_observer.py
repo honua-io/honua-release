@@ -14,6 +14,7 @@ from agent_e2e_scenario_backend import ScenarioHttp
 from test_agent_e2e_scenario_backend import adapter
 from test_agent_e2e_setup_http import server
 from test_agent_e2e_mcp import result, standard
+from mcp_frame_fixtures import fixed_notice_tool_result, frame_tool_result, half_framed_tool_result
 
 
 @pytest.fixture
@@ -119,6 +120,19 @@ def test_original_task_must_match_real_scope_source_and_native_owner(imported, c
     else: imported.state.task['targetId'] = 'different-target'
     with pytest.raises(PackError): imported.observer.selected(action, dispatch, worker)
     assert not imported.state.sql and not imported.state.records
+
+
+@pytest.mark.parametrize('wire', [frame_tool_result, fixed_notice_tool_result])
+def test_a_framed_model_task_is_compared_as_its_enclosed_data(imported, wire):
+    action, dispatch, worker = imported.execute(CREATE, imported.create, observe=False)
+    worker['agentResult']['content'] = wire(worker['agentResult']['content'])
+    assert imported.observer.selected(action, dispatch, worker)['task'] == imported.state.task
+
+
+def test_a_partly_framed_model_task_is_refused(imported):
+    action, dispatch, worker = imported.execute(CREATE, imported.create, observe=False)
+    worker['agentResult']['content'] = half_framed_tool_result(worker['agentResult']['content'])
+    with pytest.raises(PackError, match='partly framed'): imported.observer.selected(action, dispatch, worker)
 
 
 def test_prepared_authority_without_accepted_job_never_counts_as_imported_data(imported):

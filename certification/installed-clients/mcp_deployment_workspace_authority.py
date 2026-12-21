@@ -10,6 +10,7 @@ import mcp_deployment_workspace_validation as semantic
 import mcp_map_package_validation as wire
 from mcp_deployment_workspace_store_oracle import observation,instant
 from mcp_deployment_identity_configuration import verify_configuration
+from mcp_result_frame import unframe_tool_result
 
 SCHEMA='honua.mcp-deployment-workspace-authority/v1'
 FIELDS={'schema','callsBefore','callsAfter','foreignWorkspacePrerequisite','personalWorkspacePrerequisite',
@@ -17,7 +18,8 @@ FIELDS={'schema','callsBefore','callsAfter','foreignWorkspacePrerequisite','pers
 
 
 def scoped_refusal(result,message):
-    if (not isinstance(result,dict) or set(result)!={'isError','content','structuredContent'} or result['isError'] is not True
+    result=unframe_tool_result(result)
+    if (set(result)!={'isError','content','structuredContent'} or result['isError'] is not True
             or not isinstance(result['content'],list) or not isinstance(result['structuredContent'],dict)):
         raise ValueError('valid managed scoped caller must receive typed authorization denial')
     # Error results are never summarized (honua-server #6901): exactly [json].

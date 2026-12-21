@@ -13,7 +13,7 @@ from pathlib import Path
 
 from agent_e2e_budget import validate as validate_budget
 from agent_e2e_gate import safe_file
-from agent_e2e_import_observer import CREATE
+from agent_e2e_import_observer import CREATE, native_result
 from agent_e2e_mcp import validate_agent_context
 from agent_e2e_pack import PackError, canonical_digest, digest_bytes, select, selected_files
 from agent_e2e_semantics import validate_response
@@ -114,14 +114,13 @@ def contribute_selected_source(*, selected, dispatch, durable, context, observer
         'source contribution cannot use another producer action identity')
     action_record = phase('model-action-'+str(ordinal))
     action, worker = action_record['action'], phase('model-result-'+str(ordinal))
-    public = worker.get('agentResult', {})
+    public, native = worker.get('agentResult', {}), native_result(worker)
     require(action_record['dispatch'] == dispatch and selected.get('tool') == CREATE and
             action.get('name') == 'mcp_call_tool' and action.get('input', {}).get('name') == CREATE and
             dispatch.get('requestDigest') == selected.get('requestDigest') == canonical_digest({key: action[key] for key in ('name', 'input')}) and
             phase('import-selected-'+dispatch['actionId']) == selected and
             selected.get('workerResultDigest') == canonical_digest(public) and public.get('isError', False) is False and
-            public.get('content', {}).get('isError', False) is False and
-            public.get('content', {}).get('structuredContent') == selected.get('task'),
+            native.get('isError', False) is False and native.get('structuredContent') == selected.get('task'),
             'only the same original model-created native task can receive source input')
     task = selected['task']
     require(task.get('workspaceId') == action['input']['arguments'].get('workspaceId'),

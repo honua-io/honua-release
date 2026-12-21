@@ -311,3 +311,28 @@ def test_image_state_checks_both_converged_services_and_their_actual_targets(rol
         stable["desiredCount"] = 2
         with pytest.raises(recovery.QualificationError, match="desired state"):
             recovery.image_state(value, role)
+
+
+QUERY_OUTPUT = {"featureCount": 2}
+QUERY_RESULT = {"structuredContent": QUERY_OUTPUT, "content": [{"type": "text", "text": json.dumps(QUERY_OUTPUT)}]}
+
+
+def tool_reply(result):
+    http = recovery.Http("https://serving.example.invalid", key="unit-only")
+    replies = iter([{"result": {"protocolVersion": "2025-03-26"}}, None, {"result": result}])
+    http.request = lambda *_: next(replies)
+    return http.tool("honua_query_features", {})
+
+
+def test_a_tool_result_is_read_as_the_server_enclosed_it():
+    from mcp_frame_fixtures import fixed_notice_tool_result, frame_tool_result
+    for result in (QUERY_RESULT, frame_tool_result(QUERY_RESULT), fixed_notice_tool_result(QUERY_RESULT)):
+        assert tool_reply(result) == QUERY_OUTPUT
+    text_only = {"content": QUERY_RESULT["content"]}
+    assert tool_reply(frame_tool_result(text_only)) == QUERY_OUTPUT
+
+
+def test_a_partly_framed_tool_result_is_refused():
+    from mcp_frame_fixtures import half_framed_tool_result
+    with pytest.raises(recovery.QualificationError, match="partly framed"):
+        tool_reply(half_framed_tool_result(QUERY_RESULT))

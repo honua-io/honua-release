@@ -41,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ai_arc_safety as safety  # noqa: E402
 import ai_arc_instructions as instructions  # noqa: E402
+from mcp_result_view import FrameError, unframe_tool_result  # noqa: E402
 
 ARC_PATH = ROOT / 'certification/ai-arc/arc.v1.json'
 SKILLS_PACKAGE_PATH = ROOT / 'certification/ai-arc/development-skills-package.v1.json'
@@ -2809,9 +2810,13 @@ def mcp_result_visible_in_text(result) -> bool:
     Codex 0.166.0 only the text content (release session 2026-11-02, record/mcp-fairness). A result with structured
     data is visible to both only if its text content carries the same data: the serialized JSON itself, or (the
     Studio browser tools) exactly the structured 'text' beside a screenshot digest. Errors and results without
-    structured data are not judged."""
+    structured data are not judged. A partly framed result shows neither arm its data."""
     if not isinstance(result, dict) or result.get('isError') is True or 'structuredContent' not in result:
         return True
+    try:
+        result = unframe_tool_result(result)
+    except FrameError:
+        return False
     structured = result.get('structuredContent')
     blocks = result.get('content') if isinstance(result.get('content'), list) else []
     texts = [b.get('text', '') for b in blocks if isinstance(b, dict) and b.get('type') == 'text'

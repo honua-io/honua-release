@@ -5,6 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { requestJson } from './request.mjs';
 import { publishedStorageId, fixtureTarget } from './layer-identity.mjs';
+import { unframeResourceResult, unframeToolResult } from './mcp_result_frame.mjs';
 import { McpClient } from '@honua/sdk-js/studio-agent';
 
 const [stage, root] = process.argv.slice(2);
@@ -18,7 +19,7 @@ try {
   const client = new McpClient({ baseUrl, apiKey: config.HONUA_ADMIN_KEY, workflowView: 'setup' });
   await client.listAllTools({ view: 'setup' });
   const call = async (name, args) => {
-    const result = await client.callTool(name, args);
+    const result = unframeToolResult(await client.callTool(name, args));
     assert.notEqual(result.isError, true);
     assert.ok(result.structuredContent);
     return result.structuredContent;
@@ -27,7 +28,7 @@ try {
   if (stage === 'capture') {
     const receipt = JSON.parse(await readFile(path.join(root, 'qualification.json'), 'utf8'));
     assert.equal(receipt.pass, true);
-    const result = await client.readResource(receipt.styleRender.uri);
+    const result = unframeResourceResult(await client.readResource(receipt.styleRender.uri));
     const blob = result.contents?.find(value => value.uri === receipt.styleRender.uri && typeof value.blob === 'string');
     assert.ok(blob && blob.mimeType === 'image/png');
     const png = Buffer.from(blob.blob, 'base64');

@@ -8,6 +8,7 @@ import unittest
 import mcp_ops_health_validation as validation
 import mcp_ops_health_state as state
 from mcp_map_package_validation_controls import control_wire, bind_launch
+from mcp_result_frame_vectors import frame_variants
 from mcp_render_validation_controls import FIXTURE, bootstrap, runtime
 
 
@@ -123,6 +124,12 @@ class OpsHealthControls(unittest.TestCase):
     def refused(self, value):
         with self.assertRaises((ValueError, TypeError, KeyError)):
             validation.judge(FIXTURE, bootstrap(), value)
+
+    def test_framed_fixed_notice_and_half_framed_server_results(self):
+        for label, value, refused in frame_variants(controls, lambda value: value["calls"], rebind):
+            with self.subTest(server=label):
+                if refused: self.refused(value)
+                else: self.assertTrue(validation.judge(FIXTURE, bootstrap(), value)["positive"])
 
     def test_task_id_must_be_a_present_bounded_nonblank_string(self):
         for task in (None, "", "   ", "x" * 201, 7):

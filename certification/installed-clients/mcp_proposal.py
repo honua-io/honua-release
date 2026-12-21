@@ -10,7 +10,10 @@ from typing import Any, Callable
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "e2e" / "harness" / "lib") not in sys.path:
     sys.path.insert(0, str(ROOT / "e2e" / "harness" / "lib"))
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 import human_approval  # noqa: E402
+from mcp_result_frame import FrameError, unframe_resource_result  # noqa: E402
 
 MAX_PAGES = 100
 MAX_RESOURCE_BYTES = 8_000_000
@@ -61,7 +64,10 @@ def read_json_resource(request: Callable[[str, dict[str, Any]], dict[str, Any]],
 
 
 def _extract_chunk(result: dict[str, Any], uri: str) -> str:
-    contents = result.get("contents") or []
+    try:
+        contents = unframe_resource_result(result).get("contents") or []
+    except FrameError as exc:
+        raise McpResourceError("malformed-resource") from exc
     if len(contents) != 1 or contents[0].get("uri") != uri or not isinstance(contents[0].get("text"), str):
         raise McpResourceError("malformed-resource")
     return contents[0]["text"]

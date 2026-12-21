@@ -8,7 +8,7 @@ import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
-import { observeCandidateRequest, observedResponse, retainedHelperRefusal } from "./mcp_candidate_wire.mjs";
+import { observeCandidateRequest, observedResponse, retainedHelperRefusal, toolOutput } from "./mcp_candidate_wire.mjs";
 
 export const groundingStatusDependencies = Object.freeze([
   "mcp_grounding_status_validation.py", "mcp_grounding_status_state.py", "mcp_ops_events_config.py",
@@ -17,7 +17,7 @@ export const groundingStatusDependencies = Object.freeze([
   "mcp_style_state.py", "mcp_ingest_publish_state.py", "mcp_map_package_validation.py",
   "mcp_render_validation.py", "render_png.py", "fixture.v1.json",
   "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs",
-  "mcp_fixed_client_manifest.v1.json",
+  "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"
 ]);
 export const groundingStatusOperations = Object.freeze([
   "tools/call:ground_candidates", "tools/call:clarify_intent", "tools/call:platform_release_status",
@@ -159,7 +159,7 @@ export function createGroundingStatusValidation({ directory, sourceSha, sha256, 
           entry.result = Object.hasOwn(frame, "error") ? frame : frame.result;
           if (name === "ambiguous") {
             ambiguousObserved = true;
-            intentId = entry.result?.structuredContent?.draftIntent?.intentId;
+            intentId = toolOutput(entry.result)?.draftIntent?.intentId;
           }
           if (["catalog", "catalog-page"].includes(expected.expectation) && Object.hasOwn(entry.result ?? {}, "nextCursor")) {
             const cursor = entry.result.nextCursor;

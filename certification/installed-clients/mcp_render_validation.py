@@ -18,6 +18,7 @@ import subprocess
 # source file before starting this interpreter.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from render_png import oracle_map_render
+from mcp_result_frame import unframe_tool_result
 
 SCHEMA = "honua.mcp-render-scenario/v1"
 BOOTSTRAP = "honua.mcp-render-bootstrap/v1"
@@ -144,6 +145,7 @@ def scenario(fixture_bytes, bootstrap):
 def positive_output(result, arguments):
     if not isinstance(result, dict) or result.get("isError", False) is not False:
         raise ValueError("render did not return a successful tool envelope")
+    result = unframe_tool_result(result)
     value = result.get("structuredContent")
     if not isinstance(value, dict):
         raise ValueError("render lacks structured output")
@@ -194,6 +196,7 @@ def positive_output(result, arguments):
 def negative_output(result, code):
     if not isinstance(result, dict) or result.get("isError") is not True:
         raise ValueError("render negative was not refused by a typed tool error")
+    result = unframe_tool_result(result)
     outputs = []
     if "structuredContent" in result:
         outputs.append(result["structuredContent"])

@@ -25,6 +25,7 @@ import mcp_managed_identity_fixture_controls as keys
 from mcp_deployment_identity_role_controls import OfflineRoleApi
 from mcp_deployment_identity_configuration import declaration,digest,ENV
 from mcp_render_validation_controls import FIXTURE,bootstrap,runtime
+from mcp_result_frame_vectors import assert_tool_frames
 from mcp_map_package_validation_controls import bind_launch,responses as map_responses
 
 BASE=datetime(2026,10,20,tzinfo=timezone.utc)
@@ -325,6 +326,13 @@ class FullOriginalCohortControls(unittest.TestCase):
                         [{'type': 'text', 'text': json.dumps(dict(body, code='unauthenticated'))}]):
             with self.assertRaises(ValueError):
                 authority.scoped_refusal({'isError': True, 'structuredContent': body, 'content': content}, message)
+
+    def test_scoped_refusal_reads_every_frame(self):
+        message='Caller is not authorized to manage this workspace.'
+        body={'status':'error','code':'permission_denied','message':message,
+              'error':{'kind':'AuthorizationDenied','message':message}}
+        assert_tool_frames(self,lambda result:authority.scoped_refusal(result,message),
+                           {'isError':True,'structuredContent':body,'content':[{'type':'text','text':json.dumps(body)}]})
 
     @classmethod
     def setUpClass(cls):cls.golden=full_controls()

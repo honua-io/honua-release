@@ -22,6 +22,7 @@ import oracles
 import stages
 import transport as transport_module
 from transport import ExecutionError, Transport, safe_url
+import mcp_frame_fixtures as frames  # importable once transport has added tools/ to the path
 
 
 def test_shoelace_centroid_known_triangle_and_reversed_winding():
@@ -763,10 +764,17 @@ def test_tool_error_fields_are_bounded_scalars_and_drop_credential_shaped_values
     assert len(fields["message"]) <= transport_module.TOOL_ERROR_MESSAGE_CHARS + len("...(truncated)")
 
 
-def test_a_json_rpc_tool_refusal_names_its_typed_problem(monkeypatch, tmp_path):
-    import probes
+SETUP_VIEW = {"metadata": {"view": "setup"}, "tools": [{"name": "honua_publish_service"}]}
+REFUSAL = {"code": -32603, "message": f"refused for {OPERATOR_KEY}",
+           "data": {"code": "unavailable", "missingDependency": "object-storage", "token": "secret"}}
+PUBLISH_RESULT = {"structuredContent": {"status": "Completed"}, "content": [{"type": "text", "text": '{"status":"Completed"}'}]}
+CATALOG_URI = "honua://catalog/processes"
+CATALOG_READ = {"contents": [{"uri": CATALOG_URI, "mimeType": "application/json", "text": '{"processes":[]}'}]}
 
-    view = {"metadata": {"view": "setup"}, "tools": [{"name": "honua_publish_service"}]}
+
+def proxy_transport(monkeypatch, tmp_path, reply):
+    """A transport whose installed proxy lists SETUP_VIEW and answers every other request with reply."""
+    import probes
 
     class Session:
         def __init__(self, *args):
@@ -783,18 +791,45 @@ def test_a_json_rpc_tool_refusal_names_its_typed_problem(monkeypatch, tmp_path):
 
         def request(self, method, params):
             if method == "tools/list":
-                return {"result": {"_meta": view["metadata"], "tools": view["tools"]}}
-            return {"error": {"code": -32603, "message": f"refused for {OPERATOR_KEY}",
-                              "data": {"code": "unavailable", "missingDependency": "object-storage", "token": "secret"}}}
+                return {"result": {"_meta": SETUP_VIEW["metadata"], "tools": SETUP_VIEW["tools"]}}
+            return copy.deepcopy(reply)
 
     monkeypatch.setattr(probes, "McpProxySession", Session)
     proxy = tmp_path / "honua-mcp-proxy"
     proxy.write_text("")
-    transport = Transport("http://127.0.0.1:8123", proxy, None, tmp_path, {"proposer": OPERATOR_KEY})
+    return Transport("http://127.0.0.1:8123", proxy, None, tmp_path, {"proposer": OPERATOR_KEY})
+
+
+@pytest.mark.parametrize("wire", ["plain", "framed"])
+def test_a_json_rpc_tool_refusal_names_its_typed_problem(monkeypatch, tmp_path, wire):
+    refusal = REFUSAL if wire == "plain" else frames.frame_error(REFUSAL)
+    transport = proxy_transport(monkeypatch, tmp_path, {"error": refusal})
     with pytest.raises(ExecutionError) as raised:
-        transport.tool("honua_publish_service", {}, view)
+        transport.tool("honua_publish_service", {}, SETUP_VIEW)
     assert raised.value.reason == ('candidate tool call refused (code=unavailable; missingDependency=object-storage; '
                                    'message="refused for [redacted]")')
+
+
+def test_tool_results_reach_the_executor_as_their_enclosed_data(monkeypatch, tmp_path):
+    for result in (PUBLISH_RESULT, frames.frame_tool_result(PUBLISH_RESULT), frames.fixed_notice_tool_result(PUBLISH_RESULT)):
+        transport = proxy_transport(monkeypatch, tmp_path, {"result": result})
+        assert transport.tool("honua_publish_service", {}, SETUP_VIEW) == PUBLISH_RESULT
+
+
+def test_resource_reads_reach_the_model_with_their_frame(monkeypatch, tmp_path):
+    for read in (CATALOG_READ, frames.frame_resource_result(CATALOG_READ, CATALOG_URI)):
+        transport = proxy_transport(monkeypatch, tmp_path, {"result": read})
+        assert transport.resource_read(CATALOG_URI, SETUP_VIEW) == read
+
+
+def test_partly_framed_results_and_errors_are_refused(monkeypatch, tmp_path):
+    replies = [{"result": frames.half_framed_tool_result(PUBLISH_RESULT)}, {"error": frames.half_framed_error(REFUSAL)}]
+    for reply in replies:
+        with pytest.raises(ExecutionError, match="partly framed"):
+            proxy_transport(monkeypatch, tmp_path, reply).tool("honua_publish_service", {}, SETUP_VIEW)
+    transport = proxy_transport(monkeypatch, tmp_path, {"result": frames.half_framed_resource_result(CATALOG_READ, CATALOG_URI)})
+    with pytest.raises(ExecutionError, match="partly framed"):
+        transport.resource_read(CATALOG_URI, SETUP_VIEW)
 
 
 def test_a_publish_that_did_not_complete_names_its_terminal_state():
