@@ -331,6 +331,7 @@ jobs:
       platform_lock_digest: ${{ needs.freeze.outputs.lock_digest }}
       source_run_id: ${{ inputs.launch_stack_run_id }}
       artifact_name: launch-stack-proof
+      receipt_artifact: launch-stack-promise-receipts
     secrets: inherit
 
   gate_runs_itself:
@@ -343,6 +344,7 @@ jobs:
       platform_lock_digest: ${{ needs.freeze.outputs.lock_digest }}
       source_run_id: ${{ inputs.runs_itself_run_id }}
       artifact_name: runs-itself-proof
+      receipt_artifact: runs-itself-promise-receipts
       required_tier: ${{ contains(inputs.platform_label, '-rc') && 'rc' || 'ga' }}
     secrets: inherit
 

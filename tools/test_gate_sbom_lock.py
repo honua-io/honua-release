@@ -73,4 +73,4 @@ def test_the_receipt_reads_the_dispatched_lock_bytes():
     receipt = next(s for s in report if s.get("uses") == "./.github/actions/kept-gate-receipt")
     assert report.index(download) < report.index(adopt) < report.index(receipt)
     permissions = yaml.safe_load((ROOT / ".github/workflows/gate-sbom.yml").read_text())["jobs"]["report"]["permissions"]
-    assert permissions == {"contents": "read", "actions": "read"}
+    assert permissions == {"contents": "read", "packages": "read", "actions": "read"}

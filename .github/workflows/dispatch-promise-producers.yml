@@ -26,6 +26,11 @@ on:
         required: false
         type: string
         default: ""
+      candidate_ref:
+        description: "Nightly candidate snapshot commit: dispatches the release promise v2 producers for it instead of this trunk's manifest"
+        required: false
+        type: string
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -48,6 +53,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the immutable candidate inputs
+        if: ${{ inputs.candidate_ref }}
+        uses: ./.github/actions/candidate-input
+        with:
+          candidate_ref: ${{ inputs.candidate_ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -59,6 +69,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           ONLY: ${{ inputs.only }}
+          CANDIDATE_REF: ${{ inputs.candidate_ref }}
           DRILL_RUN: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
@@ -68,4 +79,5 @@ jobs:
             workflow_dispatch) for workflow in $ONLY; do args+=(--only "$workflow"); done ;;
             *) args+=(--skip gate-dr.yml) ;;
           esac
+          if [ -n "$CANDIDATE_REF" ]; then args+=(--candidate-ref "$CANDIDATE_REF"); fi
           python tools/promise_dispatch.py --dispatch --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"

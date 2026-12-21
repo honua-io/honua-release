@@ -14,7 +14,7 @@
 # Emits a machine-readable gate-report via the shared gate-fragment action (sbom- prefixed).
 
 name: gate-sbom
-run-name: "gate-sbom ${{ inputs.platform_label }} (${{ inputs.enforcement }})"
+run-name: "gate-sbom ${{ inputs.platform_lock_digest || inputs.lock_digest || inputs.platform_label }} (${{ inputs.enforcement }})"
 
 on:
   schedule:
@@ -286,6 +286,7 @@ jobs:
           if [ -z "$IMG" ]; then
             STATUS=blocked; WHY="no server image pinned in the manifest"
           elif docker pull --platform "linux/${{ matrix.architecture }}" "$IMG" >/tmp/pull.log 2>&1; then
+            echo "image_digest=${IMG##*@}" >> "$GITHUB_ENV"
             SAFE="$(echo "$IMG" | tr '/:@' '___')"
             if syft --platform "linux/${{ matrix.architecture }}" "$IMG" -o "cyclonedx-json=bom/${SAFE}.cdx.json" -o "spdx-json=bom/${SAFE}.spdx.json" >/tmp/syft.log 2>&1; then
               CN="$(jq '.components|length' "bom/${SAFE}.cdx.json" 2>/dev/null || echo 0)"
@@ -319,6 +320,7 @@ jobs:
           gate: ${{ env.gate || format('sbom-server-image-{0}', matrix.architecture) }}
           status: ${{ env.status || 'fail' }}
           source: image
+          image_digest: ${{ env.image_digest }}
           why: ${{ env.why || 'job crashed before recording a result' }}
           enforcement: ${{ inputs.enforcement }}
           prefix: sbom-
@@ -329,6 +331,7 @@ jobs:
     if: always()
     permissions:
       contents: read
+      packages: read
       actions: read
     runs-on: ubuntu-latest
     outputs:
@@ -439,5 +442,6 @@ jobs:
         uses: ./.github/actions/kept-gate-receipt
         with:
           gate: gate-sbom
+          results: gate-report=out/gate-report.json
           status: ${{ steps.assemble.outputs.overall_status }}
           lock_digest: ${{ inputs.platform_lock_digest || inputs.lock_digest }}

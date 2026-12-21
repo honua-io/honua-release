@@ -54,7 +54,11 @@ as known gaps in the notes.
 
 A row whose producer `state` is `planned` stays in the contract and fails closed until its producer
 is built. `tools/validate_platform.py` fails the required `validate` check when a `built` row names a
-workflow that does not exist, or one with no successful trunk run in the last 30 days.
+workflow that does not exist, or one with no successful trunk run in the last 30 days. That check
+reads no receipts, so a live row is not an admitted one: `full-ci`, `cite` and `aot-soak` are live
+there while their producers write no receipt that can pass (see
+[Producer changes owed by honua-server](#producer-changes-owed-by-honua-server)), and so is
+`sdk-contract` while the installed-clients suite has no SDK `import` step.
 
 ## Receipts
 
@@ -126,12 +130,54 @@ Cross-repository producers need a token with Actions read access to those reposi
 admission, the workflow refuses a `server_image_tag` whose digest, or a `server_sha`, differs from
 the admitted lock.
 
+## Running promotion
+
+`promote.yml` evaluates the same contract through `tools/promotion_promises.py` before it publishes.
+Producers run before the minting train adds its post-gate references, so their receipts name the
+`qualification-lock.json` retained in the certified bundle, not the published `platform-lock.json`.
+Promotion refuses a bundle whose two locks bind different identities or honua-server commits, then
+enforces every row on the qualification lock. It evaluates the `security-open-high` receipt from the
+newest founder-dispatched `gate-release-promise.yml` run for that candidate again.
+
+Promotion runs the burn-in readiness check (`docs/BURN-IN-PROMOTION.md`) first, and that check still
+requires the qualifying classes `genuine-model-journey`, `update-rollback` and `cite`. None of them can be
+supplied: `tools/fetch_promotion_evidence.py` trusts no producer for `genuine-model-journey` or `cite`, and
+`tools/collect_update_rollback.py` refuses the qualification mode that uploads the `update-rollback`
+receipt. Every promotion therefore stops at the fetch step, before the release promises are evaluated,
+until the owner either rules that the v2 rows replace these classes or their producers are built.
+`tools/test_promotion_class_producers.py` holds that list.
+
+### Producing a minted candidate's receipts
+
+A nightly-minted lock is derived from the snapshot commit the night pushed to
+`refs/nightly-candidates/<sha>`, not from trunk's manifest, so its producers must be told that commit.
+The night's `protocol_ledger` job prints it in its summary. Every producer takes it as `candidate_ref`:
+`.github/actions/candidate-input` checks the snapshot's trunk lineage and replaces the checkout's manifest
+and matrix before anything reads them. This keeps working when trunk's pins move during the burn.
+
+1. Dispatch `dispatch-promise-producers.yml` with `candidate_ref`. It starts `gate-contract.yml`,
+   `gate-contract-live.yml`, `gate-security.yml`, `gate-agent-safety.yml` and
+   `gate-security-regression.yml`, and prints the `platform_lock_digest` it derived. That digest must be
+   the sha256 of the bundle's `qualification-lock.json`. The run fails if a busy producer was skipped;
+   dispatch that producer again with `only`.
+2. Dispatch the others with the same `candidate_ref` and `platform_lock_digest`: `candidate-round.yml`,
+   then `exploratory-receipt.yml` after the session; `gate-rc2-aot-regression.yml` and
+   `gate-rc2-aot-soak.yml` with the honua-server proof run; and `gate-sbom.yml` with
+   `enforcement=strict`, `lock_digest` and the minting run as `lock_run_id`.
+3. The founder dispatches `gate-release-promise.yml` with the minting run as `lock_run_id` and the
+   security summary.
+
+The honua-server rows (`full-ci`, `cite`) are produced in that repository and do not yet write
+receipts (see [Producer changes owed by honua-server](#producer-changes-owed-by-honua-server)). A candidate frozen with
+`freeze_only` has no snapshot: its producers read trunk's manifest, so trunk's pins must not move until its
+receipts exist.
+
 ## Producer notes: the candidate round
 
 `candidate-round.yml` measures `install`, `journey-installed`, `clients-through-waf`,
 `live-regression` and `runs-itself` for one candidate ID, given on dispatch or regenerated from the
 trunk manifest on its weekly schedule. Its first job regenerates the qualification lock from the
-checked-out manifest and refuses bytes whose sha256 is not the candidate ID; the server image and
+checked-out manifest, or from the snapshot `candidate_ref` names, and refuses bytes whose sha256 is not the candidate ID; the server image and
 the installer commit come from that lock.
 
 1. `install` calls `produce-launch-stack-proof.yml` with `keep_stack`. It verifies both the
@@ -206,6 +252,48 @@ own statement of the session's length. Open P0 and P1 issues labelled
 `found-in/<first 12 hexadecimal characters of the candidate ID>` in any honua-io repository are
 failed checks; only their count is written. The search counts only when its token sees every
 repository in the organization and GitHub reports it complete.
+
+## Producer notes: the candidate image rows
+
+`tools/image_row_receipt.py` writes the receipt of every candidate-image row this repository produces.
+Each gate passes it the result files it wrote and the image digest it tested. The tool regenerates the
+lock from the checked-out manifest, or the snapshot `candidate_ref` names, and refuses bytes whose sha256 is not the candidate ID. A missing
+result file, a candidate mismatch or a zero count is a failed check, so a green gate run can still carry
+a failing receipt.
+
+- `serverDigest` is reported only when every digest the gate tested is the pinned index, or is that
+  index's child for the architecture according to the registry.
+- `gate-contract.yml` reads source, not the image. It reports `serverDigest` only when both images'
+  revision label is the pinned honua-server commit.
+- `sdkVersions` comes from registry bytes checked against the manifest pins (`gate-contract.yml`) or
+  from the packages `gate-installed-clients.yml` installed (`gate-contract-live.yml`). Both hash the
+  published schema index.
+- `gate-contract-live.yml` requires a passing `import`, `publish` and `query` step run by the client
+  classes of each of the .NET, Python and JS SDKs. The `honua` command line ships in the SDK packages but
+  does not count. The suite has no such `import` step for any of the three SDKs yet (its one import is
+  `honua admin import`), so the `sdk-contract` row fails until it does.
+- `gate-rc2-aot-soak.yml` reads `architecture` and `platformDigest` from the soak proof, which the
+  honua-server producer does not write yet, so `aot-soak` fails for every candidate until it does.
+- `gate-rc2-aot-regression.yml`, `gate-rc2-aot-soak.yml` and `gate-sbom.yml` need a proof run or a
+  frozen lock run, so an operator dispatches them. `dispatch-promise-producers.yml` starts the others
+  daily and whenever the pins change.
+
+## Producer changes owed by honua-server
+
+These rows fail for every candidate until honua-server changes its producers. This repository cannot
+make them pass.
+
+- `full-ci` (`ci.yml`): accept the candidate ID on dispatch and put it in the run name, then upload a
+  `release-promise-receipts` artifact with `full-ci.json` at its root. `checks.total` counts the
+  certification lanes that ran, `checks.failed` those that did not conclude success, and
+  `observed.serverDigest` is the image index digest built from the candidate source commit.
+- `cite` (`cite-evidence-report.yml`): the same, with `cite.json`. `checks.total` counts the CITE tests
+  executed, `checks.failed` counts failed and skipped tests, and `observed.serverDigest` is the index
+  digest of the image the suites ran against.
+- `aot-soak` (`scripts/ci/emit_rc2_rigor_proof.py`, `build_aot_soak_proof`, run by
+  `rc2-rigor-producers.yml`): add `architecture` (`amd64` or `arm64`, the platform the soak ran) and
+  `platformDigest` (that platform's child manifest digest of the candidate index, resolved the way the
+  AOT regression proof resolves each architecture's `platformDigest`).
 
 ## Producer notes: agent-default-deny
 

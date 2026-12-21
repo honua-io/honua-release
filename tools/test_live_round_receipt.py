@@ -46,7 +46,7 @@ def test_a_report_with_no_cases_is_refused(tmp_path):
 
 def test_the_receipt_binds_the_candidate_and_fails_on_open_findings(tmp_path):
     result = live.read_junit(write(tmp_path, JUNIT))
-    receipt = live.receipt(result, LOCK, {"serverDigest": "sha256:" + "0" * 64}, "2026-12-13T00:00:00Z")
+    receipt = live.round_receipt(result, LOCK, {"serverDigest": "sha256:" + "0" * 64}, "2026-12-13T00:00:00Z")
     assert receipt["candidateId"] == promise.candidate_id(LOCK)
     assert (receipt["row"], receipt["schema"], receipt["status"]) == ("live-regression", promise.RECEIPT_SCHEMA, "fail")
     assert receipt["checks"] == {"total": 4, "failed": 3}

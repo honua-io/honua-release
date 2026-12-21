@@ -385,6 +385,13 @@ def _journey_credit(receipt, required, journey_ok):
     return gp_credit, operate_credit, excluded, false_claim
 
 
+def _completed_in_run(completed: datetime, run: dict[str, Any]) -> bool:
+    """A receipt is written by a step of its run, so it completes after the run starts and before it ends."""
+    ended = _time(run.get("updated_at"), "run updated_at")
+    started = _time(run["created_at"], "run created_at") if "created_at" in run else ended
+    return started <= completed <= ended
+
+
 def _candidate_evidence_ok(name, receipt, policy, candidate_files):
     if name not in ("ecs-certification", "update-rollback"):
         return True
@@ -506,13 +513,12 @@ def evaluate(
                    and receipt.get("completedAt") == row.get("completedAt")
                    and metadata.get("status") == "completed" and metadata.get("conclusion") == "success"
                    and completed <= now <= expiry and expiry > completed)
+            ok &= _completed_in_run(completed, metadata)
             if tier == "nightly":
-                ok &= (run_id == rc_run_id and completed <= train_time
-                       and _time(metadata.get("created_at", metadata.get("updated_at")), "run created_at")
-                       <= completed <= _time(metadata.get("updated_at"), "run updated_at"))
+                ok &= run_id == rc_run_id and completed <= train_time
                 earliest, latest = train_time - timedelta(hours=24), completed
             else:
-                ok &= (completed <= now if reused else burn_start <= completed <= now) and row.get("completedAt") == metadata.get("updated_at")
+                ok &= (completed <= now if reused else burn_start <= completed <= now)
                 earliest, latest = burn_start, completed
             ok &= name in MAX_FRESHNESS and expiry - completed <= MAX_FRESHNESS.get(name, timedelta(0))
             if name in JOURNEYS:

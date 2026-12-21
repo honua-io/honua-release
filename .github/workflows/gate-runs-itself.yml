@@ -37,6 +37,11 @@ on:
         default: rc
   workflow_call:
     inputs:
+      receipt_artifact:
+        description: Artifact name for the receipts; a caller that runs several gates gives each its own
+        required: false
+        type: string
+        default: release-promise-receipts
       server_sha:
         required: true
         type: string
@@ -119,6 +124,6 @@ jobs:
           echo "status=pass" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-promise-receipts
+          name: ${{ inputs.receipt_artifact || 'release-promise-receipts' }}
           path: receipts/
           if-no-files-found: error

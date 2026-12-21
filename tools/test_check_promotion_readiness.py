@@ -339,6 +339,21 @@ def test_qualifying_receipt_rules(tmp_path, mutation):
     _failed(fixture, "evidence:cite")
 
 
+@pytest.mark.parametrize("started, ended, passes", [
+    (-30, 5, True), (0, 0, True), (1, 5, False), (-30, -1, False)])
+def test_a_qualifying_receipt_completes_inside_its_run(tmp_path, started, ended, passes):
+    fixture = _fixture(tmp_path)
+    run = _receipt(fixture, "cite").parent / "run.json"
+    completed = next(row["completedAt"] for row in fixture[0]["evidence"] if row["class"] == "cite")
+    instant = datetime.fromisoformat(completed.replace("Z", "+00:00"))
+    _edit(run, lambda r: r.update(created_at=_stamp(instant + timedelta(minutes=started)),
+                                  updated_at=_stamp(instant + timedelta(minutes=ended))))
+    if passes:
+        assert _decision(fixture)["status"] == "pass"
+    else:
+        _failed(fixture, "evidence:cite")
+
+
 @pytest.mark.parametrize("name", list(JOURNEYS))
 @pytest.mark.parametrize("mutation", ["missing-cell", "duplicate-cell", "preview-substitute", "wrong-mode", "third-attempt", "unrecorded-attempt", "unattributed-failure", "skipped", "wrong-lock", "stale-attempt", "gap"])
 def test_journey_pass_rule_has_a_negative_per_rule_and_tier(tmp_path, name, mutation):

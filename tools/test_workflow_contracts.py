@@ -1304,7 +1304,8 @@ def test_contract_live_request_timeout_still_tears_down_and_records_failure(tmp_
     assert calls.read_text().splitlines()[0] == "up"
     assert calls.read_text().splitlines()[-1] == "down"
     assert "--connect-timeout 5 --max-time 30" in calls.read_text()
-    assert output.read_text() == "why=GET /api/v1/admin/capabilities returned HTTP 000\n"
+    assert output.read_text() == (f"tested_digest=sha256:{'a' * 64}\n"
+                                  "why=GET /api/v1/admin/capabilities returned HTTP 000\n")
 
 
 def test_manifest_validate_verifies_all_required_npm_artifacts_after_anonymous_preflight():
