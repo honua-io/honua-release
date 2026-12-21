@@ -6,11 +6,11 @@ import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
-import { observeCandidateRequest, observedResponse } from "./mcp_candidate_wire.mjs";
+import { observeCandidateRequest, observedResponse, resourceJson, toolOutput } from "./mcp_candidate_wire.mjs";
 
 const required = ["mcp_execute_plan_validation.py", "mcp_execute_plan_state.py", "mcp_plan_validation.py", "mcp_style_validation.py", "mcp_style_state.py", "mcp_ingest_publish_validation.py",
   "mcp_map_package_validation.py", "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs",
-  "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json"];
+  "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"];
 const operation = "tools/call:execute_plan";
 const immutable = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const image = value => typeof value === "string" && /^[^\s]+@sha256:[a-f0-9]{64}$/.test(value);
@@ -87,17 +87,14 @@ export function createExecutePlanValidation({ directory, sourceSha, sha256, boot
         try { await tool("anonymous", authored.anonymousArguments, false); }
         finally { observed.snapshots.anonymous = state(); }
         const submitted = await tool("execute", authored.arguments);
-        const identity = submitted?.structuredContent;
+        const identity = toolOutput(submitted);
         if (submitted?.isError === true || typeof identity?.jobId !== "string" || !/^gp-[a-f0-9]{24,32}$/.test(identity.jobId)
             || identity.resourceUri !== `honua://jobs/${identity.jobId}`) throw new Error("actual execution did not return a canonical accepted job");
         const uri = identity.resourceUri;
         let terminal = false;
         for (let index = 0; index < 121; index++) {
           const result = await call(`poll-${index}`, "resources/read", { uri });
-          const contents = result?.contents;
-          if (!Array.isArray(contents) || contents.length !== 1 || contents[0]?.uri !== uri
-              || contents[0]?.mimeType !== "application/json" || typeof contents[0]?.text !== "string") throw new Error("actual job poll did not return its JSON resource");
-          const status = JSON.parse(contents[0].text);
+          const status = resourceJson(result, uri);
           if (["Succeeded", "Failed", "Cancelled"].includes(status.status)) { terminal = status.status === "Succeeded"; break; }
           await new Promise(resolve => setTimeout(resolve, 500));
         }

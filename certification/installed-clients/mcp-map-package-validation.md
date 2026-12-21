@@ -8,17 +8,18 @@ The consumer authenticates one protected immutable release commit containing
 the complete existing eight-file render fixture/setup source set plus
 `mcp_map_package_validation.py`, `mcp_map_package_validation.mjs` and
 `mcp_candidate_wire.mjs`, `mcp_fixed_client_launcher.mjs`,
-`mcp_fixed_sdk_runner.mjs` and `mcp_fixed_client_manifest.v1.json` (fourteen files). It checks
+`mcp_fixed_sdk_runner.mjs`, `mcp_fixed_client_manifest.v1.json`, `mcp_result_frame.py` and
+`mcp_result_frame.mjs` (sixteen files). It checks
 all bytes before module import, setup and each client invocation. This scenario
 reuses the genuine seed/publish bootstrap and independently read PostGIS polygon,
 canonical service/public-layer identity and actual source/image/container
 binding; it cannot substitute a guessed fixture service.
 
 `createMapPackageValidation` receives the verified directory, full source SHA,
-eight runtime hashes (`mcp_map_package_validation.py`, `mcp_render_validation.py`,
+ten runtime hashes (`mcp_map_package_validation.py`, `mcp_render_validation.py`,
 `render_png.py`, `fixture.v1.json`, `mcp_candidate_wire.mjs`,
 `mcp_fixed_client_launcher.mjs`, `mcp_fixed_sdk_runner.mjs`,
-`mcp_fixed_client_manifest.v1.json`) and retained bootstrap path. Its
+`mcp_fixed_client_manifest.v1.json`, `mcp_result_frame.py`, `mcp_result_frame.mjs`) and retained bootstrap path. Its
 `mapPackageScenarios(record, identity)` calls actual
 `honua_create_map` with explicit authored bindings, selector IDs, filter,
 metadata and the polygon's world-coordinate envelope. It also sends a reversed

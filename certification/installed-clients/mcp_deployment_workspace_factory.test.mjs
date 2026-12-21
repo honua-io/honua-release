@@ -15,7 +15,7 @@ import { prepareControlledInstallation } from "./mcp_map_package_wire_controls.m
 const original = fileURLToPath(new URL("./", import.meta.url));
 const support = ["mcp_deployment_workspace_full_controls.py", "mcp_deployment_workspace_factory_fixture.py",
   "mcp_deployment_workspace_validation_controls.py", "mcp_deployment_identity_role_controls.py", "mcp_managed_identity_fixture_controls.py",
-  "mcp_map_package_validation_controls.py", "mcp_render_validation_controls.py", "mcp_render_bootstrap.py", "regression.py", "oracles.py"];
+  "mcp_map_package_validation_controls.py", "mcp_render_validation_controls.py", "mcp_render_bootstrap.py", "regression.py", "oracles.py", "mcp_result_frame_fixture.py", "mcp_result_frame_vectors.py"];
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function inspectorInstallation(directory, root, manifestPath) {
