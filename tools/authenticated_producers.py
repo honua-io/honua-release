@@ -2,15 +2,14 @@
 """Authenticated AI-native and workflow-outcome release producers.
 
 The workflows pass the candidate pins. This module emits one
-honua.release-promise-receipt/v1 file per contracted row only when the shared
-Launch Stack harness (import gate.verify_installed) confirms the installed
-stack and the pinned cohort agrees: every planned trial is present, successful
+honua.release-promise-receipt/v1 file per contracted row only when
+installed_gate_stack confirms the gate stack the cohort ran on served this
+candidate and the pinned cohort agrees: every planned trial is present, successful
 readbacks name that stack, hostile-input channels were blocked, and recovery
 timings are recomputed from pinned evidence. Anything missing, changed, or
 belonging to another candidate leaves no receipt. No model call and no stack
 create happens here.
 """
-import importlib
 import json
 import math
 import os
@@ -20,6 +19,7 @@ import statistics
 import sys
 import tempfile
 
+import installed_gate_stack
 import outcome_report
 import rc_gate_window as gate
 import release_outcomes as outcomes
@@ -98,16 +98,11 @@ def contract_rows(workflow):
 
 
 def installed_proof(admission, candidate):
-    """Ask the shared harness. Absent harness fails closed; this module never deploys."""
+    """The cohort's harness record, confirmed against the gate stack it names; this module never deploys."""
     try:
-        module = importlib.import_module("gate.verify_installed")
-        verify = module.verify_installed
-    except (ImportError, AttributeError) as error:
-        raise Unavailable("shared Launch Stack harness is not installed") from error
-    proof = verify(admission, candidate)
-    if not isinstance(proof, dict):
-        raise Unavailable("harness returned no installed proof")
-    return proof
+        return installed_gate_stack.verify_installed(admission, candidate)
+    except (OSError, ValueError) as error:
+        raise Unavailable(f"installed stack not confirmed: {error}") from error
 
 
 def load_rows(admission):

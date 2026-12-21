@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 import authenticated_producers as producers
+import installed_gate_stack
 import outcome_eval as evaluation
 import rc_gate_window as gate
 import release_outcomes as outcomes
@@ -14,6 +15,7 @@ import release_promise
 
 ROOT = Path(__file__).resolve().parents[1]
 STACK = "honua-gate-outcome"
+STACK_ID = f"arn:aws:cloudformation:us-east-1:{'1' * 12}:stack/{STACK}/{'0' * 8}-{'0' * 4}-{'0' * 4}-{'0' * 4}-{'0' * 12}"
 CANDIDATE = {"serverSha": "a" * 40, "imageDigest": "sha256:" + "b" * 64,
              "platformLockDigest": "sha256:" + "c" * 64}
 SENTENCES = {"install": 1, "upload-publish": 2, "style": 3, "share": 4, "build-app": 5,
@@ -88,7 +90,8 @@ def build_admission(root, *, migrate=True, blocked=True, harness_stack=STACK):
     for workflow in SENTENCES:
         record(root, manifest, plan, f"r1-browser-{workflow}", sentences=0,
                end=ENDS.get((workflow, "browser", None), 60), field=workflow == "install")
-    proof = {"candidate": dict(CANDIDATE), "stackName": harness_stack, "phases": ["setup", "readback", "cleanup"],
+    proof = {"candidate": dict(CANDIDATE), "stackName": harness_stack, "stackId": STACK_ID,
+             "phases": ["setup", "readback", "cleanup"],
              "injection": {}, "recovery": {}, "unattended": {"evidence": "unattended.json"}}
     for channel in producers.INJECTION_CHANNELS:
         name = f"injection/{channel}.json"
@@ -131,7 +134,10 @@ def window(document):
     return now, record
 
 
-def test_missing_harness_leaves_no_receipt(monkeypatch, tmp_path):
+def test_unconfirmed_installed_stack_leaves_no_receipt(monkeypatch, tmp_path):
+    def unanswered(_stack_id):
+        raise installed_gate_stack.ObservationError("no answer")
+    monkeypatch.setattr(installed_gate_stack, "describe_stack", unanswered)
     monkeypatch.chdir(tmp_path)
     environment(monkeypatch)
     admission = tmp_path / "admission"
@@ -272,13 +278,16 @@ def test_workflows_run_on_trunk_in_the_gate_environment_and_upload_contract_rece
             ("gate-release-outcomes.yml", "outcomes", "sentences-migrate-service.json")):
         workflow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
         assert set(workflow[True]) == {"workflow_dispatch"}
-        assert workflow["permissions"] == {"contents": "read"}
+        assert workflow["permissions"] == {"contents": "read", "id-token": "write"}
         job = workflow["jobs"]["produce"]
         assert job["environment"] == "gate"
         assert job["if"] == "github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'"
         step = next(item for item in job["steps"] if item.get("name") == "Produce receipts or leave none")
         install = next(i for i, item in enumerate(job["steps"]) if item.get("run") == "python -m pip install PyYAML")
         assert install < job["steps"].index(step)
+        roles = [item["with"]["role-to-assume"] for item in job["steps"]
+                 if str(item.get("uses", "")).startswith("aws-actions/configure-aws-credentials@")]
+        assert roles == ["${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}", "${{ vars.HONUA_GATE_LANE_ROLE_ARN }}"]
         assert step["env"]["ADMISSION_DIR"] == "${{ inputs.admission_dir }}"
         assert f"python tools/authenticated_producers.py {mode}" in step["run"]
         upload = job["steps"][-1]
