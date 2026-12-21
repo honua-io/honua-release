@@ -13,6 +13,7 @@ import subprocess
 import rc2_rigor as rigor
 
 ALLOWED_REPOS = frozenset({'honua-io/honua-release', 'honua-io/honua-server'})
+WORKFLOW_RE = re.compile(r'^[a-z0-9-]+\.yml$')
 RUN_ID_RE = re.compile(r'^[1-9][0-9]*$')
 ARTIFACT_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 MAX_RUN_AGE = dt.timedelta(days=7)
@@ -23,6 +24,7 @@ class EvidenceSource:
     repo: str
     run_id: str
     artifact: str
+    workflow: str = ''
 
 
 def validate_source(source: EvidenceSource) -> None:
@@ -32,6 +34,13 @@ def validate_source(source: EvidenceSource) -> None:
         raise ValueError(f'invalid source run id: {source.run_id}')
     if not ARTIFACT_RE.fullmatch(source.artifact):
         raise ValueError(f'invalid artifact name: {source.artifact}')
+    if source.workflow and not WORKFLOW_RE.fullmatch(source.workflow):
+        raise ValueError(f'invalid producer workflow: {source.workflow}')
+
+
+def verify_producer(run: dict, source: EvidenceSource) -> None:
+    if source.workflow and run.get('path') != f'.github/workflows/{source.workflow}':
+        raise ValueError(f'source workflow run is not a run of {source.workflow}')
 
 
 def _allowed_branch(branch: object) -> bool:
@@ -83,7 +92,9 @@ def fetch_evidence(
     if out_dir.is_absolute() or '..' in out_dir.parts:
         raise ValueError('output directory must be a relative path')
     raw_run = _run_gh(['api', f'repos/{source.repo}/actions/runs/{source.run_id}'], runner=runner)
-    verify_run_metadata(json.loads(raw_run), now or dt.datetime.now(dt.timezone.utc))
+    run = json.loads(raw_run)
+    verify_run_metadata(run, now or dt.datetime.now(dt.timezone.utc))
+    verify_producer(run, source)
     out_dir.mkdir(parents=True, exist_ok=True)
     _run_gh(
         ['run', 'download', source.run_id, '--repo', source.repo,
@@ -99,9 +110,10 @@ def main(argv: list[str] | None = None, runner=subprocess.run) -> int:
     parser.add_argument('--repo', required=True)
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--artifact', required=True)
+    parser.add_argument('--workflow', default='', help='the only workflow whose run may supply the artifact')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
-    source = EvidenceSource(args.repo, args.run_id, args.artifact)
+    source = EvidenceSource(args.repo, args.run_id, args.artifact, args.workflow)
     try:
         fetch_evidence(source, args.out, runner=runner)
     except (OSError, ValueError, json.JSONDecodeError) as error:

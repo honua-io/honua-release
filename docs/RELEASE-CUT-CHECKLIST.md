@@ -47,8 +47,8 @@ can override a gate.
   and S3/CloudFront Console. Retain the immutable stack/preset revision and
   live deployment receipt; static stack validation alone is not certification.
 - [ ] Produce every nightly evidence class: build/test, contract, SBOM, security, upgrade, capacity soak,
-  DR, ECS certification (`ecs-certification`), protocol ledger and journey evidence. Declare consumed classes as nightly
-  or qualifying. No hand-supplied receipt URL or pin is part of the scheduled train.
+  DR, ECS certification (`ecs-certification`), protocol ledger and journey evidence. Declare consumed classes as
+  nightly. No hand-supplied receipt URL or pin is part of the scheduled train.
 - [ ] Bind protocol requirements, producer revisions and ledger digest to this train's candidate through
   the producer workflow; do not hand re-pin the ledger after a cut.
 - [ ] Run the deterministic journey and the genuine model on ECS. The deterministic cell passes within
@@ -147,9 +147,9 @@ and never requires it. It stays a GA gate; GA admission requires the rc.2 baseli
   function/alias and before/after/rollback versions, executed serving assertions and teardown inventory
   and outcomes. Re-read contracts from the booted candidate. A source-built substitute or health-only
   receipt cannot discharge the bill's application upgrade/rollback items.
-- [ ] Produce fresh CITE evidence against this lock during the burn, with immutable provenance
-  and bounds of at most 14 days. Every qualifying class is declared and bound to this digest; no class
-  is carried forward from another lock or hand-minted outside a workflow.
+- [ ] The release promise v2 `cite` row passes for this candidate; promotion enforces it. Every
+  promotion evidence class is declared and bound to this digest; no class is carried forward from
+  another lock or hand-minted outside a workflow.
 - Preserve Lambda Preview labeling consistency (informational for rc.2). The matrix row is `preview` / `pending`; supported
   status requires the full passed bill and a real HTTPS `qualificationReceipt` bound by
   `qualification_candidate_digest` to the exact manifest. A receipt reference alone is insufficient.
@@ -162,8 +162,8 @@ canary described there are still owed under #386/#381; missing artifacts fail cl
 
 - [ ] Run `tools/check_promotion_readiness.py` against the committed record, selected retained lock and
   verified immutable evidence. Require the minting train, 48-hour burn, seven canaries, nightly journey
-  tier, qualifying journey tier, declarations, bindings and unexpired evidence within each class's
-  policy maximum (7 days; 14 days for CITE). Later strict trains
+  evidence, declarations, bindings and unexpired evidence within the seven-day policy
+  maximum. Later strict trains
   certify their own locks and are not prerequisites. Promotion remains open after hour 72 while all
   evidence stays within its freshness bound.
 - [ ] Pass the GA documentation gates ([release#379](https://github.com/honua-io/honua-release/issues/379))

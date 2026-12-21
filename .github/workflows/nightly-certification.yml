@@ -383,6 +383,7 @@ jobs:
           PY
           git push origin "${sha}:refs/nightly-candidates/${sha}"
           echo "candidate_ref=${sha}" >> "$GITHUB_OUTPUT"
+          echo "Candidate snapshot (\`candidate_ref\` for the promise producers): \`${sha}\`" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -520,6 +521,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PLATFORM_LABEL: ${{ needs.resolve.outputs.platform_label }}
+          CANDIDATE_REF: ${{ needs.protocol_ledger.outputs.candidate_ref }}
         run: |
           set -euo pipefail
           server_sha="$(python -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["sha"])')"
@@ -527,12 +529,14 @@ jobs:
           lock_digest="sha256:$(sha256sum frozen-lock/platform-lock.json | cut -d' ' -f1)"
           ls_run_id="$(python tools/nightly_receipts.py dispatch-cloud-proof --repository "$GITHUB_REPOSITORY" \
             --workflow produce-launch-stack-proof.yml --server-sha "$server_sha" \
-            --server-digest "$server_digest" --platform-lock-digest "$lock_digest")"
+            --server-digest "$server_digest" --platform-lock-digest "$lock_digest" \
+            --candidate-ref "$CANDIDATE_REF")"
           echo "launch_stack_run_id=$ls_run_id" >> "$GITHUB_OUTPUT"
           python tools/nightly_receipts.py wait --repository "$GITHUB_REPOSITORY" --run-id "$ls_run_id" --timeout 5400
           ri_run_id="$(python tools/nightly_receipts.py dispatch-cloud-proof --repository "$GITHUB_REPOSITORY" \
             --workflow produce-runs-itself-proof.yml --server-sha "$server_sha" \
-            --server-digest "$server_digest" --platform-lock-digest "$lock_digest")"
+            --server-digest "$server_digest" --platform-lock-digest "$lock_digest" \
+            --candidate-ref "$CANDIDATE_REF")"
           echo "runs_itself_run_id=$ri_run_id" >> "$GITHUB_OUTPUT"
           python tools/nightly_receipts.py wait --repository "$GITHUB_REPOSITORY" --run-id "$ri_run_id" --timeout 10800
 

@@ -459,8 +459,6 @@ def arguments():
                         help='inline sanitized security-open-high.json manifest input')
     parser.add_argument('--security-summary-actor', default='',
                         help='authenticated actor supplying the security summary manifest input')
-    parser.add_argument('--reuse-admitted-security-summary', action='store_true',
-                        help='read founder-attested security-open-high row from gate-release-promise.yml')
     parser.add_argument('--out', default='release-promise-report.json')
     return parser, parser.parse_args()
 
@@ -485,11 +483,8 @@ def main() -> int:
     summary_path = getattr(args, 'security_summary', '') or os.environ.get('SECURITY_SUMMARY_FILE', '')
     summary_json = getattr(args, 'security_summary_json', '') or os.environ.get('SECURITY_SUMMARY_JSON', '')
     summary_actor = getattr(args, 'security_summary_actor', '') or os.environ.get('SECURITY_SUMMARY_ACTOR', '')
-    reuse_admitted = getattr(args, 'reuse_admitted_security_summary', False)
     if summary_path or summary_json:
         security_records = load_manifest_input(summary_path, summary_json, actor=summary_actor)
-    elif reuse_admitted:
-        security_records = _admitted_security_summary(token, now)
     else:
         security_records = []
     manifest_inputs = {SECURITY_SUMMARY_ROW: security_records}

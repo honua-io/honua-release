@@ -23,7 +23,7 @@
 # baseline (blocked); strict fails on it; a real wire break always fails.
 
 name: gate-contract
-run-name: "gate-contract ${{ inputs.platform_label }} (${{ inputs.enforcement }})"
+run-name: "gate-contract ${{ inputs.platform_lock_digest || inputs.platform_label }} (${{ inputs.enforcement }})"
 
 on:
   # Daily strict runs with the promise digest come from dispatch-promise-producers.yml; a
@@ -360,8 +360,11 @@ jobs:
   # report — aggregate con- fragments; fail per enforcement.
   # ───────────────────────────────────────────────────────────────────────────
   report:
-    needs: [proto-breaking, rest-sdk-api, breaking-change-suppression]
+    needs: [proto-breaking, rest-sdk-api, breaking-change-suppression, mcp-tool-roster]
     if: always()
+    permissions:
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     outputs:
       overall_status: ${{ steps.assemble.outputs.overall_status }}
@@ -450,9 +453,10 @@ jobs:
           echo "contract gate: $OVERALL (enforcement=${{ inputs.enforcement }})"
           [ "$OVERALL" = "fail" ] && { echo "::error::contract gate FAILED"; exit 1; } || echo "not red"
       - name: Emit candidate-bound release promise receipt
-        if: ${{ success() && (inputs.platform_lock_digest) }}
+        if: ${{ success() && inputs.platform_lock_digest != '' && needs.mcp-tool-roster.result == 'success' }}
         uses: ./.github/actions/kept-gate-receipt
         with:
           gate: gate-contract
+          results: gate-report=out/gate-report.json
           status: ${{ steps.assemble.outputs.overall_status }}
           lock_digest: ${{ inputs.platform_lock_digest }}

@@ -14,8 +14,7 @@ from runner.update_rollback import GA_CELLS, ProofError, aggregate, finalize_cel
 
 def collect(reports, prior, candidate, mode, run_id, run_attempt):
     import check_promotion_readiness as readiness
-    require(mode != "qualification",
-            "the historical ECS update/rollback producer cannot qualify PostgreSQL ECS (honua-release#65)")
+    require(mode == "rehearsal", "update/rollback runs are rehearsals; promotion consumes no update/rollback receipt")
     paths = sorted(reports.rglob("update-rollback-cell.json"))
     require(len(paths) == len(GA_CELLS), "exactly one independently retained receipt per GA cell required")
     cells = [json.loads(path.read_text()) for path in paths]
@@ -27,13 +26,8 @@ def collect(reports, prior, candidate, mode, run_id, run_attempt):
         require(cell.get("fromDigest") == prior.digest_for(cell.get("cell", ""))
                 and cell.get("toDigest") == candidate.digest_for(cell.get("cell", "")), "cell image identity differs")
     receipt = aggregate(cells)
-    # Rehearsals use the shared execution floor without inventing a lock identity or evidence class.
     require(readiness._update_rollback_cells(cells, {c: candidate.digest_for(c) for c in GA_CELLS}),
             "cell proof violates the strict promotion execution/refusal contract")
-    if mode == "qualification":
-        import jsonschema
-        schema = json.loads((Path(__file__).resolve().parents[1] / "certification/promotion-evidence.v1.schema.json").read_text())
-        jsonschema.validate(receipt, {"$ref": "#/$defs/updateRollbackReceipt", "$defs": schema["$defs"]})
     return receipt
 
 

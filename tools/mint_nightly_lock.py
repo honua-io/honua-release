@@ -630,9 +630,6 @@ def declare_evidence(report: dict, lock: Path, journeys: list[dict]) -> dict:
     gates = {row['gate']: row['status'] for row in report['gates']}
     declarations, receipts = {}, {}
     for name, kind in EVIDENCE_CLASSES.items():
-        if kind == 'qualifying':
-            declarations[name] = {'kind': kind, 'receipt': None, 'freshUntil': None}
-            continue
         expiry = (completed + MAX_FRESHNESS[name]).isoformat().replace('+00:00', 'Z')
         receipt = {'class': name, 'kind': kind, 'runId': str(train['runId']),
                    'runAttempt': train['runAttempt'], 'completedAt': completed.isoformat().replace('+00:00', 'Z'),
@@ -678,18 +675,14 @@ def evidence_failures(report: dict, digest: str | None = None) -> list[str]:
     errors = []
     receipts = report.get('evidenceReceipts') or {}
     declarations = report.get('evidenceDeclarations') or {}
-    nightly = {name for name, kind in EVIDENCE_CLASSES.items() if kind == 'nightly'}
-    if (set(receipts) != nightly or set(report.get('evidenceClasses') or []) != nightly
-            or len(report.get('evidenceClasses') or []) != len(nightly)
-            or set(declarations) != set(EVIDENCE_CLASSES)):
+    required = set(EVIDENCE_CLASSES)
+    if (set(receipts) != required or set(report.get('evidenceClasses') or []) != required
+            or len(report.get('evidenceClasses') or []) != len(required)
+            or set(declarations) != required):
         return ['no lock minted: missing R21 evidence declarations or receipts']
     train = report.get('candidate', {}).get('train', {})
     for name, kind in EVIDENCE_CLASSES.items():
         declaration = declarations.get(name) or {}
-        if kind == 'qualifying':
-            if declaration != {'kind': kind, 'receipt': None, 'freshUntil': None}:
-                errors.append(f'{name}: qualifying evidence must be produced during burn')
-            continue
         receipt = receipts[name]
         try:
             completed = datetime.fromisoformat(receipt['completedAt'].replace('Z', '+00:00'))

@@ -10,6 +10,7 @@ from typing import Any
 
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}\Z")
 PLATFORM_DIGEST_ARCHITECTURES = {"amd64", "arm64"}
+REVISION_LABEL = "org.opencontainers.image.revision"
 
 
 def image_platform_digests(declared: Any, *, index_digest: Any = None, architectures: Any = None) -> dict[str, str]:
@@ -48,13 +49,13 @@ def image_coordinate(reference: str) -> str:
     return named.rsplit(":", 1)[0] if ":" in named.rsplit("/", 1)[-1] else named
 
 
-def registry_image_platform_digests(coordinate: str, digest: str) -> dict[str, str]:
-    """Resolve Linux children from the immutable registry index, never from a tag."""
+def _inspect_registry_image(coordinate: str, digest: str, *output: str) -> bytes:
+    """`docker buildx imagetools inspect` of one immutable digest, retried only through network failures."""
     if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
         raise ValueError("image requires an exact registry digest")
     if not isinstance(coordinate, str) or not coordinate or "@" in coordinate:
         raise ValueError("image requires a registry coordinate")
-    command = ["docker", "buildx", "imagetools", "inspect", f"{coordinate}@{digest}", "--raw"]
+    command = ["docker", "buildx", "imagetools", "inspect", f"{coordinate}@{digest}", *output]
     for delay in (0, 10, 30, 60, 120):
         if delay:
             time.sleep(delay)
@@ -72,7 +73,12 @@ def registry_image_platform_digests(coordinate: str, digest: str) -> dict[str, s
             raise ValueError(f"registry image inspection failed: {error.strip()}")
     else:
         raise ValueError("registry image inspection failed after network retries")
-    raw = result.stdout
+    return result.stdout
+
+
+def registry_image_platform_digests(coordinate: str, digest: str) -> dict[str, str]:
+    """Resolve Linux children from the immutable registry index, never from a tag."""
+    raw = _inspect_registry_image(coordinate, digest, "--raw")
     if "sha256:" + hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("registry index bytes do not match the pinned digest")
     index = json.loads(raw)
@@ -88,6 +94,16 @@ def registry_image_platform_digests(coordinate: str, digest: str) -> dict[str, s
             raise ValueError(f"ambiguous registry linux/{architecture} image")
         platforms[architecture] = child.get("digest")
     return image_platform_digests(platforms, index_digest=digest)
+
+
+def registry_image_revisions(coordinate: str, digest: str) -> dict[str, str | None]:
+    """The source revision label of each Linux image in the immutable registry index."""
+    images = json.loads(_inspect_registry_image(coordinate, digest, "--format", "{{json .Image}}"))
+    if not isinstance(images, dict):
+        raise ValueError("registry image configuration is not an object")
+    labels = {platform.removeprefix("linux/"): (image.get("config") or {}).get("Labels") or {}
+              for platform, image in images.items() if platform.startswith("linux/") and isinstance(image, dict)}
+    return {architecture: found.get(REVISION_LABEL) for architecture, found in labels.items()}
 
 
 def verify_image_platform_digests(artifact: dict, inspector=registry_image_platform_digests) -> None:

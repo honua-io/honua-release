@@ -1158,17 +1158,18 @@ _RECEIPT_LIMIT = 1_000_000
 
 @dataclass(frozen=True)
 class ReceiptSource:
-    """Where one row's receipt comes from: a producer workflow and the receipt file it uploads."""
+    """Where one document comes from: a workflow, the file at the root of its artifact, and that artifact."""
     repo: str
     workflow: str
     receipt: str
+    artifact: str = PROMISE_ARTIFACT
 
 
 def _promise_receipt(source: ReceiptSource, run_id: int, token: str) -> dict | None:
-    """The row receipt at the root of one run's release-promise-receipts artifact, or None."""
+    """The document at the root of the one named artifact of a run, or None."""
     listing = _get(f"{API}/repos/{source.repo}/actions/runs/{run_id}/artifacts?per_page=100", token)
     found = [a for a in listing.get("artifacts") or []
-             if a.get("name") == PROMISE_ARTIFACT and not a.get("expired")]
+             if a.get("name") == source.artifact and not a.get("expired")]
     if len(found) != 1 or not 0 < (found[0].get("size_in_bytes") or 0) <= _RECEIPT_LIMIT:
         return None
     blob = _get_bytes(f"{API}/repos/{source.repo}/actions/artifacts/{found[0]['id']}/zip", token, _RECEIPT_LIMIT + 1)

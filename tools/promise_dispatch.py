@@ -8,7 +8,8 @@ the canonical lock-draft digest printed in docs/SDK-SERVER-COMPATIBILITY.md. Thi
 computes the digest the same way and dispatches every producer that needs no installed
 stack, reviewer or spend. Every other contract workflow is listed in
 EXCLUDED with the reason it is not dispatched here, so a new promise row cannot be skipped
-silently. A producer with a trunk run still queued or running is skipped: its concurrency
+silently. `--candidate-ref` names the nightly snapshot the checkout adopted: only the v2 rows'
+producers are then dispatched, each with that snapshot. A producer with a trunk run still queued or running is skipped: its concurrency
 group would cancel one of the two runs, and a cancelled overlapping run invalidates the row.
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / 'certification/release-promise.v1.json'
+CONTRACT_V2 = ROOT / 'certification/release-promise.v2.json'
 REPO = 'honua-io/honua-release'
 REF = 'trunk'
 
@@ -42,6 +44,7 @@ DISPATCHED = {
     'gate-executable-docs.yml': {},
     'gate-source-facts.yml': {'server_sha': '{server_sha}', 'server_digest': '{server_digest}'},
     'gate-agent-safety.yml': {'server_sha': '{server_sha}', 'server_digest': '{server_digest}'},
+    'gate-security-regression.yml': {'server_sha': '{server_sha}', 'server_digest': '{server_digest}'},
     'gate-ga-capabilities.yml': {'server_sha': '{server_sha}', 'server_digest': '{server_digest}'},
 }
 EXCLUDED = {
@@ -55,12 +58,13 @@ EXCLUDED = {
     'gate-protocol-certification.yml': 'matrix inputs come from the nightly protocol ledger',
     'capacity-soak.yml': 'long soak on a sized stack (GA only)',
     'gate-release-outcomes.yml': 'outcome evaluation on an installed stack',
-    'gate-rc2-aot-regression.yml': 'multi-arch live Native AOT container regression pass',
+    'gate-rc2-aot-regression.yml': 'needs the honua-server multi-arch Native AOT proof run',
     'gate-rc2-upgrade-recovery.yml': 'prior-RC PostGIS migration upgrade and degraded-startup drill',
     'gate-rc2-client-proxy.yml': 'real GIS client and HTTPS reverse-proxy smoke matrix',
     'gate-rc2-tenant-security.yml': 'single-tenant parity and multi-tenant isolation matrix',
-    'gate-rc2-aot-soak.yml': '10-minute memory-capped Native AOT mixed-load soak',
-    'gate-security-regression.yml': 'ARM64 container HTTP security regression suite (scheduled and workflow_dispatch)',
+    'gate-rc2-aot-soak.yml': 'needs the honua-server memory-capped soak proof run',
+    'candidate-round.yml': 'installs a fresh stack for one dispatched candidate',
+    'exploratory-receipt.yml': 'needs the recorded exploratory session',
     'gate-ai-compliance.yml': 'compiles AI guardrails compliance pack after candidate promise receipts complete',
 }
 IN_FLIGHT = {'queued', 'in_progress', 'waiting', 'requested', 'pending'}
@@ -71,10 +75,18 @@ SHA = re.compile(r'^[0-9a-f]{40}$')
 DIGEST = re.compile(r'^sha256:[0-9a-f]{64}$')
 
 
-def contract_workflows(contract: Path = CONTRACT) -> set[str]:
+def promotion_workflows(contract: Path = CONTRACT_V2) -> set[str]:
+    """Every workflow of this repository that produces a row promotion enforces."""
+    producers = [row['producer'] for row in json.loads(contract.read_text())['rows']]
+    return {name for producer in producers if producer.get('repo') == REPO for name in producer['workflows']}
+
+
+def contract_workflows(contract: Path = CONTRACT, contract_v2: Path = CONTRACT_V2) -> set[str]:
+    """Every workflow of this repository that produces a row of either release promise."""
     document = json.loads(contract.read_text())
     rows = document['rows'] + document['outcomes']
-    return {name for row in rows for name in (row.get('workflow'), *row.get('additionalWorkflows', [])) if name}
+    return ({name for row in rows for name in (row.get('workflow'), *row.get('additionalWorkflows', [])) if name}
+            | promotion_workflows(contract_v2))
 
 
 def qualification_lock_digest(manifest: Path, generate=None) -> str:
@@ -134,6 +146,18 @@ def select(only: list[str], skip: list[str]) -> set[str]:
     return (set(only) or set(DISPATCHED)) - set(skip)
 
 
+def select_for_snapshot(only: list[str], skip: list[str]) -> set[str]:
+    """The producers a candidate snapshot needs: those of the rows promotion enforces."""
+    unenforced = sorted(set(only) - promotion_workflows())
+    if unenforced:
+        raise ValueError(f'produces no row promotion enforces: {unenforced}')
+    return select(only, skip) & promotion_workflows()
+
+
+def at_snapshot(planned: list[tuple[str, dict]], candidate_ref: str) -> list[tuple[str, dict]]:
+    return [(workflow, {**inputs, 'candidate_ref': candidate_ref}) for workflow, inputs in planned]
+
+
 def in_flight(workflow: str, run) -> str:
     done = run(['gh', 'run', 'list', '--repo', REPO, '--workflow', workflow, '--branch', REF,
                 '--limit', '20', '--json', 'databaseId,status'], capture_output=True, text=True)
@@ -190,26 +214,34 @@ def main(argv=None, run=subprocess.run) -> int:
     parser.add_argument('--only', action='append', default=[], help='dispatch only this workflow')
     parser.add_argument('--skip', action='append', default=[], help='do not dispatch this workflow')
     parser.add_argument('--dr-producer-run', default='', help='dr-drill-local-docker run gate-dr reads')
+    parser.add_argument('--candidate-ref', default='', help='nightly snapshot commit whose manifest this checkout adopted')
     args = parser.parse_args(argv)
+    if args.candidate_ref and (not SHA.match(args.candidate_ref) or args.dr_producer_run):
+        parser.error('--candidate-ref must be a full commit SHA, without --dr-producer-run')
 
     unclassified = contract_workflows() - DISPATCHED.keys() - EXCLUDED.keys()
     if unclassified:
         parser.error(f'promise workflows neither dispatched nor excluded: {sorted(unclassified)}')
     try:
-        selected = select(args.only, args.skip)
+        selected = (select_for_snapshot if args.candidate_ref else select)(args.only, args.skip)
     except ValueError as error:
         parser.error(str(error))
     pins, lock_digest, problem = resolve(args.manifest)
     if problem:
         # The scans still run daily; only their promise receipts wait for a resolvable manifest.
         print(f'::error::no promise digest: {problem}')
+        if args.candidate_ref:
+            return 1
     try:
         train_busy = trains_in_flight(run) if args.dispatch else ''
     except RuntimeError as error:
         print(f'::error::{error}')
         return 1
+    planned = plan(pins, lock_digest, selected, args.dr_producer_run)
+    if args.candidate_ref:
+        planned = at_snapshot(planned, args.candidate_ref)
     results, failed = [], bool(problem)
-    for workflow, inputs in plan(pins, lock_digest, selected, args.dr_producer_run):
+    for workflow, inputs in planned:
         if inputs is None:
             result, ok = f'FAILED: needs the candidate pins ({problem})', False
         elif not args.dispatch:
@@ -217,8 +249,8 @@ def main(argv=None, run=subprocess.run) -> int:
             result, ok = 'planned', True
         else:
             result, ok = dispatch_one(workflow, inputs, run, train_busy)
-            # A drill's gate-dr is never dispatched again later: fail so the skip can be rerun.
-            ok = ok and not (args.dr_producer_run and result.startswith('skipped'))
+            # No later schedule dispatches a drill's gate-dr or a snapshot: fail so the skip can be rerun.
+            ok = ok and not ((args.dr_producer_run or args.candidate_ref) and result.startswith('skipped'))
         failed += not ok
         results.append((workflow, result))
         print(f'{workflow}: {result}')

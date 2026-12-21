@@ -36,6 +36,11 @@ on:
         required: false
         type: string
         default: ""
+      candidate_ref:
+        description: Nightly candidate snapshot commit whose manifest and matrix to test; empty uses this trunk's
+        required: false
+        type: string
+        default: ""
   # A candidate round keeps the ready stack for its own jobs and deletes it in its own teardown job.
   workflow_call:
     inputs:
@@ -51,6 +56,10 @@ on:
       harness_commit:
         required: true
         type: string
+      candidate_ref:
+        required: false
+        type: string
+        default: ""
       keep_stack:
         description: Leave the ready stack running and report its URL; the caller tears it down
         required: false
@@ -83,6 +92,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Use the immutable candidate inputs
+        if: ${{ inputs.candidate_ref }}
+        uses: ./.github/actions/candidate-input
+        with:
+          candidate_ref: ${{ inputs.candidate_ref }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

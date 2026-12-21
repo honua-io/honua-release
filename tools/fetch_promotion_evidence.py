@@ -37,13 +37,10 @@ NIGHTLY_CLASSES = ("build-test", "contract", "sbom", "security", "upgrade", "cap
                    "ecs-certification", "protocol-ledger", "deterministic-journey", "nightly-model-journey",
                    "executable-docs", "installed-clients")
 # The workflows (and triggering events) allowed to produce each class receipt. The checker trusts
-# the class and lock a receipt names, so only an allowlisted producer's run may supply it. Nightly
-# receipts come from the minting run itself. A qualifying class without a producer listed here
-# (genuine-model-journey, cite), and any other declared class, refuses.
-RECEIPT_PRODUCERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "update-rollback": ((".github/workflows/aws-update-rollback.yml",), ("workflow_dispatch",)),
-    **dict.fromkeys(NIGHTLY_CLASSES, (MINTING_WORKFLOWS, MINTING_EVENTS)),
-}
+# the class and lock a receipt names, so only an allowlisted producer's run may supply it. Every
+# required class comes from the minting run itself; any other declared class refuses.
+RECEIPT_PRODUCERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = dict.fromkeys(
+    NIGHTLY_CLASSES, (MINTING_WORKFLOWS, MINTING_EVENTS))
 RUN_ID_RE = re.compile(r"^[1-9][0-9]*$")
 CLASS_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 # Labels promotion may request: 2026.1 RCs and patch RCs (x.y.z), as before this schedule.
