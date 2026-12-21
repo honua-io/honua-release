@@ -33,6 +33,7 @@ DELETION_BUDGET_SECONDS = 45 * 60
 TRAIL_NAME_PREFIX = 'honua-protection-'
 TRAIL_TYPE = 'AWS::CloudTrail::Trail'
 BUCKET_TYPE = 'AWS::S3::Bucket'
+BUCKET_POLICY_TYPE = 'AWS::S3::BucketPolicy'
 # Keeps one delete-objects --delete argument under the 128 KiB limit on a single command-line argument.
 DELETE_OBJECTS_BATCH = 400
 ALREADY_GONE_CODES = frozenset({'TrailNotFoundException', 'NoSuchBucket'})
@@ -200,11 +201,6 @@ def _tolerate_gone(aws: Any, *command: str) -> dict:
         raise
 
 
-def _delete_trail(aws: Any, name: str) -> None:
-    _tolerate_gone(aws, 'cloudtrail', 'stop-logging', '--name', name)
-    _tolerate_gone(aws, 'cloudtrail', 'delete-trail', '--name', name)
-
-
 def _empty_bucket(aws: Any, bucket: str) -> None:
     listing = _tolerate_gone(aws, 's3api', 'list-object-versions', '--bucket', bucket)
     objects = [{'Key': item['Key'], 'VersionId': item['VersionId']}
@@ -217,9 +213,8 @@ def _empty_bucket(aws: Any, bucket: str) -> None:
 
 
 def _delete_bucket(aws: Any, bucket: str) -> None:
-    """Empty and delete the bucket; a log file the stopped trail delivered meanwhile gets one more pass."""
+    """Empty and delete the bucket with its policy; a log file delivered meanwhile gets one more pass."""
     _empty_bucket(aws, bucket)
-    _tolerate_gone(aws, 's3api', 'delete-bucket-policy', '--bucket', bucket)
     try:
         _tolerate_gone(aws, 's3api', 'delete-bucket', '--bucket', bucket)
     except AwsCommandError as error:
@@ -244,16 +239,17 @@ class DeletedStack:
 
 
 def _remove_trail(aws: Any, stack: DeletedStack, trail_id: str) -> tuple[dict, set[str]]:
-    """Delete one retained trail, then its bucket and bucket policy when the stack retained them too."""
+    """Delete one retained trail, which stops its logging, then its bucket when the stack retained that too."""
     name = stack.trail_name(trail_id)
-    _delete_trail(aws, name)
+    _tolerate_gone(aws, 'cloudtrail', 'delete-trail', '--name', name)
     bucket_id = _ref(stack.resources, trail_id, 'S3BucketName')
     bucket = stack.skipped.get(bucket_id)
     if bucket is None or bucket.get('ResourceType') != BUCKET_TYPE:
         return {'trail': name, 'bucket': None}, {trail_id}
     _delete_bucket(aws, bucket['PhysicalResourceId'])
-    policies = {logical_id for logical_id in stack.skipped
-                if _ref(stack.resources, logical_id, 'Bucket') == bucket_id}
+    policies = {logical_id for logical_id, item in stack.skipped.items()
+                if item.get('ResourceType') == BUCKET_POLICY_TYPE
+                and _ref(stack.resources, logical_id, 'Bucket') == bucket_id}
     return {'trail': name, 'bucket': bucket['PhysicalResourceId']}, {trail_id, bucket_id, *policies}
 
 
@@ -295,7 +291,7 @@ def _reap_one(aws: Any, stack: dict, options: tuple[ReaperConfig, bool], report:
     try:
         removed, kept = remove_retained_trails(aws, stack['StackId'])
     except (AwsCommandError, ObservationError, TimeoutError) as error:
-        report.failed.append({'stack': name, 'reason': f'retained trail not removed: {error}'})
+        report.failed.append({'stack': name, 'reason': f'deleted, but its retained trail was not removed: {error}'})
         return
     report.removed_trails += [{'stack': name, **item} for item in removed]
     if kept:
@@ -369,7 +365,7 @@ def _publish(report: ReapReport, out: Path) -> None:
     for item in report.retained:
         print(f"::warning::{item['stack']} left resources its template retains: {' '.join(item['resources'])}")
     for item in report.failed:
-        print(f"::error::{item['stack']} was not deleted: {item['reason']}")
+        print(f"::error::{item['stack']} teardown failed: {item['reason']}")
 
 
 def main(argv: list[str] | None = None) -> int:

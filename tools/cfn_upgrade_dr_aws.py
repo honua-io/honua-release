@@ -297,4 +297,6 @@ def cleanup_resources(config: Any) -> None:
     _disable_deletion_protection(cfn, config.stack_name, stack)
     cfn.delete_stack(StackName=config.stack_name, RoleARN=os.environ["HONUA_GATE_CFN_ROLE_ARN"])
     cfn.get_waiter("stack_delete_complete").wait(StackName=config.stack_name)
-    remove_retained_trails(AwsJsonTransport(config.region), stack["StackId"])
+    _, kept = remove_retained_trails(AwsJsonTransport(config.region), stack["StackId"])
+    if kept:
+        print(f"::warning::{config.stack_name} left resources its template retains: {' '.join(kept)}")

@@ -253,8 +253,7 @@ OLD_TEMPLATE_PARAMS = [{'ParameterKey': 'Protection', 'ParameterValue': 'Contain
                        {'ParameterKey': 'DatabaseDeletionProtection', 'ParameterValue': 'true'}]
 NEW_TEMPLATE_PARAMS = [{'ParameterKey': 'Protection', 'ParameterValue': 'Contain'},
                        {'ParameterKey': 'DeletionProtection', 'ParameterValue': 'true'}]
-TRAIL_OPERATIONS = ['stop-logging', 'delete-trail', 'list-object-versions', 'delete-objects',
-                    'delete-bucket-policy', 'delete-bucket']
+TRAIL_OPERATIONS = ['delete-trail', 'list-object-versions', 'delete-objects', 'delete-bucket']
 
 
 def _deleted_resource(logical_id, resource_type, physical_id, status='DELETE_SKIPPED'):
@@ -267,8 +266,8 @@ def _package_resources(package, trail_name='honua-protection-5f2c'):
     trail_status = 'DELETE_SKIPPED' if package == 'customer' else 'DELETE_COMPLETE'
     return [
         _deleted_resource('ProtectionTrail', 'AWS::CloudTrail::Trail', trail_name, trail_status),
-        _deleted_resource('ProtectionTrailBucket', 'AWS::S3::Bucket', 'gate-trail-bucket', trail_status),
-        _deleted_resource('ProtectionTrailBucketPolicy', 'AWS::S3::BucketPolicy', 'gate-trail-policy', trail_status),
+        _deleted_resource('ProtectionTrailBucket', 'AWS::S3::Bucket', 'gate-trail-bucket'),
+        _deleted_resource('ProtectionTrailBucketPolicy', 'AWS::S3::BucketPolicy', 'gate-trail-policy'),
         _deleted_resource('StackKey', 'AWS::KMS::Key', 'key-1'),
         _deleted_resource('Database', 'AWS::RDS::DBInstance', 'db-1', 'DELETE_COMPLETE'),
     ]
@@ -326,6 +325,7 @@ def test_teardown_removes_the_trail_only_a_customer_package_stack_keeps(params, 
     operations = fake.operations()
     after_delete = operations[operations.index('delete-stack'):]
     assert report.failed == []
+    retained = ['StackKey']
     if package == 'customer':
         assert [op for op in after_delete if op in TRAIL_OPERATIONS] == TRAIL_OPERATIONS
         assert ('cloudtrail', 'delete-trail', '--name', 'honua-protection-5f2c') in fake.calls
@@ -337,7 +337,8 @@ def test_teardown_removes_the_trail_only_a_customer_package_stack_keeps(params, 
     else:
         assert not set(TRAIL_OPERATIONS + ['get-template']) & set(operations)
         assert report.removed_trails == []
-    assert report.retained == [{'stack': 'honua-gate-20', 'resources': ['StackKey']}]
+        retained = ['ProtectionTrailBucket', 'ProtectionTrailBucketPolicy', 'StackKey']
+    assert report.retained == [{'stack': 'honua-gate-20', 'resources': retained}]
 
 
 def test_a_retained_trail_of_another_stack_is_refused_untouched():
@@ -362,8 +363,7 @@ def test_trail_bucket_is_emptied_in_batches_and_again_when_a_late_log_arrives():
 
 def test_trail_cleanup_finishes_what_an_earlier_teardown_started():
     fake = TrailAws([_trail_stack(NEW_TEMPLATE_PARAMS)], _package_resources('customer'), errors={
-        'stop-logging': ['TrailNotFoundException'], 'delete-trail': ['TrailNotFoundException'],
-        'list-object-versions': ['NoSuchBucket'], 'delete-bucket-policy': ['NoSuchBucket'],
+        'delete-trail': ['TrailNotFoundException'], 'list-object-versions': ['NoSuchBucket'],
         'delete-bucket': ['NoSuchBucket'],
     })
     report = reaper.tear_down(fake, ('honua-gate-20', '1'), CONFIG)

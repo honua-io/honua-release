@@ -261,7 +261,8 @@ class FakeDrillRds:
      [{"ParameterKey": "Protection", "UsePreviousValue": True},
       {"ParameterKey": "DeletionProtection", "ParameterValue": "false"}]),
 ], ids=["old-template", "new-template"])
-def test_drill_cleanup_unprotects_for_the_template_then_removes_a_retained_trail(monkeypatch, parameters, sent):
+def test_drill_cleanup_unprotects_for_the_template_then_removes_a_retained_trail(monkeypatch, capsys, parameters,
+                                                                                 sent):
     import cfn_upgrade_dr_aws as aws_drill
 
     cfn = FakeDrillCfn(parameters)
@@ -270,11 +271,12 @@ def test_drill_cleanup_unprotects_for_the_template_then_removes_a_retained_trail
         "client": staticmethod(lambda service, region_name: clients[service])}))
     monkeypatch.setenv("HONUA_GATE_CFN_ROLE_ARN", "cfn-role")
     monkeypatch.setattr(aws_drill, "AwsJsonTransport", lambda region: ("transport", region))
-    monkeypatch.setattr(aws_drill, "remove_retained_trails",
-                        lambda transport, stack_id: cfn.calls.append(("remove_retained_trails", transport, stack_id)))
+    monkeypatch.setattr(aws_drill, "remove_retained_trails", lambda transport, stack_id: (
+        cfn.calls.append(("remove_retained_trails", transport, stack_id)) or ([], ["StackKey"])))
     aws_drill.cleanup_resources(type("Config", (), {"stack_name": "honua-gate-udr-1", "region": "us-east-1"})())
     assert cfn.calls == [
         ("update_stack", sent), ("wait", "stack_update_complete"),
         ("delete_stack", "honua-gate-udr-1"), ("wait", "stack_delete_complete"),
         ("remove_retained_trails", ("transport", "us-east-1"), cfn.stack["StackId"]),
     ]
+    assert "honua-gate-udr-1 left resources its template retains: StackKey" in capsys.readouterr().out
