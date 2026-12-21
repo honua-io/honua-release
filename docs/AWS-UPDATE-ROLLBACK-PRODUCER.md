@@ -2,7 +2,9 @@
 
 Promotion consumes no update/rollback receipt (founder ruling, 20 December 2026: the
 `update-rollback` evidence class is no longer required). `aws-update-rollback.yml` runs diagnostic
-rehearsals only, and `tools/collect_update_rollback.py` refuses any other mode.
+rehearsals only, and `tools/collect_update_rollback.py` refuses any other mode. Its cloud job calls
+`e2e-cloud-aws.yml`, which is retired and always reports `blocked`, so no rehearsal runs until that
+producer is replaced.
 
 `aws-update-rollback.yml` drives the supported deployment actuators in exactly two cells:
 `aws-ecs/postgresql` and `aws-serverless/postgresql` (Lambda). It runs the ordinary baseline journey first,

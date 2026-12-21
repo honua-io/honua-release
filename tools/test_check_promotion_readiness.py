@@ -703,6 +703,73 @@ def test_lambda_preview_journey_cells_are_neither_required_nor_counted(tmp_path,
     assert _decision(fixture)["checks"][f"evidence:{journey}"]["status"] == "pass"
 
 
+def _rehearsal_cells_pass(mutate):
+    cell = _update_cell("aws-ecs/postgresql")
+    targets = {cell["cell"]: cell["toDigest"]}
+    assert readiness._update_rollback_cells([cell], targets)
+    mutate(cell)
+    return readiness._update_rollback_cells([cell], targets)
+
+
+@pytest.mark.parametrize("mutation", ["missing-actuator", "wrong-actuator", "same-image", "invalid-image",
+                                     "update-failed", "rollback-skipped", "status-missing",
+                                     "missing-job", "empty-job", "not-in-flight", "nonterminal", "empty-terminal", "multiple-terminal",
+                                     "missing-boundary", "wrong-boundary-image", "missing-schema", "unproved-refusal"])
+def test_update_rollback_requires_actuator_transition_job_and_schema_proof(mutation):
+    def mutate(cell):
+        if mutation == "missing-actuator": del cell["actuator"]
+        elif mutation == "wrong-actuator": cell["actuator"] = "fake-deploy"
+        elif mutation == "same-image": cell["toDigest"] = cell["fromDigest"]
+        elif mutation == "invalid-image": cell["fromDigest"] = "latest"
+        elif mutation == "update-failed": cell["updateStatus"] = "fail"
+        elif mutation == "rollback-skipped": cell["rollbackStatus"] = "skipped"
+        elif mutation == "status-missing": del cell["rollbackStatus"]
+        elif mutation == "missing-job": del cell["inFlightJob"]
+        elif mutation == "empty-job": cell["inFlightJob"]["jobId"] = " "
+        elif mutation == "not-in-flight": cell["inFlightJob"]["initialState"] = "succeeded"
+        elif mutation == "nonterminal": cell["inFlightJob"]["terminalStates"] = ["running"]
+        elif mutation == "empty-terminal": cell["inFlightJob"]["terminalStates"] = []
+        elif mutation == "multiple-terminal": cell["inFlightJob"]["terminalStates"] = ["succeeded", "succeeded"]
+        elif mutation == "missing-boundary": del cell["schemaBoundary"]
+        elif mutation == "wrong-boundary-image": cell["schemaBoundary"]["imageDigest"] = cell["toDigest"]
+        elif mutation == "missing-schema": del cell["schemaBoundary"]["schemaVersion"]
+        elif mutation == "unproved-refusal": cell["schemaBoundary"]["outcome"] = "refused-cleanly"
+    assert not _rehearsal_cells_pass(mutate)
+
+
+def test_update_rollback_clean_schema_refusal_is_explicit():
+    assert _rehearsal_cells_pass(lambda cell: cell["schemaBoundary"].update(
+        outcome="refused-cleanly", reasonCode="schema-newer-than-runtime"))
+
+
+@pytest.mark.parametrize("mutation", ["before-completed", "after-completed", "different-job", "duplicate-start", "duplicate-terminal", "retry", "missing-oracle", "wrong-output"])
+def test_postgres_update_rollback_requires_real_switch_and_unique_output_proof(mutation):
+    def mutate(cell):
+        if mutation == "before-completed": cell["jobBeforeUpdate"]["state"] = "succeeded"
+        elif mutation == "after-completed": cell["jobAfterRollback"]["state"] = "succeeded"
+        elif mutation == "different-job": cell["jobBeforeRollback"]["jobId"] = "other"
+        elif mutation == "duplicate-start": cell["inFlightJob"]["executionEvents"]["started"] = 2
+        elif mutation == "duplicate-terminal": cell["inFlightJob"]["executionEvents"]["completed"] = 2
+        elif mutation == "retry": cell["inFlightJob"]["attemptCount"] = 2
+        elif mutation == "missing-oracle": del cell["inFlightJob"]["output"]["oracle"]
+        else: cell["inFlightJob"]["output"]["sha256"] = "self-reported"
+    assert not _rehearsal_cells_pass(mutate)
+
+
+@pytest.mark.parametrize("cells", ["names-only", "duplicate-cell", "extra-preview-cell", "unbound-target", "missing-cell"])
+def test_update_rollback_cells_must_be_exactly_the_bound_target_cells(cells):
+    cell = _update_cell("aws-ecs/postgresql")
+    targets = {cell["cell"]: cell["toDigest"]}
+    candidates = {
+        "names-only": ["aws-ecs/postgresql"],
+        "duplicate-cell": [cell, copy.deepcopy(cell)],
+        "extra-preview-cell": [cell, {"cell": "aws-eks/postgresql", "updateStatus": "pass", "rollbackStatus": "pass"}],
+        "unbound-target": [{**cell, "toDigest": "sha256:" + "e" * 64}],
+        "missing-cell": [],
+    }[cells]
+    assert not readiness._update_rollback_cells(candidates, targets)
+
+
 @pytest.mark.parametrize("mutation", ["missing", "duplicate", "retry", "different-job", "bad-output", "same-job"])
 def test_rollback_transition_needs_its_own_complete_execution_proof(mutation):
     cell = _update_cell("aws-ecs/postgresql")
