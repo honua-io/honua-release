@@ -154,13 +154,14 @@ def test_a_dispatch_before_the_window_counts_when_it_was_re_run_inside_it(bundle
 
 
 @pytest.mark.parametrize('second', [
-    {'run_started_at': ago(10), 'updated_at': ago(9)},
-    {'run_started_at': ago(12), 'updated_at': ago(8)},
-    {'run_started_at': None},
-    {'updated_at': 'yesterday'},
+    lambda first: {'run_started_at': first['run_started_at'], 'updated_at': first['updated_at']},
+    lambda first: {'run_started_at': ago(120), 'updated_at': first['updated_at']},
+    lambda first: {'run_started_at': None},
+    lambda first: {'updated_at': 'yesterday'},
 ], ids=['tie', 'overlap', 'no-start', 'invalid-update'])
 def test_an_unknown_execution_order_supplies_no_summary(bundle, second):
-    bundle.history, bundle.reports = [gate_run(1), gate_run(2, minutes=30, **second)], {1: gate_report(), 2: gate_report()}
+    first = gate_run(1)
+    bundle.history, bundle.reports = [first, gate_run(2, minutes=30, **second(first))], {1: gate_report(), 2: gate_report()}
     assert bundle.enforce() == 1
     assert bundle.red() == [promise.SECURITY_SUMMARY_ROW]
 
