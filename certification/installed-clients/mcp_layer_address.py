@@ -6,7 +6,12 @@ sdk-local-setup/layer-identity.mjs fixtureTarget selects by service name.
 """
 from __future__ import annotations
 
+from pathlib import Path
+import sys
 from typing import Any, Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mcp_result_frame import unframe_tool_result  # noqa: E402
 
 PAGE_LIMIT = 100
 MAX_PAGES = 20
@@ -67,6 +72,7 @@ def render_layer(target: dict[str, Any]) -> dict[str, Any]:
 
 def rendered_image(result: dict[str, Any]) -> dict[str, Any]:
     """Extract the inlined PNG payload and media type from an MCP honua_render_map result."""
+    result = unframe_tool_result(result) if isinstance(result, dict) else result
     structured = result.get("structuredContent") if isinstance(result, dict) else None
     image = structured.get("image") if isinstance(structured, dict) else None
     image = image if isinstance(image, dict) else {}

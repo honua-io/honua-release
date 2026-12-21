@@ -19,6 +19,7 @@ import mcp_map_package_validation as wire
 from mcp_render_validation import negative_output
 from mcp_render_validation import scenario as render_scenario
 from mcp_map_package_validation import strict_json
+from mcp_result_frame import unframe_resource_result, unframe_tool_result
 from mcp_ops_events_config import (
     declaration as declare_configuration,
     declaration_for_nightly_advance as declare_nightly_advance_configuration,
@@ -218,7 +219,7 @@ def source_context(owned_area, metadata, catalog, datasets):
 
 def catalog_page(result, uri=CATALOG_URI):
     """One actual JSON page of the canonical catalog: its text and its continuation cursor."""
-    result = _mapping(result, "process catalog resource result")
+    result = unframe_resource_result(_mapping(result, "process catalog resource result"))
     contents = result.get("contents")
     if "error" in result or not isinstance(contents, list) or len(contents) != 1 or set(result) - {"contents", "nextCursor", "_meta"}:
         raise ValueError("process catalog was not read as one resource")
@@ -521,7 +522,7 @@ def declared_execution(execution, workers, target):
 
 
 def successful_tool(result):
-    result = _mapping(result, "tool result")
+    result = unframe_tool_result(_mapping(result, "tool result"))
     if (result.get("isError") is not False or not isinstance(result.get("structuredContent"), dict)
             or not isinstance(result.get("content"), list) or not result["content"]):
         raise ValueError("grounding/status result lacks successful structured output")
