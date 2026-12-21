@@ -321,6 +321,36 @@
       "reason": "QGIS names its GSR map-service raster provider with this exact key; the PyQGIS client lane must pass it to QgsRasterLayer to load a MapServer through the real client. Covers only that identifier in that file.",
       "owner": "@mikemcdougall",
       "issue": "honua-io/honua-server#10893"
+    },
+    {
+      "repo": "honua-server",
+      "paths": [
+        "src/Honua.Protocols/Scene/GeoVolumes/GeoVolumeCollectionProjection.cs"
+      ],
+      "tokens": [
+        "esri"
+      ],
+      "identifiers": [
+        "application/vnd.esri.i3s.json"
+      ],
+      "reason": "The OGC API - 3D GeoVolumes draft identifies an I3S access link by this exact media type, and GeoVolumeCollectionProjection writes it as the link type on each collection's I3S link. Neutralizing the wire value would make the link unrecognisable to GeoVolumes clients. Only this one complete identifier in this one file is covered; no prose, compatibility claim, baseline increase or classifier change.",
+      "owner": "@mikemcdougall",
+      "issue": "honua-io/honua-server#11504"
+    },
+    {
+      "repo": "honua-server",
+      "paths": [
+        "tests/dotnet/Honua.Protocols.Scene.Tests/Source/GeoVolumesEndpointTests.cs"
+      ],
+      "tokens": [
+        "esri"
+      ],
+      "identifiers": [
+        "application/vnd.esri.i3s.json"
+      ],
+      "reason": "The GeoVolumes endpoint tests assert the exact I3S link media type the OGC API - 3D GeoVolumes draft requires, as an independent oracle for the value the server emits. Only this one complete identifier in this one file is covered; no prose, compatibility claim, baseline increase or classifier change.",
+      "owner": "@mikemcdougall",
+      "issue": "honua-io/honua-server#11504"
     }
   ]
 }
