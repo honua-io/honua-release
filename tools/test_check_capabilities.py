@@ -12,6 +12,7 @@ Run: python -m pytest tools/test_check_capabilities.py    (or: python tools/test
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -218,3 +219,25 @@ if __name__ == "__main__":
                 traceback.print_exc()
     print(f"\n{'OK' if not failures else 'FAILED'}: {failures} failure(s)")
     sys.exit(1 if failures else 0)
+
+
+def test_experimental_claim_passes_without_evidence_and_needs_its_key():
+    experimental = {"id": "scene", "status": "experimental", "capabilityKey": "serve.3d-tiles-scene"}
+    rows, overall = cap.check([experimental], CHECKS, GATES)
+    assert overall == "pass" and "experimental" in rows[0]["why"]
+    for bad in ({**experimental, "evidence": {"kind": "gate", "ref": "docs"}},
+                {k: v for k, v in experimental.items() if k != "capabilityKey"}):
+        assert cap.check([bad], CHECKS, GATES)[1] == "fail", bad
+
+
+def test_every_experimental_scene_capability_the_candidate_boots_is_declared_experimental_and_not_ga():
+    root = Path(__file__).resolve().parents[1]
+    observation = json.loads((root / "e2e" / "expected-ga-observation.json").read_text(encoding="utf-8"))
+    booted = {c["id"] for c in observation["capabilities"]
+              if c["id"].startswith(("scene.", "serve.3d-", "serve.i3s-")) and c["lifecycle"] == "experimental"}
+    claims = yaml.safe_load((root / "docs" / "capabilities.yaml").read_text(encoding="utf-8"))["capabilities"]
+    policy = json.loads((root / "e2e" / "expected-ga-manifest.json").read_text(encoding="utf-8"))
+    assert booted
+    assert booted <= cap.declared_capability_keys(claims, "experimental")
+    assert booted <= {entry["id"] for entry in policy["excluded"]}
+    assert not booted & set(policy["expectedGa"])
