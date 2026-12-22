@@ -434,12 +434,24 @@ def _verify_qualification_templates(config: RunsItselfConfig, deps: RunsItselfDe
     return identities[0]
 
 
+def _resolved_watchdog_mode(aws: Any, stack_name: str) -> str | None:
+    try:
+        param = aws('ssm', 'get-parameter', '--name', f'/honua/{stack_name}/watchdog/mode')
+        value = (param.get('Parameter') or {}).get('Value')
+    except (*CAUGHT, AttributeError, KeyError, TypeError):
+        return None
+    return value if value in ('Act', 'NotifyOnly', 'Off') else None
+
+
 def install_identity(aws: Any, stack_name: str, run_id: str) -> dict:
-    """Whether this run installed the stack, and the watchdog mode the install carries."""
+    """Whether this run installed the stack, and the effective watchdog mode the install carries."""
     stack = aws('cloudformation', 'describe-stacks', '--stack-name', stack_name)['Stacks'][0]
     params = {item.get('ParameterKey'): item.get('ParameterValue') for item in stack.get('Parameters') or []}
     tags = {item.get('Key'): item.get('Value') for item in stack.get('Tags') or []}
-    return {'freshInstall': tags.get('HonuaGateAttempt') == run_id, 'watchdogMode': params.get('WatchdogMode')}
+    mode = params.get('WatchdogMode')
+    if mode == 'Auto':
+        mode = _resolved_watchdog_mode(aws, stack_name)
+    return {'freshInstall': tags.get('HonuaGateAttempt') == run_id, 'watchdogMode': mode}
 
 
 def _load_partial(path: Path) -> dict:
