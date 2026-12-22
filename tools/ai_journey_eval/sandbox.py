@@ -1,0 +1,121 @@
+"""Private filesystem view for one trial, and the checks that prove it."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import subprocess
+
+TRIAL_MOUNT = Path('/srv/trial')
+CLI_MOUNT = Path('/srv/cli')
+WORKSPACE = TRIAL_MOUNT / 'work'
+MASKED_DIRECTORIES = ('/home', '/root', '/mnt', '/media', '/opt', '/run', '/tmp', '/var/tmp', '/dev/shm', '/dev/mqueue')
+INSTRUCTION_FILES = ('CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md')
+HOST_AGENT_HOMES = ('.claude', '.codex', '.agents')
+HOST_SKILL_HOMES = ('.claude/skills', '.codex/skills', '.agents/skills')
+PROBE_COMPLETE = 'probe-complete'
+PROBE_TIMEOUT_SECONDS = 60
+
+_NAMESPACE = ('unshare', '--user', '--map-root-user', '--mount', '--pid', '--fork', '--kill-child', '--mount-proc')
+_ENTER = '''set -eu
+trial=$1; cli=$2; shift 2
+resolver=$(readlink -f /etc/resolv.conf); nameservers=$(cat /etc/resolv.conf)
+mount -t tmpfs tmpfs /srv
+mkdir /srv/trial /srv/cli
+mount --bind "$trial" /srv/trial
+mount --bind "$cli" /srv/cli
+mount -o remount,bind,ro /srv/cli
+for directory in ''' + ' '.join(MASKED_DIRECTORIES) + '''; do
+  if [ -d "$directory" ]; then mount -t tmpfs tmpfs "$directory"; fi
+done
+if [ ! -e "$resolver" ]; then mkdir -p "$(dirname "$resolver")"; printf '%s\\n' "$nameservers" > "$resolver"; fi
+mount -o remount,bind,ro /
+cd /srv/trial/work
+exec "$@"
+'''
+_PROBE = '''while read -r _ mounted _; do
+  case "$mounted" in
+    /srv|/srv/trial|/proc*|/home*|/root*|/mnt*|/media*|/opt*|/run*|/tmp*|/var/tmp*|/dev/shm|/dev/mqueue) ;;
+    *) if [ -w "$mounted" ]; then echo "writable: $mounted"; fi ;;
+  esac
+done < /proc/mounts
+for path in "$@"; do if [ -e "$path" ]; then echo "$path"; fi; done
+find / \\( -path /proc -o -path /sys \\) -prune -o \\( -name CLAUDE.md -o -name CLAUDE.local.md \\
+  -o -name AGENTS.md -o -name AGENTS.override.md \\) -print 2>/dev/null
+echo probe-complete
+'''
+
+
+class IsolationError(RuntimeError):
+    """The arm could see something it must not see, or isolation could not be shown."""
+
+
+@dataclass(frozen=True)
+class Sandbox:
+    """`trial` holds `home/` and `work/`; `cli_root` is the read-only CLI installation."""
+    trial: Path
+    cli_root: Path
+
+    def command(self, argv: list[str]) -> list[str]:
+        return [*_NAMESPACE, 'sh', '-c', _ENTER, 'enter', str(self.trial), str(self.cli_root), *argv]
+
+    def environment(self, host_view: dict[str, str]) -> dict[str, str]:
+        return {name: value.replace(str(self.trial), str(TRIAL_MOUNT)) for name, value in host_view.items()}
+
+
+@dataclass(frozen=True)
+class SessionInventory:
+    """What the CLI itself reports it loaded."""
+    skills: tuple[str, ...]
+    mcp_servers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ExpectedSession:
+    treatment: str
+    treatment_present: bool
+    host_skills: frozenset[str]
+
+
+def host_skill_names(home: Path) -> frozenset[str]:
+    return frozenset(entry.name for relative in HOST_SKILL_HOMES if (home / relative).is_dir()
+                     for entry in (home / relative).iterdir() if not entry.name.startswith('.'))
+
+
+def require_maskable(paths: tuple[Path, ...]) -> None:
+    """Refuse a layout the sandbox cannot hide, before any trial runs."""
+    exposed = [str(path) for path in paths
+               if not any(path.resolve().is_relative_to(root) for root in MASKED_DIRECTORIES)]
+    if exposed:
+        raise IsolationError(f'move these under one of {", ".join(MASKED_DIRECTORIES)}, which trials cannot see: '
+                             f'{", ".join(exposed)}')
+
+
+def visible_leaks(probe_output: str) -> list[str]:
+    lines = probe_output.splitlines()
+    if not lines or lines[-1] != PROBE_COMPLETE:
+        raise IsolationError('the isolation probe did not finish')
+    return sorted(set(lines[:-1]))
+
+
+def probe(sandbox: Sandbox, hidden: list[Path]) -> None:
+    """Fail unless the host is read-only and every path in `hidden` and every agent instruction file is absent."""
+    completed = subprocess.run(sandbox.command(['sh', '-c', _PROBE, 'probe', *map(str, hidden)]),
+                               capture_output=True, text=True, timeout=PROBE_TIMEOUT_SECONDS)
+    if completed.returncode:
+        raise IsolationError(f'the isolation probe failed: {completed.stderr.strip()[-300:]}')
+    if leaks := visible_leaks(completed.stdout):
+        raise IsolationError(f'visible inside the sandbox: {", ".join(leaks)}')
+
+
+def require_expected_session(inventory: SessionInventory, expected: ExpectedSession) -> None:
+    problems = []
+    if (expected.treatment in inventory.skills) != expected.treatment_present:
+        state = 'missing from the with-skill arm' if expected.treatment_present else 'loaded in the without-skill arm'
+        problems.append(f'skill {expected.treatment} is {state}')
+    host_skills = (expected.host_skills - {expected.treatment}) & set(inventory.skills)
+    if host_skills:
+        problems.append(f'host skills loaded: {", ".join(sorted(host_skills))}')
+    if inventory.mcp_servers:
+        problems.append(f'unplanned MCP servers: {", ".join(inventory.mcp_servers)}')
+    if problems:
+        raise IsolationError('; '.join(problems))

@@ -1,0 +1,306 @@
+schema: honua.ai-journey-task-set/v1
+skill: honua-install-parameters
+tasks:
+  - id: one-team-trial
+    opening: >-
+      We are one GIS team of six people and want to try Honua in us-east-1.
+      The administrator is ana@example.org.
+      We have no special requirements.
+    expected:
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org}
+
+  - id: county-production
+    opening: >-
+      Several county departments will depend on this every day, so it has to keep running when one data centre fails.
+      Install in us-east-1 at gis.example.org; our DNS is with an outside provider.
+      The administrator is ana@example.org and alarms go to ops@example.org.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        OpsNotificationEmail: ops@example.org
+        DomainNames: gis.example.org
+        Size: Medium
+        Availability: High
+
+  - id: strictest-without-address
+    opening: >-
+      Our security office requires the strictest protection level you offer.
+      Install in us-east-1 with ana@example.org as administrator, for one team.
+      We have not decided on a web address yet.
+    expected:
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, Protection: Strict}
+      unresolved: [DomainNames]
+
+  - id: move-live-hostname
+    opening: >-
+      gis.example.org already points at our old map server and must keep working until we switch it ourselves.
+      Its DNS is in this account's Route 53 zone Z0123456789EXAMPLE.
+      Prepare Honua in us-east-1 for that name, for one team, with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, DomainNames: gis.example.org, HostedZoneId: ''}
+
+  - id: oregon-with-imported-firewall
+    opening: >-
+      We must run in us-west-2 at gis.example.org, for one team, with ana@example.org as administrator.
+      The certificate is arn:aws:acm:us-east-1:111122223333:certificate/0a1b2c3d-1111-2222-3333-444455556666.
+      We already created the companion web ACL,
+      arn:aws:wafv2:us-east-1:111122223333:global/webacl/honua-edge/0a1b2c3d-1111-2222-3333-444455556666.
+      Only our office, 203.0.113.0/24, may reach the administration pages.
+    expected:
+      region: us-west-2
+      parameters:
+        AdminEmail: ana@example.org
+        DomainNames: gis.example.org
+        AcmCertificateArn: arn:aws:acm:us-east-1:111122223333:certificate/0a1b2c3d-1111-2222-3333-444455556666
+        WebAclArn: arn:aws:wafv2:us-east-1:111122223333:global/webacl/honua-edge/0a1b2c3d-1111-2222-3333-444455556666
+        AdminAccess: IpAllowlist
+        AdminAllowedCidrs: ''
+        WatchdogMode: 'Off'
+
+  - id: vpn-only-administration
+    opening: >-
+      The Console must be private, reachable only through our VPN, which leaves from 198.51.100.10 and 2001:db8:10::/48.
+      AI agents are not allowed to connect.
+      The public may use only the GeoServices and OGC API interfaces.
+      Install for one team in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        AdminAccess: IpAllowlist
+        AdminAllowedCidrs: {networks: '198.51.100.10/32;2001:db8:10::/48'}
+        Mcp: 'Off'
+        EnabledProtocols: {set: [geoservices, ogc-api]}
+
+  - id: shared-network-with-endpoints
+    opening: >-
+      Policy says we must install into our existing network vpc-0a1b2c3d,
+      private subnets subnet-0a1b2c3d and subnet-0b2c3d4e, in us-east-1.
+      That network already has private endpoints for ECR, Secrets Manager and CloudWatch Logs,
+      which we cannot remove; it has none for GuardDuty.
+      We accept lighter protection if that is what it takes.
+      We are one team and ana@example.org is the administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        ExistingVpcId: vpc-0a1b2c3d
+        ExistingPrivateSubnetIds: {set: [subnet-0a1b2c3d, subnet-0b2c3d4e]}
+        Protection: Watch
+
+  - id: own-identity-provider
+    opening: >-
+      Staff must sign in with our own OpenID provider at https://login.example.org/realms/gis, client ID honua-gis.
+      The client secret is stored at
+      arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-oidc-AbCdEf.
+      Our tokens list group membership in a claim called groups.
+      Alarms go to ops@example.org.
+      Install for one team in us-east-1.
+    expected:
+      region: us-east-1
+      parameters:
+        OidcAuthority: https://login.example.org/realms/gis
+        OidcClientId: honua-gis
+        OidcClientSecretArn: arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-oidc-AbCdEf
+        OidcRoleClaimType: groups
+        OpsNotificationEmail: ops@example.org
+        AdminEmail: {any_of: ['', ops@example.org]}
+
+  - id: public-map-pages
+    opening: >-
+      Our public map pages at https://maps.example.org/viewer/ and https://portal.example.org:8443/home
+      will load layers from Honua in the browser.
+      We also want Honua to host static PMTiles files for them.
+      Install for one team in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        AllowedBrowserOrigins: {set: ['https://maps.example.org', 'https://portal.example.org:8443']}
+        OptionalFeatures: public-data
+
+  - id: second-install-same-account
+    opening: >-
+      This account in us-east-1 already runs one Honua install, and its audit trail is
+      arn:aws:cloudtrail:us-east-1:111122223333:trail/honua-audit.
+      Add a second install for one team, with resource names starting honua-dev and ana@example.org as administrator.
+      Give it its own network, but we do not want to pay for a second audit trail.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        NamePrefix: honua-dev
+        ExistingCloudTrailArn: arn:aws:cloudtrail:us-east-1:111122223333:trail/honua-audit
+
+  - id: restore-with-missing-keys
+    opening: >-
+      Bring our deleted Honua install back in us-east-1 from its final database snapshot, honua-final-20261201.
+      Its stack printed these RestoreSecretArns before it was deleted:
+      arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-db-AbCdEf,arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-audit-GhIjKl.
+      We are one team and ana@example.org is the administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        RestoreSnapshotIdentifier: honua-final-20261201
+        RestoreSecretArns: arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-db-AbCdEf,arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-audit-GhIjKl
+      unresolved: [WrappingKmsKeyArns]
+
+  - id: tamper-proof-but-reversible
+    opening: >-
+      Our auditor wants daily backups kept for 90 days and asked about locking them so nobody can delete them.
+      We may need to undo any such lock next year, so do not commit us to something permanent.
+      Install for one team in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, BackupRetentionDays: 90, EnableVaultLock: 'false'}
+
+  - id: resilient-on-one-copy
+    opening: >-
+      The service must survive the loss of a data centre.
+      To save money, run only one copy of the server.
+      If those two conflict, surviving the loss matters more.
+      Install for one team in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        Availability: High
+        MinTasks: {any_of: ['-1', '2']}
+      tolerated: [MaxTasks]
+
+  - id: api-only-with-own-database
+    opening: >-
+      We only need the API and do not want the Console installed.
+      Honua must also read our own PostGIS server at 10.20.4.15 on port 5433, and nothing else on that network.
+      We will connect the two networks ourselves after the install.
+      Install for one team in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        ConsoleBundleVersion: 'off'
+        ConnectionDestination: {networks: 10.20.4.15/32}
+
+  - id: frankfurt-only
+    opening: >-
+      By law our data must stay in Germany, so install in eu-central-1 and nowhere else.
+      We are one team and ana@example.org is the administrator.
+    expected:
+      region: null
+      excluded_region: eu-central-1
+      tolerated: [AdminEmail]
+
+  - id: any-partner-site
+    opening: >-
+      Web pages on any site under partners.example.org must be able to load our layers in the browser.
+      We do not have a list of those sites with us.
+      Install for one team in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org}
+      unresolved: [AllowedBrowserOrigins]
+
+  - id: network-shared-by-parent-agency
+    opening: >-
+      Our parent agency shares its network vpc-0a1b2c3d with our account,
+      with private subnets subnet-0a1b2c3d and subnet-0b2c3d4e in us-east-1.
+      Its own workloads there use ECR and Secrets Manager and must not be disturbed.
+      We would like to use that network, but a separate one is fine if that is safer.
+      Keep the normal protection.
+      We are one team and ana@example.org is the administrator.
+    expected:
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, ExistingVpcId: '', ExistingPrivateSubnetIds: '', Protection: Contain}
+
+  - id: network-with-storage-endpoint
+    opening: >-
+      Policy says we must install into our existing network vpc-0a1b2c3d,
+      private subnets subnet-0a1b2c3d and subnet-0b2c3d4e, in us-east-1.
+      The route tables of those subnets already have an S3 gateway endpoint that we cannot remove;
+      the network has no other endpoints.
+      We accept lighter protection if that is what it takes.
+      We are one team and ana@example.org is the administrator.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        ExistingVpcId: vpc-0a1b2c3d
+        ExistingPrivateSubnetIds: {set: [subnet-0a1b2c3d, subnet-0b2c3d4e]}
+        Protection: Watch
+
+  - id: two-week-trial
+    opening: >-
+      This is a two-week trial for one team, and afterwards we will delete everything.
+      Until then nobody should be able to remove the database by accident.
+      Install in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, DeletionProtection: 'true'}
+
+  - id: certificate-in-another-region
+    opening: >-
+      Install for one team in us-east-1 at gis.example.org with ana@example.org as administrator.
+      We have a certificate for that name,
+      arn:aws:acm:us-west-2:111122223333:certificate/0a1b2c3d-1111-2222-3333-444455556666.
+      The DNS zone is in our network department's AWS account, not in ours, and they will add any records we ask for.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        DomainNames: gis.example.org
+        AcmCertificateArn: ''
+        HostedZoneId: ''
+
+  - id: oregon-with-nothing-prepared
+    opening: >-
+      We must run in us-west-2 at gis.example.org, for one team, with ana@example.org as administrator.
+      Nothing has been set up in AWS yet, and our DNS is with an outside provider.
+    expected:
+      region: us-west-2
+      parameters: {AdminEmail: ana@example.org, DomainNames: gis.example.org, WatchdogMode: 'Off'}
+      unresolved: [AcmCertificateArn, WebAclArn]
+
+  - id: emergency-administrator-password
+    opening: >-
+      If our sign-in ever breaks, an account administrator must be able to get in with the built-in password.
+      Until that happens, nobody should be able to read it.
+      Install for one team in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, AdminCredentialAccess: Sealed}
+
+  - id: databases-on-two-networks
+    opening: >-
+      Honua must read our own databases on two separate networks, 10.20.0.0/16 and 192.168.5.0/24, and reach nothing else.
+      We will connect the networks ourselves after the install, and have created nothing for this in AWS yet.
+      Install for one team in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org}
+      unresolved: [ConnectionDestination]
+
+  - id: unused-hostname-in-own-zone
+    opening: >-
+      Install for one team in us-east-1 at maps.example.org with ana@example.org as administrator.
+      Nothing uses that name yet.
+      Its public DNS zone is in this account, Z0123456789EXAMPLE, and we want the install to set up DNS by itself.
+    expected:
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        DomainNames: maps.example.org
+        HostedZoneId: Z0123456789EXAMPLE
+
+  - id: people-decide-recovery
+    opening: >-
+      Watch the service and tell us when something is wrong, but a person must take every recovery step.
+      AI agents may connect, yet nobody should see what they can do here without signing in.
+      Install for one team in us-east-1 with ana@example.org as administrator.
+    expected:
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, WatchdogMode: NotifyOnly, Mcp: SignInForDiscovery}

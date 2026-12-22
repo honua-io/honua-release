@@ -6,6 +6,9 @@ procedure is documented in [`docs/ACTION-PINNING.md`](../docs/ACTION-PINNING.md)
 Offline outcome recording and complete-cohort reporting use `outcome_eval.py`
 and `outcome_report.py`; see [input pins and denominator rules](../docs/OUTCOME-REPORTING.md).
 
+`ai_journey_eval/` runs agent tasks with and without a skill and decides whether the skill is effective;
+see [its README](ai_journey_eval/README.md).
+
 ## Launch Stack observations
 
 `launch_stack_observations.observe_stack(aws, stack_name)` collects deployed ECS
