@@ -460,14 +460,14 @@ def _listed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[lis
             if exc.code == HTTPStatus.NOT_FOUND:
                 return [], page == 1
             raise
-        batch = answer.get("workflow_runs")
-        if not isinstance(batch, list):
+        batch, total = answer.get("workflow_runs"), answer.get("total_count")
+        if not isinstance(batch, list) or type(total) is not int:
             return [], False
         older = [run for run in batch if (instant(run.get("created_at")) or horizon) < horizon]
         runs.extend(run for run in batch if run not in older)
         if older:
             return runs, True
-        reported = max(reported, answer.get("total_count") or 0)
+        reported = max(reported, total)
         if len(batch) < _PAGE_SIZE:
             short = len({run.get("id") for run in runs}) < reported
             return ([], False) if short else (runs, True)

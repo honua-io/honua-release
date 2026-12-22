@@ -112,12 +112,13 @@ def test_protocol_certification_is_reported_for_rc_but_not_required():
 def _listing(runs: list[dict], pages: int = 1):
     """A fake GitHub runs listing: `runs` on page 1, then full pages of filler when `pages` > 1."""
     filler = [dict(_run(0.01, run_id=1000 + i), created_at=NOW.strftime("%Y-%m-%dT%H:%M:%SZ")) for i in range(100)]
+    total = len(runs) + (len(filler) if pages > 1 else 0)
 
     def get(url, token):
         page = int(re.search(r"[?&]page=(\d+)", url).group(1))
         if page == 1:
-            return {"workflow_runs": runs if pages == 1 else filler}
-        return {"workflow_runs": filler if page < pages else runs}
+            return {"workflow_runs": runs if pages == 1 else filler, "total_count": total}
+        return {"workflow_runs": filler if page < pages else runs, "total_count": total}
     return get
 
 
@@ -201,6 +202,13 @@ def test_a_listing_short_of_its_reported_total_is_incomplete(monkeypatch, last):
                         else first if url.endswith("page=1") else last)
     _, complete = w._completed_history("https://api/runs?branch=trunk", "t", NOW - dt.timedelta(days=37))
     assert not complete
+
+
+@pytest.mark.parametrize("total", [{}, {"total_count": None}, {"total_count": "1"}, {"total_count": True}])
+def test_a_listing_without_a_readable_total_is_incomplete(monkeypatch, total):
+    monkeypatch.setattr(w, "_get", lambda url, token: {"workflow_runs": [_run(1)], **total})
+    history, complete = w._completed_history("https://api/runs?branch=trunk", "t", NOW - dt.timedelta(days=37))
+    assert (history, complete) == ([], False)
 
 
 def test_a_promise_row_whose_history_cannot_be_read_says_so(monkeypatch):
