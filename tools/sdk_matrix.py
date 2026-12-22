@@ -22,7 +22,9 @@ from nightly_receipts import (
     verify_run,
 )
 from sdk_matrix_receipt import manifest_component_sha, render_markdown, summarize_results
-from semver import is_exact_semver
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
+from exact_semver import is_exact_semver
 
 CATALOG_SCHEMA = "honua.sdk-matrix-targets/v1"
 VALID_TIERS = ("ga", "preview", "experimental")

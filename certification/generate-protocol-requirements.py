@@ -7,10 +7,16 @@ import fnmatch
 import base64
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).parent
+# runpy and importlib callers may not have the certification directory on sys.path.
+if str(ROOT.resolve()) not in sys.path:
+    sys.path.insert(0, str(ROOT.resolve()))
+from exact_semver import is_exact_semver
+
 OUTPUT = ROOT / "protocol-certification-requirements.v1.json"
 SOURCES = ROOT / "sources"
 SUPPORTED = {"implemented", "partial", "covered"}
@@ -92,10 +98,7 @@ def source_sdk_version(source: str) -> str:
         version = load(SOURCES / source / "release-please-manifest.json").get(".")
     else:
         raise ValueError(f"no source version declaration for {source}")
-    numeric = r"(?:0|[1-9][0-9]*)"
-    identifier = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-    semver = rf"{numeric}\.{numeric}\.{numeric}(?:-{identifier}(?:\.{identifier})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
-    if not isinstance(version, str) or not re.fullmatch(semver, version):
+    if not is_exact_semver(version):
         raise ValueError(f"pinned {source} must declare an exact SemVer version")
     return version
 
@@ -106,12 +109,8 @@ def sdk_js_identity() -> tuple[str, str]:
     contract = load(SOURCES / "sdk-js" / "protocol-certification.v1.json")
     sdk = coverage.get("sdk") or {}
     version = sdk.get("version")
-    # npm SemVer, including historical prereleases; reject coerced or partial versions.
-    numeric = r"(?:0|[1-9][0-9]*)"
-    identifier = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-    semver = rf"{numeric}\.{numeric}\.{numeric}(?:-{identifier}(?:\.{identifier})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
     package = sdk.get("package")
-    if package not in ("@honua/sdk-js", "@honua/sdk") or not isinstance(version, str) or not re.fullmatch(semver, version):
+    if package not in ("@honua/sdk-js", "@honua/sdk") or not is_exact_semver(version):
         raise ValueError("pinned sdk-js coverage must declare @honua/sdk-js or @honua/sdk and an exact SemVer version")
     if contract.get("canonicalClient") != package or contract.get("clientVersion") != version:
         raise ValueError("pinned sdk-js coverage and protocol contract must declare the same client and version")
@@ -147,11 +146,8 @@ def mcp_clients() -> list[tuple[str, str, str]]:
         ("MCP Inspector", "mcp-inspector", "@modelcontextprotocol/inspector"),
     ):
         version = (package.get("dependencies") or {}).get(dependency)
-        numeric = r"(?:0|[1-9][0-9]*)"
-        identifier = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-        semver = rf"{numeric}\.{numeric}\.{numeric}(?:-{identifier}(?:\.{identifier})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
         entry = packages.get("node_modules/" + dependency) or {}
-        if (not isinstance(version, str) or not re.fullmatch(semver, version)
+        if (not is_exact_semver(version)
                 or (root.get("dependencies") or {}).get(dependency) != version
                 or entry.get("version") != version
                 or entry.get("resolved") != f"https://registry.npmjs.org/{dependency}/-/{dependency.rsplit('/', 1)[1]}-{version}.tgz"):

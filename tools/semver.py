@@ -25,15 +25,6 @@ _SEMVER_RE = re.compile(
 _COMPARATOR_RE = re.compile(r"^\s*(>=|<=|>|<|=)?\s*(.+?)\s*$")
 
 
-def is_exact_semver(value: object) -> bool:
-    """Check a literal published version without coercing tags or numeric fields."""
-    numeric = r"(?:0|[1-9][0-9]*)"
-    identifier = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-    version = (rf"{numeric}\.{numeric}\.{numeric}(?:-{identifier}(?:\.{identifier})*)?"
-               r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
-    return isinstance(value, str) and re.fullmatch(version, value) is not None
-
-
 class InvalidVersion(ValueError):
     """A string that does not parse as a SemVer version."""
 

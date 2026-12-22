@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import dotnet_ledger as ledger
+import sdk_matrix
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,3 +100,45 @@ def test_js_identity_binds_coverage_and_contract(tmp_path):
         with pytest.raises(ValueError):
             check()
         row[field] = before
+
+
+def sdk_version_checks(tmp_path, package, version):
+    generator = runpy.run_path(str(ROOT / "certification/generate-protocol-requirements.py"))
+    assert generator["is_exact_semver"] is sdk_matrix.is_exact_semver
+    generator["sdk_js_identity"].__globals__["SOURCES"] = tmp_path
+    declarations = {
+        "sdk-js/sdk-coverage.v1.json": dict(sdk=dict(package=package, version=version),
+                                           ui=dict(package="@honua/ui", version=version)),
+        "sdk-js/protocol-certification.v1.json": dict(canonicalClient=package, clientVersion=version,
+                                                     sourceRepository="honua-io/honua-sdk-js"),
+        "sdk-python/protocol-certification.v1.json": dict(canonicalClient="Honua SDK Python", clientVersion=version,
+                                                         sourceRepository="honua-io/honua-sdk-python"),
+        "sdk-dotnet/release-please-manifest.json": {".": version},
+    }
+    for name, declaration in declarations.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(json.dumps(declaration))
+    manifest = {
+        "components": {"sdk-js": dict(artifact=f"npm:{package}", version=version, sha=SHA)},
+        "clientArtifacts": {"sdk-js": dict(package=package, version=version, sourceSha=SHA)},
+    }
+    return [
+        (sdk_matrix._pinned_js_package, (manifest, "sdk-js"), package),
+        (generator["sdk_js_identity"], (), (package, version)),
+        (generator["source_sdk_version"], ("sdk-python",), version),
+        (generator["source_sdk_version"], ("sdk-dotnet",), version),
+    ]
+
+
+@pytest.mark.parametrize("package", ["@honua/sdk-js", "@honua/sdk"])
+def test_matrix_and_generator_accept_prerelease_with_build_metadata(tmp_path, package):
+    for check, args, expected in sdk_version_checks(tmp_path, package, "1.2.3-rc.0+build.001"):
+        assert check(*args) == expected
+
+
+@pytest.mark.parametrize("package", ["@honua/sdk-js", "@honua/sdk"])
+@pytest.mark.parametrize("version", ["1.2.3-01", "1.2.3+", "v1.2.3", "1.2.3\n", 123, None])
+def test_matrix_and_generator_reject_inexact_versions(tmp_path, package, version):
+    for check, args, _ in sdk_version_checks(tmp_path, package, version):
+        with pytest.raises(ValueError, match="exact"):
+            check(*args)
