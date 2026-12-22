@@ -113,11 +113,24 @@ def test_a_message_in_any_state_keeps_a_queue_from_counting_as_empty(queue, stat
 
 
 
-def test_two_failed_receives_leave_time_for_the_inbox_to_drain(tmp_path):
+def test_a_queue_that_keeps_refilling_is_given_up_within_ten_minutes(tmp_path):
+    aws, tap, waited, reads = FakeRunsItselfAws(), FakeTap(), [], []
+
+    def refills_after_every_empty_read(client, stack):
+        reads.append(stack)
+        aws.queued_count = 1 if len(reads) % 2 == 0 else 0
+        ri_aws.verify_inbox_clean(client, stack)
+    runner, _ = _fake_gate_runner(tap=tap)
+    deps = _deps(aws, runner, tap, verify_inbox=refills_after_every_empty_read, sleep=waited.append)
+    entry = driver.run_qualification(_config(tmp_path), deps, (2,))['rows']['operates-2']
+    assert entry['status'] == 'NOT_VERIFIED' and sum(waited) <= 600
+
+
+def test_two_failed_receives_and_a_snapshot_leave_time_for_the_inbox_to_drain(tmp_path):
     aws, tap, waited = FakeRunsItselfAws(), FakeTap(), []
 
     def drains_after_four_minutes(client, stack):
-        aws.queued_count = 1 if sum(waited) < 240 else 0
+        aws.queued_count = 1 if sum(waited) < 240 or sum(waited) == 300 else 0
         ri_aws.verify_inbox_clean(client, stack)
     runner, _ = _fake_gate_runner(tap=tap)
     deps = _deps(aws, runner, tap, verify_inbox=drains_after_four_minutes, sleep=waited.append)
@@ -137,7 +150,7 @@ def test_an_outbox_that_drains_while_polling_is_verified(tmp_path):
     runner, _ = _fake_gate_runner(tap=tap)
     deps = _deps(aws, runner, tap, verify_inbox=drains_on_second_read)
     entry = driver.run_qualification(_config(tmp_path), deps, (2,))['rows']['operates-2']
-    assert entry['status'] == 'PASS' and entry['inboxIncidentIds'] == ['incident-2'] and len(checks) == 3
+    assert entry['status'] == 'PASS' and entry['inboxIncidentIds'] == ['incident-2'] and len(checks) == 5
 
 
 

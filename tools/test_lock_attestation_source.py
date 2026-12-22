@@ -20,6 +20,8 @@ def option(name, signed):
     return args[args.index(name) + 1] if name in args else signed
 if args[:2] == ['attestation', 'verify']:
     ref, workflow = os.environ['SIGNED_REF'], os.environ['SIGNED_WORKFLOW']
+    assert option('--repo', None) == os.environ['GITHUB_REPOSITORY']
+    print('verified', args[2])
     sys.exit(option('--source-ref', ref) != ref or not option('--signer-workflow', workflow).endswith(workflow))
 '''
 
@@ -29,6 +31,7 @@ def _run_step(tmp_path: Path, step: tuple[str, str, str], env: dict[str, str]) -
     steps = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding='utf-8'))['jobs'][job]['steps']
     script = next(item['run'] for item in steps if item.get('name') == name)
     script = script.replace('${{ inputs.candidate_snapshot }}', 'false')
+    (tmp_path / 'tools').symlink_to(Path(__file__).resolve().parent)
     tools = tmp_path / 'bin'
     tools.mkdir()
     for command, body in {'gh': GH, 'python': '#!/bin/sh\nexit 0\n'}.items():
@@ -54,6 +57,9 @@ def test_rollback_locks_come_from_trunk_or_the_run_that_froze_them(tmp_path, ste
         'GITHUB_REF': run_ref, 'SIGNED_REF': signed_ref, 'SIGNED_WORKFLOW': 'release-train.yml',
         'CANDIDATE_SNAPSHOT': 'false', 'MANUAL_LOCK_SOURCE': ''})
     assert (completed.returncode == 0) is accepted, completed.stderr
+    if accepted:
+        logs = (tmp_path / 'out/rollback-certification').glob('*-lock-verification.log')
+        assert ['verified' in log.read_text(encoding='utf-8') for log in logs] == [True]
 
 
 @pytest.mark.parametrize('signed_ref,signed_workflow,accepted', [

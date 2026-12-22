@@ -138,11 +138,7 @@ jobs:
               --manifest _candidate/platform-manifest.yaml --matrix _candidate/compatibility-matrix.yaml \
               --label "$label" --out-dir _candidate/frozen-lock --qualification --check
           else
-            # A train or manual freeze started from another ref signs the lock with this run's own ref.
-            gh attestation verify _candidate/platform-lock.json --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/trunk \
-              > out/rollback-certification/candidate-lock-verification.log ||
-              gh attestation verify _candidate/platform-lock.json --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
-              > out/rollback-certification/candidate-lock-verification.log
+            tools/verify_lock_attestation.sh _candidate/platform-lock.json out/rollback-certification/candidate-lock-verification.log
           fi
           python tools/release_rollback_target.py \
             --candidate _candidate/platform-lock.json \
@@ -176,10 +172,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ '${{ inputs.candidate_snapshot }}' != "true" ] || ! cmp -s _retained/platform-lock.json _candidate/platform-lock.json; then
-            gh attestation verify _retained/platform-lock.json --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/trunk \
-              > out/rollback-certification/retained-lock-verification.log ||
-              gh attestation verify _retained/platform-lock.json --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
-              > out/rollback-certification/retained-lock-verification.log
+            tools/verify_lock_attestation.sh _retained/platform-lock.json out/rollback-certification/retained-lock-verification.log
           fi
           cmp _rollback-target/platform-lock.json _retained/platform-lock.json
 

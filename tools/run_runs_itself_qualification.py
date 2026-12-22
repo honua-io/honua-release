@@ -44,10 +44,10 @@ DEFAULT_REGION = 'us-east-1'
 GATE_TIMEOUT_SECONDS = 5400
 NOTIFICATION_POLL_ATTEMPTS = 6
 NOTIFICATION_POLL_SECONDS = 30
-# A message the server fails to handle stays hidden on OpsEvents for two minutes; this allows two such retries.
-INBOX_POLL_ATTEMPTS = 11
-# SQS message counts can lag by a minute or more, so an empty queue counts only if it still reads empty later.
-INBOX_SETTLE_SECONDS = 90
+# SQS message counts can lag by a minute or more, so the inbox must read empty four times in a row, over 90 seconds.
+INBOX_EMPTY_READS = 4
+# Eight minutes: a message the server fails to handle stays hidden for two, and this allows two such retries.
+INBOX_MAX_READS = 17
 GATE_STACK_RE = re.compile(r'^honua-gate-[1-9][0-9]*$')
 RELEASE_TIERS = ('rc', 'ga')
 TAP_QUEUE_RE = re.compile(r'^https://sqs\.us-east-1\.amazonaws\.com/[0-9]{12}/honua-gate-[0-9]+-tap$')
@@ -202,13 +202,12 @@ def _try_verify(verify_call: Callable[[], dict]) -> dict | None:
         return None
 
 
-def _poll_verification(verify_call: Callable[[], dict], deps: RunsItselfDeps,
-                       attempts: int = NOTIFICATION_POLL_ATTEMPTS) -> dict:
-    for attempt in range(1, attempts + 1):
+def _poll_verification(verify_call: Callable[[], dict], deps: RunsItselfDeps) -> dict:
+    for attempt in range(1, NOTIFICATION_POLL_ATTEMPTS + 1):
         evidence = _try_verify(verify_call)
         if evidence is not None:
             return evidence
-        if attempt < attempts:
+        if attempt < NOTIFICATION_POLL_ATTEMPTS:
             deps.sleep(NOTIFICATION_POLL_SECONDS)
     return verify_call()
 
@@ -295,19 +294,28 @@ def _verify_topic(receipt: dict, scope: tuple[str, tuple[dt.datetime, dt.datetim
         row, receipt, (stack_name, _row_notices(stack_name, window, deps)))}, deps)['notices']
 
 
+def _wait_until_inbox_settles(stack_name: str, deps: RunsItselfDeps) -> None:
+    empty_reads = 0
+    for read in range(INBOX_MAX_READS):
+        if read:
+            deps.sleep(NOTIFICATION_POLL_SECONDS)
+        try:
+            deps.verify_inbox(deps.aws, stack_name)
+            empty_reads += 1
+        except MetricPendingError as error:
+            empty_reads, pending = 0, error
+        if empty_reads == INBOX_EMPTY_READS:
+            return
+    raise MetricPendingError(f'the inbox did not stay empty: {pending}')
+
+
 def _verify_inbox(row: int, scope: tuple[str, list[dict]], deps: RunsItselfDeps) -> dict:
     """Evidence that the ops inbox took the incident notices, given those already seen on the operations topic."""
     stack_name, notices = scope
     if row not in ROW_WATCHDOG_STAGES:
         raise InboxNotVerifiedError(f'Row {row} ops inbox not verified: {INBOX_UNTRACEABLE}')
-
-    def inbox_drained() -> dict:
-        deps.verify_inbox(deps.aws, stack_name)
-        deps.sleep(INBOX_SETTLE_SECONDS)
-        deps.verify_inbox(deps.aws, stack_name)
-        return {'drained': True}
     try:
-        _poll_verification(inbox_drained, deps, INBOX_POLL_ATTEMPTS)
+        _wait_until_inbox_settles(stack_name, deps)
     except CAUGHT as error:
         raise InboxNotVerifiedError(f'Row {row} ops inbox not verified: {error}') from error
     return {'inboxVerified': True, 'inboxIncidentIds': sorted({item['incidentId'] for item in notices})}
