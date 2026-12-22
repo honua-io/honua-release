@@ -263,7 +263,7 @@ def _drift_steps() -> list[dict]:
     return yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))['jobs']['security-drift']['steps']
 
 
-@pytest.mark.parametrize('settings,resolved', [
+@pytest.mark.parametrize('case', [
     ({}, None),
     ({'VAR_STACK_NAME': STACK_NAME}, STACK_NAME),
     ({'INPUT_STACK_NAME': 'honua-other', 'VAR_STACK_NAME': STACK_NAME}, 'honua-other'),
@@ -272,7 +272,8 @@ def _drift_steps() -> list[dict]:
     ({'VAR_STACK_NAME': STACK_NAME, 'RELEASE_ROLE': ''}, None),
 ])
 @pytest.mark.parametrize('event', ['schedule', 'workflow_dispatch'])
-def test_the_drift_check_needs_a_stack_and_its_roles(tmp_path, event, settings, resolved) -> None:
+def test_the_drift_check_needs_a_stack_and_its_roles(tmp_path, event, case) -> None:
+    settings, resolved = case
     script = next(step['run'] for step in _drift_steps() if step.get('id') == 'target')
     output = tmp_path / 'output'
     output.touch()

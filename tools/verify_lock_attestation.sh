@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Verify a platform lock's attestation and keep the result in a log.
 # A train or manual freeze started from a ref other than trunk signs the lock with this run's own ref.
 set -euo pipefail
 
