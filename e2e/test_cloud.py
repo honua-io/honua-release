@@ -3219,19 +3219,24 @@ def test_run_passes_the_cell_topology_to_the_extended_runner(monkeypatch, manage
 
 # S9-demos-geoprocessing: the verdict logic is unit-tested in node; the topology plumbing in run.sh is
 # exercised for real against a stub candidate serving a fake capability manifest.
-def test_demos_geoprocessing_topology_verdicts():
+def _require_node():
     node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
+    if node:
+        return node
+    if os.environ.get("CI") == "true":
+        raise RuntimeError("node must be installed on CI; demo driver tests cannot be skipped there")
+    pytest.skip("node is not installed")
+
+
+def test_demos_geoprocessing_topology_verdicts():
+    node = _require_node()
     completed = subprocess.run([node, "--test", str(E2E_DIR / "drivers/demos/gp-topology.test.mjs")],
                                capture_output=True, text=True, timeout=120)
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 def test_demo_gp_execution_diagnostics():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
+    node = _require_node()
     completed = subprocess.run([node, "--test", str(E2E_DIR / "drivers/demos/gp-execution.test.mjs")],
                                capture_output=True, text=True)
     assert completed.returncode == 0, completed.stdout + completed.stderr
@@ -3240,9 +3245,7 @@ def test_demo_gp_execution_diagnostics():
 # S9 demo call log (run 38192851328, aws-serverless): a gateway 5xx without CORS headers is a call
 # the sample made, not a shim failure; the editing/workbench verdicts name who answered.
 def test_demos_call_log_attributes_gateway_answers_and_cors_blocked_calls():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
+    node = _require_node()
     completed = subprocess.run([node, "--test", str(E2E_DIR / "drivers/demos/backend-calls.test.mjs")],
                                capture_output=True, text=True, timeout=120)
     assert completed.returncode == 0, completed.stdout + completed.stderr

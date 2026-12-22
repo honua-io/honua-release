@@ -136,6 +136,16 @@ assert_contains "job summary" "did not boot"          "$(cat "$SUMMARY")"
 assert_contains "job summary" "134"                   "$(cat "$SUMMARY")"
 assert_contains "job summary" "Unhandled exception"   "$(cat "$SUMMARY")"
 
+echo "== case 9: missing required scenario fails the gate =="
+new_case missing-required
+{ scenario_row S1-mcp-handshake pass "initialize ok"
+} > "$CASE_DIR/scenarios.jsonl"
+echo '{"booted":true,"reason":null,"detail":null,"image":"x","healthUrl":null,"exitCode":null,"containerState":"running","errorLines":[]}' > "$CASE_DIR/boot.json"
+rc=0; ( unset E2E_REQUIRE_REAL; E2E_REQUIRED_SCENARIOS="S1-mcp-handshake,S-protocol-parity" E2E_SERVER_BOOTED=true assemble_report "$CASE_DIR" >/dev/null 2>&1 ) || rc=$?
+assert_eq "status" fail "$(jq -r .status "$REPORT")"
+assert_eq "exit code" 1 "$rc"
+assert_eq "missing row" fail "$(jq -r '.scenarios[]|select(.scenario=="S-protocol-parity")|.status' "$REPORT")"
+
 if [ "$FAILURES" -eq 0 ]; then
   echo "report.sh fixtures: OK"
 else

@@ -888,7 +888,8 @@ run_compose_upgrade_rollback() {
     CU_APPROVAL=approved-and-applied
   fi
   if [ "$COMPOSE_FAULT" = drop-seed-rows ]; then
-    db_exec 'DELETE FROM honua_data.e2e_src_fs WHERE ctid IN (SELECT ctid FROM honua_data.e2e_src_fs LIMIT 1)' >/dev/null 2>&1 || true
+    db_exec 'DELETE FROM honua_data.e2e_src_fs WHERE ctid IN (SELECT ctid FROM honua_data.e2e_src_fs LIMIT 1)' >/dev/null || {
+      cu_fail "could not inject drop-seed-rows fault"; return 1; }
     echo "FAULT INJECTED: drop-seed-rows deleted one honua_data.e2e_src_fs row during the upgrade"
   fi
   capture_state "$after_journal" "$after_sums" || { cu_fail "could not capture the upgraded state"; return 1; }

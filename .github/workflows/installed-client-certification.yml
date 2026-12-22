@@ -163,7 +163,9 @@ jobs:
             certification/installed-clients/test_driver_pages.py \
             certification/installed-clients/test_regression_human_approval.py \
             certification/installed-clients/interop/test_interop_human_approval.py \
-            certification/installed-clients/test_cloud_not_applicable.py -q
+            certification/installed-clients/test_cloud_not_applicable.py \
+            certification/installed-clients/test_mcp_layer_address.py \
+            certification/installed-clients/test_regression_publish.py -q
       - name: Verify configured readback through the actual public SDK process
         run: python certification/installed-clients/check_import_client_readback.py
       # Qualification is explicit until every external prerequisite has a complete fresh proof.

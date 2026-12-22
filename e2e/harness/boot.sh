@@ -139,11 +139,16 @@ cmd_up() {
     record_boot_failure "tls-certificate-failed" "could not write the run certificate into $E2E_TLS_DIR"
     return 5
   fi
-  if ! "${COMPOSE[@]}" pull server 2>/dev/null; then
+  local pull_log; pull_log="$(mktemp)"
+  if ! "${COMPOSE[@]}" pull server >"$pull_log" 2>&1; then
+    local pull_tail; pull_tail="$(tail -n 5 "$pull_log" | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g')"
+    cat "$pull_log" >&2
+    rm -f "$pull_log"
     record_boot_failure "image-pull-failed" \
-      "could not pull $HONUA_SERVER_IMAGE (unauthenticated / placeholder pin)"
+      "could not pull $HONUA_SERVER_IMAGE${pull_tail:+: $pull_tail}"
     return 3
   fi
+  rm -f "$pull_log"
   if ! "${COMPOSE[@]}" up -d; then
     record_boot_failure "compose-up-failed" "docker compose up -d failed for $HONUA_SERVER_IMAGE"
     return 4

@@ -14,6 +14,10 @@ SELF_TEST_PATHS = (
     "e2e/test_cost_meter.py", "e2e/test_aws_eks.py",
     "e2e/test_large_import.py", "e2e/test_retire_cloud_cell.py", "e2e/test_ga_single_tenant.py",
     "e2e/test_managed_custody.py",
+    "e2e/test_update_rollback.py", "e2e/test_cloud_tenant_fixture.py",
+    "e2e/dr-drill/test_contract.py", "e2e/test_formats.py",
+    "e2e/test_gp_batch_native.py", "e2e/test_deployment_cell.py",
+    "e2e/test_historical_candidate.py", "certification/console-read-approve/test_run.py",
 )
 
 # Opt-in PostgreSQL tests run in the dedicated database job; the remaining four are
