@@ -27,7 +27,7 @@ def _copy_baselines(tmp_path: Path) -> tuple[Path, dict]:
 def test_committed_provenance_manifest_verifies_repo_baselines():
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     verified = provenance.verify_provenance(ROOT, manifest)
-    assert len(verified) == 8
+    assert len(verified) == 9
     assert provenance.main(["verify", "--root", str(ROOT), "--manifest", str(MANIFEST_PATH)]) == 0
 
 
