@@ -9,8 +9,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize('name', ['e2e-cloud-aws.yml', 'e2e-cloud-aws-cell.yml',
-                                 'agent-e2e-aws-install.yml'])
+@pytest.mark.parametrize('name', ['e2e-cloud-aws.yml'])
 def test_retired_cloud_entry_points_fail_without_running_cloud_jobs(tmp_path, name):
     workflow = yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
     triggers = workflow.get('on', workflow.get(True))

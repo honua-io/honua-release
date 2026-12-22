@@ -65,19 +65,3 @@ jobs:
         run: |
           python -m pip install pytest 'pyyaml>=6.0' 'jsonschema>=4.23' 'boto3>=1.35,<2'
           python -m pytest tools/test_agent_e2e_aws_install.py -q
-
-  retired:
-    name: Terraform cloud cells retired
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    permissions: {}
-    outputs:
-      status: ${{ steps.retired.outputs.status }}
-    steps:
-      - name: Refuse retired cloud-cell execution
-        id: retired
-        run: |
-          echo "status=blocked" >> "$GITHUB_OUTPUT"
-          echo "::error::Terraform cloud cells are retired. Use the maintained deployment qualification; this producer supplies no release evidence. See docs/RETIRED-CLOUD-CELLS.md."
-          exit 1

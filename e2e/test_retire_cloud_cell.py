@@ -381,7 +381,7 @@ def test_manual_recovery_keeps_a_pinned_helper_after_producers_are_retired():
     import re
     import yaml
     root = Path(__file__).resolve().parents[1] / ".github/workflows"
-    cell = yaml.safe_load((root / "e2e-cloud-aws-cell.yml").read_text())
+    cell = yaml.safe_load((root / "e2e-cloud-aws.yml").read_text())
     assert set(cell["jobs"]) == {"retired"}
     assert "_retirement-tools" not in json.dumps(cell["jobs"])
     assert re.fullmatch(r"[0-9a-f]{40}", _retirement_helper_ref("cloud-cell-retirement.yml"))
