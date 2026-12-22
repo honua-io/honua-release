@@ -1,0 +1,44 @@
+"""AWS calls of one run: paging, and a record of every call that changes something."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from .waiting import Clock
+
+READ_OPERATION_PREFIXES = ("describe-", "get-", "list-")
+MAX_PAGES = 50
+
+AwsCall = Callable[..., dict[str, Any]]
+
+
+@dataclass
+class RecordedAws:
+    """Passes calls on and remembers when each change was made, so operator actions are counted, not assumed."""
+
+    aws: AwsCall
+    clock: Clock
+    changes: list[tuple[float, str]] = field(default_factory=list)
+
+    def __call__(self, *command: str) -> dict[str, Any]:
+        service, operation, *_ = command
+        if not operation.startswith(READ_OPERATION_PREFIXES):
+            self.changes.append((self.clock.monotonic(), f"{service}:{operation}"))
+        return self.aws(*command)
+
+    def changes_between(self, started: float, ended: float) -> list[str]:
+        return [name for at, name in self.changes if started < at <= ended]
+
+
+def all_pages(aws: AwsCall, command: tuple[str, ...], key: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    token: tuple[str, ...] = ()
+    for _ in range(MAX_PAGES):
+        page = aws(*command, *token)
+        items += page.get(key) or []
+        next_token = page.get("nextToken") or page.get("NextToken")
+        if not next_token:
+            return items
+        token = ("--next-token", str(next_token))
+    raise RuntimeError(f"{command[0]} {command[1]} did not end after {MAX_PAGES} pages")

@@ -49,10 +49,8 @@ def test_workflow_checks_ephemeral_inputs_and_rolling_bake_window():
         validate_case_variant(spec, StackVariant(inputs["stack_variant"]["default"]))
     assert "bake_probe" in inputs["case_set"]["options"]
     assert inputs["bake_window_minutes"]["default"] == "10"
-    assert "150 USD/mo" in inputs["stack_name"]["description"]
     assert "good_image_uri" in inputs
     assert "bad_image_uri" in inputs
-    assert "^honua-gate-[1-9][0-9]*$" in text
     assert "--stack-variant" in text
     assert "--bake-window-minutes" in text
     assert "--good-image-uri" in text
@@ -70,3 +68,33 @@ def test_workflow_checks_zero_executed_skipped_and_missing_assertions():
         'counts.get("unexpected_pass", 1) == 0',
     ):
         assert token in text
+
+
+def test_a_run_creates_its_own_install_and_always_deletes_it():
+    _, doc = _load_workflow()
+    assert "stack_name" not in doc.get("on", doc.get(True))["workflow_dispatch"]["inputs"]
+    steps = doc["jobs"]["live-failure-suite"]["steps"]
+    commands = [str(step.get("run", "")) for step in steps]
+
+    def position(command: str) -> int:
+        [index] = [index for index, text in enumerate(commands) if command in text]
+        return index
+
+    order = [position(command) for command in (
+        "cli.py plan", "create-install", "create-experiments", "cli.py run", "tear-down")]
+    assert order == sorted(order)
+    teardown = steps[order[-1]]
+    assert teardown["if"] == "always() && steps.install.outcome != 'skipped'"
+    assert steps[order[-1] - 1]["if"] == teardown["if"]
+    assert steps[order[1]]["id"] == "install"
+
+
+def test_the_suite_ends_before_the_fault_role_and_the_job_do():
+    _, doc = _load_workflow()
+    job = doc["jobs"]["live-failure-suite"]
+    [run] = [step["run"] for step in job["steps"] if "cli.py run" in str(step.get("run", ""))]
+    [fault_role] = [step["with"] for step in job["steps"] if "role-duration-seconds" in step.get("with", {})]
+    minutes = int(re.search(r"--max-minutes (\d+)", run)[1])
+    assert minutes * 60 < fault_role["role-duration-seconds"]
+    install_and_teardown_minutes = 140
+    assert minutes + install_and_teardown_minutes < job["timeout-minutes"]

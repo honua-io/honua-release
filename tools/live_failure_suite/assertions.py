@@ -39,7 +39,6 @@ def payload_checksum(payload: dict[str, Any]) -> str:
 class ProbeTransport:
     write_record: Callable[[str, dict[str, Any]], None]
     read_record: Callable[[str], dict[str, Any] | None]
-    delete_record: Callable[[str], None]
 
 
 class DataProbe:
@@ -70,10 +69,6 @@ class DataProbe:
             last_acknowledged_at=self._acknowledged[-1].acknowledged_at,
             verified_at=verified_at,
         )
-
-    def delete_records(self) -> None:
-        for item in self._acknowledged:
-            self._transport.delete_record(item.record_id)
 
     def _read_checksum(self, record_id: str) -> str:
         record = self._transport.read_record(record_id)

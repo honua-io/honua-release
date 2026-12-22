@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Sequence
@@ -13,16 +14,17 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from live_failure_suite.assertions import load_observations_file, redact_value, require_current_run
-from live_failure_suite.cases import CASE_SETS, resolve_cases
+from live_failure_suite.cases import CASE_SETS, resolve_cases, with_bake_window
 from live_failure_suite.evaluator import evaluate_suite, render_summary_markdown
 from live_failure_suite.injectors import (
     InjectionGuardError,
     TargetContext,
     validate_bake_window_minutes,
+    validate_case_images,
     validate_case_variant,
     validate_stack_name,
-    verify_target_before_injection,
 )
+from live_failure_suite.live import LiveInputs, run_live
 from live_failure_suite.models import (
     DEFAULT_BAKE_WINDOW_MINUTES,
     DEFAULT_DEPLOYMENT_STRATEGY,
@@ -32,8 +34,12 @@ from live_failure_suite.models import (
     CaseSpec,
     StackVariant,
 )
+from live_failure_suite.service_api import http_sender
+from live_failure_suite.suite_runner import SuiteRun, describe
 
-TOOLS_DIR = Path(__file__).resolve().parents[1]
+API_KEY_VARIABLE = "HONUA_GATE_STACK_KEY"
+AWS_CALL_TIMEOUT_SECONDS = 60
+DEFAULT_RUN_MINUTES = 200
 
 
 def _write_outputs(summary_data: tuple[dict, str], out_dir: Path, summary_path: Path | None) -> None:
@@ -94,6 +100,7 @@ def _validate_target_plan(cases: Sequence[CaseSpec], args: argparse.Namespace) -
     variant = StackVariant(args.stack_variant)
     for spec in cases:
         validate_case_variant(spec, variant)
+        validate_case_images(spec, args.good_image_uri, args.bad_image_uri)
     return variant
 
 
@@ -123,7 +130,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    cases = resolve_cases(args.case_set, args.cases)
+    cases = with_bake_window(resolve_cases(args.case_set, args.cases), args.bake_window_minutes)
     if not cases:
         print("Zero cases planned; failing closed.", file=sys.stderr)
         return 1
@@ -131,28 +138,36 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if not args.execute:
         print("Refusing live execution without --execute; failing closed.", file=sys.stderr)
         return 1
-    if str(TOOLS_DIR) not in sys.path:
-        sys.path.insert(0, str(TOOLS_DIR))
     from launch_stack_aws import AwsJsonTransport
 
-    aws = AwsJsonTransport(args.region)
     context = TargetContext(
         stack_name=args.stack_name,
         region=args.region,
         stack_variant=variant,
-        fis_template_prefix=args.fis_template_prefix,
         good_image_uri=args.good_image_uri,
         bad_image_uri=args.bad_image_uri,
+        client_token=args.run_token,
     )
-    for spec in cases:
-        verify_target_before_injection(aws, spec, context)
-    summary = evaluate_suite(cases, {})
+    inputs = LiveInputs(
+        aws=AwsJsonTransport(args.region, AWS_CALL_TIMEOUT_SECONDS),
+        send=http_sender(),
+        api_key=os.environ.get(API_KEY_VARIABLE, ""),
+        minutes=args.max_minutes,
+    )
+    run = _run_or_report(cases, context, inputs)
+    summary = evaluate_suite(cases, run.observations, run.problems)
     _write_outputs((summary.to_dict(), render_summary_markdown(summary)), args.out, args.summary)
-    print(
-        "Live case runner is not yet wired to execute injections against live stacks; failing closed.",
-        file=sys.stderr,
-    )
-    return 1
+    if summary.exit_code != 0:
+        print(f"Live failure suite failed: {redact_value('; '.join(summary.reasons))}", file=sys.stderr)
+    return summary.exit_code
+
+
+def _run_or_report(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInputs) -> SuiteRun:
+    """A run that breaks before its first case still writes a report, and the report is red."""
+    try:
+        return run_live(cases, context, inputs)
+    except Exception as error:  # noqa: BLE001
+        return SuiteRun(problems=[describe(error)])
 
 
 def _add_selection_args(parser: argparse.ArgumentParser) -> None:
@@ -172,6 +187,8 @@ def _add_target_args(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=DEFAULT_BAKE_WINDOW_MINUTES,
     )
+    parser.add_argument("--good-image-uri", default="")
+    parser.add_argument("--bad-image-uri", default="")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -201,9 +218,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_target_args(run_cmd)
     _add_selection_args(run_cmd)
     run_cmd.add_argument("--region", default=DEFAULT_REGION)
-    run_cmd.add_argument("--fis-template-prefix", default="")
-    run_cmd.add_argument("--good-image-uri", default="")
-    run_cmd.add_argument("--bad-image-uri", default="")
+    run_cmd.add_argument("--run-token", required=True, help="Short unique token for names this run creates.")
+    run_cmd.add_argument("--max-minutes", type=float, default=DEFAULT_RUN_MINUTES)
     run_cmd.add_argument("--out", type=Path, required=True)
     run_cmd.add_argument("--summary", type=Path)
     run_cmd.add_argument("--execute", action="store_true")

@@ -77,11 +77,11 @@ def test_bake_time_synthetic_probe_targets_rolling_deploy():
     spec = get_case("bake_time_synthetic_probe")
     assert spec.expectation is Expectation.PASS
     assert spec.injection.parameters["deploymentStrategy"] == "rolling"
-    assert spec.injection.parameters["heartbeatNamespace"] == "Honua/Operations"
-    assert spec.injection.parameters["heartbeatMetric"] == "Heartbeat"
+    assert spec.injection.parameters["parameterKey"] == "QualificationFault"
+    assert spec.injection.parameters["parameterValue"] == "ServeErrors"
     assert set(spec.pass_rule.extra_assertions) == {
         "pre_deploy_alarms_clear",
-        "bake_window_completed",
+        "release_rolled_back",
         "post_rollout_error_injected",
         "synthetic_probe_active",
         "alarm_fired_during_bake",

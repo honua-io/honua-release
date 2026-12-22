@@ -236,7 +236,9 @@ def _fail_reasons(
 def evaluate_suite(
     planned: Sequence[CaseSpec],
     observations: dict[str, CaseObservation],
+    run_problems: Sequence[str] = (),
 ) -> SuiteSummary:
+    """Judge every planned case; a problem of the run itself, such as a failed clean-up, also fails the suite."""
     results: list[CaseResult] = []
     for spec in planned:
         obs = observations.get(spec.case_id)
@@ -252,6 +254,7 @@ def evaluate_suite(
     unplanned = sorted(set(observations) - {spec.case_id for spec in planned})
     if unplanned:
         reasons += (f"observations for unplanned cases: {', '.join(unplanned)}",)
+    reasons += tuple(run_problems)
     overall = "pass" if not reasons else "fail"
     return SuiteSummary(
         overall=overall,

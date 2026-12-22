@@ -272,6 +272,18 @@ def test_disable_deletion_protection_skips_already_unprotected_stack():
     assert calls == ['describe-stacks']
 
 
+@pytest.mark.parametrize('role', ['ephemeral-test', 'fis-harness'])
+def test_a_disposable_stack_has_no_protection_to_turn_off(role):
+    calls: list[str] = []
+
+    def stub(_service, operation, *_args):
+        calls.append(operation)
+        return {'Stacks': [{'StackStatus': 'CREATE_COMPLETE', 'Tags': [{'Key': 'honua:stack-role', 'Value': role}]}]}
+
+    disable_deletion_protection(stub, STACK_ID, sleep=lambda _s: None)
+    assert calls == ['describe-stacks']
+
+
 def test_disable_deletion_protection_handles_no_updates_validation_error(tmp_path):
     captured: list[list[str]] = []
 

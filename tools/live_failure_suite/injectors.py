@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import re
 from typing import Any, Callable, Sequence
 
 from launch_stack_aws import STACK_CAPABILITIES
 
+from .aws_calls import all_pages
 from .models import (
     CHAOS_CASE_TAG_KEY,
     CHAOS_TARGET_TAG_KEY,
@@ -42,11 +44,28 @@ class InjectionGuardError(ValueError):
 
 
 @dataclass(frozen=True)
+class RollbackTriggers:
+    """Alarms that undo a stack update when they fire while it runs or in the minutes after it deployed."""
+
+    alarm_arns: tuple[str, ...] = ()
+    minutes: int = 0
+
+    def as_json(self) -> str:
+        """Sent even when empty: a stack otherwise keeps the triggers of its previous update."""
+        return json.dumps({
+            "RollbackTriggers": [{"Arn": arn, "Type": "AWS::CloudWatch::Alarm"} for arn in self.alarm_arns],
+            "MonitoringTimeInMinutes": self.minutes,
+        })
+
+
+NO_ROLLBACK_TRIGGERS = RollbackTriggers()
+
+
+@dataclass(frozen=True)
 class TargetContext:
     stack_name: str
     region: str
     stack_variant: StackVariant = StackVariant.STANDARD
-    fis_template_prefix: str = ""
     good_image_uri: str = ""
     bad_image_uri: str = ""
     client_token: str = ""
@@ -74,9 +93,6 @@ class TargetContext:
             tags[STACK_VARIANT_TAG_KEY] = spec.required_stack_variant.value
         return tags
 
-    def fis_prefix(self) -> str:
-        return self.fis_template_prefix or self.stack_name
-
 
 def validate_case_variant(spec: CaseSpec, stack_variant: StackVariant) -> None:
     if spec.required_stack_variant is not None and stack_variant is not spec.required_stack_variant:
@@ -84,6 +100,15 @@ def validate_case_variant(spec: CaseSpec, stack_variant: StackVariant) -> None:
             f"Case '{spec.case_id}' requires stack variant '{spec.required_stack_variant.value}', "
             f"got '{stack_variant.value}'"
         )
+
+
+def validate_case_images(spec: CaseSpec, good_image_uri: str, bad_image_uri: str) -> None:
+    """Refuse a missing image while planning, before an install is paid for."""
+    change_kind = spec.injection.parameters.get("changeKind")
+    if change_kind == "good_image":
+        _require_image_uri(good_image_uri, "good_image_uri")
+    if change_kind == "bad_image":
+        _require_image_uri(bad_image_uri, "bad_image_uri")
 
 
 def validate_bake_window_minutes(minutes: int) -> None:
@@ -152,25 +177,25 @@ def validate_fis_template_safety(template: dict[str, Any], spec: CaseSpec, conte
         raise InjectionGuardError("FIS template must stop on CloudWatch alarms")
 
 
-def resolve_fis_template_id(
+def resolve_fis_template(
     aws: Callable[..., dict[str, Any]],
     spec: CaseSpec,
     context: TargetContext,
-) -> str:
+) -> tuple[str, dict[str, Any]]:
+    """The id and content of the one template tagged for this stack and case."""
     validate_stack_name(context.stack_name)
     validate_case_variant(spec, context.stack_variant)
     suffix = str(spec.injection.parameters.get("templateSuffix", ""))
-    expected_name = f"{context.fis_prefix()}-{suffix}"
-    response = aws("fis", "list-experiment-templates")
+    expected_name = f"{context.stack_name}-{suffix}"
     matches = [
-        str(item["id"]) for item in response.get("experimentTemplates") or []
+        str(item["id"]) for item in all_pages(aws, ("fis", "list-experiment-templates"), "experimentTemplates")
         if item.get("id") and _matches_fis_template(item.get("tags") or {}, spec, context)
     ]
     if len(matches) != 1:
         raise InjectionGuardError(f"Expected one tagged FIS experiment template for '{expected_name}', found {len(matches)}")
     template = aws("fis", "get-experiment-template", "--id", matches[0]).get("experimentTemplate") or {}
     validate_fis_template_safety(template, spec, context)
-    return matches[0]
+    return matches[0], template
 
 
 def _matches_fis_template(
@@ -178,7 +203,7 @@ def _matches_fis_template(
     spec: CaseSpec,
     context: TargetContext,
 ) -> bool:
-    expected_name = f"{context.fis_prefix()}-{spec.injection.parameters.get('templateSuffix', '')}"
+    expected_name = f"{context.stack_name}-{spec.injection.parameters.get('templateSuffix', '')}"
     if tags.get(GATE_TAG_KEY) != GATE_TAG_VALUE:
         return False
     if tags.get(CHAOS_TARGET_TAG_KEY) != CHAOS_TARGET_TAG_VALUE:
@@ -246,8 +271,8 @@ def build_change_set_parameters(spec: CaseSpec, context: TargetContext) -> list[
                 f"{param_key} value '{value}' must match {DB_PASSWORD_GENERATION_RE.pattern}"
             )
         return [f"ParameterKey={param_key},ParameterValue={value}"]
-    if param_key:
-        return [f"ParameterKey={param_key},ParameterValue=rotate-{context.client_token}"]
+    if param_key == "QualificationFault":
+        return [f"ParameterKey={param_key},ParameterValue={spec.injection.parameters['parameterValue']}"]
     raise InjectionGuardError(f"Unsupported changeKind for case '{spec.case_id}'")
 
 
@@ -288,6 +313,7 @@ def build_create_change_set_command(
     spec: CaseSpec,
     context: TargetContext,
     change_set_name: str,
+    rollback: RollbackTriggers = NO_ROLLBACK_TRIGGERS,
 ) -> tuple[str, ...]:
     validate_stack_name(context.stack_name)
     if not context.existing_parameters:
@@ -309,6 +335,8 @@ def build_create_change_set_command(
         "UPDATE",
         "--on-stack-failure",
         "ROLLBACK",
+        "--rollback-configuration",
+        rollback.as_json(),
         "--capabilities",
         *STACK_CAPABILITIES,
         "--parameters",

@@ -146,7 +146,7 @@
       "opsInboxEntries": ["cloudwatch-alarm"],
       "extraChecks": {
         "pre_deploy_alarms_clear": {"executed": true, "passed": true, "detail": "all 6 ops alarms OK before deploy"},
-        "bake_window_completed": {"executed": true, "passed": true, "detail": "10m rolling-deploy bake window elapsed"},
+        "release_rolled_back": {"executed": true, "passed": true, "detail": "CloudFormation restored the previous release"},
         "synthetic_probe_active": {"executed": true, "passed": true, "detail": "probe kept quiet-traffic alarms fed"},
         "alarm_fired_during_bake": {"executed": true, "passed": true, "detail": "ops-Target5xx entered ALARM during bake"},
         "post_rollout_error_injected": {"executed": true, "passed": true, "detail": "errors started after rollout completed"}

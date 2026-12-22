@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .models import (
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
@@ -9,8 +11,6 @@ from .models import (
     DEFAULT_DEPLOYMENT_STRATEGY,
     GATE_TAG_KEY,
     GATE_TAG_VALUE,
-    HEARTBEAT_METRIC_NAME,
-    HEARTBEAT_METRIC_NAMESPACE,
     HIGH_AVAILABILITY_VARIANT_TAG_VALUE,
     STACK_VARIANT_TAG_KEY,
     CaseKind,
@@ -31,15 +31,6 @@ HA_TAG_SCOPE = {
     **TAG_SCOPE,
     STACK_VARIANT_TAG_KEY: HIGH_AVAILABILITY_VARIANT_TAG_VALUE,
 }
-
-ROLLING_DEPLOY_ALARM_SUFFIXES = (
-    "ops-Target5xx",
-    "ops-TargetLatency",
-    "ops-Edge5xx",
-    "ops-Heartbeat",
-    "ops-NoHealthyTargets",
-    "ops-SiteDown",
-)
 
 ROLLBACK_EXPECTED_FAIL_NOTE = (
     "Expects ECS to roll the deployment back itself; expected_fail while the installer sets Rollback=false. "
@@ -188,21 +179,23 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
     ),
     CaseSpec(
         case_id="bake_time_synthetic_probe",
-        title="Rolling deploy bake window and synthetic probe detect post-rollout errors",
+        title="A release that serves errors is detected and undone in its bake window",
         kind=CaseKind.BAKE_PROBE,
         expectation=Expectation.PASS,
         injection=InjectionSpec(
             kind=InjectionKind.BAKE_TIME_PROBE,
-            action_id="cloudwatch:DescribeAlarms",
+            action_id="cloudformation:ExecuteChangeSet",
             target_scope=TAG_SCOPE,
             parameters={
                 "deploymentStrategy": DEFAULT_DEPLOYMENT_STRATEGY,
                 "bakeWindowMinutes": DEFAULT_BAKE_WINDOW_MINUTES,
-                "heartbeatNamespace": HEARTBEAT_METRIC_NAMESPACE,
-                "heartbeatMetric": HEARTBEAT_METRIC_NAME,
-                "alarmSuffixes": ROLLING_DEPLOY_ALARM_SUFFIXES,
+                "parameterKey": "QualificationFault",
+                "parameterValue": "ServeErrors",
             },
-            description="Run synthetic probes across quiet traffic during a rolling-deploy bake window and verify alarms fire on post-rollout errors.",
+            description=(
+                "Release a server that passes its health checks and answers every other request with an error. "
+                "The stack update names the install's 5xx alarms as rollback triggers for the bake window."
+            ),
         ),
         pass_rule=PassRule(
             max_recovery_seconds=720.0,
@@ -211,10 +204,10 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             expected_ops_inbox_kind="cloudwatch-alarm",
             extra_assertions=(
                 "pre_deploy_alarms_clear",
-                "bake_window_completed",
                 "post_rollout_error_injected",
                 "synthetic_probe_active",
                 "alarm_fired_during_bake",
+                "release_rolled_back",
             ),
         ),
     ),
@@ -328,6 +321,16 @@ CASE_SETS: dict[str, tuple[str, ...]] = {
     "core": CORE_CASES,
     "all": tuple(spec.case_id for spec in _CASE_LIST),
 }
+
+
+def with_bake_window(cases: tuple[CaseSpec, ...], minutes: int) -> tuple[CaseSpec, ...]:
+    """The same cases, with the bake window this run was asked for."""
+    return tuple(
+        replace(spec, injection=replace(
+            spec.injection, parameters={**spec.injection.parameters, "bakeWindowMinutes": minutes}))
+        if spec.kind is CaseKind.BAKE_PROBE else spec
+        for spec in cases
+    )
 
 
 def get_case(case_id: str) -> CaseSpec:

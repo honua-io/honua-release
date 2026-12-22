@@ -1,0 +1,45 @@
+"""Connects a run to the test stack and the installed service."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from typing import Any, Callable, Sequence
+
+from .aws_calls import AwsCall, RecordedAws
+from .case_session import Harness
+from .gate_stack import GateStack, discover_installation
+from .injectors import InjectionGuardError, TargetContext, verify_target_before_injection
+from .models import CaseSpec
+from .probe_layer import ProbeLayer
+from .service_api import ServiceApi
+from .suite_runner import CLEAN_UP_RESERVE_SECONDS, SuiteRun, SuiteRunner
+from .waiting import Clock, Deadline
+
+CLIENT_TOKEN_RE = re.compile(r"^[a-z0-9-]{1,24}$")
+
+
+@dataclass(frozen=True)
+class LiveInputs:
+    aws: AwsCall
+    send: Callable[..., Any]
+    api_key: str
+    minutes: float
+    clock: Clock = Clock()
+
+
+def run_live(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInputs) -> SuiteRun:
+    """Run the cases; a run that cannot even connect is reported as a problem, never as an empty success."""
+    if not inputs.api_key:
+        raise InjectionGuardError("the run needs an admin API key of the test install")
+    if not CLIENT_TOKEN_RE.fullmatch(context.client_token):
+        raise InjectionGuardError(f"the run token must match {CLIENT_TOKEN_RE.pattern}")
+    aws = RecordedAws(inputs.aws, inputs.clock)
+    for spec in cases:
+        stack = verify_target_before_injection(aws, spec, context)
+    installation = discover_installation(aws, stack)
+    api = ServiceApi(installation.origin, inputs.api_key, inputs.send)
+    layer = ProbeLayer(api, f"gate_probe_{context.client_token}".replace("-", "_"))
+    deadline = Deadline.after(inputs.clock, inputs.minutes * 60 - CLEAN_UP_RESERVE_SECONDS)
+    harness = Harness(aws, GateStack(aws, installation), api, layer, deadline)
+    return SuiteRunner(harness, context, print).run(cases)
