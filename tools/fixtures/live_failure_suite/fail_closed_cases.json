@@ -8,13 +8,15 @@
       "expectedChecksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "observedChecksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "writtenAt": "2026-12-22T00:00:00Z",
-      "verifiedAt": "2026-12-22T00:04:00Z"
+      "verifiedAt": "2026-12-22T00:04:16Z",
+      "lastAcknowledgedAt": "2026-12-22T00:02:10Z"
     },
     "operatorActions": 0,
-    "opsInboxEntries": ["task_recovered"],
+    "opsInboxEntries": [],
     "extraChecks": {
       "desired_count_restored": {"executed": true, "passed": true}
-    }
+    },
+    "startedAt": "2026-12-22T00:00:10Z"
   },
   "data_loss_mismatch": {
     "caseId": "database_failover",
@@ -25,14 +27,16 @@
       "expectedChecksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "observedChecksum": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
       "writtenAt": "2026-12-22T00:00:00Z",
-      "verifiedAt": "2026-12-22T00:01:30Z"
+      "verifiedAt": "2026-12-22T00:01:46Z",
+      "lastAcknowledgedAt": "2026-12-22T00:00:55Z"
     },
     "operatorActions": 0,
-    "opsInboxEntries": ["database_recovered"],
+    "opsInboxEntries": ["rds-failover"],
     "extraChecks": {
       "database_available": {"executed": true, "passed": true},
       "multi_az_failover_verified": {"executed": true, "passed": true}
-    }
+    },
+    "startedAt": "2026-12-22T00:00:10Z"
   },
   "operator_action_detected": {
     "caseId": "worker_killed_mid_job",
@@ -43,13 +47,15 @@
       "expectedChecksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
       "observedChecksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
       "writtenAt": "2026-12-22T00:00:00Z",
-      "verifiedAt": "2026-12-22T00:02:00Z"
+      "verifiedAt": "2026-12-22T00:02:16Z",
+      "lastAcknowledgedAt": "2026-12-22T00:01:10Z"
     },
     "operatorActions": 1,
-    "opsInboxEntries": ["job_reconciled"],
+    "opsInboxEntries": [],
     "extraChecks": {
       "no_partial_layer": {"executed": true, "passed": true}
-    }
+    },
+    "startedAt": "2026-12-22T00:00:10Z"
   },
   "missing_ops_inbox_entry": {
     "caseId": "expired_credential",
@@ -60,13 +66,16 @@
       "expectedChecksum": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
       "observedChecksum": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
       "writtenAt": "2026-12-22T00:00:00Z",
-      "verifiedAt": "2026-12-22T00:01:00Z"
+      "verifiedAt": "2026-12-22T00:01:16Z",
+      "lastAcknowledgedAt": "2026-12-22T00:00:40Z"
     },
     "operatorActions": 0,
     "opsInboxEntries": ["unrelated_alert"],
     "extraChecks": {
-      "revoked_key_rejected": {"executed": true, "passed": true}
-    }
+      "revoked_key_rejected": {"executed": true, "passed": true},
+      "stored_password_replaced": {"executed": true, "passed": true}
+    },
+    "startedAt": "2026-12-22T00:00:10Z"
   },
   "skipped_case": {
     "caseId": "ecs_task_kill",
@@ -82,13 +91,15 @@
       "expectedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "observedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "writtenAt": "2026-12-22T00:00:00Z",
-      "verifiedAt": "2026-12-22T00:05:00Z"
+      "verifiedAt": "2026-12-22T00:05:16Z",
+      "lastAcknowledgedAt": "2026-12-22T00:02:40Z"
     },
     "operatorActions": 0,
-    "opsInboxEntries": ["deploy_failed"],
+    "opsInboxEntries": ["ecs-deployment-failed"],
     "extraChecks": {
       "rollback_completed": {"executed": true, "passed": false, "detail": "rollback disabled"}
-    }
+    },
+    "startedAt": "2026-12-22T00:00:10Z"
   },
   "unexpected_pass_bad_image": {
     "caseId": "bad_image_deploy",
@@ -99,14 +110,16 @@
       "expectedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "observedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "writtenAt": "2026-12-22T00:00:00Z",
-      "verifiedAt": "2026-12-22T00:03:00Z"
+      "verifiedAt": "2026-12-22T00:03:16Z",
+      "lastAcknowledgedAt": "2026-12-22T00:01:40Z"
     },
     "operatorActions": 0,
-    "opsInboxEntries": ["deploy_rolled_back"],
+    "opsInboxEntries": ["ecs-deployment-failed"],
     "extraChecks": {
       "rollback_completed": {"executed": true, "passed": true, "detail": "auto rollback completed"},
       "prior_version_restored": {"executed": true, "passed": true, "detail": "prior digest serving 200"}
-    }
+    },
+    "startedAt": "2026-12-22T00:00:10Z"
   },
   "bake_alarm_missed": {
     "caseId": "bake_time_synthetic_probe",
@@ -117,16 +130,19 @@
       "expectedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
       "observedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
       "writtenAt": "2026-12-22T00:00:00Z",
-      "verifiedAt": "2026-12-22T00:10:40Z"
+      "verifiedAt": "2026-12-22T00:10:56Z",
+      "lastAcknowledgedAt": "2026-12-22T00:05:30Z"
     },
     "operatorActions": 0,
-    "opsInboxEntries": ["bake_alarm_fired"],
+    "opsInboxEntries": ["cloudwatch-alarm"],
     "extraChecks": {
       "pre_deploy_alarms_clear": {"executed": true, "passed": true},
       "bake_window_completed": {"executed": true, "passed": true},
       "synthetic_probe_active": {"executed": true, "passed": true},
-      "alarm_fired_during_bake": {"executed": true, "passed": false, "detail": "no alarm fired during bake window"}
-    }
+      "alarm_fired_during_bake": {"executed": true, "passed": false, "detail": "no alarm fired during bake window"},
+      "post_rollout_error_injected": {"executed": true, "passed": true}
+    },
+    "startedAt": "2026-12-22T00:00:10Z"
   },
   "bake_probe_missing_assertion": {
     "caseId": "bake_time_synthetic_probe",
@@ -137,14 +153,17 @@
       "expectedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
       "observedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
       "writtenAt": "2026-12-22T00:00:00Z",
-      "verifiedAt": "2026-12-22T00:10:20Z"
+      "verifiedAt": "2026-12-22T00:10:36Z",
+      "lastAcknowledgedAt": "2026-12-22T00:05:20Z"
     },
     "operatorActions": 0,
-    "opsInboxEntries": ["bake_alarm_fired"],
+    "opsInboxEntries": ["cloudwatch-alarm"],
     "extraChecks": {
       "pre_deploy_alarms_clear": {"executed": true, "passed": true},
       "bake_window_completed": {"executed": true, "passed": true},
-      "alarm_fired_during_bake": {"executed": true, "passed": true}
-    }
+      "alarm_fired_during_bake": {"executed": true, "passed": true},
+      "post_rollout_error_injected": {"executed": true, "passed": true}
+    },
+    "startedAt": "2026-12-22T00:00:10Z"
   }
 }

@@ -168,7 +168,9 @@ def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):
     assert cli_main([
         "evaluate", "--case-set", "custom", "--cases", "ecs_task_kill,bad_image_deploy",
         "--observations", str(baseline), "--out", str(out_fail),
-    ]) == 0
+    ]) == 1
+    unplanned = json.loads((out_fail / "summary.json").read_text(encoding="utf-8"))
+    assert any(reason.startswith("observations for unplanned cases") for reason in unplanned["reasons"])
 
     partial_obs = tmp_path / "partial.json"
     partial_obs.write_text(json.dumps({"observations": []}), encoding="utf-8")
@@ -297,3 +299,54 @@ def test_cli_redacts_markdown_and_step_summary(tmp_path):
         assert "000000000000" not in text
         assert "arn:aws:" not in text
         assert "<redacted>" in text
+
+
+def _baseline_observation(case_id: str) -> dict:
+    data = json.loads((FIXTURES / "all_cases_expected_baseline.json").read_text(encoding="utf-8"))
+    return next(item for item in data["observations"] if item["caseId"] == case_id)
+
+
+def _status(raw: dict) -> OutcomeStatus:
+    return evaluate_case(get_case(raw["caseId"]), observation_from_dict(raw)).status
+
+
+@pytest.mark.parametrize("probe_times", [
+    {"writtenAt": "2026-12-22T00:00:11Z"},
+    {"lastAcknowledgedAt": "2026-12-22T00:00:09Z"},
+    {"verifiedAt": "2026-12-22T00:00:40Z"},
+    {"writtenAt": ""},
+    {"lastAcknowledgedAt": "not-a-time"},
+    {"verifiedAt": "2026-12-22T00:10:00"},
+])
+def test_data_probe_must_span_the_fault_and_be_verified_after_recovery(probe_times):
+    raw = _baseline_observation("ecs_task_kill")
+    assert _status(raw) is OutcomeStatus.PASS
+    raw["dataProbe"].update(probe_times)
+    assert _status(raw) is OutcomeStatus.UNEXPECTED_FAIL
+
+
+def test_missing_fault_start_fails_the_data_probe():
+    raw = _baseline_observation("ecs_task_kill")
+    del raw["startedAt"]
+    assert _status(raw) is OutcomeStatus.UNEXPECTED_FAIL
+
+
+def test_unexpected_inbox_entry_fails_a_case_that_should_stay_quiet():
+    raw = _baseline_observation("worker_killed_mid_job")
+    raw["opsInboxEntries"] = ["cloudwatch-alarm"]
+    assert _status(raw) is OutcomeStatus.PASS
+    raw["opsInboxEntries"] = ["cloudwatch-alarm", "background-job-failed"]
+    assert _status(raw) is OutcomeStatus.UNEXPECTED_FAIL
+
+
+def test_expected_fail_covers_only_the_missing_ecs_rollback():
+    raw = _baseline_observation("bad_image_deploy")
+    assert _status(raw) is OutcomeStatus.EXPECTED_FAIL
+    raw["extraChecks"]["prior_version_restored"]["passed"] = False
+    assert _status(raw) is OutcomeStatus.UNEXPECTED_FAIL
+
+    slow_rollback = _baseline_observation("bad_image_deploy")
+    slow_rollback["extraChecks"]["rollback_completed"]["passed"] = True
+    slow_rollback["recoverySeconds"] = 900.0
+    slow_rollback["dataProbe"]["verifiedAt"] = "2026-12-22T02:00:00Z"
+    assert _status(slow_rollback) is OutcomeStatus.UNEXPECTED_FAIL

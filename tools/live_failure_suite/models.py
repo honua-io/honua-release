@@ -93,10 +93,11 @@ class PassRule:
     max_recovery_seconds: float
     require_data_probe: bool
     require_zero_operator_action: bool
-    expected_ops_inbox_kind: str
+    expected_ops_inbox_kind: str | None
     extra_assertions: tuple[str, ...] = ()
     expected_failure_assertions: tuple[str, ...] = ()
     required_failure_assertions: tuple[str, ...] = ()
+    tolerated_ops_inbox_kinds: tuple[str, ...] = ()
 
     def required_assertions(self) -> tuple[str, ...]:
         base = list(REQUIRED_ASSERTIONS)
@@ -119,10 +120,10 @@ class CaseSpec:
 
 
 @dataclass(frozen=True)
-class PendingProbe:
-    probe_id: str
-    expected_checksum: str
-    written_at: str
+class AcknowledgedWrite:
+    record_id: str
+    checksum: str
+    acknowledged_at: str
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,7 @@ class ProbeResult:
     expected_checksum: str
     observed_checksum: str
     written_at: str
+    last_acknowledged_at: str
     verified_at: str
 
     @property

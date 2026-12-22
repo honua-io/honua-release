@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Callable, Sequence
+
+from launch_stack_aws import STACK_CAPABILITIES
 
 from .models import (
     CHAOS_CASE_TAG_KEY,
@@ -30,6 +33,10 @@ from .models import (
 )
 
 
+STACK_ID_RE = re.compile(r"^arn:(aws[a-z-]*):cloudformation:([a-z0-9-]+):([0-9]{12}):stack/([^/]+)/[^/]+$")
+MISSING_WEBHOOK_SECRET = "honua-gate-missing-webhook-AbC123"
+
+
 class InjectionGuardError(ValueError):
     """Raised when a stack or experiment target violates safety scoping."""
 
@@ -44,6 +51,7 @@ class TargetContext:
     bad_image_uri: str = ""
     client_token: str = ""
     existing_parameters: tuple[dict[str, Any], ...] | None = None
+    stack_id: str = ""
 
     def required_stack_tags(self) -> dict[str, str]:
         return {
@@ -124,6 +132,19 @@ def validate_fis_template_scope(template: dict[str, Any], required_tags: dict[st
                 )
 
 
+def validate_fis_template_safety(template: dict[str, Any], spec: CaseSpec, context: TargetContext) -> None:
+    """Refuse a template that reaches past the stack, does something else, or has no alarm to stop it."""
+    validate_fis_template_scope(template, context.required_fis_target_tags(spec))
+    actions = [action.get("actionId") for action in (template.get("actions") or {}).values()]
+    if actions != [spec.injection.action_id]:
+        raise InjectionGuardError(f"FIS template actions {actions} are not exactly '{spec.injection.action_id}'")
+    stop_conditions = template.get("stopConditions") or []
+    if not stop_conditions or any(
+        item.get("source") != "aws:cloudwatch:alarm" or not item.get("value") for item in stop_conditions
+    ):
+        raise InjectionGuardError("FIS template must stop on CloudWatch alarms")
+
+
 def resolve_fis_template_id(
     aws: Callable[..., dict[str, Any]],
     spec: CaseSpec,
@@ -134,13 +155,15 @@ def resolve_fis_template_id(
     suffix = str(spec.injection.parameters.get("templateSuffix", ""))
     expected_name = f"{context.fis_prefix()}-{suffix}"
     response = aws("fis", "list-experiment-templates")
-    for item in response.get("experimentTemplates") or []:
-        tags = item.get("tags") or {}
-        if _matches_fis_template(tags, spec, context):
-            template_id = str(item.get("id", ""))
-            if template_id:
-                return template_id
-    raise InjectionGuardError(f"No tagged FIS experiment template found for '{expected_name}'")
+    matches = [
+        str(item["id"]) for item in response.get("experimentTemplates") or []
+        if item.get("id") and _matches_fis_template(item.get("tags") or {}, spec, context)
+    ]
+    if len(matches) != 1:
+        raise InjectionGuardError(f"Expected one tagged FIS experiment template for '{expected_name}', found {len(matches)}")
+    template = aws("fis", "get-experiment-template", "--id", matches[0]).get("experimentTemplate") or {}
+    validate_fis_template_safety(template, spec, context)
+    return matches[0]
 
 
 def _matches_fis_template(
@@ -207,7 +230,7 @@ def build_change_set_parameters(spec: CaseSpec, context: TargetContext) -> list[
     if change_kind == "good_config":
         return ["ParameterKey=WatchdogMode,ParameterValue=NotifyOnly"]
     if change_kind == "bad_config":
-        return ["ParameterKey=OidcAuthority,ParameterValue=https://invalid.example.invalid/oidc"]
+        return [f"ParameterKey=FeatureChangeWebhookSecretArn,ParameterValue={_missing_secret_arn(context)}"]
     param_key = str(spec.injection.parameters.get("parameterKey", ""))
     if param_key == "ApplicationDatabasePasswordGeneration":
         value = f"rotate-{context.client_token}"
@@ -219,6 +242,15 @@ def build_change_set_parameters(spec: CaseSpec, context: TargetContext) -> list[
     if param_key:
         return [f"ParameterKey={param_key},ParameterValue=rotate-{context.client_token}"]
     raise InjectionGuardError(f"Unsupported changeKind for case '{spec.case_id}'")
+
+
+def _missing_secret_arn(context: TargetContext) -> str:
+    """A well-formed ARN the template accepts, for a secret that does not exist in the stack's own account."""
+    match = STACK_ID_RE.fullmatch(context.stack_id)
+    if match is None or match.group(4) != context.stack_name:
+        raise InjectionGuardError("TargetContext.stack_id must be the target stack's ARN")
+    partition, region, account, _ = match.groups()
+    return f"arn:{partition}:secretsmanager:{region}:{account}:secret:{MISSING_WEBHOOK_SECRET}"
 
 
 def _require_image_uri(uri: str, label: str) -> None:
@@ -270,6 +302,8 @@ def build_create_change_set_command(
         "UPDATE",
         "--on-stack-failure",
         "ROLLBACK",
+        "--capabilities",
+        *STACK_CAPABILITIES,
         "--parameters",
         *params,
     )

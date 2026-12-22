@@ -42,19 +42,15 @@ ROLLING_DEPLOY_ALARM_SUFFIXES = (
 )
 
 ROLLBACK_EXPECTED_FAIL_NOTE = (
-    "Expects automatic rollback; marked expected_fail until installer Rollback=true lands."
+    "Expects ECS to roll the deployment back itself; expected_fail while the installer sets Rollback=false. "
+    "The failed stack update still restores the prior version, only later."
 )
 
-ROLLBACK_EXPECTED_FAILURE_ASSERTIONS = (
-    "ops_inbox_entry",
-    "rollback_completed",
-    "prior_version_restored",
-)
+ROLLBACK_EXPECTED_FAILURE_ASSERTIONS = ("rollback_completed", "recovery_time")
+ROLLBACK_REQUIRED_FAILURE_ASSERTIONS = ("rollback_completed",)
 
-ROLLBACK_REQUIRED_FAILURE_ASSERTIONS = (
-    "rollback_completed",
-    "prior_version_restored",
-)
+# The server raises no finding for a task stopped through the ECS API, but losing the only healthy task may trip an alarm.
+TASK_LOSS_TOLERATED_INBOX_KINDS = ("cloudwatch-alarm",)
 
 _CASE_LIST: tuple[CaseSpec, ...] = (
     CaseSpec(
@@ -73,7 +69,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             max_recovery_seconds=180.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="task_recovered",
+            expected_ops_inbox_kind=None,
+            tolerated_ops_inbox_kinds=TASK_LOSS_TOLERATED_INBOX_KINDS,
             extra_assertions=("desired_count_restored",),
         ),
     ),
@@ -98,7 +95,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             max_recovery_seconds=180.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="database_recovered",
+            expected_ops_inbox_kind="rds-failover",
             extra_assertions=("database_available", "multi_az_failover_verified"),
         ),
     ),
@@ -118,7 +115,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             max_recovery_seconds=420.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="job_reconciled",
+            expected_ops_inbox_kind=None,
+            tolerated_ops_inbox_kinds=TASK_LOSS_TOLERATED_INBOX_KINDS,
             extra_assertions=("no_partial_layer",),
         ),
     ),
@@ -132,13 +130,13 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             action_id="cloudformation:ExecuteChangeSet",
             target_scope=TAG_SCOPE,
             parameters={"onStackFailure": "ROLLBACK", "changeKind": "bad_config"},
-            description="Apply an invalid configuration parameter via CloudFormation change set expecting rollback.",
+            description="Point the server at a webhook secret that does not exist, so its new tasks cannot start.",
         ),
         pass_rule=PassRule(
             max_recovery_seconds=420.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="deploy_rolled_back",
+            expected_ops_inbox_kind="ecs-deployment-failed",
             extra_assertions=("rollback_completed", "prior_version_restored"),
             expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
             required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
@@ -161,7 +159,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             max_recovery_seconds=480.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="deploy_rolled_back",
+            expected_ops_inbox_kind="ecs-deployment-failed",
             extra_assertions=("rollback_completed", "prior_version_restored"),
             expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
             required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
@@ -178,14 +176,14 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             action_id="cloudformation:ExecuteChangeSet",
             target_scope=TAG_SCOPE,
             parameters={"parameterKey": "ApplicationDatabasePasswordGeneration", "revokeProbeKey": True},
-            description="Bump DB password generation via CloudFormation and revoke an ephemeral probe API key.",
+            description="Store a new database password, bump its generation via CloudFormation and revoke a probe API key.",
         ),
         pass_rule=PassRule(
             max_recovery_seconds=300.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="credential_rotated",
-            extra_assertions=("revoked_key_rejected",),
+            expected_ops_inbox_kind=None,
+            extra_assertions=("stored_password_replaced", "revoked_key_rejected"),
         ),
     ),
     CaseSpec(
@@ -210,10 +208,11 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             max_recovery_seconds=720.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="bake_alarm_fired",
+            expected_ops_inbox_kind="cloudwatch-alarm",
             extra_assertions=(
                 "pre_deploy_alarms_clear",
                 "bake_window_completed",
+                "post_rollout_error_injected",
                 "synthetic_probe_active",
                 "alarm_fired_during_bake",
             ),
@@ -235,7 +234,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             max_recovery_seconds=420.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="upgrade_completed",
+            expected_ops_inbox_kind=None,
             extra_assertions=("target_version_active",),
         ),
     ),
@@ -255,7 +254,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             max_recovery_seconds=480.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="deploy_rolled_back",
+            expected_ops_inbox_kind="ecs-deployment-failed",
             extra_assertions=("rollback_completed", "prior_version_restored"),
             expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
             required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
@@ -278,7 +277,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             max_recovery_seconds=420.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="upgrade_completed",
+            expected_ops_inbox_kind=None,
             extra_assertions=("target_config_active",),
         ),
     ),
@@ -292,13 +291,13 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             action_id="cloudformation:ExecuteChangeSet",
             target_scope=TAG_SCOPE,
             parameters={"onStackFailure": "ROLLBACK", "changeKind": "bad_config"},
-            description="Attempt a non-schema update with an invalid configuration parameter expecting rollback.",
+            description="Update to a webhook secret that does not exist, so the new tasks cannot start.",
         ),
         pass_rule=PassRule(
             max_recovery_seconds=420.0,
             require_data_probe=True,
             require_zero_operator_action=True,
-            expected_ops_inbox_kind="deploy_rolled_back",
+            expected_ops_inbox_kind="ecs-deployment-failed",
             extra_assertions=("rollback_completed", "prior_version_restored"),
             expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
             required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,

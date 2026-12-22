@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import datetime as dt
 import hashlib
 import json
 from pathlib import Path
 import re
 from typing import Any, Callable
 
-from .models import CaseObservation, PendingProbe, ProbeResult
+from .models import AcknowledgedWrite, CaseObservation, ProbeResult
 
 REDACTION_PATTERNS = (
     re.compile(r"arn:aws[a-z-]*:[^\s'\",)]*"),
@@ -41,64 +42,66 @@ class ProbeTransport:
     delete_record: Callable[[str], None]
 
 
-def create_data_probe(
-    probe_id: str,
-    transport: ProbeTransport,
-    written_at: str,
-) -> PendingProbe:
-    """Write a deterministic probe record before injection and retain it until verification."""
-    record = {"probeId": probe_id, "writtenAt": written_at}
-    expected = payload_checksum(record)
-    transport.write_record(probe_id, record)
-    return PendingProbe(probe_id=probe_id, expected_checksum=expected, written_at=written_at)
+class DataProbe:
+    """Records every write the service acknowledged, before and during a fault, and reads each one back afterwards."""
+
+    def __init__(self, probe_id: str, transport: ProbeTransport) -> None:
+        self.probe_id = probe_id
+        self._transport = transport
+        self._acknowledged: list[AcknowledgedWrite] = []
+
+    def write(self, acknowledged_at: str) -> None:
+        """Write one record; a write the service refuses raises and is not counted as acknowledged."""
+        record_id = f"{self.probe_id}-{len(self._acknowledged) + 1}"
+        record = {"probeId": record_id, "writtenAt": acknowledged_at}
+        self._transport.write_record(record_id, record)
+        self._acknowledged.append(AcknowledgedWrite(record_id, payload_checksum(record), acknowledged_at))
+
+    def verify(self, verified_at: str) -> ProbeResult:
+        if not self._acknowledged:
+            raise ValueError(f"data probe '{self.probe_id}' has no acknowledged write to verify")
+        expected = {item.record_id: item.checksum for item in self._acknowledged}
+        observed = {item.record_id: self._read_checksum(item.record_id) for item in self._acknowledged}
+        return ProbeResult(
+            probe_id=self.probe_id,
+            expected_checksum=payload_checksum(expected),
+            observed_checksum=payload_checksum(observed),
+            written_at=self._acknowledged[0].acknowledged_at,
+            last_acknowledged_at=self._acknowledged[-1].acknowledged_at,
+            verified_at=verified_at,
+        )
+
+    def delete_records(self) -> None:
+        for item in self._acknowledged:
+            self._transport.delete_record(item.record_id)
+
+    def _read_checksum(self, record_id: str) -> str:
+        record = self._transport.read_record(record_id)
+        return payload_checksum(record) if isinstance(record, dict) else ""
 
 
-def verify_data_probe(
-    pending: PendingProbe,
-    transport: ProbeTransport,
-    verified_at: str,
-) -> ProbeResult:
-    """Verify the retained probe record after recovery, then clean it up."""
+def parse_utc(value: str) -> dt.datetime | None:
     try:
-        observed_record = transport.read_record(pending.probe_id)
-        observed = payload_checksum(observed_record) if isinstance(observed_record, dict) else ""
-    finally:
-        try:
-            transport.delete_record(pending.probe_id)
-        except Exception:
-            pass
-    return ProbeResult(
-        probe_id=pending.probe_id,
-        expected_checksum=pending.expected_checksum,
-        observed_checksum=observed,
-        written_at=pending.written_at,
-        verified_at=verified_at,
-    )
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
 
 
-def match_ops_inbox_entries(
-    expected_kind: str,
-    notices: list[dict[str, Any]],
-    findings: list[dict[str, Any]],
-) -> tuple[str, ...]:
-    """Collect observed ops-inbox kinds from notification tap notices and findings."""
-    found: list[str] = []
-    for item in notices:
-        if not isinstance(item, dict):
-            continue
-        stage = item.get("stage")
-        kind = item.get("kind")
-        if isinstance(stage, str) and stage:
-            found.append(stage)
-        if isinstance(kind, str) and kind:
-            found.append(kind)
-    for item in findings:
-        if not isinstance(item, dict):
-            continue
-        kind = item.get("kind")
-        if isinstance(kind, str) and kind:
-            found.append(kind)
-    return tuple(dict.fromkeys(found))
+def ops_inbox_rules_since(findings: list[dict[str, Any]], fault_started_at: str) -> tuple[str, ...]:
+    """Rules of the server's ops findings detected at or after the fault; an earlier finding is no evidence."""
+    started = parse_utc(fault_started_at)
+    if started is None:
+        raise ValueError("fault_started_at must be a UTC timestamp")
+    rules: list[str] = []
+    for finding in findings:
+        rule = finding.get("rule")
+        detected = parse_utc(str(finding.get("detectedAt", "")))
+        if not isinstance(rule, str) or not rule or detected is None:
+            raise ValueError("ops finding lacks a rule or a detectedAt timestamp")
+        if detected >= started:
+            rules.append(rule)
+    return tuple(dict.fromkeys(rules))
 
 
 def _parse_probe(raw: Any) -> ProbeResult | None:
@@ -115,6 +118,7 @@ def _parse_probe(raw: Any) -> ProbeResult | None:
         expected_checksum=expected,
         observed_checksum=observed,
         written_at=str(raw.get("writtenAt", "")),
+        last_acknowledged_at=str(raw.get("lastAcknowledgedAt", "")),
         verified_at=str(raw.get("verifiedAt", "")),
     )
 

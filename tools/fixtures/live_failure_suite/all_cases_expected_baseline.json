@@ -9,13 +9,15 @@
         "expectedChecksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "observedChecksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "writtenAt": "2026-12-22T00:00:00Z",
-        "verifiedAt": "2026-12-22T00:00:45Z"
+        "verifiedAt": "2026-12-22T00:00:58Z",
+        "lastAcknowledgedAt": "2026-12-22T00:00:31Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["task_recovered"],
+      "opsInboxEntries": [],
       "extraChecks": {
         "desired_count_restored": {"executed": true, "passed": true, "detail": "desired=1 running=1"}
-      }
+      },
+      "startedAt": "2026-12-22T00:00:10Z"
     },
     {
       "caseId": "database_failover",
@@ -26,14 +28,16 @@
         "expectedChecksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "observedChecksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "writtenAt": "2026-12-22T00:02:00Z",
-        "verifiedAt": "2026-12-22T00:03:40Z"
+        "verifiedAt": "2026-12-22T00:03:54Z",
+        "lastAcknowledgedAt": "2026-12-22T00:02:59Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["database_recovered"],
+      "opsInboxEntries": ["rds-failover"],
       "extraChecks": {
         "database_available": {"executed": true, "passed": true, "detail": "status=available"},
         "multi_az_failover_verified": {"executed": true, "passed": true, "detail": "az changed on high-availability stack"}
-      }
+      },
+      "startedAt": "2026-12-22T00:02:10Z"
     },
     {
       "caseId": "worker_killed_mid_job",
@@ -44,13 +48,15 @@
         "expectedChecksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         "observedChecksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         "writtenAt": "2026-12-22T00:05:00Z",
-        "verifiedAt": "2026-12-22T00:08:05Z"
+        "verifiedAt": "2026-12-22T00:08:21Z",
+        "lastAcknowledgedAt": "2026-12-22T00:06:42Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["job_reconciled"],
+      "opsInboxEntries": [],
       "extraChecks": {
         "no_partial_layer": {"executed": true, "passed": true, "detail": "0 partial layers"}
-      }
+      },
+      "startedAt": "2026-12-22T00:05:10Z"
     },
     {
       "caseId": "bad_config_push",
@@ -61,14 +67,16 @@
         "expectedChecksum": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
         "observedChecksum": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
         "writtenAt": "2026-12-22T00:10:00Z",
-        "verifiedAt": "2026-12-22T00:17:00Z"
+        "verifiedAt": "2026-12-22T00:17:16Z",
+        "lastAcknowledgedAt": "2026-12-22T00:13:40Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["deploy_failed"],
+      "opsInboxEntries": ["ecs-deployment-failed"],
       "extraChecks": {
-        "rollback_completed": {"executed": true, "passed": false, "detail": "automatic rollback disabled"},
-        "prior_version_restored": {"executed": true, "passed": false, "detail": "prior config not restored"}
-      }
+        "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
+        "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
+      },
+      "startedAt": "2026-12-22T00:10:10Z"
     },
     {
       "caseId": "bad_image_deploy",
@@ -79,14 +87,16 @@
         "expectedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "observedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "writtenAt": "2026-12-22T00:20:00Z",
-        "verifiedAt": "2026-12-22T00:28:00Z"
+        "verifiedAt": "2026-12-22T00:28:16Z",
+        "lastAcknowledgedAt": "2026-12-22T00:24:10Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["deploy_failed"],
+      "opsInboxEntries": ["ecs-deployment-failed"],
       "extraChecks": {
-        "rollback_completed": {"executed": true, "passed": false, "detail": "automatic rollback disabled"},
-        "prior_version_restored": {"executed": true, "passed": false, "detail": "prior image not restored"}
-      }
+        "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
+        "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
+      },
+      "startedAt": "2026-12-22T00:20:10Z"
     },
     {
       "caseId": "expired_credential",
@@ -97,13 +107,16 @@
         "expectedChecksum": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
         "observedChecksum": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
         "writtenAt": "2026-12-22T00:30:00Z",
-        "verifiedAt": "2026-12-22T00:31:16Z"
+        "verifiedAt": "2026-12-22T00:31:32Z",
+        "lastAcknowledgedAt": "2026-12-22T00:30:48Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["credential_rotated"],
+      "opsInboxEntries": [],
       "extraChecks": {
-        "revoked_key_rejected": {"executed": true, "passed": true, "detail": "401 in 1.2s"}
-      }
+        "revoked_key_rejected": {"executed": true, "passed": true, "detail": "401 in 1.2s"},
+        "stored_password_replaced": {"executed": true, "passed": true, "detail": "new secret version stored before the update"}
+      },
+      "startedAt": "2026-12-22T00:30:10Z"
     },
     {
       "caseId": "bake_time_synthetic_probe",
@@ -114,16 +127,19 @@
         "expectedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
         "observedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
         "writtenAt": "2026-12-22T00:32:00Z",
-        "verifiedAt": "2026-12-22T00:42:20Z"
+        "verifiedAt": "2026-12-22T00:42:36Z",
+        "lastAcknowledgedAt": "2026-12-22T00:37:20Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["bake_alarm_fired"],
+      "opsInboxEntries": ["cloudwatch-alarm"],
       "extraChecks": {
         "pre_deploy_alarms_clear": {"executed": true, "passed": true, "detail": "all 6 ops alarms OK before deploy"},
         "bake_window_completed": {"executed": true, "passed": true, "detail": "10m rolling-deploy bake window elapsed"},
         "synthetic_probe_active": {"executed": true, "passed": true, "detail": "probe kept quiet-traffic alarms fed"},
-        "alarm_fired_during_bake": {"executed": true, "passed": true, "detail": "ops-Target5xx entered ALARM during bake"}
-      }
+        "alarm_fired_during_bake": {"executed": true, "passed": true, "detail": "ops-Target5xx entered ALARM during bake"},
+        "post_rollout_error_injected": {"executed": true, "passed": true, "detail": "errors started after rollout completed"}
+      },
+      "startedAt": "2026-12-22T00:32:10Z"
     },
     {
       "caseId": "upgrade_good_image",
@@ -134,13 +150,15 @@
         "expectedChecksum": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
         "observedChecksum": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
         "writtenAt": "2026-12-22T00:35:00Z",
-        "verifiedAt": "2026-12-22T00:37:20Z"
+        "verifiedAt": "2026-12-22T00:37:36Z",
+        "lastAcknowledgedAt": "2026-12-22T00:36:20Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["upgrade_completed"],
+      "opsInboxEntries": [],
       "extraChecks": {
         "target_version_active": {"executed": true, "passed": true, "detail": "new digest active"}
-      }
+      },
+      "startedAt": "2026-12-22T00:35:10Z"
     },
     {
       "caseId": "upgrade_bad_image",
@@ -151,14 +169,16 @@
         "expectedChecksum": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
         "observedChecksum": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
         "writtenAt": "2026-12-22T00:40:00Z",
-        "verifiedAt": "2026-12-22T00:48:00Z"
+        "verifiedAt": "2026-12-22T00:48:16Z",
+        "lastAcknowledgedAt": "2026-12-22T00:44:10Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["deploy_failed"],
+      "opsInboxEntries": ["ecs-deployment-failed"],
       "extraChecks": {
-        "rollback_completed": {"executed": true, "passed": false, "detail": "automatic rollback disabled"},
-        "prior_version_restored": {"executed": true, "passed": false, "detail": "prior image not restored"}
-      }
+        "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
+        "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
+      },
+      "startedAt": "2026-12-22T00:40:10Z"
     },
     {
       "caseId": "upgrade_good_config",
@@ -169,13 +189,15 @@
         "expectedChecksum": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
         "observedChecksum": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
         "writtenAt": "2026-12-22T00:50:00Z",
-        "verifiedAt": "2026-12-22T00:51:35Z"
+        "verifiedAt": "2026-12-22T00:51:51Z",
+        "lastAcknowledgedAt": "2026-12-22T00:50:57Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["upgrade_completed"],
+      "opsInboxEntries": [],
       "extraChecks": {
         "target_config_active": {"executed": true, "passed": true, "detail": "new config active"}
-      }
+      },
+      "startedAt": "2026-12-22T00:50:10Z"
     },
     {
       "caseId": "upgrade_bad_config",
@@ -186,14 +208,16 @@
         "expectedChecksum": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
         "observedChecksum": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
         "writtenAt": "2026-12-22T00:55:00Z",
-        "verifiedAt": "2026-12-22T01:02:00Z"
+        "verifiedAt": "2026-12-22T01:02:16Z",
+        "lastAcknowledgedAt": "2026-12-22T00:58:40Z"
       },
       "operatorActions": 0,
-      "opsInboxEntries": ["deploy_failed"],
+      "opsInboxEntries": ["ecs-deployment-failed"],
       "extraChecks": {
-        "rollback_completed": {"executed": true, "passed": false, "detail": "automatic rollback disabled"},
-        "prior_version_restored": {"executed": true, "passed": false, "detail": "prior config not restored"}
-      }
+        "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
+        "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
+      },
+      "startedAt": "2026-12-22T00:55:10Z"
     }
   ]
 }

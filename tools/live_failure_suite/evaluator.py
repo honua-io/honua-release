@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 from typing import Sequence
 
+from .assertions import parse_utc
 from .models import (
     AssertionResult,
     CaseObservation,
@@ -25,11 +27,15 @@ COUNT_KEYS = (
 )
 
 
+def _is_finite_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def _check_recovery_time(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
     value = obs.recovery_seconds
     if value is None:
         return AssertionResult("recovery_time", False, False, "recovery_seconds missing")
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if not _is_finite_number(value):
         return AssertionResult("recovery_time", True, False, "recovery_seconds is not finite", value)
     if value <= 0:
         return AssertionResult("recovery_time", True, False, "recovery_seconds must be positive", value)
@@ -37,6 +43,22 @@ def _check_recovery_time(spec: CaseSpec, obs: CaseObservation) -> AssertionResul
     ok = float(value) <= limit
     detail = f"{value:.1f}s <= {limit:.1f}s" if ok else f"RTO exceeded: {value:.1f}s > {limit:.1f}s"
     return AssertionResult("recovery_time", True, ok, detail, float(value))
+
+
+def _probe_window_problem(obs: CaseObservation) -> str:
+    """Why the probe's writes do not span the fault, or an empty string when they do."""
+    probe = obs.data_probe
+    moments = [parse_utc(value) for value in (
+        probe.written_at, obs.started_at, probe.last_acknowledged_at, probe.verified_at)]
+    if None in moments:
+        return "data probe or fault timestamps missing"
+    first_write, fault, last_write, verified = moments
+    if not first_write < fault < last_write < verified:
+        return "data probe needs writes before and after the fault started, all verified later"
+    recovery = obs.recovery_seconds
+    if not _is_finite_number(recovery) or verified < fault + dt.timedelta(seconds=recovery):
+        return "data probe was verified before recovery"
+    return ""
 
 
 def _check_data_probe(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
@@ -47,9 +69,12 @@ def _check_data_probe(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
         return AssertionResult("data_integrity_probe", False, False, "data integrity probe missing")
     if not probe.expected_checksum or not probe.observed_checksum:
         return AssertionResult("data_integrity_probe", False, False, "data probe checksum missing")
-    ok = probe.matched
-    detail = "probe checksum matched" if ok else "data loss probe checksum mismatch"
-    return AssertionResult("data_integrity_probe", True, ok, detail, probe.probe_id)
+    if not probe.matched:
+        return AssertionResult(
+            "data_integrity_probe", True, False, "data loss probe checksum mismatch", probe.probe_id)
+    problem = _probe_window_problem(obs)
+    return AssertionResult(
+        "data_integrity_probe", True, not problem, problem or "every acknowledged write read back", probe.probe_id)
 
 
 def _check_operator_action(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
@@ -70,6 +95,10 @@ def _check_ops_inbox(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
     entries = obs.ops_inbox_entries
     if entries is None:
         return AssertionResult("ops_inbox_entry", False, False, "ops_inbox_entries missing")
+    if expected is None:
+        unexpected = sorted(set(entries) - set(spec.pass_rule.tolerated_ops_inbox_kinds))
+        detail = f"unexpected ops-inbox entries: {', '.join(unexpected)}" if unexpected else "ops inbox stayed quiet"
+        return AssertionResult("ops_inbox_entry", True, not unexpected, detail, list(entries))
     ok = expected in entries
     detail = (
         f"found expected ops-inbox entry '{expected}'"
@@ -218,6 +247,9 @@ def evaluate_suite(
     result_tuple = tuple(results)
     executed = sum(1 for item in result_tuple if item.status is not OutcomeStatus.SKIPPED)
     reasons = _fail_reasons(planned, result_tuple, counts)
+    unplanned = sorted(set(observations) - {spec.case_id for spec in planned})
+    if unplanned:
+        reasons += (f"observations for unplanned cases: {', '.join(unplanned)}",)
     overall = "pass" if not reasons else "fail"
     return SuiteSummary(
         overall=overall,
@@ -252,7 +284,7 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
         "| --- | --- | --- | --- | --- | --- |",
     ])
     for item in summary.results:
-        rto = "" if item.recovery_seconds is None else f"{item.recovery_seconds:.1f}"
+        rto = f"{item.recovery_seconds:.1f}" if _is_finite_number(item.recovery_seconds) else ""
         detail = item.error.replace("|", "/").replace("\n", " ")[:180]
         lines.append(
             f"| `{item.case_id}` | {item.kind.value} | {item.expectation.value} | "

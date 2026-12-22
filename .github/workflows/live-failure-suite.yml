@@ -9,13 +9,13 @@ on:
         required: true
         type: string
       stack_variant:
-        description: Ephemeral stack variant (database_failover requires high-availability)
+        description: Stack variant (database_failover, part of the core and failure sets, requires high-availability)
         required: true
         type: choice
         options:
           - standard
           - high-availability
-        default: standard
+        default: high-availability
       case_set:
         description: Case set to execute against the ephemeral test stack
         required: true

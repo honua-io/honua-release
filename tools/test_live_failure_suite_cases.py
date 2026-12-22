@@ -43,6 +43,9 @@ EXPECTED_FAIL_IDS = {
     "upgrade_bad_config",
 }
 
+# Rules the server gives the AWS events an install routes to its ops inbox.
+SERVER_OPS_FINDING_RULES = {"cloudwatch-alarm", "ecs-deployment-failed", "rds-failover"}
+
 FORBIDDEN_REPO_REF_RE = re.compile(r"honua-io/(?!honua-release\b)[a-z0-9-]+")
 AWS_ACCOUNT_ID_RE = re.compile(r"\b[0-9]{12}\b")
 FORBIDDEN_TERMS_RE = re.compile(
@@ -79,6 +82,7 @@ def test_bake_time_synthetic_probe_targets_rolling_deploy():
     assert set(spec.pass_rule.extra_assertions) == {
         "pre_deploy_alarms_clear",
         "bake_window_completed",
+        "post_rollout_error_injected",
         "synthetic_probe_active",
         "alarm_fired_during_bake",
     }
@@ -90,6 +94,8 @@ def test_rollback_cases_are_marked_expected_fail():
     for cid in EXPECTED_FAIL_IDS:
         assert "rollback_completed" in get_case(cid).pass_rule.extra_assertions
         assert "prior_version_restored" in get_case(cid).pass_rule.extra_assertions
+        assert get_case(cid).pass_rule.required_failure_assertions == ("rollback_completed",)
+        assert "prior_version_restored" not in get_case(cid).pass_rule.expected_failure_assertions
 
 
 def test_every_case_scopes_targets_and_requires_core_assertions():
@@ -99,7 +105,8 @@ def test_every_case_scopes_targets_and_requires_core_assertions():
         assert spec.pass_rule.max_recovery_seconds > 0
         required = set(spec.pass_rule.required_assertions())
         assert set(REQUIRED_ASSERTIONS) <= required
-        assert spec.pass_rule.expected_ops_inbox_kind
+        inbox_kinds = {spec.pass_rule.expected_ops_inbox_kind, *spec.pass_rule.tolerated_ops_inbox_kinds} - {None}
+        assert inbox_kinds <= SERVER_OPS_FINDING_RULES
 
 
 def test_resolve_cases_custom_and_invalid():

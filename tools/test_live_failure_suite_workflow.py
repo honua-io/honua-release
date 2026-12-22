@@ -6,6 +6,9 @@ from pathlib import Path
 import re
 import yaml
 
+from tools.live_failure_suite import StackVariant, resolve_cases
+from tools.live_failure_suite.injectors import validate_case_variant
+
 WORKFLOW_PATH = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "live-failure-suite.yml"
 
 
@@ -41,6 +44,9 @@ def test_workflow_checks_ephemeral_inputs_and_rolling_bake_window():
     triggers = doc.get("on", doc.get(True))
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert inputs["stack_variant"]["options"] == ["standard", "high-availability"]
+    default_plan = resolve_cases(inputs["case_set"]["default"])
+    for spec in default_plan:
+        validate_case_variant(spec, StackVariant(inputs["stack_variant"]["default"]))
     assert "bake_probe" in inputs["case_set"]["options"]
     assert inputs["bake_window_minutes"]["default"] == "10"
     assert "150 USD/mo" in inputs["stack_name"]["description"]

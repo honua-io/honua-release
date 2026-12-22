@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from tools.live_failure_suite import StackVariant, get_case
 from tools.live_failure_suite.assertions import (
+    DataProbe,
     ProbeTransport,
-    create_data_probe,
-    match_ops_inbox_entries,
+    ops_inbox_rules_since,
     redact_value,
-    verify_data_probe,
 )
 from tools.live_failure_suite.cli import main as cli_main
 from tools.live_failure_suite.injectors import (
@@ -21,11 +22,27 @@ from tools.live_failure_suite.injectors import (
     resolve_fis_template_id,
     validate_bake_window_minutes,
     validate_case_variant,
+    validate_fis_template_safety,
     validate_fis_template_scope,
     validate_stack_name,
     validate_stack_tags,
     verify_target_before_injection,
 )
+
+
+STACK_ID = "arn:aws:cloudformation:us-east-1:000000000000:stack/honua-gate-9/11111111-2222-3333-4444-555555555555"
+
+
+def _fis_template(spec, stack_name, **overrides):
+    target_tags = {"HonuaGate": "true", "honua:chaos-target": "true", "honua:stack-name": stack_name}
+    if spec.required_stack_variant is not None:
+        target_tags["honua:stack-variant"] = spec.required_stack_variant.value
+    template = {
+        "targets": {"target": {"resourceTags": target_tags}},
+        "actions": {"action": {"actionId": spec.injection.action_id}},
+        "stopConditions": [{"source": "aws:cloudwatch:alarm", "value": "alarm"}],
+    }
+    return {"experimentTemplate": {**template, **overrides}}
 
 
 def _ephemeral_stack_tags(stack_name: str, variant: str) -> list[dict[str, str]]:
@@ -97,6 +114,8 @@ def test_resolve_fis_template_and_verify_target_use_injected_client():
                     }
                 ]
             }
+        if args == ("fis", "get-experiment-template", "--id", "EXT1234567890"):
+            return _fis_template(get_case("ecs_task_kill"), "honua-gate-42")
         if args[:2] == ("cloudformation", "describe-stacks"):
             return {
                 "Stacks": [{
@@ -139,6 +158,8 @@ def _make_ha_aws(tag_variant: str, param_variant: str):
                     },
                 }]
             }
+        if args[:2] == ("fis", "get-experiment-template"):
+            return _fis_template(get_case("database_failover"), "honua-gate-42")
         return {
             "Stacks": [{
                 "StackName": "honua-gate-42",
@@ -204,6 +225,21 @@ def test_resolve_fis_template_rejects_other_stack_template():
         resolve_fis_template_id(fake_aws, spec, ctx)
 
 
+@pytest.mark.parametrize("unsafe", [
+    {"stopConditions": [{"source": "none"}]},
+    {"stopConditions": []},
+    {"actions": {"action": {"actionId": "aws:ecs:drain-container-instances"}}},
+    {"targets": {"target": {"resourceTags": {"HonuaGate": "true", "honua:chaos-target": "true"}}}},
+])
+def test_unsafe_fis_template_is_refused_before_an_experiment_starts(unsafe):
+    spec = get_case("ecs_task_kill")
+    ctx = TargetContext(stack_name="honua-gate-42", region="us-east-1", client_token="tok-1")
+    safe = _fis_template(spec, "honua-gate-42")["experimentTemplate"]
+    validate_fis_template_safety(safe, spec, ctx)
+    with pytest.raises(InjectionGuardError):
+        validate_fis_template_safety({**safe, **unsafe}, spec, ctx)
+
+
 def test_change_set_command_uses_rollback_and_validates_image_uri_and_config():
     good_uri = "registry.example.invalid/honua@sha256:" + "a" * 64
     bad_uri = "registry.example.invalid/honua@sha256:" + "b" * 64
@@ -219,6 +255,7 @@ def test_change_set_command_uses_rollback_and_validates_image_uri_and_config():
         bad_image_uri=bad_uri,
         client_token="tok-2",
         existing_parameters=existing,
+        stack_id=STACK_ID,
     )
     img_cmd = build_create_change_set_command(get_case("bad_image_deploy"), ctx, "cs-bad-img")
     assert "--on-stack-failure" in img_cmd and "ROLLBACK" in img_cmd
@@ -230,7 +267,14 @@ def test_change_set_command_uses_rollback_and_validates_image_uri_and_config():
     assert "ParameterKey=WatchdogMode,ParameterValue=NotifyOnly" in good_cfg_cmd
     assert "ParameterKey=WatchdogMode,UsePreviousValue=true" not in good_cfg_cmd
     bad_cfg_cmd = build_create_change_set_command(get_case("bad_config_push"), ctx, "cs-bad-cfg")
-    assert "ParameterKey=OidcAuthority,ParameterValue=https://invalid.example.invalid/oidc" in bad_cfg_cmd
+    assert (
+        "ParameterKey=FeatureChangeWebhookSecretArn,ParameterValue="
+        "arn:aws:secretsmanager:us-east-1:000000000000:secret:honua-gate-missing-webhook-AbC123"
+    ) in bad_cfg_cmd
+    assert "CAPABILITY_NAMED_IAM" in img_cmd and "CAPABILITY_AUTO_EXPAND" in img_cmd
+    with pytest.raises(InjectionGuardError):
+        build_create_change_set_command(
+            get_case("bad_config_push"), replace(ctx, stack_id=STACK_ID.replace("gate-9/", "gate-8/")), "cs-other-stack")
     cred_cmd = build_create_change_set_command(get_case("expired_credential"), ctx, "cs-cred")
     assert "ParameterKey=ApplicationDatabasePasswordGeneration,ParameterValue=rotate-tok-2" in cred_cmd
     with pytest.raises(InjectionGuardError):
@@ -259,38 +303,59 @@ def test_change_set_command_uses_rollback_and_validates_image_uri_and_config():
         )
 
 
-def test_write_then_verify_probe_retains_record_until_post_recovery_verify():
+def _store_transport(store):
+    return ProbeTransport(
+        write_record=lambda key, value: store.__setitem__(key, dict(value)),
+        read_record=store.get,
+        delete_record=lambda key: store.pop(key),
+    )
+
+
+def _written_probe(store):
+    probe = DataProbe("probe-1", _store_transport(store))
+    for second in (0, 20, 40):
+        probe.write(f"2026-12-22T00:00:{second:02d}Z")
+    return probe
+
+
+def test_data_probe_matches_when_every_acknowledged_write_survives():
     store = {}
-    deleted = []
-    ok_transport = ProbeTransport(
-        write_record=lambda k, v: store.__setitem__(k, dict(v)),
-        read_record=lambda k: store.get(k),
-        delete_record=lambda k: deleted.append(k),
-    )
-    pending = create_data_probe("probe-1", ok_transport, "t1")
-    assert "probe-1" in store
-    assert deleted == []
-    matched = verify_data_probe(pending, ok_transport, "t2")
-    assert matched.matched is True
-    assert deleted == ["probe-1"]
-
-    lost_transport = ProbeTransport(
-        write_record=lambda k, v: None,
-        read_record=lambda k: None,
-        delete_record=lambda k: None,
-    )
-    pending_lost = create_data_probe("probe-2", lost_transport, "t1")
-    lost = verify_data_probe(pending_lost, lost_transport, "t2")
-    assert lost.matched is False
+    probe = _written_probe(store)
+    result = probe.verify("2026-12-22T00:01:00Z")
+    assert result.matched is True
+    assert (result.written_at, result.last_acknowledged_at) == ("2026-12-22T00:00:00Z", "2026-12-22T00:00:40Z")
+    assert len(store) == 3
+    probe.delete_records()
+    assert store == {}
 
 
-def test_ops_inbox_matching_and_redaction():
-    found = match_ops_inbox_entries(
-        "task_recovered",
-        [{"stage": "task_recovered"}],
-        [{"kind": "database_recovered"}],
-    )
-    assert found == ("task_recovered", "database_recovered")
+@pytest.mark.parametrize("damage", [
+    lambda store: store.pop("probe-1-3"),
+    lambda store: store["probe-1-2"].update(writtenAt="altered"),
+])
+def test_data_probe_detects_one_lost_or_altered_write(damage):
+    store = {}
+    probe = _written_probe(store)
+    damage(store)
+    assert probe.verify("2026-12-22T00:01:00Z").matched is False
+
+
+def test_data_probe_without_an_acknowledged_write_cannot_be_verified():
+    with pytest.raises(ValueError):
+        DataProbe("probe-1", _store_transport({})).verify("2026-12-22T00:01:00Z")
+
+
+def test_ops_inbox_rules_ignore_findings_from_before_the_fault():
+    findings = [
+        {"rule": "rds-failover", "detectedAt": "2026-12-21T23:59:59Z"},
+        {"rule": "cloudwatch-alarm", "detectedAt": "2026-12-22T00:00:30Z"},
+    ]
+    assert ops_inbox_rules_since(findings, "2026-12-22T00:00:00Z") == ("cloudwatch-alarm",)
+    with pytest.raises(ValueError):
+        ops_inbox_rules_since([{"rule": "rds-failover"}], "2026-12-22T00:00:00Z")
+
+
+def test_redaction_removes_arns_and_account_ids():
     sanitized = redact_value("arn:aws:sqs:us-east-1:000000000000:example-queue 000000000000")
     assert "000000000000" not in sanitized
     assert "arn:aws:" not in sanitized
