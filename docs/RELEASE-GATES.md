@@ -88,8 +88,8 @@ produces it. A `planned` producer says what is missing and is never counted, wha
    ```
 
    Report exactly the planned cases, each with the link of the workflow run that measured it. `passed` is the only passing status: a live failure case that ends in
-   `expected_fail` has not kept the promise. The producer must check that the installed stack runs the locked server
-   image and template before it names the lock.
+   `expected_fail` has not kept the promise. The verdict does not open the link, so the producer answers for it. It
+   must also check that the installed stack runs the locked server image and template before it names the lock.
 3. Set the producer's state to `built`, remove `missing`, and write a new lock. Dropping or moving a case also
    means editing the case list in `tools/test_release_gates.py`, so nobody weakens a gate in passing.
 

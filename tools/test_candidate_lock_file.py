@@ -210,9 +210,9 @@ def test_an_already_released_server_is_not_a_candidate(trunk):
 def test_the_previous_release_is_the_newest_one_before_the_candidate(trunk):
     trunk.git('tag', '-m', 'signed', 'honua-2026.1', PREVIOUS_TAG)
     trunk.git('tag', 'nightly-lock/2026.1-rc.9')
-    published = trunk.commit_at('2099-01-01T00:00:00Z')
+    published = trunk.commit_at('2001-01-01T00:00:00Z')
     trunk.git('tag', 'honua-2026.1.1')
-    candidate = trunk.commit_at('2099-01-02T00:00:00Z')
+    candidate = trunk.commit_at('2001-01-02T00:00:00Z')
     trunk.git('tag', '2026.1-rc.10')
     assert trunk.repository.previous_release_tag(published) == PREVIOUS_TAG
     assert trunk.repository.previous_release_tag(candidate) == 'honua-2026.1.1'

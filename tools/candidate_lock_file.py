@@ -73,15 +73,17 @@ class ReleaseRepository:
     def previous_release_tag(self, commit: str) -> str:
         """The newest release tagged on an ancestor of `commit`; a tag on `commit` itself is this candidate's own.
 
-        Releases are ordered by the commits they tag, because an early release may carry a higher version.
+        Releases are ordered by ancestry, because an early release may carry a higher version.
         """
         tags = [tag for tag in self.git('tag', '--merged', commit).decode().split() if RELEASE_TAG.fullmatch(tag)]
         tagged = {tag: self.commit(f'refs/tags/{tag}') for tag in tags}
         earlier = {tag: revision for tag, revision in tagged.items() if revision != commit}
         if not earlier:
             raise LockError(f'no release is tagged before {commit}, so there is nothing to upgrade from')
-        newest = self.git('rev-list', '--no-walk=sorted', *earlier.values()).decode().split()[0]
-        return min(tag for tag, revision in earlier.items() if revision == newest)
+        newest = self.git('merge-base', '--independent', *earlier.values()).decode().split()
+        if len(newest) != 1:
+            raise LockError(f'no single release comes last before {commit}: {newest}')
+        return min(tag for tag, revision in earlier.items() if revision == newest[0])
 
 
 def sha256(content: bytes) -> str:
