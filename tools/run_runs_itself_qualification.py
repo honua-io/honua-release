@@ -46,6 +46,8 @@ NOTIFICATION_POLL_ATTEMPTS = 6
 NOTIFICATION_POLL_SECONDS = 30
 # A message the server fails to handle stays hidden on OpsEvents for two minutes; this allows two such retries.
 INBOX_POLL_ATTEMPTS = 11
+# SQS message counts can lag by a minute or more, so an empty queue counts only if it still reads empty later.
+INBOX_SETTLE_SECONDS = 90
 GATE_STACK_RE = re.compile(r'^honua-gate-[1-9][0-9]*$')
 RELEASE_TIERS = ('rc', 'ga')
 TAP_QUEUE_RE = re.compile(r'^https://sqs\.us-east-1\.amazonaws\.com/[0-9]{12}/honua-gate-[0-9]+-tap$')
@@ -303,6 +305,8 @@ def _verify_inbox(row: int, scope: tuple[str, list[dict]], deps: RunsItselfDeps)
         deps.verify_inbox(deps.aws, stack_name)
         return {'drained': True}
     try:
+        _poll_verification(inbox_drained, deps, INBOX_POLL_ATTEMPTS)
+        deps.sleep(INBOX_SETTLE_SECONDS)
         _poll_verification(inbox_drained, deps, INBOX_POLL_ATTEMPTS)
     except CAUGHT as error:
         raise InboxNotVerifiedError(f'Row {row} ops inbox not verified: {error}') from error

@@ -349,6 +349,18 @@ def test_a_message_dead_lettered_while_the_queue_drains_is_not_delivered():
         ri_aws.verify_inbox_clean(dead_letters_on_queue_read, STACK)
 
 
+def test_a_queue_count_that_lags_behind_an_unread_message_is_not_verified(tmp_path):
+    aws, tap, waited = FakeRunsItselfAws(), FakeTap(), []
+
+    def counts_lag_one_minute(client, stack):
+        aws.queued_count = 1 if sum(waited) >= 60 else 0
+        ri_aws.verify_inbox_clean(client, stack)
+    runner, _ = _fake_gate_runner(tap=tap)
+    deps = _deps(aws, runner, tap, verify_inbox=counts_lag_one_minute, sleep=waited.append)
+    entry = driver.run_qualification(_config(tmp_path), deps, (2,))['rows']['operates-2']
+    assert (entry['status'], entry['inboxVerified']) == ('NOT_VERIFIED', False)
+
+
 def test_two_failed_receives_leave_time_for_the_inbox_to_drain(tmp_path):
     aws, tap, waited = FakeRunsItselfAws(), FakeTap(), []
 
@@ -372,7 +384,7 @@ def test_an_outbox_that_drains_while_polling_is_verified(tmp_path):
     runner, _ = _fake_gate_runner(tap=tap)
     deps = _deps(aws, runner, tap, verify_inbox=drains_on_second_read)
     entry = driver.run_qualification(_config(tmp_path), deps, (2,))['rows']['operates-2']
-    assert entry['status'] == 'PASS' and entry['inboxIncidentIds'] == ['incident-2'] and len(checks) == 2
+    assert entry['status'] == 'PASS' and entry['inboxIncidentIds'] == ['incident-2'] and len(checks) == 3
 
 
 @pytest.mark.parametrize('row', sorted({*driver.ROW_ALARMS, *driver.ROW_WATCHDOG_STAGES}))
