@@ -39,7 +39,8 @@ gp-rollback-process ──proves target == pin.previous──▶ same deploy pat
 
 ### 1. Release (`gp-release-process.yml`)
 
-Dispatch with the process repository, the **full commit SHA**, and the descriptor path. The
+Dispatch from `trunk` with the process repository, the **full commit SHA**, and the descriptor path;
+promotion accepts only a lock this workflow attested on `trunk`. The
 workflow checks out that SHA, runs `honua-gp-devkit release`, validates the lock, verifies every
 built artifact's bytes against the lock, uploads `out/release/` as
 `gp-process-release-<12 hex of the digest>` and attests the lock with the workflow's OIDC

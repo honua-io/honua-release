@@ -194,7 +194,7 @@ def test_runs_itself_qualification_verifies_stacks_against_qualification_package
     config = _ri_config(tmp_path, qualification_package=qual_dir)
     proof = ri_driver.run_qualification(config, _ri_deps(aws, runner, tap))
     expected_sha = pkg.sha256_digest(package_bytes)
-    assert proof["status"] == "PASS" and proof["qualificationTemplateSha256"] == expected_sha
+    assert proof["rows"]["operates-2"]["status"] == "PASS" and proof["qualificationTemplateSha256"] == expected_sha
     assert "templateSha256" not in proof
     assert rounds.runs_itself_observed(proof)["qualificationTemplateSha256"] == expected_sha
 

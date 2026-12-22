@@ -68,7 +68,7 @@ class FakeRunsItselfAws:
     def __init__(self) -> None:
         self.confirmed, self.sub_protocol, self.sns_published, self.sns_failed = True, 'email', 2.0, 0.0
         self.tap_confirmed, self.sub_endpoint = True, ''
-        self.sqs_sent, self.dlq_count, self.outbox = 2.0, 0, []
+        self.sqs_sent, self.dlq_count, self.queued_count, self.outbox = 2.0, 0, 0, []
         self.watchdog_mode = {STACK: 'Act', BUDGET_STACK: 'Act'}
         self.attempt = {STACK: RUN, BUDGET_STACK: RUN}
         self.fault = {STACK: 'None', BUDGET_STACK: 'None'}
@@ -168,7 +168,8 @@ class FakeRunsItselfAws:
                     'NumberOfNotificationsFailed': self.sns_failed, 'NumberOfMessagesSent': self.sqs_sent}
             return {'Datapoints': [{'Sum': vals[metric]}]}
         if operation == 'get-queue-attributes':
-            return {'Attributes': {'ApproximateNumberOfMessages': str(self.dlq_count)}}
+            waiting = self.dlq_count if args[args.index('--queue-url') + 1].endswith('-dlq') else self.queued_count
+            return {'Attributes': {name: str(waiting) for name in args[args.index('--attribute-names') + 1:]}}
         if operation == 'get-parameter':
             return {'Parameter': {'Value': self._state_raw()}}
         if operation == 'describe-db-instances':
@@ -320,6 +321,7 @@ def test_rows_whose_event_cannot_be_followed_into_the_inbox_are_not_verified(tmp
 @pytest.mark.parametrize('field,value', [
     ('outbox', [{'event': {}, 'sns': True, 'sqs': False}]), ('outbox', None), ('outbox', 'unreadable'),
     ('dlq_count', 1), ('dlq_count', None), ('dlq_count', 'unreadable'),
+    ('queued_count', 1), ('queued_count', None), ('queued_count', 'unreadable'),
 ])
 def test_an_undelivered_or_unreadable_inbox_is_not_verified(tmp_path, field, value):
     aws = FakeRunsItselfAws()
@@ -472,7 +474,20 @@ def test_deployment_rows_and_sub_alarm_recovery_owe_no_page(tmp_path, traceable_
     assert proof['status'] == 'PASS'
     for row_id in ('operates-1', 'operates-5', 'operates-6'):
         assert proof['rows'][row_id]['snsMessageIds'] == [] and proof['rows'][row_id]['notificationVerified'] is False
-    assert proof['rows']['operates-1']['inboxVerified'] is False
+
+
+def test_sub_alarm_recovery_does_not_excuse_the_inbox(tmp_path):
+    sub_alarm = _receipt_for_row(1, result='OBSERVED_SUB_ALARM_RECOVERY')
+    sub_alarm['observations'].append({'recovered_before_alarm': True})
+    proof, _, _ = _run(tmp_path, overrides={1: sub_alarm})
+    entry = proof['rows']['operates-1']
+    assert (entry['status'], entry['inboxVerified']) == ('NOT_VERIFIED', False)
+
+
+def test_corrupt_watchdog_state_is_an_observation_error():
+    corrupt = base64.b64encode(b'not a zlib stream').decode()
+    with pytest.raises(ObservationError, match='Corrupt watchdog state'):
+        ri_aws.decode_watchdog_state(json.dumps({'zlib_v1': corrupt}))
 
 
 def test_an_rc_proof_needs_the_confirmed_tap_not_a_person_confirming_the_email(tmp_path, traceable_inbox):

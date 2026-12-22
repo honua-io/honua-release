@@ -313,12 +313,10 @@ def _record_delivery(entry: dict, receipt: dict, scope: tuple[str, tuple[dt.date
     notices = _verify_topic(row, receipt, scope, deps)
     unredacted = find_unredacted_fields(notices)
     require(not unredacted, f'Row {row} notification tap contains unredacted fields: {"; ".join(unredacted)}')
-    sub_alarm = _is_row1_sub_alarm_recovery(row, receipt)
-    entry.update(notificationVerified=not sub_alarm and (row in ROW_ALARMS or row in ROW_WATCHDOG_STAGES),
+    owes_notice = row in ROW_ALARMS or row in ROW_WATCHDOG_STAGES
+    entry.update(notificationVerified=owes_notice and not _is_row1_sub_alarm_recovery(row, receipt),
                  snsMessageIds=[item['messageId'] for item in notices])
-    if not sub_alarm:
-        entry.update(inboxIncidentIds=_verify_inbox(row, (stack_name, notices), deps), inboxVerified=True)
-    entry['status'] = 'PASS'
+    entry.update(inboxIncidentIds=_verify_inbox(row, (stack_name, notices), deps), inboxVerified=True, status='PASS')
 
 
 def _save_stderr(row_dir: Path, completed: subprocess.CompletedProcess) -> str:

@@ -66,7 +66,10 @@ def decode_watchdog_state(raw: str) -> dict:
     if isinstance(value, dict) and 'zlib_v1' in value:
         packed = base64.b64decode(value['zlib_v1'], validate=True)
         decoder = zlib.decompressobj()
-        decoded = decoder.decompress(packed, 64001)
+        try:
+            decoded = decoder.decompress(packed, 64001)
+        except zlib.error as error:
+            raise ObservationError(f'Corrupt watchdog state parameter: {error}') from error
         require(len(decoded) <= 64000 and decoder.eof and not decoder.unused_data,
                 'Invalid or oversized watchdog state parameter')
         value = json.loads(decoded)
@@ -164,19 +167,30 @@ def notices_in_window(notices: list[dict], stack_name: str, window: tuple[dt.dat
 
 
 def verify_inbox_clean(aws: Any, stack_name: str) -> None:
-    """No ops-inbox message is dead-lettered or still waiting in the watchdog's outbox.
+    """Every ops-inbox message was sent, and the server has taken it off the queue.
 
     The watchdog drops an incident notice from its outbox only after both OpsTopic and OpsEvents took it, so
-    an empty outbox read after that notice reached the topic shows that OpsEvents holds the notice too.
+    an empty outbox read after that notice reached the topic shows that OpsEvents took the notice too.
     """
-    _require_inbox_clean(aws, _notification_resources(aws, stack_name))
+    resources = _notification_resources(aws, stack_name)
+    _require_inbox_clean(aws, resources)
+    waiting = _queue_counts(aws, resources['OpsEvents'], 'ApproximateNumberOfMessages',
+                            'ApproximateNumberOfMessagesNotVisible')
+    if any(waiting):
+        raise MetricPendingError('The server has not taken every message off OpsEvents')
+
+
+def _queue_counts(aws: Any, queue_url: str, *names: str) -> list[int]:
+    attrs = aws('sqs', 'get-queue-attributes', '--queue-url', queue_url,
+                '--attribute-names', *names).get('Attributes', {})
+    counts = [str(attrs.get(name)) for name in names]
+    require(all(count.isdecimal() for count in counts), 'An ops queue did not report its message counts')
+    return [int(count) for count in counts]
 
 
 def _require_inbox_clean(aws: Any, resources: dict[str, str]) -> None:
-    attrs = aws('sqs', 'get-queue-attributes', '--queue-url', resources['OpsDeadLetters'],
-                '--attribute-names', 'ApproximateNumberOfMessages').get('Attributes', {})
-    require(str(attrs.get('ApproximateNumberOfMessages')) == '0',
-            'OpsDeadLetters contains undelivered ops-inbox messages or cannot be read')
+    require(_queue_counts(aws, resources['OpsDeadLetters'], 'ApproximateNumberOfMessages') == [0],
+            'OpsDeadLetters contains undelivered ops-inbox messages')
     param = aws('ssm', 'get-parameter', '--name', resources['WatchdogState']).get('Parameter', {})
     state = decode_watchdog_state(str(param.get('Value', '')))
     if state['outbox']:
