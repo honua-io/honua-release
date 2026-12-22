@@ -94,6 +94,8 @@ class ProbeLayer:
     def create(self, deadline: Deadline) -> None:
         seed = {"type": "FeatureCollection", "features": [
             {"type": "Feature", "geometry": PROBE_LOCATION, "properties": SEED_PROPERTIES}]}
+        # A new install registers the connection that imports are stored in when its connections are first listed.
+        self._api.request("GET", CONNECTIONS_PATH)
         job_id = submit_import(
             self._api, self._name, (f"{self._name}.geojson", json.dumps(seed), "application/geo+json"))
         job: dict[str, Any] = {}

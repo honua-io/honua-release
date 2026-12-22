@@ -45,6 +45,7 @@ class Job:
 class FakeService:
     def __init__(self, world: World) -> None:
         self.world = world
+        self.connections_listed = False
         self.keys = {OPERATOR_KEY: True}
         self.features: dict[str, dict[str, Any]] = {}
         self.tables: dict[str, int] = {}
@@ -73,7 +74,7 @@ class FakeService:
             ("POST", r"/api/v1/admin/import/upload", lambda _: self._import(options)),
             ("POST", r"/api/v1/admin/import/jobs/([^/]+)/cancel", lambda found: self._cancel(found[1])),
             ("GET", r"/api/v1/admin/import/jobs/([^/]+)", lambda found: self._job(found[1])),
-            ("GET", r"/api/v1/admin/connections", lambda _: [{"connectionId": CONNECTION, "name": "Imported data"}]),
+            ("GET", r"/api/v1/admin/connections", lambda _: self._list_connections()),
             ("GET", rf"/api/v1/admin/connections/{CONNECTION}/tables",
              lambda _: {"tables": [{"schema": "public", "table": name} for name in self.tables]}),
             ("POST", rf"/api/v1/admin/connections/{CONNECTION}/layers",
@@ -119,6 +120,10 @@ class FakeService:
         self.jobs[job_id] = Job(options["data"]["TableName"], rows, worker, self.world.time.now)
         return {"jobId": job_id}
 
+    def _list_connections(self) -> list[dict[str, str]]:
+        self.connections_listed = True
+        return [{"connectionId": CONNECTION, "name": "Imported data"}]
+
     def _cancel(self, job_id: str) -> dict[str, Any]:
         self.jobs[job_id].outcome = CANCELLED
         return {}
@@ -138,5 +143,5 @@ class FakeService:
             job.outcome = 2
             self.tables[job.table] = job.rows
         return {"status": 1 if job.outcome is None else job.outcome, "instanceId": job.worker,
-                "featuresProcessed": int(job.rows * min(elapsed, 1)), "connectionId": CONNECTION,
+                "featuresProcessed": int(job.rows * min(elapsed, 1)), "connectionId": CONNECTION if self.connections_listed else None,
                 "schema": "public", "physicalTableName": job.table}
