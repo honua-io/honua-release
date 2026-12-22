@@ -9,15 +9,23 @@ from .models import (
     CHAOS_CASE_TAG_KEY,
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
+    EPHEMERAL_STACK_ROLE_TAG_VALUE,
     FIS_TEMPLATE_ROLE_TAG_VALUE,
     GATE_STACK_NAME_RE,
     GATE_TAG_KEY,
     GATE_TAG_VALUE,
     IMAGE_DIGEST_RE,
+    LIFECYCLE_EPHEMERAL_TAG_VALUE,
+    LIFECYCLE_TAG_KEY,
+    MAX_BAKE_WINDOW_MINUTES,
+    MIN_BAKE_WINDOW_MINUTES,
+    QUALIFICATION_TAG_KEY,
+    QUALIFICATION_TAG_VALUE,
     STACK_NAME_TAG_KEY,
     STACK_ROLE_TAG_KEY,
-    WARM_STACK_ROLE_TAG_VALUE,
+    STACK_VARIANT_TAG_KEY,
     CaseSpec,
+    StackVariant,
 )
 
 
@@ -29,6 +37,7 @@ class InjectionGuardError(ValueError):
 class TargetContext:
     stack_name: str
     region: str
+    stack_variant: StackVariant = StackVariant.STANDARD
     fis_template_prefix: str = ""
     good_image_digest: str = ""
     bad_image_digest: str = ""
@@ -37,20 +46,43 @@ class TargetContext:
     def required_stack_tags(self) -> dict[str, str]:
         return {
             GATE_TAG_KEY: GATE_TAG_VALUE,
+            QUALIFICATION_TAG_KEY: QUALIFICATION_TAG_VALUE,
             CHAOS_TARGET_TAG_KEY: CHAOS_TARGET_TAG_VALUE,
             STACK_NAME_TAG_KEY: self.stack_name,
-            STACK_ROLE_TAG_KEY: WARM_STACK_ROLE_TAG_VALUE,
+            STACK_ROLE_TAG_KEY: EPHEMERAL_STACK_ROLE_TAG_VALUE,
+            LIFECYCLE_TAG_KEY: LIFECYCLE_EPHEMERAL_TAG_VALUE,
+            STACK_VARIANT_TAG_KEY: self.stack_variant.value,
         }
 
-    def required_fis_target_tags(self) -> dict[str, str]:
-        return {
+    def required_fis_target_tags(self, spec: CaseSpec | None = None) -> dict[str, str]:
+        tags = {
             GATE_TAG_KEY: GATE_TAG_VALUE,
             CHAOS_TARGET_TAG_KEY: CHAOS_TARGET_TAG_VALUE,
             STACK_NAME_TAG_KEY: self.stack_name,
         }
+        if spec is not None and spec.required_stack_variant is not None:
+            tags[STACK_VARIANT_TAG_KEY] = spec.required_stack_variant.value
+        return tags
 
     def fis_prefix(self) -> str:
         return self.fis_template_prefix or self.stack_name
+
+
+def validate_case_variant(spec: CaseSpec, stack_variant: StackVariant) -> None:
+    if spec.required_stack_variant is not None and stack_variant is not spec.required_stack_variant:
+        raise InjectionGuardError(
+            f"Case '{spec.case_id}' requires stack variant '{spec.required_stack_variant.value}', "
+            f"got '{stack_variant.value}'"
+        )
+
+
+def validate_bake_window_minutes(minutes: int) -> None:
+    if isinstance(minutes, bool) or not isinstance(minutes, int):
+        raise InjectionGuardError("bake_window_minutes must be an integer")
+    if not (MIN_BAKE_WINDOW_MINUTES <= minutes <= MAX_BAKE_WINDOW_MINUTES):
+        raise InjectionGuardError(
+            f"bake_window_minutes must be between {MIN_BAKE_WINDOW_MINUTES} and {MAX_BAKE_WINDOW_MINUTES}"
+        )
 
 
 def validate_stack_name(stack_name: str) -> None:
@@ -96,6 +128,7 @@ def resolve_fis_template_id(
     context: TargetContext,
 ) -> str:
     validate_stack_name(context.stack_name)
+    validate_case_variant(spec, context.stack_variant)
     suffix = str(spec.injection.parameters.get("templateSuffix", ""))
     expected_name = f"{context.fis_prefix()}-{suffix}"
     response = aws("fis", "list-experiment-templates")
@@ -122,6 +155,10 @@ def _matches_fis_template(
         return False
     if tags.get(STACK_ROLE_TAG_KEY) != FIS_TEMPLATE_ROLE_TAG_VALUE:
         return False
+    if tags.get(STACK_VARIANT_TAG_KEY) != context.stack_variant.value:
+        return False
+    if spec.required_stack_variant is not None and tags.get(STACK_VARIANT_TAG_KEY) != spec.required_stack_variant.value:
+        return False
     return tags.get(CHAOS_CASE_TAG_KEY) == spec.case_id or tags.get("Name") == expected_name
 
 
@@ -134,12 +171,14 @@ def build_fis_start_command(
         raise InjectionGuardError("FIS template_id must be non-empty")
     if not context.client_token:
         raise InjectionGuardError("FIS client_token must be non-empty")
+    validate_case_variant(spec, context.stack_variant)
     tags = ",".join(
         f"{key}={value}"
         for key, value in (
             (GATE_TAG_KEY, GATE_TAG_VALUE),
             (CHAOS_TARGET_TAG_KEY, CHAOS_TARGET_TAG_VALUE),
             (STACK_NAME_TAG_KEY, context.stack_name),
+            (STACK_VARIANT_TAG_KEY, context.stack_variant.value),
             (CHAOS_CASE_TAG_KEY, spec.case_id),
         )
     )
@@ -202,16 +241,36 @@ def build_create_change_set_command(
     )
 
 
+def _validate_stack_variant_parameter(stack: dict[str, Any], expected: str) -> None:
+    params = {
+        str(item.get("ParameterKey", "")): str(item.get("ParameterValue", ""))
+        for item in (stack.get("Parameters") or [])
+        if isinstance(item, dict)
+    }
+    if "StackVariant" in params and params["StackVariant"] != expected:
+        raise InjectionGuardError(
+            f"Target stack StackVariant parameter '{params['StackVariant']}' "
+            f"does not match required '{expected}'"
+        )
+
+
 def verify_target_before_injection(
     aws: Callable[..., dict[str, Any]],
     spec: CaseSpec,
     context: TargetContext,
 ) -> dict[str, Any]:
     validate_stack_name(context.stack_name)
+    validate_case_variant(spec, context.stack_variant)
     stacks = aws("cloudformation", "describe-stacks", "--stack-name", context.stack_name).get("Stacks") or []
     if len(stacks) != 1:
         raise InjectionGuardError(f"Expected exactly one stack named '{context.stack_name}'")
     stack = stacks[0]
     required = {**spec.injection.target_scope, **context.required_stack_tags()}
     validate_stack_tags(stack, required)
+    expected_variant = (
+        spec.required_stack_variant.value
+        if spec.required_stack_variant is not None
+        else context.stack_variant.value
+    )
+    _validate_stack_variant_parameter(stack, expected_variant)
     return stack

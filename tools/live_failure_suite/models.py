@@ -9,16 +9,32 @@ from typing import Any
 
 GATE_TAG_KEY = "HonuaGate"
 GATE_TAG_VALUE = "true"
+QUALIFICATION_TAG_KEY = "honua:qualification"
+QUALIFICATION_TAG_VALUE = "true"
 CHAOS_TARGET_TAG_KEY = "honua:chaos-target"
 CHAOS_TARGET_TAG_VALUE = "true"
 CHAOS_CASE_TAG_KEY = "honua:chaos-case"
 STACK_NAME_TAG_KEY = "honua:stack-name"
 STACK_ROLE_TAG_KEY = "honua:stack-role"
-WARM_STACK_ROLE_TAG_VALUE = "warm-test"
+EPHEMERAL_STACK_ROLE_TAG_VALUE = "ephemeral-test"
+LIFECYCLE_TAG_KEY = "honua:lifecycle"
+LIFECYCLE_EPHEMERAL_TAG_VALUE = "ephemeral"
+STACK_VARIANT_TAG_KEY = "honua:stack-variant"
+STANDARD_VARIANT_TAG_VALUE = "standard"
+HIGH_AVAILABILITY_VARIANT_TAG_VALUE = "high-availability"
+TTL_HOURS_TAG_KEY = "honua:ttl-hours"
+CREATED_FOR_TAG_KEY = "honua:created-for"
 FIS_TEMPLATE_ROLE_TAG_VALUE = "fis-template"
 DEFAULT_REGION = "us-east-1"
+MONTHLY_BUDGET_LIMIT_USD = 150
+DEFAULT_DEPLOYMENT_STRATEGY = "rolling"
+DEFAULT_BAKE_WINDOW_MINUTES = 10
+MIN_BAKE_WINDOW_MINUTES = 5
+MAX_BAKE_WINDOW_MINUTES = 30
+HEARTBEAT_METRIC_NAMESPACE = "Honua/Operations"
+HEARTBEAT_METRIC_NAME = "Heartbeat"
 
-GATE_STACK_NAME_RE = re.compile(r"^honua-gate-[a-z0-9][a-z0-9-]*$")
+GATE_STACK_NAME_RE = re.compile(r"^honua-gate-[1-9][0-9]*$")
 IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 REQUIRED_ASSERTIONS = (
@@ -29,8 +45,14 @@ REQUIRED_ASSERTIONS = (
 )
 
 
+class StackVariant(str, Enum):
+    STANDARD = STANDARD_VARIANT_TAG_VALUE
+    HIGH_AVAILABILITY = HIGH_AVAILABILITY_VARIANT_TAG_VALUE
+
+
 class CaseKind(str, Enum):
     FAILURE = "failure"
+    BAKE_PROBE = "bake_probe"
     UPGRADE = "upgrade"
 
 
@@ -44,6 +66,7 @@ class InjectionKind(str, Enum):
     CFN_CHANGE_SET = "cfn_change_set"
     WORKER_MID_JOB = "worker_mid_job"
     CREDENTIAL_ROTATION = "credential_rotation"
+    BAKE_TIME_PROBE = "bake_time_probe"
 
 
 class OutcomeStatus(str, Enum):
@@ -88,6 +111,7 @@ class CaseSpec:
     expectation: Expectation
     injection: InjectionSpec
     pass_rule: PassRule
+    required_stack_variant: StackVariant | None = None
     expectation_note: str = ""
 
 

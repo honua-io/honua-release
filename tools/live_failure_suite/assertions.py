@@ -88,8 +88,6 @@ def match_ops_inbox_entries(
         kind = item.get("kind")
         if isinstance(kind, str) and kind:
             found.append(kind)
-    if expected_kind in found:
-        return tuple(dict.fromkeys(found))
     return tuple(dict.fromkeys(found))
 
 

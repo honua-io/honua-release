@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tools.live_failure_suite import get_case
+from tools.live_failure_suite import StackVariant, get_case
 from tools.live_failure_suite.assertions import (
     ProbeTransport,
     match_ops_inbox_entries,
@@ -18,6 +18,8 @@ from tools.live_failure_suite.injectors import (
     build_create_change_set_command,
     build_fis_start_command,
     resolve_fis_template_id,
+    validate_bake_window_minutes,
+    validate_case_variant,
     validate_fis_template_scope,
     validate_stack_name,
     validate_stack_tags,
@@ -25,10 +27,26 @@ from tools.live_failure_suite.injectors import (
 )
 
 
+def _ephemeral_stack_tags(stack_name: str, variant: str) -> list[dict[str, str]]:
+    return [
+        {"Key": "HonuaGate", "Value": "true"},
+        {"Key": "honua:qualification", "Value": "true"},
+        {"Key": "honua:chaos-target", "Value": "true"},
+        {"Key": "honua:stack-name", "Value": stack_name},
+        {"Key": "honua:stack-role", "Value": "ephemeral-test"},
+        {"Key": "honua:lifecycle", "Value": "ephemeral"},
+        {"Key": "honua:stack-variant", "Value": variant},
+    ]
+
+
 def test_stack_name_and_tag_guards_reject_non_gate_targets():
     validate_stack_name("honua-gate-123")
     with pytest.raises(InjectionGuardError):
         validate_stack_name("production-stack")
+    with pytest.raises(InjectionGuardError):
+        validate_stack_name("honua-gate-0")
+    with pytest.raises(InjectionGuardError):
+        validate_stack_name("honua-gate-ls-42")
     with pytest.raises(InjectionGuardError):
         validate_stack_tags({"Tags": [{"Key": "HonuaGate", "Value": "true"}]})
     validate_stack_tags({
@@ -37,6 +55,17 @@ def test_stack_name_and_tag_guards_reject_non_gate_targets():
             {"Key": "honua:chaos-target", "Value": "true"},
         ]
     })
+
+
+def test_bake_window_validation_enforces_bounds():
+    validate_bake_window_minutes(5)
+    validate_bake_window_minutes(30)
+    with pytest.raises(InjectionGuardError):
+        validate_bake_window_minutes(4)
+    with pytest.raises(InjectionGuardError):
+        validate_bake_window_minutes(31)
+    with pytest.raises(InjectionGuardError):
+        validate_bake_window_minutes(True)
 
 
 def test_fis_template_scope_requires_tags_on_every_target():
@@ -61,6 +90,7 @@ def test_resolve_fis_template_and_verify_target_use_injected_client():
                             "honua:chaos-target": "true",
                             "honua:stack-name": "honua-gate-42",
                             "honua:stack-role": "fis-template",
+                            "honua:stack-variant": "standard",
                             "honua:chaos-case": "ecs_task_kill",
                         },
                     }
@@ -70,12 +100,8 @@ def test_resolve_fis_template_and_verify_target_use_injected_client():
             return {
                 "Stacks": [{
                     "StackName": "honua-gate-42",
-                    "Tags": [
-                        {"Key": "HonuaGate", "Value": "true"},
-                        {"Key": "honua:chaos-target", "Value": "true"},
-                        {"Key": "honua:stack-name", "Value": "honua-gate-42"},
-                        {"Key": "honua:stack-role", "Value": "warm-test"},
-                    ],
+                    "Tags": _ephemeral_stack_tags("honua-gate-42", "standard"),
+                    "Parameters": [{"ParameterKey": "StackVariant", "ParameterValue": "standard"}],
                 }]
             }
         raise AssertionError(f"unexpected call: {args}")
@@ -89,8 +115,81 @@ def test_resolve_fis_template_and_verify_target_use_injected_client():
         "fis", "start-experiment",
         "--experiment-template-id", "EXT1234567890",
         "--client-token", "tok-1",
-        "--tags", "HonuaGate=true,honua:chaos-target=true,honua:stack-name=honua-gate-42,honua:chaos-case=ecs_task_kill",
+        "--tags",
+        "HonuaGate=true,honua:chaos-target=true,honua:stack-name=honua-gate-42,"
+        "honua:stack-variant=standard,honua:chaos-case=ecs_task_kill",
     )
+
+
+def test_database_failover_fails_closed_on_non_ha_stack():
+    spec = get_case("database_failover")
+    with pytest.raises(InjectionGuardError):
+        validate_case_variant(spec, StackVariant.STANDARD)
+
+    standard_ctx = TargetContext(
+        stack_name="honua-gate-42",
+        region="us-east-1",
+        stack_variant=StackVariant.STANDARD,
+        client_token="tok-ha",
+    )
+    ha_ctx = TargetContext(
+        stack_name="honua-gate-42",
+        region="us-east-1",
+        stack_variant=StackVariant.HIGH_AVAILABILITY,
+        client_token="tok-ha",
+    )
+
+    def standard_tagged_aws(*args):
+        return {
+            "Stacks": [{
+                "StackName": "honua-gate-42",
+                "Tags": _ephemeral_stack_tags("honua-gate-42", "standard"),
+                "Parameters": [{"ParameterKey": "StackVariant", "ParameterValue": "high-availability"}],
+            }]
+        }
+
+    def standard_param_aws(*args):
+        return {
+            "Stacks": [{
+                "StackName": "honua-gate-42",
+                "Tags": _ephemeral_stack_tags("honua-gate-42", "high-availability"),
+                "Parameters": [{"ParameterKey": "StackVariant", "ParameterValue": "standard"}],
+            }]
+        }
+
+    def ha_aws(*args):
+        if args == ("fis", "list-experiment-templates"):
+            return {
+                "experimentTemplates": [{
+                    "id": "EXHA12345678",
+                    "tags": {
+                        "Name": "honua-gate-42-database-failover",
+                        "HonuaGate": "true",
+                        "honua:chaos-target": "true",
+                        "honua:stack-name": "honua-gate-42",
+                        "honua:stack-role": "fis-template",
+                        "honua:stack-variant": "high-availability",
+                        "honua:chaos-case": "database_failover",
+                    },
+                }]
+            }
+        return {
+            "Stacks": [{
+                "StackName": "honua-gate-42",
+                "Tags": _ephemeral_stack_tags("honua-gate-42", "high-availability"),
+                "Parameters": [{"ParameterKey": "StackVariant", "ParameterValue": "high-availability"}],
+            }]
+        }
+
+    with pytest.raises(InjectionGuardError):
+        verify_target_before_injection(ha_aws, spec, standard_ctx)
+    with pytest.raises(InjectionGuardError):
+        verify_target_before_injection(standard_tagged_aws, spec, ha_ctx)
+    with pytest.raises(InjectionGuardError):
+        verify_target_before_injection(standard_param_aws, spec, ha_ctx)
+
+    verify_target_before_injection(ha_aws, spec, ha_ctx)
+    assert resolve_fis_template_id(ha_aws, spec, ha_ctx) == "EXHA12345678"
 
 
 def test_resolve_fis_template_rejects_other_stack_template():

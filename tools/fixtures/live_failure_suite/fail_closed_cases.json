@@ -30,7 +30,8 @@
     "operatorActions": 0,
     "opsInboxEntries": ["database_recovered"],
     "extraChecks": {
-      "database_available": {"executed": true, "passed": true}
+      "database_available": {"executed": true, "passed": true},
+      "multi_az_failover_verified": {"executed": true, "passed": true}
     }
   },
   "operator_action_detected": {
@@ -105,6 +106,45 @@
     "extraChecks": {
       "rollback_completed": {"executed": true, "passed": true, "detail": "auto rollback completed"},
       "prior_version_restored": {"executed": true, "passed": true, "detail": "prior digest serving 200"}
+    }
+  },
+  "bake_alarm_missed": {
+    "caseId": "bake_time_synthetic_probe",
+    "executed": true,
+    "recoverySeconds": 640.0,
+    "dataProbe": {
+      "probeId": "probe-bake-miss",
+      "expectedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "observedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "writtenAt": "2026-12-22T00:00:00Z",
+      "verifiedAt": "2026-12-22T00:10:40Z"
+    },
+    "operatorActions": 0,
+    "opsInboxEntries": ["bake_alarm_fired"],
+    "extraChecks": {
+      "pre_deploy_alarms_clear": {"executed": true, "passed": true},
+      "bake_window_completed": {"executed": true, "passed": true},
+      "synthetic_probe_active": {"executed": true, "passed": true},
+      "alarm_fired_during_bake": {"executed": true, "passed": false, "detail": "no alarm fired during bake window"}
+    }
+  },
+  "bake_probe_missing_assertion": {
+    "caseId": "bake_time_synthetic_probe",
+    "executed": true,
+    "recoverySeconds": 620.0,
+    "dataProbe": {
+      "probeId": "probe-bake-no-probe",
+      "expectedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "observedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "writtenAt": "2026-12-22T00:00:00Z",
+      "verifiedAt": "2026-12-22T00:10:20Z"
+    },
+    "operatorActions": 0,
+    "opsInboxEntries": ["bake_alarm_fired"],
+    "extraChecks": {
+      "pre_deploy_alarms_clear": {"executed": true, "passed": true},
+      "bake_window_completed": {"executed": true, "passed": true},
+      "alarm_fired_during_bake": {"executed": true, "passed": true}
     }
   }
 }

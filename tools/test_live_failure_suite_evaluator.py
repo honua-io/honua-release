@@ -22,9 +22,9 @@ def test_baseline_fixture_separates_pass_and_expected_fail():
     summary = evaluate_suite(resolve_cases("all"), observations)
     assert summary.overall == "pass"
     assert summary.exit_code == 0
-    assert summary.planned_count == 10
-    assert summary.executed_count == 10
-    assert summary.counts["pass"] == 6
+    assert summary.planned_count == 11
+    assert summary.executed_count == 11
+    assert summary.counts["pass"] == 7
     assert summary.counts["expected_fail"] == 4
     assert summary.counts["unexpected_fail"] == 0
     assert summary.counts["unexpected_pass"] == 0
@@ -109,6 +109,47 @@ def test_expected_fail_passing_becomes_unexpected_pass_and_fails_closed():
     assert summary.exit_code == 1
     assert summary.counts["unexpected_pass"] == 1
     assert "update expectation to pass" in summary.results[0].error
+
+
+def test_bake_probe_alarm_missed_and_missing_assertion_fail_closed():
+    missed = _fail_fixture("bake_alarm_missed")
+    missed_result = evaluate_case(get_case("bake_time_synthetic_probe"), missed)
+    assert missed_result.status is OutcomeStatus.UNEXPECTED_FAIL
+    by_name = {item.name: item for item in missed_result.assertions}
+    assert by_name["alarm_fired_during_bake"].passed is False
+
+    missing = _fail_fixture("bake_probe_missing_assertion")
+    missing_summary = evaluate_suite((get_case("bake_time_synthetic_probe"),), {"bake_time_synthetic_probe": missing})
+    assert missing_summary.overall == "fail"
+    assert missing_summary.exit_code == 1
+    assert missing_summary.counts["missing_assertion"] == 1
+    assert "synthetic_probe_active" in missing_summary.results[0].missing_assertions
+
+
+def test_cli_plan_enforces_ha_variant_and_emits_ephemeral_metadata(tmp_path):
+    assert cli_main([
+        "plan", "--stack-name", "honua-gate-7", "--stack-variant", "standard",
+        "--case-set", "core", "--out", str(tmp_path / "blocked"),
+    ]) == 1
+    assert cli_main([
+        "plan", "--stack-name", "honua-gate-7", "--stack-variant", "standard",
+        "--case-set", "custom", "--cases", "ecs_task_kill,bake_time_synthetic_probe",
+        "--out", str(tmp_path / "standard"),
+    ]) == 0
+    std_plan = json.loads((tmp_path / "standard" / "plan.json").read_text(encoding="utf-8"))
+    assert std_plan["lifecycleMode"] == "ephemeral"
+    assert std_plan["monthlyBudgetLimitUsd"] == 150
+    assert std_plan["deploymentStrategy"] == "rolling"
+    assert std_plan["bakeWindowMinutes"] == 10
+
+    assert cli_main([
+        "plan", "--stack-name", "honua-gate-7", "--stack-variant", "high-availability",
+        "--case-set", "all", "--bake-window-minutes", "15", "--out", str(tmp_path / "ha"),
+    ]) == 0
+    ha_plan = json.loads((tmp_path / "ha" / "plan.json").read_text(encoding="utf-8"))
+    assert ha_plan["stackVariant"] == "high-availability"
+    assert ha_plan["plannedCount"] == 11
+    assert ha_plan["bakeWindowMinutes"] == 15
 
 
 def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):

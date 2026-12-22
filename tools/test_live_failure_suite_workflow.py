@@ -36,6 +36,19 @@ def test_workflow_fails_closed_without_masking_patterns():
     assert upload["with"]["if-no-files-found"] == "error"
 
 
+def test_workflow_checks_ephemeral_inputs_and_rolling_bake_window():
+    text, doc = _load_workflow()
+    triggers = doc.get("on", doc.get(True))
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert inputs["stack_variant"]["options"] == ["standard", "high-availability"]
+    assert "bake_probe" in inputs["case_set"]["options"]
+    assert inputs["bake_window_minutes"]["default"] == "10"
+    assert "150 USD/mo" in inputs["stack_name"]["description"]
+    assert "^honua-gate-[1-9][0-9]*$" in text
+    assert "--stack-variant" in text
+    assert "--bake-window-minutes" in text
+
+
 def test_workflow_checks_zero_executed_skipped_and_missing_assertions():
     text, _ = _load_workflow()
     for token in (

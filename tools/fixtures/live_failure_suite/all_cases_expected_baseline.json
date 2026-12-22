@@ -31,7 +31,8 @@
       "operatorActions": 0,
       "opsInboxEntries": ["database_recovered"],
       "extraChecks": {
-        "database_available": {"executed": true, "passed": true, "detail": "status=available"}
+        "database_available": {"executed": true, "passed": true, "detail": "status=available"},
+        "multi_az_failover_verified": {"executed": true, "passed": true, "detail": "az changed on high-availability stack"}
       }
     },
     {
@@ -102,6 +103,26 @@
       "opsInboxEntries": ["credential_rotated"],
       "extraChecks": {
         "revoked_key_rejected": {"executed": true, "passed": true, "detail": "401 in 1.2s"}
+      }
+    },
+    {
+      "caseId": "bake_time_synthetic_probe",
+      "executed": true,
+      "recoverySeconds": 620.0,
+      "dataProbe": {
+        "probeId": "probe-bake-001",
+        "expectedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "observedChecksum": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "writtenAt": "2026-12-22T00:32:00Z",
+        "verifiedAt": "2026-12-22T00:42:20Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["bake_alarm_fired"],
+      "extraChecks": {
+        "pre_deploy_alarms_clear": {"executed": true, "passed": true, "detail": "all 6 ops alarms OK before deploy"},
+        "bake_window_completed": {"executed": true, "passed": true, "detail": "10m rolling-deploy bake window elapsed"},
+        "synthetic_probe_active": {"executed": true, "passed": true, "detail": "probe kept quiet-traffic alarms fed"},
+        "alarm_fired_during_bake": {"executed": true, "passed": true, "detail": "ops-Target5xx entered ALARM during bake"}
       }
     },
     {

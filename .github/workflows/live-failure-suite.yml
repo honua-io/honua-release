@@ -1,20 +1,29 @@
 name: live-failure-suite
-run-name: Live failure suite (${{ inputs.case_set }}) on ${{ inputs.stack_name }}
+run-name: Live failure suite (${{ inputs.case_set }} / ${{ inputs.stack_variant }}) on ${{ inputs.stack_name }}
 
 on:
   workflow_dispatch:
     inputs:
       stack_name:
-        description: Target gate CloudFormation stack name (must match honua-gate-*)
+        description: Ephemeral test CloudFormation stack name (honua-gate-N; 150 USD/mo budget alarm)
         required: true
         type: string
+      stack_variant:
+        description: Ephemeral stack variant (database_failover requires high-availability)
+        required: true
+        type: choice
+        options:
+          - standard
+          - high-availability
+        default: standard
       case_set:
-        description: Case set to execute against the target stack
+        description: Case set to execute against the ephemeral test stack
         required: true
         type: choice
         options:
           - core
           - failure
+          - bake_probe
           - upgrade
           - all
           - custom
@@ -24,8 +33,13 @@ on:
         required: false
         type: string
         default: ""
+      bake_window_minutes:
+        description: Rolling-deploy bake window duration in minutes (5-30)
+        required: false
+        type: string
+        default: "10"
       region:
-        description: AWS region hosting the target gate stack
+        description: AWS region hosting the ephemeral test stack
         required: false
         type: string
         default: us-east-1
@@ -76,8 +90,10 @@ jobs:
       - name: Validate inputs and plan selected cases
         env:
           STACK_NAME: ${{ inputs.stack_name }}
+          STACK_VARIANT: ${{ inputs.stack_variant }}
           CASE_SET: ${{ inputs.case_set }}
           CASES: ${{ inputs.cases }}
+          BAKE_WINDOW_MINUTES: ${{ inputs.bake_window_minutes }}
           REGION: ${{ inputs.region }}
           FIS_PREFIX: ${{ inputs.fis_template_prefix }}
           ROLE_ARN: ${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}
@@ -87,8 +103,16 @@ jobs:
             echo "::error::Missing required HONUA_GATE_RUNS_ITSELF_ROLE_ARN variable"
             exit 1
           fi
-          if [[ ! "$STACK_NAME" =~ ^honua-gate-[a-z0-9][a-z0-9-]*$ ]]; then
-            echo "::error::stack_name must match ^honua-gate-[a-z0-9][a-z0-9-]*$"
+          if [[ ! "$STACK_NAME" =~ ^honua-gate-[1-9][0-9]*$ ]]; then
+            echo "::error::stack_name must match ^honua-gate-[1-9][0-9]*$"
+            exit 1
+          fi
+          if [[ "$STACK_VARIANT" != "standard" && "$STACK_VARIANT" != "high-availability" ]]; then
+            echo "::error::stack_variant must be standard or high-availability"
+            exit 1
+          fi
+          if [[ ! "$BAKE_WINDOW_MINUTES" =~ ^[0-9]+$ ]] || (( BAKE_WINDOW_MINUTES < 5 || BAKE_WINDOW_MINUTES > 30 )); then
+            echo "::error::bake_window_minutes must be an integer between 5 and 30"
             exit 1
           fi
           if [[ "$REGION" != "us-east-1" ]]; then
@@ -101,6 +125,8 @@ jobs:
           fi
           python3 tools/live_failure_suite/cli.py plan \
             --stack-name "$STACK_NAME" \
+            --stack-variant "$STACK_VARIANT" \
+            --bake-window-minutes "$BAKE_WINDOW_MINUTES" \
             --case-set "$CASE_SET" \
             --cases "$CASES" \
             --out "$RUNNER_TEMP/live-failure-suite"
@@ -118,8 +144,10 @@ jobs:
         id: execute
         env:
           STACK_NAME: ${{ inputs.stack_name }}
+          STACK_VARIANT: ${{ inputs.stack_variant }}
           CASE_SET: ${{ inputs.case_set }}
           CASES: ${{ inputs.cases }}
+          BAKE_WINDOW_MINUTES: ${{ inputs.bake_window_minutes }}
           REGION: ${{ inputs.region }}
           FIS_PREFIX: ${{ inputs.fis_template_prefix }}
           GOOD_IMAGE_DIGEST: ${{ inputs.good_image_digest }}
@@ -129,6 +157,8 @@ jobs:
           umask 077
           python3 tools/live_failure_suite/cli.py run \
             --stack-name "$STACK_NAME" \
+            --stack-variant "$STACK_VARIANT" \
+            --bake-window-minutes "$BAKE_WINDOW_MINUTES" \
             --case-set "$CASE_SET" \
             --cases "$CASES" \
             --region "$REGION" \

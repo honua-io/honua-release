@@ -1,24 +1,45 @@
-"""Case catalogue for the six failure cases and four non-schema upgrade cases."""
+"""Case catalogue for failure, bake-time probe, and non-schema upgrade cases."""
 
 from __future__ import annotations
 
 from .models import (
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
+    DEFAULT_BAKE_WINDOW_MINUTES,
+    DEFAULT_DEPLOYMENT_STRATEGY,
     GATE_TAG_KEY,
     GATE_TAG_VALUE,
+    HEARTBEAT_METRIC_NAME,
+    HEARTBEAT_METRIC_NAMESPACE,
+    HIGH_AVAILABILITY_VARIANT_TAG_VALUE,
+    STACK_VARIANT_TAG_KEY,
     CaseKind,
     CaseSpec,
     Expectation,
     InjectionKind,
     InjectionSpec,
     PassRule,
+    StackVariant,
 )
 
 TAG_SCOPE = {
     GATE_TAG_KEY: GATE_TAG_VALUE,
     CHAOS_TARGET_TAG_KEY: CHAOS_TARGET_TAG_VALUE,
 }
+
+HA_TAG_SCOPE = {
+    **TAG_SCOPE,
+    STACK_VARIANT_TAG_KEY: HIGH_AVAILABILITY_VARIANT_TAG_VALUE,
+}
+
+ROLLING_DEPLOY_ALARM_SUFFIXES = (
+    "ops-Target5xx",
+    "ops-TargetLatency",
+    "ops-Edge5xx",
+    "ops-Heartbeat",
+    "ops-NoHealthyTargets",
+    "ops-SiteDown",
+)
 
 ROLLBACK_EXPECTED_FAIL_NOTE = (
     "Expects automatic rollback; marked expected_fail until installer Rollback=true lands."
@@ -47,22 +68,27 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
     ),
     CaseSpec(
         case_id="database_failover",
-        title="Database failover or reboot reconnects without data loss",
+        title="Multi-AZ database failover reconnects without data loss",
         kind=CaseKind.FAILURE,
         expectation=Expectation.PASS,
+        required_stack_variant=StackVariant.HIGH_AVAILABILITY,
         injection=InjectionSpec(
             kind=InjectionKind.FIS_EXPERIMENT,
             action_id="aws:rds:reboot-db-instances",
-            target_scope=TAG_SCOPE,
-            parameters={"templateSuffix": "database-failover", "forceFailover": False},
-            description="Trigger FIS RDS reboot (or forceFailover on Multi-AZ stacks) and verify reconnect.",
+            target_scope=HA_TAG_SCOPE,
+            parameters={
+                "templateSuffix": "database-failover",
+                "forceFailover": True,
+                "requiredStackVariant": StackVariant.HIGH_AVAILABILITY.value,
+            },
+            description="Trigger FIS RDS forced failover on a high-availability Multi-AZ stack and verify reconnect.",
         ),
         pass_rule=PassRule(
             max_recovery_seconds=180.0,
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind="database_recovered",
-            extra_assertions=("database_available",),
+            extra_assertions=("database_available", "multi_az_failover_verified"),
         ),
     ),
     CaseSpec(
@@ -145,6 +171,37 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_zero_operator_action=True,
             expected_ops_inbox_kind="credential_rotated",
             extra_assertions=("revoked_key_rejected",),
+        ),
+    ),
+    CaseSpec(
+        case_id="bake_time_synthetic_probe",
+        title="Rolling deploy bake window and synthetic probe detect post-rollout errors",
+        kind=CaseKind.BAKE_PROBE,
+        expectation=Expectation.PASS,
+        injection=InjectionSpec(
+            kind=InjectionKind.BAKE_TIME_PROBE,
+            action_id="cloudwatch:DescribeAlarms",
+            target_scope=TAG_SCOPE,
+            parameters={
+                "deploymentStrategy": DEFAULT_DEPLOYMENT_STRATEGY,
+                "bakeWindowMinutes": DEFAULT_BAKE_WINDOW_MINUTES,
+                "heartbeatNamespace": HEARTBEAT_METRIC_NAMESPACE,
+                "heartbeatMetric": HEARTBEAT_METRIC_NAME,
+                "alarmSuffixes": ROLLING_DEPLOY_ALARM_SUFFIXES,
+            },
+            description="Run synthetic probes across quiet traffic during a rolling-deploy bake window and verify alarms fire on post-rollout errors.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=720.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="bake_alarm_fired",
+            extra_assertions=(
+                "pre_deploy_alarms_clear",
+                "bake_window_completed",
+                "synthetic_probe_active",
+                "alarm_fired_during_bake",
+            ),
         ),
     ),
     CaseSpec(
@@ -234,18 +291,21 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
 CASES: dict[str, CaseSpec] = {spec.case_id: spec for spec in _CASE_LIST}
 
 FAILURE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.FAILURE)
+BAKE_PROBE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.BAKE_PROBE)
 UPGRADE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.UPGRADE)
 CORE_CASES = (
     "ecs_task_kill",
     "database_failover",
     "worker_killed_mid_job",
     "expired_credential",
+    "bake_time_synthetic_probe",
     "upgrade_good_image",
     "upgrade_good_config",
 )
 
 CASE_SETS: dict[str, tuple[str, ...]] = {
     "failure": FAILURE_CASES,
+    "bake_probe": BAKE_PROBE_CASES,
     "upgrade": UPGRADE_CASES,
     "core": CORE_CASES,
     "all": tuple(spec.case_id for spec in _CASE_LIST),
