@@ -158,17 +158,22 @@ def _make_adversarial_zip(rng: random.Random, variant: int) -> bytes:
     return b"PK\x03\x04" + bytes(rng.getrandbits(8) for _ in range(rng.randint(16, 128)))
 
 
-def _multipart_zip_body(filename: str, payload: bytes) -> bytes:
+def _multipart_zip_body(filename: str, payload: bytes, table_name: str) -> bytes:
+    table_part = (
+        f"--{MULTIPART_BOUNDARY}\r\n"
+        'Content-Disposition: form-data; name="TableName"\r\n\r\n'
+        f"{table_name}\r\n"
+    ).encode("utf-8")
     head = (
         f"--{MULTIPART_BOUNDARY}\r\n"
         f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
         "Content-Type: application/zip\r\n\r\n"
     ).encode("utf-8")
-    return head + payload + f"\r\n--{MULTIPART_BOUNDARY}--\r\n".encode("utf-8")
+    return table_part + head + payload + f"\r\n--{MULTIPART_BOUNDARY}--\r\n".encode("utf-8")
 
 
 def build_zip_request(rng: random.Random, target: TargetConfig, index: int) -> RequestSpec:
-    body = _multipart_zip_body(f"fuzz-{index}.zip", _make_adversarial_zip(rng, index % 4))
+    body = _multipart_zip_body(f"fuzz-{index}.zip", _make_adversarial_zip(rng, index % 4), f"fuzz_zip_{index}")
     headers = {"Content-Type": f"multipart/form-data; boundary={MULTIPART_BOUNDARY}"}
     if target.admin_key:
         headers["X-API-Key"] = target.admin_key

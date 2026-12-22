@@ -189,7 +189,8 @@ jobs:
             echo "prev=" >> "$GITHUB_OUTPUT"
             echo "no prior platform release (promoted honua-* with a signed lock) to upgrade from yet"
           elif gh release download "$PREV" --repo "${{ github.repository }}" \
-               --pattern 'finalized-manifest.yaml' --dir prior >/tmp/dl.log 2>&1; then
+               --pattern 'finalized-manifest.yaml' --pattern 'compatibility-matrix.yaml' --dir prior >/tmp/dl.log 2>&1 \
+               && [ -f prior/finalized-manifest.yaml ] && [ -f prior/compatibility-matrix.yaml ]; then
             echo "prev=$PREV" >> "$GITHUB_OUTPUT"
             echo "found prior release: $PREV"
           else
@@ -217,10 +218,10 @@ jobs:
             # subsequent cut runs the real prior-vs-candidate comparison below and must pass it.
             STATUS=pass; WHY="first platform release (R26) — no promoted honua-* release with a signed lock exists, so there is no upgrade path to certify (self-limiting: the next cut compares against this one)"; RC=0
           elif [ "$ENF" = "strict" ]; then
-            python tools/check_upgrade.py --prior-manifest prior/finalized-manifest.yaml --require-real; RC=$?
+            python tools/check_upgrade.py --prior-manifest prior/finalized-manifest.yaml --prior-matrix prior/compatibility-matrix.yaml --require-real; RC=$?
             if [ "$RC" = "0" ]; then STATUS=pass; else STATUS=fail; fi; WHY="see log"
           else
-            python tools/check_upgrade.py --prior-manifest prior/finalized-manifest.yaml; RC=$?
+            python tools/check_upgrade.py --prior-manifest prior/finalized-manifest.yaml --prior-matrix prior/compatibility-matrix.yaml; RC=$?
             if [ "$RC" = "0" ]; then STATUS=pass; else STATUS=fail; fi; WHY="see log"
           fi
           echo "status=$STATUS" >> "$GITHUB_ENV"

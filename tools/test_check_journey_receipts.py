@@ -429,6 +429,7 @@ def test_reusable_workflow_downloads_named_run_and_enforces_report():
     steps = workflow["jobs"]["journey"]["steps"]
     required = next(s for s in steps if s.get("name") == "Require the receipts run and the candidate")
     assert all(f'-n "${name}"' in required["run"] for name in ("RECEIPTS_RUN_ID", "RECEIPTS_RUN_ATTEMPT", "CANDIDATE_DIGEST"))
+    assert required["env"]["CANDIDATE_DIGEST"] == "${{ inputs.candidate_digest || needs.candidate.outputs.digest }}"
     download = next(s for s in steps if s.get("name") == "Download per-cell receipts from the named run")
     assert download["with"]["run-id"] == "${{ inputs.receipts_run_id }}"
     assert download["with"]["merge-multiple"] is False

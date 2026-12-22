@@ -809,3 +809,27 @@ def test_compose_scenario_is_dispatchable_and_pins_x86_64():
     body = text.split("run_compose_upgrade_rollback() {", 1)[1].split("\n}\n", 1)[0]
     assert body.count('record "$CU_NAME" pass') == 1
     assert body.rstrip().splitlines()[-1].lstrip().startswith('record "$CU_NAME" pass')
+
+
+def test_start_image_and_cu_start_server_set_historical_env_file_per_image(tmp_path):
+    historical = "ghcr.io/honua-io/honua-server@sha256:f3010ae672447e74061b66c2a6bbec9478d22e57507f50790657056f62e087f2"
+    other = "ghcr.io/honua-io/honua-server@sha256:" + "a" * 64
+    result = run_driver(tmp_path, f"""
+REPO_ROOT='{REPO_ROOT}'
+start_db() {{ :; }}
+compose() {{ printf 'start_image:%s:%s\\n' "$HONUA_SERVER_IMAGE" "${{E2E_HISTORICAL_CANDIDATE_ENV_FILE:-<empty>}}" >> "$OUT/calls"; }}
+docker() {{ printf 'cu_start:%s:%s\\n' "$HONUA_SERVER_IMAGE" "${{E2E_HISTORICAL_CANDIDATE_ENV_FILE:-<empty>}}" >> "$OUT/calls"; }}
+start_image '{historical}'
+start_image '{other}'
+E2E_HISTORICAL_CANDIDATE_ENV_FILE=/stale.env cu_start_server '{other}'
+cu_start_server '{historical}'
+""")
+    assert result.returncode == 0, result.stderr
+    lines = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    expected_env = str((REPO_ROOT / "e2e/historical-connection-key.env").resolve())
+    assert lines == [
+        f"start_image:{historical}:{expected_env}",
+        f"start_image:{other}:<empty>",
+        f"start_image:{other}:<empty>",
+        f"start_image:{historical}:{expected_env}",
+    ]

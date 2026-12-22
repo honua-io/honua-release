@@ -134,7 +134,7 @@ jobs:
         env:
           RECEIPTS_RUN_ID: ${{ inputs.receipts_run_id }}
           RECEIPTS_RUN_ATTEMPT: ${{ inputs.receipts_run_attempt }}
-          CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
+          CANDIDATE_DIGEST: ${{ inputs.candidate_digest || needs.candidate.outputs.digest }}
         run: |
           [[ -n "$RECEIPTS_RUN_ID" && -n "$RECEIPTS_RUN_ATTEMPT" && -n "$CANDIDATE_DIGEST" ]] \
             || { echo "::error::Judging receipts needs receipts_run_id, receipts_run_attempt and candidate_digest"; exit 1; }

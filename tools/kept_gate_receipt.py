@@ -144,11 +144,19 @@ def ensure_lock(lock, manifest, generate=None, policy=None):
     lock.write_bytes(generate(manifest, matrix))
 
 
+def validate_security_scan(proof):
+    severities = {part.strip() for part in str(proof.get('severity') or '').split(',')} if isinstance(proof, dict) else set()
+    if 'CRITICAL' not in severities:
+        raise ValueError('security scan report must include CRITICAL severity')
+
+
 def emit(verdict, out):
     doc = candidate_document(verdict)
     documents = [doc]
     if verdict.gate == 'capacity-soak':
         doc['sourceObservedAt'] = validate_capacity(verdict.proof)
+    if verdict.gate == 'gate-security':
+        validate_security_scan(verdict.proof)
     if verdict.gate == 'gate-upgrade':
         validate_upgrade(doc, verdict.proof)
     if verdict.gate == 'gate-dr':

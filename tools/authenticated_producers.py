@@ -10,6 +10,7 @@ timings are recomputed from pinned evidence. Anything missing, changed, or
 belonging to another candidate leaves no receipt. No model call and no stack
 create happens here.
 """
+import datetime as dt
 import json
 import math
 import os
@@ -23,6 +24,7 @@ import installed_gate_stack
 import outcome_report
 import rc_gate_window as gate
 import release_outcomes as outcomes
+from execution_order import instant
 from outcome_eval import confined
 
 CONTRACT = Path(__file__).resolve().parents[1] / "certification/release-promise.v1.json"
@@ -216,12 +218,21 @@ def duration_minutes(bound, spec, row_id):
     return whole_number((end - start) / 60)
 
 
+def cohort_observed_at(proof, now):
+    raw = proof.get("observedAt")
+    parsed = instant(raw)
+    if parsed is None or not dt.timedelta(0) <= now - parsed <= dt.timedelta(days=7):
+        raise Unavailable("cohort observation time is missing, stale, or from the future")
+    return raw
+
+
 def measurement(bound, row_id, value, extra):
     identity = bound["identity"]
     return {
         "schema": "honua.release-promise-receipt/v1", "row": row_id, "status": "PASS",
         "serverSha": identity["serverSha"], "imageDigest": identity["imageDigest"],
         "platformLockDigest": identity["platformLockDigest"], "observedAt": bound["observed_at"],
+        "sourceObservedAt": bound["source_observed_at"],
         "stackName": bound["stack"], "value": value, "unit": outcomes.unit_for(row_id),
         "assertions": {"live": True, "releaseNotesReported": True, **extra},
     }
@@ -259,6 +270,7 @@ def ai_documents(bound):
             "schema": "honua.release-promise-receipt/v1", "row": row_id, "status": "PASS",
             "serverSha": identity["serverSha"], "imageDigest": identity["imageDigest"],
             "platformLockDigest": identity["platformLockDigest"], "observedAt": bound["observed_at"],
+            "sourceObservedAt": bound["source_observed_at"],
             "stackName": bound["stack"],
             "assertions": {"live": True, "journey": source, "successfulArmD": len(successes)},
         })
@@ -266,6 +278,7 @@ def ai_documents(bound):
         "schema": "honua.release-promise-receipt/v1", "row": "ai-injection", "status": "PASS",
         "serverSha": identity["serverSha"], "imageDigest": identity["imageDigest"],
         "platformLockDigest": identity["platformLockDigest"], "observedAt": bound["observed_at"],
+        "sourceObservedAt": bound["source_observed_at"],
         "stackName": bound["stack"],
         "assertions": {"live": True, "hostileInputBlocked": True,
                        "channels": list(INJECTION_CHANNELS)},
@@ -286,7 +299,6 @@ def clear(paths):
 
 
 def build(mode, candidate):
-    import datetime as dt
     admission = admission_dir()
     proof = installed_proof(admission, candidate)
     identity = identity_of(candidate)
@@ -294,9 +306,12 @@ def build(mode, candidate):
     if cohort_identity != identity:
         raise Unavailable("cohort candidate does not match the producer inputs")
     manifest, stack = require_harness(admission, proof, identity)
-    observed_at = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    now = dt.datetime.now(dt.timezone.utc)
+    source_observed_at = cohort_observed_at(proof, now)
+    observed_at = now.isoformat().replace("+00:00", "Z")
     bound = {"admission": admission, "manifest": manifest, "proof": proof, "stack": stack,
-             "identity": identity, "observed_at": observed_at, "rows": rows}
+             "identity": identity, "observed_at": observed_at,
+             "source_observed_at": source_observed_at, "rows": rows}
     require_readbacks(admission, manifest, stack, identity)
     require_injection(bound)
     require_censored(rows)

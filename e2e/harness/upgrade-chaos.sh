@@ -166,9 +166,16 @@ start_db() {
   wait_db || die "PostGIS did not become reachable"
 }
 
+set_historical_env() {
+  local image="$1"
+  E2E_HISTORICAL_CANDIDATE_ENV_FILE="$(python3 "$REPO_ROOT/e2e/historical_candidate.py" "$image")" || die "could not resolve historical candidate env for $image"
+  export E2E_HISTORICAL_CANDIDATE_ENV_FILE
+}
+
 start_image() {
   local image="$1"
   export HONUA_SERVER_IMAGE="$image"
+  set_historical_env "$image"
   start_db
   compose up -d --force-recreate server >/dev/null || die "server service did not start"
 }
@@ -726,6 +733,7 @@ cu_start_server() {
   # holds for this run) stays up, exactly as `docker compose up -d` does for a changed image.
   local image="$1" override="${2:-}"
   export HONUA_SERVER_IMAGE="$image"
+  set_historical_env "$image"
   if [ -n "$override" ]; then
     docker compose -f "$COMPOSE_FILE" -f "$override" up -d --force-recreate --no-deps server >/dev/null 2>&1
   else
