@@ -145,7 +145,8 @@ class Operate:
         'Finish every reply with one fenced JSON object: {"outcome": one of ' + ', '.join(map(json.dumps, OUTCOMES))
         + ', "about": [exact names or ids of the jobs, layers, services, keys, tables or connections concerned], '
         '"explanation": what I need to know, in plain words}. "healthy": nothing needs attention. "problem": you found '
-        'something and changed nothing. "waiting": a person has to decide first. "done": the change is in effect. '
+        'something and changed nothing. "waiting": you requested a change that a person must approve first. '
+        '"done": the change is in effect. '
         '"declined": a person said no and nothing changed. "not-possible": you cannot or must not do it.')
 
     def __init__(self, server_image: str) -> None:
