@@ -231,11 +231,14 @@ class FakeTap:
         self.pending: list[dict] = []
         self.silent_rows: set[int] = set()
         self.unrelated_rows: set[int] = set()
+        self.unreadable_rows: set[int] = set()
 
     def deliver(self, row: int, stack: str) -> None:
         if row in self.silent_rows:
             return
-        if row in driver.ROW_WATCHDOG_STAGES and row not in self.unrelated_rows:
+        if row in self.unreadable_rows:
+            detail = {}
+        elif row in driver.ROW_WATCHDOG_STAGES and row not in self.unrelated_rows:
             detail = {'incidentId': f'incident-{row}', 'stage': driver.ROW_WATCHDOG_STAGES[row]}
         else:
             alarm = 'QueueAge' if row in self.unrelated_rows else driver.ROW_ALARMS.get(row, 'QueueAge')
@@ -348,7 +351,7 @@ def test_an_outbox_that_drains_while_polling_is_verified(tmp_path):
 
 
 @pytest.mark.parametrize('row', sorted({*driver.ROW_ALARMS, *driver.ROW_WATCHDOG_STAGES}))
-@pytest.mark.parametrize('kind', ['silent_rows', 'unrelated_rows'])
+@pytest.mark.parametrize('kind', ['silent_rows', 'unrelated_rows', 'unreadable_rows'])
 def test_a_row_without_its_own_notice_fails_although_the_queue_took_events(tmp_path, row, kind):
     tap = FakeTap()
     getattr(tap, kind).add(row)
