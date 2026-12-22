@@ -1,0 +1,325 @@
+"""Every known way to look green without proof ends in a verdict that is not proven."""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from candidate_lock_file import GATE_PLAN, ROOT, canonical_bytes, sha256
+from live_failure_suite import CASES
+import release_gates as gates
+import release_promise_v2 as promise
+from test_release_promise_v2 import LOCK_BYTES, receipt
+import workflow_artifacts as artifacts
+
+PLAN = json.loads((ROOT / GATE_PLAN).read_text(encoding='utf-8'))
+LOCK = canonical_bytes({'platformRelease': '2026.1-rc.3', 'platformLockSha256': sha256(LOCK_BYTES),
+                        'gatePlanSha256': sha256((ROOT / GATE_PLAN).read_bytes())})
+DRIVER = artifacts.WORKFLOWS / 'release-gates.yml'
+RUN_URL = 'https://github.com/honua-io/honua-release/actions/runs/1'
+SUITE = 'live-failure-suite'
+
+
+def every_producer_built() -> dict:
+    plan = copy.deepcopy(PLAN)
+    for producer in plan['producers'].values():
+        producer.pop('missing', None)
+        producer['state'] = gates.BUILT
+    return plan
+
+
+def planned_cases(producer: str) -> list[str]:
+    return [case['id'] for gate in PLAN['gates'] for case in gate['cases'] if case['producer'] == producer]
+
+
+class DriverRun:
+    """The evidence of a run in which every gate passed, for a test to spoil."""
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+        self.plan = every_producer_built()
+        self.jobs = {name: {'result': 'success'} for name in self.plan['producers']}
+        self.live_aws = True
+        for name, producer in self.plan['producers'].items():
+            (directory / name).mkdir()
+            getattr(self, '_pass_' + producer['evidence'].replace('-', '_'))(name)
+
+    def _pass_promise_receipts(self, producer: str) -> None:
+        for case in planned_cases(producer):
+            self.write(producer, f'{case}.json', receipt(case))
+
+    def _pass_promise_report(self, producer: str) -> None:
+        self.write(producer, 'release-promise-report.json', {
+            'schema': promise.REPORT_SCHEMA, 'candidateId': sha256(LOCK_BYTES),
+            'rows': [{'id': case, 'status': 'PASS', 'runs': [RUN_URL]} for case in planned_cases(producer)]})
+
+    def _pass_case_results(self, producer: str) -> None:
+        self.write(producer, 'case-results.json', {
+            'schema': gates.CASE_RESULTS_SCHEMA, 'producer': producer, 'candidateLockSha256': sha256(LOCK),
+            'cases': [{'id': case, 'status': 'passed', 'evidence': RUN_URL} for case in planned_cases(producer)]})
+
+    def write(self, producer: str, name: str, document: object) -> None:
+        (self.directory / producer / name).write_text(json.dumps(document), encoding='utf-8')
+
+    def edit(self, producer: str, name: str, change) -> None:
+        document = json.loads((self.directory / producer / name).read_text(encoding='utf-8'))
+        change(document)
+        self.write(producer, name, document)
+
+    def verdict(self) -> dict:
+        return gates.judge(self.plan, gates.Round(LOCK, LOCK_BYTES, self.jobs, self.directory, self.live_aws))
+
+
+@pytest.fixture
+def run(tmp_path) -> DriverRun:
+    return DriverRun(tmp_path)
+
+
+def gate(verdict: dict, name: str) -> dict:
+    return next(item for item in verdict['gates'] if item['gate'] == name)
+
+
+def test_a_candidate_with_every_case_proven_is_the_only_green(run):
+    verdict = run.verdict()
+    assert verdict['verdict'] == gates.PROVEN
+    assert all(item['planned'] == item['executed'] == item['proven'] > 0 for item in verdict['gates'])
+
+
+@pytest.mark.parametrize('result', ['failure', 'cancelled', 'skipped', 'timed_out', '', None])
+@pytest.mark.parametrize('producer', PLAN['producers'])
+def test_passing_evidence_from_a_job_that_did_not_succeed_is_red(run, producer, result):
+    run.jobs[producer] = {'result': result}
+    assert run.verdict()['verdict'] == gates.RED
+
+
+@pytest.mark.parametrize('producer', PLAN['producers'])
+def test_a_producer_the_driver_never_ran_is_red(run, producer):
+    del run.jobs[producer]
+    assert run.verdict()['verdict'] == gates.RED
+
+
+@pytest.mark.parametrize('producer', PLAN['producers'])
+def test_a_green_job_without_evidence_is_red(run, producer):
+    for path in (run.directory / producer).iterdir():
+        path.unlink()
+    assert run.verdict()['verdict'] == gates.RED
+
+
+@pytest.mark.parametrize('content', ['', 'null', '[]', '{}', '{"status": "pass"}'])
+@pytest.mark.parametrize('producer', PLAN['producers'])
+def test_unreadable_or_empty_evidence_is_red(run, producer, content):
+    for path in (run.directory / producer).iterdir():
+        path.write_text(content, encoding='utf-8')
+    assert run.verdict()['verdict'] == gates.RED
+
+
+@pytest.mark.parametrize('status', ['blocked', 'skipped', 'failed', 'expected_fail', 'pass', 'PASSED', '', None, True])
+def test_only_the_word_passed_passes_a_case(run, status):
+    run.edit(SUITE, 'case-results.json', lambda document: document['cases'][0].update(status=status))
+    assert gate(run.verdict(), 'runs-itself')['status'] == gates.RED
+
+
+CASE_RESULT_SPOILERS = {
+    'zero cases': lambda document: document.update(cases=[]),
+    'fewer cases than planned': lambda document: document['cases'].pop(),
+    'one case reported twice': lambda document: document['cases'].append(document['cases'][0]),
+    'a case no gate plans': lambda document: document['cases'].append({'id': 'surprise', 'status': 'failed'}),
+    'cases is not a list': lambda document: document.update(cases={'ecs_task_kill': 'passed'}),
+    'another candidate': lambda document: document.update(candidateLockSha256='sha256:' + '0' * 64),
+    'no candidate': lambda document: document.pop('candidateLockSha256'),
+    'another producer': lambda document: document.update(producer='agent-evals'),
+}
+
+
+@pytest.mark.parametrize('spoil', CASE_RESULT_SPOILERS.values(), ids=CASE_RESULT_SPOILERS.keys())
+def test_incomplete_or_foreign_case_results_are_red(run, spoil):
+    run.edit(SUITE, 'case-results.json', spoil)
+    assert run.verdict()['verdict'] == gates.RED
+
+
+RECEIPT_SPOILERS = {
+    'no checks ran': {'checks': {'total': 0, 'failed': 0}},
+    'a check failed': {'checks': {'total': 7, 'failed': 1}},
+    'not executed': {'executed': False},
+    'blocked': {'status': 'blocked'},
+    'another candidate': {'candidateId': 'sha256:' + '0' * 64},
+    'another image': {'observed': {'serverDigest': 'sha256:' + '0' * 64}},
+}
+
+
+@pytest.mark.parametrize('changes', RECEIPT_SPOILERS.values(), ids=RECEIPT_SPOILERS.keys())
+def test_a_promise_receipt_that_proves_nothing_is_red(run, changes):
+    run.write('candidate-round', 'install.json', receipt('install', **changes))
+    assert gate(run.verdict(), 'installs')['status'] == gates.RED
+
+
+REPORT_SPOILERS = {
+    'waived row': lambda report: report['rows'][0].update(status='WAIVED'),
+    'failed row': lambda report: report['rows'][0].update(status='FAIL'),
+    'missing row': lambda report: report['rows'].pop(0),
+    'row without a run': lambda report: report['rows'][0].update(runs=[]),
+    'row with an unnamed run': lambda report: report['rows'][0].update(runs=[None]),
+    'another candidate': lambda report: report.update(candidateId='sha256:' + '0' * 64),
+}
+
+
+@pytest.mark.parametrize('spoil', REPORT_SPOILERS.values(), ids=REPORT_SPOILERS.keys())
+def test_a_promise_report_that_proves_nothing_is_red(run, spoil):
+    run.edit('image-evidence', 'release-promise-report.json', spoil)
+    assert gate(run.verdict(), 'serves')['status'] == gates.RED
+
+
+def test_an_unbuilt_producer_is_not_proven_even_with_passing_evidence(run):
+    run.plan['producers']['sdk-eval'] = PLAN['producers']['sdk-eval']
+    verdict = run.verdict()
+    assert gate(verdict, 'agent-builds')['status'] == gates.NOT_PROVEN and verdict['verdict'] == gates.NOT_PROVEN
+
+
+def test_a_run_without_live_aws_is_never_proven(run):
+    run.live_aws = False
+    verdict = run.verdict()
+    assert verdict['verdict'] == gates.NOT_PROVEN
+    assert {name for name in gates.GATE_IDS if gate(verdict, name)['status'] == gates.NOT_PROVEN} == {
+        'installs', 'serves', 'runs-itself', 'safe-to-change'}
+
+
+def test_red_outranks_not_proven(run):
+    run.live_aws = False
+    run.jobs['image-evidence'] = {'result': 'cancelled'}
+    assert run.verdict()['verdict'] == gates.RED
+
+
+PLAN_SPOILERS = {
+    'a gate is gone': lambda plan: plan['gates'].pop(),
+    'a gate plans nothing': lambda plan: plan['gates'][0].update(cases=[]),
+    'a case is planned twice': lambda plan: plan['gates'][0]['cases'].append(plan['gates'][1]['cases'][0]),
+    'a producer is unknown': lambda plan: plan['gates'][0]['cases'][0].update(producer='nobody'),
+    'a planned producer hides what is missing': lambda plan: plan['producers']['sdk-eval'].pop('missing'),
+    'a built producer admits something is missing': lambda plan: plan['producers']['sdk-eval'].update(state='built'),
+}
+
+
+@pytest.mark.parametrize('spoil', PLAN_SPOILERS.values(), ids=PLAN_SPOILERS.keys())
+def test_a_plan_that_could_hide_a_gate_is_refused(spoil):
+    plan = copy.deepcopy(PLAN)
+    spoil(plan)
+    with pytest.raises(ValueError):
+        gates.load_plan(json.dumps(plan).encode())
+
+
+@pytest.fixture
+def command(run, tmp_path, monkeypatch):
+    """Judge the all-passing run through the command line, against a plan whose producers are all built."""
+    plan, locks, out = tmp_path / 'plan.json', tmp_path / 'locks', tmp_path / 'verdict.json'
+    plan.write_text(json.dumps(run.plan), encoding='utf-8')
+    lock = canonical_bytes(json.loads(LOCK) | {'gatePlanSha256': sha256(plan.read_bytes())})
+    locks.mkdir()
+    (locks / 'candidate-lock.json').write_bytes(lock)
+    (locks / 'platform-lock.json').write_bytes(LOCK_BYTES)
+    for name, producer in run.plan['producers'].items():
+        if producer['evidence'] == 'case-results':
+            run.edit(name, 'case-results.json', lambda document: document.update(candidateLockSha256=sha256(lock)))
+    monkeypatch.setenv('JOBS', json.dumps(run.jobs))
+    monkeypatch.setenv('LIVE_AWS', 'true')
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
+
+    def judge(lock_sha256: str = sha256(lock)) -> tuple[int, dict]:
+        code = gates.main(['--locks', str(locks), '--lock-sha256', lock_sha256, '--evidence', str(run.directory),
+                           '--plan', str(plan), '--out', str(out)])
+        return code, json.loads(out.read_text(encoding='utf-8'))
+
+    judge.locks, judge.plan = locks, plan
+    return judge
+
+
+def test_the_command_succeeds_only_for_a_proven_candidate(command, monkeypatch):
+    assert command()[0] == 0
+    monkeypatch.setenv('LIVE_AWS', 'false')
+    code, verdict = command()
+    assert (code, verdict['verdict']) == (1, gates.NOT_PROVEN)
+
+
+@pytest.mark.parametrize('attempt', ['2', '', None])
+def test_a_rerun_is_red(command, monkeypatch, attempt):
+    monkeypatch.delenv('GITHUB_RUN_ATTEMPT') if attempt is None else monkeypatch.setenv('GITHUB_RUN_ATTEMPT', attempt)
+    code, verdict = command()
+    assert (code, verdict['verdict']) == (1, gates.RED)
+
+
+def test_a_lock_job_that_reported_nothing_is_red_for_every_gate(command):
+    code, verdict = command('')
+    assert (code, verdict['verdict']) == (1, gates.RED)
+    assert [item['status'] for item in verdict['gates']] == [gates.RED] * len(gates.GATE_IDS)
+
+
+@pytest.mark.parametrize('name', ['candidate-lock.json', 'platform-lock.json'])
+@pytest.mark.parametrize('spoil', [Path.unlink, lambda path: path.write_text('{}')], ids=['missing', 'replaced'])
+def test_a_missing_or_replaced_lock_is_red(command, name, spoil):
+    spoil(command.locks / name)
+    assert command()[1]['verdict'] == gates.RED
+
+
+def test_a_plan_swapped_after_the_lock_is_red(command):
+    command.plan.write_text(json.dumps(PLAN), encoding='utf-8')
+    assert command()[1]['verdict'] == gates.RED
+
+
+def test_unreadable_job_results_are_red(command, monkeypatch):
+    monkeypatch.setenv('JOBS', '')
+    assert command()[1]['verdict'] == gates.RED
+
+
+def test_every_live_failure_case_is_planned():
+    assert set(planned_cases(SUITE)) == set(CASES)
+
+
+def test_every_promise_case_is_a_release_promise_row():
+    promised = [case for name, producer in PLAN['producers'].items() if producer['evidence'].startswith('promise-')
+                for case in planned_cases(name)]
+    assert set(promised) == set(promise.ROW_IDS) - {'exploratory', 'security-open-high'}
+
+
+def test_the_driver_runs_every_built_producer_and_judges_them_all():
+    jobs = artifacts.load(DRIVER)['jobs']
+    built = {name for name, producer in PLAN['producers'].items() if producer['state'] == gates.BUILT}
+    assert built <= jobs.keys()
+    assert set(jobs['verdict']['needs']) == jobs.keys() - {'verdict'}
+    assert jobs['verdict']['if'] == 'always()'
+    for name in built:
+        assert jobs[name].get('if') == ('inputs.live_aws' if PLAN['producers'][name]['liveAws'] else None)
+
+
+def test_the_verdict_cannot_be_masked():
+    judging = next(step for step in artifacts.load(DRIVER)['jobs']['verdict']['steps']
+                   if 'release_gates.py' in step.get('run', ''))
+    assert 'continue-on-error' not in judging and 'if' not in judging and '||' not in judging['run']
+
+
+def test_only_a_dispatch_starts_the_driver_and_live_aws_is_off_by_default():
+    triggers = artifacts.triggers(artifacts.load(DRIVER))
+    assert triggers.keys() == {'workflow_dispatch'}
+    assert triggers['workflow_dispatch']['inputs']['live_aws']['default'] is False
+
+
+def workflows_calling(name: str) -> set[str]:
+    return {path.name for path in artifacts.WORKFLOWS.glob('*.yml')
+            for job in artifacts.load(path)['jobs'].values() if job.get('uses', '').split('@')[0].endswith(f'/{name}')}
+
+
+def test_no_pull_request_reaches_a_cloud_credential_through_the_driver():
+    driver = artifacts.load(DRIVER)
+    assert driver['permissions'] == {'contents': 'read'}
+    with_token = {name for name, job in driver['jobs'].items() if 'id-token' in (job.get('permissions') or {})}
+    assert with_token == {'candidate-round'}
+    assert workflows_calling('candidate-round.yml') == {'release-gates.yml'}
+
+
+def test_every_job_of_the_round_that_assumes_a_role_uses_the_trunk_only_environment():
+    called = [Path(job['uses']) for job in artifacts.load(artifacts.WORKFLOWS / 'candidate-round.yml')['jobs'].values()
+              if 'uses' in job]
+    for path in [Path('candidate-round.yml'), *called]:
+        for name, job in artifacts.load(artifacts.WORKFLOWS / path.name)['jobs'].items():
+            if any('role-to-assume' in (step.get('with') or {}) for step in job.get('steps') or []):
+                assert job.get('environment') == 'gate', f'{path.name}/{name}'

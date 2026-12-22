@@ -1,0 +1,122 @@
+{
+  "schema": "honua.release-gate-plan/v1",
+  "producers": {
+    "candidate-round": {
+      "state": "built",
+      "evidence": "promise-receipts",
+      "liveAws": true
+    },
+    "image-evidence": {
+      "state": "built",
+      "evidence": "promise-report",
+      "liveAws": false
+    },
+    "parameter-packages": {
+      "state": "planned",
+      "evidence": "case-results",
+      "liveAws": true,
+      "missing": "only the template defaults are installed; the canonical parameter packages do not exist"
+    },
+    "live-failure-suite": {
+      "state": "planned",
+      "evidence": "case-results",
+      "liveAws": true,
+      "missing": "live-failure-suite.yml cannot be called by the driver and its summary names no candidate"
+    },
+    "stack-changes": {
+      "state": "planned",
+      "evidence": "case-results",
+      "liveAws": true,
+      "missing": "no live case changes the template or the database schema of an installed stack"
+    },
+    "migration-compatibility": {
+      "state": "planned",
+      "evidence": "case-results",
+      "liveAws": false,
+      "missing": "no result says that the previous release's image reads and writes this candidate's schema"
+    },
+    "agent-evals": {
+      "state": "planned",
+      "evidence": "case-results",
+      "liveAws": false,
+      "missing": "tools/ai_journey_eval runs on a signed-in host and its report names no candidate"
+    },
+    "sdk-eval": {
+      "state": "planned",
+      "evidence": "case-results",
+      "liveAws": false,
+      "missing": "no SDK build evaluation exists"
+    }
+  },
+  "gates": [
+    {
+      "id": "installs",
+      "promise": "It installs",
+      "cases": [
+        {"id": "install", "producer": "candidate-round"},
+        {"id": "every-template-condition", "producer": "parameter-packages"}
+      ]
+    },
+    {
+      "id": "serves",
+      "promise": "It serves",
+      "cases": [
+        {"id": "full-ci", "producer": "image-evidence"},
+        {"id": "cite", "producer": "image-evidence"},
+        {"id": "aot-regression", "producer": "image-evidence"},
+        {"id": "aot-soak", "producer": "image-evidence"},
+        {"id": "security-regression", "producer": "image-evidence"},
+        {"id": "supply", "producer": "image-evidence"},
+        {"id": "sdk-contract", "producer": "image-evidence"},
+        {"id": "journey-installed", "producer": "candidate-round"},
+        {"id": "clients-through-waf", "producer": "candidate-round"},
+        {"id": "live-regression", "producer": "candidate-round"}
+      ]
+    },
+    {
+      "id": "runs-itself",
+      "promise": "It runs itself",
+      "cases": [
+        {"id": "runs-itself", "producer": "candidate-round"},
+        {"id": "ecs_task_kill", "producer": "live-failure-suite"},
+        {"id": "database_failover", "producer": "live-failure-suite"},
+        {"id": "worker_killed_mid_job", "producer": "live-failure-suite"},
+        {"id": "bad_config_push", "producer": "live-failure-suite"},
+        {"id": "bad_image_deploy", "producer": "live-failure-suite"},
+        {"id": "expired_credential", "producer": "live-failure-suite"}
+      ]
+    },
+    {
+      "id": "safe-to-change",
+      "promise": "It is safe to change",
+      "cases": [
+        {"id": "bake_time_synthetic_probe", "producer": "live-failure-suite"},
+        {"id": "upgrade_good_image", "producer": "live-failure-suite"},
+        {"id": "upgrade_bad_image", "producer": "live-failure-suite"},
+        {"id": "upgrade_good_config", "producer": "live-failure-suite"},
+        {"id": "upgrade_bad_config", "producer": "live-failure-suite"},
+        {"id": "upgrade-good-template", "producer": "stack-changes"},
+        {"id": "upgrade-bad-template", "producer": "stack-changes"},
+        {"id": "upgrade-good-schema", "producer": "stack-changes"},
+        {"id": "upgrade-bad-schema", "producer": "stack-changes"},
+        {"id": "previous-image-on-new-schema", "producer": "migration-compatibility"}
+      ]
+    },
+    {
+      "id": "agent-operates",
+      "promise": "An agent can install and operate it",
+      "cases": [
+        {"id": "agent-default-deny", "producer": "image-evidence"},
+        {"id": "install-parameters-eval", "producer": "agent-evals"},
+        {"id": "operate-eval", "producer": "agent-evals"}
+      ]
+    },
+    {
+      "id": "agent-builds",
+      "promise": "An agent can build on it",
+      "cases": [
+        {"id": "javascript-sdk-eval", "producer": "sdk-eval"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,143 @@
+name: release-gates
+run-name: Release gates (${{ inputs.live_aws && 'with live AWS' || 'without live AWS' }})
+# Takes one candidate lock through the six release gates and gives one verdict (docs/RELEASE-GATES.md).
+# Only a dispatch starts it, only trunk's copy may use the cloud role, and the verdict job always runs:
+# a job that was skipped, cancelled or timed out reaches it as such and is red.
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_lock:
+        description: The whole candidate-lock.json (gh workflow run release-gates.yml -F candidate_lock=@candidate-lock.json)
+        required: true
+        type: string
+      live_aws:
+        description: Install and break stacks in the test account (hours, and real money). Without it the verdict cannot be proven
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-gates
+  cancel-in-progress: false
+
+jobs:
+  lock:
+    if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      candidate_lock_sha256: ${{ steps.verify.outputs.candidate_lock_sha256 }}
+      platform_lock_sha256: ${{ steps.verify.outputs.platform_lock_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      - name: Refuse a lock its source commit does not derive
+        id: verify
+        env:
+          CANDIDATE_LOCK: ${{ inputs.candidate_lock }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$CANDIDATE_LOCK" > "$RUNNER_TEMP/supplied-lock.json"
+          python3 tools/candidate_lock_file.py verify --lock "$RUNNER_TEMP/supplied-lock.json" --out candidate-lock
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-lock
+          path: candidate-lock/
+          if-no-files-found: error
+
+  candidate-round:
+    needs: lock
+    if: inputs.live_aws
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+      id-token: write
+    uses: ./.github/workflows/candidate-round.yml
+    with:
+      platform_lock_digest: ${{ needs.lock.outputs.platform_lock_sha256 }}
+      runs_itself: true
+    secrets: inherit
+
+  # Reads the newest trunk receipts that name this candidate; it runs no test itself.
+  image-evidence:
+    needs: lock
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate-lock
+          path: candidate-lock
+      - name: Read the candidate's receipts
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
+        run: python3 tools/rc_gate_window.py --platform-lock-file candidate-lock/platform-lock.json --out release-promise-report.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-evidence
+          path: release-promise-report.json
+          if-no-files-found: error
+
+  verdict:
+    needs: [lock, candidate-round, image-evidence]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      # A missing artifact leaves an empty directory, which the verdict reads as a gate that did not run.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: candidate-lock
+          path: candidate-lock
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: release-promise-receipts
+          path: evidence/candidate-round
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: image-evidence
+          path: evidence/image-evidence
+      - name: Judge the candidate
+        env:
+          JOBS: ${{ toJSON(needs) }}
+          LIVE_AWS: ${{ inputs.live_aws }}
+          LOCK_SHA256: ${{ needs.lock.outputs.candidate_lock_sha256 }}
+        run: |
+          python3 tools/release_gates.py --locks candidate-lock --lock-sha256 "$LOCK_SHA256" \
+            --evidence evidence --out release-gates-verdict.json --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-gates-verdict
+          path: release-gates-verdict.json
+          if-no-files-found: error
