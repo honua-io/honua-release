@@ -9,36 +9,6 @@ on:
       - tools/test_agent_e2e_aws_install.py
       - tools/fixtures/agent-e2e-aws-install/**
       - certification/agent-e2e/expectations/aws-install/**
-  workflow_dispatch:
-    inputs:
-      goal_id:
-        description: Topology goal id
-        required: true
-        type: choice
-        options:
-          - city-gis-ecs
-          - county-eks
-          - town-lambda
-      agent:
-        description: MCP client
-        required: true
-        type: choice
-        options:
-          - claude-cli
-          - codex-cli
-      model:
-        description: Model id for that client (claude-opus-5-5, claude-sonnet-5-5, gpt-6.1-sol, gpt-6.1-terra)
-        required: true
-        type: string
-      lock_digest:
-        description: sha256 digest of the later ops candidate. Setup itself installs 2026.1-rc.1.
-        required: true
-        type: string
-      lock_run_id:
-        description: Optional workflow run id that produced lock_digest. Format is checked; the digest is not downloaded.
-        required: false
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -65,19 +35,3 @@ jobs:
         run: |
           python -m pip install pytest 'pyyaml>=6.0' 'jsonschema>=4.23' 'boto3>=1.35,<2'
           python -m pytest tools/test_agent_e2e_aws_install.py -q
-
-  retired:
-    name: Terraform cloud cells retired
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    permissions: {}
-    outputs:
-      status: ${{ steps.retired.outputs.status }}
-    steps:
-      - name: Refuse retired cloud-cell execution
-        id: retired
-        run: |
-          echo "status=blocked" >> "$GITHUB_OUTPUT"
-          echo "::error::Terraform cloud cells are retired. Use the maintained deployment qualification; this producer supplies no release evidence. See docs/RETIRED-CLOUD-CELLS.md."
-          exit 1

@@ -80,14 +80,6 @@ def _hermetic_cell_env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
-def test_self_test_clears_every_cell_workflow_env_var():
-    import yaml
-    workflow = E2E_DIR.parent / ".github/workflows/e2e-cloud-aws-cell.yml"
-    cell = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-    leaked = {name for name in cell.get("env", {}) if name.startswith(("HONUA_", "CELL_"))} - set(_CELL_WORKFLOW_ENV)
-    assert not leaked, f"cell workflow env reaches the self-test unreset: {sorted(leaked)}"
-
-
 def test_bedrock_flag_from_the_cell_env_does_not_reach_a_test():
     assert "HONUA_ENABLE_BEDROCK_AI" not in os.environ
 
@@ -1508,11 +1500,10 @@ def test_reaper_covers_journey_workspace_and_attempts_destroy_after_cleanup_erro
     assert events == ["destroy"]
 
 
-def _cloud_workflows():
+def _cloud_workflow():
     import yaml
     workflows = E2E_DIR.parent / ".github/workflows"
-    return (yaml.safe_load((workflows / "e2e-cloud-aws.yml").read_text()),
-            yaml.safe_load((workflows / "e2e-cloud-aws-cell.yml").read_text()))
+    return yaml.safe_load((workflows / "e2e-cloud-aws.yml").read_text())
 
 
 def test_retained_cloud_driver_keeps_ecs_ga_and_lambda_and_eks_preview():
@@ -2422,10 +2413,10 @@ def test_application_key_reaches_the_journey_only_sealed_to_its_own_key():
         run_cloud.seal_key("cell-app-key", root / "public.pem", root / "key.sealed", run=run)
         assert b"application-key" not in (root / "key.sealed").read_bytes()
         assert run_cloud.open_key(root / "key.sealed", root / "private.pem") == "Honua-Gate-Aa1!application-key"
-    # Retired entry points cannot expose an application key through job outputs.
-    _, cell = _cloud_workflows()
-    assert set(cell["jobs"]) == {"retired"}
-    assert set(cell["jobs"]["retired"]["outputs"]) == {"status"}
+    # Retired entry point cannot expose an application key through job outputs.
+    workflow = _cloud_workflow()
+    assert set(workflow["jobs"]) == {"retired"}
+    assert set(workflow["jobs"]["retired"]["outputs"]) == {"status"}
 
 
 class _PhaseStub(_ServingStub):
@@ -5439,15 +5430,11 @@ def test_teardown_deletes_the_bedrock_cells_transcript_signer(monkeypatch):
 
 
 def test_retired_cell_workflow_never_hands_the_signing_seed_to_a_job():
-    _, cell = _cloud_workflows()
+    workflow = _cloud_workflow()
     seed = run_cloud.TRANSCRIPT_SIGNER_SEED_ENV
-    # Preserve caller compatibility without evaluating or forwarding any secret.
-    assert seed in cell[True]["workflow_call"]["secrets"]
-    assert seed not in json.dumps(cell.get("env", {}))
-    workflow, _ = _cloud_workflows()
-    for document in (workflow, cell):
-        assert set(document["jobs"]) == {"retired"}
-        assert seed not in json.dumps(document["jobs"])
+    assert seed not in json.dumps(workflow.get("env", {}))
+    assert set(workflow["jobs"]) == {"retired"}
+    assert seed not in json.dumps(workflow["jobs"])
 
 
 def test_ecs_bedrock_cell_raises_studio_proxy_limits_only_when_declared(monkeypatch):

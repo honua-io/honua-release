@@ -1,10 +1,11 @@
 # Retired Terraform cloud cells
 
 The Terraform release-cell producer and its scheduled reaper are retired. The reusable
-`e2e-cloud-aws.yml` and `e2e-cloud-aws-cell.yml` interfaces remain callable so existing
-release callers receive an explicit failure. They report `blocked`, have no cloud
-credentials and perform no provisioning. Manual `agent-e2e-aws-install` execution also
-fails closed. Its pull-request operator protocol tests remain available without cloud access.
+`e2e-cloud-aws.yml` interface remains callable so existing release callers (including
+`aws-update-rollback.yml`) receive an explicit failure. It reports `blocked`, has no cloud
+credentials and performs no provisioning. The unused `e2e-cloud-aws-cell.yml` workflow and the manual `agent-e2e-aws-install`
+dispatch trigger and stub job have been removed; pull-request operator protocol tests in
+`agent-e2e-aws-install.yml` remain available without cloud access.
 
 The direct `tools/agent_e2e_aws_install.py` preflight, bootstrap export, prepare and case
 commands also report retirement. The pinned AI ARC AWS first-install stage reports
