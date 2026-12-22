@@ -320,12 +320,7 @@ jobs:
             -o "$RUNNER_TEMP/sdk-dotnet-sdk-coverage.v1.json"
           cmp certification/sources/sdk-dotnet/sdk-coverage.v1.json \
             "$RUNNER_TEMP/sdk-dotnet-sdk-coverage.v1.json"
-          curl --fail --silent --show-error \
-            --proto '=https' --tlsv1.2 \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H 'Accept: application/vnd.github.raw+json' \
-            "https://api.github.com/repos/honua-io/honua-sdk-dotnet/contents/contracts/sdk-certification.v1.json?ref=$sdk_dotnet_sha" \
-            -o "$RUNNER_TEMP/sdk-dotnet-sdk-certification.v1.json"
+          python tools/dotnet_ledger.py "$sdk_dotnet_sha" > "$RUNNER_TEMP/sdk-dotnet-sdk-certification.v1.json"
           cmp certification/sources/sdk-dotnet/sdk-certification.v1.json \
             "$RUNNER_TEMP/sdk-dotnet-sdk-certification.v1.json"
           python certification/generate-protocol-requirements.py

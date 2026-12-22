@@ -93,3 +93,24 @@ implementation issue; the full chain is replayed against fixture clocks.
 
 Workflow effort measurements use the [outcome recording contract](OUTCOME-RECORDING.md).
 Offline counters do not produce authenticated release gate receipts.
+
+## SDK declaration inputs
+
+Select the source commit before comparing client coverage or regenerating
+requirements. The JS client and version must match across the two declarations
+at that commit. Historical `@honua/sdk-js` remains distinct from the current
+`@honua/sdk` and its matching `@honua/ui`. A rebind also checks the manifest
+component and client artifact package. Changing the name cannot satisfy a
+missing required operation. In particular, keep the licensed realtime
+subscribe and resume checks when evaluating a new producer.
+
+For .NET, run `python3 tools/dotnet_ledger.py "$commit"` with GitHub CLI read
+access to the producer repository and Actions artifacts. This reads the
+tracked file when present. At revisions where the SDK generates its ledger,
+the input comes from the successful trunk push of the producer CI workflow.
+The archive must match the Actions SHA-256 digest and contain the selected
+commit in `source-revision.txt` alongside `sdk-certification.v1.json`.
+An unavailable artifact, expired artifact or failed comparison blocks the
+rebind. Retain the upstream run and artifact with the release evidence for
+as long as the selected revision must be revalidated. Do not substitute a
+build from a newer commit.
