@@ -661,8 +661,8 @@ jobs:
             [ -n "$STATUS" ] || { STATUS=fail; WHY="harness verdict could not be classified (exit $RC)"; }
             echo "harness exit $RC -> $STATUS"
           fi
-          echo "compose_status=$STATUS" >> "$GITHUB_ENV"
-          echo "compose_why=$(printf '%s' "${WHY:-}" | tr '\n' ' ')" >> "$GITHUB_ENV"
+          echo "harness_status=$STATUS" >> "$GITHUB_ENV"
+          echo "harness_why=$(printf '%s' "${WHY:-}" | tr '\n' ' ')" >> "$GITHUB_ENV"
           echo "COMPOSE RESULT ($SCENARIO): $STATUS — ${WHY:-}"
 
       - name: Assemble the compose upgrade receipt
@@ -679,9 +679,7 @@ jobs:
           if [ -n "$LOCK_RUN_ID" ] || [ -n "$LOCK_DIGEST" ]; then
             if [ "$LOCK_VERIFIED" != 1 ]; then
               # An unverified lock never binds; the cell fails rather than reporting an unbound pass.
-              compose_status=fail; compose_why="candidate lock verification failed. ${compose_why:-}"
-              echo "compose_status=fail" >> "$GITHUB_ENV"
-              echo "compose_why=$(printf '%s' "$compose_why" | tr '\n' ' ')" >> "$GITHUB_ENV"
+              harness_status=fail; harness_why="candidate lock verification failed. ${harness_why:-}"
             else
               bind=(--candidate-lock candidate-lock/platform-lock.json --candidate-lock-digest "$LOCK_DIGEST"
                     --candidate-manifest platform-manifest.yaml --candidate-revision-label "$REVISION_LABEL"
@@ -689,15 +687,15 @@ jobs:
             fi
           fi
           if ! python tools/compose_upgrade_prior.py receipt --pair /tmp/cu/pair.json --scenario "${{ matrix.scenario }}" \
-               --status "${compose_status:-fail}" --why "${compose_why:-}" \
+               --status "${harness_status:-fail}" --why "${harness_why:-}" \
                --observed /tmp/cu/harness/compose-observed.json --harness /tmp/cu/harness/scenario-matrix.json \
                --phase-dir /tmp/cu/harness \
                --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --commit "$GITHUB_SHA" \
                "${bind[@]}" --output /tmp/cu/compose-upgrade-receipt.json; then
-            echo "compose_status=fail" >> "$GITHUB_ENV"
-            echo "compose_why=compose receipt could not be assembled" >> "$GITHUB_ENV"
+            rm -f /tmp/cu/compose-upgrade-receipt.json
           fi
-          # The receipt decides: a refusal fails an unbound dispatch too, and an unreadable receipt proves nothing.
+          # Only the receipt sets the fragment's status: a refusal fails an unbound dispatch too, and an
+          # unreadable receipt or a crash before this point proves nothing.
           receipt_status="$(jq -r .status /tmp/cu/compose-upgrade-receipt.json 2>/dev/null)" || receipt_status=""
           case "$receipt_status" in pass|blocked) ;; *) receipt_status=fail ;; esac
           receipt_why="$(jq -r .why /tmp/cu/compose-upgrade-receipt.json 2>/dev/null | tr '\n' ' ')" || receipt_why=""

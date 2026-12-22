@@ -403,7 +403,7 @@ def test_the_receipt_binds_only_a_verified_lock_and_fails_an_unverified_one():
     receipt = next(s for s in steps if "compose_upgrade_prior.py receipt" in s.get("run", ""))
     assert receipt["env"]["LOCK_VERIFIED"] == "${{ steps.candidate_lock.outputs.verified }}"
     run = receipt["run"]
-    assert 'if [ "$LOCK_VERIFIED" != 1 ]; then' in run and "compose_status=fail" in run
+    assert 'if [ "$LOCK_VERIFIED" != 1 ]; then' in run and "harness_status=fail" in run
     assert run.index('[ "$LOCK_VERIFIED" != 1 ]') < run.index("--candidate-lock candidate-lock/platform-lock.json")
     assert '"${bind[@]}"' in run
     on = _upgrade_workflow()[True]

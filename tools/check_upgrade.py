@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from typing import Callable, Iterable
@@ -37,12 +38,14 @@ except ImportError as exc:  # pragma: no cover
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import semver  # noqa: E402
+from platform_version import PRERELEASE  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 # What promote.yml publishes for every platform release: the lock bytes plus their Sigstore bundle.
 SIGNED_LOCK_ASSETS = ("platform-lock.json", "platform-lock.sigstore.json")
+SCHEMA_FLOOR = re.compile(r"(?:>=\s*|metadata-v)?([0-9]+)")
 
 
 class ReleaseLookupError(RuntimeError):
@@ -81,8 +84,8 @@ def list_releases(repository: str, command: Callable[..., str] | None = None) ->
 
 def _schema_floor(schema: str) -> int | None:
     """Extract a numeric floor from a db-schema string ('metadata-v1' -> 1, '>=44' -> 44)."""
-    digits = "".join(c for c in str(schema) if c.isdigit())
-    return int(digits) if digits else None
+    match = SCHEMA_FLOOR.fullmatch(str(schema).strip())
+    return int(match.group(1)) if match else None
 
 
 def evaluate_upgrade(prior: dict, candidate: dict, candidate_matrix: dict) -> tuple[list[dict], str]:
@@ -98,7 +101,7 @@ def evaluate_upgrade(prior: dict, candidate: dict, candidate_matrix: dict) -> tu
             if not prior_comp:
                 continue
             prior_ver = str(prior_comp.get("version", "")).strip()
-            if not semver.is_semver(prior_ver):
+            if prior_ver == PRERELEASE:
                 continue  # sha-pinned prior client: no semver to range-check
             try:
                 if semver.satisfies(prior_ver, spec):
@@ -107,8 +110,9 @@ def evaluate_upgrade(prior: dict, candidate: dict, candidate_matrix: dict) -> tu
                 else:
                     rows.append({"check": f"old-client:{contract}:{client}", "status": "fail",
                                  "why": f"upgrade strands {client} {prior_ver}: no longer satisfies {spec!r}"})
-            except (semver.InvalidRange, semver.InvalidVersion):
-                continue
+            except (semver.InvalidRange, semver.InvalidVersion) as exc:
+                rows.append({"check": f"old-client:{contract}:{client}", "status": "fail",
+                             "why": f"prior {client} {prior_ver!r} cannot be compared with {spec!r}: {exc}"})
 
     # 2. DB schema forward-only.
     prior_db = _schema_floor((prior_comps.get("honua-server") or {}).get("dbSchema", ""))
@@ -120,6 +124,10 @@ def evaluate_upgrade(prior: dict, candidate: dict, candidate_matrix: dict) -> tu
         else:
             rows.append({"check": "db-schema-forward", "status": "fail",
                          "why": f"candidate db schema {cand_db} < prior {prior_db} (migrations went backwards)"})
+    elif rows or prior_db is not None or cand_db is not None:
+        unread = " and ".join(side for side, floor in (("prior", prior_db), ("candidate", cand_db)) if floor is None)
+        rows.append({"check": "db-schema-forward", "status": "fail",
+                     "why": f"{unread} db schema cannot be read; forward-only migration is not proven"})
 
     if not rows:
         return [], "blocked"   # nothing comparable (e.g. all sha-pinned) — not a pass

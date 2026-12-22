@@ -175,6 +175,14 @@ def test_duplicate_anchor_cannot_pad_the_count():
         history.verify(anchored(anchor, anchor))
 
 
+@pytest.mark.parametrize("answer", ["{}", "[]", "[{}]", '[[], {"message": "moved"}]', "null"])
+def test_an_answer_that_is_not_a_listing_is_not_an_empty_namespace(monkeypatch, answer):
+    monkeypatch.setattr(history.subprocess, "run", lambda *_, **__: type("Result", (), {
+        "returncode": 0, "stdout": answer, "stderr": ""})())
+    with pytest.raises(ValueError, match="not a paginated listing"):
+        history._api("repos/honua-io/honua-server/tags")
+
+
 def test_collect_classifies_anchors_by_the_commit_each_tag_resolves_to(monkeypatch):
     pages = {
         "tags": [{"name": "nightly-candidate-0e03bdd", "commit": {"sha": ANCHOR_COMMIT}},
@@ -217,6 +225,14 @@ def test_collect_refuses_an_anchor_when_the_two_namespaces_disagree(monkeypatch,
     with pytest.raises(ValueError, match="prior publication ref"):
         history.verify(value)
 
+
+@pytest.mark.parametrize("namespace", history.ENDPOINTS)
+def test_collect_refuses_a_row_that_names_nothing(monkeypatch, namespace):
+    monkeypatch.setattr(history, "_api", lambda path, **_: ([{}] if f"/{namespace}?" in path else [], None))
+    monkeypatch.setattr(history.subprocess, "run", lambda command, **_: type("Result", (), {
+        "stdout": json.dumps({"default_branch": "trunk", "commit": {"sha": "a" * 40}})})())
+    with pytest.raises(ValueError, match="names no tag or release"):
+        history.collect()
 
 
 def first_release_component(*, cite=RECEIPT_URI, sha=DIGEST, declared=None,

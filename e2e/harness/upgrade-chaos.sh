@@ -188,7 +188,7 @@ capture_schema() {
 
 capture_state() {
   local journal_file="$1" checksums_file="$2"
-  db_exec 'SELECT scriptname FROM public.schema_versions ORDER BY scriptname' > "$journal_file"
+  db_exec 'SELECT scriptname FROM public.schema_versions ORDER BY scriptname' > "$journal_file" || return 1
   db_exec "SELECT 'e2e_src_fs', count(*), md5(COALESCE(string_agg(to_jsonb(v)::text, E'\\n' ORDER BY to_jsonb(v)::text), '')) FROM honua_data.e2e_src_fs v UNION ALL SELECT 'maui_zoning', count(*), md5(COALESCE(string_agg(to_jsonb(v)::text, E'\\n' ORDER BY to_jsonb(v)::text), '')) FROM honua_data.maui_zoning v ORDER BY 1" > "$checksums_file"
 }
 

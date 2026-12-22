@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import subprocess
 
 import pytest
 import yaml
@@ -174,13 +175,11 @@ def test_cli_writes_failed_receipt_for_successful_harness_with_stale_oci_version
 ])
 def test_workflow_takes_the_required_fragment_from_the_receipt(tmp_path, content, expected, why):
     """Run the receipt step's propagation block with no qualification lock supplied."""
-    import subprocess
-
     workflow = yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())
     steps = workflow["jobs"]["compose-upgrade"]["steps"]
     run = next(step["run"] for step in steps if "compose_upgrade_prior.py receipt" in step.get("run", ""))
     # Exercise the actual status propagation block against a temporary receipt; no Docker or dispatch.
-    start = run.index("# The receipt decides")
+    start = run.index("# Only the receipt sets")
     script = run[start:run.index("cat /tmp/cu/compose-upgrade-receipt.json")]
     receipt_path = tmp_path / "receipt.json"
     if content is not None:
@@ -191,3 +190,23 @@ def test_workflow_takes_the_required_fragment_from_the_receipt(tmp_path, content
     subprocess.run(["bash", "-uo", "pipefail", "-c", script], env=env, check=True)
     assert [line.strip() for line in envfile.read_text().splitlines()] == [
         f"compose_status={expected}", f"compose_why={why}"]
+
+
+def test_a_harness_pass_reaches_the_required_fragment_only_through_the_receipt():
+    steps = yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())["jobs"]["compose-upgrade"]["steps"]
+    writers = [step["name"] for step in steps if "compose_status=" in step.get("run", "")]
+    assert writers == ["Assemble the compose upgrade receipt"]
+
+
+def test_a_receipt_written_by_a_crashed_assembly_is_discarded(tmp_path):
+    workflow = yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())
+    run = next(step["run"] for step in workflow["jobs"]["compose-upgrade"]["steps"]
+               if "compose_upgrade_prior.py receipt" in step.get("run", ""))
+    receipt_path = tmp_path / "compose-upgrade-receipt.json"
+    script = run[run.index("if ! python"):].replace("${{ matrix.scenario }}", "normal").replace("/tmp/cu", str(tmp_path))
+    crash = f"""python() {{ echo '{{"status": "pass", "why": "proven"}}' > {receipt_path}; return 1; }}\nbind=()\n"""
+    envfile = tmp_path / "env"
+    subprocess.run(["bash", "-uo", "pipefail", "-c", crash + script], check=True, env={
+        "PATH": os.environ["PATH"], "GITHUB_ENV": str(envfile), "GITHUB_SERVER_URL": "", "GITHUB_REPOSITORY": "",
+        "GITHUB_RUN_ID": "", "GITHUB_SHA": ""})
+    assert "compose_status=fail" in envfile.read_text() and "compose_status=pass" not in envfile.read_text()

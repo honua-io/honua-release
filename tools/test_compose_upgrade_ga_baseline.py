@@ -127,6 +127,14 @@ def test_another_release_line_keeps_the_latest_published_rc_and_still_requires_t
     assert pair["candidate_version"] == "2027.1.0"
 
 
+@pytest.mark.parametrize("label", ["2026.1.1-rc.1", "2026.2-rc.1"])
+def test_a_candidate_after_ga_cannot_take_an_rc_as_its_baseline(label):
+    ga = {"tag_name": "honua-2026.1.0", "draft": False, "prerelease": False, "published_at": "2027-01-20T00:00:00Z",
+          "assets": [{"name": "platform-lock.json"}, {"name": "platform-lock.sigstore.json"}]}
+    with pytest.raises(cu.PairError, match="honua-2026.1.0 is published"):
+        resolve_ga([*RC2_AND_RC3, ga], label)
+
+
 @pytest.mark.parametrize("probe", ["credentials", "maps", "services", "vocabulary"])
 def test_the_harness_has_no_switch_that_skips_a_preservation_probe(tmp_path, probe):
     """A probe that cannot reach its server must fail its harness step, whatever the environment says."""
@@ -143,6 +151,18 @@ def test_the_harness_has_no_switch_that_skips_a_preservation_probe(tmp_path, pro
              "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"})
     assert "SKIPPED" not in result.stdout, result.stderr
     assert f"compose_upgrade_{probe}.py" in (tmp_path / "probes").read_text()
+
+
+def test_an_unreadable_migration_journal_is_not_an_empty_one(tmp_path):
+    harness = (ROOT / "e2e/harness/upgrade-chaos.sh").read_text().split("\ntrap cleanup EXIT\n", 1)[0]
+    result = subprocess.run(
+        ["bash", "-c", "source /dev/stdin"], text=True, capture_output=True, cwd=ROOT,
+        input=f"""{harness}
+db_exec() {{ [[ "$1" != *schema_versions* ]]; }}
+capture_state "$OUT/journal" "$OUT/checksums" && echo CAPTURED || echo REFUSED
+""",
+        env={**os.environ, "E2E_OUT": str(tmp_path)})
+    assert result.stdout.splitlines() == ["REFUSED"], result.stderr
 
 
 def test_cli_reports_missing_ga_baseline_as_unavailable(tmp_path, capsys):

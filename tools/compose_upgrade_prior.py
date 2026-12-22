@@ -7,7 +7,8 @@ candidate restart are required runtime evidence; Helm on kind is Preview evidenc
 Promotion publishes a 2026.1-rc.N lock's bytes as 2026.1.0, so for every candidate labelled
 2026.1-rc.N or 2026.1.0 the only prior is the published 2026.1.0-rc.2 release (legacy 2026.1-rc.2
 tags are accepted). Missing, ambiguous or candidate-identical baselines fail closed without nightly
-fallbacks. For any other release line, "prior" is defined in this order:
+fallbacks. For any other release line, a promoted platform release refuses the pair: customers upgrade
+from that release, and this resolver reads no GA image. Until one exists, "prior" is defined in this order:
 
   1. published-rc   The newest published (non-draft) GitHub release of this repository tagged
                     `2026.1-rc.N` / `honua-2026.1-rc.N` (tools/rc_release_notes.py, rc-release.yml).
@@ -61,6 +62,7 @@ from pathlib import Path
 
 import yaml
 
+from check_upgrade import prior_platform_release
 from upgrade_trunk_pair import DIGEST, PairError, server_identity
 from digests import sha256_digest
 from platform_version import promoted_version
@@ -136,6 +138,10 @@ def rc_server_reference(release: dict) -> str:
 def candidate_releases(manifest: dict, releases) -> tuple[list[dict], bool]:
     """A candidate promotable to 2026.1.0 must prove rc.2 -> GA, whatever newer RCs or nightlies exist."""
     if promoted_version(manifest.get("platformRelease")) != RC2_BASELINE_TARGET:
+        published = prior_platform_release(r for r in releases or [] if isinstance(r, dict))
+        if published:
+            raise PairError(f"{published['tag_name']} is published, so customers upgrade from it; "
+                            "an RC or nightly image cannot be the baseline")
         return rc_releases(releases), False
     tags = {f"{prefix}{version}-rc.2" for prefix in ("", "honua-") for version in ("2026.1", "2026.1.0")}
     rows = [r for r in releases or [] if isinstance(r, dict) and not r.get("draft")

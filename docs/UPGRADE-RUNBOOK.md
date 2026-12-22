@@ -195,7 +195,8 @@ The legacy scenario name `compose-upgrade-rollback` remains for receipt consumer
 `2026.1.0-rc.2` release (legacy `2026.1-rc.2` spelling is accepted) and its immutable server
 digest. Draft releases, another RC, nightly substitutes and an image equal to the candidate
 are refused. Missing published rc.2 evidence blocks qualification. Other release lines use the
-newest published RC, else a nightly baseline, and need the same preservation evidence.
+newest published RC, else a nightly baseline, and need the same preservation evidence. Once a
+platform release is promoted, neither can stand in for it and the pair is refused.
 See [GA-UPGRADE-QUALIFICATION.md](GA-UPGRADE-QUALIFICATION.md) for the installed quickstart
 and platform-version evidence required in addition to this Compose receipt.
 

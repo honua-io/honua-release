@@ -66,7 +66,10 @@ def _api(path: str, *, allow_empty_namespace: bool = False) -> tuple[list, str |
             time.sleep(delay)
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode == 0:
-            return [item for page in json.loads(result.stdout) for item in page], None
+            pages = json.loads(result.stdout)
+            if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
+                raise ValueError(f"cannot enumerate {path}: the answer is not a paginated listing")
+            return [item for page in pages for item in page], None
         error = result.stderr.strip()
         if allow_empty_namespace and "http 404" in error.lower():
             return [], EMPTY_NAMESPACE
@@ -99,7 +102,7 @@ def collect(repository: str = REPOSITORY) -> dict[str, Any]:
         for row in rows:
             value = row.get("name") or row.get("tag_name") or row.get("ref")
             if not value:
-                continue
+                raise ValueError(f"cannot enumerate {repository}/{endpoint}: a row names no tag or release")
             value = str(value).removeprefix("refs/tags/")
             if endpoint == "tags" and isinstance(row.get("commit"), dict):
                 tag_commits[value] = str(row["commit"].get("sha", ""))
