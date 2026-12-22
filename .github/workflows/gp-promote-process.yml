@@ -96,7 +96,8 @@ jobs:
         run: |
           set -euo pipefail
           gh run download "$RELEASE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT_NAME" --dir _release
-          gh attestation verify _release/process-release-lock.json --repo "$GITHUB_REPOSITORY"
+          gh attestation verify _release/process-release-lock.json --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/gp-release-process.yml" --source-ref refs/heads/trunk
           python3 tools/gp_process_release.py validate-lock _release/process-release-lock.json
           actual="$(python3 tools/gp_process_release.py lock-digest _release/process-release-lock.json)"
           if [ "$actual" != "$EXPECTED_DIGEST" ]; then
