@@ -25,7 +25,7 @@ from ai_journey_eval.rescore import rescore_trial
 INSTALL_TASKS = Path(__file__).parent / 'tasks/install-parameters.yaml'
 CAMPAIGN_SCHEMA = 'honua.ai-journey-campaign/v1'
 DEFAULT_RUNS = 3
-SCORER_FILES = tuple(Path(__file__).with_name(name) for name in ('install_parameters.py', 'journey.py')) + (
+SCORER_FILES = tuple(Path(__file__).with_name(name) for name in ('install_parameters.py', 'journey.py', 'campaign.py', 'rescore.py')) + (
     Path(__file__).parents[1] / 'cfn_template.py',)
 SHARED_IDENTITY = ('taskSetSha256', 'templateSha256', 'scorerSha256', 'answerContract', 'models', 'cliVersions')
 

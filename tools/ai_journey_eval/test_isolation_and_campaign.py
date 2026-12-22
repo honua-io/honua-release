@@ -195,6 +195,14 @@ def test_rescoring_keeps_only_conversations_the_new_scoring_would_have_had(run_t
         rescore_trial(record, {'task': Task('task', 'Reworded.', {'answer': 'x'})}, Accepting([]))
 
 
+def test_an_unreadable_login_still_removes_the_trial_directory(run_trial, monkeypatch):
+    removed = []
+    monkeypatch.setattr(campaigns.TrialSession, 'secrets', lambda session: json.loads('{'))
+    monkeypatch.setattr(campaigns.shutil, 'rmtree', removed.append)
+    assert run_trial(WITHOUT_SKILL, ['right'])['status'] == 'crashed'
+    assert len(removed) == 1
+
+
 def test_failed_isolation_crashes_the_trial(run_trial, monkeypatch):
     def leak(sandbox, hidden):
         raise IsolationError('visible inside the sandbox: CLAUDE.md')

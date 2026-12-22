@@ -69,6 +69,13 @@ def test_wrong_and_missing_values_fail(part):
         'value:Level', 'value:Domain', 'rule:StrictNeedsDomain'}
 
 
+@pytest.mark.parametrize('answer,same', [('198.51.100.10/32;2001:db8:10:0:0:0:0:0/48', True),
+                                         ('198.51.100.10/32;2001:db8:11::/48', False), ('198.51.100.10/32', False)])
+def test_networks_are_compared_by_meaning(part, answer, same):
+    expected = {'region': 'us-east-1', 'parameters': {'Domain': '198.51.100.10/32;2001:db8:10::/48'}}
+    assert failed_checks(part, expected, package(Domain=answer)) == (set() if same else {'value:Domain'})
+
+
 def test_unrequested_change_fails_but_restating_a_default_does_not(part):
     expected = {'region': 'us-east-1', 'parameters': {}}
     assert failed_checks(part, expected, package(Copies=2)) == {'unrequested:Copies'}

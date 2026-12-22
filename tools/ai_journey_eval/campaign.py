@@ -119,7 +119,6 @@ class Trial:
         scratch = Path(tempfile.mkdtemp(prefix='ai-journey-'))
         started = time.monotonic()
         status, error = SCORED, None
-        session = None
         try:
             session = TrialSession(self.campaign, self.agent, scratch)
             self.secrets |= session.secrets()
@@ -129,8 +128,6 @@ class Trial:
         except Exception as failure:  # A trial that cannot be scored invalidates the campaign; it is never dropped.
             status, error = 'crashed', f'{type(failure).__name__}: {failure}'
         finally:
-            if session is not None:
-                self.secrets |= session.secrets()
             shutil.rmtree(scratch)
         record = self._record(status, error, round(time.monotonic() - started, 1))
         self._write('trial.json', json.dumps(record, indent=2) + '\n')
@@ -139,15 +136,20 @@ class Trial:
     def _write(self, name: str, text: str) -> None:
         (self.directory / name).write_text(redact(text, self.secrets), encoding='utf-8')
 
+    def _execute(self, session: TrialSession, arguments: list[str], prompt: str) -> str:
+        try:
+            return session.execute(arguments, prompt)
+        finally:
+            self.secrets |= session.secrets()
+
     def _converse(self, session: TrialSession) -> None:
         message = self.task.opening
         prompt = f'{message}\n\n{self.campaign.part.answer_contract}'
         thread = None
         for _ in range(1 + MAX_CORRECTIONS):
             self.sentences += count_sentences(message)
-            reports = [session.execute(arguments, '') for arguments in session.agent.inventory_commands()]
-            output = session.execute(session.agent.turn_arguments(thread), prompt)
-            self.secrets |= session.secrets()
+            reports = [self._execute(session, arguments, '') for arguments in session.agent.inventory_commands()]
+            output = self._execute(session, session.agent.turn_arguments(thread), prompt)
             self._write(f'turn-{len(self.turns) + 1}.jsonl', output)
             self._require_isolation(session.agent.read_inventory(reports or [output]))
             turn = session.agent.read_turn(output, self.campaign.task_set.skill)

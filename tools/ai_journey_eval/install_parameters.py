@@ -1,6 +1,7 @@
 """Part 1: choose the installer's parameter package for a customer's situation."""
 from __future__ import annotations
 
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -37,9 +38,19 @@ def _text(value: object) -> str:
     return '' if value is None else str(value)
 
 
+def _canonical(value: str) -> str:
+    """One spelling for each network, so an expanded IPv6 range equals its short form."""
+    def network(item: re.Match) -> str:
+        try:
+            return str(ipaddress.ip_network(item[0]))
+        except ValueError:
+            return item[0]
+    return re.sub(r'[^,;]+', network, value)
+
+
 def _matches(expected: object, actual: str) -> bool:
     if not isinstance(expected, dict):
-        return actual == _text(expected)
+        return _canonical(actual) == _canonical(_text(expected))
     if 'any_of' in expected:
         return actual in map(_text, expected['any_of'])
     return sorted(_LIST_SEPARATOR.split(actual)) == sorted(map(_text, expected['set']))
