@@ -122,6 +122,7 @@ def test_unsupported_region_is_answered_with_null(part):
     assert failed_checks(part, {'region': None}, package(region=None)) == set()
     assert failed_checks(part, {'region': None}, package(region='us-east-1')) == {'region'}
     assert failed_checks(part, {'region': None}, package(region=None, Invented='x')) == {'schema:Invented'}
+    assert failed_checks(part, {'region': None}, package(region=None, Copies=2)) == {'unrequested:Copies'}
 
 
 def test_expectations_naming_unknown_parameters_are_rejected(part):

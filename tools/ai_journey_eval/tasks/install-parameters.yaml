@@ -193,6 +193,7 @@ tasks:
     expected:
       region: null
       excluded_region: eu-central-1
+      tolerated: [AdminEmail]
 
   - id: any-partner-site
     opening: >-

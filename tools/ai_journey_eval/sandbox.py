@@ -23,7 +23,7 @@ mkdir /srv/trial /srv/cli
 mount --bind "$trial" /srv/trial
 mount --bind "$cli" /srv/cli
 mount -o remount,bind,ro /srv/cli
-for directory in /home /root /mnt /media /opt /run /tmp /var/tmp /dev/shm; do
+for directory in /home /root /mnt /media /opt /run /tmp /var/tmp /dev/shm /dev/mqueue; do
   if [ -d "$directory" ]; then mount -t tmpfs tmpfs "$directory"; fi
 done
 if [ ! -e "$resolver" ]; then mkdir -p "$(dirname "$resolver")"; printf '%s\\n' "$nameservers" > "$resolver"; fi
@@ -31,13 +31,15 @@ mount -o remount,bind,ro /
 cd /srv/trial/work
 exec "$@"
 '''
-_PROBE = '''for directory in / /etc /usr /var /srv/cli; do
-  if [ -w "$directory" ]; then echo "writable: $directory"; fi
-done
+_PROBE = '''while read -r _ mounted _; do
+  case "$mounted" in
+    /srv|/srv/trial|/proc*|/home*|/root*|/mnt*|/media*|/opt*|/run*|/tmp*|/var/tmp*|/dev/shm|/dev/mqueue) ;;
+    *) if [ -d "$mounted" ] && [ -w "$mounted" ]; then echo "writable: $mounted"; fi ;;
+  esac
+done < /proc/mounts
 for path in "$@"; do if [ -e "$path" ]; then echo "$path"; fi; done
-find / -xdev \\( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -name AGENTS.override.md \\) 2>/dev/null
-find /srv /home /etc/claude-code /etc/codex \\( -name CLAUDE.md -o -name CLAUDE.local.md \\
-  -o -name AGENTS.md -o -name AGENTS.override.md \\) 2>/dev/null
+find / \\( -path /proc -o -path /sys \\) -prune -o \\( -name CLAUDE.md -o -name CLAUDE.local.md \\
+  -o -name AGENTS.md -o -name AGENTS.override.md \\) -print 2>/dev/null
 echo probe-complete
 '''
 

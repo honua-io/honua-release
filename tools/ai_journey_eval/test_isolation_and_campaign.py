@@ -172,7 +172,7 @@ def test_isolation_is_checked_on_every_turn(run_trial, monkeypatch):
     assert [expected.treatment_present for expected in checked] == [False, False]
 
 
-def test_rescoring_cuts_or_reopens_a_recorded_conversation(run_trial):
+def test_rescoring_keeps_only_conversations_the_new_scoring_would_have_had(run_trial):
     record, task = run_trial(WITHOUT_SKILL, ['close', 'right']), Task('task', 'Do it. Now.', {'answer': 'x'})
 
     class Accepting(ScriptedPart):
@@ -180,11 +180,17 @@ def test_rescoring_cuts_or_reopens_a_recorded_conversation(run_trial):
             self.accepted = accepted
 
         def score(self, task, answer):
-            return [Check('answer', answer in self.accepted, 'That is wrong.')]
+            return [Check('answer', answer in self.accepted, self.correction)]
+        correction = 'That is wrong.'
     lenient = rescore_trial(record, {'task': task}, Accepting(['close']))
     assert (lenient['success'], lenient['sentencesToDone'], len(lenient['turns'])) == (True, 2, 1)
     strict = rescore_trial(record, {'task': task}, Accepting([]))
-    assert (strict['success'], strict['sentencesToDone']) == (False, None)
+    assert strict['status'] == 'needs-new-run'
+    unchanged = rescore_trial(record, {'task': task}, Accepting(['right']))
+    assert (unchanged['status'], unchanged['success'], unchanged['sentencesToDone']) == ('scored', False, 3)
+    reworded = Accepting(['right'])
+    reworded.correction = 'Try again.'
+    assert rescore_trial(record, {'task': task}, reworded)['status'] == 'needs-new-run'
     with pytest.raises(ValueError, match='different task'):
         rescore_trial(record, {'task': Task('task', 'Reworded.', {'answer': 'x'})}, Accepting([]))
 

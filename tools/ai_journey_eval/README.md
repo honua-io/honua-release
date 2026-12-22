@@ -17,7 +17,7 @@ Three runs per task is the default, which gives the shipped 25-task set the 75 r
 `--first-run 4 --runs 2` extends a three-run campaign; report both directories.
 
 After fixing a scorer or an expectation, `rescore` applies it to the recorded answers without new runs. It refuses a
-task whose opening changed.
+task whose opening changed, and marks a trial `needs-new-run` when the agent would have been told something else.
 
 To re-test a changed skill without repeating the baseline, run `--arms with-skill`, then `report` with the baseline
 directory and the new one. Both must use the same task set and template. A directory that holds both arms cannot be
@@ -28,8 +28,8 @@ combined with a second with-skill run, so keep the baseline in its own directory
 1. A private directory receives the task's input files, a copy of the subscription login and, in the with-skill arm
    only, the skill.
 2. The CLI starts in its own user, mount and process namespace. `/home`, `/root`, `/mnt`, `/opt`, `/run` and the
-   temporary directories are empty there, so personal instructions, skills, settings and checkouts do not exist. The CLI
-   installation is read-only.
+   temporary directories are empty there, so personal instructions, skills, settings and checkouts do not exist. The rest
+   of the host is read-only.
 3. A probe inside that namespace must find none of the hidden host paths and no `CLAUDE.md` or `AGENTS.md`. The CLI's
    own list of loaded skills must then, on every turn, contain the skill in one arm and not in the other, no host skill, and no MCP
    server. A trial that fails either check is `crashed`.
@@ -59,7 +59,7 @@ four. The observed gain must also reach 15 points, so a skill whose true gain is
 the time; larger gains pass more often, and more runs do not lower the 15-point bar. The result holds for the task set
 that ran, not for tasks it leaves out. Fix the number of runs before looking at results.
 
-Success rates carry Wilson 95% intervals, their difference a Newcombe interval, and medians an order-statistic
+The median of an even number of runs is the lower of the middle two. Success rates carry Wilson 95% intervals, their difference a Newcombe interval, and medians an order-statistic
 interval. These treat runs as independent.
 
 ## Add a part

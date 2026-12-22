@@ -103,11 +103,11 @@ class InstallParameters:
         region = task.expected.get('region')
         checks = [Check('region', package['region'] == region, 'That region does not fit what I told you.')]
         supplied = {name: _text(value) for name, value in package['parameters'].items()}
-        if region is None:
-            return checks + self._schema_checks(supplied)
         checks.extend(self._value_checks(task, supplied))
         checks.append(self._unresolved_check(task, package))
         checks.extend(self._schema_checks(supplied))
+        if region is None:
+            return checks
         checks.extend(self._rule_checks(supplied | {REGION: region}, package['unresolved']))
         return checks
 

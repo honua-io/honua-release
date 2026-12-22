@@ -98,7 +98,7 @@ def plan_trials(task_set: TaskSet, conditions: list[tuple[str, str]], runs: rang
             for run in runs for task in task_set.tasks for model, arm in conditions]
 
 
-def _corrections(checks: list[Check]) -> str:
+def corrections(checks: list[Check]) -> str:
     return ' '.join(dict.fromkeys(check.correction for check in checks if not check.passed))
 
 
@@ -119,15 +119,17 @@ class Trial:
         scratch = Path(tempfile.mkdtemp(prefix='ai-journey-'))
         started = time.monotonic()
         status, error = SCORED, None
+        session = None
         try:
             session = TrialSession(self.campaign, self.agent, scratch)
-            self.secrets |= session.secrets()
             session.stage(self.planned['arm'])
             probe(session.sandbox, list(self.campaign.hidden))
             self._converse(session)
         except Exception as failure:  # A trial that cannot be scored invalidates the campaign; it is never dropped.
             status, error = 'crashed', f'{type(failure).__name__}: {failure}'
         finally:
+            if session is not None:
+                self.secrets |= session.secrets()
             shutil.rmtree(scratch)
         record = self._record(status, error, round(time.monotonic() - started, 1))
         self._write('trial.json', json.dumps(record, indent=2) + '\n')
@@ -152,7 +154,7 @@ class Trial:
             self._keep_turn(message, turn, checks)
             if self.done:
                 return
-            thread, message = turn.session, _corrections(checks)
+            thread, message = turn.session, corrections(checks)
             prompt = message
 
     def _require_isolation(self, inventory) -> None:
