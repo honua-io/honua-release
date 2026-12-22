@@ -449,5 +449,7 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
         return promise.evaluate_row(row, {"ci.yml": runs}, admission)["status"]
 
     assert status() == "PASS"
+    history.append(listed(3, 1, 0, "queued", None) | {"display_title": "CI for another commit"})
+    assert status() == "PASS"
     history.append(listed(2, 1, 0, "in_progress", None))
     assert status() == "FAIL"
