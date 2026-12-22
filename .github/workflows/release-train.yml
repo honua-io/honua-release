@@ -586,29 +586,30 @@ jobs:
           # A published verdict counts only when that job succeeded. Failure and
           # cancellation stay the job result, so a side job cannot hide behind a pass
           # report. A successful job that reported blocked stays blocked.
+          # A successful job that published no verdict is a failure, never a pass.
           # tools/train_report.py normalises the signal.
           S_MANIFEST: ${{ needs.gate_manifest.result }}
-          S_ARTIFACT: ${{ needs.gate_artifact_consume.outputs.overall_status || needs.gate_artifact_consume.result }}
+          S_ARTIFACT: ${{ needs.gate_artifact_consume.result == 'success' && (needs.gate_artifact_consume.outputs.overall_status || 'missing-verdict') || needs.gate_artifact_consume.result }}
           S_E2E: ${{ needs.gate_e2e.result }}
           S_CLOUD: ${{ needs.gate_cloud_parity.result == 'success' && needs.gate_runs_itself.result == 'success' && needs.gate_cloud_parity.outputs.overall_status == 'pass' && needs.gate_runs_itself.outputs.overall_status == 'pass' && 'pass' || 'failure' }}
-          S_BUILD: ${{ needs.gate_build_test.result == 'success' && needs.gate_build_test.outputs.overall_status || needs.gate_build_test.result }}
-          S_CONTRACT: ${{ needs.gate_contract.result == 'success' && needs.gate_contract.outputs.overall_status || needs.gate_contract.result }}
-          S_CONTRACT_LIVE: ${{ needs.gate_contract_live.result == 'success' && needs.gate_contract_live.outputs.overall_status || needs.gate_contract_live.result }}
-          S_CONFORMANCE: ${{ needs.gate_conformance.result == 'success' && needs.gate_conformance.outputs.overall_status || needs.gate_conformance.result }}
-          S_SECURITY: ${{ needs.gate_security.outputs.overall_status || needs.gate_security.result }}
+          S_BUILD: ${{ needs.gate_build_test.result == 'success' && (needs.gate_build_test.outputs.overall_status || 'missing-verdict') || needs.gate_build_test.result }}
+          S_CONTRACT: ${{ needs.gate_contract.result == 'success' && (needs.gate_contract.outputs.overall_status || 'missing-verdict') || needs.gate_contract.result }}
+          S_CONTRACT_LIVE: ${{ needs.gate_contract_live.result == 'success' && (needs.gate_contract_live.outputs.overall_status || 'missing-verdict') || needs.gate_contract_live.result }}
+          S_CONFORMANCE: ${{ needs.gate_conformance.result == 'success' && (needs.gate_conformance.outputs.overall_status || 'missing-verdict') || needs.gate_conformance.result }}
+          S_SECURITY: ${{ needs.gate_security.result == 'success' && (needs.gate_security.outputs.overall_status || 'missing-verdict') || needs.gate_security.result }}
           S_SECURITY_FINDINGS: ${{ needs.gate_security.outputs.findings_status || 'fail' }}
-          S_SBOM: ${{ needs.gate_sbom.outputs.overall_status || needs.gate_sbom.result }}
-          S_OBS: ${{ needs.gate_observability.outputs.overall_status || needs.gate_observability.result }}
-          S_DOCS: ${{ needs.gate_docs.outputs.overall_status || needs.gate_docs.result }}
-          S_UPGRADE: ${{ needs.gate_upgrade.outputs.overall_status || needs.gate_upgrade.result }}
-          S_ROLLBACK: ${{ needs.gate_one_operation_rollback.outputs.overall_status || needs.gate_one_operation_rollback.result }}
-          S_EVIDENCE: ${{ needs.gate_evidence.outputs.overall_status || needs.gate_evidence.result }}
-          S_PROTOCOL: ${{ needs.gate_protocol_certification.outputs.overall_status || needs.gate_protocol_certification.result }}
+          S_SBOM: ${{ needs.gate_sbom.result == 'success' && (needs.gate_sbom.outputs.overall_status || 'missing-verdict') || needs.gate_sbom.result }}
+          S_OBS: ${{ needs.gate_observability.result == 'success' && (needs.gate_observability.outputs.overall_status || 'missing-verdict') || needs.gate_observability.result }}
+          S_DOCS: ${{ needs.gate_docs.result == 'success' && (needs.gate_docs.outputs.overall_status || 'missing-verdict') || needs.gate_docs.result }}
+          S_UPGRADE: ${{ needs.gate_upgrade.result == 'success' && (needs.gate_upgrade.outputs.overall_status || 'missing-verdict') || needs.gate_upgrade.result }}
+          S_ROLLBACK: ${{ needs.gate_one_operation_rollback.result == 'success' && (needs.gate_one_operation_rollback.outputs.overall_status || 'missing-verdict') || needs.gate_one_operation_rollback.result }}
+          S_EVIDENCE: ${{ needs.gate_evidence.result == 'success' && (needs.gate_evidence.outputs.overall_status || 'missing-verdict') || needs.gate_evidence.result }}
+          S_PROTOCOL: ${{ needs.gate_protocol_certification.result == 'success' && (needs.gate_protocol_certification.outputs.overall_status || 'missing-verdict') || needs.gate_protocol_certification.result }}
           S_CAPACITY: ${{ needs.gate_capacity_soak.result }}
           S_DR: ${{ needs.gate_dr.result }}
           S_JOURNEY: ${{ needs.gate_cloud_parity.result == 'success' && needs.gate_runs_itself.result == 'success' && needs.gate_cloud_parity.outputs.overall_status == 'pass' && needs.gate_runs_itself.outputs.overall_status == 'pass' && 'pass' || 'failure' }}
-          S_EXEC_DOCS: ${{ needs.gate_executable_docs.outputs.overall_status || needs.gate_executable_docs.result }}
-          S_INSTALLED: ${{ needs.gate_installed_clients.outputs.overall_status || needs.gate_installed_clients.result }}
+          S_EXEC_DOCS: ${{ needs.gate_executable_docs.result == 'success' && (needs.gate_executable_docs.outputs.overall_status || 'missing-verdict') || needs.gate_executable_docs.result }}
+          S_INSTALLED: ${{ needs.gate_installed_clients.result == 'success' && (needs.gate_installed_clients.outputs.overall_status || 'missing-verdict') || needs.gate_installed_clients.result }}
         run: |
           set -euo pipefail
           mkdir -p out
