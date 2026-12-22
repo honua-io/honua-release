@@ -1,0 +1,66 @@
+"""Exact pooled comparison of two arms, and intervals for the numbers a report shows."""
+from __future__ import annotations
+
+from collections import Counter
+from itertools import combinations
+import math
+from statistics import NormalDist
+
+CONFIDENCE = 0.95
+_Z = NormalDist().inv_cdf((1 + CONFIDENCE) / 2)
+_PRECISION = 4
+
+
+def wilson_interval(successes: int, runs: int) -> list[float]:
+    rate, spread = successes / runs, _Z * _Z / runs
+    centre = (rate + spread / 2) / (1 + spread)
+    margin = _Z * math.sqrt(rate * (1 - rate) / runs + spread / (4 * runs)) / (1 + spread)
+    return [round(max(0.0, centre - margin), _PRECISION), round(min(1.0, centre + margin), _PRECISION)]
+
+
+def difference_interval(baseline: tuple[int, int], treated: tuple[int, int]) -> list[float]:
+    """Newcombe's interval for treated minus baseline success, each given as (successes, runs)."""
+    before, after = baseline[0] / baseline[1], treated[0] / treated[1]
+    (before_low, before_high), (after_low, after_high) = wilson_interval(*baseline), wilson_interval(*treated)
+    difference = after - before
+    return [round(difference - math.hypot(after - after_low, before_high - before), _PRECISION),
+            round(difference + math.hypot(after_high - after, before - before_low), _PRECISION)]
+
+
+def median_interval(values: list[float]) -> list[float]:
+    """Distribution-free interval for the median, from order statistics."""
+    ordered, runs = sorted(values), len(values)
+    tail, below = (1 - CONFIDENCE) / 2, 0.0
+    rank = 0
+    while rank < runs // 2 and (below := below + math.comb(runs, rank) / 2 ** runs) <= tail:
+        rank += 1
+    lowest = max(rank - 1, 0)
+    return [ordered[lowest], ordered[runs - 1 - lowest]]
+
+
+def _doubled_midranks(values: list[float]) -> list[int]:
+    return [2 * sum(other < value for other in values) + values.count(value) + 1 for value in values]
+
+
+def _task_rank_sums(baseline: list[float], treated: list[float]) -> tuple[int, Counter]:
+    """The treated rank sum in one task, and its distribution over every relabelling of that task's runs."""
+    ranks = _doubled_midranks(treated + baseline)
+    return sum(ranks[:len(treated)]), Counter(map(sum, combinations(ranks, len(treated))))
+
+
+def lower_with_treatment_p(baseline: dict[str, list[float]], treated: dict[str, list[float]]) -> float:
+    """One-sided exact p-value that treated values are not lower, pooled over tasks.
+
+    Runs are relabelled only within their own task (a stratified rank-sum permutation test), so tasks may differ in
+    difficulty and repeated runs of one task are never compared with another's.
+    """
+    observed, distribution = 0, Counter({0: 1})
+    for task in baseline:
+        task_sum, task_distribution = _task_rank_sums(baseline[task], treated[task])
+        observed += task_sum
+        pooled = Counter()
+        for total, ways in distribution.items():
+            for rank_sum, task_ways in task_distribution.items():
+                pooled[total + rank_sum] += ways * task_ways
+        distribution = pooled
+    return sum(ways for total, ways in distribution.items() if total <= observed) / distribution.total()

@@ -1,0 +1,178 @@
+"""Run every task in both arms, each trial in its own sandbox, and keep what happened."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+from agent_cli_sessions import auth_window_check, cli_environment
+from ai_journey_eval.agents import AGENTS, AgentCli, Turn
+from ai_journey_eval.journey import WITH_SKILL, Check, JourneyPart, Task, TaskSet, count_sentences
+from ai_journey_eval.pass_rule import SCORED, trial_key
+from ai_journey_eval.sandbox import (HOST_AGENT_HOMES, ExpectedSession, Sandbox, host_skill_names, probe,
+                                     require_expected_session)
+
+TURN_TIMEOUT_SECONDS = 600
+MAX_CORRECTIONS = 2
+REPOSITORY = Path(__file__).resolve().parents[2]
+REDACTED = '[credential]'
+MINIMUM_SECRET_LENGTH = 20
+
+
+@dataclass(frozen=True)
+class Campaign:
+    part: JourneyPart
+    task_set: TaskSet
+    skill: Path
+    hidden: tuple[Path, ...]
+    output: Path
+
+
+def tree_digest(directory: Path) -> str:
+    entries = [f'{path.relative_to(directory)}\0{hashlib.sha256(path.read_bytes()).hexdigest()}'
+               for path in sorted(directory.rglob('*')) if path.is_file()]
+    return 'sha256:' + hashlib.sha256('\n'.join(entries).encode()).hexdigest()
+
+
+def _credential_strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value] if len(value) >= MINIMUM_SECRET_LENGTH else []
+    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return [text for child in children for text in _credential_strings(child)]
+
+
+class TrialSession:
+    """One agent conversation inside one sandbox."""
+
+    def __init__(self, campaign: Campaign, agent: AgentCli, trial: Path) -> None:
+        self.campaign, self.agent = campaign, agent
+        self.home, self.workspace = trial / 'home', trial / 'work'
+        self.home.mkdir()
+        self.workspace.mkdir()
+        cli_root, self.executable = agent.installation()
+        self.sandbox = Sandbox(trial, cli_root)
+        host_view = cli_environment(self.home, agent.credential_kind)
+        needed = TURN_TIMEOUT_SECONDS * (1 + MAX_CORRECTIONS)
+        if shortfall := auth_window_check(host_view, agent.credential_kind, needed)[0]:
+            raise RuntimeError(shortfall)
+        self.environment = self.sandbox.environment(host_view)
+        self.secrets = [text for path in self.home.rglob('*.json')
+                        for text in _credential_strings(json.loads(path.read_bytes()))]
+
+    def stage(self, arm: str) -> None:
+        self.campaign.part.prepare_workspace(self.workspace)
+        if arm == WITH_SKILL:
+            shutil.copytree(self.campaign.skill,
+                            self.workspace / self.agent.skill_directory / self.campaign.task_set.skill)
+
+    def execute(self, arguments: list[str], prompt: str) -> str:
+        completed = subprocess.run(self.sandbox.command([self.executable, *arguments]), input=prompt,
+                                   env=self.environment, capture_output=True, text=True,
+                                   timeout=TURN_TIMEOUT_SECONDS)
+        if completed.returncode:
+            detail = self.redact((completed.stderr or completed.stdout).strip()[-500:])
+            raise RuntimeError(f'{self.agent.name} exited {completed.returncode}: {detail}')
+        return completed.stdout
+
+    def redact(self, text: str) -> str:
+        for secret in self.secrets:
+            text = text.replace(secret, REDACTED)
+        return text
+
+
+def plan_trials(task_set: TaskSet, conditions: list[tuple[str, str]], runs: range) -> list[dict]:
+    """One trial per run, task and (model, arm) condition; the arms alternate so time-of-day effects fall on both."""
+    return [{'model': model, 'arm': arm, 'task': task.id, 'run': run}
+            for run in runs for task in task_set.tasks for model, arm in conditions]
+
+
+def _corrections(checks: list[Check]) -> str:
+    return ' '.join(dict.fromkeys(check.correction for check in checks if not check.passed))
+
+
+class Trial:
+    def __init__(self, campaign: Campaign, planned: dict) -> None:
+        self.campaign, self.planned = campaign, planned
+        self.task = next(task for task in campaign.task_set.tasks if task.id == planned['task'])
+        self.agent = AGENTS[planned['model']]
+        self.directory = campaign.output / 'trials' / '-'.join(map(str, trial_key(planned)))
+        self.turns: list[dict] = []
+        self.sentences = 0
+        self.done = False
+        self.inventory: dict = {}
+
+    def run(self) -> dict:
+        self.directory.mkdir(parents=True)
+        scratch = Path(tempfile.mkdtemp(prefix='ai-journey-'))
+        started = time.monotonic()
+        status, error = SCORED, None
+        try:
+            session = TrialSession(self.campaign, self.agent, scratch)
+            session.stage(self.planned['arm'])
+            probe(session.sandbox, list(self.campaign.hidden))
+            self._converse(session)
+        except Exception as failure:  # A trial that cannot be scored invalidates the campaign; it is never dropped.
+            status, error = 'crashed', f'{type(failure).__name__}: {failure}'
+        finally:
+            shutil.rmtree(scratch)
+        record = self._record(status, error, round(time.monotonic() - started, 1))
+        (self.directory / 'trial.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+        return record
+
+    def _converse(self, session: TrialSession) -> None:
+        self._check_inventory(session, session.agent.inventory_arguments())
+        message = self.task.opening
+        prompt = f'{message}\n\n{self.campaign.part.answer_contract}'
+        thread = None
+        for _ in range(1 + MAX_CORRECTIONS):
+            self.sentences += count_sentences(message)
+            output = session.execute(session.agent.turn_arguments(thread), prompt)
+            (self.directory / f'turn-{len(self.turns) + 1}.jsonl').write_text(session.redact(output), encoding='utf-8')
+            if not self.inventory:
+                self._require_isolation(session.agent.read_inventory(output))
+            turn = session.agent.read_turn(output, self.campaign.task_set.skill)
+            checks = self.campaign.part.score(self.task, turn.answer)
+            self._keep_turn(message, turn, checks)
+            if self.done:
+                return
+            thread, message = turn.session, _corrections(checks)
+            prompt = message
+
+    def _check_inventory(self, session: TrialSession, arguments: list[str] | None) -> None:
+        if arguments is not None:
+            self._require_isolation(session.agent.read_inventory(session.execute(arguments, '')))
+
+    def _require_isolation(self, inventory) -> None:
+        self.inventory = {'skills': list(inventory.skills), 'mcpServers': list(inventory.mcp_servers)}
+        require_expected_session(inventory, ExpectedSession(
+            self.campaign.task_set.skill, self.planned['arm'] == WITH_SKILL, host_skill_names(Path.home())))
+
+    def _keep_turn(self, message: str, turn: Turn, checks: list[Check]) -> None:
+        self.done = bool(checks) and all(check.passed for check in checks)
+        self.turns.append({'message': message, 'answer': turn.answer, 'passed': self.done,
+                           'failedChecks': [check.name for check in checks if not check.passed],
+                           'skillOpened': turn.skill_opened, 'toolCalls': turn.tool_calls,
+                           'usage': turn.usage, 'listPriceUsd': turn.list_price_usd})
+
+    def _record(self, status: str, error: str | None, seconds: float) -> dict:
+        scored = status == SCORED
+        return {**self.planned, 'status': status, 'error': error, 'seconds': seconds,
+                'success': scored and self.turns[0]['passed'],
+                'sentencesToDone': self.sentences if scored and self.done else None,
+                'skillOpened': any(turn['skillOpened'] for turn in self.turns),
+                'inventory': self.inventory, 'turns': self.turns}
+
+
+def host_paths_to_hide() -> tuple[Path, ...]:
+    return tuple(Path.home() / name for name in HOST_AGENT_HOMES) + (REPOSITORY,)
+
+
+def run_trials(campaign: Campaign, planned: list[dict], workers: int) -> list[dict]:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(lambda trial: Trial(campaign, trial).run(), planned))

@@ -1,0 +1,143 @@
+"""The pass rule: whether a skill earns its place, decided from trial records alone."""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from fractions import Fraction
+import math
+import statistics
+
+from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
+from ai_journey_eval.sample_statistics import (difference_interval, lower_with_treatment_p, median_interval,
+                                               wilson_interval)
+
+MINIMUM_RUNS_PER_TASK = 3
+MINIMUM_TASKS = 10
+# 80% power to see success rise from 0.80 to 0.95 at SIGNIFICANCE, one-sided.
+MINIMUM_RUNS_PER_ARM = 75
+# Two routes to a gain share a 5% error rate.
+SIGNIFICANCE = 0.025
+REQUIRED_SUCCESS = Fraction(90, 100)
+REQUIRED_TASK_SUCCESS = Fraction(2, 3)
+REQUIRED_SUCCESS_GAIN = Fraction(15, 100)
+REQUIRED_SENTENCE_RATIO = Fraction(80, 100)
+SCORED = 'scored'
+PASS, FAIL, INVALID, INSUFFICIENT = 'pass', 'fail', 'invalid', 'insufficient-sample'
+
+
+def trial_key(trial: dict) -> tuple[str, str, str, int]:
+    return trial['model'], trial['arm'], trial['task'], trial['run']
+
+
+def execution_problems(planned: list[dict], trials: list[dict]) -> list[str]:
+    """Reasons the campaign proves nothing, whatever its scores say."""
+    if not planned or not trials:
+        return ['no trials were planned or executed']
+    problems = []
+    expected, executed = Counter(map(trial_key, planned)), Counter(map(trial_key, trials))
+    if max(expected.values()) > 1 or expected != executed:
+        problems.append(f'executed trials do not match the plan: {len(trials)} of {len(planned)}')
+    failed = [trial for trial in trials if trial['status'] != SCORED]
+    if failed:
+        problems.append(f'{len(failed)} trials did not run to a score')
+    runs = Counter((model, task, arm) for model, arm, task, _ in expected)
+    unpaired = {(model, task) for model, task, _ in runs if len({runs[model, task, arm] for arm in ARMS}) > 1}
+    if unpaired:
+        problems.append(f'{len(unpaired)} tasks have different run counts in the two arms')
+    return problems
+
+
+def _by_task(trials: list[dict]) -> dict[str, list[dict]]:
+    grouped = defaultdict(list)
+    for trial in trials:
+        grouped[trial['task']].append(trial)
+    return dict(sorted(grouped.items()))
+
+
+def _sentences(trials: list[dict]) -> list[float]:
+    return [math.inf if trial['sentencesToDone'] is None else trial['sentencesToDone'] for trial in trials]
+
+
+def _successes(trials: list[dict]) -> int:
+    return sum(trial['success'] for trial in trials)
+
+
+def _reportable(value: float) -> float | None:
+    return None if math.isinf(value) else value
+
+
+def summarize(trials: list[dict]) -> dict:
+    successes, sentences = _successes(trials), _sentences(trials)
+    return {'runs': len(trials), 'successes': successes, 'successRate': round(successes / len(trials), 4),
+            'successInterval95': wilson_interval(successes, len(trials)),
+            'medianSentencesToDone': _reportable(statistics.median_low(sentences)),
+            'medianSentencesInterval95': list(map(_reportable, median_interval(sentences))),
+            'neverDone': sentences.count(math.inf),
+            'medianSeconds': round(statistics.median(trial['seconds'] for trial in trials), 1),
+            'successesByTask': {task: f'{_successes(runs)}/{len(runs)}' for task, runs in _by_task(trials).items()}}
+
+
+def sample_problems(trials: list[dict]) -> list[str]:
+    """Reasons one arm is too small to support a pass or a gain."""
+    tasks = _by_task(trials)
+    problems = []
+    if len(trials) < MINIMUM_RUNS_PER_ARM:
+        problems.append(f'{len(trials)} runs per arm; the comparison needs {MINIMUM_RUNS_PER_ARM}')
+    if len(tasks) < MINIMUM_TASKS:
+        problems.append(f'{len(tasks)} tasks; the comparison needs {MINIMUM_TASKS}')
+    if min(map(len, tasks.values())) < MINIMUM_RUNS_PER_TASK:
+        problems.append(f'a task has fewer than {MINIMUM_RUNS_PER_TASK} runs')
+    return problems
+
+
+def compare(baseline: list[dict], treated: list[dict]) -> dict:
+    """Both routes to a gain: an effect large enough to matter that chance does not explain."""
+    before, after = (Fraction(_successes(arm), len(arm)) for arm in (baseline, treated))
+    failure_p = lower_with_treatment_p(*({task: [float(not run['success']) for run in runs]
+                                          for task, runs in _by_task(arm).items()} for arm in (baseline, treated)))
+    sentence_p = lower_with_treatment_p(*({task: _sentences(runs) for task, runs in _by_task(arm).items()}
+                                          for arm in (baseline, treated)))
+    median_before, median_after = (statistics.median_low(_sentences(arm)) for arm in (baseline, treated))
+    shorter = median_after < math.inf and median_after <= REQUIRED_SENTENCE_RATIO * median_before
+    return {'successP': round(failure_p, 6), 'sentencesP': round(sentence_p, 6),
+            'moreSuccess': before < REQUIRED_SUCCESS and after - before >= REQUIRED_SUCCESS_GAIN
+            and failure_p <= SIGNIFICANCE,
+            'fewerSentences': shorter and sentence_p <= SIGNIFICANCE}
+
+
+def skill_problems(baseline: list[dict], treated: list[dict]) -> list[str]:
+    """Success shortfalls with the skill, apart from whether it shows a gain."""
+    problems = []
+    before, after = (Fraction(_successes(arm), len(arm)) for arm in (baseline, treated))
+    if after < REQUIRED_SUCCESS:
+        problems.append(f'success with the skill is {float(after):.2f}, below {float(REQUIRED_SUCCESS):.2f}')
+    if after < before:
+        problems.append(f'success fell from {float(before):.2f} to {float(after):.2f} with the skill')
+    problems.extend(f'task {task} usually fails with the skill' for task, runs in _by_task(treated).items()
+                    if Fraction(_successes(runs), len(runs)) < REQUIRED_TASK_SUCCESS)
+    return problems
+
+
+def judge_model(baseline: list[dict], treated: list[dict]) -> dict:
+    result = {WITHOUT_SKILL: summarize(baseline), WITH_SKILL: summarize(treated),
+              'successDifference': round((_successes(treated) - _successes(baseline)) / len(treated), 4),
+              'successDifferenceInterval95': difference_interval((_successes(baseline), len(baseline)),
+                                                                 (_successes(treated), len(treated)))}
+    if too_small := sample_problems(treated):
+        return result | {'verdict': INSUFFICIENT, 'problems': too_small}
+    comparison, problems = compare(baseline, treated), skill_problems(baseline, treated)
+    if not comparison['moreSuccess'] and not comparison['fewerSentences']:
+        problems.append('no measurable gain: neither 15 points more success nor 20% fewer sentences, '
+                        f'significant at {SIGNIFICANCE}')
+    return result | {'comparison': comparison, 'verdict': FAIL if problems else PASS, 'problems': problems}
+
+
+def judge(planned: list[dict], trials: list[dict]) -> dict:
+    problems = execution_problems(planned, trials)
+    if problems:
+        return {'verdict': INVALID, 'problems': problems, 'models': {}}
+    models = {model: judge_model(*([trial for trial in trials if (trial['model'], trial['arm']) == (model, arm)]
+                                   for arm in (WITHOUT_SKILL, WITH_SKILL)))
+              for model in sorted({trial['model'] for trial in trials})}
+    verdicts = {model['verdict'] for model in models.values()}
+    verdict = next((name for name in (INSUFFICIENT, FAIL) if name in verdicts), PASS)
+    return {'verdict': verdict, 'problems': [], 'models': models}
