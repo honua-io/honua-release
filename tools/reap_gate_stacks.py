@@ -170,7 +170,7 @@ def retained_snapshots(aws: Any, stack_name: str) -> list[dict]:
         response = aws('rds', 'describe-db-snapshots', '--snapshot-type', 'manual')
     except AwsCommandError as error:
         return [{'stack': stack_name, 'snapshot': None, 'note': f'snapshot check unavailable: {error}'}]
-    prefix = stack_name.lower()
+    prefix = f'{stack_name.lower()}-'
     return [{'stack': stack_name, 'snapshot': item.get('DBSnapshotIdentifier'),
              'created': str(item.get('SnapshotCreateTime', ''))}
             for item in response.get('DBSnapshots', [])

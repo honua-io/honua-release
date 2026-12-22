@@ -1,0 +1,414 @@
+"""An install that exists only in memory, answering in the shapes AWS and the service answer in."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import datetime as dt
+import json
+from typing import Any, Callable
+
+from tools.live_failure_suite.models import StackVariant
+from tools.live_failure_suite.waiting import Clock
+
+STACK_NAME = "honua-gate-42"
+ACCOUNT = "000000000000"
+STACK_ID = f"arn:aws:cloudformation:us-east-1:{ACCOUNT}:stack/{STACK_NAME}/11111111-aaaa"
+INSTALL_NAME = f"{STACK_NAME}-LaunchStack-X1"
+INSTALL_ID = f"arn:aws:cloudformation:us-east-1:{ACCOUNT}:stack/{INSTALL_NAME}/22222222-bbbb"
+ORIGIN = "https://gate.example.invalid"
+CLUSTER = f"{INSTALL_NAME}-Cluster-C1"
+SERVICE_ARN = f"arn:aws:ecs:us-east-1:{ACCOUNT}:service/{CLUSTER}/server"
+DATABASE = f"{STACK_NAME}-db"
+STOP_ALARM = f"{STACK_NAME}-fis-runaway-stop"
+GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
+BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
+FIRST_IMAGE = "registry.example.invalid/honua@sha256:" + "0" * 64
+ALARMS = {f"OpsAlarm{name}": f"{INSTALL_NAME}-ops-{name}"
+          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx")}
+INSTALL_RESOURCES = {
+    "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
+    "Targets": f"arn:aws:elasticloadbalancing:us-east-1:{ACCOUNT}:targetgroup/t/1",
+    "ApplicationDatabaseCredentials": f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:ApplicationDatabaseCredentials-x",
+    **ALARMS,
+}
+START = dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc)
+CALL_SECONDS = 0.01
+ZONE_REPORT_LAG_SECONDS = 300
+
+
+def task_arn(number: int) -> str:
+    return f"arn:aws:ecs:us-east-1:{ACCOUNT}:task/{CLUSTER}/{number:032x}"
+
+
+def alarm_arn(name: str) -> str:
+    return f"arn:aws:cloudwatch:us-east-1:{ACCOUNT}:alarm:{name}"
+
+
+class Timeline:
+    """Virtual time: sleeping runs whatever was scheduled to happen meanwhile."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self._events: list[tuple[float, Callable[[], None]]] = []
+
+    def after(self, seconds: float, event: Callable[[], None]) -> None:
+        self._events.append((self.now + seconds, event))
+
+    def advance(self, seconds: float) -> None:
+        target = self.now + seconds
+        while due := sorted((item for item in self._events if item[0] <= target), key=lambda item: item[0]):
+            self._events.remove(due[0])
+            self.now = max(self.now, due[0][0])
+            due[0][1]()
+        self.now = target
+
+    def utc(self) -> dt.datetime:
+        return START + dt.timedelta(seconds=self.now)
+
+    def clock(self) -> Clock:
+        return Clock(monotonic=lambda: self.now, sleep=self.advance, utc_now=self.utc)
+
+
+@dataclass
+class World:
+    """The install's state. A test bends one behaviour and leaves the rest working."""
+
+    variant: StackVariant = StackVariant.STANDARD
+    time: Timeline = field(default_factory=Timeline)
+    status: str = "CREATE_COMPLETE"
+    updated: str = ""
+    parameters: dict[str, str] = field(default_factory=dict)
+    release: int = 1
+    image: str = FIRST_IMAGE
+    zones: tuple[str, str] = ("us-east-1a", "us-east-1b")
+    alarms: dict[str, str] = field(default_factory=dict)
+    alarm_history: dict[str, list[str]] = field(default_factory=dict)
+    deployments: list[dict[str, Any]] = field(default_factory=list)
+    findings: list[dict[str, Any]] = field(default_factory=list)
+    rollback: dict[str, Any] = field(default_factory=dict)
+    experiment: dict[str, Any] = field(default_factory=dict)
+    database_events: list[dict[str, Any]] = field(default_factory=list)
+    stack_events: list[dict[str, Any]] = field(default_factory=list)
+    fault: str = ""
+    reachable: bool = True
+    recovers: bool = True
+    calls: list[tuple[str, ...]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        count = 2 if self.variant is StackVariant.HIGH_AVAILABILITY else 1
+        self.desired = count
+        self.tasks = [task_arn(number) for number in range(1, count + 1)]
+        self._next_task = count + 1
+        self.alarms = {name: "OK" for name in (*ALARMS.values(), STOP_ALARM)}
+        self.parameters = {
+            "StackVariant": self.variant.value, "WatchdogMode": "Act", "ServerImageUri": FIRST_IMAGE,
+            "QualificationFault": "", "FeatureChangeWebhookSecretArn": "", "ApplicationDatabasePasswordGeneration": "",
+            **self.parameters}
+
+    @property
+    def task_definition(self) -> str:
+        return f"arn:aws:ecs:us-east-1:{ACCOUNT}:task-definition/server:{self.release}"
+
+    def stop_task(self) -> str:
+        stopped = self.tasks.pop(0)
+        self.reachable = bool(self.tasks)
+        if self.recovers:
+            self.time.after(60, self.start_task)
+        return stopped
+
+    def start_task(self) -> None:
+        self.tasks.append(task_arn(self._next_task))
+        self._next_task += 1
+        self.reachable = True
+
+    def fail_over(self) -> str:
+        self.reachable = False
+        self.find("rds-failover")
+        self.find("rds-availability")
+        if self.recovers:
+            self.time.after(70, self.finish_failover)
+        return f"arn:aws:rds:us-east-1:{ACCOUNT}:db:{DATABASE}"
+
+    def finish_failover(self) -> None:
+        """RDS reports the completed failover at once and the new zones minutes later."""
+        self.reachable = True
+        self.database_events.append({
+            "SourceIdentifier": DATABASE, "SourceType": "db-instance", "EventCategories": ["failover"],
+            "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()})
+        self.time.after(ZONE_REPORT_LAG_SECONDS, lambda: setattr(self, "zones", self.zones[::-1]))
+
+    def find(self, rule: str) -> None:
+        self.findings.append({
+            "id": f"{rule}-{len(self.findings)}", "rule": rule, "severity": "warning",
+            "detectedAt": self.time.utc().isoformat()})
+
+    def raise_alarm(self, logical_id: str) -> None:
+        name = ALARMS[logical_id]
+        self.alarms[name] = "ALARM"
+        self.alarm_history.setdefault(name, []).append(self.time.utc().isoformat())
+        self.find("cloudwatch-alarm")
+
+    def clear_alarms(self) -> None:
+        self.alarms = dict.fromkeys(self.alarms, "OK")
+        self.findings = [item for item in self.findings if item["rule"] != "cloudwatch-alarm"]
+
+    def replace_tasks(self, release: int) -> None:
+        self.release = release
+        self.tasks = []
+        for _ in range(self.desired):
+            self.start_task()
+
+    def deploy(self, release: int, status: str) -> None:
+        self.deployments.append({
+            "release": release, "status": status, "createdAt": self.time.utc().isoformat()})
+
+
+class FakeUpdates:
+    """What CloudFormation and ECS do with each change set the suite may execute."""
+
+    def __init__(self, world: World) -> None:
+        self.world = world
+        self.change_sets: dict[str, dict[str, Any]] = {}
+        self.latest_release = 1
+
+    def execute(self, name: str) -> None:
+        world, change = self.world, self.change_sets.pop(name)
+        world.status, world.updated = "UPDATE_IN_PROGRESS", world.time.utc().isoformat()
+        world.rollback = change["rollback"]
+        self.latest_release += 1
+        prior, release = (world.release, dict(world.parameters)), self.latest_release
+        world.parameters.update(change["overrides"])
+        if world.parameters["QualificationFault"] == "ServeErrors":
+            world.time.after(120, lambda: self._serve_errors(release, prior))
+        elif BAD_IMAGE in change["overrides"].values() or "FeatureChangeWebhookSecretArn" in change["overrides"]:
+            world.time.after(30, lambda: world.deploy(release, "STOPPED"))
+            if BAD_IMAGE in change["overrides"].values():
+                world.time.after(60, lambda: world.find("ecs-task-stopped"))
+                world.time.after(180, lambda: world.find("ecs-task-crash-loop"))
+            world.time.after(240, lambda: self._roll_back(prior, "ecs-deployment-failed"))
+        else:
+            world.time.after(90, lambda: self._complete(release))
+
+    def _complete(self, release: int) -> None:
+        self.world.deploy(release, "SUCCESSFUL")
+        self.world.image = self.world.parameters["ServerImageUri"]
+        self.world.replace_tasks(release)
+        self.world.time.after(20, lambda: setattr(self.world, "status", "UPDATE_COMPLETE"))
+
+    def _serve_errors(self, release: int, prior: tuple[int, dict[str, str]]) -> None:
+        world = self.world
+        world.deploy(release, "SUCCESSFUL")
+        world.replace_tasks(release)
+        world.fault = "ServeErrors"
+        world.time.after(240, lambda: world.raise_alarm("OpsAlarmTarget5xx"))
+        if world.rollback["RollbackTriggers"]:
+            world.time.after(250, lambda: self._roll_back(prior, ""))
+        else:
+            world.time.after(250, lambda: setattr(world, "status", "UPDATE_COMPLETE"))
+
+    def _roll_back(self, prior: tuple[int, dict[str, str]], finding: str) -> None:
+        world = self.world
+        if finding:
+            world.find(finding)
+        world.status = "UPDATE_ROLLBACK_IN_PROGRESS"
+        world.stack_events.insert(0, {
+            "ResourceStatus": world.status, "Timestamp": world.time.utc().isoformat(),
+            "ResourceStatusReason": "a rollback trigger fired" if not finding else "a resource failed to update"})
+        if not world.recovers:
+            return
+
+        def restored() -> None:
+            world.parameters = prior[1]
+            world.deploy(prior[0], "SUCCESSFUL")
+            world.replace_tasks(prior[0])
+            world.fault = ""
+            world.status = "UPDATE_ROLLBACK_COMPLETE"
+            world.time.after(60, world.clear_alarms)
+
+        world.time.after(60, restored)
+
+
+class FakeAws:
+    """Answers the AWS CLI calls of the suite and refuses any other."""
+
+    def __init__(self, world: World) -> None:
+        self.world = world
+        self.updates = FakeUpdates(world)
+        self.overrides: dict[tuple[str, str], Callable[..., dict[str, Any]]] = {}
+
+    def __call__(self, *command: str) -> dict[str, Any]:
+        self.world.calls.append(command)
+        self.world.time.advance(CALL_SECONDS)
+        service, operation, *args = command
+        options = dict(zip(args[::2], args[1::2])) if len(args) % 2 == 0 else {}
+        if override := self.overrides.get((service, operation)):
+            return override(*command)
+        handler = getattr(self, f"{service}_{operation}".replace("-", "_"), None)
+        if handler is None:
+            raise AssertionError(f"the suite made an unexpected AWS call: {service} {operation}")
+        return handler(options, list(args))
+
+    def did(self, service: str, operation: str) -> int:
+        return sum(1 for call in self.world.calls if call[:2] == (service, operation))
+
+    def cloudformation_describe_stacks(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        world = self.world
+        tags = {
+            "HonuaGate": "true", "honua:qualification": "true", "honua:chaos-target": "true",
+            "honua:stack-name": STACK_NAME, "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral",
+            "honua:stack-variant": world.variant.value}
+        nested = options["--stack-name"] == INSTALL_ID
+        return {"Stacks": [{
+            "StackId": INSTALL_ID if nested else STACK_ID, "StackName": INSTALL_NAME if nested else STACK_NAME,
+            "StackStatus": world.status, "LastUpdatedTime": world.updated,
+            "Tags": [{"Key": key, "Value": value} for key, value in tags.items()],
+            "Parameters": [{"ParameterKey": k, "ParameterValue": v} for k, v in world.parameters.items()],
+            "Outputs": [{"OutputKey": "HonuaUrl", "OutputValue": ORIGIN}]}]}
+
+    def cloudformation_list_stack_resources(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        found = INSTALL_RESOURCES if options["--stack-name"] == INSTALL_ID else {"LaunchStack": INSTALL_ID}
+        return {"StackResourceSummaries": [
+            {"LogicalResourceId": key, "PhysicalResourceId": value} for key, value in found.items()]}
+
+    def cloudformation_create_change_set(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        overrides = dict(
+            item.removeprefix("ParameterKey=").split(",ParameterValue=", 1)
+            for item in args if ",ParameterValue=" in item)
+        self.updates.change_sets[args[args.index("--change-set-name") + 1]] = {
+            "overrides": overrides, "rollback": json.loads(args[args.index("--rollback-configuration") + 1])}
+        return {"StackId": STACK_ID}
+
+    def cloudformation_describe_change_set(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"Status": "CREATE_COMPLETE", "Changes": [{"Type": "Resource", "ResourceChange": {
+            "LogicalResourceId": "LaunchStack", "Action": "Modify", "Replacement": "False"}}]}
+
+    def cloudformation_execute_change_set(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        self.updates.execute(options["--change-set-name"])
+        return {}
+
+    def cloudformation_delete_change_set(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        self.updates.change_sets.pop(options["--change-set-name"], None)
+        return {}
+
+    def cloudformation_describe_stack_events(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"StackEvents": self.world.stack_events}
+
+    def rds_describe_events(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"Events": self.world.database_events}
+
+    def ecs_describe_services(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        world = self.world
+        return {"services": [{
+            "serviceArn": SERVICE_ARN, "taskDefinition": world.task_definition, "desiredCount": world.desired,
+            "runningCount": len(world.tasks), "deployments": [{"status": "PRIMARY", "rolloutState": "COMPLETED"}]}]}
+
+    def ecs_list_tasks(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"taskArns": list(self.world.tasks)}
+
+    def ecs_describe_tasks(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"tasks": [{"taskArn": arn, "lastStatus": "RUNNING",
+                           "containers": [{"name": "honua", "image": self.world.image}]} for arn in self.world.tasks]}
+
+    def ecs_list_service_deployments(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        since = options["--created-at"].removeprefix("after=")
+        return {"serviceDeployments": [{"serviceDeploymentArn": f"deployment-{index}"}
+                                       for index, item in enumerate(self.world.deployments) if item["createdAt"] > since]}
+
+    def ecs_describe_service_deployments(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        chosen = [self.world.deployments[int(arn.rsplit("-", 1)[1])] for arn in args[1:]]
+        return {"serviceDeployments": [
+            {"status": item["status"], "targetServiceRevision": {"arn": f"revision-{item['release']}"}} for item in chosen]}
+
+    def ecs_describe_service_revisions(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        prefix = self.world.task_definition.rsplit(":", 1)[0]
+        return {"serviceRevisions": [
+            {"serviceRevisionArn": arn, "taskDefinition": f"{prefix}:{arn.rsplit('-', 1)[1]}"} for arn in args[1:]]}
+
+    def elbv2_describe_target_health(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"TargetHealthDescriptions": [{"TargetHealth": {"State": "healthy"}} for _ in self.world.tasks]}
+
+    def rds_describe_db_instances(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        available = self.world.variant is StackVariant.HIGH_AVAILABILITY
+        return {"DBInstances": [{
+            "DBInstanceIdentifier": DATABASE, "DBInstanceStatus": "available", "MultiAZ": available,
+            "AvailabilityZone": self.world.zones[0], "SecondaryAvailabilityZone": self.world.zones[1]}]}
+
+    def cloudwatch_describe_alarms(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        return {"MetricAlarms": [{"AlarmName": name, "StateValue": self.world.alarms[name]}
+                                 for name in args[1:] if name in self.world.alarms]}
+
+    def cloudwatch_describe_alarm_history(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"AlarmHistoryItems": [
+            {"Timestamp": at, "HistorySummary": "Alarm updated from OK to ALARM"}
+            for at in self.world.alarm_history.get(options["--alarm-name"], [])]}
+
+    def secretsmanager_put_secret_value(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        with open(options["--secret-string"].removeprefix("file://"), encoding="utf-8") as stream:
+            self.world.parameters["stored-user"] = json.load(stream)["username"]
+        return {"VersionId": "v2", "VersionStages": ["AWSCURRENT"]}
+
+    def fis_list_experiment_templates(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        """Two pages, with the wanted templates on the second."""
+        if "--next-token" not in options:
+            return {"experimentTemplates": [{"id": "EXTother", "tags": {"HonuaGate": "false"}}], "nextToken": "2"}
+        return {"experimentTemplates": [
+            {"id": template_id, "tags": template["tags"]} for template_id, template in self.templates().items()]}
+
+    def fis_get_experiment_template(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"experimentTemplate": self.templates()[options["--id"]]}
+
+    def fis_start_experiment(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        template_id = args[args.index("--experiment-template-id") + 1]
+        self.world.experiment = {"id": "EXP1", "status": "running", "reason": "", "target": ""}
+
+        def act() -> None:
+            stopped = self.world.fail_over() if template_id == "EXTdb" else self.world.stop_task()
+            self.world.experiment.update(status="completed", target=stopped)
+
+        self.world.time.after(15, act)
+        return {"experiment": {"id": "EXP1", "state": {"status": "initiating"}}}
+
+    def fis_get_experiment(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        state = self.world.experiment
+        return {"experiment": {"id": "EXP1", "state": {"status": state["status"], "reason": state["reason"]}}}
+
+    def fis_list_experiment_resolved_targets(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        target = self.world.experiment["target"]
+        return {"resolvedTargets": [{"resourceType": "x", "targetName": "t", "targetInformation": {"arn": target}}]
+                if target else []}
+
+    def fis_stop_experiment(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        self.world.experiment["status"] = "stopped"
+        return {}
+
+    def templates(self) -> dict[str, dict[str, Any]]:
+        return {
+            "EXTkill": fis_template("ecs_task_kill", self.world.variant),
+            "EXTjob": fis_template("worker_killed_mid_job", self.world.variant),
+            "EXTdb": fis_template("database_failover", self.world.variant),
+        }
+
+
+def fis_template(case_id: str, variant: StackVariant) -> dict[str, Any]:
+    """A stored experiment template, as the companion stack creates it."""
+    scope = {"HonuaGate": "true", "honua:chaos-target": "true", "honua:stack-name": STACK_NAME}
+    failover = case_id == "database_failover"
+    if failover:
+        action = {"actionId": "aws:rds:reboot-db-instances", "parameters": {"forceFailover": "true"}}
+        target = {"resourceTags": {**scope, "honua:stack-variant": "high-availability"}, "selectionMode": "ALL", "resourceType": "aws:rds:db",
+                  "filters": [{"path": "DBInstanceIdentifier", "values": [DATABASE]}]}
+    else:
+        action = {"actionId": "aws:ecs:stop-task"}
+        target = {"resourceTags": scope, "selectionMode": "COUNT(1)", "resourceType": "aws:ecs:task", "filters": [
+            {"path": "LastStatus", "values": ["RUNNING"]},
+            {"path": "ClusterArn", "values": [f"arn:aws:ecs:us-east-1:{ACCOUNT}:cluster/{CLUSTER}"]},
+            {"path": "Group", "values": ["service:server"]}]}
+    alarms = (STOP_ALARM, ALARMS["OpsAlarmNoHealthyTargets"], ALARMS["OpsAlarmTarget5xx"])
+    return {
+        "roleArn": f"arn:aws:iam::{ACCOUNT}:role/{STACK_NAME}-fis-role",
+        "targets": {"target": target}, "actions": {"action": action},
+        "stopConditions": [{"source": "aws:cloudwatch:alarm", "value": alarm_arn(name)} for name in alarms],
+        "experimentOptions": {"accountTargeting": "single-account", "emptyTargetResolutionMode": "fail"},
+        "tags": {**scope, "honua:stack-role": "fis-template", "honua:stack-variant": variant.value,
+                 "honua:chaos-case": case_id, "Name": f"{STACK_NAME}-{case_id}"},
+    }

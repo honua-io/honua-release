@@ -18,6 +18,7 @@ from launch_stack_profile import (
 from native_ecs_attempt import AmbiguousStackCreate, OwnedAttempt, RetryableStackRead, describe_with_retry
 
 AWS_CMD_TIMEOUT_SECONDS = 3600
+DISPOSABLE_STACK_ROLES = frozenset({'ephemeral-test', 'fis-harness'})
 UNPROTECT_WAIT_ATTEMPTS = 60
 UNPROTECT_POLL_SECONDS = 15
 REQUIRED_WATCHDOG_MODE = 'NotifyOnly'
@@ -249,6 +250,12 @@ def _stack_parameter_values(stack: dict) -> dict:
     return {p.get('ParameterKey'): p.get('ParameterValue') for p in (stack.get('Parameters') or [])}
 
 
+def _has_no_protection_input(stack: dict) -> bool:
+    """A stack that wraps a disposable install, or holds its experiments, takes no deletion protection parameter."""
+    return any(tag.get('Key') == 'honua:stack-role' and tag.get('Value') in DISPOSABLE_STACK_ROLES
+               for tag in stack.get('Tags') or [])
+
+
 def _is_unprotected(stack: dict) -> bool:
     params = _stack_parameter_values(stack)
     return all(params.get(key) == value for key, value in unprotect_overrides(params).items())
@@ -305,6 +312,8 @@ def disable_deletion_protection(
 ) -> None:
     wait_fn = time.sleep if sleep is None else sleep
     stack = _describe_stack(aws, stack_id)
+    if _has_no_protection_input(stack):
+        return
     status = str(stack.get('StackStatus', ''))
     if status in UPDATE_IN_PROGRESS_STATUSES:
         stack = _wait_for_unprotect_update(aws, stack_id, wait_fn)

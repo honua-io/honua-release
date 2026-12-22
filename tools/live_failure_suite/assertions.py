@@ -39,7 +39,6 @@ def payload_checksum(payload: dict[str, Any]) -> str:
 class ProbeTransport:
     write_record: Callable[[str, dict[str, Any]], None]
     read_record: Callable[[str], dict[str, Any] | None]
-    delete_record: Callable[[str], None]
 
 
 class DataProbe:
@@ -57,11 +56,14 @@ class DataProbe:
         self._transport.write_record(record_id, record)
         self._acknowledged.append(AcknowledgedWrite(record_id, payload_checksum(record), acknowledged_at))
 
-    def verify(self, verified_at: str) -> ProbeResult:
+    def verify(self, verified_at: str, before_each_read: Callable[[], None] = lambda: None) -> ProbeResult:
         if not self._acknowledged:
             raise ValueError(f"data probe '{self.probe_id}' has no acknowledged write to verify")
         expected = {item.record_id: item.checksum for item in self._acknowledged}
-        observed = {item.record_id: self._read_checksum(item.record_id) for item in self._acknowledged}
+        observed = {}
+        for item in self._acknowledged:
+            before_each_read()
+            observed[item.record_id] = self._read_checksum(item.record_id)
         return ProbeResult(
             probe_id=self.probe_id,
             expected_checksum=payload_checksum(expected),
@@ -70,10 +72,6 @@ class DataProbe:
             last_acknowledged_at=self._acknowledged[-1].acknowledged_at,
             verified_at=verified_at,
         )
-
-    def delete_records(self) -> None:
-        for item in self._acknowledged:
-            self._transport.delete_record(item.record_id)
 
     def _read_checksum(self, record_id: str) -> str:
         record = self._transport.read_record(record_id)

@@ -149,6 +149,7 @@ def test_cli_plan_enforces_ha_variant_and_emits_ephemeral_metadata(tmp_path):
     assert cli_main([
         "plan", "--stack-name", "honua-gate-7", "--stack-variant", "high-availability",
         "--case-set", "all", "--bake-window-minutes", "15", "--out", str(tmp_path / "ha"),
+        "--good-image-uri", f"registry/server@sha256:{'a' * 64}", "--bad-image-uri", f"registry/server@sha256:{'b' * 64}",
     ]) == 0
     ha_plan = json.loads((tmp_path / "ha" / "plan.json").read_text(encoding="utf-8"))
     assert ha_plan["stackVariant"] == "high-availability"
@@ -340,7 +341,7 @@ def test_unexpected_inbox_entry_fails_a_case_that_should_stay_quiet():
     raw = _baseline_observation("worker_killed_mid_job")
     raw["opsInboxEntries"] = ["cloudwatch-alarm"]
     assert _status(raw) is OutcomeStatus.PASS
-    raw["opsInboxEntries"] = ["cloudwatch-alarm", "background-job-failed"]
+    raw["opsInboxEntries"] = ["cloudwatch-alarm", "gp-queue-depth"]
     assert _status(raw) is OutcomeStatus.UNEXPECTED_FAIL
 
 
