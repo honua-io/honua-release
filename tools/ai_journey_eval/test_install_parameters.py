@@ -44,7 +44,7 @@ def part(tmp_path):
 
 def failed_checks(part, expected, package):
     answer = f'Here it is.\n```json\n{json.dumps(package)}\n```'
-    return {check.name for check in part.score(Task('task', 'Install it.', expected), answer) if not check.passed}
+    return {check.name for check in part.score(Task('task', 'Install it.', expected), answer, {}) if not check.passed}
 
 
 def package(region='us-east-1', unresolved=(), **parameters):
@@ -59,7 +59,7 @@ def test_expected_package_passes(part):
 @pytest.mark.parametrize('answer', ['', 'I would choose Strict.', '```json\n{"parameters": {}}\n```',
                                     '```json\n{bad}\n```'])
 def test_answer_without_a_usable_package_fails(part, answer):
-    checks = part.score(Task('task', 'Install it.', {'region': 'us-east-1'}), answer)
+    checks = part.score(Task('task', 'Install it.', {'region': 'us-east-1'}), answer, {})
     assert [(check.name, check.passed) for check in checks] == [('answer-format', False)]
 
 
