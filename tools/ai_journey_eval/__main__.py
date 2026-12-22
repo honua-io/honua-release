@@ -160,19 +160,26 @@ def _load_campaigns(directories: list[Path]) -> tuple[list[dict], list[dict], se
     return planned, trials, set(headers[0].get('heldOut', ()))
 
 
-def _judge_with_held_out(planned: list[dict], trials: list[dict], held_out: set[str], reveal: bool) -> dict:
-    """Until they are revealed, held-out tasks show in no number: whoever improves the skill reads this report."""
-    if not held_out or execution_problems(planned, trials):
-        return judge(planned, trials)
-    tuned = split_summary([trial for trial in trials if trial['task'] not in held_out])
-    if not reveal:
-        return {'verdict': SEALED, 'heldOutTasks': len(held_out), 'tuned': tuned}
+def _sealed_report(trials: list[dict], held_out: set[str]) -> dict:
+    """Held-out tasks show in no number: whoever improves the skill reads this report."""
+    return {'verdict': SEALED, 'heldOutTasks': len(held_out),
+            'tuned': split_summary([trial for trial in trials if trial['task'] not in held_out])}
+
+
+def _revealed_report(planned: list[dict], trials: list[dict], held_out: set[str]) -> dict:
     return judge(planned, trials) | {
-        'tuned': tuned, 'heldOut': split_summary([trial for trial in trials if trial['task'] in held_out])}
+        'tuned': split_summary([trial for trial in trials if trial['task'] not in held_out]),
+        'heldOut': split_summary([trial for trial in trials if trial['task'] in held_out])}
 
 
 def report(arguments: argparse.Namespace) -> int:
-    result = _judge_with_held_out(*_load_campaigns(arguments.directories), arguments.reveal_held_out)
+    planned, trials, held_out = _load_campaigns(arguments.directories)
+    if not held_out or execution_problems(planned, trials):
+        result = judge(planned, trials)
+    elif arguments.reveal_held_out:
+        result = _revealed_report(planned, trials, held_out)
+    else:
+        result = _sealed_report(trials, held_out)
     result['crashedAttempts'] = sum(1 for directory in arguments.directories for _ in directory.glob(f'{CRASHED}/*/*'))
     text = json.dumps(result, indent=2) + '\n'
     (arguments.directories[-1] / 'report.json').write_text(text, encoding='utf-8')

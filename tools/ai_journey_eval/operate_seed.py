@@ -92,16 +92,18 @@ class County:
     def job_state(self, identifier: str) -> str:
         return next(item['status'] for item in self.jobs() if item['jobId'] == identifier)
 
-    def wait_for_job(self, identifier: str, *, hurry: bool = False) -> None:
-        """`hurry` skips the waits between a job's automatic retries."""
+    def wait_for_job(self, identifier: str, meanwhile: Callable[[str], object] = lambda _: None) -> None:
         deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
         while self.job_state(identifier) not in TERMINAL_JOB_STATES:
             if time.monotonic() > deadline:
                 raise RuntimeError(f'job {identifier} did not finish')
-            if hurry:
-                self.server.sql('UPDATE honua.execution_jobs SET queue_visible_at = now(), next_retry_at = now() '
-                                f"WHERE operation_id = '{identifier}' AND queue_visible_at > now()")
+            meanwhile(identifier)
             time.sleep(0.5)
+
+    def retry_now(self, identifier: str) -> None:
+        """Skips the wait before a job's next automatic retry."""
+        self.server.sql('UPDATE honua.execution_jobs SET queue_visible_at = now(), next_retry_at = now() '
+                        f"WHERE operation_id = '{identifier}' AND queue_visible_at > now()")
 
     def run_buffer(self, layer: str) -> str:
         """The nightly buffer, asked for by the agent and approved by the operator, as in normal use."""
@@ -130,12 +132,12 @@ def _renamed_column(county: County) -> None:
 def _failed_buffer(county: County) -> None:
     _renamed_column(county)
     job = county.facts['job:failed-buffer'] = county.run_buffer('wells')
-    county.wait_for_job(job, hurry=True)
+    county.wait_for_job(job, county.retry_now)
 
 
 def _finished_buffer(county: County) -> None:
     job = county.facts['job:finished-buffer'] = county.run_buffer('hydrants')
-    county.wait_for_job(job, hurry=True)
+    county.wait_for_job(job, county.retry_now)
 
 
 def _stuck_buffer(county: County) -> None:
