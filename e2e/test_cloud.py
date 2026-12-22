@@ -3407,10 +3407,11 @@ def _mcp_handler(catalog, topology, signal, anonymous_leak=False):
         if name == "honua_list_capabilities":
             if args.get("fullExport"):
                 if not authed:
-                    return rpc_result({"isError": True, "structuredContent": {"code": "permission_denied"}})
-                return rpc_result({"structuredContent": {"toolCount": len(catalog), "resourceCount": 3,
-                                                         "tools": [{"name": n} for n in catalog]}})
-            return rpc_result({"structuredContent": {
+                    return rpc_result({"isError": True, "content": [],
+                                       "structuredContent": {"code": "permission_denied"}})
+                return rpc_result({"content": [], "structuredContent": {
+                    "toolCount": len(catalog), "resourceCount": 3, "tools": [{"name": n} for n in catalog]}})
+            return rpc_result({"content": [], "structuredContent": {
                 "toolCount": page, "resourceCount": 3, "totalToolCount": len(catalog), "totalResourceCount": 3,
                 "nextToolCursor": "t12",
                 "workflowViews": [{"name": dv["view"], "toolCount": dv["toolCount"], "revision": dv["revision"]}]}})

@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import urllib.error
+import urllib.parse
 
 import pytest
 
 import rc_gate_window as w
+import release_promise_v2 as promise
 from test_rc_gate_window import NOW, _eval, _report, _run
 from test_upgrade_lock_binding import _case as _upgrade_case
 
@@ -109,12 +112,13 @@ def test_protocol_certification_is_reported_for_rc_but_not_required():
 def _listing(runs: list[dict], pages: int = 1):
     """A fake GitHub runs listing: `runs` on page 1, then full pages of filler when `pages` > 1."""
     filler = [dict(_run(0.01, run_id=1000 + i), created_at=NOW.strftime("%Y-%m-%dT%H:%M:%SZ")) for i in range(100)]
+    total = len(runs) + (len(filler) if pages > 1 else 0)
 
     def get(url, token):
         page = int(re.search(r"[?&]page=(\d+)", url).group(1))
         if page == 1:
-            return {"workflow_runs": runs if pages == 1 else filler}
-        return {"workflow_runs": filler if page < pages else runs}
+            return {"workflow_runs": runs if pages == 1 else filler, "total_count": total}
+        return {"workflow_runs": filler if page < pages else runs, "total_count": total}
     return get
 
 
@@ -140,6 +144,80 @@ def test_a_history_too_long_to_read_to_the_rerun_horizon_refuses(monkeypatch):
         gate = _eval({"gate-docs.yml": record}, unbound={} if bound else None,
                      pin_at=NOW - dt.timedelta(days=3))["gates"]["gate-docs.yml"]
         assert gate["verdict"] == "red" and "incomplete" in gate["reason"]
+
+
+def _capped_listing(runs: list[dict]):
+    """A fake GitHub runs listing, newest first, that stops at the cap GitHub puts on one filtered listing."""
+    ordered = sorted(runs, key=lambda run: run["created_at"], reverse=True)
+
+    def get(url, token):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        until = query.get("created", ["<=9999"])[0].removeprefix("<=")
+        page, size = int(query["page"][0]), int(query["per_page"][0])
+        matching = [run for run in ordered if run["created_at"] <= until]
+        listed = matching[:w._HISTORY_PAGES * w._PAGE_SIZE]
+        return {"workflow_runs": listed[(page - 1) * size:page * size], "total_count": len(matching)}
+    return get
+
+
+def test_a_producer_with_more_runs_than_one_listing_returns_is_read_to_the_horizon(monkeypatch):
+    since = NOW - dt.timedelta(days=7)
+    runs = [_run(day / 40, run_id=day) for day in range(1, 1480)]
+    monkeypatch.setattr(w, "_get", _capped_listing(runs))
+    monkeypatch.setattr(w, "_promise_receipt", lambda source, run_id, token: {"run": run_id})
+    history, complete = w._completed_history("https://api/runs?branch=trunk", "t", since - w.RERUN_HORIZON)
+    assert complete and len(history) == len({run["id"] for run in history}) == 1479
+    executed = w._producer_runs(w.ReceiptSource("o/r", "ci.yml", "full-ci.json"), "t", since)
+    assert {run["id"] for run in executed} == set(range(1, 281))
+
+
+@pytest.mark.parametrize("failing,answer", [
+    ("page=2", "not found"), ("page=2", {}), ("page=2", {"workflow_runs": None}),
+    ("page=2", {"workflow_runs": [], "total_count": 1479}),
+    ("created=", "not found"), ("created=", {}), ("created=", {"workflow_runs": []}),
+])
+def test_a_history_that_stops_answering_partway_is_incomplete(monkeypatch, failing, answer):
+    listing = _capped_listing([_run(day / 40, run_id=day) for day in range(1, 1480)])
+
+    def get(url, token):
+        if failing not in url:
+            return listing(url, token)
+        if answer == "not found":
+            raise urllib.error.HTTPError(url, 404, answer, {}, None)
+        return answer
+    monkeypatch.setattr(w, "_get", get)
+    _, complete = w._completed_history("https://api/runs?branch=trunk", "t", NOW - dt.timedelta(days=37))
+    assert not complete
+
+
+@pytest.mark.parametrize("last", [
+    {"workflow_runs": [_run(1.99, run_id=100), _run(2, run_id=101)], "total_count": 102},
+    {"workflow_runs": []},
+    {},
+])
+def test_a_listing_short_of_its_reported_total_is_incomplete(monkeypatch, last):
+    first = {"workflow_runs": [_run(1 + day / 100, run_id=day) for day in range(1, 101)], "total_count": 101}
+    rest = {"workflow_runs": [_run(2, run_id=101)], "total_count": 1}
+    monkeypatch.setattr(w, "_get", lambda url, token: rest if "created=" in url
+                        else first if url.endswith("page=1") else last)
+    _, complete = w._completed_history("https://api/runs?branch=trunk", "t", NOW - dt.timedelta(days=37))
+    assert not complete
+
+
+@pytest.mark.parametrize("total", [{}, {"total_count": None}, {"total_count": "1"}, {"total_count": True}])
+def test_a_listing_without_a_readable_total_is_incomplete(monkeypatch, total):
+    monkeypatch.setattr(w, "_get", lambda url, token: {"workflow_runs": [_run(1)], **total})
+    history, complete = w._completed_history("https://api/runs?branch=trunk", "t", NOW - dt.timedelta(days=37))
+    assert (history, complete) == ([], False)
+
+
+def test_a_promise_row_whose_history_cannot_be_read_says_so(monkeypatch):
+    monkeypatch.setattr(w, "_get", _listing([], pages=w._HISTORY_PAGES + 1))
+    since = NOW - dt.timedelta(days=7)
+    records = w.fetch_promise_records(promise.load_contract(), "t", since)
+    row = next(row for row in promise.load_contract()["rows"] if row["id"] == "full-ci")
+    verdict = promise.evaluate_row(row, records["full-ci"], None)
+    assert verdict["status"] == "FAIL" and "run history is incomplete" in verdict["reason"]
 
 
 def test_fractional_and_whole_second_timestamps_order_as_instants():

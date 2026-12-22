@@ -10,7 +10,8 @@ done
 for input in platform-manifest.yaml compatibility-matrix.yaml; do
   gh attestation verify "$LOCK_DIR/$input" --repo "$SIGNER_REPOSITORY" \
     --signer-workflow "$SIGNER_REPOSITORY/.github/workflows/release-train.yml" \
-    || fail "$input is not attested by release-train"
+    --source-ref refs/heads/trunk \
+    || fail "$input is not attested by release-train on trunk"
 done
 label="$(python -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["platformRelease"])' "$LOCK_DIR/platform-manifest.yaml")"
 rederived="$(mktemp -d)"

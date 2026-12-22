@@ -489,16 +489,18 @@ jobs:
             exit 1
           fi
 
-  cloud_qualification:
+  launch_stack_qualification:
     needs: [resolve, protocol_ledger]
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 120
     permissions:
       contents: read
       actions: write
     outputs:
       launch_stack_run_id: ${{ steps.producer.outputs.launch_stack_run_id }}
-      runs_itself_run_id: ${{ steps.producer.outputs.runs_itself_run_id }}
+      server_sha: ${{ steps.producer.outputs.server_sha }}
+      server_digest: ${{ steps.producer.outputs.server_digest }}
+      lock_digest: ${{ steps.producer.outputs.lock_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -518,29 +520,57 @@ jobs:
           python tools/platform_lock_bundle.py platform-lock.json \
             --manifest platform-manifest.yaml --matrix compatibility-matrix.yaml \
             --label "$PLATFORM_LABEL" --out-dir frozen-lock --qualification
-      - name: Dispatch Launch Stack and Runs-Itself proofs for the candidate
+      - name: Dispatch the Launch Stack proof for the candidate
         id: producer
         env:
           GH_TOKEN: ${{ github.token }}
-          PLATFORM_LABEL: ${{ needs.resolve.outputs.platform_label }}
           CANDIDATE_REF: ${{ needs.protocol_ledger.outputs.candidate_ref }}
         run: |
           set -euo pipefail
           server_sha="$(python -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["sha"])')"
           server_digest="$(python -c 'import yaml; print(yaml.safe_load(open("platform-manifest.yaml"))["components"]["honua-server"]["digest"])')"
           lock_digest="sha256:$(sha256sum frozen-lock/platform-lock.json | cut -d' ' -f1)"
+          { echo "server_sha=$server_sha"; echo "server_digest=$server_digest"; echo "lock_digest=$lock_digest"; } >> "$GITHUB_OUTPUT"
           ls_run_id="$(python tools/nightly_receipts.py dispatch-cloud-proof --repository "$GITHUB_REPOSITORY" \
             --workflow produce-launch-stack-proof.yml --server-sha "$server_sha" \
             --server-digest "$server_digest" --platform-lock-digest "$lock_digest" \
             --candidate-ref "$CANDIDATE_REF")"
           echo "launch_stack_run_id=$ls_run_id" >> "$GITHUB_OUTPUT"
           python tools/nightly_receipts.py wait --repository "$GITHUB_REPOSITORY" --run-id "$ls_run_id" --timeout 5400
+
+  # The runs-itself proof takes over four hours, so its wait has a job of its own.
+  cloud_qualification:
+    needs: [protocol_ledger, launch_stack_qualification]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      launch_stack_run_id: ${{ needs.launch_stack_qualification.outputs.launch_stack_run_id }}
+      runs_itself_run_id: ${{ steps.producer.outputs.runs_itself_run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r tools/requirements-nightly.txt
+      - name: Dispatch the Runs-Itself proof for the candidate
+        id: producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER_SHA: ${{ needs.launch_stack_qualification.outputs.server_sha }}
+          SERVER_DIGEST: ${{ needs.launch_stack_qualification.outputs.server_digest }}
+          LOCK_DIGEST: ${{ needs.launch_stack_qualification.outputs.lock_digest }}
+          CANDIDATE_REF: ${{ needs.protocol_ledger.outputs.candidate_ref }}
+        run: |
+          set -euo pipefail
           ri_run_id="$(python tools/nightly_receipts.py dispatch-cloud-proof --repository "$GITHUB_REPOSITORY" \
-            --workflow produce-runs-itself-proof.yml --server-sha "$server_sha" \
-            --server-digest "$server_digest" --platform-lock-digest "$lock_digest" \
+            --workflow produce-runs-itself-proof.yml --server-sha "$SERVER_SHA" \
+            --server-digest "$SERVER_DIGEST" --platform-lock-digest "$LOCK_DIGEST" \
             --candidate-ref "$CANDIDATE_REF")"
           echo "runs_itself_run_id=$ri_run_id" >> "$GITHUB_OUTPUT"
-          python tools/nightly_receipts.py wait --repository "$GITHUB_REPOSITORY" --run-id "$ri_run_id" --timeout 10800
+          python tools/nightly_receipts.py wait --repository "$GITHUB_REPOSITORY" --run-id "$ri_run_id" --timeout 21000
 
   train:
     needs: [resolve, protocol_ledger, capacity, dr, cloud_qualification]

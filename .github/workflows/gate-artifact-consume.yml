@@ -1275,12 +1275,20 @@ jobs:
     outputs:
       overall_status: ${{ steps.assemble.outputs.overall_status }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1      # v7.0.1
       - name: Download fragments
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: gate-fragment-*
           path: fragments
           merge-multiple: true
+
+      - name: Require every expected gate fragment
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 tools/require_gate_fragments.py --fragments fragments --run-url "$RUN_URL" \
+            npm npm-mcp nuget pip terraform helm docker grpc-codegen
 
       - name: Assemble gate-report.json
         id: assemble
@@ -1291,10 +1299,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
-          # Merge every per-gate fragment into the gate array. A missing fragment (a job that died
-          # before emitting) becomes an explicit `fail` so a crash can never masquerade as green.
-          GATES=$(ls fragments/*.json 2>/dev/null | wc -l | tr -d ' ')
-          echo "collected $GATES fragment(s)"
           jq -s \
             --arg label "$PLATFORM_LABEL" \
             --arg enf "$ENFORCEMENT" \

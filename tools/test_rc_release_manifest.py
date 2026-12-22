@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -142,3 +143,16 @@ def test_snapshot_notes_remain_readable_by_the_compose_prior_resolver():
     body = rc_release_notes.render(result, "", inputs().label, None, None, [])
     assert rc_server_reference({"tag_name": inputs().label, "body": body}) == (
         "ghcr.io/honua-io/honua-server@" + DIGEST)
+
+
+@pytest.mark.parametrize("evaluated,attempt,publishes", [("1", "1", True), ("2", "2", True), ("1", "2", False), ("", "1", False)])
+def test_publish_refuses_an_admission_from_an_earlier_attempt(evaluated, attempt, publishes):
+    jobs = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/rc-release.yml").read_text(encoding="utf-8"))["jobs"]
+    window = next(step for step in jobs["gate-window"]["steps"] if step.get("id") == "window")
+    assert 'echo "evaluated_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"' in window["run"]
+    assert jobs["gate-window"]["outputs"]["evaluated_attempt"] == "${{ steps.window.outputs.evaluated_attempt }}"
+    refuse = jobs["publish"]["steps"][0]
+    assert refuse["env"] == {"EVALUATED_ATTEMPT": "${{ needs.gate-window.outputs.evaluated_attempt }}"}
+    env = {**os.environ, "EVALUATED_ATTEMPT": evaluated, "GITHUB_RUN_ATTEMPT": attempt}
+    done = subprocess.run(["bash", "-c", refuse["run"]], env=env, capture_output=True, text=True, check=False)
+    assert (done.returncode == 0) is publishes

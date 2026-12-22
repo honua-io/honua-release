@@ -380,6 +380,7 @@ def test_the_lock_verification_matches_the_shared_candidate_lock_action():
     run = verify["run"]
     for required in ('gh attestation verify "candidate-lock/$input" --repo',
                      '--signer-workflow "${{ github.repository }}/.github/workflows/release-train.yml"',
+                     '--source-ref refs/heads/trunk',
                      "--qualification",
                      'cmp candidate-lock/platform-lock.json "$RUNNER_TEMP/rederived-lock/platform-lock.json"',
                      '[ "$actual" = "$LOCK_DIGEST" ]'):

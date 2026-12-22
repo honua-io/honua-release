@@ -301,6 +301,13 @@ jobs:
           path: fragments
           merge-multiple: true
 
+      - name: Require every expected gate fragment
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 tools/require_gate_fragments.py --fragments fragments --run-url "$RUN_URL" \
+            advertised-vs-actual ga-surface evidence-map-schema licensing-policy
+
       - name: Assemble gate-report.json
         id: assemble
         env:
@@ -322,7 +329,7 @@ jobs:
               # pass) WITHOUT reddening the train; strict (a real cut) enforces it fully, same as every
               # other gate. advertised-vs-actual is unaffected: its claims are hand-picked to already
               # meet the bar, so a real red there stays a real red in both modes.
-              elif (.gate=="ga-surface" and enf!="strict") then "blocked"
+              elif (.gate=="ga-surface" and enf!="strict" and .source!="missing") then "blocked"
               elif .status=="blocked" then (if enf=="strict" then "fail" else "blocked" end)
               else "fail" end;
             ( [ .[] | . + {decided: decided($enf)} ] ) as $g
