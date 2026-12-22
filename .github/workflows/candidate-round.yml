@@ -279,13 +279,13 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --quiet "pyyaml>=6.0"
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
           aws-region: us-east-1
           mask-aws-account-id: true
           role-session-name: honua-gate-release-${{ github.run_id }}
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
           role-chaining: true
