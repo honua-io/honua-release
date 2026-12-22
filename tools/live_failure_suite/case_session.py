@@ -19,7 +19,6 @@ STEADY_CHECKS = 3
 # Long enough to measure a recovery that misses its limit instead of only reporting a timeout.
 RECOVERY_LIMIT_FACTOR = 3
 EXPECTED_ENTRY_LIMIT_SECONDS = 600.0
-QUIET_INBOX_SECONDS = 180.0
 SERVE_ERRORS_FAULT = "ServeErrors"
 # A dropped connection that one immediate retry repairs within this time is not an outage.
 DROPPED_CONNECTION_SECONDS = 5.0
@@ -70,6 +69,7 @@ class CaseSession:
     fault: Moment | None = None
     injected: Moment | None = None
     recovery: Recovery | None = None
+    desired_tasks: int = 0
     tally: ProbeTally = field(default_factory=ProbeTally)
     outage_tally: ProbeTally = field(default_factory=ProbeTally)
 
@@ -115,34 +115,38 @@ class CaseSession:
         limit = self.spec.pass_rule.max_recovery_seconds * RECOVERY_LIMIT_FACTOR
         self.harness.deadline.wait_until(recovered, (limit, "the install to recover"))
         self.recovery = Recovery(self.fault, steady[0])
+        self.desired_tasks = self.harness.stack.service()["desiredCount"]
         self.outage_tally, self.tally = self.tally, ProbeTally()
         return self.recovery
 
     def require_lasting_recovery(self) -> None:
-        """An install that breaks again while the case watches its inbox has not recovered."""
+        """An install that breaks again while the case watches its inbox has not recovered. Only a change in the
+        wanted number of tasks, which automatic scaling makes, earns it time to become whole."""
         problems: list[str] = []
 
         def healthy() -> bool:
             problems[:] = self.harness.stack.health_problems()
             return not problems
 
-        try:
-            self.watch_until(healthy, (SCALING_LIMIT_SECONDS, "a healthy install"))
-        except StepTimeout as error:
-            problems.append(str(error))
+        scaling = self.harness.stack.service()["desiredCount"] != self.desired_tasks
+        if not healthy() and scaling:
+            try:
+                self.watch_until(healthy, (SCALING_LIMIT_SECONDS, "a healthy install"))
+            except StepTimeout as error:
+                problems.append(str(error))
         if self.tally.failed:
             problems.append(f"{self.tally.failed} of {self.tally.sent} writes failed")
         if problems:
             raise RuntimeError(f"the install broke again after it recovered: {'; '.join(problems)}")
 
-    def settle_inbox(self) -> None:
+    def settle_inbox(self, quiet_seconds: float) -> None:
         """Wait for the entry the case expects, then give any other one time to show."""
         expected = self.spec.pass_rule.expected_ops_inbox_kind
         if expected is not None:
             self._await_entry(expected)
-        quiet_until = self.harness.clock.monotonic() + QUIET_INBOX_SECONDS
+        quiet_until = self.harness.clock.monotonic() + quiet_seconds
         self.watch_until(lambda: self.harness.clock.monotonic() >= quiet_until,
-                         (QUIET_INBOX_SECONDS + POLL_SECONDS, "the ops inbox to settle"))
+                         (quiet_seconds + POLL_SECONDS, "the ops inbox to settle"))
 
     def _await_entry(self, expected: str) -> None:
         try:

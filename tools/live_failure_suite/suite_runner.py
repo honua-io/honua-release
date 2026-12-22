@@ -83,7 +83,7 @@ class CaseRunner:
         recovery = self._session.wait_for_recovery(self._procedure.restored)
         actions = self._session.operator_actions(recovery)
         self._procedure.gather_evidence()
-        self._session.settle_inbox()
+        self._session.settle_inbox(self._procedure.quiet_inbox_seconds)
         self._session.require_lasting_recovery()
         probe = self._session.verify_probe()
         return replace(
@@ -171,7 +171,8 @@ class SuiteRunner:
             self._harness.deadline.wait_until(healthy, (HEALTHY_LIMIT_SECONDS, "the install to be healthy again"))
         except RuntimeError as error:
             raise RuntimeError(f"{error}: {'; '.join(problems)}") from error
-        gap = broken_until - started
+        gap = max(broken_until - started, 0)
+        self._report(f"before this case the install was unhealthy for {gap:.0f} s")
         return [f"the install was unhealthy for {gap:.0f} s outside every case"] if gap > GAP_LIMIT_SECONDS else []
 
     def _read_inbox_if_answered(self) -> None:

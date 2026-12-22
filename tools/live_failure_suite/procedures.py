@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 from .case_session import CaseSession, Harness
 from .change_sets import ChangeSetRunner, alarm_arns
@@ -32,6 +32,8 @@ class Procedure:
     harness: Harness
     session: CaseSession
     context: TargetContext
+    # Time for an entry nobody expects to show after the recovery.
+    quiet_inbox_seconds: ClassVar[float] = 180.0
 
     @property
     def spec(self) -> CaseSpec:

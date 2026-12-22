@@ -350,6 +350,17 @@ def test_a_task_added_by_automatic_scaling_is_no_broken_recovery():
     assert subject.run("ecs_task_kill").overall == "pass"
 
 
+def test_a_second_lost_task_is_red_even_while_writes_succeed():
+    subject = lab(HA)
+
+    def lose_a_task():
+        lost = subject.world.tasks.pop()
+        subject.world.time.after(280, lambda: subject.world.tasks.append(lost))
+
+    subject.world.time.after(200, lose_a_task)
+    red(subject.run("ecs_task_kill"), "broke again after it recovered")
+
+
 def test_an_upgrade_to_the_running_image_proves_nothing():
     subject = lab()
     subject.world.image = "another-name@" + GOOD_IMAGE.rpartition("@")[2]

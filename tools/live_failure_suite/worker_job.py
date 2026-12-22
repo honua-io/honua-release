@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 import io
-from typing import Any
+from typing import Any, ClassVar
 
 from .probe_layer import (
     TERMINAL_JOB_STATUSES,
@@ -49,6 +49,8 @@ class ImportJob:
 
 @dataclass
 class WorkerKilledMidJob(TaskKill):
+    # The database load alarms judge two periods of five minutes, so an import's alarm can come that late.
+    quiet_inbox_seconds: ClassVar[float] = 660.0
     jobs: list[ImportJob] = field(default_factory=list)
     interrupted: list[ImportJob] = field(default_factory=list)
     published_services: set[str] = field(default_factory=set)
