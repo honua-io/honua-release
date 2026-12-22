@@ -7,9 +7,10 @@ import pytest
 from tools.live_failure_suite import StackVariant, get_case
 from tools.live_failure_suite.assertions import (
     ProbeTransport,
+    create_data_probe,
     match_ops_inbox_entries,
     redact_value,
-    run_data_probe,
+    verify_data_probe,
 )
 from tools.live_failure_suite.cli import main as cli_main
 from tools.live_failure_suite.injectors import (
@@ -206,37 +207,59 @@ def test_resolve_fis_template_rejects_other_stack_template():
 def test_change_set_command_uses_rollback_and_validates_image_uri_and_config():
     good_uri = "registry.example.invalid/honua@sha256:" + "a" * 64
     bad_uri = "registry.example.invalid/honua@sha256:" + "b" * 64
+    existing = (
+        {"ParameterKey": "StackVariant", "ParameterValue": "high-availability"},
+        {"ParameterKey": "WatchdogMode", "ParameterValue": "Act"},
+        {"ParameterKey": "ServerImageUri", "ParameterValue": good_uri},
+    )
     ctx = TargetContext(
         stack_name="honua-gate-9",
         region="us-east-1",
         good_image_uri=good_uri,
         bad_image_uri=bad_uri,
         client_token="tok-2",
+        existing_parameters=existing,
     )
     img_cmd = build_create_change_set_command(get_case("bad_image_deploy"), ctx, "cs-bad-img")
     assert "--on-stack-failure" in img_cmd and "ROLLBACK" in img_cmd
     assert f"ParameterKey=ServerImageUri,ParameterValue={bad_uri}" in img_cmd
+    assert "ParameterKey=StackVariant,UsePreviousValue=true" in img_cmd
+    assert "ParameterKey=WatchdogMode,UsePreviousValue=true" in img_cmd
+    assert "ParameterKey=ServerImageUri,UsePreviousValue=true" not in img_cmd
     good_cfg_cmd = build_create_change_set_command(get_case("upgrade_good_config"), ctx, "cs-good-cfg")
     assert "ParameterKey=WatchdogMode,ParameterValue=NotifyOnly" in good_cfg_cmd
+    assert "ParameterKey=WatchdogMode,UsePreviousValue=true" not in good_cfg_cmd
     bad_cfg_cmd = build_create_change_set_command(get_case("bad_config_push"), ctx, "cs-bad-cfg")
     assert "ParameterKey=OidcAuthority,ParameterValue=https://invalid.example.invalid/oidc" in bad_cfg_cmd
     cred_cmd = build_create_change_set_command(get_case("expired_credential"), ctx, "cs-cred")
     assert "ParameterKey=ApplicationDatabasePasswordGeneration,ParameterValue=rotate-tok-2" in cred_cmd
     with pytest.raises(InjectionGuardError):
         build_create_change_set_command(
+            get_case("bad_image_deploy"),
+            TargetContext(stack_name="honua-gate-9", region="us-east-1", bad_image_uri=bad_uri),
+            "cs-missing-params",
+        )
+    with pytest.raises(InjectionGuardError):
+        build_create_change_set_command(
             get_case("upgrade_good_image"),
-            TargetContext(stack_name="honua-gate-9", region="us-east-1", good_image_uri="sha256:" + "a" * 64),
+            TargetContext(
+                stack_name="honua-gate-9", region="us-east-1",
+                good_image_uri="sha256:" + "a" * 64, existing_parameters=existing,
+            ),
             "cs-bad",
         )
     with pytest.raises(InjectionGuardError):
         build_create_change_set_command(
             get_case("expired_credential"),
-            TargetContext(stack_name="honua-gate-9", region="us-east-1", client_token="UPPER_" + "x" * 30),
+            TargetContext(
+                stack_name="honua-gate-9", region="us-east-1",
+                client_token="UPPER_" + "x" * 30, existing_parameters=existing,
+            ),
             "cs-bad-gen",
         )
 
 
-def test_write_then_verify_probe_detects_match_and_loss():
+def test_write_then_verify_probe_retains_record_until_post_recovery_verify():
     store = {}
     deleted = []
     ok_transport = ProbeTransport(
@@ -244,7 +267,10 @@ def test_write_then_verify_probe_detects_match_and_loss():
         read_record=lambda k: store.get(k),
         delete_record=lambda k: deleted.append(k),
     )
-    matched = run_data_probe("probe-1", ok_transport, ("t1", "t2"))
+    pending = create_data_probe("probe-1", ok_transport, "t1")
+    assert "probe-1" in store
+    assert deleted == []
+    matched = verify_data_probe(pending, ok_transport, "t2")
     assert matched.matched is True
     assert deleted == ["probe-1"]
 
@@ -253,7 +279,8 @@ def test_write_then_verify_probe_detects_match_and_loss():
         read_record=lambda k: None,
         delete_record=lambda k: None,
     )
-    lost = run_data_probe("probe-2", lost_transport, ("t1", "t2"))
+    pending_lost = create_data_probe("probe-2", lost_transport, "t1")
+    lost = verify_data_probe(pending_lost, lost_transport, "t2")
     assert lost.matched is False
 
 

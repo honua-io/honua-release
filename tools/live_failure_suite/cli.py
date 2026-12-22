@@ -38,15 +38,16 @@ TOOLS_DIR = Path(__file__).resolve().parents[1]
 
 def _write_outputs(summary_data: tuple[dict, str], out_dir: Path, summary_path: Path | None) -> None:
     summary, markdown = summary_data
+    redacted_markdown = str(redact_value(markdown))
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "summary.json").write_text(
         json.dumps(redact_value(summary), indent=2) + "\n", encoding="utf-8"
     )
-    (out_dir / "summary.md").write_text(markdown, encoding="utf-8")
+    (out_dir / "summary.md").write_text(redacted_markdown, encoding="utf-8")
     if summary_path is not None:
         summary_path.parent.mkdir(parents=True, exist_ok=True)
         with summary_path.open("a", encoding="utf-8") as stream:
-            stream.write(markdown)
+            stream.write(redacted_markdown)
 
 
 def _plan_payload(cases: Sequence[CaseSpec], args: argparse.Namespace) -> dict:

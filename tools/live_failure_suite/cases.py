@@ -45,6 +45,17 @@ ROLLBACK_EXPECTED_FAIL_NOTE = (
     "Expects automatic rollback; marked expected_fail until installer Rollback=true lands."
 )
 
+ROLLBACK_EXPECTED_FAILURE_ASSERTIONS = (
+    "ops_inbox_entry",
+    "rollback_completed",
+    "prior_version_restored",
+)
+
+ROLLBACK_REQUIRED_FAILURE_ASSERTIONS = (
+    "rollback_completed",
+    "prior_version_restored",
+)
+
 _CASE_LIST: tuple[CaseSpec, ...] = (
     CaseSpec(
         case_id="ecs_task_kill",
@@ -129,6 +140,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_zero_operator_action=True,
             expected_ops_inbox_kind="deploy_rolled_back",
             extra_assertions=("rollback_completed", "prior_version_restored"),
+            expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
+            required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
         ),
         expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
     ),
@@ -150,6 +163,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_zero_operator_action=True,
             expected_ops_inbox_kind="deploy_rolled_back",
             extra_assertions=("rollback_completed", "prior_version_restored"),
+            expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
+            required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
         ),
         expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
     ),
@@ -242,6 +257,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_zero_operator_action=True,
             expected_ops_inbox_kind="deploy_rolled_back",
             extra_assertions=("rollback_completed", "prior_version_restored"),
+            expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
+            required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
         ),
         expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
     ),
@@ -283,6 +300,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_zero_operator_action=True,
             expected_ops_inbox_kind="deploy_rolled_back",
             extra_assertions=("rollback_completed", "prior_version_restored"),
+            expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
+            required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
         ),
         expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
     ),

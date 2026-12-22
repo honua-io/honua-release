@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
-from .models import CaseObservation, ProbeResult
+from .models import CaseObservation, PendingProbe, ProbeResult
 
 REDACTION_PATTERNS = (
     re.compile(r"arn:aws[a-z-]*:[^\s'\",)]*"),
@@ -41,27 +41,37 @@ class ProbeTransport:
     delete_record: Callable[[str], None]
 
 
-def run_data_probe(
+def create_data_probe(
     probe_id: str,
     transport: ProbeTransport,
-    timestamps: tuple[str, str],
-) -> ProbeResult:
-    """Write a deterministic probe record before injection and verify it after recovery."""
-    written_at, verified_at = timestamps
+    written_at: str,
+) -> PendingProbe:
+    """Write a deterministic probe record before injection and retain it until verification."""
     record = {"probeId": probe_id, "writtenAt": written_at}
     expected = payload_checksum(record)
     transport.write_record(probe_id, record)
-    observed_record = transport.read_record(probe_id)
-    observed = payload_checksum(observed_record) if isinstance(observed_record, dict) else ""
+    return PendingProbe(probe_id=probe_id, expected_checksum=expected, written_at=written_at)
+
+
+def verify_data_probe(
+    pending: PendingProbe,
+    transport: ProbeTransport,
+    verified_at: str,
+) -> ProbeResult:
+    """Verify the retained probe record after recovery, then clean it up."""
     try:
-        transport.delete_record(probe_id)
-    except Exception:
-        pass
+        observed_record = transport.read_record(pending.probe_id)
+        observed = payload_checksum(observed_record) if isinstance(observed_record, dict) else ""
+    finally:
+        try:
+            transport.delete_record(pending.probe_id)
+        except Exception:
+            pass
     return ProbeResult(
-        probe_id=probe_id,
-        expected_checksum=expected,
+        probe_id=pending.probe_id,
+        expected_checksum=pending.expected_checksum,
         observed_checksum=observed,
-        written_at=written_at,
+        written_at=pending.written_at,
         verified_at=verified_at,
     )
 
@@ -96,10 +106,14 @@ def _parse_probe(raw: Any) -> ProbeResult | None:
         return None
     if not isinstance(raw, dict):
         raise ValueError("dataProbe must be a JSON object")
+    expected = raw.get("expectedChecksum")
+    observed = raw.get("observedChecksum")
+    if not isinstance(expected, str) or not expected or not isinstance(observed, str) or not observed:
+        raise ValueError("dataProbe checksums must be non-empty strings")
     return ProbeResult(
         probe_id=str(raw.get("probeId", "")),
-        expected_checksum=str(raw.get("expectedChecksum", "")),
-        observed_checksum=str(raw.get("observedChecksum", "")),
+        expected_checksum=expected,
+        observed_checksum=observed,
         written_at=str(raw.get("writtenAt", "")),
         verified_at=str(raw.get("verifiedAt", "")),
     )

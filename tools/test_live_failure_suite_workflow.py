@@ -14,13 +14,13 @@ def _load_workflow() -> tuple[str, dict]:
     return text, yaml.safe_load(text)
 
 
-def test_workflow_has_dispatch_and_commented_out_schedule():
+def test_workflow_has_dispatch_and_no_schedule():
     text, doc = _load_workflow()
     triggers = doc.get("on", doc.get(True))
     assert "workflow_dispatch" in triggers
     assert "schedule" not in triggers
-    assert re.search(r"^\s*#\s*schedule:\s*$", text, re.M)
-    assert re.search(r"^\s*#\s*-\s*cron:", text, re.M)
+    assert not re.search(r"^\s*#\s*schedule:\s*$", text, re.M)
+    assert not re.search(r"^\s*#\s*-\s*cron:", text, re.M)
 
 
 def test_workflow_fails_closed_without_masking_patterns():

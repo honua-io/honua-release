@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import pytest
 
 from tools.live_failure_suite import OutcomeStatus, evaluate_case, evaluate_suite, get_case, resolve_cases
 from tools.live_failure_suite.assertions import load_observations_file, observation_from_dict
@@ -176,3 +177,123 @@ def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):
         "evaluate", "--case-set", "core", "--observations", str(partial_obs),
         "--out", str(out_empty),
     ]) == 1
+
+
+def test_unrelated_failure_on_expected_fail_case_is_unexpected_fail():
+    obs = observation_from_dict({
+        "caseId": "bad_image_deploy",
+        "executed": True,
+        "recoverySeconds": 180.0,
+        "dataProbe": {
+            "probeId": "probe-mismatch",
+            "expectedChecksum": "sha256:" + "e" * 64,
+            "observedChecksum": "sha256:" + "0" * 64,
+            "writtenAt": "2026-12-22T00:00:00Z",
+            "verifiedAt": "2026-12-22T00:03:00Z",
+        },
+        "operatorActions": 0,
+        "opsInboxEntries": ["deploy_rolled_back"],
+        "extraChecks": {
+            "rollback_completed": {"executed": True, "passed": True},
+            "prior_version_restored": {"executed": True, "passed": True},
+        },
+    })
+    result = evaluate_case(get_case("bad_image_deploy"), obs)
+    assert result.status is OutcomeStatus.UNEXPECTED_FAIL
+
+
+def test_isolated_ops_inbox_failure_on_rollback_case_is_unexpected_fail():
+    obs = observation_from_dict({
+        "caseId": "bad_image_deploy",
+        "executed": True,
+        "recoverySeconds": 180.0,
+        "dataProbe": {
+            "probeId": "probe-inbox-only",
+            "expectedChecksum": "sha256:" + "e" * 64,
+            "observedChecksum": "sha256:" + "e" * 64,
+            "writtenAt": "2026-12-22T00:00:00Z",
+            "verifiedAt": "2026-12-22T00:03:00Z",
+        },
+        "operatorActions": 0,
+        "opsInboxEntries": [],
+        "extraChecks": {
+            "rollback_completed": {"executed": True, "passed": True},
+            "prior_version_restored": {"executed": True, "passed": True},
+        },
+    })
+    result = evaluate_case(get_case("bad_image_deploy"), obs)
+    assert result.status is OutcomeStatus.UNEXPECTED_FAIL
+
+
+def test_observation_error_fails_even_when_assertions_pass():
+    obs = observation_from_dict({
+        "caseId": "ecs_task_kill",
+        "executed": True,
+        "recoverySeconds": 30.0,
+        "dataProbe": {
+            "probeId": "probe-err",
+            "expectedChecksum": "sha256:" + "a" * 64,
+            "observedChecksum": "sha256:" + "a" * 64,
+            "writtenAt": "2026-12-22T00:00:00Z",
+            "verifiedAt": "2026-12-22T00:00:30Z",
+        },
+        "operatorActions": 0,
+        "opsInboxEntries": ["task_recovered"],
+        "extraChecks": {"desired_count_restored": {"executed": True, "passed": True}},
+        "error": "fis stop-experiment failed",
+    })
+    result = evaluate_case(get_case("ecs_task_kill"), obs)
+    assert result.status is OutcomeStatus.UNEXPECTED_FAIL
+    assert "fis stop-experiment failed" in result.error
+
+
+def test_null_or_empty_probe_checksums_are_rejected():
+    for bad_expected, bad_observed in ((None, None), ("", ""), ("sha256:aa", None)):
+        with pytest.raises(ValueError):
+            observation_from_dict({
+                "caseId": "ecs_task_kill",
+                "executed": True,
+                "dataProbe": {
+                    "probeId": "p-null",
+                    "expectedChecksum": bad_expected,
+                    "observedChecksum": bad_observed,
+                },
+            })
+
+
+def test_cli_redacts_markdown_and_step_summary(tmp_path):
+    obs_path = tmp_path / "obs.json"
+    obs_path.write_text(json.dumps({
+        "observations": [{
+            "caseId": "ecs_task_kill",
+            "executed": True,
+            "recoverySeconds": 30.0,
+            "dataProbe": {
+                "probeId": "probe-red",
+                "expectedChecksum": "sha256:" + "a" * 64,
+                "observedChecksum": "sha256:" + "a" * 64,
+                "writtenAt": "2026-12-22T00:00:00Z",
+                "verifiedAt": "2026-12-22T00:00:30Z",
+            },
+            "operatorActions": 0,
+            "opsInboxEntries": ["task_recovered"],
+            "extraChecks": {
+                "desired_count_restored": {
+                    "executed": True,
+                    "passed": False,
+                    "detail": "cluster arn:aws:ecs:us-east-1:000000000000:cluster/demo 000000000000",
+                }
+            },
+        }]
+    }), encoding="utf-8")
+    out_dir = tmp_path / "out"
+    gh_summary = tmp_path / "gh-summary.md"
+    assert cli_main([
+        "evaluate", "--case-set", "custom", "--cases", "ecs_task_kill",
+        "--observations", str(obs_path), "--out", str(out_dir), "--summary", str(gh_summary),
+    ]) == 1
+    for path in (out_dir / "summary.md", gh_summary):
+        text = path.read_text(encoding="utf-8")
+        assert "000000000000" not in text
+        assert "arn:aws:" not in text
+        assert "<redacted>" in text

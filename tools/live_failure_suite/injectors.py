@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from .models import (
     CHAOS_CASE_TAG_KEY,
@@ -43,6 +43,7 @@ class TargetContext:
     good_image_uri: str = ""
     bad_image_uri: str = ""
     client_token: str = ""
+    existing_parameters: tuple[dict[str, Any], ...] | None = None
 
     def required_stack_tags(self) -> dict[str, str]:
         return {
@@ -225,13 +226,38 @@ def _require_image_uri(uri: str, label: str) -> None:
         raise InjectionGuardError(f"{label} must match <repository>@sha256:<64 lowercase hex>")
 
 
+def _merge_previous_parameters(
+    overrides: list[str],
+    existing_parameters: Sequence[dict[str, Any]],
+) -> list[str]:
+    override_keys = {
+        entry.split(",", 1)[0].removeprefix("ParameterKey=")
+        for entry in overrides
+    }
+    existing_keys = {
+        str(item.get("ParameterKey", ""))
+        for item in existing_parameters
+        if isinstance(item, dict) and item.get("ParameterKey")
+    }
+    merged = list(overrides)
+    for key in sorted(existing_keys - override_keys):
+        merged.append(f"ParameterKey={key},UsePreviousValue=true")
+    return merged
+
+
 def build_create_change_set_command(
     spec: CaseSpec,
     context: TargetContext,
     change_set_name: str,
 ) -> tuple[str, ...]:
     validate_stack_name(context.stack_name)
-    params = build_change_set_parameters(spec, context)
+    if context.existing_parameters is None:
+        raise InjectionGuardError(
+            "TargetContext.existing_parameters must be populated from describe-stacks before building a change set"
+        )
+    params = _merge_previous_parameters(
+        build_change_set_parameters(spec, context), context.existing_parameters
+    )
     return (
         "cloudformation",
         "create-change-set",

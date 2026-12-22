@@ -95,6 +95,8 @@ class PassRule:
     require_zero_operator_action: bool
     expected_ops_inbox_kind: str
     extra_assertions: tuple[str, ...] = ()
+    expected_failure_assertions: tuple[str, ...] = ()
+    required_failure_assertions: tuple[str, ...] = ()
 
     def required_assertions(self) -> tuple[str, ...]:
         base = list(REQUIRED_ASSERTIONS)
@@ -114,6 +116,13 @@ class CaseSpec:
     pass_rule: PassRule
     required_stack_variant: StackVariant | None = None
     expectation_note: str = ""
+
+
+@dataclass(frozen=True)
+class PendingProbe:
+    probe_id: str
+    expected_checksum: str
+    written_at: str
 
 
 @dataclass(frozen=True)

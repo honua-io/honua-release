@@ -113,12 +113,20 @@ def _classify_status(
 ) -> OutcomeStatus:
     if not obs.executed:
         return OutcomeStatus.SKIPPED
+    if obs.error:
+        return OutcomeStatus.UNEXPECTED_FAIL
     if _missing_names(assertions):
         return OutcomeStatus.MISSING_ASSERTION
-    all_passed = all(item.passed for item in assertions)
+    failed = {item.name for item in assertions if not item.passed}
     if spec.expectation is Expectation.PASS:
-        return OutcomeStatus.PASS if all_passed else OutcomeStatus.UNEXPECTED_FAIL
-    return OutcomeStatus.UNEXPECTED_PASS if all_passed else OutcomeStatus.EXPECTED_FAIL
+        return OutcomeStatus.PASS if not failed else OutcomeStatus.UNEXPECTED_FAIL
+    if not failed:
+        return OutcomeStatus.UNEXPECTED_PASS
+    allowed = set(spec.pass_rule.expected_failure_assertions)
+    required = set(spec.pass_rule.required_failure_assertions)
+    if allowed and failed <= allowed and (not required or bool(failed & required)):
+        return OutcomeStatus.EXPECTED_FAIL
+    return OutcomeStatus.UNEXPECTED_FAIL
 
 
 def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
