@@ -124,6 +124,7 @@ class World:
     def fail_over(self) -> str:
         self.reachable = False
         self.find("rds-failover")
+        self.find("rds-availability")
         if self.recovers:
             self.time.after(70, self.finish_failover)
         return f"arn:aws:rds:us-east-1:{ACCOUNT}:db:{DATABASE}"
@@ -181,6 +182,9 @@ class FakeUpdates:
             world.time.after(120, lambda: self._serve_errors(release, prior))
         elif BAD_IMAGE in change["overrides"].values() or "FeatureChangeWebhookSecretArn" in change["overrides"]:
             world.time.after(30, lambda: world.deploy(release, "STOPPED"))
+            if BAD_IMAGE in change["overrides"].values():
+                world.time.after(60, lambda: world.find("ecs-task-stopped"))
+                world.time.after(180, lambda: world.find("ecs-task-crash-loop"))
             world.time.after(240, lambda: self._roll_back(prior, "ecs-deployment-failed"))
         else:
             world.time.after(90, lambda: self._complete(release))
@@ -391,11 +395,11 @@ def fis_template(case_id: str, variant: StackVariant) -> dict[str, Any]:
     failover = case_id == "database_failover"
     if failover:
         action = {"actionId": "aws:rds:reboot-db-instances", "parameters": {"forceFailover": "true"}}
-        target = {"resourceTags": {**scope, "honua:stack-variant": "high-availability"}, "selectionMode": "ALL",
+        target = {"resourceTags": {**scope, "honua:stack-variant": "high-availability"}, "selectionMode": "ALL", "resourceType": "aws:rds:db",
                   "filters": [{"path": "DBInstanceIdentifier", "values": [DATABASE]}]}
     else:
         action = {"actionId": "aws:ecs:stop-task"}
-        target = {"resourceTags": scope, "selectionMode": "COUNT(1)", "filters": [
+        target = {"resourceTags": scope, "selectionMode": "COUNT(1)", "resourceType": "aws:ecs:task", "filters": [
             {"path": "LastStatus", "values": ["RUNNING"]},
             {"path": "ClusterArn", "values": [f"arn:aws:ecs:us-east-1:{ACCOUNT}:cluster/{CLUSTER}"]},
             {"path": "Group", "values": ["service:server"]}]}

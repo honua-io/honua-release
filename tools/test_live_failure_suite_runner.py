@@ -23,6 +23,7 @@ from tools.live_failure_suite.aws_calls import RecordedAws
 from tools.live_failure_suite.injectors import TargetContext
 from tools.live_failure_suite.live import LiveInputs, run_live
 from tools.live_failure_suite.models import OutcomeStatus, SuiteSummary
+from tools.live_failure_suite.suite_runner import CaseRunner
 
 HA = StackVariant.HIGH_AVAILABILITY
 STANDARD = StackVariant.STANDARD
@@ -177,6 +178,9 @@ def bend(template: dict, path: tuple[str, ...], value: object) -> dict:
 @pytest.mark.parametrize(("path", "value"), [
     (("targets", "target", "filters"), []),
     (("targets", "target", "filters"), [{"path": "Group", "values": ["service:server", "service:other"]}]),
+    (("targets", "target", "filters"), [
+        {"path": "Group", "values": ["service:other"]}, *fis_template("ecs_task_kill", STANDARD)["targets"]["target"]["filters"]]),
+    (("targets", "target", "resourceType"), "aws:rds:db"),
     (("targets", "target", "resourceArns"), ["arn:aws:ecs:us-east-1:000000000000:task/x/y"]),
     (("targets", "second"), {"resourceTags": {"HonuaGate": "true"}, "selectionMode": "COUNT(1)"}),
     (("targets", "target", "selectionMode"), "ALL"),
@@ -298,6 +302,52 @@ def test_an_entry_detected_outside_every_case_is_red():
     subject = lab()
     subject.world.time.after(1, lambda: subject.world.find("gp-queue-depth"))
     red(subject.run("ecs_task_kill"), "outside every case: gp-queue-depth")
+
+
+def test_an_entry_and_outage_while_slow_evidence_is_gathered_are_red():
+    subject = lab(HA)
+    finish = subject.world.finish_failover
+
+    def finish_then_break():
+        finish()
+        subject.world.time.after(60, lambda: subject.world.find("ecs-task-oom"))
+        outage(subject, 60, 140)
+
+    subject.world.finish_failover = finish_then_break
+    red(subject.run("database_failover"), "broke again after it recovered")
+
+
+def test_a_long_outage_between_two_cases_is_red(monkeypatch):
+    subject = lab()
+    clean_up = CaseRunner._clean_up
+
+    def clean_up_then_break(runner):
+        monkeypatch.setattr(CaseRunner, "_clean_up", clean_up)
+        tasks, subject.world.tasks = subject.world.tasks, []
+        subject.world.time.after(900, lambda: setattr(subject.world, "tasks", tasks))
+        return clean_up(runner)
+
+    monkeypatch.setattr(CaseRunner, "_clean_up", clean_up_then_break)
+    red(subject.run("ecs_task_kill", "expired_credential"), "outside every case")
+
+
+def test_a_nine_second_gap_during_a_planned_change_is_red():
+    subject = lab()
+    execute = subject.aws.updates.execute
+
+    def execute_then_break(name):
+        execute(name)
+        outage(subject, 21, 9)
+
+    subject.aws.updates.execute = execute_then_break
+    red(subject.run("expired_credential"), "writes failed during the change")
+
+
+def test_a_task_added_by_automatic_scaling_is_no_broken_recovery():
+    subject = lab()
+    subject.world.time.after(270, lambda: setattr(subject.world, "desired", 2))
+    subject.world.time.after(330, subject.world.start_task)
+    assert subject.run("ecs_task_kill").overall == "pass"
 
 
 def test_an_upgrade_to_the_running_image_proves_nothing():

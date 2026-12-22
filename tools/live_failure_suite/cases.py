@@ -42,6 +42,11 @@ ROLLBACK_REQUIRED_FAILURE_ASSERTIONS = ("rollback_completed",)
 
 # The server raises no finding for a task stopped through the ECS API, but losing the only healthy task may trip an alarm.
 TASK_LOSS_TOLERATED_INBOX_KINDS = ("cloudwatch-alarm",)
+# The server reports the restart that is part of a failover as well.
+FAILOVER_TOLERATED_INBOX_KINDS = (*TASK_LOSS_TOLERATED_INBOX_KINDS, "rds-availability")
+# Tasks of an image that cannot start are reported one by one, besides the failed deployment.
+BAD_IMAGE_TOLERATED_INBOX_KINDS = (
+    "cloudwatch-alarm", "ecs-task-stopped", "image-pull-failed", "ecs-task-crash-loop")
 # An import the server gives up on must be reported; one that completes must not be.
 JOB_LOSS_TOLERATED_INBOX_KINDS = (*TASK_LOSS_TOLERATED_INBOX_KINDS, "background-job-failed")
 
@@ -89,7 +94,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind="rds-failover",
-            tolerated_ops_inbox_kinds=TASK_LOSS_TOLERATED_INBOX_KINDS,
+            tolerated_ops_inbox_kinds=FAILOVER_TOLERATED_INBOX_KINDS,
             extra_assertions=("database_available", "multi_az_failover_verified"),
         ),
     ),
@@ -155,7 +160,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind="ecs-deployment-failed",
-            tolerated_ops_inbox_kinds=("cloudwatch-alarm",),
+            tolerated_ops_inbox_kinds=BAD_IMAGE_TOLERATED_INBOX_KINDS,
             extra_assertions=("rollback_completed", "prior_version_restored"),
             expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
             required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
@@ -254,7 +259,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind="ecs-deployment-failed",
-            tolerated_ops_inbox_kinds=("cloudwatch-alarm",),
+            tolerated_ops_inbox_kinds=BAD_IMAGE_TOLERATED_INBOX_KINDS,
             extra_assertions=("rollback_completed", "prior_version_restored"),
             expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
             required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,

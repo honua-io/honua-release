@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import json
-from typing import Any, Callable
+from typing import Callable
 
-from .assertions import DataProbe, ops_inbox_rules_between
+from .assertions import DataProbe
 from .aws_calls import RecordedAws
 from .gate_stack import GateStack
 from .models import CaseSpec, ProbeResult
+from .ops_inbox import InboxLog
 from .probe_layer import ProbeLayer
 from .service_api import ServiceApi, ServiceError
 from .waiting import POLL_SECONDS, Clock, Deadline, Moment, StepTimeout
@@ -21,10 +21,10 @@ RECOVERY_LIMIT_FACTOR = 3
 EXPECTED_ENTRY_LIMIT_SECONDS = 600.0
 QUIET_INBOX_SECONDS = 180.0
 SERVE_ERRORS_FAULT = "ServeErrors"
-
-
-# One dropped connection is not an outage; two writes in a case are.
-DROPPED_WRITES_ALLOWED = 1
+# A dropped connection that one immediate retry repairs within this time is not an outage.
+DROPPED_CONNECTION_SECONDS = 5.0
+# Automatic scaling may be adding or removing a task when the case takes its last look.
+SCALING_LIMIT_SECONDS = 300.0
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,7 @@ class Harness:
     api: ServiceApi
     layer: ProbeLayer
     deadline: Deadline
+    inbox: InboxLog
 
     @property
     def clock(self) -> Clock:
@@ -44,7 +45,7 @@ class Harness:
 
 @dataclass
 class ProbeTally:
-    """Probe requests sent since the fault, and how many met the injected error."""
+    """Probe writes since the fault, how many stayed unacknowledged, and how many met the injected error."""
 
     sent: int = 0
     failed: int = 0
@@ -71,7 +72,6 @@ class CaseSession:
     recovery: Recovery | None = None
     tally: ProbeTally = field(default_factory=ProbeTally)
     outage_tally: ProbeTally = field(default_factory=ProbeTally)
-    _findings: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def write_baseline(self) -> None:
         """Writes that must all succeed before anything is injected."""
@@ -86,7 +86,7 @@ class CaseSession:
         """One round: a probe write and an ops inbox read. Returns whether the write was acknowledged."""
         acknowledged = self._try_write()
         try:
-            self._read_inbox()
+            self.harness.inbox.read()
         except ServiceError:
             # An unreadable inbox is read again next round; the case still ends with a successful read.
             pass
@@ -120,20 +120,31 @@ class CaseSession:
 
     def require_lasting_recovery(self) -> None:
         """An install that breaks again while the case watches its inbox has not recovered."""
-        problems = self.harness.stack.health_problems()
-        if self.tally.failed > DROPPED_WRITES_ALLOWED:
+        problems: list[str] = []
+
+        def healthy() -> bool:
+            problems[:] = self.harness.stack.health_problems()
+            return not problems
+
+        try:
+            self.watch_until(healthy, (SCALING_LIMIT_SECONDS, "a healthy install"))
+        except StepTimeout as error:
+            problems.append(str(error))
+        if self.tally.failed:
             problems.append(f"{self.tally.failed} of {self.tally.sent} writes failed")
         if problems:
             raise RuntimeError(f"the install broke again after it recovered: {'; '.join(problems)}")
 
     def settle_inbox(self) -> None:
-        """Wait for the entry the case expects, or give an unexpected one time to show."""
+        """Wait for the entry the case expects, then give any other one time to show."""
         expected = self.spec.pass_rule.expected_ops_inbox_kind
-        if expected is None:
-            quiet_until = self.harness.clock.monotonic() + QUIET_INBOX_SECONDS
-            self.watch_until(lambda: self.harness.clock.monotonic() >= quiet_until,
-                             (QUIET_INBOX_SECONDS + POLL_SECONDS, "the ops inbox to stay quiet"))
-            return
+        if expected is not None:
+            self._await_entry(expected)
+        quiet_until = self.harness.clock.monotonic() + QUIET_INBOX_SECONDS
+        self.watch_until(lambda: self.harness.clock.monotonic() >= quiet_until,
+                         (QUIET_INBOX_SECONDS + POLL_SECONDS, "the ops inbox to settle"))
+
+    def _await_entry(self, expected: str) -> None:
         try:
             self.watch_until(lambda: expected in self.inbox_rules(),
                              (EXPECTED_ENTRY_LIMIT_SECONDS, f"the '{expected}' ops inbox entry"))
@@ -142,15 +153,20 @@ class CaseSession:
                 raise
 
     def inbox_rules(self) -> tuple[str, ...]:
+        return self.harness.inbox.rules_between(self._window())
+
+    def judged_inbox_rules(self) -> tuple[str, ...]:
+        return self.harness.inbox.judge(self._window())
+
+    def _window(self) -> tuple[str, str]:
         if self.fault is None:
             raise RuntimeError("the ops inbox cannot be judged before the fault is marked")
-        return ops_inbox_rules_between(
-            list(self._findings.values()), (self.fault.utc, self.harness.clock.moment().utc))
+        return self.fault.utc, self.harness.clock.moment().utc
 
     def verify_probe(self) -> ProbeResult:
         """A last write and inbox read that must succeed, then every acknowledged write read back."""
         self.probe.write(self.harness.clock.moment().utc)
-        self._read_inbox()
+        self.harness.inbox.read()
         return self.probe.verify(self.harness.clock.moment().utc)
 
     def operator_actions(self, recovery: Recovery) -> list[str]:
@@ -159,16 +175,20 @@ class CaseSession:
             raise RuntimeError("operator actions cannot be counted before the injection ended")
         return self.harness.aws.changes_between(self.injected.monotonic, recovery.recovered.monotonic)
 
-    def _read_inbox(self) -> None:
-        for finding in self.harness.api.findings():
-            self._findings[json.dumps([finding.get("id"), finding.get("detectedAt")])] = finding
-
     def _try_write(self) -> bool:
+        """Write once, and once more at once if that failed; a gap longer than a dropped connection has failed."""
         self.tally.sent += 1
-        try:
-            self.probe.write(self.harness.clock.moment().utc)
-        except ServiceError as error:
-            self.tally.failed += 1
-            self.tally.injected_errors += error.fault == SERVE_ERRORS_FAULT
-            return False
-        return True
+        started = self.harness.clock.monotonic()
+        faults = []
+        for _ in range(2):
+            try:
+                self.probe.write(self.harness.clock.moment().utc)
+            except ServiceError as error:
+                faults.append(error.fault)
+            else:
+                break
+        self.tally.injected_errors += SERVE_ERRORS_FAULT in faults
+        lost = len(faults) == 2 or (
+            bool(faults) and self.harness.clock.monotonic() - started > DROPPED_CONNECTION_SECONDS)
+        self.tally.failed += lost
+        return not lost

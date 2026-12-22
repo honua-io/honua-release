@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from .case_session import DROPPED_WRITES_ALLOWED, CaseSession, Harness
+from .case_session import CaseSession, Harness
 from .change_sets import ChangeSetRunner, alarm_arns
 from .experiments import ExperimentFailed, ExperimentRunner, PreparedExperiment
 from .gate_stack import RELEASE_ERROR_ALARMS, as_utc
@@ -49,6 +49,9 @@ class Procedure:
     def restored(self) -> bool:
         raise NotImplementedError
 
+    def gather_evidence(self) -> None:
+        """Slow observations after the recovery, made while the probe and the inbox are still watched."""
+
     def checks(self) -> dict[str, dict[str, Any]]:
         return {}
 
@@ -71,8 +74,12 @@ class ExperimentProcedure(Procedure):
         if self.prepared is None:
             raise ExperimentFailed("the experiment was not prepared")
         self.experiments.require_quiet_alarms(self.prepared)
+        self.note_state_before_fault()
         self.session.mark_fault()
         self.experiments.start(self.prepared, self.spec, self.context)
+
+    def note_state_before_fault(self) -> None:
+        """Read whatever the case later compares with, as late as possible."""
 
     def confirm_fault(self) -> None:
         self.target = self.experiments.finish(self.session.watch)
@@ -85,9 +92,8 @@ class ExperimentProcedure(Procedure):
 class TaskKill(ExperimentProcedure):
     prior_tasks: frozenset[str] = frozenset()
 
-    def inject(self) -> None:
+    def note_state_before_fault(self) -> None:
         self.prior_tasks = frozenset(self.harness.stack.running_task_arns())
-        super().inject()
 
     def restored(self) -> bool:
         """Needs a task that did not exist before the fault, because service counts lag behind a stopped task."""
@@ -105,6 +111,7 @@ class TaskKill(ExperimentProcedure):
 @dataclass
 class DatabaseFailover(ExperimentProcedure):
     primary_zone: str = ""
+    zones_changed: bool = False
 
     def prepare(self) -> None:
         super().prepare()
@@ -120,7 +127,7 @@ class DatabaseFailover(ExperimentProcedure):
         return stack.failover_completed(self.session.fault.utc) and not stack.health_problems()
 
     def checks(self) -> dict[str, dict[str, Any]]:
-        moved = self._zones_changed()
+        moved = self.zones_changed
         status = self.harness.stack.database()["DBInstanceStatus"]
         return {
             "database_available": check(status == "available", f"database is {status}"),
@@ -128,7 +135,7 @@ class DatabaseFailover(ExperimentProcedure):
                                                 else "primary and standby did not change zones"),
         }
 
-    def _zones_changed(self) -> bool:
+    def gather_evidence(self) -> None:
         """The reported zones may lag a completed failover by minutes, so they are awaited apart from recovery."""
         def changed() -> bool:
             database = self.harness.stack.database()
@@ -136,10 +143,10 @@ class DatabaseFailover(ExperimentProcedure):
                     and database.get("SecondaryAvailabilityZone") == self.primary_zone)
 
         try:
-            self.harness.deadline.wait_until(changed, (ZONE_REPORT_LIMIT_SECONDS, "the reported zones to change"))
+            self.session.watch_until(changed, (ZONE_REPORT_LIMIT_SECONDS, "the reported zones to change"))
         except StepTimeout:
-            return False
-        return True
+            return
+        self.zones_changed = True
 
 
 @dataclass
@@ -170,7 +177,7 @@ class ChangeSetProcedure(Procedure):
         """A planned change may not interrupt the service, however quickly it comes back."""
         tally = self.session.outage_tally
         return {"stayed_available": check(
-            tally.sent > 0 and tally.failed <= DROPPED_WRITES_ALLOWED,
+            tally.sent > 0 and tally.failed == 0,
             f"{tally.failed} of {tally.sent} writes failed during the change")}
 
     def clean_up(self) -> None:

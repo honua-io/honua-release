@@ -16,6 +16,7 @@ EXPERIMENT_LIMIT_SECONDS = 600.0
 NEW_ALARM_LIMIT_SECONDS = 600.0
 STOP_LIMIT_SECONDS = 180.0
 STOP_TASK_ACTION = "aws:ecs:stop-task"
+TARGET_TYPES = {STOP_TASK_ACTION: "aws:ecs:task", "aws:rds:reboot-db-instances": "aws:rds:db"}
 STOP_ALARM_SOURCE = "aws:cloudwatch:alarm"
 SERVICE_STOP_ALARMS = ("OpsAlarmNoHealthyTargets", "OpsAlarmTarget5xx")
 
@@ -50,8 +51,11 @@ def require_own_target(template: dict[str, Any], spec: CaseSpec, stack: tuple[st
     target = targets[0]
     if target.get("resourceArns"):
         raise InjectionGuardError("FIS template must select its target by tag, not by ARN")
-    filters = {item.get("path"): list(item.get("values") or []) for item in target.get("filters") or []}
-    if _same_cluster(filters, installation) != _expected_filters(spec, installation):
+    if target.get("resourceType") != TARGET_TYPES[spec.injection.action_id]:
+        raise InjectionGuardError("FIS template selects another kind of resource")
+    declared = target.get("filters") or []
+    filters = {item.get("path"): list(item.get("values") or []) for item in declared}
+    if len(filters) != len(declared) or _same_cluster(filters, installation) != _expected_filters(spec, installation):
         raise InjectionGuardError("FIS target filters do not name this install's own service or database")
     options = template.get("experimentOptions") or {}
     if (options.get("accountTargeting"), options.get("emptyTargetResolutionMode")) != ("single-account", "fail"):
@@ -124,8 +128,7 @@ class ExperimentRunner:
 
         def ended() -> bool:
             each_round()
-            if not checked:
-                checked.extend(self._resolved_targets())
+            checked[:] = self._resolved_targets()
             return self._status() in ENDED_EXPERIMENT_STATUSES
 
         self._deadline.wait_until(ended, (EXPERIMENT_LIMIT_SECONDS, "the experiment to end"))

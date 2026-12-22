@@ -8,10 +8,10 @@ from typing import Callable, Sequence
 from .assertions import DataProbe, redact_value
 from .case_session import CaseSession, Harness
 from .credential_rotation import CredentialRotation
-from .gate_stack import as_utc
 from .injectors import TargetContext, verify_target_before_injection
 from .models import CaseObservation, CaseSpec
 from .procedures import BakeWindowRelease, DatabaseFailover, GoodUpgrade, Procedure, RolledBackRelease, TaskKill
+from .service_api import ServiceError
 from .waiting import Clock, Deadline
 from .worker_job import WorkerKilledMidJob
 
@@ -19,6 +19,8 @@ HEALTHY_LIMIT_SECONDS = 1200.0
 # Kept back from the run's time for its last clean-up.
 CLEAN_UP_RESERVE_SECONDS = 600.0
 CASE_MINIMUM_SECONDS = 900.0
+# Replacing one task between cases is normal; a longer gap is an outage no case measures.
+GAP_LIMIT_SECONDS = 300.0
 
 PROCEDURES: dict[str, type[Procedure]] = {
     "ecs_task_kill": TaskKill,
@@ -80,6 +82,7 @@ class CaseRunner:
     def _measure(self) -> CaseObservation:
         recovery = self._session.wait_for_recovery(self._procedure.restored)
         actions = self._session.operator_actions(recovery)
+        self._procedure.gather_evidence()
         self._session.settle_inbox()
         self._session.require_lasting_recovery()
         probe = self._session.verify_probe()
@@ -88,7 +91,7 @@ class CaseRunner:
             recovery_seconds=recovery.seconds,
             data_probe=probe,
             operator_actions=len(actions),
-            ops_inbox_entries=self._session.inbox_rules(),
+            ops_inbox_entries=self._session.judged_inbox_rules(),
             extra_checks=self._procedure.checks(),
             ended_at=self._harness.clock.moment().utc,
         )
@@ -123,7 +126,7 @@ class SuiteRunner:
             started = self._harness.clock.moment().utc
             self._harness.layer.create(self._harness.deadline)
             self._run_cases(cases, run)
-            run.problems += self._entries_outside_cases(started, run)
+            run.problems += self._entries_outside_cases(started)
         except Exception as error:  # noqa: BLE001
             run.problems.append(describe(error))
         finally:
@@ -135,33 +138,48 @@ class SuiteRunner:
             if self._harness.deadline.remaining() < CASE_MINIMUM_SECONDS:
                 run.problems.append(f"no time was left to start {spec.case_id}")
                 return
-            self._wait_until_healthy()
+            run.problems += self._wait_until_healthy()
             self._report(f"{spec.case_id}: starting")
             observation = CaseRunner(self._harness, spec, self._context).run()
             run.observations[spec.case_id] = observation
             self._report(f"{spec.case_id}: {observation.error or f'recovered in {observation.recovery_seconds:.0f} s'}")
 
-    def _entries_outside_cases(self, started: str, run: SuiteRun) -> list[str]:
-        """An entry detected after its case had ended would otherwise be judged by nobody."""
-        windows = [(as_utc(item.started_at), as_utc(item.ended_at)) for item in run.observations.values()
-                   if item.started_at]
-        late = [finding["rule"] for finding in self._harness.api.findings()
-                if as_utc(finding["detectedAt"]) >= as_utc(started)
-                and not any(begin <= as_utc(finding["detectedAt"]) <= end for begin, end in windows)]
-        return [f"ops-inbox entries appeared outside every case: {', '.join(sorted(set(late)))}"] if late else []
+    def _entries_outside_cases(self, started: str) -> list[str]:
+        """An entry no case answered for would otherwise be judged by nobody."""
+        self._harness.inbox.read()
+        rules = self._harness.inbox.unjudged_rules((started, self._harness.clock.moment().utc))
+        return [f"ops-inbox entries appeared outside every case: {', '.join(sorted(rules))}"] if rules else []
 
-    def _wait_until_healthy(self) -> None:
-        """The next case may only start on a healthy install; if it stays broken, the run ends here."""
+    def _wait_until_healthy(self) -> list[str]:
+        """The next case may only start on a healthy install; if it stays broken, the run ends here.
+
+        Alarms may take their time to clear, but an install that is itself broken for long is reported.
+        """
+        started, broken_until = self._harness.clock.monotonic(), 0.0
         problems: list[str] = []
 
         def healthy() -> bool:
-            problems[:] = self._harness.stack.health_problems() + self._harness.stack.alarm_problems()
+            nonlocal broken_until
+            self._read_inbox_if_answered()
+            problems[:] = self._harness.stack.health_problems()
+            if problems:
+                broken_until = self._harness.clock.monotonic()
+            problems.extend(self._harness.stack.alarm_problems())
             return not problems
 
         try:
             self._harness.deadline.wait_until(healthy, (HEALTHY_LIMIT_SECONDS, "the install to be healthy again"))
         except RuntimeError as error:
             raise RuntimeError(f"{error}: {'; '.join(problems)}") from error
+        gap = broken_until - started
+        return [f"the install was unhealthy for {gap:.0f} s outside every case"] if gap > GAP_LIMIT_SECONDS else []
+
+    def _read_inbox_if_answered(self) -> None:
+        try:
+            self._harness.inbox.read()
+        except ServiceError:
+            # The run's last read must succeed, so an install that never answers still ends red.
+            pass
 
     def _leave_healthy(self) -> list[str]:
         problems = []

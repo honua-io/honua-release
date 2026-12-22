@@ -11,6 +11,7 @@ from .case_session import Harness
 from .gate_stack import GateStack, discover_installation
 from .injectors import InjectionGuardError, TargetContext, verify_target_before_injection
 from .models import CaseSpec
+from .ops_inbox import InboxLog
 from .probe_layer import ProbeLayer
 from .service_api import ServiceApi
 from .suite_runner import CLEAN_UP_RESERVE_SECONDS, SuiteRun, SuiteRunner
@@ -41,5 +42,5 @@ def run_live(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInpu
     api = ServiceApi(installation.origin, inputs.api_key, inputs.send)
     layer = ProbeLayer(api, f"gate_probe_{context.client_token}".replace("-", "_"))
     deadline = Deadline.after(inputs.clock, inputs.minutes * 60 - CLEAN_UP_RESERVE_SECONDS)
-    harness = Harness(aws, GateStack(aws, installation), api, layer, deadline)
+    harness = Harness(aws, GateStack(aws, installation), api, layer, deadline, InboxLog(api))
     return SuiteRunner(harness, context, print).run(cases)

@@ -225,14 +225,13 @@ def settled(aws: Any, stack_ref: str) -> dict[str, Any]:
     return latest
 
 
-def attempt(facts: dict[str, Any], step: Callable[[], None]) -> list[str]:
-    """Run one step of a stack's deletion; return what went wrong, so the other stack is still deleted."""
+def attempt(facts: dict[str, Any], step: Callable[[], list[str] | None]) -> list[str]:
+    """Run one step for a stack and return its problems, so that a failure does not keep the other stack alive."""
     try:
-        step()
+        return step() or []
     except (AwsCommandError, ObservationError, TimeoutError, StepTimeout, RetryableStackRead) as error:
         never_created = not facts.get("id") and getattr(error, "error_code", "") == "ValidationError"
-        return [] if never_created else [f"{facts['name']} was not deleted: {error}"]
-    return []
+        return [] if never_created else [f"{facts['name']} was not proven deleted: {error}"]
 
 
 def request_deletion(config: InstallConfig, aws: Any, facts: dict[str, Any]) -> None:
@@ -241,7 +240,7 @@ def request_deletion(config: InstallConfig, aws: Any, facts: dict[str, Any]) -> 
     tags = {tag["Key"]: tag["Value"] for tag in stack.get("Tags") or []}
     require(owner_tags(config).items() <= tags.items(), "it does not belong to this run")
     facts.update(id=stack["StackId"], own=True)
-    if stack["StackStatus"].endswith("_COMPLETE") and stack["StackStatus"] != DELETED:
+    if stack["StackStatus"] != DELETED:
         aws("cloudformation", "delete-stack", "--stack-name", stack["StackId"])
 
 
@@ -264,13 +263,13 @@ def tear_down(config: InstallConfig, aws: Any) -> list[str]:
     first, so nothing can start one while the install is deleted.
     """
     recorded = Journal(config.journal_dir / "stacks.json").stacks
-    stacks = [{"name": name, **recorded.get(role, {})} for role, name in stack_names(config).items()]
+    stacks = [{**recorded.get(role, {}), "name": name} for role, name in stack_names(config).items()]
     problems = [problem for facts in stacks
                 for problem in attempt(facts, lambda facts=facts: request_deletion(config, aws, facts))]
     for facts in (facts for facts in stacks if facts.get("own")):
         problems += attempt(facts, lambda facts=facts: confirm_deletion(config, aws, facts["id"]))
     for facts in (facts for facts in stacks if facts.get("id")):
-        problems += stack_problems(aws, facts["id"])
+        problems += attempt(facts, lambda facts=facts: stack_problems(aws, facts["id"]))
     name = stack_names(config)["install"]
     problems += [f"snapshot {item['snapshot'] or item.get('note')} remains" for item in retained_snapshots(aws, name)]
     return problems + log_group_problems(aws, name)

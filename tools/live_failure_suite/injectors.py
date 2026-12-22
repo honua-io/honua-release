@@ -327,7 +327,7 @@ def build_create_change_set_command(
         "cloudformation",
         "create-change-set",
         "--stack-name",
-        context.stack_name,
+        context.stack_id or context.stack_name,
         "--change-set-name",
         change_set_name,
         "--use-previous-template",

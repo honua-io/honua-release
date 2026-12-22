@@ -35,7 +35,7 @@ MAX_BAKE_WINDOW_MINUTES = 30
 INSTALL_LOGICAL_ID = "LaunchStack"
 
 GATE_STACK_NAME_RE = re.compile(r"^honua-gate-[1-9][0-9]*$")
-IMAGE_URI_RE = re.compile(r"^[^\s]+@sha256:[0-9a-f]{64}$")
+IMAGE_URI_RE = re.compile(r"^[^\s,]+@sha256:[0-9a-f]{64}$")
 DB_PASSWORD_GENERATION_RE = re.compile(r"^[a-z0-9-]{0,32}$")
 
 REQUIRED_ASSERTIONS = (

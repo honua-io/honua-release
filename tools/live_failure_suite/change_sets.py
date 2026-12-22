@@ -47,9 +47,11 @@ class ChangeSetRunner:
         self._pending = name
         self._aws(*build_create_change_set_command(spec, current, name, rollback))
         self._deadline.wait_until(lambda: self._created(name), (CHANGE_SET_LIMIT_SECONDS, "the change set"))
-        changes = [item.get("ResourceChange") or {} for item in self._describe(name).get("Changes") or []]
+        described = self._describe(name)
+        changes = [item.get("ResourceChange") or {} for item in described.get("Changes") or []]
         scope = [(item.get("LogicalResourceId"), item.get("Action")) for item in changes]
-        if scope != [(INSTALL_LOGICAL_ID, "Modify")] or changes[0].get("Replacement") == "True":
+        if (described.get("NextToken") or scope != [(INSTALL_LOGICAL_ID, "Modify")]
+                or changes[0].get("Replacement") != "False"):
             raise InjectionGuardError("the change set does more than update the install in place")
         return name
 

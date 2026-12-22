@@ -90,6 +90,14 @@ def test_teardown_deletes_the_experiments_first_and_proves_nothing_is_left(confi
     assert account.deleted == [FIS_ID, STACK_ID]
 
 
+@pytest.mark.parametrize("status", ["CREATE_FAILED", "UPDATE_ROLLBACK_FAILED"])
+def test_a_failed_stack_is_deleted_in_the_first_pass(config, account, status):
+    account.status[STACK_ID] = status
+    account.wait = lambda _options: account.deleted.append("waited") or {}
+    assert live_failure_stack.tear_down(config, account) == []
+    assert account.deleted[:2] == [FIS_ID, STACK_ID]
+
+
 def test_teardown_reports_a_resource_a_nested_stack_kept(config, account):
     account.retained = {"Audit": "DELETE_SKIPPED"}
     assert live_failure_stack.tear_down(config, account) == ["Audit (AWS::S3::Bucket) is DELETE_SKIPPED"]

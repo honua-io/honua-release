@@ -21,6 +21,7 @@ from .service_api import COLLECTIONS_PATH, CONNECTIONS_PATH, ServiceError
 
 JOB_ROWS = 1_000_000
 JOB_PROGRESS_LIMIT_SECONDS = 900.0
+JOB_FINISH_LIMIT_SECONDS = 1800.0
 JOB_FAILED_RULE = "background-job-failed"
 CSV_HEADER = "name,longitude,latitude\n"
 # A task runs up to two imports at once, so fewer could all land on one task.
@@ -51,6 +52,7 @@ class WorkerKilledMidJob(TaskKill):
     jobs: list[ImportJob] = field(default_factory=list)
     interrupted: list[ImportJob] = field(default_factory=list)
     published_services: set[str] = field(default_factory=set)
+    verdicts: list[tuple[bool, str]] = field(default_factory=list)
 
     def prepare(self) -> None:
         """Queue enough imports to give every task one, so that whichever task is stopped is running one."""
@@ -64,6 +66,11 @@ class WorkerKilledMidJob(TaskKill):
         self.harness.deadline.wait_until(
             self._every_task_is_importing, (JOB_PROGRESS_LIMIT_SECONDS, "every task to be running an import"))
 
+    def note_state_before_fault(self) -> None:
+        super().note_state_before_fault()
+        if not self._every_task_is_importing():
+            raise RuntimeError("a task runs no import, so stopping it would interrupt nothing")
+
     def confirm_fault(self) -> None:
         """The stopped task must be one that was running an import."""
         super().confirm_fault()
@@ -73,20 +80,32 @@ class WorkerKilledMidJob(TaskKill):
             raise RuntimeError("the stopped task was not running an import")
 
     def restored(self) -> bool:
+        """The service is whole and another task has taken up the interrupted work; how long that takes to finish
+        depends on the size of the import, not on the recovery."""
         if not super().restored():
             return False
+        for job in self.interrupted:
+            self._refresh(job)
+        return all(job.is_over or (job_status(job.state) == "Processing" and not self._ran_on_stopped_task(job))
+                   for job in self.interrupted)
+
+    def gather_evidence(self) -> None:
+        self.session.watch_until(self._all_jobs_are_over, (JOB_FINISH_LIMIT_SECONDS, "every import to end"))
+        self.verdicts = [self._outcome_of(job) for job in self.interrupted]
+
+    def _all_jobs_are_over(self) -> bool:
         for job in self.jobs:
             self._refresh(job)
         return all(job.is_over for job in self.jobs)
 
     def checks(self) -> dict[str, dict[str, Any]]:
-        verdicts = [self._outcome_of(job) for job in self.interrupted]
         failed = [job.table for job in self.jobs if job_status(job.state) == "Failed"]
         reported = JOB_FAILED_RULE in self.session.inbox_rules()
         return {
             **super().checks(),
             "no_partial_layer": check(
-                bool(verdicts) and all(clean for clean, _ in verdicts), "; ".join(detail for _, detail in verdicts)),
+                bool(self.verdicts) and all(clean for clean, _ in self.verdicts),
+                "; ".join(detail for _, detail in self.verdicts)),
             "job_failure_reported": check(
                 reported == bool(failed), f"{len(failed)} imports failed and the ops inbox "
                                           f"{'reports' if reported else 'does not report'} a failed job"),
