@@ -4,6 +4,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 _spec = importlib.util.spec_from_file_location(
     "collect_candidate_evidence", Path(__file__).with_name("collect-candidate-evidence.py")
 )
@@ -79,9 +81,6 @@ def test_stale_receipt_fails_closed(tmp_path):
     result = collect(tmp_path, CANDIDATE, NOW)
     assert result["status"] == "fail"
     assert all("receipt is stale" in error for row in result["evidence"] for error in row["errors"])
-
-
-import pytest
 
 
 def test_status_fail_and_non_pass_result_fail_closed(tmp_path):

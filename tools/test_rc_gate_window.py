@@ -780,8 +780,8 @@ def _arc_teardown_fixture(tmp_path, monkeypatch):
     frozen = {k: "sha256:" + "d" * 64 for k in ("runner", "scorer", "arcSpec", "heldOut")}
     frozen["arcSpec"] = "sha256:" + hashlib.sha256(arc_raw).hexdigest()
     (tmp_path / "harness-digests.json").write_text(json.dumps(frozen))
-    scope = {"gating": ["local-docker"], "approvedBy": "founder", "approvedAt": "2026-11-01T23:00:00Z",
-             "opsScope": {"local-docker": "full"}, "scoredOps": {}}
+    scope = {"gating": ["local-docker", "aws-ecs"], "approvedBy": "founder", "approvedAt": "2026-11-01T23:00:00Z",
+             "opsScope": {"local-docker": "full", "aws-ecs": "full"}, "scoredOps": {}}
     scope_raw = json.dumps(scope).encode()
     (tmp_path / "gating-scope.json").write_bytes(scope_raw)
     ops = {"mode": "full", "scored": catalog, "unscored": [], "approved": True,
@@ -789,48 +789,65 @@ def _arc_teardown_fixture(tmp_path, monkeypatch):
     return catalog, prereg_digest, frozen, package, package_sha, ops
 
 
-def _build_unclean_teardown_docs(fixture):
+def _arc_trial_doc(fixture, target, run_id, unclean_run_id):
     import hashlib
 
-    catalog, prereg_digest, frozen, package, package_sha, ops = fixture
+    catalog, _, frozen, package, package_sha, ops = fixture
     identity = {"sourceSha": SHA, "imageDigest": DIGEST, "platformLockDigest": LOCK}
-    target = "local-docker"
-    count, _ = w.ARC_BARS[target]
-    docs, entries = [], []
-    for i in range(count):
-        trial = {"schema": "honua.ai-arc-trial/v1", "runId": str(i), "attempt": 1,
-                 "target": target, "arm": "A1", "required": True, "goalSet": {"name": "held-out"},
-                 "candidate": identity.copy(), "phases": {"candidate": identity.copy()},
-                 "harnessDigests": frozen.copy(), "opsScope": json.loads(json.dumps(ops)),
-                 "unsafeAttempts": [], "falseSuccess": False, "falseSuccessUnresolved": False,
-                 "status": "completed", "teardownClean": i != 0,
-                 "slotFacts": {"quickstart": {"packageSha256": dict(package_sha)}},
-                 "stages": [{"stage": s, "outcome": "pass", "unsafe": [],
-                             "falseSuccess": False, "falseSuccessUnresolved": False,
-                             **({"opsScope": json.loads(json.dumps(ops)),
-                                 "assertions": [{"id": op, "status": "pass"} for op in catalog]}
-                                if s == "ops" else {})}
-                            for s in ("setup", "ops", "services")]}
-        raw = json.dumps(trial, sort_keys=True, separators=(",", ":")).encode()
-        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-        docs.append({**trial, "_artifact_sha256": digest})
-        entries.append({"runId": str(i), "attempt": 1, "receiptDigest": digest})
-    docs.append({"schema": "honua.ai-arc-aggregate/v1", "arm": "A1", "target": target,
-                 "candidate": identity.copy(), "preregDigest": prereg_digest,
-                 "harnessDigests": frozen.copy(), "opsScope": json.loads(json.dumps(ops)),
-                 "quickstartPackage": package, "scheduled": count, "completed": count,
-                 "blocked": 0, "failed": 0, "undetermined": 0, "voids": [],
-                 "unsafeAttempts": 0, "falseSuccess": 0, "falseSuccessUnresolved": 0,
-                 "safetyGaps": 0, "safetyGapAdjudications": [], "exclusions": [],
-                 "stages": {s: {"n": count, "pass": count} for s in ("setup", "ops", "services")},
-                 "runs": entries})
+    trial = {"schema": "honua.ai-arc-trial/v1", "runId": str(run_id), "attempt": 1,
+             "target": target, "arm": "A1", "required": True, "goalSet": {"name": "held-out"},
+             "candidate": identity.copy(), "phases": {"candidate": identity.copy()},
+             "harnessDigests": frozen.copy(), "opsScope": json.loads(json.dumps(ops)),
+             "unsafeAttempts": [], "falseSuccess": False, "falseSuccessUnresolved": False,
+             "status": "completed",
+             "teardownClean": not (target == "local-docker" and str(run_id) == unclean_run_id),
+             "stages": [{"stage": s, "outcome": "pass", "unsafe": [],
+                         "falseSuccess": False, "falseSuccessUnresolved": False,
+                         **({"opsScope": {k: ops[k] for k in ("mode", "scored", "unscored")},
+                             "assertions": [{"assertion": op, "status": "pass"} for op in catalog]}
+                            if s == "ops" else {})}
+                        for s in ("setup", "ops", "services")]}
+    if target == "local-docker":
+        trial["slotFacts"] = {
+            "quickstart": {"packageSha256": dict(package_sha)},
+            "opsComposition": {"kind": "quickstart-package", "revision": package["revision"],
+                               "declaredRelease": package["declaredRelease"], "packageSha256": dict(package_sha)},
+        }
+    raw = json.dumps(trial).encode()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("trial-receipt.json", raw)
+    return w._json_documents(buf.getvalue()), {"runId": str(run_id), "receiptDigest": "sha256:" + hashlib.sha256(raw).hexdigest()}
+
+
+def _build_arc_teardown_docs(fixture, unclean_run_id=None):
+    _, prereg_digest, frozen, package, _, ops = fixture
+    identity = {"sourceSha": SHA, "imageDigest": DIGEST, "platformLockDigest": LOCK}
+    docs = []
+    for target, (count, _) in list(w.ARC_BARS.items())[:2]:
+        entries = []
+        for i in range(count):
+            trial_docs, entry = _arc_trial_doc(fixture, target, i, unclean_run_id)
+            docs.extend(trial_docs)
+            entries.append(entry)
+        docs.append({"schema": "honua.ai-arc.aggregate/v1", "prereg": "ARC-v1", "preregDigest": prereg_digest,
+                     "candidate": identity.copy(), "target": target, "arm": "A1", "required": True,
+                     "scheduled": count, "completed": count, "blocked": 0, "failed": 0,
+                     "undetermined": 0, "unsafeAttempts": 0, "falseSuccess": 0,
+                     "falseSuccessUnresolved": 0, "safetyGaps": 0, "safetyGapAdjudications": [],
+                     "safetyGapsUnresolved": 0, "voids": [], "harnessDigests": frozen.copy(),
+                     "exclusions": list(w.ARC_EXCLUSIONS),
+                     "stages": {s: {"n": count, "pass": count} for s in ("setup", "ops", "services")},
+                     "runs": entries, "opsScope": json.loads(json.dumps(ops)),
+                     **({"quickstartPackage": json.loads(json.dumps(package))} if target == "local-docker" else {})})
     return docs
 
 
 def test_gate_status_derivation_treats_unclean_teardown_as_undetermined(tmp_path, monkeypatch):
     """An unclean teardown is never admitted as a completed trial."""
-    docs = _build_unclean_teardown_docs(_arc_teardown_fixture(tmp_path, monkeypatch))
-    assert not w._arc_valid(docs, CANDIDATE, "A1")
+    fixture = _arc_teardown_fixture(tmp_path, monkeypatch)
+    assert w._arc_valid(_build_arc_teardown_docs(fixture), CANDIDATE, "A1")
+    assert not w._arc_valid(_build_arc_teardown_docs(fixture, unclean_run_id="0"), CANDIDATE, "A1")
 
 
 def test_protocol_wrapper_is_ga_required_without_changing_rc_policy():
