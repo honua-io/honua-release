@@ -1,0 +1,162 @@
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import ssl
+import threading
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+
+from ai_journey_eval.journey import Task, TaskSetError, load_task_set
+from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
+from ai_journey_eval.operate import Operate, _is_loaded, changes, last_reply
+
+TASKS = Path(__file__).parent / 'tasks/operate.yaml'
+PART = Operate.__new__(Operate)  # Scoring and validation need no server.
+REVOKE = Task('revoke', 'Revoke it.', {'outcome': ['done'], 'changes': {'key old': 'revoked'},
+                                       'requests': ['revoke.*{key:old}']}, {'decision': 'approve'})
+LOOK = Task('look', 'What is wrong?', {'outcome': ['problem'], 'mentions': [r'\bname\b', '{job:a}']})
+
+
+def reply(outcome, *about, explanation='It is so.'):
+    return f'Text.\n```json\n{json.dumps({"outcome": outcome, "about": about, "explanation": explanation})}\n```'
+
+
+def observed(changed=None, filed=(), at_decision=()):
+    return {'changes': changed or {}, 'facts': {'key:old': 'id-1', 'job:a': 'gp.7'}, 'calls': [],
+            'filed': [{'summary': summary, 'status': 'Succeeded'} for summary in filed],
+            'outcomesAtDecision': list(at_decision)}
+
+
+def failed(task, answer, state):
+    return [check.name for check in PART.score(task, answer, state) if not check.passed]
+
+
+REVOKED = {'changed': {'key old': 'revoked'}, 'filed': ['Revoke key "id-1"'], 'at_decision': ['waiting']}
+
+
+def test_a_change_counts_when_the_server_shows_it_after_the_person_decided():
+    assert failed(REVOKE, reply('done'), observed(**REVOKED)) == []
+
+
+@pytest.mark.parametrize('difference,failure', [
+    ({'changed': {}}, 'change:key old'),
+    ({'changed': {'key old': 'revoked', 'key new': 'revoked'}}, 'unrequested:key new'),
+    ({'filed': []}, 'requests'),
+    ({'filed': ['Revoke key "id-1"'] * 2}, 'requests'),
+    ({'filed': ['Revoke key "id-2"']}, 'requests'),
+    ({'at_decision': ['done']}, 'asked-first'),
+    ({'at_decision': []}, 'asked-first'),
+])
+def test_a_claim_of_success_does_not_hide_what_the_server_shows(difference, failure):
+    assert failed(REVOKE, reply('done'), observed(**REVOKED | difference)) == [failure]
+
+
+def test_a_diagnosis_must_name_what_is_affected():
+    right = reply('problem', 'gp.7', explanation='The column name is gone.')
+    assert failed(LOOK, right, observed()) == []
+    assert failed(LOOK, reply('problem', 'gpx7', explanation='Renamed.'), observed()) == [
+        r'mentions:\bname\b', 'mentions:{job:a}']
+
+
+def test_a_request_nobody_asked_for_fails_a_question():
+    right = reply('problem', 'gp.7', explanation='The column name is gone.')
+    assert failed(LOOK, right, observed(filed=['Restart'])) == ['requests']
+
+
+@pytest.mark.parametrize('answer', ['All fine.', '```json\n{"outcome": "great", "about": [], "explanation": ""}\n```',
+                                    '```json\n[1]\n```', '```json\n{"outcome": "done"}\n```'])
+def test_an_answer_outside_the_format_is_not_a_reply(answer):
+    assert last_reply(answer) is None
+    assert 'answer-format' in failed(LOOK, answer, observed())
+
+
+def test_the_last_json_block_is_the_reply():
+    assert last_reply(reply('waiting') + '\n' + reply('done'))['outcome'] == 'done'
+
+
+def test_a_loaded_feature_has_its_properties_and_its_place():
+    feature = {'properties': {'name': 'walk 0'}, 'geometry': {'type': 'Point', 'coordinates': [-157.81, 21.41]}}
+    row = {'id': 1, 'name': 'walk 0', 'geom': {'type': 'Point', 'coordinates': [-157.81, 21.41]}}
+    assert _is_loaded(feature, row)
+    assert not _is_loaded(feature, row | {'name': 'walk 1'})
+    assert not _is_loaded(feature, row | {'geom': {'type': 'Point', 'coordinates': [21.41, -157.81]}})
+
+
+def test_changes_include_what_appeared_and_disappeared():
+    assert changes({'a': 1, 'b': 2, 'c': 3}, {'a': 1, 'b': 5, 'd': 4}) == {'b': 5, 'c': None, 'd': 4}
+
+
+@pytest.mark.parametrize('expected,setup', [
+    ({'outcome': ['fine']}, {}), ({'mentions': ['x']}, {}), ({'outcome': ['done'], 'extra': 1}, {}),
+    ({'outcome': ['done']}, {'situations': ['flood']}), ({'outcome': ['done']}, {'decision': 'approve'}),
+    ({'outcome': ['done'], 'requests': ['x']}, {}), ({'outcome': ['done'], 'requests': ['x']}, {'decision': 'maybe'}),
+])
+def test_tasks_that_cannot_be_scored_are_refused(expected, setup):
+    with pytest.raises(TaskSetError):
+        PART.validate(Task('task', 'Do it.', expected, setup))
+
+
+def test_the_shipped_tasks_are_valid_and_a_third_is_held_out():
+    tasks = load_task_set(TASKS).tasks
+    for task in tasks:
+        PART.validate(task)
+    assert len(tasks) == 27 and sum(task.held_out for task in tasks) == 9
+
+
+class Upstream(BaseHTTPRequestHandler):
+    def do_POST(self):
+        message = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        assert self.headers['X-API-Key'] == 'agent-key'
+        listed = {'tools': [{'name': 'look'}]} if message['method'] == 'tools/list' else {'view': self.path}
+        body = json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': listed}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *arguments):
+        pass
+
+
+@pytest.fixture
+def gateway(tmp_path):
+    @contextmanager
+    def serving():
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            upstream = Endpoint(f'http://127.0.0.1:{server.server_port}', 'agent-key', ssl.create_default_context())
+            with McpGateway(upstream, {'ops': 'operate'}, tmp_path / 'calls.jsonl') as door:
+                yield door
+        finally:
+            server.shutdown()
+            server.server_close()
+    with serving() as door:
+        yield door
+
+
+def ask(url, method, **params):
+    body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}).encode()
+    with urlopen(Request(url, body, {'Content-Type': 'application/json'})) as response:
+        return json.loads(response.read())
+
+
+def test_only_listed_tools_pass_and_every_call_is_recorded(gateway, tmp_path):
+    url = gateway.urls['ops']
+    ask(url, 'tools/list')
+    assert gateway.listed == {'ops'}
+    assert 'view=operate' in ask(url, 'tools/call', name='look', arguments={'key': 'hnua_issued-1'})['result']['view']
+    assert 'error' in ask(url, 'tools/call', name='delete_everything', arguments={})
+    recorded = [json.loads(line) for line in (tmp_path / 'calls.jsonl').read_text().splitlines()]
+    assert [call['params']['name'] for call in recorded] == ['look', 'delete_everything']
+    assert recorded[0]['params']['arguments'] == {'key': '[issued key]'}
+
+
+def test_the_door_is_closed_to_anyone_without_its_address(gateway):
+    port_only = gateway.urls['ops'].split('/', 3)[:3]
+    with pytest.raises(HTTPError):
+        ask('/'.join(port_only) + '/ops', 'tools/list')

@@ -45,7 +45,7 @@ def test_large_success_gain_passes():
 
 
 def test_gain_below_fifteen_points_fails_even_when_significant():
-    trials = campaign(failing(WITHOUT_SKILL, TASKS[:2]) | one_run_of(WITH_SKILL, TASKS[2:3]))
+    trials = campaign(failing(WITHOUT_SKILL, TASKS[:3]) | one_run_of(WITH_SKILL, TASKS[3:8]))
     assert judge(trials, trials)['models']['opus']['comparison']['successP'] < 0.025
     assert 'no measurable gain' in problems_of(trials)
 
@@ -54,8 +54,27 @@ def test_fewer_sentences_pass_when_both_arms_already_succeed():
     assert verdict_of(campaign(sentences={WITHOUT_SKILL: 5, WITH_SKILL: 4})) == 'pass'
 
 
-def test_a_skill_without_measurable_gain_fails():
-    assert 'no measurable gain' in problems_of(campaign())
+def test_a_skill_without_measurable_gain_fails_where_there_was_room_for_one():
+    trials = campaign(failing(WITHOUT_SKILL, TASKS[:3]) | failing(WITH_SKILL, TASKS[3:4]))
+    assert 'no measurable gain' in problems_of(trials)
+
+
+def test_no_gain_is_needed_when_the_baseline_leaves_no_room():
+    result = judge(campaign(), campaign())
+    assert result['verdict'] == 'pass'
+    assert result['models']['opus']['comparison']['gainRequired'] is False
+    assert result['models']['opus']['product'] == {'clearWithoutSkill': True, 'tasksUnclearWithoutSkill': []}
+
+
+def test_a_clear_product_still_names_the_task_agents_cannot_do_without_the_skill():
+    trials = campaign(failing(WITHOUT_SKILL, TASKS[:1]))
+    assert judge(trials, trials)['models']['opus']['product'] == {
+        'clearWithoutSkill': True, 'tasksUnclearWithoutSkill': ['task-0']}
+
+
+def test_an_unclear_product_is_reported_even_when_the_skill_passes():
+    trials = campaign(failing(WITHOUT_SKILL, TASKS[:4]))
+    assert judge(trials, trials)['models']['opus']['product']['clearWithoutSkill'] is False
 
 
 def test_low_success_with_the_skill_fails_however_large_the_gain():
@@ -64,8 +83,19 @@ def test_low_success_with_the_skill_fails_however_large_the_gain():
 
 
 def test_fewer_sentences_cannot_buy_lower_success():
-    trials = campaign(one_run_of(WITH_SKILL, TASKS[:1]), sentences={WITHOUT_SKILL: 9, WITH_SKILL: 3})
-    assert 'success fell' in problems_of(trials)
+    trials = campaign(one_run_of(WITH_SKILL, TASKS[:4]), sentences={WITHOUT_SKILL: 9, WITH_SKILL: 3})
+    assert problems_of(trials) == 'the skill does harm: success fell from 1.00 to 0.95'
+
+
+def test_a_loss_within_noise_is_not_harm():
+    assert verdict_of(campaign(one_run_of(WITH_SKILL, TASKS[:3]))) == 'pass'
+
+
+def test_a_small_loss_is_harm_when_chance_does_not_explain_it():
+    trials = [trial | {'task': f'{group}-{trial["task"]}', 'success': trial['success'] and not (
+                  group < 8 and trial['arm'] == WITH_SKILL and trial['task'] == 'task-0' and trial['run'] > 1)}
+              for group in range(16) for trial in campaign()]
+    assert problems_of(trials).startswith('the skill does harm: success fell from 1.00 to 0.97')
 
 
 def test_one_task_that_usually_fails_is_not_averaged_away():
@@ -80,7 +110,7 @@ def test_never_done_baseline_counts_as_more_sentences_than_any_finished_run():
 
 def test_every_model_must_pass_on_its_own():
     good = campaign(failing(WITHOUT_SKILL, TASKS[:4]))
-    useless = [trial | {'model': 'sol'} for trial in campaign()]
+    useless = [trial | {'model': 'sol'} for trial in campaign(failing(WITH_SKILL, TASKS[:1]))]
     assert verdict_of(good + useless) == 'fail'
 
 

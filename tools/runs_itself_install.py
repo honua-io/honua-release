@@ -221,6 +221,11 @@ def publish_template(config: InstallConfig, run: Callable[..., Any] = subprocess
     bound = config.journal_dir / 'deploy.bound.json'
     boundary = f'arn:aws:iam::{config.account}:policy/{WORKLOAD_BOUNDARY}'
     bind_gate_template(config.harness_dir / TEMPLATE_PATH, boundary, bound)
+    publish_bound_template(config, bound, run)
+
+
+def publish_bound_template(config: InstallConfig, bound: Path, run: Callable[..., Any] = subprocess.run) -> None:
+    """Publish a gate-bound template, with its fault switch, to the gate account's private template bucket."""
     console = ['--console-bundle', str(config.console_bundle)] if config.console_bundle else []
     completed = run([
         sys.executable, str(config.harness_dir / PUBLISHER_PATH),
