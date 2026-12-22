@@ -93,6 +93,4 @@ and workflows finish migrating.
 - [`foss4g-hosted-candidate.md`](foss4g-hosted-candidate.md) — Hosted candidate qualification (post-ADR-0081 MCP architecture)
 - [`foss4g-pilot-budget.md`](foss4g-pilot-budget.md) — FOSS4G candidate budget amendment
 - [`agent-e2e-mcp-resources.md`](agent-e2e-mcp-resources.md) — Native MCP resource transport component
-- [`agent-e2e-p16-private-key-probes.md`](agent-e2e-p16-private-key-probes.md) — P16 private credential transport and item probes
-- [`agent-e2e-p17-development-observer.md`](agent-e2e-p17-development-observer.md) — Historical P17 development denial observer notes
 - [`ai-arc-instruction-comparison.md`](ai-arc-instruction-comparison.md) — Historical development comparison of operating instructions
