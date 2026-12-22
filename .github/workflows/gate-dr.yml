@@ -140,6 +140,7 @@ jobs:
           set -euo pipefail
           if [ -n "$INPUT_URL" ]; then
             echo "receipt source: explicit URL"
+            echo "receipt_kind=url" >> "$GITHUB_OUTPUT"
             echo "receipt_url=$INPUT_URL" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -161,13 +162,17 @@ jobs:
             [ -n "$run" ] || { echo "::error::no successful trunk dr-drill-local-docker run has published a receipt"; exit 1; }
           fi
           name="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" \
-            --jq '[.artifacts[] | select(.name | startswith("dr-receipt-location-")) | select(.expired | not)] | sort_by(.created_at) | last | .name // empty')"
-          [ -n "$name" ] || { echo "::error::producer run $run has no unexpired dr-receipt-location artifact"; exit 1; }
-          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/receipt-location"
-          url="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["receipt_url"])' "$RUNNER_TEMP/receipt-location/receipt-location.json")"
+            --jq '[.artifacts[] | select(.name | startswith("dr-drill-full-platform-receipt-")) | select(.expired | not)] | sort_by(.created_at) | last | .name // empty')"
+          [ -n "$name" ] || { echo "::error::producer run $run has no unexpired dr-drill-full-platform-receipt artifact"; exit 1; }
+          rm -rf "$RUNNER_TEMP/dr-receipt-artifact"
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/dr-receipt-artifact"
+          test -s "$RUNNER_TEMP/dr-receipt-artifact/receipt.json" \
+            || { echo "::error::producer run $run artifact $name contains no receipt.json"; exit 1; }
+          cp "$RUNNER_TEMP/dr-receipt-artifact/receipt.json" "$RUNNER_TEMP/dr-receipt.json"
           echo "receipt source: producer run https://github.com/$GITHUB_REPOSITORY/actions/runs/$run ($name)"
-          echo "receipt_url=$url" >> "$GITHUB_OUTPUT"
+          echo "receipt_kind=artifact" >> "$GITHUB_OUTPUT"
       - name: Fetch full-platform receipt
+        if: steps.receipt_source.outputs.receipt_kind != 'artifact'
         env:
           RECEIPT_URL: ${{ steps.receipt_source.outputs.receipt_url }}
         shell: pwsh

@@ -403,7 +403,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     outputs:
-      receipt_url: ${{ steps.receipt.outputs.receipt_url }}
+      producer_run_id: ${{ steps.receipt.outputs.producer_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -451,7 +451,7 @@ jobs:
       contents: read
       actions: write           # dispatches the drill here and downloads its receipt location
     outputs:
-      receipt_url: ${{ steps.receipt.outputs.receipt_url }}
+      producer_run_id: ${{ steps.receipt.outputs.producer_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -480,8 +480,10 @@ jobs:
           [ "$wait_code" -eq 0 ] || [ "$wait_code" -eq 3 ]
           attempt="$(retry gh run view "$run_id" --repo "$repo" --json attempt --jq .attempt)"
           retry gh run download "$run_id" --repo "$repo" --name "dr-receipt-location-${run_id}-${attempt}" --dir dr-location
-          url="$(python tools/nightly_receipts.py dr-url --location dr-location/receipt-location.json)"
-          echo "receipt_url=${url}" >> "$GITHUB_OUTPUT"
+          producer_run_id="$(python tools/nightly_receipts.py dr-producer-run --location dr-location/receipt-location.json)"
+          [ "$producer_run_id" = "$run_id" ] \
+            || { echo "::error::DR receipt location names run ${producer_run_id}, expected ${run_id}"; exit 1; }
+          echo "producer_run_id=${producer_run_id}" >> "$GITHUB_OUTPUT"
           if [ "$wait_code" -ne 0 ]; then
             echo "::error::DR producer ${run_id} did not succeed; the strict train records that receipt"
             exit 1
@@ -544,7 +546,7 @@ jobs:
     needs: [resolve, protocol_ledger, capacity, dr, cloud_qualification]
     # The train alone joins the ledger, capacity and DR; a failed producer that still published a
     # receipt is judged by the train. Cancelled nights stop.
-    if: ${{ !cancelled() && needs.protocol_ledger.result == 'success' && needs.cloud_qualification.result == 'success' && needs.cloud_qualification.outputs.launch_stack_run_id != '' && needs.cloud_qualification.outputs.runs_itself_run_id != '' && needs.capacity.outputs.receipt_url != '' && needs.dr.outputs.receipt_url != '' }}
+    if: ${{ !cancelled() && needs.protocol_ledger.result == 'success' && needs.cloud_qualification.result == 'success' && needs.cloud_qualification.outputs.launch_stack_run_id != '' && needs.cloud_qualification.outputs.runs_itself_run_id != '' && needs.capacity.outputs.receipt_url != '' && needs.dr.outputs.producer_run_id != '' }}
     # release-train's own top-level scopes; a called workflow cannot exceed its caller job.
     permissions:
       contents: read
@@ -561,7 +563,7 @@ jobs:
       nightly: true
       candidate_ref: ${{ needs.protocol_ledger.outputs.candidate_ref }}
       capacity_receipt_url: ${{ needs.capacity.outputs.receipt_url }}
-      dr_receipt_url: ${{ needs.dr.outputs.receipt_url }}
+      dr_producer_run_id: ${{ needs.dr.outputs.producer_run_id }}
       launch_stack_run_id: ${{ needs.cloud_qualification.outputs.launch_stack_run_id }}
       runs_itself_run_id: ${{ needs.cloud_qualification.outputs.runs_itself_run_id }}
       # Nightly includes the advisory genuine-model verdict for its ECS cell.
