@@ -43,6 +43,19 @@ api_post() { api_json POST "$1" "${2:-}"; }
 # jget EXPR  — read a value from $HTTP_BODY via jq, empty string on any error.
 jget() { printf '%s' "$HTTP_BODY" | jq -r "$1" 2>/dev/null || true; }
 
+# tool_call_status — how the server answered the last tools/call: ok | tool-error | transport-error.
+# Only one JSON-RPC result envelope for request 1, the id every driver call sends, over a 2xx counts.
+tool_call_status() {
+  local status=""
+  case "${HTTP_CODE:-}" in
+    2??) status="$(printf '%s' "$HTTP_BODY" | jq -rs 'if length != 1 then empty else .[0]
+        | select(type == "object" and .jsonrpc == "2.0" and .id == 1 and .error == null)
+        | .result | select(type == "object" and (.content | type) == "array")
+        | if .isError == true then "tool-error" else "ok" end end' 2>/dev/null)" || status="" ;;
+  esac
+  printf '%s' "${status:-transport-error}"
+}
+
 # --- result emitters ------------------------------------------------------------------------------
 # All statuses are one of: pass | fail | blocked | skipped | na  (na only for format write/roundtrip)
 emit_scenario() { # id status why [evidence-json]

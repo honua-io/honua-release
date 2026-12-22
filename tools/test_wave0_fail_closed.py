@@ -90,6 +90,7 @@ def test_gate_contract_crash_defaults_fragment_status_to_fail(job_name):
 def test_gate_contract_report_records_non_success_mcp_roster_as_fail(tmp_path, roster_result, expect_failure_fragment):
     fragments = tmp_path / "fragments"
     fragments.mkdir()
+    (tmp_path / "tools").symlink_to(Path(__file__).resolve().parent)
     for gate in ("contract-proto", "contract-rest-sdk", "contract-suppression"):
         (fragments / f"{gate}.json").write_text(json.dumps({"gate": gate, "status": "pass"}))
     step = _step("gate-contract.yml", "report", "Require every expected gate fragment")

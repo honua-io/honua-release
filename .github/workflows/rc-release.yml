@@ -61,6 +61,7 @@ jobs:
       attestations: read
     outputs:
       admissible: ${{ steps.window.outputs.admissible }}
+      evaluated_attempt: ${{ steps.window.outputs.evaluated_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -103,6 +104,7 @@ jobs:
             --platform-lock-file candidate-lock/platform-lock.json "${summary[@]}" \
             --out gate-window.json --markdown gate-window.md --enforce || rc=$?
           echo "admissible=$([ "$rc" = 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "evaluated_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           cat gate-window.md >> "$GITHUB_STEP_SUMMARY"
           exit $rc
       - name: Bind the server image and commit to the admitted lock
@@ -204,6 +206,16 @@ jobs:
       contents: write
       id-token: write
     steps:
+      # Re-running only the failed publish keeps the first attempt's admission, however old it is.
+      - name: Refuse an admission decided in an earlier attempt
+        env:
+          EVALUATED_ATTEMPT: ${{ needs.gate-window.outputs.evaluated_attempt }}
+        run: |
+          set -euo pipefail
+          [ "$EVALUATED_ATTEMPT" = "$GITHUB_RUN_ATTEMPT" ] || {
+            echo "::error::the gate window was evaluated in attempt ${EVALUATED_ATTEMPT:-unknown}, not attempt $GITHUB_RUN_ATTEMPT; re-run all jobs or dispatch again"
+            exit 1
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

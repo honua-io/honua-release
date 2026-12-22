@@ -27,7 +27,11 @@ def test_legacy_native_ecs_stub_workflows_are_retired():
 def test_nightly_orders_cloud_proofs_after_ledger_and_pins_runs():
     jobs = workflow("nightly-certification")["jobs"]
     producer = jobs["cloud_qualification"]
-    assert "protocol_ledger" in producer["needs"]
+    assert {"protocol_ledger", "launch_stack_qualification"} <= set(producer["needs"])
+    assert "protocol_ledger" in jobs["launch_stack_qualification"]["needs"]
+    assert producer["outputs"]["launch_stack_run_id"] == (
+        "${{ needs.launch_stack_qualification.outputs.launch_stack_run_id }}"
+    )
     train = jobs["train"]
     assert "cloud_qualification" in train["needs"]
     assert "needs.cloud_qualification.result == 'success'" in train["if"]

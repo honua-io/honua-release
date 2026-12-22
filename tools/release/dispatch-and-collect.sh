@@ -11,7 +11,6 @@ REPO=""
 WORKFLOW=""
 WORKFLOW_PATH=""
 WORKFLOW_NAME=""
-REF="trunk"
 ARTIFACT_TEMPLATE=""
 RECEIPT_NAME=""
 OUT_DIR=""
@@ -26,7 +25,6 @@ Usage: dispatch-and-collect.sh --id ID --repo OWNER/REPO --workflow FILE
   --artifact-name TEMPLATE   e.g. evidence-{run_id}-{run_attempt} (required)
   --receipt-name NAME        exact file expected in the artifact (required)
   --out-dir DIR              directory for the downloaded receipt (required)
-  --ref REF                  workflow ref (default: trunk)
   --expected-head-sha SHA    exact producer commit expected in the created run (required)
   --input k=v                workflow_dispatch input (repeatable)
 EOF
@@ -43,7 +41,6 @@ while [[ $# -gt 0 ]]; do
     --artifact-name) ARTIFACT_TEMPLATE="$2"; shift 2 ;;
     --receipt-name) RECEIPT_NAME="$2"; shift 2 ;;
     --out-dir) OUT_DIR="$2"; shift 2 ;;
-    --ref) REF="$2"; shift 2 ;;
     --expected-head-sha) EXPECTED_HEAD_SHA="$2"; shift 2 ;;
     --input) INPUTS+=("$2"); shift 2 ;;
     -h|--help) usage ;;
@@ -81,6 +78,9 @@ gh_retry() {
   done
 }
 
+# The dispatch API takes a branch or tag, never a commit, so the pinned commit is reached through a ref at it.
+REF="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../nightly_receipts.py" dispatch-ref \
+  --repository "$REPO" --sha "$EXPECTED_HEAD_SHA")"
 dispatch_args=(workflow run "$WORKFLOW" -R "$REPO" --ref "$REF")
 for input in "${INPUTS[@]}"; do dispatch_args+=(-f "$input"); done
 dispatch_response="$(gh_retry "${dispatch_args[@]}")"

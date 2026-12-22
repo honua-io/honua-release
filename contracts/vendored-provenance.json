@@ -74,6 +74,17 @@
       "extractor": "tools/contract_surface.py:_extract_server"
     },
     {
+      "localPath": "contracts/baselines/2026.1/honua-server/ogc-styles-openapi.json",
+      "producerRepo": "honua-io/honua-server",
+      "producerPath": "src/Honua.Server/ogc-styles-openapi.json",
+      "producerRef": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
+      "sha256": "sha256:967f43e9170a49995cc31dbb7bcc9df5438d4a6f8366719343fae002b2a2abc0",
+      "pinnedAt": "2026-12-11T10:39:58+00:00",
+      "maxAgeDays": 30,
+      "sourceKind": "canonicalized-copy",
+      "extractor": "tools/contract_surface.py:_extract_server"
+    },
+    {
       "localPath": "contracts/baselines/2026.1/honua-server/ogc-tiles-openapi.json",
       "producerRepo": "honua-io/honua-server",
       "producerPath": "src/Honua.Server/ogc-tiles-openapi.json",
