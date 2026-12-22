@@ -57,6 +57,10 @@ def _result(**fields) -> str:
     ("200", '{"jsonrpc": "2.0", "id": 1, "result": {}}'),
     ("200", '{"jsonrpc": "2.0", "id": 1, "error": {"code": -32603}}'),
     ("200", '{"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "x"}}'),
+    ("200", '{"jsonrpc": "2.0", "id": 2, "result": {"content": []}}'),
+    ("200", '{"jsonrpc": "2.0", "result": {"content": []}}'),
+    ("200", '{"jsonrpc": "2.0", "id": 1, "result": {"content": []}} trailing'),
+    ("200", '{"jsonrpc": "2.0", "id": 1, "result": {"content": []}}{}'),
     ("000", ""),
     ("500", _result(isError=False)),
 ])
