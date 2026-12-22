@@ -740,7 +740,7 @@ def test_contract_gate_certifies_the_breaking_change_suppression_state():
         step for step in suppression["steps"] if "gate-fragment" in str(step.get("uses", ""))
     )
     assert fragment.get("if") == "always()"
-    assert "blocked" in str(fragment["with"]["status"])
+    assert "fail" in str(fragment["with"]["status"])
 
 
 def test_contract_gate_holds_expected_mcp_tools_to_the_pinned_server_roster():
@@ -1238,8 +1238,9 @@ def test_contract_live_boots_like_e2e_and_reads_admin_capabilities():
 @pytest.mark.parametrize("status, enforcement, code", [
     ("pass", "strict", 0), ("pass", "bootstrap", 0),
     ("fail", "bootstrap", 1), ("fail", "strict", 1),
-    ("blocked", "bootstrap", 0), ("blocked", "strict", 1),
-    ("", "bootstrap", 0), ("", "strict", 1),
+    ("blocked", "bootstrap", 1), ("blocked", "strict", 1),
+    ("skipped", "bootstrap", 1), ("skipped", "strict", 1),
+    ("", "bootstrap", 1), ("", "strict", 1),
 ])
 def test_contract_live_refusal_cannot_be_tolerated(tmp_path, status, enforcement, code):
     enforce = _contract_live_step("Enforce")
@@ -1250,7 +1251,7 @@ def test_contract_live_refusal_cannot_be_tolerated(tmp_path, status, enforcement
                             env={**os.environ, "GITHUB_OUTPUT": str(output), "STATUS": status,
                                  "ENFORCEMENT": enforcement})
     assert result.returncode == code
-    assert output.read_text() == f"status={status or 'blocked'}\n"
+    assert output.read_text() == f"status={status or 'fail'}\n"
 
 
 def test_release_train_requires_the_contract_live_gate_under_strict():

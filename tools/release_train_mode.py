@@ -22,10 +22,17 @@ def validate(env):
     else:
         if (env.get('LAUNCH_STACK_RUN_ID') or env.get('RUNS_ITSELF_RUN_ID')) and env.get('DRY_RUN') == 'true':
             raise ValueError('Launch Stack and Runs-Itself qualification evidence requires dry_run=false')
-        for key in ('CAPACITY_RECEIPT_URL', 'DR_RECEIPT_URL'):
-            url = urlparse(env.get(key, ''))
-            if url.scheme != 'https' or not url.netloc:
-                raise ValueError(key+' is required for the full release train')
+        capacity_url = urlparse(env.get('CAPACITY_RECEIPT_URL', ''))
+        if capacity_url.scheme != 'https' or not capacity_url.netloc:
+            raise ValueError('CAPACITY_RECEIPT_URL is required for the full release train')
+        dr_url_raw = env.get('DR_RECEIPT_URL', '')
+        dr_run_id = env.get('DR_PRODUCER_RUN_ID', '')
+        if dr_url_raw:
+            dr_url = urlparse(dr_url_raw)
+            if dr_url.scheme != 'https' or not dr_url.netloc:
+                raise ValueError('DR_RECEIPT_URL must be an https URL for the full release train')
+        elif not dr_run_id.isascii() or not dr_run_id.isdigit():
+            raise ValueError('DR_RECEIPT_URL or numeric DR_PRODUCER_RUN_ID is required for the full release train')
     return preparing
 
 

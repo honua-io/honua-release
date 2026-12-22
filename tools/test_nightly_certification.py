@@ -142,7 +142,7 @@ def test_mint_needs_a_successful_train_and_a_live_night():
 def test_train_judges_a_published_receipt_but_never_runs_for_a_cancelled_night():
     condition = workflow()['jobs']['train']['if']
     ready = {'needs.protocol_ledger.result': 'success', 'needs.capacity.outputs.receipt_url': 'https://raw/x',
-             'needs.dr.outputs.receipt_url': 'https://raw/y',
+             'needs.dr.outputs.producer_run_id': '789',
              'needs.cloud_qualification.result': 'success',
              'needs.cloud_qualification.outputs.launch_stack_run_id': '123',
              'needs.cloud_qualification.outputs.runs_itself_run_id': '456'}
@@ -158,7 +158,7 @@ def test_train_judges_a_published_receipt_but_never_runs_for_a_cancelled_night()
     # An unbound ledger never becomes a candidate: the train does not run without one.
     assert not evaluate(condition, {**ready, 'needs.protocol_ledger.result': 'failure'}, needs_ok=False)
     assert not evaluate(condition, {**ready, 'needs.capacity.outputs.receipt_url': ''}, needs_ok=False)
-    assert not evaluate(condition, {**ready, 'needs.dr.outputs.receipt_url': ''}, needs_ok=False)
+    assert not evaluate(condition, {**ready, 'needs.dr.outputs.producer_run_id': ''}, needs_ok=False)
 
 
 def test_nightly_is_dispatch_only_and_takes_no_hand_supplied_input():
@@ -242,7 +242,8 @@ def test_nightly_and_candidate_ref_are_call_only_inputs():
     assert called['nightly'] == {'required': False, 'type': 'boolean', 'default': False}
     assert called['candidate_ref'] == {'required': False, 'type': 'string', 'default': ''}
     assert called['capacity_receipt_url']['required'] is True
-    assert called['dr_receipt_url']['required'] is True
+    assert called['dr_receipt_url']['required'] is False
+    assert called['dr_producer_run_id']['required'] is False
     # Preparation needs no qualification receipt yet. The executable preflight
     # still requires both URLs for every full manual train, including dry runs.
     assert dispatch['capacity_receipt_url']['required'] is False
@@ -393,7 +394,10 @@ if args[0] == 'run' and args[1] == 'download':
     if name != f"dr-receipt-location-{run_id}-{state['runs'][run_id]['run_attempt']}":
         save(); print('no artifact matches', file=sys.stderr); sys.exit(1)
     os.makedirs(directory, exist_ok=True)
-    json.dump({'receipt_url': state['dr_receipt_url']}, open(os.path.join(directory, 'receipt-location.json'), 'w'))
+    attempt = state['runs'][run_id]['run_attempt']
+    json.dump({'producer_run_id': run_id, 'run_attempt': str(attempt),
+               'artifact_name': f'dr-drill-full-platform-receipt-{run_id}-{attempt}'},
+              open(os.path.join(directory, 'receipt-location.json'), 'w'))
     save(); sys.exit(0)
 assert args[0] == 'api', args
 method = args[args.index('--method') + 1] if '--method' in args else 'GET'
@@ -602,7 +606,7 @@ def test_dr_drill_runs_on_trunk_after_trunk_moved_past_the_nightly(github):
     [dispatched] = github.load()['dispatches']
     assert dispatched['ref'] == 'refs/heads/trunk'
     assert dispatched['inputs'] == {'candidate_ref': SNAPSHOT}
-    assert outputs['receipt_url'] == github.load()['dr_receipt_url']
+    assert outputs['producer_run_id'] == '9001'
 
 
 @pytest.mark.parametrize('status', ['diverged', 'behind'])
