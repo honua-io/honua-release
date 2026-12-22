@@ -216,24 +216,36 @@ def test_resolve_fis_template_rejects_other_stack_template():
         resolve_fis_template_id(fake_aws, spec, ctx)
 
 
-def test_change_set_command_uses_rollback_and_validates_digest():
-    good_digest = "sha256:" + "a" * 64
-    bad_digest = "sha256:" + "b" * 64
+def test_change_set_command_uses_rollback_and_validates_image_uri_and_config():
+    good_uri = "registry.example.invalid/honua@sha256:" + "a" * 64
+    bad_uri = "registry.example.invalid/honua@sha256:" + "b" * 64
     ctx = TargetContext(
         stack_name="honua-gate-9",
         region="us-east-1",
-        good_image_digest=good_digest,
-        bad_image_digest=bad_digest,
+        good_image_uri=good_uri,
+        bad_image_uri=bad_uri,
         client_token="tok-2",
     )
-    cmd = build_create_change_set_command(get_case("bad_image_deploy"), ctx, "cs-bad-img")
-    assert "--on-stack-failure" in cmd and "ROLLBACK" in cmd
-    assert f"ParameterKey=ServerImageDigest,ParameterValue={bad_digest}" in cmd
+    img_cmd = build_create_change_set_command(get_case("bad_image_deploy"), ctx, "cs-bad-img")
+    assert "--on-stack-failure" in img_cmd and "ROLLBACK" in img_cmd
+    assert f"ParameterKey=ServerImageUri,ParameterValue={bad_uri}" in img_cmd
+    good_cfg_cmd = build_create_change_set_command(get_case("upgrade_good_config"), ctx, "cs-good-cfg")
+    assert "ParameterKey=WatchdogMode,ParameterValue=NotifyOnly" in good_cfg_cmd
+    bad_cfg_cmd = build_create_change_set_command(get_case("bad_config_push"), ctx, "cs-bad-cfg")
+    assert "ParameterKey=OidcAuthority,ParameterValue=https://invalid.example.invalid/oidc" in bad_cfg_cmd
+    cred_cmd = build_create_change_set_command(get_case("expired_credential"), ctx, "cs-cred")
+    assert "ParameterKey=ApplicationDatabasePasswordGeneration,ParameterValue=rotate-tok-2" in cred_cmd
     with pytest.raises(InjectionGuardError):
         build_create_change_set_command(
             get_case("upgrade_good_image"),
-            TargetContext(stack_name="honua-gate-9", region="us-east-1", good_image_digest="not-a-digest"),
+            TargetContext(stack_name="honua-gate-9", region="us-east-1", good_image_uri="sha256:" + "a" * 64),
             "cs-bad",
+        )
+    with pytest.raises(InjectionGuardError):
+        build_create_change_set_command(
+            get_case("expired_credential"),
+            TargetContext(stack_name="honua-gate-9", region="us-east-1", client_token="UPPER_" + "x" * 30),
+            "cs-bad-gen",
         )
 
 

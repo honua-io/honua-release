@@ -9,12 +9,13 @@ from .models import (
     CHAOS_CASE_TAG_KEY,
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
+    DB_PASSWORD_GENERATION_RE,
     EPHEMERAL_STACK_ROLE_TAG_VALUE,
     FIS_TEMPLATE_ROLE_TAG_VALUE,
     GATE_STACK_NAME_RE,
     GATE_TAG_KEY,
     GATE_TAG_VALUE,
-    IMAGE_DIGEST_RE,
+    IMAGE_URI_RE,
     LIFECYCLE_EPHEMERAL_TAG_VALUE,
     LIFECYCLE_TAG_KEY,
     MAX_BAKE_WINDOW_MINUTES,
@@ -39,8 +40,8 @@ class TargetContext:
     region: str
     stack_variant: StackVariant = StackVariant.STANDARD
     fis_template_prefix: str = ""
-    good_image_digest: str = ""
-    bad_image_digest: str = ""
+    good_image_uri: str = ""
+    bad_image_uri: str = ""
     client_token: str = ""
 
     def required_stack_tags(self) -> dict[str, str]:
@@ -197,24 +198,31 @@ def build_fis_start_command(
 def build_change_set_parameters(spec: CaseSpec, context: TargetContext) -> list[str]:
     change_kind = str(spec.injection.parameters.get("changeKind", ""))
     if change_kind == "good_image":
-        _require_digest(context.good_image_digest, "good_image_digest")
-        return [f"ParameterKey=ServerImageDigest,ParameterValue={context.good_image_digest}"]
+        _require_image_uri(context.good_image_uri, "good_image_uri")
+        return [f"ParameterKey=ServerImageUri,ParameterValue={context.good_image_uri}"]
     if change_kind == "bad_image":
-        _require_digest(context.bad_image_digest, "bad_image_digest")
-        return [f"ParameterKey=ServerImageDigest,ParameterValue={context.bad_image_digest}"]
+        _require_image_uri(context.bad_image_uri, "bad_image_uri")
+        return [f"ParameterKey=ServerImageUri,ParameterValue={context.bad_image_uri}"]
     if change_kind == "good_config":
-        return ["ParameterKey=ReadinessProbeTimeoutSeconds,ParameterValue=10"]
+        return ["ParameterKey=WatchdogMode,ParameterValue=NotifyOnly"]
     if change_kind == "bad_config":
-        return ["ParameterKey=ReadinessProbeTimeoutSeconds,ParameterValue=-1"]
+        return ["ParameterKey=OidcAuthority,ParameterValue=https://invalid.example.invalid/oidc"]
     param_key = str(spec.injection.parameters.get("parameterKey", ""))
+    if param_key == "ApplicationDatabasePasswordGeneration":
+        value = f"rotate-{context.client_token}"
+        if not DB_PASSWORD_GENERATION_RE.fullmatch(value):
+            raise InjectionGuardError(
+                f"{param_key} value '{value}' must match {DB_PASSWORD_GENERATION_RE.pattern}"
+            )
+        return [f"ParameterKey={param_key},ParameterValue={value}"]
     if param_key:
         return [f"ParameterKey={param_key},ParameterValue=rotate-{context.client_token}"]
     raise InjectionGuardError(f"Unsupported changeKind for case '{spec.case_id}'")
 
 
-def _require_digest(digest: str, label: str) -> None:
-    if not IMAGE_DIGEST_RE.fullmatch(digest):
-        raise InjectionGuardError(f"{label} must match sha256:<64 lowercase hex>")
+def _require_image_uri(uri: str, label: str) -> None:
+    if not IMAGE_URI_RE.fullmatch(uri):
+        raise InjectionGuardError(f"{label} must match <repository>@sha256:<64 lowercase hex>")
 
 
 def build_create_change_set_command(

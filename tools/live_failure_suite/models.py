@@ -35,7 +35,8 @@ HEARTBEAT_METRIC_NAMESPACE = "Honua/Operations"
 HEARTBEAT_METRIC_NAME = "Heartbeat"
 
 GATE_STACK_NAME_RE = re.compile(r"^honua-gate-[1-9][0-9]*$")
-IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+IMAGE_URI_RE = re.compile(r"^[^\s]+@sha256:[0-9a-f]{64}$")
+DB_PASSWORD_GENERATION_RE = re.compile(r"^[a-z0-9-]{0,32}$")
 
 REQUIRED_ASSERTIONS = (
     "recovery_time",

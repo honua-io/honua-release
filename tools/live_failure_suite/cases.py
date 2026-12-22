@@ -142,7 +142,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             action_id="cloudformation:ExecuteChangeSet",
             target_scope=TAG_SCOPE,
             parameters={"onStackFailure": "ROLLBACK", "changeKind": "bad_image"},
-            description="Deploy a failing image digest via CloudFormation change set expecting automatic rollback.",
+            description="Deploy a failing pinned image URI via CloudFormation change set expecting automatic rollback.",
         ),
         pass_rule=PassRule(
             max_recovery_seconds=480.0,
@@ -214,7 +214,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             action_id="cloudformation:ExecuteChangeSet",
             target_scope=TAG_SCOPE,
             parameters={"onStackFailure": "ROLLBACK", "changeKind": "good_image"},
-            description="Upgrade the stack to a verified non-schema server image digest.",
+            description="Upgrade the stack to a verified non-schema server image URI.",
         ),
         pass_rule=PassRule(
             max_recovery_seconds=420.0,
@@ -234,7 +234,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             action_id="cloudformation:ExecuteChangeSet",
             target_scope=TAG_SCOPE,
             parameters={"onStackFailure": "ROLLBACK", "changeKind": "bad_image"},
-            description="Attempt a non-schema upgrade to a deliberately failing image digest expecting rollback.",
+            description="Attempt a non-schema upgrade to a deliberately failing image URI expecting rollback.",
         ),
         pass_rule=PassRule(
             max_recovery_seconds=480.0,

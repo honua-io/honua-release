@@ -48,13 +48,13 @@ on:
         required: false
         type: string
         default: ""
-      good_image_digest:
-        description: Verified non-schema image digest (sha256:...) for upgrade_good_image
+      good_image_uri:
+        description: Verified non-schema pinned image URI (<repo>@sha256:...) for upgrade_good_image
         required: false
         type: string
         default: ""
-      bad_image_digest:
-        description: Deliberately failing image digest (sha256:...) for bad-image rollback cases
+      bad_image_uri:
+        description: Deliberately failing pinned image URI (<repo>@sha256:...) for bad-image rollback cases
         required: false
         type: string
         default: ""
@@ -150,8 +150,8 @@ jobs:
           BAKE_WINDOW_MINUTES: ${{ inputs.bake_window_minutes }}
           REGION: ${{ inputs.region }}
           FIS_PREFIX: ${{ inputs.fis_template_prefix }}
-          GOOD_IMAGE_DIGEST: ${{ inputs.good_image_digest }}
-          BAD_IMAGE_DIGEST: ${{ inputs.bad_image_digest }}
+          GOOD_IMAGE_URI: ${{ inputs.good_image_uri }}
+          BAD_IMAGE_URI: ${{ inputs.bad_image_uri }}
         run: |
           set -euo pipefail
           umask 077
@@ -163,8 +163,8 @@ jobs:
             --cases "$CASES" \
             --region "$REGION" \
             --fis-template-prefix "$FIS_PREFIX" \
-            --good-image-digest "$GOOD_IMAGE_DIGEST" \
-            --bad-image-digest "$BAD_IMAGE_DIGEST" \
+            --good-image-uri "$GOOD_IMAGE_URI" \
+            --bad-image-uri "$BAD_IMAGE_URI" \
             --out "$RUNNER_TEMP/live-failure-suite" \
             --summary "$GITHUB_STEP_SUMMARY" \
             --execute

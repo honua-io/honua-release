@@ -139,8 +139,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         region=args.region,
         stack_variant=variant,
         fis_template_prefix=args.fis_template_prefix,
-        good_image_digest=args.good_image_digest,
-        bad_image_digest=args.bad_image_digest,
+        good_image_uri=args.good_image_uri,
+        bad_image_uri=args.bad_image_uri,
     )
     for spec in cases:
         verify_target_before_injection(aws, spec, context)
@@ -198,8 +198,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_selection_args(run_cmd)
     run_cmd.add_argument("--region", default=DEFAULT_REGION)
     run_cmd.add_argument("--fis-template-prefix", default="")
-    run_cmd.add_argument("--good-image-digest", default="")
-    run_cmd.add_argument("--bad-image-digest", default="")
+    run_cmd.add_argument("--good-image-uri", default="")
+    run_cmd.add_argument("--bad-image-uri", default="")
     run_cmd.add_argument("--out", type=Path, required=True)
     run_cmd.add_argument("--summary", type=Path)
     run_cmd.add_argument("--execute", action="store_true")

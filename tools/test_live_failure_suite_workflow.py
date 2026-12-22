@@ -44,9 +44,13 @@ def test_workflow_checks_ephemeral_inputs_and_rolling_bake_window():
     assert "bake_probe" in inputs["case_set"]["options"]
     assert inputs["bake_window_minutes"]["default"] == "10"
     assert "150 USD/mo" in inputs["stack_name"]["description"]
+    assert "good_image_uri" in inputs
+    assert "bad_image_uri" in inputs
     assert "^honua-gate-[1-9][0-9]*$" in text
     assert "--stack-variant" in text
     assert "--bake-window-minutes" in text
+    assert "--good-image-uri" in text
+    assert "--bad-image-uri" in text
 
 
 def test_workflow_checks_zero_executed_skipped_and_missing_assertions():
