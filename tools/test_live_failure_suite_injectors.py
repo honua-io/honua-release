@@ -303,6 +303,7 @@ def test_config_change_sets_override_only_the_parameter_under_test():
 
 @pytest.mark.parametrize(("case_id", "changes"), [
     ("bad_config_push", {"stack_id": STACK_ID.replace("gate-9/", "gate-8/")}),
+    ("bad_image_deploy", {"existing_parameters": None}),
     ("bad_image_deploy", {"existing_parameters": ()}),
     ("upgrade_good_image", {"good_image_uri": "sha256:" + "a" * 64}),
     ("expired_credential", {"client_token": "UPPER_" + "x" * 30}),

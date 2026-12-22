@@ -290,7 +290,7 @@ def build_create_change_set_command(
     change_set_name: str,
 ) -> tuple[str, ...]:
     validate_stack_name(context.stack_name)
-    if context.existing_parameters is None:
+    if not context.existing_parameters:
         raise InjectionGuardError(
             "TargetContext.existing_parameters must be populated from describe-stacks before building a change set"
         )
