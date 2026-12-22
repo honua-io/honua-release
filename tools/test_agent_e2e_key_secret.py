@@ -98,7 +98,7 @@ def test_unknown_consume_never_retried_even_with_new_consumer(consumer, server, 
 def test_issued_secret_echo_is_rejected_before_retention(consumer):
     key = consumer.instance.consume('issuance', 'reference')
     consumer.change = 'echo'
-    with pytest.raises((PackError, ValueError)): key.probe(consumer.http, 'echo', 'GET', '/probe')
+    with pytest.raises(PackError): key.probe(consumer.http, 'echo', 'GET', '/probe')
     assert SECRET not in json.dumps(consumer.durable.state)
 
 

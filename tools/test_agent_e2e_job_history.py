@@ -109,7 +109,7 @@ def test_consistently_rehashed_invalid_history_cannot_supply_missed_states(histo
     elif change == 'retroactive-version': events[-1]['version'] = 6
     elif change == 'previous-version': events[-1]['version'] = 7
     rehash(report)
-    with pytest.raises((PackError, ValueError)):
+    with pytest.raises(PackError):
         replay(history_job)
 
 

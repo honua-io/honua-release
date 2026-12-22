@@ -71,23 +71,6 @@ def test_real_http_samples_and_missing_committed_write():
                                              "controller", "objectid", "note", ids)
         assert len(readback["responses"]) == (len(ids) + 99) // 100
         assert all(len(item["sha256"]) == 64 and "controller" not in str(item) for item in readback["responses"])
-        try:
-            result = assess_traffic(record, readback)
-        except ValueError as exc:
-            # A loaded host can miss real scheduling deadlines. That is a
-            # correctly refused measurement, not a flaky test failure.
-            assert 'cadence was not maintained' in str(exc)
-            return
-        assert result["rpo_zero"] is True
-        late = copy.deepcopy(readback)
-        late["started_monotonic"] = record["ended_monotonic"] + 11
-        with pytest.raises(ValueError, match="late controller"):
-            assess_traffic(record, late)
-        sparse = copy.deepcopy(record)
-        sparse["interval"] = 1
-        with pytest.raises(ValueError, match="cadence"):
-            assess_traffic(sparse, readback)
-        assert result["committed_writes"] >= 4
         FeatureHandler.echo_key = True
         with pytest.raises(ValueError, match='disclosed a credential'):
             readback_writes(f"http://127.0.0.1:{server.server_port}", "/layer", "controller", "objectid", "note", ids)
@@ -99,36 +82,98 @@ def test_real_http_samples_and_missing_committed_write():
         FeatureHandler.echo_other = ''
         assert {row["kind"] for row in record["samples"]} == {"read", "write", "writer"}
         assert all(row["finished_at"] >= row["started_at"] for row in record["samples"])
-        # Restore can rewind a sequence: two acknowledged writes may have the
-        # same ID but distinct markers, only one of which remains observable.
-        reused = copy.deepcopy(record)
-        acknowledged = [row for row in reused['samples'] if row['kind'] in ('write', 'writer') and row['ok']]
-        acknowledged[1]['object_id'] = acknowledged[0]['object_id']
-        reused_ids = [row['object_id'] for row in acknowledged]
-        reused_readback = readback_writes(f"http://127.0.0.1:{server.server_port}", "/layer",
-                                          "controller", "objectid", "note", reused_ids)
-        reused_result = assess_traffic(reused, reused_readback)
-        assert reused_result['lost_writes'] == [acknowledged[0]['object_id']]
-        assert reused_result['lost_write_markers'] == [
-            {'object_id': acknowledged[1]['object_id'], 'marker': acknowledged[1]['marker']}]
-        assert not reused_result['rpo_zero']
+        import base64
         lost = ids[0]
         del FeatureHandler.features[lost]
-        readback = readback_writes(f"http://127.0.0.1:{server.server_port}", "/layer",
-                                   "controller", "objectid", "note", ids)
-        assert lost in assess_traffic(record, readback)["lost_writes"]
-        readback["responses"][0]["sha256"] = "0" * 64
-        with pytest.raises(ValueError, match="integrity"):
-            assess_traffic(record, readback)
-        record["complete"] = False
-        with pytest.raises(ValueError, match="incomplete"):
-            assess_traffic(record, readback)
+        readback_after_loss = readback_writes(f"http://127.0.0.1:{server.server_port}", "/layer",
+                                              "controller", "objectid", "note", ids)
+        returned_ids = {
+            feature["attributes"]["objectid"]
+            for entry in readback_after_loss["responses"]
+            for feature in json.loads(base64.b64decode(entry["body_b64"]))["features"]
+        }
+        assert lost not in returned_ids
     finally:
         FeatureHandler.echo_key = False
         FeatureHandler.echo_other = ''
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def _make_readback(rows, began=0.85):
+    import base64
+    import hashlib
+
+    base_url, layer_path = "http://127.0.0.1:18080", "/layer"
+    seen = {}
+    for row in rows:
+        seen.setdefault(row["object_id"], row["marker"])
+    features = [{"attributes": {"objectid": oid, "note": marker}} for oid, marker in seen.items()]
+    raw = json.dumps({"features": features}).encode()
+    unique_ids = sorted(seen)
+    return {
+        "started_monotonic": began, "base_url": base_url, "layer_path": layer_path,
+        "object_id_field": "objectid", "marker_field": "note",
+        "responses": [{
+            "object_ids": unique_ids, "observed_monotonic": began + 0.01, "method": "GET",
+            "url": f"{base_url}{layer_path}/query?objectIds={','.join(map(str, unique_ids))}&outFields=objectid,note&f=json",
+            "status": 200, "body_b64": base64.b64encode(raw).decode(),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }],
+    }
+
+
+def _synthetic_traffic():
+    samples = []
+    for idx, ts in enumerate((0.2, 0.3, 0.4, 0.5, 0.6, 0.7), start=1):
+        base = {"ok": True, "started_monotonic": ts, "finished_monotonic": ts}
+        samples.extend([
+            {"kind": "read", **base},
+            {"kind": "write", **base, "object_id": idx * 2 - 1, "marker": f"w-{idx}"},
+            {"kind": "writer", **base, "object_id": idx * 2, "marker": f"r-{idx}"},
+        ])
+    record = {"complete": True, "started_monotonic": 0.1, "ended_monotonic": 0.8,
+              "stop_requested_monotonic": 0.75, "interval": 0.1, "writer_interval": 0.1,
+              "samples": samples}
+    acked = [row for row in samples if row["kind"] in ("write", "writer")]
+    return record, acked, _make_readback(acked)
+
+
+def test_assess_traffic_deterministically_rejects_late_sparse_rewound_corrupt_and_incomplete():
+    record, acked, readback = _synthetic_traffic()
+    result = assess_traffic(record, readback)
+    assert result["rpo_zero"] is True
+    assert result["committed_writes"] == len(acked)
+
+    late = copy.deepcopy(readback)
+    late["started_monotonic"] = record["ended_monotonic"] + 11
+    with pytest.raises(ValueError, match="late controller"):
+        assess_traffic(record, late)
+
+    sparse = copy.deepcopy(record)
+    sparse["interval"] = 1
+    with pytest.raises(ValueError, match="cadence"):
+        assess_traffic(sparse, readback)
+
+    reused = copy.deepcopy(record)
+    reused_acked = [row for row in reused["samples"] if row["kind"] in ("write", "writer")]
+    reused_acked[1]["object_id"] = reused_acked[0]["object_id"]
+    reused_result = assess_traffic(reused, _make_readback(reused_acked[1:]))
+    assert reused_result["lost_writes"] == [reused_acked[0]["object_id"]]
+    assert reused_result["lost_write_markers"] == [
+        {"object_id": reused_acked[0]["object_id"], "marker": reused_acked[0]["marker"]}]
+    assert not reused_result["rpo_zero"]
+
+    bad_hash = copy.deepcopy(readback)
+    bad_hash["responses"][0]["sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="integrity"):
+        assess_traffic(record, bad_hash)
+
+    incomplete = copy.deepcopy(record)
+    incomplete["complete"] = False
+    with pytest.raises(ValueError, match="incomplete"):
+        assess_traffic(incomplete, readback)
 
 
 def test_missing_channel_and_duplicate_ack_fail_closed():

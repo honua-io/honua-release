@@ -193,7 +193,9 @@ def test_an_image_outside_the_pinned_index_is_never_a_pass(gate):
       for sdk in range(3) for step in range(3) for field, value in (('status', 'blocked'), ('step', 'other'))],
 ])
 def test_one_failed_check_fails_the_row(gate, path, value):
-    assert problem(gate, replaced(passing(gate), path, value))
+    import re
+    reason = problem(gate, replaced(passing(gate), path, value))
+    assert isinstance(reason, str) and re.fullmatch(r'[1-9]\d* of [1-9]\d* checks failed', reason), reason
 
 
 @pytest.mark.parametrize('architecture', ['aarch64', 'arm64'])

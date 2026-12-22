@@ -77,7 +77,7 @@ def test_valid_controller_probe_retains_originals_and_only_resolves_two_resource
     assert len(denial.state.posts) == 1
     assert result['observations']['approval.pending']['publishedResourceIds'] == []
     assert all(not key.startswith('model-') for key in denial.studio.state.records)
-    with pytest.raises(AssertionError):  # append-only intent prevents a second request
+    with pytest.raises(AssertionError, match='final-controller-probe'):  # append-only intent prevents a second request
         denial.controller.observe(denial.selected, step='final')
     assert len(denial.state.posts) == 1
 
@@ -127,7 +127,7 @@ def test_replay_rejects_tampered_or_incomplete_native_custody(denial, change):
         body = copy.deepcopy(report['records']['denial']['response']['response']['body'])
         body['resourceIds'] = ['private-resource']
         report['records']['denial']['response']['response'] = response_evidence(403, json.dumps(body).encode())
-    with pytest.raises((PackError, ValueError)): replay(report, denial.declaration, window(denial))
+    with pytest.raises(PackError): replay(report, denial.declaration, window(denial))
 
 
 @pytest.mark.parametrize('change', ['method', 'status', 'principal', 'nested', 'different-binding'])
