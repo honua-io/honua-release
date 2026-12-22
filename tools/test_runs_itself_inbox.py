@@ -126,11 +126,11 @@ def test_a_queue_that_keeps_refilling_is_given_up_within_ten_minutes(tmp_path):
     assert entry['status'] == 'NOT_VERIFIED' and sum(waited) <= 600
 
 
-def test_two_failed_receives_leave_time_for_the_inbox_to_drain(tmp_path):
+def test_two_failed_receives_and_a_snapshot_leave_time_for_the_inbox_to_drain(tmp_path):
     aws, tap, waited = FakeRunsItselfAws(), FakeTap(), []
 
     def drains_after_four_minutes(client, stack):
-        aws.queued_count = 1 if sum(waited) < 240 else 0
+        aws.queued_count = 1 if sum(waited) < 240 or sum(waited) == 300 else 0
         ri_aws.verify_inbox_clean(client, stack)
     runner, _ = _fake_gate_runner(tap=tap)
     deps = _deps(aws, runner, tap, verify_inbox=drains_after_four_minutes, sleep=waited.append)

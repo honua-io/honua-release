@@ -254,7 +254,6 @@ def test_an_empty_aws_answer_fails_without_a_report(tmp_path, monkeypatch, opera
     monkeypatch.setattr(drift, 'AwsJsonTransport', lambda _region: (
         lambda *command: {} if command[1] == operation else answers(*command)))
     monkeypatch.setattr(drift, '_StrictHttpsTransport', lambda: _fake_https)
-    monkeypatch.setattr(drift, 'DEFAULT_DRIFT_POLL_S', 0.0)
     out = tmp_path / 'report.json'
     assert drift.main(['--stack-name', STACK_NAME, '--out', str(out)]) == 1
     assert not out.exists()
@@ -270,6 +269,7 @@ def _drift_steps() -> list[dict]:
     ({'INPUT_STACK_NAME': 'honua-other', 'VAR_STACK_NAME': STACK_NAME}, 'honua-other'),
     ({'VAR_STACK_NAME': 'not a stack'}, None),
     ({'VAR_STACK_NAME': STACK_NAME, 'LANE_ROLE': ''}, None),
+    ({'VAR_STACK_NAME': STACK_NAME, 'RELEASE_ROLE': ''}, None),
 ])
 @pytest.mark.parametrize('event', ['schedule', 'workflow_dispatch'])
 def test_the_drift_check_needs_a_stack_and_its_roles(tmp_path, event, settings, resolved) -> None:
