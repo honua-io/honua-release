@@ -161,6 +161,18 @@ def test_train_judges_a_published_receipt_but_never_runs_for_a_cancelled_night()
     assert not evaluate(condition, {**ready, 'needs.dr.outputs.producer_run_id': ''}, needs_ok=False)
 
 
+@pytest.mark.parametrize('job,producer', [('launch_stack_qualification', 'produce-launch-stack-proof.yml'),
+                                          ('cloud_qualification', 'produce-runs-itself-proof.yml')])
+def test_each_cloud_proof_wait_covers_the_producer_and_fits_its_own_job(job, producer):
+    waiting = workflow()['jobs'][job]
+    dispatched = step(waiting, 'Dispatch the')['run']
+    wait_minutes, = [int(seconds) / 60 for seconds in re.findall(r'--timeout (\d+)', dispatched)]
+    proof, = [spec for spec in workflow(producer)['jobs'].values()]
+    assert producer in dispatched
+    # GitHub stops a hosted job at six hours; ten minutes of it start and end the waiting job.
+    assert min(proof['timeout-minutes'], 350) <= wait_minutes <= waiting['timeout-minutes'] - 10
+
+
 def test_nightly_is_dispatch_only_and_takes_no_hand_supplied_input():
     nightly = workflow()
     triggers = nightly['triggers']
@@ -183,7 +195,8 @@ def test_write_scopes_live_only_on_the_jobs_that_use_them():
         'expected_ga': [],                       # boots the resolved server; writes only its artifact
         'protocol_ledger': ['contents'],         # refs/nightly-requirements/<sha>, refs/nightly-candidates/<sha>
         'capacity': [],                          # cross-repo work uses RELEASE_GH_TOKEN
-        'cloud_qualification': ['actions'],     # dispatches Launch Stack and Runs-Itself proofs in this repository
+        'launch_stack_qualification': ['actions'],  # dispatches the Launch Stack proof in this repository
+        'cloud_qualification': ['actions'],     # dispatches the Runs-Itself proof in this repository
         'dr': ['actions'],                       # dispatches the drill in this repository
         'train': ['attestations', 'id-token'],  # release-train's own declared scopes
         'mint': ['contents', 'id-token'],        # lock tag + keyless signature
@@ -329,7 +342,8 @@ def test_the_strict_train_runs_the_installed_client_gate():
     assert 'gate_installed_clients' in jobs['report']['needs']
     assemble = step(jobs['report'], 'Assemble platform gate-report.json')
     assert assemble['env']['S_INSTALLED'] == \
-        '${{ needs.gate_installed_clients.outputs.overall_status || needs.gate_installed_clients.result }}'
+        ("${{ needs.gate_installed_clients.result == 'success' && (needs.gate_installed_clients.outputs.overall_status "
+         "|| 'missing-verdict') || needs.gate_installed_clients.result }}")
     assert 'installed-clients|$S_INSTALLED' in assemble['run']
     called = workflow('gate-installed-clients.yml')
     assert set(called['triggers']['workflow_call']['outputs']) == {'overall_status'}
