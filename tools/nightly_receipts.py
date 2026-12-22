@@ -502,6 +502,20 @@ def dr_receipt_url(document: dict) -> str:
     return url
 
 
+def dr_producer_run_id(document: dict) -> str:
+    if not isinstance(document, dict):
+        raise ValueError('DR receipt location must be a JSON object')
+    run_id = str(document.get('producer_run_id', ''))
+    run_attempt = str(document.get('run_attempt', ''))
+    artifact_name = document.get('artifact_name', '')
+    if not RUN.fullmatch(run_id) or not RUN.fullmatch(run_attempt):
+        raise ValueError('DR receipt location must include numeric producer_run_id and run_attempt')
+    expected = f'dr-drill-full-platform-receipt-{run_id}-{run_attempt}'
+    if artifact_name != expected:
+        raise ValueError(f'DR receipt location artifact_name must be {expected}')
+    return run_id
+
+
 def main(argv=None, api=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -531,6 +545,8 @@ def main(argv=None, api=None) -> int:
     url.add_argument('--run-id', required=True, type=int)
     location = commands.add_parser('dr-url')
     location.add_argument('--location', type=Path, required=True)
+    dr_run = commands.add_parser('dr-producer-run')
+    dr_run.add_argument('--location', type=Path, required=True)
     protocol = commands.add_parser('dispatch-protocol')
     protocol.add_argument('--catalog', type=Path, required=True)
     protocol.add_argument('--manifest', type=Path, required=True)
@@ -590,6 +606,8 @@ def main(argv=None, api=None) -> int:
             import yaml  # only the protocol-ledger job installs PyYAML
             print(dispatch_aggregate(api, args.repository, args.requirements_revision,
                                      yaml.safe_load(args.manifest.read_text())))
+        elif args.command == 'dr-producer-run':
+            print(dr_producer_run_id(json.loads(args.location.read_text())))
         else:
             print(dr_receipt_url(json.loads(args.location.read_text())))
         return 0
