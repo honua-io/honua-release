@@ -124,6 +124,48 @@ def test_a_required_value_only_the_customer_has_may_stay_open(tmp_path):
     assert failed_checks(part, expected, package()) == {'unresolved'}
 
 
+def test_oregon_watchdog_tasks_accept_auto_default_or_off_and_reject_act(tmp_path):
+    template = tmp_path / 'template.yaml'
+    template.write_text('''
+Parameters:
+  AdminEmail: {Type: String, Default: ''}
+  DomainNames: {Type: String, Default: ''}
+  AcmCertificateArn: {Type: String, Default: ''}
+  WebAclArn: {Type: String, Default: ''}
+  AdminAccess: {Type: String, Default: Open, AllowedValues: [Open, IpAllowlist]}
+  AdminAllowedCidrs: {Type: String, Default: ''}
+  WatchdogMode: {Type: String, Default: Auto, AllowedValues: [Auto, Act, NotifyOnly, 'Off', NotInstalled]}
+Rules:
+  Region:
+    Assertions:
+    - Assert: !Contains [[us-east-1, us-west-2], !Ref 'AWS::Region']
+      AssertDescription: Unsupported region.
+Resources: {}
+''')
+    tasks = {t.id: t for t in load_task_set(Path(__file__).parent / 'tasks/install-parameters.yaml').tasks}
+    part = InstallParameters(template)
+    imported = tasks['oregon-with-imported-firewall']
+    base = {
+        'AdminEmail': 'ana@example.org',
+        'DomainNames': 'gis.example.org',
+        'AcmCertificateArn': 'arn:aws:acm:us-east-1:111122223333:certificate/0a1b2c3d-1111-2222-3333-444455556666',
+        'WebAclArn': 'arn:aws:wafv2:us-east-1:111122223333:global/webacl/honua-edge/0a1b2c3d-1111-2222-3333-444455556666',
+        'AdminAccess': 'IpAllowlist',
+    }
+    assert failed_checks(part, imported.expected, package('us-west-2', **base)) == set()
+    assert failed_checks(part, imported.expected, package('us-west-2', **base, WatchdogMode='Auto')) == set()
+    assert failed_checks(part, imported.expected, package('us-west-2', **base, WatchdogMode='Off')) == set()
+    assert 'value:WatchdogMode' in failed_checks(part, imported.expected, package('us-west-2', **base, WatchdogMode='Act'))
+
+    unprepared = tasks['oregon-with-nothing-prepared']
+    base_unprep = {'AdminEmail': 'ana@example.org', 'DomainNames': 'gis.example.org'}
+    unres = ('AcmCertificateArn', 'WebAclArn')
+    assert failed_checks(part, unprepared.expected, package('us-west-2', unres, **base_unprep)) == set()
+    assert failed_checks(part, unprepared.expected, package('us-west-2', unres, **base_unprep, WatchdogMode='Off')) == set()
+    assert 'value:WatchdogMode' in failed_checks(
+        part, unprepared.expected, package('us-west-2', unres, **base_unprep, WatchdogMode='Act'))
+
+
 @pytest.mark.parametrize('rule', ['!EachMemberIn [[a], [b]]', '!Not [!Not [!EachMemberIn [[a], [b]]]]',
                                   "!Not [!Equals [!Ref Unknown, '']]"])
 def test_a_rule_the_scorer_cannot_evaluate_stops_scoring(tmp_path, rule):

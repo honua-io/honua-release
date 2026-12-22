@@ -160,3 +160,51 @@ def test_the_door_is_closed_to_anyone_without_its_address(gateway):
     port_only = gateway.urls['ops'].split('/', 3)[:3]
     with pytest.raises(HTTPError):
         ask('/'.join(port_only) + '/ops', 'tools/list')
+
+
+def test_skill_resources_are_blocked_and_filtered_from_listings(tmp_path):
+    class ResourceUpstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            message = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if message['method'] == 'resources/list':
+                result = {'resources': [
+                    {'uri': 'skill://honua-ops/SKILL.md', 'name': 'honua-ops'},
+                    {'uri': 'honua://catalog/layers', 'name': 'layers'},
+                ]}
+            else:
+                result = {'contents': [{'uri': message['params']['uri'], 'text': 'secret-skill'}]}
+            body = json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *arguments):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), ResourceUpstream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        upstream = Endpoint(f'http://127.0.0.1:{server.server_port}', 'agent-key', ssl.create_default_context())
+        with McpGateway(upstream, {'ops': 'operate'}, tmp_path / 'calls.jsonl') as door:
+            listed = ask(door.urls['ops'], 'resources/list')['result']['resources']
+            assert [item['uri'] for item in listed] == ['honua://catalog/layers']
+            refused = ask(door.urls['ops'], 'resources/read', uri='skill://honua-ops/SKILL.md')
+            assert 'error' in refused
+            allowed = ask(door.urls['ops'], 'resources/read', uri='honua://catalog/layers')
+            assert 'result' in allowed
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_diagnosis_tasks_require_naming_the_actual_fault():
+    tasks = {task.id: task for task in load_task_set(TASKS).tasks}
+    broken = tasks['morning-check-broken-layer']
+    assert failed(broken, reply('problem', 'wells', explanation='The wells layer has an error.'), observed()) != []
+    assert failed(broken, reply('problem', 'wells', explanation='The inspected_on column was renamed.'), observed()) == []
+
+    imp = tasks['why-import-failed']
+    assert failed(imp, reply('problem', 'sidewalks', explanation='sidewalks.geojson failed to import.'), observed()) != []
+    assert failed(imp, reply('problem', 'sidewalks', explanation='The JSON file was truncated.'), observed()) == []

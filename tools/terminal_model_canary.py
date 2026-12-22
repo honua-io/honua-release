@@ -1053,7 +1053,7 @@ def failure_cause(exc: BaseException) -> str:
             return UNDETERMINED
         if isinstance(current, urllib.error.URLError):
             return INFRASTRUCTURE
-        if isinstance(current, (TimeoutError, ConnectionError, BrokenPipeError)):
+        if isinstance(current, (TimeoutError, ConnectionError, BrokenPipeError, http.client.HTTPException)):
             return INFRASTRUCTURE
         if isinstance(current, (UnicodeDecodeError, ValueError, TypeError, KeyError, OSError)):
             return UNDETERMINED
@@ -1181,7 +1181,10 @@ class CandidateProxyClient:
                 with self._open(request, timeout=self.timeout_seconds) as response:
                     payload = strict_json(self._read(response).decode("utf-8"))
             except urllib.error.HTTPError as exc:
-                detail = self.redactor.text(exc.read(65536).decode("utf-8", "replace"))[:300]
+                try:
+                    detail = self.redactor.text(exc.read(65536).decode("utf-8", "replace"))[:300]
+                except (http.client.HTTPException, ValueError, OSError):
+                    detail = ""
                 raise CanaryError(f"candidate AI admission {operation} failed: {exc} ({detail})") from exc
             except (urllib.error.URLError, http.client.HTTPException, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise CanaryError(f"candidate AI admission {operation} failed: {exc}") from exc
@@ -1291,7 +1294,7 @@ class CandidateProxyClient:
                     fields = [str(problem.get(key)) for key in ("code", "errorCode", "title", "detail")
                               if isinstance(problem.get(key), (str, int)) and str(problem.get(key)).strip()]
                     detail = self.redactor.text(re.sub(r"\s+", " ", "; ".join(fields)))[:300]
-            except (ValueError, OSError):
+            except (http.client.HTTPException, ValueError, OSError):
                 detail = ""
             message = f"candidate Studio proxy request failed: {exc}" + (f" ({detail})" if detail else "")
             # A 5xx is the provider or proxy failing. ProviderTransientFailure records it as
@@ -2444,7 +2447,7 @@ def execute_live(
         receipt["status"] = "pass"
         receipt.update(executionOutcome="completed", functionalGpExecuted=True)
         receipt["scope"]["executionToGreen"] = "pass"
-    except (CanaryError, subprocess.TimeoutExpired, OSError, ValueError, TypeError, KeyError) as exc:
+    except (CanaryError, subprocess.TimeoutExpired, OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as exc:
         detail = (str(exc) if isinstance(exc, CanaryError)
                   else f"candidate/driver evidence validation failed ({type(exc).__name__})")
         if active_stage:

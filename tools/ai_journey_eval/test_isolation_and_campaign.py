@@ -228,6 +228,28 @@ def test_agent_crash_is_recorded_as_crashed(run_trial):
     assert (record['status'], record['success'], record['sentencesToDone']) == ('crashed', False, None)
 
 
+def test_agent_timeout_is_scored_as_failure_not_retried(tmp_path, monkeypatch):
+    import subprocess
+
+    def timed_out(session, arguments, prompt):
+        raise subprocess.TimeoutExpired(arguments, timeout=1)
+
+    skill = tmp_path / 'skill'
+    skill.mkdir()
+    (skill / 'SKILL.md').write_text('---\nname: demo-skill\n---\n')
+    monkeypatch.setitem(campaigns.AGENTS, 'scripted', ScriptedAgent())
+    monkeypatch.setattr(campaigns, 'cli_environment',
+                        lambda home, kind: {'HOME': str(home), 'CLAUDE_CODE_OAUTH_TOKEN': TOKEN})
+    monkeypatch.setattr(campaigns, 'probe', lambda sandbox, hidden: None)
+    monkeypatch.setattr(campaigns.TrialSession, 'execute', timed_out)
+    task_set = TaskSet(SKILL, (Task('task', 'Do it. Now.', {'answer': 'right'}),))
+    planned, = campaigns.plan_trials(task_set, [('scripted', WITHOUT_SKILL)], range(1, 2))
+    setup = campaigns.Campaign(ScriptedPart(), task_set, skill, (), tmp_path / 'out')
+    record = campaigns.Trial(setup, planned).run()
+    assert (record['status'], record['success'], record['sentencesToDone']) == ('scored', False, None)
+    assert record['timedOut'] is True
+
+
 def test_isolation_is_checked_on_every_turn(run_trial, monkeypatch):
     checked = []
     monkeypatch.setattr(campaigns, 'require_expected_session', lambda inventory, expected: checked.append(expected))
