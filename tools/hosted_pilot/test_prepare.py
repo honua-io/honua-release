@@ -63,9 +63,28 @@ class PreparationBoundary(unittest.TestCase):
         self.factory, self.agent = factory, agent
         return config, durable, client, workspace
 
+    def fake_ecs_for(self, config):
+        human = config['humanCreator']
+        task_arn = 'arn:aws:ecs:us-east-1:123456789012:task/honua-pilot-unit/' + 'a' * 32
+        ecs = MagicMock()
+        ecs.describe_tasks.return_value = {
+            'failures': [],
+            'tasks': [{'taskArn': task_arn, 'taskDefinitionArn': 'arn:aws:ecs:us-east-1:123456789012:task-definition/ctrl:1'}],
+        }
+        ecs.describe_task_definition.return_value = {
+            'taskDefinition': {
+                'containerDefinitions': [{
+                    'name': 'campaign-controller',
+                    'secrets': [{'name': human['credentialEnv'], 'valueFrom': human['secretArn'] + ':::' + human['versionId']}],
+                }]
+            }
+        }
+        return task_arn, ecs
+
     def test_actual_workspace_and_turn_are_read_back_under_issued_identity_without_guessed_headers(self):
         config, durable, client, workspace = self.context_setup()
-        with patch('prepare.BootstrapHttp', side_effect=self.factory) as transports, patch('prepare.verify_injected_secret'), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': 'actual-native-task'}):
+        task_arn, ecs = self.fake_ecs_for(config)
+        with patch('prepare.BootstrapHttp', side_effect=self.factory) as transports, patch('worker_mcp_configuration.sdk', return_value=ecs), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': task_arn}):
             result = prepare.native_context(durable, config)
         self.assertFalse(result['qualification'])
         self.assertEqual(result['value']['agentContext'], {'workspaceId': workspace['workspaceId'], 'turnId': config['turnId']})
@@ -77,7 +96,7 @@ class PreparationBoundary(unittest.TestCase):
         self.assertEqual([call.args[1] for call in self.agent.json.call_args_list], ['GET', 'GET', 'GET'])
         self.assertEqual(client.json.call_count, 3)
         self.assertEqual(self.agent.json.call_count, 3)
-        with patch('prepare.BootstrapHttp', side_effect=self.factory) as transports, patch('prepare.verify_injected_secret'), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': 'actual-native-task'}):
+        with patch('prepare.BootstrapHttp', side_effect=self.factory) as transports, patch('worker_mcp_configuration.sdk', return_value=ecs), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': task_arn}):
             with self.assertRaisesRegex(ValueError, 'already started'):
                 prepare.native_context(durable, config)
         self.assertEqual(client.json.call_count, 3)
@@ -85,7 +104,8 @@ class PreparationBoundary(unittest.TestCase):
 
     def test_changed_native_turn_context_retains_original_start_and_never_retries(self):
         config, durable, client, _ = self.context_setup(changed_context=True)
-        with patch('prepare.BootstrapHttp', side_effect=self.factory) as transports, patch('prepare.verify_injected_secret'), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': 'actual-native-task'}):
+        task_arn, ecs = self.fake_ecs_for(config)
+        with patch('prepare.BootstrapHttp', side_effect=self.factory) as transports, patch('worker_mcp_configuration.sdk', return_value=ecs), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': task_arn}):
             with self.assertRaisesRegex(ValueError, 'actual context/turn'):
                 prepare.native_context(durable, config)
         self.assertEqual(client.json.call_count, 3)
@@ -94,11 +114,12 @@ class PreparationBoundary(unittest.TestCase):
 
     def test_different_issued_key_cannot_reopen_original_context_operation(self):
         config, durable, client, _ = self.context_setup()
-        with patch('prepare.BootstrapHttp', side_effect=self.factory), patch('prepare.verify_injected_secret'), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': 'actual-native-task'}):
+        task_arn, ecs = self.fake_ecs_for(config)
+        with patch('prepare.BootstrapHttp', side_effect=self.factory), patch('worker_mcp_configuration.sdk', return_value=ecs), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': task_arn}):
             prepare.native_context(durable, config)
         issued = next(iter(durable.state['scenarioOperations'].values()))
         issued['value'] = dict(issued['value'], apiKeyId='22222222-2222-2222-2222-222222222222')
-        with patch('prepare.BootstrapHttp', side_effect=self.factory), patch('prepare.verify_injected_secret'), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': 'actual-native-task'}):
+        with patch('prepare.BootstrapHttp', side_effect=self.factory), patch('worker_mcp_configuration.sdk', return_value=ecs), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': task_arn}):
             with self.assertRaisesRegex(ValueError, 'already started'):
                 prepare.native_context(durable, config)
         self.assertEqual(client.json.call_count, 3)
@@ -107,8 +128,9 @@ class PreparationBoundary(unittest.TestCase):
 
     def test_machine_creator_is_refused_before_workspace_creation(self):
         config, durable, client, _ = self.context_setup()
+        task_arn, ecs = self.fake_ecs_for(config)
         self.human_target['principal']['isHumanSession'] = False
-        with patch('prepare.BootstrapHttp', side_effect=self.factory), patch('prepare.verify_injected_secret'), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': 'actual-native-task'}):
+        with patch('prepare.BootstrapHttp', side_effect=self.factory), patch('worker_mcp_configuration.sdk', return_value=ecs), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': task_arn}):
             with self.assertRaisesRegex(ValueError, 'server-observed actual human'):
                 prepare.native_context(durable, config)
         self.assertEqual(client.json.call_count, 1)
@@ -116,8 +138,9 @@ class PreparationBoundary(unittest.TestCase):
 
     def test_wrong_agent_studio_owner_is_refused_before_workspace_creation(self):
         config, durable, client, _ = self.context_setup()
+        task_arn, ecs = self.fake_ecs_for(config)
         self.agent_target['principal']['studioOwnerId'] = self.agent_target['principal']['actorId']
-        with patch('prepare.BootstrapHttp', side_effect=self.factory), patch('prepare.verify_injected_secret'), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': 'actual-native-task'}):
+        with patch('prepare.BootstrapHttp', side_effect=self.factory), patch('worker_mcp_configuration.sdk', return_value=ecs), patch.dict(os.environ, {'PILOT_CONTROLLER_TASK_ARN': task_arn}):
             with self.assertRaisesRegex(ValueError, 'Studio owner or human/agent tenant'):
                 prepare.native_context(durable, config)
         self.assertEqual(client.json.call_count, 1)

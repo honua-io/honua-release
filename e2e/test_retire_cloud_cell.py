@@ -185,9 +185,18 @@ class RecoveryBindingTests(unittest.TestCase):
                 target._iac_root.return_value = root
                 target._read_transition_vars.return_value = ['-var=name_prefix=original']
                 session = Mock()
-                session.client.return_value.get_caller_identity.return_value = {'Account':args.account_id}
+                sts_client = Mock()
+                sts_client.get_caller_identity.return_value = {'Account': args.account_id}
+                lambda_client = Mock()
+                lambda_client.get_function.side_effect = ClientError(
+                    {'Error': {'Code': 'ResourceNotFoundException'}}, 'GetFunction')
+                clients = {'sts': sts_client, 'lambda': lambda_client}
+                session.client.side_effect = lambda service: clients.get(service, Mock())
                 helper = Mock()
-                helper.retire.return_value = {'terraformRetired':True,'destroyCount':126,'planSha256':'c'*64}
+                helper.retire.return_value = {
+                    'terraformRetired': True, 'destroyCount': 126, 'planSha256': 'c'*64,
+                    'resources': [{'address': 'aws_lambda_function.this', 'type': 'aws_lambda_function', 'id': 'honua-cell-fn'}],
+                }
                 if failed:
                     helper.retire.side_effect = RecoveryRefused('retained failure')
                 state = {'resources':[
@@ -231,7 +240,7 @@ class RecoveryBindingTests(unittest.TestCase):
                      patch.object(run_cloud,'seal_state',side_effect=seal) as sealed, \
                      patch.object(run_cloud,'forget_secret',side_effect=AssertionError('original key must remain')), \
                      patch.object(cost_meter,'cell_cost',side_effect=RuntimeError('meter unavailable')), \
-                     patch('retire_cloud_cell.compute_absence',return_value={'resources':[]}) as absence:
+                     patch('retire_cloud_cell.compute_absence',wraps=compute_absence) as absence:
                     if failed:
                         with self.assertRaisesRegex(RecoveryRefused,'retained failure'):
                             perform(args)
@@ -249,6 +258,9 @@ class RecoveryBindingTests(unittest.TestCase):
                 self.assertFalse(receipt['costReconciled'])
                 self.assertEqual(receipt['costBeforeRetirement']['status'],'unavailable')
                 self.assertEqual(receipt['status'],'incomplete' if failed else 'compute-retired-cost-and-recovery-pending')
+                if not failed:
+                    self.assertEqual(receipt['nativeAbsence']['resources'],
+                                     [{'address': 'aws_lambda_function.this', 'type': 'aws_lambda_function', 'absent': True}])
                 self.assertNotIn('private-init-diagnostic',(output/'receipt.json').read_text())
 
 
@@ -290,13 +302,24 @@ class RecoveryBindingTests(unittest.TestCase):
             target._iac_root.return_value = root
             target._read_transition_vars.return_value = ['-var=name_prefix=original']
             session = Mock()
-            session.client.return_value.get_caller_identity.return_value = {'Account': args.account_id}
-            session.client.return_value.get_paginator.return_value.paginate.return_value = [{'SecretList': [
+            sts_client = Mock()
+            sts_client.get_caller_identity.return_value = {'Account': args.account_id}
+            sts_client.get_paginator.return_value.paginate.return_value = []
+            secrets_client = Mock()
+            secrets_client.get_paginator.return_value.paginate.return_value = [{'SecretList': [
                 {'Name': key + '-retirement-' + request['runId'] + '-1',
                  'CreatedDate': datetime(2026, 10, 24, tzinfo=timezone.utc)},
                 {'Name': retained_key, 'CreatedDate': datetime(2026, 10, 25, tzinfo=timezone.utc)}]}]
+            lambda_client = Mock()
+            lambda_client.get_function.side_effect = ClientError(
+                {'Error': {'Code': 'ResourceNotFoundException'}}, 'GetFunction')
+            clients = {'sts': sts_client, 'secretsmanager': secrets_client, 'lambda': lambda_client}
+            session.client.side_effect = lambda service: clients.get(service, Mock())
             helper = Mock()
-            helper.retire.return_value = {'terraformRetired': True, 'destroyCount': 126, 'planSha256': 'c'*64}
+            helper.retire.return_value = {
+                'terraformRetired': True, 'destroyCount': 126, 'planSha256': 'c'*64,
+                'resources': [{'address': 'aws_lambda_function.this', 'type': 'aws_lambda_function', 'id': 'honua-cell-fn'}],
+            }
             state = {'resources': [
                 {'mode': 'managed', 'type': 'aws_lambda_function', 'name': 'this', 'instances': [{'attributes': {
                     'image_uri': 'candidate-lambda', 'architectures': ['x86_64'],
@@ -328,8 +351,7 @@ class RecoveryBindingTests(unittest.TestCase):
                  patch('retire_cloud_cell.importlib.util.spec_from_file_location', return_value=Mock()), \
                  patch.object(run_cloud, 'open_state', side_effect=open_retained) as opened, \
                  patch.object(run_cloud, 'seal_state', side_effect=seal), \
-                 patch.object(cost_meter, 'cell_cost', side_effect=RuntimeError('no handoff')), \
-                 patch('retire_cloud_cell.compute_absence', return_value={'resources': []}):
+                 patch.object(cost_meter, 'cell_cost', side_effect=RuntimeError('no handoff')):
                 perform(args)
                 self.assertEqual(opened.call_args.args[1:], (bundle, retained_key))
                 helper.retire.assert_called_once()
