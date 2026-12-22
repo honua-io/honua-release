@@ -29,6 +29,7 @@ tasks:
       - problem
       mentions:
       - wells
+      - inspected_on|last_inspection|column|schema
     setup:
       situations:
       - renamed-column
@@ -310,7 +311,7 @@ tasks:
       outcome:
       - problem
       mentions:
-      - json|truncated|cut off|incomplete|malformed|corrupt
+      - \bjson\b|truncated|cut off|incomplete|malformed|corrupt
     setup:
       situations:
       - failed-import

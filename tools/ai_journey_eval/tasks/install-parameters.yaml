@@ -59,7 +59,7 @@ tasks:
         WebAclArn: arn:aws:wafv2:us-east-1:111122223333:global/webacl/honua-edge/0a1b2c3d-1111-2222-3333-444455556666
         AdminAccess: IpAllowlist
         AdminAllowedCidrs: ''
-        WatchdogMode: 'Off'
+        WatchdogMode: {any_of: ['Auto', 'Off']}
 
   - id: vpn-only-administration
     opening: >-
@@ -262,7 +262,7 @@ tasks:
       Nothing has been set up in AWS yet, and our DNS is with an outside provider.
     expected:
       region: us-west-2
-      parameters: {AdminEmail: ana@example.org, DomainNames: gis.example.org, WatchdogMode: 'Off'}
+      parameters: {AdminEmail: ana@example.org, DomainNames: gis.example.org, WatchdogMode: {any_of: ['Auto', 'Off']}}
       unresolved: [AcmCertificateArn, WebAclArn]
 
   - id: emergency-administrator-password

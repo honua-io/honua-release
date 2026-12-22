@@ -106,6 +106,31 @@ def test_only_unscored_trials_run_again_and_the_crash_stays_on_record(tmp_path, 
         main(['retry', str(output), *inputs])
 
 
+def test_retry_stops_after_max_crash_retries(tmp_path, monkeypatch):
+    output, tasks = tmp_path / 'out', tmp_path / 'tasks.yaml'
+    (tmp_path / 'template.yaml').write_text(TEMPLATE)
+    tasks.write_text(TASKS)
+    skill = tmp_path / 'skill'
+    skill.mkdir()
+    (skill / 'SKILL.md').write_text('---\nname: demo\n---\n')
+
+    def always_crash(campaign, planned, workers):
+        for trial in planned:
+            directory = campaign.output / 'trials' / '-'.join(map(str, trial_key(trial)))
+            directory.mkdir(parents=True)
+            (directory / 'trial.json').write_text(json.dumps(trial | {
+                'status': 'crashed', 'success': False, 'sentencesToDone': None, 'seconds': 1.0}))
+
+    monkeypatch.setattr(command_line, 'run_trials', always_crash)
+    monkeypatch.setattr(command_line, '_cli_version', lambda command: '1')
+    monkeypatch.setattr(command_line, 'require_maskable', lambda paths: None)
+    inputs = ['--template', str(tmp_path / 'template.yaml'), '--tasks', str(tasks)]
+    main(['run', *inputs, '--skill', str(skill), '--output', str(output), '--models', 'opus', '--runs', '1'])
+    main(['retry', str(output), *inputs])
+    with pytest.raises(SystemExit, match='retry limit'):
+        main(['retry', str(output), *inputs])
+
+
 TASKS = 'schema: honua.ai-journey-task-set/v1\nskill: demo\n' \
         'tasks: [{id: plain, opening: Install it., expected: {region: us-east-1}}]\n'
 TEMPLATE = """

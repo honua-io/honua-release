@@ -139,7 +139,7 @@ class Trial:
         self.directory.mkdir(parents=True)
         scratch = Path(tempfile.mkdtemp(prefix='ai-journey-'))
         started = time.monotonic()
-        status, error = SCORED, None
+        status, error, timed_out = SCORED, None, False
         try:
             session = TrialSession(self.campaign, self.agent, scratch)
             self.secrets |= session.secrets()
@@ -147,12 +147,18 @@ class Trial:
             probe(session.sandbox, list(self.campaign.hidden))
             with self.campaign.part.world(self.task, session.workspace, self.directory) as world:
                 self.secrets |= world.secrets
-                self._converse(session, world)
+                try:
+                    self._converse(session, world)
+                except subprocess.TimeoutExpired as failure:
+                    timed_out = True
+                    error = f'{type(failure).__name__}: {failure}'
         except Exception as failure:  # A trial that cannot be scored invalidates the campaign; it is never dropped.
             status, error = CRASHED, f'{type(failure).__name__}: {failure}'
         finally:
             shutil.rmtree(scratch)
         record = self._record(status, error, round(time.monotonic() - started, 1))
+        if timed_out:
+            record['timedOut'] = True
         self._write('trial.json', json.dumps(record, indent=2) + '\n')
         return record
 
@@ -212,7 +218,7 @@ class Trial:
                            'usage': turn.usage, 'listPriceUsd': turn.list_price_usd})
 
     def _record(self, status: str, error: str | None, seconds: float) -> dict:
-        scored = status == SCORED
+        scored = status == SCORED and error is None
         return {**self.planned, 'setup': self.task.setup, 'status': status, 'error': error, 'seconds': seconds,
                 'success': scored and first_judgement(self.turns)['passed'],
                 'sentencesToDone': self.sentences if scored and self.done else None,

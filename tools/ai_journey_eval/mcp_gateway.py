@@ -19,7 +19,29 @@ FORWARDED_REQUEST_HEADERS = ('Accept', 'Content-Type', 'Mcp-Session-Id', 'Mcp-Pr
                              'Mcp-Name')
 FORWARDED_RESPONSE_HEADERS = ('Content-Type', 'Mcp-Session-Id')
 REFUSED_CODE = -32601
+BLOCKED_URI_PREFIXES = ('skill://',)
 _ISSUED_KEY = re.compile(r'hnua_[\w-]+')
+
+
+def _is_blocked_uri(uri: object) -> bool:
+    return isinstance(uri, str) and uri.startswith(BLOCKED_URI_PREFIXES)
+
+
+def _filter_resource_listing(content_type: str, body: bytes, messages: list[dict]) -> bytes:
+    changed = False
+    for message in messages:
+        result = message.get('result')
+        resources = result.get('resources') if isinstance(result, dict) else None
+        if isinstance(resources, list):
+            kept = [item for item in resources if not _is_blocked_uri((item or {}).get('uri'))]
+            if len(kept) != len(resources):
+                result['resources'] = kept
+                changed = True
+    if not changed:
+        return body
+    if 'event-stream' in content_type:
+        return ''.join(f'data: {json.dumps(message)}\n\n' for message in messages).encode('utf-8')
+    return json.dumps(messages[0]).encode('utf-8')
 
 
 def response_messages(content_type: str, body: bytes) -> list[dict]:
@@ -105,17 +127,27 @@ class McpGateway:
 
     def forward(self, name: str, headers: Mapping[str, str], body: bytes) -> tuple[int, dict[str, str], bytes]:
         message = json.loads(body)
-        tool = message.get('params', {}).get('name') if message.get('method') == 'tools/call' else None
+        method = message.get('method')
+        params = message.get('params') or {}
+        tool = params.get('name') if method == 'tools/call' else None
         if tool is not None and tool not in self.allowed:
             refusal = {'jsonrpc': '2.0', 'id': message.get('id'),
                        'error': {'code': REFUSED_CODE, 'message': f'Unknown tool: {tool}'}}
+            self._keep(name, message, [refusal])
+            return HTTPStatus.OK, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
+        if method == 'resources/read' and _is_blocked_uri(params.get('uri')):
+            refusal = {'jsonrpc': '2.0', 'id': message.get('id'),
+                       'error': {'code': REFUSED_CODE, 'message': 'Resource not available'}}
             self._keep(name, message, [refusal])
             return HTTPStatus.OK, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
         request = Request(f'{self.upstream.base}/mcp?view={self.views[name]}', data=body, headers={
             'X-API-Key': self.upstream.api_key,
             **{header: headers[header] for header in FORWARDED_REQUEST_HEADERS if headers.get(header)}})
         status, received, answer = self._exchange(request)
-        messages = response_messages(received.get('Content-Type', ''), answer) if answer else []
+        content_type = received.get('Content-Type', '')
+        messages = response_messages(content_type, answer) if answer else []
+        if method == 'resources/list' and messages:
+            answer = _filter_resource_listing(content_type, answer, messages)
         self._keep(name, message, messages)
         kept = {header: received[header] for header in FORWARDED_RESPONSE_HEADERS if received.get(header)}
         return status, kept, answer

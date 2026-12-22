@@ -31,6 +31,7 @@ TASK_SETS = Path(__file__).parent / 'tasks'
 CAMPAIGN_SCHEMA = 'honua.ai-journey-campaign/v1'
 DEFAULT_RUNS = 3
 DEFAULT_WORKERS = 4
+MAX_CRASH_RETRIES = 1
 SHARED_SCORER_FILES = tuple(Path(__file__).with_name(name) for name in ('journey.py', 'campaign.py', 'rescore.py'))
 PART_INPUTS = ('templateSha256', 'serverImage')
 SHARED_IDENTITY = ('taskSetSha256', *PART_INPUTS, 'scorerSha256', 'answerContract', 'models', 'cliVersions')
@@ -116,8 +117,16 @@ def retry(arguments: argparse.Namespace) -> int:
             raise SystemExit(f'the trials cannot be repeated: {name} differs')
     records = [json.loads(path.read_bytes()) for path in sorted(output.glob('trials/*/trial.json'))]
     hidden = _paths_to_hide(arguments.template, output)
-    scored = {trial_key(trial) for trial in records if trial['status'] != CRASHED}
+    by_key = {trial_key(trial): trial for trial in records}
+    scored = {key for key, trial in by_key.items() if trial['status'] != CRASHED}
     unscored = [trial for trial in header['planned'] if trial_key(trial) not in scored]
+    for trial in unscored:
+        key = trial_key(trial)
+        name = '-'.join(map(str, key))
+        crashes = output / CRASHED / name
+        previous = sum(1 for _ in crashes.iterdir()) if crashes.is_dir() else 0
+        if by_key.get(key, {}).get('status') == CRASHED and previous >= MAX_CRASH_RETRIES:
+            raise SystemExit(f'retry limit reached ({MAX_CRASH_RETRIES}) for {name}')
     for trial in unscored:
         _keep_crash(output, '-'.join(map(str, trial_key(trial))))
     run_trials(Campaign(part, task_set, output / 'skill', hidden, output), unscored, arguments.workers)
