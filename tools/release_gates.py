@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Callable
 
@@ -25,6 +26,7 @@ VERDICT_SCHEMA = 'honua.release-gates-verdict/v1'
 GATE_IDS = ('installs', 'serves', 'runs-itself', 'safe-to-change', 'agent-operates', 'agent-builds')
 PROVEN, RED, NOT_PROVEN = 'proven', 'red', 'not-proven'
 BUILT, PLANNED = 'built', 'planned'
+RUN_LINK = re.compile(r'https://github\.com/honua-io/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]*')
 
 
 class EvidenceError(ValueError):
@@ -124,8 +126,8 @@ def _case_results(question: Question, released: Round) -> CaseEvidence:
         raise EvidenceError(f'results for cases no gate plans: {sorted(unplanned)}')
     if entry.get('status') != 'passed':
         return CaseEvidence(f'{entry.get("status")}: {entry.get("detail") or "no detail given"}')
-    if not str(entry.get('evidence') or '').startswith('https://'):
-        return CaseEvidence('the passing case links no evidence')
+    if not RUN_LINK.fullmatch(str(entry.get('evidence'))):
+        return CaseEvidence('the passing case links no workflow run as its evidence')
     return CaseEvidence(None, [entry['evidence']])
 
 

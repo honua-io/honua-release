@@ -777,7 +777,7 @@ def _promise_receipt(source: ReceiptSource, run_id: int, token: str) -> dict | N
 
 def _producer_runs(source: ReceiptSource, token: str, since: dt.datetime) -> list[dict]:
     listing = (f"{API}/repos/{source.repo}/actions/workflows/{urllib.parse.quote(source.workflow)}/runs?"
-               + urllib.parse.urlencode({"branch": "trunk", "status": "completed"}))
+               + urllib.parse.urlencode({"branch": "trunk"}))
     raws, complete = _completed_history(listing, token, since - RERUN_HORIZON)
     if not complete:
         return []

@@ -159,6 +159,7 @@ CASE_RESULT_SPOILERS = {
     'no candidate': lambda document: document.pop('candidateLockSha256'),
     'another producer': lambda document: document.update(producer='agent-evals'),
     'a pass without evidence': lambda document: document['cases'][0].pop('evidence'),
+    'a pass that links no run': lambda document: document['cases'][0].update(evidence='https://'),
 }
 
 

@@ -40,8 +40,9 @@ in the test account. That takes hours, costs money and needs the release owner's
 With `live_aws` the driver runs `candidate-round.yml`, which derives the platform lock from trunk's manifest and
 matrix. Trunk must therefore still carry the candidate's.
 
-The driver does not start the tests of the candidate image. Their producers must already have run for this candidate:
-see `tools/promise_dispatch.py` and [the release promise guide](../certification/RELEASE-PROMISE.md).
+The driver does not start the tests of the candidate image. Their producers must have finished for this candidate; one
+that is running again makes its case red. See `tools/promise_dispatch.py` and
+[the release promise guide](../certification/RELEASE-PROMISE.md).
 
 Dispatch from trunk only. A run on a branch is red, and a branch that edits the driver proves nothing whatever it shows.
 
@@ -82,11 +83,11 @@ produces it. A `planned` producer says what is missing and is never counted, wha
      "schema": "honua.gate-case-results/v1",
      "producer": "live-failure-suite",
      "candidateLockSha256": "sha256:<the lock job's candidate_lock_sha256>",
-     "cases": [{"id": "ecs_task_kill", "status": "passed", "detail": "", "evidence": "https://..."}]
+     "cases": [{"id": "ecs_task_kill", "status": "passed", "detail": "", "evidence": "https://github.com/honua-io/<repository>/actions/runs/<id>"}]
    }
    ```
 
-   Report exactly the planned cases, each with an https link to its evidence. `passed` is the only passing status: a live failure case that ends in
+   Report exactly the planned cases, each with the link of the workflow run that measured it. `passed` is the only passing status: a live failure case that ends in
    `expected_fail` has not kept the promise. The producer must check that the installed stack runs the locked server
    image and template before it names the lock.
 3. Set the producer's state to `built`, remove `missing`, and write a new lock. Dropping or moving a case also
