@@ -44,7 +44,9 @@ EXPECTED_FAIL_IDS = {
 }
 
 # Rules the server gives the AWS events an install routes to its ops inbox.
-SERVER_OPS_FINDING_RULES = {"cloudwatch-alarm", "ecs-deployment-failed", "rds-failover"}
+SERVER_OPS_FINDING_RULES = {
+    "background-job-failed", "cloudwatch-alarm", "ecs-deployment-failed", "ecs-task-crash-loop", "ecs-task-stopped",
+    "image-pull-failed", "rds-availability", "rds-failover"}
 
 FORBIDDEN_REPO_REF_RE = re.compile(r"honua-io/(?!honua-release\b)[a-z0-9-]+")
 AWS_ACCOUNT_ID_RE = re.compile(r"\b[0-9]{12}\b")
@@ -77,11 +79,11 @@ def test_bake_time_synthetic_probe_targets_rolling_deploy():
     spec = get_case("bake_time_synthetic_probe")
     assert spec.expectation is Expectation.PASS
     assert spec.injection.parameters["deploymentStrategy"] == "rolling"
-    assert spec.injection.parameters["heartbeatNamespace"] == "Honua/Operations"
-    assert spec.injection.parameters["heartbeatMetric"] == "Heartbeat"
+    assert spec.injection.parameters["parameterKey"] == "QualificationFault"
+    assert spec.injection.parameters["parameterValue"] == "ServeErrors"
     assert set(spec.pass_rule.extra_assertions) == {
         "pre_deploy_alarms_clear",
-        "bake_window_completed",
+        "release_rolled_back",
         "post_rollout_error_injected",
         "synthetic_probe_active",
         "alarm_fired_during_bake",

@@ -20,6 +20,9 @@ REQUIRED_SUCCESS = Fraction(90, 100)
 REQUIRED_TASK_SUCCESS = Fraction(2, 3)
 REQUIRED_SUCCESS_GAIN = Fraction(15, 100)
 REQUIRED_SENTENCE_RATIO = Fraction(80, 100)
+# Above this baseline a gain of REQUIRED_SUCCESS_GAIN cannot exist, so its absence says nothing about the skill.
+GAIN_REQUIRED_BELOW = 1 - REQUIRED_SUCCESS_GAIN
+TOLERATED_SUCCESS_LOSS = Fraction(5, 100)
 SCORED = 'scored'
 PASS, FAIL, INVALID, INSUFFICIENT = 'pass', 'fail', 'invalid', 'insufficient-sample'
 
@@ -100,19 +103,35 @@ def compare(baseline: list[dict], treated: list[dict]) -> dict:
     median_before, median_after = (statistics.median_low(_sentences(arm)) for arm in (baseline, treated))
     shorter = median_after < math.inf and median_after <= REQUIRED_SENTENCE_RATIO * median_before
     return {'successP': round(failure_p, 6), 'sentencesP': round(sentence_p, 6),
-            'moreSuccess': before < REQUIRED_SUCCESS and after - before >= REQUIRED_SUCCESS_GAIN
-            and failure_p <= SIGNIFICANCE,
-            'fewerSentences': shorter and sentence_p <= SIGNIFICANCE}
+            'moreSuccess': after - before >= REQUIRED_SUCCESS_GAIN and failure_p <= SIGNIFICANCE,
+            'fewerSentences': shorter and sentence_p <= SIGNIFICANCE,
+            'gainRequired': before < GAIN_REQUIRED_BELOW}
+
+
+def harm_problems(baseline: list[dict], treated: list[dict]) -> list[str]:
+    """Success lost with the skill: more than a run or two of noise, or a smaller loss chance does not explain."""
+    before, after = (Fraction(_successes(arm), len(arm)) for arm in (baseline, treated))
+    success_p = lower_with_treatment_p(*({task: [float(run['success']) for run in runs]
+                                          for task, runs in _by_task(arm).items()} for arm in (baseline, treated)))
+    if before - after > TOLERATED_SUCCESS_LOSS or (after < before and success_p <= SIGNIFICANCE):
+        return [f'the skill does harm: success fell from {float(before):.2f} to {float(after):.2f}']
+    return []
+
+
+def product_signal(baseline: list[dict]) -> dict:
+    """What the baseline says about the product, whatever the skill's verdict."""
+    clear = Fraction(_successes(baseline), len(baseline)) >= REQUIRED_SUCCESS and not sample_problems(baseline)
+    unclear = [task for task, runs in _by_task(baseline).items()
+               if Fraction(_successes(runs), len(runs)) < REQUIRED_TASK_SUCCESS]
+    return {'clearWithoutSkill': clear, 'tasksUnclearWithoutSkill': unclear}
 
 
 def skill_problems(baseline: list[dict], treated: list[dict]) -> list[str]:
     """Success shortfalls with the skill, apart from whether it shows a gain."""
-    problems = []
-    before, after = (Fraction(_successes(arm), len(arm)) for arm in (baseline, treated))
+    problems = harm_problems(baseline, treated)
+    after = Fraction(_successes(treated), len(treated))
     if after < REQUIRED_SUCCESS:
         problems.append(f'success with the skill is {float(after):.2f}, below {float(REQUIRED_SUCCESS):.2f}')
-    if after < before:
-        problems.append(f'success fell from {float(before):.2f} to {float(after):.2f} with the skill')
     problems.extend(f'task {task} usually fails with the skill' for task, runs in _by_task(treated).items()
                     if Fraction(_successes(runs), len(runs)) < REQUIRED_TASK_SUCCESS)
     return problems
@@ -122,23 +141,33 @@ def judge_model(baseline: list[dict], treated: list[dict]) -> dict:
     result = {WITHOUT_SKILL: summarize(baseline), WITH_SKILL: summarize(treated),
               'successDifference': round((_successes(treated) - _successes(baseline)) / len(treated), 4),
               'successDifferenceInterval95': difference_interval((_successes(baseline), len(baseline)),
-                                                                 (_successes(treated), len(treated)))}
+                                                                 (_successes(treated), len(treated))),
+              'product': product_signal(baseline)}
     if too_small := sample_problems(treated):
         return result | {'verdict': INSUFFICIENT, 'problems': too_small}
     comparison, problems = compare(baseline, treated), skill_problems(baseline, treated)
-    if not comparison['moreSuccess'] and not comparison['fewerSentences']:
+    if comparison['gainRequired'] and not comparison['moreSuccess'] and not comparison['fewerSentences']:
         problems.append('no measurable gain: neither 15 points more success nor 20% fewer sentences, '
                         f'significant at {SIGNIFICANCE}')
     return result | {'comparison': comparison, 'verdict': FAIL if problems else PASS, 'problems': problems}
+
+
+def _arms_by_model(trials: list[dict]) -> dict[str, tuple[list[dict], list[dict]]]:
+    return {model: tuple([trial for trial in trials if (trial['model'], trial['arm']) == (model, arm)]
+                         for arm in (WITHOUT_SKILL, WITH_SKILL))
+            for model in sorted({trial['model'] for trial in trials})}
+
+
+def split_summary(trials: list[dict]) -> dict:
+    """Both arms on part of the tasks: too few runs for a verdict, enough to see whether a gain carries over."""
+    return {model: dict(zip(ARMS, map(summarize, arms))) for model, arms in _arms_by_model(trials).items()}
 
 
 def judge(planned: list[dict], trials: list[dict]) -> dict:
     problems = execution_problems(planned, trials)
     if problems:
         return {'verdict': INVALID, 'problems': problems, 'models': {}}
-    models = {model: judge_model(*([trial for trial in trials if (trial['model'], trial['arm']) == (model, arm)]
-                                   for arm in (WITHOUT_SKILL, WITH_SKILL)))
-              for model in sorted({trial['model'] for trial in trials})}
+    models = {model: judge_model(*arms) for model, arms in _arms_by_model(trials).items()}
     verdicts = {model['verdict'] for model in models.values()}
     verdict = next((name for name in (INSUFFICIENT, FAIL) if name in verdicts), PASS)
     return {'verdict': verdict, 'problems': [], 'models': models}

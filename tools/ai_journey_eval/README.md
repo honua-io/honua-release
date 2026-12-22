@@ -7,37 +7,51 @@ part's skill, and a rule in code decides whether the skill earns its place.
 ```bash
 PYTHONPATH=tools python3 -m ai_journey_eval run \
   --template "$INSTALLER_TEMPLATE" --skill "$SKILL_DIRECTORY" --output artifacts/install-parameters
+PYTHONPATH=tools python3 -m ai_journey_eval run \
+  --server-image "$SERVER_IMAGE" --skill "$SKILL_DIRECTORY" --output artifacts/operate
 PYTHONPATH=tools python3 -m ai_journey_eval report artifacts/install-parameters
 ```
 
-Both CLIs must be signed in with a subscription; API keys are refused. The host must allow unprivileged user
-namespaces. The installer template and the skill are inputs, so neither has to live here. Results stay under `artifacts/`, which is never committed.
+`--template` judges the choice of install parameters, `--server-image` operating a server through MCP.
 
-Three runs per task is the default, which gives the shipped 25-task set the 75 runs per arm the rule needs.
+Both CLIs must be signed in with a subscription; API keys are refused. The host must allow unprivileged user
+namespaces. The installer template and the skill are inputs, so neither has to live here. Results stay under
+`artifacts/`, which is never committed.
+
+Three runs per task is the default, which gives each shipped task set at least the 75 runs per arm the rule needs.
 `--first-run 4 --runs 2` extends a three-run campaign; report both directories.
 
 After fixing a scorer or an expectation, `rescore` applies it to the recorded answers without new runs. It refuses a
-task whose opening changed, and marks a trial `needs-new-run` when the agent would have been told something else.
+task whose opening or starting situation changed, and marks a trial `needs-new-run` when the agent would have been
+told something else. It judges only what was recorded: after a change to what is read from the server, run again.
+
+`retry DIRECTORY` runs the trials that crashed or were cut short again. They have no score, so there is nothing to
+choose by, and every crashed attempt stays under `crashed/` and is counted in the report.
 
 To re-test a changed skill without repeating the baseline, run `--arms with-skill`, then `report` with the baseline
-directory and the new one. Both must use the same task set and template. A directory that holds both arms cannot be
-combined with a second with-skill run, so keep the baseline in its own directory.
+directory and the new one. Both must use the same task set and template or server image. A directory that holds both
+arms cannot be combined with a second with-skill run, so keep the baseline in its own directory.
+
+Tasks marked `held_out: true` show in no number of a report until `--reveal-held-out`. Whoever improves the skill
+reads only the tuned tasks, and reveals the others once the skill is final. The verdict needs both, so it comes with
+the reveal.
 
 ## A trial
 
 1. A private directory receives the task's input files, a copy of the subscription login and, in the with-skill arm
    only, the skill.
 2. The CLI starts in its own user, mount and process namespace. `/home`, `/root`, `/mnt`, `/opt`, `/run` and the
-   temporary directories are empty there, so personal instructions, skills, settings and checkouts do not exist. The rest
-   of the host is read-only.
+   temporary directories are empty there, so personal instructions, skills, settings and checkouts do not exist. The
+   rest of the host is read-only.
 3. A probe inside that namespace must find none of the hidden host paths and no `CLAUDE.md` or `AGENTS.md`. The CLI's
-   own list of loaded skills must then, on every turn, contain the skill in one arm and not in the other, no host skill, and no MCP
-   server. A trial that fails either check is `crashed`.
-4. The agent gets the opening message and the answer format. A scorer checks the answer without a model. If it is
+   own list of loaded skills must then, on every turn, contain the skill in one arm and not in the other, no host
+   skill, and exactly the MCP servers the part supplies. A trial that fails either check is `crashed`.
+4. The agent gets the opening message and the answer format. If the part has a customer who must act, such as
+   approving a request, that happens before the reply is judged. A scorer then checks it without a model. If it is
    wrong, the simulated customer states each visible problem in one sentence, at most twice.
 
-`success` means the first answer was right. `sentencesToDone` counts the customer's sentences up to the right answer,
-or is null when it never came. The answer format is not counted.
+`success` means the first judged answer was right. `sentencesToDone` counts the customer's sentences up to the right
+answer, or is null when it never came. The answer format is not counted.
 
 ## Pass rule
 
@@ -47,27 +61,57 @@ or is null when it never came. The answer format is not counted.
 - `insufficient-sample`: fewer than 75 runs per arm and model, 10 tasks, or 3 runs of any task. The report shows the
   rates and intervals but declares neither a pass nor a gain.
 - `fail` or `pass`: each model must meet all of these on its own:
-  - success with the skill is at least 0.90, and not lower than without it;
+  - success with the skill is at least 0.90;
   - every task succeeds in at least two thirds of its with-skill runs, so one broken task cannot hide in the average;
-  - a gain that is both large and significant: at least 15 points more success where the baseline is under 0.90, or a
-    median `sentencesToDone` at least 20% lower.
+  - the skill does no harm: success is not more than 5 points lower than without it, and no smaller loss is significant;
+  - where success without the skill is under 0.85, a gain that is both large and significant: at least 15 points more
+    success, or a median `sentencesToDone` at least 20% lower.
 
-A few runs of one task cannot show significance, so the test pools across tasks: a one-sided exact rank-sum permutation
-test that relabels runs only within their own task. Each of the two routes to a gain is tested at 0.025, which keeps
-the overall error rate at 5%. With 75 runs per arm the test sees success rise from 0.80 to 0.95 about three times in
-four. The observed gain must also reach 15 points, so a skill whose true gain is exactly 15 points passes about half
-the time; larger gains pass more often, and more runs do not lower the 15-point bar. The result holds for the task set
-that ran, not for tasks it leaves out. Fix the number of runs before looking at results.
+Above 0.85 a 15-point gain cannot exist, so the gain is reported (`moreSuccess`, `fewerSentences`) and not required.
+Separately from the verdict, `product` says what the runs without the skill show about the product: `clearWithoutSkill`
+when they succeed at 0.90 or more, and the tasks that usually fail without the skill. A clear product with one unclear
+task usually calls for a better parameter description or tool, not a longer skill.
+
+A few runs of one task cannot show significance, so the test pools across tasks: a one-sided exact rank-sum
+permutation test that relabels runs only within their own task. Each of the two routes to a gain is tested at 0.025,
+which keeps the overall error rate at 5%. With 75 runs per arm the test sees success rise from 0.80 to 0.95 about
+three times in four. Where a gain is required, the observed one must also reach 15 points, so a skill whose true gain
+is exactly 15 points passes about half the time; larger gains pass more often, and more runs do not lower the 15-point
+bar. The result holds for the task set that ran, not for tasks it leaves out. Fix the number of runs before looking at
+results.
 
 The median of an even number of runs is the lower of the middle two. Success rates carry
 Wilson 95% intervals, their difference a Newcombe interval, and medians an order-statistic interval. These treat runs
 as independent.
 
+## Operating a server
+
+Each trial starts its own server and PostGIS database in Docker from the image under test, on a private network, with
+its own passwords and keys, and removes them afterwards. The database is migrated once per image; trials start from
+that copy. `operate_seed.py` fills it over the administrator API: six imported tables, five published services, API
+keys, and the situations a task names. Every fault is one the server ran into itself, such as a job that failed on a
+renamed column. No finding, job or import record is written by the harness.
+
+The agent reaches the server only through a local gateway that offers the `operate`, `access` and `configure` views,
+holds the agent's key, refuses tools those views do not list, and records every call. The agent never sees the key or
+the server's address. When it files a request, a scripted administrator signs in with the password and approves or
+rejects it, as the task says.
+
+`operate.py` judges the difference between the server's state before and after: services, layers, keys, jobs, table
+rows and requests. Every expected change must be there and no other. Requests must be the expected ones, and the agent
+must have said it was waiting before the decision. The agent's own words count only for its stated outcome and, in a
+diagnosis, for naming what is affected.
+
+The local server runs in development mode with the development licence grant, behind a self-signed certificate. It
+stands in for the product's MCP surface, not for an AWS install: stack updates, alarms, the outside watchdog, load
+balancer, firewall and certificate faults, and work while MCP itself is down cannot be represented here.
+
 ## Add a part
 
-Write a task set (`tasks/*.yaml`: `id`, `opening`, `expected`) and a class that implements `JourneyPart`: the answer
-format, the workspace files, validation of expectations, and a scorer that returns one `Check` per fact. Score observed
-results, never the agent's claim. `install_parameters.py` is the example.
+Write a task set (`tasks/*.yaml`: `id`, `opening`, `expected`, and optionally `setup` and `held_out`) and a class that
+implements `JourneyPart`: the answer format, the world one trial acts on, validation of expectations, and a scorer
+that returns one `Check` per fact. Score observed results, never the agent's claim. `install_parameters.py` judges
+answers, `operate.py` a changed system.
 
 Expected install parameters follow the installer's template and its install guide. Where only the guide states a
 requirement, the task tests whether the skill carries it; an agent without the skill cannot be expected to know it.
