@@ -16,6 +16,14 @@ inputs:
 runs:
   using: composite
   steps:
+    # An empty ref would check out whatever the default branch holds now.
+    - name: Require an exact geospatial-grpc commit
+      shell: bash
+      env:
+        GEOSPATIAL_GRPC_SHA: ${{ inputs.geospatial_grpc_sha }}
+      run: |
+        [[ "$GEOSPATIAL_GRPC_SHA" =~ ^[0-9a-f]{40}$ ]] \
+          || { echo "::error::The live round needs the geospatial-grpc commit of its candidate lock"; exit 1; }
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: honua-io/geospatial-grpc

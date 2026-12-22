@@ -2,8 +2,8 @@
 """One verdict for one release candidate, from the six release gates.
 
 The plan (certification/release-gates.v1.json) names every case; evidence only answers for planned cases. A case is
-proven by passing evidence that names this candidate from a job that succeeded. A case nobody can run yet, or whose
-live run was not requested, is not proven. Everything else is red. Only a release with every case proven is green.
+proven by passing evidence that names this candidate from a job that succeeded. A case nobody can run yet, that
+nobody ran for this candidate, or whose live run was not requested, is not proven. Everything else is red. Only a release with every case proven is green.
 """
 from __future__ import annotations
 
@@ -17,10 +17,10 @@ import sys
 from typing import Callable
 
 from candidate_lock_file import GATE_PLAN, LOCK_NAME, PLATFORM_LOCK_NAME, RELEASE_PROMISE, ROOT, sha256
+from commit_evidence import CASE_RESULTS_SCHEMA, NOT_RUN
 import release_promise_v2 as promise
 
 PLAN_SCHEMA = 'honua.release-gate-plan/v1'
-CASE_RESULTS_SCHEMA = 'honua.gate-case-results/v1'
 RESULT_SCHEMA = 'honua.gate-result/v1'
 VERDICT_SCHEMA = 'honua.release-gates-verdict/v1'
 GATE_IDS = ('installs', 'serves', 'runs-itself', 'safe-to-change', 'agent-operates', 'agent-builds')
@@ -31,6 +31,10 @@ RUN_LINK = re.compile(r'https://github\.com/honua-io/[A-Za-z0-9_.-]+/actions/run
 
 class EvidenceError(ValueError):
     """The evidence cannot answer for any case of this candidate."""
+
+
+class NotRunError(EvidenceError):
+    """The producer looked for this case's test and found that nobody ran it for this candidate."""
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,8 @@ def _promise_report(question: Question, released: Round) -> CaseEvidence:
         raise EvidenceError('the release promise report judges another candidate')
     row = _only_entry(report.get('rows'), question.case)
     runs = row.get('runs')
+    if row.get('status') == promise.NOT_RUN:
+        raise NotRunError(str(row.get('reason')))
     if row.get('status') != 'PASS':
         return CaseEvidence(f'{row.get("status")}: {row.get("reason", "no reason given")}')
     if not isinstance(runs, list) or not runs or not all(isinstance(run, str) for run in runs):
@@ -124,6 +130,8 @@ def _case_results(question: Question, released: Round) -> CaseEvidence:
     entry = _only_entry(results.get('cases'), question.case)
     if unplanned := {str(item.get('id')) for item in results['cases'] if isinstance(item, dict)} - question.planned:
         raise EvidenceError(f'results for cases no gate plans: {sorted(unplanned)}')
+    if entry.get('status') == NOT_RUN:
+        raise NotRunError(str(entry.get('detail')))
     if entry.get('status') != 'passed':
         return CaseEvidence(f'{entry.get("status")}: {entry.get("detail") or "no detail given"}')
     if not RUN_LINK.fullmatch(str(entry.get('evidence'))):
@@ -181,6 +189,8 @@ def _judge_case(question: Question, producer: dict, released: Round) -> dict:
     try:
         evidence = READERS[producer['evidence']](question, released)
     except EvidenceError as error:
+        if isinstance(error, NotRunError) and job == 'success' and not producer['liveAws']:
+            return {**judged, 'reason': f'not run: {error}'}
         return {**judged, 'status': RED, 'reason': f'{name} finished {job}: {error}'}
     judged |= {'executed': True, 'sources': evidence.sources}
     if evidence.problem is not None:

@@ -213,11 +213,12 @@ def test_a_listing_without_a_readable_total_is_incomplete(monkeypatch, total):
 
 def test_a_promise_row_whose_history_cannot_be_read_says_so(monkeypatch):
     monkeypatch.setattr(w, "_get", _listing([], pages=w._HISTORY_PAGES + 1))
-    since = NOW - dt.timedelta(days=7)
-    records = w.fetch_promise_records(promise.load_contract(), "t", since)
-    row = next(row for row in promise.load_contract()["rows"] if row["id"] == "full-ci")
-    verdict = promise.evaluate_row(row, records["full-ci"], None)
-    assert verdict["status"] == "FAIL" and "run history is incomplete" in verdict["reason"]
+    admission = promise.Admission(promise.Candidate("sha256:" + "1" * 64, {}, "a" * 40), NOW, dt.timedelta(days=7))
+    records = w.fetch_promise_records(promise.load_contract(), "t", admission)
+    for row in promise.load_contract()["rows"]:
+        if row["id"] in ("full-ci", "cite"):
+            verdict = promise.evaluate_row(row, records[row["id"]], admission)
+            assert verdict["status"] == "FAIL" and "run history is incomplete" in verdict["reason"]
 
 
 def test_fractional_and_whole_second_timestamps_order_as_instants():

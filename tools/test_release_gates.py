@@ -9,6 +9,7 @@ import pytest
 
 from candidate_lock_file import GATE_PLAN, RELEASE_PROMISE, ROOT, canonical_bytes, sha256
 from live_failure_suite import CASES
+from commit_evidence import NOT_RUN
 import release_gates as gates
 import release_promise_v2 as promise
 from test_release_promise_v2 import LOCK_BYTES, receipt
@@ -19,7 +20,10 @@ LOCK = canonical_bytes({'platformRelease': '2026.1-rc.3', 'platformLockSha256': 
 PROMISE = json.loads((ROOT / RELEASE_PROMISE).read_text(encoding='utf-8'))
 PLANNED_CASES = {
     'installs': {'install': 'candidate-round', 'every-template-condition': 'parameter-packages'},
-    'serves': {'full-ci': 'image-evidence', 'cite': 'image-evidence', 'aot-regression': 'image-evidence',
+    'serves': {'server-test-shards': 'commit-evidence', 'api-surface': 'commit-evidence',
+               'authorization-matrix': 'commit-evidence', 'aot-build': 'commit-evidence',
+               'format-and-protocol-conformance': 'commit-evidence', 'other-conformance': 'other-conformance-suites',
+               'full-ci': 'image-evidence', 'cite': 'image-evidence', 'aot-regression': 'image-evidence',
                'aot-soak': 'image-evidence', 'security-regression': 'image-evidence', 'supply': 'image-evidence',
                'sdk-contract': 'image-evidence', 'journey-installed': 'pinned-console-journey',
                'clients-through-waf': 'candidate-round', 'live-regression': 'candidate-round'},
@@ -31,7 +35,7 @@ PLANNED_CASES = {
                        'upgrade_bad_image': 'live-failure-suite', 'upgrade_good_config': 'live-failure-suite',
                        'upgrade_bad_config': 'live-failure-suite', 'upgrade-good-template': 'stack-changes',
                        'upgrade-bad-template': 'stack-changes', 'upgrade-good-schema': 'stack-changes',
-                       'upgrade-bad-schema': 'stack-changes', 'previous-image-on-new-schema': 'migration-compatibility'},
+                       'upgrade-bad-schema': 'stack-changes', 'previous-image-on-new-schema': 'commit-evidence'},
     'agent-operates': {'agent-default-deny': 'image-evidence', 'install-parameters-eval': 'agent-evals',
                        'operate-eval': 'agent-evals'},
     'agent-builds': {'javascript-sdk-eval': 'sdk-eval'},
@@ -225,6 +229,32 @@ def test_a_run_without_live_aws_is_never_proven(run):
         'installs', 'serves', 'runs-itself', 'safe-to-change'}
 
 
+def report_as_not_run(run: DriverRun, producer: str) -> None:
+    if producer == 'image-evidence':
+        run.edit(producer, 'release-promise-report.json', lambda report: report['rows'][0].update(status=promise.NOT_RUN))
+    else:
+        run.edit(producer, 'case-results.json', lambda document: document['cases'][0].update(status=NOT_RUN))
+
+
+@pytest.mark.parametrize('producer', ['image-evidence', 'commit-evidence'])
+def test_a_test_nobody_ran_for_the_candidate_is_not_proven_and_not_executed(run, producer):
+    report_as_not_run(run, producer)
+    serves = gate(run.verdict(), 'serves')
+    assert serves['status'] == gates.NOT_PROVEN and serves['executed'] == serves['proven'] == serves['planned'] - 1
+
+
+@pytest.mark.parametrize('producer', ['image-evidence', 'commit-evidence'])
+def test_a_producer_that_failed_cannot_say_a_test_was_not_run(run, producer):
+    report_as_not_run(run, producer)
+    run.jobs[producer] = {'result': 'failure'}
+    assert gate(run.verdict(), 'serves')['status'] == gates.RED
+
+
+def test_a_live_producer_that_was_asked_to_run_cannot_say_it_did_not(run):
+    report_as_not_run(run, SUITE)
+    assert run.verdict()['verdict'] == gates.RED
+
+
 def test_red_outranks_not_proven(run):
     run.live_aws = False
     run.jobs['image-evidence'] = {'result': 'cancelled'}
@@ -340,8 +370,9 @@ def test_the_driver_runs_every_built_producer_and_judges_them_all():
         assert (jobs[name].get('if') == 'inputs.live_aws') is PLAN['producers'][name]['liveAws']
 
 
-def test_image_evidence_is_read_after_the_round_so_a_later_failure_counts():
-    job = artifacts.load(DRIVER)['jobs']['image-evidence']
+@pytest.mark.parametrize('name', ['image-evidence', 'commit-evidence'])
+def test_evidence_is_read_after_the_round_so_a_later_failure_counts(name):
+    job = artifacts.load(DRIVER)['jobs'][name]
     assert 'candidate-round' in job['needs'] and job['if'] == "always() && needs.lock.result == 'success'"
 
 

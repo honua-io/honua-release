@@ -31,6 +31,7 @@ LOCK = {
         'honua-server': {'source': {'revision': SHA}, 'artifacts': [
             {'kind': 'image', 'coordinate': 'ghcr.io/honua-io/honua-server', 'digest': INDEX,
              'platformDigests': {'amd64': AMD64, 'arm64': ARM64}}]},
+        'geospatial-grpc': {'source': {'revision': '7' * 40}},
         'honua-sdk-js': _artifacts('npm', '@honua/sdk-js'),
         'honua-sdk-dotnet': _artifacts('nuget', 'Honua.Sdk'),
         'honua-sdk-python': _artifacts('wheel', 'honua-sdk', 'honua-admin'),

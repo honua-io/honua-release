@@ -71,6 +71,7 @@ jobs:
       server_sha: ${{ steps.lock.outputs.server_sha }}
       server_digest: ${{ steps.lock.outputs.server_digest }}
       installer_sha: ${{ steps.lock.outputs.installer_sha }}
+      geospatial_grpc_sha: ${{ steps.lock.outputs.geospatial_grpc_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -132,12 +133,13 @@ jobs:
     secrets: inherit
 
   live-regression:
-    needs: install
+    needs: [candidate, install]
     uses: ./.github/workflows/live-round.yml
     with:
       stack_url: ${{ needs.install.outputs.stack_url }}
       stack_label: candidate round
       gate_stack: true
+      geospatial_grpc_sha: ${{ needs.candidate.outputs.geospatial_grpc_sha }}
     secrets: inherit
 
   runs-itself:

@@ -91,11 +91,20 @@ A row passes only when:
   names the candidate (by receipt or run name) concluded success inside the window. A later run that
   names no candidate and was dispatched but did not succeed (a retry that failed before writing its
   receipt) also supersedes it, so an older pass never outranks a newer failure. Routine scheduled runs
-  do not;
+  do not. The `full-ci` row is judged by commit instead, see below;
 - its receipt names this candidate ID, records `executed: true`, a check total above zero and zero
   failed checks, and `status: "pass"`;
 - `observedAt` falls inside that run;
 - every observed identity equals the lock, and every identity the row observes is present.
+
+`full-ci` counts the `ci.yml` runs on the candidate's own source commit, and all of them:
+
+- runs on other commits never matter;
+- one run on that commit that failed, was cancelled or is unfinished fails the row, and no later run or re-run
+  clears it. A cancelled `CI affected` run in which no job failed is ignored, because `ci.yml` cancels it when a
+  full run covers it. Every other partial run counts;
+- with no full run on that commit, or none that names this candidate, the row is `NOT RUN`. That is not admissible
+  either, but it says nothing failed.
 
 A green run that uploads no receipt, a stub receipt, or a receipt for another candidate satisfies
 nothing. Receipts never carry over between candidate IDs.

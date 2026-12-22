@@ -15,6 +15,11 @@ on:
         required: false
         type: string
         default: ""
+      candidate_ref:
+        description: Nightly candidate snapshot whose geospatial-grpc pin to use; empty uses trunk's
+        required: false
+        type: string
+        default: ""
   workflow_call:
     inputs:
       stack_url:
@@ -29,6 +34,10 @@ on:
         required: false
         type: boolean
         default: false
+      geospatial_grpc_sha:
+        description: The candidate lock's geospatial-grpc commit, whose protos the round compiles
+        required: true
+        type: string
     secrets:
       live_round_api_key:
         required: false
@@ -40,8 +49,6 @@ permissions:
 concurrency:
   group: live-round-${{ inputs.stack_url || vars.HONUA_LIVE_ROUND_URL }}
   cancel-in-progress: false
-env:
-  GEOSPATIAL_GRPC_SHA: 3c114e12c7e3f310bf2be75fbf11c4dad5b94108
 jobs:
   round:
     if: github.repository == 'honua-io/honua-release' && !inputs.gate_stack
@@ -55,12 +62,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - if: ${{ inputs.candidate_ref }}
+        uses: ./.github/actions/candidate-input
+        with:
+          candidate_ref: ${{ inputs.candidate_ref }}
+      # A dispatched round tests a dev stack, which has no lock; the manifest is where a lock takes its pin from.
+      - name: Read the geospatial-grpc pin
+        id: grpc
+        env:
+          LOCKED: ${{ inputs.geospatial_grpc_sha }}
+          CALLED_FOR: ${{ inputs.stack_url }}
+        run: |
+          set -euo pipefail
+          pin="$LOCKED"
+          if [[ -z "$CALLED_FOR" ]]; then
+            pin="$(yq -er '.components["geospatial-grpc"].sha' platform-manifest.yaml)"
+          fi
+          echo "sha=$pin" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/live-round
         with:
           stack_url: ${{ inputs.stack_url || vars.HONUA_LIVE_ROUND_URL }}
           api_key: ${{ secrets.live_round_api_key || secrets.HONUA_LIVE_ROUND_API_KEY }}
           artifact: live-round-${{ github.run_id }}-${{ github.run_attempt }}
-          geospatial_grpc_sha: ${{ env.GEOSPATIAL_GRPC_SHA }}
+          geospatial_grpc_sha: ${{ steps.grpc.outputs.sha }}
 
   gate_round:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk' && inputs.gate_stack
@@ -92,7 +116,7 @@ jobs:
           stack_url: ${{ inputs.stack_url }}
           api_key: ${{ env.HONUA_GATE_STACK_KEY }}
           artifact: live-round-${{ github.run_id }}-${{ github.run_attempt }}
-          geospatial_grpc_sha: ${{ env.GEOSPATIAL_GRPC_SHA }}
+          geospatial_grpc_sha: ${{ inputs.geospatial_grpc_sha }}
       - name: Revoke the stack key
         if: always() && env.HONUA_GATE_STACK_KEY_ID != ''
         env:

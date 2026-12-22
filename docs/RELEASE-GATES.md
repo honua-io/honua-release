@@ -44,6 +44,39 @@ The driver does not start the tests of the candidate image. Their producers must
 that is running again makes its case red. See `tools/promise_dispatch.py` and
 [the release promise guide](../certification/RELEASE-PROMISE.md).
 
+### Server CI must have run on the locked commit
+
+`full-ci` and every `commit-evidence` case read honua-server's runs on exactly the locked server commit. Runs on other
+commits are never looked at.
+
+- For `full-ci`, a failed, cancelled or unfinished run on that commit is red, on any branch. A later pass or a re-run
+  does not clear it: lock a commit whose full run is clean. The one exception is an affected run that a full run
+  replaced before any job failed.
+- A `commit-evidence` case is red when one of its own jobs did not pass in every attempt of every full trunk run.
+- No full run on that commit is not proven.
+- `full-ci` also needs the run to have been dispatched with this candidate's ID, because only then does it write a
+  receipt. `ci.yml` writes one only for a run on the head of trunk.
+- Dispatch it with `full_ci=true`. A dispatch without it can call itself full and still skip jobs that the cases need.
+
+`commit-evidence` reads the jobs of those runs. The lock is what ties the commit to the candidate image.
+
+| Case | Jobs of the full run |
+|---|---|
+| `server-test-shards` | every server test shard, and the summary that compares planned with executed shards |
+| `api-surface` | the endpoint coverage and drift tests, and the API governance shards |
+| `authorization-matrix` | the authorization matrix shard and the security and authorization shards |
+| `aot-build` | the Native AOT build, and the measured amd64 and arm64 images |
+| `format-and-protocol-conformance` | MCP, protocol profiles, GeoParquet and GeoArrow |
+
+Pull request runs of PR Gate are not evidence: they test a merge that is not the candidate. The full run executes the
+same shards. The image rows (`cite`, `aot-regression`, `aot-soak`, `security-regression`, `supply`, `sdk-contract`)
+already name the candidate in their own receipts.
+
+`previous-image-on-new-schema` reads `receipt.json` from the previous-image check of a `pr-gate.yml` dispatch on trunk
+at the locked commit. [The schema](../schemas/previous-image-compatibility.v1.schema.json) is the contract. The image
+that ran must be the server of the lock's previous release, so a check against a nightly image is red, and so is an
+image that refused to start.
+
 Dispatch from trunk only. A run on a branch is red, and a branch that edits the driver proves nothing whatever it shows.
 
 Do not re-run a driver run, whole or in part. A second attempt is always red; dispatch a new run.
@@ -57,7 +90,7 @@ artifacts holds the same result with links to the runs that proved each case.
 |---|---|---|
 | `proven` | Every planned case of all six gates passed for this candidate | green |
 | `red` | At least one case failed, or should have run and left no proof | red |
-| `not-proven` | Nothing failed, but some case has no producer yet, needed live AWS that was not requested, or passed on a row the release promise does not count yet | red |
+| `not-proven` | Nothing failed, but some case has no producer yet, was not run for this candidate, needed live AWS that was not requested, or passed on a row the release promise does not count yet | red |
 
 When its producer was asked to run, a case is red if its job failed, was skipped, was cancelled or timed out, if its evidence is missing, unreadable
 or names another candidate, or if it reports anything but a pass. "Blocked", "waived" and "expected failure" are
@@ -87,7 +120,8 @@ produces it. A `planned` producer says what is missing and is never counted, wha
    }
    ```
 
-   Report exactly the planned cases, each with the link of the workflow run that measured it. `passed` is the only
+   Report exactly the planned cases, each with the link of the workflow run that measured it. A producer that only
+   reads earlier runs may report `not-run`, which is not proven; from a live producer it is red. `passed` is the only
    passing status: a live failure case that ends in `expected_fail` has not kept the promise. The verdict does not open
    the link, so the producer answers for it. It must also check that the installed stack runs the locked server image
    and template before it names the lock.

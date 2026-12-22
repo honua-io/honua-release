@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import re
+import subprocess
 
 import pytest
 import yaml
@@ -82,3 +84,23 @@ def test_live_round_workflow_keeps_dispatch_and_call_without_schedule():
     triggers = workflow.get("on") or workflow.get(True)
     assert "schedule" not in triggers
     assert {"workflow_call", "workflow_dispatch"} <= set(triggers)
+
+
+def test_the_round_compiles_the_protos_of_the_lock_and_never_a_typed_in_commit():
+    round_workflow = (ROOT / ".github/workflows/live-round.yml").read_text(encoding="utf-8")
+    action = (ROOT / ".github/actions/live-round/action.yml").read_text(encoding="utf-8")
+    assert not re.search(r"(?<!@)\b[0-9a-f]{40}\b", round_workflow + action)
+    called = yaml.safe_load(round_workflow)[True]["workflow_call"]["inputs"]
+    assert called["geospatial_grpc_sha"]["required"] is True
+    caller = yaml.safe_load((ROOT / ".github/workflows/candidate-round.yml").read_text(encoding="utf-8"))["jobs"]
+    assert caller["live-regression"]["with"]["geospatial_grpc_sha"] == "${{ needs.candidate.outputs.geospatial_grpc_sha }}"
+    assert caller["candidate"]["outputs"]["geospatial_grpc_sha"] == "${{ steps.lock.outputs.geospatial_grpc_sha }}"
+
+
+@pytest.mark.parametrize(("commit", "accepted"), [("7" * 40, True), ("", False), ("trunk", False), ("7" * 39, False)])
+def test_the_round_refuses_a_missing_or_moving_proto_commit(commit, accepted):
+    action = yaml.safe_load((ROOT / ".github/actions/live-round/action.yml").read_text(encoding="utf-8"))
+    script = action["runs"]["steps"][0]["run"]
+    done = subprocess.run(["bash", "-c", script], env={"GEOSPATIAL_GRPC_SHA": commit, "PATH": "/usr/bin:/bin"},
+                          capture_output=True, check=False)
+    assert (done.returncode == 0) is accepted
