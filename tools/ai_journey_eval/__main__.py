@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 import hashlib
 from itertools import product
 import json
@@ -48,6 +49,11 @@ def _scorer_digest(part: JourneyPart) -> str:
     return _file_digest(*SHARED_SCORER_FILES, *part.scorer_files())
 
 
+def _agents(models: Iterable[str]) -> dict[str, dict[str, str]]:
+    return {'models': {name: AGENTS[name].model for name in models},
+            'cliVersions': {'claude': _cli_version('claude'), 'codex': _cli_version('codex')}}
+
+
 def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPart]:
     if arguments.server_image:
         tasks, part = TASK_SETS / 'operate.yaml', Operate(arguments.server_image)
@@ -80,34 +86,38 @@ def run(arguments: argparse.Namespace) -> int:
     header = {'schema': CAMPAIGN_SCHEMA, 'taskSetSha256': _file_digest(tasks), **part.identity(),
               'scorerSha256': _scorer_digest(part), 'heldOut': _held_out(task_set),
               'answerContract': part.answer_contract, 'skillSha256': tree_digest(skill),
-              'models': {name: AGENTS[name].model for name in arguments.models},
-              'cliVersions': {'claude': _cli_version('claude'), 'codex': _cli_version('codex')},
+              **_agents(arguments.models),
               'planned': planned}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     run_trials(campaign, planned, arguments.workers)
     return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
 
 
+def _keep_crash(output: Path, name: str) -> None:
+    attempt, crashes = output / 'trials' / name, output / CRASHED / name
+    if attempt.is_dir():
+        crashes.mkdir(parents=True, exist_ok=True)
+        attempt.rename(crashes / str(1 + len(list(crashes.iterdir()))))
+
+
 def retry(arguments: argparse.Namespace) -> int:
-    """Run crashed trials again. A crash has no score to choose by, and every crashed attempt stays on record."""
+    """Run the trials that left no score again. There is nothing to choose by, and every crash stays on record."""
     tasks, task_set, part = _load_part(arguments)
     output = arguments.directory
     header = json.loads((output / 'campaign.json').read_bytes())
-    unchanged = {'taskSetSha256': _file_digest(tasks), 'scorerSha256': _scorer_digest(part), **part.identity()}
+    unchanged = {'taskSetSha256': _file_digest(tasks), 'scorerSha256': _scorer_digest(part), **part.identity(),
+                 **_agents(header['models']), 'skillSha256': tree_digest(output / 'skill')}
     for name, value in unchanged.items():
         if header.get(name) != value:
-            raise SystemExit(f'the crashed trials cannot be repeated: {name} differs')
-    crashed = [trial for trial in map(json.loads, map(Path.read_bytes, sorted(output.glob('trials/*/trial.json'))))
-               if trial['status'] == CRASHED]
-    for trial in crashed:
-        name = '-'.join(map(str, trial_key(trial)))
-        attempts = output / CRASHED / name
-        attempts.mkdir(parents=True, exist_ok=True)
-        (output / 'trials' / name).rename(attempts / str(1 + len(list(attempts.iterdir()))))
+            raise SystemExit(f'the trials cannot be repeated: {name} differs')
+    records = [json.loads(path.read_bytes()) for path in sorted(output.glob('trials/*/trial.json'))]
+    scored = {trial_key(trial) for trial in records if trial['status'] != CRASHED}
+    unscored = [trial for trial in header['planned'] if trial_key(trial) not in scored]
+    for trial in unscored:
+        _keep_crash(output, '-'.join(map(str, trial_key(trial))))
     hidden = (*host_paths_to_hide(), output.resolve())
     require_maskable(hidden)
-    run_trials(Campaign(part, task_set, output / 'skill', hidden, output),
-               [dict(zip(('model', 'arm', 'task', 'run'), trial_key(trial))) for trial in crashed], arguments.workers)
+    run_trials(Campaign(part, task_set, output / 'skill', hidden, output), unscored, arguments.workers)
     return report(argparse.Namespace(directories=[output], reveal_held_out=False))
 
 
@@ -193,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument('--first-run', type=_positive, default=1, help='number of the first run, to extend a campaign')
     runner.add_argument('--workers', type=_positive, default=DEFAULT_WORKERS)
     runner.set_defaults(action=run)
-    repeater = commands.add_parser('retry', help='run the crashed trials of a finished run again')
+    repeater = commands.add_parser('retry', help='run the trials of a run that left no score again')
     repeater.add_argument('directory', type=Path)
     _add_part_inputs(repeater)
     repeater.add_argument('--workers', type=_positive, default=DEFAULT_WORKERS)

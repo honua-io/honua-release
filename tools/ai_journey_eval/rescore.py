@@ -13,7 +13,8 @@ def rescore_trial(record: dict, tasks: dict[str, Task], part: JourneyPart) -> di
     if record['status'] != SCORED:
         return record
     task = tasks.get(record['task'])
-    if task is None or record['turns'][0]['message'] != task.opening:
+    if (task is None or record['turns'][0]['message'] != task.opening
+            or record.get('setup', {}) != task.setup):
         raise ValueError(f'{record["task"]}: the agent saw a different task; run it again')
     turns, expected_message, judged = [], task.opening, 0
     for turn in record['turns']:

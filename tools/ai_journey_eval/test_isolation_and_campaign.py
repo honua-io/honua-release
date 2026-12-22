@@ -239,6 +239,8 @@ def test_rescoring_keeps_only_conversations_the_new_scoring_would_have_had(run_t
     assert rescore_trial(record, {'task': task}, reworded)['status'] == 'needs-new-run'
     with pytest.raises(ValueError, match='different task'):
         rescore_trial(record, {'task': Task('task', 'Reworded.', {'answer': 'x'})}, Accepting([]))
+    with pytest.raises(ValueError, match='different task'):
+        rescore_trial(record, {'task': Task('task', task.opening, task.expected, {'files': {}})}, Accepting([]))
 
 
 def test_an_unreadable_login_still_removes_the_trial_directory(run_trial, monkeypatch, tmp_path):

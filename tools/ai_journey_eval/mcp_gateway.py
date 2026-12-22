@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import secrets
 import ssl
 import threading
@@ -17,6 +19,7 @@ FORWARDED_REQUEST_HEADERS = ('Accept', 'Content-Type', 'Mcp-Session-Id', 'Mcp-Pr
                              'Mcp-Name')
 FORWARDED_RESPONSE_HEADERS = ('Content-Type', 'Mcp-Session-Id')
 REFUSED_CODE = -32601
+_ISSUED_KEY = re.compile(r'hnua_[\w-]+')
 
 
 def response_messages(content_type: str, body: bytes) -> list[dict]:
@@ -27,6 +30,14 @@ def response_messages(content_type: str, body: bytes) -> list[dict]:
     return [json.loads(part) for part in parts if part.strip()]
 
 
+@dataclass(frozen=True)
+class Endpoint:
+    """The server the agent works on, with the credential the agent never sees."""
+    base: str
+    api_key: str
+    context: ssl.SSLContext
+
+
 class McpGateway:
     """Serves each named workflow view at its own unguessable local URL.
 
@@ -34,13 +45,12 @@ class McpGateway:
     those views list.
     """
 
-    def __init__(self, upstream: str, api_key: str, views: Mapping[str, str], record: Path,
-                 context: ssl.SSLContext) -> None:
-        self.upstream, self.api_key, self.views, self.record = upstream, api_key, views, record
+    def __init__(self, upstream: Endpoint, views: Mapping[str, str], record: Path) -> None:
+        self.upstream, self.views, self.record = upstream, views, record
         self.allowed: set[str] = set()
         self.listed: set[str] = set()
         self.calls: list[dict] = []
-        self._opener = build_opener(HTTPSHandler(context=context))
+        self._opener = build_opener(HTTPSHandler(context=upstream.context))
         self._lock = threading.Lock()
         self._capability = secrets.token_urlsafe(24)
         self._http = ThreadingHTTPServer(('127.0.0.1', 0), self._handler())
@@ -101,8 +111,8 @@ class McpGateway:
                        'error': {'code': REFUSED_CODE, 'message': f'Unknown tool: {tool}'}}
             self._keep(name, message, [refusal])
             return HTTPStatus.OK, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
-        request = Request(f'{self.upstream}/mcp?view={self.views[name]}', data=body, headers={
-            'X-API-Key': self.api_key,
+        request = Request(f'{self.upstream.base}/mcp?view={self.views[name]}', data=body, headers={
+            'X-API-Key': self.upstream.api_key,
             **{header: headers[header] for header in FORWARDED_REQUEST_HEADERS if headers.get(header)}})
         status, received, answer = self._exchange(request)
         messages = response_messages(received.get('Content-Type', ''), answer) if answer else []
@@ -129,4 +139,4 @@ class McpGateway:
                     'responses': responses}
             self.calls.append(call)
             with self.record.open('a', encoding='utf-8') as stream:
-                stream.write(json.dumps(call) + '\n')
+                stream.write(_ISSUED_KEY.sub('[issued key]', json.dumps(call)) + '\n')

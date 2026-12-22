@@ -51,6 +51,7 @@ class County:
     agent_key: str = ''
     locked_table: str = ''
     storage_layers: dict[str, int] = field(default_factory=dict)
+    files: dict[str, str] = field(default_factory=dict)
 
     @property
     def admin(self) -> Client:

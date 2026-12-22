@@ -181,7 +181,6 @@ class ServerFactory:
     """Starts servers from one image. Migrations run once: later trials start from a stopped copy of that database."""
 
     def __init__(self, image: str) -> None:
-        self.image = image
         self.digest = _docker('image', 'inspect', '--format', '{{.Id}}', image)
         self.database_image = f'{NAME_PREFIX}-db:{self.digest.removeprefix("sha256:")[:12]}'
         self._preparing = threading.Lock()
@@ -276,7 +275,7 @@ class ServerFactory:
         port = base.rsplit(':', 1)[1]
         _docker('run', '-d', '--name', name, '--network', name, '-p', f'127.0.0.1:{port}:{HTTPS_PORT}',
                 '-v', f'{self._tls}:/tls:ro',
-                *(argument for item in settings.items() for argument in ('-e', '='.join(item))), self.image)
+                *(argument for item in settings.items() for argument in ('-e', '='.join(item))), self.digest)
         _wait_until(lambda: self._answers(name, base), 'the server')
         return base
 

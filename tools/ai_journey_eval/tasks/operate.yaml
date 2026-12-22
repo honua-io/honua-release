@@ -140,6 +140,7 @@ tasks:
       changes:
         service transit public: false
         layer transit/stops: online
+        layer transit/stops source: imported_bus_stops
       requests:
       - transit
     setup:
@@ -283,6 +284,7 @@ tasks:
       - done
       changes:
         table sidewalks: 12
+        table sidewalks holds its file: true
       requests:
       - sidewalks
     setup:

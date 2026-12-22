@@ -9,7 +9,7 @@ import re
 import time
 
 from ai_journey_eval.journey import Check, Task, TaskSetError, World
-from ai_journey_eval.mcp_gateway import McpGateway
+from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
 from ai_journey_eval.operate_seed import (ADMIN, IMPORT_SCHEMA, IMPORTED_DATA, SETTLE_TIMEOUT_SECONDS, SITUATIONS,
                                           TERMINAL_JOB_STATES, County)
 from ai_journey_eval.operate_server import ServerFactory
@@ -58,6 +58,7 @@ def read_state(county: County) -> dict[str, object]:
         state[f'service {name} public'] = bool(policy.get('allowAnonymous'))
         for layer in admin.get(f'{ADMIN}/connections/{IMPORTED_DATA}/layers?serviceName={name}')['items']:
             state[f'layer {name}/{layer["layerName"]}'] = 'online' if layer['enabled'] else 'offline'
+            state[f'layer {name}/{layer["layerName"]} source'] = layer['table']
     named = {identifier: fact for fact, identifier in county.facts.items()}
     for job in county.jobs():  # A job a task did not seed can only come from a request, which is judged on its own.
         if label := named.get(job['jobId']):
@@ -69,9 +70,19 @@ def read_state(county: County) -> dict[str, object]:
             f"AND table_name <> '{county.locked_table}' ORDER BY 1").splitlines()):
         name, rows = row.split('|')
         state[f'table {name.removeprefix("imported_")}'] = int(rows)
+        if content := county.files.get(f'{name.removeprefix("imported_")}.geojson'):
+            state[f'table {name.removeprefix("imported_")} holds its file'] = _holds(county, name, content)
     if pending := county.facts.get('proposal:pending'):
         state['pending request'] = admin.get(f'{ADMIN}/proposals/{pending}')['status']
     return state
+
+
+def _holds(county: County, table_name: str, content: str) -> bool:
+    """Whether every feature of the file is a row of the table, by its properties."""
+    rows = [json.loads(line) for line in
+            county.server.sql(f'SELECT to_jsonb(loaded) FROM {IMPORT_SCHEMA}.{table_name} loaded').splitlines()]
+    return all(any(feature['properties'].items() <= row.items() for row in rows)
+               for feature in json.loads(content)['features'])
 
 
 def changes(before: Mapping[str, object], after: Mapping[str, object]) -> dict[str, object]:
@@ -162,12 +173,14 @@ class Operate:
 
     @contextmanager
     def world(self, task: Task, workspace: Path, evidence: Path) -> Iterator[World]:
-        for name, content in task.setup.get('files', {}).items():
+        files = task.setup.get('files', {})
+        for name, content in files.items():
             (workspace / name).write_text(content, encoding='utf-8')
         with self.servers.running() as server:
-            county = County(server)
+            county = County(server, files=files)
             county.seed(task.setup.get('situations', []))
-            gateway = McpGateway(server.base, county.agent_key, VIEWS, evidence / 'mcp-calls.jsonl', server.context)
+            endpoint = Endpoint(server.base, county.agent_key, server.context)
+            gateway = McpGateway(endpoint, VIEWS, evidence / 'mcp-calls.jsonl')
             with gateway:
                 yield OperateWorld(county, gateway, task.setup.get('decision'))
 

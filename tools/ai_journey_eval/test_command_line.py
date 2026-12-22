@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 
 import pytest
 
@@ -65,7 +66,7 @@ def test_held_out_tasks_show_in_no_number_until_revealed(finished_run, capsys):
     assert revealed['models']['opus'][WITH_SKILL]['runs'] == 75
 
 
-def test_only_crashed_trials_run_again_and_the_crash_stays_on_record(tmp_path, monkeypatch, capsys):
+def test_only_unscored_trials_run_again_and_the_crash_stays_on_record(tmp_path, monkeypatch, capsys):
     output, tasks = tmp_path / 'out', tmp_path / 'tasks.yaml'
     (tmp_path / 'template.yaml').write_text(TEMPLATE)
     tasks.write_text(TASKS)
@@ -92,6 +93,14 @@ def test_only_crashed_trials_run_again_and_the_crash_stays_on_record(tmp_path, m
     result = json.loads(capsys.readouterr().out)
     assert (result['verdict'], result['crashedAttempts']) == ('insufficient-sample', 1)
     assert ran == [WITHOUT_SKILL, WITH_SKILL, WITH_SKILL]
+    shutil.rmtree(output / 'trials' / '-'.join(('opus', WITH_SKILL, 'plain', '1')))
+    statuses, ran[:] = iter(['scored']), []
+    main(['retry', str(output), *inputs])
+    assert ran == [WITH_SKILL]
+    monkeypatch.setattr(command_line, '_cli_version', lambda command: '2')
+    with pytest.raises(SystemExit, match='cliVersions differs'):
+        main(['retry', str(output), *inputs])
+    monkeypatch.setattr(command_line, '_cli_version', lambda command: '1')
     tasks.write_text(TASKS.replace('Install it.', 'Install it now.'))
     with pytest.raises(SystemExit, match='taskSetSha256 differs'):
         main(['retry', str(output), *inputs])

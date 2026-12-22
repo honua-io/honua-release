@@ -22,10 +22,11 @@ Three runs per task is the default, which gives each shipped task set at least t
 `--first-run 4 --runs 2` extends a three-run campaign; report both directories.
 
 After fixing a scorer or an expectation, `rescore` applies it to the recorded answers without new runs. It refuses a
-task whose opening changed, and marks a trial `needs-new-run` when the agent would have been told something else.
+task whose opening or starting situation changed, and marks a trial `needs-new-run` when the agent would have been
+told something else.
 
-`retry DIRECTORY` runs a finished run's crashed trials again. A crash has no score, so there is nothing to choose by,
-and every crashed attempt stays under `crashed/` and is counted in the report.
+`retry DIRECTORY` runs the trials that crashed or were cut short again. They have no score, so there is nothing to
+choose by, and every crashed attempt stays under `crashed/` and is counted in the report.
 
 To re-test a changed skill without repeating the baseline, run `--arms with-skill`, then `report` with the baseline
 directory and the new one. Both must use the same task set and template or server image. A directory that holds both

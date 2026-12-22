@@ -197,7 +197,7 @@ class Trial:
 
     def _record(self, status: str, error: str | None, seconds: float) -> dict:
         scored = status == SCORED
-        return {**self.planned, 'status': status, 'error': error, 'seconds': seconds,
+        return {**self.planned, 'setup': self.task.setup, 'status': status, 'error': error, 'seconds': seconds,
                 'success': scored and first_judgement(self.turns)['passed'],
                 'sentencesToDone': self.sentences if scored and self.done else None,
                 'skillOpened': any(turn['skillOpened'] for turn in self.turns),

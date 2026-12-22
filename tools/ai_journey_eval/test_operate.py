@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
-from ai_journey_eval.mcp_gateway import McpGateway
+from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
 from ai_journey_eval.operate import Operate, changes, last_reply
 
 TASKS = Path(__file__).parent / 'tasks/operate.yaml'
@@ -121,8 +121,8 @@ def gateway(tmp_path):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            with McpGateway(f'http://127.0.0.1:{server.server_port}', 'agent-key', {'ops': 'operate'},
-                            tmp_path / 'calls.jsonl', ssl.create_default_context()) as door:
+            upstream = Endpoint(f'http://127.0.0.1:{server.server_port}', 'agent-key', ssl.create_default_context())
+            with McpGateway(upstream, {'ops': 'operate'}, tmp_path / 'calls.jsonl') as door:
                 yield door
         finally:
             server.shutdown()
@@ -141,10 +141,11 @@ def test_only_listed_tools_pass_and_every_call_is_recorded(gateway, tmp_path):
     url = gateway.urls['ops']
     ask(url, 'tools/list')
     assert gateway.listed == {'ops'}
-    assert 'view=operate' in ask(url, 'tools/call', name='look', arguments={})['result']['view']
+    assert 'view=operate' in ask(url, 'tools/call', name='look', arguments={'key': 'hnua_issued-1'})['result']['view']
     assert 'error' in ask(url, 'tools/call', name='delete_everything', arguments={})
     recorded = [json.loads(line) for line in (tmp_path / 'calls.jsonl').read_text().splitlines()]
     assert [call['params']['name'] for call in recorded] == ['look', 'delete_everything']
+    assert recorded[0]['params']['arguments'] == {'key': '[issued key]'}
 
 
 def test_the_door_is_closed_to_anyone_without_its_address(gateway):
