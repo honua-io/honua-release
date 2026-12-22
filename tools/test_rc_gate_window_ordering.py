@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import urllib.parse
 
 import pytest
 
 import rc_gate_window as w
+import release_promise_v2 as promise
 from test_rc_gate_window import NOW, _eval, _report, _run
 from test_upgrade_lock_binding import _case as _upgrade_case
 
@@ -140,6 +142,39 @@ def test_a_history_too_long_to_read_to_the_rerun_horizon_refuses(monkeypatch):
         gate = _eval({"gate-docs.yml": record}, unbound={} if bound else None,
                      pin_at=NOW - dt.timedelta(days=3))["gates"]["gate-docs.yml"]
         assert gate["verdict"] == "red" and "incomplete" in gate["reason"]
+
+
+def _capped_listing(runs: list[dict]):
+    """A fake GitHub runs listing, newest first, that stops at the cap GitHub puts on one filtered listing."""
+    ordered = sorted(runs, key=lambda run: run["created_at"], reverse=True)
+
+    def get(url, token):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        until = query.get("created", ["<=9999"])[0].removeprefix("<=")
+        page, size = int(query["page"][0]), int(query["per_page"][0])
+        listed = [run for run in ordered if run["created_at"] <= until][:w._HISTORY_PAGES * w._PAGE_SIZE]
+        return {"workflow_runs": listed[(page - 1) * size:page * size]}
+    return get
+
+
+def test_a_producer_with_more_runs_than_one_listing_returns_is_read_to_the_horizon(monkeypatch):
+    since = NOW - dt.timedelta(days=7)
+    runs = [_run(day / 40, run_id=day) for day in range(1, 1480)]
+    monkeypatch.setattr(w, "_get", _capped_listing(runs))
+    monkeypatch.setattr(w, "_promise_receipt", lambda source, run_id, token: {"run": run_id})
+    history, complete = w._completed_history("https://api/runs?branch=trunk", "t", since - w.RERUN_HORIZON)
+    assert complete and len(history) == len({run["id"] for run in history}) == 1479
+    executed = w._producer_runs(w.ReceiptSource("o/r", "ci.yml", "full-ci.json"), "t", since)
+    assert {run["id"] for run in executed} == set(range(1, 281))
+
+
+def test_a_promise_row_whose_history_cannot_be_read_says_so(monkeypatch):
+    monkeypatch.setattr(w, "_get", _listing([], pages=w._HISTORY_PAGES + 1))
+    since = NOW - dt.timedelta(days=7)
+    records = w.fetch_promise_records(promise.load_contract(), "t", since)
+    row = next(row for row in promise.load_contract()["rows"] if row["id"] == "full-ci")
+    verdict = promise.evaluate_row(row, records["full-ci"], None)
+    assert verdict["status"] == "FAIL" and "run history is incomplete" in verdict["reason"]
 
 
 def test_fractional_and_whole_second_timestamps_order_as_instants():
