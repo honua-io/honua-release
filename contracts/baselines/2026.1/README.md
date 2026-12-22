@@ -101,7 +101,7 @@ Captured surfaces (all extracted **build-free** from committed source at each co
 
 | component | artifact(s) | what it is |
 |---|---|---|
-| `honua-server` | `openapi.json` + `ogc-{tiles,maps,processes,coverages}-openapi.json` | the server's published OpenAPI documents (canonicalised) |
+| `honua-server` | every `*openapi.json` in `src/Honua.Server/` | the server's published OpenAPI documents (canonicalised) |
 | `honua-sdk-python` | `public-api.json` | the SDK's own committed `compatibility/public-api.json` snapshot |
 | `honua-sdk-dotnet` | `public-api.json` | syntactic C# public-surface digest (public/protected declarations under `src/`, tests excluded) — a deterministic, diffable descriptor, not a full apicompat run |
 | `honua-sdk-js` | `public-api.json` | syntactic TypeScript export-surface digest resolved from the package's published entry points: every name importable from a `package.json` `exports` subpath, expanded through `export … from` / `export *`. Keyed by subpath, **not** by declaring file (honua-release#104) |
