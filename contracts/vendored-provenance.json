@@ -1,0 +1,83 @@
+{
+  "schema": "honua.vendored-contract-provenance/v1",
+  "contractRoots": [
+    "contracts/baselines/2026.1"
+  ],
+  "ignoredBasenames": [
+    "_meta.json"
+  ],
+  "contracts": [
+    {
+      "localPath": "contracts/baselines/2026.1/honua-sdk-dotnet/public-api.json",
+      "producerRepo": "honua-io/honua-sdk-dotnet",
+      "producerPath": "public-api.json",
+      "producerRef": "1c745cee6ff698988fc0a3f2e6c5c8fae7645df9",
+      "sha256": "sha256:9aead9c39ec72cf9389b18305dbf4ff14da14dace4e65381c286c0b1dd5f4a9b",
+      "pinnedAt": "2026-11-18T05:41:58+00:00",
+      "maxAgeDays": 30
+    },
+    {
+      "localPath": "contracts/baselines/2026.1/honua-sdk-js/public-api.json",
+      "producerRepo": "honua-io/honua-sdk-js",
+      "producerPath": "public-api.json",
+      "producerRef": "df8c6bbb3c1fb4ea228721f3e7446a975187c73d",
+      "sha256": "sha256:8c91c971b030a00ae08485e3c0a731752acc47d3947a12b514849a91b4b7633f",
+      "pinnedAt": "2026-11-28T08:11:43-10:00",
+      "maxAgeDays": 30
+    },
+    {
+      "localPath": "contracts/baselines/2026.1/honua-sdk-python/public-api.json",
+      "producerRepo": "honua-io/honua-sdk-python",
+      "producerPath": "public-api.json",
+      "producerRef": "07281439fe15883700d6906658bb6215d206d43d",
+      "sha256": "sha256:4278a0c2f3cb20bc6b3393daf95676ef785591d90e4d01e4048f18cc2546b9b7",
+      "pinnedAt": "2026-12-18T14:38:20-10:00",
+      "maxAgeDays": 30
+    },
+    {
+      "localPath": "contracts/baselines/2026.1/honua-server/ogc-coverages-openapi.json",
+      "producerRepo": "honua-io/honua-server",
+      "producerPath": "ogc-coverages-openapi.json",
+      "producerRef": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
+      "sha256": "sha256:1dfb0cd65c9bd9fd81cb434fbc8f28694e2dd2e3b101feebfaaaee281410cf2d",
+      "pinnedAt": "2026-12-11T10:39:58+00:00",
+      "maxAgeDays": 30
+    },
+    {
+      "localPath": "contracts/baselines/2026.1/honua-server/ogc-maps-openapi.json",
+      "producerRepo": "honua-io/honua-server",
+      "producerPath": "ogc-maps-openapi.json",
+      "producerRef": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
+      "sha256": "sha256:9f41fb32239c3800da56fd419a8bcc275b0293368043b3b0e5889bf17364fb37",
+      "pinnedAt": "2026-12-11T10:39:58+00:00",
+      "maxAgeDays": 30
+    },
+    {
+      "localPath": "contracts/baselines/2026.1/honua-server/ogc-processes-openapi.json",
+      "producerRepo": "honua-io/honua-server",
+      "producerPath": "ogc-processes-openapi.json",
+      "producerRef": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
+      "sha256": "sha256:3956abae1caac5ca51fd0e674958db4dcdfcecc545c20ad49e6aaae38fb739f1",
+      "pinnedAt": "2026-12-11T10:39:58+00:00",
+      "maxAgeDays": 30
+    },
+    {
+      "localPath": "contracts/baselines/2026.1/honua-server/ogc-tiles-openapi.json",
+      "producerRepo": "honua-io/honua-server",
+      "producerPath": "ogc-tiles-openapi.json",
+      "producerRef": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
+      "sha256": "sha256:b2c59c1cd65d6f3e532eafda497356203af2b7f3a9aae6c3f0150b38199408a7",
+      "pinnedAt": "2026-12-11T10:39:58+00:00",
+      "maxAgeDays": 30
+    },
+    {
+      "localPath": "contracts/baselines/2026.1/honua-server/openapi.json",
+      "producerRepo": "honua-io/honua-server",
+      "producerPath": "openapi.json",
+      "producerRef": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
+      "sha256": "sha256:d4493101ebcb66e7a41e5b330f36985ae49d5d7aefe04b4de6e7ae2bb4f9052c",
+      "pinnedAt": "2026-12-11T10:39:58+00:00",
+      "maxAgeDays": 30
+    }
+  ]
+}
