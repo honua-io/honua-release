@@ -27,10 +27,6 @@ on:
       - ".github/workflows/e2e-local-docker.yml"
   workflow_dispatch:
     inputs:
-      operate_joined:
-        description: "Run isolated finding-to-CLI-approved protected deployment proof"
-        type: boolean
-        default: false
       control_plane_parity:
         description: "Run independent Production SDK control-plane engineering replay"
         type: boolean
@@ -547,13 +543,3 @@ jobs:
           name: control-plane-parity
           path: ${{ runner.temp }}/control-plane-parity-public
           if-no-files-found: warn
-
-  operate-joined:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.operate_joined }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Refuse retired operate-joined dispatch
-        run: |
-          echo "::error::operate-joined is retired along with honua-devops; use produce-launch-stack-proof.yml and produce-runs-itself-proof.yml."
-          exit 1

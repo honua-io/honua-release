@@ -65,14 +65,6 @@ capability `jobs.runner` (`dependency-unavailable`/`license-required`).
 - **S9** (`top-demo`) `S9-demos-geoprocessing` requires a completed live job.
 - A server that reports an unavailable durable control plane contradicts the cell and fails these scenarios.
 
-Diagnostic: `drivers/mcp/probe_topology.sh` prints one JSON summary of a running candidate —
-`topology`, `toolCount`, `missingFromRoster`, `extraOverRoster`, and `GET /api/v1/operations`. It writes
-no scenario rows.
-
-```bash
-E2E_BASE=http://localhost:8080 E2E_API_KEY=honua-console-dev-key bash e2e/drivers/mcp/probe_topology.sh
-```
-
 ## Phase B — AWS parity harness and retained evidence
 
 The archived AWS producer deployed honua-server through honua-iac and ran canonical parity checks
