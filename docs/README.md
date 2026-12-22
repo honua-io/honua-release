@@ -89,7 +89,6 @@ and workflows finish migrating.
 
 ### Agent evaluation, FOSS4G pilot, and pre-ADR-0081 development notes
 
-- [`AGENT-WORKFLOW-EVALUATION.md`](AGENT-WORKFLOW-EVALUATION.md) — Agent workflow evaluation boundaries and local rehearsal
 - [`foss4g-ai-qualification.md`](foss4g-ai-qualification.md) — FOSS4G AI pilot profile inventory and blockers
 - [`foss4g-hosted-candidate.md`](foss4g-hosted-candidate.md) — Hosted candidate qualification (post-ADR-0081 MCP architecture)
 - [`foss4g-pilot-budget.md`](foss4g-pilot-budget.md) — FOSS4G candidate budget amendment
