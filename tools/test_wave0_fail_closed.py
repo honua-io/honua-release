@@ -39,9 +39,9 @@ def _step(name: str, job: str, step_name: str) -> dict:
     return next(item for item in steps if item.get("name") == step_name)
 
 
-def _run_bash(script: str, cwd: Path, extra_env: dict[str, str], tmp_path: Path) -> subprocess.CompletedProcess:
-    output = tmp_path / "github-output"
-    summary = tmp_path / "github-summary"
+def _run_bash(script: str, cwd: Path, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
+    output = cwd / "github-output"
+    summary = cwd / "github-summary"
     output.touch()
     summary.touch()
     env = {
@@ -66,7 +66,7 @@ def _run_bash(script: str, cwd: Path, extra_env: dict[str, str], tmp_path: Path)
 ])
 def test_enforce_step_fails_closed_on_non_pass(tmp_path, workflow, job, step_name, var, value, expected):
     step = _step(workflow, job, step_name)
-    result = _run_bash(step["run"], tmp_path, {var: value}, tmp_path)
+    result = _run_bash(step["run"], tmp_path, {var: value})
     assert result.returncode == expected, (workflow, var, value, result.stdout, result.stderr)
 
 
@@ -96,7 +96,7 @@ def test_gate_contract_report_records_non_success_mcp_roster_as_fail(tmp_path, r
     result = _run_bash(step["run"], tmp_path, {
         "RUN_URL": "https://example.invalid/run/1",
         "MCP_ROSTER_RESULT": roster_result,
-    }, tmp_path)
+    })
     assert result.returncode == 0, result.stderr
     roster_file = fragments / "contract-mcp-tool-roster.json"
     assert roster_file.exists() is expect_failure_fragment
@@ -119,7 +119,7 @@ def test_gate_artifact_consume_skipped_fragment_lowers_overall_status(tmp_path):
         "PLATFORM_LABEL": "test",
         "ENFORCEMENT": "bootstrap",
         "RUN_URL": "https://example.invalid/run/1",
-    }, tmp_path)
+    })
     assert result.returncode == 0, result.stderr
     report = json.loads((tmp_path / "out/gate-report.json").read_text())
     assert report["overallStatus"] == "skipped"
@@ -135,7 +135,7 @@ def test_gate_artifact_consume_empty_fragment_fails(tmp_path):
         "PLATFORM_LABEL": "test",
         "ENFORCEMENT": "bootstrap",
         "RUN_URL": "https://example.invalid/run/1",
-    }, tmp_path)
+    })
     assert result.returncode == 0, result.stderr
     report = json.loads((tmp_path / "out/gate-report.json").read_text())
     assert report["overallStatus"] == "fail"
@@ -161,7 +161,7 @@ def test_gate_sbom_is_dispatched_with_lock_digest_not_cron():
 ])
 def test_candidate_round_stack_receipts_fail_on_skip_crash_or_empty(tmp_path, outcomes, row_failed, expected):
     step = _step("candidate-round.yml", "stack-receipts", "Fail if any stack row failed or skipped")
-    result = _run_bash(step["run"], tmp_path, {**outcomes, "ROW_FAILED": row_failed}, tmp_path)
+    result = _run_bash(step["run"], tmp_path, {**outcomes, "ROW_FAILED": row_failed})
     assert result.returncode == expected, result.stderr
 
 
@@ -169,7 +169,7 @@ def test_candidate_round_stack_receipts_fail_on_skip_crash_or_empty(tmp_path, ou
 @pytest.mark.parametrize("promise_failed,expected", [("0", 0), ("1", 1), ("", 1)])
 def test_candidate_round_promise_receipts_fail_on_failed_or_empty(tmp_path, promise_failed, expected):
     step = _step("candidate-round.yml", "promise-receipts", "Fail if any promise row failed, skipped, or went missing")
-    result = _run_bash(step["run"], tmp_path, {"PROMISE_FAILED": promise_failed}, tmp_path)
+    result = _run_bash(step["run"], tmp_path, {"PROMISE_FAILED": promise_failed})
     assert result.returncode == expected, result.stderr
 
 
@@ -192,7 +192,7 @@ def test_candidate_round_collect_records_promise_failed_flag(tmp_path, case):
         "RUNS_ITSELF": "skipped",
         "STACK_TEARDOWN": "success",
         "STACK_RECEIPTS_RESULT": "skipped" if case == "stack-receipts-skipped" else "success",
-    }, tmp_path)
+    })
     assert result.returncode == 0, result.stderr
     expected = "promise_failed=0\n" if case == "pass" else "promise_failed=1\n"
     assert (tmp_path / "github-output").read_text() == expected
