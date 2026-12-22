@@ -159,6 +159,30 @@ class RecoveryBindingTests(unittest.TestCase):
         with self.assertRaises(RecoveryRefused):
             compute_absence({'resources':[{'type':'aws_secretsmanager_secret','id':'original-secret','address':'owned'}]},session)
 
+    @staticmethod
+    def _retired_lambda_session(account_id, secret_list=None):
+        session = Mock()
+        sts_client = Mock()
+        sts_client.get_caller_identity.return_value = {'Account': account_id}
+        sts_client.get_paginator.return_value.paginate.return_value = []
+        lambda_client = Mock()
+        lambda_client.get_function.side_effect = ClientError(
+            {'Error': {'Code': 'ResourceNotFoundException'}}, 'GetFunction')
+        clients = {'sts': sts_client, 'lambda': lambda_client}
+        if secret_list is not None:
+            secrets_client = Mock()
+            secrets_client.get_paginator.return_value.paginate.return_value = [{'SecretList': secret_list}]
+            clients['secretsmanager'] = secrets_client
+        session.client.side_effect = lambda service: clients.get(service, Mock())
+        return session
+
+    @staticmethod
+    def _retired_record():
+        return {
+            'terraformRetired': True, 'destroyCount': 126, 'planSha256': 'c'*64,
+            'resources': [{'address': 'aws_lambda_function.this', 'type': 'aws_lambda_function', 'id': 'honua-cell-fn'}],
+        }
+
     def test_recovery_preserves_original_key_and_seals_private_diagnostics_on_success_or_failure(self):
         import run_cloud
         import cost_meter
@@ -184,19 +208,9 @@ class RecoveryBindingTests(unittest.TestCase):
                 target = Mock()
                 target._iac_root.return_value = root
                 target._read_transition_vars.return_value = ['-var=name_prefix=original']
-                session = Mock()
-                sts_client = Mock()
-                sts_client.get_caller_identity.return_value = {'Account': args.account_id}
-                lambda_client = Mock()
-                lambda_client.get_function.side_effect = ClientError(
-                    {'Error': {'Code': 'ResourceNotFoundException'}}, 'GetFunction')
-                clients = {'sts': sts_client, 'lambda': lambda_client}
-                session.client.side_effect = lambda service: clients.get(service, Mock())
+                session = self._retired_lambda_session(args.account_id)
                 helper = Mock()
-                helper.retire.return_value = {
-                    'terraformRetired': True, 'destroyCount': 126, 'planSha256': 'c'*64,
-                    'resources': [{'address': 'aws_lambda_function.this', 'type': 'aws_lambda_function', 'id': 'honua-cell-fn'}],
-                }
+                helper.retire.return_value = self._retired_record()
                 if failed:
                     helper.retire.side_effect = RecoveryRefused('retained failure')
                 state = {'resources':[
@@ -301,25 +315,12 @@ class RecoveryBindingTests(unittest.TestCase):
             target = Mock()
             target._iac_root.return_value = root
             target._read_transition_vars.return_value = ['-var=name_prefix=original']
-            session = Mock()
-            sts_client = Mock()
-            sts_client.get_caller_identity.return_value = {'Account': args.account_id}
-            sts_client.get_paginator.return_value.paginate.return_value = []
-            secrets_client = Mock()
-            secrets_client.get_paginator.return_value.paginate.return_value = [{'SecretList': [
+            session = self._retired_lambda_session(args.account_id, [
                 {'Name': key + '-retirement-' + request['runId'] + '-1',
                  'CreatedDate': datetime(2026, 10, 24, tzinfo=timezone.utc)},
-                {'Name': retained_key, 'CreatedDate': datetime(2026, 10, 25, tzinfo=timezone.utc)}]}]
-            lambda_client = Mock()
-            lambda_client.get_function.side_effect = ClientError(
-                {'Error': {'Code': 'ResourceNotFoundException'}}, 'GetFunction')
-            clients = {'sts': sts_client, 'secretsmanager': secrets_client, 'lambda': lambda_client}
-            session.client.side_effect = lambda service: clients.get(service, Mock())
+                {'Name': retained_key, 'CreatedDate': datetime(2026, 10, 25, tzinfo=timezone.utc)}])
             helper = Mock()
-            helper.retire.return_value = {
-                'terraformRetired': True, 'destroyCount': 126, 'planSha256': 'c'*64,
-                'resources': [{'address': 'aws_lambda_function.this', 'type': 'aws_lambda_function', 'id': 'honua-cell-fn'}],
-            }
+            helper.retire.return_value = self._retired_record()
             state = {'resources': [
                 {'mode': 'managed', 'type': 'aws_lambda_function', 'name': 'this', 'instances': [{'attributes': {
                     'image_uri': 'candidate-lambda', 'architectures': ['x86_64'],

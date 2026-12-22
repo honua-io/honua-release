@@ -1,8 +1,10 @@
 """Direct deterministic tests for tools/security_gate/parser_fuzz_payloads.py."""
 
-import random
-import zipfile
 import io
+import random
+import time
+from unittest.mock import patch
+import zipfile
 
 from security_gate import parser_fuzz_payloads as payloads
 from security_gate.client import TargetConfig
@@ -30,10 +32,12 @@ def test_all_surface_builders_are_registered_and_deterministic():
     }
     assert set(payloads.SURFACE_REQUEST_BUILDERS) == expected
     target = _target(admin_key="fixture-key")
-    for surface, builder in payloads.SURFACE_REQUEST_BUILDERS.items():
-        first = [builder(random.Random(101 + i), target, i) for i in range(4)]
-        second = [builder(random.Random(101 + i), target, i) for i in range(4)]
-        assert first == second, surface
+    fixed_time = time.struct_time((2026, 1, 1, 0, 0, 0, 3, 1, 0))
+    with patch.object(zipfile.time, "localtime", return_value=fixed_time):
+        for surface, builder in payloads.SURFACE_REQUEST_BUILDERS.items():
+            first = [builder(random.Random(101 + i), target, i) for i in range(4)]
+            second = [builder(random.Random(101 + i), target, i) for i in range(4)]
+            assert first == second, surface
 
 
 def test_text_and_xml_builders_encode_target_and_alternate_modes():
