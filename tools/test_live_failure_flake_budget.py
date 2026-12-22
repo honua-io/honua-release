@@ -239,3 +239,18 @@ def test_cli_fails_closed_on_missing_input(tmp_path):
         "--history", str(tmp_path / "does-not-exist.json"),
     ])
     assert rc == 1
+
+
+def test_exact_five_percent_flake_boundary_does_not_breach():
+    runs = [_make_run(1, "fail")] + [_make_run(i, "pass") for i in range(2, 21)]
+    history = _history([{
+        "caseId": "boundary-case",
+        "currentDefinitionSha256": SHA_V1,
+        "admittedGating": True,
+        "runs": runs,
+    }])
+    report = flake_budget.evaluate_history(_load_default_config(), history)
+    assert report["status"] == "PASS"
+    assert report["budgetBreachingCases"] == []
+    assert [c["caseId"] for c in report["gatingCases"]] == ["boundary-case"]
+    assert report["gatingCases"][0]["flakeRate"] == 0.05

@@ -12,6 +12,8 @@ import re
 import sys
 from typing import Any
 
+from gate_validation import parse_utc_timestamp, require_mapping, require_nonempty_str
+
 REPORT_SCHEMA = "honua.alert-delivery-report/v1"
 BUNDLE_SCHEMA = "honua.alert-delivery-bundle/v1"
 UNREDACTED_PATTERNS = (
@@ -39,26 +41,15 @@ class FaultWindow:
 
 
 def _require_dict(value: Any, path: str) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise AlertDeliveryError(f"{path}: expected object")
-    return value
+    return require_mapping(value, path, AlertDeliveryError)
 
 
 def _require_str(value: Any, path: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise AlertDeliveryError(f"{path}: expected nonempty string")
-    return value.strip()
+    return require_nonempty_str(value, path, AlertDeliveryError)
 
 
 def _parse_time(value: Any, path: str) -> dt.datetime:
-    raw = _require_str(value, path)
-    try:
-        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise AlertDeliveryError(f"{path}: invalid ISO-8601 timestamp") from exc
-    if parsed.tzinfo is None:
-        raise AlertDeliveryError(f"{path}: timestamp must include timezone")
-    return parsed.astimezone(dt.timezone.utc)
+    return parse_utc_timestamp(value, path, AlertDeliveryError)
 
 
 def find_unredacted_fields(value: Any, path: str = "$") -> list[str]:

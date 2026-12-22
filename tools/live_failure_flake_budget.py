@@ -5,11 +5,14 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import datetime as dt
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
 import sys
 from typing import Any
+
+from gate_validation import parse_utc_timestamp, require_mapping, require_nonempty_str
 
 CONFIG_SCHEMA = "honua.live-failure-flake-budget/v1"
 HISTORY_SCHEMA = "honua.live-failure-run-history/v1"
@@ -45,15 +48,11 @@ class CaseRun:
 
 
 def _require_mapping(value: Any, path: str) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise FlakeBudgetError(f"{path}: expected object")
-    return value
+    return require_mapping(value, path, FlakeBudgetError)
 
 
 def _require_str(value: Any, path: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise FlakeBudgetError(f"{path}: expected nonempty string")
-    return value.strip()
+    return require_nonempty_str(value, path, FlakeBudgetError)
 
 
 def _require_pos_int(value: Any, path: str) -> int:
@@ -69,14 +68,7 @@ def _require_bool(value: Any, path: str) -> bool:
 
 
 def _parse_timestamp(value: Any, path: str) -> dt.datetime:
-    raw = _require_str(value, path)
-    try:
-        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise FlakeBudgetError(f"{path}: invalid ISO-8601 timestamp") from exc
-    if parsed.tzinfo is None:
-        raise FlakeBudgetError(f"{path}: timestamp must include timezone")
-    return parsed.astimezone(dt.timezone.utc)
+    return parse_utc_timestamp(value, path, FlakeBudgetError)
 
 
 def _parse_recovery(raw: dict[str, Any], path: str) -> float | None:
@@ -212,8 +204,9 @@ def _evaluate_case(entry: Any, idx: int, config: FlakeBudgetConfig) -> tuple[dic
     matching_runs = [run for run in runs if run.definition_sha256 == current_sha]
     window = matching_runs[-config.rolling_window_runs:]
     passes = sum(1 for run in window if not _run_satisfies_entry_checks(run, config))
+    failures = len(window) - passes
     pass_rate = passes / len(window) if window else 0.0
-    flake_rate = 1.0 - pass_rate
+    flake_rate = failures / len(window) if window else 0.0
     streak, blockers = _count_consecutive_greens(runs, current_sha, config)
     admitted_sha = case.get("admittedDefinitionSha256")
     prior_matches_current = prior_gating and (
@@ -221,13 +214,17 @@ def _evaluate_case(entry: Any, idx: int, config: FlakeBudgetConfig) -> tuple[dic
         if isinstance(admitted_sha, str) and admitted_sha.strip()
         else all(run.definition_sha256 == current_sha for run in runs)
     )
+    breached = (
+        len(window) >= config.min_runs_for_budget
+        and Fraction(failures, len(window)) > Fraction(str(config.max_flake_rate))
+    )
     stats = {
         "flakeRate": flake_rate,
         "windowCount": len(window),
         "streak": streak,
         "blockers": blockers,
         "latestOk": bool(matching_runs) and not _run_satisfies_entry_checks(matching_runs[-1], config),
-        "breached": len(window) >= config.min_runs_for_budget and flake_rate > config.max_flake_rate,
+        "breached": breached,
         "admitted": streak >= config.entry_consecutive_greens or prior_matches_current,
     }
     bucket, reason, escalation = _classify_case(case_id, stats, config)
