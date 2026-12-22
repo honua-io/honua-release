@@ -1322,7 +1322,8 @@ jobs:
                   fail:    ([$g[]|select(.decided=="fail")]|length)
                 },
                 overallStatus: (
-                  if   any($g[]; .decided=="fail")    then "fail"
+                  if   ($g | length) == 0             then "fail"
+                  elif any($g[]; .decided=="fail")    then "fail"
                   elif any($g[]; .decided=="blocked") then "blocked"
                   elif any($g[]; .decided=="skipped") then "skipped"
                   else "pass" end)

@@ -125,6 +125,22 @@ def test_gate_artifact_consume_skipped_fragment_lowers_overall_status(tmp_path):
     assert report["overallStatus"] == "skipped"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="workflow shells require POSIX bash")
+def test_gate_artifact_consume_empty_fragment_fails(tmp_path):
+    fragments = tmp_path / "fragments"
+    fragments.mkdir()
+    (fragments / "empty.json").write_text("")
+    assemble = _step("gate-artifact-consume.yml", "report", "Assemble gate-report.json")
+    result = _run_bash(assemble["run"], tmp_path, {
+        "PLATFORM_LABEL": "test",
+        "ENFORCEMENT": "bootstrap",
+        "RUN_URL": "https://example.invalid/run/1",
+    }, tmp_path)
+    assert result.returncode == 0, result.stderr
+    report = json.loads((tmp_path / "out/gate-report.json").read_text())
+    assert report["overallStatus"] == "fail"
+
+
 def test_gate_sbom_is_dispatched_with_lock_digest_not_cron():
     workflow = _load("gate-sbom.yml")
     triggers = workflow.get("on", workflow.get(True))
