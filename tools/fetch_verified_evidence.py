@@ -16,6 +16,7 @@ ALLOWED_REPOS = frozenset({'honua-io/honua-release', 'honua-io/honua-server'})
 WORKFLOW_RE = re.compile(r'^[a-z0-9-]+\.yml$')
 RUN_ID_RE = re.compile(r'^[1-9][0-9]*$')
 ARTIFACT_RE = re.compile(r'^[A-Za-z0-9._-]+$')
+COMMIT_RE = re.compile(r'^[0-9a-f]{40}$')
 PRODUCER_BRANCH = 'trunk'
 PRODUCER_EVENT = 'workflow_dispatch'
 MAX_RUN_AGE = dt.timedelta(days=7)
@@ -85,6 +86,16 @@ def _run_gh(args: list[str], runner=subprocess.run) -> str:
     return done.stdout
 
 
+def verify_commit_on_trunk(run: dict, source: EvidenceSource, runner=subprocess.run) -> None:
+    commit = run.get('head_sha')
+    if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
+        raise ValueError('source workflow run names no commit')
+    comparison = json.loads(_run_gh(
+        ['api', f'repos/{source.repo}/compare/refs/heads/{PRODUCER_BRANCH}...{commit}?per_page=1'], runner=runner))
+    if not isinstance(comparison, dict) or comparison.get('status') not in ('identical', 'behind'):
+        raise ValueError(f'source workflow run was not built from a commit on {PRODUCER_BRANCH}')
+
+
 def fetch_evidence(
     source: EvidenceSource, out_dir: Path,
     runner=subprocess.run, now: dt.datetime | None = None,
@@ -96,6 +107,7 @@ def fetch_evidence(
     run = json.loads(raw_run)
     verify_run_metadata(run, now or dt.datetime.now(dt.timezone.utc))
     verify_producer(run, source)
+    verify_commit_on_trunk(run, source, runner=runner)
     out_dir.mkdir(parents=True, exist_ok=True)
     _run_gh(
         ['run', 'download', source.run_id, '--repo', source.repo,
