@@ -16,6 +16,8 @@ ALLOWED_REPOS = frozenset({'honua-io/honua-release', 'honua-io/honua-server'})
 WORKFLOW_RE = re.compile(r'^[a-z0-9-]+\.yml$')
 RUN_ID_RE = re.compile(r'^[1-9][0-9]*$')
 ARTIFACT_RE = re.compile(r'^[A-Za-z0-9._-]+$')
+PRODUCER_BRANCH = 'trunk'
+PRODUCER_EVENT = 'workflow_dispatch'
 MAX_RUN_AGE = dt.timedelta(days=7)
 
 
@@ -24,7 +26,7 @@ class EvidenceSource:
     repo: str
     run_id: str
     artifact: str
-    workflow: str = ''
+    workflow: str
 
 
 def validate_source(source: EvidenceSource) -> None:
@@ -34,19 +36,18 @@ def validate_source(source: EvidenceSource) -> None:
         raise ValueError(f'invalid source run id: {source.run_id}')
     if not ARTIFACT_RE.fullmatch(source.artifact):
         raise ValueError(f'invalid artifact name: {source.artifact}')
-    if source.workflow and not WORKFLOW_RE.fullmatch(source.workflow):
+    if not WORKFLOW_RE.fullmatch(source.workflow):
         raise ValueError(f'invalid producer workflow: {source.workflow}')
 
 
 def verify_producer(run: dict, source: EvidenceSource) -> None:
-    if source.workflow and run.get('path') != f'.github/workflows/{source.workflow}':
+    if run.get('path') != f'.github/workflows/{source.workflow}':
         raise ValueError(f'source workflow run is not a run of {source.workflow}')
-
-
-def _allowed_branch(branch: object) -> bool:
-    return isinstance(branch, str) and (
-        branch == 'trunk' or branch.startswith('nightly-candidate-')
-    )
+    head_repository = run.get('head_repository')
+    if not isinstance(head_repository, dict) or head_repository.get('full_name') != source.repo:
+        raise ValueError(f'source workflow run was not built from {source.repo}')
+    if run.get('event') != PRODUCER_EVENT:
+        raise ValueError(f'source workflow run must be a {PRODUCER_EVENT} run')
 
 
 def verify_run_metadata(run: dict, now: dt.datetime) -> None:
@@ -54,8 +55,8 @@ def verify_run_metadata(run: dict, now: dt.datetime) -> None:
         raise ValueError('workflow run response must be a JSON object')
     if run.get('status') != 'completed' or run.get('conclusion') != 'success':
         raise ValueError('source workflow run must be completed with conclusion=success')
-    if not _allowed_branch(run.get('head_branch')):
-        raise ValueError('source workflow run must come from trunk or nightly-candidate-*')
+    if run.get('head_branch') != PRODUCER_BRANCH:
+        raise ValueError(f'source workflow run must come from {PRODUCER_BRANCH}')
     updated = rigor.parse_utc(run.get('updated_at'))
     if updated is None or not now - MAX_RUN_AGE <= updated <= now:
         raise ValueError('source workflow run updated_at is outside the 7-day window')
@@ -110,7 +111,7 @@ def main(argv: list[str] | None = None, runner=subprocess.run) -> int:
     parser.add_argument('--repo', required=True)
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--artifact', required=True)
-    parser.add_argument('--workflow', default='', help='the only workflow whose run may supply the artifact')
+    parser.add_argument('--workflow', required=True, help='the only workflow whose run may supply the artifact')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
     source = EvidenceSource(args.repo, args.run_id, args.artifact, args.workflow)

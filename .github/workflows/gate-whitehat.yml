@@ -13,16 +13,8 @@ on:
       platform_lock_digest:
         required: true
         type: string
-      source_repo:
-        description: Authenticated repository that produced the white-hat evidence artifact
-        required: false
-        type: choice
-        options:
-          - honua-io/honua-release
-          - honua-io/honua-server
-        default: honua-io/honua-release
       source_run_id:
-        description: Completed trunk or nightly-candidate run ID containing the white-hat artifact
+        description: Completed trunk produce-whitehat-proof.yml run ID containing the white-hat artifact
         required: true
         type: string
       artifact_name:
@@ -53,13 +45,13 @@ jobs:
       - name: Retrieve authenticated white-hat review evidence artifact
         env:
           GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
-          SOURCE_REPO: ${{ inputs.source_repo }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
           ARTIFACT_NAME: ${{ inputs.artifact_name }}
         run: |
           set -euo pipefail
           python3 tools/fetch_verified_evidence.py \
-            --repo "$SOURCE_REPO" \
+            --repo honua-io/honua-release \
+            --workflow produce-whitehat-proof.yml \
             --run-id "$SOURCE_RUN_ID" \
             --artifact "$ARTIFACT_NAME" \
             --out evidence

@@ -1,6 +1,7 @@
 """Fail-closed tests for live promise receipt emitters and evidence retrieval."""
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import hashlib
 import json
@@ -12,6 +13,7 @@ import pytest
 
 import emit_live_promise_receipts as emitter
 import fetch_verified_evidence as fetcher
+import workflow_artifacts as artifacts
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = 'a' * 40
@@ -29,6 +31,17 @@ NEW_EVIDENCE_WORKFLOWS = (
     'gate-rc2-tenant-security.yml',
     'gate-rc2-aot-soak.yml',
 )
+UNBUILT_WHITEHAT_PRODUCER = 'produce-whitehat-proof.yml'
+PROOF_PRODUCERS = {
+    'gate-launch-stack.yml': 'produce-launch-stack-proof.yml',
+    'gate-runs-itself.yml': 'produce-runs-itself-proof.yml',
+    'gate-whitehat.yml': UNBUILT_WHITEHAT_PRODUCER,
+    'gate-rc2-upgrade-recovery.yml': 'rc2-rigor-live-probes.yml',
+    'gate-rc2-client-proxy.yml': 'rc2-rigor-live-probes.yml',
+    'gate-rc2-tenant-security.yml': 'rc2-rigor-live-probes.yml',
+}
+PRODUCER_RUN = {'path': '.github/workflows/produce-launch-stack-proof.yml', 'event': 'workflow_dispatch',
+                'head_repository': {'full_name': 'honua-io/honua-release'}}
 
 
 def _fresh_observed() -> str:
@@ -169,6 +182,7 @@ def test_fetch_verified_evidence_accepts_trunk_run_and_rejects_untrusted(tmp_pat
         'conclusion': 'success',
         'head_branch': 'trunk',
         'updated_at': OBSERVED_AT,
+        **PRODUCER_RUN,
     }
 
     def fake_gh(cmd, capture_output=True, text=True, check=False):
@@ -178,14 +192,15 @@ def test_fetch_verified_evidence_accepts_trunk_run_and_rejects_untrusted(tmp_pat
         (out_dir / 'proof.json').write_text('{}', encoding='utf-8')
         return subprocess.CompletedProcess(cmd, 0, '', '')
 
-    src = fetcher.EvidenceSource('honua-io/honua-release', '123456', 'rc2-proof')
+    src = fetcher.EvidenceSource('honua-io/honua-release', '123456', 'rc2-proof', 'produce-launch-stack-proof.yml')
     fetched = fetcher.fetch_evidence(src, Path('evidence'), runner=fake_gh, now=NOW)
     assert (fetched / 'proof.json').is_file()
 
     for bad_src in (
-        fetcher.EvidenceSource('evil/repo', '123456', 'rc2-proof'),
-        fetcher.EvidenceSource('honua-io/honua-release', 'abc', 'rc2-proof'),
-        fetcher.EvidenceSource('honua-io/honua-release', '123456', '../escape'),
+        dataclasses.replace(src, repo='evil/repo'),
+        dataclasses.replace(src, run_id='abc'),
+        dataclasses.replace(src, artifact='../escape'),
+        dataclasses.replace(src, workflow=''),
     ):
         with pytest.raises(ValueError):
             fetcher.validate_source(bad_src)
@@ -194,22 +209,44 @@ def test_fetch_verified_evidence_accepts_trunk_run_and_rejects_untrusted(tmp_pat
         {**run_meta, 'status': 'in_progress'},
         {**run_meta, 'conclusion': 'failure'},
         {**run_meta, 'head_branch': 'feature/untrusted'},
+        {**run_meta, 'head_branch': 'nightly-candidate-abc1234'},
+        {**run_meta, 'head_branch': None},
         {**run_meta, 'updated_at': '2020-01-01T00:00:00Z'},
     ):
         with pytest.raises(ValueError):
             fetcher.verify_run_metadata(bad_meta, NOW)
 
 
-@pytest.mark.parametrize('path, accepted', [('.github/workflows/rc2-rigor-producers.yml', True),
-                                            ('.github/workflows/ci.yml', False), (None, False)])
-def test_fetch_verified_evidence_accepts_only_the_named_producer(path, accepted):
-    source = fetcher.EvidenceSource('honua-io/honua-server', '7', 'proof', 'rc2-rigor-producers.yml')
-    fetcher.validate_source(source)
-    if accepted:
-        fetcher.verify_producer({'path': path}, source)
-        return
-    with pytest.raises(ValueError, match='not a run of rc2-rigor-producers.yml'):
-        fetcher.verify_producer({'path': path}, source)
+@pytest.mark.parametrize('changes', [
+    {'path': '.github/workflows/ci.yml'}, {'path': None},
+    {'event': 'push'}, {'event': 'pull_request'}, {'event': None},
+    {'head_repository': {'full_name': 'fork/honua-release'}}, {'head_repository': None}, {'head_repository': {}},
+])
+def test_fetch_verified_evidence_accepts_only_the_named_producer(changes):
+    source = fetcher.EvidenceSource('honua-io/honua-release', '7', 'proof', 'produce-launch-stack-proof.yml')
+    fetcher.verify_producer(PRODUCER_RUN, source)
+    with pytest.raises(ValueError):
+        fetcher.verify_producer({**PRODUCER_RUN, **changes}, source)
+
+
+@pytest.mark.parametrize('gate, producer', PROOF_PRODUCERS.items())
+def test_each_proof_gate_names_its_only_producer(gate, producer):
+    workflow = artifacts.load(artifacts.WORKFLOWS / gate)
+    fetch, = [step['run'] for job in workflow['jobs'].values() for step in job['steps']
+              if 'fetch_verified_evidence.py' in step.get('run', '')]
+    assert f'--repo honua-io/honua-release \\\n  --workflow {producer} \\\n' in fetch
+    assert all('source_repo' not in (trigger or {}).get('inputs', {})
+               for trigger in artifacts.triggers(workflow).values())
+
+
+@pytest.mark.parametrize('producer', sorted(set(PROOF_PRODUCERS.values()) - {UNBUILT_WHITEHAT_PRODUCER}))
+def test_each_named_producer_runs_the_way_the_fetch_requires(producer):
+    events = set(artifacts.triggers(artifacts.load(artifacts.WORKFLOWS / producer))) - {'workflow_call'}
+    assert events == {fetcher.PRODUCER_EVENT}
+
+
+def test_no_workflow_publishes_whitehat_proof_yet():
+    assert not (artifacts.WORKFLOWS / UNBUILT_WHITEHAT_PRODUCER).exists()
 
 
 def test_fetch_verified_evidence_rejects_symlinks_and_empty_dirs(tmp_path):
