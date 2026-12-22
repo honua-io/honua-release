@@ -44,6 +44,9 @@ class Account:
         return getattr(self, operation.replace("-", "_"))(options)
 
     def describe_stacks(self, options: dict) -> dict:
+        if "--stack-name" not in options:
+            return {"Stacks": [{"StackName": key.split("/")[1], "StackStatus": status}
+                               for key, status in self.status.items()]}
         stack_id = self.names.get(options["--stack-name"], options["--stack-name"])
         if stack_id not in self.status:
             raise AwsCommandError("no such stack", error_code="ValidationError")
@@ -153,6 +156,13 @@ def test_teardown_accepts_a_stack_that_was_never_created(config):
     account = Account()
     account.names, account.status = {}, {}
     assert live_failure_stack.tear_down(config, account) == []
+
+
+def test_a_live_stack_that_cannot_be_read_is_never_taken_for_absent(config):
+    account = Account()
+    account.names = {}
+    problems = live_failure_stack.tear_down(config, account)
+    assert [problem.split(" ")[0] for problem in problems] == [f"{STACK_NAME}-fis", STACK_NAME]
 
 
 def test_a_failed_deletion_is_reported_and_the_other_stack_still_goes(config, account):

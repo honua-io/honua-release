@@ -12,6 +12,7 @@ from tools.live_failure_fakes import ORIGIN, World
 OPERATOR_KEY = "operator-key"
 CONNECTION = "c1"
 FAILED = 3
+CANCELLED = 4
 JOB_SECONDS = 100.0
 # One task takes imports until it is full, before another gets any.
 IMPORTS_PER_TASK = 2
@@ -70,6 +71,7 @@ class FakeService:
             ("POST", r"/api/v1/admin/api-keys", lambda _: self._mint_key()),
             ("POST", r"/api/v1/admin/api-keys/([^/]+)/revoke", lambda found: self._revoke(found[1])),
             ("POST", r"/api/v1/admin/import/upload", lambda _: self._import(options)),
+            ("POST", r"/api/v1/admin/import/jobs/([^/]+)/cancel", lambda found: self._cancel(found[1])),
             ("GET", r"/api/v1/admin/import/jobs/([^/]+)", lambda found: self._job(found[1])),
             ("GET", r"/api/v1/admin/connections", lambda _: [{"connectionId": CONNECTION, "name": "Imported data"}]),
             ("GET", rf"/api/v1/admin/connections/{CONNECTION}/tables",
@@ -116,6 +118,10 @@ class FakeService:
         job_id = f"job-{len(self.jobs) + 1}"
         self.jobs[job_id] = Job(options["data"]["TableName"], rows, worker, self.world.time.now)
         return {"jobId": job_id}
+
+    def _cancel(self, job_id: str) -> dict[str, Any]:
+        self.jobs[job_id].outcome = CANCELLED
+        return {}
 
     def _job(self, job_id: str) -> dict[str, Any]:
         job = self.jobs[job_id]

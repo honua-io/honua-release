@@ -20,6 +20,7 @@ STEADY_CHECKS = 3
 RECOVERY_LIMIT_FACTOR = 3
 EXPECTED_ENTRY_LIMIT_SECONDS = 600.0
 SERVE_ERRORS_FAULT = "ServeErrors"
+NO_ANSWER = 0
 # A dropped connection that one immediate retry repairs within this time is not an outage.
 DROPPED_CONNECTION_SECONDS = 5.0
 # Automatic scaling may be adding or removing a task when the case takes its last look.
@@ -180,19 +181,23 @@ class CaseSession:
         return self.harness.aws.changes_between(self.injected.monotonic, recovery.recovered.monotonic)
 
     def _try_write(self) -> bool:
-        """Write once, and once more at once if that failed; a gap longer than a dropped connection has failed."""
+        """Write once, and once more only if nothing answered. An error answer or a longer gap has failed."""
         self.tally.sent += 1
         started = self.harness.clock.monotonic()
-        faults = []
-        for _ in range(2):
-            try:
-                self.probe.write(self.harness.clock.moment().utc)
-            except ServiceError as error:
-                faults.append(error.fault)
-            else:
-                break
-        self.tally.injected_errors += SERVE_ERRORS_FAULT in faults
-        lost = len(faults) == 2 or (
-            bool(faults) and self.harness.clock.monotonic() - started > DROPPED_CONNECTION_SECONDS)
-        self.tally.failed += lost
-        return not lost
+        error = self._write_error()
+        if error is not None and error.status == NO_ANSWER:
+            error = self._write_error()
+            if error is None and self.harness.clock.monotonic() - started <= DROPPED_CONNECTION_SECONDS:
+                return True
+        elif error is None:
+            return True
+        self.tally.failed += 1
+        self.tally.injected_errors += error is not None and error.fault == SERVE_ERRORS_FAULT
+        return False
+
+    def _write_error(self) -> ServiceError | None:
+        try:
+            self.probe.write(self.harness.clock.moment().utc)
+        except ServiceError as error:
+            return error
+        return None

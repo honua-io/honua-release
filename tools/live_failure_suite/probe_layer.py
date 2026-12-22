@@ -21,6 +21,7 @@ from .waiting import Deadline
 
 # The import service reports a job's status as this number or its name.
 JOB_STATUSES = ("Queued", "Processing", "Completed", "Failed", "Cancelled")
+CREATED = 201
 TERMINAL_JOB_STATUSES = frozenset({"Completed", "Failed", "Cancelled"})
 IMPORT_LIMIT_SECONDS = 300.0
 PROBE_LOCATION = {"type": "Point", "coordinates": [-157.8583, 21.3069]}
@@ -129,7 +130,7 @@ class ProbeLayer:
             "POST", self._items(), data=json.dumps(feature), headers={"Content-Type": "application/geo+json"})
         feature_id = str(created.get("id") or "")
         if not feature_id:
-            raise ServiceError("the service accepted a probe write without naming the feature")
+            raise ServiceError("the service accepted a probe write without naming the feature", CREATED)
         self._feature_ids[record_id] = feature_id
 
     def _read(self, record_id: str) -> dict[str, Any] | None:

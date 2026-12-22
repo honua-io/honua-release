@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 
-from tools.live_failure_fake_service import OPERATOR_KEY, FakeService
+from tools.live_failure_fake_service import CANCELLED, OPERATOR_KEY, FakeService
 from tools.live_failure_fakes import (
     ACCOUNT,
     ALARMS,
@@ -23,6 +24,8 @@ from tools.live_failure_suite.aws_calls import RecordedAws
 from tools.live_failure_suite.injectors import TargetContext
 from tools.live_failure_suite.live import LiveInputs, run_live
 from tools.live_failure_suite.models import OutcomeStatus, SuiteSummary
+from tools.live_failure_suite.probe_layer import ProbeLayer
+from tools.live_failure_suite.service_api import ServiceError
 from tools.live_failure_suite.suite_runner import CaseRunner
 
 HA = StackVariant.HIGH_AVAILABILITY
@@ -348,6 +351,36 @@ def test_a_task_added_by_automatic_scaling_is_no_broken_recovery():
     subject.world.time.after(270, lambda: setattr(subject.world, "desired", 2))
     subject.world.time.after(330, subject.world.start_task)
     assert subject.run("ecs_task_kill").overall == "pass"
+
+
+def test_one_error_answer_during_a_planned_change_is_red():
+    subject = lab()
+    subject.world.time.after(40, lambda: setattr(subject.world, "fault", "ServeErrors"))
+    subject.world.time.after(44, lambda: setattr(subject.world, "fault", ""))
+    red(subject.run("upgrade_good_config"), "writes failed during the change")
+
+
+def test_imports_that_were_never_interrupted_are_cancelled():
+    subject = lab()
+    submit = subject.service._import
+
+    def submit_then_lose_health(options):
+        if subject.service.jobs:
+            subject.world.desired = 2
+        return submit(options)
+
+    subject.service._import = submit_then_lose_health
+    red(subject.run("worker_killed_mid_job"), "nothing was injected")
+    imports = [job for job in subject.service.jobs.values() if job.rows > 1]
+    assert imports and {job.outcome for job in imports} == {CANCELLED}
+
+
+def test_a_probe_write_without_a_feature_id_is_a_failed_write():
+    api = SimpleNamespace(request=lambda *_args, **_options: {})
+    layer = ProbeLayer(api, "probe")
+    with pytest.raises(ServiceError) as refused:
+        layer._write("record", {"probeId": "p", "writtenAt": "now"})
+    assert refused.value.status == 201
 
 
 def test_a_second_lost_task_is_red_even_while_writes_succeed():

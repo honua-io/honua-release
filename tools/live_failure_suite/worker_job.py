@@ -22,6 +22,7 @@ from .service_api import COLLECTIONS_PATH, CONNECTIONS_PATH, ServiceError
 JOB_ROWS = 1_000_000
 JOB_PROGRESS_LIMIT_SECONDS = 900.0
 JOB_FINISH_LIMIT_SECONDS = 1800.0
+JOB_CANCEL_LIMIT_SECONDS = 300.0
 JOB_FAILED_RULE = "background-job-failed"
 CSV_HEADER = "name,longitude,latitude\n"
 # A task runs up to two imports at once, so fewer could all land on one task.
@@ -93,7 +94,8 @@ class WorkerKilledMidJob(TaskKill):
 
     def gather_evidence(self) -> None:
         self.session.watch_until(self._all_jobs_are_over, (JOB_FINISH_LIMIT_SECONDS, "every import to end"))
-        self.verdicts = [self._outcome_of(job) for job in self.interrupted]
+        self.verdicts = [self._outcome_of(job) for job in self.jobs
+                         if job in self.interrupted or job_status(job.state) != "Completed"]
 
     def _all_jobs_are_over(self) -> bool:
         for job in self.jobs:
@@ -114,7 +116,7 @@ class WorkerKilledMidJob(TaskKill):
         }
 
     def _outcome_of(self, job: ImportJob) -> tuple[bool, str]:
-        """Whether an interrupted import ended without a partial layer, and how."""
+        """Whether an import that was interrupted or failed ended without a partial layer, and how."""
         outcome = job_status(job.state)
         if outcome != "Completed":
             left = self._table_exists(job)
@@ -126,11 +128,14 @@ class WorkerKilledMidJob(TaskKill):
 
     def clean_up(self) -> None:
         super().clean_up()
+        self._all_jobs_are_over()
         for job in self.jobs:
-            self._refresh(job)
             if not job.is_over:
                 self.harness.api.request("POST", f"/api/v1/admin/import/jobs/{job.job_id}/cancel")
-            elif job_status(job.state) == "Completed":
+        self.harness.deadline.wait_until(
+            self._all_jobs_are_over, (JOB_CANCEL_LIMIT_SECONDS, "the cancelled imports to end"))
+        for job in self.jobs:
+            if job_status(job.state) == "Completed":
                 self._remove(imported_table(job.state), job)
 
     def _remove(self, table: ImportedTable, job: ImportJob) -> None:

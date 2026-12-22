@@ -107,12 +107,16 @@ def build_disposable_template(config: InstallConfig, run: Callable[..., Any] = s
     return built
 
 
+def live_stack_names(aws: Any) -> set[str]:
+    return {stack["StackName"] for stack in all_pages(aws, ("cloudformation", "describe-stacks"), "Stacks")
+            if stack["StackStatus"] != DELETED}
+
+
 def require_no_other_install(aws: Any) -> None:
     """Concurrent installs share the account's threat detector and configuration recorder, and deleting one
     install removes them from the other."""
-    live = [stack["StackName"] for stack in all_pages(aws, ("cloudformation", "describe-stacks"), "Stacks")
-            if GATE_STACK_NAME_RE.fullmatch(stack["StackName"]) and stack["StackStatus"] != DELETED]
-    require(not live, f"another gate install is live: {', '.join(live)}; run again when it is gone")
+    live = [name for name in live_stack_names(aws) if GATE_STACK_NAME_RE.fullmatch(name)]
+    require(not live, f"another gate install is live: {', '.join(sorted(live))}; run again when it is gone")
 
 
 def install_request(config: InstallConfig, variant: StackVariant, environ: dict[str, str]) -> StackRequest:
@@ -225,13 +229,20 @@ def settled(aws: Any, stack_ref: str) -> dict[str, Any]:
     return latest
 
 
+def was_never_created(aws: Any, facts: dict[str, Any]) -> bool:
+    """A stack that could not be found may only be ignored when no live stack in the account has its name."""
+    try:
+        return not facts.get("id") and facts["name"] not in live_stack_names(aws)
+    except (AwsCommandError, ObservationError, TimeoutError, RetryableStackRead):
+        return False
+
+
 def attempt(facts: dict[str, Any], step: Callable[[], list[str] | None]) -> list[str]:
     """Run one step for a stack and return its problems, so that a failure does not keep the other stack alive."""
     try:
         return step() or []
     except (AwsCommandError, ObservationError, TimeoutError, StepTimeout, RetryableStackRead) as error:
-        never_created = not facts.get("id") and getattr(error, "error_code", "") == "ValidationError"
-        return [] if never_created else [f"{facts['name']} was not proven deleted: {error}"]
+        return [f"{facts['name']} was not proven deleted: {error}"]
 
 
 def request_deletion(config: InstallConfig, aws: Any, facts: dict[str, Any]) -> None:
@@ -264,8 +275,10 @@ def tear_down(config: InstallConfig, aws: Any) -> list[str]:
     """
     recorded = Journal(config.journal_dir / "stacks.json").stacks
     stacks = [{**recorded.get(role, {}), "name": name} for role, name in stack_names(config).items()]
-    problems = [problem for facts in stacks
-                for problem in attempt(facts, lambda facts=facts: request_deletion(config, aws, facts))]
+    problems = []
+    for facts in stacks:
+        refused = attempt(facts, lambda facts=facts: request_deletion(config, aws, facts))
+        problems += [] if refused and was_never_created(aws, facts) else refused
     for facts in (facts for facts in stacks if facts.get("own")):
         problems += attempt(facts, lambda facts=facts: confirm_deletion(config, aws, facts["id"]))
     for facts in (facts for facts in stacks if facts.get("id")):
