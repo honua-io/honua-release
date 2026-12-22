@@ -75,7 +75,7 @@ may declare
 That is a derivation, not a guess, and it fails closed on every side:
 
 - the lock must pin the publication-history receipt (`components.honua-server.publicationHistory`
-  with a repository path, HTTPS URI, SHA-256 and `maxAgeDays`) and the receipt's committed bytes
+  with a repository path, HTTPS URI and SHA-256) and the receipt's committed bytes
   must match it. Both fields are defined in `schemas/platform-lock.v1.schema.json`, which sets
   `additionalProperties: false`, so a lock carrying them validates and a malformed pin does not;
 - the receipt must enumerate `tags`, `releases` and `git/refs/tags` completely and find nothing.
@@ -86,11 +86,11 @@ That is a derivation, not a guess, and it fails closed on every side:
   prerelease, a version tag, a chart tag, any GitHub release — withdraws the model and sends
   every capability back to per-capability introduction evidence. The single exception is the
   release program's own dispatch anchors (below);
-- the enumeration must be inside the pinned `maxAgeDays` at the time it is checked, **and** the
-  gate re-enumerates the publisher's namespaces live and qualifies on that reading. Emptiness
-  proven once is not emptiness at the cut, and a bound on staleness is not a proof either: a
-  server published one day after a day-old receipt is well inside any sane bound. Only the live
-  reading can withdraw the model, so an offline (`--source-root`) run cannot establish the
+- the gate re-enumerates the publisher's namespaces live and qualifies on that reading, which must
+  be complete, taken at gate time and no older than the pinned receipt. Emptiness proven once is
+  not emptiness at the cut, and the receipt's age is not evidence either way: a server published
+  one day after a day-old receipt is invisible to it. The receipt is therefore an immutable
+  historical record with no expiry, and an offline (`--source-root`) run cannot establish the
   premise at all;
 - the capability's `evidence` must cite that exact receipt URI and digest, so a manifest cannot
   claim the model against a receipt nobody locked;
@@ -241,9 +241,9 @@ declaration and runtime behavior.
 ## Candidate qualification
 
 Verify each required baseline at every selected published artifact revision.
-Retain the pinned publication-history bytes, digest and staleness bound, then
+Retain the pinned publication-history bytes and digest, then
 re-enumerate live under the rules above. Do not infer current publication absence
-from an earlier tag count or a receipt's remaining lifetime.
+from an earlier tag count or a receipt's age.
 
 An unresolved draft lock is unqualified. Documentation freshness establishes
 only that the table matches the selected draft; consumed capability/protocol

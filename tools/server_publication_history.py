@@ -43,6 +43,9 @@ ENDPOINTS = ("tags", "releases", "git/refs/tags")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # The exact anchor names the release program's producers create; nothing looser.
 DISPATCH_ANCHOR = re.compile(r"^nightly-candidate(?:-([0-9a-f]{7})|/([0-9a-f]{40}))$")
+TIMESTAMP = "%Y-%m-%dT%H:%M:%SZ"
+CLOCK_SKEW = timedelta(minutes=5)
+LIVE_READING_WINDOW = timedelta(hours=1)  # covers the retries of a slow enumeration
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPT = ROOT / "certification/sources/server-publication-history.v1.json"
 
@@ -117,7 +120,7 @@ def collect(repository: str = REPOSITORY) -> dict[str, Any]:
         "schema": SCHEMA,
         "issue": ISSUE,
         "repository": repository,
-        "observedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "observedAt": datetime.now(timezone.utc).strftime(TIMESTAMP),
         "observedDefaultBranch": branch,
         "observedDefaultBranchSha": tip["commit"]["sha"],
         "sources": sources,
@@ -139,16 +142,22 @@ def expected_endpoints(repository: str) -> dict[str, str]:
             for endpoint in ENDPOINTS}
 
 
-def verify(receipt: Any, repository: str = REPOSITORY, *, now: datetime | None = None,
-           max_age_days: int | None = None) -> str:
-    """Return the publisher identity proven to have no prior publication, or fail closed.
+def observation_time(receipt: dict[str, Any]) -> datetime:
+    try:
+        observed = datetime.strptime(str(receipt.get("observedAt", "")), TIMESTAMP)
+    except ValueError as exc:
+        raise ValueError("receipt must record a UTC observation timestamp") from exc
+    return observed.replace(tzinfo=timezone.utc)
+
+
+def verify(receipt: Any, repository: str = REPOSITORY) -> str:
+    """Return the publisher identity this receipt proves had no publication when it was observed.
 
     Every field is load-bearing, so every field is checked exactly. The endpoint URLs must be
     the three real GitHub collection endpoints (this verifier does not fetch them, so a
-    plausible-looking URL on another host would otherwise pass); each count must be a genuine
-    nonnegative integer (a string or null count would otherwise be summed as zero); and when a
-    freshness bound is supplied the observation must be inside it, because emptiness proven
-    months ago says nothing about the repository at the cut.
+    plausible-looking URL on another host would otherwise pass), and each count must be a genuine
+    nonnegative integer (a string or null count would otherwise be summed as zero). A receipt says
+    nothing about the time after its observation; only `confirm_current` does.
     """
     if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA:
         raise ValueError(f"expected a {SCHEMA} receipt")
@@ -156,23 +165,7 @@ def verify(receipt: Any, repository: str = REPOSITORY, *, now: datetime | None =
         raise ValueError(f"receipt describes {receipt.get('repository')!r}, not {repository}")
     if not SHA.fullmatch(str(receipt.get("observedDefaultBranchSha", ""))):
         raise ValueError("receipt must pin the observed default-branch revision")
-    try:
-        observed = datetime.strptime(str(receipt.get("observedAt", "")), "%Y-%m-%dT%H:%M:%SZ")
-    except ValueError as exc:
-        raise ValueError("receipt must record a UTC observation timestamp") from exc
-    observed = observed.replace(tzinfo=timezone.utc)
-    if max_age_days is not None:
-        if not isinstance(max_age_days, int) or isinstance(max_age_days, bool) or max_age_days < 1:
-            raise ValueError("publication-history freshness bound must be a positive number of days")
-        current = now or datetime.now(timezone.utc)
-        if observed > current + timedelta(minutes=5):
-            raise ValueError("receipt was observed in the future")
-        age = current - observed
-        if age > timedelta(days=max_age_days):
-            raise ValueError(f"publication history was enumerated {age.days} days ago against a "
-                             f"{max_age_days}-day bound; re-enumerate it at the cut, because a "
-                             "server published after the observation would break the first-release "
-                             "premise")
+    observation_time(receipt)
     sources = receipt.get("sources")
     if not isinstance(sources, list):
         raise ValueError("receipt must enumerate its sources")
@@ -236,23 +229,26 @@ def verify(receipt: Any, repository: str = REPOSITORY, *, now: datetime | None =
 
 
 def confirm_current(receipt: Any, repository: str = REPOSITORY, *,
-                    max_age_days: int | None = None, collector: Any = None) -> dict[str, Any]:
-    """Re-enumerate live, because a bound on staleness is not a proof of emptiness.
+                    now: datetime | None = None, collector: Any = None) -> dict[str, Any]:
+    """Prove nothing has been published up to now, by reading the publisher live.
 
-    `maxAgeDays` limits how old the pinned observation may be, but a server published inside
-    that window still breaks the first-release premise, and the receipt cannot say so. So
-    whatever consumes the model at gate time re-reads the publisher's namespaces and qualifies
-    on *that* enumeration: the pinned receipt must verify and be within its bound, the live
-    reading must itself verify, and a live reading older than the pin means the observation
-    clock, not the publisher, is the thing that moved.
+    The pinned receipt is an immutable historical record that published SDK baselines cite by
+    digest, so its age is not a defect and cannot be cured by replacing it. Its age proves nothing
+    either: a server published a day after the observation is invisible to it. So the live reading
+    must itself verify, must have been taken now, and must not predate the pinned one.
     """
-    verify(receipt, repository, max_age_days=max_age_days)
+    verify(receipt, repository)
     fresh = (collector or collect)(repository)
     verify(fresh, repository)
-    if fresh["observedAt"] < str(receipt.get("observedAt", "")):
+    observed = observation_time(fresh)
+    if observed < observation_time(receipt):
         raise ValueError(f"live enumeration of {repository} at {fresh['observedAt']} predates the "
                          f"pinned receipt at {receipt.get('observedAt')}; the observation clock is "
                          "unreliable and the first-release premise is not established")
+    age = (now or datetime.now(timezone.utc)) - observed
+    if not -CLOCK_SKEW <= age <= LIVE_READING_WINDOW:
+        raise ValueError(f"the enumeration of {repository} at {fresh['observedAt']} is not a current "
+                         "reading; only a live enumeration at gate time establishes the first-release premise")
     return fresh
 
 
@@ -267,8 +263,6 @@ def main(argv: list[str] | None = None) -> int:
     capture.add_argument("--output", type=Path, default=RECEIPT)
     check = subs.add_parser("verify", help="accept a receipt only if it proves no prior publication")
     check.add_argument("receipt", type=Path, nargs="?", default=RECEIPT)
-    check.add_argument("--max-age-days", type=int,
-                       help="reject an enumeration older than this; the release cut must bound it")
     check.add_argument("--confirm-current", action="store_true",
                        help="re-enumerate the publisher live and require it to still be empty")
     args = parser.parse_args(argv)
@@ -280,12 +274,13 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         pinned = json.loads(args.receipt.read_text(encoding="utf-8"))
         if args.confirm_current:
-            fresh = confirm_current(pinned, max_age_days=args.max_age_days)
+            fresh = confirm_current(pinned)
             print(f"PASS: {REPOSITORY} still has no prior publication as of "
                   f"{fresh['observedAt']}; {digest(args.receipt)}")
             return 0
-        verify(pinned, max_age_days=args.max_age_days)
-        print(f"PASS: {REPOSITORY} has no prior publication; {digest(args.receipt)}")
+        verify(pinned)
+        print(f"PASS: {REPOSITORY} had no prior publication as of {pinned['observedAt']}; "
+              f"{digest(args.receipt)}")
         return 0
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError,
             subprocess.CalledProcessError) as exc:

@@ -143,8 +143,7 @@ PUBLISHED = "8a0a06c815baefd49e7398d38a9f22642a8c80c5"
 RECEIPT = {"path": "certification/sources/server-publication-history.v1.json",
            "uri": "https://github.com/honua-io/honua-release/blob/0dd9b7a37ab4ee0dd02c17632e3de9e9eeeeddbd/"
                   "certification/sources/server-publication-history.v1.json",
-           "sha256": "sha256:3069fde14a32cc579e4ee92cbe7e86bd88a14c1405df94457e1393c63fe092d1",
-           "maxAgeDays": 14}
+           "sha256": "sha256:3069fde14a32cc579e4ee92cbe7e86bd88a14c1405df94457e1393c63fe092d1"}
 ADVERTISED = frozenset({"ai.mcp-discovery", "discovery.capability-manifest",
                         "serve.geoservices-featureserver", "serve.ogc-api-features"})
 

@@ -219,13 +219,12 @@ does not replace each SDK's runtime declaration generation/drift checks.
 `tags`, `releases` and `git/refs/tags` namespaces and writes
 `certification/sources/server-publication-history.v1.json`. `verify` accepts the
 receipt only when each source is the exact `api.github.com` collection, each count
-is a genuine nonnegative integer, all three are completely enumerated and empty,
-and (with `--max-age-days`) the enumeration is inside its freshness bound. One ref
+is a genuine nonnegative integer, and all three are completely enumerated and empty. One ref
 of any shape withdraws the first-release introduction model, and every capability
 then needs its own introduction evidence again. The lock pins the receipt at
 `components.honua-server.publicationHistory`, and `verify_sdk_baseline_sources.py`
-binds that pin to the committed bytes. Because a freshness bound is not a proof of
-emptiness, the gate also re-enumerates live (`confirm_current`, or
+binds that pin to the committed bytes. The receipt records a past observation and does
+not expire. The gate proves current emptiness by re-enumerating live (`confirm_current`, or
 `verify --confirm-current`) and qualifies on that reading; `--source-root` is a
 byte check only and refuses a first-release lock offline.
 
