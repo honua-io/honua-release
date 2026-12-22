@@ -1,14 +1,17 @@
 import hashlib
 import json
+import shutil
 
 import pytest
 
+from ai_journey_eval import __main__ as command_line
 from ai_journey_eval.__main__ import main
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
+from ai_journey_eval.pass_rule import trial_key
 
 IDENTITY = {'taskSetSha256': 't', 'templateSha256': 'i', 'scorerSha256': 'c', 'answerContract': 'a',
-            'models': {'opus': 'm'}, 'cliVersions': {'claude': '1'}}
+            'serverImage': 'v', 'models': {'opus': 'm'}, 'cliVersions': {'claude': '1'}}
 
 
 @pytest.fixture
@@ -52,6 +55,59 @@ def test_a_trial_that_left_no_record_is_not_ignored(finished_run, tmp_path):
     assert main(['report', directory]) == 1
 
 
+def test_held_out_tasks_show_in_no_number_until_revealed(finished_run, capsys):
+    directory = finished_run('split', ARMS, heldOut=['task-0', 'task-1'])
+    assert main(['report', directory]) == 1
+    sealed = capsys.readouterr().out
+    assert 'task-0' not in sealed and json.loads(sealed)['tuned']['opus'][WITH_SKILL]['runs'] == 65
+    assert main(['report', directory, '--reveal-held-out']) == 0
+    revealed = json.loads(capsys.readouterr().out)
+    assert revealed['heldOut']['opus'][WITH_SKILL]['runs'] == 10
+    assert revealed['models']['opus'][WITH_SKILL]['runs'] == 75
+
+
+def test_only_unscored_trials_run_again_and_the_crash_stays_on_record(tmp_path, monkeypatch, capsys):
+    output, tasks = tmp_path / 'out', tmp_path / 'tasks.yaml'
+    (tmp_path / 'template.yaml').write_text(TEMPLATE)
+    tasks.write_text(TASKS)
+    skill = tmp_path / 'skill'
+    skill.mkdir()
+    (skill / 'SKILL.md').write_text('---\nname: demo\n---\n')
+    statuses = iter(['scored', 'crashed', 'scored'])
+    ran = []
+
+    def write(campaign, planned, workers):
+        for trial in planned:
+            ran.append(trial['arm'])
+            directory = campaign.output / 'trials' / '-'.join(map(str, trial_key(trial)))
+            directory.mkdir(parents=True)
+            (directory / 'trial.json').write_text(json.dumps(trial | {
+                'status': next(statuses), 'success': True, 'sentencesToDone': 1, 'seconds': 1.0}))
+    monkeypatch.setattr(command_line, 'run_trials', write)
+    monkeypatch.setattr(command_line, '_cli_version', lambda command: '1')
+    monkeypatch.setattr(command_line, 'require_maskable', lambda paths: None)
+    inputs = ['--template', str(tmp_path / 'template.yaml'), '--tasks', str(tasks)]
+    main(['run', *inputs, '--skill', str(skill), '--output', str(output), '--models', 'opus', '--runs', '1'])
+    assert json.loads(capsys.readouterr().out)['verdict'] == 'invalid'
+    main(['retry', str(output), *inputs])
+    result = json.loads(capsys.readouterr().out)
+    assert (result['verdict'], result['crashedAttempts']) == ('insufficient-sample', 1)
+    assert ran == [WITHOUT_SKILL, WITH_SKILL, WITH_SKILL]
+    shutil.rmtree(output / 'trials' / '-'.join(('opus', WITH_SKILL, 'plain', '1')))
+    statuses, ran[:] = iter(['scored']), []
+    main(['retry', str(output), *inputs])
+    assert ran == [WITH_SKILL]
+    monkeypatch.setattr(command_line, '_cli_version', lambda command: '2')
+    with pytest.raises(SystemExit, match='cliVersions differs'):
+        main(['retry', str(output), *inputs])
+    monkeypatch.setattr(command_line, '_cli_version', lambda command: '1')
+    tasks.write_text(TASKS.replace('Install it.', 'Install it now.'))
+    with pytest.raises(SystemExit, match='taskSetSha256 differs'):
+        main(['retry', str(output), *inputs])
+
+
+TASKS = 'schema: honua.ai-journey-task-set/v1\nskill: demo\n' \
+        'tasks: [{id: plain, opening: Install it., expected: {region: us-east-1}}]\n'
 TEMPLATE = """
 Parameters: {Email: {Type: String, Default: ''}}
 Rules: {Region: {Assertions: [{Assert: !Equals [!Ref 'AWS::Region', us-east-1], AssertDescription: No.}]}}
@@ -67,8 +123,7 @@ Resources: {}
 def test_rescoring_refuses_runs_it_cannot_stand_for(tmp_path, change, refusal):
     template, tasks = tmp_path / 'template.yaml', tmp_path / 'tasks.yaml'
     template.write_text(TEMPLATE)
-    tasks.write_text('schema: honua.ai-journey-task-set/v1\nskill: demo\n'
-                     'tasks: [{id: plain, opening: Install it., expected: {region: us-east-1}}]\n')
+    tasks.write_text(TASKS)
     header = {'templateSha256': 'sha256:' + hashlib.sha256(template.read_bytes()).hexdigest(),
               'answerContract': InstallParameters(template).answer_contract,
               'planned': [{'model': 'opus', 'arm': WITH_SKILL, 'task': 'plain', 'run': 1}]} | change
