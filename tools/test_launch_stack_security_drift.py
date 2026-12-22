@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import copy
+import os
 from pathlib import Path
+import subprocess
 
 import pytest
 import yaml
@@ -241,6 +243,52 @@ def test_verify_private_rds_and_s3_fails_on_public_bucket() -> None:
     tpl['Resources']['FilesBucket']['Properties']['PublicAccessBlockConfiguration']['BlockPublicPolicy'] = False
     with pytest.raises(ObservationError, match='FilesBucket.*block all public access'):
         drift.verify_private_rds_and_s3_posture(tpl, _stack_doc(), _complete_summaries())
+
+
+@pytest.mark.parametrize('operation', [
+    'describe-stacks', 'list-stack-resources', 'get-template', 'detect-stack-drift',
+    'describe-stack-drift-detection-status',
+])
+def test_an_empty_aws_answer_fails_without_a_report(tmp_path, monkeypatch, operation) -> None:
+    answers = _FakeDriftAws()
+    monkeypatch.setattr(drift, 'AwsJsonTransport', lambda _region: (
+        lambda *command: {} if command[1] == operation else answers(*command)))
+    monkeypatch.setattr(drift, '_StrictHttpsTransport', lambda: _fake_https)
+    monkeypatch.setattr(drift, 'DEFAULT_DRIFT_POLL_S', 0.0)
+    out = tmp_path / 'report.json'
+    assert drift.main(['--stack-name', STACK_NAME, '--out', str(out)]) == 1
+    assert not out.exists()
+
+
+def _drift_steps() -> list[dict]:
+    return yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))['jobs']['security-drift']['steps']
+
+
+@pytest.mark.parametrize('settings,resolved', [
+    ({}, None),
+    ({'VAR_STACK_NAME': STACK_NAME}, STACK_NAME),
+    ({'INPUT_STACK_NAME': 'honua-other', 'VAR_STACK_NAME': STACK_NAME}, 'honua-other'),
+    ({'VAR_STACK_NAME': 'not a stack'}, None),
+    ({'VAR_STACK_NAME': STACK_NAME, 'LANE_ROLE': ''}, None),
+])
+@pytest.mark.parametrize('event', ['schedule', 'workflow_dispatch'])
+def test_the_drift_check_needs_a_stack_and_its_roles(tmp_path, event, settings, resolved) -> None:
+    script = next(step['run'] for step in _drift_steps() if step.get('id') == 'target')
+    output = tmp_path / 'output'
+    output.touch()
+    completed = subprocess.run(['bash', '-e', '-c', script], capture_output=True, text=True, check=False, env={
+        'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(output), 'EVENT_NAME': event, 'INPUT_STACK_NAME': '',
+        'VAR_STACK_NAME': '', 'INPUT_REGION': '', 'RELEASE_ROLE': 'release', 'LANE_ROLE': 'lane', **settings})
+    assert (completed.returncode == 0) is (resolved is not None), completed.stdout
+    assert output.read_text(encoding='utf-8') == (
+        f'stack_name={resolved}\nregion=us-east-1\n' if resolved else '')
+
+
+def test_every_drift_step_runs_and_the_report_is_required() -> None:
+    steps = _drift_steps()
+    assert not [step for step in steps if 'if' in step or 'continue-on-error' in step]
+    assert steps[-1]['with']['path'] == 'launch-stack-security-drift.json'
+    assert steps[-1]['with']['if-no-files-found'] == 'error'
 
 
 def test_drift_workflow_contract() -> None:
