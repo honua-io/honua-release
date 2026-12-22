@@ -466,8 +466,9 @@ def _listed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[lis
             return runs, True
         reported = max(reported, answer.get("total_count") or 0)
         if len(batch) < _PAGE_SIZE:
-            # A run that completes between two pages repeats one entry and leaves another out.
-            return runs, len({run.get("id") for run in runs}) >= reported
+            # Which run is missing is unknown, so a short listing offers nothing to continue from.
+            short = len({run.get("id") for run in runs}) < reported
+            return ([], False) if short else (runs, True)
     return runs, False
 
 

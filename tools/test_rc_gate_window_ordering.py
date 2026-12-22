@@ -195,7 +195,9 @@ def test_a_history_that_stops_answering_partway_is_incomplete(monkeypatch, faili
 ])
 def test_a_listing_short_of_its_reported_total_is_incomplete(monkeypatch, last):
     first = {"workflow_runs": [_run(1 + day / 100, run_id=day) for day in range(1, 101)], "total_count": 101}
-    monkeypatch.setattr(w, "_get", lambda url, token: first if url.endswith("page=1") else last)
+    rest = {"workflow_runs": [_run(2, run_id=101)], "total_count": 1}
+    monkeypatch.setattr(w, "_get", lambda url, token: rest if "created=" in url
+                        else first if url.endswith("page=1") else last)
     _, complete = w._completed_history("https://api/runs?branch=trunk", "t", NOW - dt.timedelta(days=37))
     assert not complete
 
