@@ -1,0 +1,132 @@
+"""Tests for the live failure, bake-time probe, and upgrade case catalogue."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import pytest
+
+from tools.live_failure_suite import (
+    CASE_SETS,
+    CASES,
+    CHAOS_TARGET_TAG_KEY,
+    GATE_TAG_KEY,
+    HIGH_AVAILABILITY_VARIANT_TAG_VALUE,
+    REQUIRED_ASSERTIONS,
+    STACK_VARIANT_TAG_KEY,
+    CaseKind,
+    Expectation,
+    StackVariant,
+    get_case,
+    resolve_cases,
+)
+
+EXPECTED_FAILURE_IDS = {
+    "ecs_task_kill",
+    "database_failover",
+    "worker_killed_mid_job",
+    "bad_config_push",
+    "bad_image_deploy",
+    "expired_credential",
+}
+EXPECTED_BAKE_PROBE_IDS = {"bake_time_synthetic_probe"}
+EXPECTED_UPGRADE_IDS = {
+    "upgrade_good_image",
+    "upgrade_bad_image",
+    "upgrade_good_config",
+    "upgrade_bad_config",
+}
+EXPECTED_FAIL_IDS = {
+    "bad_config_push",
+    "bad_image_deploy",
+    "upgrade_bad_image",
+    "upgrade_bad_config",
+}
+
+# Rules the server gives the AWS events an install routes to its ops inbox.
+SERVER_OPS_FINDING_RULES = {"cloudwatch-alarm", "ecs-deployment-failed", "rds-failover"}
+
+FORBIDDEN_REPO_REF_RE = re.compile(r"honua-io/(?!honua-release\b)[a-z0-9-]+")
+AWS_ACCOUNT_ID_RE = re.compile(r"\b[0-9]{12}\b")
+FORBIDDEN_TERMS_RE = re.compile(
+    r"\b(?:warm-test|always-on|canary|blue-green|blue_green|sidecar|network_partition)\b",
+    re.IGNORECASE,
+)
+
+
+def test_catalogue_contains_six_failure_bake_probe_and_four_upgrade_cases():
+    failure_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.FAILURE}
+    bake_probe_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.BAKE_PROBE}
+    upgrade_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.UPGRADE}
+    assert failure_ids == EXPECTED_FAILURE_IDS
+    assert bake_probe_ids == EXPECTED_BAKE_PROBE_IDS
+    assert upgrade_ids == EXPECTED_UPGRADE_IDS
+    assert set(CASE_SETS["all"]) == EXPECTED_FAILURE_IDS | EXPECTED_BAKE_PROBE_IDS | EXPECTED_UPGRADE_IDS
+    assert set(CASE_SETS["bake_probe"]) == EXPECTED_BAKE_PROBE_IDS
+
+
+def test_database_failover_requires_high_availability_variant():
+    spec = get_case("database_failover")
+    assert spec.required_stack_variant is StackVariant.HIGH_AVAILABILITY
+    assert spec.injection.target_scope[STACK_VARIANT_TAG_KEY] == HIGH_AVAILABILITY_VARIANT_TAG_VALUE
+    assert spec.injection.parameters["forceFailover"] is True
+    assert "multi_az_failover_verified" in spec.pass_rule.extra_assertions
+
+
+def test_bake_time_synthetic_probe_targets_rolling_deploy():
+    spec = get_case("bake_time_synthetic_probe")
+    assert spec.expectation is Expectation.PASS
+    assert spec.injection.parameters["deploymentStrategy"] == "rolling"
+    assert spec.injection.parameters["heartbeatNamespace"] == "Honua/Operations"
+    assert spec.injection.parameters["heartbeatMetric"] == "Heartbeat"
+    assert set(spec.pass_rule.extra_assertions) == {
+        "pre_deploy_alarms_clear",
+        "bake_window_completed",
+        "post_rollout_error_injected",
+        "synthetic_probe_active",
+        "alarm_fired_during_bake",
+    }
+
+
+def test_rollback_cases_are_marked_expected_fail():
+    marked = {cid for cid, spec in CASES.items() if spec.expectation is Expectation.EXPECTED_FAIL}
+    assert marked == EXPECTED_FAIL_IDS
+    for cid in EXPECTED_FAIL_IDS:
+        assert "rollback_completed" in get_case(cid).pass_rule.extra_assertions
+        assert "prior_version_restored" in get_case(cid).pass_rule.extra_assertions
+        assert get_case(cid).pass_rule.required_failure_assertions == ("rollback_completed",)
+        assert "prior_version_restored" not in get_case(cid).pass_rule.expected_failure_assertions
+
+
+def test_every_case_scopes_targets_and_requires_core_assertions():
+    for spec in CASES.values():
+        assert spec.injection.target_scope[GATE_TAG_KEY] == "true"
+        assert spec.injection.target_scope[CHAOS_TARGET_TAG_KEY] == "true"
+        assert spec.pass_rule.max_recovery_seconds > 0
+        required = set(spec.pass_rule.required_assertions())
+        assert set(REQUIRED_ASSERTIONS) <= required
+        inbox_kinds = {spec.pass_rule.expected_ops_inbox_kind, *spec.pass_rule.tolerated_ops_inbox_kinds} - {None}
+        assert inbox_kinds <= SERVER_OPS_FINDING_RULES
+
+
+def test_resolve_cases_custom_and_invalid():
+    picked = resolve_cases("custom", "ecs_task_kill, upgrade_good_image")
+    assert [spec.case_id for spec in picked] == ["ecs_task_kill", "upgrade_good_image"]
+    with pytest.raises(ValueError):
+        resolve_cases("custom", "")
+    with pytest.raises(ValueError):
+        resolve_cases("custom", "ecs_task_kill,ecs_task_kill")
+    with pytest.raises(ValueError):
+        resolve_cases("unknown")
+
+
+def test_suite_source_contains_no_private_repo_refs_account_ids_or_superseded_terms():
+    root = Path(__file__).resolve().parents[1]
+    targets = list((root / "tools" / "live_failure_suite").glob("*.py"))
+    targets.append(root / ".github" / "workflows" / "live-failure-suite.yml")
+    for path in targets:
+        text = path.read_text(encoding="utf-8")
+        assert not FORBIDDEN_REPO_REF_RE.search(text), f"{path.name} references an external honua-io repo"
+        assert not AWS_ACCOUNT_ID_RE.search(text), f"{path.name} contains a 12-digit AWS account ID"
+        assert "arn:aws:" not in text, f"{path.name} contains a hardcoded AWS ARN"
+        assert not FORBIDDEN_TERMS_RE.search(text), f"{path.name} contains superseded term"
