@@ -313,7 +313,7 @@ def was_cancelled_as_affected(run: dict) -> bool:
 
 
 def _is_superseded(run: dict) -> bool:
-    """A cancelled affected run in which nothing failed. GitHub also calls a run cancelled when a job timed out."""
+    """A cancelled affected run in which nothing failed. A timeout cancels a run too, but fails its CI Gate."""
     return (was_cancelled_as_affected(run) and run.get("failed_jobs") == []
             and all(end == "cancelled" for end in run.get("earlier_conclusions", ())))
 

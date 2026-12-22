@@ -196,7 +196,6 @@ _OPENER = urllib.request.build_opener(_NoCrossHostAuth)
 
 _READ_ATTEMPTS = 4
 _JOB_PAGES = 60
-_SUMMARY_JOBS = ("Test Suite Summary", "CI Gate")
 
 
 def _is_transient(error: Exception) -> bool:
@@ -851,10 +850,11 @@ def run_jobs(repo: str, run_id: int, token: str) -> list[dict]:
 
 def _with_history(repo: str, run: dict, token: str) -> dict:
     """The run with how its earlier attempts ended and, for a cancelled affected run, the jobs that failed in it.
-    The summary jobs always fail when a run is cancelled, so they say nothing."""
+    `Test Suite Summary` fails in every cancelled run, so it says nothing. GitHub calls a timed-out job cancelled;
+    `CI Gate` fails then, and only then."""
     history = {"earlier_conclusions": _earlier_conclusions(repo, run, token)}
     if promise.was_cancelled_as_affected(run):
-        history["failed_jobs"] = [job["name"] for job in run_jobs(repo, run["id"], token) if job["name"] not in _SUMMARY_JOBS
+        history["failed_jobs"] = [job["name"] for job in run_jobs(repo, run["id"], token) if job["name"] != "Test Suite Summary"
                                   and job.get("conclusion") not in ("success", "skipped", "cancelled")]
     return run | history
 

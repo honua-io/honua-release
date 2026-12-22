@@ -517,12 +517,14 @@ def test_a_broken_read_is_asked_again_but_a_refusal_or_a_lasting_failure_is_not_
             w._get("https://api.github.com/x", "token")
 
 
-def test_a_cancelled_affected_run_is_read_for_the_jobs_that_failed_before_it_was_cancelled(monkeypatch):
+@pytest.mark.parametrize(("gate", "failed"), [("cancelled", []), ("failure", ["CI Gate"])],
+                         ids=["superseded", "a shard timed out"])
+def test_a_cancelled_affected_run_tells_a_timeout_from_a_replacement(monkeypatch, gate, failed):
     run = {"id": 9, "run_attempt": 1, "created_at": "2026-12-10T00:00:00Z", "conclusion": "cancelled",
            "display_title": "CI affected x"}
-    jobs = [{"name": "Test Suite Summary", "conclusion": "failure"}, {"name": "Server Tests (A)", "conclusion": "timed_out"},
+    jobs = [{"name": "Test Suite Summary", "conclusion": "failure"}, {"name": "CI Gate", "conclusion": gate},
             {"name": "Server Tests (B)", "conclusion": "cancelled"}, {"name": "Server Tests (C)", "conclusion": "success"}]
     monkeypatch.setattr(w, "_get", lambda url, token: {"jobs": jobs, "total_count": len(jobs)} if "/jobs?" in url
                         else {"workflow_runs": [run], "total_count": 1})
     [read] = w.commit_runs(w.ReceiptSource("honua-io/honua-server", "ci.yml", "", commit=SHA), "token")
-    assert read["failed_jobs"] == ["Server Tests (A)"]
+    assert read["failed_jobs"] == failed
