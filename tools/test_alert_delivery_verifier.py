@@ -83,6 +83,7 @@ def test_healthy_alert_and_clear_cycle_exits_zero(tmp_path):
     (lambda b: b["tapNotices"][0].update(note="https://sqs.us-east-1.amazonaws.com/000000000000/q"), "unredacted queue_url"),
     (lambda b: b["tapNotices"][0].update(note="ops@example.com"), "unredacted email_address"),
     (lambda b: b["tapNotices"][0].update(note="api_key=supersecretvalue"), "unredacted bearer_token"),
+    (lambda b: b["tapNotices"][0].update(note="Authorization: Bearer eyJhbGciOiJIUzI1NiJ9"), "unredacted bearer_token"),
     (lambda b: b["findingsRecords"][0].update(incidentId="wrong"), "findingsRecords: no record"),
     (lambda b: b["findingsRecords"].clear(), "missing observability-findings"),
     (lambda b: b["inboxRecords"][0].update(messageId="wrong"), "inboxRecords: no record"),

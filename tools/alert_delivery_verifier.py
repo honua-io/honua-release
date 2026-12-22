@@ -18,7 +18,7 @@ UNREDACTED_PATTERNS = (
     ("aws_arn", re.compile(r"arn:aws[a-z-]*:[^\s'\",)]*")),
     ("queue_url", re.compile(r"https://sqs\.[^\s'\",)]*")),
     ("email_address", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
-    ("bearer_token", re.compile(r"(?i)\b(?:bearer|api[_-]?key|token|secret)\s*[:=]\s*[^\s'\",]{8,}")),
+    ("bearer_token", re.compile(r"(?i)\b(?:bearer\s+\S{8,}|(?:bearer|api[_-]?key|token|secret)\s*[:=]\s*[^\s'\",]{8,})")),
 )
 ALERT_STATES = frozenset({"ALARM", "needs_person", "alert", "firing"})
 CLEAR_STATES = frozenset({"OK", "resolved", "clear"})
