@@ -37,7 +37,7 @@ RELEASE_PROMISE = 'certification/release-promise.v2.json'
 LOCKED_COMPONENTS = ('honua-server', 'honua-console', 'geospatial-mcp', 'geospatial-grpc',
                      'honua-sdk-js', 'honua-sdk-python', 'honua-sdk-dotnet')
 COMMIT = re.compile(r'[0-9a-f]{40}')
-RELEASE_TAG = re.compile(r'(\d{4})\.(\d+)(?:-rc\.(\d+))?')
+RELEASE_TAG = re.compile(r'(?:honua-)?\d{4}\.\d+(?:\.\d+)?(?:-rc\.\d+)?')
 LOCK_NAME, PLATFORM_LOCK_NAME = 'candidate-lock.json', 'platform-lock.json'
 
 
@@ -71,18 +71,17 @@ class ReleaseRepository:
         return self.git('show', f'{commit}:{path}')
 
     def previous_release_tag(self, commit: str) -> str:
-        """The highest release tagged on an ancestor of `commit`; a tag on `commit` itself is this candidate's own."""
-        tags = self.git('tag', '--merged', commit).decode().split()
-        ranked = sorted((_release_rank(tag), tag) for tag in tags if RELEASE_TAG.fullmatch(tag))
-        earlier = [tag for _, tag in ranked if self.commit(f'refs/tags/{tag}') != commit]
+        """The newest release tagged on an ancestor of `commit`; a tag on `commit` itself is this candidate's own.
+
+        Releases are ordered by the commits they tag, because an early release may carry a higher version.
+        """
+        tags = [tag for tag in self.git('tag', '--merged', commit).decode().split() if RELEASE_TAG.fullmatch(tag)]
+        tagged = {tag: self.commit(f'refs/tags/{tag}') for tag in tags}
+        earlier = {tag: revision for tag, revision in tagged.items() if revision != commit}
         if not earlier:
             raise LockError(f'no release is tagged before {commit}, so there is nothing to upgrade from')
-        return earlier[-1]
-
-
-def _release_rank(tag: str) -> tuple[float, ...]:
-    year, number, candidate = RELEASE_TAG.fullmatch(tag).groups()
-    return int(year), int(number), float('inf') if candidate is None else int(candidate)
+        newest = self.git('rev-list', '--no-walk=sorted', *earlier.values()).decode().split()[0]
+        return min(tag for tag, revision in earlier.items() if revision == newest)
 
 
 def sha256(content: bytes) -> str:

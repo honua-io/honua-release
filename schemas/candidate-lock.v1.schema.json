@@ -133,7 +133,7 @@
       "properties": {
         "tag": {
           "type": "string",
-          "pattern": "^\\d{4}\\.\\d+(-rc\\.\\d+)?$"
+          "pattern": "^(honua-)?\\d{4}\\.\\d+(\\.\\d+)?(-rc\\.\\d+)?$"
         },
         "commit": {
           "$ref": "#/$defs/commit"
