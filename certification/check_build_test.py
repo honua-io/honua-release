@@ -55,8 +55,7 @@ RED = {"failure", "timed_out", "action_required", "startup_failure"}
 FLAKE = {"cancelled"}
 
 
-# Release-gate replays (release-session ruling 2026-11-03, rc.2 redo). honua-release's Studio customer gate
-# (tools/studio_customer_gate.py) dispatches honua-console's console-live-journey.yml with suite
+# Release-gate replays dispatch honua-console's console-live-journey.yml with suite
 # studio-customer and a `release-<uuid hex>` dispatch id from a fresh `studio-customer-gate/<id>` tag, and
 # judges that run itself. GitHub files the run's checks on the Console commit, so without this they would
 # count twice in build-test. Only that exact replay shape is dropped, and BEFORE latest-run selection, so a
