@@ -135,6 +135,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_URL: ${{ inputs.receipt_url || vars.HONUA_DR_RECEIPT_URL }}
           PRODUCER_RUN: ${{ inputs.producer_run_id }}
+          CANDIDATE_REF: ${{ inputs.candidate_ref }}
         shell: bash
         run: |
           set -euo pipefail
@@ -144,15 +145,20 @@ jobs:
             echo "receipt_url=$INPUT_URL" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # A nightly candidate drill is bound to the candidate snapshot, not the trunk manifest.
           if [ -n "$PRODUCER_RUN" ]; then
             [[ "$PRODUCER_RUN" =~ ^[0-9]+$ ]] || { echo "::error::producer_run_id must be a run id"; exit 1; }
-            read -r path branch event conclusion candidate < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRODUCER_RUN" \
-              --jq '"\(.path) \(.head_branch) \(.event) \(.conclusion) \(.display_title | startswith("dr-drill candidate "))"') \
+            read -r path branch event conclusion candidate title < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRODUCER_RUN" \
+              --jq '"\(.path) \(.head_branch) \(.event) \(.conclusion) \(.display_title | startswith("dr-drill candidate ")) \(.display_title)"') \
               || { echo "::error::cannot read DR producer run $PRODUCER_RUN"; exit 1; }
+            title_ok=false
+            if [ -n "$CANDIDATE_REF" ]; then
+              [ "$title" = "dr-drill candidate $CANDIDATE_REF" ] && title_ok=true
+            elif [ "$candidate" = false ]; then
+              title_ok=true
+            fi
             if [ "$path" != .github/workflows/dr-drill-local-docker.yml ] || [ "$branch" != trunk ] \
-              || [ "$event" = pull_request ] || [ "$candidate" != false ] || [ "$conclusion" != success ]; then
-              echo "::error::DR producer run $PRODUCER_RUN published no trunk receipt ($path $branch $event $conclusion candidate=$candidate)"
+              || [ "$event" = pull_request ] || [ "$title_ok" != true ] || [ "$conclusion" != success ]; then
+              echo "::error::DR producer run $PRODUCER_RUN published no matching receipt ($path $branch $event $conclusion candidate=$candidate)"
               exit 1
             fi
             run="$PRODUCER_RUN"
