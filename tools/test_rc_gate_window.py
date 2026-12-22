@@ -12,6 +12,7 @@ import zipfile
 from pathlib import Path
 
 import rc_gate_window as w
+import release_promise_v2 as promise
 
 NOW = dt.datetime(2026, 10, 22, 12, 0, tzinfo=dt.timezone.utc)
 SHA = "a" * 40
@@ -411,3 +412,44 @@ def test_protocol_wrapper_is_ga_required_without_changing_rc_policy():
     newer = _run(0, conclusion='failure', run_id=2)
     newer['display_title'] = 'Protocol certification ' + CANDIDATE.platform_lock
     assert not _eval({w.PROTOCOL_GATE: {'runs': [_run(1, report=_report(), run_id=1), newer]}})['admissible']
+
+
+def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch):
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    row = next(row for row in promise.load_contract()["rows"] if row["id"] == "full-ci")
+    candidate = promise.Candidate(LOCK, {"serverDigest": DIGEST}, SHA)
+
+    def stamp(hours):
+        return (now - dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def listed(run_id, started, ended, status, conclusion):
+        return {"id": run_id, "created_at": stamp(started), "run_started_at": stamp(started), "updated_at": stamp(ended),
+                "status": status, "conclusion": conclusion, "event": "workflow_dispatch", "head_branch": "trunk",
+                "head_repository": {"full_name": "honua-io/honua-server"}, "path": ".github/workflows/ci.yml",
+                "display_title": f"Full CI {LOCK}"}
+
+    passed = listed(1, 6, 4, "completed", "success")
+    history = [passed]
+
+    def github(url, token):
+        wanted = "completed" if "status=completed" in url else None
+        found = [run for run in history if wanted in (None, run["status"])]
+        return {"workflow_runs": found, "total_count": len(found)}
+
+    receipt = {"schema": promise.RECEIPT_SCHEMA, "row": "full-ci", "candidateId": LOCK, "executed": True,
+               "checks": {"total": 3, "failed": 0}, "status": "pass", "observedAt": stamp(5),
+               "observed": {"serverDigest": DIGEST}}
+    monkeypatch.setattr(w, "_get", github)
+    monkeypatch.setattr(w, "_promise_receipt", lambda source, run_id, token: receipt if run_id == 1 else None)
+    admission = promise.Admission(candidate, now, dt.timedelta(days=7))
+    source = w.ReceiptSource("honua-io/honua-server", "ci.yml", "full-ci.json")
+
+    def status():
+        runs = w._producer_runs(source, "token", now - admission.window)
+        return promise.evaluate_row(row, {"ci.yml": runs}, admission)["status"]
+
+    assert status() == "PASS"
+    history.append(listed(3, 1, 0, "queued", None) | {"display_title": "CI for another commit"})
+    assert status() == "PASS"
+    history.append(listed(2, 1, 0, "in_progress", None))
+    assert status() == "FAIL"

@@ -10,6 +10,7 @@ documented in [`certification/RELEASE-PROMISE.md`](../certification/RELEASE-PROM
 | Document | Purpose |
 | --- | --- |
 | [`certification/RELEASE-PROMISE.md`](../certification/RELEASE-PROMISE.md) | Authoritative release-promise v2 contract, 15 required rows, receipts, `candidate-round.yml`, `exploratory-receipt.yml`, `produce-runs-itself-proof.yml`, and `rulings.v1.json` |
+| [`RELEASE-GATES.md`](RELEASE-GATES.md) | Writing `candidate-lock.json`, running the six gates with `release-gates.yml`, and what each verdict means |
 | [`RELEASE-CUT-CHECKLIST.md`](RELEASE-CUT-CHECKLIST.md) | End-to-end 2026.1 release cut, burn-in, S3 Object Lock, and promotion checklist |
 | [`2026.1-operating-envelope.md`](2026.1-operating-envelope.md) | Supported 2026.1 operating envelope (AWS ECS Fargate ARM64 Launch Stack, licensing, durable state, limits, backup/restore) |
 | [`INSTALL-2026.1.md`](INSTALL-2026.1.md) | 2026.1 installation licensing settings (`Licensing__Mode=Disabled`) |

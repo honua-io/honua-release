@@ -30,6 +30,24 @@ on:
         required: false
         type: number
         default: 0
+  # release-gates.yml runs the round for its locked candidate.
+  workflow_call:
+    inputs:
+      platform_lock_digest:
+        required: true
+        type: string
+      candidate_ref:
+        required: false
+        type: string
+        default: ""
+      runs_itself:
+        required: false
+        type: boolean
+        default: true
+      exploration_minutes:
+        required: false
+        type: number
+        default: 0
   schedule:
     - cron: "23 9 * * 1"
 

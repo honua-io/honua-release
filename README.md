@@ -43,6 +43,10 @@ count; workflow color, merged PRs, local rehearsals, or receipts for another
 candidate satisfy nothing. Rows marked `planned` fail closed until their producer
 is built and passing on `trunk`.
 
+[`release-gates.yml`](.github/workflows/release-gates.yml) takes one `candidate-lock.json`
+through the six gates of the product promise and gives one verdict
+([operator page](docs/RELEASE-GATES.md)).
+
 ## Publish after admission
 
 The [RC workflow](.github/workflows/rc-release.yml) verifies the candidate lock

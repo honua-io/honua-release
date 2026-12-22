@@ -41,6 +41,7 @@ Run the steps that cover what you changed; the workflow lists the rest.
 ## Read before you act
 - Release promise v2 contract and candidate admission: `certification/RELEASE-PROMISE.md`,
   `certification/release-promise.v2.json`, `docs/README.md`.
+- Candidate lock and the six release gates: `docs/RELEASE-GATES.md`, `certification/release-gates.v1.json`.
 - Cutting or promoting a release: `docs/RELEASE-CUT-CHECKLIST.md`, `docs/HYBRID-TRAIN.md`,
   `docs/RELEASE-PROMOTION-APPROVAL-GATE.md`.
 - Operating envelope and upgrade procedures: `docs/2026.1-operating-envelope.md`,

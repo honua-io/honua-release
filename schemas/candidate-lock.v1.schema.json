@@ -1,0 +1,367 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://honua.io/schemas/candidate-lock.v1.schema.json",
+  "title": "Honua release candidate lock",
+  "description": "Everything one release candidate consists of, by digest or exact version.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "platformRelease",
+    "source",
+    "platformLockSha256",
+    "gatePlanSha256",
+    "releasePromiseSha256",
+    "installer",
+    "components",
+    "databaseSchema",
+    "previousRelease",
+    "schemaChanged"
+  ],
+  "properties": {
+    "schema": {
+      "const": "honua.candidate-lock/v1"
+    },
+    "platformRelease": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "commit",
+        "manifestSha256",
+        "matrixSha256"
+      ],
+      "properties": {
+        "repository": {
+          "const": "honua-io/honua-release"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "manifestSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "matrixSha256": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "platformLockSha256": {
+      "$ref": "#/$defs/digest",
+      "description": "The candidate ID that release promise receipts name."
+    },
+    "gatePlanSha256": {
+      "$ref": "#/$defs/digest"
+    },
+    "releasePromiseSha256": {
+      "$ref": "#/$defs/digest",
+      "description": "The rules a release promise receipt is judged by."
+    },
+    "installer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceRevision",
+        "package",
+        "qualificationPackage"
+      ],
+      "properties": {
+        "sourceRevision": {
+          "$ref": "#/$defs/commit"
+        },
+        "package": {
+          "$ref": "#/$defs/package"
+        },
+        "qualificationPackage": {
+          "$ref": "#/$defs/package"
+        }
+      }
+    },
+    "components": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "honua-server",
+        "honua-console",
+        "geospatial-mcp",
+        "geospatial-grpc",
+        "honua-sdk-js",
+        "honua-sdk-python",
+        "honua-sdk-dotnet"
+      ],
+      "properties": {
+        "honua-server": {
+          "$ref": "#/$defs/component"
+        },
+        "honua-console": {
+          "$ref": "#/$defs/component"
+        },
+        "geospatial-mcp": {
+          "$ref": "#/$defs/component"
+        },
+        "geospatial-grpc": {
+          "$ref": "#/$defs/component"
+        },
+        "honua-sdk-js": {
+          "$ref": "#/$defs/component"
+        },
+        "honua-sdk-python": {
+          "$ref": "#/$defs/component"
+        },
+        "honua-sdk-dotnet": {
+          "$ref": "#/$defs/component"
+        }
+      }
+    },
+    "databaseSchema": {
+      "$ref": "#/$defs/databaseSchema"
+    },
+    "previousRelease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tag",
+        "commit",
+        "serverDigest",
+        "serverRevision",
+        "databaseSchema"
+      ],
+      "properties": {
+        "tag": {
+          "type": "string",
+          "pattern": "^(honua-)?\\d{4}\\.\\d+(\\.\\d+)?(-rc\\.\\d+)?$"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "serverDigest": {
+          "$ref": "#/$defs/digest"
+        },
+        "serverRevision": {
+          "$ref": "#/$defs/commit"
+        },
+        "databaseSchema": {
+          "$ref": "#/$defs/databaseSchema"
+        }
+      }
+    },
+    "schemaChanged": {
+      "type": "boolean",
+      "description": "Whether the upgrade from previousRelease migrates the database."
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "enum": [
+          "latest",
+          "pending",
+          "pre-release"
+        ]
+      }
+    },
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "manifestSha256",
+        "templateSha256"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "manifestSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "templateSha256": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "databaseSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "migrationJournalSha256"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+$"
+        },
+        "migrationJournalSha256": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceRevision",
+        "artifacts"
+      ],
+      "properties": {
+        "sourceRevision": {
+          "$ref": "#/$defs/commit"
+        },
+        "artifacts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/artifact"
+          }
+        }
+      }
+    },
+    "artifact": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "coordinate",
+            "version",
+            "sourceRevision",
+            "digest",
+            "architectures",
+            "platformDigests"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "image",
+                "executor-image"
+              ]
+            },
+            "coordinate": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "$ref": "#/$defs/version"
+            },
+            "sourceRevision": {
+              "$ref": "#/$defs/commit"
+            },
+            "digest": {
+              "$ref": "#/$defs/digest"
+            },
+            "architectures": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "amd64",
+                  "arm64"
+                ]
+              },
+              "minItems": 2,
+              "uniqueItems": true
+            },
+            "platformDigests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "amd64",
+                "arm64"
+              ],
+              "properties": {
+                "amd64": {
+                  "$ref": "#/$defs/digest"
+                },
+                "arm64": {
+                  "$ref": "#/$defs/digest"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "coordinate",
+            "version",
+            "sourceRevision",
+            "integrity"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "npm"
+              ]
+            },
+            "coordinate": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "$ref": "#/$defs/version"
+            },
+            "sourceRevision": {
+              "$ref": "#/$defs/commit"
+            },
+            "integrity": {
+              "type": "string",
+              "pattern": "^sha512-[A-Za-z0-9+/]{86}==$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "coordinate",
+            "version",
+            "sourceRevision",
+            "sha256"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "nuget",
+                "wheel",
+                "spec",
+                "static-bundle"
+              ]
+            },
+            "coordinate": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "$ref": "#/$defs/version"
+            },
+            "sourceRevision": {
+              "$ref": "#/$defs/commit"
+            },
+            "sha256": {
+              "$ref": "#/$defs/digest"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -244,9 +244,9 @@ def _named_candidates(run: dict) -> set[str]:
 
 def _failed_retry(run: dict) -> bool:
     """A dispatched run that names no candidate and did not succeed: a retry that failed before writing its
-    receipt. Routine scheduled runs and green runs without a receipt are not retries."""
+    receipt. Routine scheduled runs, unfinished runs and green runs without a receipt are not retries."""
     return (not _named_candidates(run) and run.get("event") == "workflow_dispatch"
-            and run.get("conclusion") != "success")
+            and run.get("status") == "completed" and run.get("conclusion") != "success")
 
 
 def _candidate_runs(runs: list[dict], candidate: Candidate) -> list[dict]:
