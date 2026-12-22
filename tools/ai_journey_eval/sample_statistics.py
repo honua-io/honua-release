@@ -44,14 +44,25 @@ def _doubled_midranks(values: list[float]) -> list[int]:
     return [2 * sum(other < value for other in values) + values.count(value) + 1 for value in values]
 
 
+def _shifted(distribution: Counter, shift: int, weight: int = 1) -> Counter:
+    return Counter({total + shift: ways * weight for total, ways in distribution.items()})
+
+
+def _sum_distribution(left: Counter, right: Counter) -> Counter:
+    """The distribution of the sum of two independent rank sums."""
+    combined = Counter()
+    for shift, weight in right.items():
+        combined.update(_shifted(left, shift, weight))
+    return combined
+
+
 def _task_rank_sums(baseline: list[float], treated: list[float]) -> tuple[int, Counter]:
     """The treated rank sum in one task, and its distribution over every relabelling of that task's runs."""
     ranks = _doubled_midranks(treated + baseline)
     by_size = [Counter({0: 1}), *(Counter() for _ in treated)]
     for rank in ranks:
         for size in range(len(treated), 0, -1):
-            for total, ways in by_size[size - 1].items():
-                by_size[size][total + rank] += ways
+            by_size[size].update(_shifted(by_size[size - 1], rank))
     return sum(ranks[:len(treated)]), by_size[-1]
 
 
@@ -65,9 +76,5 @@ def lower_with_treatment_p(baseline: dict[str, list[float]], treated: dict[str, 
     for task in baseline:
         task_sum, task_distribution = _task_rank_sums(baseline[task], treated[task])
         observed += task_sum
-        pooled = Counter()
-        for total, ways in distribution.items():
-            for rank_sum, task_ways in task_distribution.items():
-                pooled[total + rank_sum] += ways * task_ways
-        distribution = pooled
+        distribution = _sum_distribution(distribution, task_distribution)
     return sum(ways for total, ways in distribution.items() if total <= observed) / distribution.total()

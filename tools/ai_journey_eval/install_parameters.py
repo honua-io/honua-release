@@ -118,7 +118,7 @@ class InstallParameters:
         supplied = {name: _text(value) for name, value in package['parameters'].items()}
         checks.extend(self._value_checks(task, supplied))
         checks.append(self._unresolved_check(task, package))
-        checks.extend(self._schema_checks(supplied))
+        checks.extend(self._schema_checks(supplied, set(task.expected.get('unresolved', ()))))
         if region is None:
             return checks
         checks.extend(self._rule_checks(supplied | {REGION: region}, package['unresolved']))
@@ -144,10 +144,10 @@ class InstallParameters:
         return Check('unresolved', set(package['unresolved']) == expected and not invented,
                      'Your list of what I still have to supply is wrong.')
 
-    def _schema_checks(self, supplied: dict[str, str]) -> list[Check]:
+    def _schema_checks(self, supplied: dict[str, str], deferred: set[str]) -> list[Check]:
         required = {name for name, schema in self.parameters.items() if 'Default' not in schema}
         checks = [Check(f'required:{name}', False, f'The installer needs {name}.')
-                  for name in sorted(required - supplied.keys())]
+                  for name in sorted(required - supplied.keys() - deferred)]
         for name, value in supplied.items():
             schema = self.parameters.get(name)
             valid = schema is not None and self._valid_value(schema, value)

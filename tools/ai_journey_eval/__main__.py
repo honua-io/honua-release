@@ -21,6 +21,7 @@ from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, load_task_set
 from ai_journey_eval.pass_rule import PASS, judge, trial_key
 from ai_journey_eval.rescore import rescore_trial
+from ai_journey_eval.sandbox import require_maskable
 
 INSTALL_TASKS = Path(__file__).parent / 'tasks/install-parameters.yaml'
 CAMPAIGN_SCHEMA = 'honua.ai-journey-campaign/v1'
@@ -46,13 +47,13 @@ def run(arguments: argparse.Namespace) -> int:
         raise SystemExit(f'{arguments.skill} holds no SKILL.md')
     runs = range(arguments.first_run, arguments.first_run + arguments.runs)
     planned = plan_trials(task_set, list(product(arguments.models, arguments.arms)), runs)
+    inputs = (arguments.template, arguments.skill, arguments.output)
+    hidden = (*host_paths_to_hide(), *(path.resolve() for path in inputs))
+    require_maskable(hidden)
     arguments.output.mkdir(parents=True)
     skill = arguments.output / 'skill'
     shutil.copytree(arguments.skill, skill)
-    campaign = Campaign(part, task_set, skill,
-                        (*host_paths_to_hide(), arguments.template.resolve(), arguments.skill.resolve(),
-                         arguments.output.resolve()),
-                        arguments.output)
+    campaign = Campaign(part, task_set, skill, hidden, arguments.output)
     header = {'schema': CAMPAIGN_SCHEMA, 'taskSetSha256': _file_digest(arguments.tasks),
               'templateSha256': _file_digest(arguments.template), 'scorerSha256': _file_digest(*SCORER_FILES),
               'answerContract': part.answer_contract, 'skillSha256': tree_digest(skill),

@@ -8,7 +8,7 @@ from ai_journey_eval import sandbox as sandboxes
 from ai_journey_eval.agents import ClaudeCli, CodexCli, SessionInventory, TranscriptError, Turn
 from ai_journey_eval.journey import WITH_SKILL, WITHOUT_SKILL, Check, Task, TaskSet
 from ai_journey_eval.rescore import rescore_trial
-from ai_journey_eval.sandbox import ExpectedSession, IsolationError, Sandbox, require_expected_session, visible_leaks
+from ai_journey_eval.sandbox import ExpectedSession, IsolationError, Sandbox, require_expected_session, require_maskable, visible_leaks
 
 SKILL = 'demo-skill'
 TOKEN = 'token-' + 's' * 30
@@ -46,6 +46,12 @@ def test_probe_fails_when_the_namespace_cannot_start(monkeypatch, tmp_path):
     monkeypatch.setattr(sandboxes, '_NAMESPACE', ('false',))
     with pytest.raises(IsolationError, match='probe failed'):
         sandboxes.probe(Sandbox(tmp_path, tmp_path), [])
+
+
+def test_paths_the_sandbox_cannot_hide_are_refused_before_any_trial():
+    require_maskable((Path('/home/someone/checkout'), Path('/tmp/template.yaml')))
+    with pytest.raises(IsolationError, match='/workspace/skill'):
+        require_maskable((Path('/home/someone/checkout'), Path('/workspace/skill')))
 
 
 def test_host_paths_are_rewritten_for_the_sandbox(tmp_path):

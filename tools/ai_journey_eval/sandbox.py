@@ -8,6 +8,7 @@ import subprocess
 TRIAL_MOUNT = Path('/srv/trial')
 CLI_MOUNT = Path('/srv/cli')
 WORKSPACE = TRIAL_MOUNT / 'work'
+MASKED_DIRECTORIES = ('/home', '/root', '/mnt', '/media', '/opt', '/run', '/tmp', '/var/tmp', '/dev/shm', '/dev/mqueue')
 INSTRUCTION_FILES = ('CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md')
 HOST_AGENT_HOMES = ('.claude', '.codex', '.agents')
 HOST_SKILL_HOMES = ('.claude/skills', '.codex/skills', '.agents/skills')
@@ -23,7 +24,7 @@ mkdir /srv/trial /srv/cli
 mount --bind "$trial" /srv/trial
 mount --bind "$cli" /srv/cli
 mount -o remount,bind,ro /srv/cli
-for directory in /home /root /mnt /media /opt /run /tmp /var/tmp /dev/shm /dev/mqueue; do
+for directory in ''' + ' '.join(MASKED_DIRECTORIES) + '''; do
   if [ -d "$directory" ]; then mount -t tmpfs tmpfs "$directory"; fi
 done
 if [ ! -e "$resolver" ]; then mkdir -p "$(dirname "$resolver")"; printf '%s\\n' "$nameservers" > "$resolver"; fi
@@ -78,6 +79,15 @@ class ExpectedSession:
 def host_skill_names(home: Path) -> frozenset[str]:
     return frozenset(entry.name for relative in HOST_SKILL_HOMES if (home / relative).is_dir()
                      for entry in (home / relative).iterdir() if not entry.name.startswith('.'))
+
+
+def require_maskable(paths: tuple[Path, ...]) -> None:
+    """Refuse a layout the sandbox cannot hide, before any trial runs."""
+    exposed = [str(path) for path in paths
+               if not any(path.resolve().is_relative_to(root) for root in MASKED_DIRECTORIES)]
+    if exposed:
+        raise IsolationError(f'move these under one of {", ".join(MASKED_DIRECTORIES)}, which trials cannot see: '
+                             f'{", ".join(exposed)}')
 
 
 def visible_leaks(probe_output: str) -> list[str]:

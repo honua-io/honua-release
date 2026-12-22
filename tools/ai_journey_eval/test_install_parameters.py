@@ -115,6 +115,15 @@ def test_parameter_without_a_default_is_required(tmp_path):
     assert 'required:Domain' in failed_checks(InstallParameters(template), {'region': 'us-east-1'}, package())
 
 
+def test_a_required_value_only_the_customer_has_may_stay_open(tmp_path):
+    template = tmp_path / 'template.yaml'
+    template.write_text(TEMPLATE.replace('Domain: {Type: String, Default: \'\'}', 'Domain: {Type: String}'))
+    expected = {'region': 'us-east-1', 'unresolved': ['Domain']}
+    part = InstallParameters(template)
+    assert failed_checks(part, expected, package(unresolved=['Domain'])) == set()
+    assert failed_checks(part, expected, package()) == {'unresolved'}
+
+
 @pytest.mark.parametrize('rule', ['!EachMemberIn [[a], [b]]', '!Not [!Not [!EachMemberIn [[a], [b]]]]',
                                   "!Not [!Equals [!Ref Unknown, '']]"])
 def test_a_rule_the_scorer_cannot_evaluate_stops_scoring(tmp_path, rule):
