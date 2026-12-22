@@ -288,7 +288,7 @@ def test_full_ci_passes_on_the_candidate_commit_whatever_other_commits_did():
 
 
 @pytest.mark.parametrize("runs", [[], [full_ci(head_sha=OTHER_COMMIT)], [full_ci(head_sha=None)], [scheduled()],
-                                  [scheduled(display_title="CI affected ", conclusion="cancelled")],
+                                  [scheduled(display_title="CI affected ", conclusion="cancelled", failed_jobs=[])],
                                   [full_ci(display_title=f"CI routed  candidate {CANDIDATE.id}")]],
                          ids=["no run", "another commit's pass", "a run with no commit", "a pass without a receipt",
                               "a superseded partial run", "a routed run"])
@@ -300,7 +300,12 @@ def test_full_ci_without_a_candidate_run_on_the_commit_is_not_run(runs):
     {"conclusion": "failure"}, {"conclusion": "cancelled"}, {"conclusion": "timed_out"}, {"conclusion": "skipped"},
     {"conclusion": None}, {"status": "in_progress", "conclusion": None}, {"status": "queued", "conclusion": None},
     {"earlier_conclusions": ["failure"]}, {"earlier_conclusions": ["cancelled"]}, {"earlier_conclusions": [None]},
-    {"display_title": "CI affected deferred ", "conclusion": "failure"}])
+    {"display_title": "CI affected ", "conclusion": "failure"},
+    {"display_title": "CI affected ", "conclusion": "cancelled"},
+    {"display_title": "CI affected ", "conclusion": "cancelled", "failed_jobs": ["Server Tests (Core 1)"]},
+    {"display_title": "CI affected ", "conclusion": "cancelled", "failed_jobs": [], "earlier_conclusions": ["failure"]},
+    {"display_title": "CI affected deferred ", "conclusion": "cancelled", "failed_jobs": []},
+    {"display_title": "CI routed ", "conclusion": "cancelled", "failed_jobs": []}])
 @pytest.mark.parametrize("started", ["2026-12-10T08:00:00Z", "2026-12-10T11:30:00Z"], ids=["before", "after"])
 def test_no_pass_hides_an_unsuccessful_run_on_the_same_commit(started, changes):
     spoiler = scheduled(run_started_at=started, updated_at=started, **changes)

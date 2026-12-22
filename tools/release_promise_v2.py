@@ -44,8 +44,9 @@ IDENTITIES = (
 )
 COMMIT_BOUND_ROWS = frozenset({"full-ci"})
 NOT_RUN = "NOT RUN"
-# ci.yml titles of runs that test part of a commit. A full run covers them and cancels the ones in its way.
+# ci.yml titles of runs that test part of a commit. A full run covers and cancels an affected run, never a deferred one.
 PARTIAL_RUN_TITLES = ("CI affected ", "CI routed ")
+AFFECTED_RUN_TITLE, DEFERRED_RUN_TITLE = "CI affected ", "CI affected deferred "
 FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
 MANIFEST_INPUT = "manifest-input"
@@ -305,10 +306,21 @@ def is_partial(run: dict) -> bool:
     return str(run.get("display_title") or "").startswith(PARTIAL_RUN_TITLES)
 
 
+def was_cancelled_as_affected(run: dict) -> bool:
+    title = str(run.get("display_title") or "")
+    return (run.get("conclusion") == "cancelled" and title.startswith(AFFECTED_RUN_TITLE)
+            and not title.startswith(DEFERRED_RUN_TITLE))
+
+
+def _is_superseded(run: dict) -> bool:
+    """A cancelled affected run in which nothing failed. GitHub also calls a run cancelled when a job timed out."""
+    return (was_cancelled_as_affected(run) and run.get("failed_jobs") == []
+            and all(end == "cancelled" for end in run.get("earlier_conclusions", ())))
+
+
 def runs_on_commit(runs: list[dict], commit: str) -> list[dict]:
-    """The runs that say something about the commit: every run on it, except a partial run that was cancelled."""
-    return [run for run in runs if run.get("head_sha") == commit
-            and not (is_partial(run) and run.get("conclusion") == "cancelled")]
+    """The runs that say something about the commit: every run on it, except an affected run a full run replaced."""
+    return [run for run in runs if run.get("head_sha") == commit and not _is_superseded(run)]
 
 
 def commit_run_problem(run: dict) -> str | None:

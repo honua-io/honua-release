@@ -195,6 +195,8 @@ _OPENER = urllib.request.build_opener(_NoCrossHostAuth)
 
 
 _READ_ATTEMPTS = 4
+_JOB_PAGES = 60
+_SUMMARY_JOBS = ("Test Suite Summary", "CI Gate")
 
 
 def _is_transient(error: Exception) -> bool:
@@ -834,6 +836,29 @@ def _earlier_conclusions(repo: str, run: dict, token: str) -> list[str | None]:
             for attempt in range(1, run.get("run_attempt") or 1)]
 
 
+def run_jobs(repo: str, run_id: int, token: str) -> list[dict]:
+    """Every job of every attempt of a run."""
+    jobs: list[dict] = []
+    for page in range(1, _JOB_PAGES + 1):
+        answer = _get(f"{API}/repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=50&page={page}", token)
+        jobs += answer["jobs"]
+        if len(jobs) >= answer["total_count"]:
+            return jobs
+        if not answer["jobs"]:
+            break
+    raise ValueError(f"run {run_id} lists only {len(jobs)} of its jobs")
+
+
+def _with_history(repo: str, run: dict, token: str) -> dict:
+    """The run with how its earlier attempts ended and, for a cancelled affected run, the jobs that failed in it.
+    The summary jobs always fail when a run is cancelled, so they say nothing."""
+    history = {"earlier_conclusions": _earlier_conclusions(repo, run, token)}
+    if promise.was_cancelled_as_affected(run):
+        history["failed_jobs"] = [job["name"] for job in run_jobs(repo, run["id"], token) if job["name"] not in _SUMMARY_JOBS
+                                  and job.get("conclusion") not in ("success", "skipped", "cancelled")]
+    return run | history
+
+
 def commit_runs(source: ReceiptSource, token: str) -> list[dict] | None:
     """Every run of the workflow on the source's commit, however old, with how its earlier attempts ended, or
     None when they could not be listed in full."""
@@ -842,7 +867,7 @@ def commit_runs(source: ReceiptSource, token: str) -> list[dict] | None:
     raws, complete = _completed_history(listing, token, dt.datetime.min.replace(tzinfo=dt.timezone.utc))
     if not complete:
         return None
-    return [run | {"earlier_conclusions": _earlier_conclusions(source.repo, run, token)} for run in map(_slim, raws)]
+    return [_with_history(source.repo, run, token) for run in map(_slim, raws)]
 
 
 def _runs_with_receipts(source: ReceiptSource, token: str) -> list[dict] | None:

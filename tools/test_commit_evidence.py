@@ -29,8 +29,9 @@ RECEIPT = {
 }
 
 
-def job(name: str, conclusion: str | None = 'success') -> dict:
-    return {'name': name, 'conclusion': conclusion}
+def job(name: str, conclusion: str | None = 'success', attempt: int = 1, started: str = '2026-12-10T10:00:00Z') -> dict:
+    return {'name': name, 'conclusion': conclusion, 'run_attempt': attempt, 'started_at': started,
+            'steps': [{'name': 'Run MCP Certification Tests', 'conclusion': conclusion}]}
 
 
 class Server:
@@ -123,6 +124,31 @@ def test_a_run_replaced_before_it_started_or_still_running_fails(server):
     server.runs[evidence.FULL_CI][1].update(status='in_progress', conclusion=None)
     server.jobs[3] = list(server.jobs[1])
     assert {server.statuses()[case] for case in evidence.CI_CASES} == {evidence.FAILED}
+
+
+def test_a_rerun_does_not_hide_that_the_first_attempt_never_ran_the_job(server):
+    server.runs[evidence.FULL_CI][0]['run_attempt'] = 2
+    server.jobs[1] = [job('.NET Foundation Tests (Server)', 'failure'), job('Server Tests (${{ matrix.shard_name }})', 'skipped'),
+                      *(job(name, attempt=2) for name in JOB_NAMES)]
+    assert {server.statuses()[case] for case in evidence.CI_CASES} == {evidence.FAILED}
+
+
+@pytest.mark.parametrize('steps', [[], [{'name': 'Report skipped certification', 'conclusion': 'success'}],
+                                   [{'name': 'Run MCP Certification Tests', 'conclusion': 'skipped'}]])
+def test_a_green_certification_job_that_tested_nothing_fails(server, steps):
+    next(item for item in server.jobs[1] if item['name'] == 'MCP Certification (rest)')['steps'] = steps
+    assert server.statuses()['format-and-protocol-conformance'] == evidence.FAILED
+
+
+def test_a_receipt_is_read_from_the_attempt_that_ran_the_check_and_not_from_one_that_kept_it(server):
+    server.runs[evidence.PR_GATE][0]['run_attempt'] = 2
+    server.jobs[2].append(job('PR Gate / Previous image compatibility', attempt=2))
+    assert server.statuses()[evidence.PREVIOUS_IMAGE_CASE] == evidence.PASSED
+    assert [artifact for artifact, _, _ in server.artifacts] == ['pr-gate-previous-image-compat-1']
+    server.jobs[2][1]['started_at'] = '2026-12-10T12:00:00Z'
+    server.artifacts.clear()
+    assert server.statuses()[evidence.PREVIOUS_IMAGE_CASE] == evidence.PASSED
+    assert [artifact[-1] for artifact, _, _ in server.artifacts] == ['1', '2']
 
 
 def test_a_job_listing_that_is_not_whole_is_an_error(server, monkeypatch, tmp_path):

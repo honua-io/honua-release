@@ -46,7 +46,8 @@ CI_CASES = {
 PREVIOUS_IMAGE_CASE = 'previous-image-on-new-schema'
 PREVIOUS_IMAGE_JOB = r'PR Gate / Previous image compatibility'
 PREVIOUS_IMAGE_SCHEMA = ROOT / 'schemas/previous-image-compatibility.v1.schema.json'
-JOB_PAGES = 60
+# honua-server's MCP job succeeds without testing anything when the SDK it checked out has no certification script.
+DECIDING_STEPS = {r'MCP Certification \(.+\)': 'Run MCP Certification Tests'}
 
 
 @dataclass(frozen=True)
@@ -56,39 +57,47 @@ class CommitRun:
     jobs: list
 
 
-def _all_jobs(run_id: int, token: str) -> list[dict]:
-    jobs: list[dict] = []
-    for page in range(1, JOB_PAGES + 1):
-        answer = window._get(f'{window.API}/repos/{SERVER}/actions/runs/{run_id}/jobs?filter=all&per_page=50&page={page}',
-                             token)
-        jobs += answer['jobs']
-        if len(jobs) >= answer['total_count']:
-            return jobs
-        if not answer['jobs']:
-            break
-    raise ValueError(f'run {run_id} lists only {len(jobs)} of its jobs')
-
-
 def trusted_runs(workflow: str, commit: str, token: str) -> list[CommitRun]:
     """The workflow's trunk runs on the commit. A branch or pull request can run the same commit with less in it."""
     runs = window.commit_runs(window.ReceiptSource(SERVER, workflow, '', commit=commit), token)
     if runs is None:
         raise ValueError(f'the {workflow} runs on {commit} could not be listed in full')
-    return [CommitRun(run, _all_jobs(run['id'], token)) for run in runs
+    return [CommitRun(run, window.run_jobs(SERVER, run['id'], token)) for run in runs
             if run['head_sha'] == commit and promise.is_trusted_trunk_run(run, SERVER, workflow)]
 
 
-def jobs_problem(tested: CommitRun, patterns: tuple[str, ...]) -> str | None:
-    if tested.run.get('status') != 'completed':
-        return f'run {tested.run["id"]} has not finished'
-    for pattern in patterns:
-        found = [job for job in tested.jobs if re.fullmatch(pattern, job['name'])]
-        if not found:
-            return f'run {tested.run["id"]} ran no job {pattern}'
-        for job in found:
-            if job.get('conclusion') != 'success':
-                return f'run {tested.run["id"]}: {job["name"]} ended {job.get("conclusion")}'
+def _job_problem(job: dict) -> str | None:
+    if job.get('conclusion') != 'success':
+        return f'{job["name"]} ended {job.get("conclusion")}'
+    for pattern, deciding in DECIDING_STEPS.items():
+        if re.fullmatch(pattern, job['name']) and not any(
+                step['name'] == deciding and step.get('conclusion') == 'success' for step in job.get('steps') or []):
+            return f'{job["name"]} did not run its step "{deciding}"'
     return None
+
+
+def jobs_problem(tested: CommitRun, patterns: tuple[str, ...]) -> str | None:
+    """Every attempt must hold and pass every named job; GitHub lists the jobs a re-run kept under the new attempt too."""
+    run = tested.run
+    if run.get('status') != 'completed':
+        return f'run {run["id"]} has not finished'
+    for attempt in range(1, run['run_attempt'] + 1):
+        for pattern in patterns:
+            found = [job for job in tested.jobs if job['run_attempt'] == attempt and re.fullmatch(pattern, job['name'])]
+            if not found:
+                return f'run {run["id"]} attempt {attempt} ran no job {pattern}'
+            if problem := next(filter(None, map(_job_problem, found)), None):
+                return f'run {run["id"]} attempt {attempt}: {problem}'
+    return None
+
+
+def executed_attempts(tested: CommitRun, pattern: str) -> list[int]:
+    """The attempts that really ran the job. A job kept by a re-run is listed again with its first start time."""
+    first: dict[str, int] = {}
+    for job in tested.jobs:
+        if re.fullmatch(pattern, job['name']):
+            first[job['started_at']] = min(job['run_attempt'], first.get(job['started_at'], job['run_attempt']))
+    return sorted(first.values())
 
 
 def _result(case: str, status: str, detail: str, tested: CommitRun | None = None) -> dict:
@@ -106,6 +115,8 @@ def ci_case(case: str, full_runs: list[CommitRun]) -> dict:
 
 def compatibility_problem(receipt: object, lock: dict) -> str | None:
     """Why the receipt does not show the locked previous release working on the candidate's schema."""
+    if receipt is None:
+        return 'the run holds no readable receipt; it may have expired'
     validator = jsonschema.Draft202012Validator(json.loads(PREVIOUS_IMAGE_SCHEMA.read_text(encoding='utf-8')))
     if error := next(iter(sorted(validator.iter_errors(receipt), key=lambda found: found.json_path)), None):
         return f'{error.json_path}: {error.message[:200]}'
@@ -122,20 +133,22 @@ def compatibility_problem(receipt: object, lock: dict) -> str | None:
     return None
 
 
-def previous_image_case(gate_runs: list[CommitRun], lock: dict, read_receipt: Callable[[dict], object]) -> dict:
+def previous_image_case(gate_runs: list[CommitRun], lock: dict, read_receipt: Callable[[dict, int], object]) -> dict:
     tested_here = [tested for tested in gate_runs
                    if any(re.fullmatch(PREVIOUS_IMAGE_JOB, job['name']) for job in tested.jobs)]
     if not tested_here:
         return _result(PREVIOUS_IMAGE_CASE, NOT_RUN, 'no previous-image check ran on the candidate commit')
     for tested in tested_here:
-        problem = jobs_problem(tested, (PREVIOUS_IMAGE_JOB,)) or compatibility_problem(read_receipt(tested.run), lock)
+        problem = jobs_problem(tested, (PREVIOUS_IMAGE_JOB,)) or next(filter(None, (
+            compatibility_problem(read_receipt(tested.run, attempt), lock)
+            for attempt in executed_attempts(tested, PREVIOUS_IMAGE_JOB))), None)
         if problem:
             return _result(PREVIOUS_IMAGE_CASE, FAILED, problem, tested)
     return _result(PREVIOUS_IMAGE_CASE, PASSED, '', tested_here[0])
 
 
-def _compatibility_receipt(run: dict, token: str) -> object:
-    artifact = f'pr-gate-previous-image-compat-{run["run_attempt"]}'
+def _compatibility_receipt(run: dict, attempt: int, token: str) -> object:
+    artifact = f'pr-gate-previous-image-compat-{attempt}'
     return window._promise_receipt(window.ReceiptSource(SERVER, PR_GATE, 'receipt.json', artifact), run['id'], token)
 
 
@@ -146,7 +159,7 @@ def collect(lock_bytes: bytes, token: str) -> dict:
                  if str(tested.run['display_title']).startswith(promise.FULL_RUN_TITLE)]
     gate_runs = trusted_runs(PR_GATE, commit, token)
     cases = [ci_case(case, full_runs) for case in CI_CASES]
-    cases.append(previous_image_case(gate_runs, lock, lambda run: _compatibility_receipt(run, token)))
+    cases.append(previous_image_case(gate_runs, lock, lambda run, attempt: _compatibility_receipt(run, attempt, token)))
     return {'schema': CASE_RESULTS_SCHEMA, 'producer': PRODUCER, 'candidateLockSha256': sha256(lock_bytes), 'cases': cases}
 
 

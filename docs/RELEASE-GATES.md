@@ -49,11 +49,14 @@ that is running again makes its case red. See `tools/promise_dispatch.py` and
 `full-ci` and every `commit-evidence` case read honua-server's runs on exactly the locked server commit. Runs on other
 commits are never looked at.
 
-- A failed, cancelled or unfinished full run on that commit is red. A later pass or a re-run does not clear it: lock a
-  commit whose full run is clean.
+- For `full-ci`, a failed, cancelled or unfinished run on that commit is red, on any branch. A later pass or a re-run
+  does not clear it: lock a commit whose full run is clean. The one exception is an affected run that a full run
+  replaced before any job failed.
+- A `commit-evidence` case is red when one of its own jobs did not pass in every attempt of every full trunk run.
 - No full run on that commit is not proven.
 - `full-ci` also needs the run to have been dispatched with this candidate's ID, because only then does it write a
   receipt. `ci.yml` writes one only for a run on the head of trunk.
+- Dispatch it with `full_ci=true`. A dispatch without it can call itself full and still skip jobs that the cases need.
 
 `commit-evidence` reads the jobs of those runs. The lock is what ties the commit to the candidate image.
 

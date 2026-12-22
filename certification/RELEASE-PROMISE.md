@@ -101,8 +101,8 @@ A row passes only when:
 
 - runs on other commits never matter;
 - one run on that commit that failed, was cancelled or is unfinished fails the row, and no later run or re-run
-  clears it. A cancelled partial run (`CI affected`, `CI routed`) is ignored, because `ci.yml` cancels it when a
-  full run covers it; a failed one counts;
+  clears it. A cancelled `CI affected` run in which no job failed is ignored, because `ci.yml` cancels it when a
+  full run covers it. Every other partial run counts;
 - with no full run on that commit, or none that names this candidate, the row is `NOT RUN`. That is not admissible
   either, but it says nothing failed.
 

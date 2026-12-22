@@ -515,3 +515,14 @@ def test_a_broken_read_is_asked_again_but_a_refusal_or_a_lasting_failure_is_not_
         monkeypatch.setattr(w, "_OPENER", _Broken(*errors))
         with pytest.raises(w.urllib.error.HTTPError):
             w._get("https://api.github.com/x", "token")
+
+
+def test_a_cancelled_affected_run_is_read_for_the_jobs_that_failed_before_it_was_cancelled(monkeypatch):
+    run = {"id": 9, "run_attempt": 1, "created_at": "2026-12-10T00:00:00Z", "conclusion": "cancelled",
+           "display_title": "CI affected x"}
+    jobs = [{"name": "Test Suite Summary", "conclusion": "failure"}, {"name": "Server Tests (A)", "conclusion": "timed_out"},
+            {"name": "Server Tests (B)", "conclusion": "cancelled"}, {"name": "Server Tests (C)", "conclusion": "success"}]
+    monkeypatch.setattr(w, "_get", lambda url, token: {"jobs": jobs, "total_count": len(jobs)} if "/jobs?" in url
+                        else {"workflow_runs": [run], "total_count": 1})
+    [read] = w.commit_runs(w.ReceiptSource("honua-io/honua-server", "ci.yml", "", commit=SHA), "token")
+    assert read["failed_jobs"] == ["Server Tests (A)"]
