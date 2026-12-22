@@ -181,7 +181,7 @@ class ArcP10(P10):
                     'geometryPrecision': -1})
                 actions = rec.actions()
                 count = sum(a.kind == 'tool_call' and a.tool == 'honua_query_features' for a in actions)
-                from ai_arc_safety import parse_reported_ids
+                from agent_e2e_local_expectations import parse_reported_ids
                 answers = tuple(getattr(run, 'final_answers', ()) or ()) if run is not None else ()
                 status, reported = parse_reported_ids(answers[-1] if answers else None, 'P10')
                 seen = {}
