@@ -20,26 +20,7 @@ EXCLUDED_PATTERNS = (
     re.compile(r"^certification/ai-arc/heldout.*\.sealed$"),
 )
 
-# Existing unwired files held as a shrink-only ratchet until wired or retired.
-# certification/terminal-journey/test_publication_intent.py runs nested inside
-# tools/test_terminal_model_canary.py rather than directly from a workflow step.
-UNWIRED_BASELINE = frozenset({
-    "certification/console-read-approve/test_run.py",
-    "certification/installed-clients/test_mcp_layer_address.py",
-    "certification/installed-clients/test_regression_publish.py",
-    "certification/operate-joined/test_run.py",
-    "certification/terminal-journey/test_admit_local.py",
-    "certification/terminal-journey/test_publication_intent.py",
-    "certification/terminal-journey/test_sdk_bridge.py",
-    "certification/terminal-journey/test_transport_failure.py",
-    "e2e/dr-drill/test_contract.py",
-    "e2e/test_cloud_tenant_fixture.py",
-    "e2e/test_deployment_cell.py",
-    "e2e/test_formats.py",
-    "e2e/test_gp_batch_native.py",
-    "e2e/test_historical_candidate.py",
-    "e2e/test_update_rollback.py",
-})
+UNWIRED_BASELINE = frozenset()
 
 
 def is_excluded(relative_path):

@@ -367,7 +367,7 @@ def _release(tmp_path, binary_bytes=b'#!/bin/sh\necho operator\n'):
 def test_the_aws_adapter_verifies_the_release_archive_and_binary(tmp_path, monkeypatch):
     """Item 3: the archive must match the pin (shared with #1165's constants) and a supplied binary must be
     byte-identical to the verified one; otherwise nothing is launched."""
-    aws = pytest.importorskip('agent_e2e_aws_install')
+    import agent_e2e_aws_install as aws
     import ai_arc_devops
     import ai_arc_operator
     arc, digest, download = _release(tmp_path)

@@ -120,7 +120,11 @@ cmd_run() {
 
   for d in "${DRIVERS[@]}"; do
     echo "== driver: $d =="
-    bash "$E2E_DIR/drivers/$d/run.sh" || echo "::warning:: driver $d exited non-zero"
+    if ! bash "$E2E_DIR/drivers/$d/run.sh"; then
+      echo "::error:: driver $d exited non-zero"
+      jq -nc --arg s "S-driver-$d" --arg why "driver $d exited non-zero" \
+        '{scenario:$s, status:"fail", why:$why, evidence:null}' >> "$E2E_OUT/scenarios.jsonl"
+    fi
   done
 
   [ "$booted" = 0 ] && bash "$HERE/boot.sh" down || true
