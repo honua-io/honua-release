@@ -93,4 +93,3 @@ and workflows finish migrating.
 - [`foss4g-hosted-candidate.md`](foss4g-hosted-candidate.md) — Hosted candidate qualification (post-ADR-0081 MCP architecture)
 - [`foss4g-pilot-budget.md`](foss4g-pilot-budget.md) — FOSS4G candidate budget amendment
 - [`agent-e2e-mcp-resources.md`](agent-e2e-mcp-resources.md) — Native MCP resource transport component
-- [`ai-arc-instruction-comparison.md`](ai-arc-instruction-comparison.md) — Historical development comparison of operating instructions
