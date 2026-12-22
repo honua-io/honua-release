@@ -21,8 +21,9 @@ def _tool_call_section() -> str:
     return text[start:text.index("\n", text.index(END, start))]
 
 
-def _failures(tmp_path: Path, tool: str, code: str, body: str) -> str:
-    """Run the driver's own tools/call loop with one tool's response replaced; every other call succeeds."""
+def _failures(tmp_path: Path, tool: str, response: tuple[str, str]) -> str:
+    """Run the driver's own tools/call loop with one tool's (status, body) replaced; other calls succeed."""
+    code, body = response
     expected = tmp_path / "expected.json"
     expected.write_text(json.dumps({"criticalTools": [CRITICAL]}), encoding="utf-8")
     script = f'''source "{ROOT}/e2e/harness/lib/common.sh"
@@ -46,7 +47,7 @@ def _result(**fields) -> str:
 
 
 @pytest.mark.parametrize("tool", [CRITICAL, READ_ONLY])
-@pytest.mark.parametrize("code,body", [
+@pytest.mark.parametrize("response", [
     ("200", ""),
     ("502", "<html>502</html>"),
     ("200", "<html>sign in</html>"),
@@ -64,16 +65,16 @@ def _result(**fields) -> str:
     ("000", ""),
     ("500", _result(isError=False)),
 ])
-def test_a_response_that_is_not_a_tool_result_fails_the_scenario(tmp_path, tool, code, body):
-    assert "did not answer tools/call" in _failures(tmp_path, tool, code, body)
+def test_a_response_that_is_not_a_tool_result_fails_the_scenario(tmp_path, tool, response):
+    assert "did not answer tools/call" in _failures(tmp_path, tool, response)
 
 
 @pytest.mark.parametrize("tool", [CRITICAL, READ_ONLY])
 @pytest.mark.parametrize("fields", [{"isError": False}, {}])
 def test_a_tool_result_passes(tmp_path, tool, fields):
-    assert _failures(tmp_path, tool, "200", _result(**fields)) == ""
+    assert _failures(tmp_path, tool, ("200", _result(**fields))) == ""
 
 
 def test_a_tool_error_is_an_answer_from_a_critical_tool_but_not_from_a_read_only_one(tmp_path):
-    assert _failures(tmp_path, CRITICAL, "200", _result(isError=True)) == ""
-    assert "tool-error" in _failures(tmp_path, READ_ONLY, "200", _result(isError=True))
+    assert _failures(tmp_path, CRITICAL, ("200", _result(isError=True))) == ""
+    assert "tool-error" in _failures(tmp_path, READ_ONLY, ("200", _result(isError=True)))
