@@ -16,6 +16,9 @@ namespaces. The installer template and the skill are inputs, so neither has to l
 Three runs per task is the default, which gives the shipped 25-task set the 75 runs per arm the rule needs.
 `--first-run 4 --runs 2` extends a three-run campaign; report both directories.
 
+After fixing a scorer or an expectation, `rescore` applies it to the recorded answers without new runs. It refuses a
+task whose opening changed.
+
 To re-test a changed skill without repeating the baseline, run `--arms with-skill`, then `report` with the baseline
 directory and the new one. Both must use the same task set and template. A directory that holds both arms cannot be
 combined with a second with-skill run, so keep the baseline in its own directory.
@@ -28,7 +31,7 @@ combined with a second with-skill run, so keep the baseline in its own directory
    temporary directories are empty there, so personal instructions, skills, settings and checkouts do not exist. The CLI
    installation is read-only.
 3. A probe inside that namespace must find none of the hidden host paths and no `CLAUDE.md` or `AGENTS.md`. The CLI's
-   own list of loaded skills must then contain the skill in one arm and not in the other, no host skill, and no MCP
+   own list of loaded skills must then, on every turn, contain the skill in one arm and not in the other, no host skill, and no MCP
    server. A trial that fails either check is `crashed`.
 4. The agent gets the opening message and the answer format. A scorer checks the answer without a model. If it is
    wrong, the simulated customer states each visible problem in one sentence, at most twice.
@@ -64,3 +67,6 @@ interval. These treat runs as independent.
 Write a task set (`tasks/*.yaml`: `id`, `opening`, `expected`) and a class that implements `JourneyPart`: the answer
 format, the workspace files, validation of expectations, and a scorer that returns one `Check` per fact. Score observed
 results, never the agent's claim. `install_parameters.py` is the example.
+
+Expected install parameters follow the installer's template and its install guide. Where only the guide states a
+requirement, the task tests whether the skill carries it; an agent without the skill cannot be expected to know it.

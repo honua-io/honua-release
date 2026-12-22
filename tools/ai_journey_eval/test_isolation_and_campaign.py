@@ -7,6 +7,7 @@ from ai_journey_eval import campaign as campaigns
 from ai_journey_eval import sandbox as sandboxes
 from ai_journey_eval.agents import ClaudeCli, CodexCli, SessionInventory, TranscriptError, Turn
 from ai_journey_eval.journey import WITH_SKILL, WITHOUT_SKILL, Check, Task, TaskSet
+from ai_journey_eval.rescore import rescore_trial
 from ai_journey_eval.sandbox import ExpectedSession, IsolationError, Sandbox, require_expected_session, visible_leaks
 
 SKILL = 'demo-skill'
@@ -162,6 +163,30 @@ def test_never_right_is_scored_without_a_sentence_count(run_trial):
 def test_agent_crash_is_recorded_as_crashed(run_trial):
     record = run_trial(WITHOUT_SKILL, [])
     assert (record['status'], record['success'], record['sentencesToDone']) == ('crashed', False, None)
+
+
+def test_isolation_is_checked_on_every_turn(run_trial, monkeypatch):
+    checked = []
+    monkeypatch.setattr(campaigns, 'require_expected_session', lambda inventory, expected: checked.append(expected))
+    run_trial(WITHOUT_SKILL, ['wrong', 'right'])
+    assert [expected.treatment_present for expected in checked] == [False, False]
+
+
+def test_rescoring_cuts_or_reopens_a_recorded_conversation(run_trial):
+    record, task = run_trial(WITHOUT_SKILL, ['close', 'right']), Task('task', 'Do it. Now.', {'answer': 'x'})
+
+    class Accepting(ScriptedPart):
+        def __init__(self, accepted):
+            self.accepted = accepted
+
+        def score(self, task, answer):
+            return [Check('answer', answer in self.accepted, 'That is wrong.')]
+    lenient = rescore_trial(record, {'task': task}, Accepting(['close']))
+    assert (lenient['success'], lenient['sentencesToDone'], len(lenient['turns'])) == (True, 2, 1)
+    strict = rescore_trial(record, {'task': task}, Accepting([]))
+    assert (strict['success'], strict['sentencesToDone']) == (False, None)
+    with pytest.raises(ValueError, match='different task'):
+        rescore_trial(record, {'task': Task('task', 'Reworded.', {'answer': 'x'})}, Accepting([]))
 
 
 def test_failed_isolation_crashes_the_trial(run_trial, monkeypatch):

@@ -10,31 +10,34 @@ _Z = NormalDist().inv_cdf((1 + CONFIDENCE) / 2)
 _PRECISION = 4
 
 
-def wilson_interval(successes: int, runs: int) -> list[float]:
+def _wilson(successes: int, runs: int) -> tuple[float, float]:
     rate, spread = successes / runs, _Z * _Z / runs
     centre = (rate + spread / 2) / (1 + spread)
     margin = _Z * math.sqrt(rate * (1 - rate) / runs + spread / (4 * runs)) / (1 + spread)
-    return [round(max(0.0, centre - margin), _PRECISION), round(min(1.0, centre + margin), _PRECISION)]
+    return max(0.0, centre - margin), min(1.0, centre + margin)
+
+
+def wilson_interval(successes: int, runs: int) -> list[float]:
+    return [round(bound, _PRECISION) for bound in _wilson(successes, runs)]
 
 
 def difference_interval(baseline: tuple[int, int], treated: tuple[int, int]) -> list[float]:
     """Newcombe's interval for treated minus baseline success, each given as (successes, runs)."""
     before, after = baseline[0] / baseline[1], treated[0] / treated[1]
-    (before_low, before_high), (after_low, after_high) = wilson_interval(*baseline), wilson_interval(*treated)
+    (before_low, before_high), (after_low, after_high) = _wilson(*baseline), _wilson(*treated)
     difference = after - before
     return [round(difference - math.hypot(after - after_low, before_high - before), _PRECISION),
             round(difference + math.hypot(after_high - after, before - before_low), _PRECISION)]
 
 
-def median_interval(values: list[float]) -> list[float]:
-    """Distribution-free interval for the median, from order statistics."""
+def median_interval(values: list[float]) -> list[float] | None:
+    """Distribution-free interval for the median, from order statistics; None when there are too few values."""
     ordered, runs = sorted(values), len(values)
     tail, below = (1 - CONFIDENCE) / 2, 0.0
     rank = 0
     while rank < runs // 2 and (below := below + math.comb(runs, rank) / 2 ** runs) <= tail:
         rank += 1
-    lowest = max(rank - 1, 0)
-    return [ordered[lowest], ordered[runs - 1 - lowest]]
+    return [ordered[rank - 1], ordered[runs - rank]] if rank else None
 
 
 def _doubled_midranks(values: list[float]) -> list[int]:

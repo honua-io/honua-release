@@ -145,3 +145,4 @@ def test_intervals():
     low, high = difference_interval((60, 75), (72, 75))
     assert 0.05 < low < 0.16 < high < 0.28
     assert median_interval(list(range(1, 11))) == [2, 9]
+    assert median_interval([1, 2, 3]) is None

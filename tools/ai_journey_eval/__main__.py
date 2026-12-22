@@ -2,6 +2,7 @@
 
   PYTHONPATH=tools python3 -m ai_journey_eval run --template TEMPLATE --skill SKILL_DIR --output artifacts/NAME
   PYTHONPATH=tools python3 -m ai_journey_eval report artifacts/NAME [artifacts/OTHER ...]
+  PYTHONPATH=tools python3 -m ai_journey_eval rescore artifacts/NAME --template TEMPLATE --output artifacts/NEW
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import hashlib
 from itertools import product
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -17,7 +19,8 @@ from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.campaign import Campaign, host_paths_to_hide, plan_trials, run_trials, tree_digest
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, load_task_set
-from ai_journey_eval.pass_rule import PASS, judge
+from ai_journey_eval.pass_rule import PASS, judge, trial_key
+from ai_journey_eval.rescore import rescore_trial
 
 INSTALL_TASKS = Path(__file__).parent / 'tasks/install-parameters.yaml'
 CAMPAIGN_SCHEMA = 'honua.ai-journey-campaign/v1'
@@ -42,16 +45,38 @@ def run(arguments: argparse.Namespace) -> int:
     runs = range(arguments.first_run, arguments.first_run + arguments.runs)
     planned = plan_trials(task_set, list(product(arguments.models, arguments.arms)), runs)
     arguments.output.mkdir(parents=True)
-    campaign = Campaign(part, task_set, arguments.skill.resolve(),
+    skill = arguments.output / 'skill'
+    shutil.copytree(arguments.skill, skill)
+    campaign = Campaign(part, task_set, skill,
                         (*host_paths_to_hide(), arguments.template.resolve(), arguments.skill.resolve()),
                         arguments.output)
     header = {'schema': CAMPAIGN_SCHEMA, 'taskSetSha256': _file_digest(arguments.tasks),
-              'templateSha256': _file_digest(arguments.template), 'skillSha256': tree_digest(arguments.skill),
+              'templateSha256': _file_digest(arguments.template), 'skillSha256': tree_digest(skill),
               'models': {name: AGENTS[name].model for name in arguments.models},
               'cliVersions': {'claude': _cli_version('claude'), 'codex': _cli_version('codex')},
               'planned': planned}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     run_trials(campaign, planned, arguments.workers)
+    return report(argparse.Namespace(directories=[arguments.output]))
+
+
+def rescore(arguments: argparse.Namespace) -> int:
+    task_set, part = load_task_set(arguments.tasks), InstallParameters(arguments.template)
+    for task in task_set.tasks:
+        part.validate(task)
+    header = json.loads((arguments.directory / 'campaign.json').read_bytes())
+    if header['templateSha256'] != _file_digest(arguments.template):
+        raise SystemExit('the runs used another installer template')
+    tasks = {task.id: task for task in task_set.tasks}
+    records = [rescore_trial(json.loads(path.read_bytes()), tasks, part)
+               for path in sorted(arguments.directory.glob('trials/*/trial.json'))]
+    arguments.output.mkdir(parents=True)
+    for record in records:
+        directory = arguments.output / 'trials' / '-'.join(map(str, trial_key(record)))
+        directory.mkdir(parents=True)
+        (directory / 'trial.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+    header |= {'taskSetSha256': _file_digest(arguments.tasks), 'rescoredFrom': str(arguments.directory)}
+    (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     return report(argparse.Namespace(directories=[arguments.output]))
 
 
@@ -95,6 +120,12 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument('--first-run', type=_positive, default=1, help='number of the first run, to extend a campaign')
     runner.add_argument('--workers', type=_positive, default=4)
     runner.set_defaults(action=run)
+    scorer = commands.add_parser('rescore', help='score recorded answers again after a scoring fix, without new runs')
+    scorer.add_argument('directory', type=Path)
+    scorer.add_argument('--template', type=Path, required=True)
+    scorer.add_argument('--tasks', type=Path, default=INSTALL_TASKS)
+    scorer.add_argument('--output', type=Path, required=True)
+    scorer.set_defaults(action=rescore)
     judge_runs = commands.add_parser('report', help='judge one or more finished runs of the same task set')
     judge_runs.add_argument('directories', type=Path, nargs='+')
     judge_runs.set_defaults(action=report)

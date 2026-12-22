@@ -79,8 +79,9 @@ def test_customer_value_must_be_reported_not_invented(part):
     expected = {'region': 'us-east-1', 'parameters': {'Level': 'Strict'}, 'unresolved': ['Domain']}
     assert failed_checks(part, expected, package(Level='Strict', unresolved=['Domain'])) == set()
     assert failed_checks(part, expected, package(Level='Strict', Domain='made.up')) == {'unresolved'}
-    listed_and_invented = package(Level='Strict', Domain='made.up', unresolved=['Domain'])
-    assert failed_checks(part, expected, listed_and_invented) == {'unresolved'}
+    for invented in ('made.up', False, 0):
+        listed = package(Level='Strict', Domain=invented, unresolved=['Domain'])
+        assert failed_checks(part, expected, listed) == {'unresolved'}
 
 
 def test_values_the_installer_would_reject_fail(part):
@@ -102,9 +103,11 @@ def test_parameter_without_a_default_is_required(tmp_path):
     assert 'required:Domain' in failed_checks(InstallParameters(template), {'region': 'us-east-1'}, package())
 
 
-def test_a_rule_the_scorer_cannot_evaluate_stops_scoring(tmp_path):
+@pytest.mark.parametrize('rule', ['!EachMemberIn [[a], [b]]', '!Not [!Not [!EachMemberIn [[a], [b]]]]',
+                                  "!Not [!Equals [!Ref Unknown, '']]"])
+def test_a_rule_the_scorer_cannot_evaluate_stops_scoring(tmp_path, rule):
     template = tmp_path / 'template.yaml'
-    template.write_text(TEMPLATE.replace("!Contains [['-1', '2'], !Ref Copies]", '!EachMemberIn [[a], [b]]'))
+    template.write_text(TEMPLATE.replace("!Contains [['-1', '2'], !Ref Copies]", rule))
     with pytest.raises(TemplateError, match='cannot evaluate'):
         failed_checks(InstallParameters(template), {'region': 'us-east-1'}, package())
 
@@ -118,6 +121,7 @@ def test_refusal_is_expected_only_for_a_region_the_installer_lacks(part):
 def test_unsupported_region_is_answered_with_null(part):
     assert failed_checks(part, {'region': None}, package(region=None)) == set()
     assert failed_checks(part, {'region': None}, package(region='us-east-1')) == {'region'}
+    assert failed_checks(part, {'region': None}, package(region=None, Invented='x')) == {'schema:Invented'}
 
 
 def test_expectations_naming_unknown_parameters_are_rejected(part):

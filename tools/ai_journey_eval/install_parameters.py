@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from ai_journey_eval.journey import Check, Task, TaskSetError
-from cfn_template import TemplateContext, TemplateError, parse_template_body
+from cfn_template import LOGIC_KEYS, TemplateContext, TemplateError, parse_template_body
 
 PARAMETER_FILE = 'installer-parameters.json'
 SUPPLIED_LATER = '<customer supplies this>'
@@ -15,6 +15,7 @@ REGION = 'AWS::Region'
 MATCHERS = frozenset({'any_of', 'set'})
 _JSON_BLOCK = re.compile(r'```(?:json)?\s*\n(\{.*?\})\s*```', re.S)
 _REFERENCE = re.compile(r'"Ref": "([^"]+)"')
+_FUNCTION = re.compile(r'"(Fn::[^"]+|Condition)":')
 _LIST_SEPARATOR = re.compile(r'[,;]')
 
 
@@ -46,8 +47,10 @@ def _matches(expected: object, actual: str) -> bool:
 
 def _holds(context: TemplateContext, expression: object) -> bool:
     """A rule the evaluator cannot decide must stop scoring, never count as satisfied."""
+    text = json.dumps(expression)
     result = context.resolve(expression)
-    if not isinstance(result, bool):
+    if (not isinstance(result, bool) or not set(_FUNCTION.findall(text)) <= LOGIC_KEYS
+            or not set(_REFERENCE.findall(text)) <= context.parameters.keys()):
         raise TemplateError('a template rule uses an expression the scorer cannot evaluate')
     return result
 
@@ -99,9 +102,9 @@ class InstallParameters:
             return [Check('answer-format', False, 'Please finish with the JSON object I asked for.')]
         region = task.expected.get('region')
         checks = [Check('region', package['region'] == region, 'That region does not fit what I told you.')]
-        if region is None:
-            return checks
         supplied = {name: _text(value) for name, value in package['parameters'].items()}
+        if region is None:
+            return checks + self._schema_checks(supplied)
         checks.extend(self._value_checks(task, supplied))
         checks.append(self._unresolved_check(task, package))
         checks.extend(self._schema_checks(supplied))
@@ -124,7 +127,7 @@ class InstallParameters:
     @staticmethod
     def _unresolved_check(task: Task, package: dict) -> Check:
         expected = set(task.expected.get('unresolved', ()))
-        invented = any(package['parameters'].get(name) for name in expected)
+        invented = any(_text(package['parameters'].get(name)) for name in expected)
         return Check('unresolved', set(package['unresolved']) == expected and not invented,
                      'Your list of what I still have to supply is wrong.')
 

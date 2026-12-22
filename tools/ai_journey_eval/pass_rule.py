@@ -67,10 +67,11 @@ def _reportable(value: float) -> float | None:
 
 def summarize(trials: list[dict]) -> dict:
     successes, sentences = _successes(trials), _sentences(trials)
+    interval = median_interval(sentences)
     return {'runs': len(trials), 'successes': successes, 'successRate': round(successes / len(trials), 4),
             'successInterval95': wilson_interval(successes, len(trials)),
             'medianSentencesToDone': _reportable(statistics.median_low(sentences)),
-            'medianSentencesInterval95': list(map(_reportable, median_interval(sentences))),
+            'medianSentencesInterval95': interval and list(map(_reportable, interval)),
             'neverDone': sentences.count(math.inf),
             'medianSeconds': round(statistics.median(trial['seconds'] for trial in trials), 1),
             'successesByTask': {task: f'{_successes(runs)}/{len(runs)}' for task, runs in _by_task(trials).items()}}

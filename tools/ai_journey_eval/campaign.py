@@ -62,9 +62,13 @@ class TrialSession:
         if shortfall := auth_window_check(host_view, agent.credential_kind, needed)[0]:
             raise RuntimeError(shortfall)
         self.environment = self.sandbox.environment(host_view)
-        self.secrets = [text for path in self.home.rglob('*.json')
-                        for text in _credential_strings(json.loads(path.read_bytes()))]
-        self.secrets.extend(filter(None, [host_view.get('CLAUDE_CODE_OAUTH_TOKEN')]))
+        self.login_files = [path for path in self.home.rglob('*.json') if path.is_file()]
+        self.token = host_view.get('CLAUDE_CODE_OAUTH_TOKEN', '')
+
+    def secrets(self) -> set[str]:
+        """Read again each time: a CLI may replace its login while it runs."""
+        stored = {text for path in self.login_files for text in _credential_strings(json.loads(path.read_bytes()))}
+        return stored | ({self.token} if self.token else set())
 
     def stage(self, arm: str) -> None:
         self.campaign.part.prepare_workspace(self.workspace)
@@ -82,7 +86,7 @@ class TrialSession:
         return completed.stdout
 
 
-def redact(text: str, secrets: list[str]) -> str:
+def redact(text: str, secrets: set[str]) -> str:
     for secret in secrets:
         text = text.replace(secret, REDACTED)
     return text
@@ -108,7 +112,7 @@ class Trial:
         self.sentences = 0
         self.done = False
         self.inventory: dict = {}
-        self.secrets: list[str] = []
+        self.secrets: set[str] = set()
 
     def run(self) -> dict:
         self.directory.mkdir(parents=True)
@@ -117,7 +121,7 @@ class Trial:
         status, error = SCORED, None
         try:
             session = TrialSession(self.campaign, self.agent, scratch)
-            self.secrets = session.secrets
+            self.secrets |= session.secrets()
             session.stage(self.planned['arm'])
             probe(session.sandbox, list(self.campaign.hidden))
             self._converse(session)
@@ -133,18 +137,16 @@ class Trial:
         (self.directory / name).write_text(redact(text, self.secrets), encoding='utf-8')
 
     def _converse(self, session: TrialSession) -> None:
-        reports = [session.execute(arguments, '') for arguments in session.agent.inventory_commands()]
-        if reports:
-            self._require_isolation(session.agent.read_inventory(reports))
         message = self.task.opening
         prompt = f'{message}\n\n{self.campaign.part.answer_contract}'
         thread = None
         for _ in range(1 + MAX_CORRECTIONS):
             self.sentences += count_sentences(message)
+            reports = [session.execute(arguments, '') for arguments in session.agent.inventory_commands()]
             output = session.execute(session.agent.turn_arguments(thread), prompt)
+            self.secrets |= session.secrets()
             self._write(f'turn-{len(self.turns) + 1}.jsonl', output)
-            if not self.inventory:
-                self._require_isolation(session.agent.read_inventory([output]))
+            self._require_isolation(session.agent.read_inventory(reports or [output]))
             turn = session.agent.read_turn(output, self.campaign.task_set.skill)
             checks = self.campaign.part.score(self.task, turn.answer)
             self._keep_turn(message, turn, checks)

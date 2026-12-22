@@ -81,7 +81,7 @@ class ClaudeCli:
                 *(['--resume', session] if session else [])]
 
     def inventory_commands(self) -> list[list[str]]:
-        """None: the first turn's own `init` event is the inventory."""
+        """None: each turn's own `init` event is its inventory."""
         return []
 
     def read_inventory(self, reports: list[str]) -> SessionInventory:
@@ -123,7 +123,7 @@ class CodexCli:
                 '--ignore-user-config', '--ignore-rules', '-']
 
     def inventory_commands(self) -> list[list[str]]:
-        return [['debug', 'prompt-input', *self._settings(), 'inventory'], ['mcp', 'list', '--json']]
+        return [['debug', 'prompt-input', *self._settings(), 'inventory'], ['mcp', 'list', '--json', *self._settings()]]
 
     def read_inventory(self, reports: list[str]) -> SessionInventory:
         try:

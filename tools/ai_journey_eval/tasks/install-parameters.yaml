@@ -108,7 +108,7 @@ tasks:
         OidcClientSecretArn: arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-oidc-AbCdEf
         OidcRoleClaimType: groups
         OpsNotificationEmail: ops@example.org
-      tolerated: [AdminEmail]
+        AdminEmail: {any_of: ['', ops@example.org]}
 
   - id: public-map-pages
     opening: >-

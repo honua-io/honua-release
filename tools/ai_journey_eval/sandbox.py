@@ -27,10 +27,13 @@ for directory in /home /root /mnt /media /opt /run /tmp /var/tmp /dev/shm; do
   if [ -d "$directory" ]; then mount -t tmpfs tmpfs "$directory"; fi
 done
 if [ ! -e "$resolver" ]; then mkdir -p "$(dirname "$resolver")"; printf '%s\\n' "$nameservers" > "$resolver"; fi
+mount -o remount,bind,ro /
 cd /srv/trial/work
 exec "$@"
 '''
-_PROBE = '''if [ -w /srv/cli ] || [ -w /usr ] || [ -w /etc ]; then echo 'writable host directory'; fi
+_PROBE = '''for directory in / /etc /usr /var /srv/cli; do
+  if [ -w "$directory" ]; then echo "writable: $directory"; fi
+done
 for path in "$@"; do if [ -e "$path" ]; then echo "$path"; fi; done
 find / -xdev \\( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -name AGENTS.override.md \\) 2>/dev/null
 find /srv /home /etc/claude-code /etc/codex \\( -name CLAUDE.md -o -name CLAUDE.local.md \\
