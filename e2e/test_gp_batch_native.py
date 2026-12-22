@@ -5,14 +5,36 @@ These tests call the shipped judge. They do not apply Terraform or start a cloud
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
 
-from scenarios.gp_batch_native.scenario import SCENARIO_ID, evaluate
-
 E2E = Path(__file__).resolve().parent
+
+
+def _load_scenario():
+    e2e_path = str(E2E)
+    if e2e_path not in sys.path:
+        sys.path.insert(0, e2e_path)
+    saved = sys.modules.pop("runner", None)
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "e2e_gp_batch_native_scenario",
+            E2E / "scenarios/gp_batch_native/scenario.py",
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        if saved is not None:
+            sys.modules["runner"] = saved
+
+
+_scenario = _load_scenario()
+SCENARIO_ID = _scenario.SCENARIO_ID
+evaluate = _scenario.evaluate
 
 
 def test_busybox_success_is_not_native_evidence():
