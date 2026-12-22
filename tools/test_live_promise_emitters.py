@@ -97,11 +97,12 @@ def test_emit_runs_itself_refuses_unpinned_shared_or_unconfirmed_installs(tmp_pa
         **_identity(), 'stackName': 'honua-gate-1', 'unattendedPersonMinutes': 0, **RUNS_ITSELF_INSTALL, **change,
         'rows': {row_id: {'status': 'PASS', 'recoveryMinutes': 2.0} for row_id in emitter.OPERATES_IDS},
     }))
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as exc:
         emitter.main([
             'runs-itself', '--proof-dir', 'proof', '--server-sha', SHA,
             '--server-digest', DIGEST, '--lock-digest', LOCK, '--out', 'out-ri',
         ])
+    assert exc.value.code not in (0, None)
 
 
 def test_emit_whitehat(tmp_path, monkeypatch):
@@ -147,16 +148,18 @@ def test_emit_rejects_traversal_oversized_stale_and_wrong_sha(tmp_path, monkeypa
         {'serverSha': 'f' * 40},
     ):
         (pdir / 'launch-stack-proof.json').write_text(json.dumps({**base, **bad}))
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as exc:
             emitter.main([
                 'launch-stack', '--proof-dir', 'proof', '--server-sha', SHA,
                 '--server-digest', DIGEST, '--lock-digest', LOCK, '--out', 'out-bad',
             ])
-    with pytest.raises(SystemExit):
+        assert exc.value.code not in (0, None)
+    with pytest.raises(SystemExit) as exc:
         emitter.main([
             'launch-stack', '--proof-dir', '../proof', '--server-sha', SHA,
             '--server-digest', DIGEST, '--lock-digest', LOCK, '--out', 'out-bad',
         ])
+    assert exc.value.code not in (0, None)
 
 
 def test_fetch_verified_evidence_accepts_trunk_run_and_rejects_untrusted(tmp_path, monkeypatch):
@@ -249,6 +252,7 @@ def test_a_ga_cut_refuses_an_rc_runs_itself_proof(tmp_path, monkeypatch):
     }))
     argv = ['runs-itself', '--proof-dir', 'proof', '--server-sha', SHA,
             '--server-digest', DIGEST, '--lock-digest', LOCK, '--out', 'out']
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as exc:
         emitter.main([*argv, '--required-tier', 'ga'])
+    assert exc.value.code not in (0, None)
     assert emitter.main(argv) == 0

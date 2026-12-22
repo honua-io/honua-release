@@ -54,21 +54,65 @@ def parse_time(value: Any, label: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def validate_receipt(
-    meta: dict[str, Any], receipt: Any, candidate: CandidateIdentity, now: datetime,
-) -> dict[str, Any]:
-    digest, source_sha = candidate
-    errors: list[str] = []
-    if not meta.get("runId") or not meta.get("runAttempt") or not meta.get("artifactId"):
-        errors.append("dispatcher metadata is missing immutable run/artifact identity")
+def _extract_digest(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if DIGEST.fullmatch(value):
+        return value
+    match = re.search(r"sha256:[0-9a-f]{64}", value)
+    return match.group(0) if match else None
 
+
+def _check_identities(receipt: Any, digest: str) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
     identities = list(values_at(receipt, IDENTITY_KEYS))
-    matching = [path for path, value in identities if value == digest]
-    conflicting = [path for path, value in identities if isinstance(value, str) and DIGEST.fullmatch(value) and value != digest]
+    matching = [path for path, value in identities if _extract_digest(value) == digest]
+    conflicting = [path for path, value in identities if _extract_digest(value) != digest]
     if not matching:
         errors.append(f"receipt does not name candidate digest {digest}")
     if conflicting:
         errors.append(f"receipt contains a conflicting digest at {', '.join(conflicting)}")
+    return matching, errors
+
+
+def _check_status(receipt: Any) -> list[str]:
+    if not isinstance(receipt, dict):
+        return ["receipt must be a JSON object"]
+    errors: list[str] = []
+    for key in ("status", "result"):
+        if key in receipt and receipt[key] != "pass":
+            errors.append(f"receipt {key} is not pass: {receipt[key]!r}")
+    return errors
+
+
+def _check_timestamps(receipt: Any, now: datetime) -> list[str]:
+    timestamps = list(values_at(receipt, TIME_KEYS))
+    if not timestamps:
+        return ["receipt has no generated timestamp"]
+    errors: list[str] = []
+    for path, value in timestamps:
+        try:
+            generated = parse_time(value, f"receipt generated timestamp at {path}")
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
+        if generated > now + timedelta(minutes=5):
+            errors.append(f"receipt timestamp is in the future at {path}")
+        if now - generated > timedelta(hours=24):
+            errors.append(f"receipt is stale at {path}")
+    return errors
+
+
+def validate_receipt(
+    meta: dict[str, Any], receipt: Any, candidate: CandidateIdentity, now: datetime,
+) -> dict[str, Any]:
+    digest, source_sha = candidate
+    errors = _check_status(receipt)
+    if not meta.get("runId") or not meta.get("runAttempt") or not meta.get("artifactId"):
+        errors.append("dispatcher metadata is missing immutable run/artifact identity")
+
+    matching, identity_errors = _check_identities(receipt, digest)
+    errors.extend(identity_errors)
 
     source_values = list(values_at(receipt, SOURCE_KEYS))
     if not source_values:
@@ -81,18 +125,7 @@ def validate_receipt(
             "receipt contains conflicting candidate source revision at "
             + ", ".join(conflicting_sources)
         )
-    timestamps = [value for _, value in values_at(receipt, TIME_KEYS)]
-    if not timestamps:
-        errors.append("receipt has no generated timestamp")
-    else:
-        try:
-            generated = parse_time(timestamps[0], "receipt generated timestamp")
-            if generated > now + timedelta(minutes=5):
-                errors.append("receipt timestamp is in the future")
-            if now - generated > timedelta(hours=24):
-                errors.append("receipt is stale")
-        except ValueError as exc:
-            errors.append(str(exc))
+    errors.extend(_check_timestamps(receipt, now))
 
     return {
         "id": meta.get("id"),
@@ -157,7 +190,11 @@ def collect(
         if not receipt_path.is_file():
             rows.append({"id": meta.get("id"), "status": "fail", "errors": ["receipt file is missing"]})
             continue
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        try:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            rows.append({"id": meta.get("id"), "status": "fail", "errors": [f"receipt is unreadable JSON: {exc}"]})
+            continue
         row = validate_receipt(meta, receipt, candidate, now)
         if meta.get("id") == "sdk-python" and python_certification is not None:
             row["errors"].extend(validate_python_identity(

@@ -768,8 +768,8 @@ def test_eks_teardown_passes_the_same_kms_var_it_applied(monkeypatch):
         _fake_eks_iac_root(monkeypatch, stack, declares_secret_encryption=True)
         target = _eks_env(monkeypatch)
         target._prefix = "honuaeksnrun123"
-        assert target._tf_vars() == target._tf_vars()
-        assert "-var=cluster_secret_encryption_enabled=false" in target._tf_vars()
+        assert target._tf_vars(destroy=True) == target._tf_vars()
+        assert "-var=cluster_secret_encryption_enabled=false" in target._tf_vars(destroy=True)
 
 
 def test_eks_rejects_a_broad_api_server_cidr(monkeypatch):
@@ -5290,13 +5290,10 @@ def test_verify_journey_expects_the_manifest_bound_server_identity(monkeypatch, 
     import cloud_journey
     seen = []
     monkeypatch.setattr(cloud_journey, "observed_server", lambda identity, image, pinned=None: seen.append(pinned) or {})
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError, match="journey attempt history"):
         run_cloud.verify_journey({"cell": "aws-eks/postgresql"}, {"journeyAttempts": "not-a-list"}, tmp_path)
     run_cloud_state = {"cell": "aws-eks/postgresql", "observedServer": {"source": "image-digest"}, "runningImage": "x"}
-    try:
-        run_cloud.verify_journey(run_cloud_state, {"journeyAttempts": []}, tmp_path)
-    except Exception:
-        pass
+    run_cloud.verify_journey(run_cloud_state, {"journeyAttempts": []}, tmp_path)
     assert seen and seen[-1] is not None and "components" in seen[-1]
 
 

@@ -91,7 +91,7 @@ def test_rehashed_or_relabelled_report_cannot_invent_a_successful_job_lifecycle(
     for pair in report['records']:
         body = pair['response']['response']['body']
         pair['response']['response'] = response_evidence(200, json.dumps(body).encode())
-    with pytest.raises((PackError, ValueError)):
+    with pytest.raises(PackError):
         replay(report, declaration, context)
 
 

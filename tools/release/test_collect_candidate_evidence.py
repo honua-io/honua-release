@@ -4,6 +4,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 _spec = importlib.util.spec_from_file_location(
     "collect_candidate_evidence", Path(__file__).with_name("collect-candidate-evidence.py")
 )
@@ -79,6 +81,87 @@ def test_stale_receipt_fails_closed(tmp_path):
     result = collect(tmp_path, CANDIDATE, NOW)
     assert result["status"] == "fail"
     assert all("receipt is stale" in error for row in result["evidence"] for error in row["errors"])
+
+
+def test_status_fail_and_non_pass_result_fail_closed(tmp_path):
+    for field, value in (("status", "fail"), ("result", "blocked")):
+        root = tmp_path / field
+        root.mkdir()
+        for name in ("realtime", "sdk-python", "protocol-grpc", "protocol-mcp"):
+            _write(root, name)
+        path = root / "realtime" / "receipt.json"
+        doc = json.loads(path.read_text())
+        doc[field] = value
+        path.write_text(json.dumps(doc) + "\n")
+        result = collect(root, CANDIDATE, NOW)
+        row = next(row for row in result["evidence"] if row["id"] == "realtime")
+        assert result["status"] == "fail"
+        assert any(f"receipt {field} is not pass" in err for err in row["errors"])
+
+
+@pytest.mark.parametrize("bad_identity", ["not-a-digest", "other@sha256:" + "c" * 64, None, {}])
+def test_non_digest_or_conflicting_identity_fails_closed(tmp_path, bad_identity):
+    for name in ("realtime", "sdk-python", "protocol-grpc", "protocol-mcp"):
+        _write(tmp_path, name)
+    path = tmp_path / "realtime" / "receipt.json"
+    doc = json.loads(path.read_text())
+    doc["server_image"] = bad_identity
+    path.write_text(json.dumps(doc) + "\n")
+    result = collect(tmp_path, CANDIDATE, NOW)
+    row = next(row for row in result["evidence"] if row["id"] == "realtime")
+    assert result["status"] == "fail"
+    assert any("server_image" in err for err in row["errors"])
+
+
+def test_stale_nested_timestamp_fails_closed(tmp_path):
+    for name in ("realtime", "sdk-python", "protocol-grpc", "protocol-mcp"):
+        _write(tmp_path, name)
+    path = tmp_path / "realtime" / "receipt.json"
+    doc = json.loads(path.read_text())
+    doc["nested"] = {"generated_at": "2026-09-01T00:00:00Z"}
+    path.write_text(json.dumps(doc) + "\n")
+    result = collect(tmp_path, CANDIDATE, NOW)
+    row = next(row for row in result["evidence"] if row["id"] == "realtime")
+    assert result["status"] == "fail"
+    assert any("nested.generated_at" in err and "stale" in err for err in row["errors"])
+
+
+@pytest.mark.parametrize("generated,expected", [
+    ("2026-09-04T12:10:00Z", "future"),
+    ("2026-09-04T11:00:00", "no timezone"),
+    ("not-a-timestamp", "not RFC3339"),
+    (None, "is missing"),
+])
+def test_invalid_or_future_timestamps_fail_closed(tmp_path, generated, expected):
+    for name in ("realtime", "sdk-python", "protocol-grpc", "protocol-mcp"):
+        _write(tmp_path, name, generated=generated if name == "realtime" else "2026-09-04T11:00:00Z")
+    result = collect(tmp_path, CANDIDATE, NOW)
+    row = next(row for row in result["evidence"] if row["id"] == "realtime")
+    assert result["status"] == "fail"
+    assert any(expected in err for err in row["errors"])
+
+
+@pytest.mark.parametrize("field", ["runId", "runAttempt", "artifactId"])
+def test_missing_dispatcher_metadata_identity_fails_closed(tmp_path, field):
+    for name in ("realtime", "sdk-python", "protocol-grpc", "protocol-mcp"):
+        _write(tmp_path, name)
+    meta_path = tmp_path / "realtime" / "metadata.json"
+    meta = json.loads(meta_path.read_text())
+    meta.pop(field)
+    meta_path.write_text(json.dumps(meta) + "\n")
+    result = collect(tmp_path, CANDIDATE, NOW)
+    row = next(row for row in result["evidence"] if row["id"] == "realtime")
+    assert result["status"] == "fail"
+    assert any("immutable run/artifact identity" in err for err in row["errors"])
+
+
+@pytest.mark.parametrize("raw", ["", "{broken", "[]"])
+def test_empty_or_corrupt_receipt_fails_closed(tmp_path, raw):
+    for name in ("realtime", "sdk-python", "protocol-grpc", "protocol-mcp"):
+        _write(tmp_path, name)
+    (tmp_path / "realtime" / "receipt.json").write_text(raw)
+    result = collect(tmp_path, CANDIDATE, NOW)
+    assert result["status"] == "fail"
 
 
 def test_python_receipt_must_match_manifest_wheel_and_requirements(tmp_path):
