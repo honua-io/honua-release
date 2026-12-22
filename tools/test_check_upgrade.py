@@ -123,3 +123,10 @@ def test_evaluate_matrix_transitions_fails_on_removed_contract_or_dropped_client
     }
     rows = up.evaluate_matrix_transitions(prior, prior_matrix, dropped_client_matrix)
     assert any(r["check"] == "dropped-client:geoservices:honua-sdk-js" and r["status"] == "fail" for r in rows)
+
+
+def test_upgrade_gate_downloads_and_passes_prior_compatibility_matrix():
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github/workflows/gate-upgrade.yml").read_text()
+    assert "--pattern 'compatibility-matrix.yaml'" in workflow
+    assert workflow.count("--prior-matrix prior/compatibility-matrix.yaml") == 2

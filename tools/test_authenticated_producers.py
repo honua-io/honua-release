@@ -91,6 +91,7 @@ def build_admission(root, *, migrate=True, blocked=True, harness_stack=STACK):
         record(root, manifest, plan, f"r1-browser-{workflow}", sentences=0,
                end=ENDS.get((workflow, "browser", None), 60), field=workflow == "install")
     proof = {"candidate": dict(CANDIDATE), "stackName": harness_stack, "stackId": STACK_ID,
+             "observedAt": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
              "phases": ["setup", "readback", "cleanup"],
              "injection": {}, "recovery": {}, "unattended": {"evidence": "unattended.json"}}
     for channel in producers.INJECTION_CHANNELS:
@@ -253,6 +254,47 @@ def test_installed_stack_mismatch_leaves_no_receipt(monkeypatch, tmp_path):
     proof["stackName"] = "honua-gate-other"
     assert run("ai") == 1
     assert list(tmp_path.glob("ai-*.json")) == []
+
+
+@pytest.mark.parametrize("observed_at", [
+    None,
+    "",
+    "not-a-date",
+    (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat().replace("+00:00", "Z"),
+    (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+])
+def test_missing_stale_or_future_cohort_observation_time_leaves_no_receipt(monkeypatch, tmp_path, observed_at):
+    _admission, proof = admit(monkeypatch, tmp_path)
+    if observed_at is None:
+        proof.pop("observedAt", None)
+    else:
+        proof["observedAt"] = observed_at
+    assert run("ai") == 1
+    assert list(tmp_path.glob("ai-*.json")) == []
+    assert run("outcomes") == 1
+    assert not (tmp_path / "release-notes.md").exists()
+
+
+def test_receipts_carry_cohort_source_observation_time(monkeypatch, tmp_path):
+    source_at = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3)).isoformat().replace("+00:00", "Z")
+    _admission, proof = admit(monkeypatch, tmp_path)
+    proof["observedAt"] = source_at
+    assert run("ai") == 0
+    migrate = json.loads((tmp_path / "ai-migrate.json").read_text())
+    assert migrate["sourceObservedAt"] == source_at
+    candidate = gate.Candidate(CANDIDATE["serverSha"], CANDIDATE["imageDigest"], CANDIDATE["platformLockDigest"])
+    row = next(r for r in producers.contract_rows(producers.AI_WORKFLOW) if r["id"] == "ai-migrate")
+    assert release_promise._receipt_valid(migrate, row, (candidate, *window(migrate)))
+    stale = {**migrate, "sourceObservedAt": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat().replace("+00:00", "Z")}
+    assert not release_promise._receipt_valid(stale, row, (candidate, *window(migrate)))
+    missing = {k: v for k, v in migrate.items() if k != "sourceObservedAt"}
+    assert not release_promise._receipt_valid(missing, row, (candidate, *window(migrate)))
+    assert run("outcomes") == 0
+    install = json.loads((tmp_path / "sentences-install.json").read_text())
+    assert install["sourceObservedAt"] == source_at
+    notes = (tmp_path / "release-notes.md").read_text()
+    assert outcomes.valid({**install, "releaseNotes": notes})
+    assert not outcomes.valid({**install, "releaseNotes": notes, "sourceObservedAt": stale["sourceObservedAt"]})
 
 
 def test_ai_receipts_require_migrate_and_blocked_hostile_input(monkeypatch, tmp_path):

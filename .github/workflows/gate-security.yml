@@ -36,7 +36,8 @@ on:
       severity:
         description: "Severity floor that fails the gate"
         required: false
-        type: string
+        type: choice
+        options: [CRITICAL]
         default: "CRITICAL"
   workflow_call:
     inputs:
@@ -336,6 +337,11 @@ jobs:
                         source:"findings-verifier",
                         why:(if $status=="pass" then "required findings verification passed"
                              else "required findings verification did not complete with pass" end)}]
+            | (if ([$severity | split(",")[] | gsub("^\\s+|\\s+$"; "")] | index("CRITICAL")) == null
+               then .gates += [{gate:"security-severity", status:"fail", decided:"fail",
+                                source:"severity-policy",
+                                why:"scan severity floor must include CRITICAL"}]
+               else . end)
             | .summary = {pass:([.gates[]|select(.decided=="pass")]|length),
                           blocked:([.gates[]|select(.decided=="blocked")]|length),
                           fail:([.gates[]|select(.decided=="fail")]|length)}
@@ -374,5 +380,6 @@ jobs:
         with:
           gate: gate-security
           results: gate-report=out/gate-report.json
+          proof: out/gate-report.json
           status: ${{ steps.assemble.outputs.overall_status }}
           lock_digest: ${{ inputs.platform_lock_digest }}

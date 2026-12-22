@@ -70,6 +70,7 @@ def test_zip_builder_produces_all_four_adversarial_variants_and_optional_auth_he
     with_key = payloads.build_zip_request(random.Random(1), _target(admin_key="k"), 1)
     assert with_key.headers["X-API-Key"] == "k"
     assert with_key.path == "/api/v1/admin/import/upload"
+    assert b'name="TableName"\r\n\r\nfuzz_zip_1\r\n' in with_key.body
 
     traversal = payloads._make_adversarial_zip(random.Random(0), 0)
     with zipfile.ZipFile(io.BytesIO(traversal)) as zf:
