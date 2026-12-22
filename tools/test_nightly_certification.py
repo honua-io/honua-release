@@ -532,9 +532,9 @@ def github(tmp_path):
             work.mkdir(exist_ok=True)
             shutil.copytree(ROOT / 'tools', work / 'tools', dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns('__pycache__'))
-            (work / 'certification').mkdir(exist_ok=True)
-            shutil.copy(ROOT / 'certification/generate-protocol-requirements.py', work / 'certification')
-            (work / 'certification/sources').mkdir(exist_ok=True)
+            (work / 'certification/sources').mkdir(parents=True, exist_ok=True)
+            for filename in ('generate-protocol-requirements.py', 'exact_semver.py'):
+                shutil.copy(ROOT / 'certification' / filename, work / 'certification')
             shutil.copy(ROOT / 'certification/sources/desktop-client-certification.v1.json',
                         work / 'certification/sources/desktop-client-certification.v1.json')
             for relative, text in (files or {}).items():

@@ -658,6 +658,22 @@ def test_nightly_refuses_a_desktop_cell_whose_driver_is_not_its_requirement_or_r
     assert "cells do not match the staged catalog" not in message
 
 
+@pytest.mark.parametrize("old_version", ["0.5.2", "1.0.0"])
+def test_plan_shows_both_packages_when_js_client_is_renamed(tmp_path, old_version):
+    root = fixture(tmp_path)
+    align_components_to_published(root)
+    plan, _, _ = MODULE.prepare(root, StubGitHub(root), "keep")
+    previous = {"source": "sdk-js", "name": "@honua/sdk-js", "version": old_version}
+    proposed = {"source": "sdk-js", "name": "@honua/sdk", "version": "1.0.0"}
+    changes = MODULE.client_changes([previous], [proposed])
+    assert changes == [{
+        "source": "sdk-js", "name": "@honua/sdk-js", "proposed_name": "@honua/sdk",
+        "current": old_version, "proposed": "1.0.0",
+    }]
+    plan["official_protocol_assignments"]["client_versions"] = changes
+    assert f"sdk-js (@honua/sdk-js -> @honua/sdk): {old_version} -> 1.0.0" in MODULE.human(plan, root)
+
+
 def test_plan_reports_source_derived_official_client_version_changes(tmp_path):
     root = fixture(tmp_path)
     align_components_to_published(root)

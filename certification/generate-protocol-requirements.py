@@ -7,10 +7,16 @@ import fnmatch
 import base64
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).parent
+# runpy and importlib callers may not have the certification directory on sys.path.
+if str(ROOT.resolve()) not in sys.path:
+    sys.path.insert(0, str(ROOT.resolve()))
+from exact_semver import is_exact_semver
+
 OUTPUT = ROOT / "protocol-certification-requirements.v1.json"
 SOURCES = ROOT / "sources"
 SUPPORTED = {"implemented", "partial", "covered"}
@@ -92,29 +98,31 @@ def source_sdk_version(source: str) -> str:
         version = load(SOURCES / source / "release-please-manifest.json").get(".")
     else:
         raise ValueError(f"no source version declaration for {source}")
-    numeric = r"(?:0|[1-9][0-9]*)"
-    identifier = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-    semver = rf"{numeric}\.{numeric}\.{numeric}(?:-{identifier}(?:\.{identifier})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
-    if not isinstance(version, str) or not re.fullmatch(semver, version):
+    if not is_exact_semver(version):
         raise ValueError(f"pinned {source} must declare an exact SemVer version")
     return version
 
 
-def sdk_js_version() -> str:
+def sdk_js_identity() -> tuple[str, str]:
     """Bind every JS cell to the version in the two source-pinned declarations."""
     coverage = load(SOURCES / "sdk-js" / "sdk-coverage.v1.json")
     contract = load(SOURCES / "sdk-js" / "protocol-certification.v1.json")
     sdk = coverage.get("sdk") or {}
     version = sdk.get("version")
-    # npm SemVer, including historical prereleases; reject coerced or partial versions.
-    numeric = r"(?:0|[1-9][0-9]*)"
-    identifier = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-    semver = rf"{numeric}\.{numeric}\.{numeric}(?:-{identifier}(?:\.{identifier})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
-    if sdk.get("package") != "@honua/sdk-js" or not isinstance(version, str) or not re.fullmatch(semver, version):
-        raise ValueError("pinned sdk-js coverage must declare @honua/sdk-js and an exact SemVer version")
-    if contract.get("canonicalClient") != "@honua/sdk-js" or contract.get("clientVersion") != version:
+    package = sdk.get("package")
+    if package not in ("@honua/sdk-js", "@honua/sdk") or not is_exact_semver(version):
+        raise ValueError("pinned sdk-js coverage must declare @honua/sdk-js or @honua/sdk and an exact SemVer version")
+    if contract.get("canonicalClient") != package or contract.get("clientVersion") != version:
         raise ValueError("pinned sdk-js coverage and protocol contract must declare the same client and version")
-    return version
+    if contract.get("sourceRepository") != "honua-io/honua-sdk-js":
+        raise ValueError("unexpected pinned sdk-js source repository")
+    if package == "@honua/sdk":
+        ui = coverage.get("ui") or {}
+        if version.startswith("0.") or ui.get("package") != "@honua/ui" or ui.get("version") != version:
+            raise ValueError("the current SDK requires a matching @honua/ui declaration at major version 1 or later")
+    return package, version
+
+
 def mcp_clients() -> list[tuple[str, str, str]]:
     """Read literal manifests fetched from the selected producer; never execute it.
 
@@ -138,11 +146,8 @@ def mcp_clients() -> list[tuple[str, str, str]]:
         ("MCP Inspector", "mcp-inspector", "@modelcontextprotocol/inspector"),
     ):
         version = (package.get("dependencies") or {}).get(dependency)
-        numeric = r"(?:0|[1-9][0-9]*)"
-        identifier = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-        semver = rf"{numeric}\.{numeric}\.{numeric}(?:-{identifier}(?:\.{identifier})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
         entry = packages.get("node_modules/" + dependency) or {}
-        if (not isinstance(version, str) or not re.fullmatch(semver, version)
+        if (not is_exact_semver(version)
                 or (root.get("dependencies") or {}).get(dependency) != version
                 or entry.get("version") != version
                 or entry.get("resolved") != f"https://registry.npmjs.org/{dependency}/-/{dependency.rsplit('/', 1)[1]}-{version}.tgz"):
@@ -817,7 +822,7 @@ def main() -> None:
     dotnet_version = source_sdk_version("sdk-dotnet")
     sdk_sources = [
         ("sdk-python", "capabilities", "Honua SDK Python", source_sdk_version("sdk-python"), "sdk-python", python_fixture),
-        ("sdk-js", "capabilities", "@honua/sdk-js", sdk_js_version(), "sdk-js", fixture_pins["sdk-js"]),
+        ("sdk-js", "capabilities", *sdk_js_identity(), "sdk-js", fixture_pins["sdk-js"]),
         ("sdk-dotnet", "coverage", "Honua SDK .NET", dotnet_version, "sdk-dotnet", "sha256:83eb29ac38a3fb54914c1252b273dbb7f7f4d651a8204aafb4108d14d6d23727"),
     ]
     sdk_capability_operations: dict[tuple[str, str], list[str]] = {}
