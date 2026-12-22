@@ -401,6 +401,7 @@ def test_retained_lock_on_later_page_uses_ordinary_path(tmp_path):
     assert report["retained_release"] == "honua-2026.1"
     assert report["rollback_target_digest"] != report["candidate_lock_digest"]
     assert calls[-1][:2] == ("attestation", "verify")
+    assert calls[-1][-2:] == ("--source-ref", "refs/heads/trunk")
 
 
 def test_pre_release_snapshot_is_never_a_rollback_target(tmp_path):

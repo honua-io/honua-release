@@ -18,7 +18,7 @@ def kind_steps():
     return yaml.safe_load(WORKFLOW.read_text())["jobs"]["kind-upgrade"]["steps"]
 
 
-@pytest.mark.parametrize("failure", [None, "candidate-attestation", "prior-attestation", "source", "digest"])
+@pytest.mark.parametrize("failure", [None, "candidate-attestation", "prior-attestation", "ref", "source", "digest"])
 def test_signed_discovery_requires_both_exact_locks_and_selected_candidate_inputs(tmp_path, failure):
     prior_path, candidate_fixture, _ = _case(tmp_path)
     tools = tmp_path / "tools"
@@ -42,7 +42,8 @@ def test_signed_discovery_requires_both_exact_locks_and_selected_candidate_input
 if [ "$1" = release ]; then
   mkdir -p _locks/prior && cp "$TEST_PRIOR_LOCK" _locks/prior/platform-lock.json
 elif [ "$1" = attestation ]; then
-  [ "$3" != "$TEST_UNVERIFIABLE_LOCK" ]
+  [ "$3" != "$TEST_UNVERIFIABLE_LOCK" ] || exit 1
+  case "$*" in *"--source-ref $TEST_SIGNED_REF") ;; *--source-ref*) exit 1 ;; esac
 else
   exit 1
 fi
@@ -61,6 +62,7 @@ fi
         "LOCK_RUN_ID": "42",
         "LOCK_DIGEST": "sha256:" + "0" * 64 if failure == "digest" else binding.bytes_digest(candidate_path),
         "TEST_PRIOR_LOCK": str(prior_path),
+        "TEST_SIGNED_REF": "refs/heads/other" if failure == "ref" else "refs/heads/trunk",
         "TEST_UNVERIFIABLE_LOCK": unverifiable_paths.get(failure, ""),
     }
     discovery = next(step for step in kind_steps() if step.get("id") == "images")

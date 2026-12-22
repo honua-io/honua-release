@@ -299,8 +299,8 @@ jobs:
              gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --pattern 'platform-lock.json' --dir _locks/prior &&
              python tools/validate_platform_lock.py "$CANDIDATE" &&
              python tools/validate_platform_lock.py _locks/prior/platform-lock.json &&
-             gh attestation verify "$CANDIDATE" --repo "$GITHUB_REPOSITORY" &&
-             gh attestation verify _locks/prior/platform-lock.json --repo "$GITHUB_REPOSITORY" &&
+             gh attestation verify "$CANDIDATE" --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/trunk &&
+             gh attestation verify _locks/prior/platform-lock.json --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/trunk &&
              python - "$CANDIDATE" "$RUNNER_TEMP/kind-signed-pair.json" <<'PY'
           import json
           import os
