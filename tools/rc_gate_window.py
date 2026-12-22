@@ -449,6 +449,7 @@ def _completed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[
 def _listed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[list[dict], bool]:
     """The runs one listing returns back to `horizon`, and whether it reached that far."""
     runs: list[dict] = []
+    reported = 0
     for page in range(1, _HISTORY_PAGES + 1):
         try:
             answer = _get(f"{listing}&per_page={_PAGE_SIZE}&page={page}", token)
@@ -463,8 +464,10 @@ def _listed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[lis
         runs.extend(run for run in batch if run not in older)
         if older:
             return runs, True
+        reported = max(reported, answer.get("total_count") or 0)
         if len(batch) < _PAGE_SIZE:
-            return runs, len(runs) >= (answer.get("total_count") or 0)
+            # A run that completes between two pages repeats one entry and leaves another out.
+            return runs, len({run.get("id") for run in runs}) >= reported
     return runs, False
 
 
