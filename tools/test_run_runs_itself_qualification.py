@@ -646,7 +646,7 @@ def test_install_identity_comes_from_the_stacks_not_the_driver(tmp_path, traceab
     ('Off', 'Off', 'FAIL'),
     (None, None, 'FAIL'),
 ])
-def test_auto_watchdog_mode_resolves_from_ssm_parameter(tmp_path, case):
+def test_auto_watchdog_mode_resolves_from_ssm_parameter(tmp_path, case, traceable_inbox):
     resolved, expected_mode, expected_status = case
     aws = FakeRunsItselfAws()
     aws.watchdog_mode[STACK] = 'Auto'
