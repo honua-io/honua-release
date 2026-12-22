@@ -119,7 +119,7 @@ class InstallParameters:
         allowed = {*expected, *task.expected.get('tolerated', ()), *task.expected.get('unresolved', ())}
         checks = [Check(f'value:{name}', _matches(value, supplied.get(name, self._default(name))),
                         f'{name} does not fit what I told you.') for name, value in expected.items()]
-        for name in supplied.keys() & self.parameters.keys() - allowed:
+        for name in sorted(supplied.keys() & self.parameters.keys() - allowed):
             checks.append(Check(f'unrequested:{name}', supplied[name] == self._default(name),
                                 f'I did not ask you to change {name}.'))
         return checks
@@ -133,7 +133,8 @@ class InstallParameters:
 
     def _schema_checks(self, supplied: dict[str, str]) -> list[Check]:
         required = {name for name, schema in self.parameters.items() if 'Default' not in schema}
-        checks = [Check(f'required:{name}', False, f'The installer needs {name}.') for name in required - {*supplied}]
+        checks = [Check(f'required:{name}', False, f'The installer needs {name}.')
+                  for name in sorted(required - supplied.keys())]
         for name, value in supplied.items():
             schema = self.parameters.get(name)
             valid = schema is not None and self._valid_value(schema, value)

@@ -122,6 +122,7 @@ class Trial:
         session = None
         try:
             session = TrialSession(self.campaign, self.agent, scratch)
+            self.secrets |= session.secrets()
             session.stage(self.planned['arm'])
             probe(session.sandbox, list(self.campaign.hidden))
             self._converse(session)

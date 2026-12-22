@@ -59,8 +59,9 @@ four. The observed gain must also reach 15 points, so a skill whose true gain is
 the time; larger gains pass more often, and more runs do not lower the 15-point bar. The result holds for the task set
 that ran, not for tasks it leaves out. Fix the number of runs before looking at results.
 
-The median of an even number of runs is the lower of the middle two. Success rates carry Wilson 95% intervals, their difference a Newcombe interval, and medians an order-statistic
-interval. These treat runs as independent.
+The median of an even number of runs is the lower of the middle two. Success rates carry
+Wilson 95% intervals, their difference a Newcombe interval, and medians an order-statistic interval. These treat runs
+as independent.
 
 ## Add a part
 

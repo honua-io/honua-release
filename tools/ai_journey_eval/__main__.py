@@ -25,11 +25,13 @@ from ai_journey_eval.rescore import rescore_trial
 INSTALL_TASKS = Path(__file__).parent / 'tasks/install-parameters.yaml'
 CAMPAIGN_SCHEMA = 'honua.ai-journey-campaign/v1'
 DEFAULT_RUNS = 3
-SHARED_IDENTITY = ('taskSetSha256', 'templateSha256', 'models', 'cliVersions')
+SCORER_FILES = tuple(Path(__file__).with_name(name) for name in ('install_parameters.py', 'journey.py')) + (
+    Path(__file__).parents[1] / 'cfn_template.py',)
+SHARED_IDENTITY = ('taskSetSha256', 'templateSha256', 'scorerSha256', 'answerContract', 'models', 'cliVersions')
 
 
-def _file_digest(path: Path) -> str:
-    return 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
+def _file_digest(*paths: Path) -> str:
+    return 'sha256:' + hashlib.sha256(b'\0'.join(path.read_bytes() for path in paths)).hexdigest()
 
 
 def _cli_version(command: str) -> str:
@@ -51,7 +53,8 @@ def run(arguments: argparse.Namespace) -> int:
                         (*host_paths_to_hide(), arguments.template.resolve(), arguments.skill.resolve()),
                         arguments.output)
     header = {'schema': CAMPAIGN_SCHEMA, 'taskSetSha256': _file_digest(arguments.tasks),
-              'templateSha256': _file_digest(arguments.template), 'skillSha256': tree_digest(skill),
+              'templateSha256': _file_digest(arguments.template), 'scorerSha256': _file_digest(*SCORER_FILES),
+              'answerContract': part.answer_contract, 'skillSha256': tree_digest(skill),
               'models': {name: AGENTS[name].model for name in arguments.models},
               'cliVersions': {'claude': _cli_version('claude'), 'codex': _cli_version('codex')},
               'planned': planned}
@@ -67,7 +70,11 @@ def rescore(arguments: argparse.Namespace) -> int:
     header = json.loads((arguments.directory / 'campaign.json').read_bytes())
     if header['templateSha256'] != _file_digest(arguments.template):
         raise SystemExit('the runs used another installer template')
+    if header['answerContract'] != part.answer_contract:
+        raise SystemExit('the agents were asked for another answer format')
     tasks = {task.id: task for task in task_set.tasks}
+    if {trial['task'] for trial in header['planned']} != tasks.keys():
+        raise SystemExit('the runs do not cover exactly the tasks of this task set')
     records = [rescore_trial(json.loads(path.read_bytes()), tasks, part)
                for path in sorted(arguments.directory.glob('trials/*/trial.json'))]
     arguments.output.mkdir(parents=True)
@@ -75,7 +82,8 @@ def rescore(arguments: argparse.Namespace) -> int:
         directory = arguments.output / 'trials' / '-'.join(map(str, trial_key(record)))
         directory.mkdir(parents=True)
         (directory / 'trial.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
-    header |= {'taskSetSha256': _file_digest(arguments.tasks), 'rescoredFrom': str(arguments.directory)}
+    header |= {'taskSetSha256': _file_digest(arguments.tasks), 'scorerSha256': _file_digest(*SCORER_FILES),
+               'rescoredFrom': str(arguments.directory)}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     return report(argparse.Namespace(directories=[arguments.output]))
 

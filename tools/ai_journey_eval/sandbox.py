@@ -34,7 +34,7 @@ exec "$@"
 _PROBE = '''while read -r _ mounted _; do
   case "$mounted" in
     /srv|/srv/trial|/proc*|/home*|/root*|/mnt*|/media*|/opt*|/run*|/tmp*|/var/tmp*|/dev/shm|/dev/mqueue) ;;
-    *) if [ -d "$mounted" ] && [ -w "$mounted" ]; then echo "writable: $mounted"; fi ;;
+    *) if [ -w "$mounted" ]; then echo "writable: $mounted"; fi ;;
   esac
 done < /proc/mounts
 for path in "$@"; do if [ -e "$path" ]; then echo "$path"; fi; done
