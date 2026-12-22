@@ -23,7 +23,7 @@ Three runs per task is the default, which gives each shipped task set at least t
 
 After fixing a scorer or an expectation, `rescore` applies it to the recorded answers without new runs. It refuses a
 task whose opening or starting situation changed, and marks a trial `needs-new-run` when the agent would have been
-told something else.
+told something else. It judges only what was recorded: after a change to what is read from the server, run again.
 
 `retry DIRECTORY` runs the trials that crashed or were cut short again. They have no score, so there is nothing to
 choose by, and every crashed attempt stays under `crashed/` and is counted in the report.
