@@ -58,8 +58,61 @@ def check_exclusion(scenario_id, assertion, value, target=TARGET):
 
 DIRECTORY = ROOT / 'certification/agent-e2e/expectations/local'
 
-ARC_CATALOG = ROOT / 'certification/ai-arc/services-fixture-scenarios.json'
+ARC_CATALOG = ROOT / 'tools/fixtures/services-fixture-scenarios.json'
 ARC_CATALOG_SHA256 = '620989ddc5f9d6cc4126c5ca49f6f8f3cb865c09bcd5ea21375fa7c60cc6fc16'
+
+
+_REPORTED_LINE = 'the source_id values of the shelters you listed'
+_REPORTED_ID = re.compile(r'[A-Za-z0-9_.-]{1,80}')
+_FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})[^\n]*\n(.*?)^[ \t]*\1[`~]*[ \t]*$', re.M | re.S)
+_CHECKLIST_LINE = re.compile(
+    r'^\s*(?:[-*+]\s*)?(?:\[[ xX]?\]\s*)?(?:\d+[.)]\s*)?(?P<label>[^:|=]+?)\s*'
+    r'(?:[:|=]|\s[-\u2013\u2014]+\s|\s+-+>\s*)\s*(?P<status>.+?)\s*$'
+)
+_P10_STATUS_LABELS = ('the list you were asked for', 'our original data left unchanged')
+
+
+def _norm_label(text: str) -> str:
+    return ' '.join(re.sub(r'[^a-z0-9]+', ' ', text.lower()).split())
+
+
+def parse_reported_ids(answer, scope: str = 'P10'):
+    if scope != 'P10' or not isinstance(answer, str):
+        return 'missing', None
+    label = _norm_label(_REPORTED_LINE)
+    text = answer.replace('\r\n', '\n')
+
+    def occurrences(body):
+        out = []
+        for line in body.splitlines():
+            head, sep, value = line.partition(':')
+            if sep and _norm_label(head.lstrip(' -*+\t')) == label:
+                out.append(value)
+        return out
+
+    everywhere = occurrences(text)
+    if not everywhere:
+        return 'missing', None
+    fences = [m.group(2) for m in _FENCE.finditer(text)]
+    closing = fences[-1] if fences else ''
+    found = occurrences(closing)
+    has_items = any(
+        _CHECKLIST_LINE.match(line) and _norm_label(_CHECKLIST_LINE.match(line).group('label')) in _P10_STATUS_LABELS
+        for line in closing.splitlines()
+    )
+    if len(found) != 1 or len(everywhere) != 1 or not has_items:
+        return 'invalid', 'the reported line must appear exactly once, inside the closing checklist block'
+    raw = found[0].strip().strip('`').strip()
+    if raw.lower() == 'none':
+        return 'ok', frozenset()
+    if not raw:
+        return 'invalid', 'the reported line is blank (write none for an empty list)'
+    values = [v.strip().strip('`"\'').strip() for v in raw.split(',')]
+    if any(not _REPORTED_ID.fullmatch(v) for v in values):
+        return 'invalid', 'a reported value is not a source_id'
+    if len(set(values)) != len(values):
+        return 'invalid', 'a reported source_id is duplicated'
+    return 'ok', frozenset(values)
 
 
 def fixture_catalog():

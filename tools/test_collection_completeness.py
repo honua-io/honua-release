@@ -13,7 +13,6 @@ SCAN_ROOTS = ("tools", "e2e", "certification")
 EXCLUDED_PREFIXES = ("certification/agent-e2e/corpus/",)
 EXCLUDED_FILES = frozenset({
     "certification/agent-e2e/test_corpus.py",
-    "certification/ai-arc/HELDOUT.md",
 })
 EXCLUDED_PATTERNS = (
     re.compile(r"^certification/agent-e2e/pack.*\.json$"),

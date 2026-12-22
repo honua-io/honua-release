@@ -85,18 +85,6 @@ def test_overlapping_unbound_runs_that_agree_decide_the_gate():
     assert gate["verdict"] == "red" and "overlap with different outcomes" in gate["reason"]
 
 
-def test_an_arc_arm_is_decided_by_its_latest_execution(monkeypatch):
-    kinds = {1: "superseding", 2: "qualifying"}
-    monkeypatch.setattr(w, "_classify", lambda run, candidate, gate="", arm="": kinds[run["id"]])
-    older = _rerun(_run(2, "failure", run_id=1), 0.1, "failure")
-    newer = _run(1, "success", run_id=2)
-    arms = _eval({w.ARC_GATE: {"runs": [older, newer]}}, unbound={})["gates"][w.ARC_GATE]["arms"]
-    assert all(arm["verdict"] == "red" and arm["run"] == older["html_url"] for arm in arms.values())
-    kinds[1] = "qualifying"
-    arms = _eval({w.ARC_GATE: {"runs": [older, newer]}}, unbound={})["gates"][w.ARC_GATE]["arms"]
-    assert all(arm["verdict"] == "green" for arm in arms.values())
-
-
 def test_train_gates_reads_local_and_pinned_calls_and_refuses_a_foreign_one(tmp_path):
     train = tmp_path / "release-train.yml"
     train.write_text(

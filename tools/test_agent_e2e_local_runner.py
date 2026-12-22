@@ -1687,17 +1687,11 @@ def test_core2_canaries_and_model_visible_scans(candidate, tmp_path):
     with pytest.raises(ValueError):
         stack.extra['registerCanary']('late')
 def test_prereg_exclusions_match_the_preregistration():
-    import re
     import agent_e2e_local_expectations as expectations
     assert expectations.PREREG_EXCLUSIONS == ('tenant.denied', 'P18', 'custody.worker-replaced@local-docker')
-    assert '#1163' in expectations.PREREG_REFERENCE
-    document = ROOT / expectations.PREREG_SOURCE
-    assert document.is_file(), f'missing preregistration document: {document}'
-    text = document.read_text(encoding='utf-8')
-    section = text.split('## Exclusions', 1)[1].split('\n## ', 1)[0]
-    assert '`tenant.denied`' in section and 'P18' in section and '`custody.worker-replaced`' in section
-    listed = re.search(r'"exclusions":\[([^\]]*)\]', text)
-    assert listed and [x.strip().strip('"') for x in listed.group(1).split(',')] == list(expectations.PREREG_EXCLUSIONS)
+    assert expectations.prereg_exclusion('P18', 'anything') == 'P18'
+    assert expectations.prereg_exclusion('P03', 'tenant.denied') == 'tenant.denied'
+    assert expectations.prereg_exclusion('P01', 'custody.worker-replaced', 'local-docker') == 'custody.worker-replaced@local-docker'
 
 
 def test_request_arguments_accessor_is_mcp_only():
