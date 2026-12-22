@@ -17,8 +17,8 @@ name: gate-sbom
 run-name: "gate-sbom ${{ inputs.platform_lock_digest || inputs.lock_digest || inputs.platform_label }} (${{ inputs.enforcement }})"
 
 on:
-  schedule:
-    - cron: "37 5 * * *"
+  # Daily runs with the promise digest come from dispatch-promise-producers.yml; a
+  # cron here would start a newer receipt-less trunk run that invalidates them.
   workflow_dispatch:
     inputs:
       platform_lock_digest: { description: "Signed candidate manifest digest for promise receipts", required: false, type: string, default: "" }
@@ -421,11 +421,13 @@ jobs:
             bom/
 
       - name: Enforce
+        env:
+          OVERALL: ${{ steps.assemble.outputs.overall_status }}
+          ENFORCEMENT: ${{ inputs.enforcement }}
         run: |
-          set -e
-          OVERALL='${{ steps.assemble.outputs.overall_status }}'
-          echo "sbom gate: $OVERALL (enforcement=${{ inputs.enforcement }})"
-          [ "$OVERALL" = "fail" ] && { echo "::error::SBOM gate FAILED"; exit 1; } || echo "not red"
+          set -euo pipefail
+          echo "sbom gate: ${OVERALL:-empty} (enforcement=${ENFORCEMENT:-unset})"
+          [ "$OVERALL" = "pass" ] || { echo "::error::SBOM gate did not pass (overall=${OVERALL:-empty})"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ inputs.lock_run_id != '' }}
         with:

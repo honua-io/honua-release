@@ -293,12 +293,12 @@ def test_the_lock_must_regenerate_to_the_dispatched_candidate(tmp_path):
         rounds.regenerate_lock(tmp_path / 'platform-manifest.yaml', 'sha256:' + '0' * 64, lock)
 
 
-def test_row_command_writes_a_failed_receipt_when_the_result_is_missing(tmp_path):
+def test_row_command_writes_a_failed_receipt_and_exits_nonzero_when_the_result_is_missing(tmp_path):
     (tmp_path / 'lock.json').write_bytes(LOCK_BYTES)
     (tmp_path / 'observed.json').write_text(json.dumps(OBSERVED))
     assert rounds.main(['row', 'clients-through-waf', '--result', str(tmp_path / 'absent.json'),
                         '--lock', str(tmp_path / 'lock.json'), '--observed', str(tmp_path / 'observed.json'),
-                        '--out', str(tmp_path / 'receipts')]) == 0
+                        '--out', str(tmp_path / 'receipts')]) == 1
     written = json.loads((tmp_path / 'receipts/clients-through-waf.json').read_text())
     assert written['status'] == 'fail' and written['checks'] == {'total': 1, 'failed': 1}
 

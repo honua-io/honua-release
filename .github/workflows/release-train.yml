@@ -804,16 +804,10 @@ jobs:
           OVERALL: ${{ steps.assemble.outputs.overall }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          set -e
-          echo "overall train status: $OVERALL (dry_run=${DRY_RUN})"
-          if [ "$OVERALL" = "fail" ]; then
-            echo "::error::release-train: a wired gate failed — candidate is NOT certifiable"; exit 1
-          fi
-          if [ "$OVERALL" = "blocked" ]; then
-            echo "::warning::release-train: a wired gate is blocked (unpublished artifacts / placeholder pins). Not certifiable for a real cut."
-          fi
-          if [ "$OVERALL" != "pass" ] && [ "$DRY_RUN" = "false" ]; then
-            echo "::error::strict train requires every gate to pass"; exit 1
+          set -euo pipefail
+          echo "overall train status: ${OVERALL:-empty} (dry_run=${DRY_RUN})"
+          if [ "$OVERALL" != "pass" ]; then
+            echo "::error::release-train did not pass (overall=${OVERALL:-empty}, dry_run=${DRY_RUN})"; exit 1
           fi
           echo "Nightly signs a lock only after the complete strict train passes."
           echo "Promotion to the platform label is a separate, environment-gated workflow (promote.yml)."

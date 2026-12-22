@@ -1324,7 +1324,8 @@ jobs:
                 overallStatus: (
                   if   any($g[]; .decided=="fail")    then "fail"
                   elif any($g[]; .decided=="blocked") then "blocked"
-                  else "pass" end)      # a `skipped` gate does not reduce overall below pass
+                  elif any($g[]; .decided=="skipped") then "skipped"
+                  else "pass" end)
               }' fragments/*.json > out/gate-report.json
 
           cat out/gate-report.json
@@ -1346,13 +1347,11 @@ jobs:
           path: out/gate-report.json
 
       - name: Enforce gate result
+        env:
+          OVERALL: ${{ steps.assemble.outputs.overall_status }}
         run: |
-          set -e
-          OVERALL='${{ steps.assemble.outputs.overall_status }}'
-          echo "overall gate status: $OVERALL"
-          # The gate MUST be able to fail. Any real consume failure => fail, always.
-          # Under enforcement=strict a `blocked` or local source-build fallback also fails.
-          if [ "$OVERALL" = "fail" ]; then
-            echo "::error::artifact-consumption gate FAILED"; exit 1
+          set -euo pipefail
+          echo "overall gate status: ${OVERALL:-empty}"
+          if [ "$OVERALL" != "pass" ]; then
+            echo "::error::artifact-consumption gate did not pass (overall=${OVERALL:-empty})"; exit 1
           fi
-          echo "gate not red (overall=$OVERALL under enforcement='${{ inputs.enforcement }}')"

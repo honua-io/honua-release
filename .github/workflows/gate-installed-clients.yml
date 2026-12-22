@@ -225,8 +225,9 @@ jobs:
         env:
           OVERALL: ${{ steps.assemble.outputs.overall_status }}
         run: |
-          echo "installed-clients gate: $OVERALL"
-          [ "$OVERALL" = "fail" ] && { echo "::error::installed-clients gate FAILED"; exit 1; } || echo "not red (blocked is not a pass)"
+          set -euo pipefail
+          echo "installed-clients gate: ${OVERALL:-empty}"
+          [ "$OVERALL" = "pass" ] || { echo "::error::installed-clients gate did not pass (overall=${OVERALL:-empty})"; exit 1; }
       - name: Emit candidate-bound release promise receipt
         if: ${{ success() && (inputs.platform_lock_digest) }}
         uses: ./.github/actions/kept-gate-receipt
