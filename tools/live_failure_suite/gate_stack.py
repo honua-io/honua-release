@@ -1,0 +1,213 @@
+"""Read-only view of the test install: its own resources, and whether it is healthy."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import datetime as dt
+import re
+from typing import Any
+
+from .aws_calls import AwsCall, all_pages
+from .injectors import InjectionGuardError
+from .models import INSTALL_LOGICAL_ID
+
+SETTLED_STACK_STATUSES = frozenset({"CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"})
+SERVICE_ALARMS = ("OpsAlarmTarget5xx", "OpsAlarmTargetLatency", "OpsAlarmNoHealthyTargets")
+EDGE_ALARM = "OpsAlarmEdge5xx"
+RELEASE_ERROR_ALARMS = ("OpsAlarmTarget5xx", EDGE_ALARM)
+ROLLBACK_STARTED = "UPDATE_ROLLBACK_IN_PROGRESS"
+FAILOVER_COMPLETED = re.compile(r"failover (completed|to standby complete)")
+REQUIRED_RESOURCES = ("Cluster", "Service", "Targets", "Database", "ApplicationDatabaseCredentials", *SERVICE_ALARMS)
+
+
+@dataclass(frozen=True)
+class Installation:
+    """Physical ids of the one install a run may touch, read from its own CloudFormation stacks."""
+
+    stack_id: str
+    install_id: str
+    origin: str
+    resources: dict[str, str]
+
+    def alarm_names(self, logical_ids: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(self.resources[name] for name in logical_ids if name in self.resources)
+
+    @property
+    def cluster_name(self) -> str:
+        return self.resources["Cluster"].rsplit("/", 1)[-1]
+
+    @property
+    def service_name(self) -> str:
+        return self.resources["Service"].rsplit("/", 1)[-1]
+
+
+def stack_resources(aws: AwsCall, stack_id: str) -> dict[str, str]:
+    command = ("cloudformation", "list-stack-resources", "--stack-name", stack_id)
+    return {
+        item["LogicalResourceId"]: item["PhysicalResourceId"]
+        for item in all_pages(aws, command, "StackResourceSummaries")
+        if item.get("PhysicalResourceId")
+    }
+
+
+def stack_outputs(stack: dict[str, Any]) -> dict[str, str]:
+    return {item["OutputKey"]: item["OutputValue"] for item in stack.get("Outputs") or []}
+
+
+def discover_installation(aws: AwsCall, stack: dict[str, Any]) -> Installation:
+    install_id = stack_resources(aws, stack["StackId"]).get(INSTALL_LOGICAL_ID, "")
+    if not install_id:
+        raise InjectionGuardError(f"the test stack has no {INSTALL_LOGICAL_ID} resource")
+    resources = stack_resources(aws, install_id)
+    missing = [name for name in REQUIRED_RESOURCES if name not in resources]
+    if missing:
+        raise InjectionGuardError(f"the install lacks {', '.join(missing)}")
+    origin = stack_outputs(stack).get("HonuaUrl", "").rstrip("/")
+    if not origin.startswith("https://"):
+        raise InjectionGuardError("the test stack exposes no https HonuaUrl")
+    return Installation(stack["StackId"], install_id, origin, resources)
+
+
+class GateStack:
+    def __init__(self, aws: AwsCall, installation: Installation) -> None:
+        self._aws = aws
+        self.installation = installation
+
+    def stack_status(self) -> str:
+        return self._describe(self.installation.stack_id)["StackStatus"]
+
+    def last_updated(self) -> str:
+        return str(self._describe(self.installation.stack_id).get("LastUpdatedTime", ""))
+
+    def parameters(self) -> tuple[dict[str, Any], ...]:
+        return tuple(self._describe(self.installation.stack_id).get("Parameters") or [])
+
+    def service(self) -> dict[str, Any]:
+        installed = self.installation.resources
+        services = self._aws(
+            "ecs", "describe-services", "--cluster", installed["Cluster"], "--services", installed["Service"],
+        ).get("services") or []
+        if len(services) != 1:
+            raise RuntimeError("cannot read the install's ECS service")
+        return services[0]
+
+    def tasks(self) -> list[dict[str, Any]]:
+        installed = self.installation.resources
+        arns = self._aws(
+            "ecs", "list-tasks", "--cluster", installed["Cluster"], "--service-name", self.installation.service_name,
+            "--desired-status", "RUNNING",
+        ).get("taskArns") or []
+        if not arns:
+            return []
+        return self._aws("ecs", "describe-tasks", "--cluster", installed["Cluster"], "--tasks", *arns).get("tasks") or []
+
+    def running_task_arns(self) -> set[str]:
+        return {task["taskArn"] for task in self.tasks() if task.get("lastStatus") == "RUNNING"}
+
+    def database(self) -> dict[str, Any]:
+        instances = self._aws(
+            "rds", "describe-db-instances", "--db-instance-identifier", self.installation.resources["Database"],
+        ).get("DBInstances") or []
+        if len(instances) != 1:
+            raise RuntimeError("cannot read the install's database")
+        return instances[0]
+
+    def alarm_states(self, names: tuple[str, ...]) -> dict[str, str]:
+        alarms = self._aws("cloudwatch", "describe-alarms", "--alarm-names", *names).get("MetricAlarms") or []
+        states = {alarm["AlarmName"]: alarm["StateValue"] for alarm in alarms}
+        return {name: states.get(name, "MISSING") for name in names}
+
+    def alarm_times(self, name: str, since: str) -> list[str]:
+        """When the alarm entered ALARM since the given moment."""
+        command = ("cloudwatch", "describe-alarm-history", "--alarm-name", name,
+                   "--history-item-type", "StateUpdate", "--start-date", since)
+        items = all_pages(self._aws, command, "AlarmHistoryItems")
+        return sorted(item["Timestamp"] for item in items if str(item.get("HistorySummary", "")).endswith("to ALARM"))
+
+    def released_deployments(self, since: str) -> list[dict[str, Any]]:
+        """ECS deployments started since the given moment, each with the task definition it released."""
+        installed = self.installation.resources
+        listed = self._aws(
+            "ecs", "list-service-deployments", "--cluster", installed["Cluster"], "--service", installed["Service"],
+            "--created-at", f"after={since}",
+        ).get("serviceDeployments") or []
+        if not listed:
+            return []
+        arns = [item["serviceDeploymentArn"] for item in listed]
+        details = self._aws(
+            "ecs", "describe-service-deployments", "--service-deployment-arns", *arns)["serviceDeployments"]
+        revisions = sorted({item["targetServiceRevision"]["arn"] for item in details})
+        described = self._aws("ecs", "describe-service-revisions", "--service-revision-arns", *revisions)
+        tasks = {item["serviceRevisionArn"]: item["taskDefinition"] for item in described["serviceRevisions"]}
+        return [{**item, "taskDefinition": tasks[item["targetServiceRevision"]["arn"]]} for item in details]
+
+    def failover_completed(self, since: str) -> bool:
+        """RDS documents its events, not the reported zone, as the evidence that a failover ended."""
+        events = self._aws(
+            "rds", "describe-events", "--source-type", "db-instance",
+            "--source-identifier", self.installation.resources["Database"],
+            "--event-categories", "failover", "--start-time", since).get("Events") or []
+        return any(as_utc(item["Date"]) >= as_utc(since) and FAILOVER_COMPLETED.search(item["Message"])
+                   for item in events)
+
+    def rollback_reason(self, since: str) -> str:
+        """Why CloudFormation started to roll the stack back, in its own words."""
+        events = self._aws("cloudformation", "describe-stack-events", "--stack-name", self.installation.stack_id)
+        reasons = [item.get("ResourceStatusReason", "") for item in events.get("StackEvents") or []
+                   if item.get("ResourceStatus") == ROLLBACK_STARTED and as_utc(item["Timestamp"]) >= as_utc(since)]
+        return reasons[-1] if reasons else "no reason recorded"
+
+    def guarded_alarms(self) -> tuple[str, ...]:
+        return self.installation.alarm_names((*SERVICE_ALARMS, EDGE_ALARM))
+
+    def health_problems(self) -> list[str]:
+        """Every reason the install is not healthy and settled; empty when it is."""
+        problems = self._stack_problems() + self._service_problems()
+        status = self.database().get("DBInstanceStatus")
+        if status != "available":
+            problems.append(f"database is {status}")
+        return problems
+
+    def alarm_problems(self) -> list[str]:
+        states = self.alarm_states(self.guarded_alarms())
+        return [f"alarm {name.rsplit('-ops-', 1)[-1]} is {state}" for name, state in states.items() if state != "OK"]
+
+    def _stack_problems(self) -> list[str]:
+        statuses = {
+            "test stack": self.stack_status(),
+            "install stack": self._describe(self.installation.install_id)["StackStatus"],
+        }
+        return [f"{name} is {status}" for name, status in statuses.items() if status not in SETTLED_STACK_STATUSES]
+
+    def _service_problems(self) -> list[str]:
+        service = self.service()
+        desired, running = service.get("desiredCount", 0), service.get("runningCount", 0)
+        problems = []
+        if desired < 1 or running != desired:
+            problems.append(f"service runs {running} of {desired} tasks")
+        rollouts = [item.get("rolloutState") for item in service.get("deployments") or []]
+        if rollouts != ["COMPLETED"]:
+            problems.append(f"service deployments are {rollouts}")
+        healthy = self._healthy_targets()
+        if healthy < max(desired, 1):
+            problems.append(f"load balancer sees {healthy} healthy of {desired} tasks")
+        return problems
+
+    def _healthy_targets(self) -> int:
+        targets = self._aws(
+            "elbv2", "describe-target-health", "--target-group-arn", self.installation.resources["Targets"],
+        ).get("TargetHealthDescriptions") or []
+        return sum(1 for item in targets if item.get("TargetHealth", {}).get("State") == "healthy")
+
+    def _describe(self, stack_id: str) -> dict[str, Any]:
+        stacks = self._aws("cloudformation", "describe-stacks", "--stack-name", stack_id).get("Stacks") or []
+        if len(stacks) != 1:
+            raise RuntimeError("cannot read the test stack")
+        return stacks[0]
+
+
+def as_utc(value: str | float) -> dt.datetime:
+    """AWS CLI timestamps arrive as ISO text or as epoch seconds, depending on the service."""
+    if isinstance(value, (int, float)):
+        return dt.datetime.fromtimestamp(value, dt.timezone.utc)
+    return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))

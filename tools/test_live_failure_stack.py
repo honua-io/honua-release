@@ -1,0 +1,242 @@
+"""The live failure suite's own install: how it is created, deleted, and proved gone."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import live_failure_stack
+from launch_stack_aws import AwsCommandError
+from live_failure_suite.models import StackVariant
+from runs_itself_install import InstallConfig
+from tools.live_failure_fakes import INSTALL_ID, STACK_ID, STACK_NAME, FakeAws, World
+
+ROLE = "arn:aws:iam::000000000000:role/HonuaGateCfn"
+FIS_ID = STACK_ID.replace(STACK_NAME, f"{STACK_NAME}-fis")
+OWN_TAGS = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "42-1"},
+            {"Key": "honua:stack-role", "Value": "ephemeral-test"}]
+
+
+@pytest.fixture
+def config(tmp_path):
+    harness = tmp_path / "harness"
+    return InstallConfig(
+        run_id="42", attempt="1", image="ghcr.io/honua-io/honua-server@sha256:" + "0" * 64, cfn_role_arn=ROLE,
+        admin_email="ops@example.invalid", harness_dir=harness, journal_dir=tmp_path / "journal")
+
+
+class Account:
+    """The CloudFormation, RDS and Logs answers that teardown reads, for stacks deleted unless a test says not."""
+
+    def __init__(self) -> None:
+        self.status = {STACK_ID: "CREATE_COMPLETE", INSTALL_ID: "CREATE_COMPLETE", FIS_ID: "CREATE_COMPLETE"}
+        self.names = {STACK_NAME: STACK_ID, f"{STACK_NAME}-fis": FIS_ID}
+        self.tags = OWN_TAGS
+        self.retained: dict[str, str] = {}
+        self.snapshots: list[dict] = []
+        self.log_groups: list[dict] = []
+        self.deleted: list[str] = []
+
+    def __call__(self, service: str, operation: str, *args: str) -> dict:
+        options = dict(zip(args[::2], args[1::2]))
+        return getattr(self, operation.replace("-", "_"))(options)
+
+    def describe_stacks(self, options: dict) -> dict:
+        if "--stack-name" not in options:
+            return {"Stacks": [{"StackName": key.split("/")[1], "StackStatus": status}
+                               for key, status in self.status.items()]}
+        stack_id = self.names.get(options["--stack-name"], options["--stack-name"])
+        if stack_id not in self.status:
+            raise AwsCommandError("no such stack", error_code="ValidationError")
+        return {"Stacks": [{"StackId": stack_id, "StackName": stack_id.split("/")[1],
+                            "StackStatus": self.status[stack_id], "Tags": self.tags}]}
+
+    def delete_stack(self, options: dict) -> dict:
+        stack_id = options["--stack-name"]
+        self.deleted.append(stack_id)
+        for gone in (stack_id, *([INSTALL_ID] if stack_id == STACK_ID else [])):
+            self.status[gone] = "DELETE_COMPLETE"
+        return {}
+
+    def wait(self, _options: dict) -> dict:
+        return {}
+
+    def list_stack_resources(self, options: dict) -> dict:
+        resources = {
+            STACK_ID: [("LaunchStack", "AWS::CloudFormation::Stack", INSTALL_ID)],
+            INSTALL_ID: [("Database", "AWS::RDS::DBInstance", "db"), ("Audit", "AWS::S3::Bucket", "audit")],
+            FIS_ID: [("EcsTaskKill", "AWS::FIS::ExperimentTemplate", "EXT1")]}[options["--stack-name"]]
+        return {"StackResourceSummaries": [
+            {"LogicalResourceId": name, "ResourceType": kind, "PhysicalResourceId": physical,
+             "ResourceStatus": self.retained.get(name, "DELETE_COMPLETE")} for name, kind, physical in resources]}
+
+    def describe_db_snapshots(self, _options: dict) -> dict:
+        return {"DBSnapshots": self.snapshots}
+
+    def describe_log_groups(self, options: dict) -> dict:
+        return {"logGroups": [group for group in self.log_groups
+                              if group["logGroupName"].startswith(options["--log-group-name-prefix"])]}
+
+
+@pytest.fixture
+def account(config):
+    journal = live_failure_stack.Journal(config.journal_dir / "stacks.json")
+    journal.record("install", name=STACK_NAME, id=STACK_ID)
+    journal.record("experiments", name=f"{STACK_NAME}-fis", id=FIS_ID)
+    return Account()
+
+
+def test_teardown_deletes_the_experiments_first_and_proves_nothing_is_left(config, account):
+    assert live_failure_stack.tear_down(config, account) == []
+    assert account.deleted == [FIS_ID, STACK_ID]
+
+
+@pytest.mark.parametrize("status", ["CREATE_FAILED", "UPDATE_ROLLBACK_FAILED"])
+def test_a_failed_stack_is_deleted_in_the_first_pass(config, account, status):
+    account.status[STACK_ID] = status
+    account.wait = lambda _options: account.deleted.append("waited") or {}
+    assert live_failure_stack.tear_down(config, account) == []
+    assert account.deleted[:2] == [FIS_ID, STACK_ID]
+
+
+def test_teardown_reports_a_resource_a_nested_stack_kept(config, account):
+    account.retained = {"Audit": "DELETE_SKIPPED"}
+    assert live_failure_stack.tear_down(config, account) == ["Audit (AWS::S3::Bucket) is DELETE_SKIPPED"]
+
+
+def test_teardown_reports_snapshots_and_log_groups_of_this_install_only(config, account):
+    account.snapshots = [{"DBSnapshotIdentifier": f"{STACK_NAME}-final"}]
+    account.log_groups = [
+        {"logGroupName": f"/aws/lambda/{STACK_NAME}-LaunchStack-1-Fn"},
+        {"logGroupName": f"/aws/lambda/{STACK_NAME}1-LaunchStack-1-Fn"},
+        {"logGroupName": f"/aws/ecs/containerinsights/{STACK_NAME}-LaunchStack-1/performance", "retentionInDays": 1}]
+    problems = live_failure_stack.tear_down(config, account)
+    assert len(problems) == 2
+    assert "final" in problems[0] and "retention unlimited" in problems[1]
+
+
+def test_an_insights_log_group_that_never_expires_is_reported(config, account):
+    account.log_groups = [{"logGroupName": f"/aws/ecs/containerinsights/{STACK_NAME}-LaunchStack-1/performance"}]
+    assert len(live_failure_stack.tear_down(config, account)) == 1
+
+
+def test_teardown_never_deletes_a_stack_of_another_run(config, account):
+    account.tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "7-1"}]
+    problems = live_failure_stack.tear_down(config, account)
+    assert account.deleted == []
+    assert "does not belong to this run" in problems[0]
+
+
+def test_teardown_finds_by_name_a_stack_whose_creation_was_never_acknowledged(config):
+    live_failure_stack.Journal(config.journal_dir / "stacks.json").record("install", name=STACK_NAME)
+    account = Account()
+    assert live_failure_stack.tear_down(config, account) == []
+    assert account.deleted == [FIS_ID, STACK_ID]
+
+
+def test_teardown_needs_no_journal_to_find_the_stacks_of_its_run(config):
+    account = Account()
+    assert live_failure_stack.tear_down(config, account) == []
+    assert account.deleted == [FIS_ID, STACK_ID]
+
+
+def test_an_install_never_starts_beside_another(config):
+    def listing(*names):
+        return lambda *_: {"Stacks": [{"StackName": name, "StackStatus": "CREATE_COMPLETE"} for name in names]}
+
+    live_failure_stack.require_no_other_install(listing("honua-gate-runtime", "unrelated-7"))
+    with pytest.raises(live_failure_stack.ObservationError, match="honua-gate-7 is|honua-gate-7;"):
+        live_failure_stack.require_no_other_install(listing("honua-gate-7"))
+
+
+def test_teardown_accepts_a_stack_that_was_never_created(config):
+    live_failure_stack.Journal(config.journal_dir / "stacks.json").record("install", name=STACK_NAME)
+    account = Account()
+    account.names, account.status = {}, {}
+    assert live_failure_stack.tear_down(config, account) == []
+
+
+def test_a_live_stack_that_cannot_be_read_is_never_taken_for_absent(config):
+    account = Account()
+    account.names = {}
+    problems = live_failure_stack.tear_down(config, account)
+    assert [problem.split(" ")[0] for problem in problems] == [f"{STACK_NAME}-fis", STACK_NAME]
+
+
+def test_a_failed_deletion_is_reported_and_the_other_stack_still_goes(config, account):
+    delete = account.delete_stack
+
+    def refuse_experiments(options):
+        if options["--stack-name"] == FIS_ID:
+            raise AwsCommandError("aws cloudformation delete-stack failed (AccessDenied)", error_code="AccessDenied")
+        return delete(options)
+
+    account.delete_stack = refuse_experiments
+    problems = live_failure_stack.tear_down(config, account)
+    assert account.deleted == [STACK_ID]
+    assert any("AccessDenied" in item for item in problems)
+
+
+def test_the_install_request_carries_every_tag_the_experiments_and_the_reaper_match(config):
+    request = live_failure_stack.install_request(config, StackVariant.STANDARD, {"HONUA_GATE_OIDC_CLIENT_ID": "id"})
+    assert request.name == STACK_NAME
+    assert request.tags == {
+        "HonuaGate": "true", "HonuaGateAttempt": "42-1", "honua:qualification": "true", "honua:chaos-target": "true",
+        "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral", "honua:stack-variant": "standard",
+        "honua:stack-name": STACK_NAME}
+    assert request.parameters["OidcClientId"] == "id"
+    assert "OidcAuthority" not in request.parameters
+
+
+def test_the_experiments_are_scoped_to_the_install_just_created(config):
+    install = {"name": STACK_NAME, "id": STACK_ID, "variant": "standard"}
+    request = live_failure_stack.experiments_request(config, FakeAws(World()), install)
+    assert request.name == f"{STACK_NAME}-fis"
+    assert request.parameters["TargetStackName"] == STACK_NAME
+    assert request.parameters["TargetClusterArn"].endswith(f":cluster/{STACK_NAME}-LaunchStack-X1-Cluster-C1")
+    assert request.parameters["TargetServiceName"] == "server"
+    assert request.parameters["ServiceErrorAlarmArn"].endswith(f":alarm:{STACK_NAME}-LaunchStack-X1-ops-Target5xx")
+    assert request.parameters["PermissionsBoundaryArn"].endswith(":policy/HonuaGateFisBoundary")
+
+
+def test_a_stack_is_recorded_before_it_is_awaited(config, tmp_path):
+    recorded = []
+
+    def aws(_service, operation, *_args):
+        if operation == "create-stack":
+            return {"StackId": STACK_ID}
+        raise AwsCommandError("wait failed")
+
+    request = live_failure_stack.StackRequest(STACK_NAME, tmp_path / "t.yaml", ROLE, {}, {})
+    with pytest.raises(live_failure_stack.ObservationError, match="was not created"):
+        live_failure_stack.create(aws, request, lambda **facts: recorded.append(facts))
+    assert recorded == [{"name": STACK_NAME}, {"id": STACK_ID}]
+
+
+def test_the_disposable_template_is_built_from_the_customer_template(config):
+    commands = []
+
+    def run(command, **_options):
+        commands.append(command)
+        return SimpleNamespace(returncode=0)
+
+    built = live_failure_stack.build_disposable_template(config, run)
+    assert commands[0][1].endswith("aws/scripts/disposable_template.py")
+    assert commands[0][3].endswith("container-product/deploy.yaml") and commands[0][-1] == str(built)
+    with pytest.raises(live_failure_stack.ObservationError):
+        live_failure_stack.build_disposable_template(config, lambda *_a, **_k: SimpleNamespace(returncode=1))
+
+
+def test_teardown_problems_fail_the_command(config, account, monkeypatch, capsys):
+    account.retained = {"Audit": "DELETE_SKIPPED"}
+    monkeypatch.setattr(live_failure_stack, "AwsCliAdapter", lambda _config: account)
+    monkeypatch.setenv("HONUA_GATE_CFN_ROLE_ARN", ROLE)
+    arguments = ["tear-down", "--run-id", "42", "--image", config.image, "--harness", str(config.harness_dir),
+                 "--journal-dir", str(config.journal_dir)]
+    assert live_failure_stack.main(arguments) == 1
+    assert "left behind" in capsys.readouterr().err
+    account.retained = {}
+    assert live_failure_stack.main(arguments) == 0
+    assert json.loads((config.journal_dir / "stacks.json").read_text())["install"]["id"] == STACK_ID

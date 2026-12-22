@@ -1,7 +1,9 @@
 """Task-set format and the contract each part of the AI journey implements."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 from typing import Protocol
@@ -12,6 +14,8 @@ WITHOUT_SKILL = 'without-skill'
 WITH_SKILL = 'with-skill'
 ARMS = (WITHOUT_SKILL, WITH_SKILL)
 TASK_SET_SCHEMA = 'honua.ai-journey-task-set/v1'
+REQUIRED_KEYS = frozenset({'id', 'opening', 'expected'})
+OPTIONAL_KEYS = frozenset({'setup', 'held_out'})
 _TASK_ID = re.compile(r'[a-z][a-z0-9-]{2,60}')
 _SENTENCE_END = re.compile(r'[.!?]+(?=\s|$)')
 
@@ -33,6 +37,8 @@ class Task:
     id: str
     opening: str
     expected: dict
+    setup: dict = field(default_factory=dict)
+    held_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -41,13 +47,48 @@ class TaskSet:
     tasks: tuple[Task, ...]
 
 
+class World(Protocol):
+    """What one trial's agent acts on, and the simulated customer's side of it."""
+    mcp_servers: Mapping[str, str]
+    secrets: set[str]
+
+    def respond(self, answer: str) -> str | None:
+        """What the customer does and says before judging the answer, such as deciding on a requested approval."""
+
+    def observe(self) -> dict:
+        """The resulting state as JSON, read from the world and never from the agent."""
+
+
+class AnswerOnly:
+    """A world the agent cannot change: only its answer counts."""
+    mcp_servers: Mapping[str, str] = {}
+    secrets: set[str] = set()
+
+    def respond(self, answer: str) -> str | None:
+        return None
+
+    def observe(self) -> dict:
+        return {}
+
+
+@contextmanager
+def answer_only_world() -> Iterator[World]:
+    yield AnswerOnly()
+
+
 class JourneyPart(Protocol):
     """What Part 1, 2 or 4 supplies; the campaign, isolation and pass rule are shared."""
     answer_contract: str
 
-    def prepare_workspace(self, workspace: Path) -> None: ...
+    def identity(self) -> dict[str, str]:
+        """Inputs two campaigns must share to be comparable."""
 
-    def score(self, task: Task, answer: str) -> list[Check]: ...
+    def scorer_files(self) -> tuple[Path, ...]: ...
+
+    def world(self, task: Task, workspace: Path, evidence: Path) -> AbstractContextManager[World]:
+        """Prepare the workspace and whatever the agent acts on; `evidence` receives records the agent cannot see."""
+
+    def score(self, task: Task, answer: str, observed: dict) -> list[Check]: ...
 
     def validate(self, task: Task) -> None: ...
 
@@ -60,15 +101,18 @@ def count_sentences(text: str) -> int:
 
 
 def _task(entry: dict) -> Task:
-    if not isinstance(entry, dict) or set(entry) != {'id', 'opening', 'expected'}:
-        raise TaskSetError('each task needs exactly id, opening and expected')
+    if not isinstance(entry, dict) or not REQUIRED_KEYS <= set(entry) <= REQUIRED_KEYS | OPTIONAL_KEYS:
+        raise TaskSetError('each task needs id, opening and expected, and may have setup and held_out')
     if not isinstance(entry['id'], str) or not _TASK_ID.fullmatch(entry['id']):
         raise TaskSetError(f'invalid task id: {entry["id"]!r}')
     if not isinstance(entry['opening'], str) or not entry['opening'].strip():
         raise TaskSetError(f'{entry["id"]}: the opening is empty')
     if not isinstance(entry['expected'], dict) or not entry['expected']:
         raise TaskSetError(f'{entry["id"]}: a task without expectations cannot fail')
-    return Task(entry['id'], ' '.join(entry['opening'].split()), entry['expected'])
+    if not isinstance(entry.get('held_out', False), bool):
+        raise TaskSetError(f'{entry["id"]}: held_out is true or false')
+    return Task(entry['id'], ' '.join(entry['opening'].split()), entry['expected'], entry.get('setup', {}),
+                entry.get('held_out', False))
 
 
 def load_task_set(path: Path) -> TaskSet:
