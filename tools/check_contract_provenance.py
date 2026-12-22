@@ -15,7 +15,8 @@ MANIFEST_SCHEMA = "honua.vendored-contract-provenance/v1"
 REPORT_SCHEMA = "honua.vendored-contract-provenance-report/v1"
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-REQUIRED_FIELDS = ("localPath", "producerRepo", "producerPath", "producerRef", "sha256", "pinnedAt")
+REQUIRED_FIELDS = ("localPath", "producerRepo", "producerPath", "producerRef", "sha256", "pinnedAt", "sourceKind", "extractor")
+VALID_SOURCE_KINDS = frozenset({"canonicalized-copy", "generated-surface"})
 
 
 class ProvenanceError(ValueError):
@@ -91,6 +92,8 @@ def _verify_entry(repo_root: Path, entry: Any, idx: int) -> dict[str, Any]:
         raise ProvenanceError(f"{path}.producerRef: expected 40 lowercase hex characters")
     if not DIGEST_RE.fullmatch(item["sha256"]):
         raise ProvenanceError(f"{path}.sha256: expected sha256:<64hex>")
+    if item["sourceKind"] not in VALID_SOURCE_KINDS:
+        raise ProvenanceError(f"{path}.sourceKind: expected one of {sorted(VALID_SOURCE_KINDS)}")
     actual_digest = _sha256_digest(local_path)
     if actual_digest != item["sha256"]:
         raise ProvenanceError(

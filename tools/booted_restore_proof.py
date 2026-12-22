@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from pathlib import Path
 import sys
 from typing import Any
@@ -19,6 +18,7 @@ from run_cfn_upgrade_dr_drill import (  # noqa: E402
     SCHEMA_RECEIPT,
     STACK_RE,
     DrillIdentity,
+    _verify_rds_restore as _verify_common_rds_restore,
     utc_now_iso,
     validate_identity,
     write_receipts,
@@ -26,6 +26,8 @@ from run_cfn_upgrade_dr_drill import (  # noqa: E402
 
 SCHEMA_BOOTED_PROOF = "honua.cfn-upgrade-dr-proof/v2"
 RC2_TO_RC3_PATH = "rc.2-to-rc.3"
+BASELINE_UPGRADE_PATH = "baseline-expand-contract"
+SUPPORTED_UPGRADE_PATHS = frozenset({RC2_TO_RC3_PATH, BASELINE_UPGRADE_PATH})
 RC2_TO_RC3_INCOMPATIBLE_MIGRATIONS = frozenset({237, 260})
 
 
@@ -45,21 +47,10 @@ def _require_true(obj: dict[str, Any], key: str, path: str) -> None:
 
 
 def _verify_rds_restore(rds: dict[str, Any], max_rto_seconds: int) -> None:
-    if rds.get("status") != "PASS":
-        raise BootedRestoreError("rdsRestore.status: must be PASS")
-    rto = rds.get("rtoSeconds")
-    if isinstance(rto, bool) or not isinstance(rto, (int, float)) or not math.isfinite(rto) or not 0 < rto <= max_rto_seconds:
-        raise BootedRestoreError(f"rdsRestore.rtoSeconds: {rto!r} exceeds ceiling {max_rto_seconds}s")
-    pre_count = rds.get("preSnapshotFeatureCount")
-    post_count = rds.get("postRestoreFeatureCount")
-    if type(pre_count) is not int or pre_count <= 0 or post_count != pre_count:
-        raise BootedRestoreError("rdsRestore: feature counts missing or mismatched")
-    pre_hash = str(rds.get("preSnapshotChecksum") or "")
-    post_hash = str(rds.get("postRestoreChecksum") or "")
-    if not DIGEST_RE.fullmatch(pre_hash) or post_hash != pre_hash:
-        raise BootedRestoreError("rdsRestore: feature checksums missing or mismatched")
-    for key in ("snapshotRestored", "tempInstanceDeleted", "snapshotDeleted"):
-        _require_true(rds, key, "rdsRestore")
+    try:
+        _verify_common_rds_restore(rds, max_rto_seconds)
+    except ValueError as exc:
+        raise BootedRestoreError(str(exc)) from exc
     if not isinstance(rds.get("restoredInstanceId"), str) or not rds["restoredInstanceId"].strip():
         raise BootedRestoreError("rdsRestore.restoredInstanceId: required nonempty string")
 
@@ -94,7 +85,12 @@ def _verify_cleanup(cleanup: dict[str, Any]) -> None:
 
 
 def _verify_rc2_to_rc3_revert(proof: dict[str, Any]) -> None:
-    if proof.get("upgradePath") != RC2_TO_RC3_PATH:
+    upgrade_path = proof.get("upgradePath")
+    if upgrade_path not in SUPPORTED_UPGRADE_PATHS:
+        raise BootedRestoreError(
+            f"proof.upgradePath: expected one of {sorted(SUPPORTED_UPGRADE_PATHS)}, got {upgrade_path!r}"
+        )
+    if upgrade_path != RC2_TO_RC3_PATH:
         return
     section = _require_dict(proof.get("rc2ToRc3Restore"), "rc2ToRc3Restore")
     for key in (

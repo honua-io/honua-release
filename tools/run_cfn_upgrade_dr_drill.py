@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import datetime as dt
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -88,7 +89,7 @@ def _verify_rds_restore(rds_restore: dict[str, Any], max_rto_seconds: int) -> No
     if not isinstance(rds_restore, dict) or rds_restore.get("status") != "PASS":
         raise ValueError("RDS restore drill did not pass")
     rto = rds_restore.get("rtoSeconds")
-    if isinstance(rto, bool) or not isinstance(rto, (int, float)) or not 0 < rto <= max_rto_seconds:
+    if isinstance(rto, bool) or not isinstance(rto, (int, float)) or not math.isfinite(rto) or not 0 < rto <= max_rto_seconds:
         raise ValueError(f"RDS restore RTO {rto!r} exceeds ceiling {max_rto_seconds}s")
     pre_count = rds_restore.get("preSnapshotFeatureCount")
     post_count = rds_restore.get("postRestoreFeatureCount")

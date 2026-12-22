@@ -122,6 +122,8 @@ def test_valid_booted_restore_proof_emits_receipts(tmp_path):
     (lambda d: d["rc2ToRc3Restore"].update(incompatibleMigrations=[237]), "260"),
     (lambda d: d["rc2ToRc3Restore"].update(snapshotRestoreRevertPassed=False), "snapshotRestoreRevertPassed"),
     (lambda d: d["rc2ToRc3Restore"].update(twoStepAppliesFromBaselineForward=False), "twoStepAppliesFromBaselineForward"),
+    (lambda d: d.pop("upgradePath"), "upgradePath"),
+    (lambda d: d.update(upgradePath="unknown-path"), "upgradePath"),
     (lambda d: d.update(skipped=True), "did not complete"),
     (lambda d: d.update(status="FAIL"), "did not complete"),
 ])
@@ -142,3 +144,10 @@ def test_booted_restore_proof_fails_closed(tmp_path, mutate, match):
         "--receipts-out", str(tmp_path / "receipts"),
     ])
     assert rc == 1
+
+
+def test_baseline_expand_contract_upgrade_path_passes_without_rc2_section():
+    doc = copy.deepcopy(_valid_v2_proof())
+    doc["upgradePath"] = booted.BASELINE_UPGRADE_PATH
+    doc.pop("rc2ToRc3Restore")
+    booted.verify_booted_proof(doc, IDENTITY, 900)
