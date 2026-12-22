@@ -288,7 +288,8 @@ def test_runs_itself_reports_only_what_its_own_proof_recorded():
 def test_the_lock_must_regenerate_to_the_dispatched_candidate(tmp_path):
     lock = tmp_path / 'platform-lock.json'
     lock.write_bytes(LOCK_BYTES)
-    assert rounds.regenerate_lock(tmp_path / 'platform-manifest.yaml', CANDIDATE.id, lock)['installer_sha'] == '4' * 40
+    outputs = rounds.regenerate_lock(tmp_path / 'platform-manifest.yaml', CANDIDATE.id, lock)
+    assert (outputs['installer_sha'], outputs['geospatial_grpc_sha']) == ('4' * 40, '7' * 40)
     with pytest.raises(ValueError, match='does not regenerate'):
         rounds.regenerate_lock(tmp_path / 'platform-manifest.yaml', 'sha256:' + '0' * 64, lock)
 

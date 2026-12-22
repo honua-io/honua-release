@@ -57,7 +57,8 @@ def regenerate_lock(manifest: Path, candidate_id: str, out: Path) -> dict:
     if promise.candidate_id(lock_bytes) != candidate_id:
         raise ValueError('the checked-out manifest does not regenerate the dispatched candidate lock')
     candidate = promise.Candidate.from_lock(lock_bytes)
-    return {'candidate_id': candidate.id, 'server_sha': candidate.server_sha or '',
+    grpc = json.loads(lock_bytes)['components']['geospatial-grpc']
+    return {'candidate_id': candidate.id, 'geospatial_grpc_sha': grpc['source']['revision'], 'server_sha': candidate.server_sha or '',
             'server_digest': candidate.identities['serverDigest'] or '',
             'installer_sha': candidate.identities['installerSha'] or ''}
 
