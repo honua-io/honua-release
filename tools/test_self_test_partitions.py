@@ -64,8 +64,8 @@ def test_partition_environments_preserve_signing_and_pins(manifest_jobs):
         setup = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-python@"))
         assert setup["with"]["cache"] == "pip"
         assert setup["with"]["cache-dependency-path"] == "tools/requirements-validation.txt"
-        node = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-node@"))
-        assert node["with"]["node-version"] == "22.23.3"
+    node = next(step for step in children["steps"] if step.get("uses", "").startswith("actions/setup-node@"))
+    assert node["with"]["node-version"] == "22.23.3"
 
 
 def test_partition_scope_includes_required_release_contracts():
