@@ -24,6 +24,7 @@ import jsonschema
 from candidate_lock_file import ROOT, sha256
 import rc_gate_window as window
 import release_promise_v2 as promise
+import run_history
 
 PRODUCER = 'commit-evidence'
 CASE_RESULTS_SCHEMA = 'honua.gate-case-results/v1'
@@ -57,12 +58,16 @@ class CommitRun:
     jobs: list
 
 
+def _jobs(run: dict, token: str) -> list[dict]:
+    return run_history.run_jobs(f'{window.API}/repos/{SERVER}/actions/runs/{run["id"]}', lambda url: window._get(url, token))
+
+
 def trusted_runs(workflow: str, commit: str, token: str) -> list[CommitRun]:
     """The workflow's trunk runs on the commit. A branch or pull request can run the same commit with less in it."""
     runs = window.commit_runs(window.ReceiptSource(SERVER, workflow, '', commit=commit), token)
     if runs is None:
         raise ValueError(f'the {workflow} runs on {commit} could not be listed in full')
-    return [CommitRun(run, window.run_jobs(SERVER, run['id'], token)) for run in runs
+    return [CommitRun(run, _jobs(run, token)) for run in runs
             if run['head_sha'] == commit and promise.is_trusted_trunk_run(run, SERVER, workflow)]
 
 
