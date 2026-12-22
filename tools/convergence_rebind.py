@@ -41,6 +41,8 @@ from typing import Any, Protocol
 
 import yaml
 
+import dotnet_ledger
+
 from check_protocol_certification import (NUGET_IDENTITY_FIELDS, NUGET_SDK_LANE, _valid_nuget_identity,
                                          _valid_python_wheel)
 from digests import receipt_digest
@@ -220,6 +222,11 @@ class GhCli:
         return checked_sha(sha, f"{repository} {branch} HEAD")
 
     def content(self, repository: str, path: str, revision: str) -> bytes:
+        if repository == dotnet_ledger.REPOSITORY and path == dotnet_ledger.PATH:
+            try:
+                return dotnet_ledger.fetch(revision)
+            except (ValueError, KeyError, subprocess.CalledProcessError) as exc:
+                raise Finding(f"upstream .NET ledger mismatch: {exc}") from exc
         obj = self._json(f"repos/{repository}/contents/{path}?ref={revision}")
         if obj.get("type") != "file" or obj.get("encoding") != "base64":
             raise Finding(f"upstream fetch mismatch: {repository}/{path}@{revision} is not a base64 file")
@@ -399,12 +406,20 @@ def project_official_protocol_assignments(root: Path) -> tuple[str, bytes]:
     manifest = load_manifest(root)
     bindings = {source: (component, artifact) for source, component, artifact in SDK_PRODUCERS}
     try:
+        js_name, js_version = declarations["sdk_js_identity"]()
+        js_component, js_artifact = bindings["sdk-js"]
+        if (manifest["components"][js_component]["artifact"] != f"npm:{js_name}"
+                or manifest["clientArtifacts"][js_artifact]["package"] != js_name):
+            raise Finding("pinned JS package differs from manifest component or published artifact")
+        identities["sdk-js"] = js_name
         for client in assignments["clients"]:
             source = client["source"]
+            if source == "sdk-js" and client["name"] in {"@honua/sdk-js", "@honua/sdk"}:
+                client["name"] = js_name
             if source not in identities or client["name"] != identities[source] or source in seen:
                 raise Finding("official client roster has an unknown, mismatched, or duplicate source identity")
             seen.add(source)
-            client["version"] = (declarations["sdk_js_version"]() if source == "sdk-js"
+            client["version"] = (js_version if source == "sdk-js"
                                  else declarations["source_sdk_version"](source))
             component, artifact = bindings[source]
             component_version = manifest["components"][component]["version"]

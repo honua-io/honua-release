@@ -171,6 +171,19 @@ def build_plan(catalog: dict, manifest: dict, request: PlanRequest) -> dict:
     clients = validate_catalog(catalog)
     targets, notes = resolve_targets(manifest, request)
     selected = [c for c in clients if request.scope == "all" or c["tier"] == "ga"]
+    # Moving trunk exercises the current package. A pinned run must keep the
+    # identity of the selected client artifact, including historical releases.
+    for index, client in enumerate(selected):
+        if client["id"] == "sdk-js":
+            name = "@honua/sdk"
+            if request.client_ref_mode == "pinned":
+                component = client["manifest_component"]
+                artifact = manifest.get("clientArtifacts", {}).get(component, {})
+                name = artifact.get("package", client["name"])
+                declared = manifest["components"][component].get("artifact")
+                if name not in {"@honua/sdk-js", "@honua/sdk"} or (declared and declared != f"npm:{name}"):
+                    raise ValueError("SDK matrix JS package identity mismatch")
+            selected[index] = {**client, "name": name}
     refs = {c["id"]: _resolve_client_ref(c, manifest, request.client_ref_mode) for c in selected}
     entries = [_plan_entry(client, target, refs[client["id"]]) for target in targets for client in selected]
     return {

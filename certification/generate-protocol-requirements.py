@@ -100,7 +100,7 @@ def source_sdk_version(source: str) -> str:
     return version
 
 
-def sdk_js_version() -> str:
+def sdk_js_identity() -> tuple[str, str]:
     """Bind every JS cell to the version in the two source-pinned declarations."""
     coverage = load(SOURCES / "sdk-js" / "sdk-coverage.v1.json")
     contract = load(SOURCES / "sdk-js" / "protocol-certification.v1.json")
@@ -110,11 +110,20 @@ def sdk_js_version() -> str:
     numeric = r"(?:0|[1-9][0-9]*)"
     identifier = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
     semver = rf"{numeric}\.{numeric}\.{numeric}(?:-{identifier}(?:\.{identifier})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
-    if sdk.get("package") != "@honua/sdk-js" or not isinstance(version, str) or not re.fullmatch(semver, version):
-        raise ValueError("pinned sdk-js coverage must declare @honua/sdk-js and an exact SemVer version")
-    if contract.get("canonicalClient") != "@honua/sdk-js" or contract.get("clientVersion") != version:
+    package = sdk.get("package")
+    if package not in ("@honua/sdk-js", "@honua/sdk") or not isinstance(version, str) or not re.fullmatch(semver, version):
+        raise ValueError("pinned sdk-js coverage must declare @honua/sdk-js or @honua/sdk and an exact SemVer version")
+    if contract.get("canonicalClient") != package or contract.get("clientVersion") != version:
         raise ValueError("pinned sdk-js coverage and protocol contract must declare the same client and version")
-    return version
+    if contract.get("sourceRepository") != "honua-io/honua-sdk-js":
+        raise ValueError("unexpected pinned sdk-js source repository")
+    if package == "@honua/sdk":
+        ui = coverage.get("ui") or {}
+        if version.startswith("0.") or ui.get("package") != "@honua/ui" or ui.get("version") != version:
+            raise ValueError("the current SDK requires a matching @honua/ui declaration at major version 1 or later")
+    return package, version
+
+
 def mcp_clients() -> list[tuple[str, str, str]]:
     """Read literal manifests fetched from the selected producer; never execute it.
 
@@ -817,7 +826,7 @@ def main() -> None:
     dotnet_version = source_sdk_version("sdk-dotnet")
     sdk_sources = [
         ("sdk-python", "capabilities", "Honua SDK Python", source_sdk_version("sdk-python"), "sdk-python", python_fixture),
-        ("sdk-js", "capabilities", "@honua/sdk-js", sdk_js_version(), "sdk-js", fixture_pins["sdk-js"]),
+        ("sdk-js", "capabilities", *sdk_js_identity(), "sdk-js", fixture_pins["sdk-js"]),
         ("sdk-dotnet", "coverage", "Honua SDK .NET", dotnet_version, "sdk-dotnet", "sha256:83eb29ac38a3fb54914c1252b273dbb7f7f4d651a8204aafb4108d14d6d23727"),
     ]
     sdk_capability_operations: dict[tuple[str, str], list[str]] = {}

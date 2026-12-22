@@ -346,3 +346,23 @@ def test_workflow_file_uses_typed_inputs_candidate_binding_and_pinned_actions():
     assert "github.event.inputs.dry_run" not in text
     assert "inputs.client_ref_mode == 'pinned'" in text
     assert "tools/sdk_matrix_receipt.py" in text
+
+
+def test_js_matrix_labels_moving_and_published_clients_separately():
+    catalog = json.loads(CATALOG_PATH.read_text())
+    manifest = sample_manifest()
+    component = manifest["components"]["honua-sdk-js"]
+    component["artifact"] = "npm:@honua/sdk-js"
+    manifest["clientArtifacts"] = {"honua-sdk-js": {"package": "@honua/sdk-js"}}
+
+    def name(mode):
+        plan = matrix.build_plan(catalog, manifest, matrix.PlanRequest("pinned", "ga", client_ref_mode=mode))
+        return next(row["client_name"] for row in plan["entries"] if row["client_id"] == "sdk-js")
+
+    assert name("trunk") == "@honua/sdk"
+    assert name("pinned") == "@honua/sdk-js"
+    component["artifact"] = "npm:@honua/sdk"
+    with pytest.raises(ValueError, match="identity"):
+        name("pinned")
+    manifest["clientArtifacts"]["honua-sdk-js"]["package"] = "@honua/sdk"
+    assert name("pinned") == "@honua/sdk"
