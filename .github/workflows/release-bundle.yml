@@ -279,7 +279,7 @@ jobs:
             --workflow-name "Realtime Cross-Transport Conformance" \
             --artifact-name 'realtime-cross-transport-conformance-{run_id}' \
             --receipt-name realtime-live-conformance-evidence.json \
-            --out-dir evidence/realtime --ref "${{ steps.producer_pins.outputs.sdk_js_sha }}" \
+            --out-dir evidence/realtime \
             --expected-head-sha "${{ steps.producer_pins.outputs.sdk_js_sha }}" \
             --input base_url="$CANDIDATE_ENVIRONMENT" \
             --input server_revision="$SERVER_REVISION" \
@@ -291,7 +291,7 @@ jobs:
             --workflow-name "Python SDK Conformance" \
             --artifact-name 'python-sdk-conformance-{run_id}-{run_attempt}' \
             --receipt-name protocol-certification-fragment.json \
-            --out-dir evidence/sdk-python --ref trunk \
+            --out-dir evidence/sdk-python \
             --expected-head-sha "$PYTHON_HARNESS_SHA" \
             --input server_image="$CANDIDATE_IMAGE" \
             --input server_seed_ref="$SERVER_REVISION" \
@@ -306,7 +306,7 @@ jobs:
             --workflow-name "gRPC protocol certification" \
             --artifact-name 'grpc-protocol-certification-release-{run_id}' \
             --receipt-name protocol-certification-fragment.json \
-            --out-dir evidence/protocol-grpc --ref "${{ steps.producer_pins.outputs.grpc_sha }}" \
+            --out-dir evidence/protocol-grpc \
             --expected-head-sha "${{ steps.producer_pins.outputs.grpc_sha }}" \
             --input tier=release --input server_image="$CANDIDATE_IMAGE" \
             --input server_source_sha="$SERVER_REVISION" --input release_cut="$CANDIDATE_CUT"
@@ -317,7 +317,7 @@ jobs:
             --workflow-name "MCP Protocol Certification" \
             --artifact-name 'mcp-protocol-certification-{run_id}-{run_attempt}' \
             --receipt-name protocol-certification-fragment.json \
-            --out-dir evidence/protocol-mcp --ref "${{ steps.producer_pins.outputs.mcp_sha }}" \
+            --out-dir evidence/protocol-mcp \
             --expected-head-sha "${{ steps.producer_pins.outputs.mcp_sha }}" \
             --input tier=release --input server_image="$CANDIDATE_IMAGE" \
             --input server_source_sha="$SERVER_REVISION" --input server_seed_ref="$SERVER_REVISION" \
