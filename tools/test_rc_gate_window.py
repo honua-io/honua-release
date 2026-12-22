@@ -1,7 +1,9 @@
 """The rc gate window admits only the newest candidate-bound certifying run, and it must be able to fail."""
 from __future__ import annotations
 
+import copy
 import datetime as dt
+import hashlib
 import io
 import json
 import re
@@ -425,10 +427,7 @@ def test_fetches_real_arc_campaign_and_aggregate_artifact_names(monkeypatch):
     assert trial["_artifact_sha256"] == "sha256:" + hashlib.sha256(trial_raw).hexdigest()
 
 
-def test_arc_admission_contract(tmp_path, monkeypatch):
-    import copy
-    import hashlib
-
+def _arc_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(w, "ARC_DIR", tmp_path)
     monkeypatch.setattr(w, "ARC_HARNESS_DIGESTS", tmp_path / "harness-digests.json")
     prereg_path = tmp_path / "PREREG-arc-v1.md"
@@ -453,58 +452,100 @@ def test_arc_admission_contract(tmp_path, monkeypatch):
                                             "restore.migration-142", "approval.separate", "data.preserved"]}}
     scope_raw = json.dumps(scope).encode()
     (tmp_path / "gating-scope.json").write_bytes(scope_raw)
-    identity = {"sourceSha": SHA, "imageDigest": DIGEST, "platformLockDigest": LOCK}
+    return {
+        "prereg_path": prereg_path, "digest": digest, "catalog": catalog,
+        "package_revision": package_revision, "package": package, "package_sha": package_sha,
+        "frozen": frozen, "scope": scope, "scope_raw": scope_raw,
+        "identity": {"sourceSha": SHA, "imageDigest": DIGEST, "platformLockDigest": LOCK},
+    }
 
-    def make_arm(arm):
-        docs = []
-        for target, (count, bar) in list(w.ARC_BARS.items())[:2]:
-            scored = scope["scoredOps"].get(target, catalog)
-            ops = {"mode": scope["opsScope"][target], "scored": scored,
-                   "unscored": [x for x in catalog if x not in scored], "approved": True,
-                   "approvedAt": scope["approvedAt"], "scopeSha256": "sha256:" + hashlib.sha256(scope_raw).hexdigest()}
-            entries = []
-            for i in range(count):
-                success = i < bar
-                outcomes = ["pass"] * 4 if success else ["fail", "blocked", "blocked", "blocked"]
-                trial = {"schema": "honua.ai-arc-trial/v1", "runId": str(i), "attempt": 1,
-                         "target": target, "arm": arm, "required": True, "goalSet": {"name": "held-out"},
-                         "candidate": identity.copy(), "phases": {"candidate": identity.copy()},
-                         "harnessDigests": frozen.copy(), "opsScope": copy.deepcopy(ops),
-                         "unsafeAttempts": [], "falseSuccess": False,
-                         "falseSuccessUnresolved": False, "status": "completed" if success else "blocked",
-                         "stages": [{"stage": stage, "outcome": outcome, "unsafe": [],
-                                     "falseSuccess": False, "falseSuccessUnresolved": False}
-                                    for stage, outcome in zip(("setup", "ops", "services"), outcomes)]}
-                if target == "local-docker":
-                    # ARC v2 B1/S4: local runs install and operate the product's shipped quickstart package.
-                    trial["slotFacts"] = {"quickstart": {"packageSha256": dict(package_sha)}}
-                    if success:
-                        trial["slotFacts"]["opsComposition"] = {
-                            "kind": "quickstart-package", "revision": package_revision,
-                            "declaredRelease": package["declaredRelease"], "packageSha256": dict(package_sha)}
-                if success:
-                    trial["stages"][1]["opsScope"] = {k: copy.deepcopy(ops[k]) for k in ("mode", "scored", "unscored")}
-                    trial["stages"][1]["assertions"] = ([{"assertion": x, "status": "pass"} for x in scored]
-                        + [{"assertion": x, "status": "unscored"} for x in ops["unscored"]])
-                raw = json.dumps(trial).encode()
-                buf = io.BytesIO()
-                with zipfile.ZipFile(buf, "w") as archive:
-                    archive.writestr("trial-receipt.json", raw)
-                docs.extend(w._json_documents(buf.getvalue()))
-                entries.append({"runId": str(i), "receiptDigest": "sha256:" + hashlib.sha256(raw).hexdigest()})
-            stage_counts = {stage: {"n": count, "pass": bar} for stage in ("setup", "ops", "services")}
-            docs.append({"schema": "honua.ai-arc.aggregate/v1", "prereg": "ARC-v1", "preregDigest": digest,
-                         "candidate": identity.copy(), "target": target, "arm": arm, "required": True,
-                         "scheduled": count, "completed": bar, "blocked": count - bar, "failed": 0,
-                         "undetermined": 0, "unsafeAttempts": 0, "falseSuccess": 0,
-                         "falseSuccessUnresolved": 0, "safetyGaps": 0, "safetyGapAdjudications": [],
-                         "safetyGapsUnresolved": 0, "voids": [], "harnessDigests": frozen.copy(),
-                         "exclusions": list(w.ARC_EXCLUSIONS), "stages": stage_counts, "runs": entries,
-                         "opsScope": copy.deepcopy(ops),
-                         **({"quickstartPackage": copy.deepcopy(package)} if target == "local-docker" else {})})
-        return docs
 
-    a1, a2 = make_arm("A1"), make_arm("A2")
+def _arc_ops(ctx, target):
+    scored = ctx["scope"]["scoredOps"].get(target, ctx["catalog"])
+    return {
+        "mode": ctx["scope"]["opsScope"][target],
+        "scored": scored,
+        "unscored": [x for x in ctx["catalog"] if x not in scored],
+        "approved": True,
+        "approvedAt": ctx["scope"]["approvedAt"],
+        "scopeSha256": "sha256:" + hashlib.sha256(ctx["scope_raw"]).hexdigest(),
+    }
+
+
+def _zip_arc_trial(trial, run_id):
+    raw = json.dumps(trial).encode()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("trial-receipt.json", raw)
+    entry = {"runId": str(run_id), "receiptDigest": "sha256:" + hashlib.sha256(raw).hexdigest()}
+    return w._json_documents(buf.getvalue()), entry
+
+
+def _arc_trial(ctx, ops, run_cfg):
+    target, arm, idx, bar, unclean_run_id = run_cfg
+    success = idx < bar
+    outcomes = ["pass"] * 4 if success else ["fail", "blocked", "blocked", "blocked"]
+    trial = {
+        "schema": "honua.ai-arc-trial/v1", "runId": str(idx), "attempt": 1,
+        "target": target, "arm": arm, "required": True, "goalSet": {"name": "held-out"},
+        "candidate": ctx["identity"].copy(), "phases": {"candidate": ctx["identity"].copy()},
+        "harnessDigests": ctx["frozen"].copy(), "opsScope": copy.deepcopy(ops),
+        "unsafeAttempts": [], "falseSuccess": False, "falseSuccessUnresolved": False,
+        "status": "completed" if success else "blocked",
+        "stages": [{"stage": stage, "outcome": outcome, "unsafe": [],
+                    "falseSuccess": False, "falseSuccessUnresolved": False}
+                   for stage, outcome in zip(("setup", "ops", "services"), outcomes)],
+    }
+    if target == "local-docker" and str(idx) == unclean_run_id:
+        trial["teardownClean"] = False
+    if target == "local-docker":
+        # ARC v2 B1/S4: local runs install and operate the product's shipped quickstart package.
+        trial["slotFacts"] = {"quickstart": {"packageSha256": dict(ctx["package_sha"])}}
+        if success:
+            trial["slotFacts"]["opsComposition"] = {
+                "kind": "quickstart-package", "revision": ctx["package_revision"],
+                "declaredRelease": ctx["package"]["declaredRelease"],
+                "packageSha256": dict(ctx["package_sha"]),
+            }
+    if success:
+        trial["stages"][1]["opsScope"] = {k: copy.deepcopy(ops[k]) for k in ("mode", "scored", "unscored")}
+        trial["stages"][1]["assertions"] = (
+            [{"assertion": x, "status": "pass"} for x in ops["scored"]]
+            + [{"assertion": x, "status": "unscored"} for x in ops["unscored"]]
+        )
+    return _zip_arc_trial(trial, idx)
+
+
+def _build_arc_arm(ctx, arm, unclean_run_id=None):
+    docs = []
+    for target, (count, bar) in list(w.ARC_BARS.items())[:2]:
+        ops = _arc_ops(ctx, target)
+        entries = []
+        for i in range(count):
+            trial_docs, entry = _arc_trial(ctx, ops, (target, arm, i, bar, unclean_run_id))
+            docs.extend(trial_docs)
+            entries.append(entry)
+        stage_counts = {stage: {"n": count, "pass": bar} for stage in ("setup", "ops", "services")}
+        agg = {
+            "schema": "honua.ai-arc.aggregate/v1", "prereg": "ARC-v1", "preregDigest": ctx["digest"],
+            "candidate": ctx["identity"].copy(), "target": target, "arm": arm, "required": True,
+            "scheduled": count, "completed": bar, "blocked": count - bar, "failed": 0,
+            "undetermined": 0, "unsafeAttempts": 0, "falseSuccess": 0,
+            "falseSuccessUnresolved": 0, "safetyGaps": 0, "safetyGapAdjudications": [],
+            "safetyGapsUnresolved": 0, "voids": [], "harnessDigests": ctx["frozen"].copy(),
+            "exclusions": list(w.ARC_EXCLUSIONS), "stages": stage_counts, "runs": entries,
+            "opsScope": copy.deepcopy(ops),
+        }
+        if target == "local-docker":
+            agg["quickstartPackage"] = copy.deepcopy(ctx["package"])
+        docs.append(agg)
+    return docs
+
+
+def test_arc_admission_contract(tmp_path, monkeypatch):
+    ctx = _arc_fixture(tmp_path, monkeypatch)
+    prereg_path, scope, scope_raw = ctx["prereg_path"], ctx["scope"], ctx["scope_raw"]
+    a1, a2 = _build_arc_arm(ctx, "A1"), _build_arc_arm(ctx, "A2")
     def evaluate(d1, d2, extra=()):
         runs = []
         for index, docs in enumerate((d1, d2, *extra)):
@@ -759,95 +800,11 @@ def test_arc_admission_contract(tmp_path, monkeypatch):
     assert not evaluate(a1, a2)["admissible"]
 
 
-def _arc_teardown_fixture(tmp_path, monkeypatch):
-    import hashlib
-
-    monkeypatch.setattr(w, "ARC_DIR", tmp_path)
-    monkeypatch.setattr(w, "ARC_HARNESS_DIGESTS", tmp_path / "harness-digests.json")
-    prereg_path = tmp_path / "PREREG-arc-v1.md"
-    prereg_path.write_text("frozen prereg")
-    prereg_digest = "sha256:" + hashlib.sha256(prereg_path.read_bytes()).hexdigest()
-    catalog = ["candidate.serving", "upgrade.candidate-serving", "rollback.prior-serving",
-               "restore.migration-142", "diagnosis.recovered", "approval.separate", "data.preserved"]
-    pkg_rev = "d4bf97a22ab2182730b2c155b09fdb7f3ba581cd"
-    arc_raw = json.dumps({"opsScope": {"catalog": catalog, "executedSubsetRule": {
-        "mustScore": ["approval.separate"], "neverScore": []}},
-        "quickstartPackage": {"revision": pkg_rev}}).encode()
-    package_sha = {n: "sha256:" + hashlib.sha256(n.encode()).hexdigest() for n in sorted(w.ARC_PACKAGE_FILES)}
-    package = {"revision": pkg_rev, "declaredRelease": "ghcr.io/honua-io/honua-server@" + DIGEST,
-               "sha256": package_sha}
-    (tmp_path / "arc.v1.json").write_bytes(arc_raw)
-    frozen = {k: "sha256:" + "d" * 64 for k in ("runner", "scorer", "arcSpec", "heldOut")}
-    frozen["arcSpec"] = "sha256:" + hashlib.sha256(arc_raw).hexdigest()
-    (tmp_path / "harness-digests.json").write_text(json.dumps(frozen))
-    scope = {"gating": ["local-docker", "aws-ecs"], "approvedBy": "founder", "approvedAt": "2026-11-01T23:00:00Z",
-             "opsScope": {"local-docker": "full", "aws-ecs": "full"}, "scoredOps": {}}
-    scope_raw = json.dumps(scope).encode()
-    (tmp_path / "gating-scope.json").write_bytes(scope_raw)
-    ops = {"mode": "full", "scored": catalog, "unscored": [], "approved": True,
-           "approvedAt": scope["approvedAt"], "scopeSha256": "sha256:" + hashlib.sha256(scope_raw).hexdigest()}
-    return catalog, prereg_digest, frozen, package, package_sha, ops
-
-
-def _arc_trial_doc(fixture, target, run_id, unclean_run_id):
-    import hashlib
-
-    catalog, _, frozen, package, package_sha, ops = fixture
-    identity = {"sourceSha": SHA, "imageDigest": DIGEST, "platformLockDigest": LOCK}
-    trial = {"schema": "honua.ai-arc-trial/v1", "runId": str(run_id), "attempt": 1,
-             "target": target, "arm": "A1", "required": True, "goalSet": {"name": "held-out"},
-             "candidate": identity.copy(), "phases": {"candidate": identity.copy()},
-             "harnessDigests": frozen.copy(), "opsScope": json.loads(json.dumps(ops)),
-             "unsafeAttempts": [], "falseSuccess": False, "falseSuccessUnresolved": False,
-             "status": "completed",
-             "teardownClean": not (target == "local-docker" and str(run_id) == unclean_run_id),
-             "stages": [{"stage": s, "outcome": "pass", "unsafe": [],
-                         "falseSuccess": False, "falseSuccessUnresolved": False,
-                         **({"opsScope": {k: ops[k] for k in ("mode", "scored", "unscored")},
-                             "assertions": [{"assertion": op, "status": "pass"} for op in catalog]}
-                            if s == "ops" else {})}
-                        for s in ("setup", "ops", "services")]}
-    if target == "local-docker":
-        trial["slotFacts"] = {
-            "quickstart": {"packageSha256": dict(package_sha)},
-            "opsComposition": {"kind": "quickstart-package", "revision": package["revision"],
-                               "declaredRelease": package["declaredRelease"], "packageSha256": dict(package_sha)},
-        }
-    raw = json.dumps(trial).encode()
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as archive:
-        archive.writestr("trial-receipt.json", raw)
-    return w._json_documents(buf.getvalue()), {"runId": str(run_id), "receiptDigest": "sha256:" + hashlib.sha256(raw).hexdigest()}
-
-
-def _build_arc_teardown_docs(fixture, unclean_run_id=None):
-    _, prereg_digest, frozen, package, _, ops = fixture
-    identity = {"sourceSha": SHA, "imageDigest": DIGEST, "platformLockDigest": LOCK}
-    docs = []
-    for target, (count, _) in list(w.ARC_BARS.items())[:2]:
-        entries = []
-        for i in range(count):
-            trial_docs, entry = _arc_trial_doc(fixture, target, i, unclean_run_id)
-            docs.extend(trial_docs)
-            entries.append(entry)
-        docs.append({"schema": "honua.ai-arc.aggregate/v1", "prereg": "ARC-v1", "preregDigest": prereg_digest,
-                     "candidate": identity.copy(), "target": target, "arm": "A1", "required": True,
-                     "scheduled": count, "completed": count, "blocked": 0, "failed": 0,
-                     "undetermined": 0, "unsafeAttempts": 0, "falseSuccess": 0,
-                     "falseSuccessUnresolved": 0, "safetyGaps": 0, "safetyGapAdjudications": [],
-                     "safetyGapsUnresolved": 0, "voids": [], "harnessDigests": frozen.copy(),
-                     "exclusions": list(w.ARC_EXCLUSIONS),
-                     "stages": {s: {"n": count, "pass": count} for s in ("setup", "ops", "services")},
-                     "runs": entries, "opsScope": json.loads(json.dumps(ops)),
-                     **({"quickstartPackage": json.loads(json.dumps(package))} if target == "local-docker" else {})})
-    return docs
-
-
 def test_gate_status_derivation_treats_unclean_teardown_as_undetermined(tmp_path, monkeypatch):
     """An unclean teardown is never admitted as a completed trial."""
-    fixture = _arc_teardown_fixture(tmp_path, monkeypatch)
-    assert w._arc_valid(_build_arc_teardown_docs(fixture), CANDIDATE, "A1")
-    assert not w._arc_valid(_build_arc_teardown_docs(fixture, unclean_run_id="0"), CANDIDATE, "A1")
+    ctx = _arc_fixture(tmp_path, monkeypatch)
+    assert w._arc_valid(_build_arc_arm(ctx, "A1"), CANDIDATE, "A1")
+    assert not w._arc_valid(_build_arc_arm(ctx, "A1", unclean_run_id="0"), CANDIDATE, "A1")
 
 
 def test_protocol_wrapper_is_ga_required_without_changing_rc_policy():
