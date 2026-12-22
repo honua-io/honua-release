@@ -9,36 +9,6 @@ on:
       - tools/test_agent_e2e_aws_install.py
       - tools/fixtures/agent-e2e-aws-install/**
       - certification/agent-e2e/expectations/aws-install/**
-  workflow_dispatch:
-    inputs:
-      goal_id:
-        description: Topology goal id
-        required: true
-        type: choice
-        options:
-          - city-gis-ecs
-          - county-eks
-          - town-lambda
-      agent:
-        description: MCP client
-        required: true
-        type: choice
-        options:
-          - claude-cli
-          - codex-cli
-      model:
-        description: Model id for that client (claude-opus-5-5, claude-sonnet-5-5, gpt-6.1-sol, gpt-6.1-terra)
-        required: true
-        type: string
-      lock_digest:
-        description: sha256 digest of the later ops candidate. Setup itself installs 2026.1-rc.1.
-        required: true
-        type: string
-      lock_run_id:
-        description: Optional workflow run id that produced lock_digest. Format is checked; the digest is not downloaded.
-        required: false
-        type: string
-        default: ""
 
 permissions:
   contents: read
