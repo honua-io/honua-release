@@ -351,6 +351,9 @@ def main(argv: list[str] | None = None) -> int:
             result, checks = _row_checks(args)
             document = build_row_receipt(args.row, args.lock.read_bytes(), (_row_observed(args), result, checks))
             write_receipt(args.out, document)
+            if document.get('status') != 'pass':
+                print(f"::error::round row {args.row} did not pass (status={document.get('status')})", file=sys.stderr)
+                return 1
     except (OSError, ValueError, KeyError) as error:
         print(f'::error::round receipts {args.command}: {error}', file=sys.stderr)
         return 1

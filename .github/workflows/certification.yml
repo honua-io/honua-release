@@ -506,11 +506,12 @@ jobs:
           path: out/gate-report.json
 
       - name: Enforce gate result
+        env:
+          OVERALL: ${{ steps.assemble.outputs.overall_status }}
+          ENFORCEMENT: ${{ inputs.enforcement }}
         run: |
-          set -e
-          OVERALL='${{ steps.assemble.outputs.overall_status }}'
-          echo "overall conformance status: $OVERALL (enforcement=${{ inputs.enforcement }})"
-          if [ "$OVERALL" = "fail" ]; then
-            echo "::error::cross-repo conformance gate FAILED"; exit 1
+          set -euo pipefail
+          echo "overall conformance status: ${OVERALL:-empty} (enforcement=${ENFORCEMENT:-unset})"
+          if [ "$OVERALL" != "pass" ]; then
+            echo "::error::cross-repo conformance gate did not pass (overall=${OVERALL:-empty})"; exit 1
           fi
-          echo "gate not red (overall=$OVERALL)"

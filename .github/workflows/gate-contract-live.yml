@@ -184,14 +184,11 @@ jobs:
           ENFORCEMENT: ${{ inputs.enforcement || 'bootstrap' }}
         run: |
           set -euo pipefail
-          status="${STATUS:-blocked}"
+          status="${STATUS:-fail}"
           echo "status=$status" >> "$GITHUB_OUTPUT"
           echo "contract-live: $status (enforcement=$ENFORCEMENT)"
-          if [ "$status" = fail ]; then
-            echo "::error::the candidate's advertised contract versions differ from its declaration"; exit 1
-          fi
-          if [ "$status" != pass ] && [ "$ENFORCEMENT" = strict ]; then
-            echo "::error::strict enforcement requires contract-live to pass (status: $status)"; exit 1
+          if [ "$status" != pass ]; then
+            echo "::error::contract-live did not pass (status: $status, enforcement=$ENFORCEMENT)"; exit 1
           fi
 
   # The published .NET, Python and JS SDKs, installed at the locked versions, drive the candidate.

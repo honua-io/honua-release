@@ -194,7 +194,7 @@ jobs:
         uses: ./.github/actions/gate-fragment
         with:
           gate: contract-rest-sdk
-          status: ${{ env.status || 'blocked' }}
+          status: ${{ env.status || 'fail' }}
           source: ${{ env.source || 'blocked' }}
           why: ${{ env.why || 'job crashed before recording a result' }}
           enforcement: ${{ inputs.enforcement }}
@@ -291,7 +291,7 @@ jobs:
         uses: ./.github/actions/gate-fragment
         with:
           gate: contract-suppression
-          status: ${{ env.status || 'blocked' }}
+          status: ${{ env.status || 'fail' }}
           source: ${{ steps.read.outputs.readable == '1' && 'honua-server-variables' || 'blocked' }}
           why: ${{ env.why || 'job crashed before recording a result' }}
           enforcement: ${{ inputs.enforcement }}
@@ -394,6 +394,7 @@ jobs:
       - name: Require every expected gate fragment
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MCP_ROSTER_RESULT: ${{ needs.mcp-tool-roster.result }}
         run: |
           set -euo pipefail
           mkdir -p fragments
@@ -406,6 +407,13 @@ jobs:
                   enforcement:"strict", evidence_url:$run}' > "fragments/$gate.json"
             fi
           done
+          if [ "${MCP_ROSTER_RESULT}" != "success" ]; then
+            echo "::error::mcp-tool-roster did not succeed (result=${MCP_ROSTER_RESULT:-empty}) — recording it as failed"
+            jq -n --arg gate "contract-mcp-tool-roster" --arg run "$RUN_URL" --arg res "${MCP_ROSTER_RESULT:-empty}" \
+              '{gate:$gate, status:"fail", source:"missing",
+                why:("mcp-tool-roster job result was " + $res),
+                enforcement:"strict", evidence_url:$run}' > "fragments/contract-mcp-tool-roster.json"
+          fi
           ls -1 fragments
 
       - name: Assemble gate-report.json
@@ -447,11 +455,13 @@ jobs:
           name: contract-gate-report
           path: out/gate-report.json
       - name: Enforce
+        env:
+          OVERALL: ${{ steps.assemble.outputs.overall_status }}
+          ENFORCEMENT: ${{ inputs.enforcement }}
         run: |
-          set -e
-          OVERALL='${{ steps.assemble.outputs.overall_status }}'
-          echo "contract gate: $OVERALL (enforcement=${{ inputs.enforcement }})"
-          [ "$OVERALL" = "fail" ] && { echo "::error::contract gate FAILED"; exit 1; } || echo "not red"
+          set -euo pipefail
+          echo "contract gate: ${OVERALL:-empty} (enforcement=${ENFORCEMENT:-unset})"
+          [ "$OVERALL" = "pass" ] || { echo "::error::contract gate did not pass (overall=${OVERALL:-empty})"; exit 1; }
       - name: Emit candidate-bound release promise receipt
         if: ${{ success() && inputs.platform_lock_digest != '' && needs.mcp-tool-roster.result == 'success' }}
         uses: ./.github/actions/kept-gate-receipt

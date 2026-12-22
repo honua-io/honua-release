@@ -360,11 +360,13 @@ jobs:
           path: out/gate-report.json
 
       - name: Enforce
+        env:
+          OVERALL: ${{ steps.assemble.outputs.overall_status }}
+          ENFORCEMENT: ${{ inputs.enforcement }}
         run: |
-          set -e
-          OVERALL='${{ steps.assemble.outputs.overall_status }}'
-          echo "security gate: $OVERALL (enforcement=${{ inputs.enforcement }})"
-          [ "$OVERALL" = "fail" ] && { echo "::error::security gate FAILED"; exit 1; } || echo "not red"
+          set -euo pipefail
+          echo "security gate: ${OVERALL:-empty} (enforcement=${ENFORCEMENT:-unset})"
+          [ "$OVERALL" = "pass" ] || { echo "::error::security gate did not pass (overall=${OVERALL:-empty})"; exit 1; }
 
       - name: Emit candidate-bound release promise receipt
         if: ${{ success() && (inputs.platform_lock_digest) }}

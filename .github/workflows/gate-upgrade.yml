@@ -822,11 +822,13 @@ jobs:
           path: out/gate-report.json
 
       - name: Enforce
+        env:
+          OVERALL: ${{ steps.assemble.outputs.overall_status }}
+          ENFORCEMENT: ${{ inputs.enforcement }}
         run: |
-          set -e
-          OVERALL='${{ steps.assemble.outputs.overall_status }}'
-          echo "upgrade gate: $OVERALL (enforcement=${{ inputs.enforcement }})"
-          [ "$OVERALL" = "fail" ] && { echo "::error::upgrade gate FAILED"; exit 1; } || echo "not red"
+          set -euo pipefail
+          echo "upgrade gate: ${OVERALL:-empty} (enforcement=${ENFORCEMENT:-unset})"
+          [ "$OVERALL" = "pass" ] || { echo "::error::upgrade gate did not pass (overall=${OVERALL:-empty})"; exit 1; }
       - name: Fetch and verify Launch Stack CFN upgrade/rollback proof from trunk producer
         id: cfn_proof
         if: ${{ success() && (inputs.platform_lock_digest || inputs.lock_digest) && inputs.cfn_upgrade_run_id != '' }}

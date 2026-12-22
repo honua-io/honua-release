@@ -20,8 +20,8 @@ SELF_TEST_PATHS = (
     "e2e/test_historical_candidate.py", "certification/console-read-approve/test_run.py",
 )
 
-# Opt-in PostgreSQL tests run in the dedicated database job; the remaining four are
-# existing environment-gated or empty-parameter skips awaiting follow-up wiring.
+# Opt-in PostgreSQL tests run in the dedicated database job; the remaining three are
+# environment-gated skips awaiting dedicated runner binaries or sibling checkouts.
 ALLOWED_SKIPS = (
     "tools/hosted_pilot/fixture_import_handoff_test.py::",
     "tools/hosted_pilot/fixture_provisioner_postgres_test.py::",
@@ -35,7 +35,6 @@ ALLOWED_SKIPS = (
     "tools/test_agent_e2e_studio_tenant_database.py::",
     "e2e/test_cloud.py::test_cell_operation_policy_literal_is_accepted_by_terraform_for_the_iac_type",
     "tools/test_agent_e2e_aws_install.py::test_real_binary_catalog_and_development_issuer",
-    "tools/test_check_journey_receipts.py::test_each_cell_passes_on_its_own_targets_evidence_and_not_on_ecs_evidence[NOTSET]",
     "tools/test_g3_compose_quickstart.py::test_live_public_quickstart_when_the_server_checkout_is_present",
 )
 

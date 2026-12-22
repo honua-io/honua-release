@@ -195,6 +195,7 @@ jobs:
           name: ${{ needs.live-regression.outputs.summary_artifact }}
           path: round/live-round
       - name: Write the stack rows' receipts
+        id: write_receipts
         env:
           INSTALL: ${{ needs.install.result }}
           JOURNEY: ${{ needs.journey-installed.result }}
@@ -202,22 +203,47 @@ jobs:
           LIVE: ${{ needs.live-regression.result }}
         run: |
           set -euo pipefail
+          ROW_FAILED=0
           row() {
             local name="$1" outcome="$2" result="$3" args=()
             [[ "$outcome" == success ]] && args=(--result "$result")
-            python3 tools/round_receipts.py row "$name" "${args[@]}" --lock round/round-lock/platform-lock.json \
-              --observed round/round-install/observed.json --out receipts
+            if ! python3 tools/round_receipts.py row "$name" "${args[@]}" --lock round/round-lock/platform-lock.json \
+              --observed round/round-install/observed.json --out receipts; then
+              ROW_FAILED=1
+            fi
           }
           row install "$INSTALL" round/round-install/launch-stack-install.json
           row journey-installed "$JOURNEY" round/round-result-journey-installed/journey-installed.json
           row clients-through-waf "$CLIENTS" round/round-result-clients-through-waf/clients-through-waf.json
           row live-regression "$LIVE" round/live-round/live-round.json
+          echo "row_failed=$ROW_FAILED" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
           name: stack-receipts
           path: receipts/
           if-no-files-found: error
           retention-days: 14
+      - name: Fail if any stack row failed or skipped
+        env:
+          ROW_FAILED: ${{ steps.write_receipts.outputs.row_failed }}
+          INSTALL: ${{ needs.install.result }}
+          JOURNEY: ${{ needs.journey-installed.result }}
+          CLIENTS: ${{ needs.clients-through-waf.result }}
+          LIVE: ${{ needs.live-regression.result }}
+        run: |
+          set -euo pipefail
+          for pair in "install=$INSTALL" "journey-installed=$JOURNEY" "clients-through-waf=$CLIENTS" "live-regression=$LIVE"; do
+            name="${pair%%=*}"; result="${pair#*=}"
+            if [[ "$result" != success ]]; then
+              echo "::error::stack row $name did not succeed (result=${result:-empty})"
+              exit 1
+            fi
+          done
+          if [[ "${ROW_FAILED:-1}" != 0 ]]; then
+            echo "::error::one or more stack row receipts did not pass"
+            exit 1
+          fi
 
   teardown:
     needs: [install, stack-receipts, exploration]
@@ -295,33 +321,74 @@ jobs:
           name: runs-itself-proof
           path: round/runs-itself-proof
       - name: Write the Runs-Itself receipt and collect every row
+        id: collect
         env:
           RUNS_ITSELF: ${{ needs.runs-itself.result }}
           STACK_TEARDOWN: ${{ needs.teardown.result }}
+          STACK_RECEIPTS_RESULT: ${{ needs.stack-receipts.result }}
         run: |
           set -euo pipefail
+          PROMISE_FAILED=0
           mkdir -p receipts
           if compgen -G "round/stack-receipts/*.json" > /dev/null; then
             cp round/stack-receipts/*.json receipts/
           else
             echo "::error::The stack rows wrote no receipts"
+            PROMISE_FAILED=1
           fi
           if [[ "$RUNS_ITSELF" != skipped ]]; then
             args=()
             [[ "$RUNS_ITSELF" == success ]] && args=(--result round/runs-itself-proof/runs-itself-proof.json)
-            python3 tools/round_receipts.py row runs-itself "${args[@]}" --lock round/round-lock/platform-lock.json \
-              --out receipts
+            if ! python3 tools/round_receipts.py row runs-itself "${args[@]}" --lock round/round-lock/platform-lock.json \
+              --out receipts; then
+              PROMISE_FAILED=1
+            fi
+          fi
+          for required in install journey-installed clients-through-waf live-regression; do
+            if [[ ! -s "receipts/$required.json" ]]; then
+              echo "::error::missing stack row receipt: $required"
+              PROMISE_FAILED=1
+            elif [[ "$(jq -r '.status // "missing"' "receipts/$required.json")" != pass ]]; then
+              echo "::error::stack row receipt did not pass: $required"
+              PROMISE_FAILED=1
+            fi
+          done
+          if [[ "$RUNS_ITSELF" != skipped ]]; then
+            if [[ ! -s receipts/runs-itself.json ]]; then
+              echo "::error::missing runs-itself receipt"
+              PROMISE_FAILED=1
+            elif [[ "$(jq -r '.status // "missing"' receipts/runs-itself.json)" != pass ]]; then
+              echo "::error::runs-itself receipt did not pass"
+              PROMISE_FAILED=1
+            fi
+          fi
+          if [[ "$STACK_RECEIPTS_RESULT" != success ]]; then
+            echo "::error::stack-receipts job did not succeed (result=${STACK_RECEIPTS_RESULT:-empty})"
+            PROMISE_FAILED=1
           fi
           {
             echo "| row | status | checks | failed |"
             echo "|---|---|---|---|"
-            jq -r '"| \(.row) | \(.status) | \(.checks.total) | \(.checks.failed) |"' receipts/*.json
+            if compgen -G "receipts/*.json" > /dev/null; then
+              jq -r '"| \(.row) | \(.status) | \(.checks.total) | \(.checks.failed) |"' receipts/*.json
+            fi
             echo ""
             echo "Round stack teardown: $STACK_TEARDOWN"
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "promise_failed=$PROMISE_FAILED" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
           name: release-promise-receipts
           path: receipts/
           if-no-files-found: error
           retention-days: 14
+      - name: Fail if any promise row failed, skipped, or went missing
+        env:
+          PROMISE_FAILED: ${{ steps.collect.outputs.promise_failed }}
+        run: |
+          set -euo pipefail
+          if [[ "${PROMISE_FAILED:-1}" != 0 ]]; then
+            echo "::error::candidate-round promise receipts did not all pass"
+            exit 1
+          fi
