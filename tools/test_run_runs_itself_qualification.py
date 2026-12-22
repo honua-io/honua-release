@@ -338,6 +338,29 @@ def test_an_undelivered_or_unreadable_inbox_is_not_verified(tmp_path, field, val
     assert entry['notificationVerified'] is True and 'inboxIncidentIds' not in entry
 
 
+def test_a_message_dead_lettered_while_the_queue_drains_is_not_delivered():
+    aws = FakeRunsItselfAws()
+
+    def dead_letters_on_queue_read(*command):
+        if command[1] == 'get-queue-attributes' and command[3].endswith('-ops'):
+            aws.dlq_count = 1
+        return aws(*command)
+    with pytest.raises(ObservationError, match='OpsDeadLetters contains undelivered'):
+        ri_aws.verify_inbox_clean(dead_letters_on_queue_read, STACK)
+
+
+def test_two_failed_receives_leave_time_for_the_inbox_to_drain(tmp_path):
+    aws, tap, waited = FakeRunsItselfAws(), FakeTap(), []
+
+    def drains_after_four_minutes(client, stack):
+        aws.queued_count = 1 if sum(waited) < 240 else 0
+        ri_aws.verify_inbox_clean(client, stack)
+    runner, _ = _fake_gate_runner(tap=tap)
+    deps = _deps(aws, runner, tap, verify_inbox=drains_after_four_minutes, sleep=waited.append)
+    entry = driver.run_qualification(_config(tmp_path), deps, (2,))['rows']['operates-2']
+    assert entry['status'] == 'PASS'
+
+
 def test_an_outbox_that_drains_while_polling_is_verified(tmp_path):
     aws, tap = FakeRunsItselfAws(), FakeTap()
     checks = []

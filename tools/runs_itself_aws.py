@@ -173,11 +173,13 @@ def verify_inbox_clean(aws: Any, stack_name: str) -> None:
     an empty outbox read after that notice reached the topic shows that OpsEvents took the notice too.
     """
     resources = _notification_resources(aws, stack_name)
-    _require_inbox_clean(aws, resources)
+    _require_outbox_empty(aws, resources)
     waiting = _queue_counts(aws, resources['OpsEvents'], 'ApproximateNumberOfMessages',
                             'ApproximateNumberOfMessagesNotVisible')
     if any(waiting):
         raise MetricPendingError('The server has not taken every message off OpsEvents')
+    # Read last: a message the server keeps failing leaves OpsEvents for the dead-letter queue.
+    _require_no_dead_letters(aws, resources)
 
 
 def _queue_counts(aws: Any, queue_url: str, *names: str) -> list[int]:
@@ -188,13 +190,21 @@ def _queue_counts(aws: Any, queue_url: str, *names: str) -> list[int]:
     return [int(count) for count in counts]
 
 
-def _require_inbox_clean(aws: Any, resources: dict[str, str]) -> None:
+def _require_no_dead_letters(aws: Any, resources: dict[str, str]) -> None:
     require(_queue_counts(aws, resources['OpsDeadLetters'], 'ApproximateNumberOfMessages') == [0],
             'OpsDeadLetters contains undelivered ops-inbox messages')
+
+
+def _require_outbox_empty(aws: Any, resources: dict[str, str]) -> None:
     param = aws('ssm', 'get-parameter', '--name', resources['WatchdogState']).get('Parameter', {})
     state = decode_watchdog_state(str(param.get('Value', '')))
     if state['outbox']:
         raise MetricPendingError('Watchdog outbox still has undelivered notices')
+
+
+def _require_inbox_clean(aws: Any, resources: dict[str, str]) -> None:
+    _require_no_dead_letters(aws, resources)
+    _require_outbox_empty(aws, resources)
 
 
 def _verify_inbox_channel(aws: Any, resources: dict[str, str], window: tuple[dt.datetime, dt.datetime]) -> dict:

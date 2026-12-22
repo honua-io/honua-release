@@ -44,6 +44,8 @@ DEFAULT_REGION = 'us-east-1'
 GATE_TIMEOUT_SECONDS = 5400
 NOTIFICATION_POLL_ATTEMPTS = 6
 NOTIFICATION_POLL_SECONDS = 30
+# A message the server fails to handle stays hidden on OpsEvents for two minutes; this allows two such retries.
+INBOX_POLL_ATTEMPTS = 11
 GATE_STACK_RE = re.compile(r'^honua-gate-[1-9][0-9]*$')
 RELEASE_TIERS = ('rc', 'ga')
 TAP_QUEUE_RE = re.compile(r'^https://sqs\.us-east-1\.amazonaws\.com/[0-9]{12}/honua-gate-[0-9]+-tap$')
@@ -198,12 +200,13 @@ def _try_verify(verify_call: Callable[[], dict]) -> dict | None:
         return None
 
 
-def _poll_verification(verify_call: Callable[[], dict], deps: RunsItselfDeps) -> dict:
-    for attempt in range(1, NOTIFICATION_POLL_ATTEMPTS + 1):
+def _poll_verification(verify_call: Callable[[], dict], deps: RunsItselfDeps,
+                       attempts: int = NOTIFICATION_POLL_ATTEMPTS) -> dict:
+    for attempt in range(1, attempts + 1):
         evidence = _try_verify(verify_call)
         if evidence is not None:
             return evidence
-        if attempt < NOTIFICATION_POLL_ATTEMPTS:
+        if attempt < attempts:
             deps.sleep(NOTIFICATION_POLL_SECONDS)
     return verify_call()
 
@@ -296,11 +299,11 @@ def _verify_inbox(row: int, scope: tuple[str, list[dict]], deps: RunsItselfDeps)
     if row not in ROW_WATCHDOG_STAGES:
         raise InboxNotVerifiedError(f'Row {row} ops inbox not verified: {INBOX_UNTRACEABLE}')
 
-    def outbox_drained() -> dict:
+    def inbox_drained() -> dict:
         deps.verify_inbox(deps.aws, stack_name)
         return {'drained': True}
     try:
-        _poll_verification(outbox_drained, deps)
+        _poll_verification(inbox_drained, deps, INBOX_POLL_ATTEMPTS)
     except CAUGHT as error:
         raise InboxNotVerifiedError(f'Row {row} ops inbox not verified: {error}') from error
     return sorted({item['incidentId'] for item in notices})
