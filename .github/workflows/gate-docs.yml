@@ -301,6 +301,13 @@ jobs:
           path: fragments
           merge-multiple: true
 
+      - name: Require every expected gate fragment
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 tools/require_gate_fragments.py --fragments fragments --run-url "$RUN_URL" \
+            advertised-vs-actual ga-surface evidence-map-schema licensing-policy
+
       - name: Assemble gate-report.json
         id: assemble
         env:

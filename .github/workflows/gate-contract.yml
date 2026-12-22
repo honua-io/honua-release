@@ -397,16 +397,8 @@ jobs:
           MCP_ROSTER_RESULT: ${{ needs.mcp-tool-roster.result }}
         run: |
           set -euo pipefail
-          mkdir -p fragments
-          for gate in contract-proto contract-rest-sdk contract-suppression; do
-            if [ ! -s "fragments/$gate.json" ]; then
-              echo "::error::no fragment was emitted for '$gate' — recording it as failed"
-              jq -n --arg gate "$gate" --arg run "$RUN_URL" \
-                '{gate:$gate, status:"fail", source:"missing",
-                  why:"no fragment was emitted — the check job was cancelled or crashed before recording a result",
-                  enforcement:"strict", evidence_url:$run}' > "fragments/$gate.json"
-            fi
-          done
+          python3 tools/require_gate_fragments.py --fragments fragments --run-url "$RUN_URL" \
+            contract-proto contract-rest-sdk contract-suppression
           if [ "${MCP_ROSTER_RESULT}" != "success" ]; then
             echo "::error::mcp-tool-roster did not succeed (result=${MCP_ROSTER_RESULT:-empty}) — recording it as failed"
             jq -n --arg gate "contract-mcp-tool-roster" --arg run "$RUN_URL" --arg res "${MCP_ROSTER_RESULT:-empty}" \

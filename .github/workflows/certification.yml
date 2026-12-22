@@ -442,6 +442,13 @@ jobs:
           path: fragments
           merge-multiple: true
 
+      - name: Require every expected gate fragment
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 tools/require_gate_fragments.py --fragments fragments --run-url "$RUN_URL" \
+            conformance-mcp conformance-ogc-stac
+
       - name: Assemble gate-report.json
         id: assemble
         env:
@@ -453,8 +460,6 @@ jobs:
           set -euo pipefail
           mkdir -p out
           SCOPE_JSON="${RELEASE_SCOPE:-}"; [ -n "$SCOPE_JSON" ] || SCOPE_JSON='{}'
-          GATES=$(find fragments -maxdepth 1 -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
-          echo "collected $GATES fragment(s)"
           jq -s \
             --arg label "$PLATFORM_LABEL" \
             --arg enf "$ENFORCEMENT" \
