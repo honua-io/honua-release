@@ -1,0 +1,155 @@
+"""Subscription CLI adapters: how to start, continue and read a session."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import re
+import shutil
+from typing import Protocol
+
+from ai_journey_eval.sandbox import CLI_MOUNT, SessionInventory
+from outcome_eval import MODELS
+
+SOL_MODEL, OPUS_MODEL = MODELS
+CLAUDE_TOOLS = 'Bash,Read,Glob,Grep,Skill'
+CODEX_SETTINGS = ('approval_policy="never"', 'forced_login_method="chatgpt"', 'skills.bundled.enabled=false',
+                  'features.apps=false', 'features.plugins=false')
+_CODEX_SKILL = re.compile(r'^- ([\w-]+): .*\(file: [^)]*SKILL\.md\)$', re.M)
+_SANDBOX_STARTUP_FAILURE = re.compile(r'bwrap: .*(Failed|No permissions|Operation not permitted)', re.I)
+
+
+class TranscriptError(RuntimeError):
+    """The CLI did not complete a turn that can be scored."""
+
+
+@dataclass(frozen=True)
+class Turn:
+    session: str
+    answer: str
+    skill_opened: bool
+    tool_calls: int
+    usage: dict = field(default_factory=dict)
+    list_price_usd: float | None = None
+
+
+class AgentCli(Protocol):
+    name: str
+    credential_kind: str
+    model: str
+    skill_directory: str
+
+    def installation(self) -> tuple[Path, str]: ...
+
+    def turn_arguments(self, session: str | None) -> list[str]: ...
+
+    def inventory_commands(self) -> list[list[str]]: ...
+
+    def read_inventory(self, reports: list[str]) -> SessionInventory: ...
+
+    def read_turn(self, output: str, skill: str) -> Turn: ...
+
+
+def _executable(command: str) -> Path:
+    located = shutil.which(command)
+    if located is None:
+        raise FileNotFoundError(f'{command} is not installed')
+    return Path(located).resolve()
+
+
+def _events(output: str) -> list[dict]:
+    try:
+        return [json.loads(line) for line in output.splitlines() if line.strip()]
+    except ValueError:
+        raise TranscriptError('the CLI wrote output that is not JSON lines') from None
+
+
+class ClaudeCli:
+    name = 'opus'
+    credential_kind = 'claude-cli'
+    model = OPUS_MODEL
+    skill_directory = '.claude/skills'
+
+    def installation(self) -> tuple[Path, str]:
+        binary = _executable('claude')
+        return binary.parent, str(CLI_MOUNT / binary.name)
+
+    def turn_arguments(self, session: str | None) -> list[str]:
+        return ['-p', '--model', self.model, '--output-format', 'stream-json', '--verbose',
+                '--setting-sources', 'project', '--strict-mcp-config', '--no-chrome',
+                '--tools', CLAUDE_TOOLS, '--allowedTools', CLAUDE_TOOLS, '--permission-mode', 'dontAsk',
+                *(['--resume', session] if session else [])]
+
+    def inventory_commands(self) -> list[list[str]]:
+        """None: each turn's own `init` event is its inventory."""
+        return []
+
+    def read_inventory(self, reports: list[str]) -> SessionInventory:
+        started = [event for event in _events(reports[0]) if event.get('subtype') == 'init']
+        if not started:
+            raise TranscriptError('Claude Code reported no session start')
+        return SessionInventory(tuple(started[0]['skills']),
+                                tuple(server['name'] for server in started[0]['mcp_servers']))
+
+    def read_turn(self, output: str, skill: str) -> Turn:
+        events = _events(output)
+        results = [event for event in events if event.get('type') == 'result']
+        if not results or results[-1].get('is_error') or not isinstance(results[-1].get('result'), str):
+            raise TranscriptError('Claude Code did not finish the turn')
+        calls = [block for event in events if event.get('type') == 'assistant'
+                 for block in event['message']['content'] if block.get('type') == 'tool_use']
+        return Turn(results[-1]['session_id'], results[-1]['result'],
+                    any(skill in json.dumps(call['input']) for call in calls), len(calls),
+                    results[-1].get('usage', {}), results[-1].get('total_cost_usd'))
+
+
+class CodexCli:
+    name = 'sol'
+    credential_kind = 'codex-cli'
+    model = SOL_MODEL
+    skill_directory = '.agents/skills'
+
+    def installation(self) -> tuple[Path, str]:
+        binary = _executable('codex')
+        return binary.parents[1], str(CLI_MOUNT / binary.parent.name / binary.name)
+
+    def _settings(self) -> list[str]:
+        return [argument for setting in CODEX_SETTINGS for argument in ('-c', setting)]
+
+    def turn_arguments(self, session: str | None) -> list[str]:
+        # The harness namespace is the sandbox; Codex cannot nest its own inside it.
+        return ['exec', *self._settings(), '-m', self.model, '-s', 'danger-full-access', '--color', 'never',
+                *(['resume', session] if session else []), '--json', '--skip-git-repo-check',
+                '--ignore-user-config', '--ignore-rules', '-']
+
+    def inventory_commands(self) -> list[list[str]]:
+        return [['debug', 'prompt-input', *self._settings(), 'inventory'], ['mcp', 'list', '--json', *self._settings()]]
+
+    def read_inventory(self, reports: list[str]) -> SessionInventory:
+        try:
+            prompt, servers = map(json.loads, reports)
+        except ValueError:
+            raise TranscriptError('Codex did not report its prompt input and MCP servers') from None
+        texts = [part['text'] for item in prompt if item.get('type') == 'message'
+                 for part in item['content'] if part.get('type') == 'input_text']
+        if not texts:
+            raise TranscriptError('Codex rendered an empty prompt input')
+        return SessionInventory(tuple(name for text in texts for name in _CODEX_SKILL.findall(text)),
+                                tuple(server['name'] for server in servers))
+
+    def read_turn(self, output: str, skill: str) -> Turn:
+        events = _events(output)
+        items = [event['item'] for event in events if event.get('type') == 'item.completed']
+        answers = [item['text'] for item in items if item.get('type') == 'agent_message']
+        completed = [event for event in events if event.get('type') == 'turn.completed']
+        if not completed or not answers:
+            raise TranscriptError('Codex did not finish the turn')
+        commands = [item for item in items if item.get('type') == 'command_execution']
+        if any(_SANDBOX_STARTUP_FAILURE.search(item.get('aggregated_output') or '') for item in commands):
+            raise TranscriptError('the Codex command sandbox did not start')
+        session = next(event['thread_id'] for event in events if event.get('type') == 'thread.started')
+        return Turn(session, answers[-1], any(skill in item['command'] for item in commands),
+                    len(commands), completed[-1].get('usage', {}))
+
+
+AGENTS: dict[str, AgentCli] = {agent.name: agent for agent in (ClaudeCli(), CodexCli())}

@@ -14,9 +14,9 @@ TRIPLE_ARITY = 3
 INTRINSIC_KEYS = frozenset({
     'Ref', 'Condition', 'Fn::If', 'Fn::FindInMap',
     'Fn::Equals', 'Fn::Not', 'Fn::And', 'Fn::Or',
-    'Fn::Select', 'Fn::Split', 'Fn::Join',
+    'Fn::Contains', 'Fn::Select', 'Fn::Split', 'Fn::Join',
 })
-LOGIC_KEYS = frozenset({'Fn::Equals', 'Fn::Not', 'Fn::And', 'Fn::Or'})
+LOGIC_KEYS = frozenset({'Fn::Equals', 'Fn::Not', 'Fn::And', 'Fn::Or', 'Fn::Contains'})
 
 
 class TemplateError(ValueError):
@@ -208,6 +208,8 @@ class TemplateContext:
             raise TemplateError(f'Invalid {key} expression')
         if key == 'Fn::Equals' and len(arg) == PAIR_ARITY:
             return self.resolve(arg[0]) == self.resolve(arg[1])
+        if key == 'Fn::Contains' and len(arg) == PAIR_ARITY and isinstance(arg[0], list):
+            return self.resolve(arg[1]) in self.resolve(arg[0])
         if key == 'Fn::Not' and len(arg) == 1:
             return not bool(self.resolve(arg[0]))
         if key == 'Fn::And' and len(arg) >= PAIR_ARITY:

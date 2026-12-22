@@ -400,3 +400,10 @@ def test_runs_itself_workflow_installs_pyyaml():
     workflow = yaml.safe_load((ROOT / '.github/workflows/produce-runs-itself-proof.yml').read_text(encoding='utf-8'))
     steps = workflow['jobs']['produce']['steps']
     assert any('pyyaml>=6.0' in str(step.get('run', '')) for step in steps)
+
+
+@pytest.mark.parametrize('region,supported', [('us-east-1', True), ('eu-central-1', False)])
+def test_contains_checks_list_membership(region, supported):
+    stack = {'Parameters': [{'ParameterKey': 'Region', 'ParameterValue': region}]}
+    context = TemplateContext({'Resources': {}}, stack)
+    assert context.resolve({'Fn::Contains': [['us-east-1', 'us-west-2'], {'Ref': 'Region'}]}) is supported
