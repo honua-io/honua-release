@@ -146,3 +146,17 @@ def _delete_key(obj, target: str) -> bool:
 def test_unknown_cli_shape_fails_closed():
     with pytest.raises(shapes.ShapeContractError, match="unknown CLI response shape"):
         shapes.validate_shape("aws.unknown_op", {})
+
+
+@pytest.mark.parametrize("bad_path", ["../outside.json", "/etc/passwd"])
+def test_path_traversal_and_absolute_paths_fail_closed(tmp_path, bad_path):
+    root, manifest = _copy_baselines(tmp_path)
+    bad = copy.deepcopy(manifest)
+    bad["contracts"][0]["localPath"] = bad_path
+    with pytest.raises(provenance.ProvenanceError, match="relative within repo root"):
+        provenance.verify_provenance(root, bad)
+
+    bad_root = copy.deepcopy(manifest)
+    bad_root["contractRoots"] = [bad_path]
+    with pytest.raises(provenance.ProvenanceError, match="relative within repo root"):
+        provenance.verify_provenance(root, bad_root)

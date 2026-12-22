@@ -49,19 +49,30 @@ def _sha256_digest(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _safe_relative_path(repo_root: Path, rel: str, path: str) -> Path:
+    candidate = Path(rel)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise ProvenanceError(f"{path}: path must stay relative within repo root: {rel}")
+    root_resolved = repo_root.resolve()
+    resolved = (root_resolved / candidate).resolve()
+    if resolved != root_resolved and root_resolved not in resolved.parents:
+        raise ProvenanceError(f"{path}: path escapes repo root: {rel}")
+    return resolved
+
+
 def _discover_contracts(repo_root: Path, manifest: dict[str, Any]) -> set[str]:
     roots = manifest.get("contractRoots")
     if not isinstance(roots, list) or not roots or any(not isinstance(r, str) or not r.strip() for r in roots):
         raise ProvenanceError("manifest.contractRoots: expected nonempty list of relative directories")
     ignored = set(manifest.get("ignoredBasenames") or [])
     discovered: set[str] = set()
-    for rel_root in roots:
-        target = repo_root / rel_root
+    for idx, rel_root in enumerate(roots):
+        target = _safe_relative_path(repo_root, rel_root, f"manifest.contractRoots[{idx}]")
         if not target.is_dir():
             raise ProvenanceError(f"manifest.contractRoots: directory does not exist: {rel_root}")
         for item in target.rglob("*.json"):
             if item.is_file() and item.name not in ignored:
-                discovered.add(item.relative_to(repo_root).as_posix())
+                discovered.add(item.relative_to(repo_root.resolve()).as_posix())
     if not discovered:
         raise ProvenanceError("manifest.contractRoots: no vendored contract files discovered")
     return discovered
@@ -73,7 +84,7 @@ def _verify_entry(repo_root: Path, entry: Any, idx: int) -> dict[str, Any]:
     for field in REQUIRED_FIELDS:
         _require_str(item.get(field), f"{path}.{field}")
     local_rel = item["localPath"]
-    local_path = repo_root / local_rel
+    local_path = _safe_relative_path(repo_root, local_rel, f"{path}.localPath")
     if not local_path.is_file():
         raise ProvenanceError(f"{path}.localPath: file missing: {local_rel}")
     if not SHA_RE.fullmatch(item["producerRef"]):
