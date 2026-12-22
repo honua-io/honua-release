@@ -192,6 +192,7 @@ def test_a_history_that_stops_answering_partway_is_incomplete(monkeypatch, faili
 @pytest.mark.parametrize("last", [
     {"workflow_runs": [_run(1.99, run_id=100), _run(2, run_id=101)], "total_count": 102},
     {"workflow_runs": []},
+    {},
 ])
 def test_a_listing_short_of_its_reported_total_is_incomplete(monkeypatch, last):
     first = {"workflow_runs": [_run(1 + day / 100, run_id=day) for day in range(1, 101)], "total_count": 101}

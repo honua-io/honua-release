@@ -447,7 +447,10 @@ def _completed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[
 
 
 def _listed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[list[dict], bool]:
-    """The runs one listing returns back to `horizon`, and whether it reached that far."""
+    """The runs one listing returns back to `horizon`, and whether it reached that far.
+
+    Only a listing stopped by GitHub's cap can be continued, so any other incomplete one returns no runs.
+    """
     runs: list[dict] = []
     reported = 0
     for page in range(1, _HISTORY_PAGES + 1):
@@ -455,18 +458,17 @@ def _listed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[lis
             answer = _get(f"{listing}&per_page={_PAGE_SIZE}&page={page}", token)
         except urllib.error.HTTPError as exc:
             if exc.code == HTTPStatus.NOT_FOUND:
-                return runs, page == 1
+                return [], page == 1
             raise
         batch = answer.get("workflow_runs")
         if not isinstance(batch, list):
-            return runs, False
+            return [], False
         older = [run for run in batch if (instant(run.get("created_at")) or horizon) < horizon]
         runs.extend(run for run in batch if run not in older)
         if older:
             return runs, True
         reported = max(reported, answer.get("total_count") or 0)
         if len(batch) < _PAGE_SIZE:
-            # Which run is missing is unknown, so a short listing offers nothing to continue from.
             short = len({run.get("id") for run in runs}) < reported
             return ([], False) if short else (runs, True)
     return runs, False
