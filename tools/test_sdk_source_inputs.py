@@ -28,9 +28,12 @@ def bundle(revision=SHA, body=SOURCE):
 
 
 def test_tracked_ledger_uses_checked_source_blob(monkeypatch):
+    assert ledger.REPOSITORY == "honua-io/honua-sdk-dotnet"
     sha = hashlib.sha1(f"blob {len(SOURCE)}\0".encode() + SOURCE).hexdigest()
     replies = {
-        f"git/trees/{SHA}?recursive=1": {"tree": [{"path": ledger.PATH, "sha": sha}], "truncated": False},
+        f"git/trees/{SHA}?recursive=1": {
+            "tree": [{"path": "contracts/sdk-certification.v1.json", "sha": sha}], "truncated": False,
+        },
         f"git/blobs/{sha}": {"content": base64.b64encode(SOURCE).decode()},
     }
     monkeypatch.setattr(ledger, "api", lambda path: json.dumps(replies[path]).encode())
@@ -64,6 +67,9 @@ def test_generated_ledger_is_bound_to_trunk_push(monkeypatch, problem):
     monkeypatch.setattr(ledger, "api", api)
     if problem == "none":
         assert ledger.fetch(SHA) == SOURCE
+    elif problem in {"digest", "revision"}:
+        with pytest.raises(ValueError, match=f"{problem} mismatch"):
+            ledger.fetch(SHA)
     else:
         with pytest.raises(ValueError):
             ledger.fetch(SHA)

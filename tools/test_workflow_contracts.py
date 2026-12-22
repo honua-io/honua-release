@@ -249,17 +249,24 @@ def test_manifest_validate_binds_python_snapshots_to_the_pinned_source():
 
 def test_manifest_validate_binds_server_and_dotnet_snapshots_to_pinned_sources():
     workflow = _workflow("manifest-validate.yml")
-    text = "\n".join(
-        _step_text(step) for step in workflow["jobs"]["validate"]["steps"]
-    )
+    steps = workflow["jobs"]["validate"]["steps"]
+    step, = [step for step in steps if "tools/dotnet_ledger.py" in step.get("run", "")]
+    assert "if" not in step and not _neutralised(step)
+    text = step["run"]
+    commands = _logical_lines(text)
+    assert "set -euo pipefail" in commands
     assert ".sources.server.commit" in text
     assert "honua-server/contents/docs/gis/data/capability-matrix.v1.json?ref=$server_sha" in text
     assert "cmp certification/sources/server/capability-matrix.v1.json" in text
-    assert '.sources["sdk-dotnet"].commit' in text
+    revision = '''sdk_dotnet_sha="$(jq -r '.sources["sdk-dotnet"].commit' certification/sources/source-revisions.v1.json)"'''
+    assert revision in commands
     assert "honua-sdk-dotnet/contents/contracts/sdk-coverage.v1.json?ref=$sdk_dotnet_sha" in text
-    assert "honua-sdk-dotnet/contents/contracts/sdk-certification.v1.json?ref=$sdk_dotnet_sha" in text
     assert "cmp certification/sources/sdk-dotnet/sdk-coverage.v1.json" in text
-    assert "cmp certification/sources/sdk-dotnet/sdk-certification.v1.json" in text
+    ledger = '"$RUNNER_TEMP/sdk-dotnet-sdk-certification.v1.json"'
+    fetch = f'python tools/dotnet_ledger.py "$sdk_dotnet_sha" > {ledger}'
+    compare = f"cmp certification/sources/sdk-dotnet/sdk-certification.v1.json {ledger}"
+    assert commands.index(revision) < commands.index(fetch)
+    assert commands[commands.index(fetch) + 1] == compare
 
 
 def test_manifest_validate_gates_the_published_customer_install_manifest():
