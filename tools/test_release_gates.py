@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from candidate_lock_file import GATE_PLAN, ROOT, canonical_bytes, sha256
+from candidate_lock_file import GATE_PLAN, RELEASE_PROMISE, ROOT, canonical_bytes, sha256
 from live_failure_suite import CASES
 import release_gates as gates
 import release_promise_v2 as promise
@@ -15,8 +15,27 @@ from test_release_promise_v2 import LOCK_BYTES, receipt
 import workflow_artifacts as artifacts
 
 PLAN = json.loads((ROOT / GATE_PLAN).read_text(encoding='utf-8'))
-LOCK = canonical_bytes({'platformRelease': '2026.1-rc.3', 'platformLockSha256': sha256(LOCK_BYTES),
-                        'gatePlanSha256': sha256((ROOT / GATE_PLAN).read_bytes())})
+LOCK = canonical_bytes({'platformRelease': '2026.1-rc.3', 'platformLockSha256': sha256(LOCK_BYTES)})
+PROMISE = json.loads((ROOT / RELEASE_PROMISE).read_text(encoding='utf-8'))
+PLANNED_CASES = {
+    'installs': {'install': 'candidate-round', 'every-template-condition': 'parameter-packages'},
+    'serves': {'full-ci': 'image-evidence', 'cite': 'image-evidence', 'aot-regression': 'image-evidence',
+               'aot-soak': 'image-evidence', 'security-regression': 'image-evidence', 'supply': 'image-evidence',
+               'sdk-contract': 'image-evidence', 'journey-installed': 'pinned-console-journey',
+               'clients-through-waf': 'candidate-round', 'live-regression': 'candidate-round'},
+    'runs-itself': {'runs-itself': 'candidate-round', 'ecs_task_kill': 'live-failure-suite',
+                    'database_failover': 'live-failure-suite', 'worker_killed_mid_job': 'live-failure-suite',
+                    'bad_config_push': 'live-failure-suite', 'bad_image_deploy': 'live-failure-suite',
+                    'expired_credential': 'live-failure-suite'},
+    'safe-to-change': {'bake_time_synthetic_probe': 'live-failure-suite', 'upgrade_good_image': 'live-failure-suite',
+                       'upgrade_bad_image': 'live-failure-suite', 'upgrade_good_config': 'live-failure-suite',
+                       'upgrade_bad_config': 'live-failure-suite', 'upgrade-good-template': 'stack-changes',
+                       'upgrade-bad-template': 'stack-changes', 'upgrade-good-schema': 'stack-changes',
+                       'upgrade-bad-schema': 'stack-changes', 'previous-image-on-new-schema': 'migration-compatibility'},
+    'agent-operates': {'agent-default-deny': 'image-evidence', 'install-parameters-eval': 'agent-evals',
+                       'operate-eval': 'agent-evals'},
+    'agent-builds': {'javascript-sdk-eval': 'sdk-eval'},
+}
 DRIVER = artifacts.WORKFLOWS / 'release-gates.yml'
 RUN_URL = 'https://github.com/honua-io/honua-release/actions/runs/1'
 SUITE = 'live-failure-suite'
@@ -30,6 +49,13 @@ def every_producer_built() -> dict:
     return plan
 
 
+def every_row_counted() -> dict:
+    contract = copy.deepcopy(PROMISE)
+    for row in contract['rows']:
+        row['producer']['state'] = gates.BUILT
+    return contract
+
+
 def planned_cases(producer: str) -> list[str]:
     return [case['id'] for gate in PLAN['gates'] for case in gate['cases'] if case['producer'] == producer]
 
@@ -40,6 +66,7 @@ class DriverRun:
     def __init__(self, directory: Path):
         self.directory = directory
         self.plan = every_producer_built()
+        self.release_promise = every_row_counted()
         self.jobs = {name: {'result': 'success'} for name in self.plan['producers']}
         self.live_aws = True
         for name, producer in self.plan['producers'].items():
@@ -69,7 +96,8 @@ class DriverRun:
         self.write(producer, name, document)
 
     def verdict(self) -> dict:
-        return gates.judge(self.plan, gates.Round(LOCK, LOCK_BYTES, self.jobs, self.directory, self.live_aws))
+        return gates.judge(self.plan, gates.Round(
+            LOCK, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL))
 
 
 @pytest.fixture
@@ -130,6 +158,7 @@ CASE_RESULT_SPOILERS = {
     'another candidate': lambda document: document.update(candidateLockSha256='sha256:' + '0' * 64),
     'no candidate': lambda document: document.pop('candidateLockSha256'),
     'another producer': lambda document: document.update(producer='agent-evals'),
+    'a pass without evidence': lambda document: document['cases'][0].pop('evidence'),
 }
 
 
@@ -177,6 +206,16 @@ def test_an_unbuilt_producer_is_not_proven_even_with_passing_evidence(run):
     assert gate(verdict, 'agent-builds')['status'] == gates.NOT_PROVEN and verdict['verdict'] == gates.NOT_PROVEN
 
 
+def test_a_row_the_release_promise_does_not_count_is_not_proven(run):
+    run.release_promise = PROMISE
+    verdict = run.verdict()
+    assert gate(verdict, 'installs')['status'] == gates.NOT_PROVEN and verdict['verdict'] == gates.NOT_PROVEN
+
+
+def test_every_proven_case_links_the_run_that_proved_it(run):
+    assert all(case['sources'] == [RUN_URL] for item in run.verdict()['gates'] for case in item['cases'])
+
+
 def test_a_run_without_live_aws_is_never_proven(run):
     run.live_aws = False
     verdict = run.verdict()
@@ -212,9 +251,12 @@ def test_a_plan_that_could_hide_a_gate_is_refused(spoil):
 @pytest.fixture
 def command(run, tmp_path, monkeypatch):
     """Judge the all-passing run through the command line, against a plan whose producers are all built."""
-    plan, locks, out = tmp_path / 'plan.json', tmp_path / 'locks', tmp_path / 'verdict.json'
+    plan, contract = tmp_path / 'plan.json', tmp_path / 'promise.json'
+    locks, out = tmp_path / 'locks', tmp_path / 'verdict.json'
     plan.write_text(json.dumps(run.plan), encoding='utf-8')
-    lock = canonical_bytes(json.loads(LOCK) | {'gatePlanSha256': sha256(plan.read_bytes())})
+    contract.write_text(json.dumps(run.release_promise), encoding='utf-8')
+    lock = canonical_bytes(json.loads(LOCK) | {'gatePlanSha256': sha256(plan.read_bytes()),
+                                               'releasePromiseSha256': sha256(contract.read_bytes())})
     locks.mkdir()
     (locks / 'candidate-lock.json').write_bytes(lock)
     (locks / 'platform-lock.json').write_bytes(LOCK_BYTES)
@@ -224,13 +266,14 @@ def command(run, tmp_path, monkeypatch):
     monkeypatch.setenv('JOBS', json.dumps(run.jobs))
     monkeypatch.setenv('LIVE_AWS', 'true')
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
+    monkeypatch.setenv('RUN_URL', RUN_URL)
 
     def judge(lock_sha256: str = sha256(lock)) -> tuple[int, dict]:
         code = gates.main(['--locks', str(locks), '--lock-sha256', lock_sha256, '--evidence', str(run.directory),
-                           '--plan', str(plan), '--out', str(out)])
+                           '--plan', str(plan), '--promise', str(contract), '--out', str(out)])
         return code, json.loads(out.read_text(encoding='utf-8'))
 
-    judge.locks, judge.plan = locks, plan
+    judge.locks, judge.rules = locks, {'plan': plan, 'promise': contract}
     return judge
 
 
@@ -261,14 +304,19 @@ def test_a_missing_or_replaced_lock_is_red(command, name, spoil):
     assert command()[1]['verdict'] == gates.RED
 
 
-def test_a_plan_swapped_after_the_lock_is_red(command):
-    command.plan.write_text(json.dumps(PLAN), encoding='utf-8')
+@pytest.mark.parametrize(('rules', 'swapped'), [('plan', PLAN), ('promise', PROMISE)])
+def test_rules_swapped_after_the_lock_are_red(command, rules, swapped):
+    command.rules[rules].write_text(json.dumps(swapped), encoding='utf-8')
     assert command()[1]['verdict'] == gates.RED
 
 
 def test_unreadable_job_results_are_red(command, monkeypatch):
     monkeypatch.setenv('JOBS', '')
     assert command()[1]['verdict'] == gates.RED
+
+
+def test_the_planned_cases_change_only_together_with_this_test():
+    assert {item['id']: {case['id']: case['producer'] for case in item['cases']} for item in PLAN['gates']} == PLANNED_CASES
 
 
 def test_every_live_failure_case_is_planned():
@@ -288,7 +336,12 @@ def test_the_driver_runs_every_built_producer_and_judges_them_all():
     assert set(jobs['verdict']['needs']) == jobs.keys() - {'verdict'}
     assert jobs['verdict']['if'] == 'always()'
     for name in built:
-        assert jobs[name].get('if') == ('inputs.live_aws' if PLAN['producers'][name]['liveAws'] else None)
+        assert (jobs[name].get('if') == 'inputs.live_aws') is PLAN['producers'][name]['liveAws']
+
+
+def test_image_evidence_is_read_after_the_round_so_a_later_failure_counts():
+    job = artifacts.load(DRIVER)['jobs']['image-evidence']
+    assert 'candidate-round' in job['needs'] and job['if'] == "always() && needs.lock.result == 'success'"
 
 
 def test_the_verdict_cannot_be_masked():

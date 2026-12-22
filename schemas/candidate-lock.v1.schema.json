@@ -11,6 +11,7 @@
     "source",
     "platformLockSha256",
     "gatePlanSha256",
+    "releasePromiseSha256",
     "installer",
     "components",
     "databaseSchema",
@@ -55,6 +56,10 @@
     },
     "gatePlanSha256": {
       "$ref": "#/$defs/digest"
+    },
+    "releasePromiseSha256": {
+      "$ref": "#/$defs/digest",
+      "description": "The rules a release promise receipt is judged by."
     },
     "installer": {
       "type": "object",

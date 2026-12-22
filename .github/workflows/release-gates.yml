@@ -68,9 +68,11 @@ jobs:
       runs_itself: true
     secrets: inherit
 
-  # Reads the newest trunk receipts that name this candidate; it runs no test itself.
+  # Reads the newest trunk receipts that name this candidate; it runs no test itself. It waits for the
+  # hours-long round so that a run which failed meanwhile is the one that counts.
   image-evidence:
-    needs: lock
+    needs: [lock, candidate-round]
+    if: always() && needs.lock.result == 'success'
     permissions:
       contents: read
       actions: read
@@ -132,6 +134,7 @@ jobs:
           JOBS: ${{ toJSON(needs) }}
           LIVE_AWS: ${{ inputs.live_aws }}
           LOCK_SHA256: ${{ needs.lock.outputs.candidate_lock_sha256 }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 tools/release_gates.py --locks candidate-lock --lock-sha256 "$LOCK_SHA256" \
             --evidence evidence --out release-gates-verdict.json --summary "$GITHUB_STEP_SUMMARY"

@@ -18,7 +18,7 @@ a working file: do not commit it.
 
 It holds the server images, both installer packages, the Console bundle, the MCP standard, the gRPC contracts, every
 SDK package, the database schema, the previous release to upgrade from, whether that upgrade migrates the schema, and
-the digest of the gate plan. It also holds the platform lock's digest, which existing receipts call the candidate ID.
+the digests of the gate plan and the release promise, which decide what counts as proof. It also holds the platform lock's digest, which existing receipts call the candidate ID.
 
 Anyone can check a lock. The check derives it again from the trunk commit it names and refuses any difference:
 
@@ -26,7 +26,7 @@ Anyone can check a lock. The check derives it again from the trunk commit it nam
 python3 tools/candidate_lock_file.py verify --lock candidate-lock.json
 ```
 
-A changed pin or a changed gate plan needs a new lock.
+A changed pin, gate plan or release promise needs a new lock.
 
 ## Run the driver
 
@@ -37,28 +37,33 @@ gh workflow run release-gates.yml --ref trunk -F candidate_lock=@candidate-lock.
 This installs nothing in AWS, and its verdict can never be proven. Add `-f live_aws=true` to install and break stacks
 in the test account. That takes hours, costs money and needs the release owner's go-ahead.
 
-With `live_aws` the driver runs `candidate-round.yml`, which checks the lock against the manifest on trunk. Trunk must
-therefore still carry the candidate's manifest and matrix.
+With `live_aws` the driver runs `candidate-round.yml`, which derives the platform lock from trunk's manifest and
+matrix. Trunk must therefore still carry the candidate's.
 
 The driver does not start the tests of the candidate image. Their producers must already have run for this candidate:
 see `tools/promise_dispatch.py` and [the release promise guide](../certification/RELEASE-PROMISE.md).
+
+Dispatch from trunk only. A run on a branch is red, and a branch that edits the driver proves nothing whatever it shows.
 
 Do not re-run a driver run, whole or in part. A second attempt is always red; dispatch a new run.
 
 ## Read the verdict
 
 The run summary shows the verdict and every case that is not proven. `release-gates-verdict.json` in the run's
-artifacts holds the same result with the evidence links.
+artifacts holds the same result with links to the runs that proved each case.
 
 | Verdict | Meaning | Run |
 |---|---|---|
 | `proven` | Every planned case of all six gates passed for this candidate | green |
 | `red` | At least one case failed, or should have run and left no proof | red |
-| `not-proven` | Nothing failed, but some case has no producer yet or needed live AWS that was not requested | red |
+| `not-proven` | Nothing failed, but some case has no producer yet, needed live AWS that was not requested, or passed on a row the release promise does not count yet | red |
 
-A case is red when its job failed, was skipped, was cancelled or timed out, when its evidence is missing, unreadable
-or names another candidate, and when it reports anything but a pass. "Blocked", "waived" and "expected failure" are
+When its producer was asked to run, a case is red if its job failed, was skipped, was cancelled or timed out, if its evidence is missing, unreadable
+or names another candidate, or if it reports anything but a pass. "Blocked", "waived" and "expected failure" are
 not passes.
+
+The `install` case installs the qualification package. The customer package is checked by digest only, as the release
+promise says.
 
 `proven` is not permission to publish. The release promise also asks for the exploratory session and the count of open
 high security findings, which are not gates here.
@@ -81,10 +86,11 @@ produces it. A `planned` producer says what is missing and is never counted, wha
    }
    ```
 
-   Report exactly the planned cases. `passed` is the only passing status: a live failure case that ends in
+   Report exactly the planned cases, each with an https link to its evidence. `passed` is the only passing status: a live failure case that ends in
    `expected_fail` has not kept the promise. The producer must check that the installed stack runs the locked server
    image and template before it names the lock.
-3. Set the producer's state to `built`, remove `missing`, and write a new lock.
+3. Set the producer's state to `built`, remove `missing`, and write a new lock. Dropping or moving a case also
+   means editing the case list in `tools/test_release_gates.py`, so nobody weakens a gate in passing.
 
 Each gate result and each case has a `receipt` field. It is null until gates sign receipts.
 

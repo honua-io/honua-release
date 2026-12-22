@@ -15,7 +15,7 @@ from pathlib import Path
 import sys
 from typing import Callable
 
-from candidate_lock_file import GATE_PLAN, LOCK_NAME, PLATFORM_LOCK_NAME, ROOT, sha256
+from candidate_lock_file import GATE_PLAN, LOCK_NAME, PLATFORM_LOCK_NAME, RELEASE_PROMISE, ROOT, sha256
 import release_promise_v2 as promise
 
 PLAN_SCHEMA = 'honua.release-gate-plan/v1'
@@ -36,9 +36,11 @@ class Round:
     """What one driver run left behind: its verified locks, its jobs' results and its evidence directory."""
     lock: bytes
     platform_lock: bytes
+    release_promise: dict
     jobs: dict
     evidence: Path
     live_aws: bool
+    run_url: str
 
     @property
     def lock_sha256(self) -> str:
@@ -72,16 +74,20 @@ class CaseEvidence:
     """What a producer reported for one case. `problem` is None only when the case passed."""
     problem: str | None
     sources: list = field(default_factory=list)
+    unproven: str | None = None
 
 
-def _promise_row(case: str) -> dict:
-    return next(row for row in promise.load_contract()['rows'] if row['id'] == case)
+def _promise_row(case: str, released: Round) -> dict:
+    return next(row for row in released.release_promise['rows'] if row['id'] == case)
 
 
 def _promise_receipt(question: Question, released: Round) -> CaseEvidence:
     receipt = released.document(question.producer, f'{question.case}.json')
     candidate = promise.Candidate.from_lock(released.platform_lock)
-    return CaseEvidence(promise.receipt_problem(receipt, _promise_row(question.case), candidate))
+    row = _promise_row(question.case, released)
+    counted = row['producer']['state'] == BUILT
+    return CaseEvidence(promise.receipt_problem(receipt, row, candidate), [released.run_url],
+                        None if counted else 'passed, but the release promise does not count this row until it is built')
 
 
 def _only_entry(entries: object, case: str) -> dict:
@@ -118,7 +124,9 @@ def _case_results(question: Question, released: Round) -> CaseEvidence:
         raise EvidenceError(f'results for cases no gate plans: {sorted(unplanned)}')
     if entry.get('status') != 'passed':
         return CaseEvidence(f'{entry.get("status")}: {entry.get("detail") or "no detail given"}')
-    return CaseEvidence(None, [entry['evidence']] if isinstance(entry.get('evidence'), str) else [])
+    if not str(entry.get('evidence') or '').startswith('https://'):
+        return CaseEvidence('the passing case links no evidence')
+    return CaseEvidence(None, [entry['evidence']])
 
 
 READERS: dict[str, Callable[[Question, Round], CaseEvidence]] = {
@@ -177,6 +185,8 @@ def _judge_case(question: Question, producer: dict, released: Round) -> dict:
         return {**judged, 'status': RED, 'reason': evidence.problem}
     if job != 'success':
         return {**judged, 'status': RED, 'reason': f'the case passed but {name} finished {job}'}
+    if evidence.unproven is not None:
+        return {**judged, 'reason': evidence.unproven}
     return {**judged, 'status': PROVEN, 'reason': 'passed'}
 
 
@@ -204,13 +214,13 @@ def judge(plan: dict, released: Round) -> dict:
     lock = json.loads(released.lock)
     return {'schema': VERDICT_SCHEMA, 'verdict': _combined([gate['status'] for gate in gates]),
             'candidateLockSha256': released.lock_sha256, 'platformRelease': lock['platformRelease'],
-            'liveAws': released.live_aws, 'problems': [], 'gates': gates}
+            'liveAws': released.live_aws, 'run': released.run_url, 'problems': [], 'gates': gates}
 
 
 def refused(problem: str) -> dict:
     """The verdict of a run that has no candidate to judge."""
     return {'schema': VERDICT_SCHEMA, 'verdict': RED, 'candidateLockSha256': None, 'platformRelease': None,
-            'liveAws': False, 'problems': [problem],
+            'liveAws': False, 'run': None, 'problems': [problem],
             'gates': [{'schema': RESULT_SCHEMA, 'gate': gate, 'status': RED, 'planned': 0, 'executed': 0, 'proven': 0,
                        'cases': [], 'receipt': None} for gate in GATE_IDS]}
 
@@ -240,10 +250,11 @@ def _round(arguments: argparse.Namespace) -> Round:
     document = json.loads(lock)
     if document['platformLockSha256'] != sha256(platform_lock):
         raise ValueError('the platform lock is not the one the candidate lock names')
-    if document['gatePlanSha256'] != sha256(arguments.plan.read_bytes()):
-        raise ValueError('the gate plan is not the one the candidate lock names')
-    return Round(lock, platform_lock, json.loads(os.environ['JOBS']), arguments.evidence,
-                 os.environ.get('LIVE_AWS') == 'true')
+    for field_name, path in (('gatePlanSha256', arguments.plan), ('releasePromiseSha256', arguments.promise)):
+        if document[field_name] != sha256(path.read_bytes()):
+            raise ValueError(f'{path.name} is not the one the candidate lock names')
+    return Round(lock, platform_lock, promise.load_contract(arguments.promise), json.loads(os.environ['JOBS']),
+                 arguments.evidence, os.environ.get('LIVE_AWS') == 'true', os.environ['RUN_URL'])
 
 
 def _judge_run(arguments: argparse.Namespace) -> dict:
@@ -262,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--lock-sha256', required=True, help='the digest the verifying job reported')
     parser.add_argument('--evidence', type=Path, required=True, help='one directory per producer')
     parser.add_argument('--plan', type=Path, default=ROOT / GATE_PLAN)
+    parser.add_argument('--promise', type=Path, default=ROOT / RELEASE_PROMISE)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--summary', type=Path, help='append the verdict as Markdown')
     arguments = parser.parse_args(argv)

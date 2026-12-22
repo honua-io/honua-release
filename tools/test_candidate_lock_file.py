@@ -53,7 +53,7 @@ class Trunk:
         self.git('init', '-q', '-b', 'trunk')
         self.git('config', 'user.name', 'Test')
         self.git('config', 'user.email', 'test@example.invalid')
-        for name in (locks.MATRIX, locks.GATE_PLAN):
+        for name in (locks.MATRIX, locks.GATE_PLAN, locks.RELEASE_PROMISE):
             self.write(name, (locks.ROOT / name).read_text(encoding='utf-8'))
 
     def git(self, *arguments: str) -> None:
@@ -159,11 +159,27 @@ def test_a_commit_that_is_not_on_trunk_is_refused(candidate):
                      trunk.repository)
 
 
-def test_gates_changed_after_the_lock_was_written_need_a_new_lock(candidate):
+@pytest.mark.parametrize('rules', [locks.GATE_PLAN, locks.RELEASE_PROMISE])
+def test_rules_changed_after_the_lock_was_written_need_a_new_lock(candidate, rules):
     trunk, document = candidate
-    trunk.write(locks.GATE_PLAN, '{}')
+    trunk.write(rules, '{}')
     with pytest.raises(locks.LockError, match='write a new lock'):
         locks.verify(locks.canonical_bytes(document), trunk.repository)
+
+
+def test_a_tag_named_like_the_trunk_branch_cannot_stand_in_for_it(tmp_path, candidate):
+    trunk, _ = candidate
+    clone = tmp_path / 'clone'
+    subprocess.run(['git', 'clone', '-q', str(trunk.repository.root), str(clone)], check=True, capture_output=True)
+    checkout = Trunk(clone)
+    checkout.git('config', 'user.name', 'Test')
+    checkout.git('config', 'user.email', 'test@example.invalid')
+    checkout.repository = locks.ReleaseRepository(clone)
+    checkout.git('checkout', '-q', '-b', 'unreviewed')
+    unreviewed = checkout.commit(pinned_manifest())
+    checkout.git('tag', 'origin/trunk')
+    with pytest.raises(locks.LockError, match='is not on'):
+        checkout.repository.require_on_trunk(unreviewed)
 
 
 def test_an_unpublished_installer_package_cannot_be_locked(trunk):

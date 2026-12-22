@@ -11,6 +11,12 @@
       "evidence": "promise-report",
       "liveAws": false
     },
+    "pinned-console-journey": {
+      "state": "planned",
+      "evidence": "promise-receipts",
+      "liveAws": true,
+      "missing": "the round runs the journey of Console trunk, not of the locked Console, and that journey sets its own step count"
+    },
     "parameter-packages": {
       "state": "planned",
       "evidence": "case-results",
@@ -68,7 +74,7 @@
         {"id": "security-regression", "producer": "image-evidence"},
         {"id": "supply", "producer": "image-evidence"},
         {"id": "sdk-contract", "producer": "image-evidence"},
-        {"id": "journey-installed", "producer": "candidate-round"},
+        {"id": "journey-installed", "producer": "pinned-console-journey"},
         {"id": "clients-through-waf", "producer": "candidate-round"},
         {"id": "live-regression", "producer": "candidate-round"}
       ]

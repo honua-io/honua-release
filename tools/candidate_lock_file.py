@@ -33,6 +33,7 @@ SCHEMA = 'honua.candidate-lock/v1'
 REPOSITORY = 'honua-io/honua-release'
 MANIFEST, MATRIX = 'platform-manifest.yaml', 'compatibility-matrix.yaml'
 GATE_PLAN = 'certification/release-gates.v1.json'
+RELEASE_PROMISE = 'certification/release-promise.v2.json'
 LOCKED_COMPONENTS = ('honua-server', 'honua-console', 'geospatial-mcp', 'geospatial-grpc',
                      'honua-sdk-js', 'honua-sdk-python', 'honua-sdk-dotnet')
 COMMIT = re.compile(r'[0-9a-f]{40}')
@@ -47,7 +48,7 @@ class LockError(ValueError):
 @dataclass(frozen=True)
 class ReleaseRepository:
     root: Path = ROOT
-    trunk: str = 'origin/trunk'
+    trunk: str = 'refs/remotes/origin/trunk'
 
     def git(self, *arguments: str) -> bytes:
         done = subprocess.run(['git', '-C', str(self.root), *arguments], capture_output=True)
@@ -73,7 +74,7 @@ class ReleaseRepository:
         """The highest release tagged on an ancestor of `commit`; a tag on `commit` itself is this candidate's own."""
         tags = self.git('tag', '--merged', commit).decode().split()
         ranked = sorted((_release_rank(tag), tag) for tag in tags if RELEASE_TAG.fullmatch(tag))
-        earlier = [tag for _, tag in ranked if self.commit(tag) != commit]
+        earlier = [tag for _, tag in ranked if self.commit(f'refs/tags/{tag}') != commit]
         if not earlier:
             raise LockError(f'no release is tagged before {commit}, so there is nothing to upgrade from')
         return earlier[-1]
@@ -110,7 +111,7 @@ def _platform_lock(manifest: bytes, matrix: bytes) -> bytes:
 
 def _previous_release(repository: ReleaseRepository, commit: str) -> dict:
     tag = repository.previous_release_tag(commit)
-    tagged = repository.commit(tag)
+    tagged = repository.commit(f'refs/tags/{tag}')
     return {'tag': tag, 'commit': tagged, **_server_state(yaml.safe_load(repository.file(tagged, MANIFEST)))}
 
 
@@ -141,6 +142,7 @@ def derive(repository: ReleaseRepository, commit: str) -> tuple[dict, bytes]:
                    'matrixSha256': sha256(matrix_bytes)},
         'platformLockSha256': sha256(platform_lock),
         'gatePlanSha256': sha256(repository.file(commit, GATE_PLAN)),
+        'releasePromiseSha256': sha256(repository.file(commit, RELEASE_PROMISE)),
         'installer': installer,
         'components': {name: {'sourceRevision': components[name]['source']['revision'],
                               'artifacts': components[name]['artifacts']} for name in LOCKED_COMPONENTS},
@@ -171,8 +173,9 @@ def verify(content: bytes, repository: ReleaseRepository) -> tuple[dict, bytes]:
     derived, platform_lock = derive(repository, supplied['source']['commit'])
     if canonical_bytes(supplied) != canonical_bytes(derived):
         raise LockError(f'the lock differs from what its source commit derives: {_differing_fields(supplied, derived)}')
-    if derived['gatePlanSha256'] != sha256((repository.root / GATE_PLAN).read_bytes()):
-        raise LockError('the gates changed after this lock was written: write a new lock')
+    for field, path in (('gatePlanSha256', GATE_PLAN), ('releasePromiseSha256', RELEASE_PROMISE)):
+        if derived[field] != sha256((repository.root / path).read_bytes()):
+            raise LockError(f'{path} changed after this lock was written: write a new lock')
     return derived, platform_lock
 
 
@@ -191,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     writer = commands.add_parser('write', help='write the lock of a trunk commit')
-    writer.add_argument('--commit', default='origin/trunk', help='trunk commit whose pins to lock')
+    writer.add_argument('--commit', default=ReleaseRepository.trunk, help='trunk commit whose pins to lock')
     writer.add_argument('--out', type=Path, default=Path(LOCK_NAME))
     verifier = commands.add_parser('verify', help='refuse a lock its source commit does not derive')
     verifier.add_argument('--lock', type=Path, required=True)
