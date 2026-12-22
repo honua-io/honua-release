@@ -12,7 +12,7 @@ from ai_journey_eval.sample_statistics import (difference_interval, lower_with_t
 
 MINIMUM_RUNS_PER_TASK = 3
 MINIMUM_TASKS = 10
-# 80% power to see success rise from 0.80 to 0.95 at SIGNIFICANCE, one-sided.
+# The pooled test sees success rise from 0.80 to 0.95 about three times in four at SIGNIFICANCE.
 MINIMUM_RUNS_PER_ARM = 75
 # Two routes to a gain share a 5% error rate.
 SIGNIFICANCE = 0.025
@@ -39,10 +39,10 @@ def execution_problems(planned: list[dict], trials: list[dict]) -> list[str]:
     failed = [trial for trial in trials if trial['status'] != SCORED]
     if failed:
         problems.append(f'{len(failed)} trials did not run to a score')
-    runs = Counter((model, task, arm) for model, arm, task, _ in expected)
-    unpaired = {(model, task) for model, task, _ in runs if len({runs[model, task, arm] for arm in ARMS}) > 1}
+    unpaired = {(model, task, run) for model, _, task, run in expected
+                if any((model, arm, task, run) not in expected for arm in ARMS)}
     if unpaired:
-        problems.append(f'{len(unpaired)} tasks have different run counts in the two arms')
+        problems.append(f'{len(unpaired)} runs have no counterpart in the other arm')
     return problems
 
 

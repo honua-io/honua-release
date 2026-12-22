@@ -16,13 +16,13 @@ import sys
 from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.campaign import Campaign, host_paths_to_hide, plan_trials, run_trials, tree_digest
 from ai_journey_eval.install_parameters import InstallParameters
-from ai_journey_eval.journey import ARMS, load_task_set
+from ai_journey_eval.journey import ARMS, WITH_SKILL, load_task_set
 from ai_journey_eval.pass_rule import PASS, judge
 
 INSTALL_TASKS = Path(__file__).parent / 'tasks/install-parameters.yaml'
 CAMPAIGN_SCHEMA = 'honua.ai-journey-campaign/v1'
-DEFAULT_RUNS = 5
-SHARED_IDENTITY = ('taskSetSha256', 'templateSha256')
+DEFAULT_RUNS = 3
+SHARED_IDENTITY = ('taskSetSha256', 'templateSha256', 'models', 'cliVersions')
 
 
 def _file_digest(path: Path) -> str:
@@ -57,9 +57,11 @@ def run(arguments: argparse.Namespace) -> int:
 
 def _load_campaigns(directories: list[Path]) -> tuple[list[dict], list[dict]]:
     headers = [json.loads((directory / 'campaign.json').read_bytes()) for directory in directories]
-    for field in SHARED_IDENTITY:
-        if len({header[field] for header in headers}) != 1:
-            raise SystemExit(f'the runs are not comparable: {field} differs')
+    treated = [header for header in headers if any(trial['arm'] == WITH_SKILL for trial in header['planned'])]
+    for compared, fields in ((headers, SHARED_IDENTITY), (treated, ('skillSha256',))):
+        for field in fields:
+            if any(header[field] != compared[0][field] for header in compared):
+                raise SystemExit(f'the runs are not comparable: {field} differs')
     trials = [json.loads(path.read_bytes()) for directory in directories
               for path in sorted(directory.glob('trials/*/trial.json'))]
     return [trial for header in headers for trial in header['planned']], trials

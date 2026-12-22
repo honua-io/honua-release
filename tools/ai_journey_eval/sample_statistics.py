@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import Counter
-from itertools import combinations
 import math
 from statistics import NormalDist
 
@@ -45,7 +44,12 @@ def _doubled_midranks(values: list[float]) -> list[int]:
 def _task_rank_sums(baseline: list[float], treated: list[float]) -> tuple[int, Counter]:
     """The treated rank sum in one task, and its distribution over every relabelling of that task's runs."""
     ranks = _doubled_midranks(treated + baseline)
-    return sum(ranks[:len(treated)]), Counter(map(sum, combinations(ranks, len(treated))))
+    by_size = [Counter({0: 1}), *(Counter() for _ in treated)]
+    for rank in ranks:
+        for size in range(len(treated), 0, -1):
+            for total, ways in by_size[size - 1].items():
+                by_size[size][total + rank] += ways
+    return sum(ranks[:len(treated)]), by_size[-1]
 
 
 def lower_with_treatment_p(baseline: dict[str, list[float]], treated: dict[str, list[float]]) -> float:

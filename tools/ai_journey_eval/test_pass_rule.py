@@ -103,6 +103,11 @@ def test_zero_missing_or_repeated_trials_are_invalid(trials):
     assert judge(campaign(), trials)['verdict'] == 'invalid'
 
 
+def test_run_counts_that_match_without_the_same_runs_are_unpaired():
+    trials = [trial | {'run': trial['run'] + 5} if trial['arm'] == WITH_SKILL else trial for trial in campaign()]
+    assert verdict_of(trials) == 'invalid'
+
+
 def test_empty_plan_is_invalid():
     assert judge([], [])['verdict'] == 'invalid'
 
@@ -128,6 +133,11 @@ def test_pooling_reaches_significance_that_one_task_cannot():
 def test_task_difficulty_alone_is_not_an_effect():
     same = {'easy': [0.0] * 5, 'hard': [1.0] * 5}
     assert lower_with_treatment_p(same, same) == 1
+
+
+def test_large_campaigns_are_judged_quickly():
+    runs = {'task': [1.0] * 40}, {'task': [0.0] * 40}
+    assert lower_with_treatment_p(*runs) < 1e-20
 
 
 def test_intervals():

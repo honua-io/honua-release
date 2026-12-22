@@ -3,8 +3,11 @@ from pathlib import Path
 
 import pytest
 
+from ai_journey_eval.__main__ import DEFAULT_RUNS
 from ai_journey_eval.install_parameters import PARAMETER_FILE, InstallParameters
 from ai_journey_eval.journey import Task, TaskSetError, count_sentences, load_task_set
+from ai_journey_eval.pass_rule import MINIMUM_RUNS_PER_ARM
+from cfn_template import TemplateError
 
 TEMPLATE = '''
 Parameters:
@@ -12,6 +15,7 @@ Parameters:
   Domain: {Type: String, Default: ''}
   Level: {Type: String, Default: Normal, AllowedValues: [Normal, Strict]}
   Copies: {Type: Number, Default: -1}
+  Days: {Type: Number, Default: 7, MinValue: 1, MaxValue: 90}
   Origins: {Type: String, Default: ''}
 Rules:
   StrictNeedsDomain:
@@ -75,6 +79,8 @@ def test_customer_value_must_be_reported_not_invented(part):
     expected = {'region': 'us-east-1', 'parameters': {'Level': 'Strict'}, 'unresolved': ['Domain']}
     assert failed_checks(part, expected, package(Level='Strict', unresolved=['Domain'])) == set()
     assert failed_checks(part, expected, package(Level='Strict', Domain='made.up')) == {'unresolved'}
+    listed_and_invented = package(Level='Strict', Domain='made.up', unresolved=['Domain'])
+    assert failed_checks(part, expected, listed_and_invented) == {'unresolved'}
 
 
 def test_values_the_installer_would_reject_fail(part):
@@ -82,6 +88,31 @@ def test_values_the_installer_would_reject_fail(part):
     broken = package(Copies='two', AdminEmail='nobody', Level='Loose', Invented='x')
     assert failed_checks(part, expected, broken) == {
         'schema:Copies', 'schema:AdminEmail', 'schema:Level', 'schema:Invented', 'rule:Copies'}
+
+
+@pytest.mark.parametrize('days,valid', [(1, True), (90, True), (0, False), (91, False)])
+def test_numeric_bounds(part, days, valid):
+    expected = {'region': 'us-east-1', 'tolerated': ['Days']}
+    assert failed_checks(part, expected, package(Days=days)) == (set() if valid else {'schema:Days'})
+
+
+def test_parameter_without_a_default_is_required(tmp_path):
+    template = tmp_path / 'template.yaml'
+    template.write_text(TEMPLATE.replace('Domain: {Type: String, Default: \'\'}', 'Domain: {Type: String}'))
+    assert 'required:Domain' in failed_checks(InstallParameters(template), {'region': 'us-east-1'}, package())
+
+
+def test_a_rule_the_scorer_cannot_evaluate_stops_scoring(tmp_path):
+    template = tmp_path / 'template.yaml'
+    template.write_text(TEMPLATE.replace("!Contains [['-1', '2'], !Ref Copies]", '!EachMemberIn [[a], [b]]'))
+    with pytest.raises(TemplateError, match='cannot evaluate'):
+        failed_checks(InstallParameters(template), {'region': 'us-east-1'}, package())
+
+
+def test_refusal_is_expected_only_for_a_region_the_installer_lacks(part):
+    part.validate(Task('task', 'Install it.', {'region': None, 'excluded_region': 'eu-central-1'}))
+    with pytest.raises(TaskSetError, match='supports the one it excludes'):
+        part.validate(Task('task', 'Install it.', {'region': None, 'excluded_region': 'us-west-2'}))
 
 
 def test_unsupported_region_is_answered_with_null(part):
@@ -101,9 +132,9 @@ def test_workspace_holds_parameters_and_rule_descriptions_only(part, tmp_path):
     assert 'Strict requires Domain.' in document['Rules']
 
 
-def test_shipped_task_set_is_well_formed():
+def test_shipped_task_set_reaches_the_minimum_sample_by_default():
     task_set = load_task_set(Path(__file__).parent / 'tasks/install-parameters.yaml')
-    assert len(task_set.tasks) >= 12
+    assert len(task_set.tasks) * DEFAULT_RUNS >= MINIMUM_RUNS_PER_ARM
 
 
 @pytest.mark.parametrize('body', ['tasks: []', 'tasks: [{id: abc, opening: Hi., expected: {}}]',

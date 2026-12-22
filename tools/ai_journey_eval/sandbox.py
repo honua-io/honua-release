@@ -22,14 +22,16 @@ mount -t tmpfs tmpfs /srv
 mkdir /srv/trial /srv/cli
 mount --bind "$trial" /srv/trial
 mount --bind "$cli" /srv/cli
-for directory in /home /root /mnt /media /opt /run /tmp /var/tmp; do
+mount -o remount,bind,ro /srv/cli
+for directory in /home /root /mnt /media /opt /run /tmp /var/tmp /dev/shm; do
   if [ -d "$directory" ]; then mount -t tmpfs tmpfs "$directory"; fi
 done
 if [ ! -e "$resolver" ]; then mkdir -p "$(dirname "$resolver")"; printf '%s\\n' "$nameservers" > "$resolver"; fi
 cd /srv/trial/work
 exec "$@"
 '''
-_PROBE = '''for path in "$@"; do if [ -e "$path" ]; then echo "$path"; fi; done
+_PROBE = '''if [ -w /srv/cli ] || [ -w /usr ] || [ -w /etc ]; then echo 'writable host directory'; fi
+for path in "$@"; do if [ -e "$path" ]; then echo "$path"; fi; done
 find / -xdev \\( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -name AGENTS.override.md \\) 2>/dev/null
 find /srv /home /etc/claude-code /etc/codex \\( -name CLAUDE.md -o -name CLAUDE.local.md \\
   -o -name AGENTS.md -o -name AGENTS.override.md \\) 2>/dev/null
@@ -81,7 +83,7 @@ def visible_leaks(probe_output: str) -> list[str]:
 
 
 def probe(sandbox: Sandbox, hidden: list[Path]) -> None:
-    """Fail unless every host path in `hidden` and every agent instruction file is absent."""
+    """Fail unless the host is read-only and every path in `hidden` and every agent instruction file is absent."""
     completed = subprocess.run(sandbox.command(['sh', '-c', _PROBE, 'probe', *map(str, hidden)]),
                                capture_output=True, text=True, timeout=PROBE_TIMEOUT_SECONDS)
     if completed.returncode:

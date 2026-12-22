@@ -64,6 +64,7 @@ class TrialSession:
         self.environment = self.sandbox.environment(host_view)
         self.secrets = [text for path in self.home.rglob('*.json')
                         for text in _credential_strings(json.loads(path.read_bytes()))]
+        self.secrets.extend(filter(None, [host_view.get('CLAUDE_CODE_OAUTH_TOKEN')]))
 
     def stage(self, arm: str) -> None:
         self.campaign.part.prepare_workspace(self.workspace)
@@ -76,14 +77,15 @@ class TrialSession:
                                    env=self.environment, capture_output=True, text=True,
                                    timeout=TURN_TIMEOUT_SECONDS)
         if completed.returncode:
-            detail = self.redact((completed.stderr or completed.stdout).strip()[-500:])
+            detail = (completed.stderr or completed.stdout).strip()[-500:]
             raise RuntimeError(f'{self.agent.name} exited {completed.returncode}: {detail}')
         return completed.stdout
 
-    def redact(self, text: str) -> str:
-        for secret in self.secrets:
-            text = text.replace(secret, REDACTED)
-        return text
+
+def redact(text: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, REDACTED)
+    return text
 
 
 def plan_trials(task_set: TaskSet, conditions: list[tuple[str, str]], runs: range) -> list[dict]:
@@ -106,6 +108,7 @@ class Trial:
         self.sentences = 0
         self.done = False
         self.inventory: dict = {}
+        self.secrets: list[str] = []
 
     def run(self) -> dict:
         self.directory.mkdir(parents=True)
@@ -114,6 +117,7 @@ class Trial:
         status, error = SCORED, None
         try:
             session = TrialSession(self.campaign, self.agent, scratch)
+            self.secrets = session.secrets
             session.stage(self.planned['arm'])
             probe(session.sandbox, list(self.campaign.hidden))
             self._converse(session)
@@ -122,20 +126,25 @@ class Trial:
         finally:
             shutil.rmtree(scratch)
         record = self._record(status, error, round(time.monotonic() - started, 1))
-        (self.directory / 'trial.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+        self._write('trial.json', json.dumps(record, indent=2) + '\n')
         return record
 
+    def _write(self, name: str, text: str) -> None:
+        (self.directory / name).write_text(redact(text, self.secrets), encoding='utf-8')
+
     def _converse(self, session: TrialSession) -> None:
-        self._check_inventory(session, session.agent.inventory_arguments())
+        reports = [session.execute(arguments, '') for arguments in session.agent.inventory_commands()]
+        if reports:
+            self._require_isolation(session.agent.read_inventory(reports))
         message = self.task.opening
         prompt = f'{message}\n\n{self.campaign.part.answer_contract}'
         thread = None
         for _ in range(1 + MAX_CORRECTIONS):
             self.sentences += count_sentences(message)
             output = session.execute(session.agent.turn_arguments(thread), prompt)
-            (self.directory / f'turn-{len(self.turns) + 1}.jsonl').write_text(session.redact(output), encoding='utf-8')
+            self._write(f'turn-{len(self.turns) + 1}.jsonl', output)
             if not self.inventory:
-                self._require_isolation(session.agent.read_inventory(output))
+                self._require_isolation(session.agent.read_inventory([output]))
             turn = session.agent.read_turn(output, self.campaign.task_set.skill)
             checks = self.campaign.part.score(self.task, turn.answer)
             self._keep_turn(message, turn, checks)
@@ -143,10 +152,6 @@ class Trial:
                 return
             thread, message = turn.session, _corrections(checks)
             prompt = message
-
-    def _check_inventory(self, session: TrialSession, arguments: list[str] | None) -> None:
-        if arguments is not None:
-            self._require_isolation(session.agent.read_inventory(session.execute(arguments, '')))
 
     def _require_isolation(self, inventory) -> None:
         self.inventory = {'skills': list(inventory.skills), 'mcpServers': list(inventory.mcp_servers)}

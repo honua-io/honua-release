@@ -10,6 +10,7 @@ from ai_journey_eval.journey import WITH_SKILL, WITHOUT_SKILL, Check, Task, Task
 from ai_journey_eval.sandbox import ExpectedSession, IsolationError, Sandbox, require_expected_session, visible_leaks
 
 SKILL = 'demo-skill'
+TOKEN = 'token-' + 's' * 30
 
 
 def lines(*events):
@@ -56,7 +57,7 @@ def test_claude_transcript():
     opened = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'input': {'skill': SKILL}}]}}
     finished = {'type': 'result', 'session_id': 's', 'result': 'Answer.', 'total_cost_usd': 0.1}
     output = lines(started, opened, finished)
-    assert ClaudeCli().read_inventory(output) == SessionInventory((SKILL,), ('x',))
+    assert ClaudeCli().read_inventory([output]) == SessionInventory((SKILL,), ('x',))
     turn = ClaudeCli().read_turn(output, SKILL)
     assert (turn.session, turn.answer, turn.skill_opened, turn.tool_calls) == ('s', 'Answer.', True, 1)
     for broken in ('', 'not json', lines(started), lines(finished | {'is_error': True})):
@@ -81,8 +82,10 @@ def test_codex_transcript():
 def test_codex_inventory():
     text = f'### Available skills\n- {SKILL}: Does it. (file: r1/{SKILL}/SKILL.md)\n- other: (file: r0/other/SKILL.md)'
     prompt = [{'type': 'message', 'content': [{'type': 'input_text', 'text': text}]}]
-    assert CodexCli().read_inventory(json.dumps(prompt)).skills == (SKILL, 'other')
-    for broken in ('', '[]'):
+    servers = [{'name': 'host-server'}]
+    assert CodexCli().read_inventory([json.dumps(prompt), json.dumps(servers)]) == SessionInventory(
+        (SKILL, 'other'), ('host-server',))
+    for broken in (['', '[]'], ['[]', '[]'], [json.dumps(prompt), '']):
         with pytest.raises(TranscriptError):
             CodexCli().read_inventory(broken)
 
@@ -106,11 +109,11 @@ class ScriptedAgent:
     def turn_arguments(self, session):
         return ['turn']
 
-    def inventory_arguments(self):
-        return None
+    def inventory_commands(self):
+        return []
 
-    def read_inventory(self, output):
-        return SessionInventory(tuple(json.loads(output)['skills']), ())
+    def read_inventory(self, reports):
+        return SessionInventory(tuple(json.loads(reports[0])['skills']), ())
 
     def read_turn(self, output, skill):
         return Turn('session', json.loads(output)['answer'], False, 0)
@@ -122,7 +125,8 @@ def run_trial(tmp_path, monkeypatch):
     skill.mkdir()
     (skill / 'SKILL.md').write_text('---\nname: demo-skill\n---\n')
     monkeypatch.setitem(campaigns.AGENTS, 'scripted', ScriptedAgent())
-    monkeypatch.setattr(campaigns, 'cli_environment', lambda home, kind: {'HOME': str(home)})
+    monkeypatch.setattr(campaigns, 'cli_environment',
+                        lambda home, kind: {'HOME': str(home), 'CLAUDE_CODE_OAUTH_TOKEN': TOKEN})
     monkeypatch.setattr(campaigns, 'probe', lambda sandbox, hidden: None)
 
     def run(arm, answers):
@@ -168,7 +172,9 @@ def test_failed_isolation_crashes_the_trial(run_trial, monkeypatch):
     assert record['status'] == 'crashed' and 'CLAUDE.md' in record['error']
 
 
-def test_credentials_are_removed_from_transcripts():
-    session = object.__new__(campaigns.TrialSession)
-    session.secrets = campaigns._credential_strings({'token': 's' * 30, 'kind': 'oauth'})
-    assert session.redact('before ' + 's' * 30) == 'before [credential]'
+def test_credentials_reach_neither_transcripts_nor_records(run_trial, tmp_path):
+    run_trial(WITHOUT_SKILL, [f'my token is {TOKEN}', 'right'])
+    written = [path.read_text() for path in (tmp_path / 'out').rglob('*.json*')]
+    assert len(written) == 3
+    assert not any(TOKEN in text for text in written)
+    assert any('[credential]' in text for text in written)

@@ -43,9 +43,9 @@ class AgentCli(Protocol):
 
     def turn_arguments(self, session: str | None) -> list[str]: ...
 
-    def inventory_arguments(self) -> list[str] | None: ...
+    def inventory_commands(self) -> list[list[str]]: ...
 
-    def read_inventory(self, output: str) -> SessionInventory: ...
+    def read_inventory(self, reports: list[str]) -> SessionInventory: ...
 
     def read_turn(self, output: str, skill: str) -> Turn: ...
 
@@ -80,12 +80,12 @@ class ClaudeCli:
                 '--tools', CLAUDE_TOOLS, '--allowedTools', CLAUDE_TOOLS, '--permission-mode', 'dontAsk',
                 *(['--resume', session] if session else [])]
 
-    def inventory_arguments(self) -> None:
-        """The first turn's own `init` event is the inventory."""
-        return None
+    def inventory_commands(self) -> list[list[str]]:
+        """None: the first turn's own `init` event is the inventory."""
+        return []
 
-    def read_inventory(self, output: str) -> SessionInventory:
-        started = [event for event in _events(output) if event.get('subtype') == 'init']
+    def read_inventory(self, reports: list[str]) -> SessionInventory:
+        started = [event for event in _events(reports[0]) if event.get('subtype') == 'init']
         if not started:
             raise TranscriptError('Claude Code reported no session start')
         return SessionInventory(tuple(started[0]['skills']),
@@ -122,19 +122,20 @@ class CodexCli:
                 *(['resume', session] if session else []), '--json', '--skip-git-repo-check',
                 '--ignore-user-config', '--ignore-rules', '-']
 
-    def inventory_arguments(self) -> list[str]:
-        return ['debug', 'prompt-input', *self._settings(), 'inventory']
+    def inventory_commands(self) -> list[list[str]]:
+        return [['debug', 'prompt-input', *self._settings(), 'inventory'], ['mcp', 'list', '--json']]
 
-    def read_inventory(self, output: str) -> SessionInventory:
+    def read_inventory(self, reports: list[str]) -> SessionInventory:
         try:
-            prompt = json.loads(output)
+            prompt, servers = map(json.loads, reports)
         except ValueError:
-            raise TranscriptError('Codex did not render its prompt input') from None
+            raise TranscriptError('Codex did not report its prompt input and MCP servers') from None
         texts = [part['text'] for item in prompt if item.get('type') == 'message'
                  for part in item['content'] if part.get('type') == 'input_text']
         if not texts:
             raise TranscriptError('Codex rendered an empty prompt input')
-        return SessionInventory(tuple(name for text in texts for name in _CODEX_SKILL.findall(text)), ())
+        return SessionInventory(tuple(name for text in texts for name in _CODEX_SKILL.findall(text)),
+                                tuple(server['name'] for server in servers))
 
     def read_turn(self, output: str, skill: str) -> Turn:
         events = _events(output)
