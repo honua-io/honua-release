@@ -175,7 +175,7 @@ def _prior_for(published_by_sha, monkeypatch):
 
     monkeypatch.setattr(resolver, 'GitHub', Trunk)
     monkeypatch.setattr(resolver, 'Registry', lambda github: Published())
-    manifest = {'components': {'honua-server': {
+    manifest = {'platformRelease': '2027.1-rc.1', 'components': {'honua-server': {
         'sha': candidate_sha, 'image': 'ghcr.io/honua-io/honua-server:nightly-ccccccc', 'dbSchema': '136',
         'digest': 'sha256:' + 'c' * 64, 'platformDigests': {'amd64': 'sha256:' + 'd' * 64},
         'imageLabels': AOT_RULE}}}

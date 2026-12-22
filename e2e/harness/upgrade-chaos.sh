@@ -735,8 +735,6 @@ cu_start_server() {
 
 cu_preservation() {
   local prefix="$1" probe="$2" mode="$3"
-  local enabled="COMPOSE_UPGRADE_${prefix}_PROOF"
-  [ "${!enabled:-false}" = true ] || return 0
   local -n state="CU_${prefix}_STATE" receipt="CU_${prefix}_RECEIPT"
   if [ "$mode" = seed ]; then
     state="$(mktemp -d)" || return 1
@@ -752,7 +750,6 @@ cu_services() { cu_preservation SERVICE services "$1"; }
 cu_vocabulary() {
   local mode="$1"
   local snapshot="$OUT/compose-vocabulary-$mode-db.json" sql
-  [ "${COMPOSE_UPGRADE_VOCABULARY_PROOF:-false}" = true ] || return 0
   if [ "$mode" = seed ]; then
     CU_VOCABULARY_STATE="$(mktemp -d)" || return 1
   fi

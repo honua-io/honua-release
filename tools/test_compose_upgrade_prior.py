@@ -11,7 +11,7 @@ REPO = "ghcr.io/honua-io/honua-server"
 
 
 def candidate_manifest():
-    return {"components": {"honua-server": {
+    return {"platformRelease": "2027.1-rc.1", "components": {"honua-server": {
         "sha": C, "image": f"{REPO}:nightly-{C[:7]}", "digest": "sha256:" + "c" * 64, "dbSchema": "136",
         "platformDigests": {"amd64": "sha256:" + "d" * 64, "arm64": "sha256:" + "e" * 64}}}}
 
@@ -273,15 +273,17 @@ def qualification_lock(manifest_raw):
 def harness_identity(image, digest):
     """The exact shape e2e/harness/upgrade-chaos.sh cu_identity writes to compose-candidate-identity.json."""
     return {"imageID": "sha256:" + "7" * 64, "expectedImageID": "sha256:" + "7" * 64, "platform": "linux/amd64",
-            "runtimeIdentity": {"imageReference": image, "imageDigest": digest, "observedVersion": "2026.1.1"},
+            "runtimeIdentity": {"imageReference": image, "imageDigest": digest, "observedVersion": "2026.1.0"}, "imageVersion": "2026.1.0",
             "databaseSchema": "143"}
 
 
 def ran_receipt(status="pass", image=f"{REPO}@{AMD64}", observed=AMD64):
+    from test_compose_upgrade_version import preserved_observed
+    identity = harness_identity(image, observed)
     return cu.build_receipt({"prior_source": "published-rc", "prior": f"{REPO}@sha256:{'9' * 64}", "candidate": image,
-                             "candidate_source_revision": LOCK_SHA},
-                            scenario="normal", status=status, why="", observed={},
-                            phases={"candidate": harness_identity(image, observed)},
+                             "candidate_source_revision": LOCK_SHA, "candidate_version": "2026.1.0"},
+                            scenario="normal", status=status, why="", observed=preserved_observed(),
+                            phases={"candidate": identity, "restart": copy.deepcopy(identity)},
                             harness={}, run="r", commit="c")
 
 
@@ -424,16 +426,21 @@ def test_the_harness_identity_shape_is_what_the_binding_reads():
 
 
 def test_the_cli_binds_a_real_harness_phase_dir(tmp_path):
+    from test_compose_upgrade_version import preserved_observed
     manifest_raw = bound_manifest()
     lock_raw = json.dumps(qualification_lock(manifest_raw)).encode()
     (tmp_path / "platform-manifest.yaml").write_bytes(manifest_raw)
     (tmp_path / "platform-lock.json").write_bytes(lock_raw)
-    (tmp_path / "pair.json").write_text(json.dumps({"prior_source": "published-rc", "candidate": f"{REPO}@{AMD64}"}))
-    (tmp_path / "compose-candidate-identity.json").write_text(json.dumps(harness_identity(f"{REPO}@{AMD64}", AMD64)))
+    (tmp_path / "pair.json").write_text(json.dumps({"prior_source": "published-rc", "candidate": f"{REPO}@{AMD64}",
+                                                    "candidate_version": "2026.1.0"}))
+    (tmp_path / "observed.json").write_text(json.dumps(preserved_observed()))
+    for phase in ("candidate", "restart"):
+        (tmp_path / f"compose-{phase}-identity.json").write_text(
+            json.dumps(harness_identity(f"{REPO}@{AMD64}", AMD64)))
     digest = "sha256:" + hashlib.sha256(lock_raw).hexdigest()
     out = tmp_path / "receipt.json"
     assert cu.main(["receipt", "--pair", str(tmp_path / "pair.json"), "--scenario", "normal", "--status", "pass",
-                    "--phase-dir", str(tmp_path), "--output", str(out),
+                    "--observed", str(tmp_path / "observed.json"), "--phase-dir", str(tmp_path), "--output", str(out),
                     "--candidate-lock", str(tmp_path / "platform-lock.json"), "--candidate-lock-digest", digest,
                     "--candidate-manifest", str(tmp_path / "platform-manifest.yaml"),
                     "--candidate-revision-label", LOCK_SHA]) == 0
