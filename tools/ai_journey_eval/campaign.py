@@ -147,10 +147,11 @@ class Trial:
             probe(session.sandbox, list(self.campaign.hidden))
             with self.campaign.part.world(self.task, session.workspace, self.directory) as world:
                 self.secrets |= world.secrets
-                self._converse(session, world)
-        except subprocess.TimeoutExpired as failure:
-            timed_out = True
-            error = f'{type(failure).__name__}: {failure}'
+                try:
+                    self._converse(session, world)
+                except subprocess.TimeoutExpired as failure:
+                    timed_out = True
+                    error = f'{type(failure).__name__}: {failure}'
         except Exception as failure:  # A trial that cannot be scored invalidates the campaign; it is never dropped.
             status, error = CRASHED, f'{type(failure).__name__}: {failure}'
         finally:

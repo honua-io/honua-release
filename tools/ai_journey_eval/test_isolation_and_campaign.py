@@ -250,6 +250,26 @@ def test_agent_timeout_is_scored_as_failure_not_retried(tmp_path, monkeypatch):
     assert record['timedOut'] is True
 
 
+def test_probe_timeout_remains_crashed_not_scored(run_trial, monkeypatch):
+    import subprocess
+
+    def probe_timeout(sandbox, hidden):
+        raise subprocess.TimeoutExpired(['probe'], timeout=1)
+
+    monkeypatch.setattr(campaigns, 'probe', probe_timeout)
+    record = run_trial(WITHOUT_SKILL, ['right'])
+    assert record['status'] == 'crashed'
+    assert not record.get('timedOut')
+
+
+def test_rescore_preserves_timed_out_trials():
+    empty = {'task': 'task', 'status': 'scored', 'timedOut': True, 'success': False,
+             'sentencesToDone': None, 'turns': []}
+    after_turn = empty | {'turns': [{'message': 'Do it.', 'answer': 'close', 'judged': True}]}
+    assert rescore_trial(empty, {}, ScriptedPart()) == empty
+    assert rescore_trial(after_turn, {}, ScriptedPart()) == after_turn
+
+
 def test_isolation_is_checked_on_every_turn(run_trial, monkeypatch):
     checked = []
     monkeypatch.setattr(campaigns, 'require_expected_session', lambda inventory, expected: checked.append(expected))

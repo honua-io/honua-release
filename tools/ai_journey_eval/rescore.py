@@ -10,7 +10,7 @@ NEEDS_NEW_RUN = 'needs-new-run'
 
 def rescore_trial(record: dict, tasks: dict[str, Task], part: JourneyPart) -> dict:
     """Usable only while the agent was told what the new scoring would have told it; otherwise the trial is void."""
-    if record['status'] != SCORED:
+    if record['status'] != SCORED or record.get('timedOut'):
         return record
     task = tasks.get(record['task'])
     if (task is None or record['turns'][0]['message'] != task.opening

@@ -144,37 +144,17 @@ def test_verify_import_crash_reaches_verify_and_never_attributes_to_model(monkey
     assert not any("final #123 verification did not pass" in notice for notice in env_receipt["notices"])
 
 
-def test_incomplete_read_is_attributed_as_infrastructure_and_caught_in_live_and_error_reads(monkeypatch):
-    import http.client
-    import urllib.error
+class _TruncatedErrorBody:
+    def read(self, _limit=-1):
+        import http.client
+        raise http.client.IncompleteRead(b"{", 10)
 
-    assert canary.failure_cause(http.client.IncompleteRead(b"partial", 10)) == canary.INFRASTRUCTURE
-    assert canary.failure_cause(canary.CanaryError("wrapped")) == canary.UNDETERMINED
-    wrapped = canary.CanaryError("wrapped")
-    wrapped.__cause__ = http.client.IncompleteRead(b"partial", 10)
-    assert canary.failure_cause(wrapped) == canary.INFRASTRUCTURE
+    def close(self):
+        pass
 
-    endpoint = _endpoint(key="test-key")
-    builder = canary.build_receipt_builder(
-        manifest_path=MANIFEST, journey_path=JOURNEY, protocol_path=PROTOCOL,
-        endpoint=endpoint, driver_command=None, lock_digest=LOCK,
-    )
-    real_client_cls = canary.CandidateProxyClient
-    driver = _VerifyCrashDriver(builder, lambda: http.client.IncompleteRead(b"x", 5))
-    monkeypatch.setattr(canary, "DriverAdapter", lambda *_: driver)
-    monkeypatch.setattr(canary, "CandidateProxyClient", _StubModel)
-    receipt = canary.execute_live(builder, endpoint=endpoint, driver_command=canary.DEFAULT_DRIVER,
-                                  max_actions_per_stage=4)
-    assert receipt["status"] == "fail" and receipt["failureAttribution"] == "infrastructure"
 
-    class TruncatedErrorBody:
-        def read(self, _limit=-1):
-            raise http.client.IncompleteRead(b"{", 10)
-
-        def close(self):
-            pass
-
-    proxy_endpoint = canary.EndpointConfig(
+def _proxy_endpoint() -> canary.EndpointConfig:
+    return canary.EndpointConfig(
         base_url="https://proxy.example.invalid/api/v1/studio/ai/chat",
         model="qwen-local",
         api_key="test-key",
@@ -183,18 +163,46 @@ def test_incomplete_read_is_attributed_as_infrastructure_and_caught_in_live_and_
         quantization="awq-4bit",
         tenant="t",
     )
-    client = real_client_cls(proxy_endpoint)
+
+
+def test_incomplete_read_is_attributed_as_infrastructure():
+    import http.client
+    assert canary.failure_cause(http.client.IncompleteRead(b"partial", 10)) == canary.INFRASTRUCTURE
+    assert canary.failure_cause(canary.CanaryError("wrapped")) == canary.UNDETERMINED
+    wrapped = canary.CanaryError("wrapped")
+    wrapped.__cause__ = http.client.IncompleteRead(b"partial", 10)
+    assert canary.failure_cause(wrapped) == canary.INFRASTRUCTURE
+
+
+def test_execute_live_attributes_incomplete_read_to_infrastructure(monkeypatch):
+    import http.client
+    endpoint = _endpoint(key="test-key")
+    builder = canary.build_receipt_builder(
+        manifest_path=MANIFEST, journey_path=JOURNEY, protocol_path=PROTOCOL,
+        endpoint=endpoint, driver_command=None, lock_digest=LOCK,
+    )
+    driver = _VerifyCrashDriver(builder, lambda: http.client.IncompleteRead(b"x", 5))
+    monkeypatch.setattr(canary, "DriverAdapter", lambda *_: driver)
+    monkeypatch.setattr(canary, "CandidateProxyClient", _StubModel)
+    receipt = canary.execute_live(builder, endpoint=endpoint, driver_command=canary.DEFAULT_DRIVER,
+                                  max_actions_per_stage=4)
+    assert receipt["status"] == "fail" and receipt["failureAttribution"] == "infrastructure"
+
+
+def test_error_body_reads_handle_incomplete_read(monkeypatch):
+    import urllib.error
+    client = canary.CandidateProxyClient(_proxy_endpoint())
     monkeypatch.setattr(client, "_manifest", lambda _headers: {"keys": [], "requiredForCertification": True})
 
-    def raise_http_error(_request, timeout=0):
-        raise urllib.error.HTTPError("https://example.invalid/chat", 502, "Bad Gateway", {}, TruncatedErrorBody())
+    def raise_proxy_error(_request, timeout=0):
+        raise urllib.error.HTTPError("https://example.invalid/chat", 502, "Bad Gateway", {}, _TruncatedErrorBody())
 
-    monkeypatch.setattr(client, "_open", raise_http_error)
+    monkeypatch.setattr(client, "_open", raise_proxy_error)
     with pytest.raises(canary.ProviderTransientFailure):
         client.complete([{"role": "user", "content": "hi"}], {"tenantId": "t"})
 
     def raise_admission_error(_request, timeout=0):
-        raise urllib.error.HTTPError("https://example.invalid/op", 500, "Server Error", {}, TruncatedErrorBody())
+        raise urllib.error.HTTPError("https://example.invalid/op", 500, "Server Error", {}, _TruncatedErrorBody())
 
     monkeypatch.setattr(client, "_open", raise_admission_error)
     with pytest.raises(canary.CanaryError, match="candidate AI admission"):
