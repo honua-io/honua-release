@@ -806,8 +806,8 @@ def test_rollback_certification_signs_success_and_mixed_state_receipts():
     assert "certify_release_rollback.py" in commands
     assert "Succeeded" in commands and "ManualInterventionRequired" in commands
     assert "candidate-manifest" in commands
-    assert "gh attestation verify _candidate/platform-lock.json" in commands
-    assert "gh attestation verify _retained/platform-lock.json" in commands
+    assert "verify_lock_attestation.sh _candidate/platform-lock.json" in commands
+    assert "verify_lock_attestation.sh _retained/platform-lock.json" in commands
     assert "--candidate-manifest _candidate/platform-manifest.yaml" in commands
     assert "--compatibility-matrix _candidate/compatibility-matrix.yaml" in commands
     rendered = str(workflow["jobs"]["certify"])

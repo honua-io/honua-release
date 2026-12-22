@@ -29,6 +29,7 @@ def _run_step(tmp_path: Path, step: tuple[str, str, str], env: dict[str, str]) -
     steps = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding='utf-8'))['jobs'][job]['steps']
     script = next(item['run'] for item in steps if item.get('name') == name)
     script = script.replace('${{ inputs.candidate_snapshot }}', 'false')
+    (tmp_path / 'tools').symlink_to(Path(__file__).resolve().parent)
     tools = tmp_path / 'bin'
     tools.mkdir()
     for command, body in {'gh': GH, 'python': '#!/bin/sh\nexit 0\n'}.items():
