@@ -174,24 +174,24 @@ def verify_inbox_clean(aws: Any, stack_name: str) -> None:
     """
     resources = _notification_resources(aws, stack_name)
     _require_outbox_empty(aws, resources)
-    waiting = _queue_counts(aws, resources['OpsEvents'], 'ApproximateNumberOfMessages',
-                            'ApproximateNumberOfMessagesNotVisible')
-    if any(waiting):
+    if _message_count(aws, resources['OpsEvents']):
         raise MetricPendingError('The server has not taken every message off OpsEvents')
     # Read last: a message the server keeps failing leaves OpsEvents for the dead-letter queue.
     _require_no_dead_letters(aws, resources)
 
 
-def _queue_counts(aws: Any, queue_url: str, *names: str) -> list[int]:
+def _message_count(aws: Any, queue_url: str) -> int:
+    """Messages on the queue, whether waiting, delayed or received but not yet deleted."""
+    names = [f'ApproximateNumberOfMessages{state}' for state in ('', 'NotVisible', 'Delayed')]
     attrs = aws('sqs', 'get-queue-attributes', '--queue-url', queue_url,
                 '--attribute-names', *names).get('Attributes', {})
     counts = [str(attrs.get(name)) for name in names]
     require(all(count.isdecimal() for count in counts), 'An ops queue did not report its message counts')
-    return [int(count) for count in counts]
+    return sum(int(count) for count in counts)
 
 
 def _require_no_dead_letters(aws: Any, resources: dict[str, str]) -> None:
-    require(_queue_counts(aws, resources['OpsDeadLetters'], 'ApproximateNumberOfMessages') == [0],
+    require(_message_count(aws, resources['OpsDeadLetters']) == 0,
             'OpsDeadLetters contains undelivered ops-inbox messages')
 
 

@@ -303,10 +303,10 @@ def _verify_inbox(row: int, scope: tuple[str, list[dict]], deps: RunsItselfDeps)
 
     def inbox_drained() -> dict:
         deps.verify_inbox(deps.aws, stack_name)
+        deps.sleep(INBOX_SETTLE_SECONDS)
+        deps.verify_inbox(deps.aws, stack_name)
         return {'drained': True}
     try:
-        _poll_verification(inbox_drained, deps, INBOX_POLL_ATTEMPTS)
-        deps.sleep(INBOX_SETTLE_SECONDS)
         _poll_verification(inbox_drained, deps, INBOX_POLL_ATTEMPTS)
     except CAUGHT as error:
         raise InboxNotVerifiedError(f'Row {row} ops inbox not verified: {error}') from error

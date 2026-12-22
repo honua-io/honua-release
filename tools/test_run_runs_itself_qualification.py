@@ -361,6 +361,35 @@ def test_a_queue_count_that_lags_behind_an_unread_message_is_not_verified(tmp_pa
     assert (entry['status'], entry['inboxVerified']) == ('NOT_VERIFIED', False)
 
 
+def test_a_queue_that_empties_only_after_settling_must_settle_again(tmp_path):
+    aws, tap, waited = FakeRunsItselfAws(), FakeTap(), []
+
+    def dead_letter_count_lags_the_drain(client, stack):
+        elapsed = sum(waited)
+        aws.queued_count = 1 if 60 <= elapsed < 100 else 0
+        aws.dlq_count = 1 if elapsed >= 160 else 0
+        ri_aws.verify_inbox_clean(client, stack)
+    runner, _ = _fake_gate_runner(tap=tap)
+    deps = _deps(aws, runner, tap, verify_inbox=dead_letter_count_lags_the_drain, sleep=waited.append)
+    entry = driver.run_qualification(_config(tmp_path), deps, (2,))['rows']['operates-2']
+    assert (entry['status'], entry['inboxVerified']) == ('NOT_VERIFIED', False)
+
+
+@pytest.mark.parametrize('queue', ['-ops', '-dlq'])
+@pytest.mark.parametrize('state', ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible',
+                                   'ApproximateNumberOfMessagesDelayed'])
+def test_a_message_in_any_state_keeps_a_queue_from_counting_as_empty(queue, state):
+    aws = FakeRunsItselfAws()
+
+    def one_message(*command):
+        response = aws(*command)
+        if command[1] == 'get-queue-attributes' and command[3].endswith(queue) and state in response['Attributes']:
+            response['Attributes'][state] = '1'
+        return response
+    with pytest.raises(ObservationError):
+        ri_aws.verify_inbox_clean(one_message, STACK)
+
+
 def test_two_failed_receives_leave_time_for_the_inbox_to_drain(tmp_path):
     aws, tap, waited = FakeRunsItselfAws(), FakeTap(), []
 
