@@ -144,7 +144,15 @@ def certify(args, report: dict) -> int:
     if first and not all(child["state"] == "Verified" and child["observed"] == rollback.pointer(a, child["lockPath"])
                          for child in success["children"]):
         raise rollback.RollbackError("ROLLBACK_POST_STATE_MISMATCH")
-    report.update(overall_status="pass", post_rollback_state_equals_lock=True)
+    report.update(
+        overall_status="pass",
+        post_rollback_state_equals_lock=True,
+        substrate="local-provider-orchestration",
+        real_server_rollback_tested=False,
+        real_db_rollback_tested=False,
+        schema_change_supported=False,
+        scope_note="Validates rollback orchestration on a local JSON provider only; refuses differing database schemas.",
+    )
     write(args.output / "summary.json", {"successOperation": success["id"], "mixedOperation": mixed["id"], "success": "Succeeded", "negative": "ManualInterventionRequired", "sourceInputs": sources})
     return 0
 
@@ -160,7 +168,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     args.output.mkdir(parents=True, exist_ok=True)
     report = {"schema": "honua.rollback-gate/v1", "first_lock_bearing_release": False,
-              "no_earlier_lock_exists": False, "overall_status": "fail"}
+              "no_earlier_lock_exists": False, "overall_status": "fail",
+              "substrate": "local-provider-orchestration",
+              "real_server_rollback_tested": False, "real_db_rollback_tested": False,
+              "schema_change_supported": False}
     try:
         if args.gate_report:
             report.update(rollback.load(args.gate_report))

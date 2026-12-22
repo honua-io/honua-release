@@ -30,6 +30,8 @@ Take every reference from the release, never from a floating tag:
 - **Server image.** Use the digest in the release's `finalized-manifest.yaml` (and its signed
   `platform-lock.json` once releases carry one), for example
   `ghcr.io/honua-io/honua-server@sha256:…`. Deploy by digest.
+  Note: `2026.1-rc.2` attaches `platform-manifest.yaml` instead of `finalized-manifest.yaml`
+  (`rc-release.yml` attaches `finalized-manifest.yaml` for later cuts).
 - **Chart.** Use the `honua-helm` revision the same manifest pins (`components.honua-helm.sha`).
 - **Schema.** Use `components.honua-server.dbSchema`, the migration number the release requires.
 
@@ -51,6 +53,16 @@ server or worker starts against the restored database, run the restore preflight
 all outstanding operation credential references. Follow the [server backup and restore runbook](https://github.com/honua-io/honua-server/blob/trunk/docs/guides/deploy/backup-and-restore.md).
 
 ## 3. Upgrade
+
+**AWS Launch Stack (2026.1 production target).** 2026.1 deploys on AWS ECS Fargate ARM64 with
+RDS PostGIS and zero Redis through the Launch Stack CloudFormation template. Back up the RDS
+instance with an explicit snapshot before updating. Update the stack via a CloudFormation change
+set targeting the new candidate template and immutable ARM64 server image digest, inspect the
+change set for unintended database or storage replacements, then execute it. Never downgrade
+the server image across reader-incompatible migrations; restore the pre-upgrade RDS snapshot
+with the matching prior artifacts instead.
+
+**Helm (releases that publish a compatible chart; 2026.1 publishes no chart).**
 
 ```sh
 helm upgrade honua <chart-at-release-sha> \
@@ -246,7 +258,7 @@ Actuators in `ACTUATORS`:
 
 | Cell | Actuator | What the driver checks |
 |---|---|---|
-| `aws-ecs/postgresql` | `honua-aws-ecs-alb` | The ALB listener rule has exactly one target group with weight greater than 0. That ARN is `aws.alb.canary_target_group_arn` in the candidate phase and `aws.alb.stable_target_group_arn` after rollback. Staging copies the running task definition, sets the essential container image to the candidate digest, and sets the `ControlPlane__PlatformRelease__*` environment entries to that image. |
+| `aws-ecs/postgresql` | `terraform-exact-apply` | Uses deploy target backend `honua-aws-ecs-alb`. The ALB listener rule has exactly one target group with weight greater than 0. That ARN is `aws.alb.canary_target_group_arn` in the candidate phase and `aws.alb.stable_target_group_arn` after rollback. Staging copies the running task definition, sets the essential container image to the candidate digest, and sets the `ControlPlane__PlatformRelease__*` environment entries to that image. |
 | `aws-serverless/postgresql` | `honua-gitops-aws-lambda` | Preview. Alias name `live` has no `AdditionalVersionWeights`. `ResolvedImageUri` ends with the selected Lambda image digest. Staging pins the alias to the previous version and requires `deregister_on_new_revision=false`. |
 
 In-flight geoprocessing, from the same driver: submit a centroid job and require it still `Running`

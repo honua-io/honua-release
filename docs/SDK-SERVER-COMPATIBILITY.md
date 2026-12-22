@@ -29,8 +29,8 @@ require a Honua Server. `geospatial-mcp` is the protocol specification, not an S
 
 | From server / schema | To server / schema | Supported edge | Previous server reads migrated schema / application rollback | Database rollback | Restore backup required | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| none: honua-server has no earlier release | 2026.1.0-rc.2 / database schema 259 | fresh install only; no upgrade edge into the first release exists | not applicable: no previous server | not applicable | not applicable | Publication-history receipt `sha256:3069fde14a32cc579e4ee92cbe7e86bd88a14c1405df94457e1393c63fe092d1` (https://github.com/honua-io/honua-release/blob/0dd9b7a37ab4ee0dd02c17632e3de9e9eeeeddbd/certification/sources/server-publication-history.v1.json) |
-| pre-release build (nightly or earlier candidate) | 2026.1.0-rc.2 / database schema 259 | unqualified | unqualified | unqualified | unqualified | No edge receipt is pinned; pre-release builds are not release identities |
+| none: no earlier GA honua-server release | 2026.1.0-rc.2 / database schema 259 | fresh install only; no GA-to-GA upgrade edge into the first release exists | not applicable: no previous GA server | not applicable | not applicable | Publication-history receipt `sha256:3069fde14a32cc579e4ee92cbe7e86bd88a14c1405df94457e1393c63fe092d1` (https://github.com/honua-io/honua-release/blob/0dd9b7a37ab4ee0dd02c17632e3de9e9eeeeddbd/certification/sources/server-publication-history.v1.json) |
+| pre-release build (nightly or earlier candidate) | 2026.1.0-rc.2 / database schema 259 | unqualified | unqualified | unqualified | unqualified | No edge receipt is pinned here; consult release notes for any declared pre-release upgrade source |
 | 2026.1.0-rc.2 / database schema 259 | next honua-server release | unqualified | unqualified | unqualified | unqualified | No later release is locked; each column needs its own receipt |
 
 Application rollback reinstalls the previous server against the migrated database.

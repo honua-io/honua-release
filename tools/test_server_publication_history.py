@@ -578,13 +578,13 @@ def edge_rows(server):
 def test_first_release_is_the_only_edge_the_lock_can_state():
     rows = edge_rows(publisher())
     assert rows[0] == (
-        "| none: honua-server has no earlier release | 1.0.0 / database schema 124 | fresh install "
-        "only; no upgrade edge into the first release exists | not applicable: no previous server "
+        "| none: no earlier GA honua-server release | 1.0.0 / database schema 124 | fresh install "
+        "only; no GA-to-GA upgrade edge into the first release exists | not applicable: no previous GA server "
         f"| not applicable | not applicable | Publication-history receipt `{DIGEST}` ({RECEIPT_URI}) |")
     assert rows[1:] == [
         "| pre-release build (nightly or earlier candidate) | 1.0.0 / database schema 124 | "
-        "unqualified | unqualified | unqualified | unqualified | No edge receipt is pinned; "
-        "pre-release builds are not release identities |",
+        "unqualified | unqualified | unqualified | unqualified | No edge receipt is pinned here; "
+        "consult release notes for any declared pre-release upgrade source |",
         "| 1.0.0 / database schema 124 | next honua-server release | unqualified | unqualified | "
         "unqualified | unqualified | No later release is locked; each column needs its own receipt |",
     ]

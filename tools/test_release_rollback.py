@@ -514,6 +514,10 @@ def test_first_lock_report_and_real_operation(tmp_path, tamper, registry_docker)
     assert status == 0
     assert result["overall_status"] == "pass"
     assert result["post_rollback_state_equals_lock"] is True
+    assert result["substrate"] == "local-provider-orchestration"
+    assert result["real_server_rollback_tested"] is False
+    assert result["real_db_rollback_tested"] is False
+    assert result["schema_change_supported"] is False
     receipt = json.loads((output / "success-receipt.json").read_text())
     assert receipt["fromLockDigest"] == receipt["toLockDigest"] == rollback.digest(candidate)
     assert receipt["restartCount"] == 1

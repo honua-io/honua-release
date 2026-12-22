@@ -164,7 +164,7 @@ def _journey(receipt: dict[str, Any], required: frozenset[str], mode: str,
 
 
 UPDATE_ROLLBACK_ACTUATORS = {
-    ECS_POSTGRES_CELL: "honua-aws-ecs-alb",
+    ECS_POSTGRES_CELL: "terraform-exact-apply",
     "aws-serverless/postgresql": "honua-gitops-aws-lambda",
 }
 

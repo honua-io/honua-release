@@ -822,6 +822,13 @@ def check_drift(matrix: dict, baseline: dict, f: Findings) -> None:
     base_contracts = baseline.get("contracts") or {}
     cur_contracts = matrix.get("contracts") or {}
 
+    for contract in base_contracts:
+        if contract not in cur_contracts:
+            f.error(
+                f"drift: contract {contract!r} was removed from the compatibility matrix "
+                f"(dropping a contract surface is breaking)"
+            )
+
     for contract, cur_body in cur_contracts.items():
         base_body = base_contracts.get(contract)
         if base_body is None:

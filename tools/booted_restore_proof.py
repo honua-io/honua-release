@@ -124,8 +124,9 @@ def verify_booted_proof(proof: Any, identity: DrillIdentity, max_rto_seconds: in
     if (doc.get("serverSha") != identity.server_sha
             or doc.get("imageDigest") != identity.server_digest
             or doc.get("arm64Digest") != identity.arm64_digest
+            or doc.get("priorServerDigest") != identity.prior_server_digest
             or doc.get("platformLockDigest") != identity.platform_lock_digest):
-        raise BootedRestoreError("proof: candidate identity mismatch")
+        raise BootedRestoreError("proof: candidate or prior identity mismatch")
     if doc.get("skipped") is True or doc.get("status") != "PASS":
         raise BootedRestoreError("proof: drill did not complete with PASS status")
     rds = _require_dict(doc.get("rdsRestore"), "rdsRestore")
@@ -145,6 +146,7 @@ def build_booted_receipts(proof: Any, identity: DrillIdentity, max_rto_seconds: 
         "status": "PASS",
         "serverSha": identity.server_sha,
         "imageDigest": identity.server_digest,
+        "priorServerDigest": identity.prior_server_digest,
         "platformLockDigest": identity.platform_lock_digest,
         "observedAt": emitted_at,
         "sourceObservedAt": str(proof.get("observedAt") or emitted_at),

@@ -60,6 +60,28 @@ def test_an_rc_without_an_immutable_server_digest_fails_closed():
         resolve([broken, rc("2026.1-rc.1", "2026-10-27T00:00:00Z", "1")])
 
 
+def test_pinned_components_rc_table_format_resolves_server_digest():
+    body = (
+        "| Component | Version / Artifact | Pinned Revision / Digest |\n"
+        "|---|---|---|\n"
+        f"| `honua-server` | `{REPO}:nightly-aot-1234567` (multi-arch Native AOT) | "
+        f"`{'1' * 40}`<br>`sha256:{'2' * 64}` |\n"
+    )
+    out = resolve([rc("2026.1-rc.2", "2026-12-01T00:00:00Z", "2", body=body)])
+    assert out["ready"] == "1" and out["prior_source"] == "published-rc"
+    assert out["prior"] == f"{REPO}@sha256:{'2' * 64}"
+    assert out["prior_selected_from"] == "2026.1-rc.2"
+
+
+def test_ambiguous_server_rows_across_formats_fail_closed():
+    body = (
+        f"| honua-server | pre-release | `see image tag` | {REPO}:nightly-x @ `sha256:{'2' * 64}` |\n"
+        f"| `honua-server` | `{REPO}:nightly-aot-1234567` | `{'1' * 40}`<br>`sha256:{'3' * 64}` |\n"
+    )
+    with pytest.raises(cu.PairError, match="does not name exactly one honua-server image digest"):
+        resolve([rc("2026.1-rc.2", "2026-12-01T00:00:00Z", "2", body=body)])
+
+
 def test_else_the_previous_signed_nightly_lock_is_the_prior():
     locks = [("2026.1-rc.2", lock("2", "2" * 40), True), ("2026.1-rc.10", lock("a", "a" * 40), True),
              ("2026.1-rc.11", lock("d", C), True)]  # rc.11 is the candidate itself

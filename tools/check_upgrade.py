@@ -85,14 +85,38 @@ def _schema_floor(schema: str) -> int | None:
     return int(digits) if digits else None
 
 
-def evaluate_upgrade(prior: dict, candidate: dict, candidate_matrix: dict) -> tuple[list[dict], str]:
+def _matrix_transition_rows(prior_comps: dict, prior_matrix: dict, cand_contracts: dict) -> list[dict]:
     rows: list[dict] = []
+    for contract, prior_body in (prior_matrix.get("contracts") or {}).items():
+        if contract not in cand_contracts:
+            rows.append({"check": f"removed-contract:{contract}", "status": "fail",
+                         "why": f"upgrade removes contract {contract!r} from the candidate matrix"})
+            continue
+        cand_clients = (cand_contracts[contract] or {}).get("clients") or {}
+        for client in (prior_body or {}).get("clients") or {}:
+            if client in prior_comps and client not in cand_clients:
+                rows.append({"check": f"dropped-client:{contract}:{client}", "status": "fail",
+                             "why": f"upgrade drops previously supported client {client!r} from {contract!r}"})
+    return rows
+
+
+def evaluate_upgrade(
+    prior: dict,
+    candidate: dict,
+    candidate_matrix: dict,
+    prior_matrix: dict | None = None,
+) -> tuple[list[dict], str]:
     prior_comps = prior.get("components") or {}
     cand_comps = candidate.get("components") or {}
+    cand_contracts = candidate_matrix.get("contracts") or {}
+    rows: list[dict] = (
+        _matrix_transition_rows(prior_comps, prior_matrix, cand_contracts)
+        if prior_matrix is not None else []
+    )
 
     # 1. Old-client compatibility: each client version the prior release pinned must satisfy the
     #    candidate matrix range for every contract that still names it.
-    for contract, body in (candidate_matrix.get("contracts") or {}).items():
+    for contract, body in cand_contracts.items():
         for client, spec in (body.get("clients") or {}).items():
             prior_comp = prior_comps.get(client)
             if not prior_comp:
@@ -135,6 +159,7 @@ def main(argv: list[str] | None = None) -> int:
                          "exit 2 when the release list cannot be read")
     ap.add_argument("--candidate-manifest", default=str(REPO_ROOT / "platform-manifest.yaml"))
     ap.add_argument("--candidate-matrix", default=str(REPO_ROOT / "compatibility-matrix.yaml"))
+    ap.add_argument("--prior-matrix", help="the previous platform release's compatibility matrix")
     ap.add_argument("--require-real", action="store_true")
     args = ap.parse_args(argv)
 
@@ -152,8 +177,9 @@ def main(argv: list[str] | None = None) -> int:
     prior = yaml.safe_load(Path(args.prior_manifest).read_text(encoding="utf-8")) or {}
     candidate = yaml.safe_load(Path(args.candidate_manifest).read_text(encoding="utf-8")) or {}
     matrix = yaml.safe_load(Path(args.candidate_matrix).read_text(encoding="utf-8")) or {}
+    prior_matrix = yaml.safe_load(Path(args.prior_matrix).read_text(encoding="utf-8")) if args.prior_matrix else None
 
-    rows, overall = evaluate_upgrade(prior, candidate, matrix)
+    rows, overall = evaluate_upgrade(prior, candidate, matrix, prior_matrix=prior_matrix)
     print(f"== upgrade compatibility — {overall.upper()} ==")
     for r in rows:
         print(f"  [{r['status'].upper():7}] {r['check']}: {r['why']}")
