@@ -11,6 +11,17 @@
       "evidence": "promise-report",
       "liveAws": false
     },
+    "commit-evidence": {
+      "state": "built",
+      "evidence": "case-results",
+      "liveAws": false
+    },
+    "other-conformance-suites": {
+      "state": "planned",
+      "evidence": "case-results",
+      "liveAws": false,
+      "missing": "the EDR, CoverageJSON, GeoTIFF and cloud-native format suites record the image they tested, each in its own shape, but nothing runs them for a locked candidate and no result names the lock; the OGC API building block and OGC API Maps suites run only from honua-server's release-bundle.yml"
+    },
     "pinned-console-journey": {
       "state": "planned",
       "evidence": "promise-receipts",
@@ -34,12 +45,6 @@
       "evidence": "case-results",
       "liveAws": true,
       "missing": "no live case changes the template or the database schema of an installed stack"
-    },
-    "migration-compatibility": {
-      "state": "planned",
-      "evidence": "case-results",
-      "liveAws": false,
-      "missing": "no result says that the previous release's image reads and writes this candidate's schema"
     },
     "agent-evals": {
       "state": "planned",
@@ -68,6 +73,12 @@
       "promise": "It serves",
       "cases": [
         {"id": "full-ci", "producer": "image-evidence"},
+        {"id": "server-test-shards", "producer": "commit-evidence"},
+        {"id": "api-surface", "producer": "commit-evidence"},
+        {"id": "authorization-matrix", "producer": "commit-evidence"},
+        {"id": "aot-build", "producer": "commit-evidence"},
+        {"id": "format-and-protocol-conformance", "producer": "commit-evidence"},
+        {"id": "other-conformance", "producer": "other-conformance-suites"},
         {"id": "cite", "producer": "image-evidence"},
         {"id": "aot-regression", "producer": "image-evidence"},
         {"id": "aot-soak", "producer": "image-evidence"},
@@ -105,7 +116,7 @@
         {"id": "upgrade-bad-template", "producer": "stack-changes"},
         {"id": "upgrade-good-schema", "producer": "stack-changes"},
         {"id": "upgrade-bad-schema", "producer": "stack-changes"},
-        {"id": "previous-image-on-new-schema", "producer": "migration-compatibility"}
+        {"id": "previous-image-on-new-schema", "producer": "commit-evidence"}
       ]
     },
     {
