@@ -466,7 +466,8 @@ jobs:
   # candidate restart -> journal, rows and published resources unchanged. No old-image rollback.
   #
   # PRIOR (2026.1 is the first release; tools/compose_upgrade_prior.py is the only definition):
-  # GA 2026.1.0 requires the published rc.2 digest, with no fallback. For RC candidates:
+  # A candidate promotable to 2026.1.0 (2026.1-rc.N) requires the published rc.2 digest, with no
+  # fallback, and every preservation check. For any other release line:
   #   1. the newest published 2026.1 rc GitHub release's honua-server image digest (rc-release.yml), else
   #   2. the newest signed nightly lock's (refs/tags/nightly-lock/*) honua-server amd64 image, signature
   #      verified here before use.
@@ -549,7 +550,7 @@ jobs:
           [ "$actual" = "$LOCK_DIGEST" ] || { echo "::error::platform lock digest $actual is not the dispatched $LOCK_DIGEST"; exit 1; }
           echo "verified=1" >> "$GITHUB_OUTPUT"
 
-      # GA requires published rc.2. RC candidates use latest published rc, else the newest
+      # 2026.1-rc.N requires published rc.2. Other lines use the latest published rc, else the newest
       # signed nightly lock, else the newest certified nightly-<sha7> image older than the candidate (green
       # full-matrix ci.yml, bound by digest). Never the candidate; none resolves -> ready=0 -> blocked/fail.
       - name: Resolve the required release baseline and the candidate
@@ -628,10 +629,6 @@ jobs:
           SCENARIO: ${{ matrix.scenario }}
           HONUA_PRIOR_SERVER_IMAGE: ${{ steps.pair.outputs.prior }}
           HONUA_CANDIDATE_SERVER_IMAGE: ${{ steps.pair.outputs.candidate }}
-          COMPOSE_UPGRADE_SERVICE_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
-          COMPOSE_UPGRADE_MAP_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
-          COMPOSE_UPGRADE_CREDENTIAL_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
-          COMPOSE_UPGRADE_VOCABULARY_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
           HONUA_CANDIDATE_DB_SCHEMA: ${{ steps.pair.outputs.candidate_schema }}
           HONUA_CANDIDATE_SOURCE_REVISION: ${{ steps.pull.outputs.candidate_revision_label }}
           GH_TOKEN: ${{ github.token }}
@@ -664,8 +661,8 @@ jobs:
             [ -n "$STATUS" ] || { STATUS=fail; WHY="harness verdict could not be classified (exit $RC)"; }
             echo "harness exit $RC -> $STATUS"
           fi
-          echo "compose_status=$STATUS" >> "$GITHUB_ENV"
-          echo "compose_why=$(printf '%s' "${WHY:-}" | tr '\n' ' ')" >> "$GITHUB_ENV"
+          echo "harness_status=$STATUS" >> "$GITHUB_ENV"
+          echo "harness_why=$(printf '%s' "${WHY:-}" | tr '\n' ' ')" >> "$GITHUB_ENV"
           echo "COMPOSE RESULT ($SCENARIO): $STATUS — ${WHY:-}"
 
       - name: Assemble the compose upgrade receipt
@@ -682,9 +679,7 @@ jobs:
           if [ -n "$LOCK_RUN_ID" ] || [ -n "$LOCK_DIGEST" ]; then
             if [ "$LOCK_VERIFIED" != 1 ]; then
               # An unverified lock never binds; the cell fails rather than reporting an unbound pass.
-              compose_status=fail; compose_why="candidate lock verification failed. ${compose_why:-}"
-              echo "compose_status=fail" >> "$GITHUB_ENV"
-              echo "compose_why=$(printf '%s' "$compose_why" | tr '\n' ' ')" >> "$GITHUB_ENV"
+              harness_status=fail; harness_why="candidate lock verification failed. ${harness_why:-}"
             else
               bind=(--candidate-lock candidate-lock/platform-lock.json --candidate-lock-digest "$LOCK_DIGEST"
                     --candidate-manifest platform-manifest.yaml --candidate-revision-label "$REVISION_LABEL"
@@ -692,19 +687,20 @@ jobs:
             fi
           fi
           if ! python tools/compose_upgrade_prior.py receipt --pair /tmp/cu/pair.json --scenario "${{ matrix.scenario }}" \
-               --status "${compose_status:-fail}" --why "${compose_why:-}" \
+               --status "${harness_status:-fail}" --why "${harness_why:-}" \
                --observed /tmp/cu/harness/compose-observed.json --harness /tmp/cu/harness/scenario-matrix.json \
                --phase-dir /tmp/cu/harness \
                --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --commit "$GITHUB_SHA" \
                "${bind[@]}" --output /tmp/cu/compose-upgrade-receipt.json; then
-            echo "compose_status=fail" >> "$GITHUB_ENV"
-            echo "compose_why=compose receipt could not be assembled" >> "$GITHUB_ENV"
+            rm -f /tmp/cu/compose-upgrade-receipt.json
           fi
-          # A version refusal or refused lock binding also fails an unbound dispatch.
-          if [ "$(jq -r .status /tmp/cu/compose-upgrade-receipt.json 2>/dev/null)" = fail ]; then
-            echo "compose_status=fail" >> "$GITHUB_ENV"
-            echo "compose_why=$(jq -r .why /tmp/cu/compose-upgrade-receipt.json 2>/dev/null | tr '\n' ' ')" >> "$GITHUB_ENV"
-          fi
+          # Only the receipt sets the fragment's status: a refusal fails an unbound dispatch too, and an
+          # unreadable receipt or a crash before this point proves nothing.
+          receipt_status="$(jq -r .status /tmp/cu/compose-upgrade-receipt.json 2>/dev/null)" || receipt_status=""
+          case "$receipt_status" in pass|blocked) ;; *) receipt_status=fail ;; esac
+          receipt_why="$(jq -r .why /tmp/cu/compose-upgrade-receipt.json 2>/dev/null | tr '\n' ' ')" || receipt_why=""
+          echo "compose_status=$receipt_status" >> "$GITHUB_ENV"
+          echo "compose_why=${receipt_why:-compose receipt is missing or unreadable}" >> "$GITHUB_ENV"
           cat /tmp/cu/compose-upgrade-receipt.json 2>/dev/null || true
 
       - name: Upload evidence

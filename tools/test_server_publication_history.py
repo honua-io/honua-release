@@ -175,6 +175,14 @@ def test_duplicate_anchor_cannot_pad_the_count():
         history.verify(anchored(anchor, anchor))
 
 
+@pytest.mark.parametrize("answer", ["{}", "[]", "[{}]", '[[], {"message": "moved"}]', "null"])
+def test_an_answer_that_is_not_a_listing_is_not_an_empty_namespace(monkeypatch, answer):
+    monkeypatch.setattr(history.subprocess, "run", lambda *_, **__: type("Result", (), {
+        "returncode": 0, "stdout": answer, "stderr": ""})())
+    with pytest.raises(ValueError, match="not a paginated listing"):
+        history._api("repos/honua-io/honua-server/tags")
+
+
 def test_collect_classifies_anchors_by_the_commit_each_tag_resolves_to(monkeypatch):
     pages = {
         "tags": [{"name": "nightly-candidate-0e03bdd", "commit": {"sha": ANCHOR_COMMIT}},
@@ -218,6 +226,14 @@ def test_collect_refuses_an_anchor_when_the_two_namespaces_disagree(monkeypatch,
         history.verify(value)
 
 
+@pytest.mark.parametrize("namespace", history.ENDPOINTS)
+def test_collect_refuses_a_row_that_names_nothing(monkeypatch, namespace):
+    monkeypatch.setattr(history, "_api", lambda path, **_: ([{}] if f"/{namespace}?" in path else [], None))
+    monkeypatch.setattr(history.subprocess, "run", lambda command, **_: type("Result", (), {
+        "stdout": json.dumps({"default_branch": "trunk", "commit": {"sha": "a" * 40}})})())
+    with pytest.raises(ValueError, match="names no tag or release"):
+        history.collect()
+
 
 def first_release_component(*, cite=RECEIPT_URI, sha=DIGEST, declared=None,
                             model="first-release", floor=FIRST_RELEASE_VERSION):
@@ -244,13 +260,12 @@ def server_image(version):
 
 
 def publisher(*, version=FIRST_RELEASE_VERSION, pin=True, sha=DIGEST,
-              artifact_version=..., max_age_days=14):
+              artifact_version=...):
     entry = {}
     if version is not None:
         entry["releaseVersion"] = version
     if pin:
-        entry["publicationHistory"] = {"path": RECEIPT_PATH, "uri": RECEIPT_URI, "sha256": sha,
-                                       "maxAgeDays": max_age_days}
+        entry["publicationHistory"] = {"path": RECEIPT_PATH, "uri": RECEIPT_URI, "sha256": sha}
     shipped = version if artifact_version is ... else artifact_version
     entry["artifacts"] = ([server_image(shipped)] if shipped is not None else [])
     return entry
@@ -331,13 +346,13 @@ def lock_with_history(tmp_path, body, *, sha256=None, path=RECEIPT_PATH):
     target.write_bytes(raw)
     return {"components": {PUBLISHER: {"publicationHistory": {
         "path": path, "uri": RECEIPT_URI,
-        "sha256": sha256 or "sha256:" + hashlib.sha256(raw).hexdigest(),
-        "maxAgeDays": 3650}}}}, raw
+        "sha256": sha256 or "sha256:" + hashlib.sha256(raw).hexdigest()}}}}, raw
 
 
-def live(repository="honua-io/honua-server", *, at="2099-01-01T00:00:00Z", refs=()):
+def live(repository="honua-io/honua-server", *, at=None, refs=()):
     """A live enumeration stand-in; `collect` itself is the network call, tested by its callers."""
-    value = receipt(repository=repository, observedAt=at, observedDefaultBranchSha="a" * 40)
+    at = at or datetime.now(timezone.utc)
+    value = receipt(repository=repository, observedAt=at.strftime(history.TIMESTAMP), observedDefaultBranchSha="a" * 40)
     if refs:
         value["sources"][0]["count"] = len(refs)
         value["publishedRefs"] = sorted(refs)
@@ -383,12 +398,12 @@ def test_source_verification_runs_the_publication_history_check(tmp_path):
     for name in ("honua-sdk-js", "honua-sdk-dotnet", "honua-sdk-python", "geospatial-mcp"):
         lock["components"][name] = {**lock["components"][name],
                                     **first_release_component(sha=pin["sha256"])}
-    lock["components"][PUBLISHER] = publisher(sha=pin["sha256"], max_age_days=3650)
+    lock["components"][PUBLISHER] = publisher(sha=pin["sha256"])
     with pytest.raises(ValueError, match="prior publication ref"):
         verify_sources(lock, SourceReader(tmp_path), tmp_path)
 
 
-# exact endpoints, real counts, bounded freshness, schema
+# exact endpoints, real counts, schema
 
 def test_a_plausible_url_on_another_host_is_not_a_github_enumeration():
     """The verifier never fetches these URLs, so only the exact GitHub collections are evidence."""
@@ -433,40 +448,64 @@ def test_refs_must_be_strings():
         history.verify(receipt(publishedRefs=[{"name": "v1"}]))
 
 
-NOW = datetime(2026, 9, 21, 12, 0, tzinfo=timezone.utc)
+# the live reading is the freshness proof; the pinned receipt is a historical record
+
+COMMITTED_OBSERVATION = datetime(2026, 9, 26, 23, 2, 34, tzinfo=timezone.utc)
+FREEZE_TIMES = [COMMITTED_OBSERVATION + timedelta(days=90, seconds=-1),
+                COMMITTED_OBSERVATION + timedelta(days=90, seconds=1),
+                datetime(2027, 1, 5, tzinfo=timezone.utc)]
 
 
-def test_a_stale_enumeration_cannot_carry_the_first_release_premise():
-    """Emptiness proven on 2026-09-07 says nothing about the repository fourteen days later."""
-    value = receipt()  # observed 2026-09-07T04:46:49Z
-    assert history.verify(value, now=NOW, max_age_days=30) == "honua-io/honua-server"
-    with pytest.raises(ValueError, match="enumerated 14 days ago against a 7-day bound"):
-        history.verify(value, now=NOW, max_age_days=7)
+def committed_receipt():
+    return json.loads((ROOT / RECEIPT_PATH).read_text(encoding="utf-8"))
 
 
-def test_an_observation_from_the_future_is_rejected():
-    with pytest.raises(ValueError, match="observed in the future"):
-        history.verify(receipt(observedAt="2027-01-01T00:00:00Z"), now=NOW, max_age_days=3650)
+@pytest.mark.parametrize("now", FREEZE_TIMES)
+def test_the_committed_receipt_qualifies_a_freeze_whenever_the_live_reading_is_clean(now):
+    fresh = history.confirm_current(committed_receipt(), now=now, collector=lambda repo: live(repo, at=now))
+    assert fresh["observedAt"] == now.strftime(history.TIMESTAMP)
 
 
-@pytest.mark.parametrize("bound", [0, -1, "14", 14.0, True])
-def test_freshness_bound_must_be_a_positive_number_of_days(bound):
-    with pytest.raises(ValueError, match="positive number of days"):
-        history.verify(receipt(), now=NOW, max_age_days=bound)
+@pytest.mark.parametrize("now", FREEZE_TIMES)
+def test_a_live_publication_refuses_the_freeze_whatever_the_receipt_age(now):
+    with pytest.raises(ValueError, match="prior publication ref"):
+        history.confirm_current(committed_receipt(), now=now,
+                                collector=lambda repo: live(repo, at=now, refs=["v1.0.0"]))
 
 
-def test_lock_pin_must_bound_the_enumeration_age(tmp_path):
-    lock, _ = lock_with_history(tmp_path, receipt())
-    del lock["components"][PUBLISHER]["publicationHistory"]["maxAgeDays"]
-    with pytest.raises(ValueError, match="positive maxAgeDays"):
-        verify_publication_history(lock, tmp_path)
+@pytest.mark.parametrize("now", FREEZE_TIMES)
+def test_an_unreadable_live_namespace_refuses_the_freeze(now):
+    def unreachable(repo):
+        raise ValueError(f"cannot enumerate {repo}")
+    with pytest.raises(ValueError, match="cannot enumerate"):
+        history.confirm_current(committed_receipt(), now=now, collector=unreachable)
 
 
-def test_lock_pin_enforces_the_bound_it_declares(tmp_path):
-    lock, _ = lock_with_history(tmp_path, receipt(observedAt="2024-01-01T00:00:00Z"))
-    lock["components"][PUBLISHER]["publicationHistory"]["maxAgeDays"] = 1
-    with pytest.raises(ValueError, match="re-enumerate it at the cut"):
-        verify_publication_history(lock, tmp_path)
+@pytest.mark.parametrize("reading", [None, {}, []])
+def test_a_missing_live_reading_refuses_the_freeze(reading):
+    with pytest.raises(ValueError, match="expected a honua.server-publication-history"):
+        history.confirm_current(committed_receipt(), now=FREEZE_TIMES[2], collector=lambda repo: reading)
+
+
+@pytest.mark.parametrize("offset", [timedelta(hours=-1, seconds=-1), timedelta(minutes=5, seconds=1)])
+def test_a_stored_or_future_reading_cannot_stand_in_for_a_live_one(offset):
+    now = FREEZE_TIMES[2]
+    with pytest.raises(ValueError, match="not a current reading"):
+        history.confirm_current(committed_receipt(), now=now, collector=lambda repo: live(repo, at=now + offset))
+
+
+def test_the_pinned_receipt_cannot_confirm_itself():
+    with pytest.raises(ValueError, match="not a current reading"):
+        history.confirm_current(committed_receipt(), now=FREEZE_TIMES[2], collector=lambda repo: committed_receipt())
+
+
+def test_the_checked_in_pin_has_no_expiry():
+    import yaml
+    manifest = yaml.safe_load((ROOT / "platform-manifest.yaml").read_text(encoding="utf-8"))
+    pin = manifest["components"][PUBLISHER]["publicationHistory"]
+    assert set(pin) == {"path", "uri", "sha256"}
+    lock = {"components": {PUBLISHER: {"publicationHistory": pin}}}
+    verify_publication_history(lock, ROOT, live)
 
 
 # the lock schema must actually admit the fields the generator writes
@@ -491,7 +530,7 @@ def test_schema_admits_the_generated_first_release_fields():
 
 @pytest.mark.parametrize("mutate,label", [
     (lambda c: c.__setitem__("releaseVersion", "2026.1"), "CalVer release version"),
-    (lambda c: c["publicationHistory"].pop("maxAgeDays"), "pin without a freshness bound"),
+    (lambda c: c["publicationHistory"].pop("sha256"), "pin without a digest"),
     (lambda c: c["publicationHistory"].__setitem__("uri", "http://insecure"), "non-HTTPS receipt uri"),
     (lambda c: c["publicationHistory"].__setitem__("smuggled", 1), "unknown pin field"),
 ])
@@ -516,20 +555,6 @@ def test_lock_validator_requires_the_named_release_to_ship():
                for error in validate(lock).errors)
 
 
-# a bound on staleness is not a proof of emptiness
-
-def test_a_publication_inside_the_freshness_bound_still_breaks_the_premise(tmp_path):
-    """maxAgeDays only limits how old the pin may be. A tag published one day after a receipt
-    written yesterday is well inside any sane bound, and only a live reading catches it."""
-    lock, _ = lock_with_history(tmp_path, receipt())
-    fresh = json.loads((tmp_path / RECEIPT_PATH).read_text())
-    history.verify(fresh, now=datetime.strptime(fresh["observedAt"], "%Y-%m-%dT%H:%M:%SZ")
-                   .replace(tzinfo=timezone.utc) + timedelta(days=1), max_age_days=30)
-    with pytest.raises(ValueError, match="prior publication ref"):
-        verify_publication_history(lock, tmp_path,
-                                   lambda repo: live(repo, refs=["v1.0.0"]))
-
-
 def test_the_live_enumeration_is_what_qualifies_the_first_release_model(tmp_path):
     lock, _ = lock_with_history(tmp_path, receipt())
     assert verify_publication_history(lock, tmp_path, live) is None
@@ -537,8 +562,7 @@ def test_the_live_enumeration_is_what_qualifies_the_first_release_model(tmp_path
 
 def test_a_live_reading_older_than_the_pin_is_refused():
     with pytest.raises(ValueError, match="observation clock is unreliable"):
-        history.confirm_current(receipt(observedAt="2099-06-01T00:00:00Z"),
-                                collector=lambda repo: live())
+        history.confirm_current(receipt(observedAt="2099-06-01T00:00:00Z"), collector=live)
 
 
 def test_offline_verification_cannot_qualify_the_first_release_model(tmp_path):
@@ -558,7 +582,7 @@ def test_the_offline_source_root_path_refuses_a_first_release_lock(tmp_path, cap
     for name in ("honua-sdk-js", "honua-sdk-dotnet", "honua-sdk-python", "geospatial-mcp"):
         lock["components"][name] = {**lock["components"][name],
                                     **first_release_component(sha=committed)}
-    lock["components"][PUBLISHER] = publisher(sha=committed, max_age_days=3650)
+    lock["components"][PUBLISHER] = publisher(sha=committed)
     path = tmp_path / "lock.yaml"
     path.write_text(json.dumps(lock), encoding="utf-8")
     assert verifier.main([str(path), "--source-root", str(tmp_path)]) == 1

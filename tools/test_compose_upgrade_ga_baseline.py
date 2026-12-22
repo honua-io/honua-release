@@ -1,11 +1,16 @@
 """GA admission cannot substitute newer RCs or nightly images for the shipped rc.2 baseline."""
 import json
+import os
+from pathlib import Path
+import subprocess
 
 import pytest
 import yaml
 
 import compose_upgrade_prior as cu
 from test_compose_upgrade_prior import REPO, candidate_manifest, rc
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def resolve_ga(releases, label="2026.1.0"):
@@ -60,11 +65,104 @@ def test_malformed_candidate_version_cannot_enable_rc_fallback():
         resolve_ga([rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3")], "2026.1.garbage")
 
 
-@pytest.mark.parametrize("label", ["2026.1-rc.2", "honua-2026.1.0-rc.2"])
-def test_rc_candidates_keep_latest_published_rc_policy(label):
-    pair = resolve_ga([rc("2026.1-rc.2", "2026-11-20T00:00:00Z", "2"),
-                       rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3")], label)
+PROMOTABLE_LABELS = ["2026.1-rc.3", "2026.1-rc.4", "honua-2026.1-rc.4", "2026.1.0-rc.4"]
+RC2_AND_RC3 = [rc("2026.1-rc.2", "2026-11-20T00:00:00Z", "2"), rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3")]
+
+
+@pytest.mark.parametrize("label", PROMOTABLE_LABELS)
+def test_a_candidate_promotable_to_ga_upgrades_from_rc2_and_carries_the_ga_version(label):
+    pair = resolve_ga(RC2_AND_RC3, label)
+    assert pair["prior_selected_from"] == "2026.1-rc.2"
+    assert pair["candidate_version"] == "2026.1.0"
+
+
+@pytest.mark.parametrize("label", PROMOTABLE_LABELS)
+def test_a_promotable_candidate_without_preservation_evidence_names_every_unproven_check(label):
+    pair = resolve_ga(RC2_AND_RC3, label)
+    result = cu.build_receipt(pair, scenario="normal", status="pass", why="rows survived", observed={},
+                              phases={}, harness={}, run="run", commit="commit")
+    assert result["status"] == "fail"
+    assert result["unprovenChecks"] == [
+        "candidate version", "credential preservation", "saved map preservation",
+        "published service preservation", "vocabulary metadata preservation", "forward upgrade"]
+    for check in result["unprovenChecks"]:
+        assert f"{check} refused:" in result["why"]
+
+
+def test_a_promotable_candidate_that_loses_credentials_fails():
+    from test_compose_upgrade_version import evidence, receipt
+    pair, phases = evidence("2026.1-rc.4")
+    proven = receipt(pair, phases)
+    assert proven["status"] == "pass" and proven["unprovenChecks"] == []
+    lost = {**proven["observed"], "credentials": {"schema": 1, "status": "fail"}}
+    result = receipt(pair, phases, observed=lost)
+    assert result["status"] == "fail" and result["unprovenChecks"] == ["credential preservation"]
+
+
+@pytest.mark.parametrize("status", ["blocked", "fail"])
+def test_an_upgrade_that_never_ran_still_names_the_checks_it_did_not_prove(status):
+    result = cu.build_receipt({"ready": "0"}, scenario="normal", status=status, why="no baseline", observed={},
+                              phases={}, harness={}, run="run", commit="commit")
+    assert result["status"] == status
+    assert result["why"].startswith("no baseline")
+    assert all(check in result["why"] for check in result["unprovenChecks"])
+    assert len(result["unprovenChecks"]) == 6
+
+
+@pytest.mark.parametrize("unread", ["not-applicable", "skipped", "missing", None])
+def test_only_an_explicit_pass_proves_a_required_check(unread):
+    evidence = {"saved map preservation": {"status": unread}}
+    assert cu.preservation_verdict("pass", "rows survived", evidence)[0] == "fail"
+
+
+@pytest.mark.parametrize("label", [None, "", "dev-local", "2026.1.garbage"])
+def test_an_unreadable_candidate_label_refuses_instead_of_waiving_the_checks(label):
+    with pytest.raises(ValueError, match="not a platform label"):
+        resolve_ga(RC2_AND_RC3, label)
+
+
+def test_another_release_line_keeps_the_latest_published_rc_and_still_requires_the_checks():
+    pair = resolve_ga(RC2_AND_RC3, "2027.1-rc.1")
     assert pair["prior_selected_from"] == "2026.1-rc.3"
+    assert pair["candidate_version"] == "2027.1.0"
+
+
+@pytest.mark.parametrize("label", ["2026.1.1-rc.1", "2026.2-rc.1"])
+def test_a_candidate_after_ga_cannot_take_an_rc_as_its_baseline(label):
+    ga = {"tag_name": "honua-2026.1.0", "draft": False, "prerelease": False, "published_at": "2027-01-20T00:00:00Z",
+          "assets": [{"name": "platform-lock.json"}, {"name": "platform-lock.sigstore.json"}]}
+    with pytest.raises(cu.PairError, match="honua-2026.1.0 is published"):
+        resolve_ga([*RC2_AND_RC3, ga], label)
+
+
+@pytest.mark.parametrize("probe", ["credentials", "maps", "services", "vocabulary"])
+def test_the_harness_has_no_switch_that_skips_a_preservation_probe(tmp_path, probe):
+    """A probe that cannot reach its server must fail its harness step, whatever the environment says."""
+    harness = (ROOT / "e2e/harness/upgrade-chaos.sh").read_text().split("\ntrap cleanup EXIT\n", 1)[0]
+    (tmp_path / "bin").mkdir()
+    python = tmp_path / "bin/python3"
+    python.write_text('#!/bin/sh\necho "$*" >> "$E2E_OUT/probes"\nexit 1\n')
+    python.chmod(0o755)
+    disabled = {f"COMPOSE_UPGRADE_{name}_PROOF": "false" for name in ("CREDENTIAL", "MAP", "SERVICE", "VOCABULARY")}
+    result = subprocess.run(
+        ["bash", "-c", "source /dev/stdin"], text=True, capture_output=True, cwd=ROOT,
+        input=f"{harness}\ndb_exec() {{ echo '{{}}'; }}\ncu_{probe} seed && echo SKIPPED\n",
+        env={**os.environ, **disabled, "E2E_OUT": str(tmp_path), "TMPDIR": str(tmp_path),
+             "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"})
+    assert "SKIPPED" not in result.stdout, result.stderr
+    assert f"compose_upgrade_{probe}.py" in (tmp_path / "probes").read_text()
+
+
+def test_an_unreadable_migration_journal_is_not_an_empty_one(tmp_path):
+    harness = (ROOT / "e2e/harness/upgrade-chaos.sh").read_text().split("\ntrap cleanup EXIT\n", 1)[0]
+    result = subprocess.run(
+        ["bash", "-c", "source /dev/stdin"], text=True, capture_output=True, cwd=ROOT,
+        input=f"""{harness}
+db_exec() {{ [[ "$1" != *schema_versions* ]]; }}
+capture_state "$OUT/journal" "$OUT/checksums" && echo CAPTURED || echo REFUSED
+""",
+        env={**os.environ, "E2E_OUT": str(tmp_path)})
+    assert result.stdout.splitlines() == ["REFUSED"], result.stderr
 
 
 def test_cli_reports_missing_ga_baseline_as_unavailable(tmp_path, capsys):

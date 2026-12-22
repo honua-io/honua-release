@@ -7,7 +7,6 @@ import stat
 import threading
 
 import pytest
-import yaml
 
 import compose_upgrade_maps as maps
 import compose_upgrade_prior as cu
@@ -189,13 +188,10 @@ def test_valid_proof_cannot_promote_failure_and_exports_only_evidence():
     assert SECRET not in json.dumps(receipt(fragment)["mapEvidence"])
     assert receipt(fragment, status="fail")["status"] == "fail"
     assert receipt(fragment, status="blocked")["status"] == "blocked"
-    assert maps.map_evidence({"candidate_version": "2026.1.0-rc.2"}, {})["status"] == "not-applicable"
+    assert maps.map_evidence({})["status"] == "fail"
 
 
-def test_workflow_runs_map_probe_around_candidate_upgrade_and_cleans_private_state():
-    workflow = yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())
-    smoke = next(step for step in workflow["jobs"]["compose-upgrade"]["steps"] if step.get("id") == "smoke")
-    assert smoke["env"]["COMPOSE_UPGRADE_MAP_PROOF"] == "${{ steps.pair.outputs.candidate_version == '2026.1.0' }}"
+def test_harness_runs_map_probe_around_candidate_upgrade_and_cleans_private_state():
     shell = Path("e2e/harness/upgrade-chaos.sh").read_text()
     assert 'state="$(mktemp -d)"' in shell
     assert 'rm -rf -- "$CU_MAP_STATE"' in shell

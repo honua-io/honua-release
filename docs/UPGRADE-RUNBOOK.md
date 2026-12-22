@@ -12,7 +12,8 @@ evaluation path. The Helm examples apply to releases that publish a compatible c
 2026.1 publishes no Helm chart.
 
 **2026.1 GA qualification baseline.** The Compose upgrade gate requires the published rc.2
-server image, resolved by immutable digest, as the source for a `2026.1.0` candidate. Both
+server image, resolved by immutable digest, as the source for every candidate that can be promoted
+to `2026.1.0`: the `2026.1-rc.N` labels the release train produces, and `2026.1.0` itself. Both
 `2026.1.0-rc.2` and legacy `2026.1-rc.2` release tags are accepted, with optional `honua-` prefixes.
 Earlier RCs, later RCs and nightly images cannot substitute for that baseline. This selection
 rule alone does not establish a supported upgrade: retain passing candidate-bound forward
@@ -197,16 +198,17 @@ candidate, requires readiness and an unchanged journal and rows, and repeats the
 service, map and credential checks. The running container must match the expected
 `linux/amd64` digest at install, upgrade and restart. The receipt is
 `compose-upgrade-receipt.json` (`honua.upgrade-compose-receipt/v1`, `certification.verdict:
-required`) in the `upgrade-compose-evidence-normal` artifact. For GA admission its
-`forwardEvidence` must pass alongside the version, credential, map and service evidence.
-An absent backup, identity mismatch, failed restart or changed resource fails admission.
+required`) in the `upgrade-compose-evidence-normal` artifact. The cell passes only when
+`forwardEvidence` and the version, credential, map, service and vocabulary evidence all pass;
+`unprovenChecks` names each one that did not. An absent backup, identity mismatch, failed restart or changed resource fails admission.
 The legacy scenario name `compose-upgrade-rollback` remains for receipt consumers only.
 
-**Which release is "prior".** For `2026.1.0` GA the resolver requires the published
+**Which release is "prior".** For a `2026.1-rc.N` or `2026.1.0` candidate the resolver requires the published
 `2026.1.0-rc.2` release (legacy `2026.1-rc.2` spelling is accepted) and its immutable server
 digest. Draft releases, another RC, nightly substitutes and an image equal to the candidate
-are refused. Missing published rc.2 evidence blocks qualification. Historical non-GA trains
-retain their separate prior-selection policy; they do not qualify the rc.2-to-GA pair.
+are refused. Missing published rc.2 evidence blocks qualification. Other release lines use the
+newest published RC, else a nightly baseline, and need the same preservation evidence. Once a
+platform release is promoted, neither can stand in for it and the pair is refused.
 See [GA-UPGRADE-QUALIFICATION.md](GA-UPGRADE-QUALIFICATION.md) for the installed quickstart
 and platform-version evidence required in addition to this Compose receipt.
 

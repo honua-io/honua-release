@@ -4,9 +4,11 @@
 Docker Compose on-prem is a GA topology. Its forward upgrade and idempotent
 candidate restart are required runtime evidence; Helm on kind is Preview evidence.
 
-For a 2026.1.0 GA candidate, the only prior is the published 2026.1.0-rc.2 release
-(legacy 2026.1-rc.2 tags are accepted). Missing, ambiguous or candidate-identical baselines fail
-closed without nightly fallbacks. For RC candidates, "prior" is defined in this order:
+Promotion publishes a 2026.1-rc.N lock's bytes as 2026.1.0, so for every candidate labelled
+2026.1-rc.N or 2026.1.0 the only prior is the published 2026.1.0-rc.2 release (legacy 2026.1-rc.2
+tags are accepted). Missing, ambiguous or candidate-identical baselines fail closed without nightly
+fallbacks. For any other release line, a promoted platform release refuses the pair: customers upgrade
+from that release, and this resolver reads no GA image. Until one exists, "prior" is defined in this order:
 
   1. published-rc   The newest published (non-draft) GitHub release of this repository tagged
                     `2026.1-rc.N` / `honua-2026.1-rc.N` (tools/rc_release_notes.py, rc-release.yml).
@@ -60,9 +62,10 @@ from pathlib import Path
 
 import yaml
 
+from check_upgrade import prior_platform_release
 from upgrade_trunk_pair import DIGEST, PairError, server_identity
 from digests import sha256_digest
-from platform_version import artifact_version
+from platform_version import promoted_version
 from compose_upgrade_forward import forward_evidence
 from compose_upgrade_credentials import credential_evidence
 from compose_upgrade_maps import map_evidence
@@ -95,6 +98,7 @@ RC_PINNED_SERVER_ROW = re.compile(
     r"^\|\s*`?honua-server`?\s*\|\s*`?(?P<image>[^\s|`@]+)`?[^|\n]*\|\s*(?:[^|\n]*?<br>\s*)?`(?P<digest>sha256:[0-9a-f]{64})`\s*\|\s*$",
     re.MULTILINE)
 SCENARIOS = ("normal", "negative-control")
+RC2_BASELINE_TARGET = "2026.1.0"
 
 
 def _untagged(image: str) -> str:
@@ -137,10 +141,12 @@ def rc_server_reference(release: dict) -> str:
 
 
 def candidate_releases(manifest: dict, releases) -> tuple[list[dict], bool]:
-    """GA admission must prove rc.2 -> GA, regardless of newer RCs or nightly availability."""
-    label = manifest.get("platformRelease")
-    ga = label is not None and artifact_version(label) == "2026.1.0"
-    if not ga:
+    """A candidate promotable to 2026.1.0 must prove rc.2 -> GA, whatever newer RCs or nightlies exist."""
+    if promoted_version(manifest.get("platformRelease")) != RC2_BASELINE_TARGET:
+        published = prior_platform_release(r for r in releases or [] if isinstance(r, dict))
+        if published:
+            raise PairError(f"{published['tag_name']} is published, so customers upgrade from it; "
+                            "an RC or nightly image cannot be the baseline")
         return rc_releases(releases), False
     tags = {f"{prefix}{version}-rc.2" for prefix in ("", "honua-") for version in ("2026.1", "2026.1.0")}
     rows = [r for r in releases or [] if isinstance(r, dict) and not r.get("draft")
@@ -179,14 +185,14 @@ def resolve(candidate_manifest: dict, candidate_bytes: bytes, *, releases=None, 
     only when no rc and no lock supplies a prior, so the GitHub walk never runs once rc.1 exists.
     """
     candidate = candidate_identity(candidate_manifest)
-    releases, ga = candidate_releases(candidate_manifest, releases)
-    candidate["expectedVersion"] = "2026.1.0" if ga else ""
+    releases, rc2_only = candidate_releases(candidate_manifest, releases)
+    candidate["expectedVersion"] = promoted_version(candidate_manifest.get("platformRelease"))
     same = set(candidate["sameImageDigests"])
     skipped: list[str] = []
     for release in releases:
         reference = rc_server_reference(release)
         if reference.rsplit("@", 1)[1] in same:
-            if ga:
+            if rc2_only:
                 raise PairError("2026.1.0-rc.2 baseline is the candidate image; GA upgrade requires different images")
             skipped.append(f"{release['tag_name']} (same image as the candidate)")
             continue
@@ -296,7 +302,7 @@ def _pair(candidate: dict, candidate_bytes: bytes, *, source: str, prior: str, s
         "candidate": candidate["reference"],
         "candidate_source_revision": candidate["sourceRevision"],
         "candidate_schema": str(candidate["dbSchema"]),
-        "candidate_version": candidate.get("expectedVersion", ""),
+        "candidate_version": candidate["expectedVersion"],
         "candidate_manifest_digest": sha256_digest(candidate_bytes),
         "platform": PLATFORM,
     }
@@ -332,11 +338,19 @@ def _load_json(path: Path | None, default):
         return default
 
 
-def preservation_verdict(why: str, evidence: tuple) -> tuple[str, str]:
-    for label, result in evidence:
-        if result["status"] == "fail":
-            return "fail", f"{label} refused: {result['why']}. {why}".strip()
-    return "pass", why
+def unproven_checks(evidence: dict) -> list[str]:
+    return [check for check, result in evidence.items() if result.get("status") != "pass"]
+
+
+def preservation_verdict(status: str, why: str, evidence: dict) -> tuple[str, str]:
+    """Only an explicit pass proves a check; a harness result that is not a pass is never promoted."""
+    unproven = unproven_checks(evidence)
+    if not unproven:
+        return status, why
+    if status == "pass":
+        refusals = " ".join(f"{check} refused: {evidence[check].get('why') or 'no result'}." for check in unproven)
+        return "fail", f"{refusals} {why}".strip()
+    return status, f"{why}. Not proven: {', '.join(unproven)}"
 
 
 def build_receipt(pair: dict, *, scenario: str, status: str, why: str, observed: dict, phases: dict,
@@ -345,18 +359,16 @@ def build_receipt(pair: dict, *, scenario: str, status: str, why: str, observed:
     if status not in {"pass", "fail", "blocked"}:
         status = "fail"
     source = pair.get("prior_source") if pair.get("prior_source") in PRIOR_SOURCES else None
-    version = version_evidence(pair, phases)
-    credentials = credential_evidence(pair, observed)
-    maps = map_evidence(pair, observed)
-    services = service_evidence(pair, observed)
-    vocabulary = vocabulary_evidence(pair, observed)
-    forward = forward_evidence(pair, observed, phases)
-    if scenario == "normal" and status == "pass":
-        status, why = preservation_verdict(why, (
-            ("candidate version", version), ("credential preservation", credentials),
-            ("saved map preservation", maps), ("published service preservation", services),
-            ("vocabulary metadata preservation", vocabulary),
-            ("forward upgrade", forward)))
+    evidence = {
+        "candidate version": version_evidence(pair, phases),
+        "credential preservation": credential_evidence(observed),
+        "saved map preservation": map_evidence(observed),
+        "published service preservation": service_evidence(observed),
+        "vocabulary metadata preservation": vocabulary_evidence(observed),
+        "forward upgrade": forward_evidence(pair, observed, phases),
+    }
+    if scenario == "normal":
+        status, why = preservation_verdict(status, why, evidence)
     return {
         "schema": SCHEMA,
         "topology": "docker-compose",
@@ -367,7 +379,7 @@ def build_receipt(pair: dict, *, scenario: str, status: str, why: str, observed:
             "verdict": "required",
             "ruling": D9_RULING,
             "tierRuling": RETIER_RULING,
-            "priorDefinition": "2026.1.0 GA requires published rc.2; RC candidates use the latest published "
+            "priorDefinition": "2026.1-rc.N and 2026.1.0 require published rc.2; other release lines use the latest published "
                                "rc, else signed nightly lock, else certified older nightly; never the candidate itself",
             "note": "negative-control cells inject a defect and pass only when the gate's own assertion fails",
         },
@@ -384,12 +396,13 @@ def build_receipt(pair: dict, *, scenario: str, status: str, why: str, observed:
         "compose": {"file": "e2e/harness/compose.candidate.yml", "harness": "e2e/harness/upgrade-chaos.sh",
                     "harnessScenario": "compose-upgrade-rollback", "result": harness},
         "observed": observed,
-        "versionEvidence": version,
-        "credentialEvidence": credentials,
-        "mapEvidence": maps,
-        "serviceEvidence": services,
-        "vocabularyEvidence": vocabulary,
-        "forwardEvidence": forward,
+        "unprovenChecks": unproven_checks(evidence),
+        "versionEvidence": evidence["candidate version"],
+        "credentialEvidence": evidence["credential preservation"],
+        "mapEvidence": evidence["saved map preservation"],
+        "serviceEvidence": evidence["published service preservation"],
+        "vocabularyEvidence": evidence["vocabulary metadata preservation"],
+        "forwardEvidence": evidence["forward upgrade"],
         "phases": phases,
         "workflow": {"run": run, "commit": commit},
     }

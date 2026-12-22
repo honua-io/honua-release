@@ -8,7 +8,6 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-import yaml
 
 import compose_upgrade_services as services
 import compose_upgrade_prior as cu
@@ -192,13 +191,10 @@ def test_proof_exports_only_evidence_and_cannot_promote_failure():
     assert SECRET not in json.dumps(receipt(fragment)["serviceEvidence"])
     assert receipt(fragment, status="fail")["status"] == "fail"
     assert receipt(fragment, status="blocked")["status"] == "blocked"
-    assert services.service_evidence({"candidate_version": "2026.1.0-rc.2"}, {})["status"] == "not-applicable"
+    assert services.service_evidence({})["status"] == "fail"
 
 
-def test_workflow_brackets_upgrade_with_service_probe_and_cleans_private_state():
-    workflow = yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())
-    smoke = next(step for step in workflow["jobs"]["compose-upgrade"]["steps"] if step.get("id") == "smoke")
-    assert smoke["env"]["COMPOSE_UPGRADE_SERVICE_PROOF"] == "${{ steps.pair.outputs.candidate_version == '2026.1.0' }}"
+def test_harness_brackets_upgrade_with_service_probe_and_cleans_private_state():
     shell = Path("e2e/harness/upgrade-chaos.sh").read_text()
     assert 'state="$(mktemp -d)"' in shell
     assert 'rm -rf -- "$CU_SERVICE_STATE"' in shell

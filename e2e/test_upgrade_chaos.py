@@ -671,6 +671,9 @@ wait_ready_attempts() {
 }
 wait_ready() { wait_ready_attempts 1; }
 cu_wait_ready() { wait_ready_attempts 1; }
+for probe in services maps credentials vocabulary; do
+  eval "cu_$probe() { echo \"$probe \$1\" >> \"\$OUT/probes\"; }"
+done
 journal() {
   if [ "${DROP_PRIOR_ENTRY:-0}" = 1 ] && [ "$CURRENT" = "$HONUA_CANDIDATE_SERVER_IMAGE" ]; then
     printf 'Honua.Server.Migrations.136_B.sql\n'; return 0
@@ -732,6 +735,9 @@ def test_compose_upgrade_passes_only_through_the_full_customer_lifecycle(tmp_pat
     assert observed["customerSteps"]["preUpgradeBackup"] is True
     assert observed["migrationPolicy"] == "forward-only"
     assert all(observed["candidateRestart"].values())
+    assert (tmp_path / "probes").read_text().splitlines() == [
+        f"{probe} {mode}" for mode in ("seed", "verify", "verify")
+        for probe in ("services", "maps", "credentials", "vocabulary")]
     assert "rollback" not in observed["customerSteps"]
     assert observed["seededRows"]["checksumsMatched"] is True and observed["platform"] == "linux/amd64"
     for phase in ("install", "candidate", "restart"):

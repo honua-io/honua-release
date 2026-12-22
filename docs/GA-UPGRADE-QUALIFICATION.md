@@ -32,7 +32,10 @@ installed migrated stack and confirm that already applied migrations do not
 change the schema journal or application state. The Compose receipt also requires this restart proof for its topology. The
 installed quickstart run must observe it separately; neither substitutes for the other.
 
-The required normal Compose cell retains `compose-upgrade-receipt.json`:
+The required normal Compose cell applies to every candidate that can be promoted to `2026.1.0`.
+Promotion publishes a `2026.1-rc.N` lock's image without rebuilding it, so the RC candidate itself
+must pass every check below. A check that did not run fails the cell and is listed in the receipt's
+`unprovenChecks`. The cell retains `compose-upgrade-receipt.json`:
 
 - `versionEvidence` binds the actual candidate container, immutable image and
   `linux/amd64` platform. Runtime and OCI versions must both be `2026.1.0`.

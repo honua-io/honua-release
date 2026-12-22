@@ -100,8 +100,8 @@ def map_fields(value: dict) -> dict:
             **snapshot_hash_fields(value, HASH_FIELDS)}
 
 
-def map_evidence(pair: dict, observed: dict) -> dict:
-    return preservation_evidence(pair, observed, {"key": "maps", "checks": CHECKS, "fields": map_fields})
+def map_evidence(observed: dict) -> dict:
+    return preservation_evidence(observed, {"key": "maps", "checks": CHECKS, "fields": map_fields})
 
 
 def main() -> int:

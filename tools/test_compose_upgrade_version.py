@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import subprocess
 
 import pytest
 import yaml
@@ -14,8 +15,8 @@ from test_compose_upgrade_ga_baseline import resolve_ga
 from test_compose_upgrade_prior import harness_identity, rc
 
 
-def evidence():
-    pair = resolve_ga([rc("2026.1-rc.2", "2026-11-20T00:00:00Z", "2")])
+def evidence(label="2026.1.0"):
+    pair = resolve_ga([rc("2026.1-rc.2", "2026-11-20T00:00:00Z", "2")], label)
     identity = harness_identity(pair["candidate"], pair["candidate"].rsplit("@", 1)[1])
     identity["runtimeIdentity"]["observedVersion"] = "2026.1.0"
     identity["imageVersion"] = "2026.1.0"
@@ -28,14 +29,16 @@ def forward_observed():
             "candidateRestart": dict.fromkeys(RESTART_CHECKS, True)}
 
 
-def receipt(pair, phases, **overrides):
+def preserved_observed():
+    from test_compose_upgrade_credentials import proof as credential_proof
     from test_compose_upgrade_forward import vocabulary_proof
     from test_compose_upgrade_services import proof as service_proof
-    inputs = dict(scenario="normal", status="pass", why="upgrade succeeded", observed={**forward_observed(), "services": service_proof(), "maps": map_proof(), "vocabulary": vocabulary_proof(), "credentials": {"schema": 1, "status": "pass",
-                      "connectionId": "00000000-0000-0000-0000-000000000001",
-                      "apiKeyId": "00000000-0000-0000-0000-000000000002",
-                      "checks": dict.fromkeys(("connectionUnchanged", "storedCredentialHealthy",
-                                               "existingApiKeyAuthenticated", "apiKeyUnchanged"), True)}},
+    return {**forward_observed(), "services": service_proof(), "maps": map_proof(),
+            "vocabulary": vocabulary_proof(), "credentials": credential_proof()}
+
+
+def receipt(pair, phases, **overrides):
+    inputs = dict(scenario="normal", status="pass", why="upgrade succeeded", observed=preserved_observed(),
                   phases=phases, harness={}, run="run", commit="commit")
     inputs.update(overrides)
     return cu.build_receipt(pair, **inputs)
@@ -141,11 +144,11 @@ def test_negative_control_is_still_judged_by_the_original_harness_assertion():
     assert result["versionEvidence"]["status"] == "fail"
 
 
-def test_unversioned_rc_and_nightly_pairs_retain_existing_admission():
-    pair, _ = evidence()
+def test_an_unversioned_pair_fails_admission():
+    pair, phases = evidence()
     del pair["candidate_version"]
-    assert version_evidence(pair, {})["status"] == "not-applicable"
-    assert receipt(pair, {})["status"] == "pass"
+    assert version_evidence(pair, phases)["status"] == "fail"
+    assert receipt(pair, phases)["status"] == "fail"
 
 
 def test_cli_writes_failed_receipt_for_successful_harness_with_stale_oci_version(tmp_path):
@@ -162,25 +165,48 @@ def test_cli_writes_failed_receipt_for_successful_harness_with_stale_oci_version
     assert result["versionEvidence"]["imageVersion"] == "2026.1.0-rc.2"
 
 
-@pytest.mark.parametrize("status", ["fail", "pass", "blocked"])
-def test_workflow_propagates_unbound_version_refusal_to_required_fragment(tmp_path, status):
-    """Run the receipt step with a failing receipt and no qualification lock supplied."""
-    import subprocess
-
+@pytest.mark.parametrize("content,expected,why", [
+    ('{"status": "fail", "why": "candidate version refused"}', "fail", "candidate version refused"),
+    ('{"status": "pass", "why": "proven"}', "pass", "proven"),
+    ('{"status": "blocked", "why": "no baseline"}', "blocked", "no baseline"),
+    ('{"status": "skipped", "why": "not run"}', "fail", "not run"),
+    ("truncated", "fail", "compose receipt is missing or unreadable"),
+    (None, "fail", "compose receipt is missing or unreadable"),
+])
+def test_workflow_takes_the_required_fragment_from_the_receipt(tmp_path, content, expected, why):
+    """Run the receipt step's propagation block with no qualification lock supplied."""
     workflow = yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())
     steps = workflow["jobs"]["compose-upgrade"]["steps"]
     run = next(step["run"] for step in steps if "compose_upgrade_prior.py receipt" in step.get("run", ""))
     # Exercise the actual status propagation block against a temporary receipt; no Docker or dispatch.
-    start = run.index("          # A version refusal") if "          # A version refusal" in run else run.index("# A version refusal")
+    start = run.index("# Only the receipt sets")
     script = run[start:run.index("cat /tmp/cu/compose-upgrade-receipt.json")]
-    failed = tmp_path / "receipt.json"
-    failed.write_text(json.dumps({"status": status, "why": "candidate version refused"}))
-    script = script.replace("/tmp/cu/compose-upgrade-receipt.json", str(failed))
+    receipt_path = tmp_path / "receipt.json"
+    if content is not None:
+        receipt_path.write_text(content)
+    script = script.replace("/tmp/cu/compose-upgrade-receipt.json", str(receipt_path))
     envfile = tmp_path / "env"
     env = {"GITHUB_ENV": str(envfile), "PATH": os.environ.get("PATH", os.defpath)}
-    subprocess.run(["bash", "-euc", script], env=env, check=True)
-    if status == "fail":
-        assert "compose_status=fail" in envfile.read_text()
-        assert "compose_why=candidate version refused" in envfile.read_text()
-    else:
-        assert not envfile.exists()
+    subprocess.run(["bash", "-uo", "pipefail", "-c", script], env=env, check=True)
+    assert [line.strip() for line in envfile.read_text().splitlines()] == [
+        f"compose_status={expected}", f"compose_why={why}"]
+
+
+def test_a_harness_pass_reaches_the_required_fragment_only_through_the_receipt():
+    steps = yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())["jobs"]["compose-upgrade"]["steps"]
+    writers = [step["name"] for step in steps if "compose_status=" in step.get("run", "")]
+    assert writers == ["Assemble the compose upgrade receipt"]
+
+
+def test_a_receipt_written_by_a_crashed_assembly_is_discarded(tmp_path):
+    workflow = yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())
+    run = next(step["run"] for step in workflow["jobs"]["compose-upgrade"]["steps"]
+               if "compose_upgrade_prior.py receipt" in step.get("run", ""))
+    receipt_path = tmp_path / "compose-upgrade-receipt.json"
+    script = run[run.index("if ! python"):].replace("${{ matrix.scenario }}", "normal").replace("/tmp/cu", str(tmp_path))
+    crash = f"""python() {{ echo '{{"status": "pass", "why": "proven"}}' > {receipt_path}; return 1; }}\nbind=()\n"""
+    envfile = tmp_path / "env"
+    subprocess.run(["bash", "-uo", "pipefail", "-c", crash + script], check=True, env={
+        "PATH": os.environ["PATH"], "GITHUB_ENV": str(envfile), "GITHUB_SERVER_URL": "", "GITHUB_REPOSITORY": "",
+        "GITHUB_RUN_ID": "", "GITHUB_SHA": ""})
+    assert "compose_status=fail" in envfile.read_text() and "compose_status=pass" not in envfile.read_text()

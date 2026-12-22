@@ -81,7 +81,8 @@ replace the required two-revision application proof below.
 Historical GA upgrade coverage (not rc.2 production certification) uses the Docker Compose cell `upgrade-compose-normal`
 (`gate-upgrade.yml` job `compose-upgrade`; customer steps in
 [UPGRADE-RUNBOOK.md](UPGRADE-RUNBOOK.md#6-docker-compose-ga-upgrade-and-roll-back)), plus the scheduled
-`upgrade-compose-negative-control`. For a `2026.1.0` GA candidate, its prior must be the published
+`upgrade-compose-negative-control`. For a candidate promotable to `2026.1.0` (every `2026.1-rc.N`),
+its prior must be the published
 `2026.1.0-rc.2` honua-server digest (legacy `2026.1-rc.2` tags are accepted). Missing, ambiguous,
 malformed or candidate-identical rc.2 baselines block the cell (strict: fail); GA has no nightly
 fallback. GA admission also requires the installed candidate server version and its OCI

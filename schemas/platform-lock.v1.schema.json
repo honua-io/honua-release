@@ -370,14 +370,13 @@
           "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
         },
         "publicationHistory": {
-          "$comment": "Pin of the committed receipt enumerating the publisher's complete (empty) tag/release namespaces, which is what lets a capability resolve to the first release. maxAgeDays bounds how stale that enumeration may be at the cut.",
+          "$comment": "Pin of the committed receipt enumerating the publisher's complete (empty) tag/release namespaces, which is what lets a capability resolve to the first release. It is a historical record with no expiry; the release gate re-enumerates live at the cut.",
           "type": "object",
           "additionalProperties": false,
           "required": [
             "path",
             "uri",
-            "sha256",
-            "maxAgeDays"
+            "sha256"
           ],
           "properties": {
             "path": {
@@ -390,10 +389,6 @@
             },
             "sha256": {
               "$ref": "#/$defs/sha256"
-            },
-            "maxAgeDays": {
-              "type": "integer",
-              "minimum": 1
             }
           }
         },
