@@ -22,6 +22,7 @@ from nightly_receipts import (
     verify_run,
 )
 from sdk_matrix_receipt import manifest_component_sha, render_markdown, summarize_results
+from semver import is_exact_semver
 
 CATALOG_SCHEMA = "honua.sdk-matrix-targets/v1"
 VALID_TIERS = ("ga", "preview", "experimental")
@@ -167,24 +168,36 @@ def resolve_targets(manifest: dict, request: PlanRequest) -> tuple[list[ServerTa
     return targets, notes
 
 
+def _pinned_js_package(manifest: dict, component_key: str) -> str:
+    component = manifest["components"].get(component_key)
+    artifacts = manifest.get("clientArtifacts")
+    artifact = artifacts.get(component_key) if isinstance(artifacts, dict) else None
+    if not isinstance(component, dict) or not isinstance(artifact, dict):
+        raise ValueError("SDK matrix JS requires both component and published artifact")
+    name = artifact.get("package")
+    if name not in ("@honua/sdk-js", "@honua/sdk") or component.get("artifact") != f"npm:{name}":
+        raise ValueError("SDK matrix JS package identity mismatch")
+    version = artifact.get("version")
+    if (not is_exact_semver(version) or version != component.get("version")
+            or (name == "@honua/sdk" and version.startswith("0."))):
+        raise ValueError("SDK matrix JS requires matching exact versions for this package generation")
+    if artifact.get("sourceSha") != component["sha"]:
+        raise ValueError("SDK matrix JS published source differs from selected revision")
+    return name
+
+
 def build_plan(catalog: dict, manifest: dict, request: PlanRequest) -> dict:
     clients = validate_catalog(catalog)
     targets, notes = resolve_targets(manifest, request)
     selected = [c for c in clients if request.scope == "all" or c["tier"] == "ga"]
+    refs = {c["id"]: _resolve_client_ref(c, manifest, request.client_ref_mode) for c in selected}
     # Moving trunk exercises the current package. A pinned run must keep the
     # identity of the selected client artifact, including historical releases.
     for index, client in enumerate(selected):
         if client["id"] == "sdk-js":
-            name = "@honua/sdk"
-            if request.client_ref_mode == "pinned":
-                component = client["manifest_component"]
-                artifact = manifest.get("clientArtifacts", {}).get(component, {})
-                name = artifact.get("package", client["name"])
-                declared = manifest["components"][component].get("artifact")
-                if name not in {"@honua/sdk-js", "@honua/sdk"} or (declared and declared != f"npm:{name}"):
-                    raise ValueError("SDK matrix JS package identity mismatch")
+            name = ("@honua/sdk" if request.client_ref_mode == "trunk"
+                    else _pinned_js_package(manifest, client["manifest_component"]))
             selected[index] = {**client, "name": name}
-    refs = {c["id"]: _resolve_client_ref(c, manifest, request.client_ref_mode) for c in selected}
     entries = [_plan_entry(client, target, refs[client["id"]]) for target in targets for client in selected]
     return {
         "schema": "honua.sdk-matrix-plan/v1",

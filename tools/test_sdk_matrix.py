@@ -35,9 +35,16 @@ def sample_manifest():
     return {
         "components": {
             "honua-server": {"image": PINNED_IMAGE, "sha": PINNED_SHA, "digest": PINNED_DIGEST},
-            "honua-sdk-js": {"sha": CLIENT_SHAS["honua-sdk-js"]},
+            "honua-sdk-js": {
+                "sha": CLIENT_SHAS["honua-sdk-js"], "artifact": "npm:@honua/sdk-js", "version": "0.5.2",
+            },
             "honua-sdk-dotnet": {"sha": CLIENT_SHAS["honua-sdk-dotnet"]},
             "honua-sdk-python": {"sha": CLIENT_SHAS["honua-sdk-python"]},
+        },
+        "clientArtifacts": {
+            "honua-sdk-js": {
+                "sourceSha": CLIENT_SHAS["honua-sdk-js"], "package": "@honua/sdk-js", "version": "0.5.2",
+            },
         },
         "experimental": {
             "honua-mobile": {"sha": CLIENT_SHAS["honua-mobile"]},
@@ -352,8 +359,7 @@ def test_js_matrix_labels_moving_and_published_clients_separately():
     catalog = json.loads(CATALOG_PATH.read_text())
     manifest = sample_manifest()
     component = manifest["components"]["honua-sdk-js"]
-    component["artifact"] = "npm:@honua/sdk-js"
-    manifest["clientArtifacts"] = {"honua-sdk-js": {"package": "@honua/sdk-js"}}
+    artifact = manifest["clientArtifacts"]["honua-sdk-js"]
 
     def name(mode):
         plan = matrix.build_plan(catalog, manifest, matrix.PlanRequest("pinned", "ga", client_ref_mode=mode))
@@ -364,5 +370,44 @@ def test_js_matrix_labels_moving_and_published_clients_separately():
     component["artifact"] = "npm:@honua/sdk"
     with pytest.raises(ValueError, match="identity"):
         name("pinned")
-    manifest["clientArtifacts"]["honua-sdk-js"]["package"] = "@honua/sdk"
+    artifact["package"] = "@honua/sdk"
+    with pytest.raises(ValueError, match="version"):
+        name("pinned")
+    artifact["version"] = component["version"] = "1.0.0-rc.1"
     assert name("pinned") == "@honua/sdk"
+
+
+@pytest.mark.parametrize(("section", "field"), [
+    ("components", "artifact"), ("components", "version"),
+    ("clientArtifacts", "package"), ("clientArtifacts", "version"), ("clientArtifacts", "sourceSha"),
+])
+def test_pinned_js_requires_package_metadata(section, field):
+    catalog = json.loads(CATALOG_PATH.read_text())
+    manifest = sample_manifest()
+    del manifest[section]["honua-sdk-js"][field]
+    with pytest.raises(ValueError, match="JS"):
+        matrix.build_plan(catalog, manifest, matrix.PlanRequest("pinned", "ga", client_ref_mode="pinned"))
+
+
+@pytest.mark.parametrize("change", [
+    None, {"version": "0.5.3"}, {"sourceSha": TRUNK_SHA}, {"package": "@honua/unknown"},
+])
+def test_pinned_js_requires_consistent_artifact(change):
+    catalog = json.loads(CATALOG_PATH.read_text())
+    manifest = sample_manifest()
+    if change is None:
+        del manifest["clientArtifacts"]
+    else:
+        manifest["clientArtifacts"]["honua-sdk-js"].update(change)
+    with pytest.raises(ValueError, match="JS"):
+        matrix.build_plan(catalog, manifest, matrix.PlanRequest("pinned", "ga", client_ref_mode="pinned"))
+
+
+@pytest.mark.parametrize("version", ["", "^0.5.2", "v0.5.2", "0.5.2-rc.01", "00.5.2", 5])
+def test_pinned_js_requires_exact_version(version):
+    catalog = json.loads(CATALOG_PATH.read_text())
+    manifest = sample_manifest()
+    for section in ("components", "clientArtifacts"):
+        manifest[section]["honua-sdk-js"]["version"] = version
+    with pytest.raises(ValueError, match="version"):
+        matrix.build_plan(catalog, manifest, matrix.PlanRequest("pinned", "ga", client_ref_mode="pinned"))
