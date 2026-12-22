@@ -17,9 +17,10 @@ from tools.live_failure_suite.cli import main as cli_main
 from tools.live_failure_suite.injectors import (
     InjectionGuardError,
     TargetContext,
+    ChangeSetRequest,
     build_create_change_set_command,
     build_fis_start_command,
-    resolve_fis_template_id,
+    resolve_fis_template,
     validate_bake_window_minutes,
     validate_case_variant,
     validate_fis_template_safety,
@@ -129,7 +130,7 @@ def test_resolve_fis_template_and_verify_target_use_injected_client():
     spec = get_case("ecs_task_kill")
     ctx = TargetContext(stack_name="honua-gate-42", region="us-east-1", client_token="tok-1")
     verify_target_before_injection(fake_aws, spec, ctx)
-    template_id = resolve_fis_template_id(fake_aws, spec, ctx)
+    template_id, _ = resolve_fis_template(fake_aws, spec, ctx)
     assert template_id == "EXT1234567890"
     assert build_fis_start_command(template_id, spec, ctx) == (
         "fis", "start-experiment",
@@ -198,7 +199,7 @@ def test_database_failover_accepts_matching_ha_stack_and_template():
     )
     ha_aws = _make_ha_aws("high-availability", "high-availability")
     verify_target_before_injection(ha_aws, spec, ha_ctx)
-    assert resolve_fis_template_id(ha_aws, spec, ha_ctx) == "EXHA12345678"
+    assert resolve_fis_template(ha_aws, spec, ha_ctx)[0] == "EXHA12345678"
 
 
 def test_resolve_fis_template_rejects_other_stack_template():
@@ -222,7 +223,7 @@ def test_resolve_fis_template_rejects_other_stack_template():
     spec = get_case("ecs_task_kill")
     ctx = TargetContext(stack_name="honua-gate-42", region="us-east-1", client_token="tok-1")
     with pytest.raises(InjectionGuardError):
-        resolve_fis_template_id(fake_aws, spec, ctx)
+        resolve_fis_template(fake_aws, spec, ctx)
 
 
 @pytest.mark.parametrize("unsafe", [
@@ -275,7 +276,7 @@ CHANGE_SET_CONTEXT = TargetContext(
 
 
 def _change_set_command(case_id, context=CHANGE_SET_CONTEXT):
-    return build_create_change_set_command(get_case(case_id), context, "cs-test")
+    return build_create_change_set_command(get_case(case_id), context, ChangeSetRequest("cs-test"))
 
 
 def test_bad_image_change_set_rolls_back_and_keeps_other_parameters():
@@ -317,7 +318,6 @@ def _store_transport(store):
     return ProbeTransport(
         write_record=lambda key, value: store.__setitem__(key, dict(value)),
         read_record=store.get,
-        delete_record=lambda key: store.pop(key),
     )
 
 
@@ -335,8 +335,6 @@ def test_data_probe_matches_when_every_acknowledged_write_survives():
     assert result.matched is True
     assert (result.written_at, result.last_acknowledged_at) == ("2026-12-22T00:00:00Z", "2026-12-22T00:00:40Z")
     assert len(store) == 3
-    probe.delete_records()
-    assert store == {}
 
 
 @pytest.mark.parametrize("damage", [
@@ -375,5 +373,6 @@ def test_redaction_removes_arns_and_account_ids():
 
 def test_cli_run_refuses_without_execute_flag(tmp_path):
     assert cli_main([
-        "run", "--stack-name", "honua-gate-7", "--case-set", "core", "--out", str(tmp_path),
+        "run", "--stack-name", "honua-gate-7", "--case-set", "core", "--run-token", "tok-1",
+        "--out", str(tmp_path),
     ]) == 1

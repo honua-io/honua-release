@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 from pathlib import Path
 
@@ -5,13 +6,14 @@ import pytest
 
 from ai_journey_eval import campaign as campaigns
 from ai_journey_eval import sandbox as sandboxes
-from ai_journey_eval.agents import ClaudeCli, CodexCli, SessionInventory, TranscriptError, Turn
-from ai_journey_eval.journey import WITH_SKILL, WITHOUT_SKILL, Check, Task, TaskSet
+from ai_journey_eval.agents import ClaudeCli, CodexCli, SessionInventory, TranscriptError, Turn, failure_reason
+from ai_journey_eval.journey import WITH_SKILL, WITHOUT_SKILL, AnswerOnly, Check, Task, TaskSet
 from ai_journey_eval.rescore import rescore_trial
 from ai_journey_eval.sandbox import (
     ExpectedSession, IsolationError, Sandbox, require_expected_session, require_maskable, visible_leaks)
 
 SKILL = 'demo-skill'
+OPERATING = ExpectedSession(SKILL, False, frozenset(), frozenset({'ops'}))
 TOKEN = 'token-' + 's' * 30
 
 
@@ -33,6 +35,12 @@ def test_contaminated_sessions_are_refused(present, inventory, problem):
 def test_clean_sessions_are_accepted():
     require_expected_session(SessionInventory(('built-in',), ()), ExpectedSession(SKILL, False, frozenset({'host'})))
     require_expected_session(SessionInventory((SKILL,), ()), ExpectedSession(SKILL, True, frozenset({SKILL})))
+    require_expected_session(SessionInventory((), ('ops',)), OPERATING)
+
+
+def test_a_session_without_its_planned_server_is_refused():
+    with pytest.raises(IsolationError, match='ops'):
+        require_expected_session(SessionInventory((), ()), OPERATING)
 
 
 def test_probe_output_lists_leaks_and_truncation_is_not_clean():
@@ -73,6 +81,12 @@ def test_claude_transcript():
             ClaudeCli().read_turn(broken, SKILL)
 
 
+def test_a_cli_that_gave_up_is_quoted():
+    assert failure_reason(lines({'type': 'result', 'is_error': True, 'result': 'Overloaded.'})) == 'Overloaded.'
+    assert failure_reason(lines({'type': 'error', 'message': 'Limit reached.'}, {'type': 'x'})) == 'Limit reached.'
+    assert failure_reason('plain text') == 'plain text'
+
+
 def test_codex_transcript():
     def item(**fields):
         return {'type': 'item.completed', 'item': fields}
@@ -101,11 +115,29 @@ def test_codex_inventory():
 class ScriptedPart:
     answer_contract = 'Answer briefly.'
 
-    def prepare_workspace(self, workspace):
-        (workspace / 'input.txt').write_text('input')
+    def __init__(self, world=AnswerOnly()):
+        self.opened = world
 
-    def score(self, task, answer):
+    @contextmanager
+    def world(self, task, workspace, evidence):
+        yield self.opened
+
+    def score(self, task, answer, observed):
         return [Check('answer', answer == 'right', 'That is wrong.')]
+
+
+class ApprovingWorld(AnswerOnly):
+    """A customer who approves what the first reply asked for, and a server that then shows the change."""
+    approved = False
+
+    def respond(self, answer):
+        if self.approved:
+            return None
+        self.approved = True
+        return 'I approved it.'
+
+    def observe(self):
+        return {'approved': self.approved}
 
 
 class ScriptedAgent:
@@ -114,10 +146,10 @@ class ScriptedAgent:
     def installation(self):
         return Path('/'), 'agent'
 
-    def turn_arguments(self, session):
+    def turn_arguments(self, session, servers):
         return ['turn']
 
-    def inventory_commands(self):
+    def inventory_commands(self, servers):
         return []
 
     def read_inventory(self, reports):
@@ -137,7 +169,7 @@ def run_trial(tmp_path, monkeypatch):
                         lambda home, kind: {'HOME': str(home), 'CLAUDE_CODE_OAUTH_TOKEN': TOKEN})
     monkeypatch.setattr(campaigns, 'probe', lambda sandbox, hidden: None)
 
-    def run(arm, answers):
+    def run(arm, answers, part=ScriptedPart()):
         remaining = iter(answers)
 
         def execute(session, arguments, prompt):
@@ -146,7 +178,7 @@ def run_trial(tmp_path, monkeypatch):
         monkeypatch.setattr(campaigns.TrialSession, 'execute', execute)
         task_set = TaskSet(SKILL, (Task('task', 'Do it. Now.', {'answer': 'right'}),))
         planned, = campaigns.plan_trials(task_set, [('scripted', arm)], range(1, 2))
-        setup = campaigns.Campaign(ScriptedPart(), task_set, skill, (), tmp_path / 'out')
+        setup = campaigns.Campaign(part, task_set, skill, (), tmp_path / 'out')
         return campaigns.Trial(setup, planned).run()
     return run
 
@@ -160,6 +192,12 @@ def test_right_first_answer_succeeds_with_the_opening_sentences_only(run_trial):
 def test_corrections_cost_sentences_and_are_not_success(run_trial):
     record = run_trial(WITHOUT_SKILL, ['wrong', 'right'])
     assert (record['success'], record['sentencesToDone']) == (False, 3)
+
+
+def test_success_is_judged_after_the_customer_has_decided(run_trial):
+    record = run_trial(WITHOUT_SKILL, ['please approve', 'right'], ScriptedPart(ApprovingWorld()))
+    assert (record['success'], record['sentencesToDone']) == (True, 3)
+    assert [(turn['judged'], turn['observed']) for turn in record['turns']] == [(False, {}), (True, {'approved': True})]
 
 
 def test_never_right_is_scored_without_a_sentence_count(run_trial):
@@ -184,9 +222,10 @@ def test_rescoring_keeps_only_conversations_the_new_scoring_would_have_had(run_t
 
     class Accepting(ScriptedPart):
         def __init__(self, accepted):
+            super().__init__()
             self.accepted = accepted
 
-        def score(self, task, answer):
+        def score(self, task, answer, observed):
             return [Check('answer', answer in self.accepted, self.correction)]
         correction = 'That is wrong.'
     lenient = rescore_trial(record, {'task': task}, Accepting(['close']))
@@ -200,6 +239,16 @@ def test_rescoring_keeps_only_conversations_the_new_scoring_would_have_had(run_t
     assert rescore_trial(record, {'task': task}, reworded)['status'] == 'needs-new-run'
     with pytest.raises(ValueError, match='different task'):
         rescore_trial(record, {'task': Task('task', 'Reworded.', {'answer': 'x'})}, Accepting([]))
+    with pytest.raises(ValueError, match='different task'):
+        rescore_trial(record, {'task': Task('task', task.opening, task.expected, {'files': {}})}, Accepting([]))
+
+
+def test_rescoring_checks_the_correction_before_a_turn_the_customer_answered():
+    message = {'message': 'Do it.', 'answer': 'close', 'judged': True, 'passed': False, 'failedChecks': ['answer']}
+    asked = {'message': 'An earlier correction.', 'answer': 'waiting', 'judged': False}
+    record = {'task': 'task', 'status': 'scored', 'turns': [message, asked]}
+    rescored = rescore_trial(record, {'task': Task('task', 'Do it.', {'answer': 'right'})}, ScriptedPart())
+    assert rescored['status'] == 'needs-new-run'
 
 
 def test_an_unreadable_login_still_removes_the_trial_directory(run_trial, monkeypatch, tmp_path):

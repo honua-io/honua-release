@@ -1,15 +1,15 @@
 name: live-failure-suite
-run-name: Live failure suite (${{ inputs.case_set }} / ${{ inputs.stack_variant }}) on ${{ inputs.stack_name }}
+run-name: Live failure suite (${{ inputs.case_set }} / ${{ inputs.stack_variant }})
 
 on:
   workflow_dispatch:
     inputs:
-      stack_name:
-        description: Ephemeral test CloudFormation stack name (honua-gate-N; 150 USD/mo budget alarm)
+      server_image:
+        description: Server image to install, pinned by digest (<repo>@sha256:...)
         required: true
         type: string
       stack_variant:
-        description: Stack variant (database_failover, part of the core and failure sets, requires high-availability)
+        description: Install variant (database_failover, part of the core, failure and all sets, needs high-availability)
         required: true
         type: choice
         options:
@@ -17,7 +17,7 @@ on:
           - high-availability
         default: high-availability
       case_set:
-        description: Case set to execute against the ephemeral test stack
+        description: Cases to run against the install this run creates and deletes
         required: true
         type: choice
         options:
@@ -34,27 +34,22 @@ on:
         type: string
         default: ""
       bake_window_minutes:
-        description: Rolling-deploy bake window duration in minutes (5-30)
+        description: Minutes CloudFormation watches the release alarms after an update (5-30)
         required: false
         type: string
         default: "10"
-      region:
-        description: AWS region hosting the ephemeral test stack
-        required: false
-        type: string
-        default: us-east-1
-      fis_template_prefix:
-        description: Optional name prefix for tagged FIS experiment templates (defaults to stack_name)
-        required: false
-        type: string
-        default: ""
       good_image_uri:
-        description: Verified non-schema pinned image URI (<repo>@sha256:...) for upgrade_good_image
+        description: Another healthy image, pinned by digest, for upgrade_good_image
         required: false
         type: string
         default: ""
       bad_image_uri:
-        description: Deliberately failing pinned image URI (<repo>@sha256:...) for bad-image rollback cases
+        description: An image that cannot start, pinned by digest, for the bad-image cases
+        required: false
+        type: string
+        default: ""
+      harness_commit:
+        description: Installer harness commit; defaults to its trunk
         required: false
         type: string
         default: ""
@@ -64,7 +59,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: live-failure-suite-${{ inputs.stack_name }}
+  group: live-failure-suite
   cancel-in-progress: false
 
 jobs:
@@ -72,7 +67,15 @@ jobs:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
     environment: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 355
+    env:
+      SERVER_IMAGE: ${{ inputs.server_image }}
+      STACK_VARIANT: ${{ inputs.stack_variant }}
+      CASE_SET: ${{ inputs.case_set }}
+      CASES: ${{ inputs.cases }}
+      BAKE_WINDOW_MINUTES: ${{ inputs.bake_window_minutes }}
+      GOOD_IMAGE_URI: ${{ inputs.good_image_uri }}
+      BAD_IMAGE_URI: ${{ inputs.bad_image_uri }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,89 +86,173 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python dependencies
-        run: python -m pip install -r tools/requirements-validation.txt
+        run: python -m pip install -r tools/requirements-validation.txt "pyyaml>=6.0" "requests>=2.31"
 
       - name: Validate inputs and plan selected cases
+        id: plan
         env:
-          STACK_NAME: ${{ inputs.stack_name }}
-          STACK_VARIANT: ${{ inputs.stack_variant }}
-          CASE_SET: ${{ inputs.case_set }}
-          CASES: ${{ inputs.cases }}
-          BAKE_WINDOW_MINUTES: ${{ inputs.bake_window_minutes }}
-          REGION: ${{ inputs.region }}
-          FIS_PREFIX: ${{ inputs.fis_template_prefix }}
-          ROLE_ARN: ${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}
+          HONUA_GATE_RUNS_ITSELF_ROLE_ARN: ${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}
+          HONUA_GATE_RELEASE_ROLE_ARN: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          HONUA_GATE_LANE_ROLE_ARN: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+          HONUA_GATE_OIDC_AUTHORITY: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
+          HONUA_GATE_OIDC_CLIENT_ID: ${{ vars.HONUA_GATE_OIDC_CLIENT_ID }}
+          HONUA_GATE_OIDC_CLIENT_SECRET_ARN: ${{ vars.HONUA_GATE_OIDC_CLIENT_SECRET_ARN }}
+          HONUA_GATE_HARNESS_REPOSITORY: ${{ vars.HONUA_GATE_HARNESS_REPOSITORY }}
+          HARNESS_COMMIT: ${{ inputs.harness_commit }}
         run: |
           set -euo pipefail
-          if [[ -z "${ROLE_ARN:-}" ]]; then
-            echo "::error::Missing required HONUA_GATE_RUNS_ITSELF_ROLE_ARN variable"
-            exit 1
-          fi
-          if [[ ! "$STACK_NAME" =~ ^honua-gate-[1-9][0-9]*$ ]]; then
-            echo "::error::stack_name must match ^honua-gate-[1-9][0-9]*$"
-            exit 1
-          fi
-          if [[ "$STACK_VARIANT" != "standard" && "$STACK_VARIANT" != "high-availability" ]]; then
-            echo "::error::stack_variant must be standard or high-availability"
-            exit 1
-          fi
-          if [[ ! "$BAKE_WINDOW_MINUTES" =~ ^[0-9]+$ ]] || (( BAKE_WINDOW_MINUTES < 5 || BAKE_WINDOW_MINUTES > 30 )); then
-            echo "::error::bake_window_minutes must be an integer between 5 and 30"
-            exit 1
-          fi
-          if [[ "$REGION" != "us-east-1" ]]; then
-            echo "::error::live-failure-suite currently requires us-east-1"
-            exit 1
-          fi
-          if [[ -n "$FIS_PREFIX" && ! "$FIS_PREFIX" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
-            echo "::error::fis_template_prefix must be lowercase alphanumeric and hyphens"
-            exit 1
-          fi
+          for name in HONUA_GATE_RUNS_ITSELF_ROLE_ARN HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN \
+                      HONUA_GATE_CFN_ROLE_ARN HONUA_GATE_ADMIN_EMAIL HONUA_GATE_OIDC_AUTHORITY \
+                      HONUA_GATE_OIDC_CLIENT_ID HONUA_GATE_OIDC_CLIENT_SECRET_ARN HONUA_GATE_HARNESS_REPOSITORY; do
+            [[ -n "${!name:-}" ]] || { echo "::error::Missing required $name variable"; exit 1; }
+          done
+          [[ "$SERVER_IMAGE" =~ ^[a-z0-9./-]+@sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::server_image must be pinned by digest"; exit 1; }
+          [[ -z "$HARNESS_COMMIT" || "$HARNESS_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::harness_commit must be 40 lowercase hex characters"; exit 1; }
           python3 tools/live_failure_suite/cli.py plan \
-            --stack-name "$STACK_NAME" \
+            --stack-name "honua-gate-$GITHUB_RUN_ID" \
             --stack-variant "$STACK_VARIANT" \
             --bake-window-minutes "$BAKE_WINDOW_MINUTES" \
+            --good-image-uri "$GOOD_IMAGE_URI" \
+            --bad-image-uri "$BAD_IMAGE_URI" \
             --case-set "$CASE_SET" \
             --cases "$CASES" \
             --out "$RUNNER_TEMP/live-failure-suite"
+          echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
 
-      - name: Assume gate role via OIDC
+      - name: Checkout the installer harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.HONUA_GATE_HARNESS_REPOSITORY }}
+          ref: ${{ steps.plan.outputs.harness_ref }}
+          path: harness
+          fetch-depth: 0
+          token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
+          persist-credentials: false
+
+      - name: Require a harness commit from its trunk
+        run: |
+          set -euo pipefail
+          git -C harness merge-base --is-ancestor HEAD origin/trunk \
+            || { echo "::error::The installer harness commit is not on its trunk"; exit 1; }
+          echo "Installer harness: $(git -C harness rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Assume the gate lane role for the install
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Create the install this run will break
+        id: install
+        env:
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+          HONUA_GATE_OIDC_AUTHORITY: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
+          HONUA_GATE_OIDC_CLIENT_ID: ${{ vars.HONUA_GATE_OIDC_CLIENT_ID }}
+          HONUA_GATE_OIDC_CLIENT_SECRET_ARN: ${{ vars.HONUA_GATE_OIDC_CLIENT_SECRET_ARN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 tools/live_failure_stack.py create-install \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --image "$SERVER_IMAGE" \
+            --variant "$STACK_VARIANT" \
+            --harness harness \
+            --journal-dir "$RUNNER_TEMP/gate-stack"
+
+      - name: Renew the gate lane role for the experiments
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Create the experiments scoped to that install
+        env:
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 tools/live_failure_stack.py create-experiments \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --image "$SERVER_IMAGE" \
+            --variant "$STACK_VARIANT" \
+            --harness harness \
+            --journal-dir "$RUNNER_TEMP/gate-stack"
+
+      - name: Register the install's sign-in callback
+        run: python3 tools/gate_stack_session.py sync-callbacks
+
+      - name: Mint the operator key the suite uses
+        uses: ./.github/actions/gate-operator
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+          stack_url: ${{ steps.install.outputs.stack_url }}
+          oidc_authority: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
+          key_name: gate-${{ github.run_id }}-live-failure
+
+      - name: Assume the fault injection role
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.HONUA_GATE_RUNS_ITSELF_ROLE_ARN }}
-          role-duration-seconds: 7200
+          role-duration-seconds: 14400
           aws-region: us-east-1
           mask-aws-account-id: true
           role-session-name: honua-live-failure-${{ github.run_id }}
 
       - name: Run live failure suite cases
         id: execute
-        env:
-          STACK_NAME: ${{ inputs.stack_name }}
-          STACK_VARIANT: ${{ inputs.stack_variant }}
-          CASE_SET: ${{ inputs.case_set }}
-          CASES: ${{ inputs.cases }}
-          BAKE_WINDOW_MINUTES: ${{ inputs.bake_window_minutes }}
-          REGION: ${{ inputs.region }}
-          FIS_PREFIX: ${{ inputs.fis_template_prefix }}
-          GOOD_IMAGE_URI: ${{ inputs.good_image_uri }}
-          BAD_IMAGE_URI: ${{ inputs.bad_image_uri }}
         run: |
           set -euo pipefail
           umask 077
           python3 tools/live_failure_suite/cli.py run \
-            --stack-name "$STACK_NAME" \
+            --stack-name "honua-gate-$GITHUB_RUN_ID" \
             --stack-variant "$STACK_VARIANT" \
             --bake-window-minutes "$BAKE_WINDOW_MINUTES" \
             --case-set "$CASE_SET" \
             --cases "$CASES" \
-            --region "$REGION" \
-            --fis-template-prefix "$FIS_PREFIX" \
             --good-image-uri "$GOOD_IMAGE_URI" \
             --bad-image-uri "$BAD_IMAGE_URI" \
+            --run-token "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --max-minutes 190 \
             --out "$RUNNER_TEMP/live-failure-suite" \
             --summary "$GITHUB_STEP_SUMMARY" \
             --execute
+
+      - name: Assume the gate lane role for teardown
+        if: always() && steps.install.outcome != 'skipped'
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Delete the install and prove nothing billable is left
+        if: always() && steps.install.outcome != 'skipped'
+        env:
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 tools/live_failure_stack.py tear-down \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --image "$SERVER_IMAGE" \
+            --variant "$STACK_VARIANT" \
+            --harness harness \
+            --journal-dir "$RUNNER_TEMP/gate-stack" \
+            --report "$RUNNER_TEMP/live-failure-suite/teardown.json"
+
+      - name: Drop the deleted install's sign-in callback
+        if: always() && steps.install.outcome != 'skipped'
+        run: python3 tools/gate_stack_session.py sync-callbacks
 
       - name: Upload live failure suite report
         if: always()

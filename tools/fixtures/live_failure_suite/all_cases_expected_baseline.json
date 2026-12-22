@@ -58,6 +58,7 @@
       "operatorActions": 0,
       "opsInboxEntries": [],
       "extraChecks": {
+        "job_failure_reported": {"executed": true, "passed": true, "detail": "0 imports failed"},
         "no_partial_layer": {"executed": true, "passed": true, "detail": "0 partial layers"}
       },
       "startedAt": "2026-12-22T00:05:10Z",
@@ -123,6 +124,7 @@
       "operatorActions": 0,
       "opsInboxEntries": [],
       "extraChecks": {
+        "stayed_available": {"executed": true, "passed": true, "detail": "0 of 40 writes failed during the change"},
         "revoked_key_rejected": {"executed": true, "passed": true, "detail": "401 in 1.2s"},
         "stored_password_replaced": {"executed": true, "passed": true, "detail": "new secret version stored before the update"}
       },
@@ -146,7 +148,7 @@
       "opsInboxEntries": ["cloudwatch-alarm"],
       "extraChecks": {
         "pre_deploy_alarms_clear": {"executed": true, "passed": true, "detail": "all 6 ops alarms OK before deploy"},
-        "bake_window_completed": {"executed": true, "passed": true, "detail": "10m rolling-deploy bake window elapsed"},
+        "release_rolled_back": {"executed": true, "passed": true, "detail": "CloudFormation restored the previous release"},
         "synthetic_probe_active": {"executed": true, "passed": true, "detail": "probe kept quiet-traffic alarms fed"},
         "alarm_fired_during_bake": {"executed": true, "passed": true, "detail": "ops-Target5xx entered ALARM during bake"},
         "post_rollout_error_injected": {"executed": true, "passed": true, "detail": "errors started after rollout completed"}
@@ -170,6 +172,7 @@
       "operatorActions": 0,
       "opsInboxEntries": [],
       "extraChecks": {
+        "stayed_available": {"executed": true, "passed": true, "detail": "0 of 40 writes failed during the change"},
         "target_version_active": {"executed": true, "passed": true, "detail": "new digest active"}
       },
       "startedAt": "2026-12-22T00:35:10Z",
@@ -213,6 +216,7 @@
       "operatorActions": 0,
       "opsInboxEntries": [],
       "extraChecks": {
+        "stayed_available": {"executed": true, "passed": true, "detail": "0 of 40 writes failed during the change"},
         "target_config_active": {"executed": true, "passed": true, "detail": "new config active"}
       },
       "startedAt": "2026-12-22T00:50:10Z",

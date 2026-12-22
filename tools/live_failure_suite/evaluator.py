@@ -86,7 +86,7 @@ def _check_operator_action(spec: CaseSpec, obs: CaseObservation) -> AssertionRes
     if isinstance(actions, bool) or not isinstance(actions, int) or actions < 0:
         return AssertionResult("no_operator_action", True, False, "invalid operator_actions count", actions)
     ok = actions == 0
-    detail = "zero operator actions" if ok else f"operator action detected: {actions}"
+    detail = "the run changed nothing between injection and recovery" if ok else f"operator action detected: {actions}"
     return AssertionResult("no_operator_action", True, ok, detail, actions)
 
 
@@ -95,8 +95,8 @@ def _check_ops_inbox(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
     entries = obs.ops_inbox_entries
     if entries is None:
         return AssertionResult("ops_inbox_entry", False, False, "ops_inbox_entries missing")
-    if expected is None:
-        unexpected = sorted(set(entries) - set(spec.pass_rule.tolerated_ops_inbox_kinds))
+    unexpected = sorted(set(entries) - {expected, *spec.pass_rule.tolerated_ops_inbox_kinds})
+    if expected is None or unexpected:
         detail = f"unexpected ops-inbox entries: {', '.join(unexpected)}" if unexpected else "ops inbox stayed quiet"
         return AssertionResult("ops_inbox_entry", True, not unexpected, detail, list(entries))
     ok = expected in entries
@@ -236,7 +236,9 @@ def _fail_reasons(
 def evaluate_suite(
     planned: Sequence[CaseSpec],
     observations: dict[str, CaseObservation],
+    run_problems: Sequence[str] = (),
 ) -> SuiteSummary:
+    """Judge every planned case; a problem of the run itself, such as a failed clean-up, also fails the suite."""
     results: list[CaseResult] = []
     for spec in planned:
         obs = observations.get(spec.case_id)
@@ -252,6 +254,7 @@ def evaluate_suite(
     unplanned = sorted(set(observations) - {spec.case_id for spec in planned})
     if unplanned:
         reasons += (f"observations for unplanned cases: {', '.join(unplanned)}",)
+    reasons += tuple(run_problems)
     overall = "pass" if not reasons else "fail"
     return SuiteSummary(
         overall=overall,

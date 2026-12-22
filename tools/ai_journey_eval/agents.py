@@ -1,6 +1,7 @@
 """Subscription CLI adapters: how to start, continue and read a session."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -12,7 +13,8 @@ from ai_journey_eval.sandbox import CLI_MOUNT, SessionInventory
 from outcome_eval import MODELS
 
 SOL_MODEL, OPUS_MODEL = MODELS
-CLAUDE_TOOLS = 'Bash,Read,Glob,Grep,Skill'
+CLAUDE_TOOLS = ('Bash', 'Read', 'Glob', 'Grep', 'Skill')
+CLAUDE_MCP_TOOLS = ('ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool')
 CODEX_SETTINGS = ('approval_policy="never"', 'forced_login_method="chatgpt"', 'skills.bundled.enabled=false',
                   'features.apps=false', 'features.plugins=false')
 _CODEX_SKILL = re.compile(r'^- ([\w-]+): .*\(file: [^)]*SKILL\.md\)$', re.M)
@@ -41,9 +43,9 @@ class AgentCli(Protocol):
 
     def installation(self) -> tuple[Path, str]: ...
 
-    def turn_arguments(self, session: str | None) -> list[str]: ...
+    def turn_arguments(self, session: str | None, mcp_servers: Mapping[str, str]) -> list[str]: ...
 
-    def inventory_commands(self) -> list[list[str]]: ...
+    def inventory_commands(self, mcp_servers: Mapping[str, str]) -> list[list[str]]: ...
 
     def read_inventory(self, reports: list[str]) -> SessionInventory: ...
 
@@ -64,6 +66,16 @@ def _events(output: str) -> list[dict]:
         raise TranscriptError('the CLI wrote output that is not JSON lines') from None
 
 
+def failure_reason(output: str) -> str:
+    """What a CLI that gave up says about it, from its last event that carries a reason."""
+    try:
+        reasons = [event.get('result') or event.get('message') or event.get('error') for event in _events(output)
+                   if event.get('is_error') or event.get('type') in ('error', 'turn.failed')]
+    except TranscriptError:
+        reasons = []
+    return str(reasons[-1])[:500] if reasons else output.strip()[-500:]
+
+
 class ClaudeCli:
     name = 'opus'
     credential_kind = 'claude-cli'
@@ -74,13 +86,16 @@ class ClaudeCli:
         binary = _executable('claude')
         return binary.parent, str(CLI_MOUNT / binary.name)
 
-    def turn_arguments(self, session: str | None) -> list[str]:
+    def turn_arguments(self, session: str | None, mcp_servers: Mapping[str, str]) -> list[str]:
+        built_in = ','.join((*CLAUDE_TOOLS, *(CLAUDE_MCP_TOOLS if mcp_servers else ())))
+        allowed = ','.join((built_in, *(f'mcp__{name}' for name in mcp_servers)))
+        configuration = {'mcpServers': {name: {'type': 'http', 'url': url} for name, url in mcp_servers.items()}}
         return ['-p', '--model', self.model, '--output-format', 'stream-json', '--verbose',
-                '--setting-sources', 'project', '--strict-mcp-config', '--no-chrome',
-                '--tools', CLAUDE_TOOLS, '--allowedTools', CLAUDE_TOOLS, '--permission-mode', 'dontAsk',
+                '--setting-sources', 'project', '--strict-mcp-config', '--mcp-config', json.dumps(configuration),
+                '--no-chrome', '--tools', built_in, '--allowedTools', allowed, '--permission-mode', 'dontAsk',
                 *(['--resume', session] if session else [])]
 
-    def inventory_commands(self) -> list[list[str]]:
+    def inventory_commands(self, mcp_servers: Mapping[str, str]) -> list[list[str]]:
         """None: each turn's own `init` event is its inventory."""
         return []
 
@@ -89,7 +104,8 @@ class ClaudeCli:
         if not started:
             raise TranscriptError('Claude Code reported no session start')
         return SessionInventory(tuple(started[0]['skills']),
-                                tuple(server['name'] for server in started[0]['mcp_servers']))
+                                tuple(server['name'] for server in started[0]['mcp_servers']
+                                      if server.get('status', 'connected') == 'connected'))
 
     def read_turn(self, output: str, skill: str) -> Turn:
         events = _events(output)
@@ -113,17 +129,20 @@ class CodexCli:
         binary = _executable('codex')
         return binary.parents[1], str(CLI_MOUNT / binary.parent.name / binary.name)
 
-    def _settings(self) -> list[str]:
-        return [argument for setting in CODEX_SETTINGS for argument in ('-c', setting)]
+    def _settings(self, mcp_servers: Mapping[str, str]) -> list[str]:
+        servers = [setting for name, url in mcp_servers.items() for setting in (
+            f'mcp_servers.{name}.url={json.dumps(url)}', f'mcp_servers.{name}.default_tools_approval_mode="approve"')]
+        return [argument for setting in (*CODEX_SETTINGS, *servers) for argument in ('-c', setting)]
 
-    def turn_arguments(self, session: str | None) -> list[str]:
+    def turn_arguments(self, session: str | None, mcp_servers: Mapping[str, str]) -> list[str]:
         # The harness namespace is the sandbox; Codex cannot nest its own inside it.
-        return ['exec', *self._settings(), '-m', self.model, '-s', 'danger-full-access', '--color', 'never',
+        return ['exec', *self._settings(mcp_servers), '-m', self.model, '-s', 'danger-full-access', '--color', 'never',
                 *(['resume', session] if session else []), '--json', '--skip-git-repo-check',
                 '--ignore-user-config', '--ignore-rules', '-']
 
-    def inventory_commands(self) -> list[list[str]]:
-        return [['debug', 'prompt-input', *self._settings(), 'inventory'], ['mcp', 'list', '--json', *self._settings()]]
+    def inventory_commands(self, mcp_servers: Mapping[str, str]) -> list[list[str]]:
+        settings = self._settings(mcp_servers)
+        return [['debug', 'prompt-input', *settings, 'inventory'], ['mcp', 'list', '--json', *settings]]
 
     def read_inventory(self, reports: list[str]) -> SessionInventory:
         try:
@@ -149,7 +168,8 @@ class CodexCli:
             raise TranscriptError('the Codex command sandbox did not start')
         session = next(event['thread_id'] for event in events if event.get('type') == 'thread.started')
         return Turn(session, answers[-1], any(skill in item['command'] for item in commands),
-                    len(commands), completed[-1].get('usage', {}))
+                    len(commands) + sum(item.get('type') == 'mcp_tool_call' for item in items),
+                    completed[-1].get('usage', {}))
 
 
 AGENTS: dict[str, AgentCli] = {agent.name: agent for agent in (ClaudeCli(), CodexCli())}
