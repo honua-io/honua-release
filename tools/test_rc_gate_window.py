@@ -460,14 +460,14 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
 COMMIT_LISTING = f"/actions/workflows/ci.yml/runs?head_sha={SHA}"
 
 
-def _commit_history(monkeypatch, runs, attempts=None, total=None):
+def _commit_history(monkeypatch, runs, attempts):
     """Serve the commit's runs, and each earlier attempt by (run ID, attempt); refuse any other listing."""
     def github(url, token):
         if "/attempts/" in url:
             run_id, _, attempt = url.split("/runs/")[1].split("/")
             return {"conclusion": attempts[int(run_id), int(attempt)]}
         assert COMMIT_LISTING in url
-        return {"workflow_runs": runs, "total_count": len(runs) if total is None else total}
+        return {"workflow_runs": runs, "total_count": len(runs)}
     monkeypatch.setattr(w, "_get", github)
     return w.commit_runs(w.ReceiptSource("honua-io/honua-server", "ci.yml", "full-ci.json", commit=SHA), "token")
 
@@ -479,7 +479,8 @@ def test_commit_runs_are_asked_for_by_commit_and_keep_what_a_rerun_replaced(monk
 
 
 def test_a_commit_listing_that_is_short_of_its_total_is_unknown(monkeypatch):
-    assert _commit_history(monkeypatch, [], total=1) is None
+    monkeypatch.setattr(w, "_get", lambda url, token: {"workflow_runs": [], "total_count": 1})
+    assert w.commit_runs(w.ReceiptSource("honua-io/honua-server", "ci.yml", "", commit=SHA), "token") is None
 
 
 def test_the_full_ci_row_reads_only_its_candidates_commit(monkeypatch):

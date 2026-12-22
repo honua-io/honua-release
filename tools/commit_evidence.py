@@ -105,17 +105,21 @@ def executed_attempts(tested: CommitRun, pattern: str) -> list[int]:
     return sorted(first.values())
 
 
-def _result(case: str, status: str, detail: str, tested: CommitRun | None = None) -> dict:
-    return {'id': case, 'status': status, 'detail': detail, 'evidence': tested.run['html_url'] if tested else None}
+def _not_run(case: str, detail: str) -> dict:
+    return {'id': case, 'status': NOT_RUN, 'detail': detail, 'evidence': None}
+
+
+def _judged(case: str, tested: CommitRun, problem: str | None) -> dict:
+    return {'id': case, 'status': FAILED if problem else PASSED, 'detail': problem or '', 'evidence': tested.run['html_url']}
 
 
 def ci_case(case: str, full_runs: list[CommitRun]) -> dict:
     if not full_runs:
-        return _result(case, NOT_RUN, 'no full CI run on the candidate commit')
+        return _not_run(case, 'no full CI run on the candidate commit')
     for tested in full_runs:
         if problem := jobs_problem(tested, CI_CASES[case]):
-            return _result(case, FAILED, problem, tested)
-    return _result(case, PASSED, '', full_runs[0])
+            return _judged(case, tested, problem)
+    return _judged(case, full_runs[0], None)
 
 
 def compatibility_problem(receipt: object, lock: dict) -> str | None:
@@ -142,14 +146,14 @@ def previous_image_case(gate_runs: list[CommitRun], lock: dict, read_receipt: Ca
     tested_here = [tested for tested in gate_runs
                    if any(re.fullmatch(PREVIOUS_IMAGE_JOB, job['name']) for job in tested.jobs)]
     if not tested_here:
-        return _result(PREVIOUS_IMAGE_CASE, NOT_RUN, 'no previous-image check ran on the candidate commit')
+        return _not_run(PREVIOUS_IMAGE_CASE, 'no previous-image check ran on the candidate commit')
     for tested in tested_here:
         problem = jobs_problem(tested, (PREVIOUS_IMAGE_JOB,)) or next(filter(None, (
             compatibility_problem(read_receipt(tested.run, attempt), lock)
             for attempt in executed_attempts(tested, PREVIOUS_IMAGE_JOB))), None)
         if problem:
-            return _result(PREVIOUS_IMAGE_CASE, FAILED, problem, tested)
-    return _result(PREVIOUS_IMAGE_CASE, PASSED, '', tested_here[0])
+            return _judged(PREVIOUS_IMAGE_CASE, tested, problem)
+    return _judged(PREVIOUS_IMAGE_CASE, tested_here[0], None)
 
 
 def _compatibility_receipt(run: dict, attempt: int, token: str) -> object:

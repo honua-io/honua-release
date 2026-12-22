@@ -29,8 +29,8 @@ RECEIPT = {
 }
 
 
-def job(name: str, conclusion: str | None = 'success', attempt: int = 1, started: str = '2026-12-10T10:00:00Z') -> dict:
-    return {'name': name, 'conclusion': conclusion, 'run_attempt': attempt, 'started_at': started,
+def job(name: str, conclusion: str | None = 'success', attempt: int = 1) -> dict:
+    return {'name': name, 'conclusion': conclusion, 'run_attempt': attempt, 'started_at': '2026-12-10T10:00:00Z',
             'steps': [{'name': 'Run MCP Certification Tests', 'conclusion': conclusion}]}
 
 
