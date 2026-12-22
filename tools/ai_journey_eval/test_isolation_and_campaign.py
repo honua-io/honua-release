@@ -8,7 +8,8 @@ from ai_journey_eval import sandbox as sandboxes
 from ai_journey_eval.agents import ClaudeCli, CodexCli, SessionInventory, TranscriptError, Turn
 from ai_journey_eval.journey import WITH_SKILL, WITHOUT_SKILL, Check, Task, TaskSet
 from ai_journey_eval.rescore import rescore_trial
-from ai_journey_eval.sandbox import ExpectedSession, IsolationError, Sandbox, require_expected_session, require_maskable, visible_leaks
+from ai_journey_eval.sandbox import (
+    ExpectedSession, IsolationError, Sandbox, require_expected_session, require_maskable, visible_leaks)
 
 SKILL = 'demo-skill'
 TOKEN = 'token-' + 's' * 30
