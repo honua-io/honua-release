@@ -12,7 +12,7 @@ from typing import Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from live_failure_suite.assertions import load_observations_file, redact_value
+from live_failure_suite.assertions import load_observations_file, redact_value, require_current_run
 from live_failure_suite.cases import CASE_SETS, resolve_cases
 from live_failure_suite.evaluator import evaluate_suite, render_summary_markdown
 from live_failure_suite.injectors import (
@@ -113,6 +113,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 def _cmd_evaluate(args: argparse.Namespace) -> int:
     cases = resolve_cases(args.case_set, args.cases)
     observations = load_observations_file(args.observations)
+    require_current_run(observations, args.stack_name, args.run_started_at)
     summary = evaluate_suite(cases, observations)
     markdown = render_summary_markdown(summary)
     _write_outputs((summary.to_dict(), markdown), args.out, args.summary)
@@ -190,6 +191,8 @@ def _build_parser() -> argparse.ArgumentParser:
     eval_cmd = sub.add_parser("evaluate", help="Evaluate recorded observations fail-closed.")
     _add_selection_args(eval_cmd)
     eval_cmd.add_argument("--observations", type=Path, required=True)
+    eval_cmd.add_argument("--stack-name", required=True)
+    eval_cmd.add_argument("--run-started-at", required=True, help="UTC time this run began.")
     eval_cmd.add_argument("--out", type=Path, required=True)
     eval_cmd.add_argument("--summary", type=Path)
     eval_cmd.set_defaults(handler=_cmd_evaluate)

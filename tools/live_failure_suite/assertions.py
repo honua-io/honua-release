@@ -88,18 +88,18 @@ def parse_utc(value: str) -> dt.datetime | None:
     return parsed if parsed.tzinfo is not None else None
 
 
-def ops_inbox_rules_since(findings: list[dict[str, Any]], fault_started_at: str) -> tuple[str, ...]:
-    """Rules of the server's ops findings detected at or after the fault; an earlier finding is no evidence."""
-    started = parse_utc(fault_started_at)
-    if started is None:
-        raise ValueError("fault_started_at must be a UTC timestamp")
+def ops_inbox_rules_between(findings: list[dict[str, Any]], window: tuple[str, str]) -> tuple[str, ...]:
+    """Rules of the server's ops findings detected from the fault to the case's end; others are no evidence."""
+    started, ended = (parse_utc(moment) for moment in window)
+    if started is None or ended is None:
+        raise ValueError("the case window must be two UTC timestamps")
     rules: list[str] = []
     for finding in findings:
         rule = finding.get("rule")
         detected = parse_utc(str(finding.get("detectedAt", "")))
         if not isinstance(rule, str) or not rule or detected is None:
             raise ValueError("ops finding lacks a rule or a detectedAt timestamp")
-        if detected >= started:
+        if started <= detected <= ended:
             rules.append(rule)
     return tuple(dict.fromkeys(rules))
 
@@ -160,6 +160,21 @@ def observation_from_dict(data: dict[str, Any]) -> CaseObservation:
         started_at=str(data.get("startedAt", "")),
         ended_at=str(data.get("endedAt", "")),
     )
+
+
+def require_current_run(observations: dict[str, CaseObservation], stack_name: str, run_started_at: str) -> None:
+    """Refuse observations from another stack or an earlier run; a replayed result proves nothing."""
+    run_started = parse_utc(run_started_at)
+    if run_started is None:
+        raise ValueError("run start must be a UTC timestamp")
+    for case_id, observation in observations.items():
+        if not observation.executed:
+            continue
+        if observation.stack_name != stack_name:
+            raise ValueError(f"observation '{case_id}' is not from stack '{stack_name}'")
+        started = parse_utc(observation.started_at)
+        if started is None or started < run_started:
+            raise ValueError(f"observation '{case_id}' does not start within this run")
 
 
 def load_observations_file(path: Path) -> dict[str, CaseObservation]:

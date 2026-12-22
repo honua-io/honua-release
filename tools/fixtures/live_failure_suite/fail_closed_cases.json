@@ -16,7 +16,9 @@
     "extraChecks": {
       "desired_count_restored": {"executed": true, "passed": true}
     },
-    "startedAt": "2026-12-22T00:00:10Z"
+    "startedAt": "2026-12-22T00:00:10Z",
+    "stackName": "honua-gate-7",
+    "endedAt": "2026-12-22T00:04:16Z"
   },
   "data_loss_mismatch": {
     "caseId": "database_failover",
@@ -36,7 +38,9 @@
       "database_available": {"executed": true, "passed": true},
       "multi_az_failover_verified": {"executed": true, "passed": true}
     },
-    "startedAt": "2026-12-22T00:00:10Z"
+    "startedAt": "2026-12-22T00:00:10Z",
+    "stackName": "honua-gate-7",
+    "endedAt": "2026-12-22T00:01:46Z"
   },
   "operator_action_detected": {
     "caseId": "worker_killed_mid_job",
@@ -55,7 +59,9 @@
     "extraChecks": {
       "no_partial_layer": {"executed": true, "passed": true}
     },
-    "startedAt": "2026-12-22T00:00:10Z"
+    "startedAt": "2026-12-22T00:00:10Z",
+    "stackName": "honua-gate-7",
+    "endedAt": "2026-12-22T00:02:16Z"
   },
   "missing_ops_inbox_entry": {
     "caseId": "expired_credential",
@@ -75,7 +81,9 @@
       "revoked_key_rejected": {"executed": true, "passed": true},
       "stored_password_replaced": {"executed": true, "passed": true}
     },
-    "startedAt": "2026-12-22T00:00:10Z"
+    "startedAt": "2026-12-22T00:00:10Z",
+    "stackName": "honua-gate-7",
+    "endedAt": "2026-12-22T00:01:16Z"
   },
   "skipped_case": {
     "caseId": "ecs_task_kill",
@@ -99,7 +107,9 @@
     "extraChecks": {
       "rollback_completed": {"executed": true, "passed": false, "detail": "rollback disabled"}
     },
-    "startedAt": "2026-12-22T00:00:10Z"
+    "startedAt": "2026-12-22T00:00:10Z",
+    "stackName": "honua-gate-7",
+    "endedAt": "2026-12-22T00:05:16Z"
   },
   "unexpected_pass_bad_image": {
     "caseId": "bad_image_deploy",
@@ -119,7 +129,9 @@
       "rollback_completed": {"executed": true, "passed": true, "detail": "auto rollback completed"},
       "prior_version_restored": {"executed": true, "passed": true, "detail": "prior digest serving 200"}
     },
-    "startedAt": "2026-12-22T00:00:10Z"
+    "startedAt": "2026-12-22T00:00:10Z",
+    "stackName": "honua-gate-7",
+    "endedAt": "2026-12-22T00:03:16Z"
   },
   "bake_alarm_missed": {
     "caseId": "bake_time_synthetic_probe",
@@ -142,7 +154,9 @@
       "alarm_fired_during_bake": {"executed": true, "passed": false, "detail": "no alarm fired during bake window"},
       "post_rollout_error_injected": {"executed": true, "passed": true}
     },
-    "startedAt": "2026-12-22T00:00:10Z"
+    "startedAt": "2026-12-22T00:00:10Z",
+    "stackName": "honua-gate-7",
+    "endedAt": "2026-12-22T00:10:56Z"
   },
   "bake_probe_missing_assertion": {
     "caseId": "bake_time_synthetic_probe",
@@ -164,6 +178,8 @@
       "alarm_fired_during_bake": {"executed": true, "passed": true},
       "post_rollout_error_injected": {"executed": true, "passed": true}
     },
-    "startedAt": "2026-12-22T00:00:10Z"
+    "startedAt": "2026-12-22T00:00:10Z",
+    "stackName": "honua-gate-7",
+    "endedAt": "2026-12-22T00:10:36Z"
   }
 }

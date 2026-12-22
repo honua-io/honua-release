@@ -49,12 +49,12 @@ def _probe_window_problem(obs: CaseObservation) -> str:
     """Why the probe's writes do not span the fault, or an empty string when they do."""
     probe = obs.data_probe
     moments = [parse_utc(value) for value in (
-        probe.written_at, obs.started_at, probe.last_acknowledged_at, probe.verified_at)]
+        probe.written_at, obs.started_at, probe.last_acknowledged_at, probe.verified_at, obs.ended_at)]
     if None in moments:
         return "data probe or fault timestamps missing"
-    first_write, fault, last_write, verified = moments
-    if not first_write < fault < last_write < verified:
-        return "data probe needs writes before and after the fault started, all verified later"
+    first_write, fault, last_write, verified, ended = moments
+    if not first_write < fault < last_write < verified <= ended:
+        return "data probe needs writes before and after the fault started, all verified before the case ended"
     recovery = obs.recovery_seconds
     if not _is_finite_number(recovery) or verified < fault + dt.timedelta(seconds=recovery):
         return "data probe was verified before recovery"
@@ -146,6 +146,8 @@ def _classify_status(
         return OutcomeStatus.UNEXPECTED_FAIL
     if _missing_names(assertions):
         return OutcomeStatus.MISSING_ASSERTION
+    if not _is_finite_number(obs.recovery_seconds) or obs.recovery_seconds <= 0:
+        return OutcomeStatus.UNEXPECTED_FAIL
     failed = {item.name for item in assertions if not item.passed}
     if spec.expectation is Expectation.PASS:
         return OutcomeStatus.PASS if not failed else OutcomeStatus.UNEXPECTED_FAIL

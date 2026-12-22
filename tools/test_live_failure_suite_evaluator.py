@@ -13,6 +13,9 @@ from tools.live_failure_suite.cli import main as cli_main
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "live_failure_suite"
 
 
+RUN_SCOPE = ("--stack-name", "honua-gate-7", "--run-started-at", "2026-12-22T00:00:00Z")
+
+
 def _fail_fixture(name: str):
     data = json.loads((FIXTURES / "fail_closed_cases.json").read_text(encoding="utf-8"))
     return observation_from_dict(data[name])
@@ -157,7 +160,7 @@ def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):
     baseline = FIXTURES / "all_cases_expected_baseline.json"
     out_ok = tmp_path / "ok"
     assert cli_main([
-        "evaluate", "--case-set", "all", "--observations", str(baseline),
+        "evaluate", *RUN_SCOPE, "--case-set", "all", "--observations", str(baseline),
         "--out", str(out_ok), "--summary", str(out_ok / "gh-summary.md"),
     ]) == 0
     payload = json.loads((out_ok / "summary.json").read_text(encoding="utf-8"))
@@ -166,7 +169,7 @@ def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):
 
     out_fail = tmp_path / "fail"
     assert cli_main([
-        "evaluate", "--case-set", "custom", "--cases", "ecs_task_kill,bad_image_deploy",
+        "evaluate", *RUN_SCOPE, "--case-set", "custom", "--cases", "ecs_task_kill,bad_image_deploy",
         "--observations", str(baseline), "--out", str(out_fail),
     ]) == 1
     unplanned = json.loads((out_fail / "summary.json").read_text(encoding="utf-8"))
@@ -176,7 +179,7 @@ def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):
     partial_obs.write_text(json.dumps({"observations": []}), encoding="utf-8")
     out_empty = tmp_path / "empty"
     assert cli_main([
-        "evaluate", "--case-set", "core", "--observations", str(partial_obs),
+        "evaluate", *RUN_SCOPE, "--case-set", "core", "--observations", str(partial_obs),
         "--out", str(out_empty),
     ]) == 1
 
@@ -269,6 +272,8 @@ def test_cli_redacts_markdown_and_step_summary(tmp_path):
         "observations": [{
             "caseId": "ecs_task_kill",
             "executed": True,
+                "stackName": "honua-gate-7",
+                "startedAt": "2026-12-22T00:00:10Z",
             "recoverySeconds": 30.0,
             "dataProbe": {
                 "probeId": "probe-red",
@@ -291,7 +296,7 @@ def test_cli_redacts_markdown_and_step_summary(tmp_path):
     out_dir = tmp_path / "out"
     gh_summary = tmp_path / "gh-summary.md"
     assert cli_main([
-        "evaluate", "--case-set", "custom", "--cases", "ecs_task_kill",
+        "evaluate", *RUN_SCOPE, "--case-set", "custom", "--cases", "ecs_task_kill",
         "--observations", str(obs_path), "--out", str(out_dir), "--summary", str(gh_summary),
     ]) == 1
     for path in (out_dir / "summary.md", gh_summary):
@@ -349,4 +354,31 @@ def test_expected_fail_covers_only_the_missing_ecs_rollback():
     slow_rollback["extraChecks"]["rollback_completed"]["passed"] = True
     slow_rollback["recoverySeconds"] = 900.0
     slow_rollback["dataProbe"]["verifiedAt"] = "2026-12-22T02:00:00Z"
+    slow_rollback["endedAt"] = "2026-12-22T02:00:00Z"
     assert _status(slow_rollback) is OutcomeStatus.UNEXPECTED_FAIL
+
+
+@pytest.mark.parametrize("recovery", [-1, 0, float("nan"), float("inf"), "420", True])
+def test_expected_fail_needs_a_real_recovery_measurement(recovery):
+    raw = _baseline_observation("bad_config_push")
+    raw["recoverySeconds"] = recovery
+    assert _status(raw) is OutcomeStatus.UNEXPECTED_FAIL
+
+
+def test_case_that_ends_before_its_probe_is_verified_fails():
+    raw = _baseline_observation("ecs_task_kill")
+    raw["endedAt"] = "2026-12-22T00:00:05Z"
+    assert _status(raw) is OutcomeStatus.UNEXPECTED_FAIL
+
+
+@pytest.mark.parametrize("scope", [
+    ("--stack-name", "honua-gate-8", "--run-started-at", "2026-12-22T00:00:00Z"),
+    ("--stack-name", "honua-gate-7", "--run-started-at", "2026-12-23T00:00:00Z"),
+    ("--stack-name", "honua-gate-7", "--run-started-at", "yesterday"),
+])
+def test_evaluate_refuses_observations_from_another_stack_or_run(tmp_path, scope):
+    baseline = FIXTURES / "all_cases_expected_baseline.json"
+    assert cli_main([
+        "evaluate", *scope, "--case-set", "all", "--observations", str(baseline), "--out", str(tmp_path),
+    ]) == 1
+    assert not (tmp_path / "summary.json").exists()

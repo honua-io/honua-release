@@ -135,9 +135,16 @@ def validate_fis_template_scope(template: dict[str, Any], required_tags: dict[st
 def validate_fis_template_safety(template: dict[str, Any], spec: CaseSpec, context: TargetContext) -> None:
     """Refuse a template that reaches past the stack, does something else, or has no alarm to stop it."""
     validate_fis_template_scope(template, context.required_fis_target_tags(spec))
-    actions = [action.get("actionId") for action in (template.get("actions") or {}).values()]
-    if actions != [spec.injection.action_id]:
-        raise InjectionGuardError(f"FIS template actions {actions} are not exactly '{spec.injection.action_id}'")
+    actions = list((template.get("actions") or {}).values())
+    if [action.get("actionId") for action in actions] != [spec.injection.action_id]:
+        raise InjectionGuardError(f"FIS template must run exactly one '{spec.injection.action_id}' action")
+    if spec.injection.parameters.get("forceFailover") and (
+        (actions[0].get("parameters") or {}).get("forceFailover") != "true"
+    ):
+        raise InjectionGuardError("FIS template reboots the database without forcing a failover")
+    selections = {target.get("selectionMode") for target in template["targets"].values()}
+    if spec.injection.action_id == "aws:ecs:stop-task" and selections != {"COUNT(1)"}:
+        raise InjectionGuardError("FIS template must stop exactly one task")
     stop_conditions = template.get("stopConditions") or []
     if not stop_conditions or any(
         item.get("source") != "aws:cloudwatch:alarm" or not item.get("value") for item in stop_conditions

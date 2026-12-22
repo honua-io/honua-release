@@ -17,7 +17,9 @@
       "extraChecks": {
         "desired_count_restored": {"executed": true, "passed": true, "detail": "desired=1 running=1"}
       },
-      "startedAt": "2026-12-22T00:00:10Z"
+      "startedAt": "2026-12-22T00:00:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T00:00:58Z"
     },
     {
       "caseId": "database_failover",
@@ -37,7 +39,9 @@
         "database_available": {"executed": true, "passed": true, "detail": "status=available"},
         "multi_az_failover_verified": {"executed": true, "passed": true, "detail": "az changed on high-availability stack"}
       },
-      "startedAt": "2026-12-22T00:02:10Z"
+      "startedAt": "2026-12-22T00:02:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T00:03:54Z"
     },
     {
       "caseId": "worker_killed_mid_job",
@@ -56,7 +60,9 @@
       "extraChecks": {
         "no_partial_layer": {"executed": true, "passed": true, "detail": "0 partial layers"}
       },
-      "startedAt": "2026-12-22T00:05:10Z"
+      "startedAt": "2026-12-22T00:05:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T00:08:21Z"
     },
     {
       "caseId": "bad_config_push",
@@ -76,7 +82,9 @@
         "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
         "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
       },
-      "startedAt": "2026-12-22T00:10:10Z"
+      "startedAt": "2026-12-22T00:10:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T00:17:16Z"
     },
     {
       "caseId": "bad_image_deploy",
@@ -96,7 +104,9 @@
         "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
         "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
       },
-      "startedAt": "2026-12-22T00:20:10Z"
+      "startedAt": "2026-12-22T00:20:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T00:28:16Z"
     },
     {
       "caseId": "expired_credential",
@@ -116,7 +126,9 @@
         "revoked_key_rejected": {"executed": true, "passed": true, "detail": "401 in 1.2s"},
         "stored_password_replaced": {"executed": true, "passed": true, "detail": "new secret version stored before the update"}
       },
-      "startedAt": "2026-12-22T00:30:10Z"
+      "startedAt": "2026-12-22T00:30:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T00:31:32Z"
     },
     {
       "caseId": "bake_time_synthetic_probe",
@@ -139,7 +151,9 @@
         "alarm_fired_during_bake": {"executed": true, "passed": true, "detail": "ops-Target5xx entered ALARM during bake"},
         "post_rollout_error_injected": {"executed": true, "passed": true, "detail": "errors started after rollout completed"}
       },
-      "startedAt": "2026-12-22T00:32:10Z"
+      "startedAt": "2026-12-22T00:32:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T00:42:36Z"
     },
     {
       "caseId": "upgrade_good_image",
@@ -158,7 +172,9 @@
       "extraChecks": {
         "target_version_active": {"executed": true, "passed": true, "detail": "new digest active"}
       },
-      "startedAt": "2026-12-22T00:35:10Z"
+      "startedAt": "2026-12-22T00:35:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T00:37:36Z"
     },
     {
       "caseId": "upgrade_bad_image",
@@ -178,7 +194,9 @@
         "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
         "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
       },
-      "startedAt": "2026-12-22T00:40:10Z"
+      "startedAt": "2026-12-22T00:40:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T00:48:16Z"
     },
     {
       "caseId": "upgrade_good_config",
@@ -197,7 +215,9 @@
       "extraChecks": {
         "target_config_active": {"executed": true, "passed": true, "detail": "new config active"}
       },
-      "startedAt": "2026-12-22T00:50:10Z"
+      "startedAt": "2026-12-22T00:50:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T00:51:51Z"
     },
     {
       "caseId": "upgrade_bad_config",
@@ -217,7 +237,9 @@
         "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
         "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
       },
-      "startedAt": "2026-12-22T00:55:10Z"
+      "startedAt": "2026-12-22T00:55:10Z",
+      "stackName": "honua-gate-7",
+      "endedAt": "2026-12-22T01:02:16Z"
     }
   ]
 }

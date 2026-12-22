@@ -10,7 +10,7 @@ from tools.live_failure_suite import StackVariant, get_case
 from tools.live_failure_suite.assertions import (
     DataProbe,
     ProbeTransport,
-    ops_inbox_rules_since,
+    ops_inbox_rules_between,
     redact_value,
 )
 from tools.live_failure_suite.cli import main as cli_main
@@ -38,8 +38,8 @@ def _fis_template(spec, stack_name, **overrides):
     if spec.required_stack_variant is not None:
         target_tags["honua:stack-variant"] = spec.required_stack_variant.value
     template = {
-        "targets": {"target": {"resourceTags": target_tags}},
-        "actions": {"action": {"actionId": spec.injection.action_id}},
+        "targets": {"target": {"resourceTags": target_tags, "selectionMode": "COUNT(1)"}},
+        "actions": {"action": {"actionId": spec.injection.action_id, "parameters": {"forceFailover": "true"}}},
         "stopConditions": [{"source": "aws:cloudwatch:alarm", "value": "alarm"}],
     }
     return {"experimentTemplate": {**template, **overrides}}
@@ -240,6 +240,23 @@ def test_unsafe_fis_template_is_refused_before_an_experiment_starts(unsafe):
         validate_fis_template_safety({**safe, **unsafe}, spec, ctx)
 
 
+def test_fis_template_must_stop_one_task_and_force_a_failover():
+    context = TargetContext(
+        stack_name="honua-gate-42", region="us-east-1", stack_variant=StackVariant.HIGH_AVAILABILITY)
+    task_kill = get_case("ecs_task_kill")
+    every_task = _fis_template(task_kill, "honua-gate-42")["experimentTemplate"]
+    every_task["targets"]["target"]["selectionMode"] = "ALL"
+    with pytest.raises(InjectionGuardError):
+        validate_fis_template_safety(every_task, task_kill, context)
+
+    failover = get_case("database_failover")
+    plain_reboot = _fis_template(failover, "honua-gate-42")["experimentTemplate"]
+    validate_fis_template_safety(plain_reboot, failover, context)
+    plain_reboot["actions"]["action"]["parameters"] = {"forceFailover": "false"}
+    with pytest.raises(InjectionGuardError):
+        validate_fis_template_safety(plain_reboot, failover, context)
+
+
 def test_change_set_command_uses_rollback_and_validates_image_uri_and_config():
     good_uri = "registry.example.invalid/honua@sha256:" + "a" * 64
     bad_uri = "registry.example.invalid/honua@sha256:" + "b" * 64
@@ -345,14 +362,16 @@ def test_data_probe_without_an_acknowledged_write_cannot_be_verified():
         DataProbe("probe-1", _store_transport({})).verify("2026-12-22T00:01:00Z")
 
 
-def test_ops_inbox_rules_ignore_findings_from_before_the_fault():
+def test_ops_inbox_rules_ignore_findings_from_outside_the_case():
     findings = [
         {"rule": "rds-failover", "detectedAt": "2026-12-21T23:59:59Z"},
         {"rule": "cloudwatch-alarm", "detectedAt": "2026-12-22T00:00:30Z"},
+        {"rule": "ecs-deployment-failed", "detectedAt": "2026-12-22T00:05:01Z"},
     ]
-    assert ops_inbox_rules_since(findings, "2026-12-22T00:00:00Z") == ("cloudwatch-alarm",)
+    window = ("2026-12-22T00:00:00Z", "2026-12-22T00:05:00Z")
+    assert ops_inbox_rules_between(findings, window) == ("cloudwatch-alarm",)
     with pytest.raises(ValueError):
-        ops_inbox_rules_since([{"rule": "rds-failover"}], "2026-12-22T00:00:00Z")
+        ops_inbox_rules_between([{"rule": "rds-failover"}], window)
 
 
 def test_redaction_removes_arns_and_account_ids():
