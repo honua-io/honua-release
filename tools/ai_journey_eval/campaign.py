@@ -12,15 +12,17 @@ import tempfile
 import time
 
 from agent_cli_sessions import auth_window_check, cli_environment
-from ai_journey_eval.agents import AGENTS, AgentCli, Turn
-from ai_journey_eval.journey import WITH_SKILL, Check, JourneyPart, Task, TaskSet, count_sentences
+from ai_journey_eval.agents import AGENTS, AgentCli, Turn, failure_reason
+from ai_journey_eval.journey import WITH_SKILL, Check, JourneyPart, Task, TaskSet, World, count_sentences
 from ai_journey_eval.pass_rule import SCORED, trial_key
-from ai_journey_eval.sandbox import (HOST_AGENT_HOMES, ExpectedSession, Sandbox, host_skill_names, probe,
-                                     require_expected_session)
+from ai_journey_eval.sandbox import (HOST_AGENT_HOMES, ExpectedSession, Sandbox, SessionInventory, host_skill_names,
+                                     probe, require_expected_session)
 
 TURN_TIMEOUT_SECONDS = 600
 MAX_CORRECTIONS = 2
+MAX_RESPONSES = 3
 REPOSITORY = Path(__file__).resolve().parents[2]
+CRASHED = 'crashed'
 REDACTED = '[credential]'
 MINIMUM_SECRET_LENGTH = 20
 
@@ -58,7 +60,7 @@ class TrialSession:
         cli_root, self.executable = agent.installation()
         self.sandbox = Sandbox(trial, cli_root)
         host_view = cli_environment(self.home, agent.credential_kind)
-        needed = TURN_TIMEOUT_SECONDS * (1 + MAX_CORRECTIONS)
+        needed = TURN_TIMEOUT_SECONDS * (1 + MAX_CORRECTIONS + MAX_RESPONSES)
         if shortfall := auth_window_check(host_view, agent.credential_kind, needed)[0]:
             raise RuntimeError(shortfall)
         self.environment = self.sandbox.environment(host_view)
@@ -70,8 +72,7 @@ class TrialSession:
         stored = {text for path in self.login_files for text in _credential_strings(json.loads(path.read_bytes()))}
         return stored | ({self.token} if self.token else set())
 
-    def stage(self, arm: str) -> None:
-        self.campaign.part.prepare_workspace(self.workspace)
+    def stage_skill(self, arm: str) -> None:
         if arm == WITH_SKILL:
             shutil.copytree(self.campaign.skill,
                             self.workspace / self.agent.skill_directory / self.campaign.task_set.skill)
@@ -81,7 +82,7 @@ class TrialSession:
                                    env=self.environment, capture_output=True, text=True,
                                    timeout=TURN_TIMEOUT_SECONDS)
         if completed.returncode:
-            detail = (completed.stderr or completed.stdout).strip()[-500:]
+            detail = completed.stderr.strip()[-500:] or failure_reason(completed.stdout)
             raise RuntimeError(f'{self.agent.name} exited {completed.returncode}: {detail}')
         return completed.stdout
 
@@ -96,6 +97,11 @@ def plan_trials(task_set: TaskSet, conditions: list[tuple[str, str]], runs: rang
     """One trial per run, task and (model, arm) condition; the arms alternate so time-of-day effects fall on both."""
     return [{'model': model, 'arm': arm, 'task': task.id, 'run': run}
             for run in runs for task in task_set.tasks for model, arm in conditions]
+
+
+def first_judgement(turns: list[dict]) -> dict:
+    """The turn that decides success: later ones follow a correction."""
+    return next(turn for turn in turns if turn.get('judged', True))
 
 
 def corrections(checks: list[Check]) -> str:
@@ -122,11 +128,13 @@ class Trial:
         try:
             session = TrialSession(self.campaign, self.agent, scratch)
             self.secrets |= session.secrets()
-            session.stage(self.planned['arm'])
+            session.stage_skill(self.planned['arm'])
             probe(session.sandbox, list(self.campaign.hidden))
-            self._converse(session)
+            with self.campaign.part.world(self.task, session.workspace, self.directory) as world:
+                self.secrets |= world.secrets
+                self._converse(session, world)
         except Exception as failure:  # A trial that cannot be scored invalidates the campaign; it is never dropped.
-            status, error = 'crashed', f'{type(failure).__name__}: {failure}'
+            status, error = CRASHED, f'{type(failure).__name__}: {failure}'
         finally:
             shutil.rmtree(scratch)
         record = self._record(status, error, round(time.monotonic() - started, 1))
@@ -142,40 +150,55 @@ class Trial:
         finally:
             self.secrets |= session.secrets()
 
-    def _converse(self, session: TrialSession) -> None:
+    def _converse(self, session: TrialSession, world: World) -> None:
         message = self.task.opening
         prompt = f'{message}\n\n{self.campaign.part.answer_contract}'
-        thread = None
-        for _ in range(1 + MAX_CORRECTIONS):
+        thread, responses, corrected = None, 0, 0
+        while True:
             self.sentences += count_sentences(message)
-            reports = [self._execute(session, arguments, '') for arguments in session.agent.inventory_commands()]
-            output = self._execute(session, session.agent.turn_arguments(thread), prompt)
-            self._write(f'turn-{len(self.turns) + 1}.jsonl', output)
-            self._require_isolation(session.agent.read_inventory(reports or [output]))
-            turn = session.agent.read_turn(output, self.campaign.task_set.skill)
-            checks = self.campaign.part.score(self.task, turn.answer)
-            self._keep_turn(message, turn, checks)
-            if self.done:
-                return
-            thread, message = turn.session, corrections(checks)
-            prompt = message
+            turn = self._take_turn(session, world, thread, prompt)
+            reply = world.respond(turn.answer) if responses < MAX_RESPONSES else None
+            if reply is not None:
+                self._keep_turn(message, turn, None, {})
+                responses += 1
+            else:
+                observed = world.observe()
+                checks = self.campaign.part.score(self.task, turn.answer, observed)
+                self._keep_turn(message, turn, checks, observed)
+                if self.done or corrected == MAX_CORRECTIONS:
+                    return
+                reply = corrections(checks)
+                corrected += 1
+            thread = turn.session
+            message = prompt = reply
 
-    def _require_isolation(self, inventory) -> None:
+    def _take_turn(self, session: TrialSession, world: World, thread: str | None, prompt: str) -> Turn:
+        servers = world.mcp_servers
+        reports = [self._execute(session, arguments, '') for arguments in session.agent.inventory_commands(servers)]
+        output = self._execute(session, session.agent.turn_arguments(thread, servers), prompt)
+        self._write(f'turn-{len(self.turns) + 1}.jsonl', output)
+        self._require_isolation(session.agent.read_inventory(reports or [output]), frozenset(servers))
+        return session.agent.read_turn(output, self.campaign.task_set.skill)
+
+    def _require_isolation(self, inventory: SessionInventory, mcp_servers: frozenset[str]) -> None:
         self.inventory = {'skills': list(inventory.skills), 'mcpServers': list(inventory.mcp_servers)}
         require_expected_session(inventory, ExpectedSession(
-            self.campaign.task_set.skill, self.planned['arm'] == WITH_SKILL, host_skill_names(Path.home())))
+            self.campaign.task_set.skill, self.planned['arm'] == WITH_SKILL, host_skill_names(Path.home()),
+            mcp_servers))
 
-    def _keep_turn(self, message: str, turn: Turn, checks: list[Check]) -> None:
+    def _keep_turn(self, message: str, turn: Turn, checks: list[Check] | None, observed: dict) -> None:
+        """`checks` is None for a turn the customer reacted to without judging it."""
         self.done = bool(checks) and all(check.passed for check in checks)
-        self.turns.append({'message': message, 'answer': turn.answer, 'passed': self.done,
-                           'failedChecks': [check.name for check in checks if not check.passed],
+        self.turns.append({'message': message, 'answer': turn.answer, 'judged': checks is not None,
+                           'passed': self.done, 'observed': observed,
+                           'failedChecks': [check.name for check in checks or () if not check.passed],
                            'skillOpened': turn.skill_opened, 'toolCalls': turn.tool_calls,
                            'usage': turn.usage, 'listPriceUsd': turn.list_price_usd})
 
     def _record(self, status: str, error: str | None, seconds: float) -> dict:
         scored = status == SCORED
         return {**self.planned, 'status': status, 'error': error, 'seconds': seconds,
-                'success': scored and self.turns[0]['passed'],
+                'success': scored and first_judgement(self.turns)['passed'],
                 'sentencesToDone': self.sentences if scored and self.done else None,
                 'skillOpened': any(turn['skillOpened'] for turn in self.turns),
                 'inventory': self.inventory, 'turns': self.turns}

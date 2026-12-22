@@ -1,12 +1,14 @@
 """Part 1: choose the installer's parameter package for a customer's situation."""
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
+import hashlib
 import ipaddress
 import json
 from pathlib import Path
 import re
 
-from ai_journey_eval.journey import Check, Task, TaskSetError
+from ai_journey_eval.journey import Check, Task, TaskSetError, World, answer_only_world
 from cfn_template import LOGIC_KEYS, TemplateContext, TemplateError, parse_template_body
 
 PARAMETER_FILE = 'installer-parameters.json'
@@ -78,11 +80,22 @@ class InstallParameters:
         'Never invent a value for an unresolved parameter.')
 
     def __init__(self, template: Path) -> None:
+        self.template_digest = 'sha256:' + hashlib.sha256(template.read_bytes()).hexdigest()
         self.template = parse_template_body(template.read_text(encoding='utf-8'))
         self.parameters: dict[str, dict] = self.template.get('Parameters') or {}
         self.rules: dict[str, dict] = self.template.get('Rules') or {}
         if not self.parameters or not self.rules:
             raise TaskSetError('the installer template has no parameters or no rules to score against')
+
+    def identity(self) -> dict[str, str]:
+        return {'templateSha256': self.template_digest}
+
+    def scorer_files(self) -> tuple[Path, ...]:
+        return Path(__file__), Path(__file__).parents[1] / 'cfn_template.py'
+
+    def world(self, task: Task, workspace: Path, evidence: Path) -> AbstractContextManager[World]:
+        self.prepare_workspace(workspace)
+        return answer_only_world()
 
     def prepare_workspace(self, workspace: Path) -> None:
         rules = [assertion['AssertDescription'] for rule in self.rules.values() for assertion in rule['Assertions']]
@@ -109,7 +122,7 @@ class InstallParameters:
         return all(_holds(context, assertion) for assertion in assertions
                    if set(_REFERENCE.findall(json.dumps(assertion))) == {REGION})
 
-    def score(self, task: Task, answer: str) -> list[Check]:
+    def score(self, task: Task, answer: str, observed: dict) -> list[Check]:
         package = _last_json_object(answer)
         if package is None:
             return [Check('answer-format', False, 'Please finish with the JSON object I asked for.')]

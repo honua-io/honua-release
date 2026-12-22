@@ -74,6 +74,7 @@ class ExpectedSession:
     treatment: str
     treatment_present: bool
     host_skills: frozenset[str]
+    mcp_servers: frozenset[str] = frozenset()
 
 
 def host_skill_names(home: Path) -> frozenset[str]:
@@ -115,7 +116,10 @@ def require_expected_session(inventory: SessionInventory, expected: ExpectedSess
     host_skills = (expected.host_skills - {expected.treatment}) & set(inventory.skills)
     if host_skills:
         problems.append(f'host skills loaded: {", ".join(sorted(host_skills))}')
-    if inventory.mcp_servers:
-        problems.append(f'unplanned MCP servers: {", ".join(inventory.mcp_servers)}')
+    connected = set(inventory.mcp_servers)
+    if unplanned := connected - expected.mcp_servers:
+        problems.append(f'unplanned MCP servers: {", ".join(sorted(unplanned))}')
+    if missing := expected.mcp_servers - connected:
+        problems.append(f'MCP servers not connected: {", ".join(sorted(missing))}')
     if problems:
         raise IsolationError('; '.join(problems))
