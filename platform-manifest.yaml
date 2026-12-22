@@ -54,14 +54,14 @@ status: rc                             # draft | rc | released
 # Previous snapshotDate "2026-10-27": rc re-pin #4: honua-server 8cb074f -> a4bde4b (124 trunk commits; #6590, #6593, #6595, #6599, #6643, #6650, #6655, #6656, #6670, #6695, #6703, #6721, #6734)
 # Previous snapshotDate "2026-11-02": 2026-11-02 rc.2 cut: honua-server a4bde4b -> daf56db (87 trunk commits, #3213 and #6561-#6864; migrations 141-143)
 # Previous snapshotDate "2026-11-17": 2026-11-17 rc.2 re-pin: honua-server 8628668 -> 532565b (redesign stage-1 candidate, AOT index d56e8815)
-snapshotDate: "2026-12-08"
+snapshotDate: "2026-12-21"
 snapshotKind: candidate-manifest-snapshot  # hand snapshot of trunk; replaced by train-generated manifest in Phase 2
 
 # Producer-recorded dispatch identity. Release intake accepts candidates dispatched only from
 # honua-server's protected default branch; tools/validate_platform.py --exact-candidate fails closed
 # and names this ref when it is anything other than the literal `trunk`.
 candidate:
-  ref: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+  ref: "7f640c5c006f4283425fe1184dfc2a7356f8d778"
   refSource: "trunk"
 
 # Pipeline-owned certification boundary. Dispatchers cannot replace the cut or ledger. `pending`
@@ -91,11 +91,14 @@ protocolCertification:
   # Nightly Container Build run 45821428498 (ecs_only=true, full CI 45808430994 236/236, finished 13:49:07Z).
   # 2026-12-08 rc.3 candidate re-pin to 45d2e6e7: AOT index published by Nightly Container Build
   # run 48099088789 (Publish Compose executor finished 17:17:26Z); full CI 48075293768 green on attempt 2.
-  candidateCutAt: "2026-12-08T17:17:26Z"
+  # 2026-12-21 rc.3 candidate re-pin to 7f640c5c: ECS-only Nightly Container Build run 50563273795
+  # (tag nightly-candidate-7f640c5, Require nightly image evidence finished 01:57:00Z); scheduled
+  # CI full run 50518947819 green.
+  candidateCutAt: "2026-12-20T01:57:00Z"
   # The source-test-host harness must certify the exact frozen honua-server candidate.
   # validate_platform.check_structure enforces byte-equality with components.honua-server.sha, so this
   # moves in lockstep with the server re-pin below and is not independently selectable.
-  serverCertificationProducerSha: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+  serverCertificationProducerSha: "7f640c5c006f4283425fe1184dfc2a7356f8d778"
   # #181: the historical ledger certifies e3ab87ce, not this working snapshot.
   # The published Python 0.1.11 artifact also predates its certification contract;
   # advancing the working component pin does not change that package's provenance.
@@ -480,15 +483,15 @@ components:
     # dated nightly tags backwards, so they were not taken. 679f637 is an ancestor; 19 commits
     # separate this pin from trunk HEAD at re-pin time.
     # contractVersions below are CARRIED FORWARD and remain UNVERIFIED (release#282 item 4).
-    sha: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
-    image: "ghcr.io/honua-io/honua-server:nightly-aot-45d2e6e"   # immutable per-sha tag (NOT a floating tag)
-    digest: "sha256:834d2eda858b78b4130bb3a7ffef2dba056093ac35040ff69cf755106633c1db"
+    sha: "7f640c5c006f4283425fe1184dfc2a7356f8d778"
+    image: "ghcr.io/honua-io/honua-server:nightly-aot-7f640c5"   # immutable per-sha tag (NOT a floating tag)
+    digest: "sha256:92a70e9860b8414bfeee816a89daf56c1e6b8605d772d2dfcec77d054c823738"
     # The image's source revision, from its child config labels and SLSA provenance; equals `sha`.
-    artifactSourceRevision: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+    artifactSourceRevision: "7f640c5c006f4283425fe1184dfc2a7356f8d778"
     architectures: [amd64, arm64]
     platformDigests:
-      amd64: "sha256:6262e4983ae9f5cea23525fdc13d49a8960152aaf63edeec23cfd49e57f8b30d"
-      arm64: "sha256:3e9df2414814262e4263b563440fc3049a6c5046b776c932d6fa4e3b831217aa"
+      amd64: "sha256:1be6e0381616ac0d3628862b3b9fa7e27ff984c82e38773b5367f0182711cc59"
+      arm64: "sha256:6961849eab14960721cb41e7cc74054a902358f5328b57c248bd64c99f00f889"
     # PUBLISHED VARIANT: the candidate ships the native-AOT, PostGIS-only serving image. The resolver
     # proves it from each platform's config labels and skips a commit whose bound tags all break
     # them; a tag name does not identify the variant. `whenDeclared`: images built before the
@@ -508,13 +511,13 @@ components:
     # org.opencontainers.image.revision=8628668794df...; SLSA provenance verifies (signer
     # nightly-container-build.yml, source digest 86286687...).
     composeExecutor:
-      image: "ghcr.io/honua-io/honua-server:nightly-compose-executor-45d2e6e"
-      digest: "sha256:7de1966b74661e5d20587c5651f44c882131563b5142425920ecc97c0c8aa317"
+      image: "ghcr.io/honua-io/honua-server:nightly-compose-executor-7f640c5"
+      digest: "sha256:cdeb5af6da5c696383c15dcb0a4c70effd20789b8873697d1962c6a9a1e3a255"
       architectures: [amd64, arm64]
       platformDigests:
-        amd64: "sha256:fde9b58f28994ee16c22f021d7b0c71df0e59b65b976506927b84805e61e5ece"
-        arm64: "sha256:83c65535675fd3e2cf52cdf885c48fea424be271fb14223d405f4631b00efde4"
-      artifactSourceRevision: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+        amd64: "sha256:bccd2b16464fe646e84c5841d6f7769d2e481704c86c85c12f895c40fd3226c1"
+        arm64: "sha256:c858e465431d116e369b8de4b37d4732e60a9bd03484cf66c6a63360b017109e"
+      artifactSourceRevision: "7f640c5c006f4283425fe1184dfc2a7356f8d778"
     # ARM64-ON-FARGATE EXCLUSION — CARRIED FORWARD, NOT RE-VERIFIED (honua-release#98).
     # The exclusion was established against the OLD pin (5cad074, index
     # sha256:7b3cffafebf481ca77d9576f7ee2d6d1a6e8e29a1752761763c4887e655467cd), whose ARM64 child
@@ -686,7 +689,7 @@ components:
       export-collection: "1.0.0"
       license-envelope: "2.0"
       studio-ai-transcript: "2.0"
-      database: "259"
+      database: "267"
     # DB schema floor = highest applied migration in the PINNED source (src/Honua.Server/Migrations/,
     # NNN_ prefix). RE-VERIFIED at 6b6d3b8, not carried forward: none of #3347/#3349/#3352/#3353 adds
     # a migration, so the max is still 106.
@@ -766,11 +769,14 @@ components:
     # and the declared default-deployment journal has 236 scripts. component-versions.v1.json is unchanged.
     # RE-CHECKED AT 45d2e6e7 (2026-12-08): journal digest read with the resolver at the pin; migration_floor is 259
     # (259_AddStudioDraftExpectedCurrentVersion.sql). The conditional raster set is outside the default journal.
-    dbSchema: "259"
+    # RE-CHECKED AT 7f640c5c (2026-12-21): migrations 260..267 arrived after 45d2e6e7; migration_floor is 267
+    # (267_PreserveConfigurationDocumentRevisions.sql) and the default-deployment journal has 265 scripts.
+    # eng/release/component-versions.v1.json is unchanged against 45d2e6e7.
+    dbSchema: "267"
     # Digest of the exact declared migration set at `sha` (upgrade_lock_binding.journal_digest over
     # resolve_trunk_candidate.migration_journal). gate-upgrade and the platform lock bind this set;
     # it moves in lockstep with `sha` and dbSchema.
-    migrationJournalSha256: "sha256:8307ccc4860be29214ce83824fb7068e9525e13fe5b65c91f4abd7cc4c0b88d7"
+    migrationJournalSha256: "sha256:a85ca40e569794e223c69d3affa9569825d5f605a1e945b3040040cacbd51e4b"
 
   honua-console:
     repository: "https://github.com/honua-io/honua-console"
@@ -1838,12 +1844,12 @@ platformLockEvidence:
     # range); the OKF bundle bytes are unchanged against daf56db2.
     catalog:
       repository: "https://github.com/honua-io/honua-server"
-      revision: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+      revision: "7f640c5c006f4283425fe1184dfc2a7356f8d778"
       path: "docs/gis/data/feature-catalog.json"
-      sha256: "sha256:16794f74cddae11f5d81c9b0b279213c0a7c476f66f5a025316947333e3c88cf"
+      sha256: "sha256:95d4c3ba2c68de57b45b5f33a6b210edcf00ceaa6317312ef15b7177adc74189"
     okf:
       repository: "https://github.com/honua-io/honua-server"
-      revision: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+      revision: "7f640c5c006f4283425fe1184dfc2a7356f8d778"
       path: "scripts/ci/okf-bundle.v1.json"
       sha256: "sha256:96b1a2e1460fdbaa8d80e4fea6cdb9d1a23709498527f9db65baff1d129aa403"
   # fixtures: AT-CUT. The certified fixture repositories/revisions are chosen at the cut.

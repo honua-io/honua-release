@@ -132,7 +132,7 @@ def test_plan_targets_published_sdk_pins_when_components_match(tmp_path):
         published = manifest["clientArtifacts"][artifact]["sourceSha"]
         assert pins[source] == (published, "manifest/frozen")
         assert manifest["components"][component]["sha"] == published
-    assert pins["server-certification"] == ("45d2e6e741a94d1091edd6ebb9bd62b872c00792", "manifest/frozen")
+    assert pins["server-certification"] == ("7f640c5c006f4283425fe1184dfc2a7356f8d778", "manifest/frozen")
     assert plan["receipt_schema_min"] == {"current": "v2", "proposed": "v2"}
     assert plan["bindings"]["PROTOCOL_CERTIFICATION_MATRIX_COMMIT"]["current"] == "pending"
     assert manifest["protocolCertification"]["ledger"]["status"] == "pending"
@@ -1196,6 +1196,17 @@ def test_grpc_ruling_is_rechecked_at_the_2026_12_08_rc3_candidate():
     recheck = ruling["evidence"].split("Re-checked at 45d2e6e7", 1)[1]
     assert all(rpc in recheck for rpc in added)
     assert "UNIMPLEMENTED for ExecutePlan and ExecutePlanStream" in recheck
+
+
+def test_grpc_ruling_is_rechecked_at_the_2026_12_21_rc3_candidate():
+    candidate = "7f640c5c006f4283425fe1184dfc2a7356f8d778"
+    document = json.loads((MODULE.ROOT / MODULE.GRPC_OPERATIONS).read_text(encoding="utf-8"))
+    ruling = next(r for r in document["rulings"] if r["id"] == MODULE.GRPC_RULING)
+    verified = ruling["verified_server_commits"]
+    assert verified[verified.index(candidate) - 1] == "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+    recheck = ruling["evidence"].split("Re-checked at 7f640c5c", 1)[1]
+    assert "ServerSurfacePlaneEndpoints.cs" in recheck
+    assert "UNIMPLEMENTED for ExecutePlan and ExecutePlanStream" in recheck
     observation = json.loads((MODULE.ROOT / "e2e/expected-ga-observation.json").read_text(encoding="utf-8"))
     assert observation["boundCandidate"]["serverSha"] == candidate
     served = {row["id"]: row for row in observation["capabilities"]}
@@ -1218,7 +1229,7 @@ def test_grpc_ruling_is_rechecked_at_the_rc2_final_candidate_server():
     assert commits[commits.index(candidate) - 1:commits.index(candidate) + 1] == [
         "532565bc7215d4b9ce9657bc110cbd0366076e31", candidate]
     manifest = yaml.safe_load((MODULE.ROOT / MODULE.MANIFEST).read_text(encoding="utf-8"))
-    assert manifest["protocolCertification"]["serverCertificationProducerSha"] == "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+    assert manifest["protocolCertification"]["serverCertificationProducerSha"] == "7f640c5c006f4283425fe1184dfc2a7356f8d778"
     recheck = ruling["evidence"].split("Re-checked at de512e8", 1)[1]
     assert "still returns UNIMPLEMENTED for ExecutePlan and ExecutePlanStream" in recheck
     assert "outside the 2026.1 gRPC denominator" in recheck
