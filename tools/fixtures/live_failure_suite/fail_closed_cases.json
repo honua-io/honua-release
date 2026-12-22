@@ -1,0 +1,110 @@
+{
+  "rto_exceeded": {
+    "caseId": "ecs_task_kill",
+    "executed": true,
+    "recoverySeconds": 240.0,
+    "dataProbe": {
+      "probeId": "probe-rto",
+      "expectedChecksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "observedChecksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writtenAt": "2026-12-22T00:00:00Z",
+      "verifiedAt": "2026-12-22T00:04:00Z"
+    },
+    "operatorActions": 0,
+    "opsInboxEntries": ["task_recovered"],
+    "extraChecks": {
+      "desired_count_restored": {"executed": true, "passed": true}
+    }
+  },
+  "data_loss_mismatch": {
+    "caseId": "database_failover",
+    "executed": true,
+    "recoverySeconds": 90.0,
+    "dataProbe": {
+      "probeId": "probe-loss",
+      "expectedChecksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "observedChecksum": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "writtenAt": "2026-12-22T00:00:00Z",
+      "verifiedAt": "2026-12-22T00:01:30Z"
+    },
+    "operatorActions": 0,
+    "opsInboxEntries": ["database_recovered"],
+    "extraChecks": {
+      "database_available": {"executed": true, "passed": true}
+    }
+  },
+  "operator_action_detected": {
+    "caseId": "worker_killed_mid_job",
+    "executed": true,
+    "recoverySeconds": 120.0,
+    "dataProbe": {
+      "probeId": "probe-op",
+      "expectedChecksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "observedChecksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "writtenAt": "2026-12-22T00:00:00Z",
+      "verifiedAt": "2026-12-22T00:02:00Z"
+    },
+    "operatorActions": 1,
+    "opsInboxEntries": ["job_reconciled"],
+    "extraChecks": {
+      "no_partial_layer": {"executed": true, "passed": true}
+    }
+  },
+  "missing_ops_inbox_entry": {
+    "caseId": "expired_credential",
+    "executed": true,
+    "recoverySeconds": 60.0,
+    "dataProbe": {
+      "probeId": "probe-inbox",
+      "expectedChecksum": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "observedChecksum": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "writtenAt": "2026-12-22T00:00:00Z",
+      "verifiedAt": "2026-12-22T00:01:00Z"
+    },
+    "operatorActions": 0,
+    "opsInboxEntries": ["unrelated_alert"],
+    "extraChecks": {
+      "revoked_key_rejected": {"executed": true, "passed": true}
+    }
+  },
+  "skipped_case": {
+    "caseId": "ecs_task_kill",
+    "executed": false,
+    "skippedReason": "runner skipped task kill"
+  },
+  "missing_assertion_expected_fail": {
+    "caseId": "bad_image_deploy",
+    "executed": true,
+    "recoverySeconds": 300.0,
+    "dataProbe": {
+      "probeId": "probe-miss-xf",
+      "expectedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "observedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "writtenAt": "2026-12-22T00:00:00Z",
+      "verifiedAt": "2026-12-22T00:05:00Z"
+    },
+    "operatorActions": 0,
+    "opsInboxEntries": ["deploy_failed"],
+    "extraChecks": {
+      "rollback_completed": {"executed": true, "passed": false, "detail": "rollback disabled"}
+    }
+  },
+  "unexpected_pass_bad_image": {
+    "caseId": "bad_image_deploy",
+    "executed": true,
+    "recoverySeconds": 180.0,
+    "dataProbe": {
+      "probeId": "probe-upass",
+      "expectedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "observedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "writtenAt": "2026-12-22T00:00:00Z",
+      "verifiedAt": "2026-12-22T00:03:00Z"
+    },
+    "operatorActions": 0,
+    "opsInboxEntries": ["deploy_rolled_back"],
+    "extraChecks": {
+      "rollback_completed": {"executed": true, "passed": true, "detail": "auto rollback completed"},
+      "prior_version_restored": {"executed": true, "passed": true, "detail": "prior digest serving 200"}
+    }
+  }
+}

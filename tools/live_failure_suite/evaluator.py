@@ -1,0 +1,253 @@
+"""Fail-closed assertion evaluator and suite aggregator."""
+
+from __future__ import annotations
+
+import math
+from typing import Sequence
+
+from .models import (
+    AssertionResult,
+    CaseObservation,
+    CaseResult,
+    CaseSpec,
+    Expectation,
+    OutcomeStatus,
+    SuiteSummary,
+)
+
+COUNT_KEYS = (
+    OutcomeStatus.PASS.value,
+    OutcomeStatus.EXPECTED_FAIL.value,
+    OutcomeStatus.UNEXPECTED_FAIL.value,
+    OutcomeStatus.UNEXPECTED_PASS.value,
+    OutcomeStatus.SKIPPED.value,
+    OutcomeStatus.MISSING_ASSERTION.value,
+)
+
+
+def _check_recovery_time(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
+    value = obs.recovery_seconds
+    if value is None:
+        return AssertionResult("recovery_time", False, False, "recovery_seconds missing")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return AssertionResult("recovery_time", True, False, "recovery_seconds is not finite", value)
+    if value <= 0:
+        return AssertionResult("recovery_time", True, False, "recovery_seconds must be positive", value)
+    limit = spec.pass_rule.max_recovery_seconds
+    ok = float(value) <= limit
+    detail = f"{value:.1f}s <= {limit:.1f}s" if ok else f"RTO exceeded: {value:.1f}s > {limit:.1f}s"
+    return AssertionResult("recovery_time", True, ok, detail, float(value))
+
+
+def _check_data_probe(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
+    if not spec.pass_rule.require_data_probe:
+        return AssertionResult("data_integrity_probe", True, True, "not required")
+    probe = obs.data_probe
+    if probe is None:
+        return AssertionResult("data_integrity_probe", False, False, "data integrity probe missing")
+    if not probe.expected_checksum or not probe.observed_checksum:
+        return AssertionResult("data_integrity_probe", False, False, "data probe checksum missing")
+    ok = probe.matched
+    detail = "probe checksum matched" if ok else "data loss probe checksum mismatch"
+    return AssertionResult("data_integrity_probe", True, ok, detail, probe.probe_id)
+
+
+def _check_operator_action(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
+    if not spec.pass_rule.require_zero_operator_action:
+        return AssertionResult("no_operator_action", True, True, "not required")
+    actions = obs.operator_actions
+    if actions is None:
+        return AssertionResult("no_operator_action", False, False, "operator_actions missing")
+    if isinstance(actions, bool) or not isinstance(actions, int) or actions < 0:
+        return AssertionResult("no_operator_action", True, False, "invalid operator_actions count", actions)
+    ok = actions == 0
+    detail = "zero operator actions" if ok else f"operator action detected: {actions}"
+    return AssertionResult("no_operator_action", True, ok, detail, actions)
+
+
+def _check_ops_inbox(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
+    expected = spec.pass_rule.expected_ops_inbox_kind
+    entries = obs.ops_inbox_entries
+    if entries is None:
+        return AssertionResult("ops_inbox_entry", False, False, "ops_inbox_entries missing")
+    ok = expected in entries
+    detail = (
+        f"found expected ops-inbox entry '{expected}'"
+        if ok
+        else f"missing expected ops-inbox entry '{expected}'"
+    )
+    return AssertionResult("ops_inbox_entry", True, ok, detail, list(entries))
+
+
+def _check_extra(name: str, obs: CaseObservation) -> AssertionResult:
+    payload = obs.extra_checks.get(name)
+    if not isinstance(payload, dict):
+        return AssertionResult(name, False, False, f"assertion '{name}' missing")
+    executed = payload.get("executed") is True
+    passed = executed and payload.get("passed") is True
+    detail = str(payload.get("detail") or ("" if passed else f"assertion '{name}' failed"))
+    return AssertionResult(name, executed, passed, detail, payload.get("measured"))
+
+
+def _collect_assertions(spec: CaseSpec, obs: CaseObservation) -> tuple[AssertionResult, ...]:
+    core = {
+        "recovery_time": _check_recovery_time(spec, obs),
+        "data_integrity_probe": _check_data_probe(spec, obs),
+        "no_operator_action": _check_operator_action(spec, obs),
+        "ops_inbox_entry": _check_ops_inbox(spec, obs),
+    }
+    ordered = []
+    for name in spec.pass_rule.required_assertions():
+        ordered.append(core[name] if name in core else _check_extra(name, obs))
+    return tuple(ordered)
+
+
+def _missing_names(assertions: tuple[AssertionResult, ...]) -> tuple[str, ...]:
+    return tuple(item.name for item in assertions if not item.executed)
+
+
+def _classify_status(
+    spec: CaseSpec,
+    assertions: tuple[AssertionResult, ...],
+    obs: CaseObservation,
+) -> OutcomeStatus:
+    if not obs.executed:
+        return OutcomeStatus.SKIPPED
+    if _missing_names(assertions):
+        return OutcomeStatus.MISSING_ASSERTION
+    all_passed = all(item.passed for item in assertions)
+    if spec.expectation is Expectation.PASS:
+        return OutcomeStatus.PASS if all_passed else OutcomeStatus.UNEXPECTED_FAIL
+    return OutcomeStatus.UNEXPECTED_PASS if all_passed else OutcomeStatus.EXPECTED_FAIL
+
+
+def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
+    if obs.case_id != spec.case_id:
+        raise ValueError(f"Observation case_id '{obs.case_id}' does not match '{spec.case_id}'")
+    if not obs.executed:
+        reason = obs.skipped_reason or obs.error or "case was skipped or did not execute"
+        return CaseResult(
+            case_id=spec.case_id,
+            kind=spec.kind,
+            expectation=spec.expectation,
+            status=OutcomeStatus.SKIPPED,
+            assertions=(),
+            missing_assertions=spec.pass_rule.required_assertions(),
+            error=reason,
+            recovery_seconds=None,
+            expectation_note=spec.expectation_note,
+        )
+    assertions = _collect_assertions(spec, obs)
+    missing = _missing_names(assertions)
+    status = _classify_status(spec, assertions, obs)
+    error = _case_error(status, obs, assertions)
+    return CaseResult(
+        case_id=spec.case_id,
+        kind=spec.kind,
+        expectation=spec.expectation,
+        status=status,
+        assertions=assertions,
+        missing_assertions=missing,
+        error=error,
+        recovery_seconds=obs.recovery_seconds,
+        expectation_note=spec.expectation_note,
+    )
+
+
+def _case_error(
+    status: OutcomeStatus,
+    obs: CaseObservation,
+    assertions: tuple[AssertionResult, ...],
+) -> str:
+    if status is OutcomeStatus.UNEXPECTED_PASS:
+        return "expected_fail case passed all assertions; update expectation to pass"
+    if status is OutcomeStatus.MISSING_ASSERTION:
+        names = ", ".join(item.name for item in assertions if not item.executed)
+        return f"missing assertions: {names}"
+    if obs.error:
+        return obs.error
+    failed = [item.detail or item.name for item in assertions if not item.passed]
+    return "; ".join(failed)
+
+
+def _fail_reasons(
+    planned: Sequence[CaseSpec],
+    results: tuple[CaseResult, ...],
+    counts: dict[str, int],
+) -> tuple[str, ...]:
+    reasons: list[str] = []
+    if not planned:
+        reasons.append("zero cases planned")
+    executed = sum(1 for item in results if item.status is not OutcomeStatus.SKIPPED)
+    if executed == 0:
+        reasons.append("zero cases executed")
+    if executed != len(planned):
+        reasons.append(f"executed {executed} of {len(planned)} planned cases")
+    for key, label in (
+        (OutcomeStatus.SKIPPED.value, "skipped cases"),
+        (OutcomeStatus.MISSING_ASSERTION.value, "cases with missing assertions"),
+        (OutcomeStatus.UNEXPECTED_FAIL.value, "unexpected failures"),
+        (OutcomeStatus.UNEXPECTED_PASS.value, "unexpected passes"),
+    ):
+        if counts[key] > 0:
+            reasons.append(f"{counts[key]} {label}")
+    return tuple(reasons)
+
+
+def evaluate_suite(
+    planned: Sequence[CaseSpec],
+    observations: dict[str, CaseObservation],
+) -> SuiteSummary:
+    results: list[CaseResult] = []
+    for spec in planned:
+        obs = observations.get(spec.case_id)
+        if obs is None:
+            obs = CaseObservation(case_id=spec.case_id, executed=False, skipped_reason="observation missing")
+        results.append(evaluate_case(spec, obs))
+    counts = dict.fromkeys(COUNT_KEYS, 0)
+    for result in results:
+        counts[result.status.value] += 1
+    result_tuple = tuple(results)
+    executed = sum(1 for item in result_tuple if item.status is not OutcomeStatus.SKIPPED)
+    reasons = _fail_reasons(planned, result_tuple, counts)
+    overall = "pass" if not reasons else "fail"
+    return SuiteSummary(
+        overall=overall,
+        exit_code=0 if overall == "pass" else 1,
+        planned_count=len(planned),
+        executed_count=executed,
+        counts=counts,
+        reasons=reasons,
+        results=result_tuple,
+    )
+
+
+def render_summary_markdown(summary: SuiteSummary) -> str:
+    lines = [
+        f"## Live failure suite: **{summary.overall.upper()}**",
+        "",
+        (
+            f"Planned: {summary.planned_count} | Executed: {summary.executed_count} | "
+            f"Passed: {summary.counts['pass']} | Expected fail: {summary.counts['expected_fail']} | "
+            f"Unexpected fail: {summary.counts['unexpected_fail']} | "
+            f"Unexpected pass: {summary.counts['unexpected_pass']} | "
+            f"Skipped: {summary.counts['skipped']} | "
+            f"Missing assertions: {summary.counts['missing_assertion']}"
+        ),
+        "",
+    ]
+    if summary.reasons:
+        lines.append("Failure reasons: " + "; ".join(summary.reasons))
+        lines.append("")
+    lines.extend([
+        "| Case | Kind | Expectation | Status | Recovery (s) | Detail |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ])
+    for item in summary.results:
+        rto = "" if item.recovery_seconds is None else f"{item.recovery_seconds:.1f}"
+        detail = item.error.replace("|", "/").replace("\n", " ")[:180]
+        lines.append(
+            f"| `{item.case_id}` | {item.kind.value} | {item.expectation.value} | "
+            f"`{item.status.value}` | {rto} | {detail} |"
+        )
+    return "\n".join(lines) + "\n"

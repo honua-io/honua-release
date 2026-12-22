@@ -1,0 +1,49 @@
+"""Contract tests for the live-failure-suite GitHub Actions workflow."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import yaml
+
+WORKFLOW_PATH = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "live-failure-suite.yml"
+
+
+def _load_workflow() -> tuple[str, dict]:
+    text = WORKFLOW_PATH.read_text(encoding="utf-8")
+    return text, yaml.safe_load(text)
+
+
+def test_workflow_has_dispatch_and_commented_out_schedule():
+    text, doc = _load_workflow()
+    triggers = doc.get("on", doc.get(True))
+    assert "workflow_dispatch" in triggers
+    assert "schedule" not in triggers
+    assert re.search(r"^\s*#\s*schedule:\s*$", text, re.M)
+    assert re.search(r"^\s*#\s*-\s*cron:", text, re.M)
+
+
+def test_workflow_fails_closed_without_masking_patterns():
+    text, doc = _load_workflow()
+    assert "|| true" not in text
+    assert "not red" not in text
+    assert "continue-on-error" not in text
+    assert '[ "$OVERALL" = "pass" ]' in text
+    job = doc["jobs"]["live-failure-suite"]
+    assert job["environment"] == "gate"
+    assert doc["permissions"]["id-token"] == "write"
+    upload = next(step for step in job["steps"] if "upload-artifact" in str(step.get("uses", "")))
+    assert upload["with"]["if-no-files-found"] == "error"
+
+
+def test_workflow_checks_zero_executed_skipped_and_missing_assertions():
+    text, _ = _load_workflow()
+    for token in (
+        "planned > 0",
+        "executed == planned",
+        'counts.get("skipped", 1) == 0',
+        'counts.get("missing_assertion", 1) == 0',
+        'counts.get("unexpected_fail", 1) == 0',
+        'counts.get("unexpected_pass", 1) == 0',
+    ):
+        assert token in text

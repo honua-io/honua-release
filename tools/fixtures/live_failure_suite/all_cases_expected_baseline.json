@@ -1,0 +1,178 @@
+{
+  "observations": [
+    {
+      "caseId": "ecs_task_kill",
+      "executed": true,
+      "recoverySeconds": 42.5,
+      "dataProbe": {
+        "probeId": "probe-ecs-001",
+        "expectedChecksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "observedChecksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "writtenAt": "2026-12-22T00:00:00Z",
+        "verifiedAt": "2026-12-22T00:00:45Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["task_recovered"],
+      "extraChecks": {
+        "desired_count_restored": {"executed": true, "passed": true, "detail": "desired=1 running=1"}
+      }
+    },
+    {
+      "caseId": "database_failover",
+      "executed": true,
+      "recoverySeconds": 98.0,
+      "dataProbe": {
+        "probeId": "probe-db-001",
+        "expectedChecksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "observedChecksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "writtenAt": "2026-12-22T00:02:00Z",
+        "verifiedAt": "2026-12-22T00:03:40Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["database_recovered"],
+      "extraChecks": {
+        "database_available": {"executed": true, "passed": true, "detail": "status=available"}
+      }
+    },
+    {
+      "caseId": "worker_killed_mid_job",
+      "executed": true,
+      "recoverySeconds": 185.0,
+      "dataProbe": {
+        "probeId": "probe-job-001",
+        "expectedChecksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "observedChecksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "writtenAt": "2026-12-22T00:05:00Z",
+        "verifiedAt": "2026-12-22T00:08:05Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["job_reconciled"],
+      "extraChecks": {
+        "no_partial_layer": {"executed": true, "passed": true, "detail": "0 partial layers"}
+      }
+    },
+    {
+      "caseId": "bad_config_push",
+      "executed": true,
+      "recoverySeconds": 420.0,
+      "dataProbe": {
+        "probeId": "probe-bcfg-001",
+        "expectedChecksum": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "observedChecksum": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "writtenAt": "2026-12-22T00:10:00Z",
+        "verifiedAt": "2026-12-22T00:17:00Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["deploy_failed"],
+      "extraChecks": {
+        "rollback_completed": {"executed": true, "passed": false, "detail": "automatic rollback disabled"},
+        "prior_version_restored": {"executed": true, "passed": false, "detail": "prior config not restored"}
+      }
+    },
+    {
+      "caseId": "bad_image_deploy",
+      "executed": true,
+      "recoverySeconds": 480.0,
+      "dataProbe": {
+        "probeId": "probe-bimg-001",
+        "expectedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "observedChecksum": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "writtenAt": "2026-12-22T00:20:00Z",
+        "verifiedAt": "2026-12-22T00:28:00Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["deploy_failed"],
+      "extraChecks": {
+        "rollback_completed": {"executed": true, "passed": false, "detail": "automatic rollback disabled"},
+        "prior_version_restored": {"executed": true, "passed": false, "detail": "prior image not restored"}
+      }
+    },
+    {
+      "caseId": "expired_credential",
+      "executed": true,
+      "recoverySeconds": 76.0,
+      "dataProbe": {
+        "probeId": "probe-cred-001",
+        "expectedChecksum": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "observedChecksum": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "writtenAt": "2026-12-22T00:30:00Z",
+        "verifiedAt": "2026-12-22T00:31:16Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["credential_rotated"],
+      "extraChecks": {
+        "revoked_key_rejected": {"executed": true, "passed": true, "detail": "401 in 1.2s"}
+      }
+    },
+    {
+      "caseId": "upgrade_good_image",
+      "executed": true,
+      "recoverySeconds": 140.0,
+      "dataProbe": {
+        "probeId": "probe-uimg-001",
+        "expectedChecksum": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "observedChecksum": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "writtenAt": "2026-12-22T00:35:00Z",
+        "verifiedAt": "2026-12-22T00:37:20Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["upgrade_completed"],
+      "extraChecks": {
+        "target_version_active": {"executed": true, "passed": true, "detail": "new digest active"}
+      }
+    },
+    {
+      "caseId": "upgrade_bad_image",
+      "executed": true,
+      "recoverySeconds": 480.0,
+      "dataProbe": {
+        "probeId": "probe-ubimg-001",
+        "expectedChecksum": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "observedChecksum": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "writtenAt": "2026-12-22T00:40:00Z",
+        "verifiedAt": "2026-12-22T00:48:00Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["deploy_failed"],
+      "extraChecks": {
+        "rollback_completed": {"executed": true, "passed": false, "detail": "automatic rollback disabled"},
+        "prior_version_restored": {"executed": true, "passed": false, "detail": "prior image not restored"}
+      }
+    },
+    {
+      "caseId": "upgrade_good_config",
+      "executed": true,
+      "recoverySeconds": 95.0,
+      "dataProbe": {
+        "probeId": "probe-ucfg-001",
+        "expectedChecksum": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "observedChecksum": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "writtenAt": "2026-12-22T00:50:00Z",
+        "verifiedAt": "2026-12-22T00:51:35Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["upgrade_completed"],
+      "extraChecks": {
+        "target_config_active": {"executed": true, "passed": true, "detail": "new config active"}
+      }
+    },
+    {
+      "caseId": "upgrade_bad_config",
+      "executed": true,
+      "recoverySeconds": 420.0,
+      "dataProbe": {
+        "probeId": "probe-ubcfg-001",
+        "expectedChecksum": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+        "observedChecksum": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+        "writtenAt": "2026-12-22T00:55:00Z",
+        "verifiedAt": "2026-12-22T01:02:00Z"
+      },
+      "operatorActions": 0,
+      "opsInboxEntries": ["deploy_failed"],
+      "extraChecks": {
+        "rollback_completed": {"executed": true, "passed": false, "detail": "automatic rollback disabled"},
+        "prior_version_restored": {"executed": true, "passed": false, "detail": "prior config not restored"}
+      }
+    }
+  ]
+}

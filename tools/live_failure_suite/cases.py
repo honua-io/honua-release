@@ -1,0 +1,271 @@
+"""Case catalogue for the six failure cases and four non-schema upgrade cases."""
+
+from __future__ import annotations
+
+from .models import (
+    CHAOS_TARGET_TAG_KEY,
+    CHAOS_TARGET_TAG_VALUE,
+    GATE_TAG_KEY,
+    GATE_TAG_VALUE,
+    CaseKind,
+    CaseSpec,
+    Expectation,
+    InjectionKind,
+    InjectionSpec,
+    PassRule,
+)
+
+TAG_SCOPE = {
+    GATE_TAG_KEY: GATE_TAG_VALUE,
+    CHAOS_TARGET_TAG_KEY: CHAOS_TARGET_TAG_VALUE,
+}
+
+ROLLBACK_EXPECTED_FAIL_NOTE = (
+    "Expects automatic rollback; marked expected_fail until installer Rollback=true lands."
+)
+
+_CASE_LIST: tuple[CaseSpec, ...] = (
+    CaseSpec(
+        case_id="ecs_task_kill",
+        title="ECS task kill recovers automatically",
+        kind=CaseKind.FAILURE,
+        expectation=Expectation.PASS,
+        injection=InjectionSpec(
+            kind=InjectionKind.FIS_EXPERIMENT,
+            action_id="aws:ecs:stop-task",
+            target_scope=TAG_SCOPE,
+            parameters={"templateSuffix": "ecs-task-kill", "stopCount": 1},
+            description="Stop one tagged ECS task via FIS and wait for service replacement.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=180.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="task_recovered",
+            extra_assertions=("desired_count_restored",),
+        ),
+    ),
+    CaseSpec(
+        case_id="database_failover",
+        title="Database failover or reboot reconnects without data loss",
+        kind=CaseKind.FAILURE,
+        expectation=Expectation.PASS,
+        injection=InjectionSpec(
+            kind=InjectionKind.FIS_EXPERIMENT,
+            action_id="aws:rds:reboot-db-instances",
+            target_scope=TAG_SCOPE,
+            parameters={"templateSuffix": "database-failover", "forceFailover": False},
+            description="Trigger FIS RDS reboot (or forceFailover on Multi-AZ stacks) and verify reconnect.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=180.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="database_recovered",
+            extra_assertions=("database_available",),
+        ),
+    ),
+    CaseSpec(
+        case_id="worker_killed_mid_job",
+        title="Worker killed mid-job reconciles durable state cleanly",
+        kind=CaseKind.FAILURE,
+        expectation=Expectation.PASS,
+        injection=InjectionSpec(
+            kind=InjectionKind.WORKER_MID_JOB,
+            action_id="aws:ecs:stop-task",
+            target_scope=TAG_SCOPE,
+            parameters={"templateSuffix": "worker-killed-mid-job", "targetProgressPct": 40},
+            description="Start a durable job, stop the tagged task mid-execution, verify clean terminal state.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=420.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="job_reconciled",
+            extra_assertions=("no_partial_layer",),
+        ),
+    ),
+    CaseSpec(
+        case_id="bad_config_push",
+        title="Bad config push rolls back automatically",
+        kind=CaseKind.FAILURE,
+        expectation=Expectation.EXPECTED_FAIL,
+        injection=InjectionSpec(
+            kind=InjectionKind.CFN_CHANGE_SET,
+            action_id="cloudformation:ExecuteChangeSet",
+            target_scope=TAG_SCOPE,
+            parameters={"onStackFailure": "ROLLBACK", "changeKind": "bad_config"},
+            description="Apply an invalid configuration parameter via CloudFormation change set expecting rollback.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=420.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="deploy_rolled_back",
+            extra_assertions=("rollback_completed", "prior_version_restored"),
+        ),
+        expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
+    ),
+    CaseSpec(
+        case_id="bad_image_deploy",
+        title="Bad image deploy rolls back automatically",
+        kind=CaseKind.FAILURE,
+        expectation=Expectation.EXPECTED_FAIL,
+        injection=InjectionSpec(
+            kind=InjectionKind.CFN_CHANGE_SET,
+            action_id="cloudformation:ExecuteChangeSet",
+            target_scope=TAG_SCOPE,
+            parameters={"onStackFailure": "ROLLBACK", "changeKind": "bad_image"},
+            description="Deploy a failing image digest via CloudFormation change set expecting automatic rollback.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=480.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="deploy_rolled_back",
+            extra_assertions=("rollback_completed", "prior_version_restored"),
+        ),
+        expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
+    ),
+    CaseSpec(
+        case_id="expired_credential",
+        title="Credential rotation and revocation complete without downtime",
+        kind=CaseKind.FAILURE,
+        expectation=Expectation.PASS,
+        injection=InjectionSpec(
+            kind=InjectionKind.CREDENTIAL_ROTATION,
+            action_id="cloudformation:ExecuteChangeSet",
+            target_scope=TAG_SCOPE,
+            parameters={"parameterKey": "ApplicationDatabasePasswordGeneration", "revokeProbeKey": True},
+            description="Bump DB password generation via CloudFormation and revoke an ephemeral probe API key.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=300.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="credential_rotated",
+            extra_assertions=("revoked_key_rejected",),
+        ),
+    ),
+    CaseSpec(
+        case_id="upgrade_good_image",
+        title="Non-schema good image upgrade completes cleanly",
+        kind=CaseKind.UPGRADE,
+        expectation=Expectation.PASS,
+        injection=InjectionSpec(
+            kind=InjectionKind.CFN_CHANGE_SET,
+            action_id="cloudformation:ExecuteChangeSet",
+            target_scope=TAG_SCOPE,
+            parameters={"onStackFailure": "ROLLBACK", "changeKind": "good_image"},
+            description="Upgrade the stack to a verified non-schema server image digest.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=420.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="upgrade_completed",
+            extra_assertions=("target_version_active",),
+        ),
+    ),
+    CaseSpec(
+        case_id="upgrade_bad_image",
+        title="Non-schema bad image upgrade rolls back automatically",
+        kind=CaseKind.UPGRADE,
+        expectation=Expectation.EXPECTED_FAIL,
+        injection=InjectionSpec(
+            kind=InjectionKind.CFN_CHANGE_SET,
+            action_id="cloudformation:ExecuteChangeSet",
+            target_scope=TAG_SCOPE,
+            parameters={"onStackFailure": "ROLLBACK", "changeKind": "bad_image"},
+            description="Attempt a non-schema upgrade to a deliberately failing image digest expecting rollback.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=480.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="deploy_rolled_back",
+            extra_assertions=("rollback_completed", "prior_version_restored"),
+        ),
+        expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
+    ),
+    CaseSpec(
+        case_id="upgrade_good_config",
+        title="Non-schema good config update completes cleanly",
+        kind=CaseKind.UPGRADE,
+        expectation=Expectation.PASS,
+        injection=InjectionSpec(
+            kind=InjectionKind.CFN_CHANGE_SET,
+            action_id="cloudformation:ExecuteChangeSet",
+            target_scope=TAG_SCOPE,
+            parameters={"onStackFailure": "ROLLBACK", "changeKind": "good_config"},
+            description="Update a non-schema configuration parameter to a valid value.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=420.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="upgrade_completed",
+            extra_assertions=("target_config_active",),
+        ),
+    ),
+    CaseSpec(
+        case_id="upgrade_bad_config",
+        title="Non-schema bad config update rolls back automatically",
+        kind=CaseKind.UPGRADE,
+        expectation=Expectation.EXPECTED_FAIL,
+        injection=InjectionSpec(
+            kind=InjectionKind.CFN_CHANGE_SET,
+            action_id="cloudformation:ExecuteChangeSet",
+            target_scope=TAG_SCOPE,
+            parameters={"onStackFailure": "ROLLBACK", "changeKind": "bad_config"},
+            description="Attempt a non-schema update with an invalid configuration parameter expecting rollback.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=420.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="deploy_rolled_back",
+            extra_assertions=("rollback_completed", "prior_version_restored"),
+        ),
+        expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
+    ),
+)
+
+CASES: dict[str, CaseSpec] = {spec.case_id: spec for spec in _CASE_LIST}
+
+FAILURE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.FAILURE)
+UPGRADE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.UPGRADE)
+CORE_CASES = (
+    "ecs_task_kill",
+    "database_failover",
+    "worker_killed_mid_job",
+    "expired_credential",
+    "upgrade_good_image",
+    "upgrade_good_config",
+)
+
+CASE_SETS: dict[str, tuple[str, ...]] = {
+    "failure": FAILURE_CASES,
+    "upgrade": UPGRADE_CASES,
+    "core": CORE_CASES,
+    "all": tuple(spec.case_id for spec in _CASE_LIST),
+}
+
+
+def get_case(case_id: str) -> CaseSpec:
+    if case_id not in CASES:
+        raise ValueError(f"Unknown case id: {case_id}")
+    return CASES[case_id]
+
+
+def resolve_cases(case_set: str, custom_csv: str = "") -> tuple[CaseSpec, ...]:
+    if case_set == "custom":
+        ids = [item.strip() for item in custom_csv.split(",") if item.strip()]
+        if not ids:
+            raise ValueError("Custom case set must specify at least one case id")
+        if len(ids) != len(set(ids)):
+            raise ValueError("Custom case set contains duplicate case ids")
+        return tuple(get_case(case_id) for case_id in ids)
+    if case_set not in CASE_SETS:
+        raise ValueError(f"Unknown case set: {case_set}")
+    return tuple(CASES[case_id] for case_id in CASE_SETS[case_set])

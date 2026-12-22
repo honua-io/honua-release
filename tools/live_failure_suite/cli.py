@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""CLI for listing, planning, evaluating, and executing the live failure suite."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Sequence
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from live_failure_suite.assertions import load_observations_file, redact_value
+from live_failure_suite.cases import CASE_SETS, resolve_cases
+from live_failure_suite.evaluator import evaluate_suite, render_summary_markdown
+from live_failure_suite.injectors import (
+    InjectionGuardError,
+    TargetContext,
+    validate_stack_name,
+    verify_target_before_injection,
+)
+from live_failure_suite.models import DEFAULT_REGION, CaseSpec
+
+TOOLS_DIR = Path(__file__).resolve().parents[1]
+
+
+def _write_outputs(summary_data: tuple[dict, str], out_dir: Path, summary_path: Path | None) -> None:
+    summary, markdown = summary_data
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "summary.json").write_text(
+        json.dumps(redact_value(summary), indent=2) + "\n", encoding="utf-8"
+    )
+    (out_dir / "summary.md").write_text(markdown, encoding="utf-8")
+    if summary_path is not None:
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        with summary_path.open("a", encoding="utf-8") as stream:
+            stream.write(markdown)
+
+
+def _plan_payload(cases: Sequence[CaseSpec], stack_name: str, case_set: str) -> dict:
+    return {
+        "schema": "honua.live-failure-plan/v1",
+        "stackName": stack_name,
+        "caseSet": case_set,
+        "plannedCount": len(cases),
+        "cases": [
+            {
+                "caseId": spec.case_id,
+                "kind": spec.kind.value,
+                "expectation": spec.expectation.value,
+                "actionId": spec.injection.action_id,
+                "maxRecoverySeconds": spec.pass_rule.max_recovery_seconds,
+                "requiredAssertions": list(spec.pass_rule.required_assertions()),
+            }
+            for spec in cases
+        ],
+    }
+
+
+def _cmd_list(args: argparse.Namespace) -> int:
+    cases = resolve_cases(args.case_set, args.cases)
+    payload = {
+        "caseSets": {name: list(ids) for name, ids in CASE_SETS.items()},
+        "selected": [spec.case_id for spec in cases],
+    }
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    validate_stack_name(args.stack_name)
+    cases = resolve_cases(args.case_set, args.cases)
+    if not cases:
+        print("Zero cases planned; failing closed.", file=sys.stderr)
+        return 1
+    payload = _plan_payload(cases, args.stack_name, args.case_set)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "plan.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    print(f"Planned {len(cases)} case(s) for {args.stack_name}.")
+    return 0
+
+
+def _cmd_evaluate(args: argparse.Namespace) -> int:
+    cases = resolve_cases(args.case_set, args.cases)
+    observations = load_observations_file(args.observations)
+    summary = evaluate_suite(cases, observations)
+    markdown = render_summary_markdown(summary)
+    _write_outputs((summary.to_dict(), markdown), args.out, args.summary)
+    if summary.exit_code != 0:
+        print(f"Live failure suite failed: {'; '.join(summary.reasons)}", file=sys.stderr)
+    return summary.exit_code
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    validate_stack_name(args.stack_name)
+    cases = resolve_cases(args.case_set, args.cases)
+    if not cases:
+        print("Zero cases planned; failing closed.", file=sys.stderr)
+        return 1
+    if not args.execute:
+        print("Refusing live execution without --execute; failing closed.", file=sys.stderr)
+        return 1
+    if str(TOOLS_DIR) not in sys.path:
+        sys.path.insert(0, str(TOOLS_DIR))
+    from launch_stack_aws import AwsJsonTransport
+
+    aws = AwsJsonTransport(args.region)
+    context = TargetContext(
+        stack_name=args.stack_name,
+        region=args.region,
+        fis_template_prefix=args.fis_template_prefix,
+        good_image_digest=args.good_image_digest,
+        bad_image_digest=args.bad_image_digest,
+    )
+    for spec in cases:
+        verify_target_before_injection(aws, spec, context)
+    summary = evaluate_suite(cases, {})
+    _write_outputs((summary.to_dict(), render_summary_markdown(summary)), args.out, args.summary)
+    print(
+        "Live case runner is not yet wired to execute injections against live stacks; failing closed.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def _add_selection_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--case-set", choices=(*CASE_SETS.keys(), "custom"), default="all")
+    parser.add_argument("--cases", default="", help="Comma-separated case ids when --case-set=custom")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    list_cmd = sub.add_parser("list", help="List available case sets and case ids.")
+    _add_selection_args(list_cmd)
+    list_cmd.set_defaults(handler=_cmd_list)
+
+    plan_cmd = sub.add_parser("plan", help="Validate stack scope and emit an execution plan.")
+    plan_cmd.add_argument("--stack-name", required=True)
+    _add_selection_args(plan_cmd)
+    plan_cmd.add_argument("--out", type=Path, required=True)
+    plan_cmd.set_defaults(handler=_cmd_plan)
+
+    eval_cmd = sub.add_parser("evaluate", help="Evaluate recorded observations fail-closed.")
+    _add_selection_args(eval_cmd)
+    eval_cmd.add_argument("--observations", type=Path, required=True)
+    eval_cmd.add_argument("--out", type=Path, required=True)
+    eval_cmd.add_argument("--summary", type=Path)
+    eval_cmd.set_defaults(handler=_cmd_evaluate)
+
+    run_cmd = sub.add_parser("run", help="Run a selected case set against a live gate stack.")
+    run_cmd.add_argument("--stack-name", required=True)
+    _add_selection_args(run_cmd)
+    run_cmd.add_argument("--region", default=DEFAULT_REGION)
+    run_cmd.add_argument("--fis-template-prefix", default="")
+    run_cmd.add_argument("--good-image-digest", default="")
+    run_cmd.add_argument("--bad-image-digest", default="")
+    run_cmd.add_argument("--out", type=Path, required=True)
+    run_cmd.add_argument("--summary", type=Path)
+    run_cmd.add_argument("--execute", action="store_true")
+    run_cmd.set_defaults(handler=_cmd_run)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.handler(args))
+    except (InjectionGuardError, ValueError, OSError, json.JSONDecodeError) as error:
+        print(f"live-failure-suite error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
