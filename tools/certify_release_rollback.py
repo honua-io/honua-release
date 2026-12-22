@@ -17,6 +17,15 @@ import release_rollback as rollback  # noqa: E402
 from digests import file_sha256_digest
 
 
+LOCAL_PROVIDER_SCOPE = {
+    "substrate": "local-provider-orchestration",
+    "real_server_rollback_tested": False,
+    "real_db_rollback_tested": False,
+    "schema_change_supported": False,
+    "scope_note": "Validates rollback orchestration on a local JSON provider only; refuses differing database schemas.",
+}
+
+
 def write(path: Path, value: dict) -> Path:
     rollback.atomic_write(path, value)
     return path
@@ -144,15 +153,7 @@ def certify(args, report: dict) -> int:
     if first and not all(child["state"] == "Verified" and child["observed"] == rollback.pointer(a, child["lockPath"])
                          for child in success["children"]):
         raise rollback.RollbackError("ROLLBACK_POST_STATE_MISMATCH")
-    report.update(
-        overall_status="pass",
-        post_rollback_state_equals_lock=True,
-        substrate="local-provider-orchestration",
-        real_server_rollback_tested=False,
-        real_db_rollback_tested=False,
-        schema_change_supported=False,
-        scope_note="Validates rollback orchestration on a local JSON provider only; refuses differing database schemas.",
-    )
+    report.update(overall_status="pass", post_rollback_state_equals_lock=True, **LOCAL_PROVIDER_SCOPE)
     write(args.output / "summary.json", {"successOperation": success["id"], "mixedOperation": mixed["id"], "success": "Succeeded", "negative": "ManualInterventionRequired", "sourceInputs": sources})
     return 0
 
@@ -168,10 +169,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     args.output.mkdir(parents=True, exist_ok=True)
     report = {"schema": "honua.rollback-gate/v1", "first_lock_bearing_release": False,
-              "no_earlier_lock_exists": False, "overall_status": "fail",
-              "substrate": "local-provider-orchestration",
-              "real_server_rollback_tested": False, "real_db_rollback_tested": False,
-              "schema_change_supported": False}
+              "no_earlier_lock_exists": False, "overall_status": "fail", **LOCAL_PROVIDER_SCOPE}
     try:
         if args.gate_report:
             report.update(rollback.load(args.gate_report))
