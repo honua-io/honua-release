@@ -243,6 +243,14 @@ def test_rescoring_keeps_only_conversations_the_new_scoring_would_have_had(run_t
         rescore_trial(record, {'task': Task('task', task.opening, task.expected, {'files': {}})}, Accepting([]))
 
 
+def test_rescoring_checks_the_correction_before_a_turn_the_customer_answered():
+    message = {'message': 'Do it.', 'answer': 'close', 'judged': True, 'passed': False, 'failedChecks': ['answer']}
+    asked = {'message': 'An earlier correction.', 'answer': 'waiting', 'judged': False}
+    record = {'task': 'task', 'status': 'scored', 'turns': [message, asked]}
+    rescored = rescore_trial(record, {'task': Task('task', 'Do it.', {'answer': 'right'})}, ScriptedPart())
+    assert rescored['status'] == 'needs-new-run'
+
+
 def test_an_unreadable_login_still_removes_the_trial_directory(run_trial, monkeypatch, tmp_path):
     scratch = tmp_path / 'scratch'
     scratch.mkdir()

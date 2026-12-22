@@ -18,12 +18,12 @@ def rescore_trial(record: dict, tasks: dict[str, Task], part: JourneyPart) -> di
         raise ValueError(f'{record["task"]}: the agent saw a different task; run it again')
     turns, expected_message, judged = [], task.opening, 0
     for turn in record['turns']:
+        if expected_message is not None and turn['message'] != expected_message:
+            return record | {'status': NEEDS_NEW_RUN, 'success': False, 'sentencesToDone': None}
         if not turn.get('judged', True):
             turns.append(turn)
             expected_message = None
             continue
-        if expected_message is not None and turn['message'] != expected_message:
-            return record | {'status': NEEDS_NEW_RUN, 'success': False, 'sentencesToDone': None}
         checks = part.score(task, turn['answer'], turn.get('observed', {}))
         failed = [check.name for check in checks if not check.passed]
         turns.append(turn | {'passed': not failed, 'failedChecks': failed})

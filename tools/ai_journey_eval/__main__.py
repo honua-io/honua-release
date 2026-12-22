@@ -70,15 +70,19 @@ def _held_out(task_set: TaskSet) -> list[str]:
     return [task.id for task in task_set.tasks if task.held_out]
 
 
+def _paths_to_hide(*inputs: Path | None) -> tuple[Path, ...]:
+    hidden = (*host_paths_to_hide(), *(path.resolve() for path in inputs if path))
+    require_maskable(hidden)
+    return hidden
+
+
 def run(arguments: argparse.Namespace) -> int:
     tasks, task_set, part = _load_part(arguments)
     if not (arguments.skill / 'SKILL.md').is_file():
         raise SystemExit(f'{arguments.skill} holds no SKILL.md')
     runs = range(arguments.first_run, arguments.first_run + arguments.runs)
     planned = plan_trials(task_set, list(product(arguments.models, arguments.arms)), runs)
-    inputs = [path for path in (arguments.template, arguments.skill, arguments.output) if path]
-    hidden = (*host_paths_to_hide(), *(path.resolve() for path in inputs))
-    require_maskable(hidden)
+    hidden = _paths_to_hide(arguments.template, arguments.skill, arguments.output)
     arguments.output.mkdir(parents=True)
     skill = arguments.output / 'skill'
     shutil.copytree(arguments.skill, skill)
@@ -111,12 +115,11 @@ def retry(arguments: argparse.Namespace) -> int:
         if header.get(name) != value:
             raise SystemExit(f'the trials cannot be repeated: {name} differs')
     records = [json.loads(path.read_bytes()) for path in sorted(output.glob('trials/*/trial.json'))]
+    hidden = _paths_to_hide(arguments.template, output)
     scored = {trial_key(trial) for trial in records if trial['status'] != CRASHED}
     unscored = [trial for trial in header['planned'] if trial_key(trial) not in scored]
     for trial in unscored:
         _keep_crash(output, '-'.join(map(str, trial_key(trial))))
-    hidden = (*host_paths_to_hide(), output.resolve())
-    require_maskable(hidden)
     run_trials(Campaign(part, task_set, output / 'skill', hidden, output), unscored, arguments.workers)
     return report(argparse.Namespace(directories=[output], reveal_held_out=False))
 
