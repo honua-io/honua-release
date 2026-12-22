@@ -342,7 +342,7 @@ The bridge verifies the manifest's published `Honua.Sdk` digest and package
 identity, requires its exact `Honua.Sdk.Admin` dependency, and restores from the
 GitHub Packages source mapping. A missing published method is `blocked`; a newer
 SDK checkout never substitutes for the pin. The standalone
-`test_sdk_bridge.py --dll PATH` exercise runs five actual published SDK HTTP calls
+`exercise_sdk_bridge.py --dll PATH` exercise runs five actual published SDK HTTP calls
 against an authored loopback peer. It is serialization/transport evidence only.
 
 The local fixture mints three short-lived keys and one signed author: an

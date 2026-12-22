@@ -55,6 +55,7 @@ assemble_report() { # out-dir  -> writes out-dir/gate-report.json, returns non-z
     --argjson boot "$boot_json" \
     --arg image "$image" \
     --arg topology "${E2E_REPORT_TOPOLOGY:-postgresql}" \
+    --arg required "${E2E_REQUIRED_SCENARIOS:-}" \
     --arg ts "$(date -u +%FT%TZ)" '
     ($boot // {}) as $b
     # boot.sh is authoritative about whether the stack came up; E2E_SERVER_BOOTED is the fallback.
@@ -99,7 +100,12 @@ assemble_report() { # out-dir  -> writes out-dir/gate-report.json, returns non-z
           detail: $bootInfo.detail
         }
       }] else [] end) as $bootRows
-    | ($bootRows + $scen) as $rows
+    | ($scen | map(.scenario)) as $seenScenarios
+    | ($required | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))
+       | map(select(. as $id | ($seenScenarios | index($id)) == null))
+       | map({scenario: ., status: "fail", why: "required scenario did not emit a verdict", evidence: null})
+      ) as $missingRows
+    | ($bootRows + $scen + $missingRows) as $rows
     | {
       gate: "e2e-local-docker",
       require_real: $require_real,

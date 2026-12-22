@@ -74,6 +74,10 @@ def test_partition_scope_includes_required_release_contracts():
         "e2e/test_cost_meter.py", "e2e/test_aws_eks.py",
         "e2e/test_large_import.py", "e2e/test_retire_cloud_cell.py", "e2e/test_ga_single_tenant.py",
         "e2e/test_managed_custody.py",
+        "e2e/test_update_rollback.py", "e2e/test_cloud_tenant_fixture.py",
+        "e2e/dr-drill/test_contract.py", "e2e/test_formats.py",
+        "e2e/test_gp_batch_native.py", "e2e/test_deployment_cell.py",
+        "e2e/test_historical_candidate.py", "certification/console-read-approve/test_run.py",
     )
 
 
@@ -192,7 +196,7 @@ def fixture_runner(root):
     (package / "__init__.py").write_text("VALUE = 1\n")
     for relative in module.SELF_TEST_PATHS:
         path = root / ("tools/test_example.py" if relative == "tools/" else relative)
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("from fixture_namespace import VALUE\ndef test_pass():\n    assert VALUE == 1\n")
     script = root / "tools/self_test_partitions.py"
     shutil.copyfile(RUNNER, script)

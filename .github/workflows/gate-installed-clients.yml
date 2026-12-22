@@ -93,7 +93,8 @@ jobs:
             certification/installed-clients/test_regression_human_approval.py \
             certification/installed-clients/interop/test_interop_human_approval.py \
             certification/installed-clients/test_endpoint.py e2e/test_installed_clients_cloud.py \
-            certification/installed-clients/test_cloud_not_applicable.py certification/clients-through-waf/test_clients_through_waf.py -q
+            certification/installed-clients/test_cloud_not_applicable.py certification/clients-through-waf/test_clients_through_waf.py \
+            certification/installed-clients/test_mcp_layer_address.py certification/installed-clients/test_regression_publish.py -q
       # Qualification is explicit until every external prerequisite has a complete fresh proof.
       # Incomplete receipts are uploaded and fail; they never reactivate the blocked matrix row.
       - name: Install the independent vector reader

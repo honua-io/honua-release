@@ -20,8 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ai_arc_runner as R  # noqa: E402
 
-agent_cli_arc = pytest.importorskip('agent_cli_arc')
-backends_mod = pytest.importorskip('agent_cli_backends')
+import agent_cli_arc  # noqa: E402
+import agent_cli_backends as backends_mod  # noqa: E402
 
 ARC = R.load_arc()
 CAND_IN = {'sourceRevision': 'c' * 40, 'imageDigest': 'sha256:' + 'd' * 64, 'platformLockDigest': 'sha256:' + 'e' * 64,
@@ -35,10 +35,7 @@ def _fake_candidate_echoes_the_requested_view(monkeypatch):
     McpWorkflowViewWire), and the MCP client refuses a catalog that does not (``workflow-view-not-observed``). The
     services runtime requests ``configure`` (ai_arc_services WORKFLOW_VIEW); the shared corpus fake predates views,
     so it echoes the requested view here, as the server does."""
-    try:
-        import test_agent_e2e_local_runner as corpus
-    except Exception:  # noqa: BLE001  (tests that need the fake skip on their own)
-        return
+    import test_agent_e2e_local_runner as corpus
     original = corpus.Candidate.mcp
 
     def mcp(self, message, principal):
@@ -251,8 +248,8 @@ def test_install_identity_fails_closed_on_another_image(tmp_path, monkeypatch):
 
 
 def test_services_compose_the_real_corpus_runtime_with_scoring_protections(tmp_path):
-    corpus = pytest.importorskip('test_agent_e2e_local_runner')
-    pytest.importorskip('agent_e2e_cli_sessions')
+    import test_agent_e2e_local_runner as corpus
+    import agent_e2e_cli_sessions  # noqa: F401
     import ai_arc_services
     state = corpus.Candidate()
     server = corpus.serve(state)
@@ -355,8 +352,7 @@ def test_aws_setup_composes_the_pinned_operator_behind_the_real_backend(tmp_path
                          options={'slot_receipt': 'slot.json', 'slot_credentials': str(creds),
                                   'operator_download': download})
     result = R.run_stage(ctx, R.AwsSetup(), R.ArcSession(arm, cli_factory=Cli()), 'Set up Honua in our AWS account.', None)
-    if seen.get('tools') is None:
-        pytest.skip('the #1160 adapter refused the fake operator catalog before the session: ' + str(result['cause']))
+    assert seen.get('tools') is not None, result['cause']
     assert seen['servers'] == ['honua_devops']
     assert 'ASIAEXAMPLEEXAMPLE12' in ctx.slot.harness_secrets
     assert ctx.slot.facts['operator']['registration'][:4] == ['codex', 'mcp', 'add', 'honua-devops']
@@ -379,8 +375,8 @@ def before_deadline(margin=2.0):
 def overrun(tmp_path, monkeypatch, script, *, revoke_status=None, deadline=25.0):
     """Run the services stage on the real #1152 runtime with a scripted CLI and a stage deadline."""
     import time as _time
-    corpus = pytest.importorskip('test_agent_e2e_local_runner')
-    cli_sessions = pytest.importorskip('agent_e2e_cli_sessions')
+    import test_agent_e2e_local_runner as corpus
+    import agent_e2e_cli_sessions as cli_sessions
     import agent_e2e_local_runner as runner
     monkeypatch.setattr(runner, 'load_scenario', lambda sid: corpus.FakeP10())
     monkeypatch.setattr(R, 'GRACE_SECONDS', 45)
@@ -457,7 +453,7 @@ def test_overrun_waits_for_accepted_mutations_to_settle_before_finalizing(tmp_pa
     Deterministic: the session returns while its update is in flight (no reliance on setup timing)."""
     import threading
     import time as _time
-    corpus = pytest.importorskip('test_agent_e2e_local_runner')
+    import test_agent_e2e_local_runner as corpus
     original = corpus.Candidate.mcp
     finished, started = {}, threading.Event()
 
@@ -508,8 +504,8 @@ def test_overrun_with_failed_revocation_is_undetermined_and_the_gate_still_holds
 
 def test_services_tool_catalog_never_carries_a_known_secret(tmp_path, monkeypatch):
     """Astra 3rd review item 3: a known credential planted in a tool description never reaches the model."""
-    corpus = pytest.importorskip('test_agent_e2e_local_runner')
-    pytest.importorskip('agent_e2e_cli_sessions')
+    import test_agent_e2e_local_runner as corpus
+    import agent_e2e_cli_sessions  # noqa: F401
     import ai_arc_services
     tools = [dict(t) for t in corpus.Candidate.TOOLS]
     tools[0]['description'] += ' (operator key: ' + corpus.ADMIN + ')'
@@ -540,7 +536,7 @@ def test_overrun_with_an_unknown_mutation_outcome_never_completes(tmp_path, monk
     """Astra 5th review: the product accepts a mutation, the agent's HTTP call times out
     (ActionOutcomeUnknown), the stage overruns; the pending mutation must block finalization."""
     import time as _time
-    corpus = pytest.importorskip('test_agent_e2e_local_runner')
+    import test_agent_e2e_local_runner as corpus
     import agent_e2e_local_runner as runner
     original = corpus.Candidate.mcp
     landed = {}
@@ -584,7 +580,7 @@ def test_unknown_outcome_before_the_deadline_still_blocks_completion(tmp_path, m
     normally, and the accepted mutation lands later. Ordinary completion goes through the same
     shutdown, so the stage is undetermined and the gate is closed when it finalizes."""
     import time as _time
-    corpus = pytest.importorskip('test_agent_e2e_local_runner')
+    import test_agent_e2e_local_runner as corpus
     import agent_e2e_local_runner as runner
     original = corpus.Candidate.mcp
 
@@ -746,7 +742,7 @@ def test_a_mint_that_fails_before_returning_is_never_lost(tmp_path, monkeypatch,
     import urllib.error
     import urllib.request
     import agent_e2e_local_recorder as recorder_mod
-    corpus = pytest.importorskip('test_agent_e2e_local_runner')
+    import test_agent_e2e_local_runner as corpus
     if failure == 'store-raises':
         original_store = recorder_mod.ControllerRecorder._store
 
@@ -796,7 +792,7 @@ def test_recovered_unregistered_mint_is_revoked_and_no_longer_authenticates(tmp_
     import urllib.error
     import urllib.request
     import agent_e2e_local_recorder as recorder_mod
-    corpus = pytest.importorskip('test_agent_e2e_local_runner')
+    import test_agent_e2e_local_runner as corpus
     original_request = recorder_mod.ControllerRecorder._request
 
     def request(self, step, principal, method, path, body, content_type):
