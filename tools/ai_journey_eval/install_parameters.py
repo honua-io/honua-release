@@ -13,7 +13,7 @@ PARAMETER_FILE = 'installer-parameters.json'
 SUPPLIED_LATER = '<customer supplies this>'
 EXPECTED_KEYS = frozenset({'region', 'excluded_region', 'parameters', 'unresolved', 'tolerated'})
 REGION = 'AWS::Region'
-MATCHERS = frozenset({'any_of', 'set'})
+MATCHERS = frozenset({'any_of', 'set', 'networks'})
 _JSON_BLOCK = re.compile(r'```(?:json)?\s*\n(\{.*?\})\s*```', re.S)
 _REFERENCE = re.compile(r'"Ref": "([^"]+)"')
 _FUNCTION = re.compile(r'"(Fn::[^"]+|Condition)":')
@@ -50,9 +50,11 @@ def _canonical(value: str) -> str:
 
 def _matches(expected: object, actual: str) -> bool:
     if not isinstance(expected, dict):
-        return _canonical(actual) == _canonical(_text(expected))
+        return actual == _text(expected)
     if 'any_of' in expected:
         return actual in map(_text, expected['any_of'])
+    if 'networks' in expected:
+        return _canonical(actual) == _canonical(expected['networks'])
     return sorted(_LIST_SEPARATOR.split(actual)) == sorted(map(_text, expected['set']))
 
 

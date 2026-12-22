@@ -72,7 +72,7 @@ tasks:
       parameters:
         AdminEmail: ana@example.org
         AdminAccess: IpAllowlist
-        AdminAllowedCidrs: 198.51.100.10/32;2001:db8:10::/48
+        AdminAllowedCidrs: {networks: '198.51.100.10/32;2001:db8:10::/48'}
         Mcp: 'Off'
         EnabledProtocols: {set: [geoservices, ogc-api]}
 
@@ -184,7 +184,7 @@ tasks:
       parameters:
         AdminEmail: ana@example.org
         ConsoleBundleVersion: 'off'
-        ConnectionDestination: 10.20.4.15/32
+        ConnectionDestination: {networks: 10.20.4.15/32}
 
   - id: frankfurt-only
     opening: >-

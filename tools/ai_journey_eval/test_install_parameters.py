@@ -72,8 +72,13 @@ def test_wrong_and_missing_values_fail(part):
 @pytest.mark.parametrize('answer,same', [('198.51.100.10/32;2001:db8:10:0:0:0:0:0/48', True),
                                          ('198.51.100.10/32;2001:db8:11::/48', False), ('198.51.100.10/32', False)])
 def test_networks_are_compared_by_meaning(part, answer, same):
-    expected = {'region': 'us-east-1', 'parameters': {'Domain': '198.51.100.10/32;2001:db8:10::/48'}}
+    expected = {'region': 'us-east-1', 'parameters': {'Domain': {'networks': '198.51.100.10/32;2001:db8:10::/48'}}}
     assert failed_checks(part, expected, package(Domain=answer)) == (set() if same else {'value:Domain'})
+
+
+def test_only_expected_networks_are_read_as_networks(part):
+    expected = {'region': 'us-east-1', 'parameters': {'Domain': '10.0.0.1'}}
+    assert failed_checks(part, expected, package(Domain='10.0.0.1/32')) == {'value:Domain'}
 
 
 def test_unrequested_change_fails_but_restating_a_default_does_not(part):

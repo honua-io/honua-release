@@ -50,7 +50,8 @@ def run(arguments: argparse.Namespace) -> int:
     skill = arguments.output / 'skill'
     shutil.copytree(arguments.skill, skill)
     campaign = Campaign(part, task_set, skill,
-                        (*host_paths_to_hide(), arguments.template.resolve(), arguments.skill.resolve()),
+                        (*host_paths_to_hide(), arguments.template.resolve(), arguments.skill.resolve(),
+                         arguments.output.resolve()),
                         arguments.output)
     header = {'schema': CAMPAIGN_SCHEMA, 'taskSetSha256': _file_digest(arguments.tasks),
               'templateSha256': _file_digest(arguments.template), 'scorerSha256': _file_digest(*SCORER_FILES),
