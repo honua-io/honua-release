@@ -121,43 +121,8 @@ def test_resolve_fis_template_and_verify_target_use_injected_client():
     )
 
 
-def test_database_failover_fails_closed_on_non_ha_stack():
-    spec = get_case("database_failover")
-    with pytest.raises(InjectionGuardError):
-        validate_case_variant(spec, StackVariant.STANDARD)
-
-    standard_ctx = TargetContext(
-        stack_name="honua-gate-42",
-        region="us-east-1",
-        stack_variant=StackVariant.STANDARD,
-        client_token="tok-ha",
-    )
-    ha_ctx = TargetContext(
-        stack_name="honua-gate-42",
-        region="us-east-1",
-        stack_variant=StackVariant.HIGH_AVAILABILITY,
-        client_token="tok-ha",
-    )
-
-    def standard_tagged_aws(*args):
-        return {
-            "Stacks": [{
-                "StackName": "honua-gate-42",
-                "Tags": _ephemeral_stack_tags("honua-gate-42", "standard"),
-                "Parameters": [{"ParameterKey": "StackVariant", "ParameterValue": "high-availability"}],
-            }]
-        }
-
-    def standard_param_aws(*args):
-        return {
-            "Stacks": [{
-                "StackName": "honua-gate-42",
-                "Tags": _ephemeral_stack_tags("honua-gate-42", "high-availability"),
-                "Parameters": [{"ParameterKey": "StackVariant", "ParameterValue": "standard"}],
-            }]
-        }
-
-    def ha_aws(*args):
+def _make_ha_aws(tag_variant: str, param_variant: str):
+    def fake_aws(*args):
         if args == ("fis", "list-experiment-templates"):
             return {
                 "experimentTemplates": [{
@@ -168,7 +133,7 @@ def test_database_failover_fails_closed_on_non_ha_stack():
                         "honua:chaos-target": "true",
                         "honua:stack-name": "honua-gate-42",
                         "honua:stack-role": "fis-template",
-                        "honua:stack-variant": "high-availability",
+                        "honua:stack-variant": tag_variant,
                         "honua:chaos-case": "database_failover",
                     },
                 }]
@@ -176,18 +141,40 @@ def test_database_failover_fails_closed_on_non_ha_stack():
         return {
             "Stacks": [{
                 "StackName": "honua-gate-42",
-                "Tags": _ephemeral_stack_tags("honua-gate-42", "high-availability"),
-                "Parameters": [{"ParameterKey": "StackVariant", "ParameterValue": "high-availability"}],
+                "Tags": _ephemeral_stack_tags("honua-gate-42", tag_variant),
+                "Parameters": [{"ParameterKey": "StackVariant", "ParameterValue": param_variant}],
             }]
         }
+    return fake_aws
 
-    with pytest.raises(InjectionGuardError):
-        verify_target_before_injection(ha_aws, spec, standard_ctx)
-    with pytest.raises(InjectionGuardError):
-        verify_target_before_injection(standard_tagged_aws, spec, ha_ctx)
-    with pytest.raises(InjectionGuardError):
-        verify_target_before_injection(standard_param_aws, spec, ha_ctx)
 
+def test_database_failover_fails_closed_on_non_ha_stack():
+    spec = get_case("database_failover")
+    with pytest.raises(InjectionGuardError):
+        validate_case_variant(spec, StackVariant.STANDARD)
+    standard_ctx = TargetContext(
+        stack_name="honua-gate-42", region="us-east-1",
+        stack_variant=StackVariant.STANDARD, client_token="tok-ha",
+    )
+    ha_ctx = TargetContext(
+        stack_name="honua-gate-42", region="us-east-1",
+        stack_variant=StackVariant.HIGH_AVAILABILITY, client_token="tok-ha",
+    )
+    with pytest.raises(InjectionGuardError):
+        verify_target_before_injection(_make_ha_aws("high-availability", "high-availability"), spec, standard_ctx)
+    with pytest.raises(InjectionGuardError):
+        verify_target_before_injection(_make_ha_aws("standard", "high-availability"), spec, ha_ctx)
+    with pytest.raises(InjectionGuardError):
+        verify_target_before_injection(_make_ha_aws("high-availability", "standard"), spec, ha_ctx)
+
+
+def test_database_failover_accepts_matching_ha_stack_and_template():
+    spec = get_case("database_failover")
+    ha_ctx = TargetContext(
+        stack_name="honua-gate-42", region="us-east-1",
+        stack_variant=StackVariant.HIGH_AVAILABILITY, client_token="tok-ha",
+    )
+    ha_aws = _make_ha_aws("high-availability", "high-availability")
     verify_target_before_injection(ha_aws, spec, ha_ctx)
     assert resolve_fis_template_id(ha_aws, spec, ha_ctx) == "EXHA12345678"
 
