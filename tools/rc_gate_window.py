@@ -19,11 +19,14 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import http.client
 import io
+import itertools
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -191,10 +194,26 @@ class _NoCrossHostAuth(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoCrossHostAuth)
 
 
+_READ_ATTEMPTS = 4
+
+
+def _is_transient(error: Exception) -> bool:
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code >= HTTPStatus.INTERNAL_SERVER_ERROR
+    return isinstance(error, (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError))
+
+
 def _get(url: str, token: str) -> dict:
+    """One API answer. A server error or a broken transfer is asked again; any other refusal is final."""
     req = urllib.request.Request(url, headers=_headers(token))
-    with _OPENER.open(req, timeout=60) as resp:  # noqa: S310 (api.github.com, redirects stripped of the token)
-        return json.load(resp)
+    for attempt in itertools.count(1):
+        try:
+            with _OPENER.open(req, timeout=60) as resp:  # noqa: S310 (api.github.com, redirects stripped of the token)
+                return json.load(resp)
+        except (OSError, http.client.HTTPException) as error:
+            if attempt == _READ_ATTEMPTS or not _is_transient(error):
+                raise
+            time.sleep(2 ** attempt)
 
 
 def _get_bytes(url: str, token: str, limit: int) -> bytes:
@@ -784,11 +803,13 @@ _RECEIPT_LIMIT = 1_000_000
 
 @dataclass(frozen=True)
 class ReceiptSource:
-    """Where one document comes from: a workflow, the file at the root of its artifact, and that artifact."""
+    """Where one document comes from: a workflow, the file at the root of its artifact, and that artifact.
+    With a `commit`, only runs on that commit are read."""
     repo: str
     workflow: str
     receipt: str
     artifact: str = PROMISE_ARTIFACT
+    commit: str = ""
 
 
 def _promise_receipt(source: ReceiptSource, run_id: int, token: str) -> dict | None:
@@ -807,6 +828,28 @@ def _promise_receipt(source: ReceiptSource, run_id: int, token: str) -> dict | N
     return doc if isinstance(doc, dict) else None
 
 
+def _earlier_conclusions(repo: str, run: dict, token: str) -> list[str | None]:
+    """How each attempt before the latest one ended; a re-run replaces the run's own conclusion."""
+    return [_get(f"{API}/repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}", token).get("conclusion")
+            for attempt in range(1, run.get("run_attempt") or 1)]
+
+
+def commit_runs(source: ReceiptSource, token: str) -> list[dict] | None:
+    """Every run of the workflow on the source's commit, however old, with how its earlier attempts ended, or
+    None when they could not be listed in full."""
+    listing = (f"{API}/repos/{source.repo}/actions/workflows/{urllib.parse.quote(source.workflow)}/runs?"
+               + urllib.parse.urlencode({"head_sha": source.commit}))
+    raws, complete = _completed_history(listing, token, dt.datetime.min.replace(tzinfo=dt.timezone.utc))
+    if not complete:
+        return None
+    return [run | {"earlier_conclusions": _earlier_conclusions(source.repo, run, token)} for run in map(_slim, raws)]
+
+
+def _runs_with_receipts(source: ReceiptSource, token: str) -> list[dict] | None:
+    runs = commit_runs(source, token)
+    return runs if runs is None else [run | {"receipt": _promise_receipt(source, run["id"], token)} for run in runs]
+
+
 def _producer_runs(source: ReceiptSource, token: str, since: dt.datetime) -> list[dict] | None:
     """The producer's runs that executed inside the window, or None when its history could not be read in full."""
     listing = (f"{API}/repos/{source.repo}/actions/workflows/{urllib.parse.quote(source.workflow)}/runs?"
@@ -822,16 +865,25 @@ def _producer_runs(source: ReceiptSource, token: str, since: dt.datetime) -> lis
     return runs
 
 
-def fetch_promise_records(contract: dict, token: str, since: dt.datetime) -> dict:
-    """Trunk runs of every built producer workflow inside the window, each with its row receipt."""
+def _row_runs(row: dict, token: str, admission: promise.Admission) -> dict:
+    producer, commit = row["producer"], admission.candidate.server_sha
+    if row["id"] in promise.COMMIT_BOUND_ROWS:
+        return {workflow: _runs_with_receipts(ReceiptSource(producer["repo"], workflow, row["receipt"], commit=commit), token)
+                for workflow in producer["workflows"]} if commit else {}
+    return {workflow: _producer_runs(ReceiptSource(producer["repo"], workflow, row["receipt"]), token,
+                                     admission.now - admission.window)
+            for workflow in producer["workflows"]}
+
+
+def fetch_promise_records(contract: dict, token: str, admission: promise.Admission) -> dict:
+    """Runs of every built producer workflow, each with its row receipt: those on the candidate commit for a
+    commit-bound row, and the trunk runs inside the window for every other."""
     records = {}
     for row in contract["rows"]:
         producer = row["producer"]
         if producer["state"] != "built" or producer.get("source") == promise.MANIFEST_INPUT:
             continue
-        records[row["id"]] = {
-            workflow: _producer_runs(ReceiptSource(producer["repo"], workflow, row["receipt"]), token, since)
-            for workflow in producer["workflows"]}
+        records[row["id"]] = _row_runs(row, token, admission)
     return records
 
 
@@ -855,7 +907,7 @@ def _admission_report(args: argparse.Namespace, token: str) -> dict:
     now = dt.datetime.now(dt.timezone.utc)
     admission = promise.Admission(candidate, now, dt.timedelta(days=args.window_days or contract["windowDays"]),
                                   rulings)
-    records = fetch_promise_records(contract, token, now - admission.window)
+    records = fetch_promise_records(contract, token, admission)
     records[promise.SECURITY_SUMMARY_ROW] = _manifest_input(args.security_summary, args.security_summary_actor)
     report = promise.evaluate(contract, records, admission)
     report["candidate"] = {"server_sha": candidate.server_sha,
@@ -884,7 +936,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         report = _admission_report(args, token)
-    except (OSError, ValueError, urllib.error.URLError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         print(f"rc gate window: {exc}", file=sys.stderr)
         return 2
     Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

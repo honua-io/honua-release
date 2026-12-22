@@ -11,6 +11,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import pytest
+
 import rc_gate_window as w
 import release_promise_v2 as promise
 
@@ -416,7 +418,7 @@ def test_protocol_wrapper_is_ga_required_without_changing_rc_policy():
 
 def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch):
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
-    row = next(row for row in promise.load_contract()["rows"] if row["id"] == "full-ci")
+    row = next(row for row in promise.load_contract()["rows"] if row["id"] == "cite")
     candidate = promise.Candidate(LOCK, {"serverDigest": DIGEST}, SHA)
 
     def stamp(hours):
@@ -425,8 +427,8 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
     def listed(run_id, started, ended, status, conclusion):
         return {"id": run_id, "created_at": stamp(started), "run_started_at": stamp(started), "updated_at": stamp(ended),
                 "status": status, "conclusion": conclusion, "event": "workflow_dispatch", "head_branch": "trunk",
-                "head_repository": {"full_name": "honua-io/honua-server"}, "path": ".github/workflows/ci.yml",
-                "display_title": f"Full CI {LOCK}"}
+                "head_repository": {"full_name": "honua-io/honua-server"}, "path": ".github/workflows/cite-evidence-report.yml",
+                "display_title": f"CITE {LOCK}"}
 
     passed = listed(1, 6, 4, "completed", "success")
     history = [passed]
@@ -436,20 +438,80 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
         found = [run for run in history if wanted in (None, run["status"])]
         return {"workflow_runs": found, "total_count": len(found)}
 
-    receipt = {"schema": promise.RECEIPT_SCHEMA, "row": "full-ci", "candidateId": LOCK, "executed": True,
+    receipt = {"schema": promise.RECEIPT_SCHEMA, "row": "cite", "candidateId": LOCK, "executed": True,
                "checks": {"total": 3, "failed": 0}, "status": "pass", "observedAt": stamp(5),
                "observed": {"serverDigest": DIGEST}}
     monkeypatch.setattr(w, "_get", github)
     monkeypatch.setattr(w, "_promise_receipt", lambda source, run_id, token: receipt if run_id == 1 else None)
     admission = promise.Admission(candidate, now, dt.timedelta(days=7))
-    source = w.ReceiptSource("honua-io/honua-server", "ci.yml", "full-ci.json")
+    source = w.ReceiptSource("honua-io/honua-server", "cite-evidence-report.yml", "cite.json")
 
     def status():
         runs = w._producer_runs(source, "token", now - admission.window)
-        return promise.evaluate_row(row, {"ci.yml": runs}, admission)["status"]
+        return promise.evaluate_row(row, {"cite-evidence-report.yml": runs}, admission)["status"]
 
     assert status() == "PASS"
-    history.append(listed(3, 1, 0, "queued", None) | {"display_title": "CI for another commit"})
+    history.append(listed(3, 1, 0, "queued", None) | {"display_title": "CITE for another candidate"})
     assert status() == "PASS"
     history.append(listed(2, 1, 0, "in_progress", None))
     assert status() == "FAIL"
+
+
+COMMIT_LISTING = f"/actions/workflows/ci.yml/runs?head_sha={SHA}"
+
+
+def _commit_history(monkeypatch, runs, attempts=None, total=None):
+    """Serve the commit's runs, and each earlier attempt by (run ID, attempt); refuse any other listing."""
+    def github(url, token):
+        if "/attempts/" in url:
+            run_id, _, attempt = url.split("/runs/")[1].split("/")
+            return {"conclusion": attempts[int(run_id), int(attempt)]}
+        assert COMMIT_LISTING in url
+        return {"workflow_runs": runs, "total_count": len(runs) if total is None else total}
+    monkeypatch.setattr(w, "_get", github)
+    return w.commit_runs(w.ReceiptSource("honua-io/honua-server", "ci.yml", "full-ci.json", commit=SHA), "token")
+
+
+def test_commit_runs_are_asked_for_by_commit_and_keep_what_a_rerun_replaced(monkeypatch):
+    rerun = {"id": 7, "run_attempt": 3, "created_at": "2020-01-01T00:00:00Z", "conclusion": "success"}
+    [run] = _commit_history(monkeypatch, [rerun], {(7, 1): "failure", (7, 2): "cancelled"})
+    assert run["earlier_conclusions"] == ["failure", "cancelled"] and run["conclusion"] == "success"
+
+
+def test_a_commit_listing_that_is_short_of_its_total_is_unknown(monkeypatch):
+    assert _commit_history(monkeypatch, [], total=1) is None
+
+
+def test_the_full_ci_row_reads_only_its_candidates_commit(monkeypatch):
+    listings = []
+    monkeypatch.setattr(w, "_get", lambda url, token: listings.append(url) or {"workflow_runs": [], "total_count": 0})
+    admission = promise.Admission(promise.Candidate(LOCK, {}, SHA), NOW, dt.timedelta(days=7))
+    records = w.fetch_promise_records(promise.load_contract(), "token", admission)
+    assert records["full-ci"] == {"ci.yml": []}
+    assert [COMMIT_LISTING in url for url in listings if "/ci.yml/" in url] == [True]
+
+
+class _Broken:
+    """Fails with each error in turn, then answers."""
+
+    def __init__(self, *errors):
+        self.errors = list(errors)
+
+    def open(self, request, timeout):
+        if self.errors:
+            raise self.errors.pop(0)
+        return io.BytesIO(b'{"ok": true}')
+
+
+def _http_error(code):
+    return w.urllib.error.HTTPError("https://api.github.com/x", code, "refused", {}, None)
+
+
+def test_a_broken_read_is_asked_again_but_a_refusal_or_a_lasting_failure_is_not_an_answer(monkeypatch):
+    monkeypatch.setattr(w.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(w, "_OPENER", _Broken(_http_error(502), w.http.client.IncompleteRead(b"")))
+    assert w._get("https://api.github.com/x", "token") == {"ok": True}
+    for errors in ([_http_error(403)], [_http_error(404)], [_http_error(502)] * w._READ_ATTEMPTS):
+        monkeypatch.setattr(w, "_OPENER", _Broken(*errors))
+        with pytest.raises(w.urllib.error.HTTPError):
+            w._get("https://api.github.com/x", "token")

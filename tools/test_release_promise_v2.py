@@ -22,6 +22,7 @@ LOCK = {
         "honua-server": {"source": {"revision": "5" * 40},
                          "artifacts": [{"kind": "image", "digest": SERVER_DIGEST}]},
         "honua-console": {"artifacts": [{"kind": "static-bundle", "sha256": BUNDLE_SHA}]},
+        "geospatial-grpc": {"source": {"revision": "7" * 40}},
         "honua-sdk-js": {"artifacts": [{"kind": "npm", "coordinate": "@honua/sdk-js", "version": "1.2.3"}]},
     },
     "installer": {"revision": INSTALLER_SHA,
@@ -265,11 +266,72 @@ def test_contract_rejects_a_missing_row_or_a_row_without_observed_identities():
     assert any("observes" in problem for problem in promise.contract_problems(doc))
 
 
+COMMIT = CANDIDATE.server_sha
+OTHER_COMMIT = "6" * 40
+
+
+def full_ci(run_id: int = 1, **changes) -> dict:
+    return run("full-ci", "ci.yml", run_id, **{"head_sha": COMMIT, "display_title": f"CI full  candidate {CANDIDATE.id}",
+                                               **changes})
+
+
+def scheduled(run_id: int = 2, **changes) -> dict:
+    return full_ci(run_id, **{"event": "schedule", "display_title": "CI full ", "receipt": None, **changes})
+
+
+def test_full_ci_passes_on_the_candidate_commit_whatever_other_commits_did():
+    others = [scheduled(run_id, head_sha=OTHER_COMMIT, event="workflow_dispatch", conclusion=conclusion,
+                        run_started_at="2026-12-10T11:30:00Z", updated_at="2026-12-10T11:40:00Z")
+              for run_id, conclusion in enumerate(("failure", "cancelled", None), start=2)]
+    result = verdict("full-ci", [full_ci(), *others])
+    assert result["status"] == "PASS" and result["runs"] == ["https://github.com/honua-io/x/actions/runs/1"]
+
+
+@pytest.mark.parametrize("runs", [[], [full_ci(head_sha=OTHER_COMMIT)], [full_ci(head_sha=None)], [scheduled()],
+                                  [scheduled(display_title="CI affected ", conclusion="cancelled")],
+                                  [full_ci(display_title=f"CI routed  candidate {CANDIDATE.id}")]],
+                         ids=["no run", "another commit's pass", "a run with no commit", "a pass without a receipt",
+                              "a superseded partial run", "a routed run"])
+def test_full_ci_without_a_candidate_run_on_the_commit_is_not_run(runs):
+    assert verdict("full-ci", runs)["status"] == promise.NOT_RUN
+
+
+@pytest.mark.parametrize("changes", [
+    {"conclusion": "failure"}, {"conclusion": "cancelled"}, {"conclusion": "timed_out"}, {"conclusion": "skipped"},
+    {"conclusion": None}, {"status": "in_progress", "conclusion": None}, {"status": "queued", "conclusion": None},
+    {"earlier_conclusions": ["failure"]}, {"earlier_conclusions": ["cancelled"]}, {"earlier_conclusions": [None]},
+    {"display_title": "CI affected deferred ", "conclusion": "failure"}])
+@pytest.mark.parametrize("started", ["2026-12-10T08:00:00Z", "2026-12-10T11:30:00Z"], ids=["before", "after"])
+def test_no_pass_hides_an_unsuccessful_run_on_the_same_commit(started, changes):
+    spoiler = scheduled(run_started_at=started, updated_at=started, **changes)
+    assert verdict("full-ci", [full_ci(), spoiler])["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("changes", [
+    {"receipt": None}, {"receipt": receipt("full-ci", checks={"total": 5, "failed": 1})}, {"head_branch": "fix/x"},
+    {"receipt": receipt("full-ci", observed={"serverDigest": "sha256:" + "9" * 64})}, {"event": "pull_request"},
+    {"run_started_at": "2026-11-10T10:00:00Z", "updated_at": "2026-11-10T11:00:00Z"}])
+def test_a_green_candidate_run_still_needs_a_valid_receipt_from_a_trusted_run(changes):
+    assert verdict("full-ci", [full_ci(**changes)])["status"] == "FAIL"
+
+
+def test_full_ci_fails_when_the_history_or_the_commit_is_unknown():
+    row = built_row("full-ci")
+    unknown = promise.Admission(promise.Candidate(CANDIDATE.id, CANDIDATE.identities, None), NOW, ADMISSION.window)
+    assert promise.evaluate_row(row, {"ci.yml": None}, ADMISSION)["status"] == "FAIL"
+    assert promise.evaluate_row(row, {"ci.yml": [full_ci(head_sha=None)]}, unknown)["status"] == "FAIL"
+
+
+def test_a_row_that_was_not_run_is_not_admissible():
+    report = promise.evaluate(CONTRACT, {"full-ci": {"ci.yml": []}}, ADMISSION)
+    assert "full-ci" in report["red"] and report["admissible"] is False
+
+
 def test_main_admits_nothing_without_receipts(tmp_path, monkeypatch):
     lock = tmp_path / "platform-lock.json"
     lock.write_bytes(LOCK_BYTES)
     monkeypatch.setenv("GH_TOKEN", "test-token")
-    monkeypatch.setattr(gate, "fetch_promise_records", lambda contract, token, since: {})
+    monkeypatch.setattr(gate, "fetch_promise_records", lambda contract, token, admission: {})
     out = tmp_path / "gate-window.json"
     code = gate.main(["--platform-lock-file", str(lock), "--out", str(out), "--enforce"])
     written = json.loads(out.read_text())

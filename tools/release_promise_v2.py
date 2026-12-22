@@ -4,7 +4,8 @@
 The candidate ID is the sha256 of the platform-lock.json bytes. A row passes only on a receipt that
 names that ID, records an executed check set with zero failures, and reports observed identities equal
 to the lock. The newest trunk run that names the candidate decides each producer workflow; a run whose
-receipt is missing, stubbed or bound to another candidate satisfies nothing. A waiver in the rulings
+receipt is missing, stubbed or bound to another candidate satisfies nothing. A row in COMMIT_BOUND_ROWS is
+judged by the runs on the candidate's own source commit, and by all of them. A waiver in the rulings
 file can excuse one row for one candidate, never a row in NON_WAIVABLE.
 """
 from __future__ import annotations
@@ -41,6 +42,11 @@ IDENTITIES = (
     "serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256",
     "consoleBundleSha256", "sdkVersions",
 )
+COMMIT_BOUND_ROWS = frozenset({"full-ci"})
+NOT_RUN = "NOT RUN"
+# ci.yml titles of runs that test part of a commit. A full run covers them and cancels the ones in its way.
+PARTIAL_RUN_TITLES = ("CI affected ", "CI routed ")
+FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
@@ -260,11 +266,14 @@ def _candidate_runs(runs: list[dict], candidate: Candidate) -> list[dict]:
     return naming + retries
 
 
+def is_trusted_trunk_run(run: dict, repo: str, workflow: str) -> bool:
+    return (run.get("head_branch") == "trunk" and (run.get("head_repository") or {}).get("full_name") == repo
+            and run.get("event") in TRUSTED_EVENTS and run.get("path") == f".github/workflows/{workflow}")
+
+
 def _run_problem(run: dict, produced: WorkflowRuns, admission: Admission) -> str | None:
     started, ended = instant(run.get("run_started_at")), instant(run.get("updated_at"))
-    if (run.get("status") != "completed" or run.get("head_branch") != "trunk"
-            or (run.get("head_repository") or {}).get("full_name") != produced.repo
-            or run.get("event") not in TRUSTED_EVENTS or run.get("path") != f".github/workflows/{produced.workflow}"):
+    if run.get("status") != "completed" or not is_trusted_trunk_run(run, produced.repo, produced.workflow):
         return "run is not a completed trusted trunk run of the producer"
     if run.get("conclusion") != "success":
         return f"run conclusion {run.get('conclusion')}"
@@ -290,6 +299,44 @@ def _workflow_verdict(row: dict, produced: WorkflowRuns, admission: Admission) -
     problem = (_run_problem(run, produced, admission)
                or receipt_problem(run.get("receipt"), row, admission.candidate))
     return (f"{workflow}: {problem}" if problem else None), run
+
+
+def is_partial(run: dict) -> bool:
+    return str(run.get("display_title") or "").startswith(PARTIAL_RUN_TITLES)
+
+
+def runs_on_commit(runs: list[dict], commit: str) -> list[dict]:
+    """The runs that say something about the commit: every run on it, except a partial run that was cancelled."""
+    return [run for run in runs if run.get("head_sha") == commit
+            and not (is_partial(run) and run.get("conclusion") == "cancelled")]
+
+
+def commit_run_problem(run: dict) -> str | None:
+    """Why this run, in any of its attempts, does not count as a pass of its commit."""
+    if run.get("status") != "completed":
+        return f"run {run.get('id')} on the candidate commit has not finished"
+    unsuccessful = [str(end) for end in (*run.get("earlier_conclusions", ()), run.get("conclusion")) if end != "success"]
+    return f"run {run.get('id')} on the candidate commit ended {unsuccessful[0]}" if unsuccessful else None
+
+
+def _commit_row(row: dict, produced: WorkflowRuns, admission: Admission) -> dict:
+    """The verdict of a commit-bound row: one unsuccessful run on the commit fails it, whatever ran after."""
+    commit = admission.candidate.server_sha
+    if not SHA_RE.fullmatch(str(commit)):
+        return {"reason": "the lock binds no server source commit"}
+    if produced.runs is None:
+        return {"reason": f"{produced.workflow}: run history is incomplete"}
+    related = runs_on_commit(produced.runs, commit)
+    if problems := [problem for problem in map(commit_run_problem, related) if problem]:
+        return {"reason": f"{produced.workflow}: {problems[0]}"}
+    full = [run for run in related if not is_partial(run)]
+    naming = [run for run in full if admission.candidate.id in _named_candidates(run)]
+    if not naming:
+        seen = "a full run passed on the candidate commit but names no receipt for this candidate" if full \
+            else "no full run on the candidate commit"
+        return {"status": NOT_RUN, "reason": f"{produced.workflow}: {seen}"}
+    problem, run = _workflow_verdict(row, WorkflowRuns(produced.repo, produced.workflow, naming), admission)
+    return {"reason": problem} if problem else {"status": "PASS", "reason": "pass", "runs": [run.get("html_url")]}
 
 
 def _manifest_input_verdict(row: dict, supplied: dict | None, admission: Admission) -> str | None:
@@ -319,6 +366,9 @@ def evaluate_row(row: dict, record: dict, admission: Admission) -> dict:
         return {**result, "status": "PASS", "reason": "pass", "observedAt": receipt["observedAt"],
                 "actor": supplied["actor"], "summarySha256": hashlib.sha256(canonical).hexdigest(),
                 "receipt": {name: receipt[name] for name in SECURITY_SUMMARY_FIELDS if name in receipt}}
+    if row["id"] in COMMIT_BOUND_ROWS:
+        [workflow] = producer["workflows"]
+        return result | _commit_row(row, WorkflowRuns(producer["repo"], workflow, record.get(workflow, [])), admission)
     runs = []
     for workflow in producer["workflows"]:
         produced = WorkflowRuns(producer["repo"], workflow, record.get(workflow, []))
