@@ -1266,7 +1266,7 @@ def test_release_train_requires_the_contract_live_gate_under_strict():
     assemble = next(step for step in report["steps"] if step.get("name") == "Assemble platform gate-report.json")
     assert assemble["env"]["S_CONTRACT_LIVE"] == (
         "${{ needs.gate_contract_live.result == 'success' && "
-        "needs.gate_contract_live.outputs.overall_status || needs.gate_contract_live.result }}")
+        "(needs.gate_contract_live.outputs.overall_status || 'missing-verdict') || needs.gate_contract_live.result }}")
     assert re.search(r"^\s*contract-live\|\$S_CONTRACT_LIVE$", assemble["run"], re.MULTILINE)
     assert 'row["gate"] == "contract-live"' in assemble["run"]
     names = [step.get("name") for step in report["steps"]]

@@ -323,9 +323,7 @@ call_results="[]"
 non_error_ok=true
 for tool in $(jq -r '.criticalTools[]' "$EXPECTED") honua_list_capabilities honua_list_layers; do
   rpc tools/call "$(jq -nc --arg n "$tool" '{name:$n,arguments:{}}')"
-  transport_err="$(jget '.error.message // empty')"
-  is_err="$(jget '.result.isError // empty')"
-  status="ok"; [ -n "$transport_err" ] && status="transport-error"; [ "$is_err" = "true" ] && status="tool-error"
+  status="$(tool_call_status)"
   call_results="$(jq -nc --argjson acc "$call_results" --arg t "$tool" --arg s "$status" '$acc + [{tool:$t,result:$s}]')"
   # The two read-only tools must be genuinely non-error; the mutating critical tools must at least
   # respond over JSON-RPC (no transport error) — a tool-error on empty args is an expected validation

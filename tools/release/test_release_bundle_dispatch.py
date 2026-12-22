@@ -27,6 +27,9 @@ case "$1 $2" in
   'api repos/honua-io/honua-sdk-python/compare/'*)
     [[ "$2" == *"$PYTHON_RELEASE_HARNESS_MINIMUM...$PYTHON_HARNESS_SHA" ]]
     echo "$BRANCH_RELATION" ;;
+  'api --method')
+    [[ "$3 $4" == 'GET repos/honua-io/honua-sdk-python/commits/trunk' ]]
+    printf '{"sha":"%s"}\\n' "$PYTHON_HARNESS_SHA" ;;
   'workflow run')
     printf '%s\\n' "$@" > "$DISPATCH_ARGS"
     echo 'https://github.com/honua-io/honua-sdk-python/actions/runs/123' ;;
@@ -92,7 +95,7 @@ def test_release_dispatch_checks_head_and_collects_matching_artifact(fake_gh, tm
     )
     args = Path(env["DISPATCH_ARGS"]).read_text().splitlines()
     assert args[:6] == shlex.split("workflow run conformance.yml -R honua-io/honua-sdk-python --ref")
-    assert args[6] == "trunk"
+    assert args[6] == "refs/heads/trunk"
     assert args[7:] == [
         "-f", f"server_image={env['CANDIDATE_IMAGE']}",
         "-f", f"server_seed_ref={env['SERVER_REVISION']}",

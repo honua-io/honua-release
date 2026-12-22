@@ -543,6 +543,9 @@ def main(argv=None, api=None) -> int:
     url.add_argument('--repository', required=True)
     url.add_argument('--candidate-sha', required=True)
     url.add_argument('--run-id', required=True, type=int)
+    dispatch_ref = commands.add_parser('dispatch-ref')
+    dispatch_ref.add_argument('--repository', required=True)
+    dispatch_ref.add_argument('--sha', required=True)
     location = commands.add_parser('dr-url')
     location.add_argument('--location', type=Path, required=True)
     dr_run = commands.add_parser('dr-producer-run')
@@ -585,6 +588,8 @@ def main(argv=None, api=None) -> int:
             return 0 if run.get('conclusion') == 'success' else 3
         elif args.command == 'capacity-url':
             print(capacity_url(api, _repository(args.repository), args.candidate_sha, args.run_id))
+        elif args.command == 'dispatch-ref':
+            print(protocol_dispatch_ref(api, _repository(args.repository), args.sha))
         elif args.command == 'dispatch-protocol':
             import yaml  # only the protocol-ledger job installs PyYAML
             runs = dispatch_protocol(api, json.loads(args.catalog.read_text()),

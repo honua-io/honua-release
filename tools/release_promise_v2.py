@@ -231,7 +231,7 @@ class Admission:
 class WorkflowRuns:
     repo: str
     workflow: str
-    runs: list
+    runs: list | None       # None: the run history could not be read back to the re-run horizon
 
 
 def _named_candidates(run: dict) -> set[str]:
@@ -278,6 +278,8 @@ def _run_problem(run: dict, produced: WorkflowRuns, admission: Admission) -> str
 
 def _workflow_verdict(row: dict, produced: WorkflowRuns, admission: Admission) -> tuple[str | None, dict]:
     workflow = produced.workflow
+    if produced.runs is None:
+        return f"{workflow}: run history is incomplete", {}
     related = _candidate_runs(produced.runs, admission.candidate)
     if not related:
         return f"{workflow}: no run names this candidate", {}
@@ -319,7 +321,7 @@ def evaluate_row(row: dict, record: dict, admission: Admission) -> dict:
                 "receipt": {name: receipt[name] for name in SECURITY_SUMMARY_FIELDS if name in receipt}}
     runs = []
     for workflow in producer["workflows"]:
-        produced = WorkflowRuns(producer["repo"], workflow, record.get(workflow) or [])
+        produced = WorkflowRuns(producer["repo"], workflow, record.get(workflow, []))
         problem, run = _workflow_verdict(row, produced, admission)
         if problem:
             return {**result, "reason": problem}

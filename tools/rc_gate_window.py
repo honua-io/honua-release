@@ -420,25 +420,57 @@ def fetch_run_reports(repo: str, token: str, run_id: int) -> list[dict]:
 # GitHub re-runs a workflow run only within 30 days of its creation, so a run dispatched up to that long before
 # the window can still have executed inside it.
 RERUN_HORIZON = dt.timedelta(days=30)
+# GitHub returns at most 1,000 runs for one filtered listing, so a longer history is read as several
+# listings, each ending at the oldest creation time the one before it reached.
 _HISTORY_PAGES = 10
 _PAGE_SIZE = 100
+_HISTORY_LISTINGS = 10
 
 
 def _completed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[list[dict], bool]:
     """Completed runs of a workflow-runs `listing` URL created at or after `horizon`, newest dispatch first,
     and whether the list is complete."""
+    found: dict[int, dict] = {}
+    created_until = ""
+    for _ in range(_HISTORY_LISTINGS):
+        batch, complete = _listed_history(listing + created_until, token, horizon)
+        unseen = {run.get("id"): run for run in batch if run.get("id") not in found}
+        found.update(unseen)
+        if complete:
+            # A continued listing starts at a run already read, so an empty one was not answered.
+            return list(found.values()), bool(batch) or not created_until
+        created = [stamp for stamp in (run.get("created_at") for run in batch) if instant(stamp) is not None]
+        if not unseen or not created:
+            break
+        created_until = "&created=" + urllib.parse.quote(f"<={min(created, key=instant)}")
+    return list(found.values()), False
+
+
+def _listed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[list[dict], bool]:
+    """The runs one listing returns back to `horizon`, and whether it reached that far.
+
+    Only a listing stopped by GitHub's cap can be continued, so any other incomplete one returns no runs.
+    """
     runs: list[dict] = []
+    reported = 0
     for page in range(1, _HISTORY_PAGES + 1):
         try:
-            batch = _get(f"{listing}&per_page={_PAGE_SIZE}&page={page}", token).get("workflow_runs") or []
+            answer = _get(f"{listing}&per_page={_PAGE_SIZE}&page={page}", token)
         except urllib.error.HTTPError as exc:
             if exc.code == HTTPStatus.NOT_FOUND:
-                return [], True
+                return [], page == 1
             raise
+        batch, total = answer.get("workflow_runs"), answer.get("total_count")
+        if not isinstance(batch, list) or type(total) is not int:
+            return [], False
         older = [run for run in batch if (instant(run.get("created_at")) or horizon) < horizon]
         runs.extend(run for run in batch if run not in older)
-        if older or len(batch) < _PAGE_SIZE:
+        if older:
             return runs, True
+        reported = max(reported, total)
+        if len(batch) < _PAGE_SIZE:
+            short = len({run.get("id") for run in runs}) < reported
+            return ([], False) if short else (runs, True)
     return runs, False
 
 
@@ -775,12 +807,13 @@ def _promise_receipt(source: ReceiptSource, run_id: int, token: str) -> dict | N
     return doc if isinstance(doc, dict) else None
 
 
-def _producer_runs(source: ReceiptSource, token: str, since: dt.datetime) -> list[dict]:
+def _producer_runs(source: ReceiptSource, token: str, since: dt.datetime) -> list[dict] | None:
+    """The producer's runs that executed inside the window, or None when its history could not be read in full."""
     listing = (f"{API}/repos/{source.repo}/actions/workflows/{urllib.parse.quote(source.workflow)}/runs?"
                + urllib.parse.urlencode({"branch": "trunk", "status": "completed"}))
     raws, complete = _completed_history(listing, token, since - RERUN_HORIZON)
     if not complete:
-        return []
+        return None
     runs = []
     for run in map(_slim, raws):
         if (instant(run.get("updated_at")) or since) >= since:
