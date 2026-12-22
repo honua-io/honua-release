@@ -5,17 +5,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from .case_session import CaseSession, Harness
+from .case_session import DROPPED_WRITES_ALLOWED, CaseSession, Harness
 from .change_sets import ChangeSetRunner, alarm_arns
 from .experiments import ExperimentFailed, ExperimentRunner, PreparedExperiment
 from .gate_stack import RELEASE_ERROR_ALARMS, as_utc
 from .injectors import RollbackTriggers, TargetContext
 from .models import CaseSpec
+from .waiting import StepTimeout
 
 UPDATED = "UPDATE_COMPLETE"
 ROLLED_BACK = "UPDATE_ROLLBACK_COMPLETE"
 FIRST_ERROR_LIMIT_SECONDS = 1200.0
 MIN_PROBES_PER_MINUTE = 3.0
+ZONE_REPORT_LIMIT_SECONDS = 900.0
 ECS_ROLLED_BACK = "ROLLBACK_SUCCESSFUL"
 
 
@@ -79,10 +81,19 @@ class ExperimentProcedure(Procedure):
         self.experiments.stop_if_running()
 
 
+@dataclass
 class TaskKill(ExperimentProcedure):
+    prior_tasks: frozenset[str] = frozenset()
+
+    def inject(self) -> None:
+        self.prior_tasks = frozenset(self.harness.stack.running_task_arns())
+        super().inject()
+
     def restored(self) -> bool:
+        """Needs a task that did not exist before the fault, because service counts lag behind a stopped task."""
         stack = self.harness.stack
-        return self.target not in stack.running_task_arns() and not stack.health_problems()
+        running = set(stack.running_task_arns())
+        return self.target not in running and bool(running - self.prior_tasks) and not stack.health_problems()
 
     def checks(self) -> dict[str, dict[str, Any]]:
         service = self.harness.stack.service()
@@ -104,17 +115,31 @@ class DatabaseFailover(ExperimentProcedure):
 
     def restored(self) -> bool:
         stack = self.harness.stack
-        return stack.database()["AvailabilityZone"] != self.primary_zone and not stack.health_problems()
+        if self.session.fault is None:
+            raise RuntimeError("the failover has not started")
+        return stack.failover_completed(self.session.fault.utc) and not stack.health_problems()
 
     def checks(self) -> dict[str, dict[str, Any]]:
-        database = self.harness.stack.database()
-        status, zone = database["DBInstanceStatus"], database["AvailabilityZone"]
-        moved = zone != self.primary_zone and database.get("SecondaryAvailabilityZone") == self.primary_zone
+        moved = self._zones_changed()
+        status = self.harness.stack.database()["DBInstanceStatus"]
         return {
             "database_available": check(status == "available", f"database is {status}"),
             "multi_az_failover_verified": check(moved, "primary and standby changed zones" if moved
                                                 else "primary and standby did not change zones"),
         }
+
+    def _zones_changed(self) -> bool:
+        """The reported zones may lag a completed failover by minutes, so they are awaited apart from recovery."""
+        def changed() -> bool:
+            database = self.harness.stack.database()
+            return (database["AvailabilityZone"] != self.primary_zone
+                    and database.get("SecondaryAvailabilityZone") == self.primary_zone)
+
+        try:
+            self.harness.deadline.wait_until(changed, (ZONE_REPORT_LIMIT_SECONDS, "the reported zones to change"))
+        except StepTimeout:
+            return False
+        return True
 
 
 @dataclass
@@ -136,8 +161,17 @@ class ChangeSetProcedure(Procedure):
 
     def released_task(self) -> str:
         """The task definition this update released, or an empty string when none reached ECS."""
-        return next((item["taskDefinition"] for item in self._deployments()
-                     if item["taskDefinition"] != self.prior_task), "")
+        released = {item["taskDefinition"] for item in self._deployments()} - {self.prior_task}
+        if len(released) > 1:
+            raise RuntimeError("another release ran during this update, so its outcome cannot be told apart")
+        return next(iter(released), "")
+
+    def availability(self) -> dict[str, dict[str, Any]]:
+        """A planned change may not interrupt the service, however quickly it comes back."""
+        tally = self.session.outage_tally
+        return {"stayed_available": check(
+            tally.sent > 0 and tally.failed <= DROPPED_WRITES_ALLOWED,
+            f"{tally.failed} of {tally.sent} writes failed during the change")}
 
     def clean_up(self) -> None:
         self.changes.discard_unexecuted()
@@ -153,6 +187,12 @@ class ChangeSetProcedure(Procedure):
 
 
 class GoodUpgrade(ChangeSetProcedure):
+    def prepare(self) -> None:
+        if (self.spec.injection.parameters["changeKind"] == "good_image"
+                and self.context.good_image_uri.rpartition("@")[2] in self._running_digests()):
+            raise RuntimeError("the install already runs the target image, so there is nothing to upgrade")
+        super().prepare()
+
     def restored(self) -> bool:
         stack = self.harness.stack
         return (self.changes.ended_as(UPDATED) and not stack.health_problems()
@@ -162,16 +202,17 @@ class GoodUpgrade(ChangeSetProcedure):
         current = self.harness.stack.service()["taskDefinition"]
         released = bool(self.released_task()) and current == self.released_task()
         if self.spec.injection.parameters["changeKind"] == "good_image":
-            images = {container.get("image") for task in self.harness.stack.tasks()
-                      for container in task.get("containers") or [] if container.get("name") == "honua"}
-            on_target = {str(image).rpartition("@")[2] for image in images} == {
-                self.context.good_image_uri.rpartition("@")[2]}
-            return {"target_version_active": check(
+            on_target = self._running_digests() == {self.context.good_image_uri.rpartition("@")[2]}
+            return {**self.availability(), "target_version_active": check(
                 released and on_target, "every task runs the target image" if on_target else "tasks run another image")}
         mode = {item["ParameterKey"]: item.get("ParameterValue") for item in self.harness.stack.parameters()}
         on_target = mode.get("WatchdogMode") == "NotifyOnly"
-        return {"target_config_active": check(
+        return {**self.availability(), "target_config_active": check(
             released and on_target, "every task runs the new configuration" if released else "no new release is active")}
+
+    def _running_digests(self) -> set[str]:
+        return {str(container.get("image")).rpartition("@")[2] for task in self.harness.stack.tasks()
+                for container in task.get("containers") or [] if container.get("name") == "honua"}
 
 
 class RolledBackRelease(ChangeSetProcedure):
@@ -187,7 +228,8 @@ class RolledBackRelease(ChangeSetProcedure):
         return self._ended() and self._on_prior_task() and not self.harness.stack.health_problems()
 
     def checks(self) -> dict[str, dict[str, Any]]:
-        statuses = [item.get("status") for item in self._deployments()]
+        released = self.released_task()
+        statuses = [item.get("status") for item in self._deployments() if item["taskDefinition"] == released]
         by_ecs = ECS_ROLLED_BACK in statuses
         return {
             "rollback_completed": check(by_ecs, "ECS rolled the deployment back" if by_ecs
@@ -250,5 +292,6 @@ class BakeWindowRelease(RolledBackRelease):
             "synthetic_probe_active": check(
                 rate >= MIN_PROBES_PER_MINUTE, f"{rate:.1f} probes per minute during the outage"),
             "alarm_fired_during_bake": check(bool(fired), f"release alarms fired {len(fired)} times before recovery"),
-            "release_rolled_back": check(restored, "CloudFormation restored the previous release"),
+            "release_rolled_back": check(
+                restored, f"the stack update was undone: {stack.rollback_reason(self.update_started)}"),
         }

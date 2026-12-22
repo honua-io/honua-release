@@ -8,6 +8,7 @@ from typing import Callable, Sequence
 from .assertions import DataProbe, redact_value
 from .case_session import CaseSession, Harness
 from .credential_rotation import CredentialRotation
+from .gate_stack import as_utc
 from .injectors import TargetContext, verify_target_before_injection
 from .models import CaseObservation, CaseSpec
 from .procedures import BakeWindowRelease, DatabaseFailover, GoodUpgrade, Procedure, RolledBackRelease, TaskKill
@@ -80,6 +81,7 @@ class CaseRunner:
         recovery = self._session.wait_for_recovery(self._procedure.restored)
         actions = self._session.operator_actions(recovery)
         self._session.settle_inbox()
+        self._session.require_lasting_recovery()
         probe = self._session.verify_probe()
         return replace(
             self._unmeasured(),
@@ -118,8 +120,10 @@ class SuiteRunner:
     def run(self, cases: Sequence[CaseSpec]) -> SuiteRun:
         run = SuiteRun()
         try:
+            started = self._harness.clock.moment().utc
             self._harness.layer.create(self._harness.deadline)
             self._run_cases(cases, run)
+            run.problems += self._entries_outside_cases(started, run)
         except Exception as error:  # noqa: BLE001
             run.problems.append(describe(error))
         finally:
@@ -131,11 +135,20 @@ class SuiteRunner:
             if self._harness.deadline.remaining() < CASE_MINIMUM_SECONDS:
                 run.problems.append(f"no time was left to start {spec.case_id}")
                 return
+            self._wait_until_healthy()
             self._report(f"{spec.case_id}: starting")
             observation = CaseRunner(self._harness, spec, self._context).run()
             run.observations[spec.case_id] = observation
             self._report(f"{spec.case_id}: {observation.error or f'recovered in {observation.recovery_seconds:.0f} s'}")
-            self._wait_until_healthy()
+
+    def _entries_outside_cases(self, started: str, run: SuiteRun) -> list[str]:
+        """An entry detected after its case had ended would otherwise be judged by nobody."""
+        windows = [(as_utc(item.started_at), as_utc(item.ended_at)) for item in run.observations.values()
+                   if item.started_at]
+        late = [finding["rule"] for finding in self._harness.api.findings()
+                if as_utc(finding["detectedAt"]) >= as_utc(started)
+                and not any(begin <= as_utc(finding["detectedAt"]) <= end for begin, end in windows)]
+        return [f"ops-inbox entries appeared outside every case: {', '.join(sorted(set(late)))}"] if late else []
 
     def _wait_until_healthy(self) -> None:
         """The next case may only start on a healthy install; if it stays broken, the run ends here."""

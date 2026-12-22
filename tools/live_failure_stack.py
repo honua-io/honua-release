@@ -36,7 +36,7 @@ NESTED_STACK = "AWS::CloudFormation::Stack"
 INSIGHTS_LOG_GROUPS = "/aws/ecs/containerinsights/{name}-"
 LOG_GROUPS = (INSIGHTS_LOG_GROUPS, "/aws/lambda/{name}-", "/aws/rds/instance/{name}-", "/honua/{name}-", "/honua/{name}/",
               "/aws/vendedlogs/honua/{name}-", "aws-waf-logs-{name}-")
-SETTLE_SECONDS = 20 * 60
+SETTLE_SECONDS = 15 * 60
 SYSTEM_CLOCK = Clock()
 OIDC_PARAMETERS = {
     "OidcAuthority": "HONUA_GATE_OIDC_AUTHORITY",
@@ -52,6 +52,11 @@ class StackRequest:
     role_arn: str
     parameters: dict[str, str]
     tags: dict[str, str]
+
+
+def stack_names(config: InstallConfig) -> dict[str, str]:
+    install = f"honua-gate-{config.run_id}"
+    return {"experiments": f"{install}-fis", "install": install}
 
 
 class Journal:
@@ -102,8 +107,16 @@ def build_disposable_template(config: InstallConfig, run: Callable[..., Any] = s
     return built
 
 
+def require_no_other_install(aws: Any) -> None:
+    """Concurrent installs share the account's threat detector and configuration recorder, and deleting one
+    install removes them from the other."""
+    live = [stack["StackName"] for stack in all_pages(aws, ("cloudformation", "describe-stacks"), "Stacks")
+            if GATE_STACK_NAME_RE.fullmatch(stack["StackName"]) and stack["StackStatus"] != DELETED]
+    require(not live, f"another gate install is live: {', '.join(live)}; run again when it is gone")
+
+
 def install_request(config: InstallConfig, variant: StackVariant, environ: dict[str, str]) -> StackRequest:
-    name = f"honua-gate-{config.run_id}"
+    name = stack_names(config)["install"]
     parameters = {
         "TemplateUrl": config.template_url, "ServerImageUri": config.image, "StackVariant": variant.value,
         "MaxTtlHours": "6", "RunId": config.run_id, "AdminEmail": config.admin_email,
@@ -124,6 +137,7 @@ def create_install(config: InstallConfig, aws: Any, variant: StackVariant) -> No
     validate_config(config)
     config.journal_dir.mkdir(parents=True, exist_ok=True)
     journal = Journal(config.journal_dir / "stacks.json")
+    require_no_other_install(aws)
     publish_bound_template(config, build_disposable_template(config))
     request = install_request(config, variant, dict(os.environ))
     require(GATE_STACK_NAME_RE.fullmatch(request.name) is not None, "the stack name is not a gate stack name")
@@ -158,7 +172,7 @@ def experiments_request(config: InstallConfig, aws: Any, install: dict[str, Any]
         "PermissionsBoundaryArn": f"arn:{partition}:iam::{account}:policy/HonuaGateFisBoundary",
     }
     template = config.harness_dir / EXPERIMENTS_TEMPLATE
-    return StackRequest(f"{install['name']}-fis", template, config.cfn_role_arn, parameters, {
+    return StackRequest(stack_names(config)["experiments"], template, config.cfn_role_arn, parameters, {
         **owner_tags(config), "honua:chaos-target": "true", "honua:stack-role": "fis-harness",
         "honua:stack-name": install["name"]})
 
@@ -211,41 +225,62 @@ def settled(aws: Any, stack_ref: str) -> dict[str, Any]:
     return latest
 
 
-def delete_recorded(config: InstallConfig, aws: Any, facts: dict[str, Any]) -> str:
-    """Delete one recorded stack, if it is this run's own; return what went wrong, or nothing."""
+def attempt(facts: dict[str, Any], step: Callable[[], None]) -> list[str]:
+    """Run one step of a stack's deletion; return what went wrong, so the other stack is still deleted."""
     try:
-        stack = settled(aws, facts.get("id") or facts["name"])
-        tags = {tag["Key"]: tag["Value"] for tag in stack.get("Tags") or []}
-        require(owner_tags(config).items() <= tags.items(), "it does not belong to this run")
-        facts["id"] = stack["StackId"]
-        if stack["StackStatus"] == DELETED:
-            return ""
-        outcome = delete_stack(aws, stack, config.cfn_role_arn)
-        return "" if outcome["status"] == DELETED else f"it is {outcome['status']}: {outcome.get('failedResources')}"
+        step()
     except (AwsCommandError, ObservationError, TimeoutError, StepTimeout, RetryableStackRead) as error:
         never_created = not facts.get("id") and getattr(error, "error_code", "") == "ValidationError"
-        return "" if never_created else str(error)
+        return [] if never_created else [f"{facts['name']} was not deleted: {error}"]
+    return []
+
+
+def request_deletion(config: InstallConfig, aws: Any, facts: dict[str, Any]) -> None:
+    """Start deleting a stack, if it is this run's own, without waiting: a cancelled job has minutes left."""
+    stack = settled(aws, facts.get("id") or facts["name"])
+    tags = {tag["Key"]: tag["Value"] for tag in stack.get("Tags") or []}
+    require(owner_tags(config).items() <= tags.items(), "it does not belong to this run")
+    facts.update(id=stack["StackId"], own=True)
+    if stack["StackStatus"].endswith("_COMPLETE") and stack["StackStatus"] != DELETED:
+        aws("cloudformation", "delete-stack", "--stack-name", stack["StackId"])
+
+
+def confirm_deletion(config: InstallConfig, aws: Any, stack_id: str) -> None:
+    """Wait for the deletion, and repeat it once for a stack that needed more than one request."""
+    try:
+        aws("cloudformation", "wait", "stack-delete-complete", "--stack-name", stack_id)
+    except AwsCommandError:
+        pass
+    stack = settled(aws, stack_id)
+    if stack["StackStatus"] != DELETED:
+        outcome = delete_stack(aws, stack, config.cfn_role_arn)
+        require(outcome["status"] == DELETED, f"it is {outcome['status']}: {outcome.get('failedResources')}")
 
 
 def tear_down(config: InstallConfig, aws: Any) -> list[str]:
     """Delete what the run created and return everything that is left, in words; an empty list is the proof.
 
-    The experiments go first, so nothing can start one while the install is deleted.
+    Both stacks are looked up by the run's own names, so a lost journal cannot hide one. The experiments go
+    first, so nothing can start one while the install is deleted.
     """
-    stacks = Journal(config.journal_dir / "stacks.json").stacks
-    recorded = [stacks[role] for role in ("experiments", "install") if role in stacks]
-    problems = []
-    for facts in recorded:
-        if problem := delete_recorded(config, aws, facts):
-            problems.append(f"{facts['name']} was not deleted: {problem}")
-    for facts in recorded:
-        if facts.get("id"):
-            problems += stack_problems(aws, facts["id"])
-    if stacks.get("install", {}).get("id"):
-        name = stacks["install"]["name"]
-        problems += [f"snapshot {item['snapshot'] or item.get('note')} remains" for item in retained_snapshots(aws, name)]
-        problems += log_group_problems(aws, name)
-    return problems
+    recorded = Journal(config.journal_dir / "stacks.json").stacks
+    stacks = [{"name": name, **recorded.get(role, {})} for role, name in stack_names(config).items()]
+    problems = [problem for facts in stacks
+                for problem in attempt(facts, lambda facts=facts: request_deletion(config, aws, facts))]
+    for facts in (facts for facts in stacks if facts.get("own")):
+        problems += attempt(facts, lambda facts=facts: confirm_deletion(config, aws, facts["id"]))
+    for facts in (facts for facts in stacks if facts.get("id")):
+        problems += stack_problems(aws, facts["id"])
+    name = stack_names(config)["install"]
+    problems += [f"snapshot {item['snapshot'] or item.get('note')} remains" for item in retained_snapshots(aws, name)]
+    return problems + log_group_problems(aws, name)
+
+
+def write_teardown_report(path: Path | None, problems: list[str]) -> None:
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        report = {"nothingLeft": not problems, "left": [redact_value(problem) for problem in problems]}
+        path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -257,6 +292,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--variant", choices=[item.value for item in StackVariant], default=StackVariant.STANDARD.value)
     parser.add_argument("--harness", type=Path, required=True, help="Installer harness checkout")
     parser.add_argument("--journal-dir", type=Path, required=True)
+    parser.add_argument("--report", type=Path, help="tear-down: write what was left behind here")
     return parser.parse_args(argv)
 
 
@@ -272,8 +308,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             create_install(config, aws, StackVariant(args.variant))
         elif args.command == "create-experiments":
             create_experiments(config, aws)
-        elif problems := tear_down(config, aws):
-            raise ObservationError("left behind: " + "; ".join(problems))
+        else:
+            problems = tear_down(config, aws)
+            write_teardown_report(args.report, problems)
+            require(not problems, "left behind: " + "; ".join(problems))
     except (ObservationError, RetryableStackRead, RuntimeError, ValueError, OSError, KeyError) as error:
         print(f"::error::live failure stack {args.command}: {redact_value(str(error))}", file=sys.stderr)
         return 1

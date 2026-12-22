@@ -51,8 +51,9 @@ class CredentialRotation(ChangeSetProcedure):
         released = self.harness.stack.service()["taskDefinition"] == self.released_task()
         current = "AWSCURRENT" in self.password_stages
         return {
+            **self.availability(),
             "stored_password_replaced": check(
-                current and released, "new tasks serve requests with the new current password" if current and released
+                current and released, "tasks started after the new password became current serve requests" if current and released
                 else "the new password is not in use"),
             "revoked_key_rejected": check(self._probe_key_is_rejected(), "the revoked key was sent again after recovery"),
         }

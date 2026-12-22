@@ -44,7 +44,7 @@ EXPECTED_FAIL_IDS = {
 }
 
 # Rules the server gives the AWS events an install routes to its ops inbox.
-SERVER_OPS_FINDING_RULES = {"cloudwatch-alarm", "ecs-deployment-failed", "rds-failover"}
+SERVER_OPS_FINDING_RULES = {"background-job-failed", "cloudwatch-alarm", "ecs-deployment-failed", "rds-failover"}
 
 FORBIDDEN_REPO_REF_RE = re.compile(r"honua-io/(?!honua-release\b)[a-z0-9-]+")
 AWS_ACCOUNT_ID_RE = re.compile(r"\b[0-9]{12}\b")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import datetime as dt
+import re
 from typing import Any
 
 from .aws_calls import AwsCall, all_pages
@@ -14,6 +15,8 @@ SETTLED_STACK_STATUSES = frozenset({"CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDAT
 SERVICE_ALARMS = ("OpsAlarmTarget5xx", "OpsAlarmTargetLatency", "OpsAlarmNoHealthyTargets")
 EDGE_ALARM = "OpsAlarmEdge5xx"
 RELEASE_ERROR_ALARMS = ("OpsAlarmTarget5xx", EDGE_ALARM)
+ROLLBACK_STARTED = "UPDATE_ROLLBACK_IN_PROGRESS"
+FAILOVER_COMPLETED = re.compile(r"failover (completed|to standby complete)")
 REQUIRED_RESOURCES = ("Cluster", "Service", "Targets", "Database", "ApplicationDatabaseCredentials", *SERVICE_ALARMS)
 
 
@@ -137,6 +140,22 @@ class GateStack:
         described = self._aws("ecs", "describe-service-revisions", "--service-revision-arns", *revisions)
         tasks = {item["serviceRevisionArn"]: item["taskDefinition"] for item in described["serviceRevisions"]}
         return [{**item, "taskDefinition": tasks[item["targetServiceRevision"]["arn"]]} for item in details]
+
+    def failover_completed(self, since: str) -> bool:
+        """RDS documents its events, not the reported zone, as the evidence that a failover ended."""
+        events = self._aws(
+            "rds", "describe-events", "--source-type", "db-instance",
+            "--source-identifier", self.installation.resources["Database"],
+            "--event-categories", "failover", "--start-time", since).get("Events") or []
+        return any(as_utc(item["Date"]) >= as_utc(since) and FAILOVER_COMPLETED.search(item["Message"])
+                   for item in events)
+
+    def rollback_reason(self, since: str) -> str:
+        """Why CloudFormation started to roll the stack back, in its own words."""
+        events = self._aws("cloudformation", "describe-stack-events", "--stack-name", self.installation.stack_id)
+        reasons = [item.get("ResourceStatusReason", "") for item in events.get("StackEvents") or []
+                   if item.get("ResourceStatus") == ROLLBACK_STARTED and as_utc(item["Timestamp"]) >= as_utc(since)]
+        return reasons[-1] if reasons else "no reason recorded"
 
     def guarded_alarms(self) -> tuple[str, ...]:
         return self.installation.alarm_names((*SERVICE_ALARMS, EDGE_ALARM))

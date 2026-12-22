@@ -57,7 +57,8 @@
     "operatorActions": 1,
     "opsInboxEntries": [],
     "extraChecks": {
-      "no_partial_layer": {"executed": true, "passed": true}
+      "job_failure_reported": {"executed": true, "passed": true, "detail": "0 imports failed"},
+        "no_partial_layer": {"executed": true, "passed": true}
     },
     "startedAt": "2026-12-22T00:00:10Z",
     "stackName": "honua-gate-7",
@@ -78,7 +79,8 @@
     "operatorActions": 0,
     "opsInboxEntries": ["unrelated_alert"],
     "extraChecks": {
-      "revoked_key_rejected": {"executed": true, "passed": true},
+      "stayed_available": {"executed": true, "passed": true, "detail": "0 of 40 writes failed during the change"},
+        "revoked_key_rejected": {"executed": true, "passed": true},
       "stored_password_replaced": {"executed": true, "passed": true}
     },
     "startedAt": "2026-12-22T00:00:10Z",

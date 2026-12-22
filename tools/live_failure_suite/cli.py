@@ -156,7 +156,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     )
     run = _run_or_report(cases, context, inputs)
     summary = evaluate_suite(cases, run.observations, run.problems)
-    _write_outputs((summary.to_dict(), render_summary_markdown(summary)), args.out, args.summary)
+    subject = {"stackName": args.stack_name, "stackVariant": args.stack_variant,
+               "goodImage": args.good_image_uri, "badImage": args.bad_image_uri}
+    _write_outputs(({**summary.to_dict(), "subject": subject}, render_summary_markdown(summary)), args.out, args.summary)
     if summary.exit_code != 0:
         print(f"Live failure suite failed: {redact_value('; '.join(summary.reasons))}", file=sys.stderr)
     return summary.exit_code

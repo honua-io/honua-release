@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 import json
 from typing import Any, Callable
 
@@ -21,6 +21,10 @@ RECOVERY_LIMIT_FACTOR = 3
 EXPECTED_ENTRY_LIMIT_SECONDS = 600.0
 QUIET_INBOX_SECONDS = 180.0
 SERVE_ERRORS_FAULT = "ServeErrors"
+
+
+# One dropped connection is not an outage; two writes in a case are.
+DROPPED_WRITES_ALLOWED = 1
 
 
 @dataclass(frozen=True)
@@ -111,8 +115,16 @@ class CaseSession:
         limit = self.spec.pass_rule.max_recovery_seconds * RECOVERY_LIMIT_FACTOR
         self.harness.deadline.wait_until(recovered, (limit, "the install to recover"))
         self.recovery = Recovery(self.fault, steady[0])
-        self.outage_tally = replace(self.tally)
+        self.outage_tally, self.tally = self.tally, ProbeTally()
         return self.recovery
+
+    def require_lasting_recovery(self) -> None:
+        """An install that breaks again while the case watches its inbox has not recovered."""
+        problems = self.harness.stack.health_problems()
+        if self.tally.failed > DROPPED_WRITES_ALLOWED:
+            problems.append(f"{self.tally.failed} of {self.tally.sent} writes failed")
+        if problems:
+            raise RuntimeError(f"the install broke again after it recovered: {'; '.join(problems)}")
 
     def settle_inbox(self) -> None:
         """Wait for the entry the case expects, or give an unexpected one time to show."""
@@ -142,7 +154,7 @@ class CaseSession:
         return self.probe.verify(self.harness.clock.moment().utc)
 
     def operator_actions(self, recovery: Recovery) -> list[str]:
-        """Every AWS change this run made between the end of the injection and the recovery."""
+        """Every AWS change this run itself made between the end of the injection and the recovery."""
         if self.injected is None:
             raise RuntimeError("operator actions cannot be counted before the injection ended")
         return self.harness.aws.changes_between(self.injected.monotonic, recovery.recovered.monotonic)

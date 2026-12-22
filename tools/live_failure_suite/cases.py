@@ -42,6 +42,8 @@ ROLLBACK_REQUIRED_FAILURE_ASSERTIONS = ("rollback_completed",)
 
 # The server raises no finding for a task stopped through the ECS API, but losing the only healthy task may trip an alarm.
 TASK_LOSS_TOLERATED_INBOX_KINDS = ("cloudwatch-alarm",)
+# An import the server gives up on must be reported; one that completes must not be.
+JOB_LOSS_TOLERATED_INBOX_KINDS = (*TASK_LOSS_TOLERATED_INBOX_KINDS, "background-job-failed")
 
 _CASE_LIST: tuple[CaseSpec, ...] = (
     CaseSpec(
@@ -87,6 +89,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind="rds-failover",
+            tolerated_ops_inbox_kinds=TASK_LOSS_TOLERATED_INBOX_KINDS,
             extra_assertions=("database_available", "multi_az_failover_verified"),
         ),
     ),
@@ -99,7 +102,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             kind=InjectionKind.WORKER_MID_JOB,
             action_id="aws:ecs:stop-task",
             target_scope=TAG_SCOPE,
-            parameters={"templateSuffix": "worker-killed-mid-job", "targetProgressPct": 40},
+            parameters={"templateSuffix": "worker-killed-mid-job", "targetProgressPct": 5},
             description="Start a durable job, stop the tagged task mid-execution, verify clean terminal state.",
         ),
         pass_rule=PassRule(
@@ -107,8 +110,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind=None,
-            tolerated_ops_inbox_kinds=TASK_LOSS_TOLERATED_INBOX_KINDS,
-            extra_assertions=("no_partial_layer",),
+            tolerated_ops_inbox_kinds=JOB_LOSS_TOLERATED_INBOX_KINDS,
+            extra_assertions=("no_partial_layer", "job_failure_reported"),
         ),
     ),
     CaseSpec(
@@ -128,6 +131,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind="ecs-deployment-failed",
+            tolerated_ops_inbox_kinds=("cloudwatch-alarm",),
             extra_assertions=("rollback_completed", "prior_version_restored"),
             expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
             required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
@@ -151,6 +155,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind="ecs-deployment-failed",
+            tolerated_ops_inbox_kinds=("cloudwatch-alarm",),
             extra_assertions=("rollback_completed", "prior_version_restored"),
             expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
             required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
@@ -174,7 +179,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind=None,
-            extra_assertions=("stored_password_replaced", "revoked_key_rejected"),
+            extra_assertions=("stayed_available", "stored_password_replaced", "revoked_key_rejected"),
         ),
     ),
     CaseSpec(
@@ -202,6 +207,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind="cloudwatch-alarm",
+            tolerated_ops_inbox_kinds=("ecs-deployment-failed",),
             extra_assertions=(
                 "pre_deploy_alarms_clear",
                 "post_rollout_error_injected",
@@ -228,7 +234,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind=None,
-            extra_assertions=("target_version_active",),
+            extra_assertions=("stayed_available", "target_version_active"),
         ),
     ),
     CaseSpec(
@@ -248,31 +254,12 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind="ecs-deployment-failed",
+            tolerated_ops_inbox_kinds=("cloudwatch-alarm",),
             extra_assertions=("rollback_completed", "prior_version_restored"),
             expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
             required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
         ),
         expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
-    ),
-    CaseSpec(
-        case_id="upgrade_good_config",
-        title="Non-schema good config update completes cleanly",
-        kind=CaseKind.UPGRADE,
-        expectation=Expectation.PASS,
-        injection=InjectionSpec(
-            kind=InjectionKind.CFN_CHANGE_SET,
-            action_id="cloudformation:ExecuteChangeSet",
-            target_scope=TAG_SCOPE,
-            parameters={"onStackFailure": "ROLLBACK", "changeKind": "good_config"},
-            description="Update a non-schema configuration parameter to a valid value.",
-        ),
-        pass_rule=PassRule(
-            max_recovery_seconds=420.0,
-            require_data_probe=True,
-            require_zero_operator_action=True,
-            expected_ops_inbox_kind=None,
-            extra_assertions=("target_config_active",),
-        ),
     ),
     CaseSpec(
         case_id="upgrade_bad_config",
@@ -291,11 +278,33 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind="ecs-deployment-failed",
+            tolerated_ops_inbox_kinds=("cloudwatch-alarm",),
             extra_assertions=("rollback_completed", "prior_version_restored"),
             expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
             required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
         ),
         expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
+    ),
+    # Last, because it leaves the watchdog notifying only.
+    CaseSpec(
+        case_id="upgrade_good_config",
+        title="Non-schema good config update completes cleanly",
+        kind=CaseKind.UPGRADE,
+        expectation=Expectation.PASS,
+        injection=InjectionSpec(
+            kind=InjectionKind.CFN_CHANGE_SET,
+            action_id="cloudformation:ExecuteChangeSet",
+            target_scope=TAG_SCOPE,
+            parameters={"onStackFailure": "ROLLBACK", "changeKind": "good_config"},
+            description="Update a non-schema configuration parameter to a valid value.",
+        ),
+        pass_rule=PassRule(
+            max_recovery_seconds=420.0,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind=None,
+            extra_assertions=("stayed_available", "target_config_active"),
+        ),
     ),
 )
 
@@ -346,7 +355,8 @@ def resolve_cases(case_set: str, custom_csv: str = "") -> tuple[CaseSpec, ...]:
             raise ValueError("Custom case set must specify at least one case id")
         if len(ids) != len(set(ids)):
             raise ValueError("Custom case set contains duplicate case ids")
-        return tuple(get_case(case_id) for case_id in ids)
+        chosen = {get_case(case_id).case_id for case_id in ids}
+        return tuple(spec for spec in _CASE_LIST if spec.case_id in chosen)
     if case_set not in CASE_SETS:
         raise ValueError(f"Unknown case set: {case_set}")
     return tuple(CASES[case_id] for case_id in CASE_SETS[case_set])

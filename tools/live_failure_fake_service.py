@@ -11,7 +11,10 @@ from tools.live_failure_fakes import ORIGIN, World
 
 OPERATOR_KEY = "operator-key"
 CONNECTION = "c1"
+FAILED = 3
 JOB_SECONDS = 100.0
+# One task takes imports until it is full, before another gets any.
+IMPORTS_PER_TASK = 2
 REQUEST_SECONDS = 0.05
 
 
@@ -47,7 +50,7 @@ class FakeService:
         self.jobs: dict[str, Job] = {}
         self.lose_writes_after: float | None = None
         self.refuse_removal = False
-        self.interrupted_outcome = 3
+        self.interrupted_outcome = FAILED
         self.leave_partial_table = False
 
     def send(self, method: str, url: str, **options: Any) -> Answer:
@@ -109,7 +112,7 @@ class FakeService:
     def _import(self, options: dict[str, Any]) -> dict[str, Any]:
         content = options["files"]["file"][1]
         rows = content.read().count(b"\n") - 1 if hasattr(content, "read") else 1
-        worker = self.world.tasks[len(self.jobs) % len(self.world.tasks)].rsplit("/", 1)[-1]
+        worker = self.world.tasks[(len(self.jobs) // IMPORTS_PER_TASK) % len(self.world.tasks)].rsplit("/", 1)[-1]
         job_id = f"job-{len(self.jobs) + 1}"
         self.jobs[job_id] = Job(options["data"]["TableName"], rows, worker, self.world.time.now)
         return {"jobId": job_id}
@@ -121,6 +124,8 @@ class FakeService:
         if job.outcome is None and not alive:
             job.outcome = self.interrupted_outcome
             job.worker = "another-worker"
+            if job.outcome == FAILED:
+                self.world.find("background-job-failed")
             if job.outcome == 2 or self.leave_partial_table:
                 self.tables[job.table] = job.rows if job.outcome == 2 else job.rows // 2
         elif job.outcome is None and elapsed >= 1:

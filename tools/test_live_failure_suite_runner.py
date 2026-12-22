@@ -160,7 +160,8 @@ def test_a_target_outside_the_install_stops_the_experiment():
 def test_nothing_starts_unless_every_stop_alarm_is_ok(alarm, state):
     subject = lab()
     subject.world.alarms[alarm] = state
-    red(subject.run("ecs_task_kill"), "stop alarms are not OK")
+    expected = "stop alarms are not OK" if alarm == STOP_ALARM else "waiting for the install to be healthy"
+    red(subject.run("ecs_task_kill"), expected)
     assert subject.aws.did("fis", "start-experiment") == 0
 
 
@@ -214,6 +215,19 @@ def test_a_bad_release_that_never_reached_ecs_is_red():
     red(subject.run("bad_config_push"), "before the bad release reached ECS")
 
 
+def test_a_second_release_during_a_bad_release_is_red():
+    subject = lab()
+    subject.world.time.after(80, lambda: subject.world.deploy(99, "SUCCESSFUL"))
+    roll_back = subject.aws.updates._roll_back
+
+    def with_another_release(prior, finding):
+        subject.world.deploy(98, "ROLLBACK_SUCCESSFUL")
+        roll_back(prior, finding)
+
+    subject.aws.updates._roll_back = with_another_release
+    red(subject.run("bad_image_deploy"), "another release ran during this update")
+
+
 def test_the_bake_case_undoes_the_release_through_its_rollback_triggers():
     subject = lab()
     [result] = subject.run("bake_time_synthetic_probe").results
@@ -236,8 +250,66 @@ def test_other_updates_clear_the_rollback_triggers_of_the_bake_case():
 
 def test_a_failover_that_changes_no_zone_is_red():
     subject = lab(HA)
-    subject.world.fail_over = lambda: f"arn:aws:rds:us-east-1:{ACCOUNT}:db:{STACK_NAME}-db"
+    subject.world.zones = ("us-east-1a", "us-east-1a")
+    red(subject.run("database_failover"), "did not change zones")
+
+
+def test_a_reboot_without_a_reported_failover_is_red():
+    subject = lab(HA)
+    subject.aws.overrides["rds", "describe-events"] = lambda *_: {"Events": []}
     red(subject.run("database_failover"), "timed out waiting for the install to recover")
+
+
+def outage(subject: Lab, starts: float, seconds: float) -> None:
+    subject.world.time.after(starts, lambda: setattr(subject.world, "reachable", False))
+    subject.world.time.after(starts + seconds, lambda: setattr(subject.world, "reachable", True))
+
+
+@pytest.mark.parametrize("case_id", ["upgrade_good_config", "upgrade_good_image", "expired_credential"])
+def test_a_planned_change_that_interrupts_the_service_is_red(case_id):
+    subject = lab()
+    outage(subject, 40, 50)
+    red(subject.run(case_id), "writes failed during the change")
+
+
+def test_an_install_that_breaks_again_after_it_recovered_is_red():
+    subject = lab()
+    outage(subject, 150, 100)
+    red(subject.run("ecs_task_kill"), "broke again after it recovered")
+
+
+def test_counts_that_lag_behind_a_stopped_task_are_not_a_recovery():
+    subject = lab(HA)
+    subject.world.recovers = False
+    subject.aws.overrides["ecs", "describe-services"] = lambda *_: {"services": [{
+        **subject.aws.ecs_describe_services({}, [])["services"][0], "runningCount": 2}]}
+    subject.aws.overrides["elbv2", "describe-target-health"] = lambda *_: {
+        "TargetHealthDescriptions": [{"TargetHealth": {"State": "healthy"}}] * 2}
+    red(subject.run("ecs_task_kill"), "timed out waiting for the install to recover")
+
+
+def test_an_unrelated_entry_is_red_beside_an_expected_one():
+    subject = lab(HA)
+    subject.world.time.after(60, lambda: subject.world.find("gp-queue-depth"))
+    red(subject.run("database_failover"), "unexpected ops-inbox entries: gp-queue-depth")
+
+
+def test_an_entry_detected_outside_every_case_is_red():
+    subject = lab()
+    subject.world.time.after(1, lambda: subject.world.find("gp-queue-depth"))
+    red(subject.run("ecs_task_kill"), "outside every case: gp-queue-depth")
+
+
+def test_an_upgrade_to_the_running_image_proves_nothing():
+    subject = lab()
+    subject.world.image = "another-name@" + GOOD_IMAGE.rpartition("@")[2]
+    red(subject.run("upgrade_good_image"), "nothing to upgrade")
+
+
+def test_a_failed_import_that_nobody_is_told_about_is_red():
+    subject = lab()
+    subject.world.find = lambda _rule: None
+    red(subject.run("worker_killed_mid_job"), "does not report a failed job")
 
 
 def test_a_missing_inbox_entry_is_red():
@@ -315,7 +387,7 @@ def test_a_run_out_of_time_is_red_for_the_cases_it_never_started():
 def test_an_unhealthy_install_gets_no_fault():
     subject = lab()
     subject.world.desired = 2
-    red(subject.run("ecs_task_kill"), "nothing was injected, because the install is not healthy")
+    red(subject.run("ecs_task_kill"), "waiting for the install to be healthy")
     assert subject.aws.did("fis", "start-experiment") == 0
 
 

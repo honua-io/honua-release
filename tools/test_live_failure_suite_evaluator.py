@@ -341,7 +341,7 @@ def test_unexpected_inbox_entry_fails_a_case_that_should_stay_quiet():
     raw = _baseline_observation("worker_killed_mid_job")
     raw["opsInboxEntries"] = ["cloudwatch-alarm"]
     assert _status(raw) is OutcomeStatus.PASS
-    raw["opsInboxEntries"] = ["cloudwatch-alarm", "background-job-failed"]
+    raw["opsInboxEntries"] = ["cloudwatch-alarm", "gp-queue-depth"]
     assert _status(raw) is OutcomeStatus.UNEXPECTED_FAIL
 
 

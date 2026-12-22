@@ -58,6 +58,7 @@
       "operatorActions": 0,
       "opsInboxEntries": [],
       "extraChecks": {
+        "job_failure_reported": {"executed": true, "passed": true, "detail": "0 imports failed"},
         "no_partial_layer": {"executed": true, "passed": true, "detail": "0 partial layers"}
       },
       "startedAt": "2026-12-22T00:05:10Z",
@@ -123,6 +124,7 @@
       "operatorActions": 0,
       "opsInboxEntries": [],
       "extraChecks": {
+        "stayed_available": {"executed": true, "passed": true, "detail": "0 of 40 writes failed during the change"},
         "revoked_key_rejected": {"executed": true, "passed": true, "detail": "401 in 1.2s"},
         "stored_password_replaced": {"executed": true, "passed": true, "detail": "new secret version stored before the update"}
       },
@@ -170,6 +172,7 @@
       "operatorActions": 0,
       "opsInboxEntries": [],
       "extraChecks": {
+        "stayed_available": {"executed": true, "passed": true, "detail": "0 of 40 writes failed during the change"},
         "target_version_active": {"executed": true, "passed": true, "detail": "new digest active"}
       },
       "startedAt": "2026-12-22T00:35:10Z",
@@ -213,6 +216,7 @@
       "operatorActions": 0,
       "opsInboxEntries": [],
       "extraChecks": {
+        "stayed_available": {"executed": true, "passed": true, "detail": "0 of 40 writes failed during the change"},
         "target_config_active": {"executed": true, "passed": true, "detail": "new config active"}
       },
       "startedAt": "2026-12-22T00:50:10Z",

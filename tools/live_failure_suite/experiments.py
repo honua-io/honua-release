@@ -9,10 +9,11 @@ from .aws_calls import AwsCall, all_pages
 from .gate_stack import GateStack, Installation
 from .injectors import InjectionGuardError, TargetContext, build_fis_start_command, resolve_fis_template
 from .models import CaseSpec
-from .waiting import Deadline
+from .waiting import Deadline, StepTimeout
 
 ENDED_EXPERIMENT_STATUSES = frozenset({"completed", "stopped", "failed", "cancelled"})
 EXPERIMENT_LIMIT_SECONDS = 600.0
+NEW_ALARM_LIMIT_SECONDS = 600.0
 STOP_LIMIT_SECONDS = 180.0
 STOP_TASK_ACTION = "aws:ecs:stop-task"
 STOP_ALARM_SOURCE = "aws:cloudwatch:alarm"
@@ -93,9 +94,19 @@ class ExperimentRunner:
 
     def require_quiet_alarms(self, prepared: PreparedExperiment) -> None:
         """Start only when every stop alarm is OK: FIS does not document what an alarm already firing does."""
-        noisy = {name: state for name, state in self._stack.alarm_states(prepared.stop_alarms).items() if state != "OK"}
-        if noisy:
-            raise InjectionGuardError(f"stop alarms are not OK: {', '.join(sorted(set(noisy.values())))}")
+        states: set[str] = set()
+
+        def judged() -> bool:
+            states.clear()
+            states.update(self._stack.alarm_states(prepared.stop_alarms).values())
+            return "INSUFFICIENT_DATA" not in states
+
+        try:
+            self._deadline.wait_until(judged, (NEW_ALARM_LIMIT_SECONDS, "the stop alarms to have data"))
+        except StepTimeout:
+            pass
+        if states != {"OK"}:
+            raise InjectionGuardError(f"stop alarms are not OK: {', '.join(sorted(states))}")
 
     def start(self, prepared: PreparedExperiment, spec: CaseSpec, context: TargetContext) -> None:
         token = f"{context.client_token}-{spec.case_id}".replace("_", "-")

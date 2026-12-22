@@ -122,7 +122,22 @@ def test_teardown_finds_by_name_a_stack_whose_creation_was_never_acknowledged(co
     live_failure_stack.Journal(config.journal_dir / "stacks.json").record("install", name=STACK_NAME)
     account = Account()
     assert live_failure_stack.tear_down(config, account) == []
-    assert account.deleted == [STACK_ID]
+    assert account.deleted == [FIS_ID, STACK_ID]
+
+
+def test_teardown_needs_no_journal_to_find_the_stacks_of_its_run(config):
+    account = Account()
+    assert live_failure_stack.tear_down(config, account) == []
+    assert account.deleted == [FIS_ID, STACK_ID]
+
+
+def test_an_install_never_starts_beside_another(config):
+    def listing(*names):
+        return lambda *_: {"Stacks": [{"StackName": name, "StackStatus": "CREATE_COMPLETE"} for name in names]}
+
+    live_failure_stack.require_no_other_install(listing("honua-gate-runtime", "unrelated-7"))
+    with pytest.raises(live_failure_stack.ObservationError, match="honua-gate-7 is|honua-gate-7;"):
+        live_failure_stack.require_no_other_install(listing("honua-gate-7"))
 
 
 def test_teardown_accepts_a_stack_that_was_never_created(config):

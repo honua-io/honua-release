@@ -247,7 +247,8 @@ jobs:
             --image "$SERVER_IMAGE" \
             --variant "$STACK_VARIANT" \
             --harness harness \
-            --journal-dir "$RUNNER_TEMP/gate-stack"
+            --journal-dir "$RUNNER_TEMP/gate-stack" \
+            --report "$RUNNER_TEMP/live-failure-suite/teardown.json"
 
       - name: Drop the deleted install's sign-in callback
         if: always() && steps.install.outcome != 'skipped'

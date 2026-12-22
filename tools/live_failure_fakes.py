@@ -33,6 +33,7 @@ INSTALL_RESOURCES = {
 }
 START = dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc)
 CALL_SECONDS = 0.01
+ZONE_REPORT_LAG_SECONDS = 300
 
 
 def task_arn(number: int) -> str:
@@ -86,6 +87,8 @@ class World:
     findings: list[dict[str, Any]] = field(default_factory=list)
     rollback: dict[str, Any] = field(default_factory=dict)
     experiment: dict[str, Any] = field(default_factory=dict)
+    database_events: list[dict[str, Any]] = field(default_factory=list)
+    stack_events: list[dict[str, Any]] = field(default_factory=list)
     fault: str = ""
     reachable: bool = True
     recovers: bool = True
@@ -120,11 +123,18 @@ class World:
 
     def fail_over(self) -> str:
         self.reachable = False
-        self.zones = self.zones[::-1]
         self.find("rds-failover")
         if self.recovers:
-            self.time.after(70, lambda: setattr(self, "reachable", True))
+            self.time.after(70, self.finish_failover)
         return f"arn:aws:rds:us-east-1:{ACCOUNT}:db:{DATABASE}"
+
+    def finish_failover(self) -> None:
+        """RDS reports the completed failover at once and the new zones minutes later."""
+        self.reachable = True
+        self.database_events.append({
+            "SourceIdentifier": DATABASE, "SourceType": "db-instance", "EventCategories": ["failover"],
+            "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()})
+        self.time.after(ZONE_REPORT_LAG_SECONDS, lambda: setattr(self, "zones", self.zones[::-1]))
 
     def find(self, rule: str) -> None:
         self.findings.append({
@@ -197,6 +207,9 @@ class FakeUpdates:
         if finding:
             world.find(finding)
         world.status = "UPDATE_ROLLBACK_IN_PROGRESS"
+        world.stack_events.insert(0, {
+            "ResourceStatus": world.status, "Timestamp": world.time.utc().isoformat(),
+            "ResourceStatusReason": "a rollback trigger fired" if not finding else "a resource failed to update"})
         if not world.recovers:
             return
 
@@ -272,6 +285,12 @@ class FakeAws:
     def cloudformation_delete_change_set(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         self.updates.change_sets.pop(options["--change-set-name"], None)
         return {}
+
+    def cloudformation_describe_stack_events(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"StackEvents": self.world.stack_events}
+
+    def rds_describe_events(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"Events": self.world.database_events}
 
     def ecs_describe_services(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         world = self.world
