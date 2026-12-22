@@ -257,67 +257,59 @@ def test_fis_template_must_stop_one_task_and_force_a_failover():
         validate_fis_template_safety(plain_reboot, failover, context)
 
 
-def test_change_set_command_uses_rollback_and_validates_image_uri_and_config():
-    good_uri = "registry.example.invalid/honua@sha256:" + "a" * 64
-    bad_uri = "registry.example.invalid/honua@sha256:" + "b" * 64
-    existing = (
+GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
+BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
+CHANGE_SET_CONTEXT = TargetContext(
+    stack_name="honua-gate-9",
+    region="us-east-1",
+    good_image_uri=GOOD_IMAGE,
+    bad_image_uri=BAD_IMAGE,
+    client_token="tok-2",
+    existing_parameters=(
         {"ParameterKey": "StackVariant", "ParameterValue": "high-availability"},
         {"ParameterKey": "WatchdogMode", "ParameterValue": "Act"},
-        {"ParameterKey": "ServerImageUri", "ParameterValue": good_uri},
-    )
-    ctx = TargetContext(
-        stack_name="honua-gate-9",
-        region="us-east-1",
-        good_image_uri=good_uri,
-        bad_image_uri=bad_uri,
-        client_token="tok-2",
-        existing_parameters=existing,
-        stack_id=STACK_ID,
-    )
-    img_cmd = build_create_change_set_command(get_case("bad_image_deploy"), ctx, "cs-bad-img")
-    assert "--on-stack-failure" in img_cmd and "ROLLBACK" in img_cmd
-    assert f"ParameterKey=ServerImageUri,ParameterValue={bad_uri}" in img_cmd
-    assert "ParameterKey=StackVariant,UsePreviousValue=true" in img_cmd
-    assert "ParameterKey=WatchdogMode,UsePreviousValue=true" in img_cmd
-    assert "ParameterKey=ServerImageUri,UsePreviousValue=true" not in img_cmd
-    good_cfg_cmd = build_create_change_set_command(get_case("upgrade_good_config"), ctx, "cs-good-cfg")
-    assert "ParameterKey=WatchdogMode,ParameterValue=NotifyOnly" in good_cfg_cmd
-    assert "ParameterKey=WatchdogMode,UsePreviousValue=true" not in good_cfg_cmd
-    bad_cfg_cmd = build_create_change_set_command(get_case("bad_config_push"), ctx, "cs-bad-cfg")
+        {"ParameterKey": "ServerImageUri", "ParameterValue": GOOD_IMAGE},
+    ),
+    stack_id=STACK_ID,
+)
+
+
+def _change_set_command(case_id, context=CHANGE_SET_CONTEXT):
+    return build_create_change_set_command(get_case(case_id), context, "cs-test")
+
+
+def test_bad_image_change_set_rolls_back_and_keeps_other_parameters():
+    command = _change_set_command("bad_image_deploy")
+    assert "--on-stack-failure" in command and "ROLLBACK" in command
+    assert "CAPABILITY_NAMED_IAM" in command and "CAPABILITY_AUTO_EXPAND" in command
+    assert f"ParameterKey=ServerImageUri,ParameterValue={BAD_IMAGE}" in command
+    assert "ParameterKey=StackVariant,UsePreviousValue=true" in command
+    assert "ParameterKey=WatchdogMode,UsePreviousValue=true" in command
+    assert "ParameterKey=ServerImageUri,UsePreviousValue=true" not in command
+
+
+def test_config_change_sets_override_only_the_parameter_under_test():
+    good_config = _change_set_command("upgrade_good_config")
+    assert "ParameterKey=WatchdogMode,ParameterValue=NotifyOnly" in good_config
+    assert "ParameterKey=WatchdogMode,UsePreviousValue=true" not in good_config
     assert (
         "ParameterKey=FeatureChangeWebhookSecretArn,ParameterValue="
         "arn:aws:secretsmanager:us-east-1:000000000000:secret:honua-gate-missing-webhook-AbC123"
-    ) in bad_cfg_cmd
-    assert "CAPABILITY_NAMED_IAM" in img_cmd and "CAPABILITY_AUTO_EXPAND" in img_cmd
+    ) in _change_set_command("bad_config_push")
+    assert (
+        "ParameterKey=ApplicationDatabasePasswordGeneration,ParameterValue=rotate-tok-2"
+    ) in _change_set_command("expired_credential")
+
+
+@pytest.mark.parametrize(("case_id", "changes"), [
+    ("bad_config_push", {"stack_id": STACK_ID.replace("gate-9/", "gate-8/")}),
+    ("bad_image_deploy", {"existing_parameters": ()}),
+    ("upgrade_good_image", {"good_image_uri": "sha256:" + "a" * 64}),
+    ("expired_credential", {"client_token": "UPPER_" + "x" * 30}),
+])
+def test_change_set_refuses_an_unsafe_context(case_id, changes):
     with pytest.raises(InjectionGuardError):
-        build_create_change_set_command(
-            get_case("bad_config_push"), replace(ctx, stack_id=STACK_ID.replace("gate-9/", "gate-8/")), "cs-other-stack")
-    cred_cmd = build_create_change_set_command(get_case("expired_credential"), ctx, "cs-cred")
-    assert "ParameterKey=ApplicationDatabasePasswordGeneration,ParameterValue=rotate-tok-2" in cred_cmd
-    with pytest.raises(InjectionGuardError):
-        build_create_change_set_command(
-            get_case("bad_image_deploy"),
-            TargetContext(stack_name="honua-gate-9", region="us-east-1", bad_image_uri=bad_uri),
-            "cs-missing-params",
-        )
-    with pytest.raises(InjectionGuardError):
-        build_create_change_set_command(
-            get_case("upgrade_good_image"),
-            TargetContext(
-                stack_name="honua-gate-9", region="us-east-1",
-                good_image_uri="sha256:" + "a" * 64, existing_parameters=existing,
-            ),
-            "cs-bad",
-        )
-    with pytest.raises(InjectionGuardError):
-        build_create_change_set_command(
-            get_case("expired_credential"),
-            TargetContext(
-                stack_name="honua-gate-9", region="us-east-1",
-                client_token="UPPER_" + "x" * 30, existing_parameters=existing,
-            ),
-            "cs-bad-gen",
-        )
+        _change_set_command(case_id, replace(CHANGE_SET_CONTEXT, **changes))
 
 
 def _store_transport(store):
