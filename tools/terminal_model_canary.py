@@ -17,6 +17,7 @@ import base64
 import copy
 import hashlib
 import ipaddress
+import http.client
 import json
 import os
 import re
@@ -1182,7 +1183,7 @@ class CandidateProxyClient:
             except urllib.error.HTTPError as exc:
                 detail = self.redactor.text(exc.read(65536).decode("utf-8", "replace"))[:300]
                 raise CanaryError(f"candidate AI admission {operation} failed: {exc} ({detail})") from exc
-            except (urllib.error.URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise CanaryError(f"candidate AI admission {operation} failed: {exc}") from exc
             # The operations endpoint answers 200 for a failed operation; the status is in the body.
             data = payload.get("data") if isinstance(payload, dict) else None
@@ -1199,7 +1200,7 @@ class CandidateProxyClient:
         try:
             with self._open(urllib.request.Request(url, headers=headers), timeout=self.timeout_seconds) as response:
                 payload = strict_json(self._read(response).decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise CanaryError(f"candidate signing manifest request failed: {exc}") from exc
         if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
             payload = payload["data"]
@@ -1301,7 +1302,7 @@ class CandidateProxyClient:
                     message, code=f"http-{exc.code}",
                     elapsed_ms=round((time.monotonic() - started) * 1000)) from exc
             raise CanaryError(message) from exc
-        except (urllib.error.URLError, TimeoutError, UnicodeDecodeError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, UnicodeDecodeError) as exc:
             raise CanaryError(f"candidate Studio proxy request failed: {exc}") from exc
         elapsed_ms = round((time.monotonic() - started) * 1000)
         event_types = {"message_start": "MessageStart", "text_delta": "TextDelta",

@@ -136,20 +136,21 @@ and never requires it. It stays a GA gate; GA admission requires the rc.2 baseli
 - [ ] Collect seven consecutive passing six-hour canaries bound to this digest. Retain every observed
   run since minting, including failures, so readiness cannot omit a failure. Continue canaries until
   promotion; the latest seven must meet cadence and freshness bounds.
-- [ ] During the burn, run the genuine-model journey on both GA cells with the same complete
-  two-attempt ledger and failure attribution rule. Check the cost ceiling before teardown.
-- [ ] Prove signed rc.3 → rc.N → rc.3 application update and rollback on both GA cells using the existing
-  ECS deploy backend and approved preflight/apply/rollback actuators. Keep a GP job in flight
-  and prove it finishes exactly once, rc.3 serves on rc.N's schema or refuses cleanly, and no
-  version-skew corruption occurs. Verify restored data, client import/publish/query, serving health,
-  graceful draining and cleanup. Same-version traffic shifting or a manual alias flip is insufficient.
+- [ ] During the burn, observe the seven consecutive passing six-hour canaries bound to this
+  digest. No promotion class is produced during the burn ([BURN-IN-PROMOTION.md](BURN-IN-PROMOTION.md)).
+  The single GA cell is `aws-ecs/postgresql` (`GA_CELLS` in `tools/check_promotion_readiness.py` and
+  `e2e/runner/update_rollback.py`).
+- [ ] Optional update/rollback rehearsal (not required for promotion under the 2026-12-20 ruling;
+  `aws-update-rollback.yml` currently targets the retired `e2e-cloud-aws.yml` workflow): when
+  re-enabled on the Launch Stack path, prove signed rc.3 -> rc.N -> rc.3 application update and
+  rollback on the GA cell (`aws-ecs/postgresql`) with an in-flight GP job finishing exactly once.
 - For any optional Lambda evidence (not certified for rc.2), attach the exact lock, server SHA, x86_64 source/ECR digests, run URL/times,
   function/alias and before/after/rollback versions, executed serving assertions and teardown inventory
   and outcomes. Re-read contracts from the booted candidate. A source-built substitute or health-only
   receipt cannot discharge the bill's application upgrade/rollback items.
-- [ ] The release promise v2 `cite` row passes for this candidate; promotion enforces it. Every
-  promotion evidence class is declared and bound to this digest; no class is carried forward from
-  another lock or hand-minted outside a workflow.
+- [ ] The release promise v2 `cite` and `journey-installed` rows pass for this candidate; `promote.yml`
+  enforces them directly. Every declared nightly promotion class is bound to this digest; no class
+  is carried forward from another lock or hand-minted outside a workflow.
 - Preserve Lambda Preview labeling consistency (informational for rc.2). The matrix row is `preview` / `pending`; supported
   status requires the full passed bill and a real HTTPS `qualificationReceipt` bound by
   `qualification_candidate_digest` to the exact manifest. A receipt reference alone is insufficient.

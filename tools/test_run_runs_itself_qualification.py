@@ -71,6 +71,7 @@ class FakeRunsItselfAws:
         self.tap_confirmed, self.sub_endpoint = True, ''
         self.sqs_sent, self.dlq_count, self.outbox = 2.0, 0, []
         self.watchdog_mode = {STACK: 'Act', BUDGET_STACK: 'Act'}
+        self.resolved_watchdog_mode: str | None = 'Act'
         self.attempt = {STACK: RUN, BUDGET_STACK: RUN}
         self.fault = {STACK: 'None', BUDGET_STACK: 'None'}
         self.db_status = {STACK: 'available', BUDGET_STACK: 'available'}
@@ -171,6 +172,11 @@ class FakeRunsItselfAws:
         if operation == 'get-queue-attributes':
             return {'Attributes': {'ApproximateNumberOfMessages': str(self.dlq_count)}}
         if operation == 'get-parameter':
+            name = args[args.index('--name') + 1]
+            if name.endswith('/watchdog/mode'):
+                if self.resolved_watchdog_mode is None:
+                    raise AwsCommandError('ParameterNotFound', 'ParameterNotFound')
+                return {'Parameter': {'Value': self.resolved_watchdog_mode}}
             return {'Parameter': {'Value': self._state_raw()}}
         if operation == 'describe-db-instances':
             stack = args[args.index('--db-instance-identifier') + 1].removeprefix('db-')
@@ -605,6 +611,21 @@ def test_install_identity_comes_from_the_stacks_not_the_driver(tmp_path):
     (tmp_path / 'b').mkdir()
     proof, _, _ = _run(tmp_path / 'b', aws=aws)
     assert proof['watchdogMode'] == 'NotifyOnly' and proof['status'] == 'FAIL'
+
+
+@pytest.mark.parametrize(('resolved', 'expected_mode', 'expected_status'), [
+    ('Act', 'Act', 'PASS'),
+    ('Off', 'Off', 'FAIL'),
+    (None, None, 'FAIL'),
+])
+def test_auto_watchdog_mode_resolves_from_ssm_parameter(tmp_path, resolved, expected_mode, expected_status):
+    aws = FakeRunsItselfAws()
+    aws.watchdog_mode[STACK] = 'Auto'
+    aws.resolved_watchdog_mode = resolved
+    proof, _, _ = _run(tmp_path, aws=aws)
+    assert proof['watchdogMode'] == expected_mode
+    assert proof['status'] == expected_status
+    assert ('ssm', 'get-parameter', ('--name', f'/honua/{STACK}/watchdog/mode')) in aws.calls
 
 
 def test_proof_records_the_hash_of_the_template_the_primary_stack_was_created_from(tmp_path):

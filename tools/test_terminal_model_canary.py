@@ -2273,6 +2273,29 @@ def test_failure_cause_requires_transport_5xx_or_a_driver_crash():
         assert canary.failure_cause(wrapped) == "infrastructure"
 
 
+@pytest.mark.parametrize("fail_on_call,match", [
+    (1, "candidate signing manifest request failed"),
+    (2, "candidate Studio proxy request failed"),
+])
+def test_complete_wraps_truncated_http_response_in_canary_error(monkeypatch, fail_on_call, match):
+    import http.client
+
+    client = _sse_client(monkeypatch, "")
+    real_read = client._read
+    calls = 0
+
+    def maybe_raise_truncated(response):
+        nonlocal calls
+        calls += 1
+        if calls == fail_on_call:
+            raise http.client.IncompleteRead(b"partial", 10)
+        return real_read(response)
+
+    monkeypatch.setattr(client, "_read", maybe_raise_truncated)
+    with pytest.raises(canary.CanaryError, match=match):
+        client.complete([{"role": "user", "content": "advance"}], {"runNonce": "n"})
+
+
 @pytest.mark.parametrize("when,how,attribution", [
     ("before", "raise", "undetermined"),
     ("after", "raise", "model"),
