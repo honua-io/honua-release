@@ -46,6 +46,10 @@ class Deadline:
     def remaining(self) -> float:
         return self.ends_at - self.clock.monotonic()
 
+    def require_time(self, step: str) -> None:
+        if self.remaining() <= 0:
+            raise StepTimeout(f"the run's time ended while {step}")
+
     def wait_until(self, reached: Callable[[], bool], limit: tuple[float, str]) -> None:
         seconds, goal = limit
         step_ends_at = min(self.ends_at, self.clock.monotonic() + seconds)

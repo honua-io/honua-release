@@ -5,10 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import datetime as dt
 import json
-from pathlib import Path
+import os
 import secrets
 import string
-import tempfile
 from typing import Any
 
 from .procedures import UPDATED, ChangeSetProcedure, check
@@ -78,14 +77,13 @@ class CredentialRotation(ChangeSetProcedure):
         return False
 
     def _store_new_password(self) -> tuple[str, ...]:
-        """Passed in a private file, so that the password never appears in a command line or a log."""
+        """Passed in a file that exists only in memory, so the password reaches no disk, command line or log."""
         password = "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(PASSWORD_LENGTH))
-        with tempfile.TemporaryDirectory() as folder:
-            secret_file = Path(folder) / "credentials.json"
-            secret_file.touch(mode=0o600)
-            secret_file.write_text(json.dumps({"username": DATABASE_USER, "password": password}), encoding="utf-8")
+        with open(os.memfd_create("credentials"), "w", encoding="utf-8") as memory:
+            json.dump({"username": DATABASE_USER, "password": password}, memory)
+            memory.flush()
             stored = self.harness.aws(
                 "secretsmanager", "put-secret-value",
                 "--secret-id", self.harness.stack.installation.resources["ApplicationDatabaseCredentials"],
-                "--secret-string", f"file://{secret_file}")
+                "--secret-string", f"file:///proc/{os.getpid()}/fd/{memory.fileno()}")
         return tuple(stored.get("VersionStages") or [])

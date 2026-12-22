@@ -309,11 +309,16 @@ def _merge_previous_parameters(
     return merged
 
 
+@dataclass(frozen=True)
+class ChangeSetRequest:
+    name: str
+    rollback: RollbackTriggers = NO_ROLLBACK_TRIGGERS
+
+
 def build_create_change_set_command(
     spec: CaseSpec,
     context: TargetContext,
-    change_set_name: str,
-    rollback: RollbackTriggers = NO_ROLLBACK_TRIGGERS,
+    change_set: ChangeSetRequest,
 ) -> tuple[str, ...]:
     validate_stack_name(context.stack_name)
     if not context.existing_parameters:
@@ -329,14 +334,14 @@ def build_create_change_set_command(
         "--stack-name",
         context.stack_id or context.stack_name,
         "--change-set-name",
-        change_set_name,
+        change_set.name,
         "--use-previous-template",
         "--change-set-type",
         "UPDATE",
         "--on-stack-failure",
         "ROLLBACK",
         "--rollback-configuration",
-        rollback.as_json(),
+        change_set.rollback.as_json(),
         "--capabilities",
         *STACK_CAPABILITIES,
         "--parameters",

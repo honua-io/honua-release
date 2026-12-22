@@ -66,10 +66,11 @@ def read_job(api: ServiceApi, job_id: str) -> dict[str, Any]:
 
 
 def imported_table(job: dict[str, Any]) -> ImportedTable:
-    try:
-        return ImportedTable(str(job["connectionId"]), str(job["schema"]), str(job["physicalTableName"]))
-    except KeyError as error:
-        raise ServiceError(f"the completed import job lacks {error}") from error
+    """Where a completed import stored its rows; the server names the place only once the job is complete."""
+    place = [job.get(name) for name in ("connectionId", "schema", "physicalTableName")]
+    if not all(isinstance(part, str) and part for part in place):
+        raise ServiceError("the completed import job does not say where its table is")
+    return ImportedTable(*place)
 
 
 def publish_table(api: ServiceApi, table: ImportedTable, layer: dict[str, Any]) -> str:

@@ -17,6 +17,7 @@ from tools.live_failure_suite.cli import main as cli_main
 from tools.live_failure_suite.injectors import (
     InjectionGuardError,
     TargetContext,
+    ChangeSetRequest,
     build_create_change_set_command,
     build_fis_start_command,
     resolve_fis_template,
@@ -275,7 +276,7 @@ CHANGE_SET_CONTEXT = TargetContext(
 
 
 def _change_set_command(case_id, context=CHANGE_SET_CONTEXT):
-    return build_create_change_set_command(get_case(case_id), context, "cs-test")
+    return build_create_change_set_command(get_case(case_id), context, ChangeSetRequest("cs-test"))
 
 
 def test_bad_image_change_set_rolls_back_and_keeps_other_parameters():

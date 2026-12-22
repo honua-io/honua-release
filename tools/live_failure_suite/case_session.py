@@ -71,6 +71,7 @@ class CaseSession:
     injected: Moment | None = None
     recovery: Recovery | None = None
     desired_tasks: int = 0
+    relapse: list[str] = field(default_factory=list)
     tally: ProbeTally = field(default_factory=ProbeTally)
     outage_tally: ProbeTally = field(default_factory=ProbeTally)
 
@@ -91,7 +92,14 @@ class CaseSession:
         except ServiceError:
             # An unreadable inbox is read again next round; the case still ends with a successful read.
             pass
+        if self.recovery is not None and not self.relapse:
+            self.relapse = self._health_problems_without_scaling()
         return acknowledged
+
+    def _health_problems_without_scaling(self) -> list[str]:
+        """A lost task that is replaced before the case's last look, while other tasks answer every write."""
+        stack = self.harness.stack
+        return stack.health_problems() if stack.service()["desiredCount"] == self.desired_tasks else []
 
     def watch_until(self, reached: Callable[[], bool], limit: tuple[float, str]) -> None:
         def watched() -> bool:
@@ -135,6 +143,7 @@ class CaseSession:
                 self.watch_until(healthy, (SCALING_LIMIT_SECONDS, "a healthy install"))
             except StepTimeout as error:
                 problems.append(str(error))
+        problems += self.relapse
         if self.tally.failed:
             problems.append(f"{self.tally.failed} of {self.tally.sent} writes failed")
         if problems:
@@ -172,7 +181,8 @@ class CaseSession:
         """A last write and inbox read that must succeed, then every acknowledged write read back."""
         self.probe.write(self.harness.clock.moment().utc)
         self.harness.inbox.read()
-        return self.probe.verify(self.harness.clock.moment().utc)
+        return self.probe.verify(
+            self.harness.clock.moment().utc, lambda: self.harness.deadline.require_time("reading the writes back"))
 
     def operator_actions(self, recovery: Recovery) -> list[str]:
         """Every AWS change this run itself made between the end of the injection and the recovery."""

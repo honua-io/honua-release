@@ -7,10 +7,11 @@ from dataclasses import replace
 from .aws_calls import AwsCall
 from .gate_stack import SETTLED_STACK_STATUSES, GateStack
 from .injectors import (
-    NO_ROLLBACK_TRIGGERS,
-    STACK_ID_RE,
+    ChangeSetRequest,
     InjectionGuardError,
+    NO_ROLLBACK_TRIGGERS,
     RollbackTriggers,
+    STACK_ID_RE,
     TargetContext,
     build_create_change_set_command,
 )
@@ -45,7 +46,7 @@ class ChangeSetRunner:
         current = replace(context, existing_parameters=self._stack.parameters(),
                           stack_id=self._stack.installation.stack_id)
         self._pending = name
-        self._aws(*build_create_change_set_command(spec, current, name, rollback))
+        self._aws(*build_create_change_set_command(spec, current, ChangeSetRequest(name, rollback)))
         self._deadline.wait_until(lambda: self._created(name), (CHANGE_SET_LIMIT_SECONDS, "the change set"))
         described = self._describe(name)
         changes = [item.get("ResourceChange") or {} for item in described.get("Changes") or []]

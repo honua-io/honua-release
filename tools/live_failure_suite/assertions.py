@@ -56,11 +56,14 @@ class DataProbe:
         self._transport.write_record(record_id, record)
         self._acknowledged.append(AcknowledgedWrite(record_id, payload_checksum(record), acknowledged_at))
 
-    def verify(self, verified_at: str) -> ProbeResult:
+    def verify(self, verified_at: str, before_each_read: Callable[[], None] = lambda: None) -> ProbeResult:
         if not self._acknowledged:
             raise ValueError(f"data probe '{self.probe_id}' has no acknowledged write to verify")
         expected = {item.record_id: item.checksum for item in self._acknowledged}
-        observed = {item.record_id: self._read_checksum(item.record_id) for item in self._acknowledged}
+        observed = {}
+        for item in self._acknowledged:
+            before_each_read()
+            observed[item.record_id] = self._read_checksum(item.record_id)
         return ProbeResult(
             probe_id=self.probe_id,
             expected_checksum=payload_checksum(expected),

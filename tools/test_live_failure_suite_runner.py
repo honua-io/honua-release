@@ -20,13 +20,15 @@ from tools.live_failure_fakes import (
     fis_template,
 )
 from tools.live_failure_suite import CASES, StackVariant, evaluate_suite, resolve_cases, worker_job
+from tools.live_failure_suite.assertions import DataProbe
 from tools.live_failure_suite.aws_calls import RecordedAws
 from tools.live_failure_suite.injectors import TargetContext
 from tools.live_failure_suite.live import LiveInputs, run_live
 from tools.live_failure_suite.models import OutcomeStatus, SuiteSummary
-from tools.live_failure_suite.probe_layer import ProbeLayer
+from tools.live_failure_suite.probe_layer import ProbeLayer, imported_table
 from tools.live_failure_suite.service_api import ServiceError
 from tools.live_failure_suite.suite_runner import CaseRunner
+from tools.live_failure_suite.waiting import Clock, Deadline, StepTimeout
 
 HA = StackVariant.HIGH_AVAILABILITY
 STANDARD = StackVariant.STANDARD
@@ -381,6 +383,30 @@ def test_a_probe_write_without_a_feature_id_is_a_failed_write():
     with pytest.raises(ServiceError) as refused:
         layer._write("record", {"probeId": "p", "writtenAt": "now"})
     assert refused.value.status == 201
+
+
+def test_a_task_lost_and_replaced_before_the_last_look_is_red():
+    subject = lab(HA)
+
+    def lose_a_task():
+        lost = subject.world.tasks.pop()
+        subject.world.time.after(30, lambda: subject.world.tasks.append(lost))
+
+    subject.world.time.after(200, lose_a_task)
+    red(subject.run("ecs_task_kill"), "broke again after it recovered")
+
+
+def test_reading_the_writes_back_ends_with_the_run():
+    expired = Deadline.after(Clock(monotonic=lambda: 10.0), 0)
+    probe = DataProbe("probe", SimpleNamespace(write_record=lambda *_: None, read_record=lambda *_: None))
+    probe.write("now")
+    with pytest.raises(StepTimeout):
+        probe.verify("now", lambda: expired.require_time("reading the writes back"))
+
+
+def test_an_import_that_does_not_name_its_connection_is_refused():
+    with pytest.raises(ServiceError):
+        imported_table({"connectionId": None, "schema": "public", "physicalTableName": "t"})
 
 
 def test_a_second_lost_task_is_red_even_while_writes_succeed():
