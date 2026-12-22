@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import urllib.error
 import urllib.parse
 
 import pytest
@@ -166,6 +167,24 @@ def test_a_producer_with_more_runs_than_one_listing_returns_is_read_to_the_horiz
     assert complete and len(history) == len({run["id"] for run in history}) == 1479
     executed = w._producer_runs(w.ReceiptSource("o/r", "ci.yml", "full-ci.json"), "t", since)
     assert {run["id"] for run in executed} == set(range(1, 281))
+
+
+@pytest.mark.parametrize("failing,answer", [
+    ("page=2", "not found"), ("page=2", {}), ("page=2", {"workflow_runs": None}),
+    ("created=", "not found"), ("created=", {}), ("created=", {"workflow_runs": []}),
+])
+def test_a_history_that_stops_answering_partway_is_incomplete(monkeypatch, failing, answer):
+    listing = _capped_listing([_run(day / 40, run_id=day) for day in range(1, 1480)])
+
+    def get(url, token):
+        if failing not in url:
+            return listing(url, token)
+        if answer == "not found":
+            raise urllib.error.HTTPError(url, 404, answer, {}, None)
+        return answer
+    monkeypatch.setattr(w, "_get", get)
+    _, complete = w._completed_history("https://api/runs?branch=trunk", "t", NOW - dt.timedelta(days=37))
+    assert not complete
 
 
 def test_a_promise_row_whose_history_cannot_be_read_says_so(monkeypatch):

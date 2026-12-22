@@ -437,7 +437,8 @@ def _completed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[
         unseen = {run.get("id"): run for run in batch if run.get("id") not in found}
         found.update(unseen)
         if complete:
-            return list(found.values()), True
+            # A continued listing starts at a run already read, so an empty one was not answered.
+            return list(found.values()), bool(batch) or not created_until
         created = [stamp for stamp in (run.get("created_at") for run in batch) if instant(stamp) is not None]
         if not unseen or not created:
             break
@@ -450,11 +451,13 @@ def _listed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[lis
     runs: list[dict] = []
     for page in range(1, _HISTORY_PAGES + 1):
         try:
-            batch = _get(f"{listing}&per_page={_PAGE_SIZE}&page={page}", token).get("workflow_runs") or []
+            batch = _get(f"{listing}&per_page={_PAGE_SIZE}&page={page}", token).get("workflow_runs")
         except urllib.error.HTTPError as exc:
             if exc.code == HTTPStatus.NOT_FOUND:
-                return [], True
+                return runs, page == 1
             raise
+        if not isinstance(batch, list):
+            return runs, False
         older = [run for run in batch if (instant(run.get("created_at")) or horizon) < horizon]
         runs.extend(run for run in batch if run not in older)
         if older or len(batch) < _PAGE_SIZE:
