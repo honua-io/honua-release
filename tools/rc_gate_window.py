@@ -451,17 +451,20 @@ def _listed_history(listing: str, token: str, horizon: dt.datetime) -> tuple[lis
     runs: list[dict] = []
     for page in range(1, _HISTORY_PAGES + 1):
         try:
-            batch = _get(f"{listing}&per_page={_PAGE_SIZE}&page={page}", token).get("workflow_runs")
+            answer = _get(f"{listing}&per_page={_PAGE_SIZE}&page={page}", token)
         except urllib.error.HTTPError as exc:
             if exc.code == HTTPStatus.NOT_FOUND:
                 return runs, page == 1
             raise
+        batch = answer.get("workflow_runs")
         if not isinstance(batch, list):
             return runs, False
         older = [run for run in batch if (instant(run.get("created_at")) or horizon) < horizon]
         runs.extend(run for run in batch if run not in older)
-        if older or len(batch) < _PAGE_SIZE:
+        if older:
             return runs, True
+        if len(batch) < _PAGE_SIZE:
+            return runs, len(runs) >= (answer.get("total_count") or 0)
     return runs, False
 
 

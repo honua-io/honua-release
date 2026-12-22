@@ -153,8 +153,9 @@ def _capped_listing(runs: list[dict]):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
         until = query.get("created", ["<=9999"])[0].removeprefix("<=")
         page, size = int(query["page"][0]), int(query["per_page"][0])
-        listed = [run for run in ordered if run["created_at"] <= until][:w._HISTORY_PAGES * w._PAGE_SIZE]
-        return {"workflow_runs": listed[(page - 1) * size:page * size]}
+        matching = [run for run in ordered if run["created_at"] <= until]
+        listed = matching[:w._HISTORY_PAGES * w._PAGE_SIZE]
+        return {"workflow_runs": listed[(page - 1) * size:page * size], "total_count": len(matching)}
     return get
 
 
@@ -171,6 +172,7 @@ def test_a_producer_with_more_runs_than_one_listing_returns_is_read_to_the_horiz
 
 @pytest.mark.parametrize("failing,answer", [
     ("page=2", "not found"), ("page=2", {}), ("page=2", {"workflow_runs": None}),
+    ("page=2", {"workflow_runs": [], "total_count": 1479}),
     ("created=", "not found"), ("created=", {}), ("created=", {"workflow_runs": []}),
 ])
 def test_a_history_that_stops_answering_partway_is_incomplete(monkeypatch, failing, answer):
