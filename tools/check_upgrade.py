@@ -85,38 +85,43 @@ def _schema_floor(schema: str) -> int | None:
     return int(digits) if digits else None
 
 
-def _matrix_transition_rows(prior_comps: dict, prior_matrix: dict, cand_contracts: dict) -> list[dict]:
+def _dropped_client_rows(
+    prior_comps: dict, contract: str, clients_pair: tuple[dict, dict]
+) -> list[dict]:
+    prior_clients, cand_clients = clients_pair
+    return [
+        {"check": f"dropped-client:{contract}:{client}", "status": "fail",
+         "why": f"upgrade drops previously supported client {client!r} from {contract!r}"}
+        for client in prior_clients
+        if client in prior_comps and client not in cand_clients
+    ]
+
+
+def evaluate_matrix_transitions(
+    prior: dict, prior_matrix: dict, candidate_matrix: dict
+) -> list[dict]:
+    prior_comps = prior.get("components") or {}
+    cand_contracts = candidate_matrix.get("contracts") or {}
     rows: list[dict] = []
     for contract, prior_body in (prior_matrix.get("contracts") or {}).items():
         if contract not in cand_contracts:
             rows.append({"check": f"removed-contract:{contract}", "status": "fail",
                          "why": f"upgrade removes contract {contract!r} from the candidate matrix"})
             continue
+        prior_clients = (prior_body or {}).get("clients") or {}
         cand_clients = (cand_contracts[contract] or {}).get("clients") or {}
-        for client in (prior_body or {}).get("clients") or {}:
-            if client in prior_comps and client not in cand_clients:
-                rows.append({"check": f"dropped-client:{contract}:{client}", "status": "fail",
-                             "why": f"upgrade drops previously supported client {client!r} from {contract!r}"})
+        rows.extend(_dropped_client_rows(prior_comps, contract, (prior_clients, cand_clients)))
     return rows
 
 
-def evaluate_upgrade(
-    prior: dict,
-    candidate: dict,
-    candidate_matrix: dict,
-    prior_matrix: dict | None = None,
-) -> tuple[list[dict], str]:
+def evaluate_upgrade(prior: dict, candidate: dict, candidate_matrix: dict) -> tuple[list[dict], str]:
     prior_comps = prior.get("components") or {}
     cand_comps = candidate.get("components") or {}
-    cand_contracts = candidate_matrix.get("contracts") or {}
-    rows: list[dict] = (
-        _matrix_transition_rows(prior_comps, prior_matrix, cand_contracts)
-        if prior_matrix is not None else []
-    )
+    rows: list[dict] = []
 
     # 1. Old-client compatibility: each client version the prior release pinned must satisfy the
     #    candidate matrix range for every contract that still names it.
-    for contract, body in cand_contracts.items():
+    for contract, body in (candidate_matrix.get("contracts") or {}).items():
         for client, spec in (body.get("clients") or {}).items():
             prior_comp = prior_comps.get(client)
             if not prior_comp:
@@ -179,7 +184,12 @@ def main(argv: list[str] | None = None) -> int:
     matrix = yaml.safe_load(Path(args.candidate_matrix).read_text(encoding="utf-8")) or {}
     prior_matrix = yaml.safe_load(Path(args.prior_matrix).read_text(encoding="utf-8")) if args.prior_matrix else None
 
-    rows, overall = evaluate_upgrade(prior, candidate, matrix, prior_matrix=prior_matrix)
+    rows, overall = evaluate_upgrade(prior, candidate, matrix)
+    if prior_matrix is not None:
+        transition_rows = evaluate_matrix_transitions(prior, prior_matrix, matrix)
+        rows = [*transition_rows, *rows]
+        if any(r["status"] == "fail" for r in transition_rows):
+            overall = "fail"
     print(f"== upgrade compatibility — {overall.upper()} ==")
     for r in rows:
         print(f"  [{r['status'].upper():7}] {r['check']}: {r['why']}")
