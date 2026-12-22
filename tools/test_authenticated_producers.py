@@ -260,13 +260,18 @@ def test_installed_stack_mismatch_leaves_no_receipt(monkeypatch, tmp_path):
     None,
     "",
     "not-a-date",
-    (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat().replace("+00:00", "Z"),
-    (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+    "stale",
+    "future",
 ])
 def test_missing_stale_or_future_cohort_observation_time_leaves_no_receipt(monkeypatch, tmp_path, observed_at):
     _admission, proof = admit(monkeypatch, tmp_path)
+    now = dt.datetime.now(dt.timezone.utc)
     if observed_at is None:
         proof.pop("observedAt", None)
+    elif observed_at == "stale":
+        proof["observedAt"] = (now - dt.timedelta(days=8)).isoformat().replace("+00:00", "Z")
+    elif observed_at == "future":
+        proof["observedAt"] = (now + dt.timedelta(hours=1)).isoformat().replace("+00:00", "Z")
     else:
         proof["observedAt"] = observed_at
     assert run("ai") == 1
