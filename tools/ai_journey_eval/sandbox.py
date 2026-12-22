@@ -30,7 +30,7 @@ done
 if [ ! -e "$resolver" ]; then mkdir -p "$(dirname "$resolver")"; printf '%s\\n' "$nameservers" > "$resolver"; fi
 mount -o remount,bind,ro /
 cd /srv/trial/work
-exec "$@"
+exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs -- "$@"
 '''
 _PROBE = '''while read -r _ mounted _; do
   case "$mounted" in

@@ -166,6 +166,17 @@ def _count_consecutive_greens(runs: list[CaseRun], current_sha: str, config: Fla
     return streak, blockers
 
 
+def _max_consecutive_greens(runs: list[CaseRun], current_sha: str, config: FlakeBudgetConfig) -> int:
+    best = current = 0
+    for run in runs:
+        if run.definition_sha256 != current_sha or _run_satisfies_entry_checks(run, config):
+            current = 0
+            continue
+        current += 1
+        best = max(best, current)
+    return best
+
+
 def _build_escalation(case_id: str, reason: str, config: FlakeBudgetConfig) -> dict[str, Any]:
     return {
         "caseId": case_id,
@@ -177,6 +188,9 @@ def _build_escalation(case_id: str, reason: str, config: FlakeBudgetConfig) -> d
 
 
 def _classify_case(case_id: str, stats: dict[str, Any], config: FlakeBudgetConfig) -> tuple[str, str, dict[str, Any] | None]:
+    if stats["dataLossInWindow"]:
+        reason = "data loss detected within the rolling window"
+        return "budget_breach", reason, _build_escalation(case_id, reason, config)
     if stats["breached"]:
         reason = (
             f"flake rate {stats['flakeRate']:.2%} exceeds budget "
@@ -208,6 +222,7 @@ def _evaluate_case(entry: Any, idx: int, config: FlakeBudgetConfig) -> tuple[dic
     pass_rate = passes / len(window) if window else 0.0
     flake_rate = failures / len(window) if window else 0.0
     streak, blockers = _count_consecutive_greens(runs, current_sha, config)
+    ever_admitted = _max_consecutive_greens(runs, current_sha, config) >= config.entry_consecutive_greens
     admitted_sha = case.get("admittedDefinitionSha256")
     prior_matches_current = prior_gating and (
         admitted_sha == current_sha
@@ -225,7 +240,8 @@ def _evaluate_case(entry: Any, idx: int, config: FlakeBudgetConfig) -> tuple[dic
         "blockers": blockers,
         "latestOk": bool(matching_runs) and not _run_satisfies_entry_checks(matching_runs[-1], config),
         "breached": breached,
-        "admitted": streak >= config.entry_consecutive_greens or prior_matches_current,
+        "dataLossInWindow": any(run.data_loss_detected is True for run in window),
+        "admitted": streak >= config.entry_consecutive_greens or prior_matches_current or ever_admitted,
     }
     bucket, reason, escalation = _classify_case(case_id, stats, config)
     record = {

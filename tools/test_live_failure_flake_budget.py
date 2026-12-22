@@ -102,12 +102,15 @@ def test_three_greens_missing_recovery_or_data_loss_rejected_from_gating():
         },
     ])
     report = flake_budget.evaluate_history(_load_default_config(), history)
+    assert report["status"] == "FAIL"
     assert report["gatingCases"] == []
-    assert len(report["soakEntryCases"]) == 3
-    by_id = {case["caseId"]: case for case in report["soakEntryCases"]}
-    assert "missing recovery-time metric" in by_id["no-recovery"]["reason"]
-    assert "missing data-loss check" in by_id["no-data-loss"]["reason"]
-    assert "data loss detected" in by_id["with-data-loss"]["reason"]
+    soak_by_id = {case["caseId"]: case for case in report["soakEntryCases"]}
+    breach_by_id = {case["caseId"]: case for case in report["budgetBreachingCases"]}
+    assert set(soak_by_id) == {"no-recovery", "no-data-loss"}
+    assert "missing recovery-time metric" in soak_by_id["no-recovery"]["reason"]
+    assert "missing data-loss check" in soak_by_id["no-data-loss"]["reason"]
+    assert set(breach_by_id) == {"with-data-loss"}
+    assert "data loss" in breach_by_id["with-data-loss"]["reason"]
 
 
 def test_flake_budget_breach_escalates_non_silently_and_exits_nonzero(tmp_path):
@@ -254,3 +257,35 @@ def test_exact_five_percent_flake_boundary_does_not_breach():
     assert report["budgetBreachingCases"] == []
     assert [c["caseId"] for c in report["gatingCases"]] == ["boundary-case"]
     assert report["gatingCases"][0]["flakeRate"] == 0.05
+
+
+@pytest.mark.parametrize("pass_count", [3, 19])
+def test_failure_after_entry_streak_breaches_even_without_admitted_gating_flag(pass_count):
+    runs = [_make_run(i, "pass") for i in range(1, pass_count + 1)] + [_make_run(pass_count + 1, "fail")]
+    history = _history([{
+        "caseId": "implicit-admission",
+        "currentDefinitionSha256": SHA_V1,
+        "runs": runs,
+    }])
+    report = flake_budget.evaluate_history(_load_default_config(), history)
+    assert report["status"] == "FAIL"
+    assert [c["caseId"] for c in report["budgetBreachingCases"]] == ["implicit-admission"]
+    assert report["soakEntryCases"] == []
+
+
+@pytest.mark.parametrize("trailing_passes", [3, 19])
+def test_data_loss_in_window_breaches_even_after_clean_recovery_runs(trailing_passes):
+    runs = [_make_run(1, "fail", dataLossDetected=True)] + [
+        _make_run(i, "pass") for i in range(2, trailing_passes + 2)
+    ]
+    history = _history([{
+        "caseId": "data-loss-case",
+        "currentDefinitionSha256": SHA_V1,
+        "admittedGating": True,
+        "runs": runs,
+    }])
+    report = flake_budget.evaluate_history(_load_default_config(), history)
+    assert report["status"] == "FAIL"
+    assert [c["caseId"] for c in report["budgetBreachingCases"]] == ["data-loss-case"]
+    assert "data loss" in report["budgetBreachingCases"][0]["reason"]
+    assert len(report["escalations"]) == 1

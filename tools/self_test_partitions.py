@@ -36,6 +36,7 @@ ALLOWED_SKIPS = (
     "e2e/test_cloud.py::test_cell_operation_policy_literal_is_accepted_by_terraform_for_the_iac_type",
     "tools/test_agent_e2e_aws_install.py::test_real_binary_catalog_and_development_issuer",
     "tools/test_g3_compose_quickstart.py::test_live_public_quickstart_when_the_server_checkout_is_present",
+    "tools/ai_journey_eval/test_isolation_and_campaign.py::test_sandbox_drops_capabilities_before_exec",
 )
 
 

@@ -68,6 +68,24 @@ def test_host_paths_are_rewritten_for_the_sandbox(tmp_path):
     assert view == {'HOME': '/srv/trial/home', 'LANG': 'C'}
 
 
+def test_sandbox_drops_capabilities_before_exec(tmp_path):
+    assert 'exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs -- "$@"' in sandboxes._ENTER
+    import subprocess
+    work = tmp_path / 'work'
+    work.mkdir()
+    result = subprocess.run(
+        Sandbox(tmp_path, tmp_path).command(['cat', '/proc/self/status']),
+        capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode != 0 and 'uid_map' in result.stderr:
+        pytest.skip('unprivileged user namespaces are disabled on this host')
+    assert result.returncode == 0, result.stderr
+    fields = dict(line.split(':\t', 1) for line in result.stdout.splitlines() if ':\t' in line)
+    for cap in ('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb'):
+        assert fields[cap] == '0000000000000000', f'{cap}={fields[cap]}'
+    assert fields['NoNewPrivs'] == '1'
+
+
 def test_claude_transcript():
     started = {'type': 'system', 'subtype': 'init', 'skills': [SKILL], 'mcp_servers': [{'name': 'x'}]}
     opened = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'input': {'skill': SKILL}}]}}
