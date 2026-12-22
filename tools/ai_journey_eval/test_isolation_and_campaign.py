@@ -195,12 +195,13 @@ def test_rescoring_keeps_only_conversations_the_new_scoring_would_have_had(run_t
         rescore_trial(record, {'task': Task('task', 'Reworded.', {'answer': 'x'})}, Accepting([]))
 
 
-def test_an_unreadable_login_still_removes_the_trial_directory(run_trial, monkeypatch):
-    removed = []
+def test_an_unreadable_login_still_removes_the_trial_directory(run_trial, monkeypatch, tmp_path):
+    scratch = tmp_path / 'scratch'
+    scratch.mkdir()
     monkeypatch.setattr(campaigns.TrialSession, 'secrets', lambda session: json.loads('{'))
-    monkeypatch.setattr(campaigns.shutil, 'rmtree', removed.append)
+    monkeypatch.setattr(campaigns.tempfile, 'mkdtemp', lambda prefix: str(scratch))
     assert run_trial(WITHOUT_SKILL, ['right'])['status'] == 'crashed'
-    assert len(removed) == 1
+    assert not scratch.exists()
 
 
 def test_failed_isolation_crashes_the_trial(run_trial, monkeypatch):
