@@ -43,6 +43,18 @@ api_post() { api_json POST "$1" "${2:-}"; }
 # jget EXPR  — read a value from $HTTP_BODY via jq, empty string on any error.
 jget() { printf '%s' "$HTTP_BODY" | jq -r "$1" 2>/dev/null || true; }
 
+# tool_call_status — how the server answered the last tools/call: ok | tool-error | transport-error.
+# Only a JSON-RPC result envelope over a 2xx response counts as an answer.
+tool_call_status() {
+  local status=""
+  case "${HTTP_CODE:-}" in
+    2??) status="$(jget 'if type == "object" and .jsonrpc == "2.0" and (.error == null)
+        and (.result | type) == "object" and (.result.content | type) == "array"
+      then (if .result.isError == true then "tool-error" else "ok" end) else empty end')" ;;
+  esac
+  printf '%s' "${status:-transport-error}"
+}
+
 # --- result emitters ------------------------------------------------------------------------------
 # All statuses are one of: pass | fail | blocked | skipped | na  (na only for format write/roundtrip)
 emit_scenario() { # id status why [evidence-json]
