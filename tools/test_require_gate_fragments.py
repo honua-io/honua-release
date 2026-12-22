@@ -30,9 +30,9 @@ def _emit(directory: Path, gate: str, **changes) -> None:
     (directory / f"{gate}.json").write_text(json.dumps(document), encoding="utf-8")
 
 
-def _report(workflow: str, workspace: Path) -> dict:
+def _report(workflow: str, workspace: Path, enforcement: str = "strict") -> dict:
     """Run the report job's fragment check and assembly steps as the workflow runs them."""
-    env = {**os.environ, **STEP_ENV, "PLATFORM_LABEL": "2026.1-rc.1", "ENFORCEMENT": "strict", "RUN_URL": RUN_URL,
+    env = {**os.environ, **STEP_ENV, "PLATFORM_LABEL": "2026.1-rc.1", "ENFORCEMENT": enforcement, "RUN_URL": RUN_URL,
            "GITHUB_OUTPUT": str(workspace / "output"), "GITHUB_STEP_SUMMARY": str(workspace / "summary")}
     if not (workspace / "tools").exists():
         (workspace / "tools").symlink_to(artifacts.ROOT / "tools")
@@ -49,11 +49,12 @@ def test_a_report_with_every_check_passes(tmp_path, workflow):
     assert _report(workflow, tmp_path)["overallStatus"] == "pass"
 
 
+@pytest.mark.parametrize("enforcement", ["strict", "bootstrap"])
 @pytest.mark.parametrize("workflow,lost", [(name, gate) for name, gates in REQUIRED.items() for gate in sorted(gates)])
-def test_a_report_missing_any_one_check_fails(tmp_path, workflow, lost):
+def test_a_report_missing_any_one_check_fails(tmp_path, workflow, lost, enforcement):
     for gate in REQUIRED[workflow] - {lost}:
         _emit(tmp_path / "fragments", gate)
-    assert _report(workflow, tmp_path)["overallStatus"] == "fail"
+    assert _report(workflow, tmp_path, enforcement)["overallStatus"] == "fail"
 
 
 @pytest.mark.parametrize("workflow", REQUIRED)
@@ -62,6 +63,7 @@ def test_a_report_with_no_check_at_all_fails(tmp_path, workflow):
 
 
 @pytest.mark.parametrize("content", ["", "not json", "[]", '{"gate": "npm"}', '{"gate": "npm", "status": "passed"}',
+                                     '{"gate": "npm", "status": ["pass"]}', '{"gate": "npm", "status": {}}',
                                      '{"gate": "pip", "status": "pass"}'])
 def test_an_unreadable_or_foreign_fragment_is_replaced_by_a_failure(tmp_path, content):
     (tmp_path / "npm.json").write_text(content, encoding="utf-8")

@@ -22,7 +22,7 @@ def fragment_problem(path: Path, gate: str) -> str | None:
         return "the emitted fragment is not JSON"
     if not isinstance(fragment, dict) or fragment.get("gate") != gate:
         return "the emitted fragment is not this check's"
-    if fragment.get("status") not in STATUSES:
+    if str(fragment.get("status")) not in STATUSES:
         return "the emitted fragment has no recognised status"
     return None
 

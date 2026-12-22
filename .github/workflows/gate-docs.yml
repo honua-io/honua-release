@@ -329,7 +329,7 @@ jobs:
               # pass) WITHOUT reddening the train; strict (a real cut) enforces it fully, same as every
               # other gate. advertised-vs-actual is unaffected: its claims are hand-picked to already
               # meet the bar, so a real red there stays a real red in both modes.
-              elif (.gate=="ga-surface" and enf!="strict") then "blocked"
+              elif (.gate=="ga-surface" and enf!="strict" and .source!="missing") then "blocked"
               elif .status=="blocked" then (if enf=="strict" then "fail" else "blocked" end)
               else "fail" end;
             ( [ .[] | . + {decided: decided($enf)} ] ) as $g
