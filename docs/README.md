@@ -90,5 +90,3 @@ and workflows finish migrating.
 ### Agent evaluation, FOSS4G pilot, and pre-ADR-0081 development notes
 
 - [`agent-e2e-mcp-resources.md`](agent-e2e-mcp-resources.md) — Native MCP resource transport component
-- [`agent-e2e-p16-private-key-probes.md`](agent-e2e-p16-private-key-probes.md) — P16 private credential transport and item probes
-- [`agent-e2e-p17-development-observer.md`](agent-e2e-p17-development-observer.md) — Historical P17 development denial observer notes
