@@ -300,7 +300,7 @@ def _run(tmp_path, aws=None, tap=None, **runner_args):
 @pytest.fixture
 def traceable_inbox(monkeypatch):
     """Every row's event can be followed into the ops inbox, so the rest of the proof decides the verdict."""
-    monkeypatch.setattr(driver, '_verify_inbox', lambda _row, _scope, _deps: [])
+    monkeypatch.setattr(driver, '_verify_inbox', lambda _row, _scope, _deps: {'inboxVerified': True})
 
 
 @pytest.mark.parametrize('row', sorted({*driver.ROW_ALARMS, *driver.ROW_WATCHDOG_STAGES}))

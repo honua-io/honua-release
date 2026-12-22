@@ -281,10 +281,10 @@ def _required_notices(row: int, receipt: dict, scope: tuple[str, list[dict]]) ->
     return owed
 
 
-def _verify_topic(row: int, receipt: dict, scope: tuple[str, tuple[dt.datetime, dt.datetime]],
+def _verify_topic(receipt: dict, scope: tuple[str, tuple[dt.datetime, dt.datetime]],
                   deps: RunsItselfDeps) -> list[dict]:
-    """Every notice of the row; those its fault owes the operations topic must be among them."""
-    stack_name, window = scope
+    """The notices the row's fault owes the operations topic, or every notice when it owes none."""
+    row, (stack_name, window) = receipt['row'], scope
     if _is_row1_sub_alarm_recovery(row, receipt):
         deps.verify_channels_healthy(deps.aws, stack_name, window)
         return _row_notices(stack_name, window, deps)
@@ -295,8 +295,8 @@ def _verify_topic(row: int, receipt: dict, scope: tuple[str, tuple[dt.datetime, 
         row, receipt, (stack_name, _row_notices(stack_name, window, deps)))}, deps)['notices']
 
 
-def _verify_inbox(row: int, scope: tuple[str, list[dict]], deps: RunsItselfDeps) -> list[str]:
-    """The incidents whose notices the ops inbox took, given those already seen on the operations topic."""
+def _verify_inbox(row: int, scope: tuple[str, list[dict]], deps: RunsItselfDeps) -> dict:
+    """Evidence that the ops inbox took the incident notices, given those already seen on the operations topic."""
     stack_name, notices = scope
     if row not in ROW_WATCHDOG_STAGES:
         raise InboxNotVerifiedError(f'Row {row} ops inbox not verified: {INBOX_UNTRACEABLE}')
@@ -310,20 +310,16 @@ def _verify_inbox(row: int, scope: tuple[str, list[dict]], deps: RunsItselfDeps)
         _poll_verification(inbox_drained, deps, INBOX_POLL_ATTEMPTS)
     except CAUGHT as error:
         raise InboxNotVerifiedError(f'Row {row} ops inbox not verified: {error}') from error
-    return sorted({item['incidentId'] for item in notices})
+    return {'inboxVerified': True, 'inboxIncidentIds': sorted({item['incidentId'] for item in notices})}
 
 
-def _record_delivery(entry: dict, receipt: dict, scope: tuple[str, tuple[dt.datetime, dt.datetime]],
-                     deps: RunsItselfDeps) -> None:
-    """Check both notification channels and write what each one showed into `entry`."""
-    row, stack_name = receipt['row'], scope[0]
-    notices = _verify_topic(row, receipt, scope, deps)
+def _topic_evidence(receipt: dict, notices: list[dict]) -> dict:
+    row = receipt['row']
     unredacted = find_unredacted_fields(notices)
     require(not unredacted, f'Row {row} notification tap contains unredacted fields: {"; ".join(unredacted)}')
     owes_notice = row in ROW_ALARMS or row in ROW_WATCHDOG_STAGES
-    entry.update(notificationVerified=owes_notice and not _is_row1_sub_alarm_recovery(row, receipt),
-                 snsMessageIds=[item['messageId'] for item in notices])
-    entry.update(inboxIncidentIds=_verify_inbox(row, (stack_name, notices), deps), inboxVerified=True, status='PASS')
+    return {'notificationVerified': owes_notice and not _is_row1_sub_alarm_recovery(row, receipt),
+            'snsMessageIds': [item['messageId'] for item in notices]}
 
 
 def _save_stderr(row_dir: Path, completed: subprocess.CompletedProcess) -> str:
@@ -372,7 +368,9 @@ def _execute_row(row: int, config: RunsItselfConfig, deps: RunsItselfDeps) -> tu
         require(completed.returncode == 0, _format_gate_failure(row, completed))
         require(receipt is not None, f'Expected exactly one receipt for row {row} on {stack_name}')
         entry['recoveryMinutes'] = validate_row_receipt(row, receipt)
-        _record_delivery(entry, receipt, (stack_name, (window_start, window_end)), deps)
+        notices = _verify_topic(receipt, (stack_name, (window_start, window_end)), deps)
+        entry.update(_topic_evidence(receipt, notices))
+        entry.update(_verify_inbox(row, (stack_name, notices), deps), status='PASS')
     except InboxNotVerifiedError as error:
         entry.update(status='NOT_VERIFIED', error=redact(str(error))[:ERROR_CHARS])
     except CAUGHT as error:
