@@ -15,6 +15,7 @@ import yaml
 import candidate_lock_file as locks
 
 PREVIOUS_TAG = '2026.1-rc.2'
+POLICY = 'contracts/2026.1-qualification-policy.json'
 
 
 @functools.lru_cache
@@ -54,7 +55,7 @@ class Trunk:
         self.git('init', '-q', '-b', 'trunk')
         self.git('config', 'user.name', 'Test')
         self.git('config', 'user.email', 'test@example.invalid')
-        for name in (locks.MATRIX, locks.GATE_PLAN, locks.RELEASE_PROMISE):
+        for name in (locks.MATRIX, locks.GATE_PLAN, locks.RELEASE_PROMISE, POLICY):
             self.write(name, (locks.ROOT / name).read_text(encoding='utf-8'))
 
     def git(self, *arguments: str) -> None:
@@ -79,7 +80,7 @@ class Trunk:
 
 @pytest.fixture(scope='module', autouse=True)
 def platform_locks_generated_once():
-    """Generating a platform lock takes seconds and depends only on the two files it is given."""
+    """Generating a platform lock takes seconds and depends only on the files it is given."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(locks, '_platform_lock', functools.lru_cache(locks._platform_lock))
         yield
@@ -124,6 +125,15 @@ def test_a_lock_still_verifies_after_trunk_moves_on(candidate):
     trunk.commit(moved)
     trunk.git('tag', '2026.1-rc.3')
     assert locks.verify(locks.canonical_bytes(document), trunk.repository)[0] == document
+
+
+def test_the_qualification_policy_is_the_one_of_the_source_commit(candidate):
+    trunk, document = candidate
+    trunk.write(POLICY, '{"rulings": {}}')
+    trunk.commit(pinned_manifest())
+    assert locks.verify(locks.canonical_bytes(document), trunk.repository)[0] == document
+    with pytest.raises(ValueError, match='honua-helm'):
+        locks.derive(trunk.repository, trunk.repository.commit('HEAD'))
 
 
 def test_whitespace_from_pasting_does_not_change_the_candidate(candidate):

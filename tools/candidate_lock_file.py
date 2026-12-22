@@ -25,6 +25,7 @@ import yaml
 
 from installer_package import published_package
 from kept_gate_receipt import ensure_lock
+from generate_platform_lock import decision_overrides_path
 from release_promise_v2 import Candidate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,12 +102,20 @@ def _server_state(manifest: dict) -> dict:
                                'migrationJournalSha256': server['migrationJournalSha256']}}
 
 
-def _platform_lock(manifest: bytes, matrix: bytes) -> bytes:
+def _qualification_policy(repository: ReleaseRepository, commit: str, release: str) -> bytes:
+    path = decision_overrides_path(release)
+    if path is None:
+        raise LockError(f'{release} names no release line')
+    return repository.file(commit, path.relative_to(ROOT).as_posix())
+
+
+def _platform_lock(manifest: bytes, matrix: bytes, policy: bytes) -> bytes:
     with tempfile.TemporaryDirectory() as scratch:
         directory = Path(scratch)
         (directory / MANIFEST).write_bytes(manifest)
         (directory / MATRIX).write_bytes(matrix)
-        ensure_lock(directory / PLATFORM_LOCK_NAME, directory / MANIFEST)
+        (directory / 'policy.json').write_bytes(policy)
+        ensure_lock(directory / PLATFORM_LOCK_NAME, directory / MANIFEST, policy=directory / 'policy.json')
         return (directory / PLATFORM_LOCK_NAME).read_bytes()
 
 
@@ -133,7 +142,8 @@ def derive(repository: ReleaseRepository, commit: str) -> tuple[dict, bytes]:
     installer = {'sourceRevision': manifest['installer']['sha'],
                  'package': published_package(manifest, 'customer'),
                  'qualificationPackage': published_package(manifest, 'qualification')}
-    platform_lock = _platform_lock(manifest_bytes, matrix_bytes)
+    platform_lock = _platform_lock(manifest_bytes, matrix_bytes,
+                                   _qualification_policy(repository, commit, str(manifest['platformRelease'])))
     _require_every_identity(platform_lock)
     components = json.loads(platform_lock)['components']
     document = {
