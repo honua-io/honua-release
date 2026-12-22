@@ -77,11 +77,15 @@ def read_state(county: County) -> dict[str, object]:
     return state
 
 
+def _is_loaded(feature: dict, row: dict) -> bool:
+    shapes = [value['coordinates'] for value in row.values() if isinstance(value, dict) and 'coordinates' in value]
+    return feature['properties'].items() <= row.items() and feature['geometry']['coordinates'] in shapes
+
+
 def _holds(county: County, table_name: str, content: str) -> bool:
-    """Whether every feature of the file is a row of the table, by its properties."""
     rows = [json.loads(line) for line in
             county.server.sql(f'SELECT to_jsonb(loaded) FROM {IMPORT_SCHEMA}.{table_name} loaded').splitlines()]
-    return all(any(feature['properties'].items() <= row.items() for row in rows)
+    return all(any(_is_loaded(feature, row) for row in rows)
                for feature in json.loads(content)['features'])
 
 

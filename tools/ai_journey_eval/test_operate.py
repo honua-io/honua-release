@@ -11,7 +11,7 @@ import pytest
 
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
 from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
-from ai_journey_eval.operate import Operate, changes, last_reply
+from ai_journey_eval.operate import Operate, _is_loaded, changes, last_reply
 
 TASKS = Path(__file__).parent / 'tasks/operate.yaml'
 PART = Operate.__new__(Operate)  # Scoring and validation need no server.
@@ -75,6 +75,14 @@ def test_an_answer_outside_the_format_is_not_a_reply(answer):
 
 def test_the_last_json_block_is_the_reply():
     assert last_reply(reply('waiting') + '\n' + reply('done'))['outcome'] == 'done'
+
+
+def test_a_loaded_feature_has_its_properties_and_its_place():
+    feature = {'properties': {'name': 'walk 0'}, 'geometry': {'type': 'Point', 'coordinates': [-157.81, 21.41]}}
+    row = {'id': 1, 'name': 'walk 0', 'geom': {'type': 'Point', 'coordinates': [-157.81, 21.41]}}
+    assert _is_loaded(feature, row)
+    assert not _is_loaded(feature, row | {'name': 'walk 1'})
+    assert not _is_loaded(feature, row | {'geom': {'type': 'Point', 'coordinates': [21.41, -157.81]}})
 
 
 def test_changes_include_what_appeared_and_disappeared():

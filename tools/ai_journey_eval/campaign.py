@@ -108,6 +108,20 @@ def corrections(checks: list[Check]) -> str:
     return ' '.join(dict.fromkeys(check.correction for check in checks if not check.passed))
 
 
+@dataclass(frozen=True)
+class Judgement:
+    checks: list[Check]
+    observed: dict
+
+    @property
+    def passed(self) -> bool:
+        return all(check.passed for check in self.checks)
+
+    @property
+    def failed_checks(self) -> list[str]:
+        return [check.name for check in self.checks if not check.passed]
+
+
 class Trial:
     def __init__(self, campaign: Campaign, planned: dict) -> None:
         self.campaign, self.planned = campaign, planned
@@ -116,6 +130,7 @@ class Trial:
         self.directory = campaign.output / 'trials' / '-'.join(map(str, trial_key(planned)))
         self.turns: list[dict] = []
         self.sentences = 0
+        self.thread: str | None = None
         self.done = False
         self.inventory: dict = {}
         self.secrets: set[str] = set()
@@ -153,32 +168,33 @@ class Trial:
     def _converse(self, session: TrialSession, world: World) -> None:
         message = self.task.opening
         prompt = f'{message}\n\n{self.campaign.part.answer_contract}'
-        thread, responses, corrected = None, 0, 0
+        responses, corrected = 0, 0
         while True:
             self.sentences += count_sentences(message)
-            turn = self._take_turn(session, world, thread, prompt)
+            turn = self._take_turn(session, world, prompt)
             reply = world.respond(turn.answer) if responses < MAX_RESPONSES else None
             if reply is not None:
-                self._keep_turn(message, turn, None, {})
+                self._keep_turn(message, turn, None)
                 responses += 1
             else:
                 observed = world.observe()
-                checks = self.campaign.part.score(self.task, turn.answer, observed)
-                self._keep_turn(message, turn, checks, observed)
+                judgement = Judgement(self.campaign.part.score(self.task, turn.answer, observed), observed)
+                self._keep_turn(message, turn, judgement)
                 if self.done or corrected == MAX_CORRECTIONS:
                     return
-                reply = corrections(checks)
+                reply = corrections(judgement.checks)
                 corrected += 1
-            thread = turn.session
             message = prompt = reply
 
-    def _take_turn(self, session: TrialSession, world: World, thread: str | None, prompt: str) -> Turn:
+    def _take_turn(self, session: TrialSession, world: World, prompt: str) -> Turn:
         servers = world.mcp_servers
         reports = [self._execute(session, arguments, '') for arguments in session.agent.inventory_commands(servers)]
-        output = self._execute(session, session.agent.turn_arguments(thread, servers), prompt)
+        output = self._execute(session, session.agent.turn_arguments(self.thread, servers), prompt)
         self._write(f'turn-{len(self.turns) + 1}.jsonl', output)
         self._require_isolation(session.agent.read_inventory(reports or [output]), frozenset(servers))
-        return session.agent.read_turn(output, self.campaign.task_set.skill)
+        turn = session.agent.read_turn(output, self.campaign.task_set.skill)
+        self.thread = turn.session
+        return turn
 
     def _require_isolation(self, inventory: SessionInventory, mcp_servers: frozenset[str]) -> None:
         self.inventory = {'skills': list(inventory.skills), 'mcpServers': list(inventory.mcp_servers)}
@@ -186,12 +202,12 @@ class Trial:
             self.campaign.task_set.skill, self.planned['arm'] == WITH_SKILL, host_skill_names(Path.home()),
             mcp_servers))
 
-    def _keep_turn(self, message: str, turn: Turn, checks: list[Check] | None, observed: dict) -> None:
-        """`checks` is None for a turn the customer reacted to without judging it."""
-        self.done = bool(checks) and all(check.passed for check in checks)
-        self.turns.append({'message': message, 'answer': turn.answer, 'judged': checks is not None,
-                           'passed': self.done, 'observed': observed,
-                           'failedChecks': [check.name for check in checks or () if not check.passed],
+    def _keep_turn(self, message: str, turn: Turn, judgement: Judgement | None) -> None:
+        """`judgement` is None for a turn the customer reacted to without judging it."""
+        self.done = judgement is not None and judgement.passed
+        self.turns.append({'message': message, 'answer': turn.answer, 'judged': judgement is not None,
+                           'passed': self.done, 'observed': judgement.observed if judgement else {},
+                           'failedChecks': judgement.failed_checks if judgement else [],
                            'skillOpened': turn.skill_opened, 'toolCalls': turn.tool_calls,
                            'usage': turn.usage, 'listPriceUsd': turn.list_price_usd})
 
