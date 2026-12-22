@@ -44,9 +44,8 @@ def _receipt_for_row(row: int, recovery: float = 1.5, **overrides) -> dict:
         obs.append({'service_recovered_without_capacity_change': True})
     if row in driver.RESTORED_ROWS:
         obs.append({'fault_restored': True})
-    if row in driver.WATCHDOG_NOTICE_ROWS:
-        flag, _ = driver.WATCHDOG_NOTICE_ROWS[row]
-        obs.append({flag: True, 'zero_mutations_observed': True, 'incident_id': f'incident-{row}'})
+    if row in driver.INCIDENT_FLAGS:
+        obs.append({driver.INCIDENT_FLAGS[row]: True, 'zero_mutations_observed': True, 'incident_id': f'incident-{row}'})
     payload = {'row': row, 'executed': True, 'result': 'OBSERVED_EMAIL_AND_INBOX_VERIFICATION_REQUIRED',
                'recovery_minutes': recovery, 'observations': obs}
     if row in driver.UNATTENDED_ROWS:
@@ -231,15 +230,16 @@ class FakeTap:
         self.clock = Clock()
         self.pending: list[dict] = []
         self.silent_rows: set[int] = set()
-        self.wrong_stage_rows: set[int] = set()
+        self.unrelated_rows: set[int] = set()
 
     def deliver(self, row: int, stack: str) -> None:
         if row in self.silent_rows:
             return
-        detail = {'alarm': f'{stack}-ops-SiteDown', 'state': 'ALARM'}
-        if row in driver.WATCHDOG_NOTICE_ROWS:
-            stage = 'observed' if row in self.wrong_stage_rows else driver.WATCHDOG_NOTICE_ROWS[row][1]
-            detail = {'incidentId': f'incident-{row}', 'stage': stage}
+        if row in driver.ROW_WATCHDOG_STAGES and row not in self.unrelated_rows:
+            detail = {'incidentId': f'incident-{row}', 'stage': driver.ROW_WATCHDOG_STAGES[row]}
+        else:
+            alarm = 'QueueAge' if row in self.unrelated_rows else driver.ROW_ALARMS.get(row, 'QueueAge')
+            detail = {'alarm': f'{stack}-ops-{alarm}', 'state': 'ALARM'}
         self.pending.append(_notice(stack, f'sns-{row}', self.clock.current + dt.timedelta(seconds=1), **detail))
 
     def read(self, sink: list[dict]) -> None:
@@ -287,7 +287,86 @@ def _run(tmp_path, aws=None, tap=None, **runner_args):
     return driver.run_qualification(config, _deps(aws, runner, tap)), invoked, config
 
 
-def test_round_trip_emits_proof_and_all_21_receipts_plus_release_notes(tmp_path, monkeypatch):
+@pytest.fixture
+def traceable_inbox(monkeypatch):
+    """Every row's event can be followed into the ops inbox, so the rest of the proof decides the verdict."""
+    monkeypatch.setattr(driver, '_verify_inbox', lambda _row, _scope, _deps: [])
+
+
+UNTRACEABLE_ROWS = ('operates-1', 'operates-4', 'operates-5', 'operates-6', 'operates-10')
+
+
+def test_rows_whose_event_cannot_be_followed_into_the_inbox_are_not_verified(tmp_path, monkeypatch):
+    aws = FakeRunsItselfAws()
+    aws.sqs_sent = 50.0
+    proof, _, _ = _run(tmp_path, aws=aws)
+    unverified = {key: entry for key, entry in proof['rows'].items() if entry['status'] != 'PASS'}
+    assert proof['status'] == 'FAIL' and tuple(unverified) == UNTRACEABLE_ROWS
+    for entry in unverified.values():
+        assert (entry['status'], entry['inboxVerified']) == ('NOT_VERIFIED', False)
+        assert driver.INBOX_UNTRACEABLE in entry['error']
+    assert proof['rows']['operates-12-notify']['inboxIncidentIds'] == ['incident-12']
+    assert '| operates-4 | NOT_VERIFIED |' in driver.summary_markdown(proof)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as rejected:
+        emitter.main(['runs-itself', '--proof-dir', 'proof', '--server-sha', SHA, '--server-digest', DIGEST,
+                      '--lock-digest', LOCK, '--out', 'emitted'])
+    assert rejected.value.code == 1
+
+
+@pytest.mark.parametrize('field,value', [
+    ('outbox', [{'event': {}, 'sns': True, 'sqs': False}]), ('outbox', None), ('outbox', 'unreadable'),
+    ('dlq_count', 1), ('dlq_count', None), ('dlq_count', 'unreadable'),
+])
+def test_an_undelivered_or_unreadable_inbox_is_not_verified(tmp_path, field, value):
+    aws = FakeRunsItselfAws()
+
+    def break_after_topic_check(client, stack, window):
+        evidence = ri_aws.verify_row_notifications(client, stack, window)
+        setattr(aws, field, value)
+        return evidence
+    tap = FakeTap()
+    runner, _ = _fake_gate_runner(tap=tap)
+    deps = _deps(aws, runner, tap, verify_notifications=break_after_topic_check)
+    entry = driver.run_qualification(_config(tmp_path), deps, (12,))['rows']['operates-12-notify']
+    assert (entry['status'], entry['inboxVerified']) == ('NOT_VERIFIED', False)
+    assert entry['notificationVerified'] is True and 'inboxIncidentIds' not in entry
+
+
+def test_an_outbox_that_drains_while_polling_is_verified(tmp_path):
+    aws, tap = FakeRunsItselfAws(), FakeTap()
+    checks = []
+
+    def drains_on_second_read(client, stack):
+        checks.append(stack)
+        aws.outbox = [{'event': {}, 'sns': True, 'sqs': False}] if len(checks) == 1 else []
+        ri_aws.verify_inbox_clean(client, stack)
+    runner, _ = _fake_gate_runner(tap=tap)
+    deps = _deps(aws, runner, tap, verify_inbox=drains_on_second_read)
+    entry = driver.run_qualification(_config(tmp_path), deps, (2,))['rows']['operates-2']
+    assert entry['status'] == 'PASS' and entry['inboxIncidentIds'] == ['incident-2'] and len(checks) == 2
+
+
+@pytest.mark.parametrize('row', sorted({*driver.ROW_ALARMS, *driver.ROW_WATCHDOG_STAGES}))
+@pytest.mark.parametrize('kind', ['silent_rows', 'unrelated_rows'])
+def test_a_row_without_its_own_notice_fails_although_the_queue_took_events(tmp_path, row, kind):
+    tap = FakeTap()
+    getattr(tap, kind).add(row)
+    proof, _, _ = _run(tmp_path, tap=tap)
+    entry = proof['rows'][driver.ROW_TO_OPERATES_ID[row]]
+    assert entry['status'] == 'FAIL' and 'notice for this fault reached the notification tap' in entry['error']
+    assert entry['inboxVerified'] is False and 'notificationVerified' not in entry
+
+
+def test_a_receipt_that_does_not_date_its_fault_fails_the_row(tmp_path):
+    undated = _receipt_for_row(2)
+    undated['observations'][0].pop('fault_started_at')
+    proof, _, _ = _run(tmp_path, overrides={2: undated})
+    assert proof['rows']['operates-2']['status'] == 'FAIL'
+    assert 'no fault_started_at' in proof['rows']['operates-2']['error']
+
+
+def test_round_trip_emits_proof_and_all_21_receipts_plus_release_notes(tmp_path, monkeypatch, traceable_inbox):
     proof, invoked, config = _run(tmp_path)
 
     assert dict(invoked)[3] == BUDGET_STACK
@@ -359,7 +438,7 @@ def test_verify_stack_candidate_binding_rejects_wrong_arch_mixed_or_unrelated(ar
         ri_aws.verify_stack_candidate_binding(aws, STACK, candidate)
 
 
-def test_a_failing_row_is_reported_and_every_later_row_still_runs(tmp_path):
+def test_a_failing_row_is_reported_and_every_later_row_still_runs(tmp_path, traceable_inbox):
     proof, invoked, config = _run(tmp_path, fail_row=2)
     assert [row for row, _ in invoked] == list(driver.REQUIRED_ROWS)
     failed = proof['rows']['operates-2']
@@ -372,28 +451,28 @@ def test_a_failing_row_is_reported_and_every_later_row_still_runs(tmp_path):
     assert proof['unattendedPersonMinutes'] == 0
 
 
-def test_watchdog_notice_rows_need_their_own_incident_notice_on_the_tap(tmp_path):
-    tap = FakeTap()
-    tap.wrong_stage_rows.add(12)
-    tap.silent_rows.add(10)
-    proof, _, _ = _run(tmp_path, tap=tap)
-    assert proof['status'] == 'FAIL'
-    assert 'needs_person notice for incident incident-12' in proof['rows']['operates-12-notify']['error']
-    assert 'No alarm or watchdog notice for this fault' in proof['rows']['operates-10']['error']
+def test_notify_only_rows_need_the_notice_of_the_incident_their_receipt_names(tmp_path):
+    other_incident = _receipt_for_row(12)
+    other_incident['observations'][-1]['incident_id'] = 'incident-of-another-fault'
+    proof, _, _ = _run(tmp_path, overrides={12: other_incident})
+    assert proof['rows']['operates-12-notify']['status'] == 'FAIL'
+    assert 'No needs_person notice' in proof['rows']['operates-12-notify']['error']
     assert proof['rows']['operates-11']['status'] == 'PASS'
 
 
-def test_inbox_routed_rows_and_sub_alarm_recovery_owe_no_page(tmp_path):
+def test_deployment_rows_and_sub_alarm_recovery_owe_no_page(tmp_path, traceable_inbox):
     tap = FakeTap()
-    tap.silent_rows.update({1, 4, 5, 6})
+    tap.silent_rows.update({1, 5, 6})
     sub_alarm = _receipt_for_row(1, result='OBSERVED_SUB_ALARM_RECOVERY')
     sub_alarm['observations'].append({'recovered_before_alarm': True})
     proof, _, _ = _run(tmp_path, tap=tap, overrides={1: sub_alarm})
     assert proof['status'] == 'PASS'
-    assert proof['rows']['operates-4']['snsMessageIds'] == []
+    for row_id in ('operates-1', 'operates-5', 'operates-6'):
+        assert proof['rows'][row_id]['snsMessageIds'] == [] and proof['rows'][row_id]['notificationVerified'] is False
+    assert proof['rows']['operates-1']['inboxVerified'] is False
 
 
-def test_an_rc_proof_needs_the_confirmed_tap_not_a_person_confirming_the_email(tmp_path):
+def test_an_rc_proof_needs_the_confirmed_tap_not_a_person_confirming_the_email(tmp_path, traceable_inbox):
     aws = FakeRunsItselfAws()
     aws.confirmed = False
     proof, _, _ = _run(tmp_path, aws=aws)
@@ -413,7 +492,7 @@ def test_unredacted_tap_notice_fails_the_row(tmp_path):
     assert 'unredacted' in proof['rows']['operates-10']['error']
 
 
-def test_an_unconfirmed_tap_fails_the_proof_but_reports_every_row(tmp_path):
+def test_an_unconfirmed_tap_fails_the_proof_but_reports_every_row(tmp_path, traceable_inbox):
     aws = FakeRunsItselfAws()
     aws.tap_confirmed = False
     proof, _, _ = _run(tmp_path, aws=aws)
@@ -421,7 +500,7 @@ def test_an_unconfirmed_tap_fails_the_proof_but_reports_every_row(tmp_path):
     assert all(entry['status'] == 'PASS' for entry in proof['rows'].values())
 
 
-def test_a_ga_proof_still_needs_the_confirmed_operations_email(tmp_path):
+def test_a_ga_proof_still_needs_the_confirmed_operations_email(tmp_path, traceable_inbox):
     aws = FakeRunsItselfAws()
     aws.confirmed = False
     tap = FakeTap()
@@ -446,7 +525,7 @@ def test_tap_subscription_must_be_the_confirmed_sqs_endpoint_of_the_run_queue():
     assert ri_aws.tap_subscription_confirmed(aws, 'topic', TAP_URL) is False
 
 
-def test_missing_receipt_evidence_fails_only_that_row(tmp_path):
+def test_missing_receipt_evidence_fails_only_that_row(tmp_path, traceable_inbox):
     no_incident = _receipt_for_row(11)
     no_incident['observations'][-1].pop('incident_id')
     proof, _, _ = _run(tmp_path, overrides={11: no_incident, 4: None})
@@ -579,7 +658,7 @@ def test_workflow_installs_fresh_stacks_pins_the_harness_and_always_tears_down()
     assert document['jobs']['produce']['environment'] == 'gate'
 
 
-def test_rows_split_across_steps_merge_into_one_proof(tmp_path):
+def test_rows_split_across_steps_merge_into_one_proof(tmp_path, traceable_inbox):
     aws, tap = FakeRunsItselfAws(), FakeTap()
     runner, invoked = _fake_gate_runner(tap=tap)
     config = _config(tmp_path)
@@ -595,7 +674,7 @@ def test_rows_split_across_steps_merge_into_one_proof(tmp_path):
     assert not (config.output_dir / driver.PARTIAL_ROWS).exists()
 
 
-def test_install_identity_comes_from_the_stacks_not_the_driver(tmp_path):
+def test_install_identity_comes_from_the_stacks_not_the_driver(tmp_path, traceable_inbox):
     aws = FakeRunsItselfAws()
     aws.attempt[BUDGET_STACK] = '99'
     proof, _, _ = _run(tmp_path, aws=aws)
@@ -626,14 +705,16 @@ def test_an_unreadable_template_leaves_the_identity_absent_rather_than_guessed(t
 
 
 def test_notices_from_before_the_fault_or_alarms_returning_to_ok_do_not_count():
-    receipt = _receipt_for_row(2)
+    receipt = _receipt_for_row(10)
     receipt['observations'][0]['fault_started_at'] = '2026-12-10T08:00:00+00:00'
-    early = _notice(STACK, 'early', dt.datetime(2026, 12, 10, 7, 59, tzinfo=dt.timezone.utc), state='ALARM')
-    ok = _notice(STACK, 'ok', dt.datetime(2026, 12, 10, 8, 1, tzinfo=dt.timezone.utc), state='OK')
+
+    def site_down(minute: int, state: str) -> dict:
+        at = dt.datetime(2026, 12, 10, 8, 0, tzinfo=dt.timezone.utc) + dt.timedelta(minutes=minute)
+        return _notice(STACK, f'{state}-{minute}', at, alarm=f'{STACK}-ops-SiteDown', state=state)
+    early, ok, alarm = site_down(-1, 'ALARM'), site_down(1, 'OK'), site_down(2, 'ALARM')
     with pytest.raises(ri_aws.MetricPendingError):
-        driver._required_notices(2, receipt, [early, ok])
-    alarm = _notice(STACK, 'alarm', dt.datetime(2026, 12, 10, 8, 2, tzinfo=dt.timezone.utc), state='ALARM')
-    assert driver._required_notices(2, receipt, [early, ok, alarm]) == [alarm]
+        driver._required_notices(10, receipt, (STACK, [early, ok]))
+    assert driver._required_notices(10, receipt, (STACK, [early, ok, alarm])) == [alarm]
 
 
 def test_failure_text_in_the_public_proof_is_redacted(tmp_path):

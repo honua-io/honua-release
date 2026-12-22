@@ -3,6 +3,7 @@
 
 Every required row runs and is reported, pass or fail, with its recovery minutes, the harness's
 error and the SNS message ids the harness-owned notification tap received during the row.
+A row whose fault's event cannot be shown to reach the ops inbox is NOT_VERIFIED, which is not a pass.
 The proof passes only when every row passes and the operations email subscription is confirmed.
 """
 from __future__ import annotations
@@ -35,7 +36,8 @@ from round_receipts import deployed_template_sha256, packaged_template_sha256
 from runs_itself_aws import (
     MetricPendingError, drain_tap, email_subscription_confirmed, make_aws_client, notices_in_window,
     tap_subscription_confirmed,
-    operations_topic, verify_row_channels_healthy, verify_row_notifications, verify_stack_candidate_binding,
+    operations_topic, verify_inbox_clean, verify_row_channels_healthy, verify_row_notifications,
+    verify_stack_candidate_binding,
 )
 
 DEFAULT_REGION = 'us-east-1'
@@ -48,12 +50,17 @@ TAP_QUEUE_RE = re.compile(r'^https://sqs\.us-east-1\.amazonaws\.com/[0-9]{12}/ho
 REQUIRED_ROWS = (1, 2, 3, 4, 5, 6, 9, 10, 11, 12)
 ROW_TO_OPERATES_ID = {row: f'operates-{row}' for row in REQUIRED_ROWS[:-1]} | {12: 'operates-12-notify'}
 UNATTENDED_ROWS = frozenset({1, 2, 3, 5, 6})
-# Rows whose alarms or ECS events reach OpsEvents while OpsAlarmSiteDown stays OK: no page is owed.
-INBOX_ROUTED_ROWS = frozenset({4, 5, 6})
+# The alarm, or else the watchdog stage, whose notice each row's fault owes the operations topic. Rows 5 and 6 owe
+# none: their events reach only OpsEvents, while OpsAlarmSiteDown stays OK.
+ROW_ALARMS = {1: 'SiteDown', 4: 'DatabaseStorage', 10: 'SiteDown'}
+ROW_WATCHDOG_STAGES = {2: 'diagnosed:server_wedged', 3: 'diagnosed:database_stopped', 9: 'probe_blocked',
+                       11: 'diagnosed:database_stopped', 12: 'needs_person'}
+# The server consumes OpsEvents and lists only findings that are still open, so nothing shows afterwards that an
+# alarm or deployment event reached the inbox. Watchdog incident notices can be followed there by incident id.
+INBOX_UNTRACEABLE = 'no source ties an ops-inbox event to this fault'
 RESTORED_ROWS = frozenset({2, 3, 4, 5, 6, 9, 10, 11, 12})
-# The watchdog notice each NotifyOnly row must deliver for the incident its receipt names.
-WATCHDOG_NOTICE_ROWS = {11: ('notify_only_diagnosed', 'diagnosed:database_stopped'),
-                        12: ('human_needed_notified', 'needs_person')}
+# The observation in which each NotifyOnly row's receipt names its watchdog incident.
+INCIDENT_FLAGS = {11: 'notify_only_diagnosed', 12: 'human_needed_notified'}
 RUN_ID_RE = re.compile(r'^[1-9][0-9]{0,19}$')
 PARTIAL_ROWS = 'rows-partial.json'
 # The proof is a public artifact: account ids, ARNs and queue URLs never reach it.
@@ -61,6 +68,12 @@ REDACTIONS = (re.compile(r'arn:aws[a-z-]*:[^\s\'",)]*'), re.compile(r'https://sq
               re.compile(r'\b[0-9]{12}\b'))
 STDERR_TAIL_CHARS = 2000
 ERROR_CHARS = 600
+
+
+class InboxNotVerifiedError(ObservationError):
+    """The row passed, but its fault's event was not shown to reach the ops inbox."""
+
+
 CAUGHT = (ObservationError, AwsCommandError, ValueError, OSError, TimeoutError, KeyError, TypeError)
 
 
@@ -95,6 +108,7 @@ class RunsItselfDeps:
     tap_confirmed: Callable[[], bool] = lambda: False
     sleep: Callable[[float], None] = time.sleep
     verify_channels_healthy: Callable[[Any, str, tuple[dt.datetime, dt.datetime]], dict] = verify_row_channels_healthy
+    verify_inbox: Callable[[Any, str], None] = verify_inbox_clean
     tap_notices: list[dict] = field(default_factory=list)
 
 
@@ -143,8 +157,8 @@ def _validate_row_specific_evidence(row: int, observations: list[dict]) -> None:
     if row in UNATTENDED_ROWS:
         require(not _has_observation(observations, 'started_by_harness'),
                 f'Unattended row {row} required manual harness recovery')
-    if row in WATCHDOG_NOTICE_ROWS:
-        flag, _ = WATCHDOG_NOTICE_ROWS[row]
+    if row in INCIDENT_FLAGS:
+        flag = INCIDENT_FLAGS[row]
         require(_has_observation(observations, flag) and _has_observation(observations, 'zero_mutations_observed'),
                 f'Row {row} receipt missing {flag} or zero-mutation evidence')
         require(isinstance(receipt_incident(observations, flag), str),
@@ -234,52 +248,77 @@ def _row_notices(stack_name: str, window: tuple[dt.datetime, dt.datetime], deps:
     return notices_in_window(deps.tap_notices, stack_name, window)
 
 
-def _fault_started(receipt: dict) -> dt.datetime | None:
+def _fault_started(receipt: dict) -> dt.datetime:
     for item in receipt.get('observations') or []:
         if isinstance(item, dict) and isinstance(item.get('fault_started_at'), str):
             return dt.datetime.fromisoformat(item['fault_started_at'].replace('Z', '+00:00'))
-    return None
+    raise ObservationError('The receipt has no fault_started_at, so no notice can be tied to its fault')
 
 
-def _caused_by_fault(notice: dict, started: dt.datetime | None) -> bool:
-    """An alarm entering ALARM or a watchdog notice, sent after this row's fault began."""
-    if not (notice.get('state') == 'ALARM' or notice.get('stage')):
-        return False
-    sent = dt.datetime.fromisoformat(notice['timestamp'].replace('Z', '+00:00'))
-    return started is None or sent >= started
+def _is_owed_notice(row: int, stack_name: str, notice: dict) -> bool:
+    if row in ROW_ALARMS:
+        return notice.get('state') == 'ALARM' and notice.get('alarm') == f'{stack_name}-ops-{ROW_ALARMS[row]}'
+    return isinstance(notice.get('incidentId'), str) and notice.get('stage') == ROW_WATCHDOG_STAGES[row]
 
 
-def _required_notices(row: int, receipt: dict, notices: list[dict]) -> list[dict]:
+def _required_notices(row: int, receipt: dict, scope: tuple[str, list[dict]]) -> list[dict]:
+    """The notices this row's fault owes the operations topic, sent after the fault began."""
+    stack_name, notices = scope
     started = _fault_started(receipt)
-    notices = [item for item in notices if _caused_by_fault(item, started)]
-    if not notices:
-        raise MetricPendingError('No alarm or watchdog notice for this fault reached the notification tap')
-    if row not in WATCHDOG_NOTICE_ROWS:
-        return notices
-    flag, stage = WATCHDOG_NOTICE_ROWS[row]
-    incident = receipt_incident(receipt['observations'], flag)
-    matching = [item for item in notices if item.get('incidentId') == incident and item.get('stage') == stage]
-    if not matching:
-        raise MetricPendingError(f'The {stage} notice for incident {incident} has not reached the notification tap')
-    return matching
+    owed = [item for item in notices if _is_owed_notice(row, stack_name, item)
+            and dt.datetime.fromisoformat(item['timestamp'].replace('Z', '+00:00')) >= started]
+    if row in INCIDENT_FLAGS:
+        incident = receipt_incident(receipt['observations'], INCIDENT_FLAGS[row])
+        owed = [item for item in owed if item['incidentId'] == incident]
+    if not owed:
+        expected = ROW_ALARMS.get(row) or ROW_WATCHDOG_STAGES[row]
+        raise MetricPendingError(f'No {expected} notice for this fault reached the notification tap')
+    return owed
 
 
-def _verify_delivery(row: int, receipt: dict, scope: tuple[str, tuple[dt.datetime, dt.datetime]],
-                     deps: RunsItselfDeps) -> dict:
+def _verify_topic(row: int, receipt: dict, scope: tuple[str, tuple[dt.datetime, dt.datetime]],
+                  deps: RunsItselfDeps) -> list[dict]:
+    """Every notice of the row; those its fault owes the operations topic must be among them."""
     stack_name, window = scope
     if _is_row1_sub_alarm_recovery(row, receipt):
-        evidence = deps.verify_channels_healthy(deps.aws, stack_name, window)
-        return {**evidence, 'snsMessageIds': [item['messageId'] for item in _row_notices(stack_name, window, deps)]}
-    evidence = _poll_verification(lambda: deps.verify_notifications(deps.aws, stack_name, window), deps)
-    if row in INBOX_ROUTED_ROWS:
-        notices = _row_notices(stack_name, window, deps)
-    else:
-        notices = _poll_verification(
-            lambda: {'notices': _required_notices(row, receipt, _row_notices(stack_name, window, deps))}, deps,
-        )['notices']
+        deps.verify_channels_healthy(deps.aws, stack_name, window)
+        return _row_notices(stack_name, window, deps)
+    _poll_verification(lambda: deps.verify_notifications(deps.aws, stack_name, window), deps)
+    if row not in ROW_ALARMS and row not in ROW_WATCHDOG_STAGES:
+        return _row_notices(stack_name, window, deps)
+    return _poll_verification(lambda: {'notices': _required_notices(
+        row, receipt, (stack_name, _row_notices(stack_name, window, deps)))}, deps)['notices']
+
+
+def _verify_inbox(row: int, scope: tuple[str, list[dict]], deps: RunsItselfDeps) -> list[str]:
+    """The incidents whose notices the ops inbox took, given those already seen on the operations topic."""
+    stack_name, notices = scope
+    if row not in ROW_WATCHDOG_STAGES:
+        raise InboxNotVerifiedError(f'Row {row} ops inbox not verified: {INBOX_UNTRACEABLE}')
+
+    def outbox_drained() -> dict:
+        deps.verify_inbox(deps.aws, stack_name)
+        return {'drained': True}
+    try:
+        _poll_verification(outbox_drained, deps)
+    except CAUGHT as error:
+        raise InboxNotVerifiedError(f'Row {row} ops inbox not verified: {error}') from error
+    return sorted({item['incidentId'] for item in notices})
+
+
+def _record_delivery(entry: dict, receipt: dict, scope: tuple[str, tuple[dt.datetime, dt.datetime]],
+                     deps: RunsItselfDeps) -> None:
+    """Check both notification channels and write what each one showed into `entry`."""
+    row, stack_name = receipt['row'], scope[0]
+    notices = _verify_topic(row, receipt, scope, deps)
     unredacted = find_unredacted_fields(notices)
     require(not unredacted, f'Row {row} notification tap contains unredacted fields: {"; ".join(unredacted)}')
-    return {**evidence, 'snsMessageIds': [item['messageId'] for item in notices]}
+    sub_alarm = _is_row1_sub_alarm_recovery(row, receipt)
+    entry.update(notificationVerified=not sub_alarm and (row in ROW_ALARMS or row in ROW_WATCHDOG_STAGES),
+                 snsMessageIds=[item['messageId'] for item in notices])
+    if not sub_alarm:
+        entry.update(inboxIncidentIds=_verify_inbox(row, (stack_name, notices), deps), inboxVerified=True)
+    entry['status'] = 'PASS'
 
 
 def _save_stderr(row_dir: Path, completed: subprocess.CompletedProcess) -> str:
@@ -305,7 +344,7 @@ def _execute_row(row: int, config: RunsItselfConfig, deps: RunsItselfDeps) -> tu
         '--stack', stack_name, '--region', config.region,
         '--execute', '--artifacts', str(row_dir),
     ]
-    entry: dict[str, Any] = {'status': 'FAIL', 'stackName': stack_name}
+    entry: dict[str, Any] = {'status': 'FAIL', 'stackName': stack_name, 'inboxVerified': False}
     window_start = deps.utc_now()
     try:
         completed = deps.run_gate(command)
@@ -328,10 +367,9 @@ def _execute_row(row: int, config: RunsItselfConfig, deps: RunsItselfDeps) -> tu
         require(completed.returncode == 0, _format_gate_failure(row, completed))
         require(receipt is not None, f'Expected exactly one receipt for row {row} on {stack_name}')
         entry['recoveryMinutes'] = validate_row_receipt(row, receipt)
-        evidence = _verify_delivery(row, receipt, (stack_name, (window_start, window_end)), deps)
-        require(evidence.get('inboxVerified') is True, f'Row {row} failed ops-inbox confirmation')
-        entry.update(status='PASS', notificationVerified=True, inboxVerified=True,
-                     snsMessageIds=evidence['snsMessageIds'])
+        _record_delivery(entry, receipt, (stack_name, (window_start, window_end)), deps)
+    except InboxNotVerifiedError as error:
+        entry.update(status='NOT_VERIFIED', error=redact(str(error))[:ERROR_CHARS])
     except CAUGHT as error:
         entry['error'] = redact(str(error))[:ERROR_CHARS]
         if stderr_tail and completed.returncode != 0:
