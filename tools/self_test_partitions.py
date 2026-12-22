@@ -31,7 +31,6 @@ ALLOWED_SKIPS = (
     "tools/test_agent_e2e_import_cleanup_recovery.py::",
     "tools/test_agent_e2e_import_database.py::",
     "tools/test_agent_e2e_local_sql_live.py::",
-    "tools/test_agent_e2e_studio_bootstrap_database.py::",
     "tools/test_agent_e2e_studio_database.py::",
     "tools/test_agent_e2e_studio_tenant_database.py::",
     "e2e/test_cloud.py::test_cell_operation_policy_literal_is_accepted_by_terraform_for_the_iac_type",
