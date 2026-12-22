@@ -90,6 +90,10 @@ LOCK_LABEL = re.compile(r"(?:honua-)?(\d{4})\.(\d+)-rc\.([1-9][0-9]*)\Z")
 RC_SERVER_ROW = re.compile(
     r"^\|\s*honua-server\s*\|[^\n]*?\|\s*(?P<image>[^\s|`@]+)\s*@\s*`(?P<digest>sha256:[0-9a-f]{64})`\s*\|\s*$",
     re.MULTILINE)
+# Pinned-components table format where the digest follows a commit SHA in column 3.
+RC_PINNED_SERVER_ROW = re.compile(
+    r"^\|\s*`?honua-server`?\s*\|\s*`?(?P<image>[^\s|`@]+)`?[^|\n]*\|\s*(?:[^|\n]*?<br>\s*)?`(?P<digest>sha256:[0-9a-f]{64})`\s*\|\s*$",
+    re.MULTILINE)
 SCENARIOS = ("normal", "negative-control")
 
 
@@ -121,7 +125,8 @@ def rc_releases(releases) -> list[dict]:
 def rc_server_reference(release: dict) -> str:
     """repository@sha256 the rc's release notes publish for honua-server; fails closed otherwise."""
     tag = release.get("tag_name")
-    matches = RC_SERVER_ROW.findall(str(release.get("body") or ""))
+    body = str(release.get("body") or "")
+    matches = [*RC_SERVER_ROW.findall(body), *RC_PINNED_SERVER_ROW.findall(body)]
     if len(matches) != 1:
         raise PairError(f"published rc {tag} does not name exactly one honua-server image digest in its notes")
     image, digest = matches[0]

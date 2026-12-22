@@ -792,6 +792,15 @@ def test_drift_dropping_a_client_without_bump_fails():
     assert not f.ok and any("was dropped from contract" in e for e in f.errors)
 
 
+def test_drift_removing_a_contract_fails():
+    manifest, matrix = _real_files()
+    baseline = copy.deepcopy(matrix)
+    current = copy.deepcopy(matrix)
+    del current["contracts"]["geoservices"]
+    f = vp.validate(manifest, current, baseline_matrix=baseline)
+    assert not f.ok and any("was removed from the compatibility matrix" in e for e in f.errors)
+
+
 if __name__ == "__main__":
     import sys
     import traceback

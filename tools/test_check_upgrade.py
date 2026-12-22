@@ -101,3 +101,25 @@ def test_upgrade_gate_and_rollback_target_share_the_resolver():
     assert workflow.count("tools/check_upgrade.py --resolve-prior-release") == 2
     import release_rollback_target
     assert release_rollback_target.prior_platform_release is up.prior_platform_release
+
+
+def test_evaluate_matrix_transitions_fails_on_removed_contract_or_dropped_client():
+    prior = {"components": {"honua-server": {"dbSchema": "200"}, "honua-sdk-js": {"version": "0.5.0"}}}
+    prior_matrix = {
+        "contracts": {
+            "geoservices": {"clients": {"honua-sdk-js": ">=0.5.0 <1.0.0"}},
+            "grpc": {"clients": {"honua-sdk-js": ">=0.5.0 <1.0.0"}},
+        }
+    }
+    dropped_contract_matrix = {"contracts": {"grpc": {"clients": {"honua-sdk-js": ">=0.5.0 <1.0.0"}}}}
+    rows = up.evaluate_matrix_transitions(prior, prior_matrix, dropped_contract_matrix)
+    assert any(r["check"] == "removed-contract:geoservices" and r["status"] == "fail" for r in rows)
+
+    dropped_client_matrix = {
+        "contracts": {
+            "geoservices": {"clients": {}},
+            "grpc": {"clients": {"honua-sdk-js": ">=0.5.0 <1.0.0"}},
+        }
+    }
+    rows = up.evaluate_matrix_transitions(prior, prior_matrix, dropped_client_matrix)
+    assert any(r["check"] == "dropped-client:geoservices:honua-sdk-js" and r["status"] == "fail" for r in rows)

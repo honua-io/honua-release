@@ -40,6 +40,7 @@ def _valid_v2_proof() -> dict:
         "serverSha": SHA,
         "imageDigest": INDEX_DIGEST,
         "arm64Digest": ARM64_DIGEST,
+        "priorServerDigest": PRIOR_DIGEST,
         "platformLockDigest": LOCK_DIGEST,
         "rdsRestore": {
             "status": "PASS",
@@ -97,6 +98,7 @@ def test_valid_booted_restore_proof_emits_receipts(tmp_path):
     restore = json.loads((receipts_dir / "operates-restore.json").read_text(encoding="utf-8"))
     assert restore["assertions"]["serverBootVerified"] is True
     assert restore["assertions"]["credentialsInvalidated"] is True
+    assert restore["priorServerDigest"] == PRIOR_DIGEST
     assert restore["rtoSeconds"] == 380.0
 
 
@@ -124,6 +126,8 @@ def test_valid_booted_restore_proof_emits_receipts(tmp_path):
     (lambda d: d["rc2ToRc3Restore"].update(twoStepAppliesFromBaselineForward=False), "twoStepAppliesFromBaselineForward"),
     (lambda d: d.pop("upgradePath"), "upgradePath"),
     (lambda d: d.update(upgradePath="unknown-path"), "upgradePath"),
+    (lambda d: d.pop("priorServerDigest"), "candidate or prior identity mismatch"),
+    (lambda d: d.update(priorServerDigest="sha256:" + "9" * 64), "candidate or prior identity mismatch"),
     (lambda d: d.update(skipped=True), "did not complete"),
     (lambda d: d.update(status="FAIL"), "did not complete"),
 ])
