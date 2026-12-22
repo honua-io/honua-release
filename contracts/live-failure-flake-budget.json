@@ -1,0 +1,15 @@
+{
+  "schema": "honua.live-failure-flake-budget/v1",
+  "rollingWindowRuns": 20,
+  "minRunsForBudget": 5,
+  "maxFlakeRate": 0.05,
+  "entryConsecutiveGreens": 3,
+  "requireRecoveryMetric": true,
+  "requireDataLossCheck": true,
+  "escalationLabels": [
+    "flake-budget-breach",
+    "area/ci",
+    "rc.3"
+  ],
+  "escalationAction": "open_or_update_issue"
+}

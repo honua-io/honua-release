@@ -23,6 +23,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from alert_delivery_verifier import find_unredacted_fields
 from emit_live_promise_receipts import OPERATES_IDS, SHA_RE
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError, require
@@ -276,6 +277,8 @@ def _verify_delivery(row: int, receipt: dict, scope: tuple[str, tuple[dt.datetim
         notices = _poll_verification(
             lambda: {'notices': _required_notices(row, receipt, _row_notices(stack_name, window, deps))}, deps,
         )['notices']
+    unredacted = find_unredacted_fields(notices)
+    require(not unredacted, f'Row {row} notification tap contains unredacted fields: {"; ".join(unredacted)}')
     return {**evidence, 'snsMessageIds': [item['messageId'] for item in notices]}
 
 

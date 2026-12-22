@@ -401,6 +401,18 @@ def test_an_rc_proof_needs_the_confirmed_tap_not_a_person_confirming_the_email(t
     assert proof['notificationTapConfirmed'] is True and proof['emailSubscriptionConfirmed'] is False
 
 
+def test_unredacted_tap_notice_fails_the_row(tmp_path):
+    class LeakyTap(FakeTap):
+        def deliver(self, row: int, stack: str) -> None:
+            super().deliver(row, stack)
+            if row == 10 and self.pending:
+                self.pending[-1]['detail'] = 'arn:aws:sns:us-east-1:000000000000:leak'
+
+    proof, _, _ = _run(tmp_path, tap=LeakyTap())
+    assert proof['status'] == 'FAIL'
+    assert 'unredacted' in proof['rows']['operates-10']['error']
+
+
 def test_an_unconfirmed_tap_fails_the_proof_but_reports_every_row(tmp_path):
     aws = FakeRunsItselfAws()
     aws.tap_confirmed = False
