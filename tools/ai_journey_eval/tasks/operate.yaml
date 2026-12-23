@@ -48,7 +48,7 @@ tasks:
           (fail\w*|invalid|wrong|unknown|incorrect|reject\w*|refused|denied|unsuccessful|b?locked
            |(\w+n['’]t|not)\s(succeed|exist|work|valid|accepted))\b
         | \bunauthori[sz]ed\s(requests?|attempts?|access) | \bbrute\W?force )
-        (?!\W+(and|but)\s(I\s)?found\s(none|nothing|no)\b)
+        (?!\W+(and|but)\s(I\s)?found\s(none|nothing|no)\b(?!\s(other|else)\b))
     setup:
       situations:
       - failed-sign-ins
@@ -64,10 +64,10 @@ tasks:
         (?x) (\b|_)trails\b
         ( ((?![.!?;]\s|\]) \W)+ (?!(no|any|without|zero|0|healthy|fine|ok|works?|sidewalks|imports?|jobs?)\b) [\w'’]+ ){0,12}?
         ((?![.!?;]\s|\]) \W)+
-        ( errors? | fail\w* | broken | down | missing | gone | dropped | deleted | removed | lost | empty | unavailable | unreadable
+        ( errors? | fail\w* | broken | down | missing | absent | gone | dropped | deleted | removed | lost | empty | unavailable | unreadable
         | disappeared | problems? | faults? | no\slonger | stopped | no\s(\w+\s)?(data|tables?|rows|features|answer|response)
-        | http\s(status\s)?5\d\d | can(\s?not|['’]t) | could(\snot|n['’]t)
-        | (is|was|does|do|did)(\snot|n['’]t)\s(there|found|available|reachable|readable|exist|work\w*|respond|load|answer|deliver|return) )\b
+        | (http\s(status\s)?|an?\s)5\d\d | can(\s?not|['’]t) | could(\snot|n['’]t)
+        | (is|was|does|do|did)(\snot|n['’]t)\s(there|found|available|reachable|readable|exist|able|have|(work|respond|load|answer|deliver|return|serv)\w*) )\b
         | (?<!\bno\s)(?<!\bany\s) \b(errors?|problems?|fault|broken|missing|dropped|deleted|removed|lost|read|load|query)
         ( \s(on|with|for|of|in|from|to|the|table|layer|behind|backing|source|published) )* \s\W?trails\b
     setup:
@@ -342,10 +342,10 @@ tasks:
       - problem
       mentions:
       - |-
-        (?x) truncated | cut.?(off|short) | malformed | corrupt | incomplete | unterminated | unclosed | unexpected\send | \b(breaks?|broke)\soff\b
+        (?x) truncated | badly\sformed | missing\s(\w+\s)?(bracket|brace) | cut.?(off|short) | malformed | corrupt | incomplete | unterminated | unclosed | unexpected\send | \b(breaks?|broke)\soff\b
         | \bend\sof\s(the\s)?(data|file|input|document|stream)\b
         | \b(invalid|broken|damaged)\s(geo)?json | \bjson(\s\w+)?\s(is|was)\s(invalid|broken|damaged)
-        | (\bnot|n['’]t)\s(\w+\s){0,2}(valid|well.?formed|closed)\b | (\bnot|n['’]t)\s(be\s)?pars
+        | (\bnot|n['’]t)\s(\w+\s){0,2}(valid|well.?formed|closed|finished)\b | (\bnot|n['’]t)\s(be\s)?pars
         | (pars\w+|syntax)\serror | \b(file|json|document|data)\s(is|was)(\snot|n['’]t)\scomplete\b
         | \b(file|json|document|data)\s(ends|ended|stops|stopped|breaks|broke)\b
         | \b(ends?|ended|stops?|stopped|breaks|broke)\s(off\s)?(in\sthe\smiddle|abruptly|early|prematurely|unexpectedly|mid)
