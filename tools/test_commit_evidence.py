@@ -13,7 +13,7 @@ import rc_gate_window as window
 COMMIT, PREVIOUS_COMMIT = 'a' * 40, 'b' * 40
 PREVIOUS_DIGEST = 'sha256:' + 'c' * 64
 LOCK = {'components': {'honua-server': {'sourceRevision': COMMIT}},
-        'previousRelease': {'tag': '2026.1-rc.2', 'serverRevision': PREVIOUS_COMMIT, 'serverDigest': PREVIOUS_DIGEST}}
+        'previousRelease': {'tag': '2026.1-rc.3', 'serverRevision': PREVIOUS_COMMIT, 'serverDigest': PREVIOUS_DIGEST}}
 JOB_NAMES = (
     'Server Tests (Core 1)', 'Server Tests (Server Features Admin Authorization Matrix)',
     'Server Tests (Security and Authorization 1)', 'Server Tests (STAC and API Governance 2)', 'Test Suite Summary',
@@ -189,6 +189,15 @@ def test_a_receipt_that_does_not_show_the_previous_release_working_fails(server,
 def test_a_green_job_without_a_readable_receipt_fails(server, receipt):
     server.receipt = receipt
     assert server.statuses()[evidence.PREVIOUS_IMAGE_CASE] == evidence.FAILED
+
+
+@pytest.mark.parametrize('conclusion', ['success', 'failure'])
+def test_a_candidate_without_a_previous_release_reports_that_and_no_pass(server, conclusion):
+    server.jobs[2] = [job('PR Gate / Previous image compatibility', conclusion)]
+    results = evidence.collect(canonical_bytes(LOCK | {'previousRelease': None}), 'token')
+    case = next(case for case in results['cases'] if case['id'] == evidence.PREVIOUS_IMAGE_CASE)
+    assert (case['status'], case['evidence']) == ('no-earlier-release', None)
+    assert 'no earlier release' in case['detail'] and not server.artifacts
 
 
 def test_the_previous_image_case_needs_its_own_job_to_have_run_and_passed(server):

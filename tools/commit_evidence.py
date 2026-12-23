@@ -3,7 +3,8 @@
 
 GitHub says which commit a run tested and how each of its jobs ended; the candidate lock says which commit the
 candidate image was built from. A case passes only when every full trunk CI run on that commit, in every attempt,
-ran and passed the jobs the case names. No such run is `not-run`. Anything else is `failed`.
+ran and passed the jobs the case names. No such run is `not-run`. A lock without a previous release makes the
+previous-image case `no-earlier-release`. Anything else is `failed`.
 
   GH_TOKEN=... python3 tools/commit_evidence.py --lock candidate-lock/candidate-lock.json --out case-results.json
 """
@@ -28,7 +29,7 @@ import run_history
 
 PRODUCER = 'commit-evidence'
 CASE_RESULTS_SCHEMA = 'honua.gate-case-results/v1'
-PASSED, FAILED, NOT_RUN = 'passed', 'failed', 'not-run'
+PASSED, FAILED, NOT_RUN, NO_EARLIER_RELEASE = 'passed', 'failed', 'not-run', 'no-earlier-release'
 SERVER = 'honua-io/honua-server'
 FULL_CI, PR_GATE = 'ci.yml', 'pr-gate.yml'
 # Each pattern must match at least one job: a renamed or dropped job fails its case instead of leaving it.
@@ -143,6 +144,9 @@ def compatibility_problem(receipt: object, lock: dict) -> str | None:
 
 
 def previous_image_case(gate_runs: list[CommitRun], lock: dict, read_receipt: Callable[[dict, int], object]) -> dict:
+    if lock['previousRelease'] is None:
+        return {'id': PREVIOUS_IMAGE_CASE, 'status': NO_EARLIER_RELEASE, 'evidence': None,
+                'detail': 'the candidate lock names no earlier release with a supported upgrade to this one'}
     tested_here = [tested for tested in gate_runs
                    if any(re.fullmatch(PREVIOUS_IMAGE_JOB, job['name']) for job in tested.jobs)]
     if not tested_here:

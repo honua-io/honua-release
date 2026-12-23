@@ -28,6 +28,10 @@ python3 tools/candidate_lock_file.py verify --lock candidate-lock.json
 
 A changed pin, gate plan or release promise needs a new lock.
 
+The first release with a supported upgrade path is 2026.1-rc.3. Candidates up to it have `null` for the previous release
+and for the schema change. A later candidate must have 2026.1-rc.3 or a newer release tagged before it, or no lock is
+written.
+
 ## Run the driver
 
 ```bash
@@ -73,9 +77,10 @@ same shards. The image rows (`cite`, `aot-regression`, `aot-soak`, `security-reg
 already name the candidate in their own receipts.
 
 `previous-image-on-new-schema` reads `receipt.json` from the previous-image check of a `pr-gate.yml` dispatch on trunk
-at the locked commit. [The schema](../schemas/previous-image-compatibility.v1.schema.json) is the contract. The image
-that ran must be the server of the lock's previous release, so a check against a nightly image is red, and so is an
-image that refused to start.
+at the locked commit. If the lock names no previous release, the case is `no-earlier-release`: nothing ran, and the
+verdict shows it as that and not as a pass. [The schema](../schemas/previous-image-compatibility.v1.schema.json) is the
+contract. The image that ran must be the server of the lock's previous release, so a check against a nightly image is
+red, and so is an image that refused to start.
 
 Dispatch from trunk only. A run on a branch is red, and a branch that edits the driver proves nothing whatever it shows.
 
@@ -83,12 +88,12 @@ Do not re-run a driver run, whole or in part. A second attempt is always red; di
 
 ## Read the verdict
 
-The run summary shows the verdict and every case that is not proven. `release-gates-verdict.json` in the run's
+The run summary shows the verdict and every case that did not pass, with the reason. `release-gates-verdict.json` in the run's
 artifacts holds the same result with links to the runs that proved each case.
 
 | Verdict | Meaning | Run |
 |---|---|---|
-| `proven` | Every planned case of all six gates passed for this candidate | green |
+| `proven` | Every planned case of all six gates passed for this candidate. Only `previous-image-on-new-schema` may be `no-earlier-release` instead | green |
 | `red` | At least one case failed, or should have run and left no proof | red |
 | `not-proven` | Nothing failed, but some case has no producer yet, was not run for this candidate, needed live AWS that was not requested, or passed on a row the release promise does not count yet | red |
 
