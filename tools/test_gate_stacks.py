@@ -1,0 +1,51 @@
+"""Gate stacks are found with the calls the gate lane role is allowed, and the fake role refuses the others."""
+from __future__ import annotations
+
+import pytest
+
+import gate_stacks
+from gate_lane_role_fake import allows, as_gate_lane
+from launch_stack_aws import AwsCommandError
+
+STACK_ARN = 'arn:aws:cloudformation:us-east-1:000000000000:stack/{}/1'
+
+
+@pytest.mark.parametrize('command', [
+    ('cloudformation', 'describe-stacks'),
+    ('cloudformation', 'describe-stacks', '--stack-name', 'customer'),
+    ('cloudformation', 'delete-stack', '--stack-name', STACK_ARN.format('customer')),
+    ('cloudformation', 'create-stack', '--stack-name', 'honua-gate-7'),
+    ('rds', 'describe-db-snapshots', '--snapshot-type', 'manual'),
+    ('rds', 'describe-db-snapshots', '--db-instance-identifier', 'customer-db'),
+    ('secretsmanager', 'get-secret-value', '--secret-id', 'honua-gate/idp/client'),
+    ('s3api', 'list-buckets'),
+])
+def test_the_lane_role_is_refused_what_no_gate_name_scopes(command):
+    with pytest.raises(AwsCommandError) as refused:
+        as_gate_lane(lambda *_: {})(*command)
+    assert refused.value.error_code == 'AccessDenied'
+
+
+@pytest.mark.parametrize('command', [
+    ('cloudformation', 'list-stacks'),
+    ('cloudformation', 'describe-stacks', '--stack-name', 'honua-gate-7'),
+    ('cloudformation', 'describe-stacks', '--stack-name', STACK_ARN.format('honua-gate-7')),
+    ('rds', 'describe-db-snapshots', '--snapshot-type', 'manual', '--db-instance-identifier', 'honua-gate-7-db'),
+    ('logs', 'describe-log-groups', '--log-group-name-prefix', '/honua/honua-gate-7/'),
+])
+def test_the_lane_role_reads_gate_resources_by_name(command):
+    assert allows(command)
+
+
+def test_every_live_gate_stack_is_found_on_every_page():
+    pages = {
+        None: {'NextToken': 'more', 'StackSummaries': [
+            {'StackName': 'honua-gate-7', 'StackStatus': 'DELETE_COMPLETE'},
+            {'StackName': 'customer', 'StackStatus': 'CREATE_COMPLETE'}]},
+        'more': {'StackSummaries': [
+            {'StackName': 'honua-gate-example-review', 'StackStatus': 'UPDATE_FAILED'}]}}
+
+    def aws(*command):
+        return pages[command[command.index('--next-token') + 1] if '--next-token' in command else None]
+
+    assert gate_stacks.live_gate_stack_names(as_gate_lane(aws)) == {'honua-gate-example-review'}

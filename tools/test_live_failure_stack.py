@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gate_lane_role_fake import as_gate_lane
 import live_failure_stack
 from launch_stack_aws import AwsCommandError
 from live_failure_suite.models import StackVariant
@@ -14,6 +15,7 @@ from runs_itself_install import InstallConfig
 from tools.live_failure_fakes import INSTALL_ID, STACK_ID, STACK_NAME, FakeAws, World
 
 ROLE = "arn:aws:iam::000000000000:role/HonuaGateCfn"
+DATABASE = f"{STACK_NAME}-launchstack-x1-database-d1"
 FIS_ID = STACK_ID.replace(STACK_NAME, f"{STACK_NAME}-fis")
 OWN_TAGS = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "42-1"},
             {"Key": "honua:stack-role", "Value": "ephemeral-test"}]
@@ -28,7 +30,7 @@ def config(tmp_path):
 
 
 class Account:
-    """The CloudFormation, RDS and Logs answers that teardown reads, for stacks deleted unless a test says not."""
+    """What the lane role reads of CloudFormation, RDS and Logs, for stacks deleted unless a test says not."""
 
     def __init__(self) -> None:
         self.status = {STACK_ID: "CREATE_COMPLETE", INSTALL_ID: "CREATE_COMPLETE", FIS_ID: "CREATE_COMPLETE"}
@@ -38,15 +40,21 @@ class Account:
         self.snapshots: list[dict] = []
         self.log_groups: list[dict] = []
         self.deleted: list[str] = []
+        self._as_lane = as_gate_lane(self._answer)
 
-    def __call__(self, service: str, operation: str, *args: str) -> dict:
+    def __call__(self, *command: str) -> dict:
+        return self._as_lane(*command)
+
+    def _answer(self, _service: str, operation: str, *args: str) -> dict:
         options = dict(zip(args[::2], args[1::2]))
         return getattr(self, operation.replace("-", "_"))(options)
 
+    def list_stacks(self, _options: dict) -> dict:
+        return {"StackSummaries": [{"StackName": key.split("/")[1], "StackId": key, "StackStatus": status,
+                                    "CreationTime": "2026-12-22T00:00:00Z"}
+                                   for key, status in self.status.items()]}
+
     def describe_stacks(self, options: dict) -> dict:
-        if "--stack-name" not in options:
-            return {"Stacks": [{"StackName": key.split("/")[1], "StackStatus": status}
-                               for key, status in self.status.items()]}
         stack_id = self.names.get(options["--stack-name"], options["--stack-name"])
         if stack_id not in self.status:
             raise AwsCommandError("no such stack", error_code="ValidationError")
@@ -66,14 +74,16 @@ class Account:
     def list_stack_resources(self, options: dict) -> dict:
         resources = {
             STACK_ID: [("LaunchStack", "AWS::CloudFormation::Stack", INSTALL_ID)],
-            INSTALL_ID: [("Database", "AWS::RDS::DBInstance", "db"), ("Audit", "AWS::S3::Bucket", "audit")],
+            INSTALL_ID: [("Database", "AWS::RDS::DBInstance", DATABASE), ("Audit", "AWS::S3::Bucket", "audit")],
             FIS_ID: [("EcsTaskKill", "AWS::FIS::ExperimentTemplate", "EXT1")]}[options["--stack-name"]]
         return {"StackResourceSummaries": [
             {"LogicalResourceId": name, "ResourceType": kind, "PhysicalResourceId": physical,
              "ResourceStatus": self.retained.get(name, "DELETE_COMPLETE")} for name, kind, physical in resources]}
 
-    def describe_db_snapshots(self, _options: dict) -> dict:
-        return {"DBSnapshots": self.snapshots}
+    def describe_db_snapshots(self, options: dict) -> dict:
+        assert options["--snapshot-type"] == "manual"
+        return {"DBSnapshots": [item for item in self.snapshots
+                                if item["DBInstanceIdentifier"] == options["--db-instance-identifier"]]}
 
     def describe_log_groups(self, options: dict) -> dict:
         return {"logGroups": [group for group in self.log_groups
@@ -107,7 +117,8 @@ def test_teardown_reports_a_resource_a_nested_stack_kept(config, account):
 
 
 def test_teardown_reports_snapshots_and_log_groups_of_this_install_only(config, account):
-    account.snapshots = [{"DBSnapshotIdentifier": f"{STACK_NAME}-final"}]
+    account.snapshots = [{"DBSnapshotIdentifier": "final", "DBInstanceIdentifier": DATABASE},
+                         {"DBSnapshotIdentifier": "foreign", "DBInstanceIdentifier": "honua-gate-7-db"}]
     account.log_groups = [
         {"logGroupName": f"/aws/lambda/{STACK_NAME}-LaunchStack-1-Fn"},
         {"logGroupName": f"/aws/lambda/{STACK_NAME}1-LaunchStack-1-Fn"},
@@ -142,13 +153,15 @@ def test_teardown_needs_no_journal_to_find_the_stacks_of_its_run(config):
     assert account.deleted == [FIS_ID, STACK_ID]
 
 
-def test_an_install_never_starts_beside_another(config):
-    def listing(*names):
-        return lambda *_: {"Stacks": [{"StackName": name, "StackStatus": "CREATE_COMPLETE"} for name in names]}
+def test_an_install_never_starts_beside_another_gate_stack():
+    def listing(**stacks):
+        return as_gate_lane(lambda *_: {"StackSummaries": [
+            {"StackName": name.replace("_", "-"), "StackStatus": status} for name, status in stacks.items()]})
 
-    live_failure_stack.require_no_other_install(listing("honua-gate-runtime", "unrelated-7"))
-    with pytest.raises(live_failure_stack.ObservationError, match="honua-gate-7 is|honua-gate-7;"):
-        live_failure_stack.require_no_other_install(listing("honua-gate-7"))
+    live_failure_stack.require_no_other_install(listing(unrelated_7="CREATE_COMPLETE", honua_gate_7="DELETE_COMPLETE"))
+    for name in ("honua_gate_7", "honua_gate_example_review_1"):
+        with pytest.raises(live_failure_stack.ObservationError, match=f"{name.replace('_', '-')};"):
+            live_failure_stack.require_no_other_install(listing(**{name: "CREATE_COMPLETE"}))
 
 
 def test_teardown_accepts_a_stack_that_was_never_created(config):
@@ -158,11 +171,42 @@ def test_teardown_accepts_a_stack_that_was_never_created(config):
     assert live_failure_stack.tear_down(config, account) == []
 
 
+def test_a_deleted_install_is_checked_even_when_its_id_was_never_recorded(config):
+    account = Account()
+    account.status = dict.fromkeys(account.status, "DELETE_COMPLETE")
+    account.snapshots = [{"DBSnapshotIdentifier": "final", "DBInstanceIdentifier": DATABASE}]
+    assert live_failure_stack.tear_down(config, account) == ["snapshot final remains"]
+    assert account.deleted == []
+
+
+def test_an_earlier_attempts_deleted_stack_is_no_problem(config):
+    account = Account()
+    account.status = dict.fromkeys(account.status, "DELETE_COMPLETE")
+    account.tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "42-0"}]
+    assert live_failure_stack.tear_down(config, account) == []
+
+
+def test_a_stack_is_found_by_name_when_the_account_cannot_be_listed(config):
+    account = Account()
+
+    def refuse(_options):
+        raise AwsCommandError("aws cloudformation list-stacks failed (Throttling)", error_code="Throttling")
+
+    account.list_stacks = refuse
+    assert live_failure_stack.tear_down(config, account) == []
+    assert account.deleted == [FIS_ID, STACK_ID]
+
+
 def test_a_live_stack_that_cannot_be_read_is_never_taken_for_absent(config):
     account = Account()
-    account.names = {}
+
+    def refuse(_options):
+        raise AwsCommandError("aws cloudformation describe-stacks failed (AccessDenied)", error_code="AccessDenied")
+
+    account.describe_stacks = refuse
     problems = live_failure_stack.tear_down(config, account)
-    assert [problem.split(" ")[0] for problem in problems] == [f"{STACK_NAME}-fis", STACK_NAME]
+    assert {problem.split(" ")[0] for problem in problems} == {f"{STACK_NAME}-fis", STACK_NAME}
+    assert account.deleted == []
 
 
 def test_a_failed_deletion_is_reported_and_the_other_stack_still_goes(config, account):
@@ -192,7 +236,7 @@ def test_the_install_request_carries_every_tag_the_experiments_and_the_reaper_ma
 
 def test_the_experiments_are_scoped_to_the_install_just_created(config):
     install = {"name": STACK_NAME, "id": STACK_ID, "variant": "standard"}
-    request = live_failure_stack.experiments_request(config, FakeAws(World()), install)
+    request = live_failure_stack.experiments_request(config, as_gate_lane(FakeAws(World())), install)
     assert request.name == f"{STACK_NAME}-fis"
     assert request.parameters["TargetStackName"] == STACK_NAME
     assert request.parameters["TargetClusterArn"].endswith(f":cluster/{STACK_NAME}-LaunchStack-X1-Cluster-C1")

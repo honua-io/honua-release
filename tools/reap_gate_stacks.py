@@ -23,11 +23,11 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from cfn_template import TemplateError, parse_template_body
+from gate_stacks import listed_gate_stacks
 from launch_stack_aws import AwsCliAdapter, AwsCommandError, disable_deletion_protection
 from launch_stack_observations import ObservationError
 
 DEFAULT_REGION = 'us-east-1'
-GATE_PREFIX = 'honua-gate-'
 MAX_AGE = dt.timedelta(hours=6)
 # A trail removal that failed after its stack was deleted is retried while the stack is this recent.
 RECENT_DELETION = dt.timedelta(hours=24)
@@ -36,6 +36,8 @@ TRAIL_NAME_PREFIX = 'honua-protection-'
 TRAIL_TYPE = 'AWS::CloudTrail::Trail'
 BUCKET_TYPE = 'AWS::S3::Bucket'
 BUCKET_POLICY_TYPE = 'AWS::S3::BucketPolicy'
+DATABASE_TYPE = 'AWS::RDS::DBInstance'
+NESTED_STACK_TYPE = 'AWS::CloudFormation::Stack'
 # Keeps one delete-objects --delete argument under the 128 KiB limit on a single command-line argument.
 DELETE_OBJECTS_BATCH = 400
 ALREADY_GONE_CODES = frozenset({'TrailNotFoundException', 'NoSuchBucket'})
@@ -83,21 +85,6 @@ def _parse_time(value: Any) -> dt.datetime:
     return dt.datetime.fromisoformat(str(value).replace('Z', '+00:00'))
 
 
-def listed_gate_stacks(aws: Any, statuses: list[str] = LISTED_STATUSES) -> list[dict]:
-    stacks: list[dict] = []
-    token = None
-    while True:
-        args = ['--stack-status-filter', *statuses]
-        if token:
-            args += ['--next-token', token]
-        page = aws('cloudformation', 'list-stacks', *args)
-        stacks += [item for item in page.get('StackSummaries', [])
-                   if str(item.get('StackName', '')).startswith(GATE_PREFIX)]
-        token = page.get('NextToken')
-        if not token:
-            return stacks
-
-
 def skip_reason(stack: dict, now: dt.datetime) -> str | None:
     tags = {item.get('Key'): item.get('Value') for item in stack.get('Tags') or []}
     status = str(stack.get('StackStatus', ''))
@@ -143,9 +130,13 @@ def _delete_once(aws: Any, stack_id: str) -> str:
     return str(_describe(aws, stack_id).get('StackStatus', ''))
 
 
-def _resources_in(aws: Any, stack_id: str, status: str) -> list[dict]:
+def _resources(aws: Any, stack_id: str) -> list[dict]:
     summaries = aws('cloudformation', 'list-stack-resources', '--stack-name', stack_id)
-    return [item for item in summaries.get('StackResourceSummaries', []) if item.get('ResourceStatus') == status]
+    return summaries.get('StackResourceSummaries', [])
+
+
+def _resources_in(aws: Any, stack_id: str, status: str) -> list[dict]:
+    return [item for item in _resources(aws, stack_id) if item.get('ResourceStatus') == status]
 
 
 def _failed_resources(aws: Any, stack_id: str) -> list[str]:
@@ -165,17 +156,28 @@ def delete_stack(aws: Any, stack: dict, role_arn: str) -> dict:
     return {'status': status}
 
 
-def retained_snapshots(aws: Any, stack_name: str) -> list[dict]:
+def _database_instances(aws: Any, stack_id: str) -> list[str]:
+    """The names of the database instances of a stack and its nested stacks, deleted ones included."""
+    names: list[str] = []
+    for item in _resources(aws, stack_id):
+        physical_id = item.get('PhysicalResourceId')
+        if physical_id and item.get('ResourceType') == DATABASE_TYPE:
+            names.append(physical_id)
+        elif physical_id and item.get('ResourceType') == NESTED_STACK_TYPE:
+            names += _database_instances(aws, physical_id)
+    return names
+
+
+def retained_snapshots(aws: Any, stack_name: str, stack_id: str) -> list[dict]:
+    """Manual and final snapshots of the stack's databases, asked per instance: the lane role reads no others."""
     try:
-        response = aws('rds', 'describe-db-snapshots', '--snapshot-type', 'manual')
+        snapshots = [snapshot for instance in _database_instances(aws, stack_id)
+                     for snapshot in aws('rds', 'describe-db-snapshots', '--snapshot-type', 'manual',
+                                         '--db-instance-identifier', instance).get('DBSnapshots', [])]
     except AwsCommandError as error:
         return [{'stack': stack_name, 'snapshot': None, 'note': f'snapshot check unavailable: {error}'}]
-    prefix = f'{stack_name.lower()}-'
     return [{'stack': stack_name, 'snapshot': item.get('DBSnapshotIdentifier'),
-             'created': str(item.get('SnapshotCreateTime', ''))}
-            for item in response.get('DBSnapshots', [])
-            if str(item.get('DBSnapshotIdentifier', '')).lower().startswith(prefix)
-            or str(item.get('DBInstanceIdentifier', '')).lower().startswith(prefix)]
+             'created': str(item.get('SnapshotCreateTime', ''))} for item in snapshots]
 
 
 def _template_resources(aws: Any, stack_id: str) -> dict:
@@ -289,7 +291,7 @@ def _reap_one(aws: Any, stack: dict, options: tuple[ReaperConfig, bool], report:
                               'failedResources': outcome.get('failedResources', [])})
         return
     report.reaped.append({'stack': name, 'status': 'DELETE_COMPLETE'})
-    report.leftovers += retained_snapshots(aws, name)
+    report.leftovers += retained_snapshots(aws, name, stack['StackId'])
     kept = _finish_deleted(aws, stack, report)
     if kept:
         report.retained.append({'stack': name, 'resources': kept})
@@ -330,7 +332,7 @@ def reap(aws: Any, options: tuple[ReaperConfig, bool], clock: Clock = Clock()) -
     started, now = clock.monotonic(), clock.now()
     if not options[1]:
         _finish_recent_deletions(aws, now, report)
-    for summary in listed_gate_stacks(aws):
+    for summary in listed_gate_stacks(aws, LISTED_STATUSES):
         stack = _describe(aws, summary.get('StackId') or summary['StackName'])
         reason = skip_reason(stack, now)
         if reason:
