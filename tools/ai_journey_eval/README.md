@@ -26,7 +26,8 @@ task whose opening or starting situation changed, and marks a trial `needs-new-r
 told something else. It judges only what was recorded: after a change to what is read from the server, run again.
 
 `retry DIRECTORY` runs the trials that crashed or were cut short again. They have no score, so there is nothing to
-choose by, and every crashed attempt stays under `crashed/` and is counted in the report.
+choose by, and every crashed attempt stays under `crashed/` and is counted in the report. `rescore` takes those
+attempts along to its new directory.
 
 To re-test a changed skill without repeating the baseline, run `--arms with-skill`, then `report` with the baseline
 directory and the new one. Both must use the same task set and template or server image. A directory that holds both
@@ -45,7 +46,8 @@ the reveal.
    rest of the host is read-only.
 3. A probe inside that namespace must find none of the hidden host paths and no `CLAUDE.md` or `AGENTS.md`. The CLI's
    own list of loaded skills must then, on every turn, contain the skill in one arm and not in the other, no host
-   skill, and exactly the MCP servers the part supplies. A trial that fails either check is `crashed`.
+   skill, and exactly the MCP servers the part supplies. Neither agent has web search. A trial that fails either check,
+   or whose transcript shows a web search, is `crashed`.
 4. The agent gets the opening message and the answer format. If the part has a customer who must act, such as
    approving a request, that happens before the reply is judged. A scorer then checks it without a model. If it is
    wrong, the simulated customer states each visible problem in one sentence, at most twice.

@@ -14,7 +14,8 @@ import yaml
 
 import candidate_lock_file as locks
 
-PREVIOUS_TAG = '2026.1-rc.2'
+PREVIOUS_TAG = '2026.1-rc.3'
+LATER_CANDIDATE = '2026.1-rc.4'
 POLICY = 'contracts/2026.1-qualification-policy.json'
 
 
@@ -123,7 +124,7 @@ def test_a_lock_still_verifies_after_trunk_moves_on(candidate):
     moved = pinned_manifest()
     moved['components']['honua-server']['digest'] = 'sha256:' + 'e' * 64
     trunk.commit(moved)
-    trunk.git('tag', '2026.1-rc.3')
+    trunk.git('tag', LATER_CANDIDATE)
     assert locks.verify(locks.canonical_bytes(document), trunk.repository)[0] == document
 
 
@@ -149,6 +150,7 @@ TAMPERINGS = {
     'mcp standard': lambda lock: lock['components']['geospatial-mcp'].update(sourceRevision='f' * 40),
     'gate plan': lambda lock: lock.update(gatePlanSha256='sha256:' + 'f' * 64),
     'schema flag': lambda lock: lock.update(schemaChanged=False),
+    'no previous release': lambda lock: lock.update(previousRelease=None, schemaChanged=None),
     'schema flag as a number': lambda lock: lock.update(schemaChanged=1),
     'missing digest': lambda lock: lock['components']['honua-server']['artifacts'][0].pop('digest'),
     'missing component': lambda lock: lock['components'].pop('honua-sdk-python'),
@@ -224,8 +226,45 @@ def test_the_previous_release_is_the_newest_one_before_the_candidate(trunk):
     trunk.git('tag', 'honua-2026.1.1')
     candidate = trunk.commit_at('2001-01-02T00:00:00Z')
     trunk.git('tag', '2026.1-rc.10')
-    assert trunk.repository.previous_release_tag(published) == PREVIOUS_TAG
-    assert trunk.repository.previous_release_tag(candidate) == 'honua-2026.1.1'
+    assert trunk.repository.newest_release_tag(published) == PREVIOUS_TAG
+    assert trunk.repository.newest_release_tag(candidate) == 'honua-2026.1.1'
+    assert trunk.repository.is_upgradable_release('honua-2026.1.1')
+
+
+def rename_previous_release(trunk: Trunk, tag: str) -> None:
+    trunk.git('tag', tag, PREVIOUS_TAG)
+    trunk.git('tag', '-d', PREVIOUS_TAG)
+
+
+@pytest.mark.parametrize('release', ['2026.1-rc.2', '2026.1-rc.3'])
+def test_a_candidate_up_to_the_first_upgradable_release_has_no_previous_release(trunk, monkeypatch, release):
+    _, platform_lock = locks.derive(trunk.repository, trunk.commit(pinned_manifest()))
+    monkeypatch.setattr(locks, '_platform_lock', lambda *_: platform_lock)
+    rename_previous_release(trunk, '2026.1-rc.2')
+    commit = trunk.commit(pinned_manifest() | {'platformRelease': release})
+    document, _ = locks.derive(trunk.repository, commit)
+    assert (document['previousRelease'], document['schemaChanged']) == (None, None)
+    assert locks.verify(locks.canonical_bytes(document), trunk.repository)[0] == document
+
+
+@pytest.mark.parametrize('release', [LATER_CANDIDATE, '2026.1', '2026.2-rc.1'])
+def test_a_later_candidate_without_an_upgradable_release_before_it_is_refused(trunk, release):
+    rename_previous_release(trunk, '2026.1-rc.2')
+    commit = trunk.commit(pinned_manifest() | {'platformRelease': release})
+    with pytest.raises(locks.LockError, match='must upgrade from 2026.1-rc.3 or a later release'):
+        locks.derive(trunk.repository, commit)
+
+
+def test_the_first_upgradable_release_counts_under_its_published_tag_name(trunk):
+    rename_previous_release(trunk, 'honua-2026.1-rc.3')
+    document, _ = locks.derive(trunk.repository, trunk.commit(pinned_manifest()))
+    assert document['previousRelease']['tag'] == 'honua-2026.1-rc.3'
+
+
+def test_a_server_released_without_an_upgrade_path_is_still_not_a_candidate(trunk):
+    rename_previous_release(trunk, '2026.1-rc.2')
+    with pytest.raises(locks.LockError, match='already released'):
+        locks.derive(trunk.repository, trunk.commit(released_manifest() | {'platformRelease': '2026.1-rc.3'}))
 
 
 def test_the_command_reports_a_refusal_and_writes_nothing(tmp_path, capsys):

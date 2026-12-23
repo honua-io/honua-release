@@ -228,8 +228,9 @@ the installer commit come from that lock.
    A stack from the customer installer package keeps its `honua-protection-<stack-uuid>` CloudTrail trail
    and the trail's bucket on delete; the teardown stops and deletes the trail, empties every version
    from the bucket and deletes it with its policy. It reports every other retained resource and any
-   retained database snapshot. `reap-gate-stacks.yml` deletes a gate stack a cancelled runner left
-   behind after six hours, with the same cleanup. A re-run teardown and the hourly reaper also remove
+   retained database snapshot. If AWS refuses to remove the trail or its bucket, the teardown is red and
+   names both. `reap-gate-stacks.yml` deletes a gate stack a cancelled runner left behind after six
+   hours, with the same cleanup. A re-run teardown and the hourly reaper also remove
    the trail of a run stack deleted in the last 24 hours, so a failed removal is retried.
 6. `promise-receipts` adds the Runs-Itself receipt and uploads `release-promise-receipts`.
 

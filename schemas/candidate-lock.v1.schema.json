@@ -121,7 +121,11 @@
       "$ref": "#/$defs/databaseSchema"
     },
     "previousRelease": {
-      "type": "object",
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "The release to upgrade from, or null for a candidate that no supported upgrade leads to.",
       "additionalProperties": false,
       "required": [
         "tag",
@@ -150,8 +154,11 @@
       }
     },
     "schemaChanged": {
-      "type": "boolean",
-      "description": "Whether the upgrade from previousRelease migrates the database."
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Whether the upgrade from previousRelease migrates the database, or null without a previousRelease."
     }
   },
   "$defs": {

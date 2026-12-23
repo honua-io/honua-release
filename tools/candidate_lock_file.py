@@ -39,6 +39,8 @@ LOCKED_COMPONENTS = ('honua-server', 'honua-console', 'geospatial-mcp', 'geospat
                      'honua-sdk-js', 'honua-sdk-python', 'honua-sdk-dotnet')
 COMMIT = re.compile(r'[0-9a-f]{40}')
 RELEASE_TAG = re.compile(r'(?:honua-)?\d{4}\.\d+(?:\.\d+)?(?:-rc\.\d+)?')
+FIRST_UPGRADABLE_RELEASE = '2026.1-rc.3'
+RELEASES_WITHOUT_AN_UPGRADE = ('2026.1-rc.1', '2026.1-rc.2', FIRST_UPGRADABLE_RELEASE)
 LOCK_NAME, PLATFORM_LOCK_NAME = 'candidate-lock.json', 'platform-lock.json'
 
 
@@ -71,7 +73,12 @@ class ReleaseRepository:
     def file(self, commit: str, path: str) -> bytes:
         return self.git('show', f'{commit}:{path}')
 
-    def previous_release_tag(self, commit: str) -> str:
+    def is_upgradable_release(self, tag: str) -> bool:
+        """Whether `tag` is the first release with a supported upgrade path, or a later one."""
+        first = {FIRST_UPGRADABLE_RELEASE, f'honua-{FIRST_UPGRADABLE_RELEASE}'}
+        return not first.isdisjoint(self.git('tag', '--merged', f'refs/tags/{tag}').decode().split())
+
+    def newest_release_tag(self, commit: str) -> str:
         """The newest release tagged on an ancestor of `commit`; a tag on `commit` itself is this candidate's own.
 
         Releases are ordered by ancestry, because an early release may carry a higher version.
@@ -80,7 +87,7 @@ class ReleaseRepository:
         tagged = {tag: self.commit(f'refs/tags/{tag}') for tag in tags}
         earlier = {tag: revision for tag, revision in tagged.items() if revision != commit}
         if not earlier:
-            raise LockError(f'no release is tagged before {commit}, so there is nothing to upgrade from')
+            raise LockError(f'no release is tagged before {commit}, so the candidate cannot be told from a released one')
         newest = self.git('merge-base', '--independent', *earlier.values()).decode().split()
         if len(newest) != 1:
             raise LockError(f'no single release comes last before {commit}: {newest}')
@@ -119,10 +126,21 @@ def _platform_lock(manifest: bytes, matrix: bytes, policy: bytes) -> bytes:
         return (directory / PLATFORM_LOCK_NAME).read_bytes()
 
 
-def _previous_release(repository: ReleaseRepository, commit: str) -> dict:
-    tag = repository.previous_release_tag(commit)
+def _newest_release(repository: ReleaseRepository, commit: str) -> dict:
+    tag = repository.newest_release_tag(commit)
     tagged = repository.commit(f'refs/tags/{tag}')
     return {'tag': tag, 'commit': tagged, **_server_state(yaml.safe_load(repository.file(tagged, MANIFEST)))}
+
+
+def _upgrade(repository: ReleaseRepository, manifest: dict, released: dict) -> dict:
+    """The release this candidate must upgrade from; none only up to the first release with a supported upgrade path."""
+    if repository.is_upgradable_release(released['tag']):
+        return {'previousRelease': released,
+                'schemaChanged': released['databaseSchema'] != _server_state(manifest)['databaseSchema']}
+    if manifest['platformRelease'] not in RELEASES_WITHOUT_AN_UPGRADE:
+        raise LockError(f'{manifest["platformRelease"]} must upgrade from {FIRST_UPGRADABLE_RELEASE} or a later release, '
+                        f'but the newest release before it is {released["tag"]}')
+    return {'previousRelease': None, 'schemaChanged': None}
 
 
 def _require_every_identity(platform_lock: bytes) -> None:
@@ -136,9 +154,10 @@ def derive(repository: ReleaseRepository, commit: str) -> tuple[dict, bytes]:
     repository.require_on_trunk(commit)
     manifest_bytes, matrix_bytes = repository.file(commit, MANIFEST), repository.file(commit, MATRIX)
     manifest = yaml.safe_load(manifest_bytes)
-    state, previous = _server_state(manifest), _previous_release(repository, commit)
-    if previous['serverDigest'] == state['serverDigest']:
-        raise LockError(f'the candidate server is the one {previous["tag"]} already released')
+    state, released = _server_state(manifest), _newest_release(repository, commit)
+    if released['serverDigest'] == state['serverDigest']:
+        raise LockError(f'the candidate server is the one {released["tag"]} already released')
+    upgrade = _upgrade(repository, manifest, released)
     installer = {'sourceRevision': manifest['installer']['sha'],
                  'package': published_package(manifest, 'customer'),
                  'qualificationPackage': published_package(manifest, 'qualification')}
@@ -158,8 +177,7 @@ def derive(repository: ReleaseRepository, commit: str) -> tuple[dict, bytes]:
         'components': {name: {'sourceRevision': components[name]['source']['revision'],
                               'artifacts': components[name]['artifacts']} for name in LOCKED_COMPONENTS},
         'databaseSchema': state['databaseSchema'],
-        'previousRelease': previous,
-        'schemaChanged': previous['databaseSchema'] != state['databaseSchema'],
+        **upgrade,
     }
     require_valid(document)
     return document, platform_lock

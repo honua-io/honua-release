@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import datetime as dt
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -25,6 +24,8 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import cfn_upgrade_dr_aws as aws_drill  # noqa: E402
+from gate_restored_databases import drill_suffix  # noqa: E402
+from reap_gate_stacks import publish  # noqa: E402
 
 SCHEMA_PROOF = "honua.cfn-upgrade-dr-proof/v1"
 SCHEMA_RECEIPT = "honua.release-promise-receipt/v1"
@@ -35,6 +36,7 @@ DEFAULT_IMAGE_REPO = "ghcr.io/honua-io/honua-server"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 STACK_RE = re.compile(r"^honua-gate-[a-zA-Z0-9-]+$")
+ATTEMPT_RE = re.compile(r"^[A-Za-z0-9-]{1,128}$")
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,7 @@ class DrillIdentity:
 class DrillConfig:
     identity: DrillIdentity
     stack_name: str
+    attempt_id: str
     region: str
     template_url: str
     max_rto_seconds: int
@@ -79,6 +82,8 @@ def validate_config(config: DrillConfig) -> None:
     validate_identity(config.identity)
     if not STACK_RE.fullmatch(config.stack_name) or len(config.stack_name) > 128:
         raise ValueError("stack_name must match ^honua-gate-[a-zA-Z0-9-]+$ within 128 chars")
+    if not ATTEMPT_RE.fullmatch(config.attempt_id):
+        raise ValueError("attempt_id must be 1 to 128 letters, digits or hyphens")
     if not config.template_url.startswith("https://"):
         raise ValueError("template_url must use https://")
     if type(config.max_rto_seconds) is not int or not 0 < config.max_rto_seconds <= MAX_ALLOWED_RTO_SECONDS:
@@ -227,12 +232,13 @@ def execute_live_drill(config: DrillConfig) -> dict[str, Any]:
     secrets = boto3.client("secretsmanager", region_name=config.region)
     prior_uri = f"{DEFAULT_IMAGE_REPO}@{config.identity.prior_server_digest}"
     candidate_uri = f"{DEFAULT_IMAGE_REPO}@{config.identity.arm64_digest}"
+    aws_drill.require_database_access(aws_drill.gate_account(config), config.stack_name)
     res = aws_drill.create_prior_stack(cfn, config, prior_uri)
     target = aws_drill.FeatureTarget(res["baseUrl"], aws_drill.read_admin_api_key(secrets, res["adminSecretArn"]))
     pre_count, pre_hash = aws_drill.seed_drill_features(target)
-    suffix = hashlib.sha256(config.stack_name.encode("utf-8")).hexdigest()[:8]
+    suffix = drill_suffix(config.stack_name)
     rds_res = aws_drill.run_rds_snapshot_restore(
-        rds, {"dbId": res["dbId"], "suffix": suffix, "collection": target.collection}
+        rds, {"dbId": res["dbId"], "stackName": config.stack_name, "collection": target.collection}
     )
     aws_drill.apply_image_change_set(cfn, aws_drill.ImageChangeSpec(config.stack_name, candidate_uri, f"upgrade-{suffix}"))
     arch_up, digest_up = aws_drill.observed_ecs_arm64_digest(ecs, res["cluster"], res["service"])
@@ -264,6 +270,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         cmd.add_argument("--max-rto-seconds", type=int, default=DEFAULT_MAX_RTO_SECONDS)
         if name in ("run", "cleanup"):
             cmd.add_argument("--stack-name", required=True)
+            cmd.add_argument("--attempt-id", required=True, help="the HonuaGateAttempt tag of the drill's stack")
             cmd.add_argument("--region", default="us-east-1")
             cmd.add_argument("--template-url", required=True)
             cmd.add_argument("--out", type=Path, default=Path("proof"))
@@ -284,12 +291,14 @@ def main(argv: list[str] | None = None) -> int:
         write_receipts(build_promise_receipts(proof, identity, args.max_rto_seconds), args.receipts_out)
         return 0
     config = DrillConfig(
-        identity, args.stack_name, args.region, args.template_url, args.max_rto_seconds, args.out,
+        identity=identity, stack_name=args.stack_name, attempt_id=args.attempt_id, region=args.region,
+        template_url=args.template_url, max_rto_seconds=args.max_rto_seconds, out_dir=args.out,
     )
     validate_config(config)
     if args.command == "cleanup":
-        aws_drill.cleanup_resources(config)
-        return 0
+        report = aws_drill.cleanup_resources(config)
+        publish(report, config.out_dir / "teardown.json")
+        return 1 if report.failed else 0
     execute_live_drill(config)
     return 0
 

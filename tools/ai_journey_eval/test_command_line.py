@@ -156,3 +156,20 @@ def test_rescoring_refuses_runs_it_cannot_stand_for(tmp_path, change, refusal):
     with pytest.raises(SystemExit, match=refusal):
         main(['rescore', str(tmp_path), '--template', str(template), '--tasks', str(tasks),
               '--output', str(tmp_path / 'new')])
+
+
+def test_rescoring_keeps_the_record_of_crashed_attempts(tmp_path, capsys):
+    template, tasks, first = tmp_path / 'template.yaml', tmp_path / 'tasks.yaml', tmp_path / 'first'
+    template.write_text(TEMPLATE)
+    tasks.write_text(TASKS)
+    (first / 'crashed/opus-with-skill-plain-1/1').mkdir(parents=True)
+    (first / 'crashed/opus-with-skill-plain-1/1/trial.json').write_text('{"status": "crashed"}')
+    part = InstallParameters(template)
+    (first / 'campaign.json').write_text(json.dumps(part.identity() | {
+        'answerContract': part.answer_contract,
+        'planned': [{'model': 'opus', 'arm': WITH_SKILL, 'task': 'plain', 'run': 1}]}))
+    inputs = ['--template', str(template), '--tasks', str(tasks)]
+    main(['rescore', str(first), *inputs, '--output', str(tmp_path / 'second')])
+    assert json.loads(capsys.readouterr().out)['crashedAttempts'] == 1
+    main(['rescore', str(tmp_path / 'second'), *inputs, '--output', str(tmp_path / 'third')])
+    assert json.loads(capsys.readouterr().out)['crashedAttempts'] == 1

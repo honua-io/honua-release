@@ -6,7 +6,7 @@ tags are not modelled.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 import re
 from typing import Any
 
@@ -44,10 +44,10 @@ def allows(command: tuple[str, ...]) -> bool:
     return bool(named) and all(pattern.match(value) for pattern, value in named)
 
 
-def as_gate_lane(aws: Callable[..., Any], also_allowed: Collection[str] = ()) -> Callable[..., Any]:
-    """The fake account as the lane role sees it; `also_allowed` names operations a test grants on top."""
+def as_gate_lane(aws: Callable[..., Any]) -> Callable[..., Any]:
+    """The fake account as the lane role sees it."""
     def call(*command: str) -> Any:
-        if command[1] not in also_allowed and not allows(command):
+        if not allows(command):
             raise AwsCommandError(f'aws {command[0]} {command[1]} failed (AccessDenied)', 'AccessDenied')
         return aws(*command)
     return call

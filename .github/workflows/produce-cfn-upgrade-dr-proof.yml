@@ -152,6 +152,7 @@ jobs:
             --prior-server-digest "$PRIOR_SERVER_DIGEST" \
             --platform-lock-digest "$LOCK_DIGEST" \
             --stack-name "$STACK_NAME" \
+            --attempt-id "run-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}" \
             --region us-east-1 \
             --template-url "$HONUA_GATE_TEMPLATE_URL" \
             --max-rto-seconds "$MAX_RTO_SECONDS" \
@@ -179,6 +180,7 @@ jobs:
             --prior-server-digest "$PRIOR_SERVER_DIGEST" \
             --platform-lock-digest "$LOCK_DIGEST" \
             --stack-name "$STACK_NAME" \
+            --attempt-id "run-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}" \
             --region us-east-1 \
             --template-url "$HONUA_GATE_TEMPLATE_URL" \
             --max-rto-seconds "$MAX_RTO_SECONDS" \

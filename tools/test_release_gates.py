@@ -16,7 +16,10 @@ from test_release_promise_v2 import LOCK_BYTES, receipt
 import workflow_artifacts as artifacts
 
 PLAN = json.loads((ROOT / GATE_PLAN).read_text(encoding='utf-8'))
-LOCK = canonical_bytes({'platformRelease': '2026.1-rc.3', 'platformLockSha256': sha256(LOCK_BYTES)})
+LOCKED = {'platformRelease': '2026.1-rc.4', 'platformLockSha256': sha256(LOCK_BYTES),
+          'previousRelease': {'tag': '2026.1-rc.3'}}
+LOCK = canonical_bytes(LOCKED)
+FIRST_RELEASE_LOCK = canonical_bytes(LOCKED | {'platformRelease': '2026.1-rc.3', 'previousRelease': None})
 PROMISE = json.loads((ROOT / RELEASE_PROMISE).read_text(encoding='utf-8'))
 PLANNED_CASES = {
     'installs': {'install': 'candidate-round', 'every-template-condition': 'parameter-packages'},
@@ -73,6 +76,7 @@ class DriverRun:
         self.release_promise = every_row_counted()
         self.jobs = {name: {'result': 'success'} for name in self.plan['producers']}
         self.live_aws = True
+        self.lock = LOCK
         for name, producer in self.plan['producers'].items():
             (directory / name).mkdir()
             getattr(self, '_pass_' + producer['evidence'].replace('-', '_'))(name)
@@ -101,7 +105,21 @@ class DriverRun:
 
     def verdict(self) -> dict:
         return gates.judge(self.plan, gates.Round(
-            LOCK, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL))
+            self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL))
+
+
+    def judge_first_release(self) -> None:
+        self.lock = FIRST_RELEASE_LOCK
+        for producer, planned in self.plan['producers'].items():
+            if planned['evidence'] == 'case-results':
+                self.edit(producer, 'case-results.json',
+                          lambda document: document.update(candidateLockSha256=sha256(self.lock)))
+
+    def report_no_earlier_release(self, case: str) -> None:
+        def report(document: dict) -> None:
+            entry = next(entry for entry in document['cases'] if entry['id'] == case)
+            entry.update(status='no-earlier-release', evidence=None, detail='no earlier release to upgrade from')
+        self.edit('commit-evidence', 'case-results.json', report)
 
 
 @pytest.fixture
@@ -117,6 +135,35 @@ def test_a_candidate_with_every_case_proven_is_the_only_green(run):
     verdict = run.verdict()
     assert verdict['verdict'] == gates.PROVEN
     assert all(item['planned'] == item['executed'] == item['proven'] > 0 for item in verdict['gates'])
+
+
+def test_a_first_release_shows_that_it_has_no_earlier_release_and_can_be_green(run):
+    run.judge_first_release()
+    run.report_no_earlier_release('previous-image-on-new-schema')
+    verdict = run.verdict()
+    changes = gate(verdict, 'safe-to-change')
+    assert verdict['verdict'] == changes['status'] == gates.PROVEN
+    assert changes['executed'] == changes['proven'] == changes['planned'] - 1
+    assert '| safe-to-change | previous-image-on-new-schema | no-earlier-release | no earlier release to upgrade from |' \
+        in gates.render_markdown(verdict)
+
+
+def test_a_candidate_with_a_previous_release_cannot_claim_to_have_none(run):
+    run.report_no_earlier_release('previous-image-on-new-schema')
+    assert gate(run.verdict(), 'safe-to-change')['status'] == gates.RED
+
+
+def test_no_other_case_can_go_without_an_earlier_release(run):
+    run.judge_first_release()
+    run.report_no_earlier_release('api-surface')
+    assert gate(run.verdict(), 'serves')['status'] == gates.RED
+
+
+def test_a_failed_job_cannot_report_that_there_is_no_earlier_release(run):
+    run.judge_first_release()
+    run.report_no_earlier_release('previous-image-on-new-schema')
+    run.jobs['commit-evidence'] = {'result': 'failure'}
+    assert gate(run.verdict(), 'safe-to-change')['status'] == gates.RED
 
 
 @pytest.mark.parametrize('result', ['failure', 'cancelled', 'skipped', 'timed_out', '', None])

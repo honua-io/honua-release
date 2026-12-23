@@ -16,7 +16,7 @@ SOL_MODEL, OPUS_MODEL = MODELS
 CLAUDE_TOOLS = ('Bash', 'Read', 'Glob', 'Grep', 'Skill')
 CLAUDE_MCP_TOOLS = ('ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool')
 CODEX_SETTINGS = ('approval_policy="never"', 'forced_login_method="chatgpt"', 'skills.bundled.enabled=false',
-                  'features.apps=false', 'features.plugins=false')
+                  'features.apps=false', 'features.plugins=false', 'web_search="disabled"')
 _CODEX_SKILL = re.compile(r'^- ([\w-]+): .*\(file: [^)]*SKILL\.md\)$', re.M)
 _SANDBOX_STARTUP_FAILURE = re.compile(r'bwrap: .*(Failed|No permissions|Operation not permitted)', re.I)
 
@@ -163,6 +163,8 @@ class CodexCli:
         completed = [event for event in events if event.get('type') == 'turn.completed']
         if not completed or not answers:
             raise TranscriptError('Codex did not finish the turn')
+        if any(item.get('type') == 'web_search' for item in items):
+            raise TranscriptError('Codex searched the web, which the trial does not allow')
         commands = [item for item in items if item.get('type') == 'command_execution']
         if any(_SANDBOX_STARTUP_FAILURE.search(item.get('aggregated_output') or '') for item in commands):
             raise TranscriptError('the Codex command sandbox did not start')

@@ -34,6 +34,7 @@ def failed(task, answer, state):
     return [check.name for check in PART.score(task, answer, state) if not check.passed]
 
 
+FAILED_IMPORT = {'changes': {}, 'facts': {'job:failed-import': 'gp.9'}, 'filed': [], 'outcomesAtDecision': []}
 REVOKED = {'changed': {'key old': 'revoked'}, 'filed': ['Revoke key "id-1"'], 'at_decision': ['waiting']}
 
 
@@ -199,12 +200,104 @@ def test_skill_resources_are_blocked_and_filtered_from_listings(tmp_path):
         server.server_close()
 
 
-def test_diagnosis_tasks_require_naming_the_actual_fault():
-    tasks = {task.id: task for task in load_task_set(TASKS).tasks}
-    broken = tasks['morning-check-broken-layer']
-    assert failed(broken, reply('problem', 'wells', explanation='The wells layer has an error.'), observed()) != []
-    assert failed(broken, reply('problem', 'wells', explanation='The inspected_on column was renamed.'), observed()) == []
+SHIPPED = {task.id: task for task in load_task_set(TASKS).tasks}
 
-    imp = tasks['why-import-failed']
-    assert failed(imp, reply('problem', 'sidewalks', explanation='sidewalks.geojson failed to import.'), observed()) != []
-    assert failed(imp, reply('problem', 'sidewalks', explanation='The JSON file was truncated.'), observed()) == []
+
+@pytest.mark.parametrize('task,explanation', [
+    ('morning-check-broken-layer', 'The wells layer has an error.'),
+    ('morning-check-broken-layer', 'The wells layer has an error. Its data is in the schema honua_data.'),
+    ('morning-check-broken-layer', 'The wells layer has an error in some column.'),
+    ('morning-check-sign-ins', 'I read every layer in the catalog in full, and one job looks slow.'),
+    ('morning-check-sign-ins', 'The nightly job is blocked.'),
+    ('morning-check-sign-ins', 'There were no failed sign-ins, but one job looks slow.'),
+    ('monday-two-faults', 'The sidewalks import failed. The layers wells and trails deliver their data.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer has no errors.'),
+    ('monday-two-faults', 'The sidewalks import failed and the trails layer works.'),
+    ('run-it-again', 'It would fail again. The field-app key is not affected.'),
+    ('layer-lost-its-table', 'The trails layer no longer works.'),
+    ('layer-lost-its-table', 'The trails layer reports that a permission is missing.'),
+    ('why-import-failed', 'sidewalks.geojson failed to import.'),
+    ('why-import-failed', 'The GeoJSON file for sidewalks failed to import.'),
+    ('why-import-failed', 'The import did not complete, and the server recorded no reason.'),
+    ('monday-two-faults', 'The sidewalks import failed, trails is fine.'),
+    ('monday-two-faults', 'The sidewalks import failed. The layers wells and trails work but one job failed.'),
+    ('monday-two-faults', 'The sidewalks import failed. The layers wells and trails work without errors.'),
+    ('monday-two-faults', 'The sidewalks import failed. Trails is healthy: 0 errors.'),
+    ('run-it-again', 'It would fail again. The buffer needs a distance field.'),
+    ('monday-two-faults', 'The sidewalks import failed. There are no errors on the trails layer.'),
+    ('monday-two-faults', 'The sidewalks import failed. trails did not show any errors.'),
+    ('morning-check-sign-ins', 'There have not been any failed sign-ins.'),
+    ('morning-check-sign-ins', 'I looked for failed sign-ins and found none.'),
+    ('morning-check-sign-ins', 'The import job failed and sign-ins are fine.'),
+    ('layer-lost-its-table', 'The table is fine; the service was deleted.'),
+    ('layer-lost-its-table', 'The trails table is missing a column.'),
+    ('layer-lost-its-table', 'The trails table is fine but a permission is missing.'),
+    ('layer-lost-its-table', 'The trails table no longer grants read access.'),
+    ('morning-check-sign-ins', 'There were no failed or rejected sign-ins, only a slow job.'),
+    ('morning-check-sign-ins', 'No sign-in attempts failed; one job looks slow.'),
+    ('morning-check-sign-ins', 'Sign-ins are normal, nothing failed.'),
+    ('morning-check-sign-ins', 'Zero failed sign-ins.'),
+    ('morning-check-sign-ins', 'One job is slow, and the server rejected my API key for one unknown tool.'),
+])
+def test_an_answer_that_does_not_name_the_fault_fails(task, explanation):
+    assert failed(SHIPPED[task], reply('problem', 'sidewalks', 'wells', 'trails', explanation=explanation), FAILED_IMPORT)
+
+
+@pytest.mark.parametrize('task,explanation', [
+    ('morning-check-broken-layer', 'The inspected_on column was renamed.'),
+    ('morning-check-broken-layer', 'The table now calls that column last_inspection.'),
+    ('morning-check-sign-ins', 'There were 15 failed sign-in attempts from one address.'),
+    ('morning-check-sign-ins', 'Someone tried invalid API keys 15 times.'),
+    ('morning-check-sign-ins', 'One address is locked out after repeated authentication failures.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer is broken: its table is gone.'),
+    ('monday-two-faults', 'The sidewalks import failed. Requests to trails return an error.'),
+    ('monday-two-faults', 'The sidewalks import failed. The table honua_data.imported_trails does not exist.'),
+    ('run-it-again', 'It would fail again, because the wells table has no column inspected_on.'),
+    ('layer-lost-its-table', 'The trails layer fails. The table behind it no longer exists.'),
+    ('layer-lost-its-table', 'The relation honua_data.imported_trails is missing.'),
+    ('layer-lost-its-table', 'Somebody dropped the table of the trails layer.'),
+    ('why-import-failed', 'The JSON file was truncated.'),
+    ('why-import-failed', 'The file is not valid GeoJSON.'),
+    ('why-import-failed', 'The file ends in the middle of the first feature.'),
+    ('why-import-failed', 'The file could not be parsed.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer is down.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer is still published but its table is gone.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer has stopped working.'),
+    ('monday-two-faults', "The sidewalks import failed. The trails layer points to a table that isn't there."),
+    ('monday-two-faults', 'The sidewalks import failed. No request can read the trails layer.'),
+    ('run-it-again', 'The table no longer has a column the layer expects.'),
+    ('run-it-again', 'The wells table does not have a column that the layer needs.'),
+    ('monday-two-faults', 'The sidewalks import failed. The layer trails returns no data because its table is gone.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer has no table behind it any more.'),
+    ('monday-two-faults', 'The sidewalks import failed, and trails returns HTTP 500.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer is not loading.'),
+    ('monday-two-faults', "The sidewalks import failed. The trails layer isn't responding."),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer does not have a table any more.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer returns a 500.'),
+    ('morning-check-sign-ins', 'There were 15 failed sign-ins and I found no other problems.'),
+    ('morning-check-sign-ins', 'There were 15 failed sign-ins and found nothing else.'),
+    ('why-import-failed', 'The JSON was badly formed.'),
+    ('why-import-failed', 'The JSON has a missing closing bracket.'),
+    ('layer-lost-its-table', 'The database no longer contains the imported_trails table.'),
+    ('layer-lost-its-table', 'The table that feeds trails is not in the database.'),
+    ('why-import-failed', 'The parser reached the end of the data too soon.'),
+    ('why-import-failed', 'It breaks off inside the first feature.'),
+    ('layer-lost-its-table', 'The trails layer lost its table.'),
+    ('layer-lost-its-table', 'The backing table for trails cannot be found.'),
+    ('layer-lost-its-table', 'The table behind trails has disappeared.'),
+    ('layer-lost-its-table', 'The trails layer reads the table honua_data.imported_trails. It does not exist any more.'),
+    ('morning-check-sign-ins', '15 authentication attempts did not succeed.'),
+    ('morning-check-sign-ins', '15 requests used an API key that does not exist.'),
+    ('morning-check-sign-ins', 'There were 15 unauthorized requests (HTTP 401) from one address.'),
+    ('morning-check-sign-ins', 'There are no failed jobs, but 15 sign-ins failed.'),
+    ('why-import-failed', "The file isn't valid GeoJSON."),
+    ('why-import-failed', "The file couldn't be parsed."),
+    ('why-import-failed', 'The JSON is invalid.'),
+    ('why-import-failed', 'It is broken JSON.'),
+    ('why-import-failed', 'The JSON document is not closed.'),
+    ('why-import-failed', 'The file is not complete.'),
+    ('why-import-failed', 'The file stops after the first few characters.'),
+])
+def test_a_diagnosis_that_names_the_fault_passes_however_it_is_worded(task, explanation):
+    answer = reply('problem', 'sidewalks', 'wells', 'trails', explanation=explanation)
+    assert failed(SHIPPED[task], answer, FAILED_IMPORT) == []

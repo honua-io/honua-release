@@ -3,7 +3,9 @@
 
 The plan (certification/release-gates.v1.json) names every case; evidence only answers for planned cases. A case is
 proven by passing evidence that names this candidate from a job that succeeded. A case nobody can run yet, that
-nobody ran for this candidate, or whose live run was not requested, is not proven. Everything else is red. Only a release with every case proven is green.
+nobody ran for this candidate, or whose live run was not requested, is not proven. Everything else is red. Only a
+release with every case proven is green; the previous-image case may instead say `no-earlier-release` when the
+candidate lock names no previous release.
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ import sys
 from typing import Callable
 
 from candidate_lock_file import GATE_PLAN, LOCK_NAME, PLATFORM_LOCK_NAME, RELEASE_PROMISE, ROOT, sha256
-from commit_evidence import CASE_RESULTS_SCHEMA, NOT_RUN
+from commit_evidence import CASE_RESULTS_SCHEMA, NO_EARLIER_RELEASE, NOT_RUN, PREVIOUS_IMAGE_CASE
 import release_promise_v2 as promise
 
 PLAN_SCHEMA = 'honua.release-gate-plan/v1'
@@ -37,6 +39,10 @@ class NotRunError(EvidenceError):
     """The producer looked for this case's test and found that nobody ran it for this candidate."""
 
 
+class NoEarlierReleaseError(EvidenceError):
+    """The candidate lock names no previous release, so the previous-image case has nothing to run."""
+
+
 @dataclass(frozen=True)
 class Round:
     """What one driver run left behind: its verified locks, its jobs' results and its evidence directory."""
@@ -51,6 +57,10 @@ class Round:
     @property
     def lock_sha256(self) -> str:
         return sha256(self.lock)
+
+    @property
+    def locks_no_previous_release(self) -> bool:
+        return json.loads(self.lock)['previousRelease'] is None
 
     def job_result(self, producer: str) -> str:
         job = self.jobs.get(producer)
@@ -132,6 +142,9 @@ def _case_results(question: Question, released: Round) -> CaseEvidence:
         raise EvidenceError(f'results for cases no gate plans: {sorted(unplanned)}')
     if entry.get('status') == NOT_RUN:
         raise NotRunError(str(entry.get('detail')))
+    if entry.get('status') == NO_EARLIER_RELEASE and question.case == PREVIOUS_IMAGE_CASE \
+            and released.locks_no_previous_release:
+        raise NoEarlierReleaseError(str(entry.get('detail')))
     if entry.get('status') != 'passed':
         return CaseEvidence(f'{entry.get("status")}: {entry.get("detail") or "no detail given"}')
     if not RUN_LINK.fullmatch(str(entry.get('evidence'))):
@@ -191,6 +204,8 @@ def _judge_case(question: Question, producer: dict, released: Round) -> dict:
     except EvidenceError as error:
         if isinstance(error, NotRunError) and job == 'success' and not producer['liveAws']:
             return {**judged, 'reason': f'not run: {error}'}
+        if isinstance(error, NoEarlierReleaseError) and job == 'success':
+            return {**judged, 'status': NO_EARLIER_RELEASE, 'reason': str(error)}
         return {**judged, 'status': RED, 'reason': f'{name} finished {job}: {error}'}
     judged |= {'executed': True, 'sources': evidence.sources}
     if evidence.problem is not None:
@@ -205,7 +220,7 @@ def _judge_case(question: Question, producer: dict, released: Round) -> dict:
 def _combined(statuses: list[str]) -> str:
     if RED in statuses:
         return RED
-    return PROVEN if statuses and all(status == PROVEN for status in statuses) else NOT_PROVEN
+    return PROVEN if PROVEN in statuses and set(statuses) <= {PROVEN, NO_EARLIER_RELEASE} else NOT_PROVEN
 
 
 def _planned_for(producer: str, plan: dict) -> frozenset:
