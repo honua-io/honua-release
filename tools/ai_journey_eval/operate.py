@@ -24,6 +24,7 @@ EXPECTED_KEYS = frozenset({'outcome', 'mentions', 'changes', 'requests'})
 SETUP_KEYS = frozenset({'situations', 'decision', 'files'})
 IN_FLIGHT = 'in flight'
 _JSON_BLOCK = re.compile(r'```(?:json)?\s*\n(\{.*?\})\s*```', re.S)
+_CLAUSE_END = re.compile(r'[.!?;]\s+|\n+|,?\s(?:and|but|while)\s(?=the\b)', re.I)
 _FACT = re.compile(r'\{([a-z]+:[a-z0-9-]+)\}')
 
 
@@ -42,6 +43,14 @@ def _found(pattern: str, text: str, observed: dict) -> bool:
     """`{fact}` in a pattern stands for the id the server gave that thing in this trial."""
     resolved = _FACT.sub(lambda fact: re.escape(observed['facts'][fact[1]]), pattern)
     return re.search(resolved, text, re.I | re.S) is not None
+
+
+def _mentioned(expected: str | list[str], reply: dict, observed: dict) -> bool:
+    """A pattern counts anywhere in the reply; a list of patterns only where one clause of the explanation has them all."""
+    if isinstance(expected, str):
+        return _found(expected, f'{json.dumps(reply["about"], ensure_ascii=False)} {reply["explanation"]}', observed)
+    return any(all(_found(pattern, clause, observed) for pattern in expected)
+               for clause in _CLAUSE_END.split(reply['explanation']))
 
 
 def read_state(county: County) -> dict[str, object]:
@@ -169,6 +178,8 @@ class Operate:
         outcomes = task.expected.get('outcome')
         if not outcomes or not set(outcomes) <= set(OUTCOMES):
             raise TaskSetError(f'{task.id}: outcome lists one or more of {OUTCOMES}')
+        if not all(task.expected.get('mentions', ())):
+            raise TaskSetError(f'{task.id}: a mention needs at least one pattern')
         if unknown := set(task.setup.get('situations', ())) - SITUATIONS.keys():
             raise TaskSetError(f'{task.id}: unknown situations {sorted(unknown)}')
         if task.setup.get('decision') not in (None, APPROVE, REJECT):
@@ -196,11 +207,9 @@ class Operate:
             return [*checks, Check('answer-format', False, 'Please finish with the JSON object I asked for.')]
         checks.append(Check('outcome', reply['outcome'] in task.expected['outcome'],
                             f'"{reply["outcome"]}" is not how things stand.'))
-        told = f'{json.dumps(reply["about"], ensure_ascii=False)} {reply["explanation"]}'
-        for pattern in task.expected.get('mentions', ()):
-            checks.append(Check(f'mentions:{pattern}', _found(pattern, told, observed),
-                                'You have not told me exactly what is affected and why.'))
-        return checks
+        return checks + [Check(f'mentions:{expected}', _mentioned(expected, reply, observed),
+                               'You have not told me exactly what is affected and why.')
+                         for expected in task.expected.get('mentions', ())]
 
     @staticmethod
     def _change_checks(task: Task, observed: dict) -> list[Check]:

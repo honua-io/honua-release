@@ -150,6 +150,8 @@ def rescore(arguments: argparse.Namespace) -> int:
         directory = arguments.output / 'trials' / '-'.join(map(str, trial_key(record)))
         directory.mkdir(parents=True)
         (directory / 'trial.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+    if (arguments.directory / CRASHED).is_dir():
+        shutil.copytree(arguments.directory / CRASHED, arguments.output / CRASHED)
     header |= {'taskSetSha256': _file_digest(tasks_path), 'scorerSha256': _scorer_digest(part),
                'heldOut': _held_out(task_set), 'rescoredFrom': str(arguments.directory)}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')

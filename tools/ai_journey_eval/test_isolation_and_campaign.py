@@ -119,6 +119,16 @@ def test_codex_transcript():
             CodexCli().read_turn(broken, SKILL)
 
 
+def test_codex_trials_run_without_web_search():
+    settings = CodexCli().turn_arguments(None, {})
+    assert ('-c', 'web_search="disabled"') in zip(settings, settings[1:])
+    searched = {'type': 'item.completed', 'item': {'type': 'web_search', 'query': 'map server settings'}}
+    answer = {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Answer.'}}
+    transcript = lines({'type': 'thread.started', 'thread_id': 't'}, searched, answer, {'type': 'turn.completed'})
+    with pytest.raises(TranscriptError, match='searched the web'):
+        CodexCli().read_turn(transcript, SKILL)
+
+
 def test_codex_inventory():
     text = f'### Available skills\n- {SKILL}: Does it. (file: r1/{SKILL}/SKILL.md)\n- other: (file: r0/other/SKILL.md)'
     prompt = [{'type': 'message', 'content': [{'type': 'input_text', 'text': text}]}]

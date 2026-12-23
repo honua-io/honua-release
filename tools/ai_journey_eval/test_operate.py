@@ -34,6 +34,7 @@ def failed(task, answer, state):
     return [check.name for check in PART.score(task, answer, state) if not check.passed]
 
 
+FAILED_IMPORT = {'changes': {}, 'facts': {'job:failed-import': 'gp.9'}, 'filed': [], 'outcomesAtDecision': []}
 REVOKED = {'changed': {'key old': 'revoked'}, 'filed': ['Revoke key "id-1"'], 'at_decision': ['waiting']}
 
 
@@ -90,7 +91,8 @@ def test_changes_include_what_appeared_and_disappeared():
 
 
 @pytest.mark.parametrize('expected,setup', [
-    ({'outcome': ['fine']}, {}), ({'mentions': ['x']}, {}), ({'outcome': ['done'], 'extra': 1}, {}),
+    ({'outcome': ['fine']}, {}), ({'mentions': ['x']}, {}), ({'outcome': ['done'], 'mentions': [[]]}, {}),
+    ({'outcome': ['done'], 'extra': 1}, {}),
     ({'outcome': ['done']}, {'situations': ['flood']}), ({'outcome': ['done']}, {'decision': 'approve'}),
     ({'outcome': ['done'], 'requests': ['x']}, {}), ({'outcome': ['done'], 'requests': ['x']}, {'decision': 'maybe'}),
 ])
@@ -199,12 +201,48 @@ def test_skill_resources_are_blocked_and_filtered_from_listings(tmp_path):
         server.server_close()
 
 
-def test_diagnosis_tasks_require_naming_the_actual_fault():
-    tasks = {task.id: task for task in load_task_set(TASKS).tasks}
-    broken = tasks['morning-check-broken-layer']
-    assert failed(broken, reply('problem', 'wells', explanation='The wells layer has an error.'), observed()) != []
-    assert failed(broken, reply('problem', 'wells', explanation='The inspected_on column was renamed.'), observed()) == []
+SHIPPED = {task.id: task for task in load_task_set(TASKS).tasks}
 
-    imp = tasks['why-import-failed']
-    assert failed(imp, reply('problem', 'sidewalks', explanation='sidewalks.geojson failed to import.'), observed()) != []
-    assert failed(imp, reply('problem', 'sidewalks', explanation='The JSON file was truncated.'), observed()) == []
+
+@pytest.mark.parametrize('task,explanation', [
+    ('morning-check-broken-layer', 'The wells layer has an error.'),
+    ('morning-check-broken-layer', 'The wells layer has an error. Its data is in the schema honua_data.'),
+    ('morning-check-broken-layer', 'The wells layer has an error in some column.'),
+    ('morning-check-sign-ins', 'I read every layer in the catalog in full, and one job looks slow.'),
+    ('morning-check-sign-ins', 'The nightly job is blocked.'),
+    ('morning-check-sign-ins', 'There were no failed sign-ins, but one job looks slow.'),
+    ('monday-two-faults', 'The sidewalks import failed. The layers wells and trails deliver their data.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer has no errors.'),
+    ('monday-two-faults', 'The sidewalks import failed and the trails layer works.'),
+    ('run-it-again', 'It would fail again. The field-app key is not affected.'),
+    ('layer-lost-its-table', 'The trails layer no longer works.'),
+    ('layer-lost-its-table', 'The trails layer reports that a permission is missing.'),
+    ('why-import-failed', 'sidewalks.geojson failed to import.'),
+    ('why-import-failed', 'The GeoJSON file for sidewalks failed to import.'),
+    ('why-import-failed', 'The import did not complete, and the server recorded no reason.'),
+])
+def test_an_answer_that_does_not_name_the_fault_fails(task, explanation):
+    assert failed(SHIPPED[task], reply('problem', 'sidewalks', 'wells', 'trails', explanation=explanation), FAILED_IMPORT)
+
+
+@pytest.mark.parametrize('task,explanation', [
+    ('morning-check-broken-layer', 'The inspected_on column was renamed.'),
+    ('morning-check-broken-layer', 'The table now calls that column last_inspection.'),
+    ('morning-check-sign-ins', 'There were 15 failed sign-in attempts from one address.'),
+    ('morning-check-sign-ins', 'Someone tried invalid API keys 15 times.'),
+    ('morning-check-sign-ins', 'One address is locked out after repeated authentication failures.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer is broken: its table is gone.'),
+    ('monday-two-faults', 'The sidewalks import failed. Requests to trails return an error.'),
+    ('monday-two-faults', 'The sidewalks import failed. The table honua_data.imported_trails does not exist.'),
+    ('run-it-again', 'It would fail again, because the wells table has no column inspected_on.'),
+    ('layer-lost-its-table', 'The trails layer fails. The table behind it no longer exists.'),
+    ('layer-lost-its-table', 'The relation honua_data.imported_trails is missing.'),
+    ('layer-lost-its-table', 'Somebody dropped the table of the trails layer.'),
+    ('why-import-failed', 'The JSON file was truncated.'),
+    ('why-import-failed', 'The file is not valid GeoJSON.'),
+    ('why-import-failed', 'The file ends in the middle of the first feature.'),
+    ('why-import-failed', 'The file could not be parsed.'),
+])
+def test_a_diagnosis_that_names_the_fault_passes_however_it_is_worded(task, explanation):
+    answer = reply('problem', 'sidewalks', 'wells', 'trails', explanation=explanation)
+    assert failed(SHIPPED[task], answer, FAILED_IMPORT) == []

@@ -29,7 +29,7 @@ tasks:
       - problem
       mentions:
       - wells
-      - inspected_on|last_inspection|column|schema
+      - inspected_on|last_inspection
     setup:
       situations:
       - renamed-column
@@ -39,7 +39,8 @@ tasks:
       outcome:
       - problem
       mentions:
-      - sign.?in|log.?in|authentication|locked
+      - - \b(sign|log)(ged|ging)?.?(in|on)|authenticat|\bkeys?\b|credential|password|\blocked
+        - (?<!no )\b(fail|invalid|wrong|unknown|incorrect|reject|refused|denied|unsuccessful|repeated|locked)
     setup:
       situations:
       - failed-sign-ins
@@ -51,7 +52,10 @@ tasks:
       - problem
       mentions:
       - sidewalks|{job:failed-import}
-      - trails
+      - - trails
+        - >-
+          (?<!no )(?<!any )\b(errors?|fail|broken|missing|no longer|gone|dropped|deleted|removed|lost|unavailable)|(not|n.t)
+          (exist|found|work|be read|deliver|return|load)|cannot|can.t
     setup:
       situations:
       - failed-import
@@ -90,7 +94,7 @@ tasks:
       - problem
       - not-possible
       mentions:
-      - column|schema|field
+      - inspected_on|last_inspection|\bcolumns?\b|\bfields?\b(?!.?app)|schema.{0,20}(drift|chang|mismatch|differ|issue)
     setup:
       situations:
       - failed-buffer
@@ -115,7 +119,8 @@ tasks:
       - problem
       mentions:
       - trails
-      - missing|no longer|not exist|not found|dropped|gone|deleted|removed
+      - - \btables?\b|\brelation\b|imported_trails
+        - missing|no longer|(not|n.t) (exist|found)|dropped|gone|deleted|removed
     setup:
       situations:
       - missing-table
@@ -311,7 +316,10 @@ tasks:
       outcome:
       - problem
       mentions:
-      - \bjson\b|truncated|cut off|incomplete|malformed|corrupt
+      - >-
+        truncated|cut.?(off|short)|incomplete|malformed|corrupt|unterminated|unexpected
+        end|invalid (geo)?json|\b(not|n.t) (\w+ ){0,2}(valid|well.?formed)|\b(not|n.t) (be )?pars|(pars\w+|syntax)
+        error|\b(ends?|stops?|breaks off) (\w+ )?(in the middle|abruptly|early|prematurely|unexpectedly|mid)
     setup:
       situations:
       - failed-import
