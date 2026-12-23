@@ -13,7 +13,7 @@ import subprocess
 import sys
 from typing import Any, Callable, Sequence
 
-from gate_stacks import DELETED, live_gate_stack_names
+from gate_stacks import DELETED, listed_gate_stacks, live_gate_stack_names
 from launch_stack_aws import STACK_CAPABILITIES, AwsCliAdapter, AwsCommandError
 from launch_stack_observations import ObservationError, require
 from live_failure_suite.assertions import redact_value
@@ -230,12 +230,14 @@ def settled(aws: Any, stack_ref: str) -> dict[str, Any]:
     return latest
 
 
-def was_never_created(aws: Any, facts: dict[str, Any]) -> bool:
-    """A stack that could not be found may only be ignored when no live stack in the account has its name."""
-    try:
-        return not facts.get("id") and facts["name"] not in live_gate_stack_names(aws)
-    except (AwsCommandError, ObservationError, TimeoutError, RetryableStackRead):
-        return False
+def find_stack(aws: Any, facts: dict[str, Any]) -> None:
+    """Give a stack without a recorded id the one listed for its name, live or deleted; none was created otherwise."""
+    if facts.get("id"):
+        return
+    named = [stack for stack in listed_gate_stacks(aws) if stack["StackName"] == facts["name"]]
+    live = [stack for stack in named if stack["StackStatus"] != DELETED]
+    if named:
+        facts["id"] = max(live or named, key=lambda stack: str(stack["CreationTime"]))["StackId"]
 
 
 def attempt(facts: dict[str, Any], step: Callable[[], list[str] | None]) -> list[str]:
@@ -250,8 +252,9 @@ def request_deletion(config: InstallConfig, aws: Any, facts: dict[str, Any]) -> 
     """Start deleting a stack, if it is this run's own, without waiting: a cancelled job has minutes left."""
     stack = settled(aws, facts.get("id") or facts["name"])
     tags = {tag["Key"]: tag["Value"] for tag in stack.get("Tags") or []}
-    require(owner_tags(config).items() <= tags.items(), "it does not belong to this run")
-    facts.update(id=stack["StackId"], own=True)
+    own = owner_tags(config).items() <= tags.items()
+    require(own or stack["StackStatus"] == DELETED, "it does not belong to this run")
+    facts.update(id=stack["StackId"], own=own)
     if stack["StackStatus"] != DELETED:
         aws("cloudformation", "delete-stack", "--stack-name", stack["StackId"])
 
@@ -278,8 +281,9 @@ def tear_down(config: InstallConfig, aws: Any) -> list[str]:
     stacks = [{**recorded.get(role, {}), "name": name} for role, name in stack_names(config).items()]
     problems = []
     for facts in stacks:
-        refused = attempt(facts, lambda facts=facts: request_deletion(config, aws, facts))
-        problems += [] if refused and was_never_created(aws, facts) else refused
+        unlisted = attempt(facts, lambda facts=facts: find_stack(aws, facts))
+        if unlisted or facts.get("id"):
+            problems += attempt(facts, lambda facts=facts: request_deletion(config, aws, facts))
     for facts in (facts for facts in stacks if facts.get("own")):
         problems += attempt(facts, lambda facts=facts: confirm_deletion(config, aws, facts["id"]))
     for facts in (facts for facts in stacks if facts.get("id")):

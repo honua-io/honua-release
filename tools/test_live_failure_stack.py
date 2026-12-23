@@ -50,7 +50,8 @@ class Account:
         return getattr(self, operation.replace("-", "_"))(options)
 
     def list_stacks(self, _options: dict) -> dict:
-        return {"StackSummaries": [{"StackName": key.split("/")[1], "StackStatus": status}
+        return {"StackSummaries": [{"StackName": key.split("/")[1], "StackId": key, "StackStatus": status,
+                                    "CreationTime": "2026-12-22T00:00:00Z"}
                                    for key, status in self.status.items()]}
 
     def describe_stacks(self, options: dict) -> dict:
@@ -80,6 +81,7 @@ class Account:
              "ResourceStatus": self.retained.get(name, "DELETE_COMPLETE")} for name, kind, physical in resources]}
 
     def describe_db_snapshots(self, options: dict) -> dict:
+        assert options["--snapshot-type"] == "manual"
         return {"DBSnapshots": [item for item in self.snapshots
                                 if item["DBInstanceIdentifier"] == options["--db-instance-identifier"]]}
 
@@ -157,7 +159,7 @@ def test_an_install_never_starts_beside_another_gate_stack():
             {"StackName": name.replace("_", "-"), "StackStatus": status} for name, status in stacks.items()]})
 
     live_failure_stack.require_no_other_install(listing(unrelated_7="CREATE_COMPLETE", honua_gate_7="DELETE_COMPLETE"))
-    for name in ("honua_gate_7", "honua_gate_shared_review_1"):
+    for name in ("honua_gate_7", "honua_gate_example_review_1"):
         with pytest.raises(live_failure_stack.ObservationError, match=f"{name.replace('_', '-')};"):
             live_failure_stack.require_no_other_install(listing(**{name: "CREATE_COMPLETE"}))
 
@@ -169,11 +171,42 @@ def test_teardown_accepts_a_stack_that_was_never_created(config):
     assert live_failure_stack.tear_down(config, account) == []
 
 
+def test_a_deleted_install_is_checked_even_when_its_id_was_never_recorded(config):
+    account = Account()
+    account.status = dict.fromkeys(account.status, "DELETE_COMPLETE")
+    account.snapshots = [{"DBSnapshotIdentifier": "final", "DBInstanceIdentifier": DATABASE}]
+    assert live_failure_stack.tear_down(config, account) == ["snapshot final remains"]
+    assert account.deleted == []
+
+
+def test_an_earlier_attempts_deleted_stack_is_no_problem(config):
+    account = Account()
+    account.status = dict.fromkeys(account.status, "DELETE_COMPLETE")
+    account.tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "42-0"}]
+    assert live_failure_stack.tear_down(config, account) == []
+
+
+def test_a_stack_is_found_by_name_when_the_account_cannot_be_listed(config):
+    account = Account()
+
+    def refuse(_options):
+        raise AwsCommandError("aws cloudformation list-stacks failed (Throttling)", error_code="Throttling")
+
+    account.list_stacks = refuse
+    assert live_failure_stack.tear_down(config, account) == []
+    assert account.deleted == [FIS_ID, STACK_ID]
+
+
 def test_a_live_stack_that_cannot_be_read_is_never_taken_for_absent(config):
     account = Account()
-    account.names = {}
+
+    def refuse(_options):
+        raise AwsCommandError("aws cloudformation describe-stacks failed (AccessDenied)", error_code="AccessDenied")
+
+    account.describe_stacks = refuse
     problems = live_failure_stack.tear_down(config, account)
-    assert [problem.split(" ")[0] for problem in problems] == [f"{STACK_NAME}-fis", STACK_NAME]
+    assert {problem.split(" ")[0] for problem in problems} == {f"{STACK_NAME}-fis", STACK_NAME}
+    assert account.deleted == []
 
 
 def test_a_failed_deletion_is_reported_and_the_other_stack_still_goes(config, account):

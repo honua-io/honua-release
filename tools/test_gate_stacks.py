@@ -14,9 +14,10 @@ STACK_ARN = 'arn:aws:cloudformation:us-east-1:000000000000:stack/{}/1'
     ('cloudformation', 'describe-stacks'),
     ('cloudformation', 'describe-stacks', '--stack-name', 'customer'),
     ('cloudformation', 'delete-stack', '--stack-name', STACK_ARN.format('customer')),
+    ('cloudformation', 'create-stack', '--stack-name', 'honua-gate-7'),
     ('rds', 'describe-db-snapshots', '--snapshot-type', 'manual'),
     ('rds', 'describe-db-snapshots', '--db-instance-identifier', 'customer-db'),
-    ('secretsmanager', 'get-secret-value', '--secret-id', 'customer'),
+    ('secretsmanager', 'get-secret-value', '--secret-id', 'honua-gate/idp/client'),
     ('s3api', 'list-buckets'),
 ])
 def test_the_lane_role_is_refused_what_no_gate_name_scopes(command):
@@ -42,9 +43,9 @@ def test_every_live_gate_stack_is_found_on_every_page():
             {'StackName': 'honua-gate-7', 'StackStatus': 'DELETE_COMPLETE'},
             {'StackName': 'customer', 'StackStatus': 'CREATE_COMPLETE'}]},
         'more': {'StackSummaries': [
-            {'StackName': 'honua-gate-shared-review', 'StackStatus': 'UPDATE_FAILED'}]}}
+            {'StackName': 'honua-gate-example-review', 'StackStatus': 'UPDATE_FAILED'}]}}
 
     def aws(*command):
         return pages[command[command.index('--next-token') + 1] if '--next-token' in command else None]
 
-    assert gate_stacks.live_gate_stack_names(as_gate_lane(aws)) == {'honua-gate-shared-review'}
+    assert gate_stacks.live_gate_stack_names(as_gate_lane(aws)) == {'honua-gate-example-review'}

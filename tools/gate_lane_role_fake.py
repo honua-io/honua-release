@@ -1,7 +1,8 @@
-"""What the gate lane role may ask AWS, so that a fake account refuses the same calls as the real one.
+"""What the gate lane role may ask AWS by name, so that a fake account refuses calls the real one would refuse.
 
 An allow on gate-named resources does not cover a call that names no resource: AWS checks such a call against
-every resource. An operation missing here is refused; add it only when the role's policy allows it.
+every resource. An operation missing here is refused; add it only when the role's policy allows it. Conditions on
+tags are not modelled.
 """
 from __future__ import annotations
 
@@ -13,12 +14,14 @@ from launch_stack_aws import AwsCommandError
 
 GATE_STACK_RE = re.compile(r'^(arn:aws:cloudformation:us-east-1:[0-9]{12}:stack/)?honua-gate-')
 GATE_DATABASE_RE = re.compile(r'^honua-gate-')
-GATE_SECRET_RE = re.compile(r'^honua-gate/idp/')
+GATE_SECRET_RE = re.compile(r'^honua-gate/idp/(admin|viewer)$')
 CALLBACK_FUNCTION_RE = re.compile(r'^honua-gate-reaper-callbacks$')
 
 STACK_OPERATIONS = (
     'create-stack', 'update-stack', 'delete-stack', 'continue-update-rollback', 'wait', 'describe-stacks',
     'describe-stack-events', 'describe-stack-resource', 'list-stack-resources', 'get-template')
+# These must pass the CloudFormation service role themselves; the CLI adapter adds it to updates and deletions.
+NEEDS_SERVICE_ROLE = ('create-stack', 'continue-update-rollback')
 UNSCOPED = {('cloudformation', 'list-stacks'), ('logs', 'describe-log-groups'), ('sts', 'get-caller-identity')}
 # The options that can name the resource each operation is allowed on, with the names the policy matches.
 SCOPED = {
@@ -34,6 +37,8 @@ def allows(command: tuple[str, ...]) -> bool:
     operation = command[:2]
     if operation in UNSCOPED:
         return True
+    if command[1] in NEEDS_SERVICE_ROLE and '--role-arn' not in command:
+        return False
     named = [(pattern, command[command.index(option) + 1])
              for option, pattern in SCOPED.get(operation, {}).items() if option in command]
     return bool(named) and all(pattern.match(value) for pattern, value in named)
