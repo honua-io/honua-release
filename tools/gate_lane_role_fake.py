@@ -14,6 +14,8 @@ from launch_stack_aws import AwsCommandError
 
 GATE_STACK_RE = re.compile(r'^(arn:aws:cloudformation:us-east-1:[0-9]{12}:stack/)?honua-gate-')
 GATE_DATABASE_RE = re.compile(r'^honua-gate-')
+GATE_CLUSTER_RE = re.compile(r'^honua-gate-.*-Cluster-')
+GATE_LOG_GROUP_RE = re.compile(r'^/honua/honua-gate-')
 GATE_SECRET_RE = re.compile(r'^honua-gate/idp/(admin|viewer)$')
 CALLBACK_FUNCTION_RE = re.compile(r'^honua-gate-reaper-callbacks$')
 
@@ -28,6 +30,10 @@ SCOPED = {
     **{('cloudformation', operation): {'--stack-name': GATE_STACK_RE} for operation in STACK_OPERATIONS},
     ('rds', 'describe-db-snapshots'): {
         '--db-instance-identifier': GATE_DATABASE_RE, '--db-snapshot-identifier': GATE_DATABASE_RE},
+    **{('ecs', operation): {'--cluster': GATE_CLUSTER_RE} for operation in (
+        'describe-services', 'describe-tasks', 'list-tasks')},
+    **{('logs', operation): {'--log-group-name': GATE_LOG_GROUP_RE} for operation in (
+        'describe-log-streams', 'get-log-events')},
     ('secretsmanager', 'get-secret-value'): {'--secret-id': GATE_SECRET_RE},
     ('lambda', 'invoke'): {'--function-name': CALLBACK_FUNCTION_RE},
 }

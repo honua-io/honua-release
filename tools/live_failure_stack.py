@@ -16,6 +16,7 @@ from typing import Any, Callable, Sequence
 from gate_stacks import DELETED, listed_gate_stacks, live_gate_stack_names
 from launch_stack_aws import STACK_CAPABILITIES, AwsCliAdapter, AwsCommandError
 from launch_stack_observations import ObservationError, require
+from live_failure_evidence import collect
 from live_failure_suite.assertions import redact_value
 from live_failure_suite.aws_calls import all_pages
 from live_failure_suite.gate_stack import discover_installation
@@ -291,6 +292,15 @@ def tear_down(config: InstallConfig, aws: Any) -> list[str]:
     return problems + log_group_problems(aws, stack_names(config)["install"])
 
 
+def collect_evidence(config: InstallConfig, aws: Any, out: Path) -> None:
+    """Keep the install's recent log lines and service events; an install that was never created has none."""
+    facts = {**Journal(config.journal_dir / "stacks.json").stacks.get("install", {}),
+             "name": stack_names(config)["install"]}
+    find_stack(aws, facts)
+    if facts.get("id"):
+        collect(aws, facts["id"], out)
+
+
 def write_teardown_report(path: Path | None, problems: list[str]) -> None:
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -300,7 +310,7 @@ def write_teardown_report(path: Path | None, problems: list[str]) -> None:
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("create-install", "create-experiments", "tear-down"))
+    parser.add_argument("command", choices=("create-install", "create-experiments", "collect-evidence", "tear-down"))
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--attempt", default="1")
     parser.add_argument("--image", required=True, help="Digest-pinned server image to install")
@@ -308,6 +318,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--harness", type=Path, required=True, help="Installer harness checkout")
     parser.add_argument("--journal-dir", type=Path, required=True)
     parser.add_argument("--report", type=Path, help="tear-down: write what was left behind here")
+    parser.add_argument("--evidence-dir", type=Path, help="collect-evidence: write what the install said here")
     return parser.parse_args(argv)
 
 
@@ -323,6 +334,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             create_install(config, aws, StackVariant(args.variant))
         elif args.command == "create-experiments":
             create_experiments(config, aws)
+        elif args.command == "collect-evidence":
+            require(args.evidence_dir is not None, "collect-evidence needs --evidence-dir")
+            collect_evidence(config, aws, args.evidence_dir)
         else:
             problems = tear_down(config, aws)
             write_teardown_report(args.report, problems)

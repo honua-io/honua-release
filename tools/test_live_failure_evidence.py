@@ -1,0 +1,131 @@
+"""What is kept of an install that is about to be deleted, and what must never be."""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from gate_lane_role_fake import as_gate_lane
+from gate_stack_evidence import ANSWER_LIMIT, BODY_LIMIT, AnswerLog, recording, redacted_text
+from launch_stack_aws import AwsCommandError
+import live_failure_evidence
+import live_failure_stack
+from runs_itself_install import InstallConfig
+from tools.live_failure_fakes import CLUSTER, INSTALL_ID, SERVICE_ARN, STACK_ID, STACK_NAME, task_arn
+
+LOG_GROUP = f'/honua/{STACK_NAME}-LaunchStack-X1/2222/server'
+TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0.c2lnbmF0dXJl'
+ANSWERS = {
+    'describe-services': {'services': [{'desiredCount': 1, 'runningCount': 1, 'roleArn': 'left out', 'events': [
+        {'message': 'service server registered 1 targets'}]}]},
+    'list-tasks': {'taskArns': [task_arn(1)]},
+    'describe-tasks': {'tasks': [{'stoppedReason': 'Essential container in task exited', 'overrides': {'x': 'left out'},
+                                  'containers': [{'name': 'server', 'exitCode': 137, 'image': 'left out'}]}]},
+    'describe-log-streams': {'logStreams': [{'logStreamName': 'server/server/1'}]},
+    'get-log-events': {'events': [
+        {'timestamp': 1, 'message': '{"Message":"Operator bearer issuance is not configured","Password":"hunter2"}'},
+        {'timestamp': 2, 'message': f'refused Bearer {TOKEN} from ops@example.invalid'}]},
+}
+
+
+def install(**refused):
+    """An install as the lane role reads it; a refused operation answers AccessDenied."""
+    def answer(_service, operation, *arguments):
+        if operation.replace('-', '_') in refused:
+            raise AwsCommandError(f'aws {operation} failed (AccessDenied)', 'AccessDenied')
+        if operation != 'list-stack-resources':
+            return ANSWERS[operation]
+        resources = {STACK_ID: {'LaunchStack': INSTALL_ID}, INSTALL_ID: {
+            'Cluster': CLUSTER, 'Service': SERVICE_ARN, 'ApplicationLogs': LOG_GROUP}}[arguments[1]]
+        return {'StackResourceSummaries': [
+            {'LogicalResourceId': name, 'PhysicalResourceId': value} for name, value in resources.items()]}
+    return as_gate_lane(answer)
+
+
+def kept(out, name):
+    return json.loads((out / f'{name}.json').read_text())
+
+
+def test_the_log_lines_and_service_events_are_kept_without_credentials(tmp_path):
+    live_failure_evidence.collect(install(), STACK_ID, tmp_path)
+    [first, second] = kept(tmp_path, 'application-log')['server/server/1']
+    assert json.loads(first['line']) == {
+        'Message': 'Operator bearer issuance is not configured', 'Password': '<redacted>'}
+    assert second['line'].startswith('refused') and TOKEN not in second['line'] and 'ops@' not in second['line']
+    [service] = kept(tmp_path, 'service')
+    assert service['events'] == [{'message': 'service server registered 1 targets'}] and 'roleArn' not in service
+    assert kept(tmp_path, 'stopped-tasks') == [{
+        'stoppedReason': 'Essential container in task exited', 'containers': [{'name': 'server', 'exitCode': 137}]}]
+
+
+def test_a_refused_read_names_its_reason_and_costs_no_other_part(tmp_path):
+    live_failure_evidence.collect(install(describe_services=True), STACK_ID, tmp_path)
+    assert 'AccessDenied' in kept(tmp_path, 'service')['notCollected']
+    assert kept(tmp_path, 'application-log')
+
+
+def test_an_install_whose_resources_cannot_be_read_still_leaves_the_reason(tmp_path):
+    live_failure_evidence.collect(install(list_stack_resources=True), STACK_ID, tmp_path)
+    assert 'AccessDenied' in kept(tmp_path, 'install-resources')['notCollected']
+    assert 'notCollected' in kept(tmp_path, 'application-log')
+
+
+@pytest.mark.parametrize('recorded', [{}, {'name': STACK_NAME, 'id': STACK_ID}])
+def test_evidence_is_collected_from_the_recorded_install_only(tmp_path, monkeypatch, recorded):
+    config = InstallConfig(run_id='42', attempt='1', image='', cfn_role_arn='', admin_email='',
+                           harness_dir=tmp_path, journal_dir=tmp_path / 'journal')
+    if recorded:
+        live_failure_stack.Journal(config.journal_dir / 'stacks.json').record('install', **recorded)
+    collected = []
+    monkeypatch.setattr(live_failure_stack, 'collect', lambda _aws, stack_id, _out: collected.append(stack_id))
+    live_failure_stack.collect_evidence(config, as_gate_lane(lambda *_command: {'StackSummaries': []}), tmp_path)
+    assert collected == ([STACK_ID] if recorded else [])
+
+
+@pytest.mark.parametrize('text', [
+    f'Authorization: Bearer {TOKEN}', 'X-API-Key=hnua_s3cr3t-value', 'Host=db;Password=s3cr3t-value;Port=5432',
+    '{"accessToken": "s3cr3t-value"}', '{"cookies": ["s3cr3t-value"]}', r'body {\"clientSecret\":\"s3cr3t-value\"}',
+    'GET /admin/auth/callback?code=s3cr3t-value&state=s3cr3t-value', 'https://user:s3cr3t-value@db.example/x'])
+def test_no_credential_survives(text):
+    assert TOKEN not in redacted_text(text) and 's3cr3t-value' not in redacted_text(text)
+
+
+@pytest.mark.parametrize('text', [
+    'Operator bearer issuance is not configured on this server.', 'image sha256:' + 'a1' * 32,
+    'HTTP 503 from /api/v1/admin/auth/bearer in 12 ms'])
+def test_the_reason_for_a_failure_stays_readable(text):
+    assert redacted_text(text) == text
+
+
+def answered(status, text=''):
+    return SimpleNamespace(status_code=status, ok=status < 400, text=text, headers={
+        'Server': 'awselb/2.0', 'Set-Cookie': 'session=1', 'Retry-After': '5'})
+
+
+def test_the_suite_keeps_refused_answers_and_silence_but_not_good_ones(tmp_path):
+    replies = iter([answered(200), answered(503, 'x ' * BODY_LIMIT), ConnectionError('reset')])
+
+    def send(_method, _url, **_options):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    log = AnswerLog(tmp_path / 'answers.json')
+    sent = recording(send, log)
+    assert sent('GET', 'https://a.example/ok').ok
+    assert sent('GET', 'https://a.example/items?token=s3cr3t').status_code == 503
+    with pytest.raises(ConnectionError):
+        sent('GET', 'https://a.example/items')
+    [refused, silent] = json.loads((tmp_path / 'answers.json').read_text())['answers']
+    assert refused == {'step': 'GET /items', 'status': 503, 'body': ('x ' * BODY_LIMIT)[:BODY_LIMIT],
+                       'headers': {'server': 'awselb/2.0', 'retry-after': '5'}}
+    assert silent == {'step': 'GET /items', 'status': 0, 'error': 'ConnectionError'}
+
+
+def test_a_long_run_keeps_its_latest_answers_and_counts_them_all():
+    log = AnswerLog()
+    for number in range(ANSWER_LIMIT + 1):
+        log.keep(f'call {number}', answered(503))
+    assert (log.total, len(log.answers), log.answers[-1]['step']) == (ANSWER_LIMIT + 1, ANSWER_LIMIT, f'call {ANSWER_LIMIT}')
