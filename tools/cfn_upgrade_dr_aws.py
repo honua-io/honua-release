@@ -11,8 +11,9 @@ from typing import Any, Callable
 import urllib.parse
 import urllib.request
 
+from gate_restored_databases import DATABASE_GONE_CODES, RESTORES_DATABASE_TAG, RestoreNames, restore_names
 from launch_stack_aws import AwsCliAdapter, AwsCommandError
-from reap_gate_stacks import ReaperConfig, ReapReport, database_instances, owned_run_stack, tear_down
+from reap_gate_stacks import ReaperConfig, ReapReport, tear_down
 
 DEFAULT_ADMIN_EMAIL = "launch-stack-gate@honua.io"
 DEFAULT_DRILL_COLLECTION = "honua_upgrade_dr_probe"
@@ -20,9 +21,6 @@ HTTP_TIMEOUT_SECONDS = 20
 READY_POLL_ATTEMPTS = 20
 READY_POLL_SECONDS = 15
 CFN_CAPABILITIES = ("CAPABILITY_IAM", "CAPABILITY_NAMED_IAM", "CAPABILITY_AUTO_EXPAND")
-DATABASE_GONE_CODES = frozenset({"DBInstanceNotFound", "DBInstanceNotFoundFault",
-                                 "DBSnapshotNotFound", "DBSnapshotNotFoundFault"})
-MAX_DATABASE_ID_LENGTH = 63
 SEED_FEATURES = (
     {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-157.858, 21.307]},
      "properties": {"probe_key": "drill-1", "label": "Honolulu Baseline"}},
@@ -45,24 +43,6 @@ class FeatureTarget:
     base_url: str
     api_key: str
     collection: str = DEFAULT_DRILL_COLLECTION
-
-
-@dataclass(frozen=True)
-class RestoreNames:
-    snapshot_id: str
-    instance_id: str
-
-
-def drill_suffix(stack_name: str) -> str:
-    return hashlib.sha256(stack_name.encode("utf-8")).hexdigest()[:8]
-
-
-def restore_names(db_id: str, stack_name: str) -> RestoreNames:
-    def name(ending: str) -> str:
-        return db_id[:MAX_DATABASE_ID_LENGTH - len(ending)].rstrip("-") + ending
-
-    suffix = drill_suffix(stack_name)
-    return RestoreNames(name(f"-snap-{suffix}"), name(f"-rst-{suffix}"))
 
 
 def _reaper_config(config: Any) -> ReaperConfig:
@@ -182,7 +162,11 @@ def create_prior_stack(cfn: Any, config: Any, prior_uri: str) -> dict[str, str]:
         TemplateURL=config.template_url,
         RoleARN=os.environ["HONUA_GATE_CFN_ROLE_ARN"],
         Capabilities=list(CFN_CAPABILITIES),
-        Tags=[{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": config.attempt_id}],
+        Tags=[
+            {"Key": "HonuaGate", "Value": "true"},
+            {"Key": "HonuaGateAttempt", "Value": config.attempt_id},
+            {"Key": RESTORES_DATABASE_TAG, "Value": "true"},
+        ],
         Parameters=[
             {"ParameterKey": "CpuArchitecture", "ParameterValue": "ARM64"},
             {"ParameterKey": "Protection", "ParameterValue": "Contain"},
@@ -283,35 +267,6 @@ def run_rds_snapshot_restore(
     }
 
 
-def _remove_leftover_restore(aws: Any, config: Any) -> list[str]:
-    """Remove the restored database and snapshot an interrupted drill left; return what could not be removed."""
-    stack = owned_run_stack(aws, config.stack_name, config.attempt_id)
-    if stack is None:
-        return []
-    problems = []
-    for db_id in database_instances(aws, stack["StackId"]):
-        restored = restore_names(db_id, config.stack_name)
-        for command in (
-            ("delete-db-instance", "--db-instance-identifier", restored.instance_id,
-             "--skip-final-snapshot", "--delete-automated-backups"),
-            ("wait", "db-instance-deleted", "--db-instance-identifier", restored.instance_id),
-            ("delete-db-snapshot", "--db-snapshot-identifier", restored.snapshot_id),
-        ):
-            try:
-                aws("rds", *command)
-            except (AwsCommandError, TimeoutError) as error:
-                if getattr(error, "error_code", "") not in DATABASE_GONE_CODES:
-                    problems.append(f"{restored.instance_id}: {error}")
-    return problems
-
-
 def cleanup_resources(config: Any) -> ReapReport:
-    """Delete everything the drill left. A refused database call never keeps the stack from being deleted."""
-    aws = gate_account(config)
-    try:
-        problems = _remove_leftover_restore(aws, config)
-    except (AwsCommandError, TimeoutError) as error:
-        problems = [f"the restored database could not be looked up: {error}"]
-    report = tear_down(aws, (config.stack_name, config.attempt_id), _reaper_config(config))
-    report.failed += [{"stack": config.stack_name, "reason": problem} for problem in problems]
-    return report
+    """Delete the drill's stack and restored database, as the reaper would."""
+    return tear_down(gate_account(config), (config.stack_name, config.attempt_id), _reaper_config(config))

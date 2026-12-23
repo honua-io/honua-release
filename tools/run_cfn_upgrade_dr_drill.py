@@ -24,6 +24,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import cfn_upgrade_dr_aws as aws_drill  # noqa: E402
+from gate_restored_databases import drill_suffix  # noqa: E402
 from reap_gate_stacks import publish  # noqa: E402
 
 SCHEMA_PROOF = "honua.cfn-upgrade-dr-proof/v1"
@@ -235,7 +236,7 @@ def execute_live_drill(config: DrillConfig) -> dict[str, Any]:
     res = aws_drill.create_prior_stack(cfn, config, prior_uri)
     target = aws_drill.FeatureTarget(res["baseUrl"], aws_drill.read_admin_api_key(secrets, res["adminSecretArn"]))
     pre_count, pre_hash = aws_drill.seed_drill_features(target)
-    suffix = aws_drill.drill_suffix(config.stack_name)
+    suffix = drill_suffix(config.stack_name)
     rds_res = aws_drill.run_rds_snapshot_restore(
         rds, {"dbId": res["dbId"], "stackName": config.stack_name, "collection": target.collection}
     )

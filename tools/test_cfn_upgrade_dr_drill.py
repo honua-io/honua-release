@@ -12,8 +12,10 @@ import yaml
 import cfn_upgrade_dr_aws as aws_drill
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError
+from gate_restored_databases import drill_suffix, restore_names
+import reap_gate_stacks as reaper
 import run_cfn_upgrade_dr_drill as drill
-from test_reap_gate_stacks import FakeAws, stack
+from test_reap_gate_stacks import CONFIG as REAPER_CONFIG, FakeAws, run as sweep_stacks, stack
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "a" * 40
@@ -240,7 +242,8 @@ class DrillAws(FakeAws):
     """The drill's stack and its database. The lane role reads both but may not touch other databases."""
 
     def __init__(self, attempt=ATTEMPT):
-        tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": attempt}]
+        tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": attempt},
+                {"Key": "honua:restores-database", "Value": "true"}]
         super().__init__([stack(STACK_NAME, tags=tags, params=[
             {"ParameterKey": "Protection", "ParameterValue": "Contain"},
             {"ParameterKey": "DeletionProtection", "ParameterValue": "true"}])])
@@ -267,7 +270,10 @@ def test_cleanup_deletes_the_stack_when_the_role_may_not_touch_databases(gate_ro
     outcome = json.loads((tmp_path / "teardown.json").read_text(encoding="utf-8"))
     assert outcome["reaped"] == [{"stack": STACK_NAME, "status": "DELETE_COMPLETE"}]
     reasons = [failure["reason"] for failure in outcome["failed"]]
-    assert reasons and all("AccessDenied" in reason and "-rst-" in reason for reason in reasons)
+    names = restore_names(DATABASE, STACK_NAME)
+    assert [names.instance_id in reasons[0], names.snapshot_id in reasons[1]] == [True, True] and len(reasons) == 2
+    assert all("AccessDenied" in reason for reason in reasons)
+    assert ("rds", "wait") not in [call[:2] for call in account.calls]
     update = next(call for call in account.calls if call[1] == "update-stack")
     assert "ParameterKey=DeletionProtection,ParameterValue=false" in update
     assert f"Key=HonuaGateAttempt,Value={ATTEMPT}" in update
@@ -277,11 +283,26 @@ def test_cleanup_removes_the_restored_database_before_the_stack(gate_role, tmp_p
     account = gate_role(DrillAws())
     account._as_lane = account._answer
     assert drill.main(["cleanup", *DRILL_ARGUMENTS, "--out", str(tmp_path)]) == 0
-    names = aws_drill.restore_names(DATABASE, STACK_NAME)
+    names = restore_names(DATABASE, STACK_NAME)
     operations = account.operations()
     assert operations.index("delete-db-instance") < operations.index("delete-db-snapshot") < operations.index("delete-stack")
     deleted = {call[1]: call[3] for call in account.calls if call[1].startswith("delete-db")}
     assert deleted == {"delete-db-instance": names.instance_id, "delete-db-snapshot": names.snapshot_id}
+
+
+@pytest.mark.parametrize("sweep", ["the hourly reaper", "a repeated cleanup"])
+def test_the_restored_database_of_a_lost_drill_is_removed_even_after_its_stack(gate_role, sweep):
+    account = DrillAws()
+    account._as_lane = account._answer
+    deleted_stack, = account.stacks.values()
+    if sweep == "the hourly reaper":
+        report = sweep_stacks(account)
+        assert report.reaped == [{"stack": STACK_NAME, "status": "DELETE_COMPLETE"}]
+    else:
+        deleted_stack |= {"StackStatus": "DELETE_COMPLETE", "DeletionTime": deleted_stack["CreationTime"]}
+        report = reaper.tear_down(account, (STACK_NAME, ATTEMPT), REAPER_CONFIG)
+        assert "delete-stack" not in account.operations()
+    assert {"delete-db-instance", "delete-db-snapshot"} <= set(account.operations()) and report.failed == []
 
 
 def test_cleanup_leaves_the_stack_of_another_attempt_alone(gate_role, tmp_path):
@@ -330,12 +351,13 @@ def test_the_drill_stack_carries_the_tags_the_reaper_looks_for(gate_role):
     cfn = RecordingCfn()
     aws_drill.create_prior_stack(cfn, CONFIG, "image@sha256:1")
     request, = cfn.created
-    assert request["Tags"] == [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": ATTEMPT}]
+    assert {tag["Key"]: tag["Value"] for tag in request["Tags"]} == {
+        "HonuaGate": "true", "HonuaGateAttempt": ATTEMPT, "honua:restores-database": "true"}
 
 
 def test_restored_names_keep_their_ending_for_a_long_database_name():
-    names = aws_drill.restore_names("honua-gate-" + "a" * 52, STACK_NAME)
-    ending = aws_drill.drill_suffix(STACK_NAME)
+    names = restore_names("honua-gate-" + "a" * 52, STACK_NAME)
+    ending = drill_suffix(STACK_NAME)
     assert names.snapshot_id.endswith(f"-snap-{ending}") and names.instance_id.endswith(f"-rst-{ending}")
     assert len(names.snapshot_id) == len(names.instance_id) == 63
 

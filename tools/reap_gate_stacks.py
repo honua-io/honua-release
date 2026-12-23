@@ -5,6 +5,7 @@ With --stack and --attempt-id it is the teardown of one run's own stack, at any 
 
 A stack from the customer installer package keeps its CloudTrail trail and the trail's bucket when it is deleted.
 The gate removes both after each delete; any other resource the template retains is reported, not deleted.
+A drill that restores a database next to its stack tags the stack, and the restored copy is removed with it.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from cfn_template import TemplateError, parse_template_body
+from gate_restored_databases import remove_restored_copy, restore_names, restores_database
 from gate_stacks import listed_gate_stacks
 from launch_stack_aws import AwsCliAdapter, AwsCommandError, disable_deletion_protection
 from launch_stack_observations import ObservationError
@@ -300,12 +302,26 @@ def remove_retained_trails(aws: Any, stack_id: str) -> tuple[list[dict], list[st
     return removed, sorted(str(logical_id) for logical_id in skipped if logical_id not in handled)
 
 
+def _remove_restored_databases(aws: Any, stack: dict, report: ReapReport) -> None:
+    """Remove the copies a drill restored from the stack's databases. A failure is reported and stops nothing."""
+    if not restores_database(stack):
+        return
+    name = stack['StackName']
+    try:
+        problems = [problem for database_id in database_instances(aws, stack['StackId'])
+                    for problem in remove_restored_copy(aws, restore_names(database_id, name))]
+    except (AwsCommandError, TimeoutError) as error:
+        problems = [f'restored databases could not be looked up: {error}']
+    report.failed += [{'stack': name, 'reason': problem} for problem in problems]
+
+
 def _reap_one(aws: Any, stack: dict, options: tuple[ReaperConfig, bool], report: ReapReport) -> None:
     config, dry_run = options
     name = stack['StackName']
     if dry_run:
         report.reaped.append({'stack': name, 'status': 'WOULD_DELETE'})
         return
+    _remove_restored_databases(aws, stack, report)
     try:
         outcome = delete_stack(aws, stack, config.cfn_role_arn)
     except (AwsCommandError, ObservationError, TimeoutError) as error:
@@ -352,6 +368,7 @@ def recently_deleted(aws: Any, now: dt.datetime) -> list[dict]:
 
 def _finish_recent_deletions(aws: Any, now: dt.datetime, report: ReapReport) -> None:
     for stack in recently_deleted(aws, now):
+        _remove_restored_databases(aws, stack, report)
         _finish_deleted(aws, stack, report)
 
 
@@ -405,6 +422,7 @@ def tear_down(aws: Any, run_stack: tuple[str, str], config: ReaperConfig) -> Rea
     deleted = deleted_run_stack(aws, name, attempt_id)
     report.skipped.append({'stack': name, 'reason': 'already deleted' if deleted else 'not created'})
     if deleted:
+        _remove_restored_databases(aws, deleted, report)
         _finish_deleted(aws, deleted, report)
     return report
 
