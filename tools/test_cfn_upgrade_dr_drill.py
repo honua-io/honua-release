@@ -290,7 +290,7 @@ def test_cleanup_removes_the_restored_database_before_the_stack(gate_role, tmp_p
     assert deleted == {"delete-db-instance": names.instance_id, "delete-db-snapshot": names.snapshot_id}
 
 
-@pytest.mark.parametrize("sweep", ["the hourly reaper", "a repeated cleanup"])
+@pytest.mark.parametrize("sweep", ["the hourly reaper", "a repeated cleanup", "the hourly reaper after the stack"])
 def test_the_restored_database_of_a_lost_drill_is_removed_even_after_its_stack(gate_role, sweep):
     account = DrillAws()
     account._as_lane = account._answer
@@ -300,7 +300,8 @@ def test_the_restored_database_of_a_lost_drill_is_removed_even_after_its_stack(g
         assert report.reaped == [{"stack": STACK_NAME, "status": "DELETE_COMPLETE"}]
     else:
         deleted_stack |= {"StackStatus": "DELETE_COMPLETE", "DeletionTime": deleted_stack["CreationTime"]}
-        report = reaper.tear_down(account, (STACK_NAME, ATTEMPT), REAPER_CONFIG)
+        report = (reaper.tear_down(account, (STACK_NAME, ATTEMPT), REAPER_CONFIG) if sweep == "a repeated cleanup"
+                  else sweep_stacks(account))
         assert "delete-stack" not in account.operations()
     assert {"delete-db-instance", "delete-db-snapshot"} <= set(account.operations()) and report.failed == []
 
