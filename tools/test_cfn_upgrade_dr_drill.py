@@ -9,7 +9,11 @@ from pathlib import Path
 import pytest
 import yaml
 
+import cfn_upgrade_dr_aws as aws_drill
+from launch_stack_aws import AwsCommandError
+from launch_stack_observations import ObservationError
 import run_cfn_upgrade_dr_drill as drill
+from test_reap_gate_stacks import FakeAws, stack
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "a" * 40
@@ -131,8 +135,6 @@ def test_workflow_contract_requires_arm64_inputs_and_cleanup():
 
 
 def test_stack_resources_resolves_deploy_yaml_outputs_and_logical_ids():
-    import cfn_upgrade_dr_aws as aws_drill
-
     class FakeCfn:
         def describe_stacks(self, StackName):
             return {"Stacks": [{"Outputs": [
@@ -157,8 +159,7 @@ def test_stack_resources_resolves_deploy_yaml_outputs_and_logical_ids():
 
 
 def test_assemble_drill_proof_fails_closed_when_catalog_drifts():
-    cfg = drill.DrillConfig(IDENTITY, "honua-gate-udr-1", "us-east-1", "https://example.com/deploy.yaml", 900, Path("out"))
-    proof = drill._assemble_drill_proof(cfg, {
+    proof = drill._assemble_drill_proof(CONFIG, {
         "rtoSeconds": 120.0,
         "archUp": "ARM64",
         "digestUp": ARM64_DIGEST,
@@ -179,8 +180,7 @@ def test_assemble_drill_proof_fails_closed_when_catalog_drifts():
 
 
 def test_assemble_drill_proof_fails_closed_when_restored_rds_data_drifts():
-    cfg = drill.DrillConfig(IDENTITY, "honua-gate-udr-1", "us-east-1", "https://example.com/deploy.yaml", 900, Path("out"))
-    proof = drill._assemble_drill_proof(cfg, {
+    proof = drill._assemble_drill_proof(CONFIG, {
         "rtoSeconds": 120.0,
         "archUp": "ARM64",
         "digestUp": ARM64_DIGEST,
@@ -201,8 +201,6 @@ def test_assemble_drill_proof_fails_closed_when_restored_rds_data_drifts():
 
 
 def test_canonical_features_digest_rejects_empty_and_detects_property_change():
-    import cfn_upgrade_dr_aws as aws_drill
-
     with pytest.raises(RuntimeError, match="empty"):
         aws_drill._canonical_features_digest([])
     count_a, hash_a = aws_drill._canonical_features_digest(list(aws_drill.SEED_FEATURES))
@@ -224,60 +222,151 @@ def test_gate_dr_and_gate_upgrade_consume_cfn_drill_proof():
     assert "frozen-lock/platform-lock.json" in nightly_text
 
 
-class FakeDrillCfn:
-    def __init__(self, parameters):
-        self.stack = {"StackId": "arn:aws:cloudformation:us-east-1:000000000000:stack/honua-gate-udr-1/9a1b",
-                      "StackStatus": "CREATE_COMPLETE", "Parameters": parameters}
-        self.calls = []
+STACK_NAME = "honua-gate-udr-1"
+DATABASE = "honua-gate-udr-1-database-1"
+ATTEMPT = "run-1-attempt-1"
+CONFIG = drill.DrillConfig(
+    identity=IDENTITY, stack_name=STACK_NAME, attempt_id=ATTEMPT, region="us-east-1",
+    template_url="https://example.com/deploy.yaml", max_rto_seconds=900, out_dir=Path("out"),
+)
+DRILL_ARGUMENTS = [
+    "--server-sha", SHA, "--server-digest", INDEX_DIGEST, "--arm64-digest", ARM64_DIGEST,
+    "--prior-server-digest", PRIOR_DIGEST, "--platform-lock-digest", LOCK_DIGEST, "--stack-name", STACK_NAME,
+    "--attempt-id", ATTEMPT, "--template-url", "https://example.com/deploy.yaml",
+]
+
+
+class DrillAws(FakeAws):
+    """The drill's stack and its database. The lane role reads both but may not touch other databases."""
+
+    def __init__(self, attempt=ATTEMPT):
+        tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": attempt}]
+        super().__init__([stack(STACK_NAME, tags=tags, params=[
+            {"ParameterKey": "Protection", "ParameterValue": "Contain"},
+            {"ParameterKey": "DeletionProtection", "ParameterValue": "true"}])])
+
+    def _list_stack_resources(self, _args):
+        return {"StackResourceSummaries": [{"LogicalResourceId": "Database", "ResourceType": "AWS::RDS::DBInstance",
+                                            "PhysicalResourceId": DATABASE, "ResourceStatus": "CREATE_COMPLETE"}]}
+
+
+@pytest.fixture
+def gate_role(monkeypatch):
+    monkeypatch.setenv("HONUA_GATE_CFN_ROLE_ARN", "cfn-role")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+    def use(account):
+        monkeypatch.setattr(aws_drill, "AwsCliAdapter", lambda _config: account)
+        return account
+    return use
+
+
+def test_cleanup_deletes_the_stack_when_the_role_may_not_touch_databases(gate_role, tmp_path):
+    account = gate_role(DrillAws())
+    assert drill.main(["cleanup", *DRILL_ARGUMENTS, "--out", str(tmp_path)]) == 1
+    outcome = json.loads((tmp_path / "teardown.json").read_text(encoding="utf-8"))
+    assert outcome["reaped"] == [{"stack": STACK_NAME, "status": "DELETE_COMPLETE"}]
+    reasons = [failure["reason"] for failure in outcome["failed"]]
+    assert reasons and all("AccessDenied" in reason and "-rst-" in reason for reason in reasons)
+    update = next(call for call in account.calls if call[1] == "update-stack")
+    assert "ParameterKey=DeletionProtection,ParameterValue=false" in update
+    assert f"Key=HonuaGateAttempt,Value={ATTEMPT}" in update
+
+
+def test_cleanup_removes_the_restored_database_before_the_stack(gate_role, tmp_path):
+    account = gate_role(DrillAws())
+    account._as_lane = account._answer
+    assert drill.main(["cleanup", *DRILL_ARGUMENTS, "--out", str(tmp_path)]) == 0
+    names = aws_drill.restore_names(DATABASE, STACK_NAME)
+    operations = account.operations()
+    assert operations.index("delete-db-instance") < operations.index("delete-db-snapshot") < operations.index("delete-stack")
+    deleted = {call[1]: call[3] for call in account.calls if call[1].startswith("delete-db")}
+    assert deleted == {"delete-db-instance": names.instance_id, "delete-db-snapshot": names.snapshot_id}
+
+
+def test_cleanup_leaves_the_stack_of_another_attempt_alone(gate_role, tmp_path):
+    account = gate_role(DrillAws(attempt="run-2-attempt-1"))
+    with pytest.raises(ObservationError, match="is not a gate stack of attempt"):
+        drill.main(["cleanup", *DRILL_ARGUMENTS, "--out", str(tmp_path)])
+    assert "delete-stack" not in account.operations()
+
+
+class RecordingCfn:
+    def __init__(self):
+        self.created = []
+
+    def create_stack(self, **request):
+        self.created.append(request)
+
+    def get_waiter(self, _name):
+        return type("Waiter", (), {"wait": lambda _self, **_kwargs: None})()
 
     def describe_stacks(self, StackName):
-        return {"Stacks": [self.stack]}
+        return {"Stacks": [{"Outputs": [{"OutputKey": "DatabaseInstanceIdentifier", "OutputValue": DATABASE},
+                                        {"OutputKey": "HonuaUrl", "OutputValue": "https://honua.example.com"}]}]}
 
-    def update_stack(self, **kwargs):
-        self.calls.append(("update_stack", kwargs["Parameters"]))
-
-    def delete_stack(self, **kwargs):
-        self.calls.append(("delete_stack", kwargs["StackName"]))
-
-    def get_waiter(self, name):
-        return type("Waiter", (), {"wait": lambda _self, **_kwargs: self.calls.append(("wait", name))})()
+    def list_stack_resources(self, StackName):
+        return {"StackResourceSummaries": [{"LogicalResourceId": name, "PhysicalResourceId": name.lower()}
+                                           for name in ("Cluster", "Service")]}
 
 
-class FakeDrillRds:
-    def describe_db_instances(self):
-        return {"DBInstances": []}
-
-    def describe_db_snapshots(self, SnapshotType):
-        return {"DBSnapshots": []}
-
-
-@pytest.mark.parametrize("case", [
-    ([{"ParameterKey": "Protection", "ParameterValue": "Contain"},
-      {"ParameterKey": "DatabaseDeletionProtection", "ParameterValue": "true"}],
-     [{"ParameterKey": "Protection", "ParameterValue": "Watch"},
-      {"ParameterKey": "DatabaseDeletionProtection", "ParameterValue": "false"}]),
-    ([{"ParameterKey": "Protection", "ParameterValue": "Contain"},
-      {"ParameterKey": "DeletionProtection", "ParameterValue": "true"}],
-     [{"ParameterKey": "Protection", "UsePreviousValue": True},
-      {"ParameterKey": "DeletionProtection", "ParameterValue": "false"}]),
-], ids=["old-template", "new-template"])
-def test_drill_cleanup_unprotects_for_the_template_then_removes_a_retained_trail(monkeypatch, capsys, case):
-    import cfn_upgrade_dr_aws as aws_drill
-
-    parameters, sent = case
-
-    cfn = FakeDrillCfn(parameters)
-    clients = {"cloudformation": cfn, "rds": FakeDrillRds()}
+def test_the_drill_creates_no_stack_for_a_role_that_may_not_read_its_databases(gate_role, monkeypatch):
+    cfn = RecordingCfn()
     monkeypatch.setitem(sys.modules, "boto3", type("Boto3", (), {
-        "client": staticmethod(lambda service, region_name: clients[service])}))
-    monkeypatch.setenv("HONUA_GATE_CFN_ROLE_ARN", "cfn-role")
-    monkeypatch.setattr(aws_drill, "AwsJsonTransport", lambda region: ("transport", region))
-    monkeypatch.setattr(aws_drill, "remove_retained_trails", lambda transport, stack_id: (
-        cfn.calls.append(("remove_retained_trails", transport, stack_id)) or ([], ["StackKey"])))
-    aws_drill.cleanup_resources(type("Config", (), {"stack_name": "honua-gate-udr-1", "region": "us-east-1"})())
-    assert cfn.calls == [
-        ("update_stack", sent), ("wait", "stack_update_complete"),
-        ("delete_stack", "honua-gate-udr-1"), ("wait", "stack_delete_complete"),
-        ("remove_retained_trails", ("transport", "us-east-1"), cfn.stack["StackId"]),
-    ]
-    assert "honua-gate-udr-1 left resources its template retains: StackKey" in capsys.readouterr().out
+        "client": staticmethod(lambda _service, region_name: cfn)}))
+    gate_role(DrillAws())
+    with pytest.raises(RuntimeError, match="no stack was created.*AccessDenied"):
+        drill.execute_live_drill(CONFIG)
+    assert cfn.created == []
+
+
+def test_a_database_that_does_not_exist_shows_that_the_role_may_read_databases():
+    def account(*_command):
+        raise AwsCommandError("aws rds describe-db-instances failed (DBInstanceNotFound)", "DBInstanceNotFound")
+    aws_drill.require_database_access(account, STACK_NAME)
+
+
+def test_the_drill_stack_carries_the_tags_the_reaper_looks_for(gate_role):
+    cfn = RecordingCfn()
+    aws_drill.create_prior_stack(cfn, CONFIG, "image@sha256:1")
+    request, = cfn.created
+    assert request["Tags"] == [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": ATTEMPT}]
+
+
+def test_restored_names_keep_their_ending_for_a_long_database_name():
+    names = aws_drill.restore_names("honua-gate-" + "a" * 52, STACK_NAME)
+    ending = aws_drill.drill_suffix(STACK_NAME)
+    assert names.snapshot_id.endswith(f"-snap-{ending}") and names.instance_id.endswith(f"-rst-{ending}")
+    assert len(names.snapshot_id) == len(names.instance_id) == 63
+
+
+class RestoringRds:
+    def __init__(self, refused=""):
+        self.refused = refused
+        self.calls = []
+
+    def __getattr__(self, operation):
+        def call(**_request):
+            self.calls.append(operation)
+            if operation == self.refused:
+                raise PermissionError(operation)
+            return {"DBInstances": [{"DBInstanceStatus": "available", "Engine": "postgres"}]}
+        return call
+
+    def get_waiter(self, _name):
+        return type("Waiter", (), {"wait": lambda _self, **_kwargs: None})()
+
+
+@pytest.mark.parametrize("refused", ["delete_db_instance", "delete_db_snapshot"])
+def test_a_restore_that_cannot_be_removed_fails_the_drill(refused):
+    restore = {"dbId": DATABASE, "stackName": STACK_NAME}
+    with pytest.raises(PermissionError, match=refused):
+        aws_drill.run_rds_snapshot_restore(RestoringRds(refused), restore, lambda *_: (3, CHECKSUM))
+    complete = RestoringRds()
+    assert aws_drill.run_rds_snapshot_restore(complete, restore, lambda *_: (3, CHECKSUM))["postRestoreFeatureCount"] == 3
+    assert complete.calls[-2:] == ["delete_db_instance", "delete_db_snapshot"]
+
+
+def test_the_workflow_gives_the_drill_and_its_cleanup_the_same_attempt():
+    text = (ROOT / ".github/workflows/produce-cfn-upgrade-dr-proof.yml").read_text(encoding="utf-8")
+    assert text.count('--attempt-id "run-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}"') == 2

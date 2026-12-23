@@ -287,11 +287,11 @@ def _package_resources(package, trail_name='honua-protection-5f2c'):
 class TrailAws(FakeAws):
     """One stack with its deleted resources; `bucket` holds versions and `errors` codes to raise per operation.
 
-    Its role may also remove a retained trail and bucket, which `as_gate_lane` alone refuses."""
+    It refuses nothing, so it shows how a trail is removed by a role that may do so. The lane role may not."""
 
     def __init__(self, trail_stack, resources, scenario=None):
         super().__init__([trail_stack])
-        self._as_lane = as_gate_lane(self._answer, TRAIL_OPERATIONS)
+        self._as_lane = self._answer
         scenario = scenario or {}
         self.resources = resources
         self.versions = list(scenario.get('versions', [{'Key': 'AWSLogs/a.json.gz', 'VersionId': 'v1'}]))
@@ -385,6 +385,26 @@ def test_trail_cleanup_finishes_what_an_earlier_teardown_started():
     }})
     report = reaper.tear_down(fake, ('honua-gate-20', '1'), CONFIG)
     assert report.failed == [] and 'delete-objects' not in fake.operations()
+
+
+class LaneTrailAws(TrailAws):
+    """The same stack as the gate lane role sees it."""
+
+    def __init__(self, trail_stack, resources):
+        super().__init__(trail_stack, resources)
+        self._as_lane = as_gate_lane(self._answer)
+
+
+def test_the_lane_role_deletes_the_stack_and_names_the_trail_it_must_leave():
+    fake = LaneTrailAws(_trail_stack(NEW_TEMPLATE_PARAMS), _package_resources('customer'))
+    report = reaper.tear_down(fake, ('honua-gate-20', '1'), CONFIG)
+    assert report.reaped == [{'stack': 'honua-gate-20', 'status': 'DELETE_COMPLETE'}]
+    failure, = report.failed
+    assert 'trail honua-protection-5f2c and bucket gate-trail-bucket' in failure['reason']
+    assert 'AccessDenied' in failure['reason']
+    assert failure['failedResources'] == [
+        'ProtectionTrail', 'ProtectionTrailBucket', 'ProtectionTrailBucketPolicy', 'StackKey']
+    assert report.removed_trails == [] and 'gate-trail-bucket' in reaper.step_summary(report)
 
 
 def test_a_failed_trail_cleanup_fails_the_teardown(tmp_path, monkeypatch):

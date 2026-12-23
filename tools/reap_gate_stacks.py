@@ -73,6 +73,14 @@ class ReapReport:
                 'retainedResources': self.retained}
 
 
+class RetainedTrailError(RuntimeError):
+    """A deleted stack's trail or trail bucket is still there, with every other resource the stack retained."""
+
+    def __init__(self, message: str, resources: list[str]) -> None:
+        super().__init__(message)
+        self.resources = resources
+
+
 @dataclass(frozen=True)
 class Clock:
     now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc)
@@ -156,7 +164,7 @@ def delete_stack(aws: Any, stack: dict, role_arn: str) -> dict:
     return {'status': status}
 
 
-def _database_instances(aws: Any, stack_id: str) -> list[str]:
+def database_instances(aws: Any, stack_id: str) -> list[str]:
     """The names of the database instances of a stack and its nested stacks, deleted ones included."""
     names: list[str] = []
     for item in _resources(aws, stack_id):
@@ -164,14 +172,14 @@ def _database_instances(aws: Any, stack_id: str) -> list[str]:
         if physical_id and item.get('ResourceType') == DATABASE_TYPE:
             names.append(physical_id)
         elif physical_id and item.get('ResourceType') == NESTED_STACK_TYPE:
-            names += _database_instances(aws, physical_id)
+            names += database_instances(aws, physical_id)
     return names
 
 
 def retained_snapshots(aws: Any, stack_name: str, stack_id: str) -> list[dict]:
     """Manual and final snapshots of the stack's databases, asked per instance: the lane role reads no others."""
     try:
-        snapshots = [snapshot for instance in _database_instances(aws, stack_id)
+        snapshots = [snapshot for instance in database_instances(aws, stack_id)
                      for snapshot in aws('rds', 'describe-db-snapshots', '--snapshot-type', 'manual',
                                          '--db-instance-identifier', instance).get('DBSnapshots', [])]
     except AwsCommandError as error:
@@ -234,6 +242,19 @@ class DeletedStack:
     skipped: dict[str, dict]
     resources: dict
 
+    def trail_bucket(self, trail_id: str) -> tuple[str, str] | None:
+        """The logical id and the name of the trail's bucket, when the stack retained that too."""
+        bucket_id = _ref(self.resources, trail_id, 'S3BucketName')
+        bucket = self.skipped.get(bucket_id)
+        if bucket is None or bucket.get('ResourceType') != BUCKET_TYPE:
+            return None
+        return bucket_id, bucket['PhysicalResourceId']
+
+    def left_behind(self, trail_id: str) -> str:
+        trail = str(self.skipped[trail_id].get('PhysicalResourceId', '')).rsplit('/', 1)[-1]
+        bucket = self.trail_bucket(trail_id)
+        return f'trail {trail}' + (f' and bucket {bucket[1]}' if bucket else '')
+
     def trail_name(self, trail_id: str) -> str:
         name = str(self.skipped[trail_id].get('PhysicalResourceId', '')).rsplit('/', 1)[-1]
         expected = TRAIL_NAME_PREFIX + self.stack_id.rsplit('/', 1)[-1]
@@ -246,15 +267,15 @@ def _remove_trail(aws: Any, stack: DeletedStack, trail_id: str) -> tuple[dict, s
     """Delete one retained trail, which stops its logging, then its bucket when the stack retained that too."""
     name = stack.trail_name(trail_id)
     _tolerate_gone(aws, 'cloudtrail', 'delete-trail', '--name', name)
-    bucket_id = _ref(stack.resources, trail_id, 'S3BucketName')
-    bucket = stack.skipped.get(bucket_id)
-    if bucket is None or bucket.get('ResourceType') != BUCKET_TYPE:
+    bucket = stack.trail_bucket(trail_id)
+    if bucket is None:
         return {'trail': name, 'bucket': None}, {trail_id}
-    _delete_bucket(aws, bucket['PhysicalResourceId'])
+    bucket_id, bucket_name = bucket
+    _delete_bucket(aws, bucket_name)
     policies = {logical_id for logical_id, item in stack.skipped.items()
                 if item.get('ResourceType') == BUCKET_POLICY_TYPE
                 and _ref(stack.resources, logical_id, 'Bucket') == bucket_id}
-    return {'trail': name, 'bucket': bucket['PhysicalResourceId']}, {trail_id, bucket_id, *policies}
+    return {'trail': name, 'bucket': bucket_name}, {trail_id, bucket_id, *policies}
 
 
 def remove_retained_trails(aws: Any, stack_id: str) -> tuple[list[dict], list[str]]:
@@ -269,7 +290,11 @@ def remove_retained_trails(aws: Any, stack_id: str) -> tuple[list[dict], list[st
     if trail_ids:
         stack = DeletedStack(stack_id, skipped, _template_resources(aws, stack_id))
         for trail_id in trail_ids:
-            outcome, cleaned = _remove_trail(aws, stack, trail_id)
+            try:
+                outcome, cleaned = _remove_trail(aws, stack, trail_id)
+            except (AwsCommandError, ObservationError, TimeoutError) as error:
+                raise RetainedTrailError(f'{stack.left_behind(trail_id)} may still exist: {error}',
+                                         sorted(map(str, skipped))) from error
             removed.append(outcome)
             handled |= cleaned
     return removed, sorted(str(logical_id) for logical_id in skipped if logical_id not in handled)
@@ -302,6 +327,9 @@ def _finish_deleted(aws: Any, stack: dict, report: ReapReport) -> list[str]:
     name = stack['StackName']
     try:
         removed, kept = remove_retained_trails(aws, stack['StackId'])
+    except RetainedTrailError as error:
+        report.failed.append({'stack': name, 'reason': f'deleted, but its {error}', 'failedResources': error.resources})
+        return []
     except (AwsCommandError, ObservationError, TimeoutError) as error:
         report.failed.append({'stack': name, 'reason': f'deleted, but its retained trail was not removed: {error}'})
         return []
@@ -396,7 +424,7 @@ def step_summary(report: ReapReport) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def _publish(report: ReapReport, out: Path) -> None:
+def publish(report: ReapReport, out: Path) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report.as_dict(), indent=2, default=str) + '\n', encoding='utf-8')
     summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
@@ -433,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
     except (AwsCommandError, ObservationError, TimeoutError) as error:
         print(f'Gate stack reaper failed: {error}', file=sys.stderr)
         return 1
-    _publish(report, args.out)
+    publish(report, args.out)
     return 1 if report.failed else 0
 
 
