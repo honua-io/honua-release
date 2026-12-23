@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from gate_lane_role_fake import as_gate_lane
 import gate_stack_session as gate
 
 ORIGIN = 'https://d111.cloudfront.example'
@@ -123,7 +124,7 @@ def test_operator_comes_from_the_gate_identity_secret_only():
         calls.append(command)
         return {'SecretString': json.dumps({'username': 'honua-gate-admin', 'password': 'p'})}
 
-    assert gate.read_operator('https://idp.example', read) == gate.Operator('honua-gate-admin', 'p', 'https://idp.example')
+    assert gate.read_operator('https://idp.example', as_gate_lane(read)) == gate.Operator('honua-gate-admin', 'p', 'https://idp.example')
     assert calls == [('secretsmanager', 'get-secret-value', '--secret-id', 'honua-gate/idp/admin')]
 
 
@@ -134,14 +135,24 @@ def test_callback_sync_failure_is_an_error(result):
 
 
 def gate_stack(**changes):
-    stack = {'StackName': 'honua-gate-ls-1-1', 'StackStatus': 'CREATE_COMPLETE',
+    stack = {'StackName': 'honua-gate-ls-1-1', 'StackId': 'honua-gate-ls-1-1', 'StackStatus': 'CREATE_COMPLETE',
              'Tags': [{'Key': 'HonuaGate', 'Value': 'true'}],
              'Outputs': [{'OutputKey': 'HonuaUrl', 'OutputValue': f'{ORIGIN}/console/'}]}
     return {**stack, **changes}
 
 
+def account_with(*stacks):
+    """An account whose list and descriptions both hold these stacks, as the lane role reads it."""
+    def read(_service, operation, *arguments):
+        if operation == 'list-stacks':
+            return {'StackSummaries': [{key: stack[key] for key in ('StackName', 'StackId', 'StackStatus')}
+                                       for stack in stacks]}
+        return {'Stacks': [stack for stack in stacks if stack['StackId'] == arguments[1]]}
+    return as_gate_lane(read)
+
+
 def test_the_operator_signs_in_only_to_a_live_gate_stack_front_door():
-    gate.require_gate_stack(ORIGIN, lambda *command: {'Stacks': [gate_stack()]})
+    gate.require_gate_stack(ORIGIN, account_with(gate_stack(StackId='honua-gate-other', Outputs=[]), gate_stack()))
 
 
 @pytest.mark.parametrize('stack', [
@@ -152,7 +163,7 @@ def test_the_operator_signs_in_only_to_a_live_gate_stack_front_door():
 ])
 def test_a_url_that_is_not_a_live_gate_stack_gets_no_password(stack):
     with pytest.raises(gate.SessionError):
-        gate.require_gate_stack(ORIGIN, lambda *command: {'Stacks': [stack]})
+        gate.require_gate_stack(ORIGIN, account_with(stack))
 
 
 def test_a_sign_in_form_that_posts_to_another_host_gets_no_password():

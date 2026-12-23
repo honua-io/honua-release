@@ -140,6 +140,16 @@ jobs:
             || { echo "::error::The installer harness commit is not on its trunk"; exit 1; }
           echo "Installer harness: $(git -C harness rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Install the template validators the harness pins
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/cfn-tools"
+          "$RUNNER_TEMP/cfn-tools/bin/pip" install -r harness/aws/cloudformation/container-product/requirements-dev.txt
+          mkdir -p "$RUNNER_TEMP/cfn-bin"
+          ln -s "$RUNNER_TEMP/cfn-tools/bin/cfn-lint" "$RUNNER_TEMP/cfn-bin/cfn-lint"
+          python harness/aws/scripts/install-cfn-guard.py "$RUNNER_TEMP/cfn-bin/cfn-guard"
+          echo "$RUNNER_TEMP/cfn-bin" >> "$GITHUB_PATH"
+
       - name: Assume the gate lane role for the install
         uses: ./.github/actions/gate-roles
         with:

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from gate_lane_role_fake import as_gate_lane
 import reap_gate_stacks as reaper
 from launch_stack_aws import AwsCommandError
 
@@ -17,6 +18,7 @@ NOW = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
 OLD = (NOW - dt.timedelta(hours=7)).isoformat()
 YOUNG = (NOW - dt.timedelta(hours=1)).isoformat()
 CONFIG = reaper.ReaperConfig(region='us-east-1', cfn_role_arn='cfn-role')
+STACK_ARN = 'arn:aws:cloudformation:us-east-1:000000000000:stack/{}/1'
 MUTATING = {'delete-stack', 'update-stack', 'continue-update-rollback'}
 
 
@@ -25,7 +27,7 @@ OWNED = [{'Key': 'HonuaGate', 'Value': 'true'}, {'Key': 'HonuaGateAttempt', 'Val
 
 def stack(name, created=OLD, status='CREATE_COMPLETE', tags=None, protected=False, params=None):
     return {
-        'StackName': name, 'StackId': f'id/{name}', 'CreationTime': created, 'StackStatus': status,
+        'StackName': name, 'StackId': STACK_ARN.format(name), 'CreationTime': created, 'StackStatus': status,
         'EnableTerminationProtection': protected,
         'Tags': OWNED if tags is None else tags,
         'Parameters': params if params is not None else [
@@ -42,13 +44,16 @@ class FakeAws:
         self.snapshots = snapshots or []
         self.snapshot_error = snapshot_error
         self.calls = []
+        self._as_lane = as_gate_lane(self._answer)
 
     def _by_ref(self, ref):
         return next(item for key, item in self.stacks.items() if ref in (key, item['StackName']))
 
     def __call__(self, *command):
         self.calls.append(command)
-        service, operation, *args = command
+        return self._as_lane(*command)
+
+    def _answer(self, _service, operation, *args):
         handler = getattr(self, '_' + operation.replace('-', '_'), None)
         return handler(args) if handler else {}
 
@@ -79,13 +84,16 @@ class FakeAws:
         self._by_ref(args[args.index('--stack-name') + 1])['StackStatus'] = 'UPDATE_ROLLBACK_COMPLETE'
         return {}
 
-    def _list_stack_resources(self, _args):
-        return {'StackResourceSummaries': [{'LogicalResourceId': 'Database', 'ResourceStatus': 'DELETE_FAILED'}]}
+    def _list_stack_resources(self, args):
+        name = self._by_ref(args[args.index('--stack-name') + 1])['StackName']
+        return {'StackResourceSummaries': [_deleted_resource(
+            'Database', 'AWS::RDS::DBInstance', f'{name}-database-1', 'DELETE_FAILED')]}
 
-    def _describe_db_snapshots(self, _args):
+    def _describe_db_snapshots(self, args):
         if self.snapshot_error:
             raise AwsCommandError('aws rds describe-db-snapshots failed (AccessDenied)', 'AccessDenied')
-        return {'DBSnapshots': self.snapshots}
+        instance = args[args.index('--db-instance-identifier') + 1]
+        return {'DBSnapshots': [item for item in self.snapshots if item['DBInstanceIdentifier'] == instance]}
 
     def operations(self):
         return [call[1] for call in self.calls]
@@ -116,7 +124,7 @@ def test_only_old_tagged_unkept_unprotected_stacks_are_deleted():
         'honua-gate-shared': 'not a disposable run stack (no HonuaGateAttempt tag)',
     }
     deleted = [call for call in fake.calls if call[1] == 'delete-stack']
-    assert deleted == [('cloudformation', 'delete-stack', '--stack-name', 'id/honua-gate-1')]
+    assert deleted == [('cloudformation', 'delete-stack', '--stack-name', STACK_ARN.format('honua-gate-1'))]
 
 
 def test_deletion_protection_is_lowered_before_delete():
@@ -162,15 +170,12 @@ def test_dry_run_makes_no_mutating_call():
 
 
 def test_retained_snapshots_are_reported_not_deleted():
-    snapshots = [
-        {'DBSnapshotIdentifier': 'honua-gate-13-database-final', 'DBInstanceIdentifier': 'x',
-         'SnapshotCreateTime': OLD},
-        {'DBSnapshotIdentifier': 'snap', 'DBInstanceIdentifier': 'honua-gate-13-db', 'SnapshotCreateTime': OLD},
-        {'DBSnapshotIdentifier': 'other', 'DBInstanceIdentifier': 'honua-r11-db', 'SnapshotCreateTime': OLD},
-    ]
+    snapshots = [{'DBSnapshotIdentifier': name, 'DBInstanceIdentifier': instance, 'SnapshotCreateTime': OLD}
+                 for name, instance in (('final', 'honua-gate-13-database-1'), ('manual', 'honua-gate-13-database-1'),
+                                        ('other', 'honua-r11-database-1'))]
     fake = FakeAws([stack('honua-gate-13')], snapshots=snapshots)
     report = run(fake)
-    assert [item['snapshot'] for item in report.leftovers] == ['honua-gate-13-database-final', 'snap']
+    assert [item['snapshot'] for item in report.leftovers] == ['final', 'manual']
     assert not any('delete-db-snapshot' in call for call in fake.calls)
     assert report.failed == []
 
@@ -275,15 +280,18 @@ def _package_resources(package, trail_name='honua-protection-5f2c'):
         _deleted_resource('ProtectionTrailBucket', 'AWS::S3::Bucket', 'gate-trail-bucket'),
         _deleted_resource('ProtectionTrailBucketPolicy', 'AWS::S3::BucketPolicy', 'gate-trail-policy'),
         _deleted_resource('StackKey', 'AWS::KMS::Key', 'key-1'),
-        _deleted_resource('Database', 'AWS::RDS::DBInstance', 'db-1', 'DELETE_COMPLETE'),
+        _deleted_resource('Database', 'AWS::RDS::DBInstance', 'honua-gate-20-database-1', 'DELETE_COMPLETE'),
     ]
 
 
 class TrailAws(FakeAws):
-    """One stack with its deleted resources; `bucket` holds versions and `errors` codes to raise per operation."""
+    """One stack with its deleted resources; `bucket` holds versions and `errors` codes to raise per operation.
+
+    Its role may also remove a retained trail and bucket, which `as_gate_lane` alone refuses."""
 
     def __init__(self, trail_stack, resources, scenario=None):
         super().__init__([trail_stack])
+        self._as_lane = as_gate_lane(self._answer, TRAIL_OPERATIONS)
         scenario = scenario or {}
         self.resources = resources
         self.versions = list(scenario.get('versions', [{'Key': 'AWSLogs/a.json.gz', 'VersionId': 'v1'}]))

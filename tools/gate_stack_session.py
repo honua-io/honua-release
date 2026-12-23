@@ -26,6 +26,8 @@ import tempfile
 from typing import Any, Callable
 from urllib.parse import parse_qs, urljoin, urlsplit
 
+from gate_stacks import GATE_PREFIX, listed_gate_stacks
+
 REGION = 'us-east-1'
 OPERATOR_SECRET = 'honua-gate/idp/admin'
 CALLBACK_SYNC_FUNCTION = 'honua-gate-reaper-callbacks'
@@ -35,7 +37,6 @@ HTTP_TIMEOUT_SECONDS = 30
 KEY_NAME_RE = re.compile(r'^gate-[a-z0-9-]{1,100}$')
 ORIGIN_RE = re.compile(r'^https://[a-z0-9.-]+$')
 MAX_KEY_HOURS = 8
-GATE_STACK_PREFIX = 'honua-gate-'
 LIVE_STACK_STATUSES = ('CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE')
 
 
@@ -210,12 +211,17 @@ def front_door(stack: dict) -> str | None:
     return f'{parts.scheme}://{parts.netloc}' if parts.scheme == 'https' else None
 
 
+def is_live_front_door(stack: dict, origin: str) -> bool:
+    tags = {item.get('Key'): item.get('Value') for item in stack.get('Tags') or []}
+    return (stack.get('StackName', '').startswith(GATE_PREFIX) and tags.get('HonuaGate') == 'true'
+            and stack.get('StackStatus') in LIVE_STACK_STATUSES and front_door(stack) == origin)
+
+
 def require_gate_stack(origin: str, read: Callable[..., dict] = aws_json) -> None:
     """The operator's password goes only to the front door of a live gate stack in the gate account."""
-    for stack in read('cloudformation', 'describe-stacks').get('Stacks') or []:
-        tags = {item.get('Key'): item.get('Value') for item in stack.get('Tags') or []}
-        if (stack.get('StackName', '').startswith(GATE_STACK_PREFIX) and tags.get('HonuaGate') == 'true'
-                and stack.get('StackStatus') in LIVE_STACK_STATUSES and front_door(stack) == origin):
+    for summary in listed_gate_stacks(read, LIVE_STACK_STATUSES):
+        described = read('cloudformation', 'describe-stacks', '--stack-name', summary['StackId'])
+        if any(is_live_front_door(stack, origin) for stack in described.get('Stacks') or []):
             return
     raise SessionError('the stack URL is not the front door of a live gate stack')
 

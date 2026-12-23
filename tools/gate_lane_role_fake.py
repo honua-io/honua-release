@@ -1,0 +1,48 @@
+"""What the gate lane role may ask AWS, so that a fake account refuses the same calls as the real one.
+
+An allow on gate-named resources does not cover a call that names no resource: AWS checks such a call against
+every resource. An operation missing here is refused; add it only when the role's policy allows it.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Collection
+import re
+from typing import Any
+
+from launch_stack_aws import AwsCommandError
+
+GATE_STACK_RE = re.compile(r'^(arn:aws:cloudformation:us-east-1:[0-9]{12}:stack/)?honua-gate-')
+GATE_DATABASE_RE = re.compile(r'^honua-gate-')
+GATE_SECRET_RE = re.compile(r'^honua-gate/idp/')
+CALLBACK_FUNCTION_RE = re.compile(r'^honua-gate-reaper-callbacks$')
+
+STACK_OPERATIONS = (
+    'create-stack', 'update-stack', 'delete-stack', 'continue-update-rollback', 'wait', 'describe-stacks',
+    'describe-stack-events', 'describe-stack-resource', 'list-stack-resources', 'get-template')
+UNSCOPED = {('cloudformation', 'list-stacks'), ('logs', 'describe-log-groups'), ('sts', 'get-caller-identity')}
+# The options that can name the resource each operation is allowed on, with the names the policy matches.
+SCOPED = {
+    **{('cloudformation', operation): {'--stack-name': GATE_STACK_RE} for operation in STACK_OPERATIONS},
+    ('rds', 'describe-db-snapshots'): {
+        '--db-instance-identifier': GATE_DATABASE_RE, '--db-snapshot-identifier': GATE_DATABASE_RE},
+    ('secretsmanager', 'get-secret-value'): {'--secret-id': GATE_SECRET_RE},
+    ('lambda', 'invoke'): {'--function-name': CALLBACK_FUNCTION_RE},
+}
+
+
+def allows(command: tuple[str, ...]) -> bool:
+    operation = command[:2]
+    if operation in UNSCOPED:
+        return True
+    named = [(pattern, command[command.index(option) + 1])
+             for option, pattern in SCOPED.get(operation, {}).items() if option in command]
+    return bool(named) and all(pattern.match(value) for pattern, value in named)
+
+
+def as_gate_lane(aws: Callable[..., Any], also_allowed: Collection[str] = ()) -> Callable[..., Any]:
+    """The fake account as the lane role sees it; `also_allowed` names operations a test grants on top."""
+    def call(*command: str) -> Any:
+        if command[1] not in also_allowed and not allows(command):
+            raise AwsCommandError(f'aws {command[0]} {command[1]} failed (AccessDenied)', 'AccessDenied')
+        return aws(*command)
+    return call

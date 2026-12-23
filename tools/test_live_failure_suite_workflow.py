@@ -98,3 +98,16 @@ def test_the_suite_ends_before_the_fault_role_and_the_job_do():
     assert minutes * 60 < fault_role["role-duration-seconds"]
     install_and_teardown_minutes = 140
     assert minutes + install_and_teardown_minutes < job["timeout-minutes"]
+
+
+def test_the_validators_the_publisher_requires_are_installed_before_any_role_is_assumed():
+    _, doc = _load_workflow()
+    steps = doc["jobs"]["live-failure-suite"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    installed = names.index("Install the template validators the harness pins")
+    assert names.index("Require a harness commit from its trunk") < installed
+    assert installed < names.index("Assume the gate lane role for the install")
+    script = steps[installed]["run"]
+    assert "-r harness/aws/cloudformation/container-product/requirements-dev.txt" in script
+    assert 'harness/aws/scripts/install-cfn-guard.py "$RUNNER_TEMP/cfn-bin/cfn-guard"' in script
+    assert 'echo "$RUNNER_TEMP/cfn-bin" >> "$GITHUB_PATH"' in script
