@@ -13,6 +13,7 @@ from typing import Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from gate_stack_evidence import AnswerLog, recording
 from live_failure_suite.assertions import load_observations_file, redact_value, require_current_run
 from live_failure_suite.cases import CASE_SETS, resolve_cases, with_bake_window
 from live_failure_suite.evaluator import evaluate_suite, render_summary_markdown
@@ -40,6 +41,8 @@ from live_failure_suite.suite_runner import SuiteRun, describe
 API_KEY_VARIABLE = "HONUA_GATE_STACK_KEY"
 AWS_CALL_TIMEOUT_SECONDS = 60
 DEFAULT_RUN_MINUTES = 200
+SIGN_IN_ANSWERS = "sign-in-answers.json"
+SERVICE_ANSWERS = "service-answers.json"
 
 
 def _write_outputs(summary_data: tuple[dict, str], out_dir: Path, summary_path: Path | None) -> None:
@@ -140,6 +143,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 1
     from launch_stack_aws import AwsJsonTransport
 
+    answers = AnswerLog(args.out / SERVICE_ANSWERS)
     context = TargetContext(
         stack_name=args.stack_name,
         region=args.region,
@@ -150,7 +154,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     )
     inputs = LiveInputs(
         aws=AwsJsonTransport(args.region, AWS_CALL_TIMEOUT_SECONDS),
-        send=http_sender(),
+        send=recording(http_sender(), answers),
         api_key=os.environ.get(API_KEY_VARIABLE, ""),
         minutes=args.max_minutes,
     )
@@ -158,10 +162,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
     summary = evaluate_suite(cases, run.observations, run.problems)
     subject = {"stackName": args.stack_name, "stackVariant": args.stack_variant,
                "goodImage": args.good_image_uri, "badImage": args.bad_image_uri}
-    _write_outputs(({**summary.to_dict(), "subject": subject}, render_summary_markdown(summary)), args.out, args.summary)
+    refusals = {"signIn": _sign_in_answers(args.out), "serviceTotal": answers.total, "serviceFile": SERVICE_ANSWERS}
+    report = {**summary.to_dict(), "subject": subject, "refusedAnswers": refusals}
+    _write_outputs((report, render_summary_markdown(summary)), args.out, args.summary)
     if summary.exit_code != 0:
         print(f"Live failure suite failed: {redact_value('; '.join(summary.reasons))}", file=sys.stderr)
     return summary.exit_code
+
+
+def _sign_in_answers(out_dir: Path) -> dict | None:
+    """What the operator sign-in before this run recorded; none when another caller minted the key."""
+    kept = out_dir / SIGN_IN_ANSWERS
+    return json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else None
 
 
 def _run_or_report(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInputs) -> SuiteRun:

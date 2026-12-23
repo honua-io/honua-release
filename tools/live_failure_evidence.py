@@ -1,0 +1,78 @@
+"""What the install said about itself, read before teardown deletes the logs that say it."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import partial
+import json
+from pathlib import Path
+from typing import Any
+
+from gate_stack_evidence import redacted
+from launch_stack_aws import AwsCommandError
+from live_failure_suite.gate_stack import stack_resources
+from live_failure_suite.models import INSTALL_LOGICAL_ID
+from native_ecs_attempt import RetryableStackRead
+
+RECENT_STREAMS = 5
+LINES_PER_STREAM = 1000
+SERVICE_FACTS = ('status', 'desiredCount', 'runningCount', 'pendingCount', 'events')
+DEPLOYMENT_FACTS = ('status', 'desiredCount', 'runningCount', 'pendingCount', 'failedTasks', 'createdAt', 'updatedAt',
+                    'rolloutState', 'rolloutStateReason')
+TASK_FACTS = ('lastStatus', 'stopCode', 'stoppedReason', 'createdAt', 'startedAt', 'stoppedAt', 'healthStatus')
+CONTAINER_FACTS = ('name', 'lastStatus', 'exitCode', 'reason', 'healthStatus')
+
+
+def _picked(item: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
+    return {name: item[name] for name in names if name in item}
+
+
+def service_state(aws: Any, resources: dict[str, str]) -> list[dict[str, Any]]:
+    found = aws('ecs', 'describe-services', '--cluster', resources['Cluster'], '--services', resources['Service'])
+    return [{**_picked(service, SERVICE_FACTS),
+             'deployments': [_picked(item, DEPLOYMENT_FACTS) for item in service.get('deployments') or []]}
+            for service in found.get('services') or []]
+
+
+def stopped_tasks(aws: Any, resources: dict[str, str]) -> list[dict[str, Any]]:
+    arns = aws('ecs', 'list-tasks', '--cluster', resources['Cluster'], '--desired-status', 'STOPPED').get('taskArns')
+    if not arns:
+        return []
+    found = aws('ecs', 'describe-tasks', '--cluster', resources['Cluster'], '--tasks', *arns[:100])
+    return [{**_picked(task, TASK_FACTS), 'containers': [_picked(item, CONTAINER_FACTS) for item in task['containers']]}
+            for task in found.get('tasks') or []]
+
+
+def application_log(aws: Any, resources: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+    """The last lines of the streams written to most recently, by stream."""
+    group = resources['ApplicationLogs']
+    streams = aws('logs', 'describe-log-streams', '--log-group-name', group, '--order-by', 'LastEventTime',
+                  '--descending', '--max-items', str(RECENT_STREAMS)).get('logStreams') or []
+    return {stream['logStreamName']: [
+        {'at': event['timestamp'], 'line': event['message']}
+        for event in aws('logs', 'get-log-events', '--log-group-name', group, '--log-stream-name',
+                         stream['logStreamName'], '--limit', str(LINES_PER_STREAM)).get('events') or []]
+            for stream in streams}
+
+
+def _or_reason(read: Callable[[], Any]) -> Any:
+    """One part's facts, or why they are missing, so that a refused read does not cost the other parts."""
+    try:
+        return redacted(read())
+    except (AwsCommandError, RetryableStackRead, RuntimeError, OSError, KeyError, ValueError) as error:
+        return {'notCollected': redacted(f'{type(error).__name__}: {error}')}
+
+
+def collect(aws: Any, stack_id: str, out: Path) -> None:
+    """Write each part as soon as it is read: the job may end before the last one is."""
+    out.mkdir(parents=True, exist_ok=True)
+    resources: dict[str, str] = {}
+
+    def discover() -> list[str]:
+        resources.update(stack_resources(aws, stack_resources(aws, stack_id)[INSTALL_LOGICAL_ID]))
+        return sorted(resources)
+
+    parts = {'install-resources': discover, 'service': partial(service_state, aws, resources),
+             'stopped-tasks': partial(stopped_tasks, aws, resources),
+             'application-log': partial(application_log, aws, resources)}
+    for name, read in parts.items():
+        (out / f'{name}.json').write_text(json.dumps(_or_reason(read), indent=2) + '\n', encoding='utf-8')
