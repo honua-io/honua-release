@@ -15,7 +15,9 @@ from native_ecs_attempt import RetryableStackRead
 
 RECENT_STREAMS = 5
 LINES_PER_STREAM = 1000
-SERVICE_FACTS = ('status', 'desiredCount', 'runningCount', 'pendingCount', 'deployments', 'events')
+SERVICE_FACTS = ('status', 'desiredCount', 'runningCount', 'pendingCount', 'events')
+DEPLOYMENT_FACTS = ('status', 'desiredCount', 'runningCount', 'pendingCount', 'failedTasks', 'createdAt', 'updatedAt',
+                    'rolloutState', 'rolloutStateReason')
 TASK_FACTS = ('lastStatus', 'stopCode', 'stoppedReason', 'createdAt', 'startedAt', 'stoppedAt', 'healthStatus')
 CONTAINER_FACTS = ('name', 'lastStatus', 'exitCode', 'reason', 'healthStatus')
 
@@ -26,7 +28,9 @@ def _picked(item: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
 
 def service_state(aws: Any, resources: dict[str, str]) -> list[dict[str, Any]]:
     found = aws('ecs', 'describe-services', '--cluster', resources['Cluster'], '--services', resources['Service'])
-    return [_picked(service, SERVICE_FACTS) for service in found.get('services') or []]
+    return [{**_picked(service, SERVICE_FACTS),
+             'deployments': [_picked(item, DEPLOYMENT_FACTS) for item in service.get('deployments') or []]}
+            for service in found.get('services') or []]
 
 
 def stopped_tasks(aws: Any, resources: dict[str, str]) -> list[dict[str, Any]]:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from http import HTTPStatus
 import json
 from pathlib import Path
 import re
@@ -13,47 +14,76 @@ from live_failure_suite.assertions import redact_value
 
 REDACTED = '<redacted>'
 BODY_LIMIT = 4000
+TEXT_LIMIT = 16_000
 ANSWER_LIMIT = 200
 # Which hop answered, and what it advised; headers that can carry a credential are never kept.
 KEPT_HEADERS = ('age', 'cache-control', 'content-type', 'date', 'grpc-message', 'grpc-status', 'retry-after', 'server',
-                'via', 'x-amz-cf-id', 'x-amz-cf-pop', 'x-amzn-trace-id', 'x-amzn-waf-action', 'x-cache',
+                'via', 'x-amz-cf-pop', 'x-amzn-trace-id', 'x-amzn-waf-action', 'x-cache',
                 'x-correlation-id', 'x-request-id')
-SECRET_WORDS = (r'(?:password|passwd|pwd|secret|token|cookie|authorization|credential|csrf|api[-_ ]?key'
+SECRET_WORDS = (r'(?:password|passwd|pwd|secret|token|cookie|session|authorization|credential|csrf|api[-_ ]?key'
                 r'|(?:signing|access|private)[-_ ]?key|connection[-_ ]?string)')
 SECRET_NAME_RE = re.compile(SECRET_WORDS, re.I)
+CREDENTIAL_LINE_RE = re.compile(r'((?:authorization|cookie)[\\"\']*\s*[:=]).*', re.I)
 CREDENTIAL_RES = (
-    re.compile(r'eyJ[\w-]+\.[\w-]+\.[\w-]*'),
     re.compile(r'\bhnua_[\w-]+'),
     re.compile(r'\b(?:bearer|basic)\s+[\w.~+/=-]{20,}', re.I),
     re.compile(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b'),
-    re.compile(r'(?<=://)[^\s/@]+@'),
-    re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+'),
+    re.compile(r'(?<=://)[^\s/]{1,300}@'),
+    re.compile(r'[\w.+-]{1,64}@[\w.-]{1,255}'),
     re.compile(r'(?<=[?&])(?:code|state|sig|signature|x-amz-[\w-]+)=[^&\s"\']+', re.I),
-    # An opaque value; image digests and commit ids are plain hexadecimal and stay readable.
-    re.compile(r'\b(?![0-9a-f]+\b)[\w-]{40,}\b'),
 )
 NAMED_SECRET_RE = re.compile(
-    rf'({SECRET_WORDS}\w*[\\"\']*\s*[:=]\s*)(\\?"[^"]*"|\'[^\']*\'|[^\s"\',;&]+)', re.I)
+    rf'({SECRET_WORDS}\w{{0,40}}[\\"\']*(?:\s*[:=]\s*|\s+is\s+|\s+(?=\')))'
+    r'(\\"(?:(?!\\").)*\\"|"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s"\',;&]+)', re.I)
+LONG_VALUE_RE = re.compile(r'(sha256:|\btask )?([\w.~+/=-]{32,})')
+HEXADECIMAL_RE = re.compile(r'[0-9a-f]+')
+COMMIT_OR_GUID_RE = re.compile(r'[0-9a-f]{40}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+# A path, a type name or a resource name: words and small numbers, unlike a generated value.
+READABLE_NAME_RE = re.compile(r'(?:(?:[A-Za-z]{1,30}\d{0,4}|\d{1,6})?[/._-])*(?:[A-Za-z]{1,30}\d{0,4}|\d{1,6})?')
+
+
+def _without_generated_value(match: re.Match[str]) -> str:
+    label, value = match.groups()
+    readable = (HEXADECIMAL_RE.fullmatch(value) if label
+                else COMMIT_OR_GUID_RE.fullmatch(value) or READABLE_NAME_RE.fullmatch(value))
+    return match.group() if readable else f'{label or ""}{REDACTED}'
 
 
 def without_credentials(text: str) -> str:
+    text = CREDENTIAL_LINE_RE.sub(rf'\1{REDACTED}', text)
     for pattern in CREDENTIAL_RES:
         text = pattern.sub(REDACTED, text)
-    return redact_value(NAMED_SECRET_RE.sub(rf'\1{REDACTED}', text))
+    text = NAMED_SECRET_RE.sub(rf'\1{REDACTED}', text)
+    return redact_value(LONG_VALUE_RE.sub(_without_generated_value, text))
+
+
+def _is_secret_field(name: str, owner: dict[str, Any]) -> bool:
+    """A field named like a credential, or the value beside such a name."""
+    label = name if name.lower() != 'value' else ' '.join(str(owner.get(key, '')) for key in ('name', 'Name', 'key', 'Key'))
+    return SECRET_NAME_RE.search(label) is not None
 
 
 def redacted(value: Any) -> Any:
     """The value without credentials: fields named like one lose their value, and all text is searched for them."""
     if isinstance(value, dict):
-        return {name: REDACTED if SECRET_NAME_RE.search(str(name)) and isinstance(item, (str, list)) else redacted(item)
-                for name, item in value.items()}
+        return {name: REDACTED if isinstance(item, (str, list, dict)) and _is_secret_field(str(name), value)
+                else redacted(item) for name, item in value.items()}
     if isinstance(value, list):
         return [redacted(item) for item in value]
     return redacted_text(value) if isinstance(value, str) else value
 
 
+def _bounded(text: str) -> str:
+    """The start of a long text, cut between words: half a credential would not be recognised as one."""
+    if len(text) <= TEXT_LIMIT:
+        return text
+    end = max(text.rfind(space, 0, TEXT_LIMIT) for space in ' \n')
+    return text[:end] if end > 0 else REDACTED
+
+
 def redacted_text(text: str) -> str:
     """Text that may be a JSON document, as a response body or a structured log line is."""
+    text = _bounded(text)
     try:
         document = json.loads(text)
     except ValueError:
@@ -102,7 +132,7 @@ def recording(send: Callable[..., Any], log: AnswerLog) -> Callable[..., Any]:
         except OSError as error:
             log.keep_silence(step, error)
             raise
-        if not response.ok:
+        if not HTTPStatus.OK <= response.status_code < HTTPStatus.MULTIPLE_CHOICES:
             log.keep(step, response)
         return response
     return sent

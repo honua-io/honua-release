@@ -1,13 +1,17 @@
 """What is kept of an install that is about to be deleted, and what must never be."""
 from __future__ import annotations
 
+import base64
 import json
+import random
+import string
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from gate_lane_role_fake import as_gate_lane
-from gate_stack_evidence import ANSWER_LIMIT, BODY_LIMIT, AnswerLog, recording, redacted_text
+from gate_stack_evidence import ANSWER_LIMIT, BODY_LIMIT, TEXT_LIMIT, AnswerLog, recording, redacted_text
 from launch_stack_aws import AwsCommandError
 import live_failure_evidence
 import live_failure_stack
@@ -17,7 +21,8 @@ from tools.live_failure_fakes import CLUSTER, INSTALL_ID, SERVICE_ARN, STACK_ID,
 LOG_GROUP = f'/honua/{STACK_NAME}-LaunchStack-X1/2222/server'
 TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0.c2lnbmF0dXJl'
 ANSWERS = {
-    'describe-services': {'services': [{'desiredCount': 1, 'runningCount': 1, 'roleArn': 'left out', 'events': [
+    'describe-services': {'services': [{'desiredCount': 1, 'runningCount': 1, 'roleArn': 'left out', 'deployments': [
+        {'rolloutState': 'COMPLETED', 'networkConfiguration': {'subnets': ['left out']}}], 'events': [
         {'message': 'service server registered 1 targets'}]}]},
     'list-tasks': {'taskArns': [task_arn(1)]},
     'describe-tasks': {'tasks': [{'stoppedReason': 'Essential container in task exited', 'overrides': {'x': 'left out'},
@@ -54,7 +59,8 @@ def test_the_log_lines_and_service_events_are_kept_without_credentials(tmp_path)
         'Message': 'Operator bearer issuance is not configured', 'Password': '<redacted>'}
     assert second['line'].startswith('refused') and TOKEN not in second['line'] and 'ops@' not in second['line']
     [service] = kept(tmp_path, 'service')
-    assert service['events'] == [{'message': 'service server registered 1 targets'}] and 'roleArn' not in service
+    assert service['events'] == [{'message': 'service server registered 1 targets'}] and 'left out' not in str(service)
+    assert service['deployments'] == [{'rolloutState': 'COMPLETED'}]
     assert kept(tmp_path, 'stopped-tasks') == [{
         'stoppedReason': 'Essential container in task exited', 'containers': [{'name': 'server', 'exitCode': 137}]}]
 
@@ -86,14 +92,39 @@ def test_evidence_is_collected_from_the_recorded_install_only(tmp_path, monkeypa
 @pytest.mark.parametrize('text', [
     f'Authorization: Bearer {TOKEN}', 'X-API-Key=hnua_s3cr3t-value', 'Host=db;Password=s3cr3t-value;Port=5432',
     '{"accessToken": "s3cr3t-value"}', '{"cookies": ["s3cr3t-value"]}', r'body {\"clientSecret\":\"s3cr3t-value\"}',
-    'GET /admin/auth/callback?code=s3cr3t-value&state=s3cr3t-value', 'https://user:s3cr3t-value@db.example/x'])
+    'GET /admin/auth/callback?code=s3cr3t-value&state=s3cr3t-value', 'https://user:s3cr3t-value@db.example/x',
+    'postgres://u:p@s3cr3t-value@db/x', 'Authorization: ApiKey s3cr3t-value', 'Authorization: Bearer s3cr3t-value',
+    'Cookie: a=b; honua_admin_session=s3cr3t-value', '{"honua_admin_session": "s3cr3t-value"}',
+    '{"secret": {"value": "s3cr3t-value"}}', '{"name": "password", "value": "s3cr3t-value"}',
+    r'x {"password":"ab\"s3cr3t-value"}', "ALTER ROLE app PASSWORD 's3cr3t-value'", 'the password is s3cr3t-value'])
 def test_no_credential_survives(text):
     assert TOKEN not in redacted_text(text) and 's3cr3t-value' not in redacted_text(text)
 
 
+def test_a_generated_value_is_removed_without_a_name_beside_it():
+    source = random.Random(1)
+    alphabet = string.ascii_letters + string.digits + '._-'
+    generated = [source.randbytes(32).hex() for _ in range(200)]
+    generated += [base64.b64encode(source.randbytes(32)).decode() for _ in range(200)]
+    generated += [''.join(source.choices(alphabet, k=48)) for _ in range(200)]
+    assert not [value for value in generated if value in redacted_text(f'got {value} here')]
+
+
+def test_a_huge_line_is_cut_between_words_and_costs_little():
+    started = time.monotonic()
+    assert redacted_text('x' * 256_000) == '<redacted>'
+    secret = 's3cr3t-value'
+    kept_text = redacted_text('word ' * (TEXT_LIMIT // 5 - 1) + 'key' + secret + ' tail' * 50_000)
+    assert 0 < len(kept_text) <= TEXT_LIMIT and secret not in kept_text
+    redacted_text('a.' * (TEXT_LIMIT // 2))
+    assert time.monotonic() - started < 5
+
+
 @pytest.mark.parametrize('text', [
     'Operator bearer issuance is not configured on this server.', 'image sha256:' + 'a1' * 32,
-    'HTTP 503 from /api/v1/admin/auth/bearer in 12 ms'])
+    'HTTP 503 from /api/v1/admin/auth/bearer in 12 ms', 'POST /api/v1/admin/auth/providers/oidc/authorize-url',
+    'Honua.Server.Features.Admin.AdminAuthEndpoints started', 'has stopped 1 running tasks: (task ' + 'a1' * 16 + ').',
+    'commit ' + 'b2' * 20])
 def test_the_reason_for_a_failure_stays_readable(text):
     assert redacted_text(text) == text
 
@@ -104,7 +135,7 @@ def answered(status, text=''):
 
 
 def test_the_suite_keeps_refused_answers_and_silence_but_not_good_ones(tmp_path):
-    replies = iter([answered(200), answered(503, 'x ' * BODY_LIMIT), ConnectionError('reset')])
+    replies = iter([answered(200), answered(302), answered(503, 'x ' * BODY_LIMIT), ConnectionError('reset')])
 
     def send(_method, _url, **_options):
         reply = next(replies)
@@ -115,10 +146,12 @@ def test_the_suite_keeps_refused_answers_and_silence_but_not_good_ones(tmp_path)
     log = AnswerLog(tmp_path / 'answers.json')
     sent = recording(send, log)
     assert sent('GET', 'https://a.example/ok').ok
+    assert sent('GET', 'https://a.example/moved').status_code == 302
     assert sent('GET', 'https://a.example/items?token=s3cr3t').status_code == 503
     with pytest.raises(ConnectionError):
         sent('GET', 'https://a.example/items')
-    [refused, silent] = json.loads((tmp_path / 'answers.json').read_text())['answers']
+    [moved, refused, silent] = json.loads((tmp_path / 'answers.json').read_text())['answers']
+    assert (moved['step'], moved['status']) == ('GET /moved', 302)
     assert refused == {'step': 'GET /items', 'status': 503, 'body': ('x ' * BODY_LIMIT)[:BODY_LIMIT],
                        'headers': {'server': 'awselb/2.0', 'retry-after': '5'}}
     assert silent == {'step': 'GET /items', 'status': 0, 'error': 'ConnectionError'}

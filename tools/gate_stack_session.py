@@ -187,7 +187,7 @@ def sign_in(stack: StackSession, operator: Operator) -> str:
 
 def sign_in_when_available(
         operator: Operator, open_stack: Callable[[], StackSession], clock: Clock = SYSTEM_CLOCK) -> tuple[StackSession, str]:
-    """Sign in from the start, because a code works once, until the stack answers or the patience ends."""
+    """Sign in from the start, because a code works once, until the stack answers; no try starts after the patience ends."""
     deadline = Deadline.after(clock, SIGN_IN_PATIENCE_SECONDS)
     while True:
         stack = open_stack()
@@ -306,9 +306,14 @@ def run_as_operator(stack_url: str, command: list[str]) -> int:
 
 
 def report_answers(answers: AnswerLog) -> None:
-    """Show in the job log every answer the stack should not have given, also when a later try succeeded."""
+    """Show every answer the stack should not have given in the job log and summary, also when a later try succeeded."""
     for answer in answers.answers:
         print(f'::warning::{command_data(json.dumps(answer))}', flush=True)
+    if answers.answers and (summary := os.environ.get('GITHUB_STEP_SUMMARY')):
+        with open(summary, 'a', encoding='utf-8') as stream:
+            stream.write('### Operator sign-in: answers other than success\n\n')
+            stream.writelines(f"- {answer['step']}: {answer['status'] or answer['error']}\n" for answer in answers.answers)
+            stream.write('\n')
 
 
 def mint_operator_key(stack_url: str, request: tuple[str, int]) -> None:

@@ -209,12 +209,14 @@ def test_minting_is_not_repeated_after_an_unavailable_answer():
 def test_a_failed_mint_shows_the_answer_and_exports_no_key(tmp_path, monkeypatch, capsys):
     refusal = ('POST', f'{ORIGIN}/api/v1/admin/api-keys')
     monkeypatch.setenv('GITHUB_ENV', str(tmp_path / 'env'))
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary.md'))
     monkeypatch.setenv(gate.ANSWERS_VARIABLE, str(tmp_path / 'answers.json'))
     monkeypatch.setattr(gate, 'gate_operator', lambda _url: (ORIGIN, OPERATOR))
     monkeypatch.setattr(gate, '_session', lambda: FakeSession(overrides={refusal: Response(503, NOT_CONFIGURED)}))
     assert gate.main(['mint-key', '--stack-url', ORIGIN, '--key-name', 'gate-123']) == 1
     assert NOT_CONFIGURED['detail'] in capsys.readouterr().out
     assert NOT_CONFIGURED['detail'] in (tmp_path / 'answers.json').read_text()
+    assert '- mint API key: 503\n' in (tmp_path / 'summary.md').read_text()
     assert not (tmp_path / 'env').exists()
 
 

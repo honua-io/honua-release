@@ -163,7 +163,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     subject = {"stackName": args.stack_name, "stackVariant": args.stack_variant,
                "goodImage": args.good_image_uri, "badImage": args.bad_image_uri}
     refusals = {"signIn": _sign_in_answers(args.out), "serviceTotal": answers.total, "serviceFile": SERVICE_ANSWERS}
-    report = {**summary.to_dict(), "subject": subject, "unexpectedAnswers": refusals}
+    report = {**summary.to_dict(), "subject": subject, "refusedAnswers": refusals}
     _write_outputs((report, render_summary_markdown(summary)), args.out, args.summary)
     if summary.exit_code != 0:
         print(f"Live failure suite failed: {redact_value('; '.join(summary.reasons))}", file=sys.stderr)

@@ -86,8 +86,8 @@ def test_a_run_creates_its_own_install_and_always_deletes_it():
     assert order == sorted(order)
     teardown = steps[order[-1]]
     assert teardown["if"] == "always() && steps.install.outcome != 'skipped'"
-    [role] = [step for step in steps if step.get("name") == "Assume the gate lane role for teardown"]
-    assert role["if"] == teardown["if"] and order[-3] < steps.index(role) < order[-2]
+    for command, step in ((order[-2], steps[order[-2] - 1]), (order[-1], steps[order[-1] - 1])):
+        assert step["uses"].endswith("/gate-roles") and step["if"] == steps[command]["if"]
     evidence = steps[order[-2]]
     assert evidence["if"] == "failure() && steps.install.outcome != 'skipped'" and evidence["timeout-minutes"] <= 5
     assert steps[order[1]]["id"] == "install"
