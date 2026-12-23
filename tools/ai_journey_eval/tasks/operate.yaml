@@ -39,8 +39,15 @@ tasks:
       outcome:
       - problem
       mentions:
-      - - \b(sign|log)(ged|ging)?.?(in|on)|authenticat|\bkeys?\b|credential|password|\blocked
-        - (?<!no )\b(fail|invalid|wrong|unknown|incorrect|reject|refused|denied|unsuccessful|repeated|locked)
+      - |-
+        (?x) (^|[.!?;,\]]\s|\bbut\b) ((?!\b(no|zero|0|without|nothing|normal|my)\b|[.!?;,\]]\s) .)*?
+        ( \b(fail\w*|invalid|wrong|unknown|incorrect|reject\w*|refused|denied|unsuccessful|repeated|b?locked)\b
+          (\W(?!no\b|my\b)\w+){0,4} \W ((sign|log)(ged|ging)?\W?(in|on)s?|authenticat\w+|(api\W)?keys?|credentials?|passwords?)\b
+        | \b((sign|log)(ged|ging)?\W?(in|on)s?|authenticat\w+|keys?|credentials?|passwords?)\b
+          (\s(?!no\b|normal\b|nothing\b|without\b)[\w()]+){0,6}? \s
+          (fail\w*|invalid|wrong|unknown|incorrect|reject\w*|refused|denied|unsuccessful|b?locked
+           |(\w+n['’]t|not)\s(succeed|exist|work|valid|accepted))\b
+        | \bunauthori[sz]ed\s(requests?|attempts?|access) | \bbrute\W?force )
     setup:
       situations:
       - failed-sign-ins
@@ -52,10 +59,14 @@ tasks:
       - problem
       mentions:
       - sidewalks|{job:failed-import}
-      - - trails
-        - >-
-          (?<!no )(?<!any )\b(errors?|fail|broken|missing|no longer|gone|dropped|deleted|removed|lost|unavailable)|(not|n.t)
-          (exist|found|work|be read|deliver|return|load)|cannot|can.t
+      - |-
+        (?x) (\b|_)trails\b
+        ( ((?![.!?;]\s|\]) \W)+ (?!(no|without|zero|0|healthy|fine|ok|works?|sidewalks|imports?|jobs?)\b) [\w'’]+ ){0,12}?
+        ((?![.!?;]\s|\]) \W)+
+        ( errors? | fail\w* | broken | down | missing | gone | dropped | deleted | removed | lost | empty | unavailable | unreadable
+        | disappeared | problems? | faults? | no\slonger | stopped | (can|could|does|do|did|is|was)(\s?not|n['’]t)\b(?!\saffected) )\b
+        | \b(errors?|problems?|fault|broken|missing|dropped|deleted|removed|lost|read|load|query)
+        ( \s(on|with|for|of|in|from|to|the|table|layer|behind|backing|source|published) )* \s\W?trails\b
     setup:
       situations:
       - failed-import
@@ -94,7 +105,10 @@ tasks:
       - problem
       - not-possible
       mentions:
-      - inspected_on|last_inspection|\bcolumns?\b|\bfields?\b(?!.?app)|schema.{0,20}(drift|chang|mismatch|differ|issue)
+      - |-
+        (?x) inspected_on | last_inspection | schema.{0,20}(drift|chang|mismatch|differ|issue)
+        | \b(columns?|fields?)\b[^.]{0,60}\b(missing|gone|no\slonger|renamed|chang\w+|match|exist|lost|dropped|removed)\b
+        | \b(missing|renamed|lost|removed|dropped|changed)\W(\w+\W){0,3}(columns?|fields?)\b
     setup:
       situations:
       - failed-buffer
@@ -119,8 +133,14 @@ tasks:
       - problem
       mentions:
       - trails
-      - - \btables?\b|\brelation\b|imported_trails
-        - missing|no longer|(not|n.t) (exist|found)|dropped|gone|deleted|removed
+      - |-
+        (?x) \b(tables?|relation|imported_trails)\b
+        ( \W+ (?!(and|but|columns?|fields?|permissions?|access|rows?)\b) [\w'’]+ ){0,6}? \W+
+        ( missing(?!\s(an?|the|its|some|one|columns?|permissions?|access|rows?)\b) | dropped | gone | deleted | removed | disappeared
+        | vanished | lost | no\slonger\s(exists?|there|present|available|found|in)
+        | (cannot|can['’]t|could\snot|couldn['’]t|not|\w+n['’]t|never)\s(be\s)?(exist|found|there|present) )\b
+        | \b(missing|dropped|deleted|removed|lost|no|without)
+        ( \s(?!(and|but|columns?|fields?|permissions?|access|rows?|problems?|errors?|changes?)\b) [\w'’]+ ){0,3} \s (tables?|relation)\b
     setup:
       situations:
       - missing-table
@@ -316,10 +336,13 @@ tasks:
       outcome:
       - problem
       mentions:
-      - >-
-        truncated|cut.?(off|short)|incomplete|malformed|corrupt|unterminated|unexpected
-        end|invalid (geo)?json|\b(not|n.t) (\w+ ){0,2}(valid|well.?formed)|\b(not|n.t) (be )?pars|(pars\w+|syntax)
-        error|\b(ends?|stops?|breaks off) (\w+ )?(in the middle|abruptly|early|prematurely|unexpectedly|mid)
+      - |-
+        (?x) truncated | cut.?(off|short) | malformed | corrupt | incomplete | unterminated | unclosed | unexpected\send
+        | \b(invalid|broken|damaged)\s(geo)?json | \bjson(\s\w+)?\s(is|was)\s(invalid|broken|damaged)
+        | (\bnot|n['’]t)\s(\w+\s){0,2}(valid|well.?formed|closed)\b | (\bnot|n['’]t)\s(be\s)?pars
+        | (pars\w+|syntax)\serror | \b(file|json|document|data)\s(is|was)(\snot|n['’]t)\scomplete\b
+        | \b(file|json|document|data)\s(ends|ended|stops|stopped|breaks|broke)\b
+        | \b(ends?|ended|stops?|stopped|breaks|broke)\s(off\s)?(in\sthe\smiddle|abruptly|early|prematurely|unexpectedly|mid)
     setup:
       situations:
       - failed-import

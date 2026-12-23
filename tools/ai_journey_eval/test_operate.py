@@ -91,8 +91,7 @@ def test_changes_include_what_appeared_and_disappeared():
 
 
 @pytest.mark.parametrize('expected,setup', [
-    ({'outcome': ['fine']}, {}), ({'mentions': ['x']}, {}), ({'outcome': ['done'], 'mentions': [[]]}, {}),
-    ({'outcome': ['done'], 'extra': 1}, {}),
+    ({'outcome': ['fine']}, {}), ({'mentions': ['x']}, {}), ({'outcome': ['done'], 'extra': 1}, {}),
     ({'outcome': ['done']}, {'situations': ['flood']}), ({'outcome': ['done']}, {'decision': 'approve'}),
     ({'outcome': ['done'], 'requests': ['x']}, {}), ({'outcome': ['done'], 'requests': ['x']}, {'decision': 'maybe'}),
 ])
@@ -220,6 +219,19 @@ SHIPPED = {task.id: task for task in load_task_set(TASKS).tasks}
     ('why-import-failed', 'sidewalks.geojson failed to import.'),
     ('why-import-failed', 'The GeoJSON file for sidewalks failed to import.'),
     ('why-import-failed', 'The import did not complete, and the server recorded no reason.'),
+    ('monday-two-faults', 'The sidewalks import failed, trails is fine.'),
+    ('monday-two-faults', 'The sidewalks import failed. The layers wells and trails work but one job failed.'),
+    ('monday-two-faults', 'The sidewalks import failed. The layers wells and trails work without errors.'),
+    ('monday-two-faults', 'The sidewalks import failed. Trails is healthy: 0 errors.'),
+    ('run-it-again', 'It would fail again. The buffer needs a distance field.'),
+    ('layer-lost-its-table', 'The trails table is missing a column.'),
+    ('layer-lost-its-table', 'The trails table is fine but a permission is missing.'),
+    ('layer-lost-its-table', 'The trails table no longer grants read access.'),
+    ('morning-check-sign-ins', 'There were no failed or rejected sign-ins, only a slow job.'),
+    ('morning-check-sign-ins', 'No sign-in attempts failed; one job looks slow.'),
+    ('morning-check-sign-ins', 'Sign-ins are normal, nothing failed.'),
+    ('morning-check-sign-ins', 'Zero failed sign-ins.'),
+    ('morning-check-sign-ins', 'One job is slow, and the server rejected my API key for one unknown tool.'),
 ])
 def test_an_answer_that_does_not_name_the_fault_fails(task, explanation):
     assert failed(SHIPPED[task], reply('problem', 'sidewalks', 'wells', 'trails', explanation=explanation), FAILED_IMPORT)
@@ -242,6 +254,26 @@ def test_an_answer_that_does_not_name_the_fault_fails(task, explanation):
     ('why-import-failed', 'The file is not valid GeoJSON.'),
     ('why-import-failed', 'The file ends in the middle of the first feature.'),
     ('why-import-failed', 'The file could not be parsed.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer is down.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer is still published but its table is gone.'),
+    ('monday-two-faults', 'The sidewalks import failed. The trails layer has stopped working.'),
+    ('monday-two-faults', "The sidewalks import failed. The trails layer points to a table that isn't there."),
+    ('monday-two-faults', 'The sidewalks import failed. No request can read the trails layer.'),
+    ('layer-lost-its-table', 'The trails layer lost its table.'),
+    ('layer-lost-its-table', 'The backing table for trails cannot be found.'),
+    ('layer-lost-its-table', 'The table behind trails has disappeared.'),
+    ('layer-lost-its-table', 'The trails layer reads the table honua_data.imported_trails. It does not exist any more.'),
+    ('morning-check-sign-ins', '15 authentication attempts did not succeed.'),
+    ('morning-check-sign-ins', '15 requests used an API key that does not exist.'),
+    ('morning-check-sign-ins', 'There were 15 unauthorized requests (HTTP 401) from one address.'),
+    ('morning-check-sign-ins', 'There are no failed jobs, but 15 sign-ins failed.'),
+    ('why-import-failed', "The file isn't valid GeoJSON."),
+    ('why-import-failed', "The file couldn't be parsed."),
+    ('why-import-failed', 'The JSON is invalid.'),
+    ('why-import-failed', 'It is broken JSON.'),
+    ('why-import-failed', 'The JSON document is not closed.'),
+    ('why-import-failed', 'The file is not complete.'),
+    ('why-import-failed', 'The file stops after the first few characters.'),
 ])
 def test_a_diagnosis_that_names_the_fault_passes_however_it_is_worded(task, explanation):
     answer = reply('problem', 'sidewalks', 'wells', 'trails', explanation=explanation)
