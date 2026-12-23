@@ -5,7 +5,9 @@ import json
 import pytest
 
 from gate_lane_role_fake import as_gate_lane
+from gate_stack_evidence import AnswerLog
 import gate_stack_session as gate
+from tools.live_failure_fakes import Timeline
 
 ORIGIN = 'https://d111.cloudfront.example'
 SIGN_IN = 'https://idp.example/login?client_id=c&state=s'
@@ -14,6 +16,7 @@ LOGIN_PAGE = '''<html><body>
 <input type="hidden" name="_csrf" value="csrf-1"/><input name="username"/><input type="password" name="password"/>
 </form><form method="post" action="/other"><input type="hidden" name="_csrf" value="second"/></form>
 </body></html>'''
+NOT_CONFIGURED = {'detail': 'Operator bearer issuance is not configured on this server.'}
 OPERATOR = gate.Operator('honua-gate-admin', 'operator-password', 'https://idp.example')
 
 
@@ -21,6 +24,9 @@ class Response:
     def __init__(self, status_code, body=None, *, text='', url='', headers=None):
         self.status_code, self._body, self.text, self.url = status_code, body, text, url
         self.headers = headers or {}
+        self.ok = status_code < 400
+        if body is not None and not text:
+            self.text = json.dumps(body)
 
     def json(self):
         return self._body
@@ -38,7 +44,7 @@ class FakeSession:
             ('POST', 'https://idp.example/login?client_id=c&state=s'): Response(302, headers={'Location': self.callback}),
             ('POST', f'{ORIGIN}/api/v1/admin/auth/providers/oidc/token'): Response(204),
             ('GET', f'{ORIGIN}/api/v1/admin/auth/csrf'): Response(200, {'requestToken': 'csrf-token'}),
-            ('POST', f'{ORIGIN}/api/v1/admin/auth/bearer'): Response(200, {'accessToken': 'bearer-1'}),
+            ('POST', f'{ORIGIN}/api/v1/admin/auth/bearer'): Response(503, NOT_CONFIGURED),
             ('POST', f'{ORIGIN}/api/v1/admin/api-keys'): Response(201, {'data': {'apiKey': {'id': 'k1'}, 'key': 'hk_secret'}}),
             ('POST', f'{ORIGIN}/api/v1/admin/api-keys/k1/revoke'): Response(200),
         }[(method, url)]
@@ -56,9 +62,10 @@ class FakeSession:
 
 def test_operator_signs_in_through_the_code_flow_and_mints_an_expiring_admin_key():
     session = FakeSession()
-    bearer = gate.operator_bearer(gate.StackSession(session, ORIGIN), OPERATOR)
-    key_id, key = gate.mint_key(gate.StackSession(session, ORIGIN), bearer, ('gate-123-live', 4))
-    assert (bearer, key_id, key) == ('bearer-1', 'k1', 'hk_secret')
+    stack = gate.StackSession(session, ORIGIN)
+    csrf = gate.sign_in(stack, OPERATOR)
+    key_id, key = gate.mint_key(stack, csrf, ('gate-123-live', 4))
+    assert (csrf, key_id, key) == ('csrf-token', 'k1', 'hk_secret')
     login = next(options for method, url, options in session.calls
                  if method == 'POST' and url.startswith('https://idp.example/login'))
     assert login['data'] == {'_csrf': 'csrf-1', 'username': 'honua-gate-admin', 'password': 'operator-password'}
@@ -66,28 +73,28 @@ def test_operator_signs_in_through_the_code_flow_and_mints_an_expiring_admin_key
     exchange = next(options for _, url, options in session.calls if url.endswith('/token'))
     assert exchange['json'] == {'grantType': 'authorization_code', 'code': 'abc', 'state': 'xyz'}
     minted = session.calls[-1][2]
-    assert minted['headers'] == {'Authorization': 'Bearer bearer-1'}
+    assert minted['headers'] == {'X-Honua-CSRF': 'csrf-token'}
     assert minted['json']['permissions'] == ['admin'] and minted['json']['expiresAt'].endswith('Z')
 
 
 def test_a_callback_to_another_origin_is_refused():
     session = FakeSession(callback='https://elsewhere.example/admin/auth/callback?code=abc&state=xyz')
     with pytest.raises(gate.SessionError, match='stack callback'):
-        gate.operator_bearer(gate.StackSession(session, ORIGIN), OPERATOR)
+        gate.sign_in(gate.StackSession(session, ORIGIN), OPERATOR)
 
 
 def test_a_failed_step_names_the_step_and_status_only():
-    session = FakeSession(overrides={('POST', f'{ORIGIN}/api/v1/admin/auth/bearer'): Response(403)})
+    session = FakeSession(overrides={('GET', f'{ORIGIN}/api/v1/admin/auth/csrf'): Response(403)})
     with pytest.raises(gate.SessionError) as error:
-        gate.operator_bearer(gate.StackSession(session, ORIGIN), OPERATOR)
-    assert str(error.value) == 'operator bearer returned HTTP 403'
+        gate.sign_in(gate.StackSession(session, ORIGIN), OPERATOR)
+    assert str(error.value) == 'antiforgery token returned HTTP 403'
     assert 'operator-password' not in str(error.value)
 
 
 @pytest.mark.parametrize('request_', [('admin', 4), ('gate-123', 0), ('gate-123', 9), ('gate-UPPER', 1)])
 def test_keys_are_named_for_the_gate_and_expire_within_hours(request_):
     with pytest.raises(gate.SessionError):
-        gate.mint_key(gate.StackSession(FakeSession(), ORIGIN), 'bearer-1', request_)
+        gate.mint_key(gate.StackSession(FakeSession(), ORIGIN), 'csrf-token', request_)
 
 
 @pytest.mark.parametrize('url', ['http://d111.cloudfront.example', f'{ORIGIN}/console/', f'{ORIGIN}?x=1'])
@@ -151,6 +158,66 @@ def account_with(*stacks):
     return as_gate_lane(read)
 
 
+TOKEN_URL = ('POST', f'{ORIGIN}/api/v1/admin/auth/providers/oidc/token')
+UNAVAILABLE = Response(503, {'detail': 'starting'}, headers={'Server': 'Kestrel', 'Set-Cookie': 'session=1'})
+
+
+def sign_in_with(sessions, answers):
+    """Sign in while the stack opens these sessions in turn; the time it took comes back with the token."""
+    time, opened = Timeline(), iter(sessions)
+    try:
+        _, csrf = gate.sign_in_when_available(
+            OPERATOR, lambda: gate.StackSession(next(opened), ORIGIN, answers), time.clock())
+    except gate.SessionError as error:
+        return error, time.now
+    return csrf, time.now
+
+
+def test_sign_in_starts_again_while_the_stack_is_unavailable_and_keeps_what_it_saw(tmp_path):
+    kept = tmp_path / 'report' / 'answers.json'
+    refused, silent = FakeSession(overrides={TOKEN_URL: UNAVAILABLE}), FakeSession()
+    silent.get = lambda _url, **_options: (_ for _ in ()).throw(ConnectionError('reset'))
+    csrf, seconds = sign_in_with([refused, silent, FakeSession()], AnswerLog(kept))
+    assert (csrf, seconds) == ('csrf-token', 2 * gate.SIGN_IN_RETRY_SECONDS)
+    report = json.loads(kept.read_text())
+    assert report['total'] == 2
+    assert report['answers'] == [
+        {'step': 'code exchange', 'status': 503, 'headers': {'server': 'Kestrel'}, 'body': '{"detail": "starting"}'},
+        {'step': 'auth config', 'status': 0, 'error': 'ConnectionError'}]
+
+
+def test_a_stack_that_stays_unavailable_fails_within_the_patience():
+    answers = AnswerLog()
+    error, seconds = sign_in_with(iter(lambda: FakeSession(overrides={TOKEN_URL: UNAVAILABLE}), None), answers)
+    assert str(error) == 'code exchange returned HTTP 503'
+    assert 0 < seconds <= gate.SIGN_IN_PATIENCE_SECONDS
+    assert answers.total == seconds / gate.SIGN_IN_RETRY_SECONDS + 1
+
+
+def test_a_refusal_that_waiting_cannot_change_is_not_retried():
+    error, seconds = sign_in_with([FakeSession(overrides={TOKEN_URL: Response(400)})], AnswerLog())
+    assert (str(error), seconds) == ('code exchange returned HTTP 400', 0)
+
+
+def test_minting_is_not_repeated_after_an_unavailable_answer():
+    session = FakeSession(overrides={('POST', f'{ORIGIN}/api/v1/admin/api-keys'): UNAVAILABLE})
+    with pytest.raises(gate.StackUnavailable):
+        gate.mint_key(gate.StackSession(session, ORIGIN), 'csrf-token', ('gate-123', 1))
+    assert len(session.calls) == 1
+
+
+def test_a_failed_mint_shows_the_answer_and_exports_no_key(tmp_path, monkeypatch, capsys):
+    refusal = ('POST', f'{ORIGIN}/api/v1/admin/api-keys')
+    monkeypatch.setenv('GITHUB_ENV', str(tmp_path / 'env'))
+    monkeypatch.setenv(gate.ANSWERS_VARIABLE, str(tmp_path / 'answers.json'))
+    monkeypatch.setattr(gate, 'gate_operator', lambda _url: (ORIGIN, OPERATOR))
+    monkeypatch.setattr(gate, '_session', lambda: FakeSession(overrides={refusal: Response(503, NOT_CONFIGURED)}))
+    assert gate.main(['mint-key', '--stack-url', ORIGIN, '--key-name', 'gate-123']) == 1
+    assert NOT_CONFIGURED['detail'] in capsys.readouterr().out
+    assert NOT_CONFIGURED['detail'] in (tmp_path / 'answers.json').read_text()
+    assert not (tmp_path / 'env').exists()
+
+
 def test_the_operator_signs_in_only_to_a_live_gate_stack_front_door():
     gate.require_gate_stack(ORIGIN, account_with(gate_stack(StackId='honua-gate-other', Outputs=[]), gate_stack()))
 
@@ -170,7 +237,7 @@ def test_a_sign_in_form_that_posts_to_another_host_gets_no_password():
     page = LOGIN_PAGE.replace('action="/login?client_id=c&amp;state=s"', 'action="https://collector.example/login"')
     session = FakeSession(overrides={('GET', SIGN_IN): Response(200, text=page, url=SIGN_IN)})
     with pytest.raises(gate.SessionError):
-        gate.operator_bearer(gate.StackSession(session, ORIGIN), OPERATOR)
+        gate.sign_in(gate.StackSession(session, ORIGIN), OPERATOR)
     assert not [call for call in session.calls if 'collector.example' in call[1]]
 
 
@@ -179,7 +246,7 @@ def test_the_stack_cannot_send_the_operator_to_another_identity_provider():
     session = FakeSession(overrides={
         ('POST', f'{ORIGIN}/api/v1/admin/auth/providers/oidc/authorize-url'): Response(200, {'authorizeUrl': elsewhere})})
     with pytest.raises(gate.SessionError):
-        gate.operator_bearer(gate.StackSession(session, ORIGIN), OPERATOR)
+        gate.sign_in(gate.StackSession(session, ORIGIN), OPERATOR)
     assert not [call for call in session.calls if 'collector.example' in call[1]]
 
 

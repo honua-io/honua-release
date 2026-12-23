@@ -207,6 +207,7 @@ jobs:
           stack_url: ${{ steps.install.outputs.stack_url }}
           oidc_authority: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
           key_name: gate-${{ github.run_id }}-live-failure
+          answers_file: ${{ runner.temp }}/live-failure-suite/sign-in-answers.json
 
       - name: Assume the fault injection role
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
@@ -242,6 +243,25 @@ jobs:
         with:
           release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
           lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      # Not on a cancelled run, which has five minutes to ask for the deletions.
+      - name: Keep the install's log lines and service events
+        if: failure() && steps.install.outcome != 'skipped'
+        timeout-minutes: 5
+        env:
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 tools/live_failure_stack.py collect-evidence \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --image "$SERVER_IMAGE" \
+            --variant "$STACK_VARIANT" \
+            --harness harness \
+            --journal-dir "$RUNNER_TEMP/gate-stack" \
+            --evidence-dir "$RUNNER_TEMP/live-failure-suite/install"
 
       - name: Delete the install and prove nothing billable is left
         if: always() && steps.install.outcome != 'skipped'

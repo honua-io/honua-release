@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import yaml
 
+from tools.live_failure_suite.cli import SIGN_IN_ANSWERS
 from tools.live_failure_suite import StackVariant, resolve_cases
 from tools.live_failure_suite.injectors import validate_case_variant
 
@@ -81,12 +82,24 @@ def test_a_run_creates_its_own_install_and_always_deletes_it():
         return index
 
     order = [position(command) for command in (
-        "cli.py plan", "create-install", "create-experiments", "cli.py run", "tear-down")]
+        "cli.py plan", "create-install", "create-experiments", "cli.py run", "collect-evidence", "tear-down")]
     assert order == sorted(order)
     teardown = steps[order[-1]]
     assert teardown["if"] == "always() && steps.install.outcome != 'skipped'"
-    assert steps[order[-1] - 1]["if"] == teardown["if"]
+    [role] = [step for step in steps if step.get("name") == "Assume the gate lane role for teardown"]
+    assert role["if"] == teardown["if"] and order[-3] < steps.index(role) < order[-2]
+    evidence = steps[order[-2]]
+    assert evidence["if"] == "failure() && steps.install.outcome != 'skipped'" and evidence["timeout-minutes"] <= 5
     assert steps[order[1]]["id"] == "install"
+
+
+def test_evidence_and_sign_in_answers_land_in_the_uploaded_report():
+    text, doc = _load_workflow()
+    steps = doc["jobs"]["live-failure-suite"]["steps"]
+    [upload] = [step["with"] for step in steps if "upload-artifact" in str(step.get("uses", ""))]
+    [mint] = [step["with"] for step in steps if "gate-operator" in str(step.get("uses", ""))]
+    assert mint["answers_file"] == f"{upload['path']}/{SIGN_IN_ANSWERS}"
+    assert '--evidence-dir "$RUNNER_TEMP/live-failure-suite/install"' in text
 
 
 def test_the_suite_ends_before_the_fault_role_and_the_job_do():

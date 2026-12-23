@@ -2,8 +2,9 @@
 """Credentials for one installed gate stack, taken the way an operator takes them.
 
 The stack signs in through the gate test identity provider. Its test operator signs in through the
-stack's own authorization-code flow, exchanges the server session for an operator bearer and mints a
-named API key that expires within hours. The stack's sealed administrator credential is never read.
+stack's own authorization-code flow and, with the session cookie and antiforgery token the Console
+uses, mints a named API key that expires within hours. An install does not issue operator bearers:
+those serve a Console on another origin. The stack's sealed administrator credential is never read.
 
 The operator's password never leaves this process except into the environment of the one command it
 runs as the operator, from which the cloud credentials are removed. A minted key is masked in the job
@@ -13,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from http import HTTPStatus
 import json
@@ -26,7 +27,9 @@ import tempfile
 from typing import Any, Callable
 from urllib.parse import parse_qs, urljoin, urlsplit
 
+from gate_stack_evidence import AnswerLog
 from gate_stacks import GATE_PREFIX, listed_gate_stacks
+from live_failure_suite.waiting import Clock, Deadline
 
 REGION = 'us-east-1'
 OPERATOR_SECRET = 'honua-gate/idp/admin'
@@ -34,6 +37,12 @@ CALLBACK_SYNC_FUNCTION = 'honua-gate-reaper-callbacks'
 CALLBACK_PATH = '/admin/auth/callback'
 USER_AGENT = 'honua-gate-round/1'
 HTTP_TIMEOUT_SECONDS = 30
+CSRF_HEADER = 'X-Honua-CSRF'
+UNAVAILABLE_STATUSES = (HTTPStatus.BAD_GATEWAY, HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.GATEWAY_TIMEOUT)
+SIGN_IN_PATIENCE_SECONDS = 120
+SIGN_IN_RETRY_SECONDS = 10
+ANSWERS_VARIABLE = 'HONUA_GATE_ANSWERS_FILE'
+SYSTEM_CLOCK = Clock()
 KEY_NAME_RE = re.compile(r'^gate-[a-z0-9-]{1,100}$')
 ORIGIN_RE = re.compile(r'^https://[a-z0-9.-]+$')
 MAX_KEY_HOURS = 8
@@ -42,6 +51,10 @@ LIVE_STACK_STATUSES = ('CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_CO
 
 class SessionError(RuntimeError):
     """A sign-in or key step failed; the message names the step and status, never a credential."""
+
+
+class StackUnavailable(SessionError):
+    """The stack did not answer, or a gateway or the server said it cannot answer now."""
 
 
 @dataclass(frozen=True)
@@ -53,9 +66,30 @@ class Operator:
 
 @dataclass(frozen=True)
 class StackSession:
-    """One HTTP session with one stack's https origin."""
+    """One HTTP session with one stack's https origin, and the answers it did not expect."""
     session: Any
     origin: str
+    answers: AnswerLog = field(default_factory=AnswerLog)
+
+    def get(self, path: str, step: str) -> Any:
+        return self._answer(step, (200,), lambda: self.session.get(self.origin + path, timeout=HTTP_TIMEOUT_SECONDS))
+
+    def post(self, path: str, step: str, **options: Any) -> Any:
+        expected = options.pop('expected', (200,))
+        return self._answer(step, expected, lambda: self.session.post(
+            self.origin + path, timeout=HTTP_TIMEOUT_SECONDS, **options))
+
+    def _answer(self, step: str, expected: tuple[int, ...], send: Callable[[], Any]) -> Any:
+        try:
+            response = send()
+        except OSError as error:
+            self.answers.keep_silence(step, error)
+            raise StackUnavailable(f'{step} got no answer: {type(error).__name__}') from error
+        if response.status_code not in expected:
+            self.answers.keep(step, response)
+        if response.status_code in UNAVAILABLE_STATUSES:
+            raise StackUnavailable(f'{step} returned HTTP {response.status_code}')
+        return checked(response, step, expected)
 
 
 class LoginForm(HTMLParser):
@@ -94,14 +128,12 @@ def stack_origin(raw: str) -> str:
 
 
 def _authorize_url(stack: StackSession) -> tuple[str, str]:
-    config = checked(stack.session.get(f'{stack.origin}/api/v1/admin/auth/config', timeout=HTTP_TIMEOUT_SECONDS),
-                     'auth config').json()
+    config = stack.get('/api/v1/admin/auth/config', 'auth config').json()
     providers = config.get('providers') or []
     if not providers:
         raise SessionError('the stack offers no sign-in provider')
     provider = providers[0]['key']
-    response = checked(stack.session.post(f'{stack.origin}/api/v1/admin/auth/providers/{provider}/authorize-url',
-                                    json={}, timeout=HTTP_TIMEOUT_SECONDS), 'authorize URL')
+    response = stack.post(f'/api/v1/admin/auth/providers/{provider}/authorize-url', 'authorize URL', json={})
     return provider, response.json()['authorizeUrl']
 
 
@@ -145,34 +177,45 @@ def _authorization_code(stack: StackSession, authorize_url: str, operator: Opera
     return {'grantType': 'authorization_code', 'code': query['code'][0], 'state': query['state'][0]}
 
 
-def operator_bearer(stack: StackSession, operator: Operator) -> str:
+def sign_in(stack: StackSession, operator: Operator) -> str:
+    """Sign the operator in to the stack's session and return the antiforgery token its changes need."""
     provider, authorize_url = _authorize_url(stack)
     grant = _authorization_code(stack, authorize_url, operator)
-    checked(stack.session.post(f'{stack.origin}/api/v1/admin/auth/providers/{provider}/token', json=grant,
-                         timeout=HTTP_TIMEOUT_SECONDS), 'code exchange', (200, 204))
-    csrf = checked(stack.session.get(f'{stack.origin}/api/v1/admin/auth/csrf', timeout=HTTP_TIMEOUT_SECONDS),
-                   'antiforgery token').json()['requestToken']
-    bearer = checked(stack.session.post(f'{stack.origin}/api/v1/admin/auth/bearer', json={}, timeout=HTTP_TIMEOUT_SECONDS,
-                                  headers={'X-Honua-CSRF': csrf}), 'operator bearer').json()
-    return bearer['accessToken']
+    stack.post(f'/api/v1/admin/auth/providers/{provider}/token', 'code exchange', json=grant, expected=(200, 204))
+    return stack.get('/api/v1/admin/auth/csrf', 'antiforgery token').json()['requestToken']
 
 
-def mint_key(stack: StackSession, bearer: str, request: tuple[str, int]) -> tuple[str, str]:
+def sign_in_when_available(
+        operator: Operator, open_stack: Callable[[], StackSession], clock: Clock = SYSTEM_CLOCK) -> tuple[StackSession, str]:
+    """Sign in from the start, because a code works once, until the stack answers or the patience ends."""
+    deadline = Deadline.after(clock, SIGN_IN_PATIENCE_SECONDS)
+    while True:
+        stack = open_stack()
+        try:
+            return stack, sign_in(stack, operator)
+        except StackUnavailable:
+            if deadline.remaining() <= SIGN_IN_RETRY_SECONDS:
+                raise
+        clock.sleep(SIGN_IN_RETRY_SECONDS)
+
+
+def mint_key(stack: StackSession, csrf: str, request: tuple[str, int]) -> tuple[str, str]:
+    """Mint one key; never repeated, because a lost answer may have left an administrator key behind."""
     name, hours = request
     if not KEY_NAME_RE.fullmatch(name) or not 0 < hours <= MAX_KEY_HOURS:
         raise SessionError(f'key name must match {KEY_NAME_RE.pattern} and expire within {MAX_KEY_HOURS} hours')
     expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours)
     body = {'name': name, 'permissions': ['admin'], 'expiresAt': expires.strftime('%Y-%m-%dT%H:%M:%SZ')}
-    response = checked(stack.session.post(f'{stack.origin}/api/v1/admin/api-keys', json=body, timeout=HTTP_TIMEOUT_SECONDS,
-                                    headers={'Authorization': f'Bearer {bearer}'}), 'mint API key', (200, 201))
+    response = stack.post('/api/v1/admin/api-keys', 'mint API key', json=body, headers={CSRF_HEADER: csrf},
+                          expected=(200, 201))
     data = response.json()['data']
     return data['apiKey']['id'], data['key']
 
 
 def revoke_key(stack: StackSession, key: tuple[str, str]) -> None:
     key_id, secret = key
-    checked(stack.session.post(f'{stack.origin}/api/v1/admin/api-keys/{key_id}/revoke', timeout=HTTP_TIMEOUT_SECONDS,
-                         headers={'X-API-Key': secret}), 'revoke API key', (200, 204))
+    stack.post(f'/api/v1/admin/api-keys/{key_id}/revoke', 'revoke API key', headers={'X-API-Key': secret},
+               expected=(200, 204))
 
 
 def command_data(value: str) -> str:
@@ -262,10 +305,21 @@ def run_as_operator(stack_url: str, command: list[str]) -> int:
     return subprocess.run(command, env=operator_environment(dict(os.environ), operator), check=False).returncode
 
 
+def report_answers(answers: AnswerLog) -> None:
+    """Show in the job log every answer the stack should not have given, also when a later try succeeded."""
+    for answer in answers.answers:
+        print(f'::warning::{command_data(json.dumps(answer))}', flush=True)
+
+
 def mint_operator_key(stack_url: str, request: tuple[str, int]) -> None:
     origin, operator = gate_operator(stack_url)
-    stack = StackSession(_session(), origin)
-    key_id, key = mint_key(stack, operator_bearer(stack, operator), request)
+    kept = os.environ.get(ANSWERS_VARIABLE)
+    answers = AnswerLog(Path(kept) if kept else None)
+    try:
+        stack, csrf = sign_in_when_available(operator, lambda: StackSession(_session(), origin, answers))
+        key_id, key = mint_key(stack, csrf, request)
+    finally:
+        report_answers(answers)
     export({'HONUA_GATE_STACK_KEY': key, 'HONUA_GATE_STACK_KEY_ID': key_id}, ('HONUA_GATE_STACK_KEY',))
 
 
