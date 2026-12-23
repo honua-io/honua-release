@@ -29,15 +29,18 @@ CREDENTIAL_RES = (
     re.compile(r'\b(?:bearer|basic)\s+[\w.~+/=-]{20,}', re.I),
     re.compile(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b'),
     re.compile(r'(?<=://)[^\s/]{1,300}@'),
-    re.compile(r'[\w.+-]{1,64}@[\w.-]{1,255}'),
+    re.compile(r'[\w.+-]{1,64}@(?!sha256:)[\w.-]{1,255}'),
     re.compile(r'(?<=[?&])(?:code|state|sig|signature|x-amz-[\w-]+)=[^&\s"\']+', re.I),
 )
 NAMED_SECRET_RE = re.compile(
-    rf'({SECRET_WORDS}\w{{0,40}}[\\"\']*(?:\s*[:=]\s*|\s+is\s+|\s+(?=\')))'
+    rf'({SECRET_WORDS}\w{{0,40}}[\\"\']*(?:\s*[:=]\s*|\s+is\s+(?=[\"\']|\S{{0,200}}\d)|\s+(?=\')))'
     r'(\\"(?:(?!\\").)*\\"|"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s"\',;&]+)', re.I)
-LONG_VALUE_RE = re.compile(r'(sha256:|\btask )?([\w.~+/=-]{32,})')
-HEXADECIMAL_RE = re.compile(r'[0-9a-f]+')
-COMMIT_OR_GUID_RE = re.compile(r'[0-9a-f]{40}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+LONG_VALUE_RE = re.compile(r'(sha256:(?=[0-9a-f]{64}\b)|\btask (?=[0-9a-f]{32}\b))?([\w.~+/=-]{32,})')
+HEXADECIMAL_RE = re.compile(r'[0-9a-f]{32}|[0-9a-f]{64}')
+TRACE_FIELDS = ('traceid', '@tr')
+TRACE_ID_RE = re.compile(r'[0-9a-f]{32}|00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}')
+PUBLIC_ID_RE = re.compile(
+    r'Root=1-[0-9a-f]{8}-[0-9a-f]{24}|[0-9a-f]{40}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 # A path, a type name or a resource name: words and small numbers, unlike a generated value.
 READABLE_NAME_RE = re.compile(r'(?:(?:[A-Za-z]{1,30}\d{0,4}|\d{1,6})?[/._-])*(?:[A-Za-z]{1,30}\d{0,4}|\d{1,6})?')
 
@@ -45,7 +48,7 @@ READABLE_NAME_RE = re.compile(r'(?:(?:[A-Za-z]{1,30}\d{0,4}|\d{1,6})?[/._-])*(?:
 def _without_generated_value(match: re.Match[str]) -> str:
     label, value = match.groups()
     readable = (HEXADECIMAL_RE.fullmatch(value) if label
-                else COMMIT_OR_GUID_RE.fullmatch(value) or READABLE_NAME_RE.fullmatch(value))
+                else PUBLIC_ID_RE.fullmatch(value) or READABLE_NAME_RE.fullmatch(value))
     return match.group() if readable else f'{label or ""}{REDACTED}'
 
 
@@ -63,11 +66,15 @@ def _is_secret_field(name: str, owner: dict[str, Any]) -> bool:
     return SECRET_NAME_RE.search(label) is not None
 
 
+def _is_trace_id(name: str, item: Any) -> bool:
+    return name.lower() in TRACE_FIELDS and isinstance(item, str) and TRACE_ID_RE.fullmatch(item) is not None
+
+
 def redacted(value: Any) -> Any:
     """The value without credentials: fields named like one lose their value, and all text is searched for them."""
     if isinstance(value, dict):
         return {name: REDACTED if isinstance(item, (str, list, dict)) and _is_secret_field(str(name), value)
-                else redacted(item) for name, item in value.items()}
+                else item if _is_trace_id(str(name), item) else redacted(item) for name, item in value.items()}
     if isinstance(value, list):
         return [redacted(item) for item in value]
     return redacted_text(value) if isinstance(value, str) else value

@@ -110,6 +110,10 @@ def test_a_generated_value_is_removed_without_a_name_beside_it():
     assert not [value for value in generated if value in redacted_text(f'got {value} here')]
 
 
+def test_a_session_id_after_the_word_task_is_removed():
+    assert 'd4' * 32 not in redacted_text('task ' + 'd4' * 32)
+
+
 def test_a_huge_line_is_cut_between_words_and_costs_little():
     started = time.monotonic()
     assert redacted_text('x' * 256_000) == '<redacted>'
@@ -124,7 +128,8 @@ def test_a_huge_line_is_cut_between_words_and_costs_little():
     'Operator bearer issuance is not configured on this server.', 'image sha256:' + 'a1' * 32,
     'HTTP 503 from /api/v1/admin/auth/bearer in 12 ms', 'POST /api/v1/admin/auth/providers/oidc/authorize-url',
     'Honua.Server.Features.Admin.AdminAuthEndpoints started', 'has stopped 1 running tasks: (task ' + 'a1' * 16 + ').',
-    'commit ' + 'b2' * 20])
+    'commit ' + 'b2' * 20, 'Authorization session is invalid or expired.', 'pulled registry/server@sha256:' + 'a1' * 32,
+    'Root=1-67891233-abcdef012345678912345678', '{"traceId": "' + 'c3' * 16 + '"}'])
 def test_the_reason_for_a_failure_stays_readable(text):
     assert redacted_text(text) == text
 
