@@ -240,11 +240,12 @@ def test_every_unreadable_part_is_named_at_once():
 
 
 @pytest.mark.parametrize('item', [{}, 'text', None])
-@pytest.mark.parametrize('operation,service,key,subject', [
-    ('list-buckets', 's3api', 'Buckets', 'buckets'), ('describe-log-groups', 'logs', 'logGroups', 'log groups'),
-    ('get-resources', 'resourcegroupstaggingapi', 'ResourceTagMappingList', 'resources tagged with the stack id'),
-    ('describe-db-snapshots', 'rds', 'DBSnapshots', 'snapshots of Database')])
-def test_a_malformed_item_is_named_as_unreadable(item, operation, service, key, subject):
+@pytest.mark.parametrize('listing,subject', [
+    ('s3api list-buckets Buckets', 'buckets'), ('logs describe-log-groups logGroups', 'log groups'),
+    ('resourcegroupstaggingapi get-resources ResourceTagMappingList', 'resources tagged with the stack id'),
+    ('rds describe-db-snapshots DBSnapshots', 'snapshots of Database')])
+def test_a_malformed_item_is_named_as_unreadable(item, listing, subject):
+    service, operation, key = listing.split()
     aws = DeletedStackAws([('Database', DATABASE, 'DELETE_COMPLETE')])
     aws.account._answers[service, operation] = lambda _args: {key: [item]}
     with pytest.raises(UnreadableLeftovers, match=subject):
