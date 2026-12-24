@@ -114,6 +114,7 @@ class ExperimentRunner:
         self._running_id = ""
         self._started_at = 0.0
         self._last_state: dict[str, Any] = {}
+        self._actions: dict[str, dict[str, Any]] = {}
 
     def prepare(self, spec: CaseSpec, context: TargetContext) -> PreparedExperiment:
         template_id, template = resolve_fis_template(self._aws, spec, context)
@@ -149,7 +150,7 @@ class ExperimentRunner:
             started = self._aws(*command)
         self._running_id = str(started["experiment"]["id"])
         self._started_at = self._deadline.clock.monotonic()
-        self._last_state = {}
+        self._last_state, self._actions = {}, {}
 
     def finish(self, each_round: Callable[[], object]) -> str:
         """Wait for the experiment to complete and return the one resource it acted on.
@@ -170,6 +171,11 @@ class ExperimentRunner:
         if len(targets) != 1:
             raise ExperimentFailed(f"experiment resolved {len(targets)} targets instead of one")
         return targets[0]
+
+    def action_ended_at(self) -> Any:
+        """When the experiment's one action ended, as AWS reported it, or None when it did not say."""
+        actions = list(self._actions.values())
+        return actions[0].get("endTime") if len(actions) == 1 else None
 
     def _watch_to_the_end(self, each_round: Callable[[], object]) -> list[str]:
         targets: list[str] = []
@@ -225,7 +231,8 @@ class ExperimentRunner:
         return self._last_state["status"] in ENDED_EXPERIMENT_STATUSES
 
     def _status(self) -> str:
-        self._last_state = self._aws("fis", "get-experiment", "--id", self._running_id)["experiment"]["state"]
+        experiment = self._aws("fis", "get-experiment", "--id", self._running_id)["experiment"]
+        self._last_state, self._actions = experiment["state"], experiment.get("actions") or {}
         return str(self._last_state["status"])
 
     def _resolved_targets(self) -> list[str]:

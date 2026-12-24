@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from functools import partial
 import io
 from typing import Any, ClassVar
 
 from .probe_layer import (
-    TERMINAL_JOB_STATUSES,
-    ImportedTable,
+    BackgroundJob,
+    import_job_path,
     imported_table,
-    job_status,
-    publish_table,
-    read_job,
+    published_collection,
+    start_publishing,
     submit_import,
 )
 from .procedures import TaskKill, check
@@ -23,6 +23,8 @@ JOB_ROWS = 1_000_000
 JOB_PROGRESS_LIMIT_SECONDS = 900.0
 JOB_FINISH_LIMIT_SECONDS = 1800.0
 JOB_CANCEL_LIMIT_SECONDS = 300.0
+# The server allows 200 microseconds a row for the copy it may have to make.
+PUBLISH_LIMIT_SECONDS = 600.0
 JOB_FAILED_RULE = "background-job-failed"
 CSV_HEADER = "name,longitude,latitude\n"
 # A task runs up to two imports at once, so fewer could all land on one task.
@@ -35,17 +37,17 @@ def job_rows(count: int) -> Iterator[str]:
         yield f"row-{row},{-160 + (row % 5000) / 1000:.4f},{19 + (row % 3000) / 1000:.4f}\n"
 
 
-@dataclass
-class ImportJob:
-    """One running import, with the last state read while the fault was still ahead of it."""
+@dataclass(kw_only=True)
+class ImportJob(BackgroundJob):
+    """One import, and the publication of the table it made."""
 
-    job_id: str
     table: str
-    state: dict[str, Any] = field(default_factory=dict)
+    queued: float
+    publication: BackgroundJob | None = None
 
     @property
-    def is_over(self) -> bool:
-        return job_status(self.state) in TERMINAL_JOB_STATUSES
+    def rows_done(self) -> int:
+        return self.state.get("featuresProcessed") or 0
 
 
 @dataclass
@@ -54,7 +56,7 @@ class WorkerKilledMidJob(TaskKill):
     quiet_inbox_seconds: ClassVar[float] = 660.0
     jobs: list[ImportJob] = field(default_factory=list)
     interrupted: list[ImportJob] = field(default_factory=list)
-    published_services: set[str] = field(default_factory=set)
+    progress_at_fault: list[dict[str, Any]] = field(default_factory=list)
     verdicts: list[tuple[bool, str]] = field(default_factory=list)
 
     def prepare(self) -> None:
@@ -64,8 +66,9 @@ class WorkerKilledMidJob(TaskKill):
         for index in range(IMPORTS_PER_TASK * len(self.harness.stack.running_task_arns())):
             table = f"gate_job_{self.context.client_token}_{index}".replace("-", "_")
             content.seek(0)
+            job_id = submit_import(self.harness.api, table, (f"{table}.csv", content, "text/csv"))
             self.jobs.append(ImportJob(
-                submit_import(self.harness.api, table, (f"{table}.csv", content, "text/csv")), table))
+                import_job_path(job_id), table=table, queued=self.harness.clock.monotonic()))
         self.harness.deadline.wait_until(
             self._every_task_is_importing, (JOB_PROGRESS_LIMIT_SECONDS, "every task to be running an import"))
 
@@ -73,12 +76,15 @@ class WorkerKilledMidJob(TaskKill):
         super().note_state_before_fault()
         if not self._every_task_is_importing():
             raise RuntimeError("a task runs no import, so stopping it would interrupt nothing")
+        now = self.harness.clock.monotonic()
+        self.progress_at_fault = [
+            {"rowsProcessed": job.rows_done, "secondsSinceQueued": round(now - job.queued, 1)} for job in self.jobs]
 
     def confirm_fault(self) -> None:
         """The stopped task must be one that was running an import."""
         super().confirm_fault()
         self.interrupted = [job for job in self.jobs
-                            if job_status(job.state) == "Processing" and self._ran_on_stopped_task(job)]
+                            if job.status == "Processing" and self._ran_on_stopped_task(job)]
         if not self.interrupted:
             raise RuntimeError("the stopped task was not running an import")
 
@@ -88,28 +94,29 @@ class WorkerKilledMidJob(TaskKill):
         if not super().restored():
             return False
         for job in self.interrupted:
-            self._refresh(job)
-        return all(job.is_over or (job_status(job.state) == "Processing" and not self._ran_on_stopped_task(job))
+            job.refresh(self.harness.api)
+        return all(job.is_over or (job.status == "Processing" and not self._ran_on_stopped_task(job))
                    for job in self.interrupted)
 
     def gather_evidence(self) -> None:
         self.session.watch_until(self._all_jobs_are_over, (JOB_FINISH_LIMIT_SECONDS, "every import to end"))
         self.verdicts = [self._outcome_of(job) for job in self.jobs
-                         if job in self.interrupted or job_status(job.state) != "Completed"]
+                         if job in self.interrupted or job.status != "Completed"]
 
     def _all_jobs_are_over(self) -> bool:
         for job in self.jobs:
-            self._refresh(job)
+            job.refresh(self.harness.api)
         return all(job.is_over for job in self.jobs)
 
     def checks(self) -> dict[str, dict[str, Any]]:
-        failed = [job.table for job in self.jobs if job_status(job.state) == "Failed"]
-        reported = JOB_FAILED_RULE in self.session.inbox_rules()
+        failed = [job.table for job in self.jobs if job.status == "Failed"]
+        reported = JOB_FAILED_RULE in self.session.inbox_kinds()
         return {
             **super().checks(),
-            "no_partial_layer": check(
-                bool(self.verdicts) and all(clean for clean, _ in self.verdicts),
-                "; ".join(detail for _, detail in self.verdicts)),
+            "no_partial_layer": {
+                **check(bool(self.verdicts) and all(clean for clean, _ in self.verdicts),
+                        "; ".join(detail for _, detail in self.verdicts)),
+                "measured": self.progress_at_fault},
             "job_failure_reported": check(
                 reported == bool(failed), f"{len(failed)} imports failed and the ops inbox "
                                           f"{'reports' if reported else 'does not report'} a failed job"),
@@ -117,56 +124,77 @@ class WorkerKilledMidJob(TaskKill):
 
     def _outcome_of(self, job: ImportJob) -> tuple[bool, str]:
         """Whether an import that was interrupted or failed ended without a partial layer, and how."""
-        outcome = job_status(job.state)
-        if outcome != "Completed":
+        if job.status == "Cancelled":
+            return False, "the import ended Cancelled, although nobody cancelled it"
+        if job.status != "Completed":
             left = self._table_exists(job)
-            return not left, f"the import ended {outcome} and left {'a' if left else 'no'} partial table"
+            return not left, f"the import ended {job.status} and left {'a' if left else 'no'} partial table"
         if self._ran_on_stopped_task(job):
-            raise RuntimeError("the import completed on the stopped task, so nothing interrupted it; raise JOB_ROWS")
+            raise RuntimeError("the import completed on the stopped task, so nothing interrupted it; raise JOB_ROWS; "
+                               f"progress at the fault: {self.progress_at_fault}")
         rows = self._published_rows(job)
         return rows == JOB_ROWS, f"the import completed with {rows} of {JOB_ROWS} rows"
 
     def clean_up(self) -> None:
-        super().clean_up()
-        self._all_jobs_are_over()
-        for job in self.jobs:
-            if not job.is_over:
-                self.harness.api.request("POST", f"/api/v1/admin/import/jobs/{job.job_id}/cancel")
-        self.harness.deadline.wait_until(
-            self._all_jobs_are_over, (JOB_CANCEL_LIMIT_SECONDS, "the cancelled imports to end"))
-        for job in self.jobs:
-            if job_status(job.state) == "Completed":
-                self._remove(imported_table(job.state), job)
+        """Takes every step whatever became of the others, so that one failure leaves as little behind as possible."""
+        steps = [super().clean_up]
+        for undo in (self._cancel, self._unpublish, self._drop):
+            steps += [partial(undo, job) for job in self.jobs]
+        problems = []
+        for step in steps:
+            try:
+                step()
+            except Exception as error:  # noqa: BLE001
+                problems.append(f"{type(error).__name__}: {error}")
+        if problems:
+            raise RuntimeError("; ".join(problems))
 
-    def _remove(self, table: ImportedTable, job: ImportJob) -> None:
-        if job.table in self.published_services:
-            self.harness.api.request("DELETE", f"{CONNECTIONS_PATH}/{table.connection_id}/services/{job.table}")
-        self.harness.api.request("DELETE", table.path)
+    def _cancel(self, job: ImportJob) -> None:
+        job.refresh(self.harness.api)
+        if not job.is_over:
+            self.harness.api.request("POST", f"{job.path}/cancel")
+
+    def _unpublish(self, job: ImportJob) -> None:
+        if job.publication is None:
+            return
+        self._wait_for(job.publication, (PUBLISH_LIMIT_SECONDS, "a table's publication to end"))
+        if job.publication.status == "Completed":
+            connection = imported_table(job.state).connection_id
+            self.harness.api.request("DELETE", f"{CONNECTIONS_PATH}/{connection}/services/{job.table}")
+
+    def _drop(self, job: ImportJob) -> None:
+        """A table that a job is still publishing stays, because its publication could commit after the drop."""
+        self._wait_for(job, (JOB_CANCEL_LIMIT_SECONDS, "a cancelled import to end"))
+        if job.status == "Completed" and (job.publication is None or job.publication.is_over):
+            self.harness.api.request("DELETE", imported_table(job.state).path)
+
+    def _wait_for(self, job: BackgroundJob, limit: tuple[float, str]) -> None:
+        self.harness.deadline.wait_until(partial(self._has_ended, job), limit)
+
+    def _has_ended(self, job: BackgroundJob) -> bool:
+        if not job.is_over:
+            job.refresh(self.harness.api)
+        return job.is_over
 
     def _ran_on_stopped_task(self, job: ImportJob) -> bool:
         return job.state.get("instanceId") == self.target.rsplit("/", 1)[-1]
 
-    def _refresh(self, job: ImportJob) -> None:
-        job.state = read_job(self.harness.api, job.job_id)
-
     def _every_task_is_importing(self) -> bool:
         goal = self.spec.injection.parameters["targetProgressPct"]
         for job in self.jobs:
-            self._refresh(job)
+            job.refresh(self.harness.api)
             if job.is_over:
-                raise RuntimeError(f"an import ended {job_status(job.state)} before the fault; raise JOB_ROWS")
+                raise RuntimeError(f"an import ended {job.status} before the fault; raise JOB_ROWS")
         busy = {job.state.get("instanceId") for job in self.jobs
-                if job_status(job.state) == "Processing" and self._percent_done(job) >= goal}
+                if job.status == "Processing" and 100 * job.rows_done / JOB_ROWS >= goal}
         return {arn.rsplit("/", 1)[-1] for arn in self.harness.stack.running_task_arns()} <= busy
 
-    @staticmethod
-    def _percent_done(job: ImportJob) -> float:
-        return 100 * (job.state.get("featuresProcessed") or 0) / JOB_ROWS
-
     def _published_rows(self, job: ImportJob) -> int:
-        self.published_services.add(job.table)
-        collection = publish_table(self.harness.api, imported_table(job.state), {
+        job.publication = start_publishing(self.harness.api, imported_table(job.state), {
             "layerName": job.table, "serviceName": job.table, "srid": 4326})
+        self.session.watch_until(
+            partial(self._has_ended, job.publication), (PUBLISH_LIMIT_SECONDS, "the imported table to be published"))
+        collection = published_collection(job.publication)
         answer = self.harness.api.request("GET", f"{COLLECTIONS_PATH}/{collection}/items", params={"limit": 1})
         matched = answer.get("numberMatched")
         if not isinstance(matched, int):

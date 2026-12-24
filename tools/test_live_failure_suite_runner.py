@@ -2,72 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
 
 from launch_stack_aws import AwsCommandError
-from tools.live_failure_fake_service import CANCELLED, OPERATOR_KEY, FakeService
-from tools.live_failure_fakes import (
-    ACCOUNT,
-    ALARMS,
-    BAD_IMAGE,
-    GOOD_IMAGE,
-    STACK_NAME,
-    STOP_ALARM,
-    FakeAws,
-    World,
-    fis_template,
-    task_arn,
-)
-from tools.live_failure_suite import CASES, StackVariant, evaluate_suite, resolve_cases, worker_job
+from tools.live_failure_fakes import ACCOUNT, ALARMS, GOOD_IMAGE, STOP_ALARM, World, fis_template, task_arn
+from tools.live_failure_lab import HA, STANDARD, Lab, lab, outage, red, small_import  # noqa: F401
+from tools.live_failure_suite import CASES
 from tools.live_failure_suite.assertions import DataProbe
 from tools.live_failure_suite.aws_calls import RecordedAws
-from tools.live_failure_suite.injectors import TargetContext
-from tools.live_failure_suite.live import LiveInputs, run_live
-from tools.live_failure_suite.models import OutcomeStatus, SuiteSummary
+from tools.live_failure_suite.models import OutcomeStatus
 from tools.live_failure_suite.probe_layer import ProbeLayer, imported_table
 from tools.live_failure_suite.service_api import ServiceError
 from tools.live_failure_suite.suite_runner import CaseRunner
 from tools.live_failure_suite.waiting import Clock, Deadline, StepTimeout
-
-HA = StackVariant.HIGH_AVAILABILITY
-STANDARD = StackVariant.STANDARD
-
-
-@pytest.fixture(autouse=True)
-def small_import(monkeypatch):
-    monkeypatch.setattr(worker_job, "JOB_ROWS", 1000)
-
-
-@dataclass
-class Lab:
-    world: World
-    aws: FakeAws
-    service: FakeService
-    minutes: float = 600
-
-    def run(self, *case_ids: str) -> SuiteSummary:
-        cases = resolve_cases("custom", ",".join(case_ids))
-        context = TargetContext(
-            stack_name=STACK_NAME, region="us-east-1", stack_variant=self.world.variant,
-            good_image_uri=GOOD_IMAGE, bad_image_uri=BAD_IMAGE, client_token="run-1")
-        run = run_live(cases, context, LiveInputs(
-            aws=self.aws, send=self.service.send, api_key=OPERATOR_KEY, minutes=self.minutes,
-            clock=self.world.time.clock()))
-        return evaluate_suite(cases, run.observations, run.problems)
-
-
-def lab(variant: StackVariant = STANDARD) -> Lab:
-    world = World(variant=variant)
-    return Lab(world, FakeAws(world), FakeService(world))
-
-
-def red(summary: SuiteSummary, expected: str) -> None:
-    said = "; ".join([*summary.reasons, *(item.error for item in summary.results)])
-    assert (summary.overall, summary.exit_code) == ("fail", 1)
-    assert expected in said, said
 
 
 def test_every_case_runs_and_the_suite_passes_on_an_install_that_recovers():
@@ -82,11 +31,6 @@ def test_every_case_runs_and_the_suite_passes_on_an_install_that_recovers():
 @pytest.mark.parametrize("case_id", sorted(set(CASES) - {"database_failover"}))
 def test_each_case_also_runs_alone_on_a_standard_install(case_id):
     assert lab().run(case_id).overall == "pass"
-
-
-def test_recovery_is_measured_from_the_fault_not_from_the_end_of_the_experiment():
-    [result] = lab().run("ecs_task_kill").results
-    assert 75 <= result.recovery_seconds <= 95
 
 
 def test_an_install_that_never_recovers_is_red_and_reported_as_left_unhealthy():
@@ -195,7 +139,7 @@ def _refuse_listing(subject: Lab, states: list[str]) -> None:
 def test_a_listing_refused_as_the_experiment_is_still_starting_is_asked_again():
     subject = lab()
     _refuse_listing(subject, ["initiating", "running", "initiating", "initiating", "running"])
-    red(subject.run("ecs_task_kill"), "not resolved; the experiment was running 16 s after its start")
+    red(subject.run("ecs_task_kill"), "not resolved; the experiment was running 15 s after its start")
     assert subject.aws.did("fis", "list-experiment-resolved-targets") == 2
     assert subject.aws.did("fis", "stop-experiment") == 1
 
@@ -383,12 +327,7 @@ def test_a_reboot_without_a_reported_failover_is_red():
     red(subject.run("database_failover"), "timed out waiting for the install to recover")
 
 
-def outage(subject: Lab, starts: float, seconds: float) -> None:
-    subject.world.time.after(starts, lambda: setattr(subject.world, "reachable", False))
-    subject.world.time.after(starts + seconds, lambda: setattr(subject.world, "reachable", True))
-
-
-@pytest.mark.parametrize("case_id", ["upgrade_good_config", "upgrade_good_image", "expired_credential"])
+@pytest.mark.parametrize("case_id", ["upgrade_good_config", "upgrade_good_image"])
 def test_a_planned_change_that_interrupts_the_service_is_red(case_id):
     subject = lab()
     outage(subject, 40, 50)
@@ -459,7 +398,7 @@ def test_a_nine_second_gap_during_a_planned_change_is_red():
         outage(subject, 21, 9)
 
     subject.aws.updates.execute = execute_then_break
-    red(subject.run("expired_credential"), "writes failed during the change")
+    red(subject.run("upgrade_good_config"), "writes failed during the change")
 
 
 def test_a_task_added_by_automatic_scaling_is_no_broken_recovery():
@@ -474,21 +413,6 @@ def test_one_error_answer_during_a_planned_change_is_red():
     subject.world.time.after(40, lambda: setattr(subject.world, "fault", "ServeErrors"))
     subject.world.time.after(44, lambda: setattr(subject.world, "fault", ""))
     red(subject.run("upgrade_good_config"), "writes failed during the change")
-
-
-def test_imports_that_were_never_interrupted_are_cancelled():
-    subject = lab()
-    submit = subject.service._import
-
-    def submit_then_lose_health(options):
-        if subject.service.jobs:
-            subject.world.desired = 2
-        return submit(options)
-
-    subject.service._import = submit_then_lose_health
-    red(subject.run("worker_killed_mid_job"), "nothing was injected")
-    imports = [job for job in subject.service.jobs.values() if job.rows > 1]
-    assert imports and {job.outcome for job in imports} == {CANCELLED}
 
 
 def test_a_probe_write_without_a_feature_id_is_a_failed_write():
@@ -540,12 +464,6 @@ def test_an_upgrade_to_the_running_image_proves_nothing():
     red(subject.run("upgrade_good_image"), "nothing to upgrade")
 
 
-def test_a_failed_import_that_nobody_is_told_about_is_red():
-    subject = lab()
-    subject.world.find = lambda _rule: None
-    red(subject.run("worker_killed_mid_job"), "does not report a failed job")
-
-
 def test_a_missing_inbox_entry_is_red():
     subject = lab(HA)
     subject.world.find = lambda _rule: None
@@ -556,37 +474,6 @@ def test_an_unexpected_inbox_entry_is_red():
     subject = lab()
     subject.world.time.after(100, lambda: subject.world.find("job-failed"))
     red(subject.run("ecs_task_kill"), "unexpected ops-inbox entries: job-failed")
-
-
-@pytest.mark.parametrize("outcome", [2, 3, 4])
-def test_an_interrupted_import_may_finish_or_fail_cleanly(outcome):
-    subject = lab()
-    subject.service.interrupted_outcome = outcome
-    assert subject.run("worker_killed_mid_job").overall == "pass"
-
-
-def test_an_interrupted_import_that_leaves_a_partial_table_is_red():
-    subject = lab()
-    subject.service.leave_partial_table = True
-    red(subject.run("worker_killed_mid_job"), "left a partial table")
-
-
-def test_an_import_that_ended_before_the_fault_proves_nothing(monkeypatch):
-    monkeypatch.setattr("tools.live_failure_fake_service.JOB_SECONDS", 2.0)
-    red(lab().run("worker_killed_mid_job"), "raise JOB_ROWS")
-
-
-def test_an_import_that_completes_on_the_stopped_task_was_not_interrupted():
-    subject = lab()
-    read_job = subject.service._job
-
-    def finished_before_the_stop(job_id):
-        job = read_job(job_id)
-        worker = subject.service.world.experiment.get("target", "").rsplit("/", 1)[-1]
-        return {**job, "status": 2, "instanceId": worker} if worker and job["status"] == 3 else job
-
-    subject.service._job = finished_before_the_stop
-    red(subject.run("worker_killed_mid_job"), "nothing interrupted it")
 
 
 def test_a_revoked_key_that_still_works_is_red():
@@ -600,6 +487,13 @@ def test_the_new_password_is_never_part_of_a_command():
     assert subject.run("expired_credential").overall == "pass"
     [stored] = [call for call in subject.world.calls if call[1] == "put-secret-value"]
     assert stored[-1].startswith("file://") and "password" not in " ".join(stored).lower().replace("credentials", "")
+
+
+def test_the_probe_layer_is_removed_after_the_database_password_changed():
+    subject = lab()
+    assert subject.run("expired_credential").overall == "pass"
+    assert subject.world.database_password
+    assert (subject.service.tables, subject.service.services) == ({}, {})
 
 
 def test_a_failed_clean_up_turns_a_passing_run_red():

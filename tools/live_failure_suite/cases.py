@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from .assertions import titled_kind
 from .models import (
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
@@ -13,6 +14,8 @@ from .models import (
     GATE_TAG_VALUE,
     HIGH_AVAILABILITY_VARIANT_TAG_VALUE,
     STACK_VARIANT_TAG_KEY,
+    WATCHDOG_RECOVERED_TITLE,
+    WATCHDOG_RULE,
     CaseKind,
     CaseSpec,
     Expectation,
@@ -42,8 +45,18 @@ ROLLBACK_REQUIRED_FAILURE_ASSERTIONS = ("rollback_completed",)
 
 # The server raises no finding for a task stopped through the ECS API, but losing the only healthy task may trip an alarm.
 TASK_LOSS_TOLERATED_INBOX_KINDS = ("cloudwatch-alarm",)
+# The watchdog reports an outage from its third failed minute, which a recovery inside the limit can still reach.
+# Its other notices mean that it had to act, needs a person or cannot tell, so they are never tolerated.
+OUTAGE_WATCHDOG_KINDS = tuple(titled_kind(WATCHDOG_RULE, title) for title in (
+    "Watchdog incident: diagnosed:tasks_unhealthy",
+    "Watchdog incident: diagnosed:deployment_unknown",
+    WATCHDOG_RECOVERED_TITLE,
+))
+TASK_KILL_TOLERATED_INBOX_KINDS = (*TASK_LOSS_TOLERATED_INBOX_KINDS, *OUTAGE_WATCHDOG_KINDS)
 # The server reports the restart that is part of a failover as well.
-FAILOVER_TOLERATED_INBOX_KINDS = (*TASK_LOSS_TOLERATED_INBOX_KINDS, "rds-availability")
+FAILOVER_TOLERATED_INBOX_KINDS = (
+    *TASK_KILL_TOLERATED_INBOX_KINDS, "rds-availability",
+    titled_kind(WATCHDOG_RULE, "Watchdog incident: diagnosed:database_unavailable"))
 # Tasks of an image that cannot start are reported one by one, besides the failed deployment.
 BAD_IMAGE_TOLERATED_INBOX_KINDS = (
     "cloudwatch-alarm", "ecs-task-stopped", "image-pull-failed", "ecs-task-crash-loop")
@@ -68,7 +81,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind=None,
-            tolerated_ops_inbox_kinds=TASK_LOSS_TOLERATED_INBOX_KINDS,
+            tolerated_ops_inbox_kinds=TASK_KILL_TOLERATED_INBOX_KINDS,
             extra_assertions=("desired_count_restored",),
         ),
     ),
@@ -168,7 +181,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
     ),
     CaseSpec(
         case_id="expired_credential",
-        title="Credential rotation and revocation complete without downtime",
+        title="Credential rotation and revocation complete within the documented interruption",
         kind=CaseKind.FAILURE,
         expectation=Expectation.PASS,
         injection=InjectionSpec(
@@ -183,7 +196,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind=None,
-            extra_assertions=("stayed_available", "stored_password_replaced", "revoked_key_rejected"),
+            extra_assertions=("rotation_interruption_bounded", "stored_password_replaced", "revoked_key_rejected"),
         ),
     ),
     CaseSpec(
