@@ -9,8 +9,9 @@ import datetime as dt
 import json
 from typing import Any
 
+from gate_buckets import answer_unless
+from gate_leftovers.kinds import SCHEDULED_KEY_STATES
 from gate_stacks import listed_gate_stacks
-from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError, require
 
 BUCKET = 'AWS::S3::Bucket'
@@ -26,7 +27,6 @@ SCHEDULED_FOR_DELETION = 'scheduled for deletion'
 KEY_GONE_CODES = frozenset({'NotFoundException'})
 SECRET_GONE_CODES = frozenset({'ResourceNotFoundException'})
 SNAPSHOT_GONE_CODES = frozenset({'DBSnapshotNotFound', 'DBSnapshotNotFoundFault'})
-KEY_STATES_BEING_DELETED = frozenset({'PendingDeletion', 'PendingReplicaDeletion'})
 TAGGED_WITH_STACK_ID = ('s3', 'secretsmanager:secret', 'logs:log-group', 'rds:snapshot')
 # What each service calls the token of its next page, and the option that takes it.
 PAGE_TOKENS = (('NextToken', '--next-token'), ('nextToken', '--next-token'), ('Marker', '--marker'),
@@ -60,28 +60,19 @@ def read_all(aws: Any, command: tuple[str, ...], key: str) -> list[dict]:
         seen.add(page_args)
 
 
-def _unless_gone(aws: Any, command: tuple[str, ...], gone_codes: frozenset[str]) -> dict | None:
-    try:
-        return aws(*command)
-    except AwsCommandError as error:
-        if error.error_code in gone_codes:
-            return None
-        raise
-
-
 def key_state(aws: Any, key_id: str) -> str | None:
     """Whether a KMS key is kept or on its way out; None once it is gone."""
-    answer = _unless_gone(aws, ('kms', 'describe-key', '--key-id', key_id), KEY_GONE_CODES)
+    answer = answer_unless(aws, KEY_GONE_CODES, 'kms', 'describe-key', '--key-id', key_id)
     if answer is None:
         return None
     state = (answer.get('KeyMetadata') or {}).get('KeyState')
     require(bool(state), 'kms describe-key returned no key state')
-    return SCHEDULED_FOR_DELETION if state in KEY_STATES_BEING_DELETED else KEPT
+    return SCHEDULED_FOR_DELETION if state in SCHEDULED_KEY_STATES else KEPT
 
 
 def secret_state(aws: Any, secret_id: str) -> str | None:
     """Whether a secret is kept or on its way out; None once it is gone."""
-    answer = _unless_gone(aws, ('secretsmanager', 'describe-secret', '--secret-id', secret_id), SECRET_GONE_CODES)
+    answer = answer_unless(aws, SECRET_GONE_CODES, 'secretsmanager', 'describe-secret', '--secret-id', secret_id)
     if answer is None:
         return None
     require(bool(answer.get('ARN')), 'secretsmanager describe-secret returned no secret')
@@ -102,8 +93,9 @@ def snapshot_names(aws: Any, instance_id: str) -> list[str]:
 
 
 def snapshot_exists(aws: Any, snapshot_id: str) -> bool:
-    command = ('rds', 'describe-db-snapshots', '--db-snapshot-identifier', snapshot_id)
-    return _unless_gone(aws, command, SNAPSHOT_GONE_CODES) is not None
+    answer = answer_unless(aws, SNAPSHOT_GONE_CODES,
+                           'rds', 'describe-db-snapshots', '--db-snapshot-identifier', snapshot_id)
+    return answer is not None
 
 
 def buckets(aws: Any) -> dict[str, dt.datetime | None]:

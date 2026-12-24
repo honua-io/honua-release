@@ -1,8 +1,8 @@
 """What the gate lane role may ask AWS by name, so that a fake account refuses calls the real one would refuse.
 
 An allow on gate-named resources does not cover a call that names no resource: AWS checks such a call against
-every resource. An operation missing here is refused; add it only when the role's policy allows it. Conditions on
-tags are not modelled.
+every resource. An operation missing here is refused; add it only when the role's policy allows it. Of the conditions
+on tags only the deny on secrets of other stacks is modelled.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from collections.abc import Callable
 import re
 from typing import Any
 
+from gate_stacks import GATE_PREFIX
 from launch_stack_aws import AwsCommandError
 
 GATE_STACK_RE = re.compile(r'^(arn:aws:cloudformation:us-east-1:[0-9]{12}:stack/)?honua-gate-')
@@ -19,6 +20,7 @@ GATE_LOG_GROUP_RE = re.compile(r'^/honua/honua-gate-')
 GATE_SECRET_RE = re.compile(r'^honua-gate/idp/(admin|viewer)$')
 # Generated secret names and key ids carry no stack name, so these metadata reads are allowed on all of them.
 ANY_NAME_RE = re.compile(r'.')
+STACK_NAME_TAG = 'aws:cloudformation:stack-name'
 CALLBACK_FUNCTION_RE = re.compile(r'^honua-gate-reaper-callbacks$')
 
 STACK_OPERATIONS = (
@@ -55,10 +57,21 @@ def allows(command: tuple[str, ...]) -> bool:
     return bool(named) and all(pattern.match(value) for pattern, value in named)
 
 
+def _is_foreign_secret(command: tuple[str, ...], answer: Any) -> bool:
+    if command[:2] != ('secretsmanager', 'describe-secret'):
+        return False
+    owners = [tag['Value'] for tag in answer.get('Tags') or [] if tag['Key'] == STACK_NAME_TAG]
+    return any(not owner.startswith(GATE_PREFIX) for owner in owners)
+
+
 def as_gate_lane(aws: Callable[..., Any]) -> Callable[..., Any]:
     """The fake account as the lane role sees it."""
     def call(*command: str) -> Any:
+        refusal = AwsCommandError(f'aws {command[0]} {command[1]} failed (AccessDenied)', 'AccessDenied')
         if not allows(command):
-            raise AwsCommandError(f'aws {command[0]} {command[1]} failed (AccessDenied)', 'AccessDenied')
-        return aws(*command)
+            raise refusal
+        answer = aws(*command)
+        if _is_foreign_secret(command, answer):
+            raise refusal
+        return answer
     return call

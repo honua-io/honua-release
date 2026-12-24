@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 import gate_stacks
-from gate_lane_role_fake import allows, as_gate_lane
+from gate_lane_role_fake import STACK_NAME_TAG, allows, as_gate_lane
 from launch_stack_aws import AwsCommandError
 
 STACK_ARN = 'arn:aws:cloudformation:us-east-1:000000000000:stack/{}/1'
@@ -45,6 +45,19 @@ def test_the_lane_role_reads_gate_resources_by_name(command):
 ])
 def test_the_lane_role_reads_the_metadata_of_resources_without_a_gate_name(command):
     assert allows(command)
+
+
+@pytest.mark.parametrize('tags', [[], [{'Key': STACK_NAME_TAG, 'Value': 'honua-gate-7'}]])
+def test_the_lane_role_describes_a_secret_of_a_gate_stack_or_of_no_stack(tags):
+    secret = {'ARN': 'generated-name', 'Tags': tags}
+    assert as_gate_lane(lambda *_: secret)('secretsmanager', 'describe-secret', '--secret-id', 'generated-name') == secret
+
+
+def test_the_lane_role_is_refused_the_secret_of_another_stack():
+    account = as_gate_lane(lambda *_: {'Tags': [{'Key': STACK_NAME_TAG, 'Value': 'customer'}]})
+    with pytest.raises(AwsCommandError) as refused:
+        account('secretsmanager', 'describe-secret', '--secret-id', 'generated-name')
+    assert refused.value.error_code == 'AccessDenied'
 
 
 def test_every_live_gate_stack_is_found_on_every_page():
