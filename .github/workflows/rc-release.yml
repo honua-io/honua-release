@@ -129,7 +129,8 @@ jobs:
           PLATFORM_LOCK: ${{ inputs.platform_lock }}
         run: |
           set -euo pipefail
-          python tools/rc_release_manifest.py --manifest platform-manifest.yaml \
+          python tools/rc_release_manifest.py --manifest candidate-lock/platform-manifest.yaml \
+            --tagged-manifest platform-manifest.yaml \
             --gate-window gate-window.json --label "$LABEL" --image "$IMAGE" \
             --platform-lock "$PLATFORM_LOCK" --out finalized-manifest.yaml
       - name: Compile AI guardrails compliance pack and checklist
@@ -193,7 +194,7 @@ jobs:
             known-gaps.json
             rc-notes.md
             server-digest.txt
-            platform-manifest.yaml
+            candidate-lock/platform-manifest.yaml
             finalized-manifest.yaml
             ai-guardrails-evidence-pack.json
             AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md
@@ -243,6 +244,6 @@ jobs:
           set -euo pipefail
           gh release create "$LABEL" --prerelease --target "$GITHUB_SHA" \
             --title "Honua ${LABEL/-/ }" --notes-file out/rc-notes.md \
-            out/gate-window.json out/gate-window.md out/known-gaps.json out/platform-manifest.yaml out/finalized-manifest.yaml \
+            out/gate-window.json out/gate-window.md out/known-gaps.json out/candidate-lock/platform-manifest.yaml out/finalized-manifest.yaml \
             out/ai-guardrails-evidence-pack.json out/ai-guardrails-evidence-pack.json.bundle \
             out/AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md out/AI-GUARDRAILS-COMPLIANCE-CHECKLIST.md.bundle

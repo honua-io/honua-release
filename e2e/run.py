@@ -31,9 +31,15 @@ from runner.report import Result, Status, assemble, write_report  # noqa: E402
 # Registry of canonical scenarios (decomposed SDK × scenario matrix runs here on local docker).
 SCENARIO_FILES = [
     E2E_DIR / "scenarios" / "geoservices_error_surfacing" / "scenario.py",
-    # Native GDAL-worker Batch proof. Missing receipt stays blocked; this entry
-    # does not provision a cell or pass --require-real (honua-release#85).
-    E2E_DIR / "scenarios" / "gp_batch_native" / "scenario.py",
+]
+
+# Canonical scenarios this gate cannot run. The report names them so a green run does not imply them.
+NOT_COVERED = [
+    {
+        "scenario": "gp_batch_native",
+        "why": "needs AWS Batch and a pinned native GDAL worker image; the local stack has neither, "
+               "and no gate produces this receipt",
+    },
 ]
 
 REPORT_PATH = E2E_DIR / "gate-report.json"
@@ -129,12 +135,14 @@ def main() -> int:
         if cfg_ok:
             harness.compose_down()
 
-    report = assemble(results, require_real)
+    report = {**assemble(results, require_real), "notCovered": NOT_COVERED}
     write_report(report, REPORT_PATH)
 
     print("\n== gate-report ==")
     for r in report["scenarios"]:
         print(f"  [{r['status'].upper():7}] {r['scenario']}: {r['why']}")
+    for gap in report["notCovered"]:
+        print(f"  [NOT COVERED] {gap['scenario']}: {gap['why']}")
     print(f"  summary: {report['summary']}")
     print(f"  OVERALL: {report['status'].upper()}  (written to {REPORT_PATH})")
 

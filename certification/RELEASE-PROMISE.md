@@ -137,7 +137,8 @@ GH_TOKEN=... python3 tools/rc_gate_window.py --platform-lock-file candidate-lock
 
 Cross-repository producers need a token with Actions read access to those repositories. After
 admission, the workflow refuses a `server_image_tag` whose digest, or a `server_sha`, differs from
-the admitted lock.
+the admitted lock. It publishes the manifest the lock was built from, not trunk's current one, and
+refuses the release when the commit it would tag pins other components, client artifacts or installer.
 
 ## Running promotion
 
@@ -258,16 +259,29 @@ Both `produce-launch-stack-proof.yml` and `produce-runs-itself-proof.yml` verify
 package prefix through `tools/installer_package.py` without credentials: `manifest.json` must hash
 to `manifestSha256`, and both `manifest.json` and `deploy.yaml` must give `templateSha256`. While
 any required pin is `pending`, or if `installer.package` and `installer.qualificationPackage` share
-the same URL or template hash, verification fails before any network call. The gates pass their own
+the same URL or template hash, verification fails before any network call. The same holds unless the
+qualification URL is the customer prefix with `-qualification` added to its version. Before the Launch Stack
+proof takes credentials, `tools/verify_qualification_package.py` runs the installer's own scripts at the
+lock's `installer.revision` on the published customer template and requires the published qualification template
+to be the result; every other file hash in the two `manifest.json` files must be equal. The gates pass their own
 server image to every stack, so the image a customer gets by default is compared instead: the
 `Mappings.Published.Server.Image` of each package's `deploy.yaml` must name a repository in
 `SERVER_REPOSITORIES` and the digest of `components.honua-server`, and the `ServerImageUri` default
 that would replace it must be empty. The install receipt repeats that comparison for both packages
 with the digest the stack ran. A dispatch to
-`produce-launch-stack-proof.yml` that names an https `template_url` installs that template instead,
-and a kept stack refuses the override.
+`produce-launch-stack-proof.yml` that names an https `template_url` installs that template instead
+and uploads no proof, and a kept stack refuses the override.
 
-One parameter differs from the template defaults: the round's stack signs in through the gate test
+Both producers check out the installer at the lock's `installer.revision` unless the dispatch names another
+commit, record the installer commit and the qualification template hash of the stack in the proof, and
+upload the regenerated `platform-lock.json` beside it. `gate-launch-stack.yml` and `gate-runs-itself.yml`
+accept a proof only with that lock, when its sha256 is the candidate ID and its `installer.revision` and
+`installer.qualificationPackage.templateSha256` are the recorded ones.
+
+The round's stack takes the template defaults, the watchdog mode included, so the watchdog may restart
+the server or start the database after three failed minutes, as it would for a customer. Beside the
+server image and the operator's address, which every install names, it sets the `honua-gate` name prefix
+that the gate permissions are limited to and one other parameter: it signs in through the gate test
 identity provider (`IdentityProvider=External`), because a stack with its own Cognito user pool
 invites its operator by email and the gate holds no way to read that invitation. That provider asks
 for no second factor, so the journey signs in without an authenticator code. The recorded

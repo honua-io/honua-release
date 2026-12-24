@@ -29,10 +29,11 @@ from emit_live_promise_receipts import OPERATES_IDS, SHA_RE
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError, require
 from run_launch_stack_qualification import (
-    DEFAULT_SERVER_IMAGE_REPO, inspect_ghcr_image, validate_candidate_identity, verify_image_measurement,
+    DEFAULT_SERVER_IMAGE_REPO, inspect_ghcr_image, qualification_template_sha256, validate_candidate_identity,
+    verify_image_measurement,
 )
 import installer_package
-from round_receipts import deployed_template_sha256, packaged_template_sha256
+from round_receipts import deployed_template_sha256
 from runs_itself_aws import (
     MetricPendingError, drain_tap, email_subscription_confirmed, make_aws_client, notices_in_window,
     tap_subscription_confirmed,
@@ -419,12 +420,7 @@ def installed_template_identity(aws: Any, stack_name: str, qualification_package
     must match that package's deploy.yaml or qualification fails closed.
     """
     if qualification_package is not None:
-        package_template = (qualification_package / installer_package.ENTRY_TEMPLATE).read_bytes()
-        deployed = aws('cloudformation', 'get-template', '--stack-name', stack_name, '--template-stage', 'Original')
-        try:
-            return {'qualificationTemplateSha256': packaged_template_sha256(deployed, package_template)}
-        except ValueError as error:
-            raise ObservationError(f'{stack_name}: {error}') from None
+        return {'qualificationTemplateSha256': qualification_template_sha256(aws, stack_name, qualification_package)}
     try:
         deployed = aws('cloudformation', 'get-template', '--stack-name', stack_name, '--template-stage', 'Original')
         return {'templateSha256': deployed_template_sha256(deployed)}

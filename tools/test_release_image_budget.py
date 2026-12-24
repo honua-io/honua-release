@@ -9,6 +9,7 @@ from pathlib import Path
 import tarfile
 
 import pytest
+import candidate_lock_fake as candidate_lock
 import emit_live_promise_receipts as emitter
 import oci_image_size
 import release_promise as p
@@ -155,20 +156,20 @@ def test_oci_archive_rejects_mismatched_layer_diff_id(tmp_path):
 
 def test_emit_launch_stack_enforces_ga_budget_and_verified_size_method(tmp_path):
     proof_dir = tmp_path / 'proof'
-    proof_dir.mkdir()
+    lock_digest = candidate_lock.write_lock(proof_dir)
     now = dt.datetime(2026, 11, 24, 18, 0, tzinfo=dt.timezone.utc)
     base = {
         'serverSha': CANDIDATE.server_sha, 'imageDigest': CANDIDATE.server_digest,
-        'platformLockDigest': CANDIDATE.platform_lock, 'observedAt': '2026-11-24T17:55:00Z',
+        'platformLockDigest': lock_digest, 'observedAt': '2026-11-24T17:55:00Z',
         'stackName': 'honua-gate-ga', 'orchestrator': 'ecs', 'redis': False,
         'defaultImage': 'postgis-only', 'protectionProfile': 'Hardened',
         'publishedAotImage': True, 'imageSizeBytes': 350_000_000,
         'imageSizeMethod': oci_image_size.VERIFIED_UNCOMPRESSED_SIZE_METHOD,
-        'installConsoleMinutes': 12.0,
+        'installConsoleMinutes': 12.0, **candidate_lock.LAUNCH_STACK_INSTALL,
     }
     (proof_dir / 'launch-stack-proof.json').write_text(json.dumps(base))
     ga_ctx = emitter.EmitContext(proof_dir, CANDIDATE.server_sha, CANDIDATE.server_digest,
-                                 CANDIDATE.platform_lock, now, 'ga')
+                                 lock_digest, now, 'ga')
     receipts = emitter.emit_launch_stack(ga_ctx, tmp_path / 'out-ga')
     aot = next(item for item in receipts if item['row'] == 'cloud-image-aot')
     assert aot['imageSizeBytes'] == 350_000_000

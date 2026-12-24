@@ -28,7 +28,7 @@ from test_runs_itself_install import FakeAws as FakeInstallAws, _config as _inst
 
 ROOT = Path(__file__).resolve().parents[1]
 CUSTOMER_URL = "https://packages.example.test/candidate/customer/"
-QUAL_URL = "https://packages.example.test/candidate/qualification/"
+QUAL_URL = "https://packages.example.test/candidate/customer-qualification/"
 CUSTOMER_TEMPLATE = published_template()
 STALE_IMAGE = "ghcr.io/honua-io/honua-server@sha256:" + "8" * 64
 
@@ -132,6 +132,7 @@ def test_installer_package_fetches_and_verifies_qualification_package(tmp_path, 
     {"templateSha256": "pending"},
     {"templateSha256": pkg.sha256_digest(CUSTOMER_TEMPLATE)},
     {"url": CUSTOMER_URL},
+    {"url": "https://packages.example.test/another-run/customer-qualification/"},
 ])
 def test_installer_package_refuses_pending_or_colliding_qualification_before_network(tmp_path, overrides):
     doc, host = _dual_manifest(overrides)

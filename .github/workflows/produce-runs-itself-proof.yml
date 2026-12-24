@@ -17,7 +17,7 @@ on:
         required: true
         type: string
       harness_commit:
-        description: Installer harness commit to run (40 hex); empty pins the current trunk head
+        description: Installer harness commit to run (40 hex); empty takes the lock's, the only one a gate accepts
         required: false
         type: string
         default: ""
@@ -121,7 +121,6 @@ jobs:
             echo "::error::harness_commit must be 40 lowercase hex characters"
             exit 1
           fi
-          echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
 
       # Install from the lock-bound qualification package (fault switch, gate IAM boundary, deletable
       # CloudTrail). While installer.qualificationPackage is pending, fail before assuming AWS roles.
@@ -132,7 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/round_receipts.py lock --manifest platform-manifest.yaml --candidate-id "$LOCK_DIGEST" \
-            --out "$RUNNER_TEMP/package-lock/platform-lock.json" > /dev/null
+            --out proof/platform-lock.json > /dev/null
           python3 tools/installer_package.py --manifest platform-manifest.yaml \
             --kind qualification --out "$RUNNER_TEMP/qualification-package"
 
@@ -140,7 +139,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: honua-io/honua-marketplace
-          ref: ${{ steps.preflight.outputs.harness_ref }}
+          ref: ${{ inputs.harness_commit || steps.package.outputs.installer_sha }}
           path: harness
           fetch-depth: 0
           token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
@@ -323,6 +322,7 @@ jobs:
           name: runs-itself-proof
           path: |
             proof/runs-itself-proof.json
+            proof/platform-lock.json
             proof/teardown-*.json
           if-no-files-found: error
           retention-days: 14

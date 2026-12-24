@@ -46,6 +46,8 @@ class DeletedStackAws:
         self.names = names
         self.successor_created = None
         self.refused_stack = None
+        self.refused_listing = False
+        self.roots = {}
         self.resources = {STACK_ID: [
             {'LogicalResourceId': logical_id, 'ResourceType': TEMPLATE.get(logical_id, {}).get('Type', 'AWS::SNS::Topic'),
              'PhysicalResourceId': physical_id, 'ResourceStatus': status}
@@ -57,12 +59,15 @@ class DeletedStackAws:
         self.calls.append((service, operation, *args))
         if service != 'cloudformation':
             return self.account(service, operation, *args)
+        if operation == 'list-stacks' and self.refused_listing:
+            raise failed(service, operation, 'AccessDenied')
         if operation == 'list-stacks':
             ids = {stack_id.split('/')[1]: stack_id for stack_id in self.resources}
             created = [(name, ids.get(name, STACK_ID.replace(NAME, name)), CREATED) for name in self.names]
             later = [(NAME, f'{STACK_ID}-later', self.successor_created)] if self.successor_created else []
             return {'StackSummaries': [
-                {'StackName': name, 'StackId': stack_id, 'StackStatus': 'DELETE_COMPLETE', 'CreationTime': time}
+                {'StackName': name, 'StackId': stack_id, 'StackStatus': 'DELETE_COMPLETE', 'CreationTime': time,
+                 **({'RootId': self.roots[stack_id]} if stack_id in self.roots else {})}
                 for name, stack_id, time in [*created, *later]]}
         stack_id = args[args.index('--stack-name') + 1]
         if operation == 'get-template':
@@ -76,10 +81,10 @@ class DeletedStackAws:
         return {'StackResourceSummaries': items[start:start + 1], **following}
 
 
-def look(aws):
+def look(aws, tags=None):
     return remaining_resources(as_gate_lane(aws), {
         'StackId': STACK_ID, 'StackName': NAME, 'CreationTime': CREATED,
-        'Tags': [{'Key': key, 'Value': value} for key, value in OWNER_TAGS.items()]})
+        'Tags': [{'Key': key, 'Value': value} for key, value in (tags or OWNER_TAGS).items()]})
 
 
 def found(aws):
@@ -267,6 +272,50 @@ def test_a_nested_stack_is_searched_with_its_own_template():
     aws.account.buckets = {'files': LATER}
     aws.templates[NESTED_ID] = {'Files': {'Type': 'AWS::S3::Bucket', 'DeletionPolicy': 'Retain'}}
     assert found(aws) == {('Bucket', 'Files', None): ('kept', True)}
+
+
+def test_a_nested_stack_that_an_earlier_update_removed_is_still_searched():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')], names=(NAME, f'{NAME}-Install-1'))
+    aws.roots = {NESTED_ID: STACK_ID}
+    aws.resources[NESTED_ID] = [{'LogicalResourceId': 'Files', 'ResourceType': 'AWS::S3::Bucket',
+                                 'PhysicalResourceId': f'{NAME}-Install-1-files', 'ResourceStatus': 'DELETE_SKIPPED'}]
+    aws.templates[NESTED_ID] = {'Files': {'Type': 'AWS::S3::Bucket', 'DeletionPolicy': 'Retain'}}
+    aws.account.buckets = {f'{NAME}-Install-1-files': LATER}
+    assert found(aws) == {('Bucket', 'Files', None): ('kept', True)}
+
+
+def test_the_resources_of_another_stack_are_listed_once_for_all_tagged_keys():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')], names=(NAME, f'{NAME}-src'))
+    aws.resources[SIBLING_ID] = []
+    aws.account.keys = {'key-1': 'Enabled', 'key-2': 'Enabled', 'key-3': 'Enabled'}
+    aws.account.tagged = {key_arn(key): OWNER_TAGS for key in aws.account.keys}
+    assert len(look(aws)) == 3
+    listings = [call for call in aws.calls if call[1] == 'list-stack-resources' and SIBLING_ID in call]
+    assert len(listings) == 1
+
+
+def test_a_refused_stack_listing_is_named_as_unreadable():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
+    aws.refused_listing = True
+    with pytest.raises(UnreadableLeftovers, match='gate stack names .*AccessDenied'):
+        look(aws)
+
+
+@pytest.mark.parametrize('operation,answer,reason', [
+    ('kms describe-key', {'KeyMetadata': {'KeyId': 'key-1'}}, 'no key state'),
+    ('secretsmanager describe-secret', {'Name': 'AdminSecret'}, 'no secret')])
+def test_a_key_or_secret_answer_without_its_state_is_named_as_unreadable(operation, answer, reason):
+    aws = DeletedStackAws([('StackKey', 'key-1', 'DELETE_SKIPPED'), ('AdminSecret', SECRET, 'DELETE_SKIPPED')])
+    aws.account.keys, aws.account.secrets = {'key-1': 'Enabled'}, {SECRET: {}}
+    aws.account._answers[tuple(operation.split())] = lambda _args: answer
+    with pytest.raises(UnreadableLeftovers, match=reason):
+        look(aws)
+
+
+def test_the_keys_of_a_stack_without_the_tag_of_its_run_are_not_searched():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
+    with pytest.raises(UnreadableLeftovers, match='carries no tag of its run'):
+        look(aws, tags={'HonuaGate': 'true'})
 
 
 @pytest.mark.parametrize('code', ['AccessDenied', 'ThrottlingException', 'InternalError'])

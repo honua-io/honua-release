@@ -101,6 +101,12 @@ class PassRule:
     expected_failure_assertions: tuple[str, ...] = ()
     required_failure_assertions: tuple[str, ...] = ()
     tolerated_ops_inbox_kinds: tuple[str, ...] = ()
+    # An estimate that the first live run to measure the case replaces.
+    limit_is_provisional: bool = False
+
+    @property
+    def recovery_limit(self) -> dict[str, Any]:
+        return {"seconds": self.max_recovery_seconds, "provisional": self.limit_is_provisional}
 
     def required_assertions(self) -> tuple[str, ...]:
         base = list(REQUIRED_ASSERTIONS)
@@ -194,6 +200,7 @@ class CaseResult:
     expectation: Expectation
     status: OutcomeStatus
     assertions: tuple[AssertionResult, ...]
+    recovery_limit: dict[str, Any]
     missing_assertions: tuple[str, ...] = ()
     error: str = ""
     recovery_seconds: float | None = None
@@ -208,6 +215,7 @@ class CaseResult:
             "expectation": self.expectation.value,
             "status": self.status.value,
             "recoverySeconds": self.recovery_seconds,
+            "recoveryLimit": self.recovery_limit,
             "recoveryClock": self.recovery_clock,
             "missingAssertions": list(self.missing_assertions),
             "assertions": [item.to_dict() for item in self.assertions],
