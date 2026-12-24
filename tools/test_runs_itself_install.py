@@ -17,6 +17,7 @@ ACCOUNT = '000000000000'
 CFN_ROLE = f'arn:aws:iam::{ACCOUNT}:role/HonuaGateCloudFormation'
 IMAGE = 'ghcr.io/honua-io/honua-server@sha256:' + 'b' * 64
 RUN = '48475515550'
+ENVIRONMENT = {'HONUA_GATE_CFN_ROLE_ARN': CFN_ROLE, 'HONUA_GATE_ADMIN_EMAIL': 'gate@example.org'}
 NOTHING_LEFT = {'stackStatus': 'DELETE_COMPLETE', 'remainingResources': []}
 
 
@@ -188,12 +189,26 @@ def test_teardown_writes_and_prints_what_the_stack_left(tmp_path, monkeypatch, c
     aws.kept_topics = True
     monkeypatch.setattr(installer, 'AwsCliAdapter', lambda _config: aws)
     out = tmp_path / 'proof/teardown.json'
-    environment = {'HONUA_GATE_CFN_ROLE_ARN': CFN_ROLE, 'HONUA_GATE_ADMIN_EMAIL': 'gate@example.org'}
-    assert installer.main(_teardown_command(config, out), environment) == 0
+    assert installer.main(_teardown_command(config, out), ENVIRONMENT) == 0
     assert json.loads(out.read_text()) == {f'honua-gate-{RUN}': {
         'stackStatus': 'DELETE_COMPLETE', 'remainingResources': [
             {'type': 'AWS::SNS::Topic', 'logicalId': 'OpsTopic', 'state': 'kept', 'accepted': True}]}}
     assert f'honua-gate-{RUN}: its template keeps AWS::SNS::Topic OpsTopic (kept)' in capsys.readouterr().out
+
+
+def test_a_failed_teardown_still_writes_everything_the_stack_left(tmp_path, monkeypatch):
+    aws = FakeAws()
+    config = _config(tmp_path)
+    installer.install(config, aws, publish=lambda _c: None)
+    aws.kept_topics = True
+    aws.account.buckets = {f'honua-gate-{RUN}-stray': None}
+    monkeypatch.setattr(installer, 'AwsCliAdapter', lambda _config: aws)
+    out = tmp_path / 'teardown.json'
+    assert installer.main(_teardown_command(config, out), ENVIRONMENT) == 1
+    result = json.loads(out.read_text())[f'honua-gate-{RUN}']
+    assert result['stackStatus'] == 'DELETE_NOT_CONFIRMED'
+    assert [(entry['type'], entry['accepted']) for entry in result['remainingResources']] == [
+        ('AWS::S3::Bucket', False), ('AWS::SNS::Topic', True)]
 
 
 def test_teardown_fails_on_what_the_template_does_not_keep_and_on_what_cannot_be_read(tmp_path):

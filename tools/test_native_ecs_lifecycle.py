@@ -422,6 +422,7 @@ def test_prepare_delete_removals_before_inventory_succeed_cleanup(attempt):
 def test_template_retained_delete_skipped_resources_succeed_cleanup(attempt, template_body):
     aws = _aws_with_extra_resources(template_body)
     aws.skipped_resources = {'AuditLogs', 'ProtectionTrail'}
+    aws.account.log_groups = {'audit-logs': 1_797_760_800_000}
     aws.account.add_snapshot('final', 'db-1', '2026-12-20T10:00:00+00:00')
     result = qualify_installation(aws, CANDIDATE, _run(attempt))
     assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE'

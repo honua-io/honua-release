@@ -11,7 +11,7 @@ import yaml
 from gate_lane_role_fake import as_gate_lane
 import reap_gate_stacks as reaper
 from launch_stack_aws import AwsCommandError
-from leftover_account_fake import LeftoverAccount
+from leftover_account_fake import LeftoverAccount, bucket_arn
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / '.github/workflows/reap-gate-stacks.yml'
@@ -60,7 +60,16 @@ class FakeAws:
         if self.account.answers(service, operation):
             return self.account(service, operation, *args)
         handler = getattr(self, '_' + operation.replace('-', '_'), None)
-        return handler(args) if handler else {}
+        answer = handler(args) if handler else {}
+        return self._after_deletion(answer, args) if operation == 'list-stack-resources' else answer
+
+    def _after_deletion(self, answer, args):
+        """A deleted stack lists each resource as deleted or skipped, whatever its status was before."""
+        if self._by_ref(args[args.index('--stack-name') + 1])['StackStatus'] != 'DELETE_COMPLETE':
+            return answer
+        return {'StackResourceSummaries': [
+            {**item, 'ResourceStatus': 'DELETE_SKIPPED' if item['ResourceStatus'] == 'DELETE_SKIPPED' else 'DELETE_COMPLETE'}
+            for item in answer['StackResourceSummaries']]}
 
     def _list_stacks(self, args):
         given = args[args.index('--stack-status-filter') + 1:] if '--stack-status-filter' in args else ()
@@ -92,9 +101,8 @@ class FakeAws:
 
     def _list_stack_resources(self, args):
         item = self._by_ref(args[args.index('--stack-name') + 1])
-        status = 'DELETE_COMPLETE' if item['StackStatus'] == 'DELETE_COMPLETE' else 'DELETE_FAILED'
         return {'StackResourceSummaries': [_deleted_resource(
-            'Database', 'AWS::RDS::DBInstance', f"{item['StackName']}-database-1", status)]}
+            'Database', 'AWS::RDS::DBInstance', f"{item['StackName']}-database-1", 'DELETE_FAILED')]}
 
     def _get_template(self, _args):
         return {'TemplateBody': TEMPLATE}
@@ -323,6 +331,7 @@ class TrailAws(FakeAws):
         super().__init__([trail_stack])
         self._as_lane = self._answer
         self.account.keys = {'key-1': 'Enabled'}
+        self.account.buckets = {'gate-trail-bucket': YOUNG}
         self.account.add_snapshot('final', 'honua-gate-20-database-1', YOUNG)
         scenario = scenario or {}
         self.resources = resources
@@ -389,6 +398,15 @@ def test_teardown_removes_the_trail_only_a_customer_package_stack_keeps(params, 
         retained = ['ProtectionTrailBucket', 'ProtectionTrailBucketPolicy', 'StackKey']
     assert sorted(item['logicalId'] for item in report.leftovers) == ['Database', *retained]
     assert all(item['accepted'] for item in report.leftovers)
+
+
+def test_a_replaced_trail_bucket_is_still_reported_when_the_current_one_is_removed():
+    fake = TrailAws(_trail_stack(NEW_TEMPLATE_PARAMS), _package_resources('customer'))
+    fake.account.buckets = {'gate-trail-bucket': YOUNG, 'replaced-trail-bucket': YOUNG}
+    fake.account.tagged = {bucket_arn('replaced-trail-bucket'): {
+        'aws:cloudformation:stack-id': TRAIL_STACK_ID, 'aws:cloudformation:logical-id': 'ProtectionTrailBucket'}}
+    report = reaper.tear_down(fake, ('honua-gate-20', '1'), CONFIG)
+    assert [item['name'] for item in report.leftovers if item['type'] == 'AWS::S3::Bucket'] == ['replaced-trail-bucket']
 
 
 def test_a_retained_trail_of_another_stack_is_refused_untouched():

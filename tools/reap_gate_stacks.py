@@ -177,7 +177,7 @@ def retained_snapshots(aws: Any, stack_name: str, stack_id: str) -> list[dict]:
     try:
         snapshots = [snapshot for instance in database_instances(aws, stack_id)
                      for snapshot in manual_snapshots(aws, instance)]
-    except AwsCommandError as error:
+    except (AwsCommandError, ObservationError) as error:
         return [{'stack': stack_name, 'snapshot': None, 'note': f'snapshot check unavailable: {error}'}]
     return [{'stack': stack_name, 'snapshot': item.get('DBSnapshotIdentifier'),
              'created': str(item.get('SnapshotCreateTime', ''))} for item in snapshots]
@@ -252,23 +252,23 @@ class DeletedStack:
 
 def _remove_trail(aws: Any, stack: DeletedStack, trail_id: str) -> tuple[dict, set[str]]:
     """Delete one retained trail, which stops its logging, then its bucket when the stack retained that too."""
-    name = stack.trail_name(trail_id)
+    name, trail = stack.trail_name(trail_id), stack.skipped[trail_id]['PhysicalResourceId']
     _tolerate_gone(aws, 'cloudtrail', 'delete-trail', '--name', name)
     bucket = stack.trail_bucket(trail_id)
     if bucket is None:
-        return {'trail': name, 'bucket': None}, {trail_id}
+        return {'trail': name, 'bucket': None}, {trail}
     bucket_id, bucket_name = bucket
     _delete_bucket(aws, bucket_name)
-    policies = {logical_id for logical_id, item in stack.skipped.items()
+    policies = {item['PhysicalResourceId'] for logical_id, item in stack.skipped.items()
                 if item.get('ResourceType') == BUCKET_POLICY_TYPE
                 and _ref(stack.resources, logical_id, 'Bucket') == bucket_id}
-    return {'trail': name, 'bucket': bucket_name}, {trail_id, bucket_id, *policies}
+    return {'trail': name, 'bucket': bucket_name}, {trail, bucket_name, *policies}
 
 
 def remove_retained_trails(aws: Any, stack_id: str) -> tuple[list[dict], set[str]]:
     """Delete the CloudTrail trail and trail bucket a deleted customer-package stack kept.
 
-    Returns the trails removed and the logical ids of every resource that went with them.
+    Returns the trails removed and the physical ids of every resource that is gone with them.
     A qualification-package stack deletes its trail with the stack, so nothing is removed.
     """
     skipped = {item.get('LogicalResourceId'): item for item in _resources_in(aws, stack_id, 'DELETE_SKIPPED')}
@@ -321,18 +321,13 @@ def _reap_one(aws: Any, stack: dict, options: tuple[ReaperConfig, bool], report:
 
 
 def _finish_deleted(aws: Any, stack: dict, report: ReapReport) -> None:
-    """Remove a deleted stack's retained trail, then report everything else it left."""
+    """Remove a deleted stack's retained trail, then report everything else it left. A nested stack is reported with its parent."""
     gone = _remove_trails(aws, stack, report)
-    if not stack.get('ParentId'):
-        _report_leftovers(aws, stack, (report, gone))
-
-
-def _report_leftovers(aws: Any, stack: dict, outcome: tuple[ReapReport, set[str]]) -> None:
-    """Add what the stack and its nested stacks left, except the resources already removed with their trail."""
-    report, gone = outcome
+    if stack.get('ParentId'):
+        return
     name = stack['StackName']
     try:
-        remaining = [entry for entry in remaining_resources(aws, stack) if entry['logicalId'] not in gone]
+        remaining = remaining_resources(aws, stack, gone)
     except (AwsCommandError, ObservationError, TimeoutError) as error:
         report.failed.append({'stack': name, 'reason': f'deleted, but {error}'})
         return
@@ -344,7 +339,7 @@ def _report_leftovers(aws: Any, stack: dict, outcome: tuple[ReapReport, set[str]
 
 
 def _remove_trails(aws: Any, stack: dict, report: ReapReport) -> set[str]:
-    """Remove a deleted stack's retained trail; return the logical ids of what is gone with it."""
+    """Remove a deleted stack's retained trail; return the physical ids of what is gone with it."""
     name = stack['StackName']
     try:
         removed, gone = remove_retained_trails(aws, stack['StackId'])

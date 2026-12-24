@@ -27,7 +27,7 @@ from launch_stack_aws import STACK_CAPABILITIES, AwsCliAdapter, AwsCommandError
 from launch_stack_observations import ObservationError, require, resource_summaries
 from native_ecs_attempt import StackAttempt, open_attempt
 from native_ecs_lifecycle import cleanup_stack
-from stack_leftovers import describe_leftover
+from stack_leftovers import UndocumentedLeftovers, describe_leftover
 
 DEFAULT_REGION = 'us-east-1'
 GATE_PREFIX = 'honua-gate'
@@ -264,6 +264,14 @@ def install(config: InstallConfig, aws: Any, publish: Callable[[InstallConfig], 
             'tapQueueUrl': outputs['TapQueueUrl']}
 
 
+class TeardownIncomplete(ObservationError):
+    """Some stack was not proven deleted; `results` still holds the outcome of each one."""
+
+    def __init__(self, message: str, results: dict[str, dict]) -> None:
+        super().__init__(message)
+        self.results = results
+
+
 class _TapAdapter:
     """The tap has no install protection to lower before deletion."""
 
@@ -308,8 +316,10 @@ def teardown(config: InstallConfig, aws: Any, only: str = '') -> dict[str, dict]
                 results[name] = _delete_owned(aws, adapter, owned)
         except (ObservationError, AwsCommandError, OSError, TimeoutError, ValueError) as error:
             errors.append(f'{name}: {error}')
+            left = {'remainingResources': error.remaining} if isinstance(error, UndocumentedLeftovers) else {}
+            results[name] = {'stackStatus': 'DELETE_NOT_CONFIRMED', 'reason': str(error), **left}
     if errors:
-        raise ObservationError('Teardown incomplete: ' + '; '.join(errors))
+        raise TeardownIncomplete('Teardown incomplete: ' + '; '.join(errors), results)
     return results
 
 
@@ -317,7 +327,7 @@ def _report_teardown(results: dict[str, dict], out: Path | None) -> None:
     for name, result in results.items():
         print(f"{name}: {result['stackStatus']}")
         for entry in result.get('remainingResources', []):
-            print(f'{name}: its template keeps {describe_leftover(entry)}')
+            print(f"{name}: {'its template keeps' if entry['accepted'] else 'left behind'} {describe_leftover(entry)}")
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(results, indent=2) + '\n', encoding='utf-8')
@@ -369,7 +379,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
             args.out.write_text(json.dumps(stacks, indent=2) + '\n', encoding='utf-8')
             print(f'Installed {stacks["primary"]}, {stacks["budget"]} and {stacks["tap"]}')
         else:
-            _report_teardown(teardown(config, aws, args.stack), args.out)
+            try:
+                results = teardown(config, aws, args.stack)
+            except TeardownIncomplete as error:
+                _report_teardown(error.results, args.out)
+                raise
+            _report_teardown(results, args.out)
     except (ObservationError, AwsCommandError, OSError, TimeoutError, ValueError) as error:
         print(f'Runs-Itself install {args.command} failed: {error}', file=sys.stderr)
         return 1

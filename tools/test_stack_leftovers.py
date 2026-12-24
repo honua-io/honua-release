@@ -42,6 +42,7 @@ class DeletedStackAws:
     def __init__(self, resources=(), names=(NAME,)):
         self.account = LeftoverAccount()
         self.names = names
+        self.successor_created = None
         self.resources = {STACK_ID: [
             {'LogicalResourceId': logical_id, 'ResourceType': TEMPLATE.get(logical_id, {}).get('Type', 'AWS::SNS::Topic'),
              'PhysicalResourceId': physical_id, 'ResourceStatus': status}
@@ -54,7 +55,10 @@ class DeletedStackAws:
         if service != 'cloudformation':
             return self.account(service, operation, *args)
         if operation == 'list-stacks':
-            return {'StackSummaries': [{'StackName': name, 'StackStatus': 'DELETE_COMPLETE'} for name in self.names]}
+            created = [(name, CREATED) for name in self.names]
+            later = [(NAME, self.successor_created)] if self.successor_created else []
+            return {'StackSummaries': [{'StackName': name, 'StackStatus': 'DELETE_COMPLETE', 'CreationTime': time}
+                                       for name, time in [*created, *later]]}
         stack_id = args[args.index('--stack-name') + 1]
         if operation == 'get-template':
             return {'TemplateBody': {'Resources': self.templates[stack_id]}}
@@ -109,6 +113,7 @@ def test_everything_the_template_keeps_is_listed_by_type_and_logical_id_and_acce
 
 def test_a_skipped_resource_the_template_does_not_keep_is_refused_by_name():
     aws = DeletedStackAws([('ScratchBucket', f'{NAME}-scratch-1', 'DELETE_SKIPPED')])
+    aws.account.buckets = {f'{NAME}-scratch-1': LATER}
     with pytest.raises(ObservationError, match='AWS::S3::Bucket ScratchBucket'):
         require_documented(look(aws))
 
@@ -163,6 +168,38 @@ def test_names_find_what_was_made_outside_the_stack_but_nothing_of_another_stack
         ('LogGroup', None, f'aws-waf-logs-{NAME}'): ('kept', False)}
 
 
+def test_a_longer_name_that_no_listed_stack_explains_is_still_not_this_stack():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
+    aws.account.buckets = {f'{NAME}3-files': LATER}
+    aws.account.log_groups = {f'/honua/{NAME}3/x': LATER_MS}
+    assert look(aws) == []
+
+
+def test_what_a_later_stack_of_the_same_name_holds_is_not_this_stacks():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
+    aws.successor_created = LATER
+    after = LATER_MS + 3_600_000
+    aws.account.buckets = {f'{NAME}-files-of-the-later-stack': '2026-12-20T11:05:00+00:00', f'{NAME}-own': '2026-12-20T10:30:00+00:00'}
+    aws.account.log_groups = {f'/honua/{NAME}/vpc-flow': after}
+    assert found(aws) == {('Bucket', None, f'{NAME}-own'): ('kept', False)}
+
+
+def test_backup_snapshots_are_documented_by_a_kept_vault_and_automated_ones_leave_with_the_database():
+    aws = DeletedStackAws([('Vault', 'vault', 'DELETE_SKIPPED')])
+    aws.resources[STACK_ID][0]['ResourceType'] = 'AWS::Backup::BackupVault'
+    aws.templates[STACK_ID] = {**TEMPLATE, 'Vault': {'Type': 'AWS::Backup::BackupVault', 'DeletionPolicy': 'Retain'}}
+    aws.account.tagged = {snapshot_arn('awsbackup:job-1'): stack_tags('Database'),
+                          snapshot_arn('rds:automated'): stack_tags('Database')}
+    assert found(aws) == {('BackupVault', 'Vault', None): ('kept', True), ('DBSnapshot', 'Database', 'job-1'): ('kept', True)}
+    aws.resources[STACK_ID][0]['ResourceStatus'] = 'DELETE_COMPLETE'
+    assert found(aws) == {('DBSnapshot', 'Database', 'job-1'): ('kept', False)}
+
+
+def test_a_skipped_bucket_or_log_group_that_is_gone_is_not_listed():
+    aws = DeletedStackAws([('FilesBucket', 'files', 'DELETE_SKIPPED'), ('ServerLogs', '/honua/logs', 'DELETE_SKIPPED')])
+    assert look(aws) == []
+
+
 def test_a_service_log_group_of_a_feature_the_template_does_not_switch_on_is_refused():
     aws = DeletedStackAws([('Cluster', 'shortened-cluster', 'DELETE_COMPLETE')])
     aws.templates[STACK_ID] = {'Cluster': {'Type': 'AWS::ECS::Cluster'}}
@@ -176,6 +213,7 @@ def test_a_nested_stack_is_searched_with_its_own_template():
     aws.resources[STACK_ID][0]['ResourceType'] = 'AWS::CloudFormation::Stack'
     aws.resources[NESTED_ID] = [{'LogicalResourceId': 'Files', 'ResourceType': 'AWS::S3::Bucket',
                                  'PhysicalResourceId': 'files', 'ResourceStatus': 'DELETE_SKIPPED'}]
+    aws.account.buckets = {'files': LATER}
     aws.templates[NESTED_ID] = {'Files': {'Type': 'AWS::S3::Bucket', 'DeletionPolicy': 'Retain'}}
     assert found(aws) == {('Bucket', 'Files', None): ('kept', True)}
 
@@ -198,6 +236,18 @@ def test_every_unreadable_part_is_named_at_once():
     aws = DeletedStackAws([('StackKey', 'key-1', 'DELETE_COMPLETE')])
     aws.account.errors = {'describe-key': 'AccessDenied', 'list-buckets': 'AccessDenied'}
     with pytest.raises(UnreadableLeftovers, match='buckets .*StackKey'):
+        look(aws)
+
+
+@pytest.mark.parametrize('item', [{}, 'text', None])
+@pytest.mark.parametrize('operation,service,key,subject', [
+    ('list-buckets', 's3api', 'Buckets', 'buckets'), ('describe-log-groups', 'logs', 'logGroups', 'log groups'),
+    ('get-resources', 'resourcegroupstaggingapi', 'ResourceTagMappingList', 'resources tagged with the stack id'),
+    ('describe-db-snapshots', 'rds', 'DBSnapshots', 'snapshots of Database')])
+def test_a_malformed_item_is_named_as_unreadable(item, operation, service, key, subject):
+    aws = DeletedStackAws([('Database', DATABASE, 'DELETE_COMPLETE')])
+    aws.account._answers[service, operation] = lambda _args: {key: [item]}
+    with pytest.raises(UnreadableLeftovers, match=subject):
         look(aws)
 
 

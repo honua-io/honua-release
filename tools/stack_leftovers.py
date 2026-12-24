@@ -11,45 +11,49 @@ from dataclasses import dataclass
 from typing import Any
 
 from cfn_template import TemplateError, parse_template_body
-from gate_stacks import listed_gate_stacks
+from gate_stacks import DELETED
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError, require, resource_summaries
 from leftover_reads import (
-    KEPT, SCHEDULED_FOR_DELETION, buckets, key_state, keys_with_stack_tags, log_groups, manual_snapshots, parse_time,
-    secret_state, snapshot_exists, tagged_with_stack,
+    BUCKET, KEPT, LOG_GROUP, SCHEDULED_FOR_DELETION, SECRET, SNAPSHOT, buckets, gate_stack_creations, key_state,
+    keys_with_stack_tags, log_groups, parse_time, secret_state, snapshot_exists, snapshot_names, tagged_with_stack,
 )
 from native_ecs_attempt import RetryableStackRead
 
-BUCKET = 'AWS::S3::Bucket'
 CLUSTER = 'AWS::ECS::Cluster'
 DATABASE = 'AWS::RDS::DBInstance'
 KEY = 'AWS::KMS::Key'
-LOG_GROUP = 'AWS::Logs::LogGroup'
 NESTED_STACK = 'AWS::CloudFormation::Stack'
-SECRET = 'AWS::SecretsManager::Secret'
-SNAPSHOT = 'AWS::RDS::DBSnapshot'
-DELETED = 'DELETE_COMPLETE'
 SKIPPED = 'DELETE_SKIPPED'
 RETAINED_POLICIES = frozenset({'Retain', 'RetainExceptOnCreate'})
-LOGICAL_ID_TAG = 'aws:cloudformation:logical-id'
+FINAL_SNAPSHOT_POLICY = 'Snapshot'
 PRE_UPGRADE_SNAPSHOT_MAKER = 'PreUpgradeSnapshot'
 DATABASE_LOGS = '/aws/rds/instance/'
 INSIGHTS_LOGS = '/aws/ecs/containerinsights/'
 LOG_GROUP_PREFIXES = ('/honua/', '/aws/vendedlogs/honua/', 'aws-waf-logs-', '/aws/lambda/', DATABASE_LOGS, INSIGHTS_LOGS)
-READ_ERRORS = (AwsCommandError, RetryableStackRead, ConnectionError, TimeoutError, ValueError)
+READ_ERRORS = (AwsCommandError, RetryableStackRead, ConnectionError, TimeoutError, ValueError,
+               KeyError, TypeError, AttributeError)
 BACKUP_VAULT = 'AWS::Backup::BackupVault'
 BACKUP_SNAPSHOT_PREFIX = 'awsbackup:'
 AUTOMATED_SNAPSHOT_PREFIX = 'rds:'
 STATE_READERS = {KEY: key_state, SECRET: secret_state}
-TYPE_BY_ARN = ((':s3:::', BUCKET), (':secretsmanager:', SECRET), (':log-group:', LOG_GROUP), (':snapshot:', SNAPSHOT))
+LOOKED_UP_TYPES = frozenset({*STATE_READERS, BUCKET, LOG_GROUP})
 
 
 class UnreadableLeftovers(ObservationError):
     """Something could not be read, so what the stack left is unknown."""
 
 
+class UndocumentedLeftovers(ObservationError):
+    """The stack left something its template does not document as kept; `remaining` lists everything it left."""
+
+    def __init__(self, message: str, remaining: list[dict]) -> None:
+        super().__init__(message)
+        self.remaining = remaining
+
+
 @dataclass(frozen=True)
-class DeletedStack:
+class ListedStack:
     stack_id: str
     resources: list[dict]
     template: dict
@@ -98,9 +102,12 @@ def template_resources(aws: Any, stack_id: str) -> dict:
         raise ObservationError(str(error)) from None
 
 
-def deleted_stack_tree(aws: Any, stack_id: str) -> list[DeletedStack]:
+def deleted_stack_tree(aws: Any, stack_id: str) -> list[ListedStack]:
     """A deleted stack and its nested stacks."""
-    stack = DeletedStack(stack_id, resource_summaries(aws, stack_id), template_resources(aws, stack_id))
+    resources = resource_summaries(aws, stack_id)
+    require(all(item.get('LogicalResourceId') and item.get('ResourceStatus') for item in resources),
+            'a listed resource has no logical id or status')
+    stack = ListedStack(stack_id, resources, template_resources(aws, stack_id))
     nested = [part for item in stack.of_type(NESTED_STACK) for part in deleted_stack_tree(aws, item['PhysicalResourceId'])]
     return [stack, *nested]
 
@@ -116,15 +123,7 @@ def names_stack(stem: str, stack_name: str, gate_stack_names: Iterable[str]) -> 
         len(other) > len(stack_name) and _belongs(stem, other) for other in gate_stack_names)
 
 
-def _identify(arn: str) -> tuple[str, str]:
-    """The type and physical id of a tagged resource."""
-    for marker, resource_type in TYPE_BY_ARN:
-        if marker in arn:
-            return resource_type, arn if resource_type == SECRET else arn.split(marker, 1)[1].removesuffix(':*')
-    raise ObservationError('a tagged resource has an unexpected type')
-
-
-def _service_log_groups(stack: DeletedStack) -> dict[str, str]:
+def _service_log_groups(stack: ListedStack) -> dict[str, str]:
     """Log groups AWS makes for features the template switches on, and the resource each belongs to."""
     groups = {}
     for item in stack.of_type(DATABASE):
@@ -139,14 +138,15 @@ def _service_log_groups(stack: DeletedStack) -> dict[str, str]:
 
 
 class _Search:
-    def __init__(self, aws: Any, stack: dict) -> None:
+    def __init__(self, aws: Any, stack: dict, removed: frozenset[str]) -> None:
         self._aws = aws
         self._stack = stack
         self._created = parse_time(stack.get('CreationTime'))
         self._found: dict[tuple[str, str], Leftover] = {}
         self._unread: list[str] = []
-        self._examined: set[str] = set()
+        self._removed = removed
         self._bucket_times: dict[str, Any] = {}
+        self._replaced: Any = None
 
     def run(self) -> list[Leftover]:
         tree = self._read('the resource list and template', deleted_stack_tree, self._stack['StackId'], missing=[])
@@ -170,16 +170,16 @@ class _Search:
             return missing
 
     def _add(self, physical_id: str, leftover: Leftover) -> None:
-        self._found.setdefault((leftover.resource_type, physical_id), leftover)
+        if physical_id not in self._removed:
+            self._found.setdefault((leftover.resource_type, physical_id), leftover)
 
-    def _listed_resources(self, stack: DeletedStack) -> None:
+    def _listed_resources(self, stack: ListedStack) -> None:
         for item in stack.resources:
             resource_type, logical_id = item.get('ResourceType', ''), item['LogicalResourceId']
             physical_id, status = item.get('PhysicalResourceId'), item.get('ResourceStatus')
             state = KEPT if status != DELETED else None
-            if physical_id and resource_type in STATE_READERS:
-                self._examined.add(physical_id)
-                state = self._read(f'{resource_type} {logical_id}', STATE_READERS[resource_type], physical_id)
+            if physical_id and resource_type in LOOKED_UP_TYPES:
+                state = self._read(f'{resource_type} {logical_id}', self._state, resource_type, physical_id)
             if state is None:
                 continue
             retained = status == SKIPPED and stack.definition(logical_id).get('DeletionPolicy') in RETAINED_POLICIES
@@ -187,36 +187,34 @@ class _Search:
             self._add(physical_id or logical_id,
                       Leftover(resource_type, logical_id, retained or leaving_with_stack, state))
 
-    def _snapshots(self, stack: DeletedStack) -> None:
+    def _snapshots(self, stack: ListedStack) -> None:
         """The newest snapshot is the final one the Snapshot policy asks for; the others need a reason of their own."""
         for item in stack.of_type(DATABASE):
             logical_id, instance = item['LogicalResourceId'], item['PhysicalResourceId']
             pre_upgrade_prefix = f'{instance}-pre-upgrade-'
-            final_expected = stack.definition(logical_id).get('DeletionPolicy') == 'Snapshot'
-            snapshots = self._read(f'snapshots of {logical_id}', manual_snapshots, instance, missing=[])
-            for snapshot in sorted(snapshots, key=lambda entry: str(entry.get('SnapshotCreateTime', '')), reverse=True):
-                name = snapshot['DBSnapshotIdentifier']
+            final_expected = stack.definition(logical_id).get('DeletionPolicy') == FINAL_SNAPSHOT_POLICY
+            for name in self._read(f'snapshots of {logical_id}', snapshot_names, instance, missing=[]):
                 if name.startswith(pre_upgrade_prefix):
                     accepted = PRE_UPGRADE_SNAPSHOT_MAKER in stack.template
                 else:
                     accepted, final_expected = final_expected, False
                 self._add(name, Leftover(SNAPSHOT, logical_id, accepted, name=name))
 
-    def _tagged_resources(self, stack: DeletedStack) -> None:
+    def _tagged_resources(self, stack: ListedStack) -> None:
+        """The stack's list names only its current resources, so what it does not name was replaced by an update."""
         current = {item.get('PhysicalResourceId') for item in stack.resources}
         for item in self._read('resources tagged with the stack id', tagged_with_stack, stack.stack_id, missing=[]):
-            tags = {tag['Key']: tag['Value'] for tag in item.get('Tags') or []}
-            resource_type, physical_id = _identify(item['ResourceARN'])
-            state = None if physical_id in self._examined else self._read(
-                f'{resource_type} {tags.get(LOGICAL_ID_TAG, "")}'.strip(), self._state, resource_type, physical_id)
+            state = None if item.physical_id in current else self._read(
+                f'{item.resource_type} {item.logical_id}'.strip(), self._state, item.resource_type, item.physical_id)
             if state is None:
                 continue
-            logical_id = tags.get(LOGICAL_ID_TAG, '')
-            replaced = (physical_id not in current
-                        and stack.definition(logical_id).get('UpdateReplacePolicy') in RETAINED_POLICIES)
-            in_kept_vault = physical_id.startswith(BACKUP_SNAPSHOT_PREFIX) and stack.kept(BACKUP_VAULT)
-            self._add(physical_id, Leftover(resource_type, logical_id, replaced or in_kept_vault, state,
-                                            '' if physical_id in current else physical_id.rsplit(':', 1)[-1]))
+            policy = stack.definition(item.logical_id).get('UpdateReplacePolicy')
+            documented = policy in RETAINED_POLICIES
+            if item.resource_type == SNAPSHOT:
+                in_kept_vault = item.physical_id.startswith(BACKUP_SNAPSHOT_PREFIX) and stack.kept(BACKUP_VAULT)
+                documented = policy == FINAL_SNAPSHOT_POLICY or in_kept_vault
+            self._add(item.physical_id, Leftover(item.resource_type, item.logical_id, documented, state,
+                                                 item.physical_id.rsplit(':', 1)[-1]))
 
     def _state(self, aws: Any, resource_type: str, physical_id: str) -> str | None:
         """The tag index still lists a resource for a while after it is gone, so each one is looked up."""
@@ -237,28 +235,30 @@ class _Search:
 
     def _tagged_keys(self) -> None:
         for key_id in self._read('keys tagged as the stack', keys_with_stack_tags, self._stack, missing=[]):
-            state = None if key_id in self._examined else self._read('a key tagged as the stack', key_state, key_id)
+            state = self._read('a key tagged as the stack', key_state, key_id)
             if state is not None:
                 self._add(key_id, Leftover(KEY, '', False, state, key_id))
 
-    def _named_resources(self, tree: list[DeletedStack]) -> None:
-        listed = self._read('gate stack names', listed_gate_stacks, missing=[])
-        names = {stack['StackName'] for stack in listed}
+    def _named_resources(self, tree: list[ListedStack]) -> None:
+        creations = self._read('gate stack names', gate_stack_creations, missing=[])
+        names = {name for name, _ in creations}
+        self._replaced = min((created for name, created in creations if created and self._created
+                              and name == tree[0].name and created > self._created), default=None)
         logical_ids = {item.get('PhysicalResourceId'): item['LogicalResourceId'] for stack in tree for item in stack.resources}
         for stack in tree:
             for name, created in self._bucket_times.items():
-                if names_stack(name, stack.name, names) and self._is_new(created):
+                if names_stack(name, stack.name, names) and self._from_its_time(created):
                     self._add(name, Leftover(BUCKET, logical_ids.get(name, ''), False, name=name))
             documented = _service_log_groups(stack)
             for name in self._log_group_names(stack, names):
                 logical_id = documented.get(name) or logical_ids.get(name, '')
                 self._add(name, Leftover(LOG_GROUP, logical_id, name in documented, name=name))
 
-    def _log_group_names(self, stack: DeletedStack, gate_stack_names: set[str]) -> set[str]:
+    def _log_group_names(self, stack: ListedStack, gate_stack_names: set[str]) -> set[str]:
         own = set()
         for service in LOG_GROUP_PREFIXES:
             groups = self._read(f'log groups {service}', log_groups, f'{service}{stack.name}', missing={})
-            own |= {name for name, created in groups.items() if self._is_new(created)
+            own |= {name for name, created in groups.items() if self._from_its_time(created)
                     and names_stack(name.removeprefix(service), stack.name, gate_stack_names)}
         for service, resource_type in ((DATABASE_LOGS, DATABASE), (INSIGHTS_LOGS, CLUSTER)):
             for item in stack.of_type(resource_type):
@@ -266,14 +266,19 @@ class _Search:
                                       f"{service}{item['PhysicalResourceId']}/", missing={}))
         return own
 
-    def _is_new(self, created: Any) -> bool:
-        """An older resource belongs to an earlier stack; one without a time is not ruled out."""
-        return created is None or self._created is None or created >= self._created
+    def _from_its_time(self, created: Any) -> bool:
+        """Whether a name can be this stack's: an earlier or later stack may have had the same one."""
+        if created is None or self._created is None:
+            return True
+        return created >= self._created and (self._replaced is None or created < self._replaced)
 
 
-def remaining_resources(aws: Any, stack: dict) -> list[dict]:
-    """What is left of a deleted stack, as describe-stacks gives it by id. Raises when anything could not be read."""
-    return [leftover.as_dict() for leftover in _Search(aws, stack).run()]
+def remaining_resources(aws: Any, stack: dict, removed: Iterable[str] = ()) -> list[dict]:
+    """What is left of a deleted stack, as describe-stacks gives it by id. Raises when anything could not be read.
+
+    `removed` holds the physical ids of resources the caller has deleted since.
+    """
+    return [leftover.as_dict() for leftover in _Search(aws, stack, frozenset(removed)).run()]
 
 
 def describe_leftover(entry: dict) -> str:
@@ -288,5 +293,6 @@ def require_documented(remaining: Any) -> None:
     """Accept only what the deleted stack's template documents as kept."""
     require(isinstance(remaining, list), 'What the stack left was not looked up')
     unexpected = undocumented(remaining)
-    require(not unexpected, 'Stack resource deletion was not confirmed: its template does not document that it keeps '
-            + ', '.join(unexpected))
+    if unexpected:
+        raise UndocumentedLeftovers('Stack resource deletion was not confirmed: its template does not document that it '
+                                    'keeps ' + ', '.join(unexpected), remaining)
