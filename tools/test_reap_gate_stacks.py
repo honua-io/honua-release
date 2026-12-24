@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from gate_buckets import DELETE_OBJECTS_BATCH
 from gate_lane_role_fake import as_gate_lane
 import reap_gate_stacks as reaper
 from launch_stack_aws import AwsCommandError
@@ -367,12 +368,12 @@ def test_a_retained_trail_of_another_stack_is_refused_untouched():
 
 def test_trail_bucket_is_emptied_in_batches_and_again_when_a_late_log_arrives():
     versions = [{'Key': f'AWSLogs/{index}.json.gz', 'VersionId': f'v{index}'}
-                for index in range(reaper.DELETE_OBJECTS_BATCH + 1)]
+                for index in range(DELETE_OBJECTS_BATCH + 1)]
     fake = TrailAws(_trail_stack(NEW_TEMPLATE_PARAMS), _package_resources('customer'),
                     {'versions': versions, 'errors': {'delete-bucket': ['BucketNotEmpty']}})
     report = reaper.tear_down(fake, ('honua-gate-20', '1'), CONFIG)
     batches = [json.loads(call[-1])['Objects'] for call in fake.calls if call[1] == 'delete-objects']
-    assert [len(batch) for batch in batches] == [reaper.DELETE_OBJECTS_BATCH, 2]
+    assert [len(batch) for batch in batches] == [DELETE_OBJECTS_BATCH, 2]
     assert fake.operations().count('delete-bucket') == 2
     assert fake.operations().count('list-object-versions') == 2
     assert report.failed == [] and report.removed_trails[0]['bucket'] == 'gate-trail-bucket'

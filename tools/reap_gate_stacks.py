@@ -24,6 +24,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from cfn_template import TemplateError, parse_template_body
+from gate_buckets import answer_unless, delete_bucket
 from gate_restored_databases import remove_restored_copy, restore_names, restores_database
 from gate_stacks import listed_gate_stacks
 from launch_stack_aws import AwsCliAdapter, AwsCommandError, disable_deletion_protection
@@ -40,9 +41,7 @@ BUCKET_TYPE = 'AWS::S3::Bucket'
 BUCKET_POLICY_TYPE = 'AWS::S3::BucketPolicy'
 DATABASE_TYPE = 'AWS::RDS::DBInstance'
 NESTED_STACK_TYPE = 'AWS::CloudFormation::Stack'
-# Keeps one delete-objects --delete argument under the 128 KiB limit on a single command-line argument.
-DELETE_OBJECTS_BATCH = 400
-ALREADY_GONE_CODES = frozenset({'TrailNotFoundException', 'NoSuchBucket'})
+NO_TRAIL = frozenset({'TrailNotFoundException'})
 REAPABLE_STATUSES = frozenset({
     'CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE', 'ROLLBACK_COMPLETE',
     'CREATE_FAILED', 'ROLLBACK_FAILED', 'UPDATE_ROLLBACK_FAILED', 'DELETE_FAILED',
@@ -206,38 +205,6 @@ def _ref(resources: dict, logical_id: str, prop: str) -> str | None:
     return value['Ref'] if isinstance(value, dict) and isinstance(value.get('Ref'), str) else None
 
 
-def _tolerate_gone(aws: Any, *command: str) -> dict:
-    try:
-        return aws(*command)
-    except AwsCommandError as error:
-        if error.error_code in ALREADY_GONE_CODES:
-            return {}
-        raise
-
-
-def _empty_bucket(aws: Any, bucket: str) -> None:
-    listing = _tolerate_gone(aws, 's3api', 'list-object-versions', '--bucket', bucket)
-    objects = [{'Key': item['Key'], 'VersionId': item['VersionId']}
-               for item in [*(listing.get('Versions') or []), *(listing.get('DeleteMarkers') or [])]]
-    for start in range(0, len(objects), DELETE_OBJECTS_BATCH):
-        batch = {'Objects': objects[start:start + DELETE_OBJECTS_BATCH], 'Quiet': True}
-        response = aws('s3api', 'delete-objects', '--bucket', bucket, '--delete', json.dumps(batch))
-        if response.get('Errors'):
-            raise ObservationError(f'{len(response["Errors"])} objects of the retained trail bucket were not deleted')
-
-
-def _delete_bucket(aws: Any, bucket: str) -> None:
-    """Empty and delete the bucket with its policy; a log file delivered meanwhile gets one more pass."""
-    _empty_bucket(aws, bucket)
-    try:
-        _tolerate_gone(aws, 's3api', 'delete-bucket', '--bucket', bucket)
-    except AwsCommandError as error:
-        if error.error_code != 'BucketNotEmpty':
-            raise
-        _empty_bucket(aws, bucket)
-        _tolerate_gone(aws, 's3api', 'delete-bucket', '--bucket', bucket)
-
-
 @dataclass(frozen=True)
 class DeletedStack:
     stack_id: str
@@ -268,12 +235,12 @@ class DeletedStack:
 def _remove_trail(aws: Any, stack: DeletedStack, trail_id: str) -> tuple[dict, set[str]]:
     """Delete one retained trail, which stops its logging, then its bucket when the stack retained that too."""
     name = stack.trail_name(trail_id)
-    _tolerate_gone(aws, 'cloudtrail', 'delete-trail', '--name', name)
+    answer_unless(aws, NO_TRAIL, 'cloudtrail', 'delete-trail', '--name', name)
     bucket = stack.trail_bucket(trail_id)
     if bucket is None:
         return {'trail': name, 'bucket': None}, {trail_id}
     bucket_id, bucket_name = bucket
-    _delete_bucket(aws, bucket_name)
+    delete_bucket(aws, bucket_name)
     policies = {logical_id for logical_id, item in stack.skipped.items()
                 if item.get('ResourceType') == BUCKET_POLICY_TYPE
                 and _ref(stack.resources, logical_id, 'Bucket') == bucket_id}
