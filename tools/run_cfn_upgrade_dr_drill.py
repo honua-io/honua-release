@@ -2,7 +2,8 @@
 """Live Launch Stack drills, one step per command so that a workflow can renew its credentials between them.
 
 restore: install the candidate, snapshot its database, restore into a second stack the way a customer does, start the
-candidate on it and compare. upgrade: install the earlier release, move to the candidate and back while reading.
+candidate on it and compare. upgrade: install the earlier release, move to the candidate's template and image and back
+while reading.
 Every step adds what it measured to one journal, and the proof is built from that journal after the teardown.
 """
 from __future__ import annotations
@@ -17,11 +18,12 @@ from typing import Any
 
 from cfn_drill_proof import candidate_from_manifest
 from cfn_drill_runs import (
-    change_image,
     require_live_credentials,
     restore_proof,
+    return_to_earlier_release,
     seed,
     upgrade_proof,
+    upgrade_to_candidate,
     verify_restored,
 )
 from cfn_drill_stacks import (
@@ -96,8 +98,12 @@ def verify_step(drill: Drill, args: argparse.Namespace) -> None:
     verify_restored(drill, service(drill, "restored"), old)
 
 
-def change_image_step(drill: Drill, args: argparse.Namespace) -> None:
-    change_image(drill, service(drill, "source"), (args.step, args.image))
+def upgrade_step(drill: Drill, _args: argparse.Namespace) -> None:
+    upgrade_to_candidate(drill, service(drill, "source"))
+
+
+def roll_back_step(drill: Drill, _args: argparse.Namespace) -> None:
+    return_to_earlier_release(drill, service(drill, "source"))
 
 
 def evidence_step(drill: Drill, args: argparse.Namespace) -> None:
@@ -134,7 +140,7 @@ STEPS: dict[str, Step] = {
     "install": install_step, "seed": seed_step, "keep-session": keep_session_step,
     "snapshot": lambda drill, _args: snapshot_source(drill), "restore": restore_step,
     "restore-steps": lambda drill, _args: run_restore_steps(drill), "open": lambda drill, _args: open_restored(drill),
-    "verify-restored": verify_step, "change-image": change_image_step, "collect-evidence": evidence_step,
+    "verify-restored": verify_step, "upgrade": upgrade_step, "roll-back": roll_back_step, "collect-evidence": evidence_step,
     "measurements": measurements_step,
     "tear-down": tear_down_step, "proof": proof_step}
 
@@ -147,9 +153,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--attempt", default=environ.get("HONUA_DRILL_ATTEMPT") or environ.get("GITHUB_RUN_ATTEMPT") or "1")
     parser.add_argument("--journal-dir", type=Path, default=Path(environ.get("RUNNER_TEMP", ".")) / "gate-stack")
     parser.add_argument("--image", default=environ.get("HONUA_DRILL_IMAGE", ""), help="digest-pinned server image")
-    parser.add_argument("--harness", type=Path, default=Path("harness"), help="install: installer harness checkout")
+    parser.add_argument("--harness", type=Path, default=Path("harness"),
+                        help="install, upgrade: checkout of the installer commit whose template to publish")
     parser.add_argument("--session-file", type=Path, help="keep-session, verify-restored: the source's old session")
-    parser.add_argument("--step", choices=("upgrade", "rollback"), help="change-image: which move this is")
     parser.add_argument("--role", choices=tuple(stack_names("")), help="tear-down: which stack, in this order")
     parser.add_argument("--drill", choices=tuple(PROOFS), help="proof: which drill ran")
     parser.add_argument("--manifest", type=Path, default=Path("platform-manifest.yaml"), help="proof: the candidate")

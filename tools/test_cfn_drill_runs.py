@@ -1,7 +1,9 @@
 """The restore and upgrade drills from install to proof, against an in-memory account seen as the gate lane sees it."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -9,9 +11,17 @@ import pytest
 
 import cfn_drill_stacks
 from booted_restore_proof import build_booted_receipts
-from cfn_drill_fakes import OPERATOR_KEY, OPERATOR_KEY_ID, OPERATOR_SESSION, FakeAccount
+from cfn_drill_fakes import OPERATOR_KEY, OPERATOR_KEY_ID, OPERATOR_SESSION, FakeAccount, install_template
 from cfn_drill_proof import Candidate, ProofError
-from cfn_drill_runs import change_image, require_live_credentials, restore_proof, seed, upgrade_proof, verify_restored
+from cfn_drill_runs import (
+    require_live_credentials,
+    restore_proof,
+    return_to_earlier_release,
+    seed,
+    upgrade_proof,
+    upgrade_to_candidate,
+    verify_restored,
+)
 from cfn_drill_stacks import (
     Drill,
     create_restored,
@@ -22,7 +32,7 @@ from cfn_drill_stacks import (
     snapshot_source,
     tear_down,
 )
-from cfn_upgrade_proof import build_upgrade_receipts
+from cfn_upgrade_proof import UpgradePath, build_upgrade_receipts
 from drill_service import DrillLayer, write_and_read_back
 from gate_restored_databases import RESTORES_DATABASE_TAG
 from launch_stack_aws import AwsCommandError
@@ -44,22 +54,34 @@ NEW_KEY = "restored-key"
 
 @pytest.fixture
 def account(monkeypatch):
-    monkeypatch.setattr(cfn_drill_stacks, "build_disposable_template", _write_template)
-    monkeypatch.setattr(cfn_drill_stacks, "publish_bound_template", lambda _config, _built: None)
     account = FakeAccount()
+    monkeypatch.setattr(cfn_drill_stacks, "build_disposable_template", _write_template)
+    monkeypatch.setattr(cfn_drill_stacks, "publish_bound_template", lambda config, built: account.templates.update(
+        {config.template_url: json.loads(built.read_text())}))
     monkeypatch.setattr(live_failure_stack, "SYSTEM_CLOCK", account.time.clock())
     return account
 
 
 def _write_template(config):
     built = config.journal_dir / "disposable.json"
-    built.write_text(json.dumps({"Mappings": {"Published": {"PostgresClient": {"Image": "client@sha256:5"}}}}))
+    built.write_text((config.harness_dir / "template.json").read_text())
     return built
+
+
+def installer_checkout(directory, template):
+    """One release's installer: a commit with its own template."""
+    directory.mkdir(exist_ok=True)
+    (directory / "template.json").write_text(json.dumps(template))
+    git = ["git", "-C", str(directory), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    for command in (["init", "-q"], ["add", "."], ["commit", "-q", "--allow-empty", "-m", directory.name]):
+        subprocess.run([*git, *command], check=True)
+    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture
 def make_drill(account, tmp_path):
     def make(digest=CANDIDATE.arm64_digest):
+        installer_checkout(tmp_path / "harness", install_template(RetiredSetting="old"))
         config = InstallConfig(
             run_id="42", attempt="1", image=REPOSITORY + digest, harness_dir=tmp_path / "harness",
             journal_dir=tmp_path / "journal", cfn_role_arn="arn:aws:iam::000000000000:role/HonuaGateCfn",
@@ -231,11 +253,24 @@ def test_the_layer_is_used_only_once_its_queued_publishing_has_ended(make_drill)
     assert drill.facts("baseline")["layer"]["collection"] == "7"
 
 
+def candidate_drill(drill):
+    """The same run as its upgrade step sees it: the candidate's image and installer checkout."""
+    harness = drill.config.harness_dir.with_name("candidate-harness")
+    installer_checkout(harness, install_template(NewSetting="on"))
+    return replace(drill, config=replace(drill.config, image=REPOSITORY + CANDIDATE.arm64_digest, harness_dir=harness))
+
+
 def upgrade(drill):
     create_source(drill, {})
     seed(drill, service(drill, "source"))
-    change_image(drill, service(drill, "source"), ("upgrade", REPOSITORY + CANDIDATE.arm64_digest))
-    change_image(drill, service(drill, "source"), ("rollback", REPOSITORY + PRIOR))
+    upgrade_to_candidate(candidate_drill(drill), service(drill, "source"))
+    return_to_earlier_release(drill, service(drill, "source"))
+
+
+def upgrade_path(drill):
+    commits = (cfn_drill_stacks.checked_out_commit(replace(drill.config, harness_dir=drill.config.harness_dir.with_name(name)))
+               for name in ("harness", "candidate-harness"))
+    return UpgradePath(PRIOR, *commits)
 
 
 def test_the_upgrade_drill_ends_in_a_proof_its_verifier_accepts(make_drill):
@@ -243,8 +278,21 @@ def test_the_upgrade_drill_ends_in_a_proof_its_verifier_accepts(make_drill):
     upgrade(drill)
     delete_everything(drill)
     proof = upgrade_proof(drill, CANDIDATE)
-    receipt, = build_upgrade_receipts(proof, CANDIDATE, PRIOR)
+    receipt, = build_upgrade_receipts(proof, CANDIDATE, upgrade_path(drill))
     assert receipt["row"] == "operates-8-upgrade" and proof["cfnUpgrade"]["readsDuringRollback"]["total"] >= 20
+
+
+def test_the_upgrade_drill_moves_the_stack_between_the_templates_of_both_releases(make_drill):
+    drill = make_drill(PRIOR)
+    create_source(drill, {})
+    seed(drill, service(drill, "source"))
+    source = drill.aws.stacks[drill.name("source")]
+    assert source.parameters["RetiredSetting"] == "old" and "NewSetting" not in source.parameters
+    upgrade_to_candidate(candidate_drill(drill), service(drill, "source"))
+    assert source.template == install_template(NewSetting="on") and source.parameters["NewSetting"] == "on"
+    assert "RetiredSetting" not in source.parameters and source.parameters["DeletionProtection"] == "false"
+    return_to_earlier_release(drill, service(drill, "source"))
+    assert source.template == install_template(RetiredSetting="old") and source.image == PRIOR
 
 
 def test_a_read_that_fails_while_tasks_are_replaced_gets_no_receipt(make_drill):
@@ -260,7 +308,7 @@ def test_a_read_that_fails_while_tasks_are_replaced_gets_no_receipt(make_drill):
     upgrade(drill)
     delete_everything(drill)
     with pytest.raises(ProofError, match="readsDuringUpgrade.failed: 1"):
-        build_upgrade_receipts(upgrade_proof(drill, CANDIDATE), CANDIDATE, PRIOR)
+        build_upgrade_receipts(upgrade_proof(drill, CANDIDATE), CANDIDATE, upgrade_path(drill))
 
 
 def test_teardown_finds_the_stacks_by_name_when_the_journal_is_lost(make_drill):

@@ -35,6 +35,7 @@ NEEDS_SERVICE_ROLE = ('create-stack', 'continue-update-rollback', 'create-change
 NEEDS_GATE_TAG = ('create-stack', 'update-stack')
 GATE_TAG_RE = re.compile(r'Key=HonuaGate,Value=true|"Key": "HonuaGate", "Value": "true"')
 UNSCOPED = {('cloudformation', 'list-stacks'), ('logs', 'describe-log-groups'), ('sts', 'get-caller-identity'),
+            ('cloudformation', 'get-template-summary'),
             ('s3api', 'list-buckets'), ('resourcegroupstaggingapi', 'get-resources')}
 # The options that can name the resource each operation is allowed on, with the names the policy matches.
 SCOPED = {

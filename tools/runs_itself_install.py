@@ -77,6 +77,7 @@ class InstallConfig:
     attempt: str = ''
     console_bundle: Path | None = None
     qualification_template_url: str = ''
+    template_suffix: str = ''
 
     @property
     def account(self) -> str:
@@ -87,7 +88,7 @@ class InstallConfig:
     @property
     def template_version(self) -> str:
         suffix = f'-{self.attempt}' if self.attempt else ''
-        return f'qualification-{self.run_id}{suffix}'
+        return f'qualification-{self.run_id}{suffix}{self.template_suffix}'
 
     @property
     def template_bucket(self) -> str:

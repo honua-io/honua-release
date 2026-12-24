@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
+import subprocess
 from typing import Any
 
 from gate_restored_databases import RESTORES_DATABASE_TAG, remove_restored_copy, restore_names
@@ -32,6 +33,7 @@ from live_failure_suite.waiting import Clock, Deadline
 from native_ecs_attempt import RetryableStackRead
 from reap_gate_stacks import database_instances
 from restore_steps import INVALIDATION_SERVICE, steps_parameters, write_steps_template
+from round_receipts import deployed_template_sha256
 from runs_itself_install import InstallConfig, failure_reasons, publish_bound_template, validate_config
 
 SERVER_CONTAINER = "honua"
@@ -39,6 +41,7 @@ ARCHITECTURE_ATTRIBUTE = "ecs.cpu-architecture"
 SERVICE_LIMIT_SECONDS = 15 * 60
 UPDATE_LIMIT_SECONDS = 50 * 60
 MAINTENANCE_TASKS = {"MinTasks": "0", "MaxTasks": "1"}
+CANDIDATE_TEMPLATE_SUFFIX = "-candidate"
 SERVING_TASKS = {"MinTasks": "-1", "MaxTasks": "-1"}
 
 
@@ -106,8 +109,28 @@ def create_source(drill: Drill, environ: dict[str, str]) -> None:
     validate_config(drill.config)
     drill.config.journal_dir.mkdir(parents=True, exist_ok=True)
     require_no_other_install(drill.aws)
-    publish_bound_template(drill.config, build_disposable_template(drill.config))
+    publish_release_template(drill.config)
+    drill.journal.record("source", installerSha=checked_out_commit(drill.config))
     create_install(drill, "source", sign_in_parameters(environ))
+
+
+def publish_release_template(config: InstallConfig) -> None:
+    publish_bound_template(config, build_disposable_template(config))
+
+
+def checked_out_commit(config: InstallConfig) -> str:
+    return subprocess.run(["git", "-C", str(config.harness_dir), "rev-parse", "HEAD"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def candidate_release(config: InstallConfig) -> InstallConfig:
+    """The same run's settings with a template address of its own, so that both releases stay published."""
+    return replace(config, template_suffix=CANDIDATE_TEMPLATE_SUFFIX)
+
+
+def running_template(drill: Drill, role: str) -> str:
+    return deployed_template_sha256(drill.aws(
+        "cloudformation", "get-template", "--stack-name", drill.facts(role)["id"], "--template-stage", "Original"))
 
 
 def snapshot_source(drill: Drill) -> None:
@@ -184,6 +207,13 @@ def has_stopped(drill: Drill, role: str) -> bool:
         return False
     # Listed second: a task asked to stop between the two lists is then still seen.
     return all(task["lastStatus"] == "STOPPED" for task in tasks_of(drill.aws, service, "STOPPED"))
+
+
+def carried_parameters(drill: Drill, stack: dict[str, Any], template_url: str) -> dict[str, Any]:
+    """The stack's parameters that the template still declares; CloudFormation refuses to carry over any other."""
+    summary = drill.aws("cloudformation", "get-template-summary", "--template-url", template_url)
+    declared = {item["ParameterKey"] for item in summary["Parameters"]}
+    return {"Parameters": [item for item in stack.get("Parameters") or [] if item["ParameterKey"] in declared]}
 
 
 def updated_parameters(stack: dict[str, Any], changes: dict[str, str]) -> str:

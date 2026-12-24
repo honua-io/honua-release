@@ -24,8 +24,10 @@ after a first, short start of the server on the restored database.
 
 ## Upgrade drill
 
-It installs the last promoted release, moves to the candidate through a change set, and returns. It reads the layer the
-whole time, and one failed read fails the drill. Without an earlier promoted release the drill stops before it installs
+It installs the last promoted release from that release's own template, moves the stack to the candidate's template and
+image through a change set, and returns to the earlier template and image. Both installer commits come from the release
+manifests, and the proof records the template the stack ran at each point. The drill reads the layer the whole time, and
+one failed read fails it. Without an earlier promoted release the drill stops before it installs
 anything, and no upgrade receipt exists.
 
 ## Verify a proof

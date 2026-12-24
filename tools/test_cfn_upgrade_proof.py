@@ -12,6 +12,8 @@ import cfn_upgrade_proof as upgrade
 CANDIDATE = {"sha": "a" * 40, "digest": "sha256:" + "1" * 64, "platformDigests": {"arm64": "sha256:" + "2" * 64}}
 PRIOR = {"sha": "b" * 40, "digest": "sha256:" + "7" * 64, "platformDigests": {"arm64": "sha256:" + "8" * 64}}
 LOCK_DIGEST = "sha256:" + "3" * 64
+INSTALLERS = {"manifest": "c" * 40, "prior-manifest": "d" * 40}
+NEW_TEMPLATE, OLD_TEMPLATE = "sha256:" + "5" * 64, "sha256:" + "6" * 64
 NEW, OLD = CANDIDATE["platformDigests"]["arm64"], PRIOR["platformDigests"]["arm64"]
 PROOF = {
     "schema": upgrade.SCHEMA_UPGRADE_PROOF, "status": "PASS", "observedAt": "2027-01-05T00:00:00Z",
@@ -19,6 +21,9 @@ PROOF = {
     "imageDigest": CANDIDATE["digest"], "arm64Digest": NEW, "platformLockDigest": LOCK_DIGEST,
     "cleanup": {"alwaysRan": True, "left": []},
     "cfnUpgrade": {
+        "nMinusOneInstallerSha": INSTALLERS["prior-manifest"], "candidateInstallerSha": INSTALLERS["manifest"],
+        "nMinusOneTemplateSha256": OLD_TEMPLATE, "upgradedTemplateSha256Observed": NEW_TEMPLATE,
+        "rollbackTemplateSha256Observed": OLD_TEMPLATE,
         "nMinusOneDigest": OLD, "candidateDigest": NEW, "upgradedDigestObserved": NEW, "rollbackDigestObserved": OLD,
         "changeSetExecuted": True, "rollbackExecuted": True, "featuresPreservedAfterUpgrade": True,
         "featuresPreservedAfterRollback": True, "readsDuringUpgrade": {"total": 60, "failed": 0},
@@ -31,7 +36,7 @@ def verify(tmp_path):
         paths = {}
         for name, server in (("manifest", CANDIDATE), ("prior-manifest", prior)):
             paths[name] = tmp_path / f"{name}.yaml"
-            paths[name].write_text(yaml.safe_dump({"components": {"honua-server": server}}))
+            paths[name].write_text(yaml.safe_dump({"components": {"honua-server": server}, "installer": {"sha": INSTALLERS[name]}}))
         (tmp_path / "proof.json").write_text(json.dumps(proof))
         return upgrade.main([
             "--manifest", str(paths["manifest"]), "--prior-manifest", str(paths["prior-manifest"]),
@@ -48,6 +53,9 @@ def test_a_complete_proof_emits_the_upgrade_receipt(verify, tmp_path):
 
 
 @pytest.mark.parametrize("gap", [
+    ("upgradedTemplateSha256Observed", OLD_TEMPLATE), ("rollbackTemplateSha256Observed", NEW_TEMPLATE),
+    ("nMinusOneInstallerSha", INSTALLERS["manifest"]), ("candidateInstallerSha", INSTALLERS["prior-manifest"]),
+    ("candidateInstallerSha", None),
     ("nMinusOneDigest", NEW), ("upgradedDigestObserved", OLD), ("rollbackDigestObserved", NEW),
     ("changeSetExecuted", False), ("rollbackExecuted", False), ("featuresPreservedAfterUpgrade", False),
     ("featuresPreservedAfterRollback", None), ("readsDuringUpgrade", {"total": 60, "failed": 1}),
