@@ -17,18 +17,28 @@ import run_runs_itself_qualification as ri_driver
 import runs_itself_install as ri_install
 import validate_platform as vp
 import validate_platform_lock as lock_validator
-from test_installer_package import CONSOLE_HEX, FakeHost
+from test_installer_package import (
+    CONSOLE_HEX, SERVER_DIGEST, SERVER_IMAGE, FakeHost, published_template, server_pins,
+)
 from test_platform import _real_files
 from test_platform_lock import DIGEST, INSTALLER_PACKAGE, REVISION, evidence_manifest, valid_lock
-from test_release_promise_v2 import ADMISSION, CANDIDATE, LOCK, LOCK_BYTES, OBSERVED, built_row, receipt, run
+from test_release_promise_v2 import ADMISSION, CANDIDATE, LOCK, LOCK_BYTES, built_row, receipt, run
 from test_run_runs_itself_qualification import FakeRunsItselfAws, FakeTap, _config as _ri_config, _deps as _ri_deps, _fake_gate_runner
 from test_runs_itself_install import FakeAws as FakeInstallAws, _config as _install_config
 
 ROOT = Path(__file__).resolve().parents[1]
 CUSTOMER_URL = "https://packages.example.test/candidate/customer/"
 QUAL_URL = "https://packages.example.test/candidate/qualification/"
-CUSTOMER_TEMPLATE = b"Resources:\n  Role:\n    Type: AWS::IAM::Role\n"
-QUAL_TEMPLATE = b'{"Resources":{"Role":{"Type":"AWS::IAM::Role","Properties":{"PermissionsBoundary":"b"}}}}\n'
+CUSTOMER_TEMPLATE = published_template()
+STALE_IMAGE = "ghcr.io/honua-io/honua-server@sha256:" + "8" * 64
+
+
+def _qualification_template(image: str = SERVER_IMAGE) -> bytes:
+    role = {"Type": "AWS::IAM::Role", "Properties": {"PermissionsBoundary": "b"}}
+    return json.dumps({"Mappings": {"Published": {"Server": {"Image": image}}}, "Resources": {"Role": role}}).encode()
+
+
+QUAL_TEMPLATE = _qualification_template()
 QUAL_DIGEST = "sha256:" + "c" * 64
 
 
@@ -37,18 +47,18 @@ def _manifest_bytes(template: bytes, console_hex: str = CONSOLE_HEX) -> bytes:
     return json.dumps({"version": "2026.1-rc.3", "sha256": digests}, indent=2).encode() + b"\n"
 
 
-def _dual_manifest(qual_overrides: dict | None = None) -> tuple[dict, FakeHost]:
+def _dual_manifest(qual_overrides: dict | None = None, qual_template: bytes = QUAL_TEMPLATE) -> tuple[dict, FakeHost]:
     cust_manifest = _manifest_bytes(CUSTOMER_TEMPLATE)
-    qual_manifest = _manifest_bytes(QUAL_TEMPLATE)
+    qual_manifest = _manifest_bytes(qual_template)
     customer = {"url": CUSTOMER_URL, "manifestSha256": pkg.sha256_digest(cust_manifest),
                 "templateSha256": pkg.sha256_digest(CUSTOMER_TEMPLATE)}
     qual = {"url": QUAL_URL, "manifestSha256": pkg.sha256_digest(qual_manifest),
-            "templateSha256": pkg.sha256_digest(QUAL_TEMPLATE), **(qual_overrides or {})}
+            "templateSha256": pkg.sha256_digest(qual_template), **(qual_overrides or {})}
     host = FakeHost({
         CUSTOMER_URL + "manifest.json": cust_manifest, CUSTOMER_URL + "deploy.yaml": CUSTOMER_TEMPLATE,
-        QUAL_URL + "manifest.json": qual_manifest, QUAL_URL + "deploy.yaml": QUAL_TEMPLATE,
+        QUAL_URL + "manifest.json": qual_manifest, QUAL_URL + "deploy.yaml": qual_template,
     })
-    return {"installer": {"sha": REVISION, "package": customer, "qualificationPackage": qual}}, host
+    return {**server_pins(), "installer": {"sha": REVISION, "package": customer, "qualificationPackage": qual}}, host
 
 
 def test_committed_manifest_declares_pending_qualification_package():
@@ -148,19 +158,42 @@ def test_release_promise_v2_fails_closed_when_qualification_hash_is_pending_miss
             assert problem == "the lock binds no qualificationTemplateSha256"
 
 
+def test_a_qualification_package_pinning_another_server_is_refused(tmp_path, capsys):
+    doc, host = _dual_manifest(qual_template=_qualification_template(STALE_IMAGE))
+    manifest_path = tmp_path / "platform-manifest.yaml"
+    manifest_path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    assert pkg.main(["--manifest", str(manifest_path), "--kind", "qualification",
+                     "--out", str(tmp_path / "qual")], fetch=host) == 1
+    assert "installer.qualificationPackage" in capsys.readouterr().err
+
+
+def _package_directory(path: Path, template: bytes) -> Path:
+    path.mkdir()
+    (path / "deploy.yaml").write_bytes(template)
+    (path / "manifest.json").write_bytes(_manifest_bytes(template))
+    return path
+
+
+@pytest.mark.parametrize(("customer", "qualification", "refused"), [
+    (published_template(STALE_IMAGE), QUAL_TEMPLATE, "installer.package"),
+    (CUSTOMER_TEMPLATE, _qualification_template(STALE_IMAGE), "installer.qualificationPackage"),
+    (published_template(""), QUAL_TEMPLATE, "installer.package"),
+])
+def test_an_install_receipt_is_refused_when_a_package_pins_another_server(tmp_path, customer, qualification, refused):
+    source = rounds.InstalledFrom(_package_directory(tmp_path / "customer", customer), REVISION,
+                                  _package_directory(tmp_path / "qual", qualification))
+    with pytest.raises(pkg.PackageError, match=f"{refused} .*Server.Image"):
+        rounds.observed_identities({"imageDigest": SERVER_DIGEST}, {"TemplateBody": json.loads(qualification)}, source)
+
+
 def test_observed_identities_record_both_distinct_templates_and_matching_console(tmp_path):
-    customer_dir, qual_dir = tmp_path / "customer", tmp_path / "qual"
-    customer_dir.mkdir()
-    qual_dir.mkdir()
-    (customer_dir / "deploy.yaml").write_bytes(CUSTOMER_TEMPLATE)
-    (customer_dir / "manifest.json").write_bytes(_manifest_bytes(CUSTOMER_TEMPLATE))
-    (qual_dir / "deploy.yaml").write_bytes(QUAL_TEMPLATE)
-    (qual_dir / "manifest.json").write_bytes(_manifest_bytes(QUAL_TEMPLATE))
-    install = {"imageDigest": OBSERVED["serverDigest"]}
+    customer_dir = _package_directory(tmp_path / "customer", CUSTOMER_TEMPLATE)
+    qual_dir = _package_directory(tmp_path / "qual", QUAL_TEMPLATE)
+    install = {"imageDigest": SERVER_DIGEST}
     deployed = {"TemplateBody": json.loads(QUAL_TEMPLATE)}
     observed = rounds.observed_identities(install, deployed, rounds.InstalledFrom(customer_dir, REVISION, qual_dir))
     assert observed == {
-        "serverDigest": OBSERVED["serverDigest"],
+        "serverDigest": SERVER_DIGEST,
         "installerSha": REVISION,
         "templateSha256": pkg.sha256_digest(CUSTOMER_TEMPLATE),
         "qualificationTemplateSha256": pkg.sha256_digest(QUAL_TEMPLATE),

@@ -5,6 +5,9 @@ The candidate freeze publishes the installer package under a candidate prefix an
 `manifest.json` and `deploy.yaml` digests in `platform-manifest.yaml` `installer.package`. A stack
 installs from the candidate only through bytes that match both pins; while any pin is pending this
 refuses before the first network call, so no stack is installed from anything else.
+
+A gate passes its own server image to every install, so only a comparison shows which image a customer
+gets: the one the entry template pins must be the candidate's server digest in a listed repository.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from typing import Callable
 import yaml
 
 from candidate_prefix import PENDING, is_candidate_prefix, package_collisions
+from cfn_template import parse_template_body
 
 PACKAGE_PINS = ('url', 'manifestSha256', 'templateSha256')
 PACKAGE_SECTIONS = {'customer': 'package', 'qualification': 'qualificationPackage'}
@@ -30,6 +34,9 @@ CONSOLE_ARCHIVE = 'console.zip'
 FETCH_TIMEOUT_SECONDS = 60
 DIGEST_RE = re.compile(r'sha256:[0-9a-f]{64}')
 HEX_DIGEST_RE = re.compile(r'[0-9a-f]{64}')
+SERVER_IMAGE_PIN = 'Mappings.Published.Server.Image'
+SERVER_REPOSITORIES = frozenset({'ghcr.io/honua-io/honua-server'})
+PINNED_IMAGE_RE = re.compile(r'(?P<repository>[^\s@]+?)(?::\w[\w.-]*)?@(?P<digest>sha256:[0-9a-f]{64})')
 
 Fetch = Callable[[str], bytes]
 
@@ -106,6 +113,38 @@ def verified_package(package: dict, fetch: Fetch, label: str = 'installer.packag
     return {PACKAGE_MANIFEST: manifest_bytes, ENTRY_TEMPLATE: template_bytes}
 
 
+def candidate_server_digest(manifest: dict) -> str:
+    """The server index digest the candidate lock takes from the manifest."""
+    components = manifest.get('components')
+    server = components.get('honua-server') if isinstance(components, dict) else None
+    digest = server.get('digest') if isinstance(server, dict) else None
+    if not DIGEST_RE.fullmatch(str(digest)):
+        raise PackageError('components.honua-server.digest must be sha256:<64 hex>')
+    return digest
+
+
+def _published_server_image(template: bytes) -> object:
+    value: object = parse_template_body(template.decode('utf-8'))
+    for key in SERVER_IMAGE_PIN.split('.'):
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def require_server_image(template: bytes, server_digest: str, label: str) -> None:
+    """Refuse a package whose entry template installs another server than `server_digest`."""
+    image = _published_server_image(template)
+    pinned = PINNED_IMAGE_RE.fullmatch(image) if isinstance(image, str) else None
+    if pinned is None:
+        raise PackageError(f'{label} {ENTRY_TEMPLATE} {SERVER_IMAGE_PIN} must be <repository>@sha256:<64 hex>, '
+                           f'not {image!r}')
+    if pinned['repository'] not in SERVER_REPOSITORIES:
+        raise PackageError(f'{label} {ENTRY_TEMPLATE} {SERVER_IMAGE_PIN} pulls from {pinned["repository"]}, '
+                           f'not from {", ".join(sorted(SERVER_REPOSITORIES))}')
+    if pinned['digest'] != server_digest:
+        raise PackageError(f'{label} {ENTRY_TEMPLATE} {SERVER_IMAGE_PIN} is {pinned["digest"]}, '
+                           f'but the candidate server is {server_digest}')
+
+
 def anonymous_https_get(url: str) -> bytes:
     """GET without credentials: no netrc, no proxy or CA settings from the environment, no redirects."""
     import requests
@@ -135,8 +174,12 @@ def fetch_qualification_or_customer(manifest_path: Path, out: Path, target: tupl
     """Write the verified package files for `kind` to `out` and return the entry template URL."""
     kind, fetch = target
     _, label = _section_label(kind)
-    package = published_package(yaml.safe_load(manifest_path.read_text(encoding='utf-8')) or {}, kind)
-    _write_files(verified_package(package, fetch, label), out)
+    manifest = yaml.safe_load(manifest_path.read_text(encoding='utf-8')) or {}
+    package = published_package(manifest, kind)
+    server_digest = candidate_server_digest(manifest)
+    files = verified_package(package, fetch, label)
+    require_server_image(files[ENTRY_TEMPLATE], server_digest, label)
+    _write_files(files, out)
     return package['url'] + ENTRY_TEMPLATE
 
 
