@@ -2,82 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
 
 from launch_stack_aws import AwsCommandError
-from tools.live_failure_fake_service import (
-    CANCELLED,
-    COMPLETED,
-    FAILED,
-    JOB_SECONDS,
-    NO_ANSWER,
-    OPERATOR_KEY,
-    PUBLISH_SECONDS,
-    SYNCHRONOUS_PUBLISH_ROWS,
-    FakeService,
-)
-from tools.live_failure_fakes import (
-    ACCOUNT,
-    ALARMS,
-    BAD_IMAGE,
-    GOOD_IMAGE,
-    STACK_NAME,
-    STOP_ALARM,
-    FakeAws,
-    World,
-    fis_template,
-    task_arn,
-)
-from tools.live_failure_suite import CASES, StackVariant, evaluate_suite, resolve_cases, worker_job
+from tools.live_failure_fakes import ACCOUNT, ALARMS, GOOD_IMAGE, STOP_ALARM, World, fis_template, task_arn
+from tools.live_failure_lab import HA, STANDARD, Lab, lab, outage, red, small_import  # noqa: F401
+from tools.live_failure_suite import CASES
 from tools.live_failure_suite.assertions import DataProbe
 from tools.live_failure_suite.aws_calls import RecordedAws
-from tools.live_failure_suite.injectors import TargetContext
-from tools.live_failure_suite.live import LiveInputs, run_live
-from tools.live_failure_suite.models import OutcomeStatus, SuiteSummary
+from tools.live_failure_suite.models import OutcomeStatus
 from tools.live_failure_suite.probe_layer import ProbeLayer, imported_table
 from tools.live_failure_suite.service_api import ServiceError
 from tools.live_failure_suite.suite_runner import CaseRunner
 from tools.live_failure_suite.waiting import Clock, Deadline, StepTimeout
-
-HA = StackVariant.HIGH_AVAILABILITY
-STANDARD = StackVariant.STANDARD
-
-
-@pytest.fixture(autouse=True)
-def small_import(monkeypatch):
-    monkeypatch.setattr(worker_job, "JOB_ROWS", SYNCHRONOUS_PUBLISH_ROWS + 1)
-
-
-@dataclass
-class Lab:
-    world: World
-    aws: FakeAws
-    service: FakeService
-    minutes: float = 600
-
-    def run(self, *case_ids: str) -> SuiteSummary:
-        cases = resolve_cases("custom", ",".join(case_ids))
-        context = TargetContext(
-            stack_name=STACK_NAME, region="us-east-1", stack_variant=self.world.variant,
-            good_image_uri=GOOD_IMAGE, bad_image_uri=BAD_IMAGE, client_token="run-1")
-        run = run_live(cases, context, LiveInputs(
-            aws=self.aws, send=self.service.send, api_key=OPERATOR_KEY, minutes=self.minutes,
-            clock=self.world.time.clock()))
-        return evaluate_suite(cases, run.observations, run.problems)
-
-
-def lab(variant: StackVariant = STANDARD) -> Lab:
-    world = World(variant=variant)
-    return Lab(world, FakeAws(world), FakeService(world))
-
-
-def red(summary: SuiteSummary, expected: str) -> None:
-    said = "; ".join([*summary.reasons, *(item.error for item in summary.results)])
-    assert (summary.overall, summary.exit_code) == ("fail", 1)
-    assert expected in said, said
 
 
 def test_every_case_runs_and_the_suite_passes_on_an_install_that_recovers():
@@ -393,11 +332,6 @@ def test_a_reboot_without_a_reported_failover_is_red():
     red(subject.run("database_failover"), "timed out waiting for the install to recover")
 
 
-def outage(subject: Lab, starts: float, seconds: float) -> None:
-    subject.world.time.after(starts, lambda: setattr(subject.world, "reachable", False))
-    subject.world.time.after(starts + seconds, lambda: setattr(subject.world, "reachable", True))
-
-
 @pytest.mark.parametrize("case_id", ["upgrade_good_config", "upgrade_good_image"])
 def test_a_planned_change_that_interrupts_the_service_is_red(case_id):
     subject = lab()
@@ -472,61 +406,6 @@ def test_a_nine_second_gap_during_a_planned_change_is_red():
     red(subject.run("upgrade_good_config"), "writes failed during the change")
 
 
-def test_the_interruption_of_a_password_rotation_is_accepted_and_measured():
-    [result] = lab().run("expired_credential").results
-    assert result.status is OutcomeStatus.PASS
-    [bounded] = [item for item in result.assertions if item.name == "rotation_interruption_bounded"]
-    measured = bounded.measured
-    assert 0 < measured["failedWrites"] < measured["sentWrites"]
-    assert 35 <= measured["interruptionSeconds"] <= 50
-    started, ended = measured["rotationWindow"]
-    first_failure, last_failure = measured["failedWritesAt"]
-    assert started < first_failure < last_failure < ended
-
-
-def test_a_password_rotation_without_an_interruption_passes(monkeypatch):
-    monkeypatch.setattr("tools.live_failure_fakes.FakeUpdates._change_password", lambda updates: setattr(
-        updates.world, "database_password", updates.world.parameters["ApplicationDatabasePasswordGeneration"]))
-    [result] = lab().run("expired_credential").results
-    assert result.status is OutcomeStatus.PASS
-    [bounded] = [item for item in result.assertions if item.name == "rotation_interruption_bounded"]
-    assert (bounded.measured["failedWrites"], bounded.measured["interruptionSeconds"]) == (0, 0)
-
-
-def break_after(subject: Lab, method: str, starts: float, seconds: float) -> None:
-    step = getattr(subject.aws.updates, method)
-
-    def step_then_break(*arguments):
-        step(*arguments)
-        outage(subject, starts, seconds)
-
-    setattr(subject.aws.updates, method, step_then_break)
-
-
-@pytest.mark.parametrize(("method", "starts"), [("execute", 5), ("_complete", 1)], ids=["before", "after"])
-def test_writes_that_fail_outside_the_rotation_window_are_red(method, starts):
-    subject = lab()
-    break_after(subject, method, starts, 10)
-    red(subject.run("expired_credential"), "outside the rotation window")
-
-
-def test_writes_that_fail_longer_than_the_documented_rotation_are_red(monkeypatch):
-    monkeypatch.setattr("tools.live_failure_fakes.TASK_REPLACEMENT_SECONDS", 150)
-    red(lab().run("expired_credential"), "more than the documented 120 s")
-
-
-def test_writes_that_fail_again_after_the_rotation_are_red():
-    subject = lab()
-    break_after(subject, "_complete", 90, 10)
-    red(subject.run("expired_credential"), "broke again after it recovered")
-
-
-def test_a_write_lost_in_the_rotation_window_is_red():
-    subject = lab()
-    subject.service.lose_writes_after = 35
-    red(subject.run("expired_credential"), "checksum mismatch")
-
-
 def test_a_task_added_by_automatic_scaling_is_no_broken_recovery():
     subject = lab()
     subject.world.time.after(270, lambda: setattr(subject.world, "desired", 2))
@@ -539,21 +418,6 @@ def test_one_error_answer_during_a_planned_change_is_red():
     subject.world.time.after(40, lambda: setattr(subject.world, "fault", "ServeErrors"))
     subject.world.time.after(44, lambda: setattr(subject.world, "fault", ""))
     red(subject.run("upgrade_good_config"), "writes failed during the change")
-
-
-def test_imports_that_were_never_interrupted_are_cancelled():
-    subject = lab()
-    submit = subject.service._import
-
-    def submit_then_lose_health(options):
-        if subject.service.jobs:
-            subject.world.desired = 2
-        return submit(options)
-
-    subject.service._import = submit_then_lose_health
-    red(subject.run("worker_killed_mid_job"), "nothing was injected")
-    imports = [job for job in subject.service.jobs.values() if job.rows > 1]
-    assert imports and {job.outcome for job in imports} == {CANCELLED}
 
 
 def test_a_probe_write_without_a_feature_id_is_a_failed_write():
@@ -605,247 +469,16 @@ def test_an_upgrade_to_the_running_image_proves_nothing():
     red(subject.run("upgrade_good_image"), "nothing to upgrade")
 
 
-def test_a_failed_import_that_nobody_is_told_about_is_red():
-    subject = lab()
-    subject.world.find = lambda _rule: None
-    red(subject.run("worker_killed_mid_job"), "does not report a failed job")
-
-
 def test_a_missing_inbox_entry_is_red():
     subject = lab(HA)
     subject.world.find = lambda _rule: None
     red(subject.run("database_failover"), "missing expected ops-inbox entry 'rds-failover'")
 
 
-UNTOLERATED_STAGES = (
-    "diagnosed:server_wedged", "action:requested", "action:unknown", "action:rate_limited", "action:suppressed",
-    "needs_person", "probe_blocked", "probe_unexpected", "observed", "diagnosed:facts_unavailable", "some_new_stage")
-
-
-def report_stages(subject: Lab, *stages: tuple[float, str]) -> None:
-    """Report one incident's stages, each so many seconds after the fault began."""
-    def begin(fault):
-        def begun():
-            for seconds, stage in stages:
-                subject.world.time.after(seconds, lambda stage=stage: subject.world.report_watchdog_stage(stage))
-            return fault()
-        return begun
-
-    subject.world.stop_task = begin(subject.world.stop_task)
-    subject.world.fail_over = begin(subject.world.fail_over)
-
-
-@pytest.mark.parametrize(("case_id", "stage"), [
-    ("ecs_task_kill", "diagnosed:tasks_unhealthy"), ("ecs_task_kill", "diagnosed:deployment_unknown"),
-    ("ecs_task_kill", "recovered"),
-    ("database_failover", "diagnosed:tasks_unhealthy"), ("database_failover", "diagnosed:deployment_unknown"),
-    ("database_failover", "diagnosed:database_unavailable"), ("database_failover", "recovered")])
-def test_a_watchdog_notice_of_the_outage_itself_is_tolerated(case_id, stage):
-    subject = lab(HA)
-    report_stages(subject, (50, stage))
-    assert subject.run(case_id).overall == "pass"
-
-
-@pytest.mark.parametrize("recovers", [False, True])
-@pytest.mark.parametrize(("case_id", "stage"), [
-    *((case_id, stage) for case_id in ("ecs_task_kill", "database_failover") for stage in UNTOLERATED_STAGES),
-    ("ecs_task_kill", "diagnosed:database_unavailable")])
-def test_any_other_watchdog_notice_is_red_even_when_the_site_recovers(case_id, stage, recovers):
-    subject = lab(HA)
-    report_stages(subject, (50, "diagnosed:tasks_unhealthy"), (60, stage), *([(100, "recovered")] if recovers else []))
-    red(subject.run(case_id), f"unexpected ops-inbox entries: watchdog-incident: Watchdog incident: {stage}")
-
-
-def test_a_watchdog_notice_is_red_in_a_case_that_causes_no_outage():
-    subject = lab()
-    subject.world.time.after(40, lambda: subject.world.report_watchdog_stage("diagnosed:tasks_unhealthy"))
-    red(subject.run("upgrade_good_config"), "unexpected ops-inbox entries: watchdog-incident")
-
-
-@pytest.mark.parametrize("own_date", [False, True], ids=["first sighting", "own date"])
-def test_a_late_recovery_of_a_judged_incident_needs_no_other_case(own_date):
-    subject = lab()
-    report_stages(subject, (50, "diagnosed:tasks_unhealthy"))
-
-    def recover():
-        if own_date:
-            subject.world.findings = []
-        subject.world.report_watchdog_stage("recovered")
-
-    execute = subject.aws.updates.execute
-
-    def recover_in_the_next_case(name):
-        execute(name)
-        subject.world.time.after(20, recover)
-
-    subject.aws.updates.execute = recover_in_the_next_case
-    summary = subject.run("ecs_task_kill", "upgrade_good_config")
-    assert summary.overall == "pass", summary.reasons
-
-
-@pytest.mark.parametrize("stages", [("needs_person",), ("action:requested", "recovered"), ("diagnosed:tasks_unhealthy",)])
-def test_a_late_worse_stage_of_a_judged_incident_is_red(stages):
-    subject = lab()
-    report_stages(subject, (50, "diagnosed:deployment_unknown"))
-    execute = subject.aws.updates.execute
-
-    def worsen_in_the_next_case(name):
-        execute(name)
-        for index, stage in enumerate(stages):
-            subject.world.time.after(20 + 20 * index, lambda stage=stage: subject.world.report_watchdog_stage(stage))
-
-    subject.aws.updates.execute = worsen_in_the_next_case
-    red(subject.run("ecs_task_kill", "upgrade_good_config"),
-        f"outside every case: watchdog-incident: Watchdog incident: {stages[0]}")
-
-
-def test_a_recovery_of_an_incident_no_case_judged_is_red():
-    subject = lab()
-    report_stages(subject, (50, "diagnosed:tasks_unhealthy"))
-    execute = subject.aws.updates.execute
-
-    def another_recovery(name):
-        execute(name)
-        subject.world.time.after(20, lambda: subject.world.report_watchdog_stage("recovered", "incident-2"))
-
-    subject.aws.updates.execute = another_recovery
-    red(subject.run("ecs_task_kill", "upgrade_good_config"), "Watchdog incident: recovered")
-
-
 def test_an_unexpected_inbox_entry_is_red():
     subject = lab()
     subject.world.time.after(100, lambda: subject.world.find("job-failed"))
     red(subject.run("ecs_task_kill"), "unexpected ops-inbox entries: job-failed")
-
-
-@pytest.mark.parametrize("outcome", [COMPLETED, FAILED])
-def test_an_interrupted_import_may_finish_or_fail_cleanly(outcome):
-    subject = lab()
-    subject.service.interrupted_outcome = outcome
-    assert subject.run("worker_killed_mid_job").overall == "pass"
-    assert (subject.service.tables, subject.service.services) == ({}, {})
-
-
-def test_an_interrupted_import_that_ends_cancelled_is_red():
-    subject = lab()
-    subject.service.interrupted_outcome = CANCELLED
-    red(subject.run("worker_killed_mid_job"), "ended Cancelled, although nobody cancelled it")
-
-
-@pytest.mark.parametrize("outcome", ["Failed", "Cancelled"])
-def test_an_import_that_cannot_be_published_is_red_and_its_table_removed(outcome):
-    subject = lab()
-    subject.service.interrupted_outcome = COMPLETED
-    subject.service.publish_outcome = outcome
-    red(subject.run("worker_killed_mid_job"), f"publishing the table ended {outcome}")
-    assert subject.service.tables == {}
-
-
-def test_clean_up_waits_for_a_publish_job_that_is_still_running(monkeypatch):
-    monkeypatch.setattr(worker_job, "PUBLISH_LIMIT_SECONDS", PUBLISH_SECONDS / 2 + 10)
-    subject = lab()
-    subject.service.interrupted_outcome = COMPLETED
-    summary = subject.run("worker_killed_mid_job")
-    red(summary, "timed out waiting for the imported table to be published")
-    assert "clean-up failed" not in summary.results[0].error
-    assert (subject.service.tables, subject.service.services) == ({}, {})
-
-
-def test_clean_up_removes_what_it_can_and_reports_every_table_it_cannot():
-    subject = lab(HA)
-    subject.service.kept_tables = {"gate_job_run_1_1", "gate_job_run_1_2"}
-    summary = subject.run("worker_killed_mid_job")
-    red(summary, "/gate_job_run_1_1 answered 409")
-    red(summary, "/gate_job_run_1_2 answered 409")
-    assert set(subject.service.tables) == {"gate_job_run_1_1", "gate_job_run_1_2"}
-
-
-def test_a_service_that_cannot_be_removed_does_not_keep_its_table_from_being_tried():
-    subject = lab()
-    subject.service.interrupted_outcome = COMPLETED
-    subject.service.refuse_removal = True
-    summary = subject.run("worker_killed_mid_job")
-    red(summary, "/services/gate_job_run_1_0 answered 409")
-    red(summary, "/tables/public/gate_job_run_1_0 answered 409")
-
-
-def fail_job_reads(subject: Lab, statuses: list[int]) -> None:
-    """The next job reads after the task has been stopped end this way."""
-    stop_task = subject.world.stop_task
-
-    def stop_then_fail_reads():
-        subject.service.failed_job_reads = list(statuses)
-        return stop_task()
-
-    subject.world.stop_task = stop_then_fail_reads
-
-
-@pytest.mark.parametrize("status", [NO_ANSWER, 500, 503])
-def test_a_job_read_that_the_service_cannot_answer_is_repeated(status):
-    subject = lab()
-    fail_job_reads(subject, [status])
-    assert subject.run("worker_killed_mid_job").overall == "pass"
-    assert subject.service.failed_job_reads == []
-
-
-def test_a_publish_job_read_that_the_service_cannot_answer_is_repeated():
-    subject = lab()
-    subject.service.interrupted_outcome = COMPLETED
-    publish = subject.service._publish
-
-    def publish_then_fail_a_read(layer):
-        if layer["table"].startswith("gate_job"):
-            subject.service.failed_job_reads = [503]
-        return publish(layer)
-
-    subject.service._publish = publish_then_fail_a_read
-    assert subject.run("worker_killed_mid_job").overall == "pass"
-    assert subject.service.failed_job_reads == []
-
-
-def test_a_refused_job_read_ends_the_case():
-    subject = lab()
-    fail_job_reads(subject, [404])
-    red(subject.run("worker_killed_mid_job"), "answered 404")
-
-
-def test_job_reads_that_never_succeed_end_with_the_time_limit():
-    subject = lab()
-    fail_job_reads(subject, [503] * 10_000)
-    red(subject.run("worker_killed_mid_job"), "timed out waiting for the install to recover")
-
-
-def test_the_import_progress_at_the_fault_is_recorded():
-    [result] = lab().run("worker_killed_mid_job").results
-    [clean] = [item for item in result.assertions if item.name == "no_partial_layer"]
-    assert len(clean.measured) == 2
-    for progress in clean.measured:
-        assert 0 < progress["rowsProcessed"] < SYNCHRONOUS_PUBLISH_ROWS
-        assert 5 <= progress["secondsSinceQueued"] < JOB_SECONDS
-
-
-def test_an_interrupted_import_that_leaves_a_partial_table_is_red():
-    subject = lab()
-    subject.service.leave_partial_table = True
-    red(subject.run("worker_killed_mid_job"), "left a partial table")
-
-
-def test_an_import_that_ended_before_the_fault_proves_nothing(monkeypatch):
-    monkeypatch.setattr("tools.live_failure_fake_service.JOB_SECONDS", 2.0)
-    red(lab().run("worker_killed_mid_job"), "raise JOB_ROWS")
-
-
-def test_an_import_that_completes_on_the_stopped_task_was_not_interrupted():
-    subject = lab()
-    read_job = subject.service._job
-
-    def finished_before_the_stop(job_id):
-        job = read_job(job_id)
-        worker = subject.service.world.experiment.get("target", "").rsplit("/", 1)[-1]
-        return {**job, "status": 2, "instanceId": worker} if worker and job["status"] == 3 else job
-
-    subject.service._job = finished_before_the_stop
-    red(subject.run("worker_killed_mid_job"), "nothing interrupted it")
 
 
 def test_a_revoked_key_that_still_works_is_red():

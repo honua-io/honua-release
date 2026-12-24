@@ -61,7 +61,7 @@ class CredentialRotation(ChangeSetProcedure):
         }
 
     def _interruption(self) -> dict[str, Any]:
-        """Writes may fail only while ECS replaces the old tasks, and no longer than the installer documents."""
+        """Writes may fail only while ECS replaces the old tasks, for at most the time the installer documents."""
         tally, window = self.session.outage_tally, self._rotation_window()
         failures = [moment.utc for moment in (tally.first_failure, tally.last_failure) if moment]
         seconds = tally.interruption_seconds

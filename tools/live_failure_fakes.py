@@ -177,7 +177,13 @@ class World:
 
     def deploy(self, release: int, status: str) -> None:
         now = self.time.utc().isoformat()
-        self.deployments.append({"release": release, "status": status, "createdAt": now, "finishedAt": now})
+        ended = {} if status == "IN_PROGRESS" else {"finishedAt": now}
+        self.deployments.append({"release": release, "status": status, "createdAt": now, **ended})
+
+    def finish_deployment(self) -> None:
+        for item in self.deployments:
+            if item["status"] == "IN_PROGRESS":
+                item.update(status="SUCCESSFUL", finishedAt=self.time.utc().isoformat())
 
 
 class FakeUpdates:
@@ -209,18 +215,16 @@ class FakeUpdates:
     def _start_release(self, release: int) -> None:
         world = self.world
         world.deploy(release, "IN_PROGRESS")
-        deployment = world.deployments[-1]
-        del deployment["finishedAt"]
         if world.parameters["ApplicationDatabasePasswordGeneration"] != world.database_password:
             world.time.after(PASSWORD_CHANGE_SECONDS, self._change_password)
-        world.time.after(TASK_REPLACEMENT_SECONDS, lambda: self._complete(release, deployment))
+        world.time.after(TASK_REPLACEMENT_SECONDS, lambda: self._complete(release))
 
     def _change_password(self) -> None:
         self.world.database_password = self.world.parameters["ApplicationDatabasePasswordGeneration"]
         self.world.reachable = False
 
-    def _complete(self, release: int, deployment: dict[str, Any]) -> None:
-        deployment.update(status="SUCCESSFUL", finishedAt=self.world.time.utc().isoformat())
+    def _complete(self, release: int) -> None:
+        self.world.finish_deployment()
         self.world.image = self.world.parameters["ServerImageUri"]
         self.world.replace_tasks(release)
         self.world.time.after(20, lambda: setattr(self.world, "status", "UPDATE_COMPLETE"))
