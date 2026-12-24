@@ -277,7 +277,10 @@ upload the regenerated `platform-lock.json` beside it. `gate-launch-stack.yml` a
 accept a proof only with that lock, when its sha256 is the candidate ID and its `installer.sha` and
 `installer.qualificationPackage.templateSha256` are the recorded ones.
 
-One parameter differs from the template defaults: the round's stack signs in through the gate test
+The round's stack takes the template defaults, the watchdog mode included, so the watchdog may restart
+the server or start the database after three failed minutes, as it would for a customer. Beside the
+server image and the operator's address, which every install names, it sets the `honua-gate` name prefix
+that the gate permissions are limited to and one other parameter: it signs in through the gate test
 identity provider (`IdentityProvider=External`), because a stack with its own Cognito user pool
 invites its operator by email and the gate holds no way to read that invitation. That provider asks
 for no second factor, so the journey signs in without an authenticator code. The recorded
