@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Callable
 
 from .assertions import DataProbe
@@ -11,7 +12,7 @@ from .gate_stack import GateStack
 from .models import CaseSpec, ProbeResult
 from .ops_inbox import InboxLog
 from .probe_layer import ProbeLayer
-from .service_api import ServiceApi, ServiceError
+from .service_api import NO_ANSWER, ServiceApi, ServiceError
 from .waiting import POLL_SECONDS, Clock, Deadline, Moment, StepTimeout
 
 BASELINE_WRITES = 3
@@ -20,7 +21,6 @@ STEADY_CHECKS = 3
 RECOVERY_LIMIT_FACTOR = 3
 EXPECTED_ENTRY_LIMIT_SECONDS = 600.0
 SERVE_ERRORS_FAULT = "ServeErrors"
-NO_ANSWER = 0
 # A dropped connection that one immediate retry repairs within this time is not an outage.
 DROPPED_CONNECTION_SECONDS = 5.0
 # Automatic scaling may be adding or removing a task when the case takes its last look.
@@ -50,6 +50,27 @@ class ProbeTally:
     sent: int = 0
     failed: int = 0
     injected_errors: int = 0
+    first_failure: Moment | None = None
+    last_failure: Moment | None = None
+    answered_again: Moment | None = None
+
+    def note_acknowledged(self, at: Moment) -> None:
+        if self.last_failure is not None and self.answered_again is None:
+            self.answered_again = at
+
+    def note_failed(self, started: Moment) -> None:
+        self.failed += 1
+        self.first_failure = self.first_failure or started
+        self.last_failure, self.answered_again = started, None
+
+    @property
+    def interruption_seconds(self) -> float:
+        """From the first failed write to the first acknowledged one after the last failure."""
+        if self.first_failure is None:
+            return 0.0
+        if self.answered_again is None:
+            return math.inf
+        return self.answered_again.monotonic - self.first_failure.monotonic
 
 
 @dataclass(frozen=True)
@@ -160,16 +181,16 @@ class CaseSession:
 
     def _await_entry(self, expected: str) -> None:
         try:
-            self.watch_until(lambda: expected in self.inbox_rules(),
+            self.watch_until(lambda: expected in self.inbox_kinds(),
                              (EXPECTED_ENTRY_LIMIT_SECONDS, f"the '{expected}' ops inbox entry"))
         except StepTimeout:
             if self.harness.deadline.remaining() <= 0:
                 raise
 
-    def inbox_rules(self) -> tuple[str, ...]:
-        return self.harness.inbox.rules_between(self._window())
+    def inbox_kinds(self) -> tuple[str, ...]:
+        return self.harness.inbox.kinds_between(self._window())
 
-    def judged_inbox_rules(self) -> tuple[str, ...]:
+    def judged_inbox_kinds(self) -> tuple[str, ...]:
         return self.harness.inbox.judge(self._window())
 
     def _window(self) -> tuple[str, str]:
@@ -191,8 +212,17 @@ class CaseSession:
         return self.harness.aws.changes_between(self.injected.monotonic, recovery.recovered.monotonic)
 
     def _try_write(self) -> bool:
-        """Write once, and once more only if nothing answered. An error answer or a longer gap has failed."""
         self.tally.sent += 1
+        started = self.harness.clock.moment()
+        acknowledged = self._write_is_acknowledged()
+        if acknowledged:
+            self.tally.note_acknowledged(self.harness.clock.moment())
+        else:
+            self.tally.note_failed(started)
+        return acknowledged
+
+    def _write_is_acknowledged(self) -> bool:
+        """Write once, and once more only if nothing answered. An error answer or a longer gap has failed."""
         started = self.harness.clock.monotonic()
         error = self._write_error()
         if error is not None and error.status == NO_ANSWER:
@@ -201,7 +231,6 @@ class CaseSession:
                 return True
         elif error is None:
             return True
-        self.tally.failed += 1
         self.tally.injected_errors += error is not None and error.fault == SERVE_ERRORS_FAULT
         return False
 

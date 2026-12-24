@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
-from .models import AcknowledgedWrite, CaseObservation, ProbeResult
+from .models import WATCHDOG_RULE, AcknowledgedWrite, CaseObservation, ProbeResult
 
 REDACTION_PATTERNS = (
     re.compile(r"arn:aws[a-z-]*:[^\s'\",)]*"),
@@ -86,20 +86,30 @@ def parse_utc(value: str) -> dt.datetime | None:
     return parsed if parsed.tzinfo is not None else None
 
 
-def ops_inbox_rules_between(findings: list[dict[str, Any]], window: tuple[str, str]) -> tuple[str, ...]:
-    """Rules of the server's ops findings detected from the fault to the case's end; others are no evidence."""
+def titled_kind(rule: str, title: str) -> str:
+    return f"{rule}: {title}"
+
+
+def inbox_kind(finding: dict[str, Any]) -> str:
+    """A finding's rule; a watchdog incident's stage matters as much, and only the title names it."""
+    rule = finding["rule"]
+    return titled_kind(rule, str(finding.get("title"))) if rule == WATCHDOG_RULE else rule
+
+
+def ops_inbox_kinds_between(findings: list[dict[str, Any]], window: tuple[str, str]) -> tuple[str, ...]:
+    """Kinds of the server's ops findings detected from the fault to the case's end; others are no evidence."""
     started, ended = (parse_utc(moment) for moment in window)
     if started is None or ended is None:
         raise ValueError("the case window must be two UTC timestamps")
-    rules: list[str] = []
+    kinds: list[str] = []
     for finding in findings:
         rule = finding.get("rule")
         detected = parse_utc(str(finding.get("detectedAt", "")))
         if not isinstance(rule, str) or not rule or detected is None:
             raise ValueError("ops finding lacks a rule or a detectedAt timestamp")
         if started <= detected <= ended:
-            rules.append(rule)
-    return tuple(dict.fromkeys(rules))
+            kinds.append(inbox_kind(finding))
+    return tuple(dict.fromkeys(kinds))
 
 
 def _parse_probe(raw: Any) -> ProbeResult | None:
@@ -149,6 +159,7 @@ def observation_from_dict(data: dict[str, Any]) -> CaseObservation:
         executed=executed,
         skipped_reason=str(data.get("skippedReason", "")),
         recovery_seconds=data.get("recoverySeconds"),
+        recovery_clock=dict(data.get("recoveryClock") or {}),
         data_probe=_parse_probe(data.get("dataProbe")),
         operator_actions=data.get("operatorActions"),
         ops_inbox_entries=_parse_entries(data.get("opsInboxEntries")),

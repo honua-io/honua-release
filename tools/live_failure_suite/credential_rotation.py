@@ -10,6 +10,7 @@ import secrets
 import string
 from typing import Any
 
+from .gate_stack import as_utc
 from .procedures import UPDATED, ChangeSetProcedure, check
 from .service_api import API_KEYS_PATH, CONNECTIONS_PATH, ServiceError
 
@@ -18,6 +19,8 @@ PASSWORD_LENGTH = 48
 PASSWORD_ALPHABET = string.ascii_letters + string.digits
 PROBE_KEY_HOURS = 2
 UNAUTHORIZED = 401
+# The installer documents errors for "a minute or two" while tasks that still use the old password are replaced.
+DOCUMENTED_INTERRUPTION_SECONDS = 120.0
 
 
 @dataclass
@@ -50,12 +53,34 @@ class CredentialRotation(ChangeSetProcedure):
         released = self.harness.stack.service()["taskDefinition"] == self.released_task()
         current = "AWSCURRENT" in self.password_stages
         return {
-            **self.availability(),
+            "rotation_interruption_bounded": self._interruption(),
             "stored_password_replaced": check(
                 current and released, "tasks started after the new password became current serve requests" if current and released
                 else "the new password is not in use"),
             "revoked_key_rejected": check(self._probe_key_is_rejected(), "the revoked key was sent again after recovery"),
         }
+
+    def _interruption(self) -> dict[str, Any]:
+        """Writes may fail only while ECS replaces the old tasks, for at most the time the installer documents."""
+        tally, window = self.session.outage_tally, self._rotation_window()
+        failures = [moment.utc for moment in (tally.first_failure, tally.last_failure) if moment]
+        seconds = tally.interruption_seconds
+        problems = []
+        if failures and not (window and window[0] <= as_utc(failures[0]) and as_utc(failures[-1]) <= window[1]):
+            problems.append("outside the rotation window")
+        if seconds > DOCUMENTED_INTERRUPTION_SECONDS:
+            problems.append(f"more than the documented {DOCUMENTED_INTERRUPTION_SECONDS:.0f} s")
+        detail = ", ".join([f"{tally.failed} of {tally.sent} writes failed, over {seconds:.1f} s", *problems])
+        return {**check(tally.sent > 0 and not problems, detail), "measured": {
+            "failedWrites": tally.failed, "sentWrites": tally.sent, "interruptionSeconds": round(seconds, 1),
+            "failedWritesAt": failures, "rotationWindow": [moment.isoformat() for moment in window or ()]}}
+
+    def _rotation_window(self) -> tuple[dt.datetime, dt.datetime] | None:
+        """From the start to the end of the one ECS deployment that brought the new password."""
+        rotations = [item for item in self._deployments() if item["taskDefinition"] == self.released_task()]
+        if len(rotations) != 1 or not rotations[0].get("finishedAt"):
+            return None
+        return as_utc(rotations[0]["createdAt"]), as_utc(rotations[0]["finishedAt"])
 
     def clean_up(self) -> None:
         super().clean_up()

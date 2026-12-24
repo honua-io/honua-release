@@ -36,6 +36,14 @@ INSTALL_RESOURCES = {
 START = dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc)
 CALL_SECONDS = 0.01
 ZONE_REPORT_LAG_SECONDS = 300
+RELEASE_SECONDS = 30
+# AWS takes this long to resolve an experiment's targets, and then to run its action.
+EXPERIMENT_START_SECONDS = 20
+EXPERIMENT_ACTION_SECONDS = 7
+TASK_REPLACEMENT_SECONDS = 60
+# An old task loses new database connections once a new task has changed the password.
+PASSWORD_CHANGE_SECONDS = 20
+WATCHDOG_RULE = "watchdog-incident"
 
 
 def task_arn(number: int) -> str:
@@ -89,8 +97,10 @@ class World:
     findings: list[dict[str, Any]] = field(default_factory=list)
     rollback: dict[str, Any] = field(default_factory=dict)
     experiment: dict[str, Any] = field(default_factory=dict)
+    stopped_tasks: dict[str, dict[str, str]] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
+    database_password: str = ""
     fault: str = ""
     reachable: bool = True
     recovers: bool = True
@@ -141,8 +151,17 @@ class World:
 
     def find(self, rule: str) -> None:
         self.findings.append({
-            "id": f"{rule}-{len(self.findings)}", "rule": rule, "severity": "warning",
+            "id": f"{rule}-{len(self.findings)}", "rule": rule, "severity": "warning", "title": f"A {rule} finding",
             "detectedAt": self.time.utc().isoformat()})
+
+    def report_watchdog_stage(self, stage: str, incident: str = "incident-1") -> None:
+        """The server shows an incident as one finding: its latest stage, dated from its first sighting."""
+        shown = next((item for item in self.findings if item["id"] == incident), None)
+        first_seen = shown["detectedAt"] if shown else self.time.utc().isoformat()
+        self.findings = [item for item in self.findings if item is not shown]
+        self.findings.append({
+            "id": incident, "rule": WATCHDOG_RULE, "severity": "warning", "title": f"Watchdog incident: {stage}",
+            "detectedAt": first_seen})
 
     def raise_alarm(self, logical_id: str) -> None:
         name = ALARMS[logical_id]
@@ -161,8 +180,14 @@ class World:
             self.start_task()
 
     def deploy(self, release: int, status: str) -> None:
-        self.deployments.append({
-            "release": release, "status": status, "createdAt": self.time.utc().isoformat()})
+        now = self.time.utc().isoformat()
+        ended = {} if status == "IN_PROGRESS" else {"finishedAt": now}
+        self.deployments.append({"release": release, "status": status, "createdAt": now, **ended})
+
+    def finish_deployment(self) -> None:
+        for item in self.deployments:
+            if item["status"] == "IN_PROGRESS":
+                item.update(status="SUCCESSFUL", finishedAt=self.time.utc().isoformat())
 
 
 class FakeUpdates:
@@ -189,10 +214,21 @@ class FakeUpdates:
                 world.time.after(180, lambda: world.find("ecs-task-crash-loop"))
             world.time.after(240, lambda: self._roll_back(prior, "ecs-deployment-failed"))
         else:
-            world.time.after(90, lambda: self._complete(release))
+            world.time.after(RELEASE_SECONDS, lambda: self._start_release(release))
+
+    def _start_release(self, release: int) -> None:
+        world = self.world
+        world.deploy(release, "IN_PROGRESS")
+        if world.parameters["ApplicationDatabasePasswordGeneration"] != world.database_password:
+            world.time.after(PASSWORD_CHANGE_SECONDS, self._change_password)
+        world.time.after(TASK_REPLACEMENT_SECONDS, lambda: self._complete(release))
+
+    def _change_password(self) -> None:
+        self.world.database_password = self.world.parameters["ApplicationDatabasePasswordGeneration"]
+        self.world.reachable = False
 
     def _complete(self, release: int) -> None:
-        self.world.deploy(release, "SUCCESSFUL")
+        self.world.finish_deployment()
         self.world.image = self.world.parameters["ServerImageUri"]
         self.world.replace_tasks(release)
         self.world.time.after(20, lambda: setattr(self.world, "status", "UPDATE_COMPLETE"))
@@ -307,9 +343,13 @@ class FakeAws:
     def ecs_list_tasks(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         return {"taskArns": list(self.world.tasks)}
 
-    def ecs_describe_tasks(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        return {"tasks": [{"taskArn": arn, "lastStatus": "RUNNING",
-                           "containers": [{"name": "honua", "image": self.world.image}]} for arn in self.world.tasks]}
+    def ecs_describe_tasks(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        asked = args[args.index("--tasks") + 1:]
+        running = [{"taskArn": arn, "lastStatus": "RUNNING",
+                    "containers": [{"name": "honua", "image": self.world.image}]}
+                   for arn in self.world.tasks if arn in asked]
+        return {"tasks": running + [{"taskArn": arn, "lastStatus": "STOPPED", "containers": [], **times}
+                                    for arn, times in self.world.stopped_tasks.items() if arn in asked]}
 
     def ecs_list_service_deployments(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         since = options["--created-at"].removeprefix("after=")
@@ -319,7 +359,8 @@ class FakeAws:
     def ecs_describe_service_deployments(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
         chosen = [self.world.deployments[int(arn.rsplit("-", 1)[1])] for arn in args[1:]]
         return {"serviceDeployments": [
-            {"status": item["status"], "targetServiceRevision": {"arn": f"revision-{item['release']}"}} for item in chosen]}
+            {**{key: item[key] for key in ("status", "createdAt", "finishedAt") if key in item},
+             "targetServiceRevision": {"arn": f"revision-{item['release']}"}} for item in chosen]}
 
     def ecs_describe_service_revisions(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
         prefix = self.world.task_definition.rsplit(":", 1)[0]
@@ -369,15 +410,20 @@ class FakeAws:
 
         def act() -> None:
             stopped = self.world.fail_over() if failover else self.world.stop_task()
-            self.world.experiment.update(status="completed", target=stopped)
+            now = self.world.time.utc().isoformat()
+            self.world.experiment.update(status="completed", target=stopped, ended=now)
+            if not failover:
+                self.world.stopped_tasks[stopped] = {"stoppingAt": now, "stoppedAt": now}
 
-        self.world.time.after(10, run)
-        self.world.time.after(15, act)
+        self.world.time.after(EXPERIMENT_START_SECONDS, run)
+        self.world.time.after(EXPERIMENT_START_SECONDS + EXPERIMENT_ACTION_SECONDS, act)
         return {"experiment": {"id": "EXP1", "state": {"status": "initiating"}}}
 
     def fis_get_experiment(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         state = self.world.experiment
-        return {"experiment": {"id": "EXP1", "state": {"status": state["status"], "reason": state["reason"]}}}
+        action = {"state": {"status": state["status"]}, **({"endTime": state["ended"]} if "ended" in state else {})}
+        return {"experiment": {"id": "EXP1", "actions": {"action": action},
+                               "state": {"status": state["status"], "reason": state["reason"]}}}
 
     def fis_list_experiment_resolved_targets(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         """AWS refuses the listing until the experiment has resolved its targets."""
