@@ -29,12 +29,12 @@ def evidence(tmp_path):
 <id>Honua.Geoprocessing.Cli</id><version>{VERSION}</version>
 <repository url="https://github.com/honua-io/honua-server" commit="{SOURCE}" />
 </metadata></package>''')
-        archive.writestr("tools/net10.0/any/honua-gp.dll", b"qualified devkit")
+        archive.writestr("tools/net11.0/any/honua-gp.dll", b"qualified devkit")
     root = tmp_path / "assembly"
     payload = {"workspace.py": "3" * 64}
     assembly = {"schema": "honua.gp.workspace-assembly/v1", "qualified": True,
                 "image": IMAGE, "nupkg": {"version": VERSION, "sha256": file_sha256_hex(package)},
-                "sdk": {"version": "10.0.302", "archiveSha256": "4" * 64},
+                "sdk": {"version": "11.0.100", "archiveSha256": "4" * 64},
                 "pythonBase": "python@sha256:" + "5" * 64,
                 "nuget": {"package/1.0": {"contentHash": "locked"}},
                 "wheels": {"wheels": [{"sha256": "6" * 64}]},
@@ -99,6 +99,7 @@ def test_rejects_relabelled_or_partly_reused_language_executions(evidence, recei
     ("assembly.json", lambda d: d.update(nuget={}), "dependency provenance"),
     ("assembly.json", lambda d: d.update(pythonBase="python:latest"), "immutable Python"),
     ("assembly.json", lambda d: d["sdk"].update(archiveSha256=""), "SDK archive"),
+    ("assembly.json", lambda d: d["sdk"].update(version="10.0.302"), "SDK archive"),
     ("assembly.json", lambda d: d["bootstrap"].update(files={}), "payload/version"),
     ("installed-qualification/qualification.json", lambda d: d["checks"].remove("delegated-bind-denied"), "transport qualification"),
     ("installed-qualification/qualification.json", lambda d: d.update(image="sha256:" + "9" * 64), "another image"),
