@@ -24,9 +24,12 @@ class InboxLog:
         for entry in self._api.findings():
             self._entries[json.dumps([entry.get(name) for name in ("id", "detectedAt", "title")])] = entry
 
+    def entries_between(self, window: tuple[str, str]) -> list[dict[str, Any]]:
+        return [entry for entry in self._entries.values()
+                if not self._ends_a_judged_incident(entry) and ops_inbox_kinds_between([entry], window)]
+
     def kinds_between(self, window: tuple[str, str]) -> tuple[str, ...]:
-        return ops_inbox_kinds_between(
-            [entry for entry in self._entries.values() if not self._ends_a_judged_incident(entry)], window)
+        return ops_inbox_kinds_between(self.entries_between(window), window)
 
     def judge(self, window: tuple[str, str]) -> tuple[str, ...]:
         """The kinds a case answers for. An entry read later is not covered by its verdict, except the notice that a

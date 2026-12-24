@@ -13,6 +13,7 @@ from tools.live_failure_fake_service import (
     PUBLISH_SECONDS,
     SYNCHRONOUS_PUBLISH_ROWS,
     USUAL_IMPORT_ROWS,
+    Answer,
     Job,
 )
 from tools.live_failure_lab import HA, STANDARD, Lab, lab, red, small_import  # noqa: F401
@@ -43,7 +44,7 @@ def test_imports_that_were_never_interrupted_are_cancelled():
 
 def test_a_failed_import_that_nobody_is_told_about_is_red():
     subject = lab()
-    subject.world.find = lambda _rule: None
+    subject.world.find = lambda _rule, **_facts: None
     red(subject.run("worker_killed_mid_job"), "does not report a failed job")
 
 
@@ -304,8 +305,8 @@ def test_an_import_that_fails_by_itself_on_the_stopped_task_is_red():
     assert [item["status"] for item in attempts_of(summary)] == ["unexpected_fail"]
 
 
-@pytest.mark.parametrize(("status", "overall"), [(503, "pass"), (NO_ANSWER, "pass"), (404, "fail")])
-def test_a_row_count_is_asked_for_again_only_when_the_service_could_not_answer(status, overall):
+@pytest.mark.parametrize(("status", "overall"), [(503, "pass"), (NO_ANSWER, "pass"), (404, "pass"), (403, "fail")])
+def test_a_row_count_is_asked_for_again_unless_the_service_refuses_it(status, overall):
     subject = import_lasting(400)
     request, refused = ServiceApi.request, []
 
@@ -348,3 +349,40 @@ def test_the_import_outlasts_the_stopped_task_and_passes_the_server_s_limits():
     assert worker_job.LARGEST_JOB_ROWS * longest_row < SERVER_UPLOAD_LIMIT_BYTES
     assert worker_job.JOB_FINISH_LIMIT_SECONDS >= 3 * worker_job.LARGEST_JOB_ROWS / worker_job.MEASURED_ROWS_PER_SECOND
     assert worker_job.PUBLISH_LIMIT_SECONDS >= worker_job.LARGEST_JOB_ROWS * 200e-6
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_a_publication_whose_answer_was_lost_leaves_no_service_and_no_table(accepted):
+    subject = lab()
+    subject.service.interrupted_outcome = COMPLETED
+    publish = subject.service._publish
+
+    def publish_and_lose_the_answer(layer):
+        if not layer["table"].startswith("gate_job"):
+            return publish(layer)
+        if accepted:
+            publish(layer)
+        raise ConnectionError("connection reset")
+
+    subject.service._publish = publish_and_lose_the_answer
+    summary = subject.run("worker_killed_mid_job")
+    red(summary, "got no answer")
+    assert "clean-up failed" not in summary.results[0].error
+    assert (subject.service.tables, subject.service.services) == ({}, {})
+
+
+@pytest.mark.parametrize(("seconds", "overall"), [(20, "pass"), (90, "fail")])
+def test_a_new_layer_may_be_unknown_for_a_moment(seconds, overall):
+    subject = lab()
+    subject.service.interrupted_outcome = COMPLETED
+    answer, first_asked = subject.service._features, []
+
+    def unknown_at_first(method, path, options):
+        if "gate_job" in path:
+            first_asked.append(subject.world.time.now)
+            if subject.world.time.now < first_asked[0] + seconds:
+                return Answer(404)
+        return answer(method, path, options)
+
+    subject.service._features = unknown_at_first
+    assert subject.run("worker_killed_mid_job").overall == overall

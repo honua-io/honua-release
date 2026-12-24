@@ -6,12 +6,16 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Sequence
 
 from .assertions import DataProbe, redact_value
+from .case_evidence import CaseEvidence
 from .case_session import CaseSession, Harness
+from .cause_evidence import LOG_ACCESS, EvidenceSource
 from .credential_rotation import CredentialRotation
 from .evaluator import evaluate_case
+from .evidence_reads import read_source, with_one_retry
 from .injectors import TargetContext, verify_target_before_injection
 from .models import CaseObservation, CaseResult, CaseSpec, OutcomeStatus
 from .procedures import BakeWindowRelease, DatabaseFailover, GoodUpgrade, Procedure, RolledBackRelease, TaskKill
+from .server_log import LOG_GROUP_RESOURCE, REFUSED_ACTIONS, ServerLog, refused_actions, repeated_write_refusals
 from .service_api import ServiceError
 from .waiting import Clock, Deadline
 from .worker_job import WorkerKilledMidJob
@@ -41,6 +45,8 @@ PROCEDURES: dict[str, type[Procedure]] = {
 class SuiteRun:
     observations: dict[str, CaseObservation] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
+    # How often AWS refused the server each action during the run, or why that is not known.
+    refused_actions: dict[str, Any] = field(default_factory=dict)
 
 
 def describe(error: BaseException) -> str:
@@ -66,8 +72,9 @@ class CaseRunner:
             observation = self._unmeasured()
             problems.append(describe(error))
         notes = self._notes()
-        problems += self._clean_up()
-        return replace(observation, error="; ".join(problems), notes=notes)
+        evidence, uncollected = self._cause_evidence()
+        problems += uncollected + self._clean_up()
+        return replace(observation, error="; ".join(problems), notes=notes, cause_evidence=evidence)
 
     def _inject(self) -> None:
         verify_target_before_injection(self._harness.aws, self._session.spec, self._context)
@@ -116,6 +123,15 @@ class CaseRunner:
         except Exception as error:  # noqa: BLE001
             return {"notCollected": describe(error)}
 
+    def _cause_evidence(self) -> tuple[list[dict[str, Any]] | None, list[str]]:
+        """Read before the clean-up and also for a failed case, because ECS soon forgets its stopped tasks."""
+        if self._session.fault is None:
+            return None, []
+        try:
+            return CaseEvidence(self._harness, self._session, self._procedure).collect(self._context.attempt), []
+        except Exception as error:  # noqa: BLE001
+            return None, [f"the cause evidence was not collected: {describe(error)}"]
+
     def _clean_up(self) -> list[str]:
         try:
             self._procedure.clean_up()
@@ -147,7 +163,7 @@ class SuiteRunner:
             started = self._harness.clock.moment().utc
             self._harness.layer.create(self._harness.deadline)
             self._run_cases(cases, run)
-            run.problems += self._entries_outside_cases(started)
+            run.problems += self._entries_outside_cases(started) + self._refused_writes(started, run)
         except Exception as error:  # noqa: BLE001
             run.problems.append(describe(error))
         finally:
@@ -188,6 +204,20 @@ class SuiteRunner:
         self._harness.inbox.read()
         kinds = self._harness.inbox.unjudged_kinds((started, self._harness.clock.moment().utc))
         return [f"ops-inbox entries appeared outside every case: {', '.join(sorted(kinds))}"] if kinds else []
+
+    def _refused_writes(self, started: str, run: SuiteRun) -> list[str]:
+        """A write that AWS keeps refusing the server fails no single case, so the whole run is searched for it."""
+        log = ServerLog(self._harness.aws, self._harness.stack.installation.resources[LOG_GROUP_RESOURCE])
+        window = (started, self._harness.clock.moment().utc)
+        read = read_source(EvidenceSource.LOG, lambda: with_one_retry(
+            lambda: log.read(window, [REFUSED_ACTIONS]), self._harness.deadline))
+        if read.problem:
+            run.refused_actions = {"notCollected": redact_value(read.problem)}
+            if read.refused and self._harness.evidence.issues.is_open(LOG_ACCESS):
+                return []
+            return [f"the server's log could not be searched for refusals: {read.problem}"]
+        run.refused_actions = refused_actions(read.facts)
+        return repeated_write_refusals(run.refused_actions)
 
     def _wait_until_healthy(self) -> list[str]:
         """The next case may only start on a healthy install; if it stays broken, the run ends here.

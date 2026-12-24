@@ -82,18 +82,31 @@ class FakeService:
         self.interrupted_outcome = FAILED
         self.leave_partial_table = False
         self.lost_rows = 0
+        self.refusals = 0
+        self.liveness = lambda: Answer(200)
+        # The jobs a durable runner keeps, whose attempts the diagnostics list.
+        self.lost_attempts: dict[str, dict[str, Any]] = {}
         self.rows_per_second = USUAL_IMPORT_ROWS / JOB_SECONDS
 
     def send(self, method: str, url: str, **options: Any) -> Answer:
         self.world.time.advance(REQUEST_SECONDS)
         assert url.startswith(ORIGIN) and options["allow_redirects"] is False and options["timeout"] > 0
+        if url == f"{ORIGIN}/healthz/live":
+            return self.liveness()
         if not self.world.reachable:
             raise ConnectionError("connection refused")
         if self.world.fault:
             return Answer(500, headers={"X-Honua-Qualification-Fault": self.world.fault})
         if not self.keys.get(options["headers"]["X-API-Key"]):
-            return Answer(401)
+            return self._refuse(method, url.removeprefix(ORIGIN))
         return self._route(method, url.removeprefix(ORIGIN), options)
+
+    def _refuse(self, method: str, path: str) -> Answer:
+        self.refusals += 1
+        request = f"00-{self.refusals:032x}-{self.refusals:016x}-02"
+        self.world.write_log(**{"@mt": "HTTP {RequestMethod} {RequestPath} responded {StatusCode}", "RequestMethod": method,
+                                "RequestPath": path, "StatusCode": 401, "CorrelationId": request})
+        return Answer(401, headers={"X-Correlation-ID": request})
 
     def _route(self, method: str, path: str, options: dict[str, Any]) -> Answer:
         routes = (
@@ -103,6 +116,8 @@ class FakeService:
             ("POST", r"/api/v1/admin/import/upload", lambda _: self._import(options)),
             ("POST", r"/api/v1/admin/import/jobs/([^/]+)/cancel", lambda found: self._cancel(found[1])),
             ("GET", r"/api/v1/admin/import/jobs/([^/]+)", lambda found: self._job(found[1])),
+            ("GET", r"/api/v1/admin/jobs/([^/]+)/diagnostics", lambda found: {
+                "events": {"items": [self.lost_attempts[found[1]]] if found[1] in self.lost_attempts else []}}),
             ("GET", r"/api/v1/admin/connections", lambda _: self._list_connections()),
         )
         if self.failed_job_reads and method == "GET" and path.startswith("/api/v1/admin/import/jobs/"):
@@ -240,10 +255,20 @@ class FakeService:
             self.tables[job.table] = job.rows - (self.lost_rows if job.rows > 1 else 0)
             return
         if self.interrupted_outcome == COMPLETED:
-            job.worker, job.started = "another-worker", gone_at
+            self._lose_attempt(job)
+            job.worker, job.started = f"{99:032x}", gone_at
             return
         job.outcome, job.error_code = self.interrupted_outcome, "import.interrupted"
         if job.outcome == FAILED:
-            self.world.find("background-job-failed")
+            self.world.find("background-job-failed", evidenceRefs=[f"execution-job:{self._id_of(job)}"])
         if self.leave_partial_table:
             self.tables[job.table] = job.rows // 2
+
+    def _id_of(self, job: Job) -> str:
+        return next(job_id for job_id, item in self.jobs.items() if item is job)
+
+    def _lose_attempt(self, job: Job) -> None:
+        self.lost_attempts[self._id_of(job)] = {
+            "timestamp": self.world.time.utc().isoformat(), "level": "Warning", "phase": "worker-lost",
+            "message": "Attempt 1 of 3 lost: the worker stopped heartbeating (no heartbeat for 60 s).",
+            "metadata": {"worker.id": job.worker}}

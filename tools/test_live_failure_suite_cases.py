@@ -54,6 +54,8 @@ OUTAGE_NOTICES = {
     "watchdog-incident: Watchdog incident: recovered"}
 DATABASE_NOTICE = "watchdog-incident: Watchdog incident: diagnosed:database_unavailable"
 
+DATABASE_CHECKS = {"self-check-unavailable: sign-in-providers", "self-check-unavailable: sign-in-failures"}
+
 TOLERATED_WATCHDOG_NOTICES = {
     "ecs_task_kill": OUTAGE_NOTICES, "database_failover": OUTAGE_NOTICES | {DATABASE_NOTICE}}
 
@@ -118,7 +120,9 @@ def test_every_case_scopes_targets_and_requires_core_assertions():
         assert set(REQUIRED_ASSERTIONS) <= required
         inbox_kinds = {spec.pass_rule.expected_ops_inbox_kind, *spec.pass_rule.tolerated_ops_inbox_kinds} - {None}
         watchdog_kinds = {kind for kind in inbox_kinds if kind.startswith("watchdog-incident")}
-        assert inbox_kinds - watchdog_kinds <= SERVER_OPS_FINDING_RULES
+        self_check_kinds = {kind for kind in inbox_kinds if kind.startswith("self-check-unavailable")}
+        assert self_check_kinds == (DATABASE_CHECKS if spec.case_id == "database_failover" else set())
+        assert inbox_kinds - watchdog_kinds - self_check_kinds <= SERVER_OPS_FINDING_RULES
         assert watchdog_kinds == TOLERATED_WATCHDOG_NOTICES.get(spec.case_id, set())
 
 

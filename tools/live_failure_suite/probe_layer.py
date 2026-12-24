@@ -15,6 +15,7 @@ from .service_api import (
     IMPORT_UPLOAD_PATH,
     UPLOAD_TIMEOUT_SECONDS,
     ServiceApi,
+    NOT_FOUND,
     ServiceError,
 )
 from .waiting import Deadline
@@ -175,7 +176,7 @@ class ProbeLayer:
         try:
             feature = self._api.request("GET", f"{self._items()}/{quote(self._feature_ids[record_id])}")
         except ServiceError as error:
-            if error.status == 404:
+            if error.status == NOT_FOUND:
                 return None
             raise
         properties = feature.get("properties") or {}

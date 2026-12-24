@@ -7,6 +7,8 @@ from enum import Enum
 import re
 from typing import Any
 
+from .cause_evidence import CauseEvidence
+
 GATE_TAG_KEY = "HonuaGate"
 GATE_TAG_VALUE = "true"
 QUALIFICATION_TAG_KEY = "honua:qualification"
@@ -29,6 +31,7 @@ MONTHLY_BUDGET_LIMIT_USD = 150
 DEFAULT_DEPLOYMENT_STRATEGY = "rolling"
 
 INSTALL_LOGICAL_ID = "LaunchStack"
+SELF_CHECK_RULE = "self-check-unavailable"
 WATCHDOG_RULE = "watchdog-incident"
 WATCHDOG_RECOVERED_TITLE = "Watchdog incident: recovered"
 
@@ -42,6 +45,7 @@ REQUIRED_ASSERTIONS = (
     "no_operator_action",
     "ops_inbox_entry",
 )
+CAUSE_EVIDENCE_ASSERTION = "cause_evidence"
 
 
 class StackVariant(str, Enum):
@@ -100,6 +104,7 @@ class PassRule:
     tolerated_ops_inbox_kinds: tuple[str, ...] = ()
     # An estimate that the first live run to measure the case replaces.
     limit_is_provisional: bool = False
+    cause_evidence: tuple[CauseEvidence, ...] = ()
 
     @property
     def recovery_limit(self) -> dict[str, Any]:
@@ -110,6 +115,8 @@ class PassRule:
         for name in self.extra_assertions:
             if name not in base:
                 base.append(name)
+        if self.cause_evidence:
+            base.append(CAUSE_EVIDENCE_ASSERTION)
         return tuple(base)
 
 
@@ -188,6 +195,8 @@ class CaseObservation:
     inconclusive: str = ""
     # What the summary records beside the verdict. No verdict rests on it.
     notes: dict[str, Any] = field(default_factory=dict)
+    # One judgement for each cause evidence of the case, as the evidence judge returned them.
+    cause_evidence: list[dict[str, Any]] | None = None
 
     @property
     def seconds_to_recover(self) -> Any:

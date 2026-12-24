@@ -16,6 +16,8 @@ if __package__ in (None, ""):
 from gate_stack_evidence import AnswerLog, recording
 from live_failure_suite.assertions import load_observations_file, redact_value, require_current_run
 from live_failure_suite.cases import CASE_SETS, resolve_cases
+from live_failure_suite.cause_catalogue import issues_behind
+from live_failure_suite.cause_evidence import EvidenceSettings
 from live_failure_suite.evaluator import evaluate_suite, render_summary_markdown
 from live_failure_suite.injectors import (
     InjectionGuardError,
@@ -25,6 +27,7 @@ from live_failure_suite.injectors import (
     validate_stack_name,
 )
 from live_failure_suite.installer_update import InstallerUpdateScript
+from live_failure_suite.issue_states import load_issue_states, read_issue_states, write_issue_states
 from live_failure_suite.live import LiveInputs, run_live
 from live_failure_suite.models import (
     DEFAULT_DEPLOYMENT_STRATEGY,
@@ -117,6 +120,16 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _issues_behind(cases: Sequence[CaseSpec]) -> tuple[str, ...]:
+    return issues_behind([spec.case_id for spec in cases])
+
+
+def _cmd_read_issue_states(args: argparse.Namespace) -> int:
+    cases = resolve_cases(args.case_set, args.cases)
+    write_issue_states(read_issue_states(_issues_behind(cases), http_sender()), args.out)
+    return 0
+
+
 def _cmd_evaluate(args: argparse.Namespace) -> int:
     cases = resolve_cases(args.case_set, args.cases)
     observations = load_observations_file(args.observations)
@@ -154,6 +167,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         send=recording(http_sender(), answers),
         api_key=os.environ.get(API_KEY_VARIABLE, ""),
         minutes=args.max_minutes,
+        evidence=EvidenceSettings(load_issue_states(args.out, _issues_behind(cases)), args.out),
         installer_update=InstallerUpdateScript(args.harness, args.region, _stack_template_url(args.install_journal)),
     )
     run = _run_or_report(cases, context, inputs)
@@ -161,7 +175,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     subject = {"stackName": args.stack_name, "stackVariant": args.stack_variant,
                "goodImage": args.good_image_uri, "badImage": args.bad_image_uri}
     refusals = {"signIn": _sign_in_answers(args.out), "serviceTotal": answers.total, "serviceFile": SERVICE_ANSWERS}
-    report = {**summary.to_dict(), "subject": subject, "refusedAnswers": refusals}
+    report = {**summary.to_dict(), "subject": subject, "refusedAnswers": refusals,
+              "refusedServerActions": run.refused_actions}
     _write_outputs((report, render_summary_markdown(summary)), args.out, args.summary)
     if summary.exit_code != 0:
         print(f"Live failure suite failed: {redact_value('; '.join(summary.reasons))}", file=sys.stderr)
@@ -216,6 +231,11 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_selection_args(plan_cmd)
     plan_cmd.add_argument("--out", type=Path, required=True)
     plan_cmd.set_defaults(handler=_cmd_plan)
+
+    states_cmd = sub.add_parser("read-issue-states", help="Record which issues behind missing evidence are open.")
+    _add_selection_args(states_cmd)
+    states_cmd.add_argument("--out", type=Path, required=True)
+    states_cmd.set_defaults(handler=_cmd_read_issue_states)
 
     eval_cmd = sub.add_parser("evaluate", help="Evaluate recorded observations fail-closed.")
     _add_selection_args(eval_cmd)

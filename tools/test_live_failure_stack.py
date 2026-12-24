@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr
+import io
 import json
 from types import SimpleNamespace
 
@@ -14,12 +16,13 @@ from live_failure_suite.cases import CASES
 from live_failure_suite.injectors import TargetContext, resolve_fis_template
 from live_failure_suite.models import InjectionKind, StackVariant
 from runs_itself_install import InstallConfig
-from tools.live_failure_fakes import INSTALL_ID, STACK_ID, STACK_NAME, FakeAws, World, fis_template
+from tools.live_failure_fakes import (
+    ALARMS, CLUSTER, INSTALL_ID, RUN_ID, STACK_ID, STACK_NAME, FakeAws, World, fis_template)
 
 ROLE = "arn:aws:iam::000000000000:role/HonuaGateCfn"
 DATABASE = f"{STACK_NAME}-launchstack-x1-database-d1"
 FIS_ID = STACK_ID.replace(STACK_NAME, f"{STACK_NAME}-fis")
-OWN_TAGS = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "42-1"},
+OWN_TAGS = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": f"{RUN_ID}-1"},
             {"Key": "honua:stack-role", "Value": "ephemeral-test"}]
 
 
@@ -27,7 +30,7 @@ OWN_TAGS = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "
 def config(tmp_path):
     harness = tmp_path / "harness"
     return InstallConfig(
-        run_id="42", attempt="1", image="ghcr.io/honua-io/honua-server@sha256:" + "0" * 64, cfn_role_arn=ROLE,
+        run_id=RUN_ID, attempt="1", image="ghcr.io/honua-io/honua-server@sha256:" + "0" * 64, cfn_role_arn=ROLE,
         admin_email="ops@example.invalid", harness_dir=harness, journal_dir=tmp_path / "journal")
 
 
@@ -184,7 +187,7 @@ def test_a_deleted_install_is_checked_even_when_its_id_was_never_recorded(config
 def test_an_earlier_attempts_deleted_stack_is_no_problem(config):
     account = Account()
     account.status = dict.fromkeys(account.status, "DELETE_COMPLETE")
-    account.tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "42-0"}]
+    account.tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": f"{RUN_ID}-0"}]
     assert live_failure_stack.tear_down(config, account) == []
 
 
@@ -229,7 +232,7 @@ def test_the_install_request_carries_every_tag_the_experiments_and_the_reaper_ma
     request = live_failure_stack.install_request(config, StackVariant.STANDARD, {"HONUA_GATE_OIDC_CLIENT_ID": "id"})
     assert request.name == STACK_NAME
     assert request.tags == {
-        "HonuaGate": "true", "HonuaGateAttempt": "42-1", "honua:qualification": "true", "honua:chaos-target": "true",
+        "HonuaGate": "true", "HonuaGateAttempt": f"{RUN_ID}-1", "honua:qualification": "true", "honua:chaos-target": "true",
         "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral", "honua:stack-variant": "standard",
         "honua:stack-name": STACK_NAME, "HonuaStack": STACK_NAME}
     assert request.parameters["OidcClientId"] == "id"
@@ -249,9 +252,9 @@ def test_the_experiments_are_scoped_to_the_install_just_created(config):
     request = live_failure_stack.experiments_request(config, as_gate_lane(FakeAws(World())), install)
     assert request.name == f"{STACK_NAME}-fis"
     assert request.parameters["TargetStackName"] == STACK_NAME
-    assert request.parameters["TargetClusterArn"].endswith(f":cluster/{STACK_NAME}-LaunchStack-X1-Cluster-C1")
+    assert request.parameters["TargetClusterArn"].endswith(f":cluster/{CLUSTER}")
     assert request.parameters["TargetServiceName"] == "server"
-    assert request.parameters["ServiceErrorAlarmArn"].endswith(f":alarm:{STACK_NAME}-LaunchStack-X1-ops-Target5xx")
+    assert request.parameters["ServiceErrorAlarmArn"].endswith(f":alarm:{ALARMS['OpsAlarmTarget5xx']}")
     assert request.parameters["PermissionsBoundaryArn"].endswith(":policy/HonuaGateFisBoundary")
 
 
@@ -330,10 +333,69 @@ def test_teardown_problems_fail_the_command(config, account, monkeypatch, capsys
     account.retained = {"Audit": "DELETE_SKIPPED"}
     monkeypatch.setattr(live_failure_stack, "AwsCliAdapter", lambda _config: account)
     monkeypatch.setenv("HONUA_GATE_CFN_ROLE_ARN", ROLE)
-    arguments = ["tear-down", "--run-id", "42", "--image", config.image, "--harness", str(config.harness_dir),
+    arguments = ["tear-down", "--run-id", RUN_ID, "--image", config.image, "--harness", str(config.harness_dir),
                  "--journal-dir", str(config.journal_dir)]
     assert live_failure_stack.main(arguments) == 1
     assert "left behind" in capsys.readouterr().err
     account.retained = {}
     assert live_failure_stack.main(arguments) == 0
     assert json.loads((config.journal_dir / "stacks.json").read_text())["install"]["id"] == STACK_ID
+
+
+def test_a_failed_creation_names_the_resource_that_failed_inside_the_nested_stack(tmp_path):
+    events = {STACK_ID: ("LaunchStack", "Embedded stack was not created"), INSTALL_ID: ("Database", "no capacity left")}
+
+    def aws(_service, operation, *args):
+        if operation == "create-stack":
+            return {"StackId": STACK_ID}
+        if operation == "wait":
+            raise AwsCommandError("wait failed")
+        name, reason = events[args[1]]
+        if operation == "describe-stack-events":
+            return {"StackEvents": [
+                {"LogicalResourceId": name, "ResourceStatus": "CREATE_FAILED", "ResourceStatusReason": reason}]}
+        kind = "AWS::CloudFormation::Stack" if args[1] == STACK_ID else "AWS::RDS::DBInstance"
+        return {"StackResourceSummaries": [{"LogicalResourceId": name, "ResourceType": kind,
+                                            "PhysicalResourceId": INSTALL_ID, "ResourceStatus": "CREATE_FAILED"}]}
+
+    request = live_failure_stack.StackRequest(STACK_NAME, tmp_path / "t.yaml", ROLE, {}, {})
+    with pytest.raises(live_failure_stack.ObservationError, match="LaunchStack: Database: no capacity left"):
+        live_failure_stack.create(aws, request, lambda **_facts: None)
+
+
+@pytest.fixture
+def hanging_update(account, monkeypatch) -> list[str]:
+    """An update that ends only when it is cancelled, or after the first wait for it."""
+    cancelled = []
+    account.status[STACK_ID] = "UPDATE_IN_PROGRESS"
+
+    def end_update(_options=None):
+        account.status[STACK_ID] = "UPDATE_ROLLBACK_COMPLETE"
+        cancelled.append(STACK_ID)
+        return {}
+
+    account.cancel_update_stack = end_update
+    monkeypatch.setattr(live_failure_stack, "SYSTEM_CLOCK", live_failure_stack.Clock(
+        monotonic=lambda: 0.0, sleep=lambda _seconds: account.status.update({STACK_ID: "UPDATE_COMPLETE"})))
+    return cancelled
+
+
+def test_teardown_cancels_a_hanging_update_before_it_deletes_the_stack(config, account, hanging_update):
+    account._as_lane = account._answer
+    assert live_failure_stack.tear_down(config, account) == []
+    assert (hanging_update, account.deleted) == ([STACK_ID], [FIS_ID, STACK_ID])
+
+
+def test_an_update_the_role_may_not_cancel_is_reported_and_waited_for(config, account, hanging_update):
+    said = io.StringIO()
+    with redirect_stderr(said):
+        assert live_failure_stack.tear_down(config, account) == []
+    assert (hanging_update, account.deleted) == ([], [FIS_ID, STACK_ID])
+    assert "was not cancelled" in said.getvalue()
+
+
+def test_teardown_never_cancels_an_update_of_another_run(config, account, hanging_update):
+    account._as_lane = account._answer
+    account.tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "7-1"}]
+    assert live_failure_stack.tear_down(config, account)
+    assert (hanging_update, account.deleted) == ([], [])

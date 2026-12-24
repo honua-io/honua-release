@@ -95,6 +95,10 @@ jobs:
           HONUA_GATE_OIDC_CLIENT_SECRET_ARN: ${{ vars.HONUA_GATE_OIDC_CLIENT_SECRET_ARN }}
           HONUA_GATE_HARNESS_REPOSITORY: ${{ vars.HONUA_GATE_HARNESS_REPOSITORY }}
           HARNESS_COMMIT: ${{ inputs.harness_commit }}
+          HONUA_SERVER_REPOSITORY: ${{ github.repository_owner }}/honua-server
+          HONUA_IAC_REPOSITORY: ${{ github.repository_owner }}/honua-iac
+          PUBLIC_ISSUES_TOKEN: ${{ github.token }}
+          INSTALLER_ISSUES_TOKEN: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
         run: |
           set -euo pipefail
           for name in HONUA_GATE_RUNS_ITSELF_ROLE_ARN HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN \
@@ -111,6 +115,10 @@ jobs:
             --stack-variant "$STACK_VARIANT" \
             --good-image-uri "$GOOD_IMAGE_URI" \
             --bad-image-uri "$BAD_IMAGE_URI" \
+            --case-set "$CASE_SET" \
+            --cases "$CASES" \
+            --out "$RUNNER_TEMP/live-failure-suite"
+          python3 tools/live_failure_suite/cli.py read-issue-states \
             --case-set "$CASE_SET" \
             --cases "$CASES" \
             --out "$RUNNER_TEMP/live-failure-suite"

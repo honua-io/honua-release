@@ -28,6 +28,7 @@ class CredentialRotation(CompletedUpdate):
     password_stages: tuple[str, ...] = ()
     probe_key: str = ""
     probe_key_id: str = ""
+    refused_request: str = ""
 
     def prepare(self) -> None:
         super().prepare()
@@ -54,6 +55,12 @@ class CredentialRotation(CompletedUpdate):
                 else "the new password is not in use"),
             "revoked_key_rejected": check(self._probe_key_is_rejected(), "the revoked key was sent again after recovery"),
         }
+
+    def learned_values(self) -> dict[str, tuple[str, ...]]:
+        return {"refused_request": (self.refused_request,) if self.refused_request else ()}
+
+    def logged_requests(self) -> tuple[str, ...]:
+        return (self.refused_request,) if self.refused_request else ()
 
     def _interruption(self) -> dict[str, Any]:
         """Writes may fail only while ECS replaces the old tasks, for at most the time the installer documents."""
@@ -91,6 +98,7 @@ class CredentialRotation(CompletedUpdate):
         try:
             self._call_with_probe_key()
         except ServiceError as error:
+            self.refused_request = error.correlation_id
             return error.status == UNAUTHORIZED
         return False
 

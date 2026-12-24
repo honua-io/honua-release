@@ -8,6 +8,7 @@ import pytest
 
 from tools.live_failure_suite import OutcomeStatus, evaluate_case, evaluate_suite, get_case, resolve_cases
 from tools.live_failure_suite.assertions import load_observations_file, observation_from_dict
+from tools.live_failure_lab import shown
 from tools.live_failure_suite.cli import main as cli_main
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "live_failure_suite"
@@ -98,6 +99,7 @@ def test_non_finite_recovery_time_fails_assertion():
             "verifiedAt": "2026-12-22T00:01:00Z",
         },
         "operatorActions": 0,
+        "causeEvidence": shown("ecs_task_kill"),
         "opsInboxEntries": ["task_recovered"],
         "extraChecks": {"desired_count_restored": {"executed": True, "passed": True}},
     })
@@ -196,6 +198,7 @@ def test_unrelated_failure_on_expected_fail_case_is_unexpected_fail():
             "verifiedAt": "2026-12-22T00:03:00Z",
         },
         "operatorActions": 0,
+        "causeEvidence": shown("bad_image_deploy"),
         "opsInboxEntries": ["deploy_rolled_back"],
         "extraChecks": {
             "rollback_completed": {"executed": True, "passed": True},
@@ -219,6 +222,7 @@ def test_isolated_ops_inbox_failure_on_rollback_case_is_unexpected_fail():
             "verifiedAt": "2026-12-22T00:03:00Z",
         },
         "operatorActions": 0,
+        "causeEvidence": shown("bad_image_deploy"),
         "opsInboxEntries": [],
         "extraChecks": {
             "rollback_completed": {"executed": True, "passed": True},
@@ -282,6 +286,7 @@ def test_cli_redacts_markdown_and_step_summary(tmp_path):
                 "verifiedAt": "2026-12-22T00:00:30Z",
             },
             "operatorActions": 0,
+            "causeEvidence": shown("ecs_task_kill"),
             "opsInboxEntries": ["task_recovered"],
             "extraChecks": {
                 "desired_count_restored": {

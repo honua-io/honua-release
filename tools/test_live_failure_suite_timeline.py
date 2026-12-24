@@ -12,6 +12,7 @@ from tools.live_failure_lab import Lab, lab, red, small_import  # noqa: F401
 from tools.live_failure_suite.models import OutcomeStatus
 from tools.live_failure_suite.suite_runner import PROCEDURES
 from tools.live_failure_suite.procedures import ChangeSetProcedure
+from tools.live_failure_suite.update_timeline import UpdateTimeline
 
 CHANGE_SET_CASES = sorted(name for name, kind in PROCEDURES.items() if issubclass(kind, ChangeSetProcedure))
 STACK_READS = ("cloudformation", "describe-stack-events")
@@ -22,12 +23,25 @@ def timeline_of(subject: Lab, case_id: str) -> dict:
     return json.loads(json.dumps(result.to_dict()))["notes"]["timeline"]
 
 
-def refuse_after_the_change(subject: Lab, *command: str) -> None:
-    """The reads the verdict itself needs still answer; only those of a finished case are refused."""
+def refused(*command: str):
     def refuse(*_command):
         raise AwsCommandError(f"aws {command[0]} {command[1]} failed (AccessDenied): {ACCOUNT}", "AccessDenied")
 
-    subject.aws.overrides[command] = refuse
+    return refuse
+
+
+def answer_only_the_timeline(monkeypatch, subject: Lab, answer) -> None:
+    """The verdict and the cause evidence read the stack's events too, and get the real ones."""
+    collect = UpdateTimeline.collect
+
+    def collect_with_the_answer(*arguments):
+        subject.aws.overrides[STACK_READS] = answer
+        try:
+            return collect(*arguments)
+        finally:
+            del subject.aws.overrides[STACK_READS]
+
+    monkeypatch.setattr(UpdateTimeline, "collect", collect_with_the_answer)
 
 
 def test_eight_cases_change_the_stack():
@@ -77,21 +91,23 @@ def test_the_timeline_names_no_account_and_no_task_address():
     assert ACCOUNT not in written and "10.0.0." not in written and "arn:" not in written
 
 
-@pytest.mark.parametrize("command", [STACK_READS, ("elbv2", "describe-target-health")])
-def test_a_part_that_cannot_be_read_says_so_and_leaves_the_rest_and_the_verdict(command):
+def test_a_part_that_cannot_be_read_says_so_and_leaves_the_rest_and_the_verdict(monkeypatch):
     subject = lab()
-    if command == STACK_READS:
-        refuse_after_the_change(subject, *command)
-    else:
-        subject.world.time.after(130, lambda: refuse_after_the_change(subject, *command))
-    [result] = subject.run("bad_image_deploy" if command == STACK_READS else "upgrade_good_config").results
+    answer_only_the_timeline(monkeypatch, subject, refused(*STACK_READS))
+    [result] = subject.run("upgrade_good_config").results
     found = result.notes["timeline"]
-    if command == STACK_READS:
-        assert result.status is OutcomeStatus.EXPECTED_FAIL
-        for stack in ("test stack", "install stack"):
-            assert "AccessDenied" in found["stackStatuses"][stack]["notCollected"]
-    assert ACCOUNT not in json.dumps(found)
-    assert found["changeSetExecutedAt"]
+    assert result.status is OutcomeStatus.PASS
+    for stack in ("test stack", "install stack"):
+        assert "AccessDenied" in found["stackStatuses"][stack]["notCollected"]
+    assert ACCOUNT not in json.dumps(found) and found["changeSetExecutedAt"]
+
+
+def test_targets_that_cannot_be_read_leave_the_rest_of_the_timeline():
+    subject = lab()
+    targets = ("elbv2", "describe-target-health")
+    subject.world.time.after(130, lambda: subject.aws.overrides.update({targets: refused(*targets)}))
+    found = timeline_of(subject, "upgrade_good_config")
+    assert ACCOUNT not in json.dumps(found) and found["changeSetExecutedAt"]
 
 
 def test_a_look_for_the_new_task_that_fails_does_not_change_the_verdict(monkeypatch):
@@ -105,11 +121,12 @@ def test_a_look_for_the_new_task_that_fails_does_not_change_the_verdict(monkeypa
     assert ACCOUNT not in json.dumps(result.notes)
 
 
-def test_an_event_in_an_unknown_form_does_not_change_the_verdict():
+def test_an_event_in_an_unknown_form_does_not_change_the_verdict(monkeypatch):
     subject = lab()
-    subject.aws.overrides[STACK_READS] = lambda *_: {"StackEvents": [{"Timestamp": "2099-01-01T00:00:00+00:00"}]}
-    [result] = subject.run("bad_image_deploy").results
-    assert result.status is OutcomeStatus.EXPECTED_FAIL
+    answer_only_the_timeline(
+        monkeypatch, subject, lambda *_: {"StackEvents": [{"Timestamp": "2099-01-01T00:00:00+00:00"}]})
+    [result] = subject.run("upgrade_good_config").results
+    assert result.status is OutcomeStatus.PASS
     assert "KeyError" in result.notes["timeline"]["slowestResources"]["notCollected"]
 
 

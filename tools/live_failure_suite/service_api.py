@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any, Callable
@@ -16,16 +17,22 @@ IMPORT_UPLOAD_PATH = "/api/v1/admin/import/upload"
 IMPORT_JOBS_PATH = "/api/v1/admin/import/jobs"
 CONNECTIONS_PATH = "/api/v1/admin/connections"
 COLLECTIONS_PATH = "/ogc/features/collections"
+JOBS_PATH = "/api/v1/admin/jobs"
+LIVENESS_PATH = "/healthz/live"
+LIVENESS_TIMEOUT_SECONDS = 5
+NOT_FOUND = 404
+CORRELATION_HEADER = "X-Correlation-ID"
 USER_AGENT = "honua-live-failure-suite"
 
 
 class ServiceError(RuntimeError):
     """The service did not do what was asked; status 0 means it did not answer."""
 
-    def __init__(self, message: str, status: int = NO_ANSWER, fault: str = "") -> None:
+    def __init__(self, message: str, status: int = NO_ANSWER, headers: Mapping[str, str] | None = None) -> None:
         super().__init__(message)
         self.status = status
-        self.fault = fault
+        self.fault = (headers or {}).get(FAULT_HEADER, "")
+        self.correlation_id = (headers or {}).get(CORRELATION_HEADER, "")
 
     @property
     def is_transient(self) -> bool:
@@ -53,7 +60,7 @@ class ServiceApi:
         if not HTTPStatus.OK <= response.status_code < HTTPStatus.MULTIPLE_CHOICES:
             raise ServiceError(
                 f"{method} {path} answered {response.status_code}",
-                response.status_code, response.headers.get(FAULT_HEADER, ""))
+                response.status_code, response.headers)
         if not response.content:
             return {}
         try:
@@ -61,6 +68,14 @@ class ServiceApi:
         except ValueError as error:
             raise ServiceError(f"{method} {path} answered without JSON", response.status_code) from error
         return body["data"] if isinstance(body, dict) and "data" in body else body
+
+    def status_of(self, path: str) -> int:
+        """The status a page answers with, whatever its body holds; 0 when nothing answered."""
+        try:
+            return self.send("GET", self.origin + path, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"},
+                             allow_redirects=False, timeout=LIVENESS_TIMEOUT_SECONDS).status_code
+        except OSError:
+            return NO_ANSWER
 
     def with_key(self, api_key: str) -> ServiceApi:
         return ServiceApi(self.origin, api_key, self.send)

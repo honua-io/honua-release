@@ -7,7 +7,9 @@ import math
 from typing import Any, Sequence
 
 from .assertions import parse_utc
+from .cause_evidence import EvidenceStatus
 from .models import (
+    CAUSE_EVIDENCE_ASSERTION,
     AssertionResult,
     CaseObservation,
     CaseResult,
@@ -20,6 +22,9 @@ from .models import (
 
 # Room for a refusal that names every tag it searched for.
 SUMMARY_DETAIL_LIMIT = 600
+EVIDENCE_HELD_LIMIT = 300
+ACCOUNTED_EVIDENCE = (EvidenceStatus.FOUND, EvidenceStatus.NOT_APPLICABLE)
+WAITING_EVIDENCE = (EvidenceStatus.EXPECTED_MISSING, EvidenceStatus.UNAVAILABLE)
 
 COUNT_KEYS = (
     OutcomeStatus.PASS.value,
@@ -123,12 +128,32 @@ def _check_extra(name: str, obs: CaseObservation) -> AssertionResult:
     return AssertionResult(name, executed, passed, detail, payload.get("measured"))
 
 
+def _is_shown(judged: dict[str, Any]) -> bool:
+    """Whether the evidence is there, or an open issue accounts for its absence."""
+    if judged.get("status") in WAITING_EVIDENCE:
+        return bool(judged.get("openIssues"))
+    return judged.get("status") in ACCOUNTED_EVIDENCE
+
+
+def _check_cause_evidence(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
+    judged = {item.get("shows"): item for item in obs.cause_evidence or []}
+    lacking = [item.shows for item in spec.pass_rule.cause_evidence if item.shows not in judged]
+    if lacking:
+        return AssertionResult(
+            CAUSE_EVIDENCE_ASSERTION, False, False, f"cause evidence not judged: {', '.join(lacking)}")
+    problems = [f"not shown: {item['shows']} ({item.get('source')}): {item.get('held', '')}"
+                for item in judged.values() if not _is_shown(item)]
+    return AssertionResult(CAUSE_EVIDENCE_ASSERTION, True, not problems,
+                           "; ".join(problems) or "the evidence names the cause", list(judged.values()))
+
+
 def _collect_assertions(spec: CaseSpec, obs: CaseObservation) -> tuple[AssertionResult, ...]:
     core = {
         "recovery_time": _check_recovery_time(spec, obs),
         "data_integrity_probe": _check_data_probe(spec, obs),
         "no_operator_action": _check_operator_action(spec, obs),
         "ops_inbox_entry": _check_ops_inbox(spec, obs),
+        CAUSE_EVIDENCE_ASSERTION: _check_cause_evidence(spec, obs),
     }
     ordered = []
     for name in spec.pass_rule.required_assertions():
@@ -299,6 +324,19 @@ def _attempt_line(case_id: str, attempt: dict[str, Any]) -> str:
             f"at the fault {progress}, `{attempt['status']}`")
 
 
+def _cell(text: str, limit: int) -> str:
+    return text.replace("|", "/").replace("\n", " ")[:limit]
+
+
+def _cause_evidence_table(summary: SuiteSummary) -> list[str]:
+    rows = [f"| `{result.case_id}` | {item['shows']} | {item['source']} | `{item['status']}` | "
+            f"{', '.join(item['providedBy'])} | {_cell(item['held'], EVIDENCE_HELD_LIMIT)} |"
+            for result in summary.results for assertion in result.assertions
+            if assertion.name == CAUSE_EVIDENCE_ASSERTION for item in assertion.measured or []]
+    return ["", "| Case | Must show | Source | Evidence | Provided by | The source held |",
+            "| --- | --- | --- | --- | --- | --- |", *rows] if rows else []
+
+
 def render_summary_markdown(summary: SuiteSummary) -> str:
     lines = [
         f"## Live failure suite: **{summary.overall.upper()}**",
@@ -324,7 +362,7 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
     ])
     for item in summary.results:
         clock = item.recovery_clock
-        detail = item.error.replace("|", "/").replace("\n", " ")[:SUMMARY_DETAIL_LIMIT]
+        detail = _cell(item.error, SUMMARY_DETAIL_LIMIT)
         lines.append(
             f"| `{item.case_id}` | {item.kind.value} | {item.expectation.value} | "
             f"`{item.status.value}` | {_seconds(item.recovery_seconds)} | {_limit(item.recovery_limit)} | "
@@ -333,4 +371,5 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
         )
     lines += [_attempt_line(item.case_id, attempt)
               for item in summary.results for attempt in item.notes.get("attempts") or []]
+    lines += _cause_evidence_table(summary)
     return "\n".join(lines) + "\n"

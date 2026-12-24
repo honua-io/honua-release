@@ -214,3 +214,27 @@ def test_a_long_run_keeps_its_latest_answers_and_counts_them_all():
     for number in range(ANSWER_LIMIT + 1):
         log.keep(f'call {number}', answered(503))
     assert (log.total, len(log.answers), log.answers[-1]['step']) == (ANSWER_LIMIT + 1, ANSWER_LIMIT, f'call {ANSWER_LIMIT}')
+
+
+def test_the_log_of_each_case_is_kept_by_its_own_window_unless_the_suite_read_it(tmp_path):
+    cases = tmp_path / 'cases'
+    cases.mkdir()
+    window = ['2026-12-22T00:00:00+00:00', '2026-12-22T00:20:00+00:00']
+    for name, log in (('first', {'notCollected': 'AccessDenied', 'refused': True}), ('second', [])):
+        (cases / f'{name}.json').write_text(json.dumps({
+            'window': window, 'requests': [{'correlationId': '00-ab'}], 'sources': {'log': log}}))
+    asked = []
+
+    def account(service, operation, *arguments):
+        if operation != 'filter-log-events':
+            return install()(service, operation, *arguments)
+        options = dict(zip(arguments[::2], arguments[1::2]))
+        asked.append((int(options['--end-time']) - int(options['--start-time']), options['--filter-pattern']))
+        return {'events': [{'timestamp': 1, 'logStreamName': 's', 'message': f'refused Bearer {TOKEN}'}]}
+
+    live_failure_evidence.collect(as_gate_lane(account), STACK_ID, tmp_path / 'install')
+    assert sum(milliseconds for milliseconds, _ in asked) == 2 * 20 * 60 * 1000
+    assert {pattern for _, pattern in asked} >= {'"00-ab"'}
+    lines = kept(tmp_path / 'install', 'log-first')['lines']
+    assert lines and TOKEN not in json.dumps(lines)
+    assert kept(tmp_path / 'install', 'log-second') == {'keptIn': 'second.json'}

@@ -10,6 +10,7 @@ from tools.live_failure_suite.cli import SIGN_IN_ANSWERS
 from tools.live_failure_suite import StackVariant, resolve_cases
 from tools.live_failure_suite.cases import CASE_SETS
 from tools.live_failure_suite.injectors import validate_case_variant
+from tools.live_failure_suite.issue_states import ACCESS
 from tools.live_failure_suite.suite_runner import CLEAN_UP_RESERVE_SECONDS, PROCEDURES
 
 WORKFLOW_PATH = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "live-failure-suite.yml"
@@ -83,15 +84,22 @@ def test_a_run_creates_its_own_install_and_always_deletes_it():
         return index
 
     order = [position(command) for command in (
-        "cli.py plan", "create-install", "create-experiments", "cli.py run", "collect-evidence", "tear-down")]
-    assert order == sorted(order)
+        "cli.py plan", "cli.py read-issue-states", "create-install", "create-experiments", "cli.py run",
+        "collect-evidence", "tear-down")]
+    assert order == sorted(order) and order[0] == order[1]
     teardown = steps[order[-1]]
     assert teardown["if"] == "always() && steps.install.outcome != 'skipped'"
     for command, step in ((order[-2], steps[order[-2] - 1]), (order[-1], steps[order[-1] - 1])):
         assert step["uses"].endswith("/gate-roles") and step["if"] == steps[command]["if"]
     evidence = steps[order[-2]]
     assert evidence["if"] == "failure() && steps.install.outcome != 'skipped'" and evidence["timeout-minutes"] <= 5
-    assert steps[order[1]]["id"] == "install"
+    assert steps[order[2]]["id"] == "install"
+
+
+def test_the_plan_knows_the_repository_and_the_token_of_every_owner_of_issues():
+    _, doc = _load_workflow()
+    [plan] = [step for step in doc["jobs"]["live-failure-suite"]["steps"] if step.get("id") == "plan"]
+    assert {variable for variables in ACCESS.values() for variable in variables} <= set(plan["env"])
 
 
 def test_evidence_and_sign_in_answers_land_in_the_uploaded_report():

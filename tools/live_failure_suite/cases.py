@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .assertions import titled_kind
+from .cause_catalogue import CAUSE_EVIDENCE
 from .models import (
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
@@ -11,6 +12,7 @@ from .models import (
     GATE_TAG_VALUE,
     HIGH_AVAILABILITY_VARIANT_TAG_VALUE,
     STACK_VARIANT_TAG_KEY,
+    SELF_CHECK_RULE,
     WATCHDOG_RECOVERED_TITLE,
     WATCHDOG_RULE,
     CaseKind,
@@ -50,10 +52,11 @@ OUTAGE_WATCHDOG_KINDS = tuple(titled_kind(WATCHDOG_RULE, title) for title in (
     WATCHDOG_RECOVERED_TITLE,
 ))
 TASK_KILL_TOLERATED_INBOX_KINDS = (*TASK_LOSS_TOLERATED_INBOX_KINDS, *OUTAGE_WATCHDOG_KINDS)
-# The server reports the restart that is part of a failover as well.
+# The server reports the restart that is part of a failover as well, and the self-checks that read the database.
 FAILOVER_TOLERATED_INBOX_KINDS = (
     *TASK_KILL_TOLERATED_INBOX_KINDS, "rds-availability",
-    titled_kind(WATCHDOG_RULE, "Watchdog incident: diagnosed:database_unavailable"))
+    titled_kind(WATCHDOG_RULE, "Watchdog incident: diagnosed:database_unavailable"),
+    *(titled_kind(SELF_CHECK_RULE, component) for component in ("sign-in-providers", "sign-in-failures")))
 # Tasks of an image that cannot start are reported one by one, besides the failed deployment.
 BAD_IMAGE_TOLERATED_INBOX_KINDS = (
     "cloudwatch-alarm", "ecs-task-stopped", "image-pull-failed", "ecs-task-crash-loop")
@@ -74,6 +77,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Stop one tagged ECS task via FIS and wait for service replacement.",
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["ecs_task_kill"],
             max_recovery_seconds=180.0,
             require_data_probe=True,
             require_zero_operator_action=True,
@@ -99,6 +103,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Trigger FIS RDS forced failover on a high-availability Multi-AZ stack and verify reconnect.",
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["database_failover"],
             max_recovery_seconds=180.0,
             require_data_probe=True,
             require_zero_operator_action=True,
@@ -109,7 +114,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
     ),
     CaseSpec(
         case_id="worker_killed_mid_job",
-        title="Worker killed mid-job reconciles durable state cleanly",
+        title="A worker stopped gracefully mid-job hands the job back or ends it cleanly",
         kind=CaseKind.FAILURE,
         expectation=Expectation.PASS,
         injection=InjectionSpec(
@@ -117,9 +122,12 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             action_id="aws:ecs:stop-task",
             target_scope=TAG_SCOPE,
             parameters={"targetProgressPct": 5},
-            description="Start a durable job, stop the tagged task mid-execution, verify clean terminal state.",
+            description=(
+                "Start a durable job, stop its task gracefully and verify a clean end. A worker that dies without a "
+                "shutdown, so that its lease has to expire, is not covered."),
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["worker_killed_mid_job"],
             max_recovery_seconds=420.0,
             require_data_probe=True,
             require_zero_operator_action=True,
@@ -141,6 +149,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Point the server at a webhook secret that does not exist, so its new tasks cannot start.",
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["bad_config_push"],
             max_recovery_seconds=420.0,
             require_data_probe=True,
             require_zero_operator_action=True,
@@ -165,6 +174,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Deploy a failing pinned image URI via CloudFormation change set expecting automatic rollback.",
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["bad_image_deploy"],
             max_recovery_seconds=480.0,
             require_data_probe=True,
             require_zero_operator_action=True,
@@ -189,6 +199,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Store a new database password, bump its generation via CloudFormation and revoke a probe API key.",
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["expired_credential"],
             max_recovery_seconds=600.0,
             limit_is_provisional=True,
             require_data_probe=True,
@@ -217,6 +228,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             ),
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["bake_time_synthetic_probe"],
             max_recovery_seconds=720.0,
             require_data_probe=True,
             require_zero_operator_action=True,
@@ -244,6 +256,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Upgrade the stack to a verified non-schema server image URI.",
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["upgrade_good_image"],
             max_recovery_seconds=720.0,
             limit_is_provisional=True,
             require_data_probe=True,
@@ -265,6 +278,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Attempt a non-schema upgrade to a deliberately failing image URI expecting rollback.",
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["upgrade_bad_image"],
             max_recovery_seconds=480.0,
             require_data_probe=True,
             require_zero_operator_action=True,
@@ -289,6 +303,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Update to a webhook secret that does not exist, so the new tasks cannot start.",
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["upgrade_bad_config"],
             max_recovery_seconds=420.0,
             require_data_probe=True,
             require_zero_operator_action=True,
@@ -314,6 +329,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Update a non-schema configuration parameter to a valid value.",
         ),
         pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["upgrade_good_config"],
             max_recovery_seconds=720.0,
             require_data_probe=True,
             require_zero_operator_action=True,

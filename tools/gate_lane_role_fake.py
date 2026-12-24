@@ -54,7 +54,7 @@ SCOPED = {
     **{('ecs', operation): {'--cluster': GATE_CLUSTER_RE} for operation in (
         'describe-services', 'describe-tasks', 'list-tasks')},
     **{('logs', operation): {'--log-group-name': GATE_LOG_GROUP_RE} for operation in (
-        'describe-log-streams', 'get-log-events')},
+        'describe-log-streams', 'filter-log-events', 'get-log-events')},
     ('secretsmanager', 'get-secret-value'): {'--secret-id': GATE_SECRET_RE},
     ('s3api', 'put-object'): {'--bucket': GATE_TEMPLATE_BUCKET_RE, '--key': re.compile(r'^templates/')},
     ('secretsmanager', 'describe-secret'): {'--secret-id': ANY_NAME_RE},

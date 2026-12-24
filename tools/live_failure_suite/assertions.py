@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
-from .models import WATCHDOG_RULE, AcknowledgedWrite, CaseObservation, ProbeResult
+from .models import SELF_CHECK_RULE, WATCHDOG_RULE, AcknowledgedWrite, CaseObservation, ProbeResult
 
 REDACTION_PATTERNS = (
     re.compile(r"arn:aws[a-z-]*:[^\s'\",)]*"),
@@ -91,8 +91,10 @@ def titled_kind(rule: str, title: str) -> str:
 
 
 def inbox_kind(finding: dict[str, Any]) -> str:
-    """A finding's rule; a watchdog incident's stage matters as much, and only the title names it."""
+    """A finding's rule; a watchdog incident's stage and a self-check's subject matter as much."""
     rule = finding["rule"]
+    if rule == SELF_CHECK_RULE:
+        return titled_kind(rule, str((finding.get("subject") or {}).get("workloadId")))
     return titled_kind(rule, str(finding.get("title"))) if rule == WATCHDOG_RULE else rule
 
 
@@ -147,6 +149,14 @@ def _parse_extra_checks(raw: Any) -> dict[str, dict[str, Any]]:
     return {str(key): dict(val) for key, val in raw.items() if isinstance(val, dict)}
 
 
+def _parse_cause_evidence(raw: Any) -> list[dict[str, Any]] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+        raise ValueError("causeEvidence must be a list of JSON objects")
+    return raw
+
+
 def observation_from_dict(data: dict[str, Any]) -> CaseObservation:
     case_id = data.get("caseId")
     if not isinstance(case_id, str) or not case_id:
@@ -164,6 +174,7 @@ def observation_from_dict(data: dict[str, Any]) -> CaseObservation:
         operator_actions=data.get("operatorActions"),
         ops_inbox_entries=_parse_entries(data.get("opsInboxEntries")),
         extra_checks=_parse_extra_checks(data.get("extraChecks")),
+        cause_evidence=_parse_cause_evidence(data.get("causeEvidence")),
         error=str(redact_value(data.get("error", ""))),
         stack_name=str(data.get("stackName", "")),
         started_at=str(data.get("startedAt", "")),
