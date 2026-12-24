@@ -843,34 +843,16 @@ jobs:
           LOCK_DIGEST: ${{ inputs.platform_lock_digest || inputs.lock_digest }}
         run: |
           set -euo pipefail
-          python3 tools/fetch_live_gate_artifact.py \
+          python3 tools/fetch_verified_evidence.py \
             --repo "$GITHUB_REPOSITORY" \
             --run-id "$SOURCE_RUN_ID" \
             --workflow produce-cfn-upgrade-dr-proof.yml \
             --artifact cfn-upgrade-dr-proof \
             --out cfn-evidence
-          eval "$(python3 - <<'PY'
-          import json, shlex, yaml
-          srv = yaml.safe_load(open('platform-manifest.yaml', encoding='utf-8'))['components']['honua-server']
-          proof = json.load(open('cfn-evidence/cfn-upgrade-dr-proof.json', encoding='utf-8'))
-          prior = str((proof.get('cfnUpgrade') or {}).get('nMinusOneDigest') or '')
-          vals = {
-              'SERVER_SHA': srv['sha'],
-              'SERVER_DIGEST': srv['digest'],
-              'ARM64_DIGEST': (srv.get('platformDigests') or {})['arm64'],
-              'PRIOR_DIGEST': prior,
-          }
-          print('\n'.join(f'{k}={shlex.quote(str(v))}' for k, v in vals.items()))
-          PY
-          )"
-          python3 tools/run_cfn_upgrade_dr_drill.py verify \
-            --server-sha "$SERVER_SHA" \
-            --server-digest "$SERVER_DIGEST" \
-            --arm64-digest "$ARM64_DIGEST" \
-            --prior-server-digest "$PRIOR_DIGEST" \
-            --platform-lock-digest "$LOCK_DIGEST" \
-            --proof cfn-evidence/cfn-upgrade-dr-proof.json \
-            --receipts-out cfn-receipts
+          bash tools/fetch_prior_manifest.sh cfn-prior
+          python3 tools/cfn_upgrade_proof.py --manifest platform-manifest.yaml --platform-lock-digest "$LOCK_DIGEST" \
+            --prior-manifest cfn-prior/finalized-manifest.yaml \
+            --proof cfn-evidence/cfn-upgrade-dr-proof.json --receipts-out cfn-receipts
           echo "proof=cfn-receipts/operates-8-upgrade.json" >> "$GITHUB_OUTPUT"
       - name: Emit candidate-bound release promise receipt
         # Compose and kind reports cannot certify operates-8-upgrade. An empty

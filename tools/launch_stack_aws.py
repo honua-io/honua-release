@@ -309,7 +309,8 @@ def _unprotect_parameters(stack: dict) -> list[str]:
     return args
 
 
-def _unprotect_tags(stack: dict) -> list[str]:
+def update_tags(stack: dict) -> list[str]:
+    """The stack's own tags with the gate's; the gate role may update a stack only with the gate tag in the request."""
     tags: dict[str, str] = {}
     for item in (stack.get('Tags') or []):
         key = str(item.get('Key', ''))
@@ -357,7 +358,7 @@ def disable_deletion_protection(
             '--stack-name', stack_id,
             '--use-previous-template',
             '--capabilities', *STACK_CAPABILITIES,
-            '--tags', *_unprotect_tags(stack),
+            '--tags', *update_tags(stack),
             '--parameters', *_unprotect_parameters(stack),
         )
     except NoStackUpdatesNeeded:
