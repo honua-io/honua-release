@@ -6,6 +6,11 @@
 #                  version + purl + pinned SHA + image + contract surfaces. Always producible.
 #   image-sbom     a per-architecture SBOM of the pinned server image via Syft, in BOTH CycloneDX
 #                  and SPDX. Blocked (honest) when the image can't be pulled — never a fake green.
+#                  The server is one compiled binary, so Syft sees only operating system packages and
+#                  files. tools/image_dependency_bom.py merges the .NET packages the server build
+#                  attested for the image digest into the CycloneDX file, and fails, naming them, when
+#                  a package of the server's NuGet lock file is missing. The SPDX file stays the plain
+#                  scan: operating system packages and files only.
 #
 # All BOMs land in bom/ and are uploaded as artifacts (promote signs the platform BOM). enforcement:
 # bootstrap tolerates an unpullable image (blocked); strict fails on any non-pass. The gate can FAIL:
@@ -232,6 +237,11 @@ jobs:
 
   # ── per-artifact SBOM of the pinned server image (CycloneDX + SPDX) via Syft ─────────────────────
   image-sbom:
+    # The workflow permissions plus attestations: read (the image build's bill of materials).
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -290,11 +300,11 @@ jobs:
             echo "image_digest=${IMG##*@}" >> "$GITHUB_ENV"
             SAFE="$(echo "$IMG" | tr '/:@' '___')"
             if syft --platform "linux/${{ matrix.architecture }}" "$IMG" -o "cyclonedx-json=bom/${SAFE}.cdx.json" -o "spdx-json=bom/${SAFE}.spdx.json" >/tmp/syft.log 2>&1; then
-              CN="$(jq '.components|length' "bom/${SAFE}.cdx.json" 2>/dev/null || echo 0)"
-              if [ "$CN" -gt 0 ] 2>/dev/null; then
-                STATUS=pass; WHY="Syft SBOM of $IMG: $CN packages (CycloneDX + SPDX)"
+              if FOUND="$(python tools/image_dependency_bom.py --manifest platform-manifest.yaml \
+                  --architecture "${{ matrix.architecture }}" --scan "bom/${SAFE}.cdx.json")"; then
+                STATUS=pass; WHY="SBOM of $IMG: $FOUND"
               else
-                STATUS=fail; WHY="Syft produced an empty SBOM for $IMG"
+                STATUS=fail; WHY="SBOM of $IMG is incomplete: ${FOUND:-the .NET package check crashed}"
               fi
             else
               STATUS=fail; WHY="Syft failed on $IMG"; tail -n 20 /tmp/syft.log || true

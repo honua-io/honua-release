@@ -20,19 +20,24 @@ SELF_TEST_PATHS = (
     "e2e/test_historical_candidate.py", "certification/console-read-approve/test_run.py",
 )
 
-# Opt-in PostgreSQL tests run in the dedicated database job; the remaining three are
-# environment-gated skips awaiting dedicated runner binaries or sibling checkouts.
+# These files need a PostgreSQL container. The partitions have none and may skip them; the `database`
+# command, run by agent-e2e-contracts.yml, executes the same list and refuses any skip.
+DATABASE_TEST_FILES = (
+    "tools/hosted_pilot/fixture_import_handoff_test.py",
+    "tools/hosted_pilot/fixture_provisioner_postgres_test.py",
+    "tools/hosted_pilot/native_bootstrap_postgres_test.py",
+    "tools/test_agent_e2e_fixture_database.py",
+    "tools/test_agent_e2e_import_cleanup_database.py",
+    "tools/test_agent_e2e_import_cleanup_recovery.py",
+    "tools/test_agent_e2e_import_database.py",
+    "tools/test_agent_e2e_local_sql_live.py",
+    "tools/test_agent_e2e_studio_database.py",
+    "tools/test_agent_e2e_studio_tenant_database.py",
+)
+
+# The single tests skip where the runner lacks a tool, a shipped binary or a sibling checkout.
 ALLOWED_SKIPS = (
-    "tools/hosted_pilot/fixture_import_handoff_test.py::",
-    "tools/hosted_pilot/fixture_provisioner_postgres_test.py::",
-    "tools/hosted_pilot/native_bootstrap_postgres_test.py::",
-    "tools/test_agent_e2e_fixture_database.py::",
-    "tools/test_agent_e2e_import_cleanup_database.py::",
-    "tools/test_agent_e2e_import_cleanup_recovery.py::",
-    "tools/test_agent_e2e_import_database.py::",
-    "tools/test_agent_e2e_local_sql_live.py::",
-    "tools/test_agent_e2e_studio_database.py::",
-    "tools/test_agent_e2e_studio_tenant_database.py::",
+    *(f"{file}::" for file in DATABASE_TEST_FILES),
     "e2e/test_cloud.py::test_cell_operation_policy_literal_is_accepted_by_terraform_for_the_iac_type",
     "tools/test_agent_e2e_aws_install.py::test_real_binary_catalog_and_development_issuer",
     "tools/test_g3_compose_quickstart.py::test_live_public_quickstart_when_the_server_checkout_is_present",
@@ -70,14 +75,26 @@ def partition_inventory(inventory, file_seconds):
     return [sorted(group) for group in groups]
 
 
-class PartitionSelection:
+class ExecutionRecord:
+    def __init__(self):
+        self.executed = []
+        self.skipped = []
+
+    def pytest_runtest_logreport(self, report):
+        if report.when == "call" and not hasattr(report, "context"):
+            target = self.skipped if report.skipped else self.executed
+            target.append(report.nodeid)
+        elif report.when == "setup" and report.skipped:
+            self.skipped.append(report.nodeid)
+
+
+class PartitionSelection(ExecutionRecord):
     def __init__(self, partition, file_seconds):
+        super().__init__()
         self.partition = partition
         self.file_seconds = file_seconds
         self.inventory = []
         self.selected = []
-        self.executed = []
-        self.skipped = []
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config, items):
@@ -87,13 +104,6 @@ class PartitionSelection:
         deselected = [item for item in items if item.nodeid not in selected]
         items[:] = [item for item in items if item.nodeid in selected]
         config.hook.pytest_deselected(items=deselected)
-
-    def pytest_runtest_logreport(self, report):
-        if report.when == "call" and not hasattr(report, "context"):
-            target = self.skipped if report.skipped else self.executed
-            target.append(report.nodeid)
-        elif report.when == "setup" and report.skipped:
-            self.skipped.append(report.nodeid)
 
 
 def require_complete_execution(selected, executed, skipped=()):
@@ -109,6 +119,39 @@ def require_complete_execution(selected, executed, skipped=()):
         raise ValueError("self-test partition did not execute its full selection")
 
 
+def run_pytest(root, arguments, record):
+    previous_directory = Path.cwd()
+    previous_import_path = list(sys.path)
+    try:
+        os.chdir(root)
+        sys.path.insert(0, str(root))
+        return int(pytest.main(arguments, plugins=[record]))
+    finally:
+        os.chdir(previous_directory)
+        sys.path[:] = previous_import_path
+
+
+def require_every_file_executed(files, record):
+    if record.skipped:
+        raise ValueError(f"database tests were skipped: {', '.join(sorted(record.skipped))}")
+    executed = {node.split("::", 1)[0] for node in record.executed}
+    idle = [file for file in files if file not in executed]
+    if idle:
+        raise ValueError(f"database test files executed nothing: {', '.join(idle)}")
+
+
+def run_database_tests(root, junit, files=DATABASE_TEST_FILES):
+    record = ExecutionRecord()
+    exit_code = run_pytest(root, [*files, "-q", f"--junitxml={junit.resolve()}"], record)
+    if exit_code == 0:
+        try:
+            require_every_file_executed(files, record)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            exit_code = 1
+    return exit_code
+
+
 def run_partition(root, partition, output):
     if partition not in range(PARTITION_COUNT):
         raise ValueError("invalid self-test partition")
@@ -117,16 +160,8 @@ def run_partition(root, partition, output):
     selection = PartitionSelection(partition, costs)
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    previous_directory = Path.cwd()
-    previous_import_path = list(sys.path)
-    try:
-        os.chdir(root)
-        sys.path.insert(0, str(root))
-        exit_code = int(pytest.main([*SELF_TEST_PATHS, "-q", f"--junitxml={output.with_suffix('.xml')}"],
-                                   plugins=[selection]))
-    finally:
-        os.chdir(previous_directory)
-        sys.path[:] = previous_import_path
+    exit_code = run_pytest(
+        root, [*SELF_TEST_PATHS, "-q", f"--junitxml={output.with_suffix('.xml')}"], selection)
     if exit_code == 0:
         try:
             require_complete_execution(selection.selected, selection.executed, selection.skipped)
@@ -169,11 +204,15 @@ def main():
     run = commands.add_parser("run")
     run.add_argument("partition", type=int, choices=range(PARTITION_COUNT))
     run.add_argument("--output", type=Path, required=True)
+    database = commands.add_parser("database")
+    database.add_argument("--junit", type=Path, required=True)
     verify = commands.add_parser("verify")
     verify.add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.command == "run":
         return run_partition(Path(__file__).resolve().parents[1], args.partition, args.output)
+    if args.command == "database":
+        return run_database_tests(Path(__file__).resolve().parents[1], args.junit)
     verify_receipts([json.loads(path.read_text()) for path in sorted(args.directory.glob("partition-*.json"))])
     print("All six self-test partitions executed the complete inventory exactly once.")
     return 0

@@ -12,14 +12,17 @@ Run: python -m pytest e2e/runner/test_runner.py    (or: python e2e/runner/test_r
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 E2E_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(E2E_DIR))  # make `import runner.*` resolve like run.py does
 
+import run  # noqa: E402
 from runner import harness  # noqa: E402
 from runner.manifest import Manifest, ServerPin, SdkPin, load_manifest  # noqa: E402
 from runner.report import Result, Status, assemble  # noqa: E402
@@ -58,6 +61,39 @@ def test_assemble_summary_counts_every_status():
     results = [_r(Status.PASS), _r(Status.FAIL), _r(Status.BLOCKED), _r(Status.SKIPPED)]
     summ = assemble(results, require_real=False)["summary"]
     assert summ == {"pass": 1, "fail": 1, "skipped": 1, "blocked": 1}
+
+
+def _local_gate_report(monkeypatch, tmp_path):
+    """Run run.py strictly with a stack that starts and every registered scenario passing."""
+    monkeypatch.setenv("E2E_REQUIRE_REAL", "1")
+    monkeypatch.setitem(sys.modules, "licensing", SimpleNamespace(assert_disabled=lambda _url: None))
+    monkeypatch.setattr(harness, "compose_config_ok", lambda: (True, "valid"))
+    monkeypatch.setattr(harness, "compose_up", lambda *_args: None)
+    monkeypatch.setattr(harness, "compose_down", lambda: None)
+    monkeypatch.setattr(run, "REPORT_PATH", tmp_path / "gate-report.json")
+    load = run._load_scenario
+
+    def load_passing(path):
+        module = load(path)
+        if module.META.get("requires_server"):
+            module.run = lambda _ctx: Result(module.META["name"], Status.PASS)
+        return module
+
+    monkeypatch.setattr(run, "_load_scenario", load_passing)
+    exit_code = run.main()
+    return exit_code, json.loads((tmp_path / "gate-report.json").read_text())
+
+
+def test_strict_local_gate_is_green_when_every_scenario_it_can_run_passes(monkeypatch, tmp_path):
+    exit_code, report = _local_gate_report(monkeypatch, tmp_path)
+    assert (exit_code, report["status"]) == (0, "pass"), report["scenarios"]
+
+
+def test_strict_local_gate_names_the_scenario_it_does_not_cover(monkeypatch, tmp_path, capsys):
+    _, report = _local_gate_report(monkeypatch, tmp_path)
+    assert [gap["scenario"] for gap in report["notCovered"]] == ["gp_batch_native"]
+    assert "gp_batch_native" not in {row["scenario"] for row in report["scenarios"]}
+    assert "[NOT COVERED] gp_batch_native: needs AWS Batch" in capsys.readouterr().out
 
 
 # parse_metric_total: the in-band error-metric scrape

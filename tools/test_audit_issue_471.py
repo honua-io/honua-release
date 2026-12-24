@@ -145,7 +145,8 @@ def test_image_resolvers_use_child_digest_instead_of_tag_or_index(tmp_path, work
 
 
 @pytest.mark.parametrize("architecture", ["amd64", "arm64"])
-def test_sbom_scans_each_exact_child_with_explicit_platform(tmp_path, architecture):
+@pytest.mark.parametrize("exit_code,status,found", [(0, "pass", "4 components"), (1, "fail", "2 of 3 packages are missing")])
+def test_sbom_scans_each_exact_child_and_takes_the_dependency_verdict(tmp_path, architecture, exit_code, status, found):
     """Execute the workflow command boundary without pulling or scanning a real image."""
     image = "ghcr.io/honua-io/honua-server@sha256:" + "b" * 64
     bindir = tmp_path / "bin"
@@ -159,8 +160,11 @@ if pathlib.Path(sys.argv[0]).name == "syft":
     for arg in sys.argv[1:]:
         if arg.startswith(("cyclonedx-json=", "spdx-json=")):
             pathlib.Path(arg.split("=", 1)[1]).write_text(json.dumps({{"components": [{{"name": "example"}}]}}))
+if pathlib.Path(sys.argv[0]).name == "python":
+    print("{found}")
+    sys.exit({exit_code})
 '''
-    for command in ("docker", "syft"):
+    for command in ("docker", "syft", "python"):
         executable = bindir / command
         executable.write_text(script)
         executable.chmod(0o755)
@@ -169,13 +173,19 @@ if pathlib.Path(sys.argv[0]).name == "syft":
     result = _run(run, tmp_path, {"PATH": f"{bindir}:{os.environ['PATH']}", "CALLS": str(calls),
                                 "GH_TOKEN": "test-only", "GITHUB_ENV": str(tmp_path / "env")})
     assert result.returncode == 0, result.stderr
+    recorded_env = (tmp_path / "env").read_text()
+    assert f"status={status}\n" in recorded_env and found in recorded_env
     recorded = [json.loads(line) for line in calls.read_text().splitlines()]
     pull = next(args for args in recorded if args[:2] == ["docker", "pull"])
     scan = next(args for args in recorded if args[0] == "syft")
     for command in (pull, scan):
         assert command[command.index("--platform") + 1] == f"linux/{architecture}"
         assert image in command
-    assert "status=pass" in (tmp_path / "env").read_text()
+    check = next(args for args in recorded if args[0] == "python")
+    assert check[1] == "tools/image_dependency_bom.py"
+    assert check[check.index("--architecture") + 1] == architecture
+    scanned = next(arg.split("=", 1)[1] for arg in scan if arg.startswith("cyclonedx-json="))
+    assert check[check.index("--scan") + 1] == scanned
 
 
 def test_findings_permissions_are_available_through_both_train_callers():
