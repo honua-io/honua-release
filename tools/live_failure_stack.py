@@ -14,7 +14,7 @@ import sys
 from typing import Any, Callable, Sequence
 
 from gate_stacks import DELETED, listed_gate_stacks, live_gate_stack_names
-from launch_stack_aws import STACK_CAPABILITIES, AwsCliAdapter, AwsCommandError
+from launch_stack_aws import GATE_ROLE_CLAIM, STACK_CAPABILITIES, AwsCliAdapter, AwsCommandError
 from launch_stack_observations import ObservationError, require
 from live_failure_evidence import collect
 from live_failure_suite.assertions import redact_value
@@ -115,13 +115,18 @@ def require_no_other_install(aws: Any) -> None:
     require(not live, f"another gate stack is live: {', '.join(sorted(live))}; run again when it is gone")
 
 
+def sign_in_parameters(environ: dict[str, str]) -> dict[str, str]:
+    given = {parameter: environ[variable] for parameter, variable in OIDC_PARAMETERS.items() if environ.get(variable)}
+    return {**given, "OidcRoleClaimType": GATE_ROLE_CLAIM} if given else {}
+
+
 def install_request(config: InstallConfig, variant: StackVariant, environ: dict[str, str]) -> StackRequest:
     name = stack_names(config)["install"]
     parameters = {
         "TemplateUrl": config.template_url, "ServerImageUri": config.image, "StackVariant": variant.value,
         "MaxTtlHours": "6", "RunId": config.run_id, "AdminEmail": config.admin_email,
         "OpsNotificationEmail": config.admin_email,
-        **{parameter: environ[variable] for parameter, variable in OIDC_PARAMETERS.items() if environ.get(variable)}}
+        **sign_in_parameters(environ)}
     return StackRequest(name, config.harness_dir / INSTALL_TEMPLATE, config.cfn_role_arn, parameters, {
         **owner_tags(config), "honua:qualification": "true", "honua:chaos-target": "true",
         "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral",

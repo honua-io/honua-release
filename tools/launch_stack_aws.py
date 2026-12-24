@@ -24,6 +24,8 @@ UNPROTECT_POLL_SECONDS = 15
 REQUIRED_WATCHDOG_MODE = 'NotifyOnly'
 REQUIRED_GATE_PREFIX = 'honua-gate'
 DEFAULT_IDENTITY_PROVIDER = 'Cognito'
+# The gate identity provider is a Cognito user pool: it lists a user's groups, the administrators' among them, here.
+GATE_ROLE_CLAIM = 'cognito:groups'
 EXTERNAL_IDENTITY_PROVIDER = 'External'
 IDENTITY_PROVIDERS = frozenset({DEFAULT_IDENTITY_PROVIDER, EXTERNAL_IDENTITY_PROVIDER})
 UPDATABLE_STACK_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'})
@@ -119,6 +121,7 @@ def _oidc_stack_parameters(config: Any) -> list[str]:
         f'ParameterKey=OidcAuthority,ParameterValue={idp.oidc_authority}',
         f'ParameterKey=OidcClientId,ParameterValue={idp.oidc_client_id}',
         f'ParameterKey=OidcClientSecretArn,ParameterValue={idp.oidc_client_secret_arn}',
+        f'ParameterKey=OidcRoleClaimType,ParameterValue={GATE_ROLE_CLAIM}',
     ]
 
 

@@ -96,6 +96,8 @@ def test_evidence_is_collected_from_the_recorded_install_only(tmp_path, monkeypa
     'postgres://u:p@s3cr3t-value@db/x', 'Authorization: ApiKey s3cr3t-value', 'Authorization: Bearer s3cr3t-value',
     'Cookie: a=b; honua_admin_session=s3cr3t-value', '{"honua_admin_session": "s3cr3t-value"}',
     '{"secret": {"value": "s3cr3t-value"}}', '{"name": "password", "value": "s3cr3t-value"}',
+    'password=x.cloudfront.net!s3cr3t-value', 'token: https://a.amazonaws.com/x?y=s3cr3t-value',
+    'ConnectionString=db.abc.us-east-1.rds.amazonaws.com:5432:s3cr3t-value', '{"SourceContext": "Honua.hnua_s3cr3t-value"}',
     r'x {"password":"ab\"s3cr3t-value"}', "ALTER ROLE app PASSWORD 's3cr3t-value'", 'the password is s3cr3t-value'])
 def test_no_credential_survives(text):
     assert TOKEN not in redacted_text(text) and 's3cr3t-value' not in redacted_text(text)
@@ -110,8 +112,49 @@ def test_a_generated_value_is_removed_without_a_name_beside_it():
     assert not [value for value in generated if value in redacted_text(f'got {value} here')]
 
 
+def test_a_generated_value_in_a_type_name_field_is_removed():
+    for value in ('Zm9vYmFy' * 6, 'Honua.QwErTyUiOpAsDfGhJkLzXcVbNmQwErTyUiOp', 'Honua.hnua_abcdefgh', 'Honua.AKIAABCDEFGHIJKLMNOP', 'Honua.eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2ln'):
+        assert value not in redacted_text(json.dumps({'SourceContext': value}))
+    assert 'c3' * 16 not in redacted_text(json.dumps({'CorrelationId': 'c3' * 16}))
+
+
+def test_the_correlation_id_of_a_refused_answer_is_kept(tmp_path):
+    log = AnswerLog(tmp_path / 'answers.json')
+    correlation = '00-' + 'c3' * 16 + '-' + 'd4' * 8 + '-01'
+    log.keep('mint API key', SimpleNamespace(status_code=403, text='', headers={'X-Correlation-ID': correlation}))
+    assert log.answers[0]['headers'] == {'x-correlation-id': correlation}
+
+
+@pytest.mark.parametrize('host', ['d1abc2def3.cloudfront.net', '10.42.11.23', 'db.abc1x2.us-east-1.rds.amazonaws.com',
+                                  'ip-10-42-11-23.ec2.internal', 'gate.auth.us-east-1.amazoncognito.com'])
+def test_a_generated_value_beside_a_host_is_removed(host):
+    secret = 'Zk3Vq9Xw7Rt2Lm5Pb8Hd1C'
+    for text in (f'GET https://{host}/share/{secret}', f'{host}={secret}', f'{secret}/{host}'):
+        assert secret not in redacted_text(text) and host not in redacted_text(text)
+        assert secret not in redacted_text(json.dumps({'message': text}))
+
+
+def test_a_resource_name_that_holds_a_host_is_removed_whole():
+    provider = 'arn:aws:iam::123456789012:oidc-provider/gate.auth.us-east-1.amazoncognito.com/pool7'
+    assert redacted_text(provider) == '<redacted>'
+
+
 def test_a_session_id_after_the_word_task_is_removed():
     assert 'd4' * 32 not in redacted_text('task ' + 'd4' * 32)
+
+
+@pytest.mark.parametrize(('text', 'kept_text'), [
+    ('{"Host": "d1abc2def3.cloudfront.net"}', '{"Host": "<public-host>"}'),
+    ('{"Host": "10.42.11.23:8080"}', '{"Host": "<address>:8080"}'),
+    ('{"MachineName": "ip-10-42-11-23"}', '{"MachineName": "<machine>"}'),
+    ('{"NodeId": "ip-10-42-11-23.ec2.internal:7"}', '{"NodeId": "<machine>:7"}'),
+    ('no answer from db.abc.us-east-1.rds.amazonaws.com:5432 (172.31.4.9)', 'no answer from <aws-host>:5432 (<address>)'),
+    ('Failed to connect to 10.42.11.23.', 'Failed to connect to <address>.'),
+    ('from [2600:1f18:abcd:1200::5]:443', 'from [<address>]:443'),
+    ('files.s3.us-east-1.amazonaws.com and ec2-3-4-5-6.compute-1.amazonaws.com', '<aws-host> and <aws-host>'),
+    ('https://gate.auth.us-east-1.amazoncognito.com/login', 'https://<sign-in-host>/login')])
+def test_the_install_is_not_located_but_each_hop_stays_apart(text, kept_text):
+    assert redacted_text(text) == kept_text
 
 
 def test_a_huge_line_is_cut_between_words_and_costs_little():
@@ -129,7 +172,11 @@ def test_a_huge_line_is_cut_between_words_and_costs_little():
     'HTTP 503 from /api/v1/admin/auth/bearer in 12 ms', 'POST /api/v1/admin/auth/providers/oidc/authorize-url',
     'Honua.Server.Features.Admin.AdminAuthEndpoints started', 'has stopped 1 running tasks: (task ' + 'a1' * 16 + ').',
     'commit ' + 'b2' * 20, 'Authorization session is invalid or expired.', 'pulled registry/server@sha256:' + 'a1' * 32,
-    'Root=1-67891233-abcdef012345678912345678', '{"traceId": "' + 'c3' * 16 + '"}'])
+    'Root=1-67891233-abcdef012345678912345678', '{"traceId": "' + 'c3' * 16 + '"}',
+    '{"CorrelationId": "00-' + 'c3' * 16 + '-' + 'd4' * 8 + '-01"}', '{"Version": "2026.1.0.0"}', 'listening on 0.0.0.0:8080',
+    'Now listening on: http://[::]:8080', "assembly 'Npgsql, Version=9.0.3.0, Culture=neutral'", 'at 23:21:35.120', 'abc::def',
+    'secretsmanager.us-east-1.amazonaws.com refused', 'ecs-tasks.amazonaws.com',
+    '{"SourceContext": "Honua.Infrastructure.Authentication.AdminPermissionAuthorizationHandler"}'])
 def test_the_reason_for_a_failure_stays_readable(text):
     assert redacted_text(text) == text
 

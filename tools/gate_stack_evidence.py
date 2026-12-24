@@ -32,24 +32,54 @@ CREDENTIAL_RES = (
     re.compile(r'[\w.+-]{1,64}@(?!sha256:)[\w.-]{1,255}'),
     re.compile(r'(?<=[?&])(?:code|state|sig|signature|x-amz-[\w-]+)=[^&\s"\']+', re.I),
 )
+# Each kind keeps its own mark, so a reader still sees whether a request came through the edge or from inside.
+# A mark holds no space, so a resource name around it is still removed whole.
+HOST_MARKS = (
+    (re.compile(r'\b[\w-]{1,63}\.cloudfront\.net\b', re.I), '<public-host>'),
+    (re.compile(r'\b[\w-]{1,63}\.auth\.[\w-]{1,63}\.amazoncognito\.com\b', re.I), '<sign-in-host>'),
+    # A service's own endpoint names no install and says which dependency failed.
+    (re.compile(r'(?<![\w.-])(?!(?:s3|[a-z-]{2,40})(?:\.[a-z]{2}(?:-[a-z]+){1,3}-\d)?\.amazonaws\.com\b)'
+                r'[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.amazonaws\.com\b', re.I), '<aws-host>'),
+    (re.compile(r'\bip(?:-\d{1,3}){4}(?:\.[\w-]{1,63}){0,4}\b', re.I), '<machine>'),
+    (re.compile(r'(?<![\w.])(?<!Version=)(?!127\.|0\.0\.0\.0)\d{1,3}(?:\.\d{1,3}){3}(?!\w|\.\w)'), '<address>'),
+    (re.compile(r'(?<![\w:.])(?=[0-9a-f]{1,4}:)(?=[a-f:]{0,39}\d)(?=[0-9a-f:]{0,39}::|(?:[0-9a-f]{1,4}:){7})[0-9a-f:]{3,39}(?![\w:])', re.I),
+     '<address>'),
+)
+HOST_MARK_RE = re.compile('(' + '|'.join(sorted({mark for _, mark in HOST_MARKS})) + ')')
 NAMED_SECRET_RE = re.compile(
     rf'({SECRET_WORDS}\w{{0,40}}[\\"\']*(?:\s*[:=]\s*|\s+is\s+(?=[\"\']|\S{{0,200}}\d)|\s+(?=\')))'
     r'(\\"(?:(?!\\").)*\\"|"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s"\',;&]+)', re.I)
 LONG_VALUE_RE = re.compile(r'(sha256:(?=[0-9a-f]{64}\b)|\btask (?=[0-9a-f]{32}\b))?([\w.~+/=-]{32,})')
 HEXADECIMAL_RE = re.compile(r'[0-9a-f]{32}|[0-9a-f]{64}')
-TRACE_FIELDS = ('traceid', '@tr')
-TRACE_ID_RE = re.compile(r'[0-9a-f]{32}|00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}')
+TRACE_PARENT = '00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}'
+TRACE_ID_RE = re.compile(rf'[0-9a-f]{{32}}|{TRACE_PARENT}')
+TRACE_PARENT_RE = re.compile(TRACE_PARENT)
+TYPE_NAME_RE = re.compile(r'(?:Honua|Microsoft|System|Npgsql)(?:\.(?:[A-Z]{1,6}[a-z]{2,20}){1,8}[A-Z]{0,6}\d{0,4}){1,12}')
+READABLE_FIELDS = {'traceid': TRACE_ID_RE, '@tr': TRACE_ID_RE, 'correlationid': TRACE_PARENT_RE,
+                   'x-correlation-id': TRACE_PARENT_RE, 'sourcecontext': TYPE_NAME_RE}
 PUBLIC_ID_RE = re.compile(
     r'Root=1-[0-9a-f]{8}-[0-9a-f]{24}|[0-9a-f]{40}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 # A path, a type name or a resource name: words and small numbers, unlike a generated value.
 READABLE_NAME_RE = re.compile(r'(?:(?:[A-Za-z]{1,30}\d{0,4}|\d{1,6})?[/._-])*(?:[A-Za-z]{1,30}\d{0,4}|\d{1,6})?')
 
 
+def _with_hosts_marked(text: str) -> str:
+    for pattern, mark in HOST_MARKS:
+        text = pattern.sub(mark, text)
+    return text
+
+
+def _only_host_marks(value: str) -> str:
+    """The marks of the hosts in a value that is removed, with everything beside them removed."""
+    pieces = HOST_MARK_RE.split(_with_hosts_marked(value))
+    return ''.join(piece if HOST_MARK_RE.fullmatch(piece) or not piece.strip('/.') else REDACTED for piece in pieces)
+
+
 def _without_generated_value(match: re.Match[str]) -> str:
     label, value = match.groups()
     readable = (HEXADECIMAL_RE.fullmatch(value) if label
                 else PUBLIC_ID_RE.fullmatch(value) or READABLE_NAME_RE.fullmatch(value))
-    return match.group() if readable else f'{label or ""}{REDACTED}'
+    return match.group() if readable else f'{label or ""}{_only_host_marks(value)}'
 
 
 def without_credentials(text: str) -> str:
@@ -57,7 +87,7 @@ def without_credentials(text: str) -> str:
     for pattern in CREDENTIAL_RES:
         text = pattern.sub(REDACTED, text)
     text = NAMED_SECRET_RE.sub(rf'\1{REDACTED}', text)
-    return redact_value(LONG_VALUE_RE.sub(_without_generated_value, text))
+    return _with_hosts_marked(redact_value(LONG_VALUE_RE.sub(_without_generated_value, text)))
 
 
 def _is_secret_field(name: str, owner: dict[str, Any]) -> bool:
@@ -66,15 +96,18 @@ def _is_secret_field(name: str, owner: dict[str, Any]) -> bool:
     return SECRET_NAME_RE.search(label) is not None
 
 
-def _is_trace_id(name: str, item: Any) -> bool:
-    return name.lower() in TRACE_FIELDS and isinstance(item, str) and TRACE_ID_RE.fullmatch(item) is not None
+def _is_readable_field(name: str, item: Any) -> bool:
+    """A trace id or a logger name: long, but known by its field and shape not to be a credential."""
+    shape = READABLE_FIELDS.get(name.lower())
+    return (shape is not None and isinstance(item, str) and shape.fullmatch(item) is not None
+            and not any(pattern.search(item) for pattern in CREDENTIAL_RES))
 
 
 def redacted(value: Any) -> Any:
     """The value without credentials: fields named like one lose their value, and all text is searched for them."""
     if isinstance(value, dict):
         return {name: REDACTED if isinstance(item, (str, list, dict)) and _is_secret_field(str(name), value)
-                else item if _is_trace_id(str(name), item) else redacted(item) for name, item in value.items()}
+                else item if _is_readable_field(str(name), item) else redacted(item) for name, item in value.items()}
     if isinstance(value, list):
         return [redacted(item) for item in value]
     return redacted_text(value) if isinstance(value, str) else value
@@ -112,7 +145,7 @@ class AnswerLog:
     def keep(self, step: str, response: Any) -> None:
         headers = {name.lower(): value for name, value in response.headers.items()}
         self._add({'step': step, 'status': response.status_code,
-                   'headers': {name: redacted(headers[name]) for name in KEPT_HEADERS if name in headers},
+                   'headers': redacted({name: headers[name] for name in KEPT_HEADERS if name in headers}),
                    'body': redacted_text(response.text)[:BODY_LIMIT]})
 
     def keep_silence(self, step: str, error: Exception) -> None:
