@@ -32,6 +32,8 @@ MIN_BAKE_WINDOW_MINUTES = 5
 MAX_BAKE_WINDOW_MINUTES = 30
 
 INSTALL_LOGICAL_ID = "LaunchStack"
+WATCHDOG_RULE = "watchdog-incident"
+WATCHDOG_RECOVERED_TITLE = "Watchdog incident: recovered"
 
 GATE_STACK_NAME_RE = re.compile(r"^honua-gate-[1-9][0-9]*$")
 IMAGE_URI_RE = re.compile(r"^[^\s,]+@sha256:[0-9a-f]{64}$")
@@ -171,6 +173,12 @@ class CaseObservation:
     stack_name: str = ""
     started_at: str = ""
     ended_at: str = ""
+    recovery_clock: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def seconds_to_recover(self) -> Any:
+        """From the fault mark, wherever the judged recovery time starts."""
+        return self.recovery_clock.get("secondsSinceExperimentRequested", self.recovery_seconds)
 
 
 @dataclass(frozen=True)
@@ -184,6 +192,7 @@ class CaseResult:
     error: str = ""
     recovery_seconds: float | None = None
     expectation_note: str = ""
+    recovery_clock: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -192,6 +201,7 @@ class CaseResult:
             "expectation": self.expectation.value,
             "status": self.status.value,
             "recoverySeconds": self.recovery_seconds,
+            "recoveryClock": self.recovery_clock,
             "missingAssertions": list(self.missing_assertions),
             "assertions": [item.to_dict() for item in self.assertions],
             "error": self.error,

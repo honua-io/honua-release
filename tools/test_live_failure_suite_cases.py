@@ -47,6 +47,15 @@ EXPECTED_FAIL_IDS = {
 SERVER_OPS_FINDING_RULES = {
     "background-job-failed", "cloudwatch-alarm", "ecs-deployment-failed", "ecs-task-crash-loop", "ecs-task-stopped",
     "image-pull-failed", "rds-availability", "rds-failover"}
+# The notices the installer's watchdog sends about an outage it did not have to act on.
+OUTAGE_NOTICES = {
+    "watchdog-incident: Watchdog incident: diagnosed:tasks_unhealthy",
+    "watchdog-incident: Watchdog incident: diagnosed:deployment_unknown",
+    "watchdog-incident: Watchdog incident: recovered"}
+DATABASE_NOTICE = "watchdog-incident: Watchdog incident: diagnosed:database_unavailable"
+
+TOLERATED_WATCHDOG_NOTICES = {
+    "ecs_task_kill": OUTAGE_NOTICES, "database_failover": OUTAGE_NOTICES | {DATABASE_NOTICE}}
 
 FORBIDDEN_REPO_REF_RE = re.compile(r"honua-io/(?!honua-release\b)[a-z0-9-]+")
 AWS_ACCOUNT_ID_RE = re.compile(r"\b[0-9]{12}\b")
@@ -108,7 +117,9 @@ def test_every_case_scopes_targets_and_requires_core_assertions():
         required = set(spec.pass_rule.required_assertions())
         assert set(REQUIRED_ASSERTIONS) <= required
         inbox_kinds = {spec.pass_rule.expected_ops_inbox_kind, *spec.pass_rule.tolerated_ops_inbox_kinds} - {None}
-        assert inbox_kinds <= SERVER_OPS_FINDING_RULES
+        watchdog_kinds = {kind for kind in inbox_kinds if kind.startswith("watchdog-incident")}
+        assert inbox_kinds - watchdog_kinds <= SERVER_OPS_FINDING_RULES
+        assert watchdog_kinds == TOLERATED_WATCHDOG_NOTICES.get(spec.case_id, set())
 
 
 def test_resolve_cases_custom_and_invalid():

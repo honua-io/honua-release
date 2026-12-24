@@ -124,7 +124,7 @@
       "operatorActions": 0,
       "opsInboxEntries": [],
       "extraChecks": {
-        "stayed_available": {"executed": true, "passed": true, "detail": "0 of 40 writes failed during the change"},
+        "rotation_interruption_bounded": {"executed": true, "passed": true, "detail": "0 of 40 writes failed during the change"},
         "revoked_key_rejected": {"executed": true, "passed": true, "detail": "401 in 1.2s"},
         "stored_password_replaced": {"executed": true, "passed": true, "detail": "new secret version stored before the update"}
       },

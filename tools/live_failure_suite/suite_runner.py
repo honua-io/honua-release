@@ -86,12 +86,14 @@ class CaseRunner:
         self._session.settle_inbox(self._procedure.quiet_inbox_seconds)
         self._session.require_lasting_recovery()
         probe = self._session.verify_probe()
+        judged_seconds, clock = self._procedure.judged_recovery(recovery)
         return replace(
             self._unmeasured(),
-            recovery_seconds=recovery.seconds,
+            recovery_seconds=judged_seconds,
+            recovery_clock=clock,
             data_probe=probe,
             operator_actions=len(actions),
-            ops_inbox_entries=self._session.judged_inbox_rules(),
+            ops_inbox_entries=self._session.judged_inbox_kinds(),
             extra_checks=self._procedure.checks(),
             ended_at=self._harness.clock.moment().utc,
         )
@@ -147,8 +149,8 @@ class SuiteRunner:
     def _entries_outside_cases(self, started: str) -> list[str]:
         """An entry no case answered for would otherwise be judged by nobody."""
         self._harness.inbox.read()
-        rules = self._harness.inbox.unjudged_rules((started, self._harness.clock.moment().utc))
-        return [f"ops-inbox entries appeared outside every case: {', '.join(sorted(rules))}"] if rules else []
+        kinds = self._harness.inbox.unjudged_kinds((started, self._harness.clock.moment().utc))
+        return [f"ops-inbox entries appeared outside every case: {', '.join(sorted(kinds))}"] if kinds else []
 
     def _wait_until_healthy(self) -> list[str]:
         """The next case may only start on a healthy install; if it stays broken, the run ends here.
