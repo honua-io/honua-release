@@ -13,6 +13,7 @@ from tools.live_failure_suite.waiting import Clock
 
 STACK_NAME = "honua-gate-42"
 ACCOUNT = "000000000000"
+REGION = "us-east-1"
 STACK_ID = f"arn:aws:cloudformation:us-east-1:{ACCOUNT}:stack/{STACK_NAME}/11111111-aaaa"
 INSTALL_NAME = f"{STACK_NAME}-LaunchStack-X1"
 INSTALL_ID = f"arn:aws:cloudformation:us-east-1:{ACCOUNT}:stack/{INSTALL_NAME}/22222222-bbbb"
@@ -220,6 +221,7 @@ class FakeUpdates:
         self.world = world
         self.change_sets: dict[str, dict[str, Any]] = {}
         self.latest_release = 1
+        self.monitors = True
 
     def execute(self, name: str) -> None:
         world, change = self.world, self.change_sets.pop(name)
@@ -259,7 +261,8 @@ class FakeUpdates:
         self.world.image = self.world.parameters["ServerImageUri"]
         self.world.replace_tasks(release)
         self.world.record_event((INSTALL_ID, "Service"), "UPDATE_COMPLETE")
-        self.world.time.after(20, self._finish_update)
+        monitoring = self.world.rollback["MonitoringTimeInMinutes"] * 60 if self.monitors else 0
+        self.world.time.after(20 + monitoring, self._finish_update)
 
     def _finish_update(self) -> None:
         self.world.status = "UPDATE_COMPLETE"
@@ -271,7 +274,7 @@ class FakeUpdates:
         world.replace_tasks(release)
         world.fault = "ServeErrors"
         world.time.after(240, lambda: world.raise_alarm("OpsAlarmTarget5xx"))
-        if world.rollback["RollbackTriggers"]:
+        if alarm_arn(ALARMS["OpsAlarmTarget5xx"]) in (item["Arn"] for item in world.rollback["RollbackTriggers"]):
             world.time.after(250, lambda: self._roll_back(prior, ""))
         else:
             world.time.after(250, lambda: setattr(world, "status", "UPDATE_COMPLETE"))
@@ -328,7 +331,8 @@ class FakeAws:
         tags = {
             "HonuaGate": "true", "honua:qualification": "true", "honua:chaos-target": "true",
             "honua:stack-name": STACK_NAME, "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral",
-            "honua:stack-variant": world.variant.value}
+            "honua:stack-variant": world.variant.value, "HonuaStack": STACK_NAME,
+            "aws:cloudformation:stack-name": STACK_NAME}
         nested = options["--stack-name"] == INSTALL_ID
         return {"Stacks": [{
             "StackId": INSTALL_ID if nested else STACK_ID, "StackName": INSTALL_NAME if nested else STACK_NAME,
@@ -342,19 +346,14 @@ class FakeAws:
         return {"StackResourceSummaries": [
             {"LogicalResourceId": key, "PhysicalResourceId": value} for key, value in found.items()]}
 
-    def cloudformation_create_change_set(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
-        overrides = dict(
-            item.removeprefix("ParameterKey=").split(",ParameterValue=", 1)
-            for item in args if ",ParameterValue=" in item)
-        self.updates.change_sets[args[args.index("--change-set-name") + 1]] = {
-            "overrides": overrides, "rollback": json.loads(args[args.index("--rollback-configuration") + 1])}
-        return {"StackId": STACK_ID}
-
-    def cloudformation_describe_change_set(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        return {"Status": "CREATE_COMPLETE", "Changes": [{"Type": "Resource", "ResourceChange": {
+    def cloudformation_describe_change_set(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        rollback = self.updates.change_sets[options["--change-set-name"]]["rollback"]
+        return {"Status": "CREATE_COMPLETE", "RollbackConfiguration": rollback, "Changes": [{"Type": "Resource", "ResourceChange": {
             "LogicalResourceId": "LaunchStack", "Action": "Modify", "Replacement": "False"}}]}
 
-    def cloudformation_execute_change_set(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+    def cloudformation_execute_change_set(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        assert "--no-disable-rollback" in args
+        options = dict(zip(args[:-1:2], args[1::2]))
         self.updates.execute(options["--change-set-name"])
         return {}
 

@@ -84,10 +84,10 @@ def test_a_part_that_cannot_be_read_says_so_and_leaves_the_rest_and_the_verdict(
         refuse_after_the_change(subject, *command)
     else:
         subject.world.time.after(130, lambda: refuse_after_the_change(subject, *command))
-    [result] = subject.run("upgrade_good_config").results
+    [result] = subject.run("bad_image_deploy" if command == STACK_READS else "upgrade_good_config").results
     found = result.notes["timeline"]
     if command == STACK_READS:
-        assert result.status is OutcomeStatus.PASS
+        assert result.status is OutcomeStatus.EXPECTED_FAIL
         for stack in ("test stack", "install stack"):
             assert "AccessDenied" in found["stackStatuses"][stack]["notCollected"]
     assert ACCOUNT not in json.dumps(found)
@@ -108,8 +108,8 @@ def test_a_look_for_the_new_task_that_fails_does_not_change_the_verdict(monkeypa
 def test_an_event_in_an_unknown_form_does_not_change_the_verdict():
     subject = lab()
     subject.aws.overrides[STACK_READS] = lambda *_: {"StackEvents": [{"Timestamp": "2099-01-01T00:00:00+00:00"}]}
-    [result] = subject.run("upgrade_good_config").results
-    assert result.status is OutcomeStatus.PASS
+    [result] = subject.run("bad_image_deploy").results
+    assert result.status is OutcomeStatus.EXPECTED_FAIL
     assert "KeyError" in result.notes["timeline"]["slowestResources"]["notCollected"]
 
 

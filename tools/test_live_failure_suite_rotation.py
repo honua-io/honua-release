@@ -40,7 +40,7 @@ def break_after(subject: Lab, method: str, starts: float) -> None:
     setattr(subject.aws.updates, method, step_then_break)
 
 
-@pytest.mark.parametrize(("method", "starts"), [("execute", 5), ("_complete", 1)], ids=["before", "after"])
+@pytest.mark.parametrize(("method", "starts"), [("execute", 5), ("_complete", 1), ("_complete", 90)], ids=["before", "after", "monitored"])
 def test_writes_that_fail_outside_the_rotation_window_are_red(method, starts):
     subject = lab()
     break_after(subject, method, starts)
@@ -54,7 +54,7 @@ def test_writes_that_fail_longer_than_the_documented_rotation_are_red(monkeypatc
 
 def test_writes_that_fail_again_after_the_rotation_are_red():
     subject = lab()
-    break_after(subject, "_complete", 90)
+    break_after(subject, "_finish_update", 70)
     red(subject.run("expired_credential"), "broke again after it recovered")
 
 

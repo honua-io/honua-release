@@ -33,11 +33,6 @@ on:
         required: false
         type: string
         default: ""
-      bake_window_minutes:
-        description: Minutes CloudFormation watches the release alarms after an update (5-30)
-        required: false
-        type: string
-        default: "10"
       good_image_uri:
         description: Another healthy image, pinned by digest, for upgrade_good_image
         required: false
@@ -73,7 +68,6 @@ jobs:
       STACK_VARIANT: ${{ inputs.stack_variant }}
       CASE_SET: ${{ inputs.case_set }}
       CASES: ${{ inputs.cases }}
-      BAKE_WINDOW_MINUTES: ${{ inputs.bake_window_minutes }}
       GOOD_IMAGE_URI: ${{ inputs.good_image_uri }}
       BAD_IMAGE_URI: ${{ inputs.bad_image_uri }}
     steps:
@@ -115,7 +109,6 @@ jobs:
           python3 tools/live_failure_suite/cli.py plan \
             --stack-name "honua-gate-$GITHUB_RUN_ID" \
             --stack-variant "$STACK_VARIANT" \
-            --bake-window-minutes "$BAKE_WINDOW_MINUTES" \
             --good-image-uri "$GOOD_IMAGE_URI" \
             --bad-image-uri "$BAD_IMAGE_URI" \
             --case-set "$CASE_SET" \
@@ -138,6 +131,8 @@ jobs:
           set -euo pipefail
           git -C harness merge-base --is-ancestor HEAD origin/trunk \
             || { echo "::error::The installer harness commit is not on its trunk"; exit 1; }
+          grep -q -- --disposable-gate-stack harness/aws/scripts/create-launch-stack-change-set.sh \
+            || { echo "::error::The installer's update script cannot update a test stack"; exit 1; }
           echo "Installer harness: $(git -C harness rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install the template validators the harness pins
@@ -226,13 +221,13 @@ jobs:
           python3 tools/live_failure_suite/cli.py run \
             --stack-name "honua-gate-$GITHUB_RUN_ID" \
             --stack-variant "$STACK_VARIANT" \
-            --bake-window-minutes "$BAKE_WINDOW_MINUTES" \
+            --harness harness --install-journal "$RUNNER_TEMP/gate-stack/stacks.json" \
             --case-set "$CASE_SET" \
             --cases "$CASES" \
             --good-image-uri "$GOOD_IMAGE_URI" \
             --bad-image-uri "$BAD_IMAGE_URI" \
             --run-token "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            --max-minutes 190 \
+            --max-minutes 214 \
             --out "$RUNNER_TEMP/live-failure-suite" \
             --summary "$GITHUB_STEP_SUMMARY" \
             --execute

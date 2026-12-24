@@ -9,6 +9,7 @@ from typing import Callable
 from .assertions import DataProbe
 from .aws_calls import RecordedAws
 from .gate_stack import GateStack
+from .installer_update import InstallerUpdateScript
 from .models import CaseSpec, ProbeResult
 from .ops_inbox import InboxLog
 from .probe_layer import ProbeLayer
@@ -37,6 +38,7 @@ class Harness:
     layer: ProbeLayer
     deadline: Deadline
     inbox: InboxLog
+    installer_update: InstallerUpdateScript
 
     @property
     def clock(self) -> Clock:
@@ -133,7 +135,7 @@ class CaseSession:
 
         self.harness.deadline.wait_until(watched, limit)
 
-    def wait_for_recovery(self, restored: Callable[[], bool]) -> Recovery:
+    def wait_for_recovery(self, restored: Callable[[], bool], monitoring_seconds: float = 0.0) -> Recovery:
         """Recovery is the first of several consecutive rounds that find the install restored and writable."""
         if self.fault is None:
             raise RuntimeError("recovery cannot be measured before the fault is marked")
@@ -146,7 +148,7 @@ class CaseSession:
                 steady.clear()
             return len(steady) >= STEADY_CHECKS
 
-        limit = self.spec.pass_rule.max_recovery_seconds * RECOVERY_LIMIT_FACTOR
+        limit = self.spec.pass_rule.max_recovery_seconds * RECOVERY_LIMIT_FACTOR + monitoring_seconds
         self.harness.deadline.wait_until(recovered, (limit, "the install to recover"))
         self.recovery = Recovery(self.fault, steady[0])
         self.desired_tasks = self.harness.stack.service()["desiredCount"]
