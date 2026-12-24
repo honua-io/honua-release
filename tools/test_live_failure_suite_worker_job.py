@@ -71,6 +71,16 @@ def test_clean_up_waits_for_a_publish_job_that_is_still_running(monkeypatch):
     assert (subject.service.tables, subject.service.services) == ({}, {})
 
 
+def test_clean_up_never_drops_a_table_that_is_still_being_published(monkeypatch):
+    monkeypatch.setattr(worker_job, "PUBLISH_LIMIT_SECONDS", 30.0)
+    subject = lab()
+    subject.service.interrupted_outcome = COMPLETED
+    summary = subject.run("worker_killed_mid_job")
+    red(summary, "timed out waiting for a table's publication to end")
+    assert "DELETE" not in summary.results[0].error
+    assert "gate_job_run_1_0" in subject.service.tables
+
+
 def test_clean_up_removes_what_it_can_and_reports_every_table_it_cannot():
     subject = lab(HA)
     subject.service.kept_tables = {"gate_job_run_1_1", "gate_job_run_1_2"}

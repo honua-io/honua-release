@@ -129,18 +129,17 @@ class ProbeLayer:
             {"type": "Feature", "geometry": PROBE_LOCATION, "properties": SEED_PROPERTIES}]}
         # A new install registers the connection that imports are stored in when its connections are first listed.
         self._api.request("GET", CONNECTIONS_PATH)
-        job_id = submit_import(
-            self._api, self._name, (f"{self._name}.geojson", json.dumps(seed), "application/geo+json"))
-        job: dict[str, Any] = {}
+        job = BackgroundJob(import_job_path(submit_import(
+            self._api, self._name, (f"{self._name}.geojson", json.dumps(seed), "application/geo+json"))))
 
         def finished() -> bool:
-            job.update(self._api.request("GET", import_job_path(job_id)))
-            return job_status(job) in TERMINAL_JOB_STATUSES
+            job.refresh(self._api)
+            return job.is_over
 
         deadline.wait_until(finished, (IMPORT_LIMIT_SECONDS, "the probe table import"))
-        if job_status(job) != "Completed":
-            raise ServiceError(f"the probe table import ended {job_status(job)}")
-        self._table = imported_table(job)
+        if job.status != "Completed":
+            raise ServiceError(f"the probe table import ended {job.status}")
+        self._table = imported_table(job.state)
         self._collection = published_collection(start_publishing(self._api, self._table, {
             "layerName": self._name, "serviceName": self._name, "srid": 4326,
             "storageMode": "managed", "capabilities": EDIT_CAPABILITIES}))
