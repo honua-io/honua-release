@@ -18,6 +18,10 @@ import yaml
 
 from platform_version import stamp_errors
 
+PINNED_SECTIONS = ("components", "clientArtifacts", "disasterRecovery", "installer", "experimental")
+# The rest of the section, such as the bill of materials, is only recorded after the gates.
+PINNED_EVIDENCE = ("contentDigests", "fixtures")
+
 
 @dataclass(frozen=True)
 class ReleaseInputs:
@@ -40,6 +44,20 @@ def _admitted_candidate(report: dict, platform_lock: str) -> dict:
     if candidate["platform_lock"] != platform_lock:
         raise ValueError("gate window candidate does not match the requested platform lock")
     return candidate
+
+
+def _pins(manifest: dict) -> dict:
+    evidence = manifest.get("platformLockEvidence") or {}
+    return {**{section: manifest.get(section) for section in PINNED_SECTIONS},
+            "platformLockEvidence": [evidence.get(name) for name in PINNED_EVIDENCE]}
+
+
+def require_tagged_pins(admitted: dict, tagged: dict) -> None:
+    """The tag points at the checkout, so its manifest must pin what the admitted lock was built from."""
+    ours, theirs = _pins(admitted), _pins(tagged)
+    moved = [section for section in ours if ours[section] != theirs[section]]
+    if moved:
+        raise ValueError(f"the tagged commit's manifest pins another {', '.join(moved)} than the admitted lock")
 
 
 def snapshot(manifest: dict, report: dict, inputs: ReleaseInputs) -> dict:
@@ -67,7 +85,10 @@ def snapshot(manifest: dict, report: dict, inputs: ReleaseInputs) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", default="platform-manifest.yaml")
+    parser.add_argument("--manifest", default="candidate-lock/platform-manifest.yaml",
+                        help="the manifest the admitted lock was built from")
+    parser.add_argument("--tagged-manifest", default="platform-manifest.yaml",
+                        help="the manifest of the commit the release tags")
     parser.add_argument("--gate-window", default="gate-window.json")
     parser.add_argument("--label", required=True)
     parser.add_argument("--image", required=True)
@@ -76,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         manifest = yaml.safe_load(Path(args.manifest).read_text(encoding="utf-8"))
+        require_tagged_pins(manifest, yaml.safe_load(Path(args.tagged_manifest).read_text(encoding="utf-8")))
         report = json.loads(Path(args.gate_window).read_text(encoding="utf-8"))
         result = snapshot(manifest, report, ReleaseInputs(args.label, args.image, args.platform_lock))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:

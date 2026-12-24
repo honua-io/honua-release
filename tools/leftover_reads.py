@@ -9,6 +9,7 @@ import datetime as dt
 import json
 from typing import Any
 
+from aws_listing import read_all
 from gate_buckets import answer_unless
 from gate_leftovers.kinds import SCHEDULED_KEY_STATES
 from gate_stacks import listed_gate_stacks
@@ -28,9 +29,6 @@ KEY_GONE_CODES = frozenset({'NotFoundException'})
 SECRET_GONE_CODES = frozenset({'ResourceNotFoundException'})
 SNAPSHOT_GONE_CODES = frozenset({'DBSnapshotNotFound', 'DBSnapshotNotFoundFault'})
 TAGGED_WITH_STACK_ID = ('s3', 'secretsmanager:secret', 'logs:log-group', 'rds:snapshot')
-# What each service calls the token of its next page, and the option that takes it.
-PAGE_TOKENS = (('NextToken', '--next-token'), ('nextToken', '--next-token'), ('Marker', '--marker'),
-               ('PaginationToken', '--pagination-token'), ('ContinuationToken', '--continuation-token'))
 
 
 @dataclass(frozen=True)
@@ -45,26 +43,7 @@ class GateStack:
     name: str
     stack_id: str
     created: dt.datetime | None
-
-
-def _next_page(page: dict) -> tuple[str, ...]:
-    return next(((option, page[name]) for name, option in PAGE_TOKENS if page.get(name)), ())
-
-
-def read_all(aws: Any, command: tuple[str, ...], key: str) -> list[dict]:
-    items: list[dict] = []
-    page_args: tuple[str, ...] = ()
-    seen = set()
-    while True:
-        page = aws(*command, *page_args)
-        listed = page.get(key) if isinstance(page, dict) else None
-        require(isinstance(listed, list), f'{command[0]} {command[1]} returned no {key}')
-        items += listed
-        page_args = _next_page(page)
-        if not page_args:
-            return items
-        require(page_args not in seen, f'{command[0]} {command[1]} repeated a page')
-        seen.add(page_args)
+    root_id: str | None
 
 
 def key_state(aws: Any, key_id: str) -> str | None:
@@ -150,7 +129,7 @@ def keys_with_stack_tags(aws: Any, stack: dict) -> list[str]:
 
 def gate_stacks(aws: Any) -> list[GateStack]:
     """Every gate stack CloudFormation still lists, deleted ones included."""
-    return [GateStack(item['StackName'], item['StackId'], parse_time(item.get('CreationTime')))
+    return [GateStack(item['StackName'], item['StackId'], parse_time(item.get('CreationTime')), item.get('RootId'))
             for item in listed_gate_stacks(aws)]
 
 

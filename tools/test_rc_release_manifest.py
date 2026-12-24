@@ -28,7 +28,8 @@ def manifest():
     return {"platformRelease": "2026.1-rc.2", "status": "draft",
             "candidate": {"ref": SHA, "refSource": "trunk"},
             "components": {"honua-server": {"sha": SHA, "image": "old-tag", "digest": DIGEST},
-                           "sdk": {"version": "1.2.3"}}, "dbSchema": {"min": 135}}
+                           "sdk": {"version": "1.2.3"}}, "dbSchema": {"min": 135},
+            "platformLockEvidence": {"contentDigests": {"okf": {"sha256": "1"}}, "fixtures": ["a"]}}
 
 
 def report():
@@ -85,17 +86,51 @@ def test_refuses_non_rc_release_labels(label):
         release.snapshot(manifest(), report(), release.ReleaseInputs(label, IMAGE, LOCK))
 
 
-def test_cli_refuses_a_red_window_without_creating_a_manifest(tmp_path):
-    source, gate, out = (tmp_path / name for name in ("manifest.yaml", "window.json", "out.yaml"))
-    source.write_text(yaml.safe_dump(manifest()))
-    gate.write_text(json.dumps({**report(), "admissible": False}))
-    result = subprocess.run([sys.executable, str(Path(release.__file__)), "--manifest", str(source),
-                             "--gate-window", str(gate), "--label", inputs().label,
-                             "--image", IMAGE, "--platform-lock", LOCK, "--out", str(out)],
-                            capture_output=True, text=True)
+@pytest.fixture
+def cli(tmp_path):
+    """Runs the tool on an admitted manifest, the tagged commit's manifest and a gate report."""
+    def run(tagged, gate):
+        paths = {name: tmp_path / name for name in ("admitted", "tagged", "gate-window", "out")}
+        for name, content in (("admitted", manifest()), ("tagged", tagged), ("gate-window", gate)):
+            paths[name].write_text(json.dumps(content))
+        result = subprocess.run([sys.executable, str(Path(release.__file__)), "--manifest", str(paths["admitted"]),
+                                 "--tagged-manifest", str(paths["tagged"]), "--gate-window", str(paths["gate-window"]),
+                                 "--label", inputs().label, "--image", IMAGE, "--platform-lock", LOCK,
+                                 "--out", str(paths["out"])], capture_output=True, text=True)
+        return result, paths["out"]
+    return run
+
+
+def test_cli_refuses_a_red_window_without_creating_a_manifest(cli):
+    result, out = cli(manifest(), {**report(), "admissible": False})
     assert result.returncode != 0
     assert "admitted" in result.stderr
     assert not out.exists()
+
+
+def test_cli_publishes_the_admitted_manifest_when_the_tagged_commit_pins_the_same(cli):
+    result, out = cli({**manifest(), "snapshotDate": "later"}, report())
+    assert result.returncode == 0, result.stderr
+    assert "snapshotDate" not in yaml.safe_load(out.read_text())
+
+
+def test_cli_accepts_evidence_that_is_only_recorded_after_the_gates(cli):
+    evidence = {**manifest()["platformLockEvidence"], "sbom": ["s"], "provenance": ["p"], "notes": "n"}
+    result, _ = cli({**manifest(), "platformLockEvidence": evidence}, report())
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("section,pins", [
+    ("platformLockEvidence", {**manifest()["platformLockEvidence"], "contentDigests": {"okf": {"sha256": "2"}}}),
+    ("platformLockEvidence", {**manifest()["platformLockEvidence"], "fixtures": ["b"]}),
+    ("installer", {"sha": "e" * 40}), ("clientArtifacts", {"sdk-js": {"version": "2"}}),
+    ("components", {**manifest()["components"], "sdk": {"version": "1.2.4"}}),
+    ("disasterRecovery", {"sha": "e" * 40}), ("experimental", {"honua-mobile": {"sha": "e" * 40}}),
+])
+def test_cli_refuses_a_tagged_commit_that_pins_something_no_gate_examined(cli, section, pins):
+    result, out = cli({**manifest(), section: pins}, report())
+    assert result.returncode != 0 and not out.exists()
+    assert f"pins another {section}" in result.stderr
 
 
 def test_workflow_publishes_the_snapshot_and_renders_its_notes():
@@ -107,13 +142,16 @@ def test_workflow_publishes_the_snapshot_and_renders_its_notes():
     assert "--gate-window gate-window.json" in snapshot_step["run"]
     assert "--platform-lock" in snapshot_step["run"]
     assert "--out finalized-manifest.yaml" in snapshot_step["run"]
+    assert "--manifest candidate-lock/platform-manifest.yaml" in snapshot_step["run"]
+    assert "--tagged-manifest platform-manifest.yaml" in snapshot_step["run"]
     notes = next(step["run"] for step in steps if step.get("name") == "Render the rc notes")
     assert "--manifest finalized-manifest.yaml" in notes
     assert "--server-image" not in notes and "--server-digest" not in notes
     upload = next(step["with"]["path"] for step in steps if "upload-artifact@" in step.get("uses", ""))
-    assert "finalized-manifest.yaml" in upload.splitlines()
+    assert {"finalized-manifest.yaml", "candidate-lock/platform-manifest.yaml"} <= set(upload.splitlines())
+    assert "platform-manifest.yaml" not in upload.splitlines()
     publish = workflow["jobs"]["publish"]["steps"][-1]["run"]
-    assert "out/finalized-manifest.yaml" in publish
+    assert "out/finalized-manifest.yaml" in publish and "out/candidate-lock/platform-manifest.yaml" in publish
 
 
 def test_workflow_dry_run_falls_back_when_finalized_manifest_is_absent():

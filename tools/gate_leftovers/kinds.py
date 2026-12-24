@@ -58,6 +58,10 @@ class Kind:
     describe: Callable[[Account, Leftover], Details | None]
     delete: Callable[[Any, Leftover], None]
     carries_gate_tag: bool = True
+    # What one listing already shows to exist, so that nothing of a refused resource itself is read.
+    listed: Callable[[Account], dict[str, dict]] | None = None
+    # A size that takes a reading of the content, for candidates only.
+    measure: Callable[[Account, str], int] | None = None
 
 
 def _tags(items: Iterable[dict] | None, prefix: str = '') -> dict[str, str]:
@@ -149,7 +153,6 @@ def _describe_bucket(account: Account, leftover: Leftover) -> Details | None:
     lock = answer_unless(account.aws, {'ObjectLockConfigurationNotFoundError'},
                          's3api', 'get-object-lock-configuration', *name)
     return Details(item['CreationDate'], _tags((tagging or {}).get('TagSet')),
-                   _bucket_size(account, leftover.identifier),
                    problem='' if lock is None else 'the bucket has Object Lock')
 
 
@@ -269,7 +272,8 @@ KINDS = {
     SNAPSHOT: Kind(_find_snapshots, _describe_snapshot, _delete_snapshot),
     RECOVERY_POINT: Kind(_find_recovery_points, _describe_recovery_point, _delete_recovery_point),
     VAULT: Kind(_recorded_as(VAULT), _describe_vault, _delete_vault),
-    BUCKET: Kind(_recorded_as(BUCKET), _describe_bucket, _delete_bucket),
+    BUCKET: Kind(_recorded_as(BUCKET), _describe_bucket, _delete_bucket,
+                 listed=lambda account: account.buckets, measure=_bucket_size),
     LOG_GROUP: Kind(_recorded_as(LOG_GROUP), _describe_log_group, _delete_log_group),
     SERVICE_LOG_GROUP: Kind(_find_service_log_groups, _describe_service_log_group, _delete_log_group,
                             carries_gate_tag=False),
@@ -279,6 +283,16 @@ KINDS = {
     KEY: Kind(_recorded_as(KEY), _describe_key, _schedule_key_deletion),
     ROLE: Kind(_recorded_as(ROLE), _describe_role, _delete_role),
 }
+
+
+def is_listed(account: Account, leftover: Leftover) -> bool:
+    listed = KINDS[leftover.kind].listed
+    return listed is not None and leftover.identifier in listed(account)
+
+
+def size_of(account: Account, leftover: Leftover, details: Details) -> int | None:
+    measure = KINDS[leftover.kind].measure
+    return measure(account, leftover.identifier) if measure else details.size_bytes
 
 
 def describe(account: Account, leftover: Leftover) -> Details | None:

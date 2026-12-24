@@ -130,8 +130,7 @@ def observed_identities(install: dict, deployed_template: dict, source: Installe
     customer_sha = installer_package.sha256_digest(package_template)
     if qual_sha == customer_sha:
         raise ValueError('qualification template must differ from the customer installer package template')
-    if installer_package.packaged_console_sha256(qual_manifest) != console_sha:
-        raise ValueError('qualification package console.zip differs from the customer installer package')
+    installer_package.require_same_files(package_manifest, qual_manifest)
     installer_package.require_server_image(package_template, server_digest, 'installer.package')
     installer_package.require_server_image(qual_template, server_digest, 'installer.qualificationPackage')
     return {'serverDigest': server_digest, 'installerSha': source.installer_sha,

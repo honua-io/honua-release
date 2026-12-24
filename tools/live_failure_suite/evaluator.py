@@ -177,6 +177,7 @@ def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
             expectation=spec.expectation,
             status=OutcomeStatus.SKIPPED,
             assertions=(),
+            recovery_limit=spec.pass_rule.recovery_limit,
             missing_assertions=spec.pass_rule.required_assertions(),
             error=reason,
             recovery_seconds=None,
@@ -193,6 +194,7 @@ def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
         expectation=spec.expectation,
         status=status,
         assertions=assertions,
+        recovery_limit=spec.pass_rule.recovery_limit,
         missing_assertions=missing,
         error=error,
         recovery_seconds=obs.recovery_seconds,
@@ -283,6 +285,10 @@ def _seconds(value: object) -> str:
     return f"{value:.1f}" if _is_finite_number(value) else ""
 
 
+def _limit(limit: dict[str, Any]) -> str:
+    return _seconds(limit["seconds"]) + (" (provisional)" if limit["provisional"] else "")
+
+
 def _attempt_line(case_id: str, attempt: dict[str, Any]) -> str:
     """One attempt of a case that may repeat its fault with a bigger import."""
     progress = ", ".join(
@@ -311,16 +317,17 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
         lines.append("Failure reasons: " + "; ".join(summary.reasons))
         lines.append("")
     lines.extend([
-        "| Case | Kind | Expectation | Status | Judged recovery (s) | Since the task was stopped (s) "
+        "| Case | Kind | Expectation | Status | Judged recovery (s) | Limit (s) | Since the task was stopped (s) "
         "| Since the experiment was requested (s) | Judged from | Detail |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ])
     for item in summary.results:
         clock = item.recovery_clock
         detail = item.error.replace("|", "/").replace("\n", " ")[:SUMMARY_DETAIL_LIMIT]
         lines.append(
             f"| `{item.case_id}` | {item.kind.value} | {item.expectation.value} | "
-            f"`{item.status.value}` | {_seconds(item.recovery_seconds)} | {_seconds(clock.get('secondsSinceTaskStopped'))} | "
+            f"`{item.status.value}` | {_seconds(item.recovery_seconds)} | {_limit(item.recovery_limit)} | "
+            f"{_seconds(clock.get('secondsSinceTaskStopped'))} | "
             f"{_seconds(clock.get('secondsSinceExperimentRequested'))} | {clock.get('judgedFrom', '')} | {detail} |"
         )
     lines += [_attempt_line(item.case_id, attempt)

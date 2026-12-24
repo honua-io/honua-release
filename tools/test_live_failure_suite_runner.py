@@ -12,6 +12,7 @@ from tools.live_failure_lab import HA, STANDARD, Lab, lab, outage, red, small_im
 from tools.live_failure_suite import CASES
 from tools.live_failure_suite.assertions import DataProbe
 from tools.live_failure_suite.aws_calls import RecordedAws
+from tools.live_failure_suite.evaluator import render_summary_markdown
 from tools.live_failure_suite.models import OutcomeStatus
 from tools.live_failure_suite.probe_layer import ProbeLayer, imported_table
 from tools.live_failure_suite.service_api import ServiceError
@@ -48,6 +49,16 @@ def test_a_slow_recovery_is_measured_and_red():
     start_task = subject.world.start_task
     subject.world.start_task = lambda: subject.world.time.after(150, start_task)
     red(subject.run("ecs_task_kill"), "RTO exceeded")
+
+
+def test_the_summary_sets_every_measured_recovery_beside_its_limit():
+    summary = lab().run("ecs_task_kill", "expired_credential")
+    task_kill, rotation = (item.to_dict() for item in summary.results)
+    assert task_kill["recoveryLimit"] == {"seconds": 180.0, "provisional": False}
+    assert rotation["recoveryLimit"] == {"seconds": 600.0, "provisional": True}
+    assert 0 < rotation["recoverySeconds"] < 600.0
+    report = render_summary_markdown(summary)
+    assert "| 180.0 |" in report and "| 600.0 (provisional) |" in report
 
 
 def test_an_acknowledged_write_that_is_lost_is_red():
