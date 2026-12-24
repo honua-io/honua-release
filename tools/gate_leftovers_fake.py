@@ -29,7 +29,7 @@ def option(args, name):
     return args[args.index(name) + 1]
 
 
-def refused(operation, code):
+def aws_refusal(operation, code):
     return AwsCommandError(f'aws fake {operation} failed ({code}): about honua-gate-secret-name', code)
 
 
@@ -39,7 +39,7 @@ class FakeAccount:
         self.snapshots, self.databases, self.points = {}, [], {}
         self.vaults, self.buckets, self.log_groups, self.parameters = {}, {}, {}, {}
         self.pools, self.secrets, self.keys, self.roles = {}, {}, {}, {}
-        self.trails, self.recorders, self.channels, self.aliases = [], [], [], {}
+        self.trails, self.recorders, self.channels, self.aliases, self.tagged = [], [], [], {}, []
         self.objects, self.locked_buckets, self.failing, self.calls = {}, set(), {}, []
         self.add_stack('long-lived', serial='b0', status='CREATE_COMPLETE')
 
@@ -52,8 +52,8 @@ class FakeAccount:
         self.resources[stack['StackId']] = []
         return stack
 
-    def record(self, stack, logical_id, resource, status='DELETE_SKIPPED'):
-        resource_type, physical_id = resource
+    def record(self, stack, resource, status='DELETE_SKIPPED'):
+        logical_id, resource_type, physical_id = resource
         self.resources[stack['StackId']].append({
             'LogicalResourceId': logical_id, 'ResourceType': resource_type,
             'PhysicalResourceId': physical_id, 'ResourceStatus': status})
@@ -61,7 +61,7 @@ class FakeAccount:
     def leave_snapshot(self, stack, key='key-1', tags=None):
         database = f"{stack['StackName']}-database-1"
         name = f'{database}-final'
-        self.record(stack, 'Database', ('AWS::RDS::DBInstance', database), 'DELETE_COMPLETE')
+        self.record(stack, ('Database', 'AWS::RDS::DBInstance', database), 'DELETE_COMPLETE')
         self.snapshots[name] = {
             'DBSnapshotIdentifier': name, 'DBInstanceIdentifier': database, 'SnapshotCreateTime': CREATED,
             'AllocatedStorage': 20, 'Status': 'available', 'SnapshotType': 'manual', 'KmsKeyId': f'arn:kms:key/{key}',
@@ -70,25 +70,25 @@ class FakeAccount:
 
     def leave_bucket(self, stack, logical_id='FilesBucket', tags=None):
         name = f"{stack['StackName']}-{logical_id.lower()}-x1"
-        self.record(stack, logical_id, ('AWS::S3::Bucket', name))
+        self.record(stack, (logical_id, 'AWS::S3::Bucket', name))
         self.buckets[name] = {'tags': GATE_TAGS if tags is None else tags, 'key': None}
         return name
 
     def leave_key(self, stack, name='key-1', tags=None):
-        self.record(stack, 'StackKey', ('AWS::KMS::Key', name))
+        self.record(stack, ('StackKey', 'AWS::KMS::Key', name))
         self.keys[name] = {'state': 'Enabled', 'tags': GATE_TAGS if tags is None else tags}
         return name
 
     def leave_secret(self, stack, name='admin'):
         full = f"{stack['StackName']}/{name}"
         arn = f'arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:{full}-AbCdEf'
-        self.record(stack, 'AdminSecret', ('AWS::SecretsManager::Secret', arn))
+        self.record(stack, ('AdminSecret', 'AWS::SecretsManager::Secret', arn))
         self.secrets[arn] = {'ARN': arn, 'Name': full, 'CreatedDate': CREATED, 'Tags': pairs(GATE_TAGS)}
         return arn
 
     def leave_vault(self, stack):
         name = f"{stack['StackName']}-vault"
-        self.record(stack, 'BackupVault', ('AWS::Backup::BackupVault', name))
+        self.record(stack, ('BackupVault', 'AWS::Backup::BackupVault', name))
         self.vaults[name] = {'BackupVaultName': name, 'BackupVaultArn': f'arn:vault:{name}', 'CreationDate': CREATED,
                              'EncryptionKeyArn': 'arn:kms:key/key-1', 'Locked': False}
         self.points[name] = [{'RecoveryPointArn': f'arn:point:{name}', 'CreationDate': CREATED}]
@@ -96,24 +96,24 @@ class FakeAccount:
 
     def leave_role(self, stack):
         name = f"{stack['StackName']}-ConfigRecorderRole-1"
-        self.record(stack, 'ConfigRecorderRole', ('AWS::IAM::Role', name))
+        self.record(stack, ('ConfigRecorderRole', 'AWS::IAM::Role', name))
         self.roles[name] = pairs(GATE_TAGS)
         return name
 
     def leave_log_group(self, stack):
         name = f"/honua/{stack['StackName']}/app"
-        self.record(stack, 'ApplicationLogs', ('AWS::Logs::LogGroup', name))
+        self.record(stack, ('ApplicationLogs', 'AWS::Logs::LogGroup', name))
         self.log_groups[name] = GATE_TAGS
         return name
 
     def leave_pool(self, stack):
-        self.record(stack, 'CognitoUserPool', ('AWS::Cognito::UserPool', 'us-east-1_pool'))
+        self.record(stack, ('CognitoUserPool', 'AWS::Cognito::UserPool', 'us-east-1_pool'))
         self.pools['us-east-1_pool'] = 'ACTIVE'
         return 'us-east-1_pool'
 
     def leave_parameter(self, stack):
         name = f"/honua/{stack['StackName']}/watchdog/state"
-        self.record(stack, 'WatchdogState', ('AWS::SSM::Parameter', name))
+        self.record(stack, ('WatchdogState', 'AWS::SSM::Parameter', name))
         self.parameters[name] = CREATED
         return name
 
@@ -124,7 +124,7 @@ class FakeAccount:
         self.calls.append(command)
         service, operation, *args = command
         if operation in self.failing:
-            raise refused(operation, self.failing[operation])
+            raise aws_refusal(operation, self.failing[operation])
         return getattr(self, f"_{operation.replace('-', '_')}")(args)
 
     def _get_caller_identity(self, _args):
@@ -181,26 +181,24 @@ class FakeAccount:
     def _get_bucket_tagging(self, args):
         tags = self.buckets[option(args, '--bucket')]['tags']
         if not tags:
-            raise refused('get-bucket-tagging', 'NoSuchTagSet')
+            raise aws_refusal('get-bucket-tagging', 'NoSuchTagSet')
         return {'TagSet': pairs(tags)}
 
     def _get_object_lock_configuration(self, args):
         if option(args, '--bucket') not in self.locked_buckets:
-            raise refused('get-object-lock-configuration', 'ObjectLockConfigurationNotFoundError')
+            raise aws_refusal('get-object-lock-configuration', 'ObjectLockConfigurationNotFoundError')
         return {'ObjectLockConfiguration': {'ObjectLockEnabled': 'Enabled'}}
 
     def _get_bucket_encryption(self, args):
         item = self.buckets[option(args, '--bucket')]
         if item.get('unreadable'):
-            raise refused('get-bucket-encryption', 'AccessDenied')
+            raise aws_refusal('get-bucket-encryption', 'AccessDenied')
         return {'ServerSideEncryptionConfiguration': {'Rules': [
             {'ApplyServerSideEncryptionByDefault': {'KMSMasterKeyID': item['key']}}]}} if item['key'] else {}
 
-    def _get_metric_statistics(self, _args):
-        return {'Datapoints': [{'Timestamp': CREATED, 'Average': 1024.0}]}
-
     def _list_object_versions(self, args):
-        return {'Versions': [{'Key': key, 'VersionId': '1'} for key in self.objects.get(option(args, '--bucket'), [])]}
+        return {'Versions': [{'Key': key, 'VersionId': '1', 'Size': 10}
+                             for key in self.objects.get(option(args, '--bucket'), [])]}
 
     def _delete_objects(self, args):
         assert json.loads(option(args, '--delete'))['Objects']
@@ -226,10 +224,8 @@ class FakeAccount:
         del self.log_groups[option(args, '--log-group-name')]
         return {}
 
-    def _describe_parameters(self, args):
-        name = option(args, '--parameter-filters').rsplit('Values=', 1)[1]
-        changed = self.parameters.get(name)
-        return {'Parameters': [{'Name': name, 'LastModifiedDate': changed}] if changed else []}
+    def _describe_parameters(self, _args):
+        return {'Parameters': [{'Name': name, 'LastModifiedDate': changed} for name, changed in self.parameters.items()]}
 
     def _delete_parameter(self, args):
         del self.parameters[option(args, '--name')]
@@ -237,7 +233,7 @@ class FakeAccount:
 
     def _describe_user_pool(self, args):
         if option(args, '--user-pool-id') not in self.pools:
-            raise refused('describe-user-pool', 'ResourceNotFoundException')
+            raise aws_refusal('describe-user-pool', 'ResourceNotFoundException')
         return {'UserPool': {'CreationDate': CREATED, 'UserPoolTags': GATE_TAGS}}
 
     def _update_user_pool(self, args):
@@ -260,7 +256,7 @@ class FakeAccount:
     def _describe_key(self, args):
         key = self.keys.get(option(args, '--key-id'))
         if key is None:
-            raise refused('describe-key', 'NotFoundException')
+            raise aws_refusal('describe-key', 'NotFoundException')
         return {'KeyMetadata': {'KeyManager': 'CUSTOMER', 'KeyState': key['state'], 'CreationDate': CREATED}}
 
     def _list_resource_tags(self, args):
@@ -274,9 +270,15 @@ class FakeAccount:
         self.keys[option(args, '--key-id')]['state'] = 'PendingDeletion'
         return {}
 
+    def _list_roles(self, _args):
+        return {'Roles': [{'RoleName': name} for name in self.roles]}
+
+    def _get_resources(self, _args):
+        return {'ResourceTagMappingList': [{'ResourceARN': arn} for arn in self.tagged]}
+
     def _get_role(self, args):
         if option(args, '--role-name') not in self.roles:
-            raise refused('get-role', 'NoSuchEntity')
+            raise aws_refusal('get-role', 'NoSuchEntity')
         return {'Role': {'CreateDate': CREATED, 'Tags': self.roles[option(args, '--role-name')]}}
 
     def _list_role_policies(self, _args):

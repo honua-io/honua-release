@@ -25,7 +25,9 @@ class Candidate:
     waits_for: tuple[str, ...] = ()
 
     def same_resource(self, other: Candidate) -> bool:
-        """Size and what it waits for may move on after the list; what the resource is and whose it was may not."""
+        """Whether it is still what was listed: made at the same time by the same stacks, and nothing was added."""
+        if None not in (self.size_bytes, other.size_bytes) and self.size_bytes > other.size_bytes:
+            return False
         return (self.resource_type, self.identifier, self.container, self.created, self.owner_stack_ids) == (
             other.resource_type, other.identifier, other.container, other.created, other.owner_stack_ids)
 

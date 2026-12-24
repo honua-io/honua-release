@@ -7,7 +7,9 @@ import datetime as dt
 import re
 
 from gate_leftovers.account import READ_ERRORS, Account, Recorded, describe_error
-from gate_leftovers.kinds import KEPT, KINDS, RECOVERY_POINT, SERVICE_LOG_GROUP, SNAPSHOT, Details, Leftover
+from gate_leftovers.kinds import (
+    KEPT, KINDS, RECOVERY_POINT, SERVICE_LOG_GROUP, SNAPSHOT, Details, Leftover, describe,
+)
 from gate_leftovers.records import Candidate
 from gate_leftovers.usage import Usage, User
 from gate_stacks import DELETED, GATE_PREFIX
@@ -22,6 +24,7 @@ TEMPLATE_BUCKET = 'TemplateBucket'
 # CloudFormation deletes the source of these; only the copies stay.
 KINDS_WITHOUT_A_KEPT_RECORD = frozenset({SNAPSHOT, SERVICE_LOG_GROUP})
 UNREADABLE_REASON = 'could not be read'
+NO_OWNER_REASON = 'no deleted stack on record made it'
 
 
 @dataclass(frozen=True)
@@ -61,7 +64,7 @@ class Judge:
         self._usage = Usage(account)
 
     def judge(self, leftover: Leftover, may_go_first: Collection[User] = ()) -> Candidate | Kept | None:
-        """A candidate, the reason to keep it, or None when it no longer exists.
+        """A candidate, the reason to keep it, or None when it does not exist.
 
         Users named in may_go_first do not keep it: they are on the same list, and it waits for them.
         """
@@ -71,17 +74,18 @@ class Judge:
             return Kept(leftover.kind, leftover.identifier, UNREADABLE_REASON, describe_error(error))
 
     def _judge(self, leftover: Leftover, may_go_first: Collection[User]) -> Candidate | Kept | None:
-        details = KINDS[leftover.kind].describe(self._account, leftover)
+        details = describe(self._account, leftover)
         if details is None:
             return None
         reason = self._refusal(leftover, details)
         if reason:
             return Kept(leftover.kind, leftover.identifier, reason)
         users = self._usage.users_of(leftover)
-        blocking = users - set(may_go_first)
-        if blocking:
-            return Kept(leftover.kind, leftover.identifier, 'still in use', ', '.join(
-                f'{kind} {name}' for kind, name in sorted(blocking)))
+        for reason, found in ((UNREADABLE_REASON, self._usage.unknown_users(leftover)), ('still in use', users)):
+            blocking = found - set(may_go_first)
+            if blocking:
+                return Kept(leftover.kind, leftover.identifier, reason, ', '.join(
+                    f'{kind} {name}' for kind, name in sorted(blocking)))
         return self._candidate(leftover, details, users)
 
     def _refusal(self, leftover: Leftover, details: Details) -> str:
@@ -89,7 +93,7 @@ class Judge:
         if any(NEVER_RE.search(name) for name in names) or any(map(self._protected.covers, names)):
             return 'protected'
         if not leftover.owners:
-            return 'no deleted stack on record made it'
+            return NO_OWNER_REASON
         for owner in leftover.owners:
             reason = self._owner_refusal(owner, leftover.kind)
             if reason:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import datetime as dt
+import re
 from typing import Any, Callable, Iterable
 
 from gate_buckets import answer_unless, delete_bucket
@@ -17,6 +18,8 @@ KEPT = 'DELETE_SKIPPED'
 SECRET_RECOVERY_DAYS = '7'
 # The longest waiting period KMS offers. The key is unusable from the start of it, but the deletion can be cancelled.
 KEY_WAITING_DAYS = '30'
+SERVICE_LOG_GROUP_RE = re.compile(r'^/aws/(?P<service>rds/instance|ecs/containerinsights)/(?P<source>[^/]+)/')
+SERVICE_SOURCES = {'rds/instance': DATABASE_TYPE, 'ecs/containerinsights': CLUSTER_TYPE}
 BYTES_PER_GIB = 1024 ** 3
 SCHEDULED_KEY_STATES = frozenset({'PendingDeletion', 'PendingReplicaDeletion'})
 
@@ -119,14 +122,9 @@ def _delete_vault(aws: Any, leftover: Leftover) -> None:
     aws('backup', 'delete-backup-vault', '--backup-vault-name', leftover.identifier)
 
 
-def _bucket_size(account: Account, bucket: str) -> int | None:
-    """The last daily measurement of the bucket; none exists for a new or an empty one."""
-    points = account.aws(
-        'cloudwatch', 'get-metric-statistics', '--namespace', 'AWS/S3', '--metric-name', 'BucketSizeBytes',
-        '--dimensions', f'Name=BucketName,Value={bucket}', 'Name=StorageType,Value=StandardStorage',
-        '--start-time', (account.now - dt.timedelta(days=3)).isoformat(), '--end-time', account.now.isoformat(),
-        '--period', '86400', '--statistics', 'Average').get('Datapoints') or []
-    return int(max(points, key=lambda point: point['Timestamp'])['Average']) if points else None
+def _bucket_size(account: Account, bucket: str) -> int:
+    versions = account.aws('s3api', 'list-object-versions', '--bucket', bucket).get('Versions') or []
+    return sum(item['Size'] for item in versions)
 
 
 def _describe_bucket(account: Account, leftover: Leftover) -> Details | None:
@@ -150,10 +148,8 @@ def _find_service_log_groups(account: Account) -> list[Leftover]:
     """Log groups that RDS and ECS made for a recorded database or cluster; they carry no tags."""
     found = []
     for name in account.log_groups:
-        parts = name.split('/')
-        source = {'/aws/rds/instance': DATABASE_TYPE, '/aws/ecs/containerinsights': CLUSTER_TYPE}.get(
-            '/'.join(parts[:4]))
-        owners = account.recorded.get((source, parts[4]), ()) if source and len(parts) > 5 else ()
+        match = SERVICE_LOG_GROUP_RE.match(name)
+        owners = account.recorded.get((SERVICE_SOURCES[match['service']], match['source']), ()) if match else ()
         if owners:
             found.append(Leftover(SERVICE_LOG_GROUP, name, tuple(owners)))
     return found
@@ -182,13 +178,12 @@ def _delete_log_group(aws: Any, leftover: Leftover) -> None:
 
 def _describe_parameter(account: Account, leftover: Leftover) -> Details | None:
     """SSM tells no creation date; the last change stands in for it, so a later write withdraws the approval."""
-    found = account.rows('Parameters', 'ssm', 'describe-parameters', '--parameter-filters',
-                         f'Key=Name,Option=Equals,Values={leftover.identifier}')
-    if not found:
+    item = account.parameters.get(leftover.identifier)
+    if item is None:
         return None
     tags = account.rows('TagList', 'ssm', 'list-tags-for-resource', '--resource-type', 'Parameter',
                         '--resource-id', leftover.identifier)
-    return Details(found[0]['LastModifiedDate'], _tags(tags))
+    return Details(item['LastModifiedDate'], _tags(tags))
 
 
 def _delete_parameter(aws: Any, leftover: Leftover) -> None:
@@ -269,3 +264,11 @@ KINDS = {
     KEY: Kind(_recorded_as(KEY, 'AWS::KMS::Key'), _describe_key, _schedule_key_deletion),
     ROLE: Kind(_recorded_as(ROLE, 'AWS::IAM::Role'), _describe_role, _delete_role),
 }
+
+
+def describe(account: Account, leftover: Leftover) -> Details | None:
+    """What this reading of the account says about it, or None when it does not exist."""
+    known = (leftover.kind, leftover.identifier, leftover.container)
+    if known not in account.described:
+        account.described[known] = KINDS[leftover.kind].describe(account, leftover)
+    return account.described[known]

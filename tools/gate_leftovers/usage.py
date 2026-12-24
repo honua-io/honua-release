@@ -3,12 +3,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from functools import cached_property
 
 from gate_buckets import NO_BUCKET, answer_unless
-from gate_leftovers.account import READ_ERRORS, Account, in_parallel
+from gate_leftovers.account import READ_ERRORS, Account, ReadOnce, in_parallel
 from gate_leftovers.kinds import (
-    BUCKET, KEY, KINDS, LOG_GROUP, RECOVERY_POINT, ROLE, SECRET, SNAPSHOT, VAULT, Leftover,
+    BUCKET, KEY, KINDS, LOG_GROUP, PARAMETER, RECOVERY_POINT, ROLE, SECRET, SNAPSHOT, VAULT, Leftover, describe,
 )
 from launch_stack_observations import ObservationError
 
@@ -35,6 +34,10 @@ class Usage:
         find = {SNAPSHOT: self._source_databases, VAULT: self._vault_points, BUCKET: self._bucket_writers,
                 KEY: self._key_users, ROLE: self._recorders}.get(leftover.kind)
         return find(leftover) if find else set()
+
+    def unknown_users(self, leftover: Leftover) -> set[User]:
+        """Resources that may use this key: what they are encrypted with could not be established."""
+        return self.key_use.unknown if leftover.kind == KEY else set()
 
     def _source_databases(self, snapshot: Leftover) -> set[User]:
         source = next(item['DBInstanceIdentifier'] for item in self._account.snapshots
@@ -63,14 +66,14 @@ class Usage:
         stack_ids = {owner.stack['StackId'] for owner in key.owners}
         return {(leftover.kind, leftover.identifier) for leftover in self._content
                 if stack_ids & {owner.stack['StackId'] for owner in leftover.owners}
-                and KINDS[leftover.kind].describe(self._account, leftover) is not None}
+                and describe(self._account, leftover) is not None}
 
-    @cached_property
+    @ReadOnce
     def _content(self) -> list[Leftover]:
         return [leftover for name, kind in KINDS.items() if name not in (KEY, ROLE)
                 for leftover in kind.find(self._account)]
 
-    @cached_property
+    @ReadOnce
     def key_use(self) -> KeyUse:
         use = KeyUse()
         for user, reference in [*self._listed_key_references(), *self._bucket_key_references()]:
@@ -107,6 +110,8 @@ class Usage:
             yield (SECRET, arn), item.get('KmsKeyId')
         for name, item in account.log_groups.items():
             yield (LOG_GROUP, name), item.get('kmsKeyId')
+        for name, item in account.parameters.items():
+            yield (PARAMETER, name), item.get('KeyId')
         for item in account.trails:
             yield ('trail', item['Name']), item.get('KmsKeyId')
         for item in account.config_channels:

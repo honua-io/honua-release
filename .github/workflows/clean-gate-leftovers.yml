@@ -67,10 +67,13 @@ jobs:
         env:
           APPROVED_RUN_ID: ${{ inputs.approved_run_id }}
           APPROVED_SHA256: ${{ inputs.approved_sha256 }}
+          RECORDED_APPROVAL: ${{ vars.HONUA_GATE_LEFTOVER_APPROVED_SHA256 }}
         run: |
           set -euo pipefail
           [[ "$APPROVED_RUN_ID" =~ ^[0-9]+$ ]] || { echo '::error::approved_run_id is required'; exit 1; }
           [[ "$APPROVED_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo '::error::approved_sha256 is required'; exit 1; }
+          [[ "$APPROVED_SHA256" == "$RECORDED_APPROVAL" ]] || {
+            echo '::error::this list is not the one recorded as approved in the gate environment'; exit 1; }
 
       - name: Require the passphrase that keeps the lists private
         env:
@@ -122,7 +125,7 @@ jobs:
       - name: Assume the role of this mode
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ inputs.mode == 'delete' && vars.HONUA_GATE_LEFTOVER_DELETE_ROLE_ARN || vars.HONUA_GATE_LEFTOVER_LIST_ROLE_ARN }}
+          role-to-assume: ${{ inputs.mode == 'delete' && secrets.HONUA_GATE_LEFTOVER_DELETE_ROLE_ARN || secrets.HONUA_GATE_LEFTOVER_LIST_ROLE_ARN }}
           role-chaining: true
           role-skip-session-tagging: true
           aws-region: us-east-1
@@ -137,6 +140,8 @@ jobs:
 
       - name: Delete approved leftovers
         if: inputs.mode == 'delete'
+        # Ends before the job does, so the record of what was deleted is still uploaded.
+        timeout-minutes: 50
         env:
           HONUA_GATE_LEFTOVER_PROTECTED: ${{ secrets.HONUA_GATE_LEFTOVER_PROTECTED }}
           APPROVED_SHA256: ${{ inputs.approved_sha256 }}

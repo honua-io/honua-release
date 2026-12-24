@@ -21,7 +21,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from gate_leftovers.account import READ_ERRORS, Account, describe_error
-from gate_leftovers.deletion import FAILED, REFUSED, Order, Remover
+from gate_leftovers.deletion import FAILED, REFUSED, Order, Outcome, Remover
 from gate_leftovers.kinds import KINDS
 from gate_leftovers.listing import list_leftovers, protected_stack_states
 from gate_leftovers.records import ListRefused, Scope, digest, list_bytes, read_approved
@@ -68,9 +68,12 @@ def run_list(aws: Any, args: argparse.Namespace, protected: Protected) -> int:
 def run_delete(aws: Any, args: argparse.Namespace, protected: Protected) -> int:
     approved = read_approved(args.approved_list, args.approved_sha256, args.scope)
     before = protected_stack_states(Account(aws), protected)
-    outcomes = Remover(aws, protected).run(approved, Order(args.resource_type, args.limit))
-    _write(args.out_dir / 'outcomes.json', {
-        'approved_sha256': args.approved_sha256, 'outcomes': [asdict(outcome) for outcome in outcomes]})
+
+    def record(outcomes: list[Outcome]) -> None:
+        _write(args.out_dir / 'outcomes.json', {
+            'approved_sha256': args.approved_sha256, 'outcomes': [asdict(outcome) for outcome in outcomes]})
+
+    outcomes = Remover(aws, protected, record).run(approved, Order(args.resource_type, args.limit))
     counts = Counter(outcome.result for outcome in outcomes)
     _publish([f'## Gate leftovers: delete {args.resource_type}', '', f'Approved list SHA-256: `{args.approved_sha256}`',
               *_count_lines('Outcome', counts)])
