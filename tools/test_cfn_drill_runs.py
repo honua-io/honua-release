@@ -16,6 +16,7 @@ from cfn_drill_stacks import (
     Drill,
     create_restored,
     create_source,
+    has_stopped,
     open_restored,
     run_restore_steps,
     snapshot_source,
@@ -23,13 +24,14 @@ from cfn_drill_stacks import (
 )
 from cfn_upgrade_proof import build_upgrade_receipts
 from drill_service import DrillLayer, write_and_read_back
+from gate_restored_databases import RESTORES_DATABASE_TAG
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError
 import live_failure_stack
 from live_failure_stack import Journal
 from live_failure_suite.service_api import ServiceApi, ServiceError
 from live_failure_suite.waiting import StepTimeout
-from restore_steps import COPY_FILES_CODE
+from restore_steps import COPY_FILES_CODE, INVALIDATION_SCRIPT
 import run_cfn_upgrade_dr_drill as cli
 from runs_itself_install import InstallConfig
 
@@ -162,6 +164,49 @@ def test_the_restore_steps_do_not_run_next_to_a_serving_server(make_drill):
     drill.aws.stacks[drill.name("restored")].parameters["MinTasks"] = "1"
     with pytest.raises(StepTimeout, match="the restored server to stop"):
         run_restore_steps(drill)
+
+
+def test_a_server_told_to_stop_between_two_lists_has_not_stopped(make_drill):
+    drill = make_drill()
+    create_source(drill, {})
+    source = drill.aws.stacks[drill.name("source")]
+    listed = []
+
+    def scale_to_zero_after_the_first_list(command):
+        if command[1] == "list-tasks":
+            listed.append(command)
+            if len(listed) == 2:
+                source.parameters["MinTasks"] = "0"
+
+    drill.aws.before_call = scale_to_zero_after_the_first_list
+    assert not has_stopped(drill, "source")
+
+
+def test_a_throttled_read_does_not_end_the_wait_for_an_update(make_drill):
+    drill = make_drill(PRIOR)
+    drill.aws.throttled_reads = 3
+    upgrade(drill)
+    assert drill.facts("upgrade")["image"] == CANDIDATE.arm64_digest and drill.aws.throttled_reads == 0
+
+
+def test_the_drill_starts_only_without_another_install_and_tags_its_stack_for_the_reaper(make_drill):
+    drill = make_drill()
+    create_source(drill, {})
+    assert {"Key": RESTORES_DATABASE_TAG, "Value": "true"} in drill.aws.stacks[drill.name("source")].tags
+    with pytest.raises(ObservationError, match="another gate stack is live"):
+        create_source(drill, {})
+
+
+def test_a_log_group_left_behind_is_reported(make_drill):
+    drill = make_drill()
+    create_source(drill, {})
+    drill.aws.log_groups = [f"/honua/{drill.name('source')}/server"]
+    assert "log group" in tear_down(drill, "source")[0]
+
+
+def test_the_invalidation_keeps_the_revocation_markers():
+    kept = "kind <> 'PortalPrincipalRevocation'"
+    assert INVALIDATION_SCRIPT.count("honua.security_tokens WHERE " + kept) == INVALIDATION_SCRIPT.count("honua.security_tokens") == 2
 
 
 def test_dead_credentials_on_the_source_stop_the_drill(make_drill):

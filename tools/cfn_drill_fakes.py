@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from gate_lane_role_fake import as_gate_lane
 from launch_stack_aws import AwsCommandError
 from live_failure_suite.waiting import Clock
+from native_ecs_attempt import RetryableStackRead
 
 ACCOUNT = "000000000000"
 OPERATOR_KEY = "source-key"
@@ -92,12 +93,16 @@ class FakeAccount:
         self.calls: list[tuple[str, ...]] = []
         self.kept_on_delete: dict[str, str] = {}
         self.interrupted = False
+        self.throttled_reads = 0
+        self.log_groups: list[str] = []
+        self.before_call: Callable[[tuple[str, ...]], None] = lambda _command: None
         self.invalidate, self.copy_files, self.invalidation_health = True, True, "HEALTHY"
         self.service = FakeInstalls(self)
         self._as_lane = as_gate_lane(self._answer)
 
     def __call__(self, *command: str) -> dict:
         self.calls.append(command)
+        self.before_call(command)
         return self._as_lane(*command)
 
     def stack(self, reference: str) -> Stack:
@@ -177,6 +182,9 @@ class FakeAccount:
 
     def cloudformation_describe_stacks(self, options: dict) -> dict:
         stack = self.stack(options["--stack-name"])
+        if stack.status == "UPDATE_IN_PROGRESS" and self.throttled_reads:
+            self.throttled_reads -= 1
+            raise RetryableStackRead("Rate exceeded")
         parameters = [{"ParameterKey": key, "ParameterValue": value} for key, value in stack.parameters.items()]
         return {"Stacks": [{
             "StackId": stack.id, "StackName": stack.name, "StackStatus": stack.status, "Tags": stack.tags,
@@ -249,8 +257,9 @@ class FakeAccount:
         return {"DBSnapshots": [{"DBSnapshotIdentifier": name} for name in self.snapshots
                                 if name.startswith(options["--db-instance-identifier"])]}
 
-    def logs_describe_log_groups(self, _options: dict) -> dict:
-        return {"logGroups": []}
+    def logs_describe_log_groups(self, options: dict) -> dict:
+        return {"logGroups": [{"logGroupName": name} for name in self.log_groups
+                              if name.startswith(options["--log-group-name-prefix"])]}
 
     def ecs_list_tasks(self, options: dict) -> dict:
         if options["--service-name"] == "steps":

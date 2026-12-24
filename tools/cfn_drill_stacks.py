@@ -29,6 +29,7 @@ from live_failure_stack import (
 from live_failure_suite.aws_calls import all_pages
 from live_failure_suite.gate_stack import as_utc, stack_outputs, stack_resources
 from live_failure_suite.waiting import Clock, Deadline
+from native_ecs_attempt import RetryableStackRead
 from reap_gate_stacks import database_instances
 from restore_steps import INVALIDATION_SERVICE, steps_parameters, write_steps_template
 from runs_itself_install import InstallConfig, failure_reasons, publish_bound_template, validate_config
@@ -179,8 +180,10 @@ def server_service(drill: Drill, role: str) -> tuple[str, str]:
 def has_stopped(drill: Drill, role: str) -> bool:
     """No task runs or is still ending; one that is asked to stop goes on working until it has."""
     service = server_service(drill, role)
-    ending = [task for task in tasks_of(drill.aws, service, "STOPPED") if task["lastStatus"] != "STOPPED"]
-    return not ending and not tasks_of(drill.aws, service)
+    if tasks_of(drill.aws, service):
+        return False
+    # Listed second: a task asked to stop between the two lists is then still seen.
+    return all(task["lastStatus"] == "STOPPED" for task in tasks_of(drill.aws, service, "STOPPED"))
 
 
 def updated_parameters(stack: dict[str, Any], changes: dict[str, str]) -> str:
@@ -212,7 +215,10 @@ class StackUpdate:
     def follow(self, observe: Callable[[], None] = lambda: None) -> None:
         def ended() -> bool:
             observe()
-            self._latest = self.drill.stack(self.role)
+            try:
+                self._latest = self.drill.stack(self.role)
+            except RetryableStackRead:
+                return False
             return (self._latest.get("LastUpdatedTime") != self.before.get("LastUpdatedTime")
                     and not self._latest["StackStatus"].endswith("_IN_PROGRESS"))
 
