@@ -11,6 +11,7 @@ import yaml
 from gate_lane_role_fake import as_gate_lane
 import reap_gate_stacks as reaper
 from launch_stack_aws import AwsCommandError
+from leftover_account_fake import LeftoverAccount
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / '.github/workflows/reap-gate-stacks.yml'
@@ -37,12 +38,14 @@ def stack(name, created=OLD, status='CREATE_COMPLETE', tags=None, protected=Fals
     }
 
 
+TEMPLATE = {'Resources': {'Database': {'Type': 'AWS::RDS::DBInstance', 'DeletionPolicy': 'Snapshot'}}}
+
+
 class FakeAws:
-    def __init__(self, stacks, delete_outcomes=None, snapshots=None, snapshot_error=False):
+    def __init__(self, stacks, delete_outcomes=None):
         self.stacks = {item['StackId']: dict(item) for item in stacks}
         self.delete_outcomes = {key: list(value) for key, value in (delete_outcomes or {}).items()}
-        self.snapshots = snapshots or []
-        self.snapshot_error = snapshot_error
+        self.account = LeftoverAccount()
         self.calls = []
         self._as_lane = as_gate_lane(self._answer)
 
@@ -53,12 +56,15 @@ class FakeAws:
         self.calls.append(command)
         return self._as_lane(*command)
 
-    def _answer(self, _service, operation, *args):
+    def _answer(self, service, operation, *args):
+        if self.account.answers(service, operation):
+            return self.account(service, operation, *args)
         handler = getattr(self, '_' + operation.replace('-', '_'), None)
         return handler(args) if handler else {}
 
     def _list_stacks(self, args):
-        statuses = set(args[args.index('--stack-status-filter') + 1:]) - {'--next-token'}
+        given = args[args.index('--stack-status-filter') + 1:] if '--stack-status-filter' in args else ()
+        statuses = set(given) or {s['StackStatus'] for s in self.stacks.values()}
         return {'StackSummaries': [{'StackName': s['StackName'], 'StackId': s['StackId'],
                                     'DeletionTime': s.get('DeletionTime')}
                                    for s in self.stacks.values() if s['StackStatus'] in statuses]}
@@ -85,15 +91,13 @@ class FakeAws:
         return {}
 
     def _list_stack_resources(self, args):
-        name = self._by_ref(args[args.index('--stack-name') + 1])['StackName']
+        item = self._by_ref(args[args.index('--stack-name') + 1])
+        status = 'DELETE_COMPLETE' if item['StackStatus'] == 'DELETE_COMPLETE' else 'DELETE_FAILED'
         return {'StackResourceSummaries': [_deleted_resource(
-            'Database', 'AWS::RDS::DBInstance', f'{name}-database-1', 'DELETE_FAILED')]}
+            'Database', 'AWS::RDS::DBInstance', f"{item['StackName']}-database-1", status)]}
 
-    def _describe_db_snapshots(self, args):
-        if self.snapshot_error:
-            raise AwsCommandError('aws rds describe-db-snapshots failed (AccessDenied)', 'AccessDenied')
-        instance = args[args.index('--db-instance-identifier') + 1]
-        return {'DBSnapshots': [item for item in self.snapshots if item['DBInstanceIdentifier'] == instance]}
+    def _get_template(self, _args):
+        return {'TemplateBody': TEMPLATE}
 
     def operations(self):
         return [call[1] for call in self.calls]
@@ -169,19 +173,44 @@ def test_dry_run_makes_no_mutating_call():
     assert [item['status'] for item in report.reaped] == ['WOULD_DELETE', 'WOULD_DELETE']
 
 
-def test_retained_snapshots_are_reported_not_deleted():
-    snapshots = [{'DBSnapshotIdentifier': name, 'DBInstanceIdentifier': instance, 'SnapshotCreateTime': OLD}
-                 for name, instance in (('final', 'honua-gate-13-database-1'), ('manual', 'honua-gate-13-database-1'),
-                                        ('other', 'honua-r11-database-1'))]
-    fake = FakeAws([stack('honua-gate-13')], snapshots=snapshots)
-    report = run(fake)
-    assert [item['snapshot'] for item in report.leftovers] == ['final', 'manual']
-    assert not any('delete-db-snapshot' in call for call in fake.calls)
-    assert report.failed == []
+def _final_snapshot(stack_name):
+    return {'stack': stack_name, 'type': 'AWS::RDS::DBSnapshot', 'logicalId': 'Database', 'name': 'final',
+            'state': 'kept', 'accepted': True}
 
-    denied = FakeAws([stack('honua-gate-14')], snapshot_error=True)
-    leftovers = run(denied).leftovers
-    assert leftovers[0]['snapshot'] is None and 'unavailable' in leftovers[0]['note']
+
+@pytest.mark.parametrize('deleted_by', ['the sweep', 'its own run'])
+def test_what_a_stack_leaves_is_reported_not_deleted_whoever_deleted_it(deleted_by):
+    status = 'CREATE_COMPLETE' if deleted_by == 'the sweep' else 'DELETE_COMPLETE'
+    fake = FakeAws([{**stack('honua-gate-13', status=status), 'DeletionTime': YOUNG}])
+    fake.account.add_snapshot('final', 'honua-gate-13-database-1', YOUNG)
+    fake.account.add_snapshot('other', 'honua-r11-database-1', YOUNG)
+    report = run(fake)
+    assert report.leftovers == [_final_snapshot('honua-gate-13')] and report.failed == []
+    assert not any('delete-db-snapshot' in call for call in fake.calls)
+    assert '| honua-gate-13 | kept | AWS::RDS::DBSnapshot Database final (kept) |' in reaper.step_summary(report)
+
+
+def test_an_undocumented_leftover_fails_the_sweep_and_is_still_listed():
+    fake = FakeAws([stack('honua-gate-14')])
+    fake.account.buckets = {'honua-gate-14-stray': YOUNG}
+    report = run(fake)
+    assert [(item['name'], item['accepted']) for item in report.leftovers] == [('honua-gate-14-stray', False)]
+    assert report.failed[0]['failedResources'] == ['AWS::S3::Bucket honua-gate-14-stray (kept)']
+
+
+def test_a_leftover_read_that_is_refused_fails_the_sweep():
+    denied = FakeAws([stack('honua-gate-14')])
+    denied.account.errors = {'describe-db-snapshots': 'AccessDenied'}
+    report = run(denied)
+    assert report.leftovers == [] and 'snapshots of Database' in report.failed[0]['reason']
+
+
+def test_a_nested_stack_is_reported_once_with_its_parent():
+    nested = {**stack('honua-gate-14-Install-1', status='DELETE_COMPLETE'), 'DeletionTime': YOUNG,
+              'ParentId': STACK_ARN.format('honua-gate-14')}
+    fake = FakeAws([nested])
+    fake.account.add_snapshot('final', 'honua-gate-14-Install-1-database-1', YOUNG)
+    assert run(fake).leftovers == []
 
 
 def test_time_budget_stops_new_deletions_and_reports_the_rest():
@@ -259,6 +288,7 @@ TRAIL_TEMPLATE = {'Resources': {
     'ProtectionTrail': {'Type': 'AWS::CloudTrail::Trail', 'DeletionPolicy': 'RetainExceptOnCreate',
                         'Properties': {'S3BucketName': {'Ref': 'ProtectionTrailBucket'}}},
     'StackKey': {'Type': 'AWS::KMS::Key', 'DeletionPolicy': 'Retain'},
+    'Database': {'Type': 'AWS::RDS::DBInstance', 'DeletionPolicy': 'Snapshot'},
 }}
 OLD_TEMPLATE_PARAMS = [{'ParameterKey': 'Protection', 'ParameterValue': 'Contain'},
                        {'ParameterKey': 'DatabaseDeletionProtection', 'ParameterValue': 'true'}]
@@ -292,6 +322,8 @@ class TrailAws(FakeAws):
     def __init__(self, trail_stack, resources, scenario=None):
         super().__init__([trail_stack])
         self._as_lane = self._answer
+        self.account.keys = {'key-1': 'Enabled'}
+        self.account.add_snapshot('final', 'honua-gate-20-database-1', YOUNG)
         scenario = scenario or {}
         self.resources = resources
         self.versions = list(scenario.get('versions', [{'Key': 'AWSLogs/a.json.gz', 'VersionId': 'v1'}]))
@@ -352,10 +384,11 @@ def test_teardown_removes_the_trail_only_a_customer_package_stack_keeps(params, 
         assert report.removed_trails == [
             {'stack': 'honua-gate-20', 'trail': 'honua-protection-5f2c', 'bucket': 'gate-trail-bucket'}]
     else:
-        assert not set(TRAIL_OPERATIONS + ['get-template']) & set(operations)
+        assert not set(TRAIL_OPERATIONS) & set(operations)
         assert report.removed_trails == []
         retained = ['ProtectionTrailBucket', 'ProtectionTrailBucketPolicy', 'StackKey']
-    assert report.retained == [{'stack': 'honua-gate-20', 'resources': retained}]
+    assert sorted(item['logicalId'] for item in report.leftovers) == ['Database', *retained]
+    assert all(item['accepted'] for item in report.leftovers)
 
 
 def test_a_retained_trail_of_another_stack_is_refused_untouched():
@@ -443,7 +476,7 @@ def test_the_sweep_retries_the_trail_of_a_recently_deleted_stack_only():
     report = run(recent)
     assert report.removed_trails == [
         {'stack': 'honua-gate-20', 'trail': 'honua-protection-5f2c', 'bucket': 'gate-trail-bucket'}]
-    assert report.retained == [] and report.reaped == []
+    assert [item['logicalId'] for item in report.leftovers] == ['StackKey', 'Database'] and report.reaped == []
 
     old = TrailAws(_deleted_trail_stack((NOW - dt.timedelta(hours=25)).isoformat()), _package_resources('customer'))
     run(old)

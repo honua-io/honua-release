@@ -13,6 +13,7 @@ import emit_live_promise_receipts as emitter
 from launch_stack_aws import IdentityProviderConfig, disable_deletion_protection
 from launch_stack_https import HttpsObservationError, observe_hardened_https
 from launch_stack_observations import ObservationError, ReadinessPendingError
+from leftover_account_fake import LeftoverAccount
 import run_launch_stack_qualification as driver
 from test_launch_stack_observations import FakeAws
 
@@ -99,6 +100,7 @@ class FakeQualificationAws(FakeAws):
         self.create_count = 0
         self.unprotected_db = False
         self.unprotected_alb = False
+        self.account = LeftoverAccount()
 
     def scope(self) -> tuple[str, str]:
         return '000000000000', 'us-east-1'
@@ -152,6 +154,10 @@ class FakeQualificationAws(FakeAws):
     def __call__(self, *command: str) -> dict:
         service, operation, *args = command
         self.calls.append((service, operation, tuple(args)))
+        if self.account.answers(service, operation):
+            return self.account(service, operation, *args)
+        if operation == 'list-stacks':
+            return {'StackSummaries': [{'StackName': STACK}]}
         assert service not in ('elbv2', 'rds', 'cloudfront')
         assert (service, operation) != ('ecs', 'describe-task-definition')
         result = self._handle_mutation(operation, tuple(args))
@@ -410,6 +416,44 @@ def test_retained_resource_during_teardown_fails_and_leaves_no_proof(tmp_path):
         driver.run_qualification(config, _deps(aws))
     assert aws.delete_count == 1
     assert not (config.output_dir / 'launch-stack-proof.json').exists()
+
+
+def _keep_final_snapshot(aws):
+    aws.data['get-template']['TemplateBody']['Resources']['Database']['DeletionPolicy'] = 'Snapshot'
+    aws.account.add_snapshot('final', 'db-honua-1', '2026-12-20T10:00:00+00:00')
+
+
+FINAL_SNAPSHOT = {'type': 'AWS::RDS::DBSnapshot', 'logicalId': 'Database', 'name': 'final',
+                  'state': 'kept', 'accepted': True}
+
+
+def test_the_proof_lists_what_the_template_keeps(tmp_path):
+    aws = FakeQualificationAws()
+    _keep_final_snapshot(aws)
+    config = _config(tmp_path)
+    driver.run_qualification(config, _deps(aws))
+    written = json.loads((config.output_dir / 'launch-stack-proof.json').read_text(encoding='utf-8'))
+    assert written['cleanup'] == {'stackStatus': 'DELETE_COMPLETE', 'remainingResources': [FINAL_SNAPSHOT]}
+
+
+def test_an_undocumented_leftover_or_an_unreadable_one_leaves_no_proof(tmp_path):
+    undocumented, unreadable = FakeQualificationAws(), FakeQualificationAws()
+    undocumented.account.buckets = {f'{STACK}-stray': None}
+    unreadable.account.errors = {'describe-db-snapshots': 'ThrottlingException'}
+    for name, aws, reason in (('undocumented', undocumented, f'AWS::S3::Bucket {STACK}-stray'),
+                              ('unreadable', unreadable, 'snapshots of Database .*ThrottlingException')):
+        config = _config(tmp_path / name)
+        with pytest.raises(ObservationError, match=reason):
+            driver.run_qualification(config, _deps(aws))
+        assert not (config.output_dir / 'launch-stack-proof.json').exists()
+
+
+@pytest.mark.parametrize('cleanup', [
+    {'stackStatus': 'DELETE_COMPLETE'}, {'stackStatus': 'DELETE_FAILED', 'remainingResources': []},
+    {'stackStatus': 'DELETE_COMPLETE', 'remainingResources': [{**FINAL_SNAPSHOT, 'accepted': False}]}])
+def test_no_proof_is_built_from_a_cleanup_that_did_not_look_or_was_not_accepted(tmp_path, cleanup):
+    with pytest.raises(ObservationError):
+        driver._build_proof(_config(tmp_path), _measurement(), {'cleanup': cleanup})
 
 
 def test_cleanup_only_is_noop_when_not_started_and_deletes_when_started(tmp_path):

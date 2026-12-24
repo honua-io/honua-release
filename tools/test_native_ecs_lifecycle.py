@@ -5,6 +5,7 @@ import json
 import pytest
 
 from launch_stack_observations import ObservationError, ReadinessPendingError
+from leftover_account_fake import LeftoverAccount
 from native_ecs_attempt import StackAttempt, open_attempt
 from native_ecs_lifecycle import QualificationRun, ReadinessWait, qualify_installation, verify_installation
 from test_launch_stack_observations import DIGEST, IMAGE, STACK, FakeAws
@@ -34,6 +35,7 @@ class LifecycleAws(FakeAws):
         self.paginate_inventory = False
         self.inventory_continuations = 0
         self.cleanup_template = _UNSET
+        self.account = LeftoverAccount()
 
     def scope(self):
         return '000000000000', 'us-east-1'
@@ -61,6 +63,10 @@ class LifecycleAws(FakeAws):
         return {}
 
     def __call__(self, service, operation, *args):
+        if self.account.answers(service, operation):
+            return self.account(service, operation, *args)
+        if operation == 'list-stacks':
+            return {'StackSummaries': [{'StackName': STACK}]}
         if operation == 'list-stack-resources' and self.paginate_inventory:
             resources = self.data[operation]['StackResourceSummaries']
             if args[-2:] == ('--next-token', 'page-2'):
@@ -178,7 +184,7 @@ def test_failed_journey_deletes_on_first_attempt_and_keeps_original_error(attemp
     operations = [call[1] for call in aws.calls]
     assert operations[0] == 'describe-stacks'
     assert operations[operations.index('delete-stack') - 1] == 'list-stack-resources'
-    assert aws.calls[-1][1] == 'list-stack-resources'
+    assert 'list-stack-resources' in operations[operations.index('delete-stack') + 1:]
 
 
 def test_wrong_runtime_digest_skips_journey_and_still_deletes(attempt):
@@ -331,7 +337,7 @@ def test_install_and_cleanup_follow_paginated_resource_inventory(attempt):
     with pytest.raises(RuntimeError, match='journey failed'):
         qualify_installation(aws, CANDIDATE, _run(attempt, fail_journey))
     assert aws.delete_count == 1
-    assert aws.inventory_continuations == 3
+    assert aws.inventory_continuations == 4
 
 
 RETAINED_TEMPLATE_DICT = {
@@ -416,8 +422,13 @@ def test_prepare_delete_removals_before_inventory_succeed_cleanup(attempt):
 def test_template_retained_delete_skipped_resources_succeed_cleanup(attempt, template_body):
     aws = _aws_with_extra_resources(template_body)
     aws.skipped_resources = {'AuditLogs', 'ProtectionTrail'}
+    aws.account.add_snapshot('final', 'db-1', '2026-12-20T10:00:00+00:00')
     result = qualify_installation(aws, CANDIDATE, _run(attempt))
-    assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE' and result['cleanup']['remainingResources'] == []
+    assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE'
+    assert result['cleanup']['remainingResources'] == [
+        {'type': 'AWS::CloudTrail::Trail', 'logicalId': 'ProtectionTrail', 'state': 'kept', 'accepted': True},
+        {'type': 'AWS::Logs::LogGroup', 'logicalId': 'AuditLogs', 'state': 'kept', 'accepted': True},
+        {'type': 'AWS::RDS::DBSnapshot', 'logicalId': 'Database', 'name': 'final', 'state': 'kept', 'accepted': True}]
     assert aws.delete_count == 1
 
 
@@ -431,6 +442,14 @@ def test_non_retained_delete_skipped_resource_fails_cleanup(attempt, template_bo
     aws = _aws_with_extra_resources(template_body)
     aws.skipped_resources = skipped
     with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
+        qualify_installation(aws, CANDIDATE, _run(attempt))
+    assert aws.delete_count == 1
+
+
+def test_cleanup_fails_when_what_is_left_cannot_be_read(attempt):
+    aws = LifecycleAws()
+    aws.account.errors = {'list-buckets': 'AccessDenied'}
+    with pytest.raises(ObservationError, match=r'could not be read: buckets .*AccessDenied'):
         qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.delete_count == 1
 
@@ -450,7 +469,7 @@ def test_invalid_template_fails_cleanup_when_delete_skipped(attempt, bad_templat
     aws = LifecycleAws()
     aws.cleanup_template = bad_template
     aws.skipped_resources = {'Service'}
-    with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
+    with pytest.raises(ObservationError, match='could not be read: .*template is unreadable'):
         qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.delete_count == 1
 

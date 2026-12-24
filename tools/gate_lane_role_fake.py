@@ -17,6 +17,8 @@ GATE_DATABASE_RE = re.compile(r'^honua-gate-')
 GATE_CLUSTER_RE = re.compile(r'^honua-gate-.*-Cluster-')
 GATE_LOG_GROUP_RE = re.compile(r'^/honua/honua-gate-')
 GATE_SECRET_RE = re.compile(r'^honua-gate/idp/(admin|viewer)$')
+# Generated secret names and key ids carry no stack name, so these metadata reads are allowed on all of them.
+ANY_NAME_RE = re.compile(r'.')
 CALLBACK_FUNCTION_RE = re.compile(r'^honua-gate-reaper-callbacks$')
 
 STACK_OPERATIONS = (
@@ -24,7 +26,8 @@ STACK_OPERATIONS = (
     'describe-stack-events', 'describe-stack-resource', 'list-stack-resources', 'get-template')
 # These must pass the CloudFormation service role themselves; the CLI adapter adds it to updates and deletions.
 NEEDS_SERVICE_ROLE = ('create-stack', 'continue-update-rollback')
-UNSCOPED = {('cloudformation', 'list-stacks'), ('logs', 'describe-log-groups'), ('sts', 'get-caller-identity')}
+UNSCOPED = {('cloudformation', 'list-stacks'), ('logs', 'describe-log-groups'), ('sts', 'get-caller-identity'),
+            ('s3api', 'list-buckets'), ('resourcegroupstaggingapi', 'get-resources')}
 # The options that can name the resource each operation is allowed on, with the names the policy matches.
 SCOPED = {
     **{('cloudformation', operation): {'--stack-name': GATE_STACK_RE} for operation in STACK_OPERATIONS},
@@ -35,6 +38,8 @@ SCOPED = {
     **{('logs', operation): {'--log-group-name': GATE_LOG_GROUP_RE} for operation in (
         'describe-log-streams', 'get-log-events')},
     ('secretsmanager', 'get-secret-value'): {'--secret-id': GATE_SECRET_RE},
+    ('secretsmanager', 'describe-secret'): {'--secret-id': ANY_NAME_RE},
+    ('kms', 'describe-key'): {'--key-id': ANY_NAME_RE},
     ('lambda', 'invoke'): {'--function-name': CALLBACK_FUNCTION_RE},
 }
 
