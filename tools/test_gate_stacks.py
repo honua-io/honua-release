@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 import gate_stacks
-from gate_lane_role_fake import allows, as_gate_lane
+from gate_lane_role_fake import STACK_NAME_TAG, allows, as_gate_lane
 from launch_stack_aws import AwsCommandError
 
 STACK_ARN = 'arn:aws:cloudformation:us-east-1:000000000000:stack/{}/1'
@@ -18,7 +18,7 @@ STACK_ARN = 'arn:aws:cloudformation:us-east-1:000000000000:stack/{}/1'
     ('rds', 'describe-db-snapshots', '--snapshot-type', 'manual'),
     ('rds', 'describe-db-snapshots', '--db-instance-identifier', 'customer-db'),
     ('secretsmanager', 'get-secret-value', '--secret-id', 'honua-gate/idp/client'),
-    ('s3api', 'list-buckets'),
+    ('s3api', 'list-objects-v2', '--bucket', 'customer'),
 ])
 def test_the_lane_role_is_refused_what_no_gate_name_scopes(command):
     with pytest.raises(AwsCommandError) as refused:
@@ -35,6 +35,35 @@ def test_the_lane_role_is_refused_what_no_gate_name_scopes(command):
 ])
 def test_the_lane_role_reads_gate_resources_by_name(command):
     assert allows(command)
+
+
+@pytest.mark.parametrize('command', [
+    ('s3api', 'list-buckets'),
+    ('resourcegroupstaggingapi', 'get-resources', '--resource-type-filters', 's3'),
+    ('secretsmanager', 'describe-secret', '--secret-id', 'generated-name'),
+    ('kms', 'describe-key', '--key-id', 'generated-id'),
+])
+def test_the_lane_role_reads_the_metadata_of_resources_without_a_gate_name(command):
+    assert allows(command)
+
+
+@pytest.mark.parametrize('tags', [
+    [], [{'Key': STACK_NAME_TAG, 'Value': 'honua-gate-7'}], [{'Key': 'Team', 'Value': 'customer'}]])
+def test_the_lane_role_describes_a_secret_of_a_gate_stack_or_of_no_stack(tags):
+    secret = {'ARN': 'generated-name', 'Tags': tags}
+    assert as_gate_lane(lambda *_: secret)('secretsmanager', 'describe-secret', '--secret-id', 'generated-name') == secret
+
+
+def test_only_secrets_are_refused_for_the_stack_that_tags_them():
+    answer = {'Tags': [{'Key': STACK_NAME_TAG, 'Value': 'customer'}]}
+    assert as_gate_lane(lambda *_: answer)('kms', 'describe-key', '--key-id', 'generated-id') == answer
+
+
+def test_the_lane_role_is_refused_the_secret_of_another_stack():
+    account = as_gate_lane(lambda *_: {'Tags': [{'Key': STACK_NAME_TAG, 'Value': 'customer'}]})
+    with pytest.raises(AwsCommandError) as refused:
+        account('secretsmanager', 'describe-secret', '--secret-id', 'generated-name')
+    assert refused.value.error_code == 'AccessDenied'
 
 
 def test_every_live_gate_stack_is_found_on_every_page():

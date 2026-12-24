@@ -10,12 +10,15 @@ import yaml
 
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError
+from leftover_account_fake import LeftoverAccount
 import runs_itself_install as installer
 
 ACCOUNT = '000000000000'
 CFN_ROLE = f'arn:aws:iam::{ACCOUNT}:role/HonuaGateCloudFormation'
 IMAGE = 'ghcr.io/honua-io/honua-server@sha256:' + 'b' * 64
 RUN = '48475515550'
+ENVIRONMENT = {'HONUA_GATE_CFN_ROLE_ARN': CFN_ROLE, 'HONUA_GATE_ADMIN_EMAIL': 'gate@example.org'}
+NOTHING_LEFT = {'stackStatus': 'DELETE_COMPLETE', 'remainingResources': []}
 
 
 def _config(tmp_path: Path, **overrides) -> installer.InstallConfig:
@@ -41,6 +44,8 @@ class FakeAws:
         self.calls: list[tuple[str, ...]] = []
         self.stacks: dict[str, dict] = {}
         self.fail_create: set[str] = set()
+        self.account = LeftoverAccount()
+        self.kept_topics = False
 
     def scope(self):
         return ACCOUNT, 'us-east-1'
@@ -57,6 +62,13 @@ class FakeAws:
     def __call__(self, *command: str) -> dict:
         self.calls.append(command)
         service, operation, *args = command
+        if self.account.answers(service, operation):
+            return self.account(service, operation, *args)
+        if operation == 'list-stacks':
+            return {'StackSummaries': [{'StackName': name, 'StackId': self._stack_id(name)} for name in self.stacks]}
+        if operation == 'get-template':
+            return {'TemplateBody': {'Resources': {'OpsTopic': {
+                'Type': 'AWS::SNS::Topic', 'DeletionPolicy': 'Retain' if self.kept_topics else 'Delete'}}}}
         if operation == 'create-stack':
             name = args[args.index('--stack-name') + 1]
             tags = [dict(item.split(',', 1)[i].split('=', 1) for i in (0, 1)) for item in
@@ -79,8 +91,9 @@ class FakeAws:
             return {}
         if operation == 'list-stack-resources':
             name = self._name(args[args.index('--stack-name') + 1])
-            status = 'DELETE_COMPLETE' if self.stacks[name]['StackStatus'] == 'DELETE_COMPLETE' else 'CREATE_COMPLETE'
-            return {'StackResourceSummaries': [{'LogicalResourceId': 'OpsTopic', 'ResourceStatus': status,
+            deleted = 'DELETE_SKIPPED' if self.kept_topics else 'DELETE_COMPLETE'
+            status = deleted if self.stacks[name]['StackStatus'] == 'DELETE_COMPLETE' else 'CREATE_COMPLETE'
+            return {'StackResourceSummaries': [{'LogicalResourceId': 'OpsTopic', 'ResourceType': 'AWS::SNS::Topic', 'ResourceStatus': status,
                                                 'PhysicalResourceId': f'arn:aws:sns:us-east-1:{ACCOUNT}:{name}-operations'}]}
         if operation == 'delete-stack':
             self.stacks[self._name(args[args.index('--stack-name') + 1])]['StackStatus'] = 'DELETE_COMPLETE'
@@ -146,15 +159,15 @@ def test_a_failed_install_stops_and_teardown_deletes_what_was_started(tmp_path):
         installer.install(config, aws, publish=lambda _c: None)
     assert f'honua-gate-{RUN}-tap' not in aws.created()
     results = installer.teardown(config, aws)
-    assert results == {f'honua-gate-{RUN}-tap': 'NOT_STARTED', f'honua-gate-{RUN}': 'DELETE_COMPLETE',
-                       f'honua-gate-{RUN}3': 'DELETE_COMPLETE'}
+    assert results == {f'honua-gate-{RUN}-tap': {'stackStatus': 'NOT_STARTED'}, f'honua-gate-{RUN}': NOTHING_LEFT,
+                       f'honua-gate-{RUN}3': NOTHING_LEFT}
 
 
 def test_teardown_lowers_protection_only_on_installs_and_deletes_one_named_stack(tmp_path):
     aws = FakeAws()
     config = _config(tmp_path)
     installer.install(config, aws, publish=lambda _c: None)
-    assert installer.teardown(config, aws, only=f'honua-gate-{RUN}-tap') == {f'honua-gate-{RUN}-tap': 'DELETE_COMPLETE'}
+    assert installer.teardown(config, aws, only=f'honua-gate-{RUN}-tap') == {f'honua-gate-{RUN}-tap': NOTHING_LEFT}
     assert not [c for c in aws.calls if c[0] == 'prepare-delete']
     assert aws.deleted() == [f'honua-gate-{RUN}-tap']
     installer.teardown(config, aws, only=f'honua-gate-{RUN}')
@@ -162,6 +175,52 @@ def test_teardown_lowers_protection_only_on_installs_and_deletes_one_named_stack
     assert aws.deleted() == [f'honua-gate-{RUN}-tap', f'honua-gate-{RUN}']
     with pytest.raises(ObservationError, match='is not a stack of run'):
         installer.teardown(config, aws, only='honua-gate-7')
+
+
+def _teardown_command(config, out):
+    return ['teardown', '--run-id', RUN, '--image', IMAGE, '--harness', str(config.harness_dir),
+            '--journal-dir', str(config.journal_dir), '--stack', f'honua-gate-{RUN}', '--out', str(out)]
+
+
+def test_teardown_writes_and_prints_what_the_stack_left(tmp_path, monkeypatch, capsys):
+    aws = FakeAws()
+    config = _config(tmp_path)
+    installer.install(config, aws, publish=lambda _c: None)
+    aws.kept_topics = True
+    monkeypatch.setattr(installer, 'AwsCliAdapter', lambda _config: aws)
+    out = tmp_path / 'proof/teardown.json'
+    assert installer.main(_teardown_command(config, out), ENVIRONMENT) == 0
+    assert json.loads(out.read_text()) == {f'honua-gate-{RUN}': {
+        'stackStatus': 'DELETE_COMPLETE', 'remainingResources': [
+            {'type': 'AWS::SNS::Topic', 'logicalId': 'OpsTopic', 'state': 'kept', 'accepted': True}]}}
+    assert f'honua-gate-{RUN}: its template keeps AWS::SNS::Topic OpsTopic (kept)' in capsys.readouterr().out
+
+
+def test_a_failed_teardown_still_writes_everything_the_stack_left(tmp_path, monkeypatch):
+    aws = FakeAws()
+    config = _config(tmp_path)
+    installer.install(config, aws, publish=lambda _c: None)
+    aws.kept_topics = True
+    aws.account.buckets = {f'honua-gate-{RUN}-stray': None}
+    monkeypatch.setattr(installer, 'AwsCliAdapter', lambda _config: aws)
+    out = tmp_path / 'teardown.json'
+    assert installer.main(_teardown_command(config, out), ENVIRONMENT) == 1
+    result = json.loads(out.read_text())[f'honua-gate-{RUN}']
+    assert result['stackStatus'] == 'DELETE_NOT_CONFIRMED'
+    assert [(entry['type'], entry['accepted']) for entry in result['remainingResources']] == [
+        ('AWS::S3::Bucket', False), ('AWS::SNS::Topic', True)]
+
+
+def test_teardown_fails_on_what_the_template_does_not_keep_and_on_what_cannot_be_read(tmp_path):
+    aws = FakeAws()
+    config = _config(tmp_path)
+    installer.install(config, aws, publish=lambda _c: None)
+    aws.account.buckets = {f'honua-gate-{RUN}-stray': None}
+    with pytest.raises(ObservationError, match=f'AWS::S3::Bucket honua-gate-{RUN}-stray'):
+        installer.teardown(config, aws, only=f'honua-gate-{RUN}')
+    aws.account.errors = {'list-buckets': 'AccessDenied'}
+    with pytest.raises(ObservationError, match='could not be read: buckets .*AccessDenied'):
+        installer.teardown(config, aws, only=f'honua-gate-{RUN}3')
 
 
 def test_teardown_never_touches_a_stack_another_run_owns(tmp_path):

@@ -32,6 +32,7 @@ from launch_stack_https import HttpsObservationError, observe_hardened_https
 from launch_stack_observations import ObservationError, one, require, resource_summaries, stack_template
 from native_ecs_attempt import OwnedAttempt, StackAttempt, describe_with_retry, open_attempt
 from native_ecs_lifecycle import QualificationRun, ReadinessWait, cleanup_stack, qualify_installation
+from stack_leftovers import require_documented
 
 DEFAULT_REGION = 'us-east-1'
 DEFAULT_SERVER_IMAGE_REPO = 'ghcr.io/honua-io/honua-server'
@@ -274,12 +275,16 @@ def _installed_facts(
     }
 
 
+def _confirmed_cleanup(cleanup: dict) -> dict:
+    require(cleanup.get('stackStatus') == 'DELETE_COMPLETE', 'Stack teardown did not confirm DELETE_COMPLETE')
+    require_documented(cleanup.get('remainingResources'))
+    return cleanup
+
+
 def _build_proof(
     config: QualificationConfig, measurement: ImageMeasurement, outcome: dict,
 ) -> dict:
-    cleanup = outcome['cleanup']
-    require(cleanup.get('stackStatus') == 'DELETE_COMPLETE' and cleanup.get('remainingResources') == [],
-            'Stack teardown did not confirm DELETE_COMPLETE with zero remaining resources')
+    cleanup = _confirmed_cleanup(outcome['cleanup'])
     return {
         **_installed_facts(config, measurement, outcome),
         'cleanup': {
@@ -338,13 +343,10 @@ def _teardown_or_not_created(owned: OwnedAttempt, deps: QualificationDeps) -> di
     retained = owned.retained_arn()
     try:
         stack = owned.observe(deps.aws, stack_id=retained)
-        cleanup = cleanup_stack(deps.aws, owned, stack)
-        require(cleanup.get('stackStatus') == 'DELETE_COMPLETE' and cleanup.get('remainingResources') == [],
-                'Stack teardown did not confirm DELETE_COMPLETE with zero remaining resources')
-        return cleanup
+        return _confirmed_cleanup(cleanup_stack(deps.aws, owned, stack))
     except AwsCommandError as error:
         if retained is None and error.error_code == 'ValidationError':
-            return {'stackStatus': 'NOT_CREATED', 'remainingResources': []}
+            return {'stackStatus': 'NOT_CREATED'}
         raise
 
 
