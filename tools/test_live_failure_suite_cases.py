@@ -127,9 +127,9 @@ def test_every_case_scopes_targets_and_requires_core_assertions():
     ("bake_time_synthetic_probe", 555.2),
     ("upgrade_good_config", 526.6),
 ])
-def test_a_limit_leaves_a_quarter_of_the_time_a_live_run_measured(case_id, measured_seconds):
+def test_a_limit_is_a_quarter_to_a_half_above_the_time_a_live_run_measured(case_id, measured_seconds):
     rule = get_case(case_id).pass_rule
-    assert rule.max_recovery_seconds >= 1.25 * measured_seconds
+    assert 1.25 * measured_seconds <= rule.max_recovery_seconds <= 1.5 * measured_seconds
     assert not rule.limit_is_provisional
 
 

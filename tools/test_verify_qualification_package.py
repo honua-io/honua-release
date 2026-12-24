@@ -129,6 +129,12 @@ def test_the_only_file_that_may_differ_is_the_entry_template():
     pkg.require_same_files(ours, theirs)
 
 
+def test_the_runs_itself_proof_takes_the_installer_at_the_lock_s_commit():
+    workflow = yaml.safe_load((ROOT / '.github/workflows/produce-runs-itself-proof.yml').read_text())
+    harness = next(step for step in workflow['jobs']['produce']['steps'] if (step.get('with') or {}).get('path') == 'harness')
+    assert harness['with']['ref'] == '${{ inputs.harness_commit || steps.package.outputs.installer_sha }}'
+
+
 def test_the_install_proof_verifies_the_copy_at_the_lock_s_installer_commit_before_it_has_credentials():
     workflow = yaml.safe_load((ROOT / '.github/workflows/produce-launch-stack-proof.yml').read_text())
     steps = workflow['jobs']['produce']['steps']

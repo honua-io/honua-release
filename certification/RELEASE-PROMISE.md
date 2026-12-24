@@ -261,7 +261,7 @@ any required pin is `pending`, or if `installer.package` and `installer.qualific
 the same URL or template hash, verification fails before any network call. The same holds unless the
 qualification URL is the customer prefix with `-qualification` added to its version. Before the Launch Stack
 proof takes credentials, `tools/verify_qualification_package.py` runs the installer's own scripts at the
-lock's `installer.sha` on the published customer template and requires the published qualification template
+lock's `installer.revision` on the published customer template and requires the published qualification template
 to be the result; every other file hash in the two `manifest.json` files must be equal. The gates pass their own
 server image to every stack, so the image a customer gets by default is compared instead: the
 `Mappings.Published.Server.Image` of each package's `deploy.yaml` must name a repository in
@@ -271,10 +271,10 @@ with the digest the stack ran. A dispatch to
 `produce-launch-stack-proof.yml` that names an https `template_url` installs that template instead
 and uploads no proof, and a kept stack refuses the override.
 
-Both producers check out the installer at the lock's `installer.sha` unless the dispatch names another
+Both producers check out the installer at the lock's `installer.revision` unless the dispatch names another
 commit, record the installer commit and the qualification template hash of the stack in the proof, and
 upload the regenerated `platform-lock.json` beside it. `gate-launch-stack.yml` and `gate-runs-itself.yml`
-accept a proof only with that lock, when its sha256 is the candidate ID and its `installer.sha` and
+accept a proof only with that lock, when its sha256 is the candidate ID and its `installer.revision` and
 `installer.qualificationPackage.templateSha256` are the recorded ones.
 
 The round's stack takes the template defaults, the watchdog mode included, so the watchdog may restart

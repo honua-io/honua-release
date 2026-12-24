@@ -19,6 +19,8 @@ import yaml
 from platform_version import stamp_errors
 
 PINNED_SECTIONS = ("components", "clientArtifacts", "disasterRecovery", "installer", "experimental")
+# The rest of the section, such as the bill of materials, is only recorded after the gates.
+PINNED_EVIDENCE = ("contentDigests", "fixtures")
 
 
 @dataclass(frozen=True)
@@ -44,9 +46,16 @@ def _admitted_candidate(report: dict, platform_lock: str) -> dict:
     return candidate
 
 
+def _pins(manifest: dict) -> dict:
+    evidence = manifest.get("platformLockEvidence") or {}
+    return {**{section: manifest.get(section) for section in PINNED_SECTIONS},
+            "platformLockEvidence": [evidence.get(name) for name in PINNED_EVIDENCE]}
+
+
 def require_tagged_pins(admitted: dict, tagged: dict) -> None:
     """The tag points at the checkout, so its manifest must pin what the admitted lock was built from."""
-    moved = [section for section in PINNED_SECTIONS if admitted.get(section) != tagged.get(section)]
+    ours, theirs = _pins(admitted), _pins(tagged)
+    moved = [section for section in ours if ours[section] != theirs[section]]
     if moved:
         raise ValueError(f"the tagged commit's manifest pins another {', '.join(moved)} than the admitted lock")
 

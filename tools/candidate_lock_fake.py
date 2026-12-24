@@ -5,13 +5,25 @@ import hashlib
 import json
 from pathlib import Path
 
+import generate_platform_lock
+
 INSTALLER_SHA = 'f' * 40
 TEMPLATE_SHA256 = 'sha256:' + 'd' * 64
 
 
+def _package(version: str, digit: str) -> dict:
+    return {'url': f'https://packages.example.test/{version}/', 'manifestSha256': 'sha256:' + digit * 64,
+            'templateSha256': 'sha256:' + digit * 64}
+
+
 def lock_bytes(template_sha256: str = TEMPLATE_SHA256) -> bytes:
-    package = {'templateSha256': template_sha256}
-    return json.dumps({'installer': {'sha': INSTALLER_SHA, 'qualificationPackage': package}}).encode()
+    """The installer entry the real generator writes for a manifest with these pins."""
+    manifest = {'installer': {'sha': INSTALLER_SHA, 'package': _package('1', 'a'), 'qualificationPackage': {
+        **_package('1-qualification', 'b'), 'templateSha256': template_sha256}}}
+    lock, refusals = {}, []
+    generate_platform_lock._installer(manifest, lock, lambda message, _: refusals.append(message))
+    assert not refusals, refusals
+    return json.dumps(lock).encode()
 
 
 LOCK_DIGEST = 'sha256:' + hashlib.sha256(lock_bytes()).hexdigest()

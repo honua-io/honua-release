@@ -28,7 +28,8 @@ def manifest():
     return {"platformRelease": "2026.1-rc.2", "status": "draft",
             "candidate": {"ref": SHA, "refSource": "trunk"},
             "components": {"honua-server": {"sha": SHA, "image": "old-tag", "digest": DIGEST},
-                           "sdk": {"version": "1.2.3"}}, "dbSchema": {"min": 135}}
+                           "sdk": {"version": "1.2.3"}}, "dbSchema": {"min": 135},
+            "platformLockEvidence": {"contentDigests": {"okf": {"sha256": "1"}}, "fixtures": ["a"]}}
 
 
 def report():
@@ -113,7 +114,15 @@ def test_cli_publishes_the_admitted_manifest_when_the_tagged_commit_pins_the_sam
     assert "snapshotDate" not in yaml.safe_load(out.read_text())
 
 
+def test_cli_accepts_evidence_that_is_only_recorded_after_the_gates(cli):
+    evidence = {**manifest()["platformLockEvidence"], "sbom": ["s"], "provenance": ["p"], "notes": "n"}
+    result, _ = cli({**manifest(), "platformLockEvidence": evidence}, report())
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("section,pins", [
+    ("platformLockEvidence", {**manifest()["platformLockEvidence"], "contentDigests": {"okf": {"sha256": "2"}}}),
+    ("platformLockEvidence", {**manifest()["platformLockEvidence"], "fixtures": ["b"]}),
     ("installer", {"sha": "e" * 40}), ("clientArtifacts", {"sdk-js": {"version": "2"}}),
     ("components", {**manifest()["components"], "sdk": {"version": "1.2.4"}}),
     ("disasterRecovery", {"sha": "e" * 40}), ("experimental", {"honua-mobile": {"sha": "e" * 40}}),

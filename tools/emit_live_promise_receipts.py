@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'certification'))
 import rc2_rigor as rigor
 import release_adversarial as adversarial
 import release_outcomes as outcomes
+import release_promise_v2 as promise
 from oci_image_size import IMAGE_SIZE_BUDGETS, VERIFIED_UNCOMPRESSED_SIZE_METHOD
 
 DIGEST_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
@@ -62,11 +63,11 @@ def _verify_proof_binding(proof: dict, context: EmitContext) -> str:
 def _require_candidate_installer(context: EmitContext, installed: tuple[object, object]) -> None:
     """Compare the installer commit and template a proof names with the lock its producer kept beside it."""
     lock_bytes = (context.proof_dir / CANDIDATE_LOCK).read_bytes()
-    if 'sha256:' + hashlib.sha256(lock_bytes).hexdigest() != context.lock_digest:
+    candidate = promise.Candidate.from_lock(lock_bytes)
+    if candidate.id != context.lock_digest:
         raise ValueError(f'{CANDIDATE_LOCK} is not the candidate lock')
-    installer = json.loads(lock_bytes)['installer']
-    pinned = installer['sha'], installer['qualificationPackage']['templateSha256']
-    if not (SHA_RE.fullmatch(str(pinned[0])) and DIGEST_RE.fullmatch(str(pinned[1]))):
+    pinned = candidate.identities['installerSha'], candidate.identities['qualificationTemplateSha256']
+    if None in pinned:
         raise ValueError('the candidate lock pins no installer commit and qualification template')
     if installed != pinned:
         raise ValueError("the proof's stack was not installed from the candidate's installer package")
