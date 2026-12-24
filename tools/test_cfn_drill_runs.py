@@ -295,6 +295,17 @@ def test_the_upgrade_drill_moves_the_stack_between_the_templates_of_both_release
     assert source.template == install_template(RetiredSetting="old") and source.image == PRIOR
 
 
+def test_a_refused_change_set_changes_nothing_and_says_why(make_drill):
+    drill = make_drill(PRIOR)
+    create_source(drill, {})
+    seed(drill, service(drill, "source"))
+    drill.aws.change_set_refusal = "Parameters: [NewSetting] must have values, password=hunter2-value"
+    with pytest.raises(ObservationError, match=r"refused the change set: Parameters: \[NewSetting\] must have") as refused:
+        upgrade_to_candidate(candidate_drill(drill), service(drill, "source"))
+    assert "hunter2" not in str(refused.value)
+    assert drill.aws.stacks[drill.name("source")].image == PRIOR
+
+
 def test_a_read_that_fails_while_tasks_are_replaced_gets_no_receipt(make_drill):
     drill = make_drill(PRIOR)
 

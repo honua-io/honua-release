@@ -357,7 +357,8 @@ jobs:
           COLLECTION="$(curl -sf http://localhost:8080/stac/collections | python -c "import sys,json;print((json.load(sys.stdin).get('collections') or [{}])[0].get('id',''))" || echo "")"
           ARGS=(--root-url http://localhost:8080/stac --conformance core --conformance collections)
           [ -n "$COLLECTION" ] && ARGS+=(--collection "$COLLECTION")
-          stac-api-validator "${ARGS[@]}" > _conformance/stac-raw.txt
+          # The validator exits 1 when it finds errors; the report judges its output instead of the exit code.
+          stac-api-validator "${ARGS[@]}" > _conformance/stac-raw.txt || true
           curl -sf http://localhost:8080/stac/conformance > _conformance/stac-conformance.json
           python tools/stac_validator_report.py --validator-output _conformance/stac-raw.txt \
             --conformance _conformance/stac-conformance.json --out _conformance/stac.json

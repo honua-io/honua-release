@@ -190,7 +190,7 @@ def test_a_resource_an_update_replaced_is_found_by_its_tags():
     aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
     old_bucket, old_secret = f'{NAME}-filesbucket-0', secret_arn('AdminSecret-old')
     aws.account.buckets, aws.account.secrets = {old_bucket: LATER}, {old_secret: {}}
-    aws.account.keys = {'key-0': 'Enabled'}
+    aws.account.keys = {'key-0': 'Enabled', 'sibling': 'Enabled'}
     aws.account.tagged = {
         bucket_arn(old_bucket): stack_tags('FilesBucket'), old_secret: stack_tags('AdminSecret'),
         key_arn('key-0'): OWNER_TAGS, key_arn('sibling'): {**OWNER_TAGS, 'HonuaGateOwner': 'token-8'},

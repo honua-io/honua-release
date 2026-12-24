@@ -107,6 +107,7 @@ class FakeAccount:
         self.stacks: dict[str, Stack] = {}
         self.snapshots: dict[str, Data] = {}
         self.change_sets: dict[str, dict[str, Any]] = {}
+        self.change_set_refusal = ""
         self.templates: dict[str, dict] = {}
         self.calls: list[tuple[str, ...]] = []
         self.kept_on_delete: dict[str, str] = {}
@@ -275,12 +276,13 @@ class FakeAccount:
     def cloudformation_create_change_set(self, options: dict) -> dict:
         stack = self.stack(options["--stack-name"])
         self.change_sets[options["--change-set-name"]] = {
-            "status": "CREATE_COMPLETE",
+            "status": "FAILED" if self.change_set_refusal else "CREATE_COMPLETE",
             "target": (self._requested_parameters(stack, options), self._target_template(stack, options))}
         return {}
 
     def cloudformation_describe_change_set(self, options: dict) -> dict:
-        return {"Status": self.change_sets[options["--change-set-name"]]["status"]}
+        return {"Status": self.change_sets[options["--change-set-name"]]["status"],
+                **({"StatusReason": self.change_set_refusal} if self.change_set_refusal else {})}
 
     def cloudformation_execute_change_set(self, options: dict) -> dict:
         self._start_update(self.stack(options["--stack-name"]), self.change_sets[options["--change-set-name"]]["target"])

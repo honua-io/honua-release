@@ -1,7 +1,10 @@
 """The STAC check passes only on a finished validation; every output below was printed by stac-api-validator 0.6.8."""
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 
 import pytest
 import yaml
@@ -55,9 +58,33 @@ def test_a_crash_a_refusal_or_an_error_fails(output, named, tmp_path):
     assert len(errors) == 1 and named in errors[0]
 
 
-def test_the_gate_seeds_a_collection_and_judges_the_validators_own_output():
+def stac_step():
     job = yaml.safe_load((ROOT / ".github/workflows/certification.yml").read_text(encoding="utf-8"))["jobs"]["conformance-ogc-stac"]
-    script = next(step["run"] for step in job["steps"] if step.get("id") == "stac")
+    return next(step["run"] for step in job["steps"] if step.get("id") == "stac")
+
+
+@pytest.mark.parametrize("output,code,named", [(FOUND_ERRORS, 1, "content-type header"), (CRASHED, 0, "stopped before its verdict")])
+def test_the_step_keeps_what_the_validator_found_whatever_its_exit_code(tmp_path, output, code, named):
+    """The runner starts the step with `bash -e`; the validator exits 1 when it finds errors."""
+    commands = {"e2e/harness/boot.sh": "true", "e2e/harness/seed/seed.sh": "true",
+                "bin/curl": """echo '{"collections": [{"id": "parcels"}], "conformsTo": ["core"]}'""",
+                "bin/stac-api-validator": f"cat {tmp_path}/printed; exit {code}"}
+    for name, body in commands.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+    (tmp_path / "printed").write_text(output, encoding="utf-8")
+    (tmp_path / "_conformance").mkdir()
+    (tmp_path / "tools").symlink_to(ROOT / "tools")
+    environment = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{Path(sys.executable).parent}:{os.environ['PATH']}"}
+    subprocess.run(["bash", "-e", "-c", stac_step()], cwd=tmp_path, env=environment, check=False, timeout=60)
+    error, = json.loads((tmp_path / "_conformance/stac.json").read_text(encoding="utf-8"))["errors"]
+    assert named in error
+
+
+def test_the_gate_seeds_a_collection_and_judges_the_validators_own_output():
+    script = stac_step()
     order = ["boot.sh up", "seed/seed.sh", "--collection", "stac-api-validator \"", "tools/stac_validator_report.py"]
     assert sorted(order, key=script.index) == order
-    assert re.search(r'stac-api-validator "\$\{ARGS\[@\]\}" > _conformance/stac-raw\.txt$', script, re.M)
+    assert re.search(r'stac-api-validator "\$\{ARGS\[@\]\}" > _conformance/stac-raw\.txt \|\| true$', script, re.M)

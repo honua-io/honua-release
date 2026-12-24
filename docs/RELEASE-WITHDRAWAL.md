@@ -44,10 +44,21 @@ manifest.
    from this procedure.
 2. Do not delete the git tag or the GitHub release from this document. No workflow here does
    that, and deleting a tag is not a customer withdrawal.
-3. Point the floating container tags back to the previous build. Do this before the notice goes out.
-   Take the previous release's version and its `components.honua-server.digest` from the finalized
-   manifest attached to that GitHub release, then rehearse the move and read the planned tags in the
-   run summary:
+3. Read where the floating container tags point. Do this before the notice goes out. `<line>` is the
+   `<year>.<n>` of the withdrawn release:
+
+   ```bash
+   for tag in latest latest-aot <line>; do
+     echo "$tag $(docker buildx imagetools inspect "ghcr.io/honua-io/honua-server:$tag" \
+       --format '{{json .Manifest}}' | jq -r .digest)"
+   done
+   ```
+
+   When `latest` and `latest-aot` do not show the withdrawn digest, a newer release holds them: do not
+   start the run below, because it would move them back behind that release. Otherwise point them to
+   the previous build. Take the previous release's version and its `components.honua-server.digest`
+   from the finalized manifest attached to that GitHub release, then rehearse the move and read the
+   planned tags in the run summary:
 
    ```bash
    gh workflow run promote-server-tags.yml --repo honua-io/honua-server --ref trunk \
@@ -56,20 +67,13 @@ manifest.
    ```
 
    Dispatch it again with `dry_run=false`. The run needs the `release-promote` environment, verifies
-   the build provenance of the previous digest and fails if a tag does not resolve to it. Then confirm
-   that the tags no longer resolve to the withdrawn digest:
-
-   ```bash
-   for tag in latest latest-aot; do
-     docker buildx imagetools inspect "ghcr.io/honua-io/honua-server:$tag" \
-       --format '{{json .Manifest}}' | jq -r .digest
-   done
-   ```
+   the build provenance of the previous digest and fails if a tag does not resolve to it. Then read the
+   tags again: `latest` and `latest-aot` must show the previous digest.
 
    The version tags of the withdrawn release stay on the withdrawn build, so the notice names them.
-   The floating tag of the release line moves back only when the previous release is in the same line.
-   When the withdrawn release is the first one published, there is no previous build to point to: the
-   floating tags stay on the withdrawn build, and the notice must say so.
+   The tag of the release line moves back only when the previous release is in the same line.
+   When the withdrawn release is the first one published, there is no previous build to point to. The
+   notice must name every tag that still shows the withdrawn digest.
 4. Leave `customer-install-manifest.json` on its current status. A withdrawn record cannot be
    stored until the schema allows it.
 5. Notify enrolled customers with the support policy published as revision **2026.1-r2**
@@ -82,9 +86,18 @@ manifest.
 
 ## Advisory text
 
-Send this as the manual email. It is not posted by a workflow. The tag paragraph is true only after
-step 3 has moved the floating tags. If there was no previous build, replace its second sentence with
-"They still point at the withdrawn build. Do not pull them."
+Send this as the manual email. It is not posted by a workflow. Its paragraph on `:latest` is true only
+after step 3 has moved the tags. Use one of these instead when they were not moved:
+
+- No previous build: "Publishing <tag> moved the container tags :latest and :latest-aot of
+  ghcr.io/honua-io/honua-server to the withdrawn build. They still point at it. Do not pull them. If you
+  pulled either tag since <publication time>, you may be running the withdrawn build: compare your digest
+  with <withdrawn digest>."
+- A newer release holds them: "If you pulled :latest or :latest-aot of ghcr.io/honua-io/honua-server
+  between <publication time> and <publication time of the newer release>, you may be running the withdrawn
+  build: compare your digest with <withdrawn digest>."
+
+Add `:<line>` to the last list of tags when step 3 showed that it still points at the withdrawn build.
 
 ```text
 Subject: Honua support: critical withdrawal of <tag>
@@ -99,8 +112,8 @@ ghcr.io/honua-io/honua-server to the withdrawn build. They now point back at
 <previous version>, digest <previous digest>. If you pulled either tag between
 <publication time> and <time the tags were moved back>, you may be running the
 withdrawn build: compare your digest with <withdrawn digest>.
-The version tags :<version> and :<version>-aot still point at the withdrawn
-build. Do not pull them. No npm dist-tag and no Helm channel was moved.
+These tags still point at the withdrawn build: :<version> and :<version>-aot.
+Do not pull them. No npm dist-tag and no Helm channel was moved.
 
 Contact: mike@honua.io
 ```

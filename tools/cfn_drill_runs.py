@@ -31,6 +31,7 @@ from drill_service import (
     write_and_read_back,
 )
 from gate_restored_databases import drill_suffix
+from gate_stack_evidence import redacted_text
 from launch_stack_aws import STACK_CAPABILITIES
 from launch_stack_observations import require
 from live_failure_suite.gate_stack import as_utc
@@ -128,9 +129,10 @@ def move_to_release(drill: Drill, api: ServiceApi, step: tuple[str, InstallConfi
 
 
 def change_set_is_ready(drill: Drill, target: tuple[str, ...]) -> bool:
-    status = drill.aws("cloudformation", "describe-change-set", *target)["Status"]
-    require(status != "FAILED", "CloudFormation refused the change set")
-    return status == "CREATE_COMPLETE"
+    answer = drill.aws("cloudformation", "describe-change-set", *target)
+    require(answer["Status"] != "FAILED",
+            f"CloudFormation refused the change set: {redacted_text(answer.get('StatusReason', 'no reason given'))}")
+    return answer["Status"] == "CREATE_COMPLETE"
 
 
 def teardown_facts(drill: Drill) -> dict[str, Any]:
