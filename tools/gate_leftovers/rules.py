@@ -8,7 +8,8 @@ import re
 
 from gate_leftovers.account import READ_ERRORS, Account, Recorded, describe_error
 from gate_leftovers.kinds import (
-    KEPT, KINDS, RECOVERY_POINT, SERVICE_LOG_GROUP, SNAPSHOT, Details, Leftover, describe,
+    KEPT, KINDS, RECOVERY_POINT, SERVICE_LOG_GROUP, SNAPSHOT, Details, Leftover, describe, is_listed,
+    size_of,
 )
 from gate_leftovers.records import Candidate
 from gate_leftovers.usage import Usage, User
@@ -74,6 +75,9 @@ class Judge:
             return Kept(leftover.kind, leftover.identifier, UNREADABLE_REASON, describe_error(error))
 
     def _judge(self, leftover: Leftover, may_go_first: Collection[User]) -> Candidate | Kept | None:
+        reason = self._origin_refusal(leftover, [leftover.identifier]) if is_listed(self._account, leftover) else ''
+        if reason:
+            return Kept(leftover.kind, leftover.identifier, reason)
         details = describe(self._account, leftover)
         if details is None:
             return None
@@ -88,8 +92,7 @@ class Judge:
                     f'{kind} {name}' for kind, name in sorted(blocking)))
         return self._candidate(leftover, details, users)
 
-    def _refusal(self, leftover: Leftover, details: Details) -> str:
-        names = [leftover.identifier, *details.names]
+    def _origin_refusal(self, leftover: Leftover, names: Collection[str]) -> str:
         if any(NEVER_RE.search(name) for name in names) or any(map(self._protected.covers, names)):
             return 'protected'
         if not leftover.owners:
@@ -98,6 +101,13 @@ class Judge:
             reason = self._owner_refusal(owner, leftover.kind)
             if reason:
                 return reason
+        return ''
+
+    def _refusal(self, leftover: Leftover, details: Details) -> str:
+        names = [leftover.identifier, *details.names]
+        reason = self._origin_refusal(leftover, names)
+        if reason:
+            return reason
         if KINDS[leftover.kind].carries_gate_tag and details.tags.get('HonuaGate') != 'true':
             return 'not tagged HonuaGate=true'
         if any(name.casefold() in self._account.live_text for name in names):
@@ -141,6 +151,6 @@ class Judge:
         return Candidate(
             resource_type=leftover.kind, identifier=leftover.identifier, container=leftover.container,
             created=dt.datetime.fromisoformat(details.created).astimezone(dt.timezone.utc).isoformat(),
-            size_bytes=details.size_bytes, owner_stack_ids=tuple(sorted(stacks)),
+            size_bytes=size_of(self._account, leftover, details), owner_stack_ids=tuple(sorted(stacks)),
             reason=f'{origin}; {gate_tag}; no live stack has that name or refers to it',
             waits_for=tuple(sorted(f'{kind} {name}' for kind, name in users)))

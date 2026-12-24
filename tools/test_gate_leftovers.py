@@ -91,6 +91,44 @@ def test_resources_of_a_stack_without_the_gate_prefix_are_kept(runs):
     assert runs.kept[bucket] == runs.kept[snapshot] == 'a stack without the gate prefix made it'
 
 
+BUCKET_READS = {'get-bucket-tagging', 'get-object-lock-configuration', 'list-object-versions'}
+
+
+def test_nothing_is_read_of_a_bucket_whose_name_or_stack_is_refused(runs):
+    foreign = runs.aws.leave_bucket(runs.aws.add_stack('honua-r1'))
+    protected = 'honua-gate-tfstate'
+    runs.aws.record(runs.gate, ('FilesBucket', 'AWS::S3::Bucket', protected))
+    runs.aws.buckets[protected] = {'tags': {'HonuaGate': 'true'}, 'key': None}
+    runs.aws.leave_key(runs.gate)
+    runs.aws.failing.update(dict.fromkeys(BUCKET_READS, 'AccessDenied'))
+
+    runs.list()
+
+    assert runs.code == 0
+    assert runs.kept[foreign] == 'a stack without the gate prefix made it' and runs.kept[protected] == 'protected'
+    assert not BUCKET_READS & {command[1] for command in runs.aws.calls}
+
+
+def test_only_a_bucket_that_becomes_a_candidate_is_measured(runs):
+    candidate, untagged = runs.aws.leave_bucket(runs.gate), runs.aws.leave_bucket(runs.gate, 'Untagged', tags={})
+    runs.aws.objects = {candidate: ['a', 'b'], untagged: ['c']}
+
+    runs.list()
+
+    assert runs.items[candidate]['size_bytes'] == 20
+    assert [command[-1] for command in runs.aws.calls if command[1] == 'list-object-versions'] == [candidate]
+
+
+def test_a_candidate_that_cannot_be_measured_turns_the_run_red(runs):
+    bucket = runs.aws.leave_bucket(runs.gate)
+    runs.aws.failing['list-object-versions'] = 'AccessDenied'
+
+    runs.list()
+
+    assert runs.code == 1 and runs.items == {}
+    assert runs.kept[bucket] == 'could not be read'
+
+
 def test_a_resource_that_two_stacks_recorded_needs_both_to_be_gate_stacks(runs):
     bucket = runs.aws.leave_bucket(runs.gate)
     runs.aws.record(runs.aws.add_stack('honua-r1'), ('FilesBucket', 'AWS::S3::Bucket', bucket))
