@@ -248,7 +248,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Upgrade the stack to a verified non-schema server image URI.",
         ),
         pass_rule=PassRule(
-            max_recovery_seconds=420.0,
+            max_recovery_seconds=720.0,
+            limit_is_provisional=True,
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind=None,

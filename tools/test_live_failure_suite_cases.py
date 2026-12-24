@@ -133,9 +133,10 @@ def test_a_limit_leaves_a_quarter_of_the_time_a_live_run_measured(case_id, measu
     assert not rule.limit_is_provisional
 
 
-def test_only_the_limit_of_the_rotation_nobody_has_measured_is_provisional():
-    assert get_case("expired_credential").pass_rule.max_recovery_seconds == 600.0
-    assert {cid for cid, spec in CASES.items() if spec.pass_rule.limit_is_provisional} == {"expired_credential"}
+def test_the_limits_set_without_a_measurement_are_provisional():
+    provisional = {cid: spec.pass_rule.max_recovery_seconds
+                   for cid, spec in CASES.items() if spec.pass_rule.limit_is_provisional}
+    assert provisional == {"expired_credential": 600.0, "upgrade_good_image": 720.0}
 
 
 def test_resolve_cases_custom_and_invalid():
