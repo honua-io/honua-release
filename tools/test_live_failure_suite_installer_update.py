@@ -10,6 +10,7 @@ import pytest
 from tools.live_failure_fakes import ACCOUNT, ALARMS, INSTALL_RESOURCES, REGION, STACK_ID, STACK_NAME, alarm_arn
 from tools.live_failure_installer_fake import TEMPLATE_URL, installer_triggers
 from tools.live_failure_lab import lab, red, small_import  # noqa: F401
+from tools.live_failure_suite import CASES
 from tools.live_failure_suite.installer_update import InstallerUpdateScript, UpdateRequest
 from tools.live_failure_suite.procedures import ChangeSetProcedure, CompletedUpdate
 from tools.live_failure_suite.suite_runner import PROCEDURES
@@ -84,10 +85,11 @@ def test_an_update_whose_monitoring_cannot_be_measured_is_red():
 
 
 def test_a_slow_update_is_awaited_through_its_monitoring_time_and_red_for_its_own_slowness(monkeypatch):
-    monkeypatch.setattr("tools.live_failure_fakes.RELEASE_SECONDS", 300)
+    limit = CASES["expired_credential"].pass_rule.max_recovery_seconds
+    monkeypatch.setattr("tools.live_failure_fakes.RELEASE_SECONDS", limit)
     summary = lab().run("expired_credential")
     red(summary, "RTO exceeded")
-    assert summary.results[0].recovery_clock["secondsSinceUpdateStarted"] > 900
+    assert summary.results[0].recovery_clock["secondsSinceUpdateStarted"] > limit + 600
 
 
 INSTALL_CHANGE = {"LogicalResourceId": "LaunchStack", "Action": "Modify", "Replacement": "False"}
