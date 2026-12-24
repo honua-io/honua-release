@@ -8,18 +8,18 @@ from typing import Any
 
 from live_failure_suite.probe_layer import (
     EDIT_CAPABILITIES,
-    TERMINAL_JOB_STATUSES,
+    IMPORT_LIMIT_SECONDS,
+    BackgroundJob,
+    import_job_path,
     imported_table,
-    job_status,
-    publish_table,
-    read_job,
+    published_collection,
+    start_publishing,
     submit_import,
 )
 from live_failure_suite.service_api import API_KEYS_PATH, COLLECTIONS_PATH, CONNECTIONS_PATH, ServiceApi, ServiceError
 from live_failure_suite.waiting import Clock, Deadline
 
 LAYER_NAME = "restore_drill"
-IMPORT_LIMIT_SECONDS = 300.0
 READY_LIMIT_SECONDS = 20 * 60.0
 READY_PATH = "/healthz/ready"
 SESSION_PATH = "/api/v1/admin/auth/session"
@@ -67,24 +67,25 @@ def create_layer(api: ServiceApi, clock: Clock) -> DrillLayer:
     # A new install registers the connection that imports are stored in when its connections are first listed.
     api.request("GET", CONNECTIONS_PATH)
     seed = json.dumps({"type": "FeatureCollection", "features": SEED_FEATURES})
-    job = _finished_job(api, submit_import(api, LAYER_NAME, (f"{LAYER_NAME}.geojson", seed, GEOJSON)), clock)
-    collection = publish_table(api, imported_table(job), {
+    imported = BackgroundJob(import_job_path(
+        submit_import(api, LAYER_NAME, (f"{LAYER_NAME}.geojson", seed, GEOJSON))))
+    _finish(api, imported, clock)
+    if imported.status != "Completed":
+        raise ServiceError(f"the drill layer import ended {imported.status}")
+    published = start_publishing(api, imported_table(imported.state), {
         "layerName": LAYER_NAME, "serviceName": LAYER_NAME, "srid": 4326, "storageMode": "managed",
         "capabilities": EDIT_CAPABILITIES, "supportsAttachments": True})
-    return DrillLayer(collection, _attach_file(api))
+    _finish(api, published, clock)
+    return DrillLayer(published_collection(published), _attach_file(api))
 
 
-def _finished_job(api: ServiceApi, job_id: str, clock: Clock) -> dict[str, Any]:
-    job: dict[str, Any] = {}
+def _finish(api: ServiceApi, job: BackgroundJob, clock: Clock) -> None:
+    def is_over() -> bool:
+        if not job.is_over:
+            job.refresh(api)
+        return job.is_over
 
-    def finished() -> bool:
-        job.update(read_job(api, job_id))
-        return job_status(job) in TERMINAL_JOB_STATUSES
-
-    Deadline.after(clock, IMPORT_LIMIT_SECONDS).wait_until(finished, (IMPORT_LIMIT_SECONDS, "the drill layer import"))
-    if job_status(job) != "Completed":
-        raise ServiceError(f"the drill layer import ended {job_status(job)}")
-    return job
+    Deadline.after(clock, IMPORT_LIMIT_SECONDS).wait_until(is_over, (IMPORT_LIMIT_SECONDS, f"{job.path} to end"))
 
 
 def _attach_file(api: ServiceApi) -> str:
