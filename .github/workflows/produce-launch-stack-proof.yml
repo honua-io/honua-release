@@ -191,7 +191,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/round_receipts.py lock --manifest platform-manifest.yaml --candidate-id "$LOCK_DIGEST" \
-            --out "$RUNNER_TEMP/package-lock/platform-lock.json" > /dev/null
+            --out proof/platform-lock.json > /dev/null
           GITHUB_OUTPUT="" python3 tools/installer_package.py --manifest platform-manifest.yaml \
             --kind customer --out "$RUNNER_TEMP/package" > /dev/null
           python3 tools/installer_package.py --manifest platform-manifest.yaml \
@@ -267,6 +267,8 @@ jobs:
           STACK_NAME: ${{ steps.preflight.outputs.stack_name }}
           CONSOLE_BUNDLE_VERSION: ${{ inputs.console_bundle_version }}
           KEEP_STACK: ${{ inputs.keep_stack == true }}
+          TEMPLATE_URL_OVERRIDE: ${{ inputs.template_url }}
+          INSTALLER_SHA: ${{ steps.harness.outputs.sha }}
         run: |
           set -euo pipefail
           umask 077
@@ -282,6 +284,9 @@ jobs:
           )
           if [[ -n "$CONSOLE_BUNDLE_VERSION" ]]; then
             args+=(--console-bundle-version "$CONSOLE_BUNDLE_VERSION")
+          fi
+          if [[ -z "$TEMPLATE_URL_OVERRIDE" ]]; then
+            args+=(--qualification-package "$RUNNER_TEMP/qualification-package" --installer-sha "$INSTALLER_SHA")
           fi
           if [[ "$KEEP_STACK" == "true" ]]; then
             args+=(--keep-stack)
@@ -354,8 +359,9 @@ jobs:
             --region us-east-1 \
             --out proof
 
+      # An overridden template is not the candidate's, so its install leaves no proof that a gate could take.
       - name: Verify emitted Launch Stack proof against receipt contract
-        if: ${{ !inputs.keep_stack }}
+        if: ${{ !inputs.keep_stack && inputs.template_url == '' }}
         env:
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
@@ -370,10 +376,12 @@ jobs:
             --out "$RUNNER_TEMP/verified-receipts"
 
       - name: Upload Launch Stack qualification proof
-        if: ${{ !inputs.keep_stack }}
+        if: ${{ !inputs.keep_stack && inputs.template_url == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launch-stack-proof
-          path: proof/launch-stack-proof.json
+          path: |
+            proof/launch-stack-proof.json
+            proof/platform-lock.json
           if-no-files-found: error
           retention-days: 14

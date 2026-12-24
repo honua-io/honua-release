@@ -13,6 +13,7 @@ import zlib
 import pytest
 import yaml
 
+import candidate_lock_fake as candidate_lock
 import emit_live_promise_receipts as emitter
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError
@@ -323,7 +324,15 @@ def test_a_receipt_that_does_not_date_its_fault_fails_the_row(tmp_path):
 
 
 def test_round_trip_emits_proof_and_all_21_receipts_plus_release_notes(tmp_path, monkeypatch, traceable_inbox):
-    proof, invoked, config = _run(tmp_path)
+    aws = FakeRunsItselfAws()
+    package = tmp_path / 'package'
+    deployed = aws('cloudformation', 'get-template', '--stack-name', STACK)
+    template_sha256 = candidate_lock.write_package(package, deployed['TemplateBody'])
+    lock_digest = candidate_lock.write_lock(tmp_path / 'proof', template_sha256)
+    tap = FakeTap()
+    runner, invoked = _fake_gate_runner(tap=tap)
+    config = _config(tmp_path, platform_lock_digest=lock_digest, qualification_package=package)
+    proof = driver.run_qualification(config, _deps(aws, runner, tap))
 
     assert dict(invoked)[3] == BUDGET_STACK
     assert all(stack == STACK for row, stack in invoked if row != 3)
@@ -337,7 +346,7 @@ def test_round_trip_emits_proof_and_all_21_receipts_plus_release_notes(tmp_path,
     monkeypatch.chdir(tmp_path)
     assert emitter.main([
         'runs-itself', '--proof-dir', 'proof', '--server-sha', SHA,
-        '--server-digest', DIGEST, '--lock-digest', LOCK, '--out', 'emitted',
+        '--server-digest', DIGEST, '--lock-digest', lock_digest, '--out', 'emitted',
     ]) == 0
     emitted_dir = tmp_path / 'emitted'
     assert len(list(emitted_dir.glob('*.json'))) == 21

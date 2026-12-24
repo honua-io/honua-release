@@ -6,11 +6,13 @@ import datetime as dt
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 import pytest
 
+import candidate_lock_fake as candidate_lock
 import emit_live_promise_receipts as emitter
 import fetch_verified_evidence as fetcher
 import workflow_artifacts as artifacts
@@ -18,7 +20,7 @@ import workflow_artifacts as artifacts
 ROOT = Path(__file__).resolve().parents[1]
 SHA = 'a' * 40
 DIGEST = 'sha256:' + 'b' * 64
-LOCK = 'sha256:' + 'c' * 64
+LOCK = candidate_lock.LOCK_DIGEST
 NOW = dt.datetime(2026, 11, 24, 18, 0, tzinfo=dt.timezone.utc)
 OBSERVED_AT = '2026-11-24T17:00:00Z'
 NEW_EVIDENCE_WORKFLOWS = (
@@ -40,6 +42,18 @@ PROOF_PRODUCERS = {
     'gate-rc2-client-proxy.yml': 'rc2-rigor-live-probes.yml',
     'gate-rc2-tenant-security.yml': 'rc2-rigor-live-probes.yml',
 }
+LAUNCH_STACK_FACTS = {
+    'stackName': 'honua-gate-rc2', 'orchestrator': 'ecs', 'redis': False,
+    'defaultImage': 'postgis-only', 'protectionProfile': 'Hardened',
+    'publishedAotImage': True, 'imageSizeBytes': 250_000_000, 'installConsoleMinutes': 14.5,
+    **candidate_lock.LAUNCH_STACK_INSTALL,
+}
+RUNS_ITSELF_FACTS = {
+    'stackName': 'honua-gate-rc2', 'unattendedPersonMinutes': 0, 'freshInstall': True, 'watchdogMode': 'Act',
+    'releaseTier': 'rc', 'notificationTapConfirmed': True, 'emailSubscriptionConfirmed': False,
+    'rows': {row_id: {'status': 'PASS', 'recoveryMinutes': 2.0} for row_id in emitter.OPERATES_IDS},
+    **candidate_lock.RUNS_ITSELF_INSTALL,
+}
 
 
 def _fresh_observed() -> str:
@@ -59,12 +73,10 @@ def _identity(observed_at: str | None = None) -> dict:
 def test_emit_launch_stack(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pdir = Path('proof')
-    pdir.mkdir()
+    candidate_lock.write_lock(pdir)
     (pdir / 'launch-stack-proof.json').write_text(json.dumps({
         **_identity(),
-        'stackName': 'honua-gate-rc2', 'orchestrator': 'ecs', 'redis': False,
-        'defaultImage': 'postgis-only', 'protectionProfile': 'Hardened',
-        'publishedAotImage': True, 'imageSizeBytes': 250_000_000, 'installConsoleMinutes': 14.5,
+        **LAUNCH_STACK_FACTS,
     }))
     assert emitter.main([
         'launch-stack', '--proof-dir', 'proof', '--server-sha', SHA,
@@ -75,18 +87,13 @@ def test_emit_launch_stack(tmp_path, monkeypatch):
     assert '<!-- honua-outcome:install-console --> 14.5 minutes' in notes
 
 
-RUNS_ITSELF_INSTALL = {'harnessSha': 'f' * 40, 'freshInstall': True, 'watchdogMode': 'Act',
-                       'releaseTier': 'rc', 'notificationTapConfirmed': True, 'emailSubscriptionConfirmed': False}
-
-
 def test_emit_runs_itself(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pdir = Path('proof')
-    pdir.mkdir()
+    candidate_lock.write_lock(pdir)
     (pdir / 'runs-itself-proof.json').write_text(json.dumps({
         **_identity(),
-        'stackName': 'honua-gate-rc2', 'unattendedPersonMinutes': 0, **RUNS_ITSELF_INSTALL,
-        'rows': {row_id: {'status': 'PASS', 'recoveryMinutes': 2.0} for row_id in emitter.OPERATES_IDS},
+        **RUNS_ITSELF_FACTS,
     }))
     assert emitter.main([
         'runs-itself', '--proof-dir', 'proof', '--server-sha', SHA,
@@ -103,10 +110,9 @@ def test_emit_runs_itself(tmp_path, monkeypatch):
 ])
 def test_emit_runs_itself_refuses_unpinned_shared_or_unconfirmed_installs(tmp_path, monkeypatch, change):
     monkeypatch.chdir(tmp_path)
-    Path('proof').mkdir()
+    candidate_lock.write_lock(Path('proof'))
     Path('proof/runs-itself-proof.json').write_text(json.dumps({
-        **_identity(), 'stackName': 'honua-gate-1', 'unattendedPersonMinutes': 0, **RUNS_ITSELF_INSTALL, **change,
-        'rows': {row_id: {'status': 'PASS', 'recoveryMinutes': 2.0} for row_id in emitter.OPERATES_IDS},
+        **_identity(), **RUNS_ITSELF_FACTS, **change,
     }))
     with pytest.raises(SystemExit) as exc:
         emitter.main([
@@ -116,10 +122,36 @@ def test_emit_runs_itself_refuses_unpinned_shared_or_unconfirmed_installs(tmp_pa
     assert exc.value.code not in (0, None)
 
 
+@pytest.mark.parametrize('kind,install', [
+    ('launch-stack', candidate_lock.LAUNCH_STACK_INSTALL), ('runs-itself', candidate_lock.RUNS_ITSELF_INSTALL),
+])
+@pytest.mark.parametrize('case', ['commit', 'template', 'unrecorded', 'no lock', 'another lock', 'unpublished'])
+def test_a_proof_from_another_installer_package_is_refused(tmp_path, monkeypatch, capsys, kind, install, case):
+    monkeypatch.chdir(tmp_path)
+    digest = candidate_lock.write_lock(Path('proof'), 'pending' if case == 'unpublished' else candidate_lock.TEMPLATE_SHA256)
+    commit_field = next(iter(install))
+    installed = {'commit': {**install, commit_field: 'e' * 40},
+                 'template': {**install, 'qualificationTemplateSha256': 'sha256:' + 'e' * 64},
+                 'unpublished': {**install, 'qualificationTemplateSha256': 'pending'},
+                 'unrecorded': {}}.get(case, install)
+    if case == 'no lock':
+        Path('proof/platform-lock.json').unlink()
+    if case == 'another lock':
+        Path('proof/platform-lock.json').write_bytes(candidate_lock.lock_bytes() + b' ')
+    facts = {'launch-stack': LAUNCH_STACK_FACTS, 'runs-itself': RUNS_ITSELF_FACTS}[kind]
+    Path(f'proof/{kind}-proof.json').write_text(json.dumps(
+        {**{key: value for key, value in facts.items() if key not in install}, **_identity(),
+         'platformLockDigest': digest, **installed}))
+    with pytest.raises(SystemExit):
+        emitter.main([kind, '--proof-dir', 'proof', '--server-sha', SHA, '--server-digest', DIGEST,
+                      '--lock-digest', digest, '--out', 'out'])
+    assert re.search('installer package|candidate lock|platform-lock.json', capsys.readouterr().err)
+
+
 def test_emit_whitehat(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pdir = Path('proof')
-    pdir.mkdir()
+    candidate_lock.write_lock(pdir)
     r1, r2 = b'Fable sanitized report\n', b'Astra sanitized report\n'
     (pdir / 'fable-review.md').write_bytes(r1)
     (pdir / 'astra-review.md').write_bytes(r2)
@@ -146,12 +178,10 @@ def test_emit_whitehat(tmp_path, monkeypatch):
 def test_emit_rejects_traversal_oversized_stale_and_wrong_sha(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pdir = Path('proof')
-    pdir.mkdir()
+    candidate_lock.write_lock(pdir)
     base = {
         **_identity(),
-        'stackName': 'honua-gate-rc2', 'orchestrator': 'ecs', 'redis': False,
-        'defaultImage': 'postgis-only', 'protectionProfile': 'Hardened',
-        'publishedAotImage': True, 'imageSizeBytes': 250_000_000, 'installConsoleMinutes': 14.5,
+        **LAUNCH_STACK_FACTS,
     }
     for bad in (
         {'imageSizeBytes': 999_000_000},
@@ -287,10 +317,9 @@ def test_new_gate_workflows_fetch_authenticated_evidence_and_run_stdlib_only():
 
 def test_a_ga_cut_refuses_an_rc_runs_itself_proof(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    Path('proof').mkdir()
+    candidate_lock.write_lock(Path('proof'))
     Path('proof/runs-itself-proof.json').write_text(json.dumps({
-        **_identity(), 'stackName': 'honua-gate-1', 'unattendedPersonMinutes': 0, **RUNS_ITSELF_INSTALL,
-        'rows': {row_id: {'status': 'PASS', 'recoveryMinutes': 2.0} for row_id in emitter.OPERATES_IDS},
+        **_identity(), **RUNS_ITSELF_FACTS,
     }))
     argv = ['runs-itself', '--proof-dir', 'proof', '--server-sha', SHA,
             '--server-digest', DIGEST, '--lock-digest', LOCK, '--out', 'out']

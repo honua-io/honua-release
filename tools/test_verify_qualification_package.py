@@ -122,3 +122,21 @@ def test_the_install_proof_verifies_the_copy_at_the_lock_s_installer_commit_befo
     harness = next(index for index, step in enumerate(steps) if (step.get('with') or {}).get('path') == 'harness')
     assert harness < verified < credentials
     assert steps[harness]['with']['ref'] == '${{ inputs.harness_commit || steps.package.outputs.installer_sha }}'
+
+
+@pytest.mark.parametrize('kind', ['launch-stack', 'runs-itself'])
+def test_each_proof_carries_the_lock_it_was_installed_from(kind):
+    workflow = yaml.safe_load((ROOT / f'.github/workflows/produce-{kind}-proof.yml').read_text())
+    steps = workflow['jobs']['produce']['steps']
+    locked = next(step for step in steps if step.get('id') == 'package')
+    assert 'round_receipts.py lock' in locked['run'] and '--out proof/platform-lock.json' in locked['run']
+    upload = next(step for step in steps if (step.get('with') or {}).get('name') == f'{kind}-proof')
+    assert 'proof/platform-lock.json' in upload['with']['path'].split()
+
+
+def test_an_install_from_an_overridden_template_leaves_no_proof():
+    workflow = yaml.safe_load((ROOT / '.github/workflows/produce-launch-stack-proof.yml').read_text())
+    steps = {step.get('name'): step for step in workflow['jobs']['produce']['steps']}
+    for name in ('Verify emitted Launch Stack proof against receipt contract', 'Upload Launch Stack qualification proof'):
+        assert "inputs.template_url == ''" in steps[name]['if']
+    assert '--installer-sha "$INSTALLER_SHA"' in steps['Deploy, observe, and tear down disposable Launch Stack']['run']

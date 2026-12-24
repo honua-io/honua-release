@@ -131,7 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/round_receipts.py lock --manifest platform-manifest.yaml --candidate-id "$LOCK_DIGEST" \
-            --out "$RUNNER_TEMP/package-lock/platform-lock.json" > /dev/null
+            --out proof/platform-lock.json > /dev/null
           python3 tools/installer_package.py --manifest platform-manifest.yaml \
             --kind qualification --out "$RUNNER_TEMP/qualification-package"
 
@@ -322,6 +322,7 @@ jobs:
           name: runs-itself-proof
           path: |
             proof/runs-itself-proof.json
+            proof/platform-lock.json
             proof/teardown-*.json
           if-no-files-found: error
           retention-days: 14

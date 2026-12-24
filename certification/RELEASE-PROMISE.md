@@ -267,8 +267,14 @@ server image to every stack, so the image a customer gets by default is compared
 `SERVER_REPOSITORIES` and the digest of `components.honua-server`, and the `ServerImageUri` default
 that would replace it must be empty. The install receipt repeats that comparison for both packages
 with the digest the stack ran. A dispatch to
-`produce-launch-stack-proof.yml` that names an https `template_url` installs that template instead,
-and a kept stack refuses the override.
+`produce-launch-stack-proof.yml` that names an https `template_url` installs that template instead
+and uploads no proof, and a kept stack refuses the override.
+
+Both producers check out the installer at the lock's `installer.sha` unless the dispatch names another
+commit, record the installer commit and the qualification template hash of the stack in the proof, and
+upload the regenerated `platform-lock.json` beside it. `gate-launch-stack.yml` and `gate-runs-itself.yml`
+accept a proof only with that lock, when its sha256 is the candidate ID and its `installer.sha` and
+`installer.qualificationPackage.templateSha256` are the recorded ones.
 
 One parameter differs from the template defaults: the round's stack signs in through the gate test
 identity provider (`IdentityProvider=External`), because a stack with its own Cognito user pool
