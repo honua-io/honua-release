@@ -7,6 +7,7 @@ import datetime as dt
 import json
 from typing import Any, Callable
 
+from launch_stack_aws import AwsCommandError
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.waiting import Clock
 
@@ -19,6 +20,7 @@ ORIGIN = "https://gate.example.invalid"
 CLUSTER = f"{INSTALL_NAME}-Cluster-C1"
 SERVICE_ARN = f"arn:aws:ecs:us-east-1:{ACCOUNT}:service/{CLUSTER}/server"
 DATABASE = f"{STACK_NAME}-db"
+DATABASE_ARN = f"arn:aws:rds:us-east-1:{ACCOUNT}:db:{DATABASE}"
 STOP_ALARM = f"{STACK_NAME}-fis-runaway-stop"
 GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
 BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
@@ -127,7 +129,7 @@ class World:
         self.find("rds-availability")
         if self.recovers:
             self.time.after(70, self.finish_failover)
-        return f"arn:aws:rds:us-east-1:{ACCOUNT}:db:{DATABASE}"
+        return DATABASE_ARN
 
     def finish_failover(self) -> None:
         """RDS reports the completed failover at once and the new zones minutes later."""
@@ -359,12 +361,17 @@ class FakeAws:
 
     def fis_start_experiment(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
         template_id = args[args.index("--experiment-template-id") + 1]
-        self.world.experiment = {"id": "EXP1", "status": "running", "reason": "", "target": ""}
+        failover = template_id == "EXTdb"
+        self.world.experiment = {"id": "EXP1", "status": "initiating", "reason": "", "target": "", "resolved": ""}
+
+        def run() -> None:
+            self.world.experiment.update(status="running", resolved=DATABASE_ARN if failover else self.world.tasks[0])
 
         def act() -> None:
-            stopped = self.world.fail_over() if template_id == "EXTdb" else self.world.stop_task()
+            stopped = self.world.fail_over() if failover else self.world.stop_task()
             self.world.experiment.update(status="completed", target=stopped)
 
+        self.world.time.after(10, run)
         self.world.time.after(15, act)
         return {"experiment": {"id": "EXP1", "state": {"status": "initiating"}}}
 
@@ -373,9 +380,12 @@ class FakeAws:
         return {"experiment": {"id": "EXP1", "state": {"status": state["status"], "reason": state["reason"]}}}
 
     def fis_list_experiment_resolved_targets(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        target = self.world.experiment["target"]
-        return {"resolvedTargets": [{"resourceType": "x", "targetName": "t", "targetInformation": {"arn": target}}]
-                if target else []}
+        """AWS refuses the listing until the experiment has resolved its targets."""
+        if self.world.experiment["status"] == "initiating":
+            raise AwsCommandError(
+                "aws fis list-experiment-resolved-targets failed (ValidationException)", "ValidationException")
+        return {"resolvedTargets": [
+            {"resourceType": "x", "targetName": "t", "targetInformation": {"arn": self.world.experiment["resolved"]}}]}
 
     def fis_stop_experiment(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         self.world.experiment["status"] = "stopped"

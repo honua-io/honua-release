@@ -97,6 +97,12 @@ class TaskKill(ExperimentProcedure):
     def note_state_before_fault(self) -> None:
         self.prior_tasks = frozenset(self.harness.stack.running_task_arns())
 
+    def confirm_fault(self) -> None:
+        """The task's ARN names its cluster but not its service, which only the service's own task list proves."""
+        super().confirm_fault()
+        if self.target not in self.prior_tasks:
+            raise ExperimentFailed("the experiment hit a task that was not one of the service's own tasks")
+
     def restored(self) -> bool:
         """Needs a task that did not exist before the fault, because service counts lag behind a stopped task."""
         stack = self.harness.stack

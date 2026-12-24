@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from launch_stack_aws import (
-    UNPROTECT_POLL_SECONDS, AwsCliAdapter, AwsCommandError, IdentityProviderConfig,
+    UNPROTECT_POLL_SECONDS, AwsCliAdapter, AwsCommandError, AwsJsonTransport, IdentityProviderConfig,
     disable_deletion_protection, resolve_identity_provider, stack_parameters,
 )
 from launch_stack_observations import ObservationError
@@ -98,6 +98,53 @@ def test_aws_cli_adapter_passes_hardened_params_and_redacts_stderr(tmp_path):
     with pytest.raises(AwsCommandError) as exc_info:
         adapter('cloudformation', 'describe-stacks', '--stack-name', STACK)
     assert 'AccessDenied' in str(exc_info.value) and '999999999999' not in str(exc_info.value)
+
+
+def _aws_failure(service, stderr):
+    transport = AwsJsonTransport(
+        'us-east-1', runner=lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 254, '', stderr))
+    with pytest.raises(AwsCommandError) as raised:
+        transport(service, 'some-operation')
+    return str(raised.value)
+
+
+def test_an_aws_error_says_what_aws_answered_without_accounts_hosts_or_credentials():
+    said = _aws_failure('fis', (
+        '\nAn error occurred (AccessDeniedException) when calling the StartExperiment operation (reached max retries: 2):'
+        ' User: arn:aws:sts::999999999999:assumed-role/Gate/run is not authorized to perform: fis:StartExperiment'
+        '\n on db.abcdefgh1234.us-east-1.rds.amazonaws.com with token AKIAABCDEFGHIJKLMNOP for ops@example.invalid\n'))
+    assert said.startswith('aws fis some-operation failed (AccessDeniedException): User: ')
+    assert 'is not authorized to perform: fis:StartExperiment on ' in said
+    for private in ('999999999999', 'assumed-role', 'abcdefgh1234', 'AKIAABCDEFGHIJKLMNOP', 'ops@example'):
+        assert private not in said
+
+
+@pytest.mark.parametrize(('text', 'private'), [
+    ("Value 'S3cretPw!' at 'parameters.1.member.parameterValue' failed to satisfy constraint", 'S3cretPw'),
+    ('Unable to reach https://sign-in.example.invalid/oauth2/default', 'example.invalid'),
+    ('Bucket honua-state_123456789012_x does not exist', '123456789012'),
+    ('Account 1234-5678-9012 is suspended', '5678'),
+])
+def test_an_aws_error_does_not_repeat_private_values(text, private):
+    said = _aws_failure('cloudformation', f'An error occurred (ValidationError) when calling the X operation: {text}')
+    assert private not in said and '<redacted>' in said
+
+
+def test_a_long_aws_error_is_cut():
+    said = _aws_failure('fis', f'An error occurred (X) when calling the Y operation: {"many words " * 200}')
+    assert len(said) < 400 and said.endswith('...')
+
+
+@pytest.mark.parametrize(('service', 'stderr', 'said'), [
+    ('fis', 'An error occurred (ValidationException) when calling the X operation: ', ' (ValidationException)'),
+    ('fis', "Error parsing parameter '--parameters': received: 'hunter2'", ''),
+    ('cognito-idp', 'An error occurred (X) when calling the Y operation: hunter2', ' (X)'),
+    ('ssm', 'An error occurred (X) when calling the Y operation: hunter2', ' (X)'),
+    ('secretsmanager', "An error occurred (ValidationException) when calling the PutSecretValue operation: 'hunter2'",
+     ' (ValidationException)'),
+])
+def test_an_aws_error_that_is_empty_or_could_quote_the_input_adds_nothing(service, stderr, said):
+    assert _aws_failure(service, stderr) == f'aws {service} some-operation failed{said}'
 
 
 @pytest.mark.parametrize('provider', ['', 'External'])
