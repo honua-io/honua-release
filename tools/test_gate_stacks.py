@@ -18,7 +18,7 @@ STACK_ARN = 'arn:aws:cloudformation:us-east-1:000000000000:stack/{}/1'
     ('rds', 'describe-db-snapshots', '--snapshot-type', 'manual'),
     ('rds', 'describe-db-snapshots', '--db-instance-identifier', 'customer-db'),
     ('secretsmanager', 'get-secret-value', '--secret-id', 'honua-gate/idp/client'),
-    ('s3api', 'list-buckets'),
+    ('s3api', 'list-objects-v2', '--bucket', 'customer'),
 ])
 def test_the_lane_role_is_refused_what_no_gate_name_scopes(command):
     with pytest.raises(AwsCommandError) as refused:
@@ -34,6 +34,16 @@ def test_the_lane_role_is_refused_what_no_gate_name_scopes(command):
     ('logs', 'describe-log-groups', '--log-group-name-prefix', '/honua/honua-gate-7/'),
 ])
 def test_the_lane_role_reads_gate_resources_by_name(command):
+    assert allows(command)
+
+
+@pytest.mark.parametrize('command', [
+    ('s3api', 'list-buckets'),
+    ('resourcegroupstaggingapi', 'get-resources', '--resource-type-filters', 's3'),
+    ('secretsmanager', 'describe-secret', '--secret-id', 'generated-name'),
+    ('kms', 'describe-key', '--key-id', 'generated-id'),
+])
+def test_the_lane_role_reads_the_metadata_of_resources_without_a_gate_name(command):
     assert allows(command)
 
 
