@@ -79,6 +79,15 @@ server_ready() {
   [ "$code" = "200" ]
 }
 
+# playwright_verdict EXIT_CODE RESULTS_JSON PROJECT -> pass | fail
+# Playwright also exits 0 when every test skipped itself, so a pass needs a passed test of PROJECT.
+playwright_verdict() {
+  local passed
+  passed="$(jq --arg project "$3" '[.. | objects | select(.projectName? == $project and .status? == "expected")] | length' \
+    "$2" 2>/dev/null)" || passed=0
+  if [ "$1" = 0 ] && [ "${passed:-0}" -gt 0 ]; then echo pass; else echo fail; fi
+}
+
 # --- topology (the durable control plane on PostgreSQL) -------------------------------------------
 # Every cell runs the full workflow on its durable control plane; the probes confirm it is available.
 #

@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
+import urllib.error
 from email.message import Message
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 
 MODULE_PATH = Path(__file__).parent / "drivers" / "formats" / "formats.py"
@@ -65,6 +70,7 @@ def test_filegdb_fixture_is_a_gdb_zip(monkeypatch, tmp_path):
 def test_binary_output_requires_expected_content_type(monkeypatch):
     formats = _load_formats_module()
     monkeypatch.setattr(formats, "EXPORT_LAYER", 9)
+    monkeypatch.setattr(formats, "service_layer_index", lambda: 0)
 
     class Response:
         headers = Message()
@@ -147,3 +153,66 @@ def test_gdal_shapefile_zip_falls_back_to_host_zip(monkeypatch, tmp_path):
     import zipfile
     with zipfile.ZipFile(archive) as zf:
         assert zf.namelist() == ["layer.shp"]
+
+
+def _run_format_driver(monkeypatch, tmp_path, broken=None):
+    """The whole driver against a server that serves everything except the `broken` (column, format)."""
+    formats = _configure_formats(monkeypatch, tmp_path)
+    monkeypatch.setattr(formats, "OUT", tmp_path)
+    monkeypatch.setattr(formats, "EXPORT_SVC", "maui-zoning")
+    monkeypatch.setattr(formats, "EXPORT_LAYER", 2)
+    sample = formats.WORK / "sample"
+    sample.write_bytes(b"sample")
+    for generator in ("gdal_convert", "gdal_shapefile_zip", "gdal_filegdb_zip"):
+        monkeypatch.setattr(formats, generator, lambda *_args, **_kwargs: sample)
+    seeded = 12
+
+    def urlopen(request, timeout):
+        url = getattr(request, "full_url", request)
+        content_type, body = "application/json", b"{}"
+        if url.endswith("/FeatureServer?f=json"):
+            body = b'{"layers": [{"id": 0}]}'
+        elif "returnCountOnly" in url:
+            body = json.dumps({"count": seeded}).encode()
+        elif "/export?" in url:
+            if "/layers/0/" not in url or broken == ("write", url.rsplit("=", 1)[1]):
+                raise urllib.error.HTTPError(url, 404, "Not Found", Message(), None)
+            body = b"exported"
+        elif "f=arrow" in url or "f=geobuf" in url:
+            content_type = "application/geobuf" if "geobuf" in url else "application/vnd.apache.arrow.stream"
+        response = MagicMock(status=200)
+        response.__enter__.return_value = response
+        response.read.return_value = body
+        response.headers = Message()
+        response.headers["Content-Type"] = content_type
+        return response
+
+    def import_file(_path, table, _extra=None, _ctype=None):
+        column, _, fmt = table.partition("_")
+        lost = 4 if column == "rt" and broken == ("roundtrip", fmt) else 0
+        failed = column == "f" and broken == ("read", fmt)
+        return not failed, seeded - lost, fmt, ""
+
+    monkeypatch.setattr(formats.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(formats, "import_file", import_file)
+    formats.main()
+    return json.loads((tmp_path / "scenarios.jsonl").read_text())
+
+
+def test_core_formats_read_exported_and_reimported_pass(monkeypatch, tmp_path):
+    verdict = _run_format_driver(monkeypatch, tmp_path)
+    assert verdict["status"] == "pass", verdict["why"]
+
+
+@pytest.mark.parametrize("fmt,name", [("csv", "CSV"), ("gpkg", "GeoPackage"), ("shapefile", "Shapefile")])
+@pytest.mark.parametrize("column", ["write", "roundtrip"])
+def test_a_broken_core_export_or_round_trip_fails_the_scenario(monkeypatch, tmp_path, fmt, name, column):
+    verdict = _run_format_driver(monkeypatch, tmp_path, broken=(column, fmt))
+    assert verdict["status"] == "fail", verdict["why"]
+    assert f"{name} {column}=fail" in verdict["why"]
+
+
+def test_a_gap_in_another_format_is_named_without_failing_the_scenario(monkeypatch, tmp_path):
+    verdict = _run_format_driver(monkeypatch, tmp_path, broken=("read", "gpx"))
+    assert verdict["status"] == "pass"
+    assert "GPX read=fail" in verdict["why"]

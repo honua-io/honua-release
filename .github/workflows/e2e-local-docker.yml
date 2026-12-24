@@ -211,6 +211,18 @@ jobs:
           E2E_REQUIRE_REAL: ${{ inputs.require_real == true && '1' || '' }}
         run: python run.py
 
+      - name: Seam coverage summary
+        if: always()
+        working-directory: e2e
+        run: |
+          [ -f gate-report.json ] || { echo "no gate-report"; exit 0; }
+          {
+            echo "## e2e seam: $(jq -r .status gate-report.json)"
+            echo ""; echo "| scenario | status |"; echo "|---|---|"
+            jq -r '.scenarios[] | "| \(.scenario) | \(.status) |"' gate-report.json
+            jq -r '.notCovered[]? | "| \(.scenario) | NOT COVERED: \(.why) |"' gate-report.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload gate-report.json
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
