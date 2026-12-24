@@ -26,6 +26,15 @@
 #     GeoPackage, Shapefile) is not read, exported or re-imported; gaps in other formats are only reported.
 set -euo pipefail
 
+# required_scenarios DRIVERS_DIR -> the comma-separated scenarios a full run must report on.
+required_scenarios() {
+  local demos; demos="$(sed -n 's/^DEMOS=(\(.*\))$/\1/p' "$1/demos/run.sh")"
+  [ -n "$demos" ] || { echo "no DEMOS list in $1/demos/run.sh" >&2; return 1; }
+  printf 'S1-mcp-handshake,S2-mcp-tool-catalog,S-protocol-parity,S5-geoprocessing,S8-format-coverage,S4-console-studio'
+  # shellcheck disable=SC2086 # one word per demo
+  printf ',S9-demos-%s' $demos
+}
+
 assemble_report() { # out-dir  -> writes out-dir/gate-report.json, returns non-zero if overall != pass
   local out="$1"
   local require_real="${E2E_REQUIRE_REAL:-}"

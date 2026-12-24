@@ -159,7 +159,7 @@ done
 echo "== case 11: a driver that emits nothing fails a full run =="
 new_case silent-driver
 scenario_row S1-mcp-handshake pass "initialize ok" > "$CASE_DIR/scenarios.jsonl"
-REQUIRED="$(sed -n 's/^export E2E_REQUIRED_SCENARIOS="${E2E_REQUIRED_SCENARIOS:-\(.*\)}"$/\1/p' "$HERE/run_all.sh")"
+REQUIRED="$(required_scenarios "$HERE/../drivers")"
 ( E2E_REQUIRED_SCENARIOS="$REQUIRED" E2E_SERVER_BOOTED=true assemble_report "$CASE_DIR" >/dev/null 2>&1 )
 assert_eq "status" fail "$(jq -r .status "$REPORT")"
 assert_eq "silent scenarios named" 11 "$(jq -r '[.scenarios[]|select(.why=="required scenario did not emit a verdict")]|length' "$REPORT")"
