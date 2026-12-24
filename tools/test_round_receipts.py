@@ -150,8 +150,8 @@ def test_a_journey_that_expects_fewer_checks_than_the_criterion_fails():
     assert rounds.journey_checks(short) == (16, 13)
 
 
-@pytest.mark.parametrize('console_sha,status,failed', [(CONSOLE_SHA, 'pass', 0), ('9' * 40, 'fail', 1), (None, 'fail', 1)])
-def test_the_journey_receipt_names_its_console_commit_and_only_the_candidates_passes(tmp_path, console_sha, status, failed):
+@pytest.mark.parametrize('console_sha,failed', [(CONSOLE_SHA, 0), ('9' * 40, 1), (None, 1)])
+def test_the_journey_receipt_names_its_console_commit_and_only_the_candidates_passes(tmp_path, console_sha, failed):
     files = {'lock': LOCK, 'observed': OBSERVED, 'result': {**JOURNEY, 'consoleSha': console_sha}}
     (tmp_path / 'lock').write_bytes(LOCK_BYTES)
     for name in ('observed', 'result'):
@@ -159,7 +159,7 @@ def test_the_journey_receipt_names_its_console_commit_and_only_the_candidates_pa
     options = [part for name in files for part in (f'--{name}', str(tmp_path / name))]
     assert rounds.main(['row', 'journey-installed', *options, '--out', str(tmp_path / 'receipts')]) == failed
     receipt = json.loads((tmp_path / 'receipts/journey-installed.json').read_text())
-    assert (receipt['status'], receipt['checks']['failed'], receipt['consoleSha']) == (status, failed, console_sha)
+    assert (receipt['status'], receipt['checks']['failed'], receipt['consoleSha']) == ('fail' if failed else 'pass', failed, console_sha)
 
 
 def test_the_round_runs_the_journey_of_the_candidates_console_commit():
