@@ -24,6 +24,7 @@ if str(TOOLS_DIR) not in sys.path:
 from emit_live_promise_receipts import DIGEST_RE, RC_IMAGE_SIZE_BUDGET, SHA_RE, STACK_RE
 from image_platforms import image_platform_digests, registry_image_platform_digests
 from oci_image_size import VERIFIED_UNCOMPRESSED_SIZE_METHOD, measure_uncompressed_image_bytes
+from installer_package import ENTRY_TEMPLATE
 from launch_stack_aws import (
     AwsCliAdapter, AwsCommandError, IdentityProviderConfig, extract_frontend_origin,
     identity_provider_from_env, resolve_identity_provider, verify_hardened_profile, verify_redis_off,
@@ -32,6 +33,7 @@ from launch_stack_https import HttpsObservationError, observe_hardened_https
 from launch_stack_observations import ObservationError, one, require, resource_summaries, stack_template
 from native_ecs_attempt import OwnedAttempt, StackAttempt, describe_with_retry, open_attempt
 from native_ecs_lifecycle import QualificationRun, ReadinessWait, cleanup_stack, qualify_installation
+from round_receipts import packaged_template_sha256
 from stack_leftovers import require_documented
 
 DEFAULT_REGION = 'us-east-1'
@@ -72,6 +74,9 @@ class QualificationConfig:
     admin_email: str = DEFAULT_ADMIN_EMAIL
     identity_provider: IdentityProviderConfig = field(default_factory=IdentityProviderConfig)
     keep_stack: bool = False
+    # Both are absent when the dispatch overrides the template; such an install proves nothing about a candidate.
+    qualification_package: Path | None = None
+    installer_sha: str = ''
 
 
 @dataclass(frozen=True)
@@ -245,6 +250,23 @@ def _verify_launch_stack_journey(stack_id: str, started: float, deps: Qualificat
     return round(elapsed_seconds / 60.0, 2), origin
 
 
+def qualification_template_sha256(aws: Any, stack_name: str, package: Path) -> str:
+    """The hash of the verified package's entry template, once the stack was created from it."""
+    deployed = aws('cloudformation', 'get-template', '--stack-name', stack_name, '--template-stage', 'Original')
+    try:
+        return packaged_template_sha256(deployed, (package / ENTRY_TEMPLATE).read_bytes())
+    except ValueError as error:
+        raise ObservationError(f'{stack_name}: {error}') from None
+
+
+def _installed_from(config: QualificationConfig, aws: Any) -> dict[str, str]:
+    if config.qualification_package is None:
+        return {}
+    return {'installerSha': config.installer_sha,
+            'qualificationTemplateSha256': qualification_template_sha256(
+                aws, config.stack_name, config.qualification_package)}
+
+
 def _deployed_variant_size(measurement: ImageMeasurement, cpu_architecture: str) -> int:
     arch = ECS_ARCH_TO_OCI.get(cpu_architecture)
     require(arch in measurement.platform_sizes, 'Deployed ECS architecture lacks measured image size')
@@ -272,6 +294,7 @@ def _installed_facts(
         'cpuArchitecture': installation['cpuArchitecture'],
         'resolvedPlatformImageDigest': installation['resolvedPlatformImageDigest'],
         'healthyTaskCount': installation['healthyTaskCount'],
+        **outcome['installedFrom'],
     }
 
 
@@ -312,7 +335,12 @@ def run_qualification(config: QualificationConfig, deps: QualificationDeps) -> d
         'platformDigests': measurement.platform_digests,
     }
     started = deps.clock()
-    journeys: list[tuple[float, str]] = []
+    journeys: list[tuple[float, str, dict[str, str]]] = []
+
+    def run_journey(stack_id: str) -> None:
+        journeys.append((*_verify_launch_stack_journey(stack_id, started, deps),
+                         _installed_from(config, deps.aws)))
+
     readiness_wait = ReadinessWait(
         attempts=READINESS_WAIT_ATTEMPTS,
         poll_seconds=READINESS_WAIT_POLL_SECONDS,
@@ -321,15 +349,16 @@ def run_qualification(config: QualificationConfig, deps: QualificationDeps) -> d
     result = qualify_installation(
         deps.aws, candidate, QualificationRun(
             attempt=attempt,
-            run_journey=lambda stack_id: journeys.append(_verify_launch_stack_journey(stack_id, started, deps)),
+            run_journey=run_journey,
             readiness_wait=readiness_wait,
             keep_ready_stack=config.keep_stack,
         ),
     )
     require(len(journeys) == 1, 'Launch Stack readiness journey did not complete')
-    minutes, origin = journeys[0]
+    minutes, origin, installed_from = journeys[0]
     observed_at = deps.utc_now().replace(microsecond=0).isoformat().replace('+00:00', 'Z')
-    outcome = {**result, 'observedAt': observed_at, 'installConsoleMinutes': minutes}
+    outcome = {**result, 'observedAt': observed_at, 'installConsoleMinutes': minutes,
+               'installedFrom': installed_from}
     if config.keep_stack:
         installed = {**_installed_facts(config, measurement, outcome), 'stackUrl': origin}
         _write_json(config.output_dir / 'launch-stack-install.json', installed)
@@ -378,6 +407,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument('--oidc-authority', default='')
     parser.add_argument('--oidc-client-id', default='')
     parser.add_argument('--oidc-client-secret-arn', default='')
+    parser.add_argument('--qualification-package', type=Path,
+                        help='the verified package directory that the stack must have been created from')
+    parser.add_argument('--installer-sha', default='', help='the installer commit that published the package')
     parser.add_argument('--cleanup-only', action='store_true')
     parser.add_argument('--keep-stack', action='store_true',
                         help='leave the ready stack for a later teardown and write launch-stack-install.json')
@@ -399,7 +431,8 @@ def _config_from_env(args: argparse.Namespace) -> QualificationConfig:
         console_bundle_version=args.console_bundle_version,
         admin_email=os.environ.get('HONUA_GATE_ADMIN_EMAIL', '') or DEFAULT_ADMIN_EMAIL,
         identity_provider=identity_provider_from_env(os.environ, idp_overrides),
-        keep_stack=args.keep_stack,
+        keep_stack=args.keep_stack, qualification_package=args.qualification_package,
+        installer_sha=args.installer_sha,
     )
 
 

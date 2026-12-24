@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 PENDING = 'pending'
 DISTINCT_PACKAGE_FIELDS = ('url', 'templateSha256')
 UNBOUND_PACKAGE_VALUES = (None, '', PENDING)
+QUALIFICATION_SUFFIX = '-qualification'
 
 
 def is_candidate_prefix(url: object) -> bool:
@@ -25,3 +26,8 @@ def package_collisions(customer: object, qualification: object) -> list[str]:
         key for key in DISTINCT_PACKAGE_FIELDS
         if customer.get(key) not in UNBOUND_PACKAGE_VALUES and qualification.get(key) == customer.get(key)
     ]
+
+
+def qualification_url(customer_url: str) -> str:
+    """The prefix one publishing run gives the qualification copy of a customer package."""
+    return f'{customer_url.removesuffix("/")}{QUALIFICATION_SUFFIX}/'

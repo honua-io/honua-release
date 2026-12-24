@@ -15,21 +15,13 @@ E2E = Path(__file__).resolve().parent
 
 
 def _load_scenario():
-    e2e_path = str(E2E)
-    if e2e_path not in sys.path:
-        sys.path.insert(0, e2e_path)
-    saved = sys.modules.pop("runner", None)
-    try:
-        spec = importlib.util.spec_from_file_location(
-            "e2e_gp_batch_native_scenario",
-            E2E / "scenarios/gp_batch_native/scenario.py",
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        if saved is not None:
-            sys.modules["runner"] = saved
+    spec = importlib.util.spec_from_file_location(
+        "e2e_gp_batch_native_scenario",
+        E2E / "scenarios/gp_batch_native/scenario.py",
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 _scenario = _load_scenario()

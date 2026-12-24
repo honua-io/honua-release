@@ -8,7 +8,7 @@ from gate_buckets import NO_BUCKET, answer_unless
 from gate_leftovers.account import READ_ERRORS, Account, ReadOnce, in_parallel
 from gate_leftovers.kinds import (
     BUCKET, KEY, KINDS, LOG_GROUP, PARAMETER, RECOVERY_POINT, ROLE, SECRET, SERVICE_LOG_GROUP, SNAPSHOT, VAULT, Leftover,
-    describe,
+    describe, is_listed,
 )
 from launch_stack_observations import ObservationError
 
@@ -67,7 +67,7 @@ class Usage:
         stack_ids = {owner.stack['StackId'] for owner in key.owners}
         return {(leftover.kind, leftover.identifier) for leftover in self._content
                 if stack_ids & {owner.stack['StackId'] for owner in leftover.owners}
-                and describe(self._account, leftover) is not None}
+                and (is_listed(self._account, leftover) or describe(self._account, leftover) is not None)}
 
     @ReadOnce
     def _content(self) -> list[Leftover]:

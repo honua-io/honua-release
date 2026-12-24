@@ -23,7 +23,9 @@ from typing import Callable
 
 import yaml
 
-from candidate_prefix import PENDING, is_candidate_prefix, package_collisions
+from candidate_prefix import (
+    PENDING, UNBOUND_PACKAGE_VALUES, is_candidate_prefix, package_collisions, qualification_url,
+)
 from cfn_template import parse_template_body
 
 PACKAGE_PINS = ('url', 'manifestSha256', 'templateSha256')
@@ -53,9 +55,16 @@ def _section_label(kind: str) -> tuple[str, str]:
     return section, f'installer.{section}'
 
 
-def _check_distinct(installer: dict) -> None:
-    for key in package_collisions(installer.get('package'), installer.get('qualificationPackage')):
+def _check_pair(installer: dict) -> None:
+    """Two distinct packages of one publishing run: pins copied from two runs name unrelated prefixes."""
+    customer, qualification = (installer.get(section) for section in PACKAGE_SECTIONS.values())
+    for key in package_collisions(customer, qualification):
         raise PackageError(f'installer.qualificationPackage.{key} must differ from installer.package.{key}')
+    if not (isinstance(customer, dict) and isinstance(qualification, dict)):
+        return
+    urls = customer.get('url'), qualification.get('url')
+    if not any(url in UNBOUND_PACKAGE_VALUES for url in urls) and qualification_url(str(urls[0])) != urls[1]:
+        raise PackageError('installer.qualificationPackage.url must be the qualification copy of installer.package.url')
 
 
 def published_package(manifest: dict, kind: str = 'customer') -> dict:
@@ -74,7 +83,7 @@ def published_package(manifest: dict, kind: str = 'customer') -> dict:
     for name in ('manifestSha256', 'templateSha256'):
         if not DIGEST_RE.fullmatch(str(package[name])):
             raise PackageError(f'{label}.{name} must be sha256:<64 hex>')
-    _check_distinct(installer)
+    _check_pair(installer)
     return package
 
 
@@ -99,6 +108,15 @@ def packaged_console_sha256(manifest_bytes: bytes) -> str:
     if not HEX_DIGEST_RE.fullmatch(str(digest or '')):
         raise PackageError(f'the installer package records no {CONSOLE_ARCHIVE} digest')
     return 'sha256:' + digest
+
+
+def require_same_files(customer_manifest: bytes, qualification_manifest: bytes) -> None:
+    """Only the entry template may differ between the two packages."""
+    customer, qualification = map(manifest_digests, (customer_manifest, qualification_manifest))
+    differing = sorted(name for name in customer.keys() | qualification.keys()
+                       if name != ENTRY_TEMPLATE and customer.get(name) != qualification.get(name))
+    if differing:
+        raise PackageError(f'qualification package {", ".join(differing)} differs from the customer installer package')
 
 
 def verified_package(package: dict, fetch: Fetch, label: str = 'installer.package') -> dict[str, bytes]:

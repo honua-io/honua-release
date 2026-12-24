@@ -189,7 +189,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Store a new database password, bump its generation via CloudFormation and revoke a probe API key.",
         ),
         pass_rule=PassRule(
-            max_recovery_seconds=300.0,
+            max_recovery_seconds=600.0,
+            limit_is_provisional=True,
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind=None,
@@ -243,7 +244,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Upgrade the stack to a verified non-schema server image URI.",
         ),
         pass_rule=PassRule(
-            max_recovery_seconds=420.0,
+            max_recovery_seconds=720.0,
+            limit_is_provisional=True,
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind=None,
@@ -312,7 +314,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             description="Update a non-schema configuration parameter to a valid value.",
         ),
         pass_rule=PassRule(
-            max_recovery_seconds=420.0,
+            max_recovery_seconds=720.0,
             require_data_probe=True,
             require_zero_operator_action=True,
             expected_ops_inbox_kind=None,

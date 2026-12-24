@@ -29,7 +29,7 @@ from gate_restored_databases import remove_restored_copy, restore_names, restore
 from gate_stacks import listed_gate_stacks
 from launch_stack_aws import AwsCliAdapter, AwsCommandError, disable_deletion_protection
 from launch_stack_observations import ObservationError
-from leftover_reads import manual_snapshots, parse_time
+from leftover_reads import BUCKET, manual_snapshots, parse_time
 from stack_leftovers import describe_leftover, remaining_resources, template_resources, undocumented
 
 DEFAULT_REGION = 'us-east-1'
@@ -39,7 +39,6 @@ RECENT_DELETION = dt.timedelta(hours=24)
 DELETION_BUDGET_SECONDS = 45 * 60
 TRAIL_NAME_PREFIX = 'honua-protection-'
 TRAIL_TYPE = 'AWS::CloudTrail::Trail'
-BUCKET_TYPE = 'AWS::S3::Bucket'
 BUCKET_POLICY_TYPE = 'AWS::S3::BucketPolicy'
 DATABASE_TYPE = 'AWS::RDS::DBInstance'
 NESTED_STACK_TYPE = 'AWS::CloudFormation::Stack'
@@ -200,7 +199,7 @@ class DeletedStack:
         """The logical id and the name of the trail's bucket, when the stack retained that too."""
         bucket_id = _ref(self.resources, trail_id, 'S3BucketName')
         bucket = self.skipped.get(bucket_id)
-        if bucket is None or bucket.get('ResourceType') != BUCKET_TYPE:
+        if bucket is None or bucket.get('ResourceType') != BUCKET:
             return None
         return bucket_id, bucket['PhysicalResourceId']
 

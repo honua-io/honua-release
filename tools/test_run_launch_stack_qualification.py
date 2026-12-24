@@ -9,6 +9,7 @@ import subprocess
 
 import pytest
 
+import candidate_lock_fake as candidate_lock
 import emit_live_promise_receipts as emitter
 from launch_stack_aws import IdentityProviderConfig, disable_deletion_protection
 from launch_stack_https import HttpsObservationError, observe_hardened_https
@@ -206,7 +207,11 @@ def _deps(aws: FakeQualificationAws, **overrides) -> driver.QualificationDeps:
 
 def test_round_trip_emits_proof_accepted_by_live_promise_receipt_emitter(tmp_path, monkeypatch):
     aws = FakeQualificationAws()
-    config = _config(tmp_path)
+    package = tmp_path / 'package'
+    template_sha256 = candidate_lock.write_package(package, aws.data['get-template']['TemplateBody'])
+    lock_digest = candidate_lock.write_lock(tmp_path / 'proof', template_sha256)
+    config = _config(tmp_path, platform_lock_digest=lock_digest, qualification_package=package,
+                     installer_sha=candidate_lock.INSTALLER_SHA)
     proof = driver.run_qualification(config, _deps(aws))
 
     assert proof['stackName'] == STACK and proof['orchestrator'] == 'ecs'
@@ -223,12 +228,23 @@ def test_round_trip_emits_proof_accepted_by_live_promise_receipt_emitter(tmp_pat
     monkeypatch.chdir(tmp_path)
     assert emitter.main([
         'launch-stack', '--proof-dir', 'proof', '--server-sha', SHA,
-        '--server-digest', INDEX_DIGEST, '--lock-digest', LOCK_DIGEST, '--out', 'receipts',
+        '--server-digest', INDEX_DIGEST, '--lock-digest', lock_digest, '--out', 'receipts',
     ]) == 0
     for receipt in ('cloud-launch-stack.json', 'cloud-image-aot.json',
                     'security-hardened.json', 'install-console.json', 'release-notes.md'):
         assert (tmp_path / 'receipts' / receipt).is_file()
     assert '<!-- honua-outcome:install-console --> 14.5 minutes' in (tmp_path / 'receipts/release-notes.md').read_text()
+
+
+def test_a_stack_created_from_another_template_leaves_no_proof_and_is_deleted(tmp_path):
+    aws = FakeQualificationAws()
+    package = tmp_path / 'package'
+    candidate_lock.write_package(package, {'Resources': {}})
+    config = _config(tmp_path, qualification_package=package, installer_sha=candidate_lock.INSTALLER_SHA)
+    with pytest.raises(ObservationError, match=f'^{STACK}: .*template'):
+        driver.run_qualification(config, _deps(aws))
+    assert aws.delete_count == 1
+    assert not (config.output_dir / 'launch-stack-proof.json').exists()
 
 
 def test_kept_stack_writes_its_url_and_install_facts_without_deleting(tmp_path):

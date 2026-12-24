@@ -27,11 +27,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../../harness/lib/common.sh"
 EXPECTED="$HERE/expected-tools.json"
 
-# S2 MUST reach the report on every path. `run_all.sh` swallows a driver's nonzero exit
-# (`|| echo "::warning:: driver $d exited non-zero"`) and `report.sh` assembles the verdict from
-# whatever rows exist with no required-scenario list, so a driver that dies mid-way — one unguarded
-# `jq` on a malformed response under `set -e` is enough — drops S2 silently and the gate can read
-# green having never evaluated it. Two defences: `jq_or` below never fails the shell, and this trap
+# S2 MUST reach the report on every path, with its reason: one unguarded `jq` on a malformed response
+# under `set -e` is enough to end the driver mid-way. Two defences: `jq_or` below never fails the shell, and this trap
 # emits a hard S2 failure if the driver leaves without one.
 S2_EMITTED=false
 emit_s2() { # status why [evidence-json]

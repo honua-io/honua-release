@@ -22,7 +22,6 @@ AWS_CMD_TIMEOUT_SECONDS = 3600
 DISPOSABLE_STACK_ROLES = frozenset({'ephemeral-test', 'fis-harness'})
 UNPROTECT_WAIT_ATTEMPTS = 60
 UNPROTECT_POLL_SECONDS = 15
-REQUIRED_WATCHDOG_MODE = 'NotifyOnly'
 REQUIRED_GATE_PREFIX = 'honua-gate'
 DEFAULT_IDENTITY_PROVIDER = 'Cognito'
 # The gate identity provider is a Cognito user pool: it lists a user's groups, the administrators' among them, here.
@@ -158,7 +157,6 @@ def _oidc_stack_parameters(config: Any) -> list[str]:
 def stack_parameters(config: Any, image: str) -> list[str]:
     params = [
         f'ParameterKey=Protection,ParameterValue={REQUIRED_PROTECTION}',
-        f'ParameterKey=WatchdogMode,ParameterValue={REQUIRED_WATCHDOG_MODE}',
         f'ParameterKey=NamePrefix,ParameterValue={REQUIRED_GATE_PREFIX}',
         f'ParameterKey=ServerImageUri,ParameterValue={image}',
         f'ParameterKey=AdminEmail,ParameterValue={config.admin_email}',
