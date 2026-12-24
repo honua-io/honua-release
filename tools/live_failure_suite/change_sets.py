@@ -16,7 +16,7 @@ from .injectors import (
     build_create_change_set_command,
 )
 from .models import INSTALL_LOGICAL_ID, CaseSpec
-from .waiting import Deadline
+from .waiting import Deadline, Moment
 
 CHANGE_SET_LIMIT_SECONDS = 300.0
 FAILED_UPDATE_SUFFIX = "_FAILED"
@@ -37,6 +37,7 @@ class ChangeSetRunner:
         self._deadline = deadline
         self._pending = ""
         self._updated_before = ""
+        self.executed: Moment | None = None
 
     def prepare(
         self, spec: CaseSpec, context: TargetContext, rollback: RollbackTriggers = NO_ROLLBACK_TRIGGERS,
@@ -58,8 +59,10 @@ class ChangeSetRunner:
 
     def execute(self, name: str) -> None:
         self._updated_before = self._stack.last_updated()
+        requested = self._deadline.clock.moment()
         self._aws("cloudformation", "execute-change-set", "--stack-name", self._stack.installation.stack_id,
                   "--change-set-name", name)
+        self.executed = requested
         self._pending = ""
 
     def discard_unexecuted(self) -> None:

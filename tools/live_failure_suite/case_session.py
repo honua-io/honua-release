@@ -95,6 +95,8 @@ class CaseSession:
     relapse: list[str] = field(default_factory=list)
     tally: ProbeTally = field(default_factory=ProbeTally)
     outage_tally: ProbeTally = field(default_factory=ProbeTally)
+    # Called in every round, only to look; must not raise.
+    observers: list[Callable[[], None]] = field(default_factory=list)
 
     def write_baseline(self) -> None:
         """Writes that must all succeed before anything is injected."""
@@ -113,6 +115,8 @@ class CaseSession:
         except ServiceError:
             # An unreadable inbox is read again next round; the case still ends with a successful read.
             pass
+        for observe in self.observers:
+            observe()
         if self.recovery is not None and not self.relapse:
             self.relapse = self._health_problems_without_scaling()
         return acknowledged

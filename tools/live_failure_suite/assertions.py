@@ -168,6 +168,7 @@ def observation_from_dict(data: dict[str, Any]) -> CaseObservation:
         stack_name=str(data.get("stackName", "")),
         started_at=str(data.get("startedAt", "")),
         ended_at=str(data.get("endedAt", "")),
+        inconclusive=str(redact_value(data.get("inconclusive", ""))),
     )
 
 
