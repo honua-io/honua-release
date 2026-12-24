@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
-from typing import Sequence
+from typing import Any, Sequence
 
 from .assertions import parse_utc
 from .models import (
@@ -27,6 +27,7 @@ COUNT_KEYS = (
     OutcomeStatus.UNEXPECTED_PASS.value,
     OutcomeStatus.SKIPPED.value,
     OutcomeStatus.MISSING_ASSERTION.value,
+    OutcomeStatus.INCONCLUSIVE.value,
 )
 
 
@@ -152,6 +153,8 @@ def _classify_status(
     if not _is_finite_number(obs.recovery_seconds) or obs.recovery_seconds <= 0:
         return OutcomeStatus.UNEXPECTED_FAIL
     failed = {item.name for item in assertions if not item.passed}
+    if obs.inconclusive:
+        return OutcomeStatus.UNEXPECTED_FAIL if failed else OutcomeStatus.INCONCLUSIVE
     if spec.expectation is Expectation.PASS:
         return OutcomeStatus.PASS if not failed else OutcomeStatus.UNEXPECTED_FAIL
     if not failed:
@@ -178,6 +181,7 @@ def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
             error=reason,
             recovery_seconds=None,
             expectation_note=spec.expectation_note,
+            notes=obs.notes,
         )
     assertions = _collect_assertions(spec, obs)
     missing = _missing_names(assertions)
@@ -194,6 +198,7 @@ def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
         recovery_seconds=obs.recovery_seconds,
         recovery_clock=obs.recovery_clock,
         expectation_note=spec.expectation_note,
+        notes=obs.notes,
     )
 
 
@@ -209,6 +214,8 @@ def _case_error(
         return f"missing assertions: {names}"
     if obs.error:
         return obs.error
+    if status is OutcomeStatus.INCONCLUSIVE:
+        return f"inconclusive: {obs.inconclusive}"
     failed = [item.detail or item.name for item in assertions if not item.passed]
     return "; ".join(failed)
 
@@ -231,6 +238,7 @@ def _fail_reasons(
         (OutcomeStatus.MISSING_ASSERTION.value, "cases with missing assertions"),
         (OutcomeStatus.UNEXPECTED_FAIL.value, "unexpected failures"),
         (OutcomeStatus.UNEXPECTED_PASS.value, "unexpected passes"),
+        (OutcomeStatus.INCONCLUSIVE.value, "inconclusive cases"),
     ):
         if counts[key] > 0:
             reasons.append(f"{counts[key]} {label}")
@@ -275,6 +283,15 @@ def _seconds(value: object) -> str:
     return f"{value:.1f}" if _is_finite_number(value) else ""
 
 
+def _attempt_line(case_id: str, attempt: dict[str, Any]) -> str:
+    """One attempt of a case that may repeat its fault with a bigger import."""
+    progress = ", ".join(
+        f"{item['rowsProcessed']} rows after {item['secondsSinceQueued']} s"
+        for item in attempt.get("progressAtFault") or []) or "not reached"
+    return (f"\n`{case_id}` attempt {attempt['attempt']}: {attempt.get('rowsPerImport')} rows per import, "
+            f"at the fault {progress}, `{attempt['status']}`")
+
+
 def render_summary_markdown(summary: SuiteSummary) -> str:
     lines = [
         f"## Live failure suite: **{summary.overall.upper()}**",
@@ -285,7 +302,8 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
             f"Unexpected fail: {summary.counts['unexpected_fail']} | "
             f"Unexpected pass: {summary.counts['unexpected_pass']} | "
             f"Skipped: {summary.counts['skipped']} | "
-            f"Missing assertions: {summary.counts['missing_assertion']}"
+            f"Missing assertions: {summary.counts['missing_assertion']} | "
+            f"Inconclusive: {summary.counts['inconclusive']}"
         ),
         "",
     ]
@@ -305,4 +323,6 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
             f"`{item.status.value}` | {_seconds(item.recovery_seconds)} | {_seconds(clock.get('secondsSinceTaskStopped'))} | "
             f"{_seconds(clock.get('secondsSinceExperimentRequested'))} | {clock.get('judgedFrom', '')} | {detail} |"
         )
+    lines += [_attempt_line(item.case_id, attempt)
+              for item in summary.results for attempt in item.notes.get("attempts") or []]
     return "\n".join(lines) + "\n"

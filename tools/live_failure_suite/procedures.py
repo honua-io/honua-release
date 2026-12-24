@@ -14,6 +14,7 @@ from .gate_stack import RELEASE_ERROR_ALARMS, as_utc
 from .injectors import RollbackTriggers, TargetContext
 from .models import CaseSpec
 from .recovery_clock import task_stop_clock
+from .update_timeline import UpdateTimeline
 from .waiting import StepTimeout
 
 UPDATED = "UPDATE_COMPLETE"
@@ -37,6 +38,9 @@ class Procedure:
     context: TargetContext
     # Time for an entry nobody expects to show after the recovery.
     quiet_inbox_seconds: ClassVar[float] = 180.0
+    # How often the case may be tried while its fault proves nothing, and the time another try must have.
+    max_attempts: ClassVar[int] = 1
+    retry_seconds: ClassVar[float] = 0.0
 
     @property
     def spec(self) -> CaseSpec:
@@ -62,6 +66,14 @@ class Procedure:
         """Slow observations after the recovery, made while the probe and the inbox are still watched."""
 
     def checks(self) -> dict[str, dict[str, Any]]:
+        return {}
+
+    def inconclusive(self) -> str:
+        """Why the fault proved nothing, although it happened; empty when it did what the case needs."""
+        return ""
+
+    def notes(self) -> dict[str, Any]:
+        """What the summary keeps whatever the verdict is, also of a case that failed half-way."""
         return {}
 
     def clean_up(self) -> None:
@@ -189,10 +201,19 @@ class ChangeSetProcedure(Procedure):
 
     def __post_init__(self) -> None:
         self.changes = ChangeSetRunner(self.harness.aws, self.harness.stack, self.harness.deadline)
+        self.timeline = UpdateTimeline(self.harness.stack, self.harness.clock)
 
     def prepare(self) -> None:
         self.prior_task = self.harness.stack.service()["taskDefinition"]
         self.update = self.changes.prepare(self.spec, self.context, self.rollback)
+        self.timeline.note_prior_tasks()
+        self.session.observers.append(self.timeline.look_for_new_task)
+
+    def notes(self) -> dict[str, Any]:
+        if self.changes.executed is None:
+            return {}
+        recovery = self.session.recovery
+        return {"timeline": self.timeline.collect(self.changes.executed, recovery and recovery.recovered)}
 
     def inject(self) -> None:
         self.session.mark_fault()

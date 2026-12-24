@@ -41,6 +41,9 @@ RELEASE_SECONDS = 30
 EXPERIMENT_START_SECONDS = 20
 EXPERIMENT_ACTION_SECONDS = 7
 TASK_REPLACEMENT_SECONDS = 60
+# A stopped task goes on with the work it has for this long: it leaves the load balancer, then ECS asks it to stop and
+# at last kills it.
+SHUTDOWN_SECONDS = 30 + 120
 # An old task loses new database connections once a new task has changed the password.
 PASSWORD_CHANGE_SECONDS = 20
 WATCHDOG_RULE = "watchdog-incident"
@@ -98,6 +101,7 @@ class World:
     rollback: dict[str, Any] = field(default_factory=dict)
     experiment: dict[str, Any] = field(default_factory=dict)
     stopped_tasks: dict[str, dict[str, str]] = field(default_factory=dict)
+    work_ends: dict[str, float] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
     database_password: str = ""
@@ -123,6 +127,7 @@ class World:
 
     def stop_task(self) -> str:
         stopped = self.tasks.pop(0)
+        self.work_ends[stopped.rsplit("/", 1)[-1]] = self.time.now + SHUTDOWN_SECONDS
         self.reachable = bool(self.tasks)
         if self.recovers:
             self.time.after(60, self.start_task)
@@ -183,6 +188,24 @@ class World:
         now = self.time.utc().isoformat()
         ended = {} if status == "IN_PROGRESS" else {"finishedAt": now}
         self.deployments.append({"release": release, "status": status, "createdAt": now, **ended})
+        self.record_event((INSTALL_ID, "Service"), "UPDATE_IN_PROGRESS")
+
+    def record_event(self, resource: tuple[str, str], status: str, reason: str = "") -> None:
+        """Newest first, as CloudFormation lists them. A stack reports itself as one of its own resources."""
+        stack_id, logical_id = resource
+        name = stack_id.split("/")[1]
+        itself = logical_id == name
+        self.stack_events.insert(0, {
+            "StackId": stack_id, "StackName": name, "LogicalResourceId": logical_id,
+            "PhysicalResourceId": stack_id if itself else f"{name}-{logical_id}-1",
+            "ResourceType": "AWS::CloudFormation::Stack" if itself or logical_id == "LaunchStack"
+            else f"AWS::ECS::{logical_id}",
+            "ResourceStatus": status, "Timestamp": self.time.utc().isoformat(),
+            **({"ResourceStatusReason": reason} if reason else {})})
+
+    def update_stacks(self, status: str, reason: str = "") -> None:
+        for stack_id, name in ((STACK_ID, STACK_NAME), (INSTALL_ID, INSTALL_NAME)):
+            self.record_event((stack_id, name), status, reason)
 
     def finish_deployment(self) -> None:
         for item in self.deployments:
@@ -202,6 +225,10 @@ class FakeUpdates:
         world, change = self.world, self.change_sets.pop(name)
         world.status, world.updated = "UPDATE_IN_PROGRESS", world.time.utc().isoformat()
         world.rollback = change["rollback"]
+        world.update_stacks("UPDATE_IN_PROGRESS")
+        world.record_event((STACK_ID, "LaunchStack"), "UPDATE_IN_PROGRESS")
+        world.record_event((INSTALL_ID, "TaskDefinition"), "UPDATE_IN_PROGRESS")
+        world.time.after(5, lambda: world.record_event((INSTALL_ID, "TaskDefinition"), "UPDATE_COMPLETE"))
         self.latest_release += 1
         prior, release = (world.release, dict(world.parameters)), self.latest_release
         world.parameters.update(change["overrides"])
@@ -231,7 +258,12 @@ class FakeUpdates:
         self.world.finish_deployment()
         self.world.image = self.world.parameters["ServerImageUri"]
         self.world.replace_tasks(release)
-        self.world.time.after(20, lambda: setattr(self.world, "status", "UPDATE_COMPLETE"))
+        self.world.record_event((INSTALL_ID, "Service"), "UPDATE_COMPLETE")
+        self.world.time.after(20, self._finish_update)
+
+    def _finish_update(self) -> None:
+        self.world.status = "UPDATE_COMPLETE"
+        self.world.update_stacks("UPDATE_COMPLETE")
 
     def _serve_errors(self, release: int, prior: tuple[int, dict[str, str]]) -> None:
         world = self.world
@@ -249,9 +281,8 @@ class FakeUpdates:
         if finding:
             world.find(finding)
         world.status = "UPDATE_ROLLBACK_IN_PROGRESS"
-        world.stack_events.insert(0, {
-            "ResourceStatus": world.status, "Timestamp": world.time.utc().isoformat(),
-            "ResourceStatusReason": "a rollback trigger fired" if not finding else "a resource failed to update"})
+        world.update_stacks(
+            world.status, "a rollback trigger fired" if not finding else "a resource failed to update")
         if not world.recovers:
             return
 
@@ -259,8 +290,10 @@ class FakeUpdates:
             world.parameters = prior[1]
             world.deploy(prior[0], "SUCCESSFUL")
             world.replace_tasks(prior[0])
+            world.record_event((INSTALL_ID, "Service"), "UPDATE_COMPLETE")
             world.fault = ""
             world.status = "UPDATE_ROLLBACK_COMPLETE"
+            world.update_stacks(world.status)
             world.time.after(60, world.clear_alarms)
 
         world.time.after(60, restored)
@@ -272,6 +305,7 @@ class FakeAws:
     def __init__(self, world: World) -> None:
         self.world = world
         self.updates = FakeUpdates(world)
+        self.experiment_tokens: dict[str, str] = {}
         self.overrides: dict[tuple[str, str], Callable[..., dict[str, Any]]] = {}
 
     def __call__(self, *command: str) -> dict[str, Any]:
@@ -328,8 +362,8 @@ class FakeAws:
         self.updates.change_sets.pop(options["--change-set-name"], None)
         return {}
 
-    def cloudformation_describe_stack_events(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        return {"StackEvents": self.world.stack_events}
+    def cloudformation_describe_stack_events(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"StackEvents": [item for item in self.world.stack_events if item["StackId"] == options["--stack-name"]]}
 
     def rds_describe_events(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         return {"Events": self.world.database_events}
@@ -368,7 +402,9 @@ class FakeAws:
             {"serviceRevisionArn": arn, "taskDefinition": f"{prefix}:{arn.rsplit('-', 1)[1]}"} for arn in args[1:]]}
 
     def elbv2_describe_target_health(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        return {"TargetHealthDescriptions": [{"TargetHealth": {"State": "healthy"}} for _ in self.world.tasks]}
+        return {"TargetHealthDescriptions": [
+            {"Target": {"Id": f"10.0.0.{int(arn.rsplit('/', 1)[-1], 16)}", "Port": 8080},
+             "TargetHealth": {"State": "healthy"}} for arn in self.world.tasks]}
 
     def rds_describe_db_instances(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         available = self.world.variant is StackVariant.HIGH_AVAILABILITY
@@ -401,9 +437,15 @@ class FakeAws:
         return {"experimentTemplate": self.templates()[options["--id"]]}
 
     def fis_start_experiment(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        """AWS answers a client token it has seen with the experiment it started then, and starts none."""
         template_id = args[args.index("--experiment-template-id") + 1]
+        token = args[args.index("--client-token") + 1]
+        if token in self.experiment_tokens:
+            return {"experiment": {"id": self.experiment_tokens[token], "state": {"status": "completed"}}}
+        experiment_id = self.experiment_tokens[token] = f"EXP{len(self.experiment_tokens) + 1}"
         failover = template_id == "EXTdb"
-        self.world.experiment = {"id": "EXP1", "status": "initiating", "reason": "", "target": "", "resolved": ""}
+        self.world.experiment = {
+            "id": experiment_id, "status": "initiating", "reason": "", "target": "", "resolved": ""}
 
         def run() -> None:
             self.world.experiment.update(status="running", resolved=DATABASE_ARN if failover else self.world.tasks[0])
@@ -417,12 +459,12 @@ class FakeAws:
 
         self.world.time.after(EXPERIMENT_START_SECONDS, run)
         self.world.time.after(EXPERIMENT_START_SECONDS + EXPERIMENT_ACTION_SECONDS, act)
-        return {"experiment": {"id": "EXP1", "state": {"status": "initiating"}}}
+        return {"experiment": {"id": experiment_id, "state": {"status": "initiating"}}}
 
     def fis_get_experiment(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         state = self.world.experiment
         action = {"state": {"status": state["status"]}, **({"endTime": state["ended"]} if "ended" in state else {})}
-        return {"experiment": {"id": "EXP1", "actions": {"action": action},
+        return {"experiment": {"id": state["id"], "actions": {"action": action},
                                "state": {"status": state["status"], "reason": state["reason"]}}}
 
     def fis_list_experiment_resolved_targets(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
