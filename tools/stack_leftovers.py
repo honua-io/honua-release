@@ -149,11 +149,12 @@ class _Search:
         self._gate_stacks: list[GateStack] = []
         self._gate_stack_names: set[str] = set()
         self._replaced: Any = None
+        self._listed_ids: dict[str, set] = {}
 
     def run(self) -> list[Leftover]:
-        tree = self._read('the resource list and template', deleted_stack_tree, self._stack['StackId'], missing=[])
+        self._learn_other_stacks()
+        tree = self._own_stacks()
         if tree:
-            self._learn_other_stacks()
             self._bucket_times = self._read('buckets', buckets, missing={})
             for stack in tree:
                 self._listed_resources(stack)
@@ -182,6 +183,16 @@ class _Search:
         self._gate_stack_names = {stack.name for stack in self._gate_stacks}
         self._replaced = min((stack.created for stack in self._gate_stacks if stack.created and self._created
                               and stack.name == own_name and stack.created > self._created), default=None)
+
+    def _own_stacks(self) -> list[ListedStack]:
+        """The stack, its nested stacks, and those an earlier update removed, which only their root id still ties to it."""
+        root_id = self._stack['StackId']
+        own: dict[str, ListedStack] = {}
+        for stack_id in (root_id, *(stack.stack_id for stack in self._gate_stacks if stack.root_id == root_id)):
+            if stack_id not in own:
+                tree = self._read('the resource list and template', deleted_stack_tree, stack_id, missing=[])
+                own.update((stack.stack_id, stack) for stack in tree)
+        return list(own.values())
 
     def _listed_resources(self, stack: ListedStack) -> None:
         for item in stack.resources:
@@ -256,9 +267,14 @@ class _Search:
             known = stack.created and self._created
             return abs((stack.created - self._created).total_seconds()) if known else float('inf')
 
-        return any(physical_id == item.get('PhysicalResourceId')
-                   for stack in sorted(self._gate_stacks, key=distance) if stack.stack_id not in own_ids
-                   for item in self._read(f'the resources of {stack.name}', resource_summaries, stack.stack_id, missing=[]))
+        return any(physical_id in self._physical_ids(stack)
+                   for stack in sorted(self._gate_stacks, key=distance) if stack.stack_id not in own_ids)
+
+    def _physical_ids(self, stack: GateStack) -> set:
+        if stack.stack_id not in self._listed_ids:
+            resources = self._read(f'the resources of {stack.name}', resource_summaries, stack.stack_id, missing=[])
+            self._listed_ids[stack.stack_id] = {item.get('PhysicalResourceId') for item in resources}
+        return self._listed_ids[stack.stack_id]
 
     def _named_resources(self, tree: list[ListedStack]) -> None:
         logical_ids = {item.get('PhysicalResourceId'): item['LogicalResourceId'] for stack in tree for item in stack.resources}

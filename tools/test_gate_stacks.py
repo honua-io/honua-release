@@ -6,6 +6,7 @@ import pytest
 import gate_stacks
 from gate_lane_role_fake import STACK_NAME_TAG, allows, as_gate_lane
 from launch_stack_aws import AwsCommandError
+from launch_stack_observations import ObservationError
 
 STACK_ARN = 'arn:aws:cloudformation:us-east-1:000000000000:stack/{}/1'
 
@@ -78,3 +79,14 @@ def test_every_live_gate_stack_is_found_on_every_page():
         return pages[command[command.index('--next-token') + 1] if '--next-token' in command else None]
 
     assert gate_stacks.live_gate_stack_names(as_gate_lane(aws)) == {'honua-gate-example-review'}
+
+
+@pytest.mark.parametrize('answer', [{}, {'StackSummaries': None}, []])
+def test_an_answer_without_a_stack_list_is_not_an_account_without_stacks(answer):
+    with pytest.raises(ObservationError, match='list-stacks returned no StackSummaries'):
+        gate_stacks.listed_stacks(lambda *_: answer)
+
+
+def test_a_listing_that_repeats_a_page_is_refused():
+    with pytest.raises(ObservationError, match='list-stacks repeated a page'):
+        gate_stacks.listed_stacks(lambda *_: {'StackSummaries': [], 'NextToken': 'same'})
