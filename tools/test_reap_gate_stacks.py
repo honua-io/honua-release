@@ -213,6 +213,13 @@ def test_a_leftover_read_that_is_refused_fails_the_sweep():
     assert report.leftovers == [] and 'snapshots of Database' in report.failed[0]['reason']
 
 
+def test_a_malformed_snapshot_answer_is_noted_as_an_unavailable_check():
+    fake = FakeAws([stack('honua-gate-14')])
+    fake.account._answers['rds', 'describe-db-snapshots'] = lambda _args: {}
+    note, = reaper.retained_snapshots(fake, 'honua-gate-14', STACK_ARN.format('honua-gate-14'))
+    assert note['snapshot'] is None and 'snapshot check unavailable' in note['note']
+
+
 def test_a_nested_stack_is_reported_once_with_its_parent():
     nested = {**stack('honua-gate-14-Install-1', status='DELETE_COMPLETE'), 'DeletionTime': YOUNG,
               'ParentId': STACK_ARN.format('honua-gate-14')}

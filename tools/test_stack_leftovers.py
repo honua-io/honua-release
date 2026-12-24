@@ -176,12 +176,25 @@ def test_a_longer_name_that_no_listed_stack_explains_is_still_not_this_stack():
 
 
 def test_what_a_later_stack_of_the_same_name_holds_is_not_this_stacks():
-    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
+    aws = DeletedStackAws([('FlowLogs', f'/honua/{NAME}/vpc-flow', 'DELETE_COMPLETE'),
+                           ('WafLogs', f'aws-waf-logs-{NAME}', 'DELETE_COMPLETE')])
+    for item in aws.resources[STACK_ID]:
+        item['ResourceType'] = 'AWS::Logs::LogGroup'
     aws.successor_created = LATER
     after = LATER_MS + 3_600_000
     aws.account.buckets = {f'{NAME}-files-of-the-later-stack': '2026-12-20T11:05:00+00:00', f'{NAME}-own': '2026-12-20T10:30:00+00:00'}
-    aws.account.log_groups = {f'/honua/{NAME}/vpc-flow': after}
-    assert found(aws) == {('Bucket', None, f'{NAME}-own'): ('kept', False)}
+    aws.account.log_groups = {f'/honua/{NAME}/vpc-flow': after, f'aws-waf-logs-{NAME}': LATER_MS}
+    assert found(aws) == {('Bucket', None, f'{NAME}-own'): ('kept', False), ('LogGroup', 'WafLogs', None): ('kept', False)}
+
+
+def test_the_snapshot_of_a_replaced_database_is_documented_by_its_replace_policy():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
+    aws.account.add_snapshot('replaced', f'{NAME}-database-0', LATER)
+    aws.account.tagged = {snapshot_arn('replaced'): stack_tags('Database')}
+    assert found(aws) == {('DBSnapshot', 'Database', 'replaced'): ('kept', False)}
+    replacing = {**TEMPLATE['Database'], 'UpdateReplacePolicy': 'Snapshot'}
+    aws.templates[STACK_ID] = {**TEMPLATE, 'Database': replacing}
+    assert found(aws) == {('DBSnapshot', 'Database', 'replaced'): ('kept', True)}
 
 
 def test_backup_snapshots_are_documented_by_a_kept_vault_and_automated_ones_leave_with_the_database():

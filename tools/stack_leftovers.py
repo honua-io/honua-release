@@ -146,11 +146,13 @@ class _Search:
         self._unread: list[str] = []
         self._removed = removed
         self._bucket_times: dict[str, Any] = {}
+        self._gate_stack_names: set[str] = set()
         self._replaced: Any = None
 
     def run(self) -> list[Leftover]:
         tree = self._read('the resource list and template', deleted_stack_tree, self._stack['StackId'], missing=[])
         if tree:
+            self._learn_other_stacks()
             self._bucket_times = self._read('buckets', buckets, missing={})
             for stack in tree:
                 self._listed_resources(stack)
@@ -172,6 +174,13 @@ class _Search:
     def _add(self, physical_id: str, leftover: Leftover) -> None:
         if physical_id not in self._removed:
             self._found.setdefault((leftover.resource_type, physical_id), leftover)
+
+    def _learn_other_stacks(self) -> None:
+        creations = self._read('gate stack names', gate_stack_creations, missing=[])
+        own_name = self._stack['StackId'].split('/')[1]
+        self._gate_stack_names = {name for name, _ in creations}
+        self._replaced = min((created for name, created in creations if created and self._created
+                              and name == own_name and created > self._created), default=None)
 
     def _listed_resources(self, stack: ListedStack) -> None:
         for item in stack.resources:
@@ -224,7 +233,8 @@ class _Search:
             return KEPT if physical_id in self._bucket_times else None
         if resource_type == SNAPSHOT:
             return self._snapshot_state(aws, physical_id)
-        return KEPT if physical_id in log_groups(aws, physical_id) else None
+        groups = log_groups(aws, physical_id)
+        return KEPT if physical_id in groups and self._from_its_time(groups[physical_id]) else None
 
     @staticmethod
     def _snapshot_state(aws: Any, snapshot_id: str) -> str | None:
@@ -240,26 +250,22 @@ class _Search:
                 self._add(key_id, Leftover(KEY, '', False, state, key_id))
 
     def _named_resources(self, tree: list[ListedStack]) -> None:
-        creations = self._read('gate stack names', gate_stack_creations, missing=[])
-        names = {name for name, _ in creations}
-        self._replaced = min((created for name, created in creations if created and self._created
-                              and name == tree[0].name and created > self._created), default=None)
         logical_ids = {item.get('PhysicalResourceId'): item['LogicalResourceId'] for stack in tree for item in stack.resources}
         for stack in tree:
             for name, created in self._bucket_times.items():
-                if names_stack(name, stack.name, names) and self._from_its_time(created):
+                if names_stack(name, stack.name, self._gate_stack_names) and self._from_its_time(created):
                     self._add(name, Leftover(BUCKET, logical_ids.get(name, ''), False, name=name))
             documented = _service_log_groups(stack)
-            for name in self._log_group_names(stack, names):
+            for name in self._log_group_names(stack):
                 logical_id = documented.get(name) or logical_ids.get(name, '')
                 self._add(name, Leftover(LOG_GROUP, logical_id, name in documented, name=name))
 
-    def _log_group_names(self, stack: ListedStack, gate_stack_names: set[str]) -> set[str]:
+    def _log_group_names(self, stack: ListedStack) -> set[str]:
         own = set()
         for service in LOG_GROUP_PREFIXES:
             groups = self._read(f'log groups {service}', log_groups, f'{service}{stack.name}', missing={})
             own |= {name for name, created in groups.items() if self._from_its_time(created)
-                    and names_stack(name.removeprefix(service), stack.name, gate_stack_names)}
+                    and names_stack(name.removeprefix(service), stack.name, self._gate_stack_names)}
         for service, resource_type in ((DATABASE_LOGS, DATABASE), (INSIGHTS_LOGS, CLUSTER)):
             for item in stack.of_type(resource_type):
                 own |= set(self._read(f"log groups of {item['LogicalResourceId']}", log_groups,
