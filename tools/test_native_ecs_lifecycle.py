@@ -4,10 +4,11 @@ import json
 
 import pytest
 
+from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError, ReadinessPendingError
 from leftover_account_fake import LeftoverAccount
 from native_ecs_attempt import StackAttempt, open_attempt
-from native_ecs_lifecycle import QualificationRun, ReadinessWait, qualify_installation, verify_installation
+from native_ecs_lifecycle import QualificationRun, ReadinessWait, cleanup_stack, qualify_installation, verify_installation
 from test_launch_stack_observations import DIGEST, IMAGE, STACK, FakeAws
 
 STACK_ID = f'arn:aws:cloudformation:us-east-1:000000000000:stack/{STACK}/00000000-0000-0000-0000-000000000001'
@@ -194,6 +195,62 @@ def test_wrong_runtime_digest_skips_journey_and_still_deletes(attempt):
     with pytest.raises(ObservationError, match='platform digest'):
         qualify_installation(aws, candidate, _run(attempt, lambda _: pytest.fail('journey ran')))
     assert aws.delete_count == 1
+
+
+class FailedInstallAws(LifecycleAws):
+    """An install that failed late and could not roll back: CloudFormation refuses to update it."""
+
+    def __init__(self, blocking=()):
+        super().__init__()
+        self.blocking = set(blocking)
+
+    def prepare_delete(self, stack_id):
+        raise ObservationError('Cannot disable deletion protection while stack is in ROLLBACK_FAILED')
+
+    def __call__(self, service, operation, *args):
+        if operation == 'wait' and args[0] == 'stack-create-complete':
+            self.stack['StackStatus'] = 'ROLLBACK_FAILED'
+            raise AwsCommandError('aws cloudformation wait failed')
+        if operation == 'wait' and self.blocking:
+            self.stack['StackStatus'] = 'DELETE_FAILED'
+            for resource in self.data['list-stack-resources']['StackResourceSummaries']:
+                if resource['LogicalResourceId'] in self.blocking:
+                    resource['ResourceStatus'] = 'DELETE_FAILED'
+            raise AwsCommandError('aws cloudformation wait failed')
+        return super().__call__(service, operation, *args)
+
+
+def test_an_install_that_failed_to_roll_back_is_deleted_without_an_update(attempt):
+    aws = FailedInstallAws()
+    with pytest.raises(AwsCommandError):
+        qualify_installation(aws, CANDIDATE, _run(attempt))
+    assert aws.delete_count == 1 and aws.stack['StackStatus'] == 'DELETE_COMPLETE'
+
+
+def test_a_protected_resource_that_blocks_the_deletion_is_named(attempt):
+    aws = FailedInstallAws(blocking=['Service'])
+    with pytest.raises(ObservationError, match=r'blocked by Service \(AWS::ECS::Service\)'):
+        qualify_installation(aws, CANDIDATE, _run(attempt))
+
+
+def test_a_failed_install_with_termination_protection_is_not_deleted(attempt):
+    aws = FailedInstallAws()
+    aws.stack['EnableTerminationProtection'] = True
+    with pytest.raises(ObservationError, match='termination protection'):
+        qualify_installation(aws, CANDIDATE, _run(attempt))
+    assert aws.delete_count == 0
+
+
+@pytest.mark.parametrize('created_id', [None, STACK_ID[:-1] + '2'])
+def test_a_failed_install_this_attempt_did_not_create_is_not_deleted(attempt, created_id):
+    aws = FailedInstallAws()
+    aws.stack['StackStatus'] = 'ROLLBACK_FAILED'
+    with open_attempt(attempt, IMAGE) as owned:
+        if created_id:
+            owned.pin_arn(created_id)
+        with pytest.raises(ObservationError, match='ROLLBACK_FAILED'):
+            cleanup_stack(aws, owned, aws.stack)
+    assert aws.delete_count == 0
 
 
 def test_retained_resource_fails_cleanup(attempt):
