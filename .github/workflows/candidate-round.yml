@@ -72,6 +72,7 @@ jobs:
       server_digest: ${{ steps.lock.outputs.server_digest }}
       installer_sha: ${{ steps.lock.outputs.installer_sha }}
       geospatial_grpc_sha: ${{ steps.lock.outputs.geospatial_grpc_sha }}
+      console_sha: ${{ steps.lock.outputs.console_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -117,9 +118,10 @@ jobs:
     secrets: inherit
 
   journey-installed:
-    needs: install
+    needs: [candidate, install]
     uses: ./.github/workflows/gate-journey.yml
     with:
+      console_ref: ${{ needs.candidate.outputs.console_sha }}
       stack_url: ${{ needs.install.outputs.stack_url }}
     secrets: inherit
 

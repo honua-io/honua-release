@@ -192,8 +192,8 @@ receipts exist.
 `candidate-round.yml` measures `install`, `journey-installed`, `clients-through-waf`,
 `live-regression` and `runs-itself` for one candidate ID, given on dispatch or regenerated from the
 trunk manifest on its weekly schedule. Its first job regenerates the qualification lock from the
-checked-out manifest, or from the snapshot `candidate_ref` names, and refuses bytes whose sha256 is not the candidate ID; the server image and
-the installer commit come from that lock.
+checked-out manifest, or from the snapshot `candidate_ref` names, and refuses bytes whose sha256 is not the candidate ID; the server image,
+the installer commit and the Console commit whose journey runs come from that lock.
 
 1. `install` calls `produce-launch-stack-proof.yml` with `keep_stack`. It verifies both the
    customer package (`installer.package`) and the distinct qualification package
@@ -212,7 +212,8 @@ the installer commit come from that lock.
    admin API key named for the run that expires within four hours and is revoked when the job ends.
    A key never leaves the job that minted it, because GitHub drops a masked job output; the
    stack's sealed administrator credential is never read. The cloud credentials are dropped before
-   the clients or the browser run.
+   the clients or the browser run. The journey receipt names its Console commit (`consoleSha`); a commit
+   other than the lock's, or fewer checks than the row's criterion lists, fails the row.
 3. `runs-itself` calls `produce-runs-itself-proof.yml` on its own fresh stack set installed from the
    same lock-bound qualification package (`installer.qualificationPackage`) at the same time. Before
    running faults it verifies each stack's original CloudFormation template body against the
