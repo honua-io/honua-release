@@ -109,8 +109,8 @@ def change_set_is_ready(drill: Drill, target: tuple[str, ...]) -> bool:
 
 
 def teardown_facts(drill: Drill) -> dict[str, Any]:
-    """Both teardown steps must have reported; a step that never ran leaves its part unproven."""
-    reports = [drill.facts(f"teardown-{part}") for part in ("copies", "source")]
+    """Every teardown step must have reported; a step that never ran leaves its part unproven."""
+    reports = [drill.facts(f"teardown-{part}") for part in drill.names]
     left = [problem for report in reports for problem in report.get("left", ["a teardown step did not report"])]
     return {"alwaysRan": all("left" in report for report in reports), "left": left}
 

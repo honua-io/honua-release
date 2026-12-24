@@ -278,19 +278,6 @@ jobs:
         if: inputs.drill == 'upgrade'
         run: python3 tools/run_cfn_upgrade_dr_drill.py change-image --step rollback --image "$HONUA_DRILL_PRIOR_IMAGE"
 
-      # Neither evidence step runs on a cancelled run: the next job starts deleting at once.
-      - name: Assume the gate lane role for the evidence
-        if: failure() && steps.source.outcome != 'skipped'
-        uses: ./.github/actions/gate-roles
-        with:
-          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
-          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
-
-      - name: Keep each install's log lines and service events
-        if: failure() && steps.source.outcome != 'skipped'
-        timeout-minutes: 10
-        run: python3 tools/run_cfn_upgrade_dr_drill.py collect-evidence --out "$RUNNER_TEMP/drill-evidence"
-
       - name: Write down what was measured
         if: always()
         run: python3 tools/run_cfn_upgrade_dr_drill.py measurements --out "$RUNNER_TEMP/drill-measurements"
@@ -304,11 +291,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Upload the evidence of a failed drill
+      - name: Upload the unexpected sign-in answers
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cfn-drill-evidence-${{ github.run_attempt }}
+          name: cfn-drill-sign-in-answers-${{ github.run_attempt }}
           path: ${{ runner.temp }}/drill-evidence
           if-no-files-found: ignore
           retention-days: 30
@@ -348,7 +335,41 @@ jobs:
           name: cfn-drill-measurements-${{ needs.drill.outputs.attempt }}
           path: ${{ runner.temp }}/gate-stack
 
-      - name: Assume the gate lane role to delete the restored copies
+      - name: Assume the gate lane role for the evidence
+        if: always() && needs.drill.result != 'success'
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Keep the log lines and service events of an unfinished drill
+        if: always() && needs.drill.result != 'success'
+        timeout-minutes: 10
+        run: python3 tools/run_cfn_upgrade_dr_drill.py collect-evidence --out "$RUNNER_TEMP/drill-evidence"
+
+      - name: Upload the evidence
+        if: always() && needs.drill.result != 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cfn-drill-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/drill-evidence
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Renew the gate lane role to delete the restore steps
+        if: always()
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Delete the restore steps and prove nothing is left
+        if: always()
+        env:
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+        run: python3 tools/run_cfn_upgrade_dr_drill.py tear-down --role steps
+
+      - name: Renew the gate lane role to delete the restored stack
         if: always()
         uses: ./.github/actions/gate-roles
         with:
@@ -359,9 +380,9 @@ jobs:
         if: always()
         env:
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
-        run: python3 tools/run_cfn_upgrade_dr_drill.py tear-down --part copies
+        run: python3 tools/run_cfn_upgrade_dr_drill.py tear-down --role restored
 
-      - name: Renew the gate lane role to delete the source
+      - name: Renew the gate lane role to delete the source with its snapshot
         if: always()
         uses: ./.github/actions/gate-roles
         with:
@@ -372,7 +393,7 @@ jobs:
         if: always()
         env:
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
-        run: python3 tools/run_cfn_upgrade_dr_drill.py tear-down --part source
+        run: python3 tools/run_cfn_upgrade_dr_drill.py tear-down --role source
 
       - name: Drop the deleted sign-in callbacks
         if: always()

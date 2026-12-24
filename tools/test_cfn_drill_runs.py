@@ -25,8 +25,10 @@ from cfn_upgrade_proof import build_upgrade_receipts
 from drill_service import DrillLayer, write_and_read_back
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError
+import live_failure_stack
 from live_failure_stack import Journal
 from live_failure_suite.service_api import ServiceApi, ServiceError
+from live_failure_suite.waiting import StepTimeout
 from restore_steps import COPY_FILES_CODE
 import run_cfn_upgrade_dr_drill as cli
 from runs_itself_install import InstallConfig
@@ -42,7 +44,9 @@ NEW_KEY = "restored-key"
 def account(monkeypatch):
     monkeypatch.setattr(cfn_drill_stacks, "build_disposable_template", _write_template)
     monkeypatch.setattr(cfn_drill_stacks, "publish_bound_template", lambda _config, _built: None)
-    return FakeAccount()
+    account = FakeAccount()
+    monkeypatch.setattr(live_failure_stack, "SYSTEM_CLOCK", account.time.clock())
+    return account
 
 
 def _write_template(config):
@@ -83,8 +87,8 @@ def verify(drill):
 
 
 def delete_everything(drill):
-    for part, roles in cli.TEARDOWN_ROLES.items():
-        drill.journal.record(f"teardown-{part}", left=tear_down(drill, roles))
+    for role in drill.names:
+        drill.journal.record(f"teardown-{role}", left=tear_down(drill, role))
 
 
 def test_the_restore_drill_ends_in_a_proof_its_verifier_accepts(make_drill):
@@ -156,7 +160,7 @@ def test_the_restore_steps_do_not_run_next_to_a_serving_server(make_drill):
     snapshot_source(drill)
     create_restored(drill, {})
     drill.aws.stacks[drill.name("restored")].parameters["MinTasks"] = "1"
-    with pytest.raises(ObservationError, match="must be stopped"):
+    with pytest.raises(StepTimeout, match="the restored server to stop"):
         run_restore_steps(drill)
 
 
@@ -210,7 +214,7 @@ def test_teardown_finds_the_stacks_by_name_when_the_journal_is_lost(make_drill):
     drill = make_drill()
     restore(drill)
     lost = Drill(drill.config, drill.aws, Journal(drill.config.journal_dir / "empty.json"), drill.clock)
-    assert [tear_down(lost, roles) for roles in cli.TEARDOWN_ROLES.values()] == [[], []]
+    assert [tear_down(lost, role) for role in lost.names] == [[], [], []]
     assert drill.aws.snapshots == {}
     deleted = [call[call.index("--stack-name") + 1].split("/")[1] for call in drill.aws.calls if call[1] == "delete-stack"]
     assert deleted == [drill.name("steps"), drill.name("restored"), drill.name("source")]
@@ -221,9 +225,10 @@ def test_a_teardown_that_leaves_something_is_red_and_gets_no_receipt(make_drill,
     restore(drill)
     verify(drill)
     drill.aws.kept_on_delete[f"{drill.name('source')}-database-x"] = "DELETE_SKIPPED"
-    cli.tear_down_step(drill, SimpleNamespace(part="copies"))
+    for role in ("steps", "restored"):
+        cli.tear_down_step(drill, SimpleNamespace(role=role))
     with pytest.raises(ObservationError, match="left behind: Database"):
-        cli.tear_down_step(drill, SimpleNamespace(part="source"))
+        cli.tear_down_step(drill, SimpleNamespace(role="source"))
     with pytest.raises(ProofError, match="cleanup.left"):
         build_booted_receipts(restore_proof(drill, CANDIDATE), CANDIDATE)
 
@@ -232,7 +237,7 @@ def test_a_teardown_that_never_reported_gets_no_receipt(make_drill):
     drill = make_drill()
     restore(drill)
     verify(drill)
-    drill.journal.record("teardown-copies", left=[])
+    drill.journal.record("teardown-restored", left=[])
     with pytest.raises(ProofError, match="alwaysRan"):
         build_booted_receipts(restore_proof(drill, CANDIDATE), CANDIDATE)
 
@@ -241,7 +246,31 @@ def test_teardown_leaves_the_stack_of_another_attempt_alone(make_drill):
     drill = make_drill()
     create_source(drill, {})
     drill.aws.stacks[drill.name("source")].tags = [{"Key": "HonuaGateAttempt", "Value": "42-2"}]
-    assert "does not belong to this run" in tear_down(drill, ("source",))[0]
+    assert "does not belong to this run" in tear_down(drill, "source")[0]
+    assert "delete-stack" not in [call[1] for call in drill.aws.calls]
+
+
+def cancel_while_the_restored_stack_is_created(drill):
+    create_source(drill, {})
+    snapshot_source(drill)
+    drill.aws.interrupted = True
+    with pytest.raises(KeyboardInterrupt):
+        create_restored(drill, {})
+    drill.aws.interrupted = False
+
+
+def test_a_run_cancelled_while_a_stack_is_created_leaves_nothing(make_drill):
+    drill = make_drill()
+    cancel_while_the_restored_stack_is_created(drill)
+    before = drill.aws.time.now
+    assert [tear_down(drill, role) for role in drill.names] == [[], [], []]
+    assert drill.aws.time.now - before < 60, "the deletion waited for the creation"
+
+
+def test_the_source_stays_while_a_stack_restored_from_it_still_needs_its_keys(make_drill):
+    drill = make_drill()
+    cancel_while_the_restored_stack_is_created(drill)
+    assert tear_down(drill, "source") == [f"{drill.name('source')} is kept: {drill.name('restored')} still uses it"]
     assert "delete-stack" not in [call[1] for call in drill.aws.calls]
 
 

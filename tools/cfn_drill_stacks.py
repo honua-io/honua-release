@@ -7,7 +7,8 @@ import json
 from typing import Any
 
 from gate_restored_databases import RESTORES_DATABASE_TAG, remove_restored_copy, restore_names
-from launch_stack_aws import STACK_CAPABILITIES
+from gate_stacks import live_gate_stack_names
+from launch_stack_aws import STACK_CAPABILITIES, update_tags
 from launch_stack_observations import require
 from launch_stack_profile import ELASTICACHE_PREFIX
 from live_failure_stack import (
@@ -49,8 +50,12 @@ class Drill:
     journal: Journal
     clock: Clock
 
+    @property
+    def names(self) -> dict[str, str]:
+        return stack_names(self.config.run_id)
+
     def name(self, role: str) -> str:
-        return stack_names(self.config.run_id)[role]
+        return self.names[role]
 
     def facts(self, role: str) -> dict[str, Any]:
         return self.journal.stacks.get(role, {})
@@ -120,7 +125,6 @@ def create_restored(drill: Drill, environ: dict[str, str]) -> None:
     create_install(drill, "restored", {
         **sign_in_parameters(environ), **MAINTENANCE_TASKS, "RestoreSnapshotIdentifier": snapshot,
         "RestoreSecretArns": outputs["RestoreSecretArns"], "WrappingKmsKeyArns": outputs["WrappingKmsKeyArns"]})
-    drill.wait(lambda: not running_tasks(drill, "restored"), (SERVICE_LIMIT_SECONDS, "the restored server to stop"))
     given = {item["ParameterKey"]: item["ParameterValue"] for item in drill.stack("restored")["Parameters"]}
     drill.journal.record(
         "recovery", databaseSeconds=database_restore_seconds(drill),
@@ -139,7 +143,7 @@ def database_restore_seconds(drill: Drill) -> float:
 
 def run_restore_steps(drill: Drill) -> None:
     """Do what the restore guide asks before the restored server opens: end old credentials and bring the files over."""
-    require(not running_tasks(drill, "restored"), "the restored server must be stopped for the restore steps")
+    drill.wait(lambda: has_stopped(drill, "restored"), (SERVICE_LIMIT_SECONDS, "the restored server to stop"))
     template = write_steps_template(drill.config.journal_dir)
     database = drill.aws("rds", "describe-db-instances", "--db-instance-identifier",
                          drill.facts("recovery")["restoredInstance"])["DBInstances"][0]
@@ -156,19 +160,27 @@ def run_restore_steps(drill: Drill) -> None:
 def invalidation_is_healthy(drill: Drill) -> bool:
     """The container reports healthy only after a new connection counted no remaining credential."""
     cluster = drill.resources("restored")["Cluster"]
-    tasks = tasks_of(drill.aws, cluster, drill.resources("steps")[INVALIDATION_SERVICE])
+    tasks = tasks_of(drill.aws, (cluster, drill.resources("steps")[INVALIDATION_SERVICE]))
     return bool(tasks) and all(task.get("healthStatus") == "HEALTHY" for task in tasks)
 
 
-def tasks_of(aws: Any, cluster: str, service: str) -> list[dict[str, Any]]:
-    listed = aws("ecs", "list-tasks", "--cluster", cluster, "--service-name", service.rsplit("/", 1)[-1],
-                 "--desired-status", "RUNNING").get("taskArns") or []
+def tasks_of(aws: Any, service: tuple[str, str], desired: str = "RUNNING") -> list[dict[str, Any]]:
+    cluster, name = service
+    listed = aws("ecs", "list-tasks", "--cluster", cluster, "--service-name", name.rsplit("/", 1)[-1],
+                 "--desired-status", desired).get("taskArns") or []
     return aws("ecs", "describe-tasks", "--cluster", cluster, "--tasks", *listed)["tasks"] if listed else []
 
 
-def running_tasks(drill: Drill, role: str) -> list[dict[str, Any]]:
+def server_service(drill: Drill, role: str) -> tuple[str, str]:
     resources = drill.resources(role)
-    return tasks_of(drill.aws, resources["Cluster"], resources["Service"])
+    return resources["Cluster"], resources["Service"]
+
+
+def has_stopped(drill: Drill, role: str) -> bool:
+    """No task runs or is still ending; one that is asked to stop goes on working until it has."""
+    service = server_service(drill, role)
+    ending = [task for task in tasks_of(drill.aws, service, "STOPPED") if task["lastStatus"] != "STOPPED"]
+    return not ending and not tasks_of(drill.aws, service)
 
 
 def updated_parameters(stack: dict[str, Any], changes: dict[str, str]) -> str:
@@ -180,9 +192,10 @@ def updated_parameters(stack: dict[str, Any], changes: dict[str, str]) -> str:
 def open_restored(drill: Drill) -> None:
     update = StackUpdate(drill, "restored")
     drill.aws("cloudformation", "update-stack", "--stack-name", update.before["StackId"], "--use-previous-template",
-              "--capabilities", *STACK_CAPABILITIES, "--parameters", updated_parameters(update.before, SERVING_TASKS))
+              "--capabilities", *STACK_CAPABILITIES, "--tags", *update_tags(update.before),
+              "--parameters", updated_parameters(update.before, SERVING_TASKS))
     update.follow()
-    drill.wait(lambda: bool(running_tasks(drill, "restored")), (SERVICE_LIMIT_SECONDS, "the restored server to start"))
+    drill.wait(lambda: bool(tasks_of(drill.aws, server_service(drill, "restored"))), (SERVICE_LIMIT_SECONDS, "the restored server to start"))
 
 
 @dataclass
@@ -212,7 +225,7 @@ class StackUpdate:
 def running_server(drill: Drill, role: str) -> tuple[str, str]:
     """The one image digest and processor architecture that the running tasks report."""
     seen = set()
-    for task in running_tasks(drill, role):
+    for task in tasks_of(drill.aws, server_service(drill, role)):
         images = [item.get("imageDigest", "") for item in task["containers"] if item["name"] == SERVER_CONTAINER]
         architectures = [item["value"] for item in task.get("attributes") or [] if item["name"] == ARCHITECTURE_ATTRIBUTE]
         seen.add((*images, *architectures))
@@ -226,17 +239,20 @@ def remove_snapshot(drill: Drill, facts: dict[str, Any]) -> list[str]:
             for problem in remove_restored_copy(drill.aws, restore_names(database, facts["name"]))]
 
 
-def tear_down(drill: Drill, roles: tuple[str, ...]) -> list[str]:
-    """Delete the run's stacks of these roles, in order, and return everything that is left, in words."""
-    problems = []
-    for role in roles:
-        facts = {**drill.facts(role), "name": drill.name(role)}
-        problems += attempt(facts, lambda facts=facts: find_stack(drill.aws, facts))
-        if facts.get("id"):
-            problems += attempt(facts, lambda facts=facts: request_deletion(drill.config, drill.aws, facts))
-        if facts.get("own"):
-            problems += finish_deletion(drill, facts)
-    return problems
+def tear_down(drill: Drill, role: str) -> list[str]:
+    """Delete one of the run's stacks and return everything that is left of it, in words."""
+    facts = {**drill.facts(role), "name": drill.name(role)}
+    problems = attempt(facts, lambda: stacks_that_use(drill, role)) or attempt(facts, lambda: find_stack(drill.aws, facts))
+    if not problems and facts.get("id"):
+        problems = attempt(facts, lambda: request_deletion(drill.config, drill.aws, facts))
+    return problems + (finish_deletion(drill, facts) if facts.get("own") else [])
+
+
+def stacks_that_use(drill: Drill, role: str) -> list[str]:
+    """The restored stack runs on the source's keys, and the steps run in its network, so each goes before the next."""
+    live = live_gate_stack_names(drill.aws)
+    earlier = list(drill.names.values())[:list(drill.names).index(role)]
+    return [f"{drill.name(role)} is kept: {name} still uses it" for name in earlier if name in live]
 
 
 def finish_deletion(drill: Drill, facts: dict[str, Any]) -> list[str]:

@@ -1,8 +1,8 @@
 """What the gate lane role may ask AWS by name, so that a fake account refuses calls the real one would refuse.
 
 An allow on gate-named resources does not cover a call that names no resource: AWS checks such a call against
-every resource. An operation missing here is refused; add it only when the role's policy allows it. Conditions on
-tags are not modelled.
+every resource. An operation missing here is refused; add it only when the role's policy allows it. Of the conditions
+on tags only one is modelled: a stack is created or updated with the gate tag in the request itself.
 """
 from __future__ import annotations
 
@@ -27,6 +27,8 @@ STACK_OPERATIONS = (
     'describe-stack-events', 'describe-stack-resource', 'list-stack-resources', 'get-template')
 # These must pass the CloudFormation service role themselves; the CLI adapter adds it to updates and deletions.
 NEEDS_SERVICE_ROLE = ('create-stack', 'continue-update-rollback', 'create-change-set')
+NEEDS_GATE_TAG = ('create-stack', 'update-stack')
+GATE_TAG_RE = re.compile(r'Key=HonuaGate,Value=true|"Key": "HonuaGate", "Value": "true"')
 UNSCOPED = {('cloudformation', 'list-stacks'), ('logs', 'describe-log-groups'), ('sts', 'get-caller-identity')}
 # The options that can name the resource each operation is allowed on, with the names the policy matches.
 SCOPED = {
@@ -55,6 +57,8 @@ def allows(command: tuple[str, ...]) -> bool:
     if operation in UNSCOPED:
         return True
     if command[1] in NEEDS_SERVICE_ROLE and '--role-arn' not in command:
+        return False
+    if command[1] in NEEDS_GATE_TAG and not any(GATE_TAG_RE.search(argument) for argument in command):
         return False
     named = [(pattern, command[command.index(option) + 1])
              for option, pattern in SCOPED.get(operation, {}).items() if option in command]

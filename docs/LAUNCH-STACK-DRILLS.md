@@ -9,8 +9,8 @@ It needs no earlier release. The drill:
 
 1. installs the candidate, imports a small layer and attaches a file to one feature;
 2. snapshots the database;
-3. creates a second stack from the snapshot, with the restore parameters a customer uses, and waits until no server
-   task runs;
+3. creates a second stack from the snapshot, with the restore parameters a customer uses, and waits until its server
+   has stopped;
 4. deletes the restored sign-in sessions and secrets, and copies the files, from a small stack next to it;
 5. opens the restored server and compares its features and the file with the source;
 6. checks that the restored server refuses the source's session, and its API key once that is revoked;

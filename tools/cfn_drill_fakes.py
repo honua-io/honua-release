@@ -29,6 +29,8 @@ DATABASE_SECONDS = 600
 # The last update's end is still what the stack reports when the request for the next one returns.
 UPDATE_STARTS_SECONDS = 3
 UPDATE_SECONDS = 300
+# ECS starts one task with a new service; scaling to zero then gives it this long to end.
+FIRST_TASK_STOPS_SECONDS = 100
 STARTED = dt.datetime(2027, 1, 5, tzinfo=dt.timezone.utc)
 
 
@@ -65,7 +67,7 @@ class Stack:
     created: float
     resources: dict[str, tuple[str, str]] = field(default_factory=dict)
     outputs: dict[str, str] = field(default_factory=dict)
-    status: str = "CREATE_COMPLETE"
+    status: str = "CREATE_IN_PROGRESS"
     updated: str = ""
     update: tuple[float, dict[str, str]] | None = None
     data: Data = field(default_factory=Data)
@@ -89,6 +91,7 @@ class FakeAccount:
         self.change_sets: dict[str, dict[str, str]] = {}
         self.calls: list[tuple[str, ...]] = []
         self.kept_on_delete: dict[str, str] = {}
+        self.interrupted = False
         self.invalidate, self.copy_files, self.invalidation_health = True, True, "HEALTHY"
         self.service = FakeInstalls(self)
         self._as_lane = as_gate_lane(self._answer)
@@ -105,6 +108,8 @@ class FakeAccount:
         return self.stacks[name]
 
     def _progress(self, stack: Stack) -> None:
+        if stack.status == "CREATE_IN_PROGRESS" and self.time.now >= stack.created + CREATE_SECONDS:
+            stack.status = "CREATE_COMPLETE"
         if stack.update is None or self.time.now < stack.update[0]:
             return
         starts, changes = stack.update
@@ -117,6 +122,10 @@ class FakeAccount:
 
     def _answer(self, service: str, operation: str, *args: str) -> dict:
         if operation == "wait":
+            if self.interrupted:
+                raise KeyboardInterrupt
+            if args[0] == "stack-create-complete":
+                self.time.advance(CREATE_SECONDS)
             return {}
         options = {name: value for name, value in zip(args, args[1:] + ("",)) if name.startswith("--")}
         return getattr(self, f"{service}_{operation}".replace("-", "_"))(options)
@@ -135,7 +144,6 @@ class FakeAccount:
             self._install(stack)
         else:
             self._run_steps(stack, json.loads(Path(options["--template-body"].removeprefix("file://")).read_text()))
-        self.time.advance(CREATE_SECONDS)
         return {"StackId": stack.id}
 
     def _install(self, stack: Stack) -> None:
@@ -159,6 +167,7 @@ class FakeAccount:
         source, target = (self.stacks[given[name].removesuffix("-files")] for name in ("SourceBucket", "TargetBucket"))
         assert given["DatabaseOwnerSecretArn"] == f"{source.name}-owner-secret"
         assert given["DatabaseHost"] == f"{target.name}-database-x.rds" and set(given) == set(template["Parameters"])
+        assert self.time.now >= target.created + CREATE_SECONDS + FIRST_TASK_STOPS_SECONDS, "a server task still runs"
         if self.invalidate:
             target.data.sessions.clear()
         if self.copy_files:
@@ -247,12 +256,17 @@ class FakeAccount:
         if options["--service-name"] == "steps":
             return {"taskArns": ["steps-task"]}
         stack = self.stacks[options["--cluster"].removesuffix("-Cluster-x")]
+        if options["--desired-status"] == "STOPPED":
+            return {"taskArns": [] if stack.tasks else ["first-task"]}
         return {"taskArns": [f"{stack.name}-task"] * stack.tasks}
 
     def ecs_describe_tasks(self, options: dict) -> dict:
         if options["--tasks"] == "steps-task":
             return {"tasks": [{"healthStatus": self.invalidation_health, "containers": []}]}
         stack = self.stacks[options["--cluster"].removesuffix("-Cluster-x")]
+        if options["--tasks"] == "first-task":
+            ended = self.time.now >= stack.created + CREATE_SECONDS + FIRST_TASK_STOPS_SECONDS
+            return {"tasks": [{"lastStatus": "STOPPED" if ended else "DEACTIVATING", "containers": []}]}
         return {"tasks": [{"attributes": [{"name": "ecs.cpu-architecture", "value": "arm64"}], "containers": [
             {"name": "postgis", "imageDigest": "sha256:" + "9" * 64}, {"name": "honua", "imageDigest": stack.image}]}]}
 

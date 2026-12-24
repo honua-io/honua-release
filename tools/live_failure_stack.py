@@ -227,7 +227,8 @@ def log_group_problems(aws: Any, name: str) -> list[str]:
 
 
 def settled(aws: Any, stack_ref: str) -> dict[str, Any]:
-    """The stack once no operation is running on it: a cancelled run may leave an update in flight."""
+    """The stack once it takes a deletion: a cancelled run may leave an update in flight, which has to end first.
+    A stack that is still being created takes one at once."""
     latest: dict[str, Any] = {}
 
     def is_settled() -> bool:
@@ -235,7 +236,8 @@ def settled(aws: Any, stack_ref: str) -> dict[str, Any]:
             latest.update(aws("cloudformation", "describe-stacks", "--stack-name", stack_ref)["Stacks"][0])
         except RetryableStackRead:
             return False
-        return not latest["StackStatus"].endswith("_IN_PROGRESS")
+        status = latest["StackStatus"]
+        return status == "CREATE_IN_PROGRESS" or not status.endswith("_IN_PROGRESS")
 
     Deadline.after(SYSTEM_CLOCK, SETTLE_SECONDS).wait_until(is_settled, (SETTLE_SECONDS, f"{stack_ref} to settle"))
     return latest

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from cfn_drill_stacks import stack_names
 import run_cfn_upgrade_dr_drill as cli
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
@@ -48,7 +49,7 @@ def test_the_teardown_runs_after_a_cancelled_or_failed_drill_and_each_part_runs_
     teardown = jobs["teardown"]
     assert teardown["if"].startswith("always()") and teardown["needs"] == "drill"
     parts = [step for step in teardown["steps"] if command_of(step) == "tear-down"]
-    assert [step["run"].split()[-1] for step in parts] == list(cli.TEARDOWN_ROLES)
+    assert [step["run"].split()[-1] for step in parts] == list(stack_names("1"))
     assert all(step["if"] == "always()" and "continue-on-error" not in step for step in parts)
 
 
@@ -61,11 +62,14 @@ def test_the_proof_and_receipts_need_a_finished_drill_and_a_clean_teardown(jobs)
 
 
 def test_a_failed_drill_keeps_its_evidence_and_no_upload_holds_the_session(jobs):
-    steps = jobs["drill"]["steps"]
-    evidence = next(step for step in steps if command_of(step) == "collect-evidence")
-    uploads = [step for step in steps if uses(step, "upload-artifact")]
-    assert evidence["if"].startswith("failure()") and all(step["if"] == "always()" for step in uploads)
-    assert {step["with"]["path"].rsplit("/", 1)[-1] for step in uploads} == {"drill-measurements", "drill-evidence"}
+    steps = jobs["teardown"]["steps"]
+    commands = [command_of(step) for step in steps]
+    evidence = steps[commands.index("collect-evidence")]
+    assert evidence["if"] == "always() && needs.drill.result != 'success'"
+    assert commands.index("collect-evidence") < commands.index("tear-down")
+    kept = [step for job in jobs.values() for step in job["steps"] if uses(step, "upload-artifact") and "always()" in step["if"]]
+    assert [step["with"]["path"].rsplit("/", 1)[-1] for step in kept] == [
+        "drill-measurements", "drill-evidence", "drill-evidence"]
 
 
 def test_every_drill_command_the_workflow_calls_exists(jobs):

@@ -24,7 +24,16 @@ from cfn_drill_runs import (
     upgrade_proof,
     verify_restored,
 )
-from cfn_drill_stacks import Drill, create_restored, create_source, open_restored, run_restore_steps, snapshot_source, tear_down
+from cfn_drill_stacks import (
+    Drill,
+    create_restored,
+    create_source,
+    open_restored,
+    run_restore_steps,
+    snapshot_source,
+    stack_names,
+    tear_down,
+)
 from drill_service import SESSION_COOKIE
 from gate_stack_session import USER_AGENT, Operator, StackSession, sign_in_when_available
 from launch_stack_aws import AwsCliAdapter
@@ -40,7 +49,6 @@ from runs_itself_install import InstallConfig
 JOURNAL_FILE = "drill.json"
 # A stack's id holds the account number and its address is a live host; the measurements leave the job as an artifact.
 PRIVATE_FACTS = frozenset({"id", "url"})
-TEARDOWN_ROLES = {"copies": ("steps", "restored"), "source": ("source",)}
 PROOF_FILE = "cfn-upgrade-dr-proof.json"
 PROOFS = {"restore": restore_proof, "upgrade": upgrade_proof}
 OPERATOR_VARIABLES = ("HONUA_GATE_OPERATOR_USERNAME", "HONUA_GATE_OPERATOR_PASSWORD", "HONUA_GATE_IDP_ORIGIN")
@@ -111,8 +119,8 @@ def measurements_step(drill: Drill, args: argparse.Namespace) -> None:
 
 
 def tear_down_step(drill: Drill, args: argparse.Namespace) -> None:
-    left = [redact_value(problem) for problem in tear_down(drill, TEARDOWN_ROLES[args.part])]
-    drill.journal.record(f"teardown-{args.part}", left=left)
+    left = [redact_value(problem) for problem in tear_down(drill, args.role)]
+    drill.journal.record(f"teardown-{args.role}", left=left)
     require(not left, "left behind: " + "; ".join(left))
 
 
@@ -142,7 +150,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--harness", type=Path, default=Path("harness"), help="install: installer harness checkout")
     parser.add_argument("--session-file", type=Path, help="keep-session, verify-restored: the source's old session")
     parser.add_argument("--step", choices=("upgrade", "rollback"), help="change-image: which move this is")
-    parser.add_argument("--part", choices=tuple(TEARDOWN_ROLES), help="tear-down: the restored copies, then the source")
+    parser.add_argument("--role", choices=tuple(stack_names("")), help="tear-down: which stack, in this order")
     parser.add_argument("--drill", choices=tuple(PROOFS), help="proof: which drill ran")
     parser.add_argument("--manifest", type=Path, default=Path("platform-manifest.yaml"), help="proof: the candidate")
     parser.add_argument("--platform-lock-digest", default="", help="proof: the candidate's lock")
