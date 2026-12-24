@@ -124,15 +124,19 @@ def parse_aws_error_code(stderr: str) -> str:
 
 def aws_error_text(service: str, stderr: str) -> str:
     """What AWS answered, fit for a public log. The CLI's own complaints are left out: they repeat the arguments."""
-    # Imported here because the redaction's package itself imports this module.
-    from gate_stack_evidence import REDACTED, redacted_text
-
     match = AWS_ERROR_TEXT_RE.search(stderr)
     if match is None:
         return ''
     if service in SERVICES_WITH_SECRET_INPUT:
         return refusal_kind(match.group(1)) if parse_aws_error_code(stderr) in REFUSAL_CODES else ''
-    text = match.group(1)
+    return public_text(match.group(1))
+
+
+def public_text(text: str) -> str:
+    """The start of a text without private values, on one line."""
+    # Imported here because the redaction's package itself imports this module.
+    from gate_stack_evidence import REDACTED, redacted_text
+
     for pattern in AWS_ERROR_PRIVATE_RES:
         text = pattern.sub(REDACTED, text)
     text = ' '.join(redacted_text(text).split())

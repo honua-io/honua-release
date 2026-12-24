@@ -11,7 +11,7 @@ import string
 from typing import Any
 
 from .gate_stack import as_utc
-from .procedures import UPDATED, ChangeSetProcedure, check
+from .procedures import CompletedUpdate, check
 from .service_api import API_KEYS_PATH, CONNECTIONS_PATH, ServiceError
 
 DATABASE_USER = "honua_app"
@@ -24,7 +24,7 @@ DOCUMENTED_INTERRUPTION_SECONDS = 120.0
 
 
 @dataclass
-class CredentialRotation(ChangeSetProcedure):
+class CredentialRotation(CompletedUpdate):
     password_stages: tuple[str, ...] = ()
     probe_key: str = ""
     probe_key_id: str = ""
@@ -43,11 +43,6 @@ class CredentialRotation(ChangeSetProcedure):
         self._revoke_probe_key()
         self.password_stages = self._store_new_password()
         self.changes.execute(self.update)
-
-    def restored(self) -> bool:
-        stack = self.harness.stack
-        return (self.changes.ended_as(UPDATED) and not stack.health_problems()
-                and stack.service()["taskDefinition"] != self.prior_task)
 
     def checks(self) -> dict[str, dict[str, Any]]:
         released = self.harness.stack.service()["taskDefinition"] == self.released_task()

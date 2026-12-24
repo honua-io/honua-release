@@ -20,11 +20,9 @@ from tools.live_failure_suite.models import CaseObservation
 from tools.live_failure_suite.injectors import (
     InjectionGuardError,
     TargetContext,
-    ChangeSetRequest,
-    build_create_change_set_command,
     build_fis_start_command,
+    build_update_request,
     resolve_fis_template,
-    validate_bake_window_minutes,
     validate_case_variant,
     validate_fis_template_safety,
     validate_fis_template_scope,
@@ -77,17 +75,6 @@ def test_stack_name_and_tag_guards_reject_non_gate_targets():
             {"Key": "honua:chaos-target", "Value": "true"},
         ]
     })
-
-
-def test_bake_window_validation_enforces_bounds():
-    validate_bake_window_minutes(5)
-    validate_bake_window_minutes(30)
-    with pytest.raises(InjectionGuardError):
-        validate_bake_window_minutes(4)
-    with pytest.raises(InjectionGuardError):
-        validate_bake_window_minutes(31)
-    with pytest.raises(InjectionGuardError):
-        validate_bake_window_minutes(True)
 
 
 def test_fis_template_scope_requires_tags_on_every_target():
@@ -306,57 +293,46 @@ def test_fis_template_must_stop_one_task_and_force_a_failover():
 GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
 BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
 CHANGE_SET_CONTEXT = TargetContext(
-    stack_name="honua-gate-9",
-    region="us-east-1",
-    good_image_uri=GOOD_IMAGE,
-    bad_image_uri=BAD_IMAGE,
-    client_token="tok-2",
-    existing_parameters=(
+    stack_name="honua-gate-9", region="us-east-1", good_image_uri=GOOD_IMAGE, bad_image_uri=BAD_IMAGE,
+    client_token="tok-2")
+STACK = {
+    "StackId": STACK_ID,
+    "Parameters": [
         {"ParameterKey": "StackVariant", "ParameterValue": "high-availability"},
         {"ParameterKey": "WatchdogMode", "ParameterValue": "Act"},
         {"ParameterKey": "ServerImageUri", "ParameterValue": GOOD_IMAGE},
-    ),
-    stack_id=STACK_ID,
-)
+    ],
+    "Tags": [{"Key": "HonuaGate", "Value": "true"}, {"Key": "aws:cloudformation:stack-name", "Value": "x"}],
+}
 
 
-def _change_set_command(case_id, context=CHANGE_SET_CONTEXT):
-    return build_create_change_set_command(get_case(case_id), context, ChangeSetRequest("cs-test"))
+def _update_parameters(case_id, context=CHANGE_SET_CONTEXT, stack=STACK):
+    request = build_update_request(get_case(case_id), context, stack)
+    assert (request.stack_name, request.tags) == ("honua-gate-9", ({"Key": "HonuaGate", "Value": "true"},))
+    return {item["ParameterKey"]: item.get("ParameterValue", item.get("UsePreviousValue"))
+            for item in request.parameters}
 
 
-def test_bad_image_change_set_rolls_back_and_keeps_other_parameters():
-    command = _change_set_command("bad_image_deploy")
-    assert "--on-stack-failure" in command and "ROLLBACK" in command
-    assert "CAPABILITY_NAMED_IAM" in command and "CAPABILITY_AUTO_EXPAND" in command
-    assert f"ParameterKey=ServerImageUri,ParameterValue={BAD_IMAGE}" in command
-    assert "ParameterKey=StackVariant,UsePreviousValue=true" in command
-    assert "ParameterKey=WatchdogMode,UsePreviousValue=true" in command
-    assert "ParameterKey=ServerImageUri,UsePreviousValue=true" not in command
+def test_an_update_changes_only_the_parameter_under_test_and_keeps_the_rest():
+    assert _update_parameters("bad_image_deploy") == {
+        "ServerImageUri": BAD_IMAGE, "StackVariant": True, "WatchdogMode": True}
+    assert _update_parameters("upgrade_good_config") == {
+        "WatchdogMode": "NotifyOnly", "ServerImageUri": True, "StackVariant": True}
+    assert _update_parameters("bad_config_push")["FeatureChangeWebhookSecretArn"] == (
+        "arn:aws:secretsmanager:us-east-1:000000000000:secret:honua-gate-missing-webhook-AbC123")
+    assert _update_parameters("expired_credential")["ApplicationDatabasePasswordGeneration"] == "rotate-tok-2"
 
 
-def test_config_change_sets_override_only_the_parameter_under_test():
-    good_config = _change_set_command("upgrade_good_config")
-    assert "ParameterKey=WatchdogMode,ParameterValue=NotifyOnly" in good_config
-    assert "ParameterKey=WatchdogMode,UsePreviousValue=true" not in good_config
-    assert (
-        "ParameterKey=FeatureChangeWebhookSecretArn,ParameterValue="
-        "arn:aws:secretsmanager:us-east-1:000000000000:secret:honua-gate-missing-webhook-AbC123"
-    ) in _change_set_command("bad_config_push")
-    assert (
-        "ParameterKey=ApplicationDatabasePasswordGeneration,ParameterValue=rotate-tok-2"
-    ) in _change_set_command("expired_credential")
-
-
-@pytest.mark.parametrize(("case_id", "changes"), [
-    ("bad_config_push", {"stack_id": STACK_ID.replace("gate-9/", "gate-8/")}),
-    ("bad_image_deploy", {"existing_parameters": None}),
-    ("bad_image_deploy", {"existing_parameters": ()}),
-    ("upgrade_good_image", {"good_image_uri": "sha256:" + "a" * 64}),
-    ("expired_credential", {"client_token": "UPPER_" + "x" * 30}),
+@pytest.mark.parametrize(("case_id", "context", "stack"), [
+    ("bad_config_push", {}, {"StackId": STACK_ID.replace("gate-9/", "gate-8/")}),
+    ("bad_image_deploy", {}, {"Parameters": None}),
+    ("bad_image_deploy", {}, {"Parameters": []}),
+    ("upgrade_good_image", {"good_image_uri": "sha256:" + "a" * 64}, {}),
+    ("expired_credential", {"client_token": "UPPER_" + "x" * 30}, {}),
 ])
-def test_change_set_refuses_an_unsafe_context(case_id, changes):
+def test_an_update_refuses_an_unsafe_context(case_id, context, stack):
     with pytest.raises(InjectionGuardError):
-        _change_set_command(case_id, replace(CHANGE_SET_CONTEXT, **changes))
+        _update_parameters(case_id, replace(CHANGE_SET_CONTEXT, **context), {**STACK, **stack})
 
 
 def _store_transport(store):
@@ -419,5 +395,5 @@ def test_redaction_removes_arns_and_account_ids():
 def test_cli_run_refuses_without_execute_flag(tmp_path):
     assert cli_main([
         "run", "--stack-name", "honua-gate-7", "--case-set", "core", "--run-token", "tok-1",
-        "--out", str(tmp_path),
+        "--out", str(tmp_path), "--harness", str(tmp_path), "--install-journal", str(tmp_path / "stacks.json"),
     ]) == 1

@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import json
 import re
-from typing import Any, Callable, Sequence
-
-from launch_stack_aws import STACK_CAPABILITIES
+from typing import Any, Callable
 
 from .aws_calls import all_pages
+from .installer_update import UpdateRequest
 from .models import (
     CHAOS_CASE_TAG_KEY,
     CHAOS_TARGET_TAG_KEY,
@@ -22,8 +20,6 @@ from .models import (
     IMAGE_URI_RE,
     LIFECYCLE_EPHEMERAL_TAG_VALUE,
     LIFECYCLE_TAG_KEY,
-    MAX_BAKE_WINDOW_MINUTES,
-    MIN_BAKE_WINDOW_MINUTES,
     QUALIFICATION_TAG_KEY,
     QUALIFICATION_TAG_VALUE,
     STACK_NAME_TAG_KEY,
@@ -43,24 +39,6 @@ class InjectionGuardError(ValueError):
 
 
 @dataclass(frozen=True)
-class RollbackTriggers:
-    """Alarms that undo a stack update when they fire while it runs or in the minutes after it deployed."""
-
-    alarm_arns: tuple[str, ...] = ()
-    minutes: int = 0
-
-    def as_json(self) -> str:
-        """Sent even when empty: a stack otherwise keeps the triggers of its previous update."""
-        return json.dumps({
-            "RollbackTriggers": [{"Arn": arn, "Type": "AWS::CloudWatch::Alarm"} for arn in self.alarm_arns],
-            "MonitoringTimeInMinutes": self.minutes,
-        })
-
-
-NO_ROLLBACK_TRIGGERS = RollbackTriggers()
-
-
-@dataclass(frozen=True)
 class TargetContext:
     stack_name: str
     region: str
@@ -68,7 +46,6 @@ class TargetContext:
     good_image_uri: str = ""
     bad_image_uri: str = ""
     client_token: str = ""
-    existing_parameters: tuple[dict[str, Any], ...] | None = None
     stack_id: str = ""
     attempt: int = 1
 
@@ -121,15 +98,6 @@ def validate_case_images(spec: CaseSpec, good_image_uri: str, bad_image_uri: str
         _require_image_uri(good_image_uri, "good_image_uri")
     if change_kind == "bad_image":
         _require_image_uri(bad_image_uri, "bad_image_uri")
-
-
-def validate_bake_window_minutes(minutes: int) -> None:
-    if isinstance(minutes, bool) or not isinstance(minutes, int):
-        raise InjectionGuardError("bake_window_minutes must be an integer")
-    if not (MIN_BAKE_WINDOW_MINUTES <= minutes <= MAX_BAKE_WINDOW_MINUTES):
-        raise InjectionGuardError(
-            f"bake_window_minutes must be between {MIN_BAKE_WINDOW_MINUTES} and {MAX_BAKE_WINDOW_MINUTES}"
-        )
 
 
 def validate_stack_name(stack_name: str) -> None:
@@ -261,18 +229,19 @@ def build_fis_start_command(
     )
 
 
-def build_change_set_parameters(spec: CaseSpec, context: TargetContext) -> list[str]:
+def change_set_overrides(spec: CaseSpec, context: TargetContext) -> dict[str, str]:
+    """The parameters this case changes, each with its new value."""
     change_kind = str(spec.injection.parameters.get("changeKind", ""))
     if change_kind == "good_image":
         _require_image_uri(context.good_image_uri, "good_image_uri")
-        return [f"ParameterKey=ServerImageUri,ParameterValue={context.good_image_uri}"]
+        return {"ServerImageUri": context.good_image_uri}
     if change_kind == "bad_image":
         _require_image_uri(context.bad_image_uri, "bad_image_uri")
-        return [f"ParameterKey=ServerImageUri,ParameterValue={context.bad_image_uri}"]
+        return {"ServerImageUri": context.bad_image_uri}
     if change_kind == "good_config":
-        return ["ParameterKey=WatchdogMode,ParameterValue=NotifyOnly"]
+        return {"WatchdogMode": "NotifyOnly"}
     if change_kind == "bad_config":
-        return [f"ParameterKey=FeatureChangeWebhookSecretArn,ParameterValue={_missing_secret_arn(context)}"]
+        return {"FeatureChangeWebhookSecretArn": _missing_secret_arn(context)}
     param_key = str(spec.injection.parameters.get("parameterKey", ""))
     if param_key == "ApplicationDatabasePasswordGeneration":
         value = f"rotate-{context.client_token}"
@@ -280,9 +249,9 @@ def build_change_set_parameters(spec: CaseSpec, context: TargetContext) -> list[
             raise InjectionGuardError(
                 f"{param_key} value '{value}' must match {DB_PASSWORD_GENERATION_RE.pattern}"
             )
-        return [f"ParameterKey={param_key},ParameterValue={value}"]
+        return {param_key: value}
     if param_key == "QualificationFault":
-        return [f"ParameterKey={param_key},ParameterValue={spec.injection.parameters['parameterValue']}"]
+        return {param_key: str(spec.injection.parameters["parameterValue"])}
     raise InjectionGuardError(f"Unsupported changeKind for case '{spec.case_id}'")
 
 
@@ -300,63 +269,18 @@ def _require_image_uri(uri: str, label: str) -> None:
         raise InjectionGuardError(f"{label} must match <repository>@sha256:<64 lowercase hex>")
 
 
-def _merge_previous_parameters(
-    overrides: list[str],
-    existing_parameters: Sequence[dict[str, Any]],
-) -> list[str]:
-    override_keys = {
-        entry.split(",", 1)[0].removeprefix("ParameterKey=")
-        for entry in overrides
-    }
-    existing_keys = {
-        str(item.get("ParameterKey", ""))
-        for item in existing_parameters
-        if isinstance(item, dict) and item.get("ParameterKey")
-    }
-    merged = list(overrides)
-    for key in sorted(existing_keys - override_keys):
-        merged.append(f"ParameterKey={key},UsePreviousValue=true")
-    return merged
-
-
-@dataclass(frozen=True)
-class ChangeSetRequest:
-    name: str
-    rollback: RollbackTriggers = NO_ROLLBACK_TRIGGERS
-
-
-def build_create_change_set_command(
-    spec: CaseSpec,
-    context: TargetContext,
-    change_set: ChangeSetRequest,
-) -> tuple[str, ...]:
+def build_update_request(spec: CaseSpec, context: TargetContext, stack: dict[str, Any]) -> UpdateRequest:
+    """Change only what the case changes: a parameter or tag left out would be reset or removed by CloudFormation."""
     validate_stack_name(context.stack_name)
-    if not context.existing_parameters:
-        raise InjectionGuardError(
-            "TargetContext.existing_parameters must be populated from describe-stacks before building a change set"
-        )
-    params = _merge_previous_parameters(
-        build_change_set_parameters(spec, context), context.existing_parameters
-    )
-    return (
-        "cloudformation",
-        "create-change-set",
-        "--stack-name",
-        context.stack_id or context.stack_name,
-        "--change-set-name",
-        change_set.name,
-        "--use-previous-template",
-        "--change-set-type",
-        "UPDATE",
-        "--on-stack-failure",
-        "ROLLBACK",
-        "--rollback-configuration",
-        change_set.rollback.as_json(),
-        "--capabilities",
-        *STACK_CAPABILITIES,
-        "--parameters",
-        *params,
-    )
+    existing = [item["ParameterKey"] for item in stack.get("Parameters") or []]
+    if not existing:
+        raise InjectionGuardError("the test stack shows no parameters, so an update cannot keep them")
+    overrides = change_set_overrides(spec, replace(context, stack_id=stack["StackId"]))
+    kept = [{"ParameterKey": key, "UsePreviousValue": True} for key in existing if key not in overrides]
+    changed = [{"ParameterKey": key, "ParameterValue": value} for key, value in overrides.items()]
+    tags = [{"Key": tag["Key"], "Value": tag["Value"]} for tag in stack.get("Tags") or []
+            if not tag["Key"].startswith("aws:")]
+    return UpdateRequest(context.stack_name, (*changed, *kept), tuple(tags))
 
 
 def _validate_stack_variant_parameter(stack: dict[str, Any], expected: str) -> None:

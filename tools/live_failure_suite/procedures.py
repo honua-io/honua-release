@@ -8,10 +8,10 @@ from typing import Any, ClassVar
 from launch_stack_aws import AwsCommandError
 
 from .case_session import CaseSession, Harness, Recovery
-from .change_sets import ChangeSetRunner, alarm_arns
+from .change_sets import ChangeSetRunner
 from .experiments import ExperimentFailed, ExperimentRunner, PreparedExperiment
 from .gate_stack import RELEASE_ERROR_ALARMS, as_utc
-from .injectors import RollbackTriggers, TargetContext
+from .injectors import TargetContext
 from .models import CaseSpec
 from .recovery_clock import task_stop_clock
 from .update_timeline import UpdateTimeline
@@ -23,6 +23,7 @@ FIRST_ERROR_LIMIT_SECONDS = 1200.0
 MIN_PROBES_PER_MINUTE = 3.0
 ZONE_REPORT_LIMIT_SECONDS = 900.0
 ECS_ROLLED_BACK = "ROLLBACK_SUCCESSFUL"
+FROM_UPDATE_WITHOUT_MONITORING = "the start of the update, less the time CloudFormation watched its alarms afterwards"
 
 
 def check(passed: bool, detail: str) -> dict[str, Any]:
@@ -57,6 +58,11 @@ class Procedure:
 
     def restored(self) -> bool:
         raise NotImplementedError
+
+    @property
+    def monitoring_seconds(self) -> float:
+        """How much longer AWS may keep the stack busy after a change than the change itself takes."""
+        return 0.0
 
     def judged_recovery(self, recovery: Recovery) -> tuple[float, dict[str, Any]]:
         """The recovery time held against the case's limit, and how it was measured where that needs saying."""
@@ -195,25 +201,33 @@ class DatabaseFailover(ExperimentProcedure):
 
 @dataclass
 class ChangeSetProcedure(Procedure):
-    rollback: RollbackTriggers = RollbackTriggers()
     update: str = ""
     prior_task: str = ""
 
     def __post_init__(self) -> None:
-        self.changes = ChangeSetRunner(self.harness.aws, self.harness.stack, self.harness.deadline)
+        self.changes = ChangeSetRunner(
+            self.harness.aws, self.harness.stack, self.harness.deadline, self.harness.installer_update)
         self.timeline = UpdateTimeline(self.harness.stack, self.harness.clock)
 
     def prepare(self) -> None:
         self.prior_task = self.harness.stack.service()["taskDefinition"]
-        self.update = self.changes.prepare(self.spec, self.context, self.rollback)
+        self.update = self.changes.prepare(self.spec, self.context)
         self.timeline.note_prior_tasks()
         self.session.observers.append(self.timeline.look_for_new_task)
 
+    @property
+    def monitoring_seconds(self) -> float:
+        watch = self.changes.rollback_watch
+        return watch.minutes * 60 if watch else 0.0
+
     def notes(self) -> dict[str, Any]:
-        if self.changes.executed is None:
-            return {}
-        recovery = self.session.recovery
-        return {"timeline": self.timeline.collect(self.changes.executed, recovery and recovery.recovered)}
+        notes: dict[str, Any] = {}
+        if watch := self.changes.rollback_watch:
+            notes["rollbackTriggers"] = {"alarms": list(watch.alarms), "monitoringMinutes": watch.minutes}
+        if self.changes.executed is not None:
+            recovery = self.session.recovery
+            notes["timeline"] = self.timeline.collect(self.changes.executed, recovery and recovery.recovered)
+        return notes
 
     def inject(self) -> None:
         self.session.mark_fault()
@@ -239,17 +253,28 @@ class ChangeSetProcedure(Procedure):
         return self.session.fault.utc
 
 
-class GoodUpgrade(ChangeSetProcedure):
-    def prepare(self) -> None:
-        if (self.spec.injection.parameters["changeKind"] == "good_image"
-                and self.context.good_image_uri.rpartition("@")[2] in self._running_digests()):
-            raise RuntimeError("the install already runs the target image, so there is nothing to upgrade")
-        super().prepare()
+class CompletedUpdate(ChangeSetProcedure):
+    """An update that stays. CloudFormation completes it only when the monitoring time is over."""
 
     def restored(self) -> bool:
         stack = self.harness.stack
         return (self.changes.ended_as(UPDATED) and not stack.health_problems()
                 and stack.service()["taskDefinition"] != self.prior_task)
+
+    def judged_recovery(self, recovery: Recovery) -> tuple[float, dict[str, Any]]:
+        """The monitoring time is the installer's choice, and the new release serves throughout it."""
+        if recovery.seconds < self.monitoring_seconds:
+            raise RuntimeError("the update completed before its alarms could be watched for the whole monitoring time")
+        return recovery.seconds - self.monitoring_seconds, {
+            "judgedFrom": FROM_UPDATE_WITHOUT_MONITORING, "secondsSinceUpdateStarted": recovery.seconds}
+
+
+class GoodUpgrade(CompletedUpdate):
+    def prepare(self) -> None:
+        if (self.spec.injection.parameters["changeKind"] == "good_image"
+                and self.context.good_image_uri.rpartition("@")[2] in self._running_digests()):
+            raise RuntimeError("the install already runs the target image, so there is nothing to upgrade")
+        super().prepare()
 
     def checks(self) -> dict[str, dict[str, Any]]:
         current = self.harness.stack.service()["taskDefinition"]
@@ -313,10 +338,7 @@ class BakeWindowRelease(RolledBackRelease):
 
     def prepare(self) -> None:
         stack = self.harness.stack
-        names = stack.installation.alarm_names(RELEASE_ERROR_ALARMS)
         self.alarms_clear = set(stack.alarm_states(stack.guarded_alarms()).values()) == {"OK"}
-        minutes = int(self.spec.injection.parameters["bakeWindowMinutes"])
-        self.rollback = RollbackTriggers(alarm_arns(stack, names), minutes)
         super().prepare()
 
     def inject(self) -> None:

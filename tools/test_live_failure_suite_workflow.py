@@ -40,7 +40,7 @@ def test_workflow_fails_closed_without_masking_patterns():
     assert upload["with"]["if-no-files-found"] == "error"
 
 
-def test_workflow_checks_ephemeral_inputs_and_rolling_bake_window():
+def test_workflow_checks_ephemeral_inputs():
     text, doc = _load_workflow()
     triggers = doc.get("on", doc.get(True))
     inputs = triggers["workflow_dispatch"]["inputs"]
@@ -49,11 +49,10 @@ def test_workflow_checks_ephemeral_inputs_and_rolling_bake_window():
     for spec in default_plan:
         validate_case_variant(spec, StackVariant(inputs["stack_variant"]["default"]))
     assert "bake_probe" in inputs["case_set"]["options"]
-    assert inputs["bake_window_minutes"]["default"] == "10"
+    assert "bake_window_minutes" not in inputs
     assert "good_image_uri" in inputs
     assert "bad_image_uri" in inputs
     assert "--stack-variant" in text
-    assert "--bake-window-minutes" in text
     assert "--good-image-uri" in text
     assert "--bad-image-uri" in text
 
@@ -100,6 +99,12 @@ def test_evidence_and_sign_in_answers_land_in_the_uploaded_report():
     [mint] = [step["with"] for step in steps if "gate-operator" in str(step.get("uses", ""))]
     assert mint["answers_file"] == f"{upload['path']}/{SIGN_IN_ANSWERS}"
     assert '--evidence-dir "$RUNNER_TEMP/live-failure-suite/install"' in text
+
+
+def test_the_suite_updates_its_install_with_the_checked_out_installers_script():
+    text, _ = _load_workflow()
+    assert '--harness harness --install-journal "$RUNNER_TEMP/gate-stack/stacks.json"' in text
+    assert "grep -q -- --disposable-gate-stack harness/aws/scripts/create-launch-stack-change-set.sh" in text
 
 
 def test_the_suite_ends_before_the_fault_role_and_the_job_do():

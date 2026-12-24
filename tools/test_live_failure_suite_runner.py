@@ -297,8 +297,10 @@ def test_a_second_release_during_a_bad_release_is_red():
 
 def test_the_bake_case_undoes_the_release_through_its_rollback_triggers():
     subject = lab()
-    [result] = subject.run("bake_time_synthetic_probe").results
-    assert result.status is OutcomeStatus.PASS
+    summary = subject.run("bake_time_synthetic_probe")
+    assert summary.results[0].status is OutcomeStatus.PASS
+    assert summary.results[0].notes["rollbackTriggers"] == {
+        "alarms": ["OpsAlarmTarget5xx", "OpsAlarmEdge5xx"], "monitoringMinutes": 10}
     watched = [item["Arn"].rsplit("-ops-", 1)[-1] for item in subject.world.rollback["RollbackTriggers"]]
     assert (watched, subject.world.rollback["MonitoringTimeInMinutes"]) == (["Target5xx", "Edge5xx"], 10)
 
@@ -307,12 +309,6 @@ def test_the_bake_case_is_red_when_no_alarm_fires():
     subject = lab()
     subject.world.raise_alarm = lambda _alarm: None
     red(subject.run("bake_time_synthetic_probe"), "release alarms fired 0 times")
-
-
-def test_other_updates_clear_the_rollback_triggers_of_the_bake_case():
-    subject = lab()
-    subject.run("bake_time_synthetic_probe", "upgrade_good_config")
-    assert subject.world.rollback == {"RollbackTriggers": [], "MonitoringTimeInMinutes": 0}
 
 
 def test_a_failover_that_changes_no_zone_is_red():
@@ -506,7 +502,7 @@ def test_a_failed_clean_up_turns_a_passing_run_red():
 
 def test_a_run_out_of_time_is_red_for_the_cases_it_never_started():
     subject = lab()
-    subject.minutes = 27
+    subject.minutes = 37
     summary = subject.run("ecs_task_kill", "expired_credential")
     red(summary, "no time was left to start expired_credential")
     assert summary.executed_count == 1

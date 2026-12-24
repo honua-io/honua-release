@@ -19,7 +19,8 @@ from .worker_job import WorkerKilledMidJob
 HEALTHY_LIMIT_SECONDS = 1200.0
 # Kept back from the run's time for its last clean-up.
 CLEAN_UP_RESERVE_SECONDS = 600.0
-CASE_MINIMUM_SECONDS = 900.0
+# An update alone takes ten minutes of deployment and ten of monitoring.
+CASE_MINIMUM_SECONDS = 1500.0
 # Replacing one task between cases is normal; a longer gap is an outage no case measures.
 GAP_LIMIT_SECONDS = 300.0
 
@@ -82,7 +83,7 @@ class CaseRunner:
         self._procedure.confirm_fault()
 
     def _measure(self) -> CaseObservation:
-        recovery = self._session.wait_for_recovery(self._procedure.restored)
+        recovery = self._session.wait_for_recovery(self._procedure.restored, self._procedure.monitoring_seconds)
         actions = self._session.operator_actions(recovery)
         self._procedure.gather_evidence()
         self._session.settle_inbox(self._procedure.quiet_inbox_seconds)

@@ -79,8 +79,11 @@ class GateStack:
     def last_updated(self) -> str:
         return str(self._describe(self.installation.stack_id).get("LastUpdatedTime", ""))
 
+    def description(self) -> dict[str, Any]:
+        return self._describe(self.installation.stack_id)
+
     def parameters(self) -> tuple[dict[str, Any], ...]:
-        return tuple(self._describe(self.installation.stack_id).get("Parameters") or [])
+        return tuple(self.description().get("Parameters") or [])
 
     def service(self) -> dict[str, Any]:
         installed = self.installation.resources

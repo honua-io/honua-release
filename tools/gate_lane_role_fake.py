@@ -17,6 +17,7 @@ GATE_DATABASE_RE = re.compile(r'^honua-gate-')
 DRILL_SNAPSHOT_RE = re.compile(r'^honua-gate-.*-snap-.{8}$')
 DRILL_DATABASE_RE = re.compile(r'^honua-gate-.*-rst-.{8}$')
 DRILL_CHANGE_SET_RE = re.compile(r'^(upgrade|rollback)-.{8}$')
+GATE_TEMPLATE_BUCKET_RE = re.compile(r'^honua-gate-templates-')
 GATE_CLUSTER_RE = re.compile(r'^honua-gate-.*-Cluster-')
 GATE_LOG_GROUP_RE = re.compile(r'^/honua/honua-gate-')
 GATE_SECRET_RE = re.compile(r'^honua-gate/idp/(admin|viewer)$')
@@ -48,6 +49,7 @@ SCOPED = {
     **{('logs', operation): {'--log-group-name': GATE_LOG_GROUP_RE} for operation in (
         'describe-log-streams', 'get-log-events')},
     ('secretsmanager', 'get-secret-value'): {'--secret-id': GATE_SECRET_RE},
+    ('s3api', 'put-object'): {'--bucket': GATE_TEMPLATE_BUCKET_RE, '--key': re.compile(r'^templates/')},
     ('lambda', 'invoke'): {'--function-name': CALLBACK_FUNCTION_RE},
 }
 

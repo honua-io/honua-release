@@ -15,19 +15,18 @@ if __package__ in (None, ""):
 
 from gate_stack_evidence import AnswerLog, recording
 from live_failure_suite.assertions import load_observations_file, redact_value, require_current_run
-from live_failure_suite.cases import CASE_SETS, resolve_cases, with_bake_window
+from live_failure_suite.cases import CASE_SETS, resolve_cases
 from live_failure_suite.evaluator import evaluate_suite, render_summary_markdown
 from live_failure_suite.injectors import (
     InjectionGuardError,
     TargetContext,
-    validate_bake_window_minutes,
     validate_case_images,
     validate_case_variant,
     validate_stack_name,
 )
+from live_failure_suite.installer_update import InstallerUpdateScript
 from live_failure_suite.live import LiveInputs, run_live
 from live_failure_suite.models import (
-    DEFAULT_BAKE_WINDOW_MINUTES,
     DEFAULT_DEPLOYMENT_STRATEGY,
     DEFAULT_REGION,
     LIFECYCLE_EPHEMERAL_TAG_VALUE,
@@ -66,7 +65,6 @@ def _plan_payload(cases: Sequence[CaseSpec], args: argparse.Namespace) -> dict:
         "stackVariant": args.stack_variant,
         "lifecycleMode": LIFECYCLE_EPHEMERAL_TAG_VALUE,
         "deploymentStrategy": DEFAULT_DEPLOYMENT_STRATEGY,
-        "bakeWindowMinutes": args.bake_window_minutes,
         "monthlyBudgetLimitUsd": MONTHLY_BUDGET_LIMIT_USD,
         "caseSet": args.case_set,
         "plannedCount": len(cases),
@@ -99,7 +97,6 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 def _validate_target_plan(cases: Sequence[CaseSpec], args: argparse.Namespace) -> StackVariant:
     validate_stack_name(args.stack_name)
-    validate_bake_window_minutes(args.bake_window_minutes)
     variant = StackVariant(args.stack_variant)
     for spec in cases:
         validate_case_variant(spec, variant)
@@ -133,7 +130,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    cases = with_bake_window(resolve_cases(args.case_set, args.cases), args.bake_window_minutes)
+    cases = resolve_cases(args.case_set, args.cases)
     if not cases:
         print("Zero cases planned; failing closed.", file=sys.stderr)
         return 1
@@ -157,6 +154,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         send=recording(http_sender(), answers),
         api_key=os.environ.get(API_KEY_VARIABLE, ""),
         minutes=args.max_minutes,
+        installer_update=InstallerUpdateScript(args.harness, args.region, _stack_template_url(args.install_journal)),
     )
     run = _run_or_report(cases, context, inputs)
     summary = evaluate_suite(cases, run.observations, run.problems)
@@ -168,6 +166,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if summary.exit_code != 0:
         print(f"Live failure suite failed: {redact_value('; '.join(summary.reasons))}", file=sys.stderr)
     return summary.exit_code
+
+
+def _stack_template_url(journal: Path) -> str:
+    """Where create-install published the template it created the test stack from."""
+    return json.loads(journal.read_text(encoding="utf-8"))["install"]["templateUrl"]
 
 
 def _sign_in_answers(out_dir: Path) -> dict | None:
@@ -195,11 +198,6 @@ def _add_target_args(parser: argparse.ArgumentParser) -> None:
         "--stack-variant",
         choices=(StackVariant.STANDARD.value, StackVariant.HIGH_AVAILABILITY.value),
         default=StackVariant.STANDARD.value,
-    )
-    parser.add_argument(
-        "--bake-window-minutes",
-        type=int,
-        default=DEFAULT_BAKE_WINDOW_MINUTES,
     )
     parser.add_argument("--good-image-uri", default="")
     parser.add_argument("--bad-image-uri", default="")
@@ -233,6 +231,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_selection_args(run_cmd)
     run_cmd.add_argument("--region", default=DEFAULT_REGION)
     run_cmd.add_argument("--run-token", required=True, help="Short unique token for names this run creates.")
+    run_cmd.add_argument("--harness", type=Path, required=True, help="Installer checkout with the update script.")
+    run_cmd.add_argument("--install-journal", type=Path, required=True, help="The stacks.json create-install wrote.")
     run_cmd.add_argument("--max-minutes", type=float, default=DEFAULT_RUN_MINUTES)
     run_cmd.add_argument("--out", type=Path, required=True)
     run_cmd.add_argument("--summary", type=Path)

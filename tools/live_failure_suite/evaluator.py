@@ -15,6 +15,7 @@ from .models import (
     Expectation,
     OutcomeStatus,
     SuiteSummary,
+    seconds_since_fault,
 )
 
 # Room for a refusal that names every tag it searched for.
@@ -312,7 +313,7 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
         lines.append("")
     lines.extend([
         "| Case | Kind | Expectation | Status | Judged recovery (s) | Since the task was stopped (s) "
-        "| Since the experiment was requested (s) | Judged from | Detail |",
+        "| Since the experiment or update was requested (s) | Judged from | Detail |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ])
     for item in summary.results:
@@ -321,7 +322,7 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
         lines.append(
             f"| `{item.case_id}` | {item.kind.value} | {item.expectation.value} | "
             f"`{item.status.value}` | {_seconds(item.recovery_seconds)} | {_seconds(clock.get('secondsSinceTaskStopped'))} | "
-            f"{_seconds(clock.get('secondsSinceExperimentRequested'))} | {clock.get('judgedFrom', '')} | {detail} |"
+            f"{_seconds(seconds_since_fault(clock))} | {clock.get('judgedFrom', '')} | {detail} |"
         )
     lines += [_attempt_line(item.case_id, attempt)
               for item in summary.results for attempt in item.notes.get("attempts") or []]

@@ -27,9 +27,6 @@ CREATED_FOR_TAG_KEY = "honua:created-for"
 DEFAULT_REGION = "us-east-1"
 MONTHLY_BUDGET_LIMIT_USD = 150
 DEFAULT_DEPLOYMENT_STRATEGY = "rolling"
-DEFAULT_BAKE_WINDOW_MINUTES = 10
-MIN_BAKE_WINDOW_MINUTES = 5
-MAX_BAKE_WINDOW_MINUTES = 30
 
 INSTALL_LOGICAL_ID = "LaunchStack"
 WATCHDOG_RULE = "watchdog-incident"
@@ -161,6 +158,11 @@ class AssertionResult:
         }
 
 
+def seconds_since_fault(clock: dict[str, Any]) -> Any:
+    """The whole time a case that judges only part of it measured; None for a case that judges it all."""
+    return clock.get("secondsSinceExperimentRequested", clock.get("secondsSinceUpdateStarted"))
+
+
 @dataclass(frozen=True)
 class CaseObservation:
     case_id: str
@@ -184,7 +186,8 @@ class CaseObservation:
     @property
     def seconds_to_recover(self) -> Any:
         """From the fault mark, wherever the judged recovery time starts."""
-        return self.recovery_clock.get("secondsSinceExperimentRequested", self.recovery_seconds)
+        since_fault = seconds_since_fault(self.recovery_clock)
+        return self.recovery_seconds if since_fault is None else since_fault
 
 
 @dataclass(frozen=True)
