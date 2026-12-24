@@ -137,7 +137,8 @@ GH_TOKEN=... python3 tools/rc_gate_window.py --platform-lock-file candidate-lock
 
 Cross-repository producers need a token with Actions read access to those repositories. After
 admission, the workflow refuses a `server_image_tag` whose digest, or a `server_sha`, differs from
-the admitted lock.
+the admitted lock. It publishes the manifest the lock was built from, not trunk's current one, and
+refuses the release when the commit it would tag pins other components, client artifacts or installer.
 
 ## Running promotion
 
