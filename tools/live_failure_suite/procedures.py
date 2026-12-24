@@ -42,6 +42,8 @@ class Procedure:
     # How often the case may be tried while its fault proves nothing, and the time another try must have.
     max_attempts: ClassVar[int] = 1
     retry_seconds: ClassVar[float] = 0.0
+    # The run must have this much time left to start the case.
+    minimum_seconds: ClassVar[float] = 900.0
 
     @property
     def spec(self) -> CaseSpec:
@@ -256,6 +258,9 @@ class ChangeSetProcedure(Procedure):
 class CompletedUpdate(ChangeSetProcedure):
     """An update that stays. CloudFormation completes it only when the monitoring time is over."""
 
+    # Ten minutes more than another case, for the installer's monitoring time.
+    minimum_seconds: ClassVar[float] = 1500.0
+
     def restored(self) -> bool:
         stack = self.harness.stack
         return (self.changes.ended_as(UPDATED) and not stack.health_problems()
@@ -263,10 +268,26 @@ class CompletedUpdate(ChangeSetProcedure):
 
     def judged_recovery(self, recovery: Recovery) -> tuple[float, dict[str, Any]]:
         """The monitoring time is the installer's choice, and the new release serves throughout it."""
-        if recovery.seconds < self.monitoring_seconds:
-            raise RuntimeError("the update completed before its alarms could be watched for the whole monitoring time")
+        monitored = self._monitored_seconds()
+        if monitored < self.monitoring_seconds:
+            raise RuntimeError(f"the update completed {monitored:.0f} s after its release was deployed, "
+                               f"but its alarms are to be watched for {self.monitoring_seconds:.0f} s")
         return recovery.seconds - self.monitoring_seconds, {
-            "judgedFrom": FROM_UPDATE_WITHOUT_MONITORING, "secondsSinceUpdateStarted": recovery.seconds}
+            "judgedFrom": FROM_UPDATE_WITHOUT_MONITORING, "secondsSinceUpdateStarted": recovery.seconds,
+            "monitoredSeconds": round(monitored, 1)}
+
+    def release_deployment(self) -> dict[str, Any] | None:
+        """The one finished ECS deployment that brought the new release."""
+        found = [item for item in self._deployments() if item["taskDefinition"] == self.released_task()]
+        return found[0] if len(found) == 1 and found[0].get("finishedAt") else None
+
+    def _monitored_seconds(self) -> float:
+        """Measured, because a slow deployment alone can take longer than the monitoring time."""
+        deployment = self.release_deployment()
+        completed = self.harness.stack.update_completed_at(self.injection_started)
+        if deployment is None or completed is None:
+            raise RuntimeError("the time CloudFormation watched the update's alarms cannot be measured")
+        return (completed - as_utc(deployment["finishedAt"])).total_seconds()
 
 
 class GoodUpgrade(CompletedUpdate):

@@ -72,10 +72,8 @@ class CredentialRotation(CompletedUpdate):
 
     def _rotation_window(self) -> tuple[dt.datetime, dt.datetime] | None:
         """From the start to the end of the one ECS deployment that brought the new password."""
-        rotations = [item for item in self._deployments() if item["taskDefinition"] == self.released_task()]
-        if len(rotations) != 1 or not rotations[0].get("finishedAt"):
-            return None
-        return as_utc(rotations[0]["createdAt"]), as_utc(rotations[0]["finishedAt"])
+        rotation = self.release_deployment()
+        return (as_utc(rotation["createdAt"]), as_utc(rotation["finishedAt"])) if rotation else None
 
     def clean_up(self) -> None:
         super().clean_up()

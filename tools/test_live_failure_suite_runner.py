@@ -260,16 +260,6 @@ def test_a_template_that_could_reach_further_never_starts(path, value):
     assert subject.aws.did("fis", "start-experiment") == 0
 
 
-def test_a_change_set_that_touches_more_than_the_install_is_discarded():
-    subject = lab()
-    subject.aws.overrides["cloudformation", "describe-change-set"] = lambda *_: {
-        "Status": "CREATE_COMPLETE", "Changes": [{"ResourceChange": {
-            "LogicalResourceId": "LaunchStack", "Action": "Modify", "Replacement": "True"}}]}
-    red(subject.run("upgrade_good_config"), "does more than update the install in place")
-    assert subject.aws.did("cloudformation", "execute-change-set") == 0
-    assert subject.aws.did("cloudformation", "delete-change-set") == 1
-
-
 def test_a_bad_release_that_completes_is_red():
     subject = lab()
     subject.aws.updates._roll_back = lambda *_: setattr(subject.world, "status", "UPDATE_COMPLETE")

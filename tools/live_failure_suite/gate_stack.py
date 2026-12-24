@@ -15,6 +15,7 @@ SETTLED_STACK_STATUSES = frozenset({"CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDAT
 SERVICE_ALARMS = ("OpsAlarmTarget5xx", "OpsAlarmTargetLatency", "OpsAlarmNoHealthyTargets")
 EDGE_ALARM = "OpsAlarmEdge5xx"
 RELEASE_ERROR_ALARMS = ("OpsAlarmTarget5xx", EDGE_ALARM)
+UPDATE_ACCEPTED = "UPDATE_COMPLETE"
 ROLLBACK_STARTED = "UPDATE_ROLLBACK_IN_PROGRESS"
 FAILOVER_COMPLETED = re.compile(r"failover (completed|to standby complete)")
 REQUIRED_RESOURCES = ("Cluster", "Service", "Targets", "Database", "ApplicationDatabaseCredentials", *SERVICE_ALARMS)
@@ -163,6 +164,13 @@ class GateStack:
         """What CloudFormation did in one stack since the given moment, newest first."""
         events = self._aws("cloudformation", "describe-stack-events", "--stack-name", stack_id).get("StackEvents") or []
         return [item for item in events if as_utc(item["Timestamp"]) >= as_utc(since)]
+
+    def update_completed_at(self, since: str) -> dt.datetime | None:
+        """When the stack first counted as updated, which is before CloudFormation removes the old resources."""
+        accepted = [as_utc(item["Timestamp"]) for item in self.stack_events(self.installation.stack_id, since)
+                    if item.get("PhysicalResourceId") == self.installation.stack_id
+                    and item["ResourceStatus"].startswith(UPDATE_ACCEPTED)]
+        return min(accepted, default=None)
 
     def rollback_reason(self, since: str) -> str:
         """Why CloudFormation started to roll the stack back, in its own words."""

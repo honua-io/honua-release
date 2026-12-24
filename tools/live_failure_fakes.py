@@ -221,6 +221,7 @@ class FakeUpdates:
         self.world = world
         self.change_sets: dict[str, dict[str, Any]] = {}
         self.latest_release = 1
+        self.monitors = True
 
     def execute(self, name: str) -> None:
         world, change = self.world, self.change_sets.pop(name)
@@ -260,7 +261,8 @@ class FakeUpdates:
         self.world.image = self.world.parameters["ServerImageUri"]
         self.world.replace_tasks(release)
         self.world.record_event((INSTALL_ID, "Service"), "UPDATE_COMPLETE")
-        self.world.time.after(20 + self.world.rollback["MonitoringTimeInMinutes"] * 60, self._finish_update)
+        monitoring = self.world.rollback["MonitoringTimeInMinutes"] * 60 if self.monitors else 0
+        self.world.time.after(20 + monitoring, self._finish_update)
 
     def _finish_update(self) -> None:
         self.world.status = "UPDATE_COMPLETE"

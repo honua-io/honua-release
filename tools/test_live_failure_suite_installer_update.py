@@ -7,11 +7,11 @@ from subprocess import CompletedProcess, TimeoutExpired
 
 import pytest
 
-from tools.live_failure_fakes import ACCOUNT, ALARMS, REGION, STACK_ID, STACK_NAME, alarm_arn
+from tools.live_failure_fakes import ACCOUNT, ALARMS, INSTALL_RESOURCES, REGION, STACK_ID, STACK_NAME, alarm_arn
 from tools.live_failure_installer_fake import TEMPLATE_URL, installer_triggers
 from tools.live_failure_lab import lab, red, small_import  # noqa: F401
 from tools.live_failure_suite.installer_update import InstallerUpdateScript, UpdateRequest
-from tools.live_failure_suite.procedures import ChangeSetProcedure
+from tools.live_failure_suite.procedures import ChangeSetProcedure, CompletedUpdate
 from tools.live_failure_suite.suite_runner import PROCEDURES
 
 CHANGE_SET_CASES = sorted(name for name, kind in PROCEDURES.items() if issubclass(kind, ChangeSetProcedure))
@@ -64,12 +64,68 @@ def test_an_update_is_judged_without_the_time_cloudformation_watched_it():
     assert result.recovery_clock["secondsSinceUpdateStarted"] == pytest.approx(result.recovery_seconds + 600)
 
 
-def test_an_update_that_completes_before_its_monitoring_time_is_over_is_red():
+COMPLETED_UPDATES = sorted(name for name, kind in PROCEDURES.items() if issubclass(kind, CompletedUpdate))
+
+
+@pytest.mark.parametrize("case_id", COMPLETED_UPDATES)
+@pytest.mark.parametrize("seconds_before_the_release", [30, 640], ids=["fast", "slower than the monitoring time"])
+def test_an_update_that_completes_unmonitored_is_red_however_long_it_took(
+        monkeypatch, case_id, seconds_before_the_release):
+    monkeypatch.setattr("tools.live_failure_fakes.RELEASE_SECONDS", seconds_before_the_release)
     subject = lab()
-    finish = subject.aws.updates._finish_update
-    subject.aws.updates._complete = lambda release: (
-        subject.world.finish_deployment(), subject.world.replace_tasks(release), finish())
-    red(subject.run("upgrade_good_config"), "completed before its alarms could be watched")
+    subject.aws.updates.monitors = False
+    red(subject.run(case_id), "but its alarms are to be watched for 600 s")
+
+
+def test_an_update_whose_monitoring_cannot_be_measured_is_red():
+    subject = lab()
+    subject.aws.overrides["cloudformation", "describe-stack-events"] = lambda *_: {"StackEvents": []}
+    red(subject.run("upgrade_good_config"), "cannot be measured")
+
+
+def test_a_slow_update_is_awaited_through_its_monitoring_time_and_red_for_its_own_slowness(monkeypatch):
+    monkeypatch.setattr("tools.live_failure_fakes.RELEASE_SECONDS", 300)
+    summary = lab().run("expired_credential")
+    red(summary, "RTO exceeded")
+    assert summary.results[0].recovery_clock["secondsSinceUpdateStarted"] > 900
+
+
+INSTALL_CHANGE = {"LogicalResourceId": "LaunchStack", "Action": "Modify", "Replacement": "False"}
+
+
+@pytest.mark.parametrize("answer", [
+    {"changes": [{**INSTALL_CHANGE, "Replacement": "True"}]},
+    {"changes": [{**INSTALL_CHANGE, "Action": "Remove"}]},
+    {"changes": [{**INSTALL_CHANGE, "LogicalResourceId": "Other"}]},
+    {"changes": [INSTALL_CHANGE, {**INSTALL_CHANGE, "LogicalResourceId": "Other"}]},
+    {"changes": []},
+    {"changes": [INSTALL_CHANGE], "NextToken": "2"},
+], ids=["replaced", "removed", "other", "more", "none", "next page"])
+def test_an_update_that_does_more_than_modify_the_install_is_discarded(answer):
+    subject = lab()
+    subject.aws.overrides["cloudformation", "describe-change-set"] = lambda *_: {
+        "Status": "CREATE_COMPLETE", "RollbackConfiguration": installer_triggers(),
+        "Changes": [{"ResourceChange": change} for change in answer["changes"]],
+        **{key: value for key, value in answer.items() if key != "changes"}}
+    red(subject.run("upgrade_good_config"), "does more than update the install in place")
+    assert subject.aws.did("cloudformation", "execute-change-set") == 0
+    assert subject.aws.did("cloudformation", "delete-change-set") == 1
+
+
+def test_an_install_without_one_of_the_release_error_alarms_is_not_updated(monkeypatch):
+    monkeypatch.delitem(INSTALL_RESOURCES, "OpsAlarmEdge5xx")
+    subject = lab()
+    subject.script.rollback = ONE_ALARM
+    red(subject.run("upgrade_good_config"), "the install lacks one of the alarms")
+    assert subject.aws.did("cloudformation", "execute-change-set") == 0
+
+
+def test_the_scripts_own_error_leaves_no_private_value_in_the_exception():
+    refusal = CompletedProcess([], 7, "", f"wrong account for {STACK_ID}\nin {ACCOUNT}")
+    script = InstallerUpdateScript(Path("harness"), REGION, TEMPLATE_URL, lambda *_args, **_options: refusal)
+    with pytest.raises(RuntimeError, match="exit code 7: wrong account") as refused:
+        script(UpdateRequest(STACK_NAME, (), ()))
+    assert ACCOUNT not in str(refused.value) and STACK_NAME not in str(refused.value)
 
 
 @pytest.mark.parametrize("output", ["", "{}", '{"Id": "arn:aws:s3:::not-a-change-set"}'])

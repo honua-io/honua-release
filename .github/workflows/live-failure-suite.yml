@@ -227,7 +227,7 @@ jobs:
             --good-image-uri "$GOOD_IMAGE_URI" \
             --bad-image-uri "$BAD_IMAGE_URI" \
             --run-token "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            --max-minutes 210 \
+            --max-minutes 214 \
             --out "$RUNNER_TEMP/live-failure-suite" \
             --summary "$GITHUB_STEP_SUMMARY" \
             --execute
