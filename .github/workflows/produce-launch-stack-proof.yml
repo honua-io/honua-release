@@ -311,6 +311,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # A chained session lasts at most one hour, and an install and its first deletion can take longer.
+      - name: Renew the gate roles for the teardown
+        if: always() && !inputs.keep_stack && steps.preflight.outcome == 'success' && (inputs.template_url != '' || steps.package.outcome == 'success')
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
       - name: Guarantee disposable stack teardown
         if: always() && !inputs.keep_stack && steps.preflight.outcome == 'success' && (inputs.template_url != '' || steps.package.outcome == 'success')
         env:
