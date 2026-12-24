@@ -1,223 +1,426 @@
 name: produce-cfn-upgrade-dr-proof
-run-name: Produce CFN N-1 upgrade and RDS restore proof ${{ inputs.server_sha }}
+run-name: Launch Stack ${{ inputs.drill }} drill
 
 on:
   workflow_dispatch:
     inputs:
-      server_sha:
-        description: Full 40-character lowercase hex commit SHA of the honua-server candidate
+      drill:
+        description: restore needs the candidate only; upgrade needs an earlier promoted release and fails without one
         required: true
+        type: choice
+        options:
+          - restore
+          - upgrade
+        default: restore
+      candidate_ref:
+        description: Immutable candidate snapshot; defaults to the manifest on trunk
+        required: false
         type: string
-      server_digest:
-        description: Immutable sha256 multi-arch index digest of the published AOT server image
-        required: true
-        type: string
-      arm64_digest:
-        description: Immutable sha256 linux/arm64 digest of the published AOT server image
-        required: true
-        type: string
-      prior_server_digest:
-        description: Immutable sha256 linux/arm64 digest of the prior N-1 release image
-        required: true
-        type: string
+        default: ""
       platform_lock_digest:
         description: Immutable sha256 digest of the candidate platform-lock.json bytes
         required: true
         type: string
-      stack_suffix:
-        description: Optional disposable gate stack suffix or honua-gate-* name (defaults to run-id)
+      harness_commit:
+        description: Installer harness commit; defaults to its trunk
         required: false
         type: string
         default: ""
-      template_url:
-        description: Optional HTTPS CloudFormation template URL override (defaults to HONUA_GATE_TEMPLATE_URL)
-        required: false
-        type: string
-        default: ""
-      max_rto_seconds:
-        description: Maximum allowed RDS PostGIS snapshot restore RTO in seconds (default 900 = 15m)
-        required: false
-        type: string
-        default: "900"
 
 permissions:
   contents: read
   id-token: write
 
 concurrency:
-  group: produce-cfn-upgrade-dr-proof-${{ github.ref }}
+  group: produce-cfn-upgrade-dr-proof
   cancel-in-progress: false
 
 jobs:
-  produce:
+  drill:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
     environment: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 330
+    outputs:
+      attempt: ${{ steps.preflight.outputs.attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Use the immutable candidate inputs
+        if: inputs.candidate_ref
+        uses: ./.github/actions/candidate-input
+        with:
+          candidate_ref: ${{ inputs.candidate_ref }}
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'
+          python-version: "3.12"
 
-      - name: Install Python validation dependencies
-        run: python -m pip install -r tools/requirements-validation.txt
+      - name: Install Python dependencies
+        run: python -m pip install -r tools/requirements-validation.txt "pyyaml>=6.0" "requests>=2.31"
 
-      - name: Validate gate environment variables and dispatch inputs
+      - name: Validate gate settings and inputs
         id: preflight
         env:
           HONUA_GATE_RELEASE_ROLE_ARN: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
           HONUA_GATE_LANE_ROLE_ARN: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
-          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || vars.HONUA_GATE_TEMPLATE_URL }}
-          SERVER_SHA: ${{ inputs.server_sha }}
-          SERVER_DIGEST: ${{ inputs.server_digest }}
-          ARM64_DIGEST: ${{ inputs.arm64_digest }}
-          PRIOR_SERVER_DIGEST: ${{ inputs.prior_server_digest }}
-          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
-          STACK_SUFFIX: ${{ inputs.stack_suffix }}
-          MAX_RTO_SECONDS: ${{ inputs.max_rto_seconds }}
-        run: |
-          set -euo pipefail
-          missing=()
-          for name in HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN HONUA_GATE_CFN_ROLE_ARN HONUA_GATE_TEMPLATE_URL; do
-            if [[ -z "${!name:-}" ]]; then
-              missing+=("$name")
-            fi
-          done
-          if (( ${#missing[@]} > 0 )); then
-            echo "::error::Missing required gate environment configuration: ${missing[*]}"
-            exit 1
-          fi
-          [[ "$SERVER_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::server_sha must be 40 lowercase hex characters"; exit 1; }
-          [[ "$SERVER_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::server_digest must be a sha256 digest"; exit 1; }
-          [[ "$ARM64_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::arm64_digest must be a sha256 digest"; exit 1; }
-          [[ "$PRIOR_SERVER_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::prior_server_digest must be a sha256 digest"; exit 1; }
-          [[ "$LOCK_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::platform_lock_digest must be a sha256 digest"; exit 1; }
-          [[ "$HONUA_GATE_TEMPLATE_URL" =~ ^https:// ]] || { echo "::error::template_url must use https://"; exit 1; }
-          [[ "$MAX_RTO_SECONDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::max_rto_seconds must be a positive integer"; exit 1; }
-          if [[ -z "$STACK_SUFFIX" ]]; then
-            stack_name="honua-gate-udr-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          elif [[ "$STACK_SUFFIX" == honua-gate-* ]]; then
-            stack_name="$STACK_SUFFIX"
-          else
-            stack_name="honua-gate-${STACK_SUFFIX}"
-          fi
-          if [[ ! "$stack_name" =~ ^honua-gate-[a-zA-Z0-9-]+$ || ${#stack_name} -gt 128 ]]; then
-            echo "::error::Derived stack name must match ^honua-gate-[a-zA-Z0-9-]+$ and fit within 128 characters"
-            exit 1
-          fi
-          echo "stack_name=$stack_name" >> "$GITHUB_OUTPUT"
-
-      - name: Assume release gate OIDC role
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
-          aws-region: us-east-1
-          mask-aws-account-id: true
-          role-session-name: honua-gate-release-${{ github.run_id }}
-
-      - name: Assume CloudFormation upgrade/DR qualification lane role
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          role-to-assume: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
-          role-chaining: true
-          role-skip-session-tagging: true
-          aws-region: us-east-1
-          mask-aws-account-id: true
-          role-session-name: honua-gate-udr-${{ github.run_id }}
-
-      - name: Execute live ARM64 CFN N-1 upgrade/rollback and RDS PostGIS restore drill
-        env:
-          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
           HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
-          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || vars.HONUA_GATE_TEMPLATE_URL }}
-          SERVER_SHA: ${{ inputs.server_sha }}
-          SERVER_DIGEST: ${{ inputs.server_digest }}
-          ARM64_DIGEST: ${{ inputs.arm64_digest }}
-          PRIOR_SERVER_DIGEST: ${{ inputs.prior_server_digest }}
+          HONUA_GATE_OIDC_AUTHORITY: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
+          HONUA_GATE_OIDC_CLIENT_ID: ${{ vars.HONUA_GATE_OIDC_CLIENT_ID }}
+          HONUA_GATE_OIDC_CLIENT_SECRET_ARN: ${{ vars.HONUA_GATE_OIDC_CLIENT_SECRET_ARN }}
+          HONUA_GATE_HARNESS_REPOSITORY: ${{ vars.HONUA_GATE_HARNESS_REPOSITORY }}
+          HARNESS_COMMIT: ${{ inputs.harness_commit }}
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
-          STACK_NAME: ${{ steps.preflight.outputs.stack_name }}
-          MAX_RTO_SECONDS: ${{ inputs.max_rto_seconds }}
         run: |
           set -euo pipefail
-          umask 077
-          python3 tools/run_cfn_upgrade_dr_drill.py run \
-            --server-sha "$SERVER_SHA" \
-            --server-digest "$SERVER_DIGEST" \
-            --arm64-digest "$ARM64_DIGEST" \
-            --prior-server-digest "$PRIOR_SERVER_DIGEST" \
-            --platform-lock-digest "$LOCK_DIGEST" \
-            --stack-name "$STACK_NAME" \
-            --attempt-id "run-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}" \
-            --region us-east-1 \
-            --template-url "$HONUA_GATE_TEMPLATE_URL" \
-            --max-rto-seconds "$MAX_RTO_SECONDS" \
-            --out proof
+          for name in HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN HONUA_GATE_CFN_ROLE_ARN HONUA_GATE_ADMIN_EMAIL \
+                      HONUA_GATE_OIDC_AUTHORITY HONUA_GATE_OIDC_CLIENT_ID HONUA_GATE_OIDC_CLIENT_SECRET_ARN \
+                      HONUA_GATE_HARNESS_REPOSITORY; do
+            [[ -n "${!name:-}" ]] || { echo "::error::Missing required $name variable"; exit 1; }
+            echo "$name=${!name}" >> "$GITHUB_ENV"
+          done
+          [[ "$LOCK_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::platform_lock_digest must be a sha256 digest"; exit 1; }
+          [[ -z "$HARNESS_COMMIT" || "$HARNESS_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::harness_commit must be 40 lowercase hex characters"; exit 1; }
+          echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
-      - name: Guarantee disposable stack and RDS snapshot teardown
-        if: always() && steps.preflight.outcome == 'success'
+      - name: Fetch the manifest of the release to upgrade from
+        if: inputs.drill == 'upgrade'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/fetch_prior_manifest.sh prior
+
+      - name: Name the images to install
+        env:
+          DRILL: ${{ inputs.drill }}
+        run: |
+          set -euo pipefail
+          prior=()
+          [[ "$DRILL" != upgrade ]] || prior=(--prior-manifest prior/finalized-manifest.yaml)
+          python3 tools/plan_cfn_drill.py --manifest platform-manifest.yaml "${prior[@]}" | tee -a "$GITHUB_ENV"
+
+      - name: Checkout the installer harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.HONUA_GATE_HARNESS_REPOSITORY }}
+          ref: ${{ steps.preflight.outputs.harness_ref }}
+          path: harness
+          fetch-depth: 0
+          token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
+          persist-credentials: false
+
+      - name: Require a harness commit from its trunk
+        run: |
+          set -euo pipefail
+          git -C harness merge-base --is-ancestor HEAD origin/trunk \
+            || { echo "::error::The installer harness commit is not on its trunk"; exit 1; }
+          echo "Installer harness: $(git -C harness rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install the template validators the harness pins
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/cfn-tools"
+          "$RUNNER_TEMP/cfn-tools/bin/pip" install -r harness/aws/cloudformation/container-product/requirements-dev.txt
+          mkdir -p "$RUNNER_TEMP/cfn-bin"
+          ln -s "$RUNNER_TEMP/cfn-tools/bin/cfn-lint" "$RUNNER_TEMP/cfn-bin/cfn-lint"
+          python harness/aws/scripts/install-cfn-guard.py "$RUNNER_TEMP/cfn-bin/cfn-guard"
+          echo "$RUNNER_TEMP/cfn-bin" >> "$GITHUB_PATH"
+
+      - name: Assume the gate lane role for the install
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Install the source stack
+        id: source
+        run: python3 tools/run_cfn_upgrade_dr_drill.py install
+
+      - name: Renew the gate lane role for the source's sign-in
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Register the source's sign-in callback
+        run: python3 tools/gate_stack_session.py sync-callbacks
+
+      - name: Mint the operator key of the source
+        uses: ./.github/actions/gate-operator
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+          stack_url: ${{ steps.source.outputs.stack_url }}
+          oidc_authority: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
+          key_name: gate-${{ github.run_id }}-drill-source
+          answers_file: ${{ runner.temp }}/drill-evidence/drill-source-answers.json
+
+      - name: Renew the gate lane role for the data
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Put a layer with a file into the source
+        run: python3 tools/run_cfn_upgrade_dr_drill.py seed
+
+      - name: Keep the operator's session to try it on the restored server
+        if: inputs.drill == 'restore'
+        env:
+          HONUA_GATE_STACK_URL: ${{ steps.source.outputs.stack_url }}
+        run: |
+          set -euo pipefail
+          python3 tools/gate_stack_session.py as-operator -- \
+            python3 tools/run_cfn_upgrade_dr_drill.py keep-session --session-file "$RUNNER_TEMP/source-session"
+
+      - name: Snapshot the source database
+        if: inputs.drill == 'restore'
+        run: python3 tools/run_cfn_upgrade_dr_drill.py snapshot
+
+      - name: Renew the gate lane role for the restore
+        if: inputs.drill == 'restore'
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Restore the snapshot into a second stack, closed to traffic
+        if: inputs.drill == 'restore'
+        id: restored
+        run: python3 tools/run_cfn_upgrade_dr_drill.py restore
+
+      - name: Renew the gate lane role for the restore steps
+        if: inputs.drill == 'restore'
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: End the restored credentials and copy the files
+        if: inputs.drill == 'restore'
+        run: python3 tools/run_cfn_upgrade_dr_drill.py restore-steps
+
+      - name: Renew the gate lane role to open the restored server
+        if: inputs.drill == 'restore'
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Open the restored server
+        if: inputs.drill == 'restore'
+        run: python3 tools/run_cfn_upgrade_dr_drill.py open
+
+      - name: Renew the gate lane role for the restored server's sign-in
+        if: inputs.drill == 'restore'
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Register the restored server's sign-in callback
+        if: inputs.drill == 'restore'
+        run: python3 tools/gate_stack_session.py sync-callbacks
+
+      - name: Set the source's key aside
+        if: inputs.drill == 'restore'
+        run: |
+          set -euo pipefail
+          echo "HONUA_DRILL_SOURCE_KEY=$HONUA_GATE_STACK_KEY" >> "$GITHUB_ENV"
+          echo "HONUA_DRILL_SOURCE_KEY_ID=$HONUA_GATE_STACK_KEY_ID" >> "$GITHUB_ENV"
+
+      - name: Mint an operator key on the restored server
+        if: inputs.drill == 'restore'
+        uses: ./.github/actions/gate-operator
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+          stack_url: ${{ steps.restored.outputs.stack_url }}
+          oidc_authority: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
+          key_name: gate-${{ github.run_id }}-drill-restored
+          answers_file: ${{ runner.temp }}/drill-evidence/drill-restored-answers.json
+
+      - name: Renew the gate lane role for the comparison
+        if: inputs.drill == 'restore'
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Compare the restored server with the source
+        if: inputs.drill == 'restore'
+        run: python3 tools/run_cfn_upgrade_dr_drill.py verify-restored --session-file "$RUNNER_TEMP/source-session"
+
+      - name: Renew the gate lane role for the upgrade
+        if: inputs.drill == 'upgrade'
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Upgrade to the candidate while reading
+        if: inputs.drill == 'upgrade'
+        run: python3 tools/run_cfn_upgrade_dr_drill.py change-image --step upgrade --image "$HONUA_DRILL_CANDIDATE_IMAGE"
+
+      - name: Renew the gate lane role for the rollback
+        if: inputs.drill == 'upgrade'
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Return to the earlier release while reading
+        if: inputs.drill == 'upgrade'
+        run: python3 tools/run_cfn_upgrade_dr_drill.py change-image --step rollback --image "$HONUA_DRILL_PRIOR_IMAGE"
+
+      # Neither evidence step runs on a cancelled run: the next job starts deleting at once.
+      - name: Assume the gate lane role for the evidence
+        if: failure() && steps.source.outcome != 'skipped'
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Keep each install's log lines and service events
+        if: failure() && steps.source.outcome != 'skipped'
+        timeout-minutes: 10
+        run: python3 tools/run_cfn_upgrade_dr_drill.py collect-evidence --out "$RUNNER_TEMP/drill-evidence"
+
+      - name: Write down what was measured
+        if: always()
+        run: python3 tools/run_cfn_upgrade_dr_drill.py measurements --out "$RUNNER_TEMP/drill-measurements"
+
+      - name: Upload what was measured
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cfn-drill-measurements-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/drill-measurements
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload the evidence of a failed drill
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cfn-drill-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/drill-evidence
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # A job of its own, so that neither a cancelled drill nor one that ran out of time keeps its stacks.
+  teardown:
+    if: always() && github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    needs: drill
+    environment: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      # The stacks carry the attempt that created them, also when only this job runs again.
+      HONUA_DRILL_ATTEMPT: ${{ needs.drill.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use the immutable candidate inputs
+        if: inputs.candidate_ref
+        uses: ./.github/actions/candidate-input
+        with:
+          candidate_ref: ${{ inputs.candidate_ref }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python -m pip install -r tools/requirements-validation.txt "pyyaml>=6.0" "requests>=2.31"
+
+      - name: Fetch what the drill measured
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cfn-drill-measurements-${{ needs.drill.outputs.attempt }}
+          path: ${{ runner.temp }}/gate-stack
+
+      - name: Assume the gate lane role to delete the restored copies
+        if: always()
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Delete the restored stack and prove nothing is left
+        if: always()
         env:
           HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
-          HONUA_GATE_TEMPLATE_URL: ${{ inputs.template_url || vars.HONUA_GATE_TEMPLATE_URL }}
-          SERVER_SHA: ${{ inputs.server_sha }}
-          SERVER_DIGEST: ${{ inputs.server_digest }}
-          ARM64_DIGEST: ${{ inputs.arm64_digest }}
-          PRIOR_SERVER_DIGEST: ${{ inputs.prior_server_digest }}
-          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
-          STACK_NAME: ${{ steps.preflight.outputs.stack_name }}
-          MAX_RTO_SECONDS: ${{ inputs.max_rto_seconds }}
-        run: |
-          set -euo pipefail
-          umask 077
-          python3 tools/run_cfn_upgrade_dr_drill.py cleanup \
-            --server-sha "$SERVER_SHA" \
-            --server-digest "$SERVER_DIGEST" \
-            --arm64-digest "$ARM64_DIGEST" \
-            --prior-server-digest "$PRIOR_SERVER_DIGEST" \
-            --platform-lock-digest "$LOCK_DIGEST" \
-            --stack-name "$STACK_NAME" \
-            --attempt-id "run-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}" \
-            --region us-east-1 \
-            --template-url "$HONUA_GATE_TEMPLATE_URL" \
-            --max-rto-seconds "$MAX_RTO_SECONDS" \
-            --out proof
+        run: python3 tools/run_cfn_upgrade_dr_drill.py tear-down --part copies
 
-      - name: Verify emitted proof and build release-promise receipts
+      - name: Renew the gate lane role to delete the source
+        if: always()
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
+      - name: Delete the source with its snapshot and prove nothing is left
+        if: always()
         env:
-          SERVER_SHA: ${{ inputs.server_sha }}
-          SERVER_DIGEST: ${{ inputs.server_digest }}
-          ARM64_DIGEST: ${{ inputs.arm64_digest }}
-          PRIOR_SERVER_DIGEST: ${{ inputs.prior_server_digest }}
-          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
-          MAX_RTO_SECONDS: ${{ inputs.max_rto_seconds }}
-        run: |
-          set -euo pipefail
-          python3 tools/run_cfn_upgrade_dr_drill.py verify \
-            --server-sha "$SERVER_SHA" \
-            --server-digest "$SERVER_DIGEST" \
-            --arm64-digest "$ARM64_DIGEST" \
-            --prior-server-digest "$PRIOR_SERVER_DIGEST" \
-            --platform-lock-digest "$LOCK_DIGEST" \
-            --max-rto-seconds "$MAX_RTO_SECONDS" \
-            --proof proof/cfn-upgrade-dr-proof.json \
-            --receipts-out receipts
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+        run: python3 tools/run_cfn_upgrade_dr_drill.py tear-down --part source
 
-      - name: Upload CFN upgrade and DR proof
+      - name: Drop the deleted sign-in callbacks
+        if: always()
+        run: python3 tools/gate_stack_session.py sync-callbacks
+
+      - name: Build the proof from what was measured
+        if: needs.drill.result == 'success'
+        env:
+          DRILL: ${{ inputs.drill }}
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+        run: python3 tools/run_cfn_upgrade_dr_drill.py proof --drill "$DRILL" --platform-lock-digest "$LOCK_DIGEST" --out proof
+
+      - name: Upload the proof
+        if: needs.drill.result == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cfn-upgrade-dr-proof
           path: proof/cfn-upgrade-dr-proof.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
 
-      - name: Upload candidate-bound upgrade and DR promise receipts
+      - name: Verify the restore proof and build its receipts
+        if: needs.drill.result == 'success' && inputs.drill == 'restore'
+        env:
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/booted_restore_proof.py --manifest platform-manifest.yaml --platform-lock-digest "$LOCK_DIGEST" \
+            --proof proof/cfn-upgrade-dr-proof.json --receipts-out receipts
+
+      - name: Verify the upgrade proof and build its receipt
+        if: needs.drill.result == 'success' && inputs.drill == 'upgrade'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+        run: |
+          set -euo pipefail
+          bash tools/fetch_prior_manifest.sh prior
+          python3 tools/cfn_upgrade_proof.py --manifest platform-manifest.yaml --platform-lock-digest "$LOCK_DIGEST" \
+            --prior-manifest prior/finalized-manifest.yaml --proof proof/cfn-upgrade-dr-proof.json --receipts-out receipts
+
+      - name: Upload the receipts
+        if: needs.drill.result == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-promise-receipts
           path: receipts/
           if-no-files-found: error
+          overwrite: true
           retention-days: 14

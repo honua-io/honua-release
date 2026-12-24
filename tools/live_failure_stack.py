@@ -48,8 +48,9 @@ OIDC_PARAMETERS = {
 
 @dataclass(frozen=True)
 class StackRequest:
+    """One stack to create, from a template file or, when it is too large to send, from its published URL."""
     name: str
-    template: Path
+    template: Path | str
     role_arn: str
     parameters: dict[str, str]
     tags: dict[str, str]
@@ -79,11 +80,15 @@ def as_argument(values: dict[str, str], names: tuple[str, str]) -> str:
     return json.dumps([{key: name, value: text} for name, text in values.items()])
 
 
+def template_argument(template: Path | str) -> tuple[str, str]:
+    return ("--template-url", template) if isinstance(template, str) else ("--template-body", f"file://{template}")
+
+
 def create(aws: Any, request: StackRequest, record: Callable[..., None]) -> dict[str, Any]:
     record(name=request.name)
     created = aws(
         "cloudformation", "create-stack", "--stack-name", request.name,
-        "--template-body", f"file://{request.template}", "--role-arn", request.role_arn,
+        *template_argument(request.template), "--role-arn", request.role_arn,
         "--capabilities", *STACK_CAPABILITIES, "--timeout-in-minutes", str(CREATE_TIMEOUT_MINUTES),
         "--on-failure", "DO_NOTHING",
         "--parameters", as_argument(request.parameters, ("ParameterKey", "ParameterValue")),

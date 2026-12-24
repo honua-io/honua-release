@@ -1,0 +1,291 @@
+"""The restore and upgrade drills from install to proof, against an in-memory account seen as the gate lane sees it."""
+from __future__ import annotations
+
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+import cfn_drill_stacks
+from booted_restore_proof import build_booted_receipts
+from cfn_drill_fakes import OPERATOR_KEY, OPERATOR_KEY_ID, OPERATOR_SESSION, FakeAccount
+from cfn_drill_proof import Candidate, ProofError
+from cfn_drill_runs import change_image, require_live_credentials, restore_proof, seed, upgrade_proof, verify_restored
+from cfn_drill_stacks import (
+    Drill,
+    create_restored,
+    create_source,
+    open_restored,
+    run_restore_steps,
+    snapshot_source,
+    tear_down,
+)
+from cfn_upgrade_proof import build_upgrade_receipts
+from drill_service import DrillLayer, write_and_read_back
+from launch_stack_aws import AwsCommandError
+from launch_stack_observations import ObservationError
+from live_failure_stack import Journal
+from live_failure_suite.service_api import ServiceApi, ServiceError
+from restore_steps import COPY_FILES_CODE
+import run_cfn_upgrade_dr_drill as cli
+from runs_itself_install import InstallConfig
+
+CANDIDATE = Candidate("a" * 40, "sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64)
+PRIOR = "sha256:" + "4" * 64
+REPOSITORY = "ghcr.io/honua-io/honua-server@"
+OLD_CREDENTIALS = (OPERATOR_KEY, OPERATOR_KEY_ID, OPERATOR_SESSION)
+NEW_KEY = "restored-key"
+
+
+@pytest.fixture
+def account(monkeypatch):
+    monkeypatch.setattr(cfn_drill_stacks, "build_disposable_template", _write_template)
+    monkeypatch.setattr(cfn_drill_stacks, "publish_bound_template", lambda _config, _built: None)
+    return FakeAccount()
+
+
+def _write_template(config):
+    built = config.journal_dir / "disposable.json"
+    built.write_text(json.dumps({"Mappings": {"Published": {"PostgresClient": {"Image": "client@sha256:5"}}}}))
+    return built
+
+
+@pytest.fixture
+def make_drill(account, tmp_path):
+    def make(digest=CANDIDATE.arm64_digest):
+        config = InstallConfig(
+            run_id="42", attempt="1", image=REPOSITORY + digest, harness_dir=tmp_path / "harness",
+            journal_dir=tmp_path / "journal", cfn_role_arn="arn:aws:iam::000000000000:role/HonuaGateCfn",
+            admin_email="ops@example.invalid")
+        return Drill(config, account, Journal(config.journal_dir / "drill.json"), account.time.clock())
+    return make
+
+
+def service(drill, role, key=OPERATOR_KEY):
+    return ServiceApi(drill.facts(role)["url"], key, drill.aws.service.send)
+
+
+def restore(drill):
+    """Everything up to the restored server being open."""
+    create_source(drill, {})
+    seed(drill, service(drill, "source"))
+    require_live_credentials(service(drill, "source"), OPERATOR_SESSION)
+    snapshot_source(drill)
+    create_restored(drill, {})
+    run_restore_steps(drill)
+    open_restored(drill)
+
+
+def verify(drill):
+    drill.aws.stacks[drill.name("restored")].data.keys[NEW_KEY] = "restored-key-id"
+    verify_restored(drill, service(drill, "restored", NEW_KEY), OLD_CREDENTIALS)
+
+
+def delete_everything(drill):
+    for part, roles in cli.TEARDOWN_ROLES.items():
+        drill.journal.record(f"teardown-{part}", left=tear_down(drill, roles))
+
+
+def test_the_restore_drill_ends_in_a_proof_its_verifier_accepts(make_drill):
+    drill = make_drill()
+    restore(drill)
+    verify(drill)
+    delete_everything(drill)
+    proof = restore_proof(drill, CANDIDATE)
+    receipts = build_booted_receipts(proof, CANDIDATE)
+    assert [item["row"] for item in receipts] == ["operates-restore", "recovery-operates-restore"]
+    assert proof["rdsRestore"]["rtoSeconds"] == 600
+    assert proof["rdsRestore"]["serviceRecoverySeconds"] > 1500
+    assert proof["rdsRestore"]["preSnapshotFeatureCount"] == 3 and proof["serverBoot"]["filesCopied"] == 1
+    assert drill.aws.snapshots == {} and {item.status for item in drill.aws.stacks.values()} == {"DELETE_COMPLETE"}
+
+
+def test_the_restored_stack_uses_the_documented_restore_parameters_and_starts_closed(make_drill):
+    drill = make_drill()
+    create_source(drill, {})
+    snapshot_source(drill)
+    create_restored(drill, {})
+    given = drill.aws.stacks[drill.name("restored")].parameters
+    source = drill.aws.stacks[drill.name("source")].outputs
+    assert given["RestoreSnapshotIdentifier"] in drill.aws.snapshots and given["MinTasks"] == "0"
+    assert (given["RestoreSecretArns"], given["WrappingKmsKeyArns"]) == (
+        source["RestoreSecretArns"], source["WrappingKmsKeyArns"])
+
+
+def lose_a_feature(stack):
+    stack.data.features.pop("2", None)
+
+
+def lose_the_files(stack):
+    stack.files["attachments/native/one"] = b"other bytes"
+
+
+def restore_old_sessions(stack):
+    stack.data.sessions.add(OPERATOR_SESSION)
+
+
+@pytest.mark.parametrize(("damage", "reason"), [
+    (lose_a_feature, "feature counts"),
+    (lose_the_files, "restoredObjectStorageConnected"),
+    (restore_old_sessions, "priorSessionsInvalidated"),
+])
+def test_a_restored_server_that_differs_gets_no_receipt(make_drill, damage, reason):
+    drill = make_drill()
+    restore(drill)
+    damage(drill.aws.stacks[drill.name("restored")])
+    verify(drill)
+    delete_everything(drill)
+    with pytest.raises(ProofError, match=reason):
+        build_booted_receipts(restore_proof(drill, CANDIDATE), CANDIDATE)
+
+
+def test_credentials_that_were_not_counted_as_deleted_get_no_receipt(make_drill):
+    drill = make_drill()
+    drill.aws.invalidation_health = "UNHEALTHY"
+    restore(drill)
+    verify(drill)
+    delete_everything(drill)
+    with pytest.raises(ProofError, match="priorCredentialsInvalidated"):
+        build_booted_receipts(restore_proof(drill, CANDIDATE), CANDIDATE)
+
+
+def test_the_restore_steps_do_not_run_next_to_a_serving_server(make_drill):
+    drill = make_drill()
+    create_source(drill, {})
+    snapshot_source(drill)
+    create_restored(drill, {})
+    drill.aws.stacks[drill.name("restored")].parameters["MinTasks"] = "1"
+    with pytest.raises(ObservationError, match="must be stopped"):
+        run_restore_steps(drill)
+
+
+def test_dead_credentials_on_the_source_stop_the_drill(make_drill):
+    drill = make_drill()
+    create_source(drill, {})
+    with pytest.raises(ObservationError, match="does not accept the operator's session"):
+        require_live_credentials(service(drill, "source"), "another-session")
+
+
+def test_a_collection_that_nothing_created_takes_no_features(make_drill):
+    drill = make_drill()
+    create_source(drill, {})
+    with pytest.raises(ServiceError, match="answered 404"):
+        write_and_read_back(service(drill, "source"), DrillLayer("7", ""))
+
+
+def upgrade(drill):
+    create_source(drill, {})
+    seed(drill, service(drill, "source"))
+    change_image(drill, service(drill, "source"), ("upgrade", REPOSITORY + CANDIDATE.arm64_digest))
+    change_image(drill, service(drill, "source"), ("rollback", REPOSITORY + PRIOR))
+
+
+def test_the_upgrade_drill_ends_in_a_proof_its_verifier_accepts(make_drill):
+    drill = make_drill(PRIOR)
+    upgrade(drill)
+    delete_everything(drill)
+    proof = upgrade_proof(drill, CANDIDATE)
+    receipt, = build_upgrade_receipts(proof, CANDIDATE, PRIOR)
+    assert receipt["row"] == "operates-8-upgrade" and proof["cfnUpgrade"]["readsDuringRollback"]["total"] >= 20
+
+
+def test_a_read_that_fails_while_tasks_are_replaced_gets_no_receipt(make_drill):
+    drill = make_drill(PRIOR)
+
+    def refuse_once(stack):
+        if stack.status == "UPDATE_IN_PROGRESS" and not refused:
+            refused.append(stack.name)
+            raise ConnectionError("connection refused")
+
+    refused = []
+    drill.aws.service.before_answer = refuse_once
+    upgrade(drill)
+    delete_everything(drill)
+    with pytest.raises(ProofError, match="readsDuringUpgrade.failed: 1"):
+        build_upgrade_receipts(upgrade_proof(drill, CANDIDATE), CANDIDATE, PRIOR)
+
+
+def test_teardown_finds_the_stacks_by_name_when_the_journal_is_lost(make_drill):
+    drill = make_drill()
+    restore(drill)
+    lost = Drill(drill.config, drill.aws, Journal(drill.config.journal_dir / "empty.json"), drill.clock)
+    assert [tear_down(lost, roles) for roles in cli.TEARDOWN_ROLES.values()] == [[], []]
+    assert drill.aws.snapshots == {}
+    deleted = [call[call.index("--stack-name") + 1].split("/")[1] for call in drill.aws.calls if call[1] == "delete-stack"]
+    assert deleted == [drill.name("steps"), drill.name("restored"), drill.name("source")]
+
+
+def test_a_teardown_that_leaves_something_is_red_and_gets_no_receipt(make_drill, tmp_path):
+    drill = make_drill()
+    restore(drill)
+    verify(drill)
+    drill.aws.kept_on_delete[f"{drill.name('source')}-database-x"] = "DELETE_SKIPPED"
+    cli.tear_down_step(drill, SimpleNamespace(part="copies"))
+    with pytest.raises(ObservationError, match="left behind: Database"):
+        cli.tear_down_step(drill, SimpleNamespace(part="source"))
+    with pytest.raises(ProofError, match="cleanup.left"):
+        build_booted_receipts(restore_proof(drill, CANDIDATE), CANDIDATE)
+
+
+def test_a_teardown_that_never_reported_gets_no_receipt(make_drill):
+    drill = make_drill()
+    restore(drill)
+    verify(drill)
+    drill.journal.record("teardown-copies", left=[])
+    with pytest.raises(ProofError, match="alwaysRan"):
+        build_booted_receipts(restore_proof(drill, CANDIDATE), CANDIDATE)
+
+
+def test_teardown_leaves_the_stack_of_another_attempt_alone(make_drill):
+    drill = make_drill()
+    create_source(drill, {})
+    drill.aws.stacks[drill.name("source")].tags = [{"Key": "HonuaGateAttempt", "Value": "42-2"}]
+    assert "does not belong to this run" in tear_down(drill, ("source",))[0]
+    assert "delete-stack" not in [call[1] for call in drill.aws.calls]
+
+
+@pytest.mark.parametrize("command", [
+    ("secretsmanager", "get-secret-value", "--secret-id", "honua-gate-42-src-AdminSecret"),
+    ("ecs", "describe-task-definition", "--task-definition", "honua-gate-42-src-ServerTask"),
+])
+def test_the_account_refuses_what_the_lane_may_not_read(account, command):
+    with pytest.raises(AwsCommandError, match="AccessDenied"):
+        account(*command)
+
+
+def test_the_measurements_leave_out_the_account_and_the_hosts(make_drill, tmp_path):
+    drill = make_drill()
+    restore(drill)
+    verify(drill)
+    cli.measurements_step(drill, SimpleNamespace(out=tmp_path / "out"))
+    text = (tmp_path / "out" / cli.JOURNAL_FILE).read_text()
+    assert "000000000000" not in text and ".example.invalid" not in text and OPERATOR_SESSION not in text
+    moved = Drill(drill.config, drill.aws, Journal(tmp_path / "out" / cli.JOURNAL_FILE), drill.clock)
+    delete_everything(moved)
+    build_booted_receipts(restore_proof(moved, CANDIDATE), CANDIDATE)
+
+
+def test_the_steps_template_keeps_the_owner_password_inside_the_container(make_drill):
+    drill = make_drill()
+    restore(drill)
+    template = json.loads((drill.config.journal_dir / "restore-steps.json").read_text())
+    container, = template["Resources"]["InvalidationTask"]["Properties"]["ContainerDefinitions"]
+    assert container["Image"] == "client@sha256:5" and [item["Name"] for item in container["Secrets"]] == ["PGPASSWORD"]
+    assert "PASSWORD" not in json.dumps(container["Environment"]) and "Secret" not in json.dumps(template["Outputs"])
+    assert "PermissionsBoundary" in template["Resources"]["CopyRole"]["Properties"]
+
+
+def test_the_copy_leaves_the_audit_chain_head_behind(monkeypatch):
+    copied, pages = [], [{"Contents": [{"Key": "attachments/a"}]}, {"Contents": [{"Key": "x/audit-chain/head.json"}, {"Key": "b"}]}]
+    s3 = SimpleNamespace(get_paginator=lambda _name: SimpleNamespace(paginate=lambda Bucket: pages),
+                         copy_object=lambda **request: copied.append(request["Key"]))
+    sent = []
+    monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=lambda _name: s3))
+    monkeypatch.setitem(sys.modules, "cfnresponse", SimpleNamespace(
+        SUCCESS="SUCCESS", FAILED="FAILED", send=lambda *answer: sent.append(answer[2:4])))
+    code = {}
+    exec(COPY_FILES_CODE, code)
+    event = {"RequestType": "Create", "ResourceProperties": {"Source": "from", "Target": "to"}}
+    code["handler"](event, None)
+    assert copied == ["attachments/a", "b"] and sent == [("SUCCESS", {"Copied": "2"})]

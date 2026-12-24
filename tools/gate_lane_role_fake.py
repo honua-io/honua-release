@@ -14,6 +14,9 @@ from launch_stack_aws import AwsCommandError
 
 GATE_STACK_RE = re.compile(r'^(arn:aws:cloudformation:us-east-1:[0-9]{12}:stack/)?honua-gate-')
 GATE_DATABASE_RE = re.compile(r'^honua-gate-')
+DRILL_SNAPSHOT_RE = re.compile(r'^honua-gate-.*-snap-.{8}$')
+DRILL_DATABASE_RE = re.compile(r'^honua-gate-.*-rst-.{8}$')
+DRILL_CHANGE_SET_RE = re.compile(r'^(upgrade|rollback)-.{8}$')
 GATE_CLUSTER_RE = re.compile(r'^honua-gate-.*-Cluster-')
 GATE_LOG_GROUP_RE = re.compile(r'^/honua/honua-gate-')
 GATE_SECRET_RE = re.compile(r'^honua-gate/idp/(admin|viewer)$')
@@ -23,11 +26,19 @@ STACK_OPERATIONS = (
     'create-stack', 'update-stack', 'delete-stack', 'continue-update-rollback', 'wait', 'describe-stacks',
     'describe-stack-events', 'describe-stack-resource', 'list-stack-resources', 'get-template')
 # These must pass the CloudFormation service role themselves; the CLI adapter adds it to updates and deletions.
-NEEDS_SERVICE_ROLE = ('create-stack', 'continue-update-rollback')
+NEEDS_SERVICE_ROLE = ('create-stack', 'continue-update-rollback', 'create-change-set')
 UNSCOPED = {('cloudformation', 'list-stacks'), ('logs', 'describe-log-groups'), ('sts', 'get-caller-identity')}
 # The options that can name the resource each operation is allowed on, with the names the policy matches.
 SCOPED = {
     **{('cloudformation', operation): {'--stack-name': GATE_STACK_RE} for operation in STACK_OPERATIONS},
+    **{('cloudformation', operation): {'--stack-name': GATE_STACK_RE, '--change-set-name': DRILL_CHANGE_SET_RE}
+       for operation in ('create-change-set', 'describe-change-set', 'execute-change-set')},
+    ('rds', 'describe-db-instances'): {'--db-instance-identifier': GATE_DATABASE_RE},
+    ('rds', 'wait'): {'--db-instance-identifier': GATE_DATABASE_RE, '--db-snapshot-identifier': GATE_DATABASE_RE},
+    ('rds', 'create-db-snapshot'): {
+        '--db-instance-identifier': GATE_DATABASE_RE, '--db-snapshot-identifier': DRILL_SNAPSHOT_RE},
+    ('rds', 'delete-db-snapshot'): {'--db-snapshot-identifier': DRILL_SNAPSHOT_RE},
+    ('rds', 'delete-db-instance'): {'--db-instance-identifier': DRILL_DATABASE_RE},
     ('rds', 'describe-db-snapshots'): {
         '--db-instance-identifier': GATE_DATABASE_RE, '--db-snapshot-identifier': GATE_DATABASE_RE},
     **{('ecs', operation): {'--cluster': GATE_CLUSTER_RE} for operation in (
