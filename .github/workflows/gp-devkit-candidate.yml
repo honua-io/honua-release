@@ -103,7 +103,7 @@ jobs:
           if len(packages) != 1: raise SystemExit("Exactly one CLI package required")
           version, _ = gate.package_identity(packages[0], os.environ["SERVER_SHA"])
           if version != os.environ["PACKAGE_VERSION"]: raise SystemExit("Package version differs from candidate")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output: output.write("sha256=" + gate.sha256(packages[0]) + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output: output.write("sha256=" + gate.file_sha256_hex(packages[0]) + "\n")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

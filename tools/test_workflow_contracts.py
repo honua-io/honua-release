@@ -1,10 +1,12 @@
 """Trust-boundary contracts for release workflow triggers and gates."""
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -704,6 +706,24 @@ def test_the_devkit_workflow_packs_from_the_checkout_with_the_sdk_of_its_global_
     assert setup["with"]["dotnet-version"] == "${{ steps.sdk.outputs.version }}"
     acquired, = [step for step in qualification["steps"] if "tools/gp_fetch_sdk.py --version" in step.get("run", "")]
     assert acquired["env"]["SDK_VERSION"] == "${{ needs.package.outputs.sdk_version }}"
+
+
+def test_the_devkit_workflow_retains_the_hash_of_the_package_it_packed(tmp_path: Path):
+    root, source, version = Path(__file__).resolve().parents[1], "1" * 40, "1.2.3-preview.1"
+    package = tmp_path / f"package/Honua.Geoprocessing.Cli.{version}.nupkg"
+    package.parent.mkdir()
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("Honua.Geoprocessing.Cli.nuspec", f"""<package><metadata>
+<id>Honua.Geoprocessing.Cli</id><version>{version}</version>
+<repository url="https://github.com/honua-io/honua-server" commit="{source}" /></metadata></package>""")
+        archive.writestr("tools/net11.0/any/honua-gp.dll", b"packed devkit")
+    (tmp_path / "tools").symlink_to(root / "tools")
+    script, = [step["run"] for step in _workflow("gp-devkit-candidate.yml")["jobs"]["package"]["steps"]
+               if step.get("id") == "identity"]
+    environment = {**os.environ, "SERVER_SHA": source, "PACKAGE_VERSION": version, "GITHUB_OUTPUT": str(tmp_path / "output")}
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=environment, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "output").read_text() == f"sha256={hashlib.sha256(package.read_bytes()).hexdigest()}\n"
 
 
 def test_promotion_request_uses_the_scoped_claude_app_identity():
