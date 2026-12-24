@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from typing import Any
 from urllib.parse import quote
@@ -19,7 +19,7 @@ from .service_api import (
 )
 from .waiting import Deadline
 
-# The import service reports a job's status as this number or its name.
+# A background job reports its status as this number or its name.
 JOB_STATUSES = ("Queued", "Processing", "Completed", "Failed", "Cancelled")
 CREATED = 201
 TERMINAL_JOB_STATUSES = frozenset({"Completed", "Failed", "Cancelled"})
@@ -47,7 +47,31 @@ def job_status(job: dict[str, Any]) -> str:
         return JOB_STATUSES[status]
     if status in JOB_STATUSES:
         return str(status)
-    raise ServiceError(f"import job reports an unknown status {status!r}")
+    raise ServiceError(f"the job reports an unknown status {status!r}")
+
+
+@dataclass
+class BackgroundJob:
+    """Work the server finishes on its own, with the last state it was seen in."""
+
+    path: str
+    state: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def status(self) -> str:
+        return job_status(self.state) if self.state else ""
+
+    @property
+    def is_over(self) -> bool:
+        return self.status in TERMINAL_JOB_STATUSES
+
+    def refresh(self, api: ServiceApi) -> None:
+        """Keeps the last state when the service cannot answer; the caller's time limit decides how long that may last."""
+        try:
+            self.state = api.request("GET", self.path)
+        except ServiceError as error:
+            if not error.is_transient:
+                raise
 
 
 def submit_import(api: ServiceApi, table: str, upload: tuple[str, Any, str]) -> str:
@@ -61,8 +85,8 @@ def submit_import(api: ServiceApi, table: str, upload: tuple[str, Any, str]) -> 
     return str(accepted["jobId"])
 
 
-def read_job(api: ServiceApi, job_id: str) -> dict[str, Any]:
-    return api.request("GET", f"{IMPORT_JOBS_PATH}/{quote(job_id)}")
+def import_job_path(job_id: str) -> str:
+    return f"{IMPORT_JOBS_PATH}/{quote(job_id)}"
 
 
 def imported_table(job: dict[str, Any]) -> ImportedTable:
@@ -73,14 +97,23 @@ def imported_table(job: dict[str, Any]) -> ImportedTable:
     return ImportedTable(*place)
 
 
-def publish_table(api: ServiceApi, table: ImportedTable, layer: dict[str, Any]) -> str:
-    """Publish the table and return the id its OGC API Features collection goes by."""
-    published = api.request(
-        "POST", f"{CONNECTIONS_PATH}/{table.connection_id}/layers",
-        json={"schema": table.schema, "table": table.table, **layer})
-    if not published.get("storageLayerId"):
+def start_publishing(api: ServiceApi, table: ImportedTable, layer: dict[str, Any]) -> BackgroundJob:
+    """Publish the table. The server does so at once for a small table and queues a job for a large one."""
+    path = f"{CONNECTIONS_PATH}/{table.connection_id}/layers"
+    answer = api.request("POST", path, json={"schema": table.schema, "table": table.table, **layer})
+    if answer.get("jobId"):
+        return BackgroundJob(f"{path}/jobs/{quote(str(answer['jobId']))}", answer)
+    return BackgroundJob(path, {**answer, "status": "Completed"})
+
+
+def published_collection(publication: BackgroundJob) -> str:
+    """The id the published layer's OGC API Features collection goes by."""
+    if publication.status != "Completed":
+        reason = publication.state.get("errorMessage") or "no reason given"
+        raise ServiceError(f"publishing the table ended {publication.status}: {reason}")
+    if not publication.state.get("storageLayerId"):
         raise ServiceError("the published layer has no storage layer id")
-    return str(published["storageLayerId"])
+    return str(publication.state["storageLayerId"])
 
 
 class ProbeLayer:
@@ -96,21 +129,20 @@ class ProbeLayer:
             {"type": "Feature", "geometry": PROBE_LOCATION, "properties": SEED_PROPERTIES}]}
         # A new install registers the connection that imports are stored in when its connections are first listed.
         self._api.request("GET", CONNECTIONS_PATH)
-        job_id = submit_import(
-            self._api, self._name, (f"{self._name}.geojson", json.dumps(seed), "application/geo+json"))
-        job: dict[str, Any] = {}
+        job = BackgroundJob(import_job_path(submit_import(
+            self._api, self._name, (f"{self._name}.geojson", json.dumps(seed), "application/geo+json"))))
 
         def finished() -> bool:
-            job.update(read_job(self._api, job_id))
-            return job_status(job) in TERMINAL_JOB_STATUSES
+            job.refresh(self._api)
+            return job.is_over
 
         deadline.wait_until(finished, (IMPORT_LIMIT_SECONDS, "the probe table import"))
-        if job_status(job) != "Completed":
-            raise ServiceError(f"the probe table import ended {job_status(job)}")
-        self._table = imported_table(job)
-        self._collection = publish_table(self._api, self._table, {
+        if job.status != "Completed":
+            raise ServiceError(f"the probe table import ended {job.status}")
+        self._table = imported_table(job.state)
+        self._collection = published_collection(start_publishing(self._api, self._table, {
             "layerName": self._name, "serviceName": self._name, "srid": 4326,
-            "storageMode": "managed", "capabilities": EDIT_CAPABILITIES})
+            "storageMode": "managed", "capabilities": EDIT_CAPABILITIES}))
 
     def transport(self) -> ProbeTransport:
         return ProbeTransport(self._write, self._read)
@@ -119,6 +151,9 @@ class ProbeLayer:
         """Delete the service first: a table that a layer still reads cannot be dropped."""
         if self._table is None:
             return
+        # The server refreshes the password stored in its built-in connection only when connections are listed,
+        # so after a password change every delete through that connection is refused until then.
+        self._api.request("GET", CONNECTIONS_PATH)
         self._api.request("DELETE", f"{CONNECTIONS_PATH}/{self._table.connection_id}/services/{quote(self._name)}")
         self._api.request("DELETE", self._table.path)
         self._table = None

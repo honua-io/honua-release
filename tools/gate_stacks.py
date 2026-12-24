@@ -8,18 +8,21 @@ GATE_PREFIX = 'honua-gate-'
 DELETED = 'DELETE_COMPLETE'
 
 
-def listed_gate_stacks(aws: Any, statuses: Iterable[str] = ()) -> list[dict]:
-    """Summaries of every gate-named stack, nested ones included; in any status unless some are given."""
+def listed_stacks(aws: Any, statuses: Iterable[str] = ()) -> list[dict]:
+    """Summaries of every stack, nested ones included; in any status unless some are given."""
     status_filter = ['--stack-status-filter', *statuses] if statuses else []
     stacks: list[dict] = []
     token = None
     while True:
         page = aws('cloudformation', 'list-stacks', *status_filter, *(['--next-token', token] if token else []))
-        stacks += [item for item in page.get('StackSummaries', [])
-                   if str(item.get('StackName', '')).startswith(GATE_PREFIX)]
+        stacks += page.get('StackSummaries', [])
         token = page.get('NextToken')
         if not token:
             return stacks
+
+
+def listed_gate_stacks(aws: Any, statuses: Iterable[str] = ()) -> list[dict]:
+    return [item for item in listed_stacks(aws, statuses) if str(item.get('StackName', '')).startswith(GATE_PREFIX)]
 
 
 def live_gate_stack_names(aws: Any) -> set[str]:

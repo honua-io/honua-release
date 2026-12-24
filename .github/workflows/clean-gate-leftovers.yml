@@ -1,0 +1,175 @@
+name: clean-gate-leftovers
+run-name: Gate leftovers (${{ inputs.mode }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: list only reads; delete removes items of an approved list
+        required: true
+        type: choice
+        options: [list, delete]
+        default: list
+      approved_run_id:
+        description: "delete: the run whose list was approved"
+        required: false
+        type: string
+      approved_sha256:
+        description: "delete: the SHA-256 of the approved list"
+        required: false
+        type: string
+      resource_type:
+        description: "delete: the one resource type to delete, in this order"
+        required: false
+        type: choice
+        options:
+          - rds-snapshot
+          - backup-recovery-point
+          - backup-vault
+          - s3-bucket
+          - log-group
+          - service-log-group
+          - ssm-parameter
+          - cognito-user-pool
+          - secret
+          - kms-key
+          - iam-role
+        default: rds-snapshot
+      limit:
+        description: "delete: at most this many items"
+        required: false
+        type: string
+        default: '5'
+
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+
+concurrency:
+  group: clean-gate-leftovers
+  cancel-in-progress: false
+
+env:
+  AWS_RETRY_MODE: adaptive
+  AWS_MAX_ATTEMPTS: '10'
+  LEFTOVERS: /tmp/gate-leftovers
+
+jobs:
+  leftovers:
+    if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    environment: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Refuse a deletion without an approved list
+        if: inputs.mode != 'list'
+        env:
+          APPROVED_RUN_ID: ${{ inputs.approved_run_id }}
+          APPROVED_SHA256: ${{ inputs.approved_sha256 }}
+          RECORDED_APPROVAL: ${{ vars.HONUA_GATE_LEFTOVER_APPROVED_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_RUN_ID" =~ ^[0-9]+$ ]] || { echo '::error::approved_run_id is required'; exit 1; }
+          [[ "$APPROVED_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo '::error::approved_sha256 is required'; exit 1; }
+          [[ "$APPROVED_SHA256" == "$RECORDED_APPROVAL" ]] || {
+            echo '::error::this list is not the one recorded as approved in the gate environment'; exit 1; }
+
+      - name: Require the passphrase that keeps the lists private
+        env:
+          PASSPHRASE: ${{ secrets.HONUA_GATE_LEFTOVER_PASSPHRASE }}
+        run: |
+          if (( ${#PASSPHRASE} < 32 )); then
+            echo '::error::HONUA_GATE_LEFTOVER_PASSPHRASE must have at least 32 characters'
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Python validation dependencies
+        run: python -m pip install "pyyaml>=6.0"
+
+      - name: Fetch the approved list
+        if: inputs.mode == 'delete'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gate-leftovers-list-${{ inputs.approved_run_id }}
+          path: ${{ env.LEFTOVERS }}/approved
+          run-id: ${{ inputs.approved_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Open the approved list
+        if: inputs.mode == 'delete'
+        env:
+          PASSPHRASE: ${{ secrets.HONUA_GATE_LEFTOVER_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 \
+            --output "$LEFTOVERS/approved/candidates.json" \
+            --decrypt "$LEFTOVERS/approved/candidates.json.gpg" 3<<<"$PASSPHRASE"
+
+      - name: Assume release gate OIDC role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-release-${{ github.run_id }}
+
+      - name: Assume the role of this mode
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.mode == 'delete' && secrets.HONUA_GATE_LEFTOVER_DELETE_ROLE_ARN || secrets.HONUA_GATE_LEFTOVER_LIST_ROLE_ARN }}
+          role-chaining: true
+          role-skip-session-tagging: true
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-leftovers-${{ github.run_id }}
+
+      - name: List the leftovers
+        if: inputs.mode == 'list'
+        env:
+          HONUA_GATE_LEFTOVER_PROTECTED: ${{ secrets.HONUA_GATE_LEFTOVER_PROTECTED }}
+        run: python3 tools/clean_gate_leftovers.py --out-dir "$LEFTOVERS/out" list
+
+      - name: Delete approved leftovers
+        if: inputs.mode == 'delete'
+        # Ends before the job does, so the record of what was deleted is still uploaded.
+        timeout-minutes: 50
+        env:
+          HONUA_GATE_LEFTOVER_PROTECTED: ${{ secrets.HONUA_GATE_LEFTOVER_PROTECTED }}
+          APPROVED_SHA256: ${{ inputs.approved_sha256 }}
+          RESOURCE_TYPE: ${{ inputs.resource_type }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          python3 tools/clean_gate_leftovers.py --out-dir "$LEFTOVERS/out" delete \
+            --approved-list "$LEFTOVERS/approved/candidates.json" --approved-sha256 "$APPROVED_SHA256" \
+            --resource-type "$RESOURCE_TYPE" --limit "$LIMIT"
+
+      - name: Encrypt what names resources
+        if: always()
+        env:
+          PASSPHRASE: ${{ secrets.HONUA_GATE_LEFTOVER_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p "$LEFTOVERS/upload"
+          for file in "$LEFTOVERS"/out/*.json; do
+            gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 --cipher-algo AES256 \
+              --output "$LEFTOVERS/upload/$(basename "$file").gpg" --symmetric "$file" 3<<<"$PASSPHRASE"
+          done
+
+      - name: Upload the encrypted files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-leftovers-${{ inputs.mode }}-${{ github.run_id }}
+          path: ${{ env.LEFTOVERS }}/upload/*.gpg
+          if-no-files-found: ignore
+          retention-days: 90

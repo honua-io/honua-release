@@ -58,7 +58,7 @@ def _probe_window_problem(obs: CaseObservation) -> str:
     first_write, fault, last_write, verified, ended = moments
     if not first_write < fault < last_write < verified <= ended:
         return "data probe needs writes before and after the fault started, all verified before the case ended"
-    recovery = obs.recovery_seconds
+    recovery = obs.seconds_to_recover
     if not _is_finite_number(recovery) or verified < fault + dt.timedelta(seconds=recovery):
         return "data probe was verified before recovery"
     return ""
@@ -192,6 +192,7 @@ def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
         missing_assertions=missing,
         error=error,
         recovery_seconds=obs.recovery_seconds,
+        recovery_clock=obs.recovery_clock,
         expectation_note=spec.expectation_note,
     )
 
@@ -270,6 +271,10 @@ def evaluate_suite(
     )
 
 
+def _seconds(value: object) -> str:
+    return f"{value:.1f}" if _is_finite_number(value) else ""
+
+
 def render_summary_markdown(summary: SuiteSummary) -> str:
     lines = [
         f"## Live failure suite: **{summary.overall.upper()}**",
@@ -288,14 +293,16 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
         lines.append("Failure reasons: " + "; ".join(summary.reasons))
         lines.append("")
     lines.extend([
-        "| Case | Kind | Expectation | Status | Recovery (s) | Detail |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Case | Kind | Expectation | Status | Judged recovery (s) | Since the task was stopped (s) "
+        "| Since the experiment was requested (s) | Judged from | Detail |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ])
     for item in summary.results:
-        rto = f"{item.recovery_seconds:.1f}" if _is_finite_number(item.recovery_seconds) else ""
+        clock = item.recovery_clock
         detail = item.error.replace("|", "/").replace("\n", " ")[:SUMMARY_DETAIL_LIMIT]
         lines.append(
             f"| `{item.case_id}` | {item.kind.value} | {item.expectation.value} | "
-            f"`{item.status.value}` | {rto} | {detail} |"
+            f"`{item.status.value}` | {_seconds(item.recovery_seconds)} | {_seconds(clock.get('secondsSinceTaskStopped'))} | "
+            f"{_seconds(clock.get('secondsSinceExperimentRequested'))} | {clock.get('judgedFrom', '')} | {detail} |"
         )
     return "\n".join(lines) + "\n"

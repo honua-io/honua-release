@@ -5,12 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-from .case_session import CaseSession, Harness
+from launch_stack_aws import AwsCommandError
+
+from .case_session import CaseSession, Harness, Recovery
 from .change_sets import ChangeSetRunner, alarm_arns
 from .experiments import ExperimentFailed, ExperimentRunner, PreparedExperiment
 from .gate_stack import RELEASE_ERROR_ALARMS, as_utc
 from .injectors import RollbackTriggers, TargetContext
 from .models import CaseSpec
+from .recovery_clock import task_stop_clock
 from .waiting import StepTimeout
 
 UPDATED = "UPDATE_COMPLETE"
@@ -50,6 +53,10 @@ class Procedure:
 
     def restored(self) -> bool:
         raise NotImplementedError
+
+    def judged_recovery(self, recovery: Recovery) -> tuple[float, dict[str, Any]]:
+        """The recovery time held against the case's limit, and how it was measured where that needs saying."""
+        return recovery.seconds, {}
 
     def gather_evidence(self) -> None:
         """Slow observations after the recovery, made while the probe and the inbox are still watched."""
@@ -108,6 +115,23 @@ class TaskKill(ExperimentProcedure):
         stack = self.harness.stack
         running = set(stack.running_task_arns())
         return self.target not in running and bool(running - self.prior_tasks) and not stack.health_problems()
+
+    def judged_recovery(self, recovery: Recovery) -> tuple[float, dict[str, Any]]:
+        """The time AWS takes to start the experiment is not the product's; both times are kept."""
+        ended = self.experiments.action_ended_at()
+        clock = task_stop_clock(recovery, self.session.outage_tally.first_failure, ended)
+        stopping, stopped = self._stop_times()
+        return clock.judged_seconds, {
+            "judgedFrom": clock.judged_from, "secondsSinceTaskStopped": clock.since_task_stopped,
+            "secondsSinceExperimentRequested": clock.since_requested,
+            "actionEndedAt": ended, "taskStoppingAt": stopping, "taskStoppedAt": stopped}
+
+    def _stop_times(self) -> tuple[Any, Any]:
+        try:
+            return self.harness.stack.stop_times(self.target)
+        except (AwsCommandError, TimeoutError):
+            # The task's own times only support the action's end time; no verdict rests on them.
+            return None, None
 
     def checks(self) -> dict[str, dict[str, Any]]:
         service = self.harness.stack.service()
@@ -181,13 +205,6 @@ class ChangeSetProcedure(Procedure):
             raise RuntimeError("another release ran during this update, so its outcome cannot be told apart")
         return next(iter(released), "")
 
-    def availability(self) -> dict[str, dict[str, Any]]:
-        """A planned change may not interrupt the service, however quickly it comes back."""
-        tally = self.session.outage_tally
-        return {"stayed_available": check(
-            tally.sent > 0 and tally.failed == 0,
-            f"{tally.failed} of {tally.sent} writes failed during the change")}
-
     def clean_up(self) -> None:
         self.changes.discard_unexecuted()
 
@@ -224,6 +241,13 @@ class GoodUpgrade(ChangeSetProcedure):
         on_target = mode.get("WatchdogMode") == "NotifyOnly"
         return {**self.availability(), "target_config_active": check(
             released and on_target, "every task runs the new configuration" if released else "no new release is active")}
+
+    def availability(self) -> dict[str, dict[str, Any]]:
+        """A planned upgrade may not interrupt the service, however quickly it comes back."""
+        tally = self.session.outage_tally
+        return {"stayed_available": check(
+            tally.sent > 0 and tally.failed == 0,
+            f"{tally.failed} of {tally.sent} writes failed during the change")}
 
     def _running_digests(self) -> set[str]:
         return {str(container.get("image")).rpartition("@")[2] for task in self.harness.stack.tasks()
