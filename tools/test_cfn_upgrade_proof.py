@@ -37,6 +37,7 @@ def verify(tmp_path):
             "--manifest", str(paths["manifest"]), "--prior-manifest", str(paths["prior-manifest"]),
             "--platform-lock-digest", LOCK_DIGEST, "--proof", str(tmp_path / "proof.json"),
             "--receipts-out", str(tmp_path / "receipts")])
+    run.receipts = tmp_path / "receipts"
     return run
 
 
@@ -46,16 +47,17 @@ def test_a_complete_proof_emits_the_upgrade_receipt(verify, tmp_path):
     assert receipt["status"] == "PASS" and receipt["assertions"]["nMinusOneReaderCompatible"] is True
 
 
-@pytest.mark.parametrize(("name", "value"), [
+@pytest.mark.parametrize("gap", [
     ("nMinusOneDigest", NEW), ("upgradedDigestObserved", OLD), ("rollbackDigestObserved", NEW),
     ("changeSetExecuted", False), ("rollbackExecuted", False), ("featuresPreservedAfterUpgrade", False),
     ("featuresPreservedAfterRollback", None), ("readsDuringUpgrade", {"total": 60, "failed": 1}),
     ("readsDuringRollback", {"total": 19, "failed": 0}), ("readsDuringRollback", None)])
-def test_a_proof_with_a_gap_emits_no_receipt(verify, tmp_path, capsys, name, value):
+def test_a_proof_with_a_gap_emits_no_receipt(verify, capsys, gap):
+    name, value = gap
     proof = copy.deepcopy(PROOF)
     proof["cfnUpgrade"][name] = value
     assert verify(proof) == 1
-    assert name in capsys.readouterr().err and not (tmp_path / "receipts").exists()
+    assert name in capsys.readouterr().err and not verify.receipts.exists()
 
 
 @pytest.mark.parametrize("prior", [CANDIDATE, {**PRIOR, "platformDigests": {}}])

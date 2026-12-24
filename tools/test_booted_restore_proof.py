@@ -39,6 +39,7 @@ def verify(tmp_path):
         proof_path.write_text(json.dumps(proof))
         return booted.main(["--manifest", str(manifest), "--platform-lock-digest", LOCK_DIGEST,
                             "--proof", str(proof_path), "--receipts-out", str(tmp_path / "receipts")])
+    run.receipts = tmp_path / "receipts"
     return run
 
 
@@ -52,7 +53,7 @@ def test_a_complete_proof_emits_the_restore_and_the_recovery_receipt(verify, tmp
     assert "40.0 minutes" in (receipts / "release-notes.md").read_text()
 
 
-@pytest.mark.parametrize(("place", "value"), [
+@pytest.mark.parametrize("gap", [
     (("schema",), "honua.cfn-upgrade-dr-proof/v1"), (("status",), "FAIL"), (("cpuArchitecture",), "X86_64"),
     (("redis",), True), (("stackName",), "production"), (("serverSha",), "b" * 40),
     (("platformLockDigest",), "sha256:" + "9" * 64), (("cleanup", "alwaysRan"), False),
@@ -65,7 +66,8 @@ def test_a_complete_proof_emits_the_restore_and_the_recovery_receipt(verify, tmp
     (("serverBoot", "runningDigestObserved"), SERVER["digest"]), (("serverBoot", "readinessHttpStatus"), 503),
     (("serverBoot", "objectStorageChecksumAfter"), FEATURES),
     *((("serverBoot", check), False) for check in booted.BOOT_CHECKS)])
-def test_a_proof_with_a_gap_emits_no_receipt(verify, tmp_path, capsys, place, value):
+def test_a_proof_with_a_gap_emits_no_receipt(verify, capsys, gap):
+    place, value = gap
     proof = copy.deepcopy(PROOF)
     *parents, last = place
     target = proof
@@ -73,7 +75,7 @@ def test_a_proof_with_a_gap_emits_no_receipt(verify, tmp_path, capsys, place, va
         target = target[name]
     target[last] = value
     assert verify(proof) == 1
-    assert "drill proof rejected: ProofError" in capsys.readouterr().err and not (tmp_path / "receipts").exists()
+    assert "drill proof rejected: ProofError" in capsys.readouterr().err and not verify.receipts.exists()
 
 
 def test_only_proof_errors_come_from_a_malformed_proof():

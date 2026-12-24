@@ -37,6 +37,8 @@ def signed_in(drill, monkeypatch):
     monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(
         Session=lambda: SimpleNamespace(headers={}, cookies={cli.SESSION_COOKIE: OPERATOR_SESSION})))
     monkeypatch.setattr(cli, "sign_in_when_available", lambda _operator, open_stack: (open_stack(), "csrf"))
+    monkeypatch.setattr(cli, "collect_install", lambda _aws, find, out: account.collected.append((find(), out.name)))
+    account.collected = []
     return account
 
 
@@ -52,11 +54,9 @@ def test_a_session_the_source_refuses_is_not_kept(drill, signed_in, tmp_path):
     assert not (tmp_path / "session").exists()
 
 
-def test_evidence_is_kept_of_the_stacks_that_exist(drill, signed_in, tmp_path, monkeypatch):
-    collected = []
-    monkeypatch.setattr(cli, "collect_install", lambda _aws, find, out: collected.append((find(), out.name)))
+def test_evidence_is_kept_of_the_stacks_that_exist(drill, signed_in, tmp_path):
     cli.evidence_step(drill, SimpleNamespace(out=tmp_path))
-    assert collected == [("id", "source")]
+    assert signed_in.collected == [("id", "source")]
 
 
 def test_a_step_that_fails_exits_1_and_names_no_account(monkeypatch, tmp_path, capsys):
