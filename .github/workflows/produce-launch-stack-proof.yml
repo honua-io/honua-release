@@ -359,9 +359,9 @@ jobs:
             --region us-east-1 \
             --out proof
 
-      # An overridden template is not the candidate's, so its install leaves no proof that a gate could take.
+      # An overridden template or Console bundle is not the candidate's, so its install leaves no proof that a gate could take.
       - name: Verify emitted Launch Stack proof against receipt contract
-        if: ${{ !inputs.keep_stack && inputs.template_url == '' }}
+        if: ${{ !inputs.keep_stack && inputs.template_url == '' && inputs.console_bundle_version == '' }}
         env:
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
@@ -376,7 +376,7 @@ jobs:
             --out "$RUNNER_TEMP/verified-receipts"
 
       - name: Upload Launch Stack qualification proof
-        if: ${{ !inputs.keep_stack && inputs.template_url == '' }}
+        if: ${{ !inputs.keep_stack && inputs.template_url == '' && inputs.console_bundle_version == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launch-stack-proof

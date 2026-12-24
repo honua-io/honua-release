@@ -48,6 +48,12 @@ def _gate_copy():
     return template
 
 
+def _taking_the_watchdog_from(prefix):
+    template = _template()
+    template['Mappings']['Published']['Watchdog']['Url'] = f'{prefix}/watchdog.zip'
+    return template
+
+
 def _package(path, template, manifest=None):
     path.mkdir()
     body = template if isinstance(template, str) else json.dumps(template)
@@ -64,9 +70,9 @@ def packages(tmp_path):
     scripts.mkdir(parents=True)
     (scripts / 'qualification_package.py').write_text(PREPARE)
     (scripts / 'qualification-faults.py').write_text(FAULTS)
-    customer = _package(tmp_path / 'customer', yaml.safe_dump(_template()))
 
-    def run(template, manifest=None):
+    def run(template, manifest=None, customer_template=None):
+        customer = _package(tmp_path / 'customer', yaml.safe_dump(customer_template or _template()))
         copy = _package(tmp_path / 'copy', template, {'version': f'{VERSION}-qualification', **(manifest or {})})
         return subject.main(['--package', str(customer), '--qualification-package', str(copy),
                              '--harness', str(tmp_path / 'harness')])
@@ -98,6 +104,15 @@ def test_any_other_difference_is_refused_by_name(packages, capsys, change, named
 ])
 def test_a_copy_from_another_publishing_run_is_refused(packages, capsys, manifest, reason):
     assert packages(_gate_copy(), manifest) == 1
+    assert reason in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('customer_template,reason', [
+    (_template('2026.1-rc.2'), f'is not bound to version {VERSION}'),
+    (_taking_the_watchdog_from(f'{HOST}/2026.1-rc.2'), 'Watchdog.Url from another package'),
+])
+def test_a_customer_template_bound_to_another_package_is_refused(packages, capsys, customer_template, reason):
+    assert packages(_gate_copy(), customer_template=customer_template) == 1
     assert reason in capsys.readouterr().err
 
 
@@ -134,9 +149,10 @@ def test_each_proof_carries_the_lock_it_was_installed_from(kind):
     assert 'proof/platform-lock.json' in upload['with']['path'].split()
 
 
-def test_an_install_from_an_overridden_template_leaves_no_proof():
+@pytest.mark.parametrize('override', ['template_url', 'console_bundle_version'])
+def test_an_install_that_overrides_the_candidate_leaves_no_proof(override):
     workflow = yaml.safe_load((ROOT / '.github/workflows/produce-launch-stack-proof.yml').read_text())
     steps = {step.get('name'): step for step in workflow['jobs']['produce']['steps']}
     for name in ('Verify emitted Launch Stack proof against receipt contract', 'Upload Launch Stack qualification proof'):
-        assert "inputs.template_url == ''" in steps[name]['if']
+        assert f"inputs.{override} == ''" in steps[name]['if']
     assert '--installer-sha "$INSTALLER_SHA"' in steps['Deploy, observe, and tear down disposable Launch Stack']['run']

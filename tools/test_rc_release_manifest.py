@@ -116,6 +116,7 @@ def test_cli_publishes_the_admitted_manifest_when_the_tagged_commit_pins_the_sam
 @pytest.mark.parametrize("section,pins", [
     ("installer", {"sha": "e" * 40}), ("clientArtifacts", {"sdk-js": {"version": "2"}}),
     ("components", {**manifest()["components"], "sdk": {"version": "1.2.4"}}),
+    ("disasterRecovery", {"sha": "e" * 40}), ("experimental", {"honua-mobile": {"sha": "e" * 40}}),
 ])
 def test_cli_refuses_a_tagged_commit_that_pins_something_no_gate_examined(cli, section, pins):
     result, out = cli({**manifest(), section: pins}, report())

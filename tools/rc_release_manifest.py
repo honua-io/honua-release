@@ -18,7 +18,7 @@ import yaml
 
 from platform_version import stamp_errors
 
-PINNED_SECTIONS = ("components", "clientArtifacts", "installer")
+PINNED_SECTIONS = ("components", "clientArtifacts", "disasterRecovery", "installer", "experimental")
 
 
 @dataclass(frozen=True)
