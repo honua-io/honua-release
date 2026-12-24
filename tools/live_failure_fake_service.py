@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import math
 import re
 from typing import Any
 
@@ -14,13 +15,15 @@ CONNECTION = "c1"
 COMPLETED = 2
 FAILED = 3
 CANCELLED = 4
-JOB_SECONDS = 100.0
+# An import of the tests' usual size keeps its task busy for this long, well past the end of a stopped task.
+JOB_SECONDS = 400.0
 # One task takes imports until it is full, before another gets any.
 IMPORTS_PER_TASK = 2
 REQUEST_SECONDS = 0.05
 NO_ANSWER = 0
 # Above this many rows the server publishes a table in a background job.
 SYNCHRONOUS_PUBLISH_ROWS = 10_000
+USUAL_IMPORT_ROWS = SYNCHRONOUS_PUBLISH_ROWS + 1
 PUBLISH_SECONDS = 200.0
 PUBLISH_QUEUED_SECONDS = 5.0
 
@@ -77,6 +80,8 @@ class FakeService:
         self.refuse_removal = False
         self.interrupted_outcome = FAILED
         self.leave_partial_table = False
+        self.lost_rows = 0
+        self.rows_per_second = USUAL_IMPORT_ROWS / JOB_SECONDS
 
     def send(self, method: str, url: str, **options: Any) -> Answer:
         self.world.time.advance(REQUEST_SECONDS)
@@ -216,18 +221,29 @@ class FakeService:
 
     def _job(self, job_id: str) -> dict[str, Any]:
         job = self.jobs[job_id]
-        elapsed = (self.world.time.now - job.started) / (JOB_SECONDS if job.rows > 1 else 1)
-        alive = any(task.endswith(job.worker) for task in self.world.tasks)
-        if job.outcome is None and not alive:
-            job.outcome = self.interrupted_outcome
-            job.worker = "another-worker"
-            if job.outcome == FAILED:
-                self.world.find("background-job-failed")
-            if job.outcome == COMPLETED or self.leave_partial_table:
-                self.tables[job.table] = job.rows if job.outcome == COMPLETED else job.rows // 2
-        elif job.outcome is None and elapsed >= 1:
-            job.outcome = COMPLETED
-            self.tables[job.table] = job.rows
+        duration = job.rows / self.rows_per_second if job.rows > 1 else 1
+        if job.outcome is None:
+            self._advance(job, duration)
+        elapsed = (self.world.time.now - job.started) / duration
         return {"status": 1 if job.outcome is None else job.outcome, "instanceId": job.worker,
                 "featuresProcessed": int(job.rows * min(elapsed, 1)), "connectionId": None if self.stored_password is None else CONNECTION,
                 "schema": "public", "physicalTableName": job.table}
+
+    def _advance(self, job: Job, duration: float) -> None:
+        """A stopped task finishes what it can before it is gone; another one starts the rest from the beginning."""
+        done_at, gone_at = job.started + duration, self.world.work_ends.get(job.worker, math.inf)
+        if self.world.time.now < min(done_at, gone_at):
+            return
+        if done_at <= gone_at:
+            job.outcome = COMPLETED
+            self.tables[job.table] = job.rows - (self.lost_rows if job.rows > 1 else 0)
+            return
+        job.worker = "another-worker"
+        if self.interrupted_outcome == COMPLETED:
+            job.started = gone_at
+            return
+        job.outcome = self.interrupted_outcome
+        if job.outcome == FAILED:
+            self.world.find("background-job-failed")
+        if self.leave_partial_table:
+            self.tables[job.table] = job.rows // 2

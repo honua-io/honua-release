@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from tools.live_failure_fake_service import OPERATOR_KEY, SYNCHRONOUS_PUBLISH_ROWS, FakeService
+from tools.live_failure_fake_service import OPERATOR_KEY, USUAL_IMPORT_ROWS, FakeService
 from tools.live_failure_fakes import BAD_IMAGE, GOOD_IMAGE, STACK_NAME, FakeAws, World
 from tools.live_failure_suite import StackVariant, evaluate_suite, resolve_cases, worker_job
 from tools.live_failure_suite.injectors import TargetContext
@@ -53,4 +53,4 @@ def outage(subject: Lab, starts: float, seconds: float) -> None:
 
 @pytest.fixture(autouse=True)
 def small_import(monkeypatch):
-    monkeypatch.setattr(worker_job, "JOB_ROWS", SYNCHRONOUS_PUBLISH_ROWS + 1)
+    monkeypatch.setattr(worker_job, "JOB_ROWS", USUAL_IMPORT_ROWS)

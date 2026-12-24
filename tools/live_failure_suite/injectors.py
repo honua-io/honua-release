@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import re
 from typing import Any, Callable, Sequence
@@ -70,6 +70,11 @@ class TargetContext:
     client_token: str = ""
     existing_parameters: tuple[dict[str, Any], ...] | None = None
     stack_id: str = ""
+    attempt: int = 1
+
+    def for_attempt(self, number: int) -> TargetContext:
+        """A repeated fault needs a token of its own: AWS answers a used one with the experiment it started before."""
+        return self if number == 1 else replace(self, attempt=number, client_token=f"{self.client_token}-a{number}")
 
     def required_stack_tags(self) -> dict[str, str]:
         return {

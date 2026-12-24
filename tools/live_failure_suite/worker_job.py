@@ -19,12 +19,32 @@ from .probe_layer import (
 from .procedures import TaskKill, check
 from .service_api import COLLECTIONS_PATH, CONNECTIONS_PATH, ServiceError
 
-JOB_ROWS = 1_000_000
+# Seen on the smallest install, for each of two imports on one task: 133,000 rows in the 16 s since it was queued.
+MEASURED_ROWS_PER_SECOND = 133_000 / 16
+# From the last look at the import until its task is gone: AWS starts the experiment, the load balancer lets go of the
+# task, and ECS kills it at the end of the installer's StopTimeout. The server goes on importing nearly all that time.
+EXPERIMENT_START_SECONDS = 60
+DEREGISTRATION_SECONDS = 30
+STOP_TIMEOUT_SECONDS = 120
+SECONDS_TO_OUTLAST = EXPERIMENT_START_SECONDS + DEREGISTRATION_SECONDS + STOP_TIMEOUT_SECONDS
+# For a faster task than the measured one. More would only fill the test database, which starts with 20 GB.
+ROWS_MARGIN = 1.5
+JOB_ROWS = int(round(MEASURED_ROWS_PER_SECOND * SECONDS_TO_OUTLAST * ROWS_MARGIN, -5))
+# An import that still completed on the stopped task proves nothing; the next attempt imports this many times more.
+MAX_ATTEMPTS = 2
+RETRY_ROWS_FACTOR = 1.5
+LARGEST_JOB_ROWS = int(JOB_ROWS * RETRY_ROWS_FACTOR ** (MAX_ATTEMPTS - 1))
+# An attempt imports for about 15 minutes, publishes for about 15 and watches the inbox for 11.
+RETRY_SECONDS = 3600.0
 JOB_PROGRESS_LIMIT_SECONDS = 900.0
-JOB_FINISH_LIMIT_SECONDS = 1800.0
+# The task that takes over starts from the first row, and shares the database with every other import.
+JOB_FINISH_LIMIT_SECONDS = 4 * LARGEST_JOB_ROWS / MEASURED_ROWS_PER_SECOND
 JOB_CANCEL_LIMIT_SECONDS = 300.0
-# The server allows 200 microseconds a row for the copy it may have to make.
-PUBLISH_LIMIT_SECONDS = 600.0
+# The server allows 200 microseconds a row for the copy it may have to make, after some time in the queue.
+PUBLISH_LIMIT_SECONDS = 300.0 + 200e-6 * LARGEST_JOB_ROWS
+# Counting millions of rows for the first time reads them from disk. The install's edge waits a minute for an answer.
+COUNT_TIMEOUT_SECONDS = 60
+COUNT_LIMIT_SECONDS = 300.0
 JOB_FAILED_RULE = "background-job-failed"
 CSV_HEADER = "name,longitude,latitude\n"
 # A task runs up to two imports at once, so fewer could all land on one task.
@@ -44,6 +64,7 @@ class ImportJob(BackgroundJob):
     table: str
     queued: float
     publication: BackgroundJob | None = None
+    published_rows: Any = None
 
     @property
     def rows_done(self) -> int:
@@ -54,15 +75,22 @@ class ImportJob(BackgroundJob):
 class WorkerKilledMidJob(TaskKill):
     # The database load alarms judge two periods of five minutes, so an import's alarm can come that late.
     quiet_inbox_seconds: ClassVar[float] = 660.0
+    max_attempts: ClassVar[int] = MAX_ATTEMPTS
+    retry_seconds: ClassVar[float] = RETRY_SECONDS
     jobs: list[ImportJob] = field(default_factory=list)
-    interrupted: list[ImportJob] = field(default_factory=list)
+    on_stopped_task: list[ImportJob] = field(default_factory=list)
     progress_at_fault: list[dict[str, Any]] = field(default_factory=list)
     verdicts: list[tuple[bool, str]] = field(default_factory=list)
+
+    @property
+    def rows(self) -> int:
+        return int(JOB_ROWS * RETRY_ROWS_FACTOR ** (self.context.attempt - 1))
 
     def prepare(self) -> None:
         """Queue enough imports to give every task one, so that whichever task is stopped is running one."""
         super().prepare()
-        content = io.BytesIO("".join(job_rows(JOB_ROWS)).encode("ascii"))
+        content = io.BytesIO()
+        content.writelines(line.encode("ascii") for line in job_rows(self.rows))
         for index in range(IMPORTS_PER_TASK * len(self.harness.stack.running_task_arns())):
             table = f"gate_job_{self.context.client_token}_{index}".replace("-", "_")
             content.seek(0)
@@ -83,25 +111,36 @@ class WorkerKilledMidJob(TaskKill):
     def confirm_fault(self) -> None:
         """The stopped task must be one that was running an import."""
         super().confirm_fault()
-        self.interrupted = [job for job in self.jobs
-                            if job.status == "Processing" and self._ran_on_stopped_task(job)]
-        if not self.interrupted:
+        self.on_stopped_task = [job for job in self.jobs
+                                if job.status == "Processing" and self._ran_on_stopped_task(job)]
+        if not self.on_stopped_task:
             raise RuntimeError("the stopped task was not running an import")
 
     def restored(self) -> bool:
-        """The service is whole and another task has taken up the interrupted work; how long that takes to finish
+        """The service is whole and no import waits for the stopped task; how long another task takes to finish one
         depends on the size of the import, not on the recovery."""
         if not super().restored():
             return False
-        for job in self.interrupted:
+        for job in self.on_stopped_task:
             job.refresh(self.harness.api)
         return all(job.is_over or (job.status == "Processing" and not self._ran_on_stopped_task(job))
-                   for job in self.interrupted)
+                   for job in self.on_stopped_task)
 
     def gather_evidence(self) -> None:
         self.session.watch_until(self._all_jobs_are_over, (JOB_FINISH_LIMIT_SECONDS, "every import to end"))
         self.verdicts = [self._outcome_of(job) for job in self.jobs
-                         if job in self.interrupted or job.status != "Completed"]
+                         if job in self.on_stopped_task or job.status != "Completed"]
+
+    def inconclusive(self) -> str:
+        if all(self._completed_on_stopped_task(job) for job in self.on_stopped_task):
+            return "every import of the stopped task completed before the task was gone, so nothing interrupted it"
+        return ""
+
+    def notes(self) -> dict[str, Any]:
+        return {
+            "rowsPerImport": self.rows, "progressAtFault": self.progress_at_fault,
+            "imports": [{"status": job.status, "ranOnStoppedTask": job in self.on_stopped_task,
+                         "endedOnStoppedTask": job.is_over and self._ran_on_stopped_task(job)} for job in self.jobs]}
 
     def _all_jobs_are_over(self) -> bool:
         for job in self.jobs:
@@ -123,17 +162,14 @@ class WorkerKilledMidJob(TaskKill):
         }
 
     def _outcome_of(self, job: ImportJob) -> tuple[bool, str]:
-        """Whether an import that was interrupted or failed ended without a partial layer, and how."""
+        """Whether an import of the stopped task, or one that failed, ended without a partial layer, and how."""
         if job.status == "Cancelled":
             return False, "the import ended Cancelled, although nobody cancelled it"
         if job.status != "Completed":
             left = self._table_exists(job)
             return not left, f"the import ended {job.status} and left {'a' if left else 'no'} partial table"
-        if self._ran_on_stopped_task(job):
-            raise RuntimeError("the import completed on the stopped task, so nothing interrupted it; raise JOB_ROWS; "
-                               f"progress at the fault: {self.progress_at_fault}")
-        rows = self._published_rows(job)
-        return rows == JOB_ROWS, f"the import completed with {rows} of {JOB_ROWS} rows"
+        rows, place = self._published_rows(job), " on the stopped task" if self._ran_on_stopped_task(job) else ""
+        return rows == self.rows, f"the import completed with {rows} of {self.rows} rows{place}"
 
     def clean_up(self) -> None:
         """Takes every step whatever became of the others, so that one failure leaves as little behind as possible."""
@@ -179,6 +215,9 @@ class WorkerKilledMidJob(TaskKill):
     def _ran_on_stopped_task(self, job: ImportJob) -> bool:
         return job.state.get("instanceId") == self.target.rsplit("/", 1)[-1]
 
+    def _completed_on_stopped_task(self, job: ImportJob) -> bool:
+        return job.status == "Completed" and self._ran_on_stopped_task(job)
+
     def _every_task_is_importing(self) -> bool:
         goal = self.spec.injection.parameters["targetProgressPct"]
         for job in self.jobs:
@@ -186,7 +225,7 @@ class WorkerKilledMidJob(TaskKill):
             if job.is_over:
                 raise RuntimeError(f"an import ended {job.status} before the fault; raise JOB_ROWS")
         busy = {job.state.get("instanceId") for job in self.jobs
-                if job.status == "Processing" and 100 * job.rows_done / JOB_ROWS >= goal}
+                if job.status == "Processing" and 100 * job.rows_done / self.rows >= goal}
         return {arn.rsplit("/", 1)[-1] for arn in self.harness.stack.running_task_arns()} <= busy
 
     def _published_rows(self, job: ImportJob) -> int:
@@ -195,11 +234,22 @@ class WorkerKilledMidJob(TaskKill):
         self.session.watch_until(
             partial(self._has_ended, job.publication), (PUBLISH_LIMIT_SECONDS, "the imported table to be published"))
         collection = published_collection(job.publication)
-        answer = self.harness.api.request("GET", f"{COLLECTIONS_PATH}/{collection}/items", params={"limit": 1})
-        matched = answer.get("numberMatched")
-        if not isinstance(matched, int):
+        self.session.watch_until(partial(self._count, collection, job), (COUNT_LIMIT_SECONDS, "a count of the rows"))
+        if not isinstance(job.published_rows, int):
             raise ServiceError("the imported layer reports no row count")
-        return matched
+        return job.published_rows
+
+    def _count(self, collection: str, job: ImportJob) -> bool:
+        """Whether the service answered; a count that took too long is asked for again."""
+        try:
+            answer = self.harness.api.request(
+                "GET", f"{COLLECTIONS_PATH}/{collection}/items", params={"limit": 1}, timeout=COUNT_TIMEOUT_SECONDS)
+        except ServiceError as error:
+            if not error.is_transient:
+                raise
+            return False
+        job.published_rows = answer.get("numberMatched")
+        return True
 
     def _table_exists(self, job: ImportJob) -> bool:
         """Looks for the requested name in every table of the import connection, under any prefix or suffix."""

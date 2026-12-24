@@ -12,9 +12,16 @@ from tools.live_failure_fake_service import (
     NO_ANSWER,
     PUBLISH_SECONDS,
     SYNCHRONOUS_PUBLISH_ROWS,
+    USUAL_IMPORT_ROWS,
+    Job,
 )
-from tools.live_failure_lab import HA, Lab, lab, red, small_import  # noqa: F401
-from tools.live_failure_suite import worker_job
+from tools.live_failure_lab import HA, STANDARD, Lab, lab, red, small_import  # noqa: F401
+from tools.live_failure_suite import StackVariant, SuiteSummary, render_summary_markdown, worker_job
+
+# The server's default Limits:Imports:MaxImportSize.
+SERVER_UPLOAD_LIMIT_BYTES = 500 * 1024 * 1024
+# Read before the lab makes every import small.
+LIVE_JOB_ROWS = worker_job.JOB_ROWS
 
 
 def test_imports_that_were_never_interrupted_are_cancelled():
@@ -160,19 +167,143 @@ def test_an_interrupted_import_that_leaves_a_partial_table_is_red():
     red(subject.run("worker_killed_mid_job"), "left a partial table")
 
 
-def test_an_import_that_ended_before_the_fault_proves_nothing(monkeypatch):
-    monkeypatch.setattr("tools.live_failure_fake_service.JOB_SECONDS", 2.0)
-    red(lab().run("worker_killed_mid_job"), "raise JOB_ROWS")
+def test_an_import_that_ended_before_the_fault_proves_nothing():
+    subject = import_lasting(2)
+    red(subject.run("worker_killed_mid_job"), "raise JOB_ROWS")
 
 
-def test_an_import_that_completes_on_the_stopped_task_was_not_interrupted():
-    subject = lab()
-    read_job = subject.service._job
+def import_lasting(seconds: float, variant: StackVariant = STANDARD) -> Lab:
+    """An install whose imports of the first attempt's size take this long."""
+    subject = lab(variant)
+    subject.service.rows_per_second = USUAL_IMPORT_ROWS / seconds
+    subject.service.interrupted_outcome = COMPLETED
+    return subject
 
-    def finished_before_the_stop(job_id):
-        job = read_job(job_id)
-        worker = subject.service.world.experiment.get("target", "").rsplit("/", 1)[-1]
-        return {**job, "status": 2, "instanceId": worker} if worker and job["status"] == 3 else job
 
-    subject.service._job = finished_before_the_stop
-    red(subject.run("worker_killed_mid_job"), "nothing interrupted it")
+def imports_of(subject: Lab) -> list[Job]:
+    return [job for job in subject.service.jobs.values() if job.rows > 1]
+
+
+def attempts_of(summary: SuiteSummary) -> list[dict]:
+    [result] = summary.results
+    return result.to_dict()["notes"]["attempts"]
+
+
+@pytest.mark.parametrize("variant", [STANDARD, HA])
+def test_an_import_that_outruns_the_stopped_task_is_tried_again_with_a_bigger_one(variant):
+    subject = import_lasting(120, variant)
+    summary = subject.run("worker_killed_mid_job")
+    assert summary.overall == "pass", summary.reasons
+    first, second = attempts_of(summary)
+    assert (first["status"], second["status"]) == ("inconclusive", "pass")
+    assert first["rowsPerImport"] == USUAL_IMPORT_ROWS < second["rowsPerImport"]
+    for attempt in (first, second):
+        assert all(progress["rowsProcessed"] > 0 for progress in attempt["progressAtFault"])
+    assert {item["endedOnStoppedTask"] for item in first["imports"] if item["ranOnStoppedTask"]} == {True}
+    assert {item["endedOnStoppedTask"] for item in second["imports"] if item["ranOnStoppedTask"]} == {False}
+    assert subject.aws.experiment_tokens.keys() == {"run-1-worker-killed-mid-job", "run-1-a2-worker-killed-mid-job"}
+    assert (subject.service.tables, subject.service.services) == ({}, {})
+
+
+def test_attempts_that_all_prove_nothing_end_the_case_red_and_say_so():
+    subject = import_lasting(70)
+    summary = subject.run("worker_killed_mid_job")
+    red(summary, "inconclusive: ")
+    red(summary, "2 of 2 attempts")
+    assert summary.counts["inconclusive"] == 1 and summary.counts["pass"] == summary.counts["unexpected_fail"] == 0
+    assert [item["status"] for item in attempts_of(summary)] == ["inconclusive", "inconclusive"]
+    assert "| `inconclusive` |" in render_summary_markdown(summary)
+    assert f"attempt 1: {USUAL_IMPORT_ROWS} rows per import" in render_summary_markdown(summary)
+
+
+def test_no_second_attempt_starts_without_the_time_for_it():
+    subject = import_lasting(120)
+    subject.minutes = 60
+    summary = subject.run("worker_killed_mid_job")
+    red(summary, "1 of 2 attempts, because the run has no time for another")
+    assert len(imports_of(subject)) == 2
+
+
+def test_a_second_attempt_leaves_the_later_cases_their_time():
+    subject = import_lasting(120)
+    subject.minutes = 120
+    assert subject.run("worker_killed_mid_job").overall == "pass"
+    subject = import_lasting(120)
+    subject.minutes = 120
+    later = ("bake_time_synthetic_probe", "upgrade_good_image", "upgrade_good_config")
+    summary = subject.run("worker_killed_mid_job", *later)
+    red(summary, "1 of 2 attempts, because the run has no time for another")
+    assert [item.status.value for item in summary.results] == ["inconclusive", "pass", "pass", "pass"]
+
+
+def lose_rows(subject: Lab) -> None:
+    subject.service.lost_rows = 1
+
+
+def report_something_else(subject: Lab) -> None:
+    subject.world.time.after(300, lambda: subject.world.find("disk-full"))
+
+
+def lose_a_write(subject: Lab) -> None:
+    subject.service.lose_writes_after = 200
+
+
+def keep_a_table(subject: Lab) -> None:
+    subject.service.kept_tables = {"gate_job_run_1_0"}
+
+
+@pytest.mark.parametrize(("spoil", "reason"), [
+    (lose_rows, f"completed with {USUAL_IMPORT_ROWS - 1} of {USUAL_IMPORT_ROWS} rows"),
+    (report_something_else, "unexpected ops-inbox entries: disk-full"),
+    (lose_a_write, "data loss probe checksum mismatch"),
+    (keep_a_table, "/gate_job_run_1_0 answered 409"),
+])
+def test_an_attempt_that_proves_nothing_does_not_hide_a_failure_seen_in_it(spoil, reason):
+    subject = import_lasting(120)
+    spoil(subject)
+    summary = subject.run("worker_killed_mid_job")
+    red(summary, reason)
+    [attempt] = attempts_of(summary)
+    assert attempt["status"] == "unexpected_fail" and reason in attempt["error"]
+    assert summary.counts["unexpected_fail"] == 1
+
+
+def test_one_import_that_moved_to_another_task_is_enough():
+    subject = import_lasting(400)
+    submit = subject.service._import
+
+    def first_one_is_shorter(options):
+        accepted = submit(options)
+        [first, *others] = imports_of(subject) or [None]
+        if first and not others:
+            first.started -= 300
+        return accepted
+
+    subject.service._import = first_one_is_shorter
+    summary = subject.run("worker_killed_mid_job")
+    assert summary.overall == "pass", summary.reasons
+    assert [item["endedOnStoppedTask"] for item in attempts_of(summary)[0]["imports"]] == [True, False]
+
+
+def test_an_entry_between_two_attempts_is_judged_by_the_run():
+    subject = import_lasting(120)
+    stop_task, drop = subject.world.stop_task, subject.service._delete
+
+    def drop_and_report(path):
+        subject.world.time.after(8, lambda: subject.world.find("disk-full"))
+        return drop(path)
+
+    subject.service._delete = drop_and_report
+    subject.world.stop_task = lambda: (setattr(subject.service, "_delete", drop)
+                                       if len(imports_of(subject)) > 2 else None, stop_task())[1]
+    red(subject.run("worker_killed_mid_job"), "outside every case: disk-full")
+
+
+def test_the_import_outlasts_the_stopped_task_and_passes_the_server_s_limits():
+    needed = worker_job.MEASURED_ROWS_PER_SECOND * worker_job.SECONDS_TO_OUTLAST
+    assert worker_job.SECONDS_TO_OUTLAST >= 60 + 30 + 120
+    assert LIVE_JOB_ROWS >= 1.4 * needed
+    longest_row = max(len(row) for row in worker_job.job_rows(5000)) + len(str(worker_job.LARGEST_JOB_ROWS))
+    assert worker_job.LARGEST_JOB_ROWS * longest_row < SERVER_UPLOAD_LIMIT_BYTES
+    assert worker_job.JOB_FINISH_LIMIT_SECONDS >= 3 * worker_job.LARGEST_JOB_ROWS / worker_job.MEASURED_ROWS_PER_SECOND
+    assert worker_job.PUBLISH_LIMIT_SECONDS >= worker_job.LARGEST_JOB_ROWS * 200e-6
