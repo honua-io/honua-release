@@ -57,8 +57,9 @@ def case_log(aws: Any, resources: dict[str, str], case: Path) -> dict[str, Any]:
     record = json.loads(case.read_text(encoding='utf-8'))
     if isinstance(record['sources'].get('log'), list):
         return {'keptIn': case.name}
+    requests = [request['correlationId'] for request in record['requests']]
     log = ServerLog(aws, resources[LOG_GROUP_RESOURCE])
-    return {'window': record['window'], 'lines': log.case_lines(tuple(record['window']), record['logTerms'])}
+    return {'window': record['window'], 'lines': log.case_lines(tuple(record['window']), requests)}
 
 
 def _or_reason(read: Callable[[], Any]) -> Any:

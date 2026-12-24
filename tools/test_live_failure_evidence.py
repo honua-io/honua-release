@@ -221,7 +221,8 @@ def test_the_log_of_each_case_is_kept_by_its_own_window_unless_the_suite_read_it
     cases.mkdir()
     window = ['2026-12-22T00:00:00+00:00', '2026-12-22T00:20:00+00:00']
     for name, log in (('first', {'notCollected': 'AccessDenied', 'refused': True}), ('second', [])):
-        (cases / f'{name}.json').write_text(json.dumps({'window': window, 'logTerms': ['00-ab'], 'sources': {'log': log}}))
+        (cases / f'{name}.json').write_text(json.dumps({
+            'window': window, 'requests': [{'correlationId': '00-ab'}], 'sources': {'log': log}}))
     asked = []
 
     def account(service, operation, *arguments):

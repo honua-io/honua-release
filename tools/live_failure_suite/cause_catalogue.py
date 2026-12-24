@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .cause_evidence import CauseEvidence, Demand, EvidenceSource
+from .cause_evidence import LOG_ACCESS, CauseEvidence, Demand, EvidenceSource
 
 LIVENESS = "server#12195"
 FINDING_REASONS = "server#12197"
@@ -101,5 +101,6 @@ CAUSE_EVIDENCE: dict[str, tuple[CauseEvidence, ...]] = {
 
 
 def issues_behind(case_ids: list[str]) -> tuple[str, ...]:
-    return tuple(sorted({reference for case_id in case_ids for item in CAUSE_EVIDENCE[case_id]
-                         for reference in item.provided_by}))
+    """Every run reads the server's log, so the access to it is always among them."""
+    return tuple(sorted({LOG_ACCESS, *(reference for case_id in case_ids for item in CAUSE_EVIDENCE[case_id]
+                                       for reference in item.provided_by)}))

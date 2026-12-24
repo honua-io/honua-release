@@ -6,11 +6,12 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Sequence
 
 from .assertions import DataProbe, redact_value
-from .case_evidence import CaseEvidence, read_source
+from .case_evidence import CaseEvidence
 from .case_session import CaseSession, Harness
-from .cause_evidence import EvidenceSource
+from .cause_evidence import LOG_ACCESS, EvidenceSource
 from .credential_rotation import CredentialRotation
 from .evaluator import evaluate_case
+from .evidence_reads import read_source, with_one_retry
 from .injectors import TargetContext, verify_target_before_injection
 from .models import CaseObservation, CaseResult, CaseSpec, OutcomeStatus
 from .procedures import BakeWindowRelease, DatabaseFailover, GoodUpgrade, Procedure, RolledBackRelease, TaskKill
@@ -209,10 +210,13 @@ class SuiteRunner:
         """A write that AWS keeps refusing the server fails no single case, so the whole run is searched for it."""
         log = ServerLog(self._harness.aws, self._harness.stack.installation.resources[LOG_GROUP_RESOURCE])
         window = (started, self._harness.clock.moment().utc)
-        read = read_source(EvidenceSource.LOG, lambda: log.read(window, [REFUSED_ACTIONS]))
+        read = read_source(EvidenceSource.LOG, lambda: with_one_retry(
+            lambda: log.read(window, [REFUSED_ACTIONS]), self._harness.deadline))
         if read.problem:
             run.refused_actions = {"notCollected": redact_value(read.problem)}
-            return [] if read.refused else [f"the server's log could not be searched for refusals: {read.problem}"]
+            if read.refused and self._harness.evidence.issues.is_open(LOG_ACCESS):
+                return []
+            return [f"the server's log could not be searched for refusals: {read.problem}"]
         run.refused_actions = refused_actions(read.facts)
         return repeated_write_refusals(run.refused_actions)
 

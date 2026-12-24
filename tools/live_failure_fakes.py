@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import datetime as dt
+from itertools import takewhile
 import json
 from typing import Any, Callable
 
@@ -11,10 +12,11 @@ from launch_stack_aws import AwsCommandError
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.waiting import Clock
 
-STACK_NAME = "honua-gate-42"
+RUN_ID = "41234567890"
+STACK_NAME = f"honua-gate-{RUN_ID}"
 ACCOUNT = "000000000000"
 STACK_ID = f"arn:aws:cloudformation:us-east-1:{ACCOUNT}:stack/{STACK_NAME}/11111111-aaaa"
-INSTALL_NAME = f"{STACK_NAME}-LaunchStack-X1"
+INSTALL_NAME = f"{STACK_NAME}-LaunchStack-A1B2C3D4E5F6"
 INSTALL_ID = f"arn:aws:cloudformation:us-east-1:{ACCOUNT}:stack/{INSTALL_NAME}/22222222-bbbb"
 ORIGIN = "https://gate.example.invalid"
 CLUSTER = f"{INSTALL_NAME}-Cluster-C1"
@@ -27,7 +29,8 @@ GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
 BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
 FIRST_IMAGE = "registry.example.invalid/honua@sha256:" + "0" * 64
 ALARMS = {f"OpsAlarm{name}": f"{INSTALL_NAME}-ops-{name}"
-          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx")}
+          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown")}
+COMPOSITE_ALARMS = {ALARMS["OpsAlarmSiteDown"]}
 INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
     "Targets": f"arn:aws:elasticloadbalancing:us-east-1:{ACCOUNT}:targetgroup/t/1",
@@ -63,6 +66,21 @@ def task_arn(number: int) -> str:
 
 def alarm_arn(name: str) -> str:
     return f"arn:aws:cloudwatch:us-east-1:{ACCOUNT}:alarm:{name}"
+
+
+def alarm_type(name: str) -> str:
+    return "CompositeAlarm" if name in COMPOSITE_ALARMS else "MetricAlarm"
+
+
+def values_of(option: str, args: list[str]) -> list[str]:
+    """Every value that follows the option, up to the next option."""
+    values = args[args.index(option) + 1:] if option in args else []
+    return list(takewhile(lambda value: not value.startswith("--"), values))
+
+
+def asked_alarm_types(args: list[str]) -> list[str]:
+    """CloudWatch answers with metric alarms only, unless the call names the types it wants."""
+    return values_of("--alarm-types", args) or ["MetricAlarm"]
 
 
 class Timeline:
@@ -459,14 +477,19 @@ class FakeAws:
             "AvailabilityZone": self.world.zones[0], "SecondaryAvailabilityZone": self.world.zones[1]}]}
 
     def cloudwatch_describe_alarms(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
-        return {"MetricAlarms": [{"AlarmName": name, "StateValue": self.world.alarms[name],
-                                  "StateTransitionedTimestamp": self.world.alarm_history.get(name, [LONG_AGO])[-1]}
-                                 for name in args[1:] if name in self.world.alarms]}
+        found: dict[str, list[dict[str, Any]]] = {"MetricAlarms": [], "CompositeAlarms": []}
+        for name in values_of("--alarm-names", args):
+            if name in self.world.alarms and alarm_type(name) in asked_alarm_types(args):
+                found[f"{alarm_type(name)}s"].append({
+                    "AlarmName": name, "StateValue": self.world.alarms[name],
+                    "StateTransitionedTimestamp": self.world.alarm_history.get(name, [LONG_AGO])[-1]})
+        return found
 
-    def cloudwatch_describe_alarm_history(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+    def cloudwatch_describe_alarm_history(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        [name] = values_of("--alarm-name", args)
+        times = self.world.alarm_history.get(name, []) if alarm_type(name) in asked_alarm_types(args) else []
         return {"AlarmHistoryItems": [
-            {"Timestamp": at, "HistorySummary": "Alarm updated from OK to ALARM"}
-            for at in self.world.alarm_history.get(options["--alarm-name"], [])]}
+            {"Timestamp": at, "HistorySummary": "Alarm updated from OK to ALARM"} for at in times]}
 
     def logs_filter_log_events(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         """Terms with a question mark are alternatives, and a quoted phrase must appear as it is."""

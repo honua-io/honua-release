@@ -14,7 +14,8 @@ READ_TIMEOUT_SECONDS = 30
 KNOWN_STATES = ("open", "closed", NO_ACCESS)
 NO_ACCESS_CODES = frozenset({401, 403, 404})
 # The variables that hold the repository of each owner of issues, and a token that may read them.
-ACCESS = {"server": ("HONUA_SERVER_REPOSITORY", "SERVER_ISSUES_TOKEN"),
+ACCESS = {"server": ("HONUA_SERVER_REPOSITORY", "PUBLIC_ISSUES_TOKEN"),
+          "honua-iac": ("HONUA_IAC_REPOSITORY", "PUBLIC_ISSUES_TOKEN"),
           "installer": ("HONUA_GATE_HARNESS_REPOSITORY", "INSTALLER_ISSUES_TOKEN")}
 
 
@@ -37,9 +38,9 @@ def _read_state(reference: str, send: Callable[..., Any]) -> str:
     except (OSError, ValueError, AttributeError) as error:
         state = type(error).__name__
     if state not in KNOWN_STATES:
-        raise ValueError(f"cannot read whether issue {number} of the {owner} is open ({state}); nothing was installed")
+        raise ValueError(f"cannot read whether {reference} is open ({state}); nothing was installed")
     if state == NO_ACCESS:
-        print(f"::warning::The token may not read issue {number} of the {owner}, so evidence that waits for it "
+        print(f"::warning::The token may not read {reference}, so evidence that waits for it "
               "stays optional even after the issue is closed.")
     return state
 

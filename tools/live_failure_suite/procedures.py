@@ -82,8 +82,8 @@ class Procedure:
         """What this fault produced, by the names the cause evidence uses."""
         return {}
 
-    def log_terms(self) -> tuple[str, ...]:
-        """Exact texts of log lines the case needs besides those that report trouble."""
+    def logged_requests(self) -> tuple[str, ...]:
+        """Correlation ids of the requests whose log lines the case needs besides those that report trouble."""
         return ()
 
     def evidence_reads(self) -> dict[EvidenceSource, Callable[[], list[Fact]]]:

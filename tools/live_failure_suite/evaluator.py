@@ -22,7 +22,8 @@ from .models import (
 # Room for a refusal that names every tag it searched for.
 SUMMARY_DETAIL_LIMIT = 600
 EVIDENCE_HELD_LIMIT = 300
-ACCOUNTED_EVIDENCE = (EvidenceStatus.FOUND, EvidenceStatus.NOT_APPLICABLE, EvidenceStatus.UNAVAILABLE)
+ACCOUNTED_EVIDENCE = (EvidenceStatus.FOUND, EvidenceStatus.NOT_APPLICABLE)
+WAITING_EVIDENCE = (EvidenceStatus.EXPECTED_MISSING, EvidenceStatus.UNAVAILABLE)
 
 COUNT_KEYS = (
     OutcomeStatus.PASS.value,
@@ -127,8 +128,8 @@ def _check_extra(name: str, obs: CaseObservation) -> AssertionResult:
 
 
 def _is_shown(judged: dict[str, Any]) -> bool:
-    """Whether the evidence is there, or its absence is accounted for: by an open issue, or a source out of reach."""
-    if judged.get("status") == EvidenceStatus.EXPECTED_MISSING:
+    """Whether the evidence is there, or an open issue accounts for its absence."""
+    if judged.get("status") in WAITING_EVIDENCE:
         return bool(judged.get("openIssues"))
     return judged.get("status") in ACCOUNTED_EVIDENCE
 

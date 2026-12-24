@@ -103,7 +103,7 @@ class FakeService:
 
     def _refuse(self, method: str, path: str) -> Answer:
         self.refusals += 1
-        request = f"00-{self.refusals:032x}-{self.refusals:016x}-01"
+        request = f"00-{self.refusals:032x}-{self.refusals:016x}-02"
         self.world.write_log(**{"@mt": "HTTP {RequestMethod} {RequestPath} responded {StatusCode}", "RequestMethod": method,
                                 "RequestPath": path, "StatusCode": 401, "CorrelationId": request})
         return Answer(401, headers={"X-Correlation-ID": request})
@@ -256,7 +256,7 @@ class FakeService:
             return
         if self.interrupted_outcome == COMPLETED:
             self._lose_attempt(job)
-            job.worker, job.started = "another-worker", gone_at
+            job.worker, job.started = f"{99:032x}", gone_at
             return
         job.outcome, job.error_code = self.interrupted_outcome, "import.interrupted"
         if job.outcome == FAILED:

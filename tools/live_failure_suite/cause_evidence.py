@@ -10,6 +10,8 @@ import re
 from typing import Any, Callable
 
 NO_ACCESS = "no access"
+# Gives the role that runs the cases the right to read the server's log.
+LOG_ACCESS = "honua-iac#663"
 HELD_FACTS = 3
 HELD_FACT_LENGTH = 300
 PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
@@ -38,7 +40,7 @@ class EvidenceStatus(str, Enum):
     MISSING = "missing"
     # An open issue provides it; its absence fails the case once that issue is closed.
     EXPECTED_MISSING = "expected-missing"
-    # The role that runs the cases may not read the source.
+    # The role that runs the cases may not read the source yet; this too fails the case once that issue is closed.
     UNAVAILABLE = "unavailable"
     NOT_APPLICABLE = "not-applicable"
 
@@ -92,18 +94,17 @@ class EvidenceJudge:
     redact: Callable[[Any], Any]
 
     def judge(self, item: CauseEvidence, read: SourceRead) -> dict[str, Any]:
-        open_issues = [reference for reference in item.provided_by if self.issues.is_open(reference)]
+        waits_for = (LOG_ACCESS,) if read.refused else item.provided_by
+        open_issues = [reference for reference in waits_for if self.issues.is_open(reference)]
         status, held = self._status(item, read)
         if status is EvidenceStatus.MISSING and open_issues:
-            status = EvidenceStatus.EXPECTED_MISSING
+            status = EvidenceStatus.UNAVAILABLE if read.refused else EvidenceStatus.EXPECTED_MISSING
         return {"shows": item.shows, "source": item.source.value, "status": status.value,
-                "providedBy": list(item.provided_by), "openIssues": open_issues, "held": held}
+                "providedBy": list(waits_for), "openIssues": open_issues, "held": held}
 
     def _status(self, item: CauseEvidence, read: SourceRead) -> tuple[EvidenceStatus, str]:
         if item.for_each and not self.values.get(item.for_each):
             return EvidenceStatus.NOT_APPLICABLE, ""
-        if read.refused:
-            return EvidenceStatus.UNAVAILABLE, read.problem
         if read.problem:
             return EvidenceStatus.MISSING, f"could not be read: {read.problem}"
         proofs = [self.values] if not item.for_each else [

@@ -9,6 +9,7 @@ import yaml
 from tools.live_failure_suite.cli import SIGN_IN_ANSWERS
 from tools.live_failure_suite import StackVariant, resolve_cases
 from tools.live_failure_suite.injectors import validate_case_variant
+from tools.live_failure_suite.issue_states import ACCESS
 
 WORKFLOW_PATH = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "live-failure-suite.yml"
 
@@ -92,6 +93,12 @@ def test_a_run_creates_its_own_install_and_always_deletes_it():
     evidence = steps[order[-2]]
     assert evidence["if"] == "failure() && steps.install.outcome != 'skipped'" and evidence["timeout-minutes"] <= 5
     assert steps[order[2]]["id"] == "install"
+
+
+def test_the_plan_knows_the_repository_and_the_token_of_every_owner_of_issues():
+    _, doc = _load_workflow()
+    [plan] = [step for step in doc["jobs"]["live-failure-suite"]["steps"] if step.get("id") == "plan"]
+    assert {variable for variables in ACCESS.values() for variable in variables} <= set(plan["env"])
 
 
 def test_evidence_and_sign_in_answers_land_in_the_uploaded_report():

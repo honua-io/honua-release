@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from launch_stack_aws import AwsCommandError
 from tools.live_failure_fake_service import OPERATOR_KEY, USUAL_IMPORT_ROWS, FakeService
 from tools.live_failure_fakes import BAD_IMAGE, GOOD_IMAGE, STACK_NAME, FakeAws, World
-from tools.live_failure_suite import StackVariant, evaluate_suite, resolve_cases, worker_job
+from tools.live_failure_suite import StackVariant, evaluate_suite, render_summary_markdown, resolve_cases, worker_job
 from tools.live_failure_suite.cause_catalogue import CAUSE_EVIDENCE, issues_behind
 from tools.live_failure_suite.cause_evidence import EvidenceSettings, IssueStates
 from tools.live_failure_suite.injectors import TargetContext
@@ -48,6 +50,29 @@ class Lab:
 def lab(variant: StackVariant = STANDARD) -> Lab:
     world = World(variant=variant)
     return Lab(world, FakeAws(world), FakeService(world))
+
+
+def evidence_of(subject: Lab, case_id: str) -> dict[str, dict]:
+    """The case's evidence by what it shows, from the summary that a reader gets."""
+    summary = subject.run(case_id)
+    [result] = json.loads(json.dumps(summary.to_dict()))["cases"]
+    [judged] = [item["measured"] for item in result["assertions"] if item["name"] == "cause_evidence"]
+    assert all(item["shows"] in render_summary_markdown(summary) for item in judged)
+    return {item["shows"]: item for item in judged}
+
+
+def variant_of(case_id: str) -> Lab:
+    return lab(HA) if case_id == "database_failover" else lab()
+
+
+def refuse(service: str, operation: str, code: str):
+    def refused(*_command):
+        raise AwsCommandError(f"aws {service} {operation} failed ({code})", code)
+    return refused
+
+
+def refuse_the_log(subject: Lab) -> None:
+    subject.aws.overrides["logs", "filter-log-events"] = refuse("logs", "filter-log-events", "AccessDeniedException")
 
 
 def shown(case_id: str) -> list[dict[str, Any]]:

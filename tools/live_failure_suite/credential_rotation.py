@@ -64,7 +64,7 @@ class CredentialRotation(ChangeSetProcedure):
     def learned_values(self) -> dict[str, tuple[str, ...]]:
         return {"refused_request": (self.refused_request,) if self.refused_request else ()}
 
-    def log_terms(self) -> tuple[str, ...]:
+    def logged_requests(self) -> tuple[str, ...]:
         return (self.refused_request,) if self.refused_request else ()
 
     def _interruption(self) -> dict[str, Any]:

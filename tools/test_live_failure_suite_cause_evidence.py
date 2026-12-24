@@ -2,36 +2,24 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
-from launch_stack_aws import AwsCommandError
+from gate_stack_evidence import redacted
 from tools.live_failure_fake_service import COMPLETED, Answer
 from tools.live_failure_fakes import ACCOUNT, ALARMS, BAD_IMAGE, DATABASE, MISSING_SECRET_REASON
-from tools.live_failure_lab import HA, Lab, lab, red, shown, small_import  # noqa: F401
+from tools.live_failure_lab import (  # noqa: F401
+    HA, Lab, evidence_of, lab, red, refuse, refuse_the_log, shown, small_import, variant_of)
 from tools.live_failure_suite import evaluate_suite, get_case, render_summary_markdown
 import live_failure_suite.cli as cli
 from tools.live_failure_suite.cause_catalogue import (
     CAUSE_EVIDENCE, FINDING_REASONS, INSTALLER_EVENTS, JOB_AND_UPDATE_REASONS, LIVENESS, OPERATIONS_NOTICES)
+from tools.live_failure_suite.cause_evidence import (
+    HELD_FACT_LENGTH, LOG_ACCESS, CauseEvidence, EvidenceJudge, EvidenceSource, IssueStates, SourceRead)
 from tools.live_failure_suite.issue_states import load_issue_states, read_issue_states
 from tools.live_failure_suite.models import CaseObservation, OutcomeStatus
 
 DATABASE_LINE = "a request or readiness failure that names the database"
 REFUSED_KEY = "the refused key's request"
-
-
-def evidence_of(subject: Lab, case_id: str) -> dict[str, dict]:
-    """The case's evidence by what it shows, from the summary that a reader gets."""
-    summary = subject.run(case_id)
-    [result] = json.loads(json.dumps(summary.to_dict()))["cases"]
-    [judged] = [item["measured"] for item in result["assertions"] if item["name"] == "cause_evidence"]
-    assert all(item["shows"] in render_summary_markdown(summary) for item in judged)
-    return {item["shows"]: item for item in judged}
-
-
-def variant_of(case_id: str) -> Lab:
-    return lab(HA) if case_id == "database_failover" else lab()
 
 
 def report_as(lab_: Lab, rule: str, **facts) -> None:
@@ -207,7 +195,7 @@ def test_the_refused_key_is_found_by_the_id_of_its_own_request():
 
     def answer_with_another_id(*request):
         answer = refuse(*request)
-        answer.headers["X-Correlation-ID"] = f"00-{99:032x}-{99:016x}-01"
+        answer.headers["X-Correlation-ID"] = f"00-{99:032x}-{99:016x}-02"
         return answer
 
     write = subject.world.write_log
@@ -232,18 +220,23 @@ def test_an_alarm_during_a_good_upgrade_is_red_even_when_no_entry_reports_it():
     red(subject.run("upgrade_good_config"), "not shown: no alarm")
 
 
-def refuse(service: str, operation: str, code: str):
-    def refused(*_command):
-        raise AwsCommandError(f"aws {service} {operation} failed ({code})", code)
-    return refused
-
-
-def test_a_log_the_role_may_not_read_is_recorded_and_fails_nothing():
+def test_a_log_the_role_may_not_read_fails_nothing_while_the_issue_that_grants_it_is_open():
     subject = lab(HA)
-    subject.aws.overrides["logs", "filter-log-events"] = refuse("logs", "filter-log-events", "AccessDeniedException")
+    refuse_the_log(subject)
     summary = subject.run("database_failover")
     assert summary.overall == "pass"
-    assert f"{DATABASE_LINE} | log | `unavailable` |" in render_summary_markdown(summary)
+    assert f"{DATABASE_LINE} | log | `unavailable` | {LOG_ACCESS} |" in render_summary_markdown(summary)
+
+
+@pytest.mark.parametrize(("case_id", "said"), [
+    ("database_failover", f"not shown: {DATABASE_LINE}"), ("ecs_task_kill", "log could not be searched for refusals")])
+def test_a_log_the_role_still_may_not_read_is_red_once_that_issue_is_closed(case_id, said):
+    subject = variant_of(case_id)
+    subject.closed_issues = {LOG_ACCESS}
+    refuse_the_log(subject)
+    red(subject.run(case_id), said)
+    reads = [call for call in subject.world.calls if call[1] == "filter-log-events"]
+    assert len(reads) == 2, "the case and the run each ask once, because waiting does not change a refusal"
 
 
 @pytest.mark.parametrize(("case_id", "command", "code"), [
@@ -256,27 +249,38 @@ def test_only_a_refused_log_is_excused(case_id, command, code):
     red(subject.run(case_id), code)
 
 
-def test_the_artifact_keeps_every_source_of_every_case_redacted(tmp_path):
+def test_a_composite_alarm_during_a_good_upgrade_is_red():
     subject = lab()
-    subject.evidence_dir = tmp_path
-    subject.world.write_log(**{"@l": "Error", "password": "hunter2-hunter2"})
-    subject.world.time.after(100, lambda: subject.world.write_log(**{"@l": "Error", "password": "hunter2-hunter2"}))
-    subject.run("bad_image_deploy", "ecs_task_kill")
-    kept = {path.name: path.read_text(encoding="utf-8") for path in (tmp_path / "cases").iterdir()}
-    assert set(kept) == {"bad_image_deploy-attempt-1.json", "ecs_task_kill-attempt-1.json"}
-    for text in kept.values():
-        assert set(json.loads(text)["sources"]) == {"inbox", "alarm", "stack-event", "ecs", "log"}
-        assert "hunter2" not in text and f":{ACCOUNT}:" not in text
-    assert "CannotPullContainerError" in kept["bad_image_deploy-attempt-1.json"]
-    assert "@l" in kept["ecs_task_kill-attempt-1.json"]
+    subject.world.find = lambda _rule, **_facts: None
+    subject.world.time.after(60, lambda: subject.world.raise_alarm("OpsAlarmSiteDown"))
+    subject.world.time.after(65, subject.world.clear_alarms)
+    red(subject.run("upgrade_good_config"), "OpsAlarmSiteDown")
 
 
-def test_a_case_that_fails_half_way_still_keeps_its_evidence_before_it_cleans_up(tmp_path):
-    subject = lab()
-    subject.evidence_dir, subject.world.recovers = tmp_path, False
-    red(subject.run("ecs_task_kill"), "timed out waiting for the install to recover")
-    [kept] = [json.loads(path.read_text(encoding="utf-8")) for path in (tmp_path / "cases").iterdir()]
-    assert "UserInitiated" in json.dumps(kept["sources"]["ecs"])
+def judged(item: CauseEvidence, *facts: dict, **values: tuple[str, ...]) -> dict:
+    return EvidenceJudge(IssueStates({reference: "closed" for reference in item.provided_by}), values, redacted).judge(
+        item, SourceRead(facts))
+
+
+def test_a_secret_is_removed_before_a_long_fact_is_cut_short():
+    secret = "Zk9" * 20
+    fact = {"reason": f"{'a ' * ((HELD_FACT_LENGTH - 40) // 2)}{secret}"}
+    held = judged(CauseEvidence("anything", EvidenceSource.ECS, ({"reason": "x"},)), fact)["held"]
+    assert "a a" in held and secret[:8] not in held
+
+
+def test_liveness_that_was_never_sampled_is_not_shown():
+    [item] = [item for item in CAUSE_EVIDENCE["database_failover"] if item.source is EvidenceSource.PROBE]
+    assert judged(item)["status"] == "missing"
+    assert judged(item, {"status": "200"})["status"] == "found"
+
+
+def test_every_failed_import_needs_its_own_proof():
+    [item] = [item for item in CAUSE_EVIDENCE["worker_killed_mid_job"]
+              if item.source is EvidenceSource.JOB and item.for_each == "failed_job"]
+    facts = [{"job": job, "errorCode": "import.interrupted", "worker": "w"} for job in ("job-1", "job-2")]
+    assert judged(item, *facts, failed_job=("job-1", "job-2"))["status"] == "found"
+    assert judged(item, facts[0], failed_job=("job-1", "job-2"))["status"] == "missing"
 
 
 def write_refusals(subject: Lab, action: str, times: int) -> None:
@@ -299,7 +303,8 @@ def test_an_observation_without_judged_evidence_or_with_an_unknown_status_never_
     spec = get_case("upgrade_good_image")
     evidence = shown("upgrade_good_image")
     for judged, said in ((None, "cause_evidence"), (evidence[:1], "cause_evidence"),
-                         ([{**evidence[0], "status": "expected-missing"}, evidence[1]], "not shown:")):
+                         ([{**evidence[0], "status": "expected-missing"}, evidence[1]], "not shown:"),
+                         ([{**evidence[0], "status": "unavailable"}, evidence[1]], "not shown:")):
         observation = CaseObservation(spec.case_id, True, recovery_seconds=1.0, cause_evidence=judged)
         [result] = evaluate_suite((spec,), {spec.case_id: observation}).results
         [found] = [item for item in result.assertions if item.name == "cause_evidence"]
@@ -315,7 +320,8 @@ def answer_states(monkeypatch, answers: dict[str, tuple[int, str]]) -> list[tupl
     """Issues answer as GitHub does; returns each request's path and token."""
     asked = []
     for name, value in (("HONUA_SERVER_REPOSITORY", "o/server"), ("HONUA_GATE_HARNESS_REPOSITORY", "o/hidden-name"),
-                        ("SERVER_ISSUES_TOKEN", "server-token"), ("INSTALLER_ISSUES_TOKEN", "installer-token")):
+                        ("HONUA_IAC_REPOSITORY", "o/iac"), ("PUBLIC_ISSUES_TOKEN", "public-token"),
+                        ("INSTALLER_ISSUES_TOKEN", "installer-token")):
         monkeypatch.setenv(name, value)
 
     def send(_method, url, headers, **_options):
@@ -338,8 +344,9 @@ def read_states(out) -> int:
 def test_the_states_are_read_once_with_each_repositorys_own_token_and_kept_for_the_run(tmp_path, monkeypatch):
     asked = answer_states(monkeypatch, {"hidden-name": (200, "closed")})
     assert read_states(tmp_path) == 0
-    assert asked == [("o/hidden-name/issues/439", "Bearer installer-token"),
-                     ("o/server/issues/12101", "Bearer server-token"), ("o/server/issues/12199", "Bearer server-token")]
+    assert asked == [("o/iac/issues/663", "Bearer public-token"),
+                     ("o/hidden-name/issues/439", "Bearer installer-token"),
+                     ("o/server/issues/12101", "Bearer public-token"), ("o/server/issues/12199", "Bearer public-token")]
     issues = load_issue_states(tmp_path, [INSTALLER_EVENTS, OPERATIONS_NOTICES])
     assert not issues.is_open(INSTALLER_EVENTS) and issues.is_open(OPERATIONS_NOTICES)
     with pytest.raises(ValueError, match="was not read"):
@@ -349,7 +356,7 @@ def test_the_states_are_read_once_with_each_repositorys_own_token_and_kept_for_t
 @pytest.mark.parametrize("answer", [(500, "open"), (200, "draft"), (0, "")])
 def test_an_unreadable_state_stops_the_run_without_naming_the_repository(tmp_path, monkeypatch, answer):
     answer_states(monkeypatch, {"hidden-name": answer})
-    with pytest.raises(ValueError, match="issue 439 of the installer") as stopped:
+    with pytest.raises(ValueError, match="installer#439") as stopped:
         read_issue_states([INSTALLER_EVENTS], cli.http_sender())
     assert "hidden-name" not in str(stopped.value)
     assert read_states(tmp_path) == 1
@@ -357,10 +364,9 @@ def test_an_unreadable_state_stops_the_run_without_naming_the_repository(tmp_pat
 
 
 @pytest.mark.parametrize("status", [401, 403, 404])
-def test_an_issue_the_token_may_not_read_counts_as_open_with_a_warning(tmp_path, monkeypatch, capsys, status):
+def test_an_issue_the_token_may_not_read_counts_as_open_with_a_warning(monkeypatch, capsys, status):
     answer_states(monkeypatch, {"hidden-name": (status, "closed")})
-    assert read_states(tmp_path) == 0
-    assert load_issue_states(tmp_path, [INSTALLER_EVENTS]).is_open(INSTALLER_EVENTS)
-    assert json.loads((tmp_path / "issue-states.json").read_text())[INSTALLER_EVENTS] == "no access"
+    issues = read_issue_states([INSTALLER_EVENTS], cli.http_sender())
+    assert issues.is_open(INSTALLER_EVENTS) and issues.states == {INSTALLER_EVENTS: "no access"}
     printed = capsys.readouterr().out
-    assert "::warning::The token may not read issue 439 of the installer" in printed and "hidden-name" not in printed
+    assert "::warning::The token may not read installer#439" in printed and "hidden-name" not in printed
