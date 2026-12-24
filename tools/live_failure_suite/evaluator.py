@@ -17,6 +17,9 @@ from .models import (
     SuiteSummary,
 )
 
+# Room for a refusal that names every tag it searched for.
+SUMMARY_DETAIL_LIMIT = 600
+
 COUNT_KEYS = (
     OutcomeStatus.PASS.value,
     OutcomeStatus.EXPECTED_FAIL.value,
@@ -290,7 +293,7 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
     ])
     for item in summary.results:
         rto = f"{item.recovery_seconds:.1f}" if _is_finite_number(item.recovery_seconds) else ""
-        detail = item.error.replace("|", "/").replace("\n", " ")[:180]
+        detail = item.error.replace("|", "/").replace("\n", " ")[:SUMMARY_DETAIL_LIMIT]
         lines.append(
             f"| `{item.case_id}` | {item.kind.value} | {item.expectation.value} | "
             f"`{item.status.value}` | {rto} | {detail} |"

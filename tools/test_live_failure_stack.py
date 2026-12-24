@@ -10,9 +10,11 @@ import pytest
 from gate_lane_role_fake import as_gate_lane
 import live_failure_stack
 from launch_stack_aws import AwsCommandError
-from live_failure_suite.models import StackVariant
+from live_failure_suite.cases import CASES
+from live_failure_suite.injectors import TargetContext, resolve_fis_template
+from live_failure_suite.models import InjectionKind, StackVariant
 from runs_itself_install import InstallConfig
-from tools.live_failure_fakes import INSTALL_ID, STACK_ID, STACK_NAME, FakeAws, World
+from tools.live_failure_fakes import INSTALL_ID, STACK_ID, STACK_NAME, FakeAws, World, fis_template
 
 ROLE = "arn:aws:iam::000000000000:role/HonuaGateCfn"
 DATABASE = f"{STACK_NAME}-launchstack-x1-database-d1"
@@ -251,6 +253,27 @@ def test_the_experiments_are_scoped_to_the_install_just_created(config):
     assert request.parameters["TargetServiceName"] == "server"
     assert request.parameters["ServiceErrorAlarmArn"].endswith(f":alarm:{STACK_NAME}-LaunchStack-X1-ops-Target5xx")
     assert request.parameters["PermissionsBoundaryArn"].endswith(":policy/HonuaGateFisBoundary")
+
+
+FIS_CASES = [spec for spec in CASES.values()
+             if spec.injection.kind in (InjectionKind.FIS_EXPERIMENT, InjectionKind.WORKER_MID_JOB)]
+
+
+@pytest.mark.parametrize("spec", FIS_CASES, ids=lambda spec: spec.case_id)
+def test_the_experiments_stack_tags_leave_every_tag_the_guard_reads_intact(config, spec):
+    """CloudFormation lets a stack's tag replace a template's own tag of the same key."""
+    variant = spec.required_stack_variant or StackVariant.STANDARD
+    install = {"name": STACK_NAME, "id": STACK_ID, "variant": variant.value}
+    stack_tags = live_failure_stack.experiments_request(config, as_gate_lane(FakeAws(World())), install).tags
+    context = TargetContext(stack_name=STACK_NAME, region="us-east-1", stack_variant=variant, client_token="t")
+    read_by_guard = context.required_fis_template_tags(spec)
+    assert {**read_by_guard, **stack_tags}.items() >= read_by_guard.items()
+
+    template = fis_template(spec.case_id, variant)
+    stored = {"id": "EXT1", "tags": {**template["tags"], **stack_tags}}
+    answers = {"list-experiment-templates": {"experimentTemplates": [stored]},
+               "get-experiment-template": {"experimentTemplate": template}}
+    assert resolve_fis_template(lambda _service, operation, *_args: answers[operation], spec, context)[0] == "EXT1"
 
 
 def test_a_stack_is_recorded_before_it_is_awaited(config, tmp_path):

@@ -16,7 +16,6 @@ from .models import (
     CHAOS_TARGET_TAG_VALUE,
     DB_PASSWORD_GENERATION_RE,
     EPHEMERAL_STACK_ROLE_TAG_VALUE,
-    FIS_TEMPLATE_ROLE_TAG_VALUE,
     GATE_STACK_NAME_RE,
     GATE_TAG_KEY,
     GATE_TAG_VALUE,
@@ -92,6 +91,14 @@ class TargetContext:
         if spec is not None and spec.required_stack_variant is not None:
             tags[STACK_VARIANT_TAG_KEY] = spec.required_stack_variant.value
         return tags
+
+    def required_fis_template_tags(self, spec: CaseSpec) -> dict[str, str]:
+        """Only tags the experiments stack itself does not set differently: a stack's tag replaces a template's own."""
+        return {
+            **self.required_fis_target_tags(),
+            STACK_VARIANT_TAG_KEY: self.stack_variant.value,
+            CHAOS_CASE_TAG_KEY: spec.case_id,
+        }
 
 
 def validate_case_variant(spec: CaseSpec, stack_variant: StackVariant) -> None:
@@ -185,38 +192,36 @@ def resolve_fis_template(
     """The id and content of the one template tagged for this stack and case."""
     validate_stack_name(context.stack_name)
     validate_case_variant(spec, context.stack_variant)
-    suffix = str(spec.injection.parameters.get("templateSuffix", ""))
-    expected_name = f"{context.stack_name}-{suffix}"
-    matches = [
-        str(item["id"]) for item in all_pages(aws, ("fis", "list-experiment-templates"), "experimentTemplates")
-        if item.get("id") and _matches_fis_template(item.get("tags") or {}, spec, context)
-    ]
+    required = context.required_fis_template_tags(spec)
+    listed = all_pages(aws, ("fis", "list-experiment-templates"), "experimentTemplates")
+    matches = [str(item["id"]) for item in listed if item.get("id") and not _differing_tags(item, required)]
     if len(matches) != 1:
-        raise InjectionGuardError(f"Expected one tagged FIS experiment template for '{expected_name}', found {len(matches)}")
+        raise InjectionGuardError(_unresolved_template(listed, required, len(matches)))
     template = aws("fis", "get-experiment-template", "--id", matches[0]).get("experimentTemplate") or {}
     validate_fis_template_safety(template, spec, context)
     return matches[0], template
 
 
-def _matches_fis_template(
-    tags: dict[str, Any],
-    spec: CaseSpec,
-    context: TargetContext,
-) -> bool:
-    expected_name = f"{context.stack_name}-{spec.injection.parameters.get('templateSuffix', '')}"
-    if tags.get(GATE_TAG_KEY) != GATE_TAG_VALUE:
-        return False
-    if tags.get(CHAOS_TARGET_TAG_KEY) != CHAOS_TARGET_TAG_VALUE:
-        return False
-    if tags.get(STACK_NAME_TAG_KEY) != context.stack_name:
-        return False
-    if tags.get(STACK_ROLE_TAG_KEY) != FIS_TEMPLATE_ROLE_TAG_VALUE:
-        return False
-    if tags.get(STACK_VARIANT_TAG_KEY) != context.stack_variant.value:
-        return False
-    if spec.required_stack_variant is not None and tags.get(STACK_VARIANT_TAG_KEY) != spec.required_stack_variant.value:
-        return False
-    return tags.get(CHAOS_CASE_TAG_KEY) == spec.case_id or tags.get("Name") == expected_name
+def _differing_tags(template: dict[str, Any], required: dict[str, str]) -> dict[str, Any]:
+    """The required tags this template carries with another value, or not at all."""
+    tags = template.get("tags") or {}
+    return {key: tags.get(key) for key, value in required.items() if tags.get(key) != value}
+
+
+def _unresolved_template(listed: list[dict[str, Any]], required: dict[str, str], found: int) -> str:
+    """What was searched for and what AWS showed, so that the summary alone explains the refusal."""
+    searched = ", ".join(f"{key}={value}" for key, value in required.items())
+    message = f"Expected one FIS experiment template, found {found} of {len(listed)} listed, with tags {searched}"
+    if not listed:
+        return f"{message}; AWS listed no experiment template at all"
+    near = [
+        f"{item.get('id')} has " + ", ".join(f"{key}={value or '(none)'}" for key, value in differing.items())
+        for item in listed
+        if (differing := _differing_tags(item, required)) and STACK_NAME_TAG_KEY not in differing
+    ]
+    if near:
+        return f"{message}; of this stack's own, {'; '.join(near)}"
+    return message if found else f"{message}; none names this stack"
 
 
 def build_fis_start_command(

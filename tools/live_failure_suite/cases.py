@@ -60,7 +60,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             kind=InjectionKind.FIS_EXPERIMENT,
             action_id="aws:ecs:stop-task",
             target_scope=TAG_SCOPE,
-            parameters={"templateSuffix": "ecs-task-kill", "stopCount": 1},
+            parameters={"stopCount": 1},
             description="Stop one tagged ECS task via FIS and wait for service replacement.",
         ),
         pass_rule=PassRule(
@@ -83,7 +83,6 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             action_id="aws:rds:reboot-db-instances",
             target_scope=HA_TAG_SCOPE,
             parameters={
-                "templateSuffix": "database-failover",
                 "forceFailover": True,
                 "requiredStackVariant": StackVariant.HIGH_AVAILABILITY.value,
             },
@@ -107,7 +106,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             kind=InjectionKind.WORKER_MID_JOB,
             action_id="aws:ecs:stop-task",
             target_scope=TAG_SCOPE,
-            parameters={"templateSuffix": "worker-killed-mid-job", "targetProgressPct": 5},
+            parameters={"targetProgressPct": 5},
             description="Start a durable job, stop the tagged task mid-execution, verify clean terminal state.",
         ),
         pass_rule=PassRule(
