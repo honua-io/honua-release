@@ -27,6 +27,7 @@ from launch_stack_aws import STACK_CAPABILITIES, AwsCliAdapter, AwsCommandError
 from launch_stack_observations import ObservationError, require, resource_summaries
 from native_ecs_attempt import StackAttempt, open_attempt
 from native_ecs_lifecycle import cleanup_stack
+from stack_leftovers import UndocumentedLeftovers, describe_leftover
 
 DEFAULT_REGION = 'us-east-1'
 GATE_PREFIX = 'honua-gate'
@@ -263,6 +264,14 @@ def install(config: InstallConfig, aws: Any, publish: Callable[[InstallConfig], 
             'tapQueueUrl': outputs['TapQueueUrl']}
 
 
+class TeardownIncomplete(ObservationError):
+    """Some stack was not proven deleted; `results` still holds the outcome of each one."""
+
+    def __init__(self, message: str, results: dict[str, dict]) -> None:
+        super().__init__(message)
+        self.results = results
+
+
 class _TapAdapter:
     """The tap has no install protection to lower before deletion."""
 
@@ -273,43 +282,55 @@ class _TapAdapter:
         return self._aws(*command)
 
 
-def _delete_owned(aws: Any, adapter: Any, owned: Any) -> str:
+def _delete_owned(aws: Any, adapter: Any, owned: Any) -> dict:
     retained = owned.retained_arn()
     try:
         stack = owned.observe(aws, stack_id=retained)
     except AwsCommandError as error:
         if retained is None and error.error_code == 'ValidationError':
-            return 'NOT_CREATED'
+            return {'stackStatus': 'NOT_CREATED'}
         raise
-    return cleanup_stack(adapter, owned, stack)['stackStatus']
+    cleanup = cleanup_stack(adapter, owned, stack)
+    return {'stackStatus': cleanup['stackStatus'], 'remainingResources': cleanup['remainingResources']}
 
 
-def teardown(config: InstallConfig, aws: Any, only: str = '') -> dict[str, str]:
-    """Delete every stack this run began creating (or just `only`), the tap first; report each outcome."""
+def teardown(config: InstallConfig, aws: Any, only: str = '') -> dict[str, dict]:
+    """Delete every stack this run began creating (or just `only`), the tap first; report each outcome and leftover."""
     validate_config(config)
     stacks = RunStacks(config.run_id)
     names = (stacks.tap, *stacks.installs)
     require(not only or only in names, f'{only} is not a stack of run {config.run_id}')
-    results: dict[str, str] = {}
+    results: dict[str, dict] = {}
     errors: list[str] = []
     for name in (only,) if only else names:
         attempt = _attempt(config, name)
         if not attempt.journal.exists():
-            results[name] = 'NOT_STARTED'
+            results[name] = {'stackStatus': 'NOT_STARTED'}
             continue
         adapter = _TapAdapter(aws) if name == stacks.tap else aws
         try:
             with open_attempt(attempt, config.image) as owned:
                 if not owned.replay:
-                    results[name] = 'NOT_STARTED'
+                    results[name] = {'stackStatus': 'NOT_STARTED'}
                     continue
                 results[name] = _delete_owned(aws, adapter, owned)
         except (ObservationError, AwsCommandError, OSError, TimeoutError, ValueError) as error:
-            results[name] = 'DELETE_NOT_CONFIRMED'
             errors.append(f'{name}: {error}')
+            left = {'remainingResources': error.remaining} if isinstance(error, UndocumentedLeftovers) else {}
+            results[name] = {'stackStatus': 'DELETE_NOT_CONFIRMED', 'reason': str(error), **left}
     if errors:
-        raise ObservationError('Teardown incomplete: ' + '; '.join(errors))
+        raise TeardownIncomplete('Teardown incomplete: ' + '; '.join(errors), results)
     return results
+
+
+def _report_teardown(results: dict[str, dict], out: Path | None) -> None:
+    for name, result in results.items():
+        print(f"{name}: {result['stackStatus']}")
+        for entry in result.get('remainingResources', []):
+            print(f"{name}: {'its template keeps' if entry['accepted'] else 'left behind'} {describe_leftover(entry)}")
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(results, indent=2) + '\n', encoding='utf-8')
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -320,7 +341,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument('--harness', type=Path, required=True)
     parser.add_argument('--journal-dir', type=Path, required=True)
     parser.add_argument('--out', type=Path,
-                        help='install: write the run stack names and tap queue here; publish: the template URL')
+                        help='install: write the run stack names and tap queue here; publish: the template URL; '
+                             'teardown: what each deleted stack left')
     parser.add_argument('--stack', default='', help='teardown: delete only this stack of the run')
     parser.add_argument('--region', default=DEFAULT_REGION)
     parser.add_argument('--attempt', default='', help='publish: the run attempt, so a re-run publishes a new version')
@@ -357,8 +379,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
             args.out.write_text(json.dumps(stacks, indent=2) + '\n', encoding='utf-8')
             print(f'Installed {stacks["primary"]}, {stacks["budget"]} and {stacks["tap"]}')
         else:
-            for name, status in teardown(config, aws, args.stack).items():
-                print(f'{name}: {status}')
+            try:
+                results = teardown(config, aws, args.stack)
+            except TeardownIncomplete as error:
+                _report_teardown(error.results, args.out)
+                raise
+            _report_teardown(results, args.out)
     except (ObservationError, AwsCommandError, OSError, TimeoutError, ValueError) as error:
         print(f'Runs-Itself install {args.command} failed: {error}', file=sys.stderr)
         return 1

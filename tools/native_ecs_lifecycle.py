@@ -6,15 +6,15 @@ import math
 import time
 from typing import Any
 
-from cfn_template import TemplateError, parse_template_body
 from image_platforms import DIGEST_RE, image_platform_digests
 from launch_stack_observations import (
     ObservationError, ReadinessPendingError, observe_stack, one, require, resource_summaries,
 )
 
 from native_ecs_attempt import AmbiguousStackCreate, describe_with_retry, open_attempt
+from stack_leftovers import remaining_resources, require_documented
 
-RETAINED_DELETION_POLICIES = frozenset({'Retain', 'RetainExceptOnCreate'})
+FINISHED_DELETION_STATUSES = frozenset({'DELETE_COMPLETE', 'DELETE_SKIPPED'})
 DEFAULT_READINESS_ATTEMPTS = 1
 DEFAULT_READINESS_POLL_SECONDS = 15.0
 
@@ -39,37 +39,8 @@ def resource_identities(resources):
     return {(resource['LogicalResourceId'], resource.get('PhysicalResourceId')) for resource in resources}
 
 
-def _template_retained_ids(aws, stack_id):
-    response = aws('cloudformation', 'get-template', '--stack-name', stack_id)
-    body = response.get('TemplateBody') if isinstance(response, dict) else None
-    try:
-        document = parse_template_body(body, 'Stack resource deletion was not confirmed: invalid stack template')
-    except TemplateError as error:
-        raise ObservationError(str(error)) from None
-    return {
-        logical_id for logical_id, definition in document['Resources'].items()
-        if isinstance(logical_id, str)
-        and isinstance(definition, dict)
-        and definition.get('DeletionPolicy') in RETAINED_DELETION_POLICIES
-    }
-
-
-def _verify_resource_deletions(aws, stack_id, resources):
-    skipped = []
-    for resource in resources:
-        status = resource.get('ResourceStatus')
-        if status == 'DELETE_COMPLETE':
-            continue
-        require(status == 'DELETE_SKIPPED', 'Stack resource deletion was not confirmed')
-        skipped.append(resource.get('LogicalResourceId'))
-    if not skipped:
-        return
-    retained = _template_retained_ids(aws, stack_id)
-    require(all(logical_id in retained for logical_id in skipped),
-            'Stack resource deletion was not confirmed')
-
-
 def cleanup_stack(aws, owned, stack):
+    """Delete the stack and return what it left; anything its template does not document as kept is an error."""
     stack_id = stack['StackId']
     status = stack['StackStatus']
     stack_arg = ('--stack-name', stack_id)
@@ -92,8 +63,11 @@ def cleanup_stack(aws, owned, stack):
             'Stack deletion was not confirmed')
     resources = resource_summaries(aws, stack_id)
     require(known <= resource_identities(resources), 'Incomplete resource deletion inventory')
-    _verify_resource_deletions(aws, stack_id, resources)
-    return {'stackId': stack_id, 'stackStatus': 'DELETE_COMPLETE', 'remainingResources': [],
+    require(all(resource.get('ResourceStatus') in FINISHED_DELETION_STATUSES for resource in resources),
+            'Stack resource deletion was not confirmed')
+    remaining = remaining_resources(aws, stack)
+    require_documented(remaining)
+    return {'stackId': stack_id, 'stackStatus': 'DELETE_COMPLETE', 'remainingResources': remaining,
             'observedAt': datetime.now(timezone.utc).isoformat()}
 
 

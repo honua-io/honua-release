@@ -305,7 +305,8 @@ jobs:
               --image "ghcr.io/honua-io/honua-server@$SERVER_DIGEST" \
               --harness harness \
               --journal-dir "$RUNNER_TEMP/install" \
-              --stack "$1"
+              --stack "$1" \
+              --out "proof/teardown-$1.json"
           }
           status=0
           teardown "honua-gate-$GITHUB_RUN_ID-tap" || status=1
@@ -320,7 +321,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runs-itself-proof
-          path: proof/runs-itself-proof.json
+          path: |
+            proof/runs-itself-proof.json
+            proof/teardown-*.json
           if-no-files-found: error
           retention-days: 14
 
