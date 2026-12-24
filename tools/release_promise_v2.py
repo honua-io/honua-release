@@ -51,6 +51,7 @@ FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
+AGENT_DENIAL_ASSERTIONS = ("live", "allMutatingRoutesChecked", "proposalOnly", "agentIdentityAudited")
 SECURITY_SUMMARY_ACTORS = frozenset({"mikemcdougall"})
 SECURITY_SUMMARY_FIELDS = ("schema", "row", "candidateId", "executed", "checks", "status", "observedAt", "observed",
                            "openHighFindings")
@@ -351,6 +352,10 @@ def _commit_row(row: dict, produced: WorkflowRuns, admission: Admission) -> dict
     return {"reason": problem} if problem else {"status": "PASS", "reason": "pass", "runs": [run.get("html_url")]}
 
 
+def _receipt_sha256(receipt: dict) -> str:
+    return hashlib.sha256(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def _manifest_input_verdict(row: dict, supplied: dict | None, admission: Admission) -> str | None:
     if not supplied:
         return "no manifest input supplied"
@@ -374,21 +379,22 @@ def evaluate_row(row: dict, record: dict, admission: Admission) -> dict:
         if problem:
             return {**result, "reason": problem}
         receipt = supplied["receipt"]
-        canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return {**result, "status": "PASS", "reason": "pass", "observedAt": receipt["observedAt"],
-                "actor": supplied["actor"], "summarySha256": hashlib.sha256(canonical).hexdigest(),
+                "actor": supplied["actor"], "summarySha256": _receipt_sha256(receipt),
                 "receipt": {name: receipt[name] for name in SECURITY_SUMMARY_FIELDS if name in receipt}}
     if row["id"] in COMMIT_BOUND_ROWS:
         [workflow] = producer["workflows"]
         return result | _commit_row(row, WorkflowRuns(producer["repo"], workflow, record.get(workflow, [])), admission)
-    runs = []
+    runs, receipts = [], []
     for workflow in producer["workflows"]:
         produced = WorkflowRuns(producer["repo"], workflow, record.get(workflow, []))
         problem, run = _workflow_verdict(row, produced, admission)
         if problem:
             return {**result, "reason": problem}
         runs.append(run.get("html_url"))
-    return {**result, "status": "PASS", "reason": "pass", "runs": runs}
+        receipts.append({"workflow": workflow, "runId": run.get("id"), "observedAt": run["receipt"]["observedAt"],
+                         "receiptSha256": f"sha256:{_receipt_sha256(run['receipt'])}"})
+    return {**result, "status": "PASS", "reason": "pass", "runs": runs, "receipts": receipts}
 
 
 def _waiver_problems(index: int, waiver: object, row_ids: set) -> list[str]:

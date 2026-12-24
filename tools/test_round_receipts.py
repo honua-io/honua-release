@@ -10,6 +10,7 @@ import pytest
 import promise_receipt
 import release_promise_v2 as promise
 import round_receipts as rounds
+from test_installer_package import published_template
 from test_release_promise_v2 import ADMISSION, CANDIDATE, LOCK_BYTES, OBSERVED, built_row, run
 
 INSTALL = {
@@ -213,8 +214,10 @@ def test_build_row_receipt_fails_on_missing_observed_or_wrong_candidate_binding(
     assert doc['status'] == 'pass' and doc['checks'] == {'total': 10, 'failed': 0}
 
 
-PACKAGE_YAML = b'Resources:\n  A:\n    Type: x\n'
-PACKAGE_JSON = b'{\n  "Resources": {"A": {"Type": "x"}},\n  "\xc3\xa9": 1\n}\n'
+PACKAGED_IMAGE = f"ghcr.io/honua-io/honua-server@{INSTALL['imageDigest']}"
+PACKAGE_YAML = published_template(PACKAGED_IMAGE)
+PACKAGE_BODY = {'Mappings': {'Published': {'Server': {'Image': PACKAGED_IMAGE}}}, 'Resources': {'A': {'Type': 'x'}}, '\u00e9': 1}
+PACKAGE_JSON = json.dumps(PACKAGE_BODY, indent=2, ensure_ascii=False).encode() + b'\n'
 CONSOLE_HEX = '5' * 64
 
 
@@ -243,7 +246,7 @@ def test_observed_identities_are_the_package_the_stack_was_created_from(tmp_path
 
 
 def test_a_json_body_matches_the_package_file_parsed_and_keeps_the_package_hash(tmp_path):
-    body = {'TemplateBody': {'\u00e9': 1, 'Resources': {'A': {'Type': 'x'}}}}
+    body = {'TemplateBody': dict(reversed(PACKAGE_BODY.items()))}
     observed = rounds.observed_identities(INSTALL, body, _package(tmp_path, PACKAGE_JSON))
     assert observed['templateSha256'] == 'sha256:' + hashlib.sha256(PACKAGE_JSON).hexdigest()
     with pytest.raises(ValueError, match='not created from the candidate installer package'):
@@ -256,6 +259,12 @@ def test_a_json_body_matches_the_package_file_parsed_and_keeps_the_package_hash(
 def test_a_string_body_must_be_byte_equal_to_the_package_template(tmp_path, body):
     with pytest.raises(ValueError, match='not created from the candidate installer package'):
         rounds.observed_identities(INSTALL, {'TemplateBody': body}, _package(tmp_path, PACKAGE_YAML))
+
+
+def test_a_package_pinning_another_server_than_the_installed_one_is_refused(tmp_path):
+    stale = published_template('ghcr.io/honua-io/honua-server@sha256:' + '8' * 64)
+    with pytest.raises(ValueError, match='installer.package .*Server.Image'):
+        rounds.observed_identities(INSTALL, {'TemplateBody': stale.decode()}, _package(tmp_path, stale))
 
 
 def test_no_body_or_no_packaged_console_is_refused(tmp_path):

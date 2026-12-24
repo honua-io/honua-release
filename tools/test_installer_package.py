@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from http import HTTPStatus
 import json
+from pathlib import Path
 import sys
 import types
 
@@ -13,7 +14,17 @@ import installer_package as pkg
 from candidate_prefix import is_candidate_prefix
 
 PREFIX = 'https://packages.example.test/candidate/abc/'
-TEMPLATE = b'Resources:\n  A:\n    Type: x\n'
+SERVER_DIGEST = 'sha256:' + '7' * 64
+SERVER_IMAGE = f'ghcr.io/honua-io/honua-server@{SERVER_DIGEST}'
+
+
+def published_template(image: str = SERVER_IMAGE, override_default: str = '') -> bytes:
+    return (f"Parameters:\n  ServerImageUri:\n    Type: String\n    Default: '{override_default}'\n"
+            f"Mappings:\n  Published:\n    Server:\n      Image: '{image}'\n"
+            "Resources:\n  A:\n    Type: x\n    Name: !Sub '${AWS::StackName}-a'\n").encode()
+
+
+TEMPLATE = published_template()
 CONSOLE_HEX = '5' * 64
 
 
@@ -22,10 +33,14 @@ def _manifest_bytes(template_hex: str | None = None) -> bytes:
     return json.dumps({'version': '2026.1-rc.3', 'sha256': digests}, indent=2).encode() + b'\n'
 
 
+def server_pins(digest: str | None = SERVER_DIGEST) -> dict:
+    return {'components': {'honua-server': {'digest': digest}}}
+
+
 def _pins(manifest_bytes: bytes = b'', **overrides) -> dict:
     package = {'url': PREFIX, 'manifestSha256': pkg.sha256_digest(manifest_bytes or _manifest_bytes()),
                'templateSha256': pkg.sha256_digest(TEMPLATE), **overrides}
-    return {'installer': {'sha': '4' * 40, 'package': package}}
+    return {**server_pins(), 'installer': {'sha': '4' * 40, 'package': package}}
 
 
 class FakeHost:
@@ -41,6 +56,12 @@ class FakeHost:
 
 def _host(manifest_bytes: bytes | None = None, template: bytes = TEMPLATE) -> FakeHost:
     return FakeHost({PREFIX + 'manifest.json': manifest_bytes or _manifest_bytes(), PREFIX + 'deploy.yaml': template})
+
+
+def _published(template: bytes) -> tuple[dict, FakeHost]:
+    """A manifest and host whose package pins are consistent with `template`."""
+    manifest_bytes = _manifest_bytes(hashlib.sha256(template).hexdigest())
+    return (_pins(manifest_bytes, templateSha256=pkg.sha256_digest(template)), _host(manifest_bytes, template))
 
 
 def _write_manifest(tmp_path, document: dict):
@@ -63,6 +84,7 @@ def test_a_pending_or_missing_package_fails_before_any_network_call(tmp_path, ca
     error = capsys.readouterr().err
     assert error.startswith('::error::') and 'has not published the installer package' in error
     assert 'no stack can be installed from the candidate' in error and not (tmp_path / 'out').exists()
+    assert 'Server.Image' not in error
 
 
 @pytest.mark.parametrize('overrides', [
@@ -111,6 +133,75 @@ def test_an_unreachable_package_fails_closed(tmp_path, capsys):
     manifest = _write_manifest(tmp_path, _pins())
     assert pkg.main(['--manifest', str(manifest), '--out', str(tmp_path / 'out')], fetch=FakeHost({})) == 1
     assert 'HTTP 404' in capsys.readouterr().err
+
+
+def _fetch(tmp_path, document: dict, host: FakeHost) -> int:
+    manifest = _write_manifest(tmp_path, document)
+    return pkg.main(['--manifest', str(manifest), '--out', str(tmp_path / 'out')], fetch=host)
+
+
+def test_a_package_pinning_a_server_the_candidate_does_not_ship_is_refused(tmp_path, capsys):
+    stale = published_template('ghcr.io/honua-io/honua-server@sha256:' + '8' * 64)
+    assert _fetch(tmp_path, *_published(stale)) == 1
+    error = capsys.readouterr().err
+    assert 'installer.package' in error and '8' * 64 in error and SERVER_DIGEST in error
+    assert not (tmp_path / 'out').exists()
+
+
+@pytest.mark.parametrize('image', [
+    '', ' ', 'ghcr.io/honua-io/honua-server', 'ghcr.io/honua-io/honua-server:2026.1',
+    f'ghcr.io/honua-io/honua-server:{SERVER_DIGEST}', f'ghcr.io/honua-io/honua-server@{SERVER_DIGEST}0',
+    f'@{SERVER_DIGEST}', SERVER_DIGEST,
+])
+def test_a_package_without_a_digest_pinned_server_image_is_refused(tmp_path, capsys, image):
+    assert _fetch(tmp_path, *_published(published_template(image))) == 1
+    assert 'Mappings.Published.Server.Image' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('repository', [
+    'ghcr.io/honua-io/honua-server-debug', 'ghcr.io/another/honua-server', 'honua-server',
+    'mirror.example.test/ghcr.io/honua-io/honua-server',
+])
+def test_a_package_pulling_the_server_from_an_unlisted_repository_is_refused(tmp_path, capsys, repository):
+    assert _fetch(tmp_path, *_published(published_template(f'{repository}@{SERVER_DIGEST}'))) == 1
+    assert repository in capsys.readouterr().err
+
+
+def test_a_package_whose_override_parameter_replaces_the_pinned_server_is_refused(tmp_path, capsys):
+    overridden = published_template(override_default='ghcr.io/honua-io/honua-server@sha256:' + '8' * 64)
+    assert _fetch(tmp_path, *_published(overridden)) == 1
+    assert 'ServerImageUri' in capsys.readouterr().err
+
+
+def test_a_tag_beside_the_candidate_digest_does_not_change_the_image(tmp_path):
+    image = f'ghcr.io/honua-io/honua-server:2026.1@{SERVER_DIGEST}'
+    assert _fetch(tmp_path, *_published(published_template(image))) == 0
+
+
+@pytest.mark.parametrize('template', [
+    b'Mappings: [unclosed\n', b'\xff\xfe', b'', b'Resources:\n  A:\n    Type: x\n',
+    b'Mappings:\n  Published: text\nResources: {}\n', b'Mappings:\n  Published:\n    Server:\nResources: {}\n',
+    b'Mappings:\n  Published:\n    Server:\n      Image: [a, b]\nResources: {}\n',
+])
+def test_a_template_whose_server_image_cannot_be_read_is_refused(tmp_path, capsys, template):
+    assert _fetch(tmp_path, *_published(template)) == 1
+    assert capsys.readouterr().err.startswith('::error::installer package: ')
+
+
+@pytest.mark.parametrize('server', [{}, {'components': {}}, {'components': None}, server_pins(None), server_pins('pending'),
+                                    server_pins('7' * 64)])
+def test_a_manifest_without_a_server_digest_cannot_verify_a_package(tmp_path, capsys, server):
+    document, host = _published(TEMPLATE)
+    del document['components']
+    assert _fetch(tmp_path, {**document, **server}, host) == 1
+    assert 'components.honua-server.digest' in capsys.readouterr().err
+
+
+def test_the_committed_server_image_comes_from_a_repository_customers_pull():
+    manifest = yaml.safe_load((Path(__file__).resolve().parents[1] / 'platform-manifest.yaml').read_text(encoding='utf-8'))
+    server = manifest['components']['honua-server']
+    pinned = published_template(f"{server['image']}@{server['digest']}")
+    pkg.require_server_image(pinned, server['digest'], 'installer.package')
 
 
 def test_the_packaged_console_digest_comes_from_the_package_manifest():

@@ -63,12 +63,17 @@ def _or_reason(read: Callable[[], Any]) -> Any:
 
 
 def collect(aws: Any, stack_id: str, out: Path) -> None:
+    """Keep the evidence of the install a test stack wraps."""
+    collect_install(aws, lambda: stack_resources(aws, stack_id)[INSTALL_LOGICAL_ID], out)
+
+
+def collect_install(aws: Any, find_install: Callable[[], str], out: Path) -> None:
     """Write each part as soon as it is read: the job may end before the last one is."""
     out.mkdir(parents=True, exist_ok=True)
     resources: dict[str, str] = {}
 
     def discover() -> list[str]:
-        resources.update(stack_resources(aws, stack_resources(aws, stack_id)[INSTALL_LOGICAL_ID]))
+        resources.update(stack_resources(aws, find_install()))
         return sorted(resources)
 
     parts = {'install-resources': discover, 'service': partial(service_state, aws, resources),

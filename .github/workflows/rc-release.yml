@@ -69,7 +69,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" "cryptography>=45.0" pytest
       - name: Self-test the window logic (it must be able to fail)
-        run: python -m pytest tools/test_release_promise_v2.py tools/test_rc_gate_window.py tools/test_rc_gate_window_ordering.py tools/test_rc_release_manifest.py -q
+        run: python -m pytest tools/test_release_promise_v2.py tools/test_rc_gate_window.py tools/test_rc_gate_window_ordering.py tools/test_rc_release_manifest.py tools/test_ai_compliance_admission.py -q
       - name: Verify the candidate lock
         uses: ./.github/actions/candidate-lock
         with:
@@ -145,6 +145,7 @@ jobs:
             --server-sha "$sha" \
             --server-digest "$digest" \
             --platform-lock "$PLATFORM_LOCK" \
+            --admission-report gate-window.json \
             --profile rc \
             --release-label "$LABEL" \
             --out-dir ai-compliance

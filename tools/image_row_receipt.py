@@ -128,7 +128,8 @@ def measure_agent_default_deny(evidence: Evidence) -> Outcome:
     return Outcome(evidence.tested, {
         'verdict': verdict.get('status') == 'PASS' and _names_candidate(verdict, evidence.candidate),
         'walked': bool(report.get('operations')) and bool(report.get('routes')),
-        'assertions': bool(assertions) and all(value is True for value in assertions.values()),
+        'assertions': (set(promise.AGENT_DENIAL_ASSERTIONS) <= set(assertions)
+                       and all(value is True for value in assertions.values())),
     }, (walked, min(walked, findings)))
 
 
