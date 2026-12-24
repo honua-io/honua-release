@@ -349,20 +349,18 @@ jobs:
             echo "STAC validation skipped: candidate did not boot" >&2
             exit 1
           fi
+          # The validator checks nothing at all unless it is given a collection of the candidate.
+          if ! bash e2e/harness/seed/seed.sh; then
+            echo "STAC validation skipped: the candidate could not be seeded" >&2
+            exit 1
+          fi
           COLLECTION="$(curl -sf http://localhost:8080/stac/collections | python -c "import sys,json;print((json.load(sys.stdin).get('collections') or [{}])[0].get('id',''))" || echo "")"
           ARGS=(--root-url http://localhost:8080/stac --conformance core --conformance collections)
           [ -n "$COLLECTION" ] && ARGS+=(--collection "$COLLECTION")
-          stac-api-validator "${ARGS[@]}" > _conformance/stac-raw.txt 2>&1
-          python - <<'PY'
-          import json, re, urllib.request
-          raw = open("_conformance/stac-raw.txt").read()
-          body = json.load(urllib.request.urlopen("http://localhost:8080/stac/conformance"))
-          errors = []
-          block = re.search(r"^Errors:\s*(.*)$", raw, re.M | re.S)
-          if block and block.group(1).strip().lower() not in ("none", ""):
-              errors = [line.strip("- ").strip() for line in block.group(1).splitlines() if line.strip().startswith("-")]
-          json.dump({"conformsTo": body.get("conformsTo", []), "errors": errors}, open("_conformance/stac.json", "w"))
-          PY
+          stac-api-validator "${ARGS[@]}" > _conformance/stac-raw.txt
+          curl -sf http://localhost:8080/stac/conformance > _conformance/stac-conformance.json
+          python tools/stac_validator_report.py --validator-output _conformance/stac-raw.txt \
+            --conformance _conformance/stac-conformance.json --out _conformance/stac.json
 
       - name: Tear down the candidate stack
         if: always()
