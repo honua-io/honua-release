@@ -294,6 +294,7 @@ class FakeInstalls:
 
     def __init__(self, account: FakeAccount) -> None:
         self._account = account
+        self.queues_publishing = False
         self.before_answer: Callable[[Stack], None] = lambda _stack: None
 
     def send(self, method: str, url: str, **options: Any) -> Answer:
@@ -325,6 +326,8 @@ class FakeInstalls:
             ("GET", "/api/v1/admin/import/jobs/job", lambda _: Answer(200, {
                 "status": "Completed", "connectionId": "c1", "schema": "public", "physicalTableName": "restore_drill"})),
             ("POST", "/api/v1/admin/connections/c1/layers", lambda _: self._publish(stack, options["json"])),
+            ("GET", "/api/v1/admin/connections/c1/layers/jobs/publish", lambda _: Answer(
+                200, {"data": {"jobId": "publish", "status": "Completed", "storageLayerId": 7}})),
             ("GET", service, lambda _: Answer(200, {"layers": [{"id": 0}]})),
             ("GET", f"{service}/0/query", lambda _: Answer(200, {"objectIds": sorted(map(int, stack.data.features))})),
             ("POST", rf"{service}/0/(\d+)/addAttachment", lambda found: self._attach(stack, options)),
@@ -350,12 +353,13 @@ class FakeInstalls:
         stack.data.imported = True
         return Answer(200, {"data": {"jobId": "job"}})
 
-    @staticmethod
-    def _publish(stack: Stack, layer: dict) -> Answer:
+    def _publish(self, stack: Stack, layer: dict) -> Answer:
         if not stack.data.imported:
             return Answer(404)
         stack.data.published = True
         assert layer["supportsAttachments"] is True, "a layer takes attachments only when it is published with them"
+        if self.queues_publishing:
+            return Answer(202, {"data": {"jobId": "publish", "status": "Queued"}})
         return Answer(200, {"data": {"storageLayerId": 7}})
 
     @staticmethod

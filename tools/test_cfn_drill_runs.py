@@ -178,6 +178,14 @@ def test_a_collection_that_nothing_created_takes_no_features(make_drill):
         write_and_read_back(service(drill, "source"), DrillLayer("7", ""))
 
 
+def test_the_layer_is_used_only_once_its_queued_publishing_has_ended(make_drill):
+    drill = make_drill()
+    create_source(drill, {})
+    drill.aws.service.queues_publishing = True
+    seed(drill, service(drill, "source"))
+    assert drill.facts("baseline")["layer"]["collection"] == "7"
+
+
 def upgrade(drill):
     create_source(drill, {})
     seed(drill, service(drill, "source"))
