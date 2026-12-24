@@ -40,6 +40,13 @@ class TaggedResource:
     logical_id: str
 
 
+@dataclass(frozen=True)
+class GateStack:
+    name: str
+    stack_id: str
+    created: dt.datetime | None
+
+
 def _next_page(page: dict) -> tuple[str, ...]:
     return next(((option, page[name]) for name, option in PAGE_TOKENS if page.get(name)), ())
 
@@ -133,16 +140,18 @@ def tagged_with_stack(aws: Any, stack_id: str) -> list[TaggedResource]:
 
 
 def keys_with_stack_tags(aws: Any, stack: dict) -> list[str]:
-    """Ids of the keys that carry every tag of the stack. KMS takes no aws: tag, so a key never names its stack id."""
+    """Ids of the keys that carry every tag of the stack. KMS takes no aws: tag, so a key never names its stack id,
+    and the stacks of one run can share their tags."""
     tags = {item['Key']: item['Value'] for item in stack.get('Tags') or []
             if not item['Key'].startswith(CLOUDFORMATION_TAG_PREFIX)}
     require(bool(tags.get('HonuaGateAttempt')), 'the stack carries no tag of its run')
     return [item['ResourceARN'].rsplit('/', 1)[-1] for item in _tagged(aws, tags, ('kms:key',))]
 
 
-def gate_stack_creations(aws: Any) -> list[tuple[str, dt.datetime | None]]:
-    """The name and creation time of every gate stack CloudFormation still lists, deleted ones included."""
-    return [(item['StackName'], parse_time(item.get('CreationTime'))) for item in listed_gate_stacks(aws)]
+def gate_stacks(aws: Any) -> list[GateStack]:
+    """Every gate stack CloudFormation still lists, deleted ones included."""
+    return [GateStack(item['StackName'], item['StackId'], parse_time(item.get('CreationTime')))
+            for item in listed_gate_stacks(aws)]
 
 
 def parse_time(value: Any) -> dt.datetime | None:

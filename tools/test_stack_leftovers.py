@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import pytest
 
+from gate_lane_role_fake import STACK_NAME_TAG, as_gate_lane
 from launch_stack_observations import ObservationError
 from leftover_account_fake import (
-    LeftoverAccount, bucket_arn, key_arn, log_group_arn, secret_arn, snapshot_arn,
+    LeftoverAccount, bucket_arn, failed, key_arn, log_group_arn, secret_arn, snapshot_arn,
 )
 from stack_leftovers import UnreadableLeftovers, remaining_resources, require_documented
 
 NAME = 'honua-gate-7'
 STACK_ID = f'arn:aws:cloudformation:us-east-1:000000000000:stack/{NAME}/5f2c'
+SIBLING_ID = f'arn:aws:cloudformation:us-east-1:000000000000:stack/{NAME}-src/7b4e'
 NESTED_ID = f'arn:aws:cloudformation:us-east-1:000000000000:stack/{NAME}-Install-1/6a3d'
 CREATED = '2026-12-20T10:00:00+00:00'
 CREATED_MS = 1_797_760_800_000
@@ -43,6 +45,7 @@ class DeletedStackAws:
         self.account = LeftoverAccount()
         self.names = names
         self.successor_created = None
+        self.refused_stack = None
         self.resources = {STACK_ID: [
             {'LogicalResourceId': logical_id, 'ResourceType': TEMPLATE.get(logical_id, {}).get('Type', 'AWS::SNS::Topic'),
              'PhysicalResourceId': physical_id, 'ResourceStatus': status}
@@ -55,22 +58,26 @@ class DeletedStackAws:
         if service != 'cloudformation':
             return self.account(service, operation, *args)
         if operation == 'list-stacks':
-            created = [(name, CREATED) for name in self.names]
-            later = [(NAME, self.successor_created)] if self.successor_created else []
-            return {'StackSummaries': [{'StackName': name, 'StackStatus': 'DELETE_COMPLETE', 'CreationTime': time}
-                                       for name, time in [*created, *later]]}
+            ids = {stack_id.split('/')[1]: stack_id for stack_id in self.resources}
+            created = [(name, ids.get(name, STACK_ID.replace(NAME, name)), CREATED) for name in self.names]
+            later = [(NAME, f'{STACK_ID}-later', self.successor_created)] if self.successor_created else []
+            return {'StackSummaries': [
+                {'StackName': name, 'StackId': stack_id, 'StackStatus': 'DELETE_COMPLETE', 'CreationTime': time}
+                for name, stack_id, time in [*created, *later]]}
         stack_id = args[args.index('--stack-name') + 1]
         if operation == 'get-template':
             return {'TemplateBody': {'Resources': self.templates[stack_id]}}
         assert operation == 'list-stack-resources'
+        if stack_id.split('/')[1] == self.refused_stack:
+            raise failed(service, operation, 'Throttling')
         start = int(args[args.index('--next-token') + 1]) if '--next-token' in args else 0
-        items = self.resources[stack_id]
+        items = self.resources.get(stack_id, [])
         following = {'NextToken': str(start + 1)} if start + 1 < len(items) else {}
         return {'StackResourceSummaries': items[start:start + 1], **following}
 
 
 def look(aws):
-    return remaining_resources(aws, {
+    return remaining_resources(as_gate_lane(aws), {
         'StackId': STACK_ID, 'StackName': NAME, 'CreationTime': CREATED,
         'Tags': [{'Key': key, 'Value': value} for key, value in OWNER_TAGS.items()]})
 
@@ -149,11 +156,42 @@ def test_a_resource_an_update_replaced_is_found_by_its_tags():
         bucket_arn(old_bucket): stack_tags('FilesBucket'), old_secret: stack_tags('AdminSecret'),
         key_arn('key-0'): OWNER_TAGS, key_arn('sibling'): {**OWNER_TAGS, 'HonuaGateOwner': 'token-8'},
         bucket_arn('gone'): stack_tags('FilesBucket'), log_group_arn('/gone'): stack_tags('ServerLogs'),
-        snapshot_arn('gone'): stack_tags('Database'), snapshot_arn('rds:automated'): stack_tags('Database'),
+        snapshot_arn(f'{NAME}-gone'): stack_tags('Database'), snapshot_arn('rds:automated'): stack_tags('Database'),
         bucket_arn('other'): stack_tags('FilesBucket', NESTED_ID)}
     assert found(aws) == {('Bucket', 'FilesBucket', old_bucket): ('kept', True),
                           ('Secret', 'AdminSecret', 'AdminSecret-old'): ('kept', False),
                           ('Key', None, 'key-0'): ('kept', False)}
+
+
+@pytest.mark.parametrize('status', ['DELETE_COMPLETE', 'CREATE_COMPLETE'])
+def test_the_key_of_another_stack_with_the_same_tags_is_not_this_stacks(status):
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')], names=(NAME, f'{NAME}-src'))
+    aws.resources[SIBLING_ID] = [
+        {'LogicalResourceId': 'Topic', 'ResourceType': 'AWS::SNS::Topic', 'ResourceStatus': status},
+        {'LogicalResourceId': 'StackKey', 'ResourceType': 'AWS::KMS::Key', 'PhysicalResourceId': 'key-src',
+         'ResourceStatus': status}]
+    aws.account.keys = {'key-src': 'PendingDeletion', 'key-replaced': 'Enabled'}
+    aws.account.tagged = {key_arn('key-src'): OWNER_TAGS, key_arn('key-replaced'): OWNER_TAGS}
+    assert found(aws) == {('Key', None, 'key-replaced'): ('kept', False)}
+
+
+def test_a_tagged_key_is_unreadable_when_another_stacks_resources_are():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')], names=(NAME, 'honua-gate-8'))
+    aws.refused_stack = 'honua-gate-8'
+    aws.account.keys, aws.account.tagged = {'key-0': 'Enabled'}, {key_arn('key-0'): OWNER_TAGS}
+    with pytest.raises(UnreadableLeftovers, match='resources of honua-gate-8'):
+        look(aws)
+
+
+def test_a_listed_key_or_secret_that_is_gone_is_not_listed():
+    aws = DeletedStackAws([('StackKey', 'key-1', 'DELETE_SKIPPED'), ('AdminSecret', SECRET, 'DELETE_SKIPPED')])
+    assert look(aws) == []
+
+
+def test_a_secret_tagged_with_a_gate_stack_name_is_read_as_the_lane_role():
+    aws = DeletedStackAws([('AdminSecret', SECRET, 'DELETE_SKIPPED')])
+    aws.account.secrets = {SECRET: {'Tags': [{'Key': STACK_NAME_TAG, 'Value': NAME}]}}
+    assert found(aws) == {('Secret', 'AdminSecret', None): ('kept', True)}
 
 
 def test_names_find_what_was_made_outside_the_stack_but_nothing_of_another_stack():
@@ -189,12 +227,12 @@ def test_what_a_later_stack_of_the_same_name_holds_is_not_this_stacks():
 
 def test_the_snapshot_of_a_replaced_database_is_documented_by_its_replace_policy():
     aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
-    aws.account.add_snapshot('replaced', f'{NAME}-database-0', LATER)
-    aws.account.tagged = {snapshot_arn('replaced'): stack_tags('Database')}
-    assert found(aws) == {('DBSnapshot', 'Database', 'replaced'): ('kept', False)}
+    aws.account.add_snapshot(f'{NAME}-replaced', f'{NAME}-database-0', LATER)
+    aws.account.tagged = {snapshot_arn(f'{NAME}-replaced'): stack_tags('Database')}
+    assert found(aws) == {('DBSnapshot', 'Database', f'{NAME}-replaced'): ('kept', False)}
     replacing = {**TEMPLATE['Database'], 'UpdateReplacePolicy': 'Snapshot'}
     aws.templates[STACK_ID] = {**TEMPLATE, 'Database': replacing}
-    assert found(aws) == {('DBSnapshot', 'Database', 'replaced'): ('kept', True)}
+    assert found(aws) == {('DBSnapshot', 'Database', f'{NAME}-replaced'): ('kept', True)}
 
 
 def test_backup_snapshots_are_documented_by_a_kept_vault_and_automated_ones_leave_with_the_database():

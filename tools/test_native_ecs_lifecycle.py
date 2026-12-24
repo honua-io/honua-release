@@ -66,7 +66,7 @@ class LifecycleAws(FakeAws):
         if self.account.answers(service, operation):
             return self.account(service, operation, *args)
         if operation == 'list-stacks':
-            return {'StackSummaries': [{'StackName': STACK}]}
+            return {'StackSummaries': [{'StackName': STACK, 'StackId': STACK_ID}]}
         if operation == 'list-stack-resources' and self.paginate_inventory:
             resources = self.data[operation]['StackResourceSummaries']
             if args[-2:] == ('--next-token', 'page-2'):

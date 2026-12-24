@@ -47,10 +47,16 @@ def test_the_lane_role_reads_the_metadata_of_resources_without_a_gate_name(comma
     assert allows(command)
 
 
-@pytest.mark.parametrize('tags', [[], [{'Key': STACK_NAME_TAG, 'Value': 'honua-gate-7'}]])
+@pytest.mark.parametrize('tags', [
+    [], [{'Key': STACK_NAME_TAG, 'Value': 'honua-gate-7'}], [{'Key': 'Team', 'Value': 'customer'}]])
 def test_the_lane_role_describes_a_secret_of_a_gate_stack_or_of_no_stack(tags):
     secret = {'ARN': 'generated-name', 'Tags': tags}
     assert as_gate_lane(lambda *_: secret)('secretsmanager', 'describe-secret', '--secret-id', 'generated-name') == secret
+
+
+def test_only_secrets_are_refused_for_the_stack_that_tags_them():
+    answer = {'Tags': [{'Key': STACK_NAME_TAG, 'Value': 'customer'}]}
+    assert as_gate_lane(lambda *_: answer)('kms', 'describe-key', '--key-id', 'generated-id') == answer
 
 
 def test_the_lane_role_is_refused_the_secret_of_another_stack():

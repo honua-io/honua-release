@@ -65,7 +65,7 @@ class FakeAws:
         if self.account.answers(service, operation):
             return self.account(service, operation, *args)
         if operation == 'list-stacks':
-            return {'StackSummaries': [{'StackName': name} for name in self.stacks]}
+            return {'StackSummaries': [{'StackName': name, 'StackId': self._stack_id(name)} for name in self.stacks]}
         if operation == 'get-template':
             return {'TemplateBody': {'Resources': {'OpsTopic': {
                 'Type': 'AWS::SNS::Topic', 'DeletionPolicy': 'Retain' if self.kept_topics else 'Delete'}}}}

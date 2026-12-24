@@ -157,7 +157,7 @@ class FakeQualificationAws(FakeAws):
         if self.account.answers(service, operation):
             return self.account(service, operation, *args)
         if operation == 'list-stacks':
-            return {'StackSummaries': [{'StackName': STACK}]}
+            return {'StackSummaries': [{'StackName': STACK, 'StackId': STACK_ID}]}
         assert service not in ('elbv2', 'rds', 'cloudfront')
         assert (service, operation) != ('ecs', 'describe-task-definition')
         result = self._handle_mutation(operation, tuple(args))

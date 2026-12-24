@@ -15,7 +15,7 @@ from gate_stacks import DELETED
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError, require, resource_summaries
 from leftover_reads import (
-    BUCKET, KEPT, LOG_GROUP, SCHEDULED_FOR_DELETION, SECRET, SNAPSHOT, buckets, gate_stack_creations, key_state,
+    BUCKET, KEPT, LOG_GROUP, SCHEDULED_FOR_DELETION, SECRET, SNAPSHOT, GateStack, buckets, gate_stacks, key_state,
     keys_with_stack_tags, log_groups, parse_time, secret_state, snapshot_exists, snapshot_names, tagged_with_stack,
 )
 from native_ecs_attempt import RetryableStackRead
@@ -146,6 +146,7 @@ class _Search:
         self._unread: list[str] = []
         self._removed = removed
         self._bucket_times: dict[str, Any] = {}
+        self._gate_stacks: list[GateStack] = []
         self._gate_stack_names: set[str] = set()
         self._replaced: Any = None
 
@@ -158,7 +159,7 @@ class _Search:
                 self._listed_resources(stack)
                 self._snapshots(stack)
                 self._tagged_resources(stack)
-            self._tagged_keys()
+            self._tagged_keys({stack.stack_id for stack in tree})
             self._named_resources(tree)
         if self._unread:
             raise UnreadableLeftovers('what the stack left could not be read: ' + '; '.join(self._unread))
@@ -176,11 +177,11 @@ class _Search:
             self._found.setdefault((leftover.resource_type, physical_id), leftover)
 
     def _learn_other_stacks(self) -> None:
-        creations = self._read('gate stack names', gate_stack_creations, missing=[])
+        self._gate_stacks = self._read('gate stack names', gate_stacks, missing=[])
         own_name = self._stack['StackId'].split('/')[1]
-        self._gate_stack_names = {name for name, _ in creations}
-        self._replaced = min((created for name, created in creations if created and self._created
-                              and name == own_name and created > self._created), default=None)
+        self._gate_stack_names = {stack.name for stack in self._gate_stacks}
+        self._replaced = min((stack.created for stack in self._gate_stacks if stack.created and self._created
+                              and stack.name == own_name and stack.created > self._created), default=None)
 
     def _listed_resources(self, stack: ListedStack) -> None:
         for item in stack.resources:
@@ -243,11 +244,21 @@ class _Search:
             return None
         return KEPT if snapshot_id.startswith(BACKUP_SNAPSHOT_PREFIX) or snapshot_exists(aws, snapshot_id) else None
 
-    def _tagged_keys(self) -> None:
+    def _tagged_keys(self, own_ids: set[str]) -> None:
         for key_id in self._read('keys tagged as the stack', keys_with_stack_tags, self._stack, missing=[]):
             state = self._read('a key tagged as the stack', key_state, key_id)
-            if state is not None:
+            if state is not None and (KEY, key_id) not in self._found and not self._is_listed_elsewhere(key_id, own_ids):
                 self._add(key_id, Leftover(KEY, '', False, state, key_id))
+
+    def _is_listed_elsewhere(self, physical_id: str, own_ids: set[str]) -> bool:
+        """Whether another gate stack lists the resource. The stacks made closest in time are asked first."""
+        def distance(stack: GateStack) -> float:
+            known = stack.created and self._created
+            return abs((stack.created - self._created).total_seconds()) if known else float('inf')
+
+        return any(physical_id == item.get('PhysicalResourceId')
+                   for stack in sorted(self._gate_stacks, key=distance) if stack.stack_id not in own_ids
+                   for item in self._read(f'the resources of {stack.name}', resource_summaries, stack.stack_id, missing=[]))
 
     def _named_resources(self, tree: list[ListedStack]) -> None:
         logical_ids = {item.get('PhysicalResourceId'): item['LogicalResourceId'] for stack in tree for item in stack.resources}
