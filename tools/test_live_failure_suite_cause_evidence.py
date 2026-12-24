@@ -346,7 +346,7 @@ def test_the_states_are_read_once_with_each_repositorys_own_token_and_kept_for_t
         load_issue_states(tmp_path, [LIVENESS])
 
 
-@pytest.mark.parametrize("answer", [(404, "open"), (200, "draft"), (0, "")])
+@pytest.mark.parametrize("answer", [(500, "open"), (200, "draft"), (0, "")])
 def test_an_unreadable_state_stops_the_run_without_naming_the_repository(tmp_path, monkeypatch, answer):
     answer_states(monkeypatch, {"hidden-name": answer})
     with pytest.raises(ValueError, match="issue 439 of the installer") as stopped:
@@ -354,3 +354,13 @@ def test_an_unreadable_state_stops_the_run_without_naming_the_repository(tmp_pat
     assert "hidden-name" not in str(stopped.value)
     assert read_states(tmp_path) == 1
     assert not (tmp_path / "issue-states.json").exists()
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_an_issue_the_token_may_not_read_counts_as_open_with_a_warning(tmp_path, monkeypatch, capsys, status):
+    answer_states(monkeypatch, {"hidden-name": (status, "closed")})
+    assert read_states(tmp_path) == 0
+    assert load_issue_states(tmp_path, [INSTALLER_EVENTS]).is_open(INSTALLER_EVENTS)
+    assert json.loads((tmp_path / "issue-states.json").read_text())[INSTALLER_EVENTS] == "no access"
+    printed = capsys.readouterr().out
+    assert "::warning::The token may not read issue 439 of the installer" in printed and "hidden-name" not in printed

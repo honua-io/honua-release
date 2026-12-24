@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
+NO_ACCESS = "no access"
 HELD_FACTS = 3
 HELD_FACT_LENGTH = 300
 PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
@@ -74,7 +75,7 @@ class IssueStates:
     def is_open(self, reference: str) -> bool:
         if reference not in self.states:
             raise ValueError(f"the state of {reference} was not read when the run was planned")
-        return self.states[reference] == "open"
+        return self.states[reference] in ("open", NO_ACCESS)
 
 
 @dataclass(frozen=True)

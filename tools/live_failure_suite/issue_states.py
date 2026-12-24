@@ -7,11 +7,12 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .cause_evidence import IssueStates
+from .cause_evidence import NO_ACCESS, IssueStates
 
 ISSUE_STATES = "issue-states.json"
 READ_TIMEOUT_SECONDS = 30
-KNOWN_STATES = ("open", "closed")
+KNOWN_STATES = ("open", "closed", NO_ACCESS)
+NO_ACCESS_CODES = frozenset({401, 403, 404})
 # The variables that hold the repository of each owner of issues, and a token that may read them.
 ACCESS = {"server": ("HONUA_SERVER_REPOSITORY", "SERVER_ISSUES_TOKEN"),
           "installer": ("HONUA_GATE_HARNESS_REPOSITORY", "INSTALLER_ISSUES_TOKEN")}
@@ -22,19 +23,24 @@ def read_issue_states(references: Iterable[str], send: Callable[..., Any]) -> Is
 
 
 def _read_state(reference: str, send: Callable[..., Any]) -> str:
-    """An unread state stops the run, because it would let missing evidence pass or fail the run by accident."""
+    """An unread state stops the run, because it would let missing evidence pass or fail the run by accident. Only a
+    token without access does not: that is a lasting setting, so it is warned about and the issue counts as open."""
     owner, number = reference.split("#")
     repository, token = (os.environ.get(variable, "") for variable in ACCESS[owner])
     headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}"}
     try:
         answer = send("GET", f"https://api.github.com/repos/{repository}/issues/{number}", headers=headers,
                       timeout=READ_TIMEOUT_SECONDS)
-        state = answer.json().get("state") if answer.status_code == 200 else f"HTTP {answer.status_code}"
+        state = (NO_ACCESS if answer.status_code in NO_ACCESS_CODES else
+                 answer.json().get("state") if answer.status_code == 200 else f"HTTP {answer.status_code}")
     # The error's own text would name the repository.
     except (OSError, ValueError, AttributeError) as error:
         state = type(error).__name__
     if state not in KNOWN_STATES:
         raise ValueError(f"cannot read whether issue {number} of the {owner} is open ({state}); nothing was installed")
+    if state == NO_ACCESS:
+        print(f"::warning::The token may not read issue {number} of the {owner}, so evidence that waits for it "
+              "stays optional even after the issue is closed.")
     return state
 
 
