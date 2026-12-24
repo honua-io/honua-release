@@ -11,6 +11,9 @@ Honesty (AGENTS.md): a read-only format reports write="na" / roundtrip="na" — 
 whose sample cannot be generated (missing GDAL driver) reports "blocked" with the reason — NOT fail.
 Raster/tile formats that are not a FeatureServer-import path report "na" with a note.
 
+The scenario fails unless every core format passes: GeoJSON on read, and CSV, GeoPackage and Shapefile
+on read, write and roundtrip. The other formats are only reported.
+
 Statuses: pass | fail | blocked | na
 """
 from __future__ import annotations
@@ -38,6 +41,13 @@ try:
     EXPORT_LAYER = _sm.get("layers", {}).get("maui_zoning")
 except Exception:
     EXPORT_LAYER = None
+
+CORE_COLUMNS = {
+    "GeoJSON": ("read",),
+    "CSV": ("read", "write", "roundtrip"),
+    "GeoPackage": ("read", "write", "roundtrip"),
+    "Shapefile": ("read", "write", "roundtrip"),
+}
 
 
 def emit(fmt, read, write, roundtrip, notes=""):
@@ -86,27 +96,42 @@ def import_file(path: Path, table: str, extra: dict | None = None, ctype="applic
     return bool(d.get("success")), d.get("featureCount") or 0, d.get("format"), (str(errs)[:160] if errs else "")
 
 
-def export_layer(fmt: str) -> bytes | None:
-    if EXPORT_LAYER is None:
-        return None
-    url = f"{BASE}/api/v1/admin/services/{EXPORT_SVC}/FeatureServer"  # not used; export is admin route
-    url = f"{BASE}/api/v1/admin/services/{EXPORT_SVC}/layers/{EXPORT_LAYER}/export?format={fmt}"
+def get_json(path: str) -> dict:
+    req = urllib.request.Request(f"{BASE}{path}", headers={"X-API-Key": KEY})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read().decode())
+
+
+def service_layer_index() -> int:
+    """The index the export and FeatureServer routes take. The seed manifest holds the storage handle,
+    which numbers layers across services; the export service publishes exactly one layer."""
+    (layer,) = get_json(f"/rest/services/{EXPORT_SVC}/FeatureServer?f=json")["layers"]
+    return layer["id"]
+
+
+def seeded_feature_count() -> int:
+    return get_json(f"/rest/services/{EXPORT_SVC}/FeatureServer/{service_layer_index()}/query"
+                    "?where=1%3D1&returnCountOnly=true&f=json")["count"]
+
+
+def export_layer(fmt: str) -> bytes:
+    url = f"{BASE}/api/v1/admin/services/{EXPORT_SVC}/layers/{service_layer_index()}/export?format={fmt}"
     req = urllib.request.Request(url, headers={"X-API-Key": KEY})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.read() if r.status == 200 else None
-    except Exception:
-        return None
+    with urllib.request.urlopen(req, timeout=60) as r:
+        payload = r.read()
+        if r.status != 200 or not payload:
+            raise ValueError(f"HTTP {r.status} with {len(payload)}B")
+        return payload
 
 
 def query_binary_output(fmt: str, expected_content_type: str) -> tuple[str, str]:
     """Exercise a FeatureServer binary output format against the seeded layer."""
     if EXPORT_LAYER is None:
         return "blocked", "seed manifest does not identify the output layer"
-    query = (f"{BASE}/rest/services/{EXPORT_SVC}/FeatureServer/{EXPORT_LAYER}/query"
-             f"?where=1%3D1&outFields=*&returnGeometry=true&f={fmt}")
-    req = urllib.request.Request(query, headers={"X-API-Key": KEY})
     try:
+        query = (f"{BASE}/rest/services/{EXPORT_SVC}/FeatureServer/{service_layer_index()}/query"
+                 f"?where=1%3D1&outFields=*&returnGeometry=true&f={fmt}")
+        req = urllib.request.Request(query, headers={"X-API-Key": KEY})
         with urllib.request.urlopen(req, timeout=60) as response:
             payload = response.read()
             content_type = response.headers.get_content_type()
@@ -218,20 +243,41 @@ def read_csv():
     return do_read("CSV", FIX / "sample.csv", {"SourceSrid": "4326"}, "text/csv")
 
 
-def do_writer(fmt_key, gdal_reimport_driver=None):
+def do_writer(fmt_key):
     """write + roundtrip for a server-supported export format."""
-    data = export_layer(fmt_key)
-    if data is None:
-        return "fail", "na", "export returned non-200/empty"
+    if EXPORT_LAYER is None:
+        return "fail", "na", "seed manifest does not identify the export layer"
+    try:
+        expected = seeded_feature_count()
+        data = export_layer(fmt_key)
+    except Exception as e:
+        return "fail", "na", f"export failed: {str(e)[:120]}"
     ext = {"csv": "csv", "shapefile": "zip", "gpkg": "gpkg"}[fmt_key]
     exp = WORK / f"export.{ext}"
     exp.write_bytes(data)
     ok, cnt, det, note = import_file(exp, f"rt_{fmt_key}",
                                      {"SourceSrid": "4326"} if fmt_key != "gpkg" else None,
                                      "application/octet-stream")
-    if ok and cnt >= 3:
+    if ok and expected > 0 and cnt == expected:
         return "pass", "pass", f"export {len(data)}B; roundtrip featureCount={cnt}"
-    return "pass", "fail", f"export {len(data)}B ok; re-import yielded {cnt} ({note})"
+    return "pass", "fail", f"export {len(data)}B ok; re-import yielded {cnt} of {expected} ({note})"
+
+
+def not_passing(rows, columns_of):
+    return [f"{row['format']} {column}={row[column]}" for row in rows
+            for column in columns_of(row["format"]) if row[column] != "pass"]
+
+
+def judge(rows):
+    """The scenario verdict: core formats must pass, gaps in the others are named but do not block."""
+    absent = sorted(CORE_COLUMNS.keys() - {row["format"] for row in rows})
+    core = [f"{name} not tested" for name in absent] + not_passing(rows, lambda name: CORE_COLUMNS.get(name, ()))
+    if core:
+        return "fail", f"CORE format regression: {', '.join(core)}"
+    others = [row for row in rows if row["format"] not in CORE_COLUMNS]
+    gaps = [gap for gap in not_passing(others, lambda _name: ("read", "write", "roundtrip")) if not gap.endswith("=na")]
+    return "pass", ("core formats read, exported and re-imported; "
+                    f"other formats not passing: {', '.join(gaps) or 'none'}")
 
 
 def main():
@@ -315,18 +361,8 @@ def main():
     emit("COG", "na", "na", "na", "raster/coverage ingest, not a FeatureServer import")
     emit("PNG/JPEG/TIFF", "na", "na", "na", "raster imagery, not a feature-import path")
 
-    # The S8 scenario gates on a CORE regression only; exotic-format gaps are surfaced in
-    # formatCoverage[] for the owner's cut without blocking every platform PR.
-    core_rows = [json.loads(l) for l in (OUT / "formats.jsonl").read_text().splitlines()]
-    core_fmts = {"GeoJSON", "CSV", "GeoPackage", "Shapefile"}
-    core_fail = [r["format"] for r in core_rows if r["format"] in core_fmts and r["read"] != "pass"]
-    if core_fail:
-        emit_scenario("S8-format-coverage", "fail",
-                      f"CORE format read regression: {core_fail}", {"readPass": passed})
-    else:
-        emit_scenario("S8-format-coverage", "pass",
-                      f"{passed} feature formats read (core intact); per-format rows in formatCoverage[]",
-                      {"readPass": passed})
+    rows = [json.loads(line) for line in (OUT / "formats.jsonl").read_text().splitlines()]
+    emit_scenario("S8-format-coverage", *judge(rows), {"readPass": passed})
 
 
 if __name__ == "__main__":

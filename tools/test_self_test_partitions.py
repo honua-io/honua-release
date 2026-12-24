@@ -257,3 +257,38 @@ def test_workflow_entrypoint_requires_the_scheduling_input(tmp_path):
                             cwd=tmp_path, capture_output=True, text=True)
     assert result.returncode != 0
     assert "self-test-costs.json" in result.stderr
+
+
+def test_every_file_the_partitions_may_skip_whole_runs_in_the_database_job():
+    module = load_partition_runner()
+    skippable = {entry.removesuffix("::") for entry in module.ALLOWED_SKIPS if entry.endswith("::")}
+    assert skippable == set(module.DATABASE_TEST_FILES)
+    assert all((ROOT / file).is_file() for file in skippable)
+    workflow = yaml.safe_load((ROOT / ".github/workflows/agent-e2e-contracts.yml").read_text())
+    commands = [step.get("run", "") for step in workflow["jobs"]["postgres-fixture-contracts"]["steps"]]
+    assert sum("tools/self_test_partitions.py database" in command for command in commands) == 1
+
+
+@pytest.mark.parametrize("body,exit_code,reason", [
+    ("def test_ran(): pass", 0, ""),
+    ("import pytest\ndef test_ran(): pass\ndef test_idle(): pytest.skip('no database')", 1, "were skipped"),
+    ("import pytest\n@pytest.fixture\ndef db(): pytest.skip('no database')\ndef test_idle(db): pass", 1, "were skipped"),
+    ("def test_failed(): assert False", 1, ""),
+])
+def test_database_command_refuses_a_skip(tmp_path, body, exit_code, reason):
+    (tmp_path / "sample_test.py").write_text(body + "\n")
+    script = (f"import sys; sys.path.insert(0, {str(RUNNER.parent)!r})\n"
+              "from pathlib import Path\nimport self_test_partitions as runner\n"
+              "sys.exit(runner.run_database_tests(Path('.'), Path('junit.xml'), ('sample_test.py',)))\n")
+    completed = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert completed.returncode == exit_code, completed.stdout + completed.stderr
+    assert reason in completed.stderr
+    assert (tmp_path / "junit.xml").is_file()
+
+
+def test_database_command_refuses_a_file_that_executed_nothing():
+    module = load_partition_runner()
+    record = module.ExecutionRecord()
+    record.executed = ["tools/a_test.py::test_ran"]
+    with pytest.raises(ValueError, match="executed nothing: tools/b_test.py"):
+        module.require_every_file_executed(("tools/a_test.py", "tools/b_test.py"), record)

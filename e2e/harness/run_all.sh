@@ -60,6 +60,8 @@ source "$HERE/lib/report.sh"
 # The local stack has one topology: the durable control plane on PostgreSQL.
 export E2E_REPORT_TOPOLOGY=postgresql
 DRIVERS=(mcp protocols gp formats console demos)
+# A driver that exits 0 without a verdict on one of these fails the gate.
+export E2E_REQUIRED_SCENARIOS="${E2E_REQUIRED_SCENARIOS:-S1-mcp-handshake,S2-mcp-tool-catalog,S-protocol-parity,S5-geoprocessing,S8-format-coverage,S4-console-studio,S9-demos-shim-security,S9-demos-two-protocols,S9-demos-esri-leaflet,S9-demos-geoprocessing,S9-demos-editing,S9-demos-analyst-workbench}"
 
 cmd_check() {
   echo "== static checks =="
