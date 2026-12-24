@@ -506,11 +506,12 @@ jobs:
           GUIDANCE: ${{ inputs.guidance || 'full' }}
           MODEL: ${{ inputs.model || 'us.anthropic.claude-opus-5-5' }}
           LOCK_DIGEST: ${{ inputs.lock_digest || '' }}
+        shell: bash
         run: |
           python tools/terminal_model_trials.py --directory trial-artifacts --trials "$TRIALS" --cell "$CELL" --guidance "$GUIDANCE" --model "$MODEL" --lock-digest "$LOCK_DIGEST" | tee trial-summary.json
           cat trial-summary.json >> "$GITHUB_STEP_SUMMARY"
       - name: Enforce the total cloud trial cost ceiling
-        if: ${{ inputs.target == 'aws-ecs' }}
+        if: ${{ !cancelled() && inputs.target == 'aws-ecs' }}
         env:
           TRIALS: ${{ needs.trials.outputs.count }}
         run: python tools/terminal_model_trials.py --cost-directory cloud-trial-costs --trials "$TRIALS" --run-id "$GITHUB_RUN_ID"
