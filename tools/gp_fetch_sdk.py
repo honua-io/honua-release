@@ -10,7 +10,7 @@ import re
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
-METADATA = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json"
+EXACT_VERSION = re.compile(r"([1-9][0-9]*\.0)\.[0-9]+")
 
 
 class InputError(ValueError):
@@ -22,9 +22,21 @@ class NoRedirect(HTTPRedirectHandler):
         raise InputError("Official SDK acquisition must not redirect")
 
 
+def metadata_url(version):
+    channel = EXACT_VERSION.fullmatch(version)
+    if not channel:
+        raise InputError("Select an exact stable .NET SDK version")
+    return f"https://builds.dotnet.microsoft.com/dotnet/release-metadata/{channel[1]}/releases.json"
+
+
+def global_json_version(path):
+    version = json.loads(Path(path).read_text(encoding="utf-8"))["sdk"]["version"]
+    metadata_url(version)
+    return version
+
+
 def select(metadata, version):
-    if not re.fullmatch(r"10\.0\.[0-9]+", version):
-        raise InputError("Select an exact stable .NET 10 SDK version")
+    metadata_url(version)
     matches = []
     for release in metadata.get("releases", []):
         for sdk in [release.get("sdk", {}), *release.get("sdks", [])]:
@@ -46,10 +58,11 @@ def select(metadata, version):
 
 
 def acquire(version, destination):
+    source = metadata_url(version)
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=False)
     opener = build_opener(ProxyHandler({}), NoRedirect())
-    with opener.open(METADATA, timeout=90) as response:
+    with opener.open(source, timeout=90) as response:
         metadata = response.read(16 * 1024 * 1024 + 1)
     if len(metadata) > 16 * 1024 * 1024:
         raise InputError("SDK metadata exceeds its size budget")
@@ -72,7 +85,7 @@ def acquire(version, destination):
     finally:
         partial.unlink(missing_ok=True)
     receipt = {"version": version, "rid": "linux-x64", "url": url, "bytes": count,
-               "sha512": expected, "sha256": sha256.hexdigest(), "metadataUrl": METADATA,
+               "sha512": expected, "sha256": sha256.hexdigest(), "metadataUrl": source,
                "metadataSha256": hashlib.sha256(metadata).hexdigest(), "file": target.name}
     (destination / "official-metadata.json").write_bytes(metadata)
     (destination / "official-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")

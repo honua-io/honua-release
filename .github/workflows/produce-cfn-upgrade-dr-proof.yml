@@ -22,7 +22,7 @@ on:
         required: true
         type: string
       harness_commit:
-        description: Installer harness commit; defaults to its trunk
+        description: Installer harness commit of a restore drill; defaults to its trunk. An upgrade drill takes both releases' commits from their manifests
         required: false
         type: string
         default: ""
@@ -74,6 +74,7 @@ jobs:
           HONUA_GATE_HARNESS_REPOSITORY: ${{ vars.HONUA_GATE_HARNESS_REPOSITORY }}
           HARNESS_COMMIT: ${{ inputs.harness_commit }}
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
+          DRILL: ${{ inputs.drill }}
         run: |
           set -euo pipefail
           for name in HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN HONUA_GATE_CFN_ROLE_ARN HONUA_GATE_ADMIN_EMAIL \
@@ -86,6 +87,8 @@ jobs:
             || { echo "::error::platform_lock_digest must be a sha256 digest"; exit 1; }
           [[ -z "$HARNESS_COMMIT" || "$HARNESS_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
             || { echo "::error::harness_commit must be 40 lowercase hex characters"; exit 1; }
+          [[ "$DRILL" != upgrade || -z "$HARNESS_COMMIT" ]] \
+            || { echo "::error::An upgrade drill takes its installer commits from the release manifests"; exit 1; }
           echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
@@ -95,7 +98,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/fetch_prior_manifest.sh prior
 
-      - name: Name the images to install
+      - name: Name the images and installer commits
         env:
           DRILL: ${{ inputs.drill }}
         run: |
@@ -108,18 +111,35 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ vars.HONUA_GATE_HARNESS_REPOSITORY }}
-          ref: ${{ steps.preflight.outputs.harness_ref }}
+          ref: ${{ env.HONUA_DRILL_CANDIDATE_INSTALLER || steps.preflight.outputs.harness_ref }}
           path: harness
           fetch-depth: 0
           token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
           persist-credentials: false
 
-      - name: Require a harness commit from its trunk
+      - name: Checkout the installer of the earlier release
+        if: inputs.drill == 'upgrade'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.HONUA_GATE_HARNESS_REPOSITORY }}
+          ref: ${{ env.HONUA_DRILL_PRIOR_INSTALLER }}
+          path: earlier-harness
+          fetch-depth: 0
+          token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
+          persist-credentials: false
+
+      - name: Require installer commits from its trunk
+        env:
+          DRILL: ${{ inputs.drill }}
         run: |
           set -euo pipefail
-          git -C harness merge-base --is-ancestor HEAD origin/trunk \
-            || { echo "::error::The installer harness commit is not on its trunk"; exit 1; }
-          echo "Installer harness: $(git -C harness rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          checkouts=(harness)
+          [[ "$DRILL" != upgrade ]] || checkouts+=(earlier-harness)
+          for checkout in "${checkouts[@]}"; do
+            git -C "$checkout" merge-base --is-ancestor HEAD origin/trunk \
+              || { echo "::error::The commit in $checkout is not on the installer's trunk"; exit 1; }
+            echo "Installer in $checkout: $(git -C "$checkout" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Install the template validators the harness pins
         run: |
@@ -139,7 +159,7 @@ jobs:
 
       - name: Install the source stack
         id: source
-        run: python3 tools/run_cfn_upgrade_dr_drill.py install
+        run: python3 tools/run_cfn_upgrade_dr_drill.py install --harness ${{ inputs.drill == 'upgrade' && 'earlier-harness' || 'harness' }}
 
       - name: Renew the gate lane role for the source's sign-in
         uses: ./.github/actions/gate-roles
@@ -265,7 +285,7 @@ jobs:
 
       - name: Upgrade to the candidate while reading
         if: inputs.drill == 'upgrade'
-        run: python3 tools/run_cfn_upgrade_dr_drill.py change-image --step upgrade --image "$HONUA_DRILL_CANDIDATE_IMAGE"
+        run: python3 tools/run_cfn_upgrade_dr_drill.py upgrade --harness harness --image "$HONUA_DRILL_CANDIDATE_IMAGE"
 
       - name: Renew the gate lane role for the rollback
         if: inputs.drill == 'upgrade'
@@ -276,7 +296,7 @@ jobs:
 
       - name: Return to the earlier release while reading
         if: inputs.drill == 'upgrade'
-        run: python3 tools/run_cfn_upgrade_dr_drill.py change-image --step rollback --image "$HONUA_DRILL_PRIOR_IMAGE"
+        run: python3 tools/run_cfn_upgrade_dr_drill.py roll-back
 
       - name: Write down what was measured
         if: always()

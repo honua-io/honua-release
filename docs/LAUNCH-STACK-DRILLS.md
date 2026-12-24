@@ -3,9 +3,8 @@
 `produce-cfn-upgrade-dr-proof.yml` runs one of two drills on throwaway installs in the gate account. It runs from trunk
 only, deletes what it created, and turns red when anything is left.
 
-Both drills install the throwaway copy of the customer template that the installer builds at the harness commit, not a
-published package. The upgrade drill keeps that template and changes the server image only, so a release that changes the
-template is not proven by it.
+Both drills install the throwaway copy of the customer template that the installer builds, not a published package. The
+restore drill builds it at the harness commit, the upgrade drill at the installer commit of each of its two releases.
 
 ## Restore drill
 
@@ -28,8 +27,10 @@ after a first, short start of the server on the restored database.
 
 ## Upgrade drill
 
-It installs the last promoted release, moves to the candidate through a change set, and returns. It reads the layer the
-whole time, and one failed read fails the drill. Without an earlier promoted release the drill stops before it installs
+It installs the last promoted release from that release's own template, moves the stack to the candidate's template and
+image through a change set, and returns to the earlier template and image. Both installer commits come from the release
+manifests, and the proof records the template the stack ran at each point. The drill reads the layer the whole time, and
+one failed read fails it. Without an earlier promoted release the drill stops before it installs
 anything, and no upgrade receipt exists.
 
 ## Verify a proof

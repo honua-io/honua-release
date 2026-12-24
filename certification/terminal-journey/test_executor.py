@@ -25,6 +25,14 @@ from transport import ExecutionError, Transport, safe_url
 import mcp_frame_fixtures as frames  # importable once transport has added tools/ to the path
 
 
+def test_the_geoprocessing_stage_needs_only_the_tools_it_calls():
+    called = ("honua_validate_plan", "honua_dry_run_plan", "honua_execute_plan")
+    observation = stages.Observation(tool_names=(*called, "honua_cancel_job"))
+    presence = stages.stage_5(observation, lambda _stage: [])[0]
+    assert (presence.id, presence.status) == ("5.1-gp-tools-present", "pass"), presence.detail
+    assert executor.STAGE_TOOLS[5] == {*called, "honua_list_jobs"}
+
+
 def test_shoelace_centroid_known_triangle_and_reversed_winding():
     ring = [[0, 0], [6, 0], [0, 3], [0, 0]]
     assert oracles.centroid(ring) == (2, 1)

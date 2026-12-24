@@ -4,14 +4,17 @@ import hashlib
 
 import datetime as dt
 import json
+import os
+import subprocess
 
 import pytest
 
 import promise_receipt
 import release_promise_v2 as promise
 import round_receipts as rounds
+import workflow_artifacts as artifacts
 from test_installer_package import published_template
-from test_release_promise_v2 import ADMISSION, CANDIDATE, LOCK_BYTES, OBSERVED, built_row, run
+from test_release_promise_v2 import ADMISSION, CANDIDATE, CONSOLE_SHA, LOCK, LOCK_BYTES, OBSERVED, built_row, run
 
 INSTALL = {
     'serverSha': CANDIDATE.server_sha,
@@ -66,7 +69,7 @@ def admitted(row_id: str, document: dict) -> dict:
 
 
 @pytest.mark.parametrize('row_id,checks', [
-    ('install', (7, 0)), ('journey-installed', (15, 0)), ('clients-through-waf', (7, 0)), ('runs-itself', (10, 0)),
+    ('install', (7, 0)), ('journey-installed', (16, 0)), ('clients-through-waf', (7, 0)), ('runs-itself', (10, 0)),
 ])
 def test_a_passing_row_receipt_is_admitted_for_its_candidate(row_id, checks):
     document = promise_receipt.receipt(row_id, LOCK_BYTES, rounds.Measured(OBSERVED, checks))
@@ -120,22 +123,70 @@ def test_health_is_probed_ten_minutes_after_ready():
     assert probed == ['https://d111.cloudfront.example/healthz/ready']
 
 
+JOURNEY_CHECKS = [f'step {number}' for number in range(16)]
+JOURNEY = {'row': 'journey-installed', 'executed': True, 'passed': True, 'checkCount': 16, 'expectedCheckCount': 16,
+           'checks': JOURNEY_CHECKS, 'consoleSha': CONSOLE_SHA}
+
+
 @pytest.mark.parametrize('result,checks', [
     (None, (1, 1)),
-    ({'executed': False, 'expectedCheckCount': 15}, (1, 1)),
-    ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': ['a', 'b', 'c']}, (3, 0)),
-    ({'executed': True, 'passed': False, 'expectedCheckCount': 3, 'checks': ['a']}, (3, 2)),
-    ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': ['a', 'a']}, (3, 2)),
-    ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': 'abc'}, (1, 1)),
-    ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': ['a', 'b', '']}, (3, 3)),
-    ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': ['a', 'b', 'c'],
-      'row': 'other'}, (3, 1)),
-    ({'executed': True, 'passed': True, 'expectedCheckCount': 3, 'checks': ['a', 'b', 'c'],
-      'checkCount': 2}, (3, 1)),
-    ({'executed': True, 'passed': True, 'expectedCheckCount': True, 'checks': ['a']}, (1, 1)),
+    ({'executed': False, 'expectedCheckCount': 16}, (1, 1)),
+    (JOURNEY, (16, 0)),
+    ({**JOURNEY, 'checks': [*JOURNEY_CHECKS, 'one more'], 'checkCount': 17, 'expectedCheckCount': 17}, (17, 0)),
+    ({**JOURNEY, 'passed': False, 'checks': ['a'], 'checkCount': 1}, (16, 15)),
+    ({**JOURNEY, 'checks': ['a'] * 16}, (16, 15)),
+    ({**JOURNEY, 'checks': 'abc'}, (1, 1)),
+    ({**JOURNEY, 'checks': [*JOURNEY_CHECKS[1:], '']}, (16, 16)),
+    ({**JOURNEY, 'row': 'other'}, (16, 1)),
+    ({**JOURNEY, 'checkCount': 2}, (16, 1)),
+    ({**JOURNEY, 'expectedCheckCount': True}, (1, 1)),
 ])
 def test_journey_checks_come_from_the_console_journey_receipt(result, checks):
     assert rounds.journey_checks(result) == checks
+
+
+def test_a_journey_that_expects_fewer_checks_than_the_criterion_fails():
+    short = {**JOURNEY, 'checks': ['a', 'b', 'c'], 'checkCount': 3, 'expectedCheckCount': 3}
+    assert rounds.journey_checks(short) == (16, 13)
+
+
+@pytest.mark.parametrize('console_sha,failed', [(CONSOLE_SHA, 0), ('9' * 40, 1), (None, 1)])
+def test_the_journey_receipt_names_its_console_commit_and_only_the_candidates_passes(tmp_path, console_sha, failed):
+    files = {'lock': LOCK, 'observed': OBSERVED, 'result': {**JOURNEY, 'consoleSha': console_sha}}
+    (tmp_path / 'lock').write_bytes(LOCK_BYTES)
+    for name in ('observed', 'result'):
+        (tmp_path / name).write_text(json.dumps(files[name]))
+    options = [part for name in files for part in (f'--{name}', str(tmp_path / name))]
+    assert rounds.main(['row', 'journey-installed', *options, '--out', str(tmp_path / 'receipts')]) == failed
+    receipt = json.loads((tmp_path / 'receipts/journey-installed.json').read_text())
+    assert (receipt['status'], receipt['checks']['failed'], receipt['consoleSha']) == ('fail' if failed else 'pass', failed, console_sha)
+
+
+def test_the_round_runs_the_journey_of_the_candidates_console_commit():
+    jobs = artifacts.load(artifacts.WORKFLOWS / 'candidate-round.yml')['jobs']
+    assert jobs['candidate']['outputs']['console_sha'] == '${{ steps.lock.outputs.console_sha }}'
+    assert 'candidate' in jobs['journey-installed']['needs']
+    assert jobs['journey-installed']['with']['console_ref'] == '${{ needs.candidate.outputs.console_sha }}'
+
+
+def test_the_journey_result_is_stamped_with_the_commit_that_was_checked_out(tmp_path):
+    steps = artifacts.load(artifacts.WORKFLOWS / 'gate-journey.yml')['jobs']['installed']['steps']
+    names = [step.get('name') for step in steps]
+    position = names.index('Name the Console commit the journey came from')
+    assert names.index('Run the installed journey as the stack\'s test operator') < position
+    assert 'upload-artifact' in steps[position + 1]['uses'] and steps[position]['if'] == '${{ !cancelled() }}'
+    git = ['git', '-C', str(tmp_path / 'console'), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
+    subprocess.run(['git', 'init', '-q', str(tmp_path / 'console')], check=True)
+    subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'journey'], check=True)
+    head = subprocess.run([*git, 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+    result = tmp_path / 'journey-installed.json'
+    stamp = ['bash', '-c', steps[position]['run']]
+    environ = {**os.environ, 'RESULT': str(result)}
+    subprocess.run(stamp, cwd=tmp_path, env=environ, check=True)
+    assert not result.exists()
+    result.write_text(json.dumps({**JOURNEY, 'consoleSha': 'claimed'}))
+    subprocess.run(stamp, cwd=tmp_path, env=environ, check=True)
+    assert json.loads(result.read_text()) == {**JOURNEY, 'consoleSha': head}
 
 
 def test_clients_through_waf_checks_validate_readers_oracle_and_cleanup():
@@ -298,7 +349,8 @@ def test_the_lock_must_regenerate_to_the_dispatched_candidate(tmp_path):
     lock = tmp_path / 'platform-lock.json'
     lock.write_bytes(LOCK_BYTES)
     outputs = rounds.regenerate_lock(tmp_path / 'platform-manifest.yaml', CANDIDATE.id, lock)
-    assert (outputs['installer_sha'], outputs['geospatial_grpc_sha']) == ('4' * 40, '7' * 40)
+    assert (outputs['installer_sha'], outputs['geospatial_grpc_sha'], outputs['console_sha']) == \
+        ('4' * 40, '7' * 40, CONSOLE_SHA)
     with pytest.raises(ValueError, match='does not regenerate'):
         rounds.regenerate_lock(tmp_path / 'platform-manifest.yaml', 'sha256:' + '0' * 64, lock)
 

@@ -54,6 +54,11 @@ def arm64_digest(server: dict[str, Any]) -> str:
     return str((server.get("platformDigests") or {}).get("arm64") or "")
 
 
+def installer_commit(manifest: Path) -> str:
+    installer = yaml.safe_load(manifest.read_text(encoding="utf-8")).get("installer") or {}
+    return str(installer.get("sha") or "")
+
+
 def candidate_from_manifest(manifest: Path, platform_lock_digest: str) -> Candidate:
     server = server_component(manifest)
     return Candidate(str(server["sha"]), str(server["digest"]), arm64_digest(server), platform_lock_digest)

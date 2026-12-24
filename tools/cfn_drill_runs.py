@@ -7,7 +7,17 @@ from typing import Any
 
 from booted_restore_proof import SCHEMA_BOOTED_PROOF
 from cfn_drill_proof import Candidate, utc_now_iso
-from cfn_drill_stacks import Drill, StackUpdate, running_server, updated_parameters
+from cfn_drill_stacks import (
+    Drill,
+    StackUpdate,
+    candidate_release,
+    carried_parameters,
+    checked_out_commit,
+    publish_release_template,
+    running_server,
+    running_template,
+    updated_parameters,
+)
 from cfn_upgrade_proof import SCHEMA_UPGRADE_PROOF
 from drill_service import (
     DrillLayer,
@@ -21,11 +31,13 @@ from drill_service import (
     write_and_read_back,
 )
 from gate_restored_databases import drill_suffix
+from gate_stack_evidence import redacted_text
 from launch_stack_aws import STACK_CAPABILITIES
 from launch_stack_observations import require
 from live_failure_suite.gate_stack import as_utc
 from live_failure_suite.service_api import ServiceApi, ServiceError
 from live_failure_suite.waiting import Clock
+from runs_itself_install import InstallConfig
 
 CHANGE_SET_LIMIT_SECONDS = 300
 
@@ -37,7 +49,8 @@ def seed(drill: Drill, api: ServiceApi) -> None:
     count, digest = read_live_features(api, layer)
     image, architecture = running_server(drill, "source")
     drill.journal.record("baseline", layer=asdict(layer), count=count, digest=digest, image=image,
-                         architecture=architecture, attachment=read_attachment(api, layer))
+                         architecture=architecture, attachment=read_attachment(api, layer),
+                         template=running_template(drill, "source"))
 
 
 def drilled_layer(drill: Drill) -> DrillLayer:
@@ -82,15 +95,27 @@ class ReadCounter:
             self.failed += 1
 
 
-def change_image(drill: Drill, api: ServiceApi, step: tuple[str, str]) -> None:
-    """Move the source install to an image through a change set, as an operator does, and record how it went."""
-    name, image = step
+def upgrade_to_candidate(drill: Drill, api: ServiceApi) -> None:
+    release = candidate_release(drill.config)
+    publish_release_template(release)
+    drill.journal.record("upgrade", installerSha=checked_out_commit(release))
+    move_to_release(drill, api, ("upgrade", release))
+
+
+def return_to_earlier_release(drill: Drill, api: ServiceApi) -> None:
+    move_to_release(drill, api, ("rollback", drill.config))
+
+
+def move_to_release(drill: Drill, api: ServiceApi, step: tuple[str, InstallConfig]) -> None:
+    """Move the source install to a release's template and image through a change set, as an operator does."""
+    name, release = step
     update = StackUpdate(drill, "source")
     change_set = f"{name}-{drill_suffix(drill.name('source'))}"
     target = ("--stack-name", update.before["StackId"], "--change-set-name", change_set)
-    drill.aws("cloudformation", "create-change-set", *target, "--use-previous-template",
+    drill.aws("cloudformation", "create-change-set", *target, "--template-url", release.template_url,
               "--role-arn", drill.config.cfn_role_arn, "--capabilities", *STACK_CAPABILITIES,
-              "--parameters", updated_parameters(update.before, {"ServerImageUri": image}))
+              "--parameters", updated_parameters(carried_parameters(drill, update.before, release.template_url),
+                                                 {"ServerImageUri": release.image}))
     drill.wait(partial(change_set_is_ready, drill, target), (CHANGE_SET_LIMIT_SECONDS, f"the {name} change set"))
     reads = ReadCounter(api, drilled_layer(drill))
     drill.aws("cloudformation", "execute-change-set", *target)
@@ -99,13 +124,15 @@ def change_image(drill: Drill, api: ServiceApi, step: tuple[str, str]) -> None:
     count, features = read_live_features(api, drilled_layer(drill))
     baseline = drill.facts("baseline")
     drill.journal.record(name, image=digest, architecture=architecture, total=reads.total, failed=reads.failed,
+                         template=running_template(drill, "source"),
                          preserved=(count, features) == (baseline["count"], baseline["digest"]))
 
 
 def change_set_is_ready(drill: Drill, target: tuple[str, ...]) -> bool:
-    status = drill.aws("cloudformation", "describe-change-set", *target)["Status"]
-    require(status != "FAILED", "CloudFormation refused the change set")
-    return status == "CREATE_COMPLETE"
+    answer = drill.aws("cloudformation", "describe-change-set", *target)
+    require(answer["Status"] != "FAILED",
+            f"CloudFormation refused the change set: {redacted_text(answer.get('StatusReason', 'no reason given'))}")
+    return answer["Status"] == "CREATE_COMPLETE"
 
 
 def teardown_facts(drill: Drill) -> dict[str, Any]:
@@ -154,6 +181,9 @@ def upgrade_proof(drill: Drill, candidate: Candidate) -> dict[str, Any]:
     return _proof(drill, candidate, {
         "schema": SCHEMA_UPGRADE_PROOF, "cpuArchitecture": "/".join(sorted(architectures)),
         "cfnUpgrade": {
+            "nMinusOneInstallerSha": drill.facts("source")["installerSha"], "candidateInstallerSha": upgraded["installerSha"],
+            "nMinusOneTemplateSha256": prior["template"], "upgradedTemplateSha256Observed": upgraded["template"],
+            "rollbackTemplateSha256Observed": reverted["template"],
             "changeSetExecuted": True, "nMinusOneDigest": prior["image"], "candidateDigest": candidate.arm64_digest,
             "upgradedDigestObserved": upgraded["image"], "featuresPreservedAfterUpgrade": upgraded["preserved"],
             "readsDuringUpgrade": {"total": upgraded["total"], "failed": upgraded["failed"]},

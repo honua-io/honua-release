@@ -28,6 +28,7 @@ def _artifacts(kind, *names):
 
 LOCK = {
     'components': {
+        'honua-console': {'source': {'revision': '8' * 40}},
         'honua-server': {'source': {'revision': SHA}, 'artifacts': [
             {'kind': 'image', 'coordinate': 'ghcr.io/honua-io/honua-server', 'digest': INDEX,
              'platformDigests': {'amd64': AMD64, 'arm64': ARM64}}]},

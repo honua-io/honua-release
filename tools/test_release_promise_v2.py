@@ -17,11 +17,13 @@ BUNDLE_SHA = "sha256:" + "2" * 64
 TEMPLATE_SHA = "sha256:" + "3" * 64
 QUALIFICATION_TEMPLATE_SHA = "sha256:" + "6" * 64
 INSTALLER_SHA = "4" * 40
+CONSOLE_SHA = "8" * 40
 LOCK = {
     "components": {
         "honua-server": {"source": {"revision": "5" * 40},
                          "artifacts": [{"kind": "image", "digest": SERVER_DIGEST}]},
-        "honua-console": {"artifacts": [{"kind": "static-bundle", "sha256": BUNDLE_SHA}]},
+        "honua-console": {"source": {"revision": CONSOLE_SHA},
+                          "artifacts": [{"kind": "static-bundle", "sha256": BUNDLE_SHA}]},
         "geospatial-grpc": {"source": {"revision": "7" * 40}},
         "honua-sdk-js": {"artifacts": [{"kind": "npm", "coordinate": "@honua/sdk-js", "version": "1.2.3"}]},
     },
