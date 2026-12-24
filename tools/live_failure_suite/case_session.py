@@ -8,8 +8,8 @@ from typing import Callable
 
 from .assertions import DataProbe
 from .aws_calls import RecordedAws
-from .change_sets import InstallerUpdate
 from .gate_stack import GateStack
+from .installer_update import InstallerUpdateScript
 from .models import CaseSpec, ProbeResult
 from .ops_inbox import InboxLog
 from .probe_layer import ProbeLayer
@@ -38,7 +38,7 @@ class Harness:
     layer: ProbeLayer
     deadline: Deadline
     inbox: InboxLog
-    installer_update: InstallerUpdate
+    installer_update: InstallerUpdateScript
 
     @property
     def clock(self) -> Clock:

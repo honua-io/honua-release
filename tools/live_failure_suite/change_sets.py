@@ -3,20 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from .aws_calls import AwsCall
 from .gate_stack import RELEASE_ERROR_ALARMS, SETTLED_STACK_STATUSES, GateStack
-from .injectors import STACK_ID_RE, InjectionGuardError, TargetContext, build_update_request
-from .installer_update import UpdateRequest
-from .models import INSTALL_LOGICAL_ID, CaseSpec
+from .injectors import STACK_ID_RE, InjectionGuardError
+from .models import INSTALL_LOGICAL_ID
 from .waiting import Deadline, Moment
 
 CHANGE_SET_LIMIT_SECONDS = 300.0
 FAILED_UPDATE_SUFFIX = "_FAILED"
 ALARM_TRIGGER_TYPE = "AWS::CloudWatch::Alarm"
-
-InstallerUpdate = Callable[[UpdateRequest], str]
 
 
 @dataclass(frozen=True)
@@ -53,22 +50,17 @@ def installer_rollback_watch(stack: GateStack, change_set: dict[str, Any]) -> Ro
 
 
 class ChangeSetRunner:
-    def __init__(self, aws: AwsCall, stack: GateStack, deadline: Deadline, installer_update: InstallerUpdate) -> None:
+    def __init__(self, aws: AwsCall, stack: GateStack, deadline: Deadline) -> None:
         self._aws = aws
         self._stack = stack
         self._deadline = deadline
-        self._installer_update = installer_update
         self._pending = ""
         self._updated_before = ""
         self.executed: Moment | None = None
         self.rollback_watch: RollbackWatch | None = None
 
-    def prepare(self, spec: CaseSpec, context: TargetContext) -> str:
-        """Let the installer's script create the change set and return its name.
-
-        Refuses one that does more than update the install in place, or that CloudFormation would not watch.
-        """
-        name = self._installer_update(build_update_request(spec, context, self._stack.description()))
+    def review(self, name: str) -> None:
+        """Refuse a change set that does more than update the install in place, or that CloudFormation would not watch."""
         self._pending = name
         self._deadline.wait_until(lambda: self._created(name), (CHANGE_SET_LIMIT_SECONDS, "the change set"))
         described = self._describe(name)
@@ -78,7 +70,6 @@ class ChangeSetRunner:
                 or changes[0].get("Replacement") != "False"):
             raise InjectionGuardError("the change set does more than update the install in place")
         self.rollback_watch = installer_rollback_watch(self._stack, described)
-        return name
 
     def execute(self, name: str) -> None:
         self._updated_before = self._stack.last_updated()

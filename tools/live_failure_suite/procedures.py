@@ -11,7 +11,7 @@ from .case_session import CaseSession, Harness, Recovery
 from .change_sets import ChangeSetRunner
 from .experiments import ExperimentFailed, ExperimentRunner, PreparedExperiment
 from .gate_stack import RELEASE_ERROR_ALARMS, as_utc
-from .injectors import TargetContext
+from .injectors import TargetContext, build_update_request
 from .models import CaseSpec
 from .recovery_clock import task_stop_clock
 from .update_timeline import UpdateTimeline
@@ -207,13 +207,14 @@ class ChangeSetProcedure(Procedure):
     prior_task: str = ""
 
     def __post_init__(self) -> None:
-        self.changes = ChangeSetRunner(
-            self.harness.aws, self.harness.stack, self.harness.deadline, self.harness.installer_update)
+        self.changes = ChangeSetRunner(self.harness.aws, self.harness.stack, self.harness.deadline)
         self.timeline = UpdateTimeline(self.harness.stack, self.harness.clock)
 
     def prepare(self) -> None:
         self.prior_task = self.harness.stack.service()["taskDefinition"]
-        self.update = self.changes.prepare(self.spec, self.context)
+        request = build_update_request(self.spec, self.context, self.harness.stack.description())
+        self.update = self.harness.installer_update(request)
+        self.changes.review(self.update)
         self.timeline.note_prior_tasks()
         self.session.observers.append(self.timeline.look_for_new_task)
 

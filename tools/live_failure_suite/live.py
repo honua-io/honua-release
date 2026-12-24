@@ -8,9 +8,9 @@ from typing import Any, Callable, Sequence
 
 from .aws_calls import AwsCall, RecordedAws
 from .case_session import Harness
-from .change_sets import InstallerUpdate
 from .gate_stack import GateStack, discover_installation
 from .injectors import InjectionGuardError, TargetContext, verify_target_before_injection
+from .installer_update import InstallerUpdateScript
 from .models import CaseSpec
 from .ops_inbox import InboxLog
 from .probe_layer import ProbeLayer
@@ -27,7 +27,7 @@ class LiveInputs:
     send: Callable[..., Any]
     api_key: str
     minutes: float
-    installer_update: InstallerUpdate
+    installer_update: InstallerUpdateScript
     clock: Clock = Clock()
 
 
