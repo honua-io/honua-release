@@ -63,6 +63,26 @@ Hardened profile and never emits a security certification or gate receipt.
 
 Offline fault tests: `python -m pytest tools/test_launch_stack_https.py -q`.
 
+## `clean_gate_leftovers.py`: what deleted gate stacks kept
+
+A stack made from the customer template keeps its data when it is deleted: a final database snapshot, buckets, log
+groups, secrets and keys. The manual workflow `clean-gate-leftovers` lists those leftovers and deletes approved ones.
+
+- `list`, the default, only reads. It writes `candidates.json` (what may go, with type, name, creation date, size,
+  owning stack id and reason) and `kept.json` (what stays, and why). Both name resources, so the workflow uploads them
+  encrypted and prints only counts and the list's SHA-256.
+- `delete` needs the run and the SHA-256 of an approved list. It takes one resource type and a limit per run, deletes
+  only listed items, and checks every rule again just before each one. Encrypted content goes before its key.
+
+An item is listed only when the resource list of a deleted `honua-gate-*` stack proves whose it was, the item carries
+`HonuaGate=true`, no live stack has that name or refers to the item, and nothing outside the list uses it. Anything
+that cannot be read is kept, and the run is red. The rules are in `gate_leftovers/rules.py`.
+
+The `gate` environment provides the secrets `HONUA_GATE_LEFTOVER_PROTECTED` (ids of stacks, and names, that must never
+be touched, separated by spaces) and `HONUA_GATE_LEFTOVER_PASSPHRASE`, and the variables
+`HONUA_GATE_LEFTOVER_LIST_ROLE_ARN` and `HONUA_GATE_LEFTOVER_DELETE_ROLE_ARN`. To read a downloaded list:
+`gpg --decrypt candidates.json.gpg`.
+
 ## `validate_platform.py` — Phase 0 source-of-truth gate (issue #1)
 
 Validates `platform-manifest.yaml` + `compatibility-matrix.yaml` and enforces compatibility drift.
