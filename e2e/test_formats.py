@@ -216,3 +216,10 @@ def test_a_gap_in_another_format_is_named_without_failing_the_scenario(monkeypat
     verdict = _run_format_driver(monkeypatch, tmp_path, broken=("read", "gpx"))
     assert verdict["status"] == "pass"
     assert "GPX read=fail" in verdict["why"]
+
+
+def test_a_core_format_that_was_not_tested_fails_the_scenario(monkeypatch, tmp_path):
+    formats = _configure_formats(monkeypatch, tmp_path)
+    tested = [{"format": name, "read": "pass", "write": "pass", "roundtrip": "pass"}
+              for name in formats.CORE_COLUMNS if name != "Shapefile"]
+    assert formats.judge(tested) == ("fail", "CORE format regression: Shapefile not tested")

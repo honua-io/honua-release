@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cfn_drill_fakes import OPERATOR_KEY, OPERATOR_SESSION, FakeAccount
+from cfn_drill_fakes import OPERATOR_KEY, OPERATOR_SESSION, FakeAccount, install_template
 from cfn_drill_stacks import Drill
 from launch_stack_observations import ObservationError
 from live_failure_stack import Journal
@@ -26,6 +26,7 @@ def drill(tmp_path):
 @pytest.fixture
 def signed_in(drill, monkeypatch):
     account = drill.aws
+    account.templates["x"] = install_template()
     account.cloudformation_create_stack({
         "--stack-name": drill.name("source"), "--template-url": "x", "--tags": "[]",
         "--parameters": json.dumps([{"ParameterKey": "ServerImageUri", "ParameterValue": "server@sha256:1"}])})

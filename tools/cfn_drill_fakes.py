@@ -5,7 +5,7 @@ An installed server answers only while its service runs a task, from its own dat
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 import copy
 from dataclasses import dataclass, field
 import datetime as dt
@@ -32,7 +32,23 @@ UPDATE_STARTS_SECONDS = 3
 UPDATE_SECONDS = 300
 # ECS starts one task with a new service; scaling to zero then gives it this long to end.
 FIRST_TASK_STOPS_SECONDS = 100
+# What the install template declares, with the defaults a customer gets.
+INSTALL_PARAMETERS = {
+    "NamePrefix": "honua", "Size": "Small", "Availability": "Standard", "CpuArchitecture": "ARM64", "Protection": "Contain",
+    "WatchdogMode": "Act", "DeletionProtection": "true", "BackupRetentionDays": "35", "AdminEmail": "",
+    "OpsNotificationEmail": "", "ServerImageUri": "", "MinTasks": "-1", "MaxTasks": "-1", "RestoreSnapshotIdentifier": "",
+    "RestoreSecretArns": "", "WrappingKmsKeyArns": ""}
 STARTED = dt.datetime(2027, 1, 5, tzinfo=dt.timezone.utc)
+
+
+def install_template(**changed: str) -> dict:
+    return {"Mappings": {"Published": {"PostgresClient": {"Image": "client@sha256:5"}}},
+            "Parameters": {name: {"Type": "String", "Default": default}
+                           for name, default in {**INSTALL_PARAMETERS, **changed}.items()}}
+
+
+def defaults_of(template: dict) -> dict[str, str]:
+    return {name: declared["Default"] for name, declared in template["Parameters"].items() if "Default" in declared}
 
 
 @dataclass
@@ -70,7 +86,8 @@ class Stack:
     outputs: dict[str, str] = field(default_factory=dict)
     status: str = "CREATE_IN_PROGRESS"
     updated: str = ""
-    update: tuple[float, dict[str, str]] | None = None
+    template: dict = field(default_factory=dict)
+    update: tuple[float, dict[str, str], dict] | None = None
     data: Data = field(default_factory=Data)
     files: dict[str, bytes] = field(default_factory=dict)
     image: str = ""
@@ -89,7 +106,9 @@ class FakeAccount:
         self.time = Time()
         self.stacks: dict[str, Stack] = {}
         self.snapshots: dict[str, Data] = {}
-        self.change_sets: dict[str, dict[str, str]] = {}
+        self.change_sets: dict[str, dict[str, Any]] = {}
+        self.change_set_refusal = ""
+        self.templates: dict[str, dict] = {}
         self.calls: list[tuple[str, ...]] = []
         self.kept_on_delete: dict[str, str] = {}
         self.interrupted = False
@@ -117,11 +136,11 @@ class FakeAccount:
             stack.status = "CREATE_COMPLETE"
         if stack.update is None or self.time.now < stack.update[0]:
             return
-        starts, changes = stack.update
+        starts, parameters, template = stack.update
         if stack.status != "UPDATE_IN_PROGRESS":
             stack.status, stack.updated = "UPDATE_IN_PROGRESS", self.time.utc().isoformat()
         if self.time.now >= starts + UPDATE_SECONDS:
-            stack.parameters.update(changes)
+            stack.parameters, stack.template = parameters, template
             stack.image = stack.parameters["ServerImageUri"].split("@")[1]
             stack.status, stack.update = "UPDATE_COMPLETE", None
 
@@ -144,12 +163,33 @@ class FakeAccount:
     def cloudformation_create_stack(self, options: dict) -> dict:
         parameters = {item["ParameterKey"]: item["ParameterValue"] for item in json.loads(options["--parameters"])}
         stack = Stack(options["--stack-name"], parameters, json.loads(options["--tags"]), self.time.now)
+        if "--template-url" in options:
+            stack.template = self._published(options)
+            self._refuse_undeclared(parameters, stack.template)
+            stack.parameters = {**defaults_of(stack.template), **parameters}
         self.stacks[stack.name] = stack
         if "--template-url" in options:
             self._install(stack)
         else:
             self._run_steps(stack, json.loads(Path(options["--template-body"].removeprefix("file://")).read_text()))
         return {"StackId": stack.id}
+
+    def _published(self, options: dict) -> dict:
+        if options["--template-url"] not in self.templates:
+            raise AwsCommandError("S3 error: The specified key does not exist.", "ValidationError")
+        return self.templates[options["--template-url"]]
+
+    @staticmethod
+    def _refuse_undeclared(names: Iterable[str], template: dict) -> None:
+        if undeclared := sorted(set(names) - set(template["Parameters"])):
+            raise AwsCommandError(f"Parameters: {undeclared} do not exist in the template", "ValidationError")
+
+    def cloudformation_get_template_summary(self, options: dict) -> dict:
+        return {"Parameters": [{"ParameterKey": name, "DefaultValue": default, "ParameterType": "String", "NoEcho": False}
+                               for name, default in defaults_of(self._published(options)).items()]}
+
+    def cloudformation_get_template(self, options: dict) -> dict:
+        return {"TemplateBody": self.stack(options["--stack-name"]).template, "StagesAvailable": ["Original", "Processed"]}
 
     def _install(self, stack: Stack) -> None:
         name, given = stack.name, stack.parameters
@@ -213,24 +253,39 @@ class FakeAccount:
             for logical, status, seconds in moments], "StackEvents", options)
 
     def cloudformation_update_stack(self, options: dict) -> dict:
-        self._start_update(self.stack(options["--stack-name"]), json.loads(options["--parameters"]))
+        stack = self.stack(options["--stack-name"])
+        self._start_update(stack, (self._requested_parameters(stack, options), stack.template))
         return {}
 
-    def _start_update(self, stack: Stack, parameters: list[dict]) -> None:
-        assert {item["ParameterKey"] for item in parameters} == set(stack.parameters), "an update drops a parameter"
-        changes = {item["ParameterKey"]: item["ParameterValue"] for item in parameters if "ParameterValue" in item}
-        stack.update = (self.time.now + UPDATE_STARTS_SECONDS, changes)
+    def _start_update(self, stack: Stack, target: tuple[dict[str, str], dict]) -> None:
+        stack.update = (self.time.now + UPDATE_STARTS_SECONDS, *target)
+
+    def _target_template(self, stack: Stack, options: dict) -> dict:
+        return self._published(options) if "--template-url" in options else stack.template
+
+    def _requested_parameters(self, stack: Stack, options: dict) -> dict[str, str]:
+        """The values the stack ends with: CloudFormation gives a parameter the request leaves out its default again."""
+        template, requested = self._target_template(stack, options), json.loads(options["--parameters"])
+        names = {item["ParameterKey"] for item in requested}
+        self._refuse_undeclared(names, template)
+        assert set(stack.parameters) & set(template["Parameters"]) <= names, "an update drops a parameter"
+        return {**defaults_of(template), **{
+            item["ParameterKey"]: stack.parameters[item["ParameterKey"]] if item.get("UsePreviousValue") else item["ParameterValue"]
+            for item in requested}}
 
     def cloudformation_create_change_set(self, options: dict) -> dict:
-        self.change_sets[options["--change-set-name"]] = {"parameters": options["--parameters"], "status": "CREATE_COMPLETE"}
+        stack = self.stack(options["--stack-name"])
+        self.change_sets[options["--change-set-name"]] = {
+            "status": "FAILED" if self.change_set_refusal else "CREATE_COMPLETE",
+            "target": (self._requested_parameters(stack, options), self._target_template(stack, options))}
         return {}
 
     def cloudformation_describe_change_set(self, options: dict) -> dict:
-        return {"Status": self.change_sets[options["--change-set-name"]]["status"]}
+        return {"Status": self.change_sets[options["--change-set-name"]]["status"],
+                **({"StatusReason": self.change_set_refusal} if self.change_set_refusal else {})}
 
     def cloudformation_execute_change_set(self, options: dict) -> dict:
-        parameters = json.loads(self.change_sets[options["--change-set-name"]]["parameters"])
-        self._start_update(self.stack(options["--stack-name"]), parameters)
+        self._start_update(self.stack(options["--stack-name"]), self.change_sets[options["--change-set-name"]]["target"])
         return {}
 
     def cloudformation_delete_stack(self, options: dict) -> dict:

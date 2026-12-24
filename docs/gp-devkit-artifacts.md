@@ -4,7 +4,8 @@
 exact merged server commit, then qualifies the downloaded package in a separate
 job with no server source checkout. The package must carry that source commit in
 its repository metadata. The workflow accepts an exact prerelease package
-version, a complete .NET 10 SDK version, and an immutable Linux x64 Python base.
+version and an immutable Linux x64 Python base. It packs and qualifies with the
+.NET SDK version that the server commit's `global.json` names.
 
 The qualification job verifies Microsoft's published SDK SHA-512 and retains
 its metadata and archive SHA-256. It installs the CLI from the downloaded local

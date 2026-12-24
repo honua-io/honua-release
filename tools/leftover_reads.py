@@ -22,7 +22,7 @@ SNAPSHOT = 'AWS::RDS::DBSnapshot'
 TYPE_BY_ARN = ((':s3:::', BUCKET), (':secretsmanager:', SECRET), (':log-group:', LOG_GROUP), (':snapshot:', SNAPSHOT))
 LOGICAL_ID_TAG = 'aws:cloudformation:logical-id'
 STACK_ID_TAG = 'aws:cloudformation:stack-id'
-CLOUDFORMATION_TAG_PREFIX = 'aws:'
+GATE_TAGS = ('HonuaGate', 'HonuaGateAttempt', 'HonuaGateOwner')
 KEPT = 'kept'
 SCHEDULED_FOR_DELETION = 'scheduled for deletion'
 KEY_GONE_CODES = frozenset({'NotFoundException'})
@@ -119,10 +119,9 @@ def tagged_with_stack(aws: Any, stack_id: str) -> list[TaggedResource]:
 
 
 def keys_with_stack_tags(aws: Any, stack: dict) -> list[str]:
-    """Ids of the keys that carry every tag of the stack. KMS takes no aws: tag, so a key never names its stack id,
-    and the stacks of one run can share their tags."""
-    tags = {item['Key']: item['Value'] for item in stack.get('Tags') or []
-            if not item['Key'].startswith(CLOUDFORMATION_TAG_PREFIX)}
+    """Ids of the keys that carry the gate's tags of the stack. KMS takes no aws: tag, so a key never names its stack
+    id, and the stacks of one run can share these tags. An update can change the stack's other tags."""
+    tags = {item['Key']: item['Value'] for item in stack.get('Tags') or [] if item['Key'] in GATE_TAGS}
     require(bool(tags.get('HonuaGateAttempt')), 'the stack carries no tag of its run')
     return [item['ResourceARN'].rsplit('/', 1)[-1] for item in _tagged(aws, tags, ('kms:key',))]
 

@@ -11,7 +11,7 @@ import run_cfn_upgrade_dr_drill as cli
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 DRILL_COMMAND = "tools/run_cfn_upgrade_dr_drill.py "
-CLOUD_COMMANDS = {"install", "seed", "restore", "restore-steps", "open", "verify-restored", "change-image", "tear-down",
+CLOUD_COMMANDS = {"install", "seed", "restore", "restore-steps", "open", "verify-restored", "upgrade", "roll-back", "tear-down",
                   "collect-evidence"}
 
 
@@ -75,6 +75,17 @@ def test_a_failed_drill_keeps_its_evidence_and_no_upload_holds_the_session(jobs)
 def test_every_drill_command_the_workflow_calls_exists(jobs):
     called = {command_of(step) for job in jobs.values() for step in job["steps"]} - {""}
     assert called == set(cli.STEPS)
+
+
+def test_an_upgrade_drill_takes_each_template_from_the_installer_commit_its_release_names(jobs):
+    steps = {step.get("name"): step for step in jobs["drill"]["steps"]}
+    earlier, candidate = steps["Checkout the installer of the earlier release"], steps["Checkout the installer harness"]
+    assert earlier["with"]["ref"] == "${{ env.HONUA_DRILL_PRIOR_INSTALLER }}" and earlier["if"] == "inputs.drill == 'upgrade'"
+    assert candidate["with"]["ref"].startswith("${{ env.HONUA_DRILL_CANDIDATE_INSTALLER || ")
+    assert steps["Install the source stack"]["run"].endswith(
+        "install --harness ${{ inputs.drill == 'upgrade' && 'earlier-harness' || 'harness' }}")
+    assert earlier["with"]["path"] == "earlier-harness" and candidate["with"]["path"] == "harness"
+    assert "upgrade --harness harness --image \"$HONUA_DRILL_CANDIDATE_IMAGE\"" in steps["Upgrade to the candidate while reading"]["run"]
 
 
 def test_gate_settings_are_read_where_the_environment_resolves_them():

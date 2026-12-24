@@ -227,6 +227,16 @@ def test_an_install_that_failed_to_roll_back_is_deleted_without_an_update(attemp
     assert aws.delete_count == 1 and aws.stack['StackStatus'] == 'DELETE_COMPLETE'
 
 
+def test_a_failed_update_rollback_still_has_deletion_protection_turned_off_first(attempt):
+    aws = FailedInstallAws()
+    aws.stack['StackStatus'] = 'UPDATE_ROLLBACK_FAILED'
+    with open_attempt(attempt, IMAGE) as owned:
+        owned.pin_arn(STACK_ID)
+        with pytest.raises(ObservationError, match='Cannot disable deletion protection'):
+            cleanup_stack(aws, owned, aws.stack)
+    assert aws.delete_count == 0
+
+
 def test_a_protected_resource_that_blocks_the_deletion_is_named(attempt):
     aws = FailedInstallAws(blocking=['Service'])
     with pytest.raises(ObservationError, match=r'blocked by Service \(AWS::ECS::Service\)'):

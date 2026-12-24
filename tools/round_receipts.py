@@ -34,6 +34,10 @@ from promise_receipt import Measured, verified_receipt, write_json, write_receip
 INSTALL_CHECKS = ('create-complete', 'redis-off', 'hardened-profile', 'running-image-digest',
                   'image-size-budget', 'https-ready', 'healthy-ten-minutes-after-ready')
 HEALTH_SETTLE_SECONDS = 600
+# What the row's criterion asks of the journey, however many checks the journey itself declares.
+JOURNEY_STEPS = ('sign-in', 'import', 'import-report', 'publish', 'style', 'map-publication', 'tiles',
+                 'ogc-api-features', 'wfs', 'wms', 'api-key', 'mcp', 'approve-proposal', 'delete', 'sign-out',
+                 'zero-errors')
 RUNS_ITSELF_ROWS = ('operates-1', 'operates-2', 'operates-3', 'operates-4', 'operates-5', 'operates-6',
                     'operates-9', 'operates-10', 'operates-11', 'operates-12-notify')
 WAF_SCHEMA = 'honua.clients-through-waf-result/v1'
@@ -57,10 +61,14 @@ def regenerate_lock(manifest: Path, candidate_id: str, out: Path) -> dict:
     if promise.candidate_id(lock_bytes) != candidate_id:
         raise ValueError('the checked-out manifest does not regenerate the dispatched candidate lock')
     candidate = promise.Candidate.from_lock(lock_bytes)
-    grpc = json.loads(lock_bytes)['components']['geospatial-grpc']
-    return {'candidate_id': candidate.id, 'geospatial_grpc_sha': grpc['source']['revision'], 'server_sha': candidate.server_sha or '',
+    return {'candidate_id': candidate.id, 'geospatial_grpc_sha': source_revision(lock_bytes, 'geospatial-grpc'),
+            'console_sha': source_revision(lock_bytes, 'honua-console'), 'server_sha': candidate.server_sha or '',
             'server_digest': candidate.identities['serverDigest'] or '',
             'installer_sha': candidate.identities['installerSha'] or ''}
+
+
+def source_revision(lock_bytes: bytes, component: str) -> str:
+    return json.loads(lock_bytes)['components'][component]['source']['revision']
 
 
 def deployed_template_sha256(get_template: dict) -> str:
@@ -198,6 +206,7 @@ def journey_checks(result: dict | None) -> tuple[int, int]:
     raw_checks = result.get('checks')
     if not _positive_int(expected) or not isinstance(raw_checks, list):
         return 1, 1
+    expected = max(expected, len(JOURNEY_STEPS))
     if any(not isinstance(item, str) or not item.strip() for item in raw_checks):
         return expected, expected
     row_ok = 'row' not in result or result.get('row') == 'journey-installed'
@@ -265,8 +274,10 @@ def runs_itself_checks(proof: dict | None) -> tuple[int, int]:
 
 def candidate_binding_failures(row: str, result: dict | None, lock_bytes: bytes) -> int:
     """Count candidate identity mismatches on proofs that carry their own binding fields."""
-    if not isinstance(result, dict) or row not in ('install', 'runs-itself'):
+    if not isinstance(result, dict) or row not in ('install', 'runs-itself', 'journey-installed'):
         return 0
+    if row == 'journey-installed':
+        return int(result.get('consoleSha') != source_revision(lock_bytes, 'honua-console'))
     candidate = promise.Candidate.from_lock(lock_bytes)
     expected = {'platformLockDigest': candidate.id, 'serverSha': candidate.server_sha,
                 'imageDigest': candidate.identities['serverDigest']}
@@ -279,7 +290,10 @@ def build_row_receipt(row: str, lock_bytes: bytes, measured: tuple[dict, dict | 
     """Build a row receipt enforcing candidate binding and every observed identity."""
     observed, result, (total, failed) = measured
     binding_failed = candidate_binding_failures(row, result, lock_bytes)
-    return verified_receipt(row, lock_bytes, Measured(observed, (total + binding_failed, failed + binding_failed)))
+    document = verified_receipt(row, lock_bytes, Measured(observed, (total + binding_failed, failed + binding_failed)))
+    if row == 'journey-installed':
+        document['consoleSha'] = (result or {}).get('consoleSha')
+    return document
 
 
 def _http_status(url: str) -> int:

@@ -15,7 +15,7 @@ SCRIPT = Path(__file__).with_name("fetch_prior_manifest.sh")
 
 def manifest(path, digit):
     server = {"image": "ghcr.io/honua-io/honua-server:nightly", "platformDigests": {"arm64": f"sha256:{digit * 64}"}}
-    path.write_text(yaml.safe_dump({"components": {"honua-server": server}}))
+    path.write_text(yaml.safe_dump({"components": {"honua-server": server}, "installer": {"sha": digit * 40}}))
     return str(path)
 
 
@@ -26,7 +26,16 @@ def test_each_drill_installs_the_images_its_manifests_name(tmp_path, capsys):
     assert capsys.readouterr().out == f"HONUA_DRILL_IMAGE={new}\n"
     assert plan_cfn_drill.main(["--manifest", candidate, "--prior-manifest", prior]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        f"HONUA_DRILL_IMAGE={old}", f"HONUA_DRILL_PRIOR_IMAGE={old}", f"HONUA_DRILL_CANDIDATE_IMAGE={new}"]
+        f"HONUA_DRILL_IMAGE={old}", f"HONUA_DRILL_CANDIDATE_IMAGE={new}",
+        f"HONUA_DRILL_PRIOR_INSTALLER={'4' * 40}", f"HONUA_DRILL_CANDIDATE_INSTALLER={'2' * 40}"]
+
+
+def test_an_upgrade_needs_the_installer_commit_of_the_earlier_release(tmp_path, capsys):
+    candidate, prior = manifest(tmp_path / "new.yaml", "2"), tmp_path / "old.yaml"
+    manifest(prior, "4")
+    prior.write_text(yaml.safe_dump({key: value for key, value in yaml.safe_load(prior.read_text()).items() if key != "installer"}))
+    assert plan_cfn_drill.main(["--manifest", candidate, "--prior-manifest", str(prior)]) == 1
+    assert "names no installer commit" in capsys.readouterr().err
 
 
 def test_the_candidate_is_no_earlier_release_of_itself(tmp_path, capsys):

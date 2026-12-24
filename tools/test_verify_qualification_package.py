@@ -143,6 +143,7 @@ def test_the_install_proof_verifies_the_copy_at_the_lock_s_installer_commit_befo
     harness = next(index for index, step in enumerate(steps) if (step.get('with') or {}).get('path') == 'harness')
     assert harness < verified < credentials
     assert steps[harness]['with']['ref'] == '${{ inputs.harness_commit || steps.package.outputs.installer_sha }}'
+    assert steps[verified]['if'] == "inputs.template_url == ''"
 
 
 @pytest.mark.parametrize('kind', ['launch-stack', 'runs-itself'])

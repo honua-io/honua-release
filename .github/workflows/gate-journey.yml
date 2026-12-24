@@ -284,6 +284,15 @@ jobs:
           [[ -s "$HONUA_GATE_RECEIPT_PATH" ]] || { echo "::error::The installed journey wrote no result"; exit 1; }
           echo "status=$(jq -r 'if .passed then "pass" else "fail" end' "$HONUA_GATE_RECEIPT_PATH")" >> "$GITHUB_OUTPUT"
           exit "$code"
+      - name: Name the Console commit the journey came from
+        if: ${{ !cancelled() }}
+        env:
+          RESULT: ${{ runner.temp }}/round/journey-installed.json
+        run: |
+          set -euo pipefail
+          [[ -s "$RESULT" ]] || exit 0
+          jq --arg sha "$(git -C console rev-parse HEAD)" '.consoleSha = $sha' "$RESULT" > "$RESULT.named"
+          mv "$RESULT.named" "$RESULT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

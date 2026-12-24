@@ -41,6 +41,18 @@ def test_the_restored_database_of_a_lost_drill_is_removed_even_after_its_stack(m
     assert {"delete-db-instance", "delete-db-snapshot"} <= set(account.operations()) and report.failed == []
 
 
+def test_a_drill_whose_databases_cannot_be_read_is_reported_and_its_stack_still_deleted(monkeypatch):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    account = DrillAws()
+    answers = iter([{"ResponseMetadata": {}}])
+    list_resources = account._list_stack_resources
+    account._list_stack_resources = lambda args: next(answers, None) or list_resources(args)
+    monkeypatch.setattr(account, "_after_deletion", lambda answer, _args: answer)
+    report = sweep_stacks(account)
+    assert "delete-stack" in account.operations()
+    assert any("restored databases could not be looked up" in failure["reason"] for failure in report.failed)
+
+
 def test_restored_names_keep_their_ending_for_a_long_database_name():
     names = restore_names("honua-gate-" + "a" * 52, STACK_NAME)
     ending = drill_suffix(STACK_NAME)

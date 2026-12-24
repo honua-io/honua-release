@@ -230,7 +230,7 @@ class _Search:
             if state is None:
                 continue
             policy = stack.definition(item.logical_id).get('UpdateReplacePolicy')
-            documented = policy in RETAINED_POLICIES
+            documented = policy in RETAINED_POLICIES or state == SCHEDULED_FOR_DELETION
             if item.resource_type == SNAPSHOT:
                 in_kept_vault = item.physical_id.startswith(BACKUP_SNAPSHOT_PREFIX) and stack.kept(BACKUP_VAULT)
                 documented = policy == FINAL_SNAPSHOT_POLICY or in_kept_vault
@@ -259,7 +259,7 @@ class _Search:
         for key_id in self._read('keys tagged as the stack', keys_with_stack_tags, self._stack, missing=[]):
             state = self._read('a key tagged as the stack', key_state, key_id)
             if state is not None and (KEY, key_id) not in self._found and not self._is_listed_elsewhere(key_id, own_ids):
-                self._add(key_id, Leftover(KEY, '', False, state, key_id))
+                self._add(key_id, Leftover(KEY, '', state == SCHEDULED_FOR_DELETION, state, key_id))
 
     def _is_listed_elsewhere(self, physical_id: str, own_ids: set[str]) -> bool:
         """Whether another gate stack lists the resource. The stacks made closest in time are asked first."""

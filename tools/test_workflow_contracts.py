@@ -675,6 +675,23 @@ def test_promotion_dispatches_server_ga_container_tag_promotion(tmp_path: Path):
         assert res.returncode != 0 and rec == []
 
 
+def test_the_withdrawal_guide_names_the_floating_tags_and_points_them_back():
+    guide = (Path(__file__).resolve().parents[1] / "docs/RELEASE-WITHDRAWAL.md").read_text(encoding="utf-8")
+    publication, procedure = guide.split("## What an operator can do")
+    procedure, notice = procedure.split("## Advisory text")
+    for section in (publication, notice):
+        assert ":latest" in section and ":latest-aot" in section and ":<version>-aot" in section
+    assert "a container floating tag" not in notice
+
+    dispatch = next(step["run"] for step in _workflow("promote.yml")["jobs"]["promote"]["steps"]
+                    if "gh workflow run promote-server-tags.yml" in step.get("run", ""))
+    inputs = re.compile(r'-f "?(\w+)=')
+    assert set(inputs.findall(procedure)) == set(inputs.findall(dispatch)) == {
+        "server_aot_digest", "release_version", "channel", "dry_run"}
+    assert "-f channel=ga -f dry_run=true" in procedure
+    assert "server_aot_digest=<previous digest>" in procedure
+
+
 def test_promotion_request_uses_the_scoped_claude_app_identity():
     workflow = _workflow("request-promotion.yml")
     triggers = _triggers(workflow)
