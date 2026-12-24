@@ -35,6 +35,7 @@ FETCH_TIMEOUT_SECONDS = 60
 DIGEST_RE = re.compile(r'sha256:[0-9a-f]{64}')
 HEX_DIGEST_RE = re.compile(r'[0-9a-f]{64}')
 SERVER_IMAGE_PIN = 'Mappings.Published.Server.Image'
+SERVER_IMAGE_OVERRIDE = 'Parameters.ServerImageUri.Default'
 SERVER_REPOSITORIES = frozenset({'ghcr.io/honua-io/honua-server'})
 PINNED_IMAGE_RE = re.compile(r'(?P<repository>[^\s@]+?)(?::\w[\w.-]*)?@(?P<digest>sha256:[0-9a-f]{64})')
 
@@ -123,16 +124,20 @@ def candidate_server_digest(manifest: dict) -> str:
     return digest
 
 
-def _published_server_image(template: bytes) -> object:
-    value: object = parse_template_body(template.decode('utf-8'))
-    for key in SERVER_IMAGE_PIN.split('.'):
+def _template_value(template: dict, path: str) -> object:
+    value: object = template
+    for key in path.split('.'):
         value = value.get(key) if isinstance(value, dict) else None
     return value
 
 
 def require_server_image(template: bytes, server_digest: str, label: str) -> None:
     """Refuse a package whose entry template installs another server than `server_digest`."""
-    image = _published_server_image(template)
+    document = parse_template_body(template.decode('utf-8'))
+    if _template_value(document, SERVER_IMAGE_OVERRIDE) not in (None, ''):
+        raise PackageError(f'{label} {ENTRY_TEMPLATE} {SERVER_IMAGE_OVERRIDE} must be empty, because it replaces '
+                           f'{SERVER_IMAGE_PIN}')
+    image = _template_value(document, SERVER_IMAGE_PIN)
     pinned = PINNED_IMAGE_RE.fullmatch(image) if isinstance(image, str) else None
     if pinned is None:
         raise PackageError(f'{label} {ENTRY_TEMPLATE} {SERVER_IMAGE_PIN} must be <repository>@sha256:<64 hex>, '

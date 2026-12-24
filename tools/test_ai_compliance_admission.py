@@ -89,6 +89,13 @@ def test_a_passing_row_that_names_no_receipt_is_not_evidence():
     assert _drifted(report)["HONUA-AI-007"] == ["promise row aot-soak has no receipt inside the promise window"]
 
 
+@pytest.mark.parametrize("assertions", [{"live": True, "neverMeasured": True}, {"proposalOnly": 1}, {"proposalOnly": False}])
+def test_an_assertion_the_v2_row_does_not_prove_fails_the_control(assertions):
+    evidence = admission.AdmittedRows(_admitted_report(), RC_CANDIDATE, NOW)
+    failures, bound = evidence({"promiseRows": ["security-agent-default-deny"], "requiredAssertions": assertions})
+    assert failures == ["promise row agent-default-deny does not prove required assertions"] and bound == []
+
+
 def test_every_receipt_behind_a_row_is_bound_by_hash():
     evidence = admission.AdmittedRows(_admitted_report(), RC_CANDIDATE, NOW)
     failures, bound = evidence({"promiseRows": ["supply-sbom", "supply-scan"]})
@@ -108,7 +115,7 @@ def test_a_report_that_does_not_admit_this_candidate_is_refused(change):
 
 
 def test_the_v2_rows_check_what_the_v1_assertions_named():
-    assert set(admission.ADMISSION_ROWS.values()) <= set(promise.ROW_IDS)
+    assert {proof.row for proof in admission.ADMISSION_ROWS.values()} <= set(promise.ROW_IDS)
     assert "hardened-profile" in rounds.INSTALL_CHECKS and "operates-11" in rounds.RUNS_ITSELF_ROWS
     assert _row({"rows": CONTRACT["rows"]}, "supply")["producer"]["workflows"] == ["gate-sbom.yml", "gate-security.yml"]
 
@@ -136,7 +143,7 @@ def test_the_command_reads_no_v1_contract_or_run_when_given_an_admission_report(
     errors = [line for line in capsys.readouterr().err.splitlines() if line.startswith("::error::")]
     assert code == 1 and len(errors) == 1 and WHITE_HAT_CONTROL in errors[0]
     pack = json.loads((tmp_path / "out/ai-guardrails-evidence-pack.json").read_text(encoding="utf-8"))
-    assert {entry["row"] for entry in pack["boundReceipts"]} == set(admission.ADMISSION_ROWS.values())
+    assert {entry["row"] for entry in pack["boundReceipts"]} == {proof.row for proof in admission.ADMISSION_ROWS.values()}
 
 
 def test_rc_release_proves_the_pack_from_its_own_enforced_report():

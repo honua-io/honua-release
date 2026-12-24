@@ -1,27 +1,36 @@
 """AI compliance evidence taken from the release promise v2 report that admitted the candidate.
 
-The compliance matrix names promise v1 rows. ADMISSION_ROWS gives the v2 row whose receipt can pass only when
-the same assertions held: agent-default-deny counts every assertion of the agent safety verdict, install checks
-the Hardened profile, runs-itself includes operates-11, aot-soak applies the soak rigor rules, and supply needs
-both the SBOM and the scan receipt. A v1 row that is not listed has no v2 evidence, so its controls fail.
+The compliance matrix names promise v1 rows. ADMISSION_ROWS gives the v2 row that covers each one and the
+assertions its passing receipt proves. A v1 row that is not listed, or a required assertion the v2 row does not
+prove, has no evidence, so its controls fail.
 """
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any
+from typing import Any, NamedTuple
 
 import rc_gate_window as w
 from execution_order import instant
 import release_promise_v2 as promise
 
+
+class Proof(NamedTuple):
+    row: str
+    assertions: dict[str, Any]
+
+    def covers(self, required: dict[str, Any]) -> bool:
+        return all(name in self.assertions and type(self.assertions[name]) is type(value)
+                   and self.assertions[name] == value for name, value in required.items())
+
+
 ADMISSION_ROWS = {
-    "security-agent-default-deny": "agent-default-deny",
-    "security-hardened": "install",
-    "security-open-high": promise.SECURITY_SUMMARY_ROW,
-    "supply-sbom": "supply",
-    "supply-scan": "supply",
-    "operates-11": "runs-itself",
-    "aot-memory-soak": "aot-soak",
+    "security-agent-default-deny": Proof("agent-default-deny", dict.fromkeys(promise.AGENT_DENIAL_ASSERTIONS, True)),
+    "security-hardened": Proof("install", {"live": True, "protectionProfile": "Hardened"}),
+    "security-open-high": Proof(promise.SECURITY_SUMMARY_ROW, {}),
+    "supply-sbom": Proof("supply", {"producerPassed": True}),
+    "supply-scan": Proof("supply", {"producerPassed": True}),
+    "operates-11": Proof("runs-itself", {"live": True}),
+    "aot-memory-soak": Proof("aot-soak", {"live": True}),
 }
 
 
@@ -45,6 +54,10 @@ def _receipts(row: dict[str, Any]) -> list[dict[str, Any]]:
     return row["receipts"]
 
 
+def _distinct(items: list) -> list:
+    return [item for index, item in enumerate(items) if item not in items[:index]]
+
+
 class AdmittedRows:
     """Proves a control's promise rows from an admission report; a waived row is not evidence."""
 
@@ -54,21 +67,25 @@ class AdmittedRows:
         self._oldest = now - dt.timedelta(days=promise.load_contract()["windowDays"])
 
     def __call__(self, requirements: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
-        named = requirements["promiseRows"]
-        failures = [f"release promise v2 has no row for {name}" for name in named if name not in ADMISSION_ROWS]
+        required = requirements.get("requiredAssertions") or {}
+        failures: list[str] = []
         bound: list[dict[str, Any]] = []
-        for row_id in dict.fromkeys(ADMISSION_ROWS[name] for name in named if name in ADMISSION_ROWS):
-            problem = self._problem(self._rows[row_id])
+        for name in requirements["promiseRows"]:
+            proof = ADMISSION_ROWS.get(name)
+            problem = self._problem(proof, required) if proof else f"release promise v2 has no row for {name}"
             if problem:
-                failures.append(f"promise row {row_id} {problem}")
+                failures.append(problem)
             else:
-                bound += [{"row": row_id, "status": "PASS", **receipt} for receipt in _receipts(self._rows[row_id])]
-        return failures, bound
+                bound += [{"row": proof.row, "status": "PASS", **receipt} for receipt in _receipts(self._rows[proof.row])]
+        return _distinct(failures), _distinct(bound)
 
-    def _problem(self, row: dict[str, Any]) -> str | None:
+    def _problem(self, proof: Proof, required: dict[str, Any]) -> str | None:
+        row = self._rows[proof.row]
+        if not proof.covers(required):
+            return f"promise row {proof.row} does not prove required assertions"
         if row.get("status") != "PASS":
-            return f"status={row.get('status')}"
+            return f"promise row {proof.row} status={row.get('status')}"
         observed = [instant(receipt["observedAt"]) for receipt in _receipts(row)]
         if not observed or any(at is None or not self._oldest <= at <= self._now for at in observed):
-            return "has no receipt inside the promise window"
+            return f"promise row {proof.row} has no receipt inside the promise window"
         return None

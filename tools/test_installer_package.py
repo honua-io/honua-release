@@ -18,8 +18,9 @@ SERVER_DIGEST = 'sha256:' + '7' * 64
 SERVER_IMAGE = f'ghcr.io/honua-io/honua-server@{SERVER_DIGEST}'
 
 
-def published_template(image: str = SERVER_IMAGE) -> bytes:
-    return (f"Mappings:\n  Published:\n    Server:\n      Image: '{image}'\n"
+def published_template(image: str = SERVER_IMAGE, override_default: str = '') -> bytes:
+    return (f"Parameters:\n  ServerImageUri:\n    Type: String\n    Default: '{override_default}'\n"
+            f"Mappings:\n  Published:\n    Server:\n      Image: '{image}'\n"
             "Resources:\n  A:\n    Type: x\n    Name: !Sub '${AWS::StackName}-a'\n").encode()
 
 
@@ -164,6 +165,12 @@ def test_a_package_without_a_digest_pinned_server_image_is_refused(tmp_path, cap
 def test_a_package_pulling_the_server_from_an_unlisted_repository_is_refused(tmp_path, capsys, repository):
     assert _fetch(tmp_path, *_published(published_template(f'{repository}@{SERVER_DIGEST}'))) == 1
     assert repository in capsys.readouterr().err
+
+
+def test_a_package_whose_override_parameter_replaces_the_pinned_server_is_refused(tmp_path, capsys):
+    overridden = published_template(override_default='ghcr.io/honua-io/honua-server@sha256:' + '8' * 64)
+    assert _fetch(tmp_path, *_published(overridden)) == 1
+    assert 'ServerImageUri' in capsys.readouterr().err
 
 
 def test_a_tag_beside_the_candidate_digest_does_not_change_the_image(tmp_path):

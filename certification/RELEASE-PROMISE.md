@@ -257,8 +257,9 @@ any required pin is `pending`, or if `installer.package` and `installer.qualific
 the same URL or template hash, verification fails before any network call. The gates pass their own
 server image to every stack, so the image a customer gets by default is compared instead: the
 `Mappings.Published.Server.Image` of each package's `deploy.yaml` must name a repository in
-`SERVER_REPOSITORIES` and the digest of `components.honua-server`. The install receipt repeats that
-comparison for both packages with the digest the stack ran. A dispatch to
+`SERVER_REPOSITORIES` and the digest of `components.honua-server`, and the `ServerImageUri` default
+that would replace it must be empty. The install receipt repeats that comparison for both packages
+with the digest the stack ran. A dispatch to
 `produce-launch-stack-proof.yml` that names an https `template_url` installs that template instead,
 and a kept stack refuses the override.
 
@@ -355,7 +356,8 @@ are retired. RC admission (`rc-release.yml` / `tools/rc_gate_window.py`) evaluat
 
 The AI guardrails pack of an rc is proven from the report that admitted it (`gate-window.json`):
 `tools/ai_compliance_admission.py` maps each promise row the compliance matrix names to the v2 row
-whose receipt covers it. A waived row, or a receipt older than `windowDays`, is not evidence.
+whose receipt covers it and the assertions that receipt proves. A waived row, a receipt older than
+`windowDays` and an assertion the v2 row does not prove are not evidence.
 `security-whitehat` has no v2 row, so control `HONUA-AI-014` fails and `rc-release.yml` stays red
 until a ruling gives the white-hat review a v2 row or changes what that control claims.
 

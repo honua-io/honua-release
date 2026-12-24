@@ -51,6 +51,7 @@ FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
+AGENT_DENIAL_ASSERTIONS = ("live", "allMutatingRoutesChecked", "proposalOnly", "agentIdentityAudited")
 SECURITY_SUMMARY_ACTORS = frozenset({"mikemcdougall"})
 SECURITY_SUMMARY_FIELDS = ("schema", "row", "candidateId", "executed", "checks", "status", "observedAt", "observed",
                            "openHighFindings")

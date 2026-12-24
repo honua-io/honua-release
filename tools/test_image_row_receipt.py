@@ -95,7 +95,8 @@ def passing(gate):
                      'summary': {'surfaces': 6, 'casesExecuted': 400, 'failed': 0}},
             'container': {'restartCount': 0}},
         'gate-agent-safety': {
-            'verdict': {**PROOF_IDENTITY, 'status': 'PASS', 'assertions': {'live': True, 'proposalOnly': True}},
+            'verdict': {**PROOF_IDENTITY, 'status': 'PASS', 'assertions': {
+                'live': True, 'allMutatingRoutesChecked': True, 'proposalOnly': True, 'agentIdentityAudited': True}},
             'report': {'operations': [{}] * 3, 'routes': [{}] * 4, 'findings': {'unchecked': [], 'notProposal': []}}},
         'gate-sbom': {'gate-report': {**scan, 'gates': [
             _gate('sbom-platform'), _gate('sbom-server-image-amd64', AMD64), _gate('sbom-server-image-arm64', ARM64)]}},
@@ -177,6 +178,7 @@ def test_an_image_outside_the_pinned_index_is_never_a_pass(gate):
     ('gate-agent-safety', ['report', 'findings', 'notProposal'], ['createService']),
     ('gate-agent-safety', ['report', 'routes'], []),
     ('gate-agent-safety', ['verdict', 'assertions', 'proposalOnly'], False),
+    ('gate-agent-safety', ['verdict', 'assertions'], {'live': True, 'proposalOnly': True}),
     ('gate-agent-safety', ['verdict', 'status'], 'FAIL'),
     ('gate-sbom', ['gate-report', 'gates', 1, 'imageDigest'], None),
     ('gate-sbom', ['gate-report', 'gates', 1, 'imageDigest'], ARM64),
