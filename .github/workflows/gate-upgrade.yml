@@ -843,7 +843,7 @@ jobs:
           LOCK_DIGEST: ${{ inputs.platform_lock_digest || inputs.lock_digest }}
         run: |
           set -euo pipefail
-          python3 tools/fetch_live_gate_artifact.py \
+          python3 tools/fetch_verified_evidence.py \
             --repo "$GITHUB_REPOSITORY" \
             --run-id "$SOURCE_RUN_ID" \
             --workflow produce-cfn-upgrade-dr-proof.yml \
