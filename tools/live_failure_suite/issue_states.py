@@ -32,7 +32,7 @@ def _read_state(reference: str, send: Callable[..., Any]) -> str:
     try:
         answer = send("GET", f"https://api.github.com/repos/{repository}/issues/{number}", headers=headers,
                       timeout=READ_TIMEOUT_SECONDS)
-        state = (NO_ACCESS if answer.status_code in NO_ACCESS_CODES else
+        state = (NO_ACCESS if _refuses_access(answer) else
                  answer.json().get("state") if answer.status_code == 200 else f"HTTP {answer.status_code}")
     # The error's own text would name the repository.
     except (OSError, ValueError, AttributeError) as error:
@@ -43,6 +43,11 @@ def _read_state(reference: str, send: Callable[..., Any]) -> str:
         print(f"::warning::The token may not read {reference}, so evidence that waits for it "
               "stays optional even after the issue is closed.")
     return state
+
+
+def _refuses_access(answer: Any) -> bool:
+    """GitHub also answers 403 to a token that has used up its requests."""
+    return answer.status_code in NO_ACCESS_CODES and answer.headers.get("x-ratelimit-remaining") != "0"
 
 
 def write_issue_states(issues: IssueStates, out_dir: Path) -> None:

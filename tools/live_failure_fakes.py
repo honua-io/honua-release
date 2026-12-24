@@ -486,8 +486,10 @@ class FakeAws:
         return found
 
     def cloudwatch_describe_alarm_history(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        if "CompositeAlarm" in asked_alarm_types(args):
+            raise AwsCommandError("aws cloudwatch describe-alarm-history failed (AccessDenied)", "AccessDenied")
         [name] = values_of("--alarm-name", args)
-        times = self.world.alarm_history.get(name, []) if alarm_type(name) in asked_alarm_types(args) else []
+        times = self.world.alarm_history.get(name, []) if alarm_type(name) == "MetricAlarm" else []
         return {"AlarmHistoryItems": [
             {"Timestamp": at, "HistorySummary": "Alarm updated from OK to ALARM"} for at in times]}
 

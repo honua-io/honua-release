@@ -253,8 +253,20 @@ def test_a_composite_alarm_during_a_good_upgrade_is_red():
     subject = lab()
     subject.world.find = lambda _rule, **_facts: None
     subject.world.time.after(60, lambda: subject.world.raise_alarm("OpsAlarmSiteDown"))
-    subject.world.time.after(65, subject.world.clear_alarms)
     red(subject.run("upgrade_good_config"), "OpsAlarmSiteDown")
+
+
+def test_a_composite_alarm_beside_the_release_alarm_does_not_hide_the_cause():
+    subject = lab()
+    fire = subject.world.raise_alarm
+
+    def fire_both(logical_id):
+        fire("OpsAlarmSiteDown")
+        fire(logical_id)
+
+    subject.world.raise_alarm = fire_both
+    evidence = evidence_of(subject, "bake_time_synthetic_probe")
+    assert "OpsAlarmTarget5xx" in evidence["the alarm that fired in the bake window"]["held"]
 
 
 def judged(item: CauseEvidence, *facts: dict, **values: tuple[str, ...]) -> dict:
@@ -324,13 +336,13 @@ def answer_states(monkeypatch, answers: dict[str, tuple[int, str]]) -> list[tupl
                         ("INSTALLER_ISSUES_TOKEN", "installer-token")):
         monkeypatch.setenv(name, value)
 
-    def send(_method, url, headers, **_options):
+    def send(_method, url, **options):
         path = url.split("/repos/")[1]
-        asked.append((path, headers["Authorization"]))
-        status, state = answers.get(path.split("/")[1], (200, "open"))
+        asked.append((path, options["headers"]["Authorization"]))
+        status, state, *headers = answers.get(path.split("/")[1], (200, "open"))
         if status == 0:
             raise ConnectionError(f"no route to {url}")
-        return Answer(status, {"state": state})
+        return Answer(status, {"state": state}, *headers)
 
     monkeypatch.setattr("live_failure_suite.cli.http_sender", lambda: send)
     return asked
@@ -353,7 +365,8 @@ def test_the_states_are_read_once_with_each_repositorys_own_token_and_kept_for_t
         load_issue_states(tmp_path, [LIVENESS])
 
 
-@pytest.mark.parametrize("answer", [(500, "open"), (200, "draft"), (0, "")])
+@pytest.mark.parametrize("answer", [
+    (500, "open"), (200, "draft"), (0, ""), (403, "closed", {"x-ratelimit-remaining": "0"})])
 def test_an_unreadable_state_stops_the_run_without_naming_the_repository(tmp_path, monkeypatch, answer):
     answer_states(monkeypatch, {"hidden-name": answer})
     with pytest.raises(ValueError, match="installer#439") as stopped:

@@ -156,9 +156,9 @@ class GateStack:
         return {name: states.get(name, "MISSING") for name in names}
 
     def alarm_times(self, name: str, since: str) -> list[str]:
-        """When the alarm entered ALARM since the given moment."""
+        """When the metric alarm entered ALARM since the given moment."""
         command = ("cloudwatch", "describe-alarm-history", "--alarm-name", name,
-                   "--history-item-type", "StateUpdate", "--start-date", since, *EVERY_ALARM_TYPE)
+                   "--history-item-type", "StateUpdate", "--start-date", since)
         items = all_pages(self._aws, command, "AlarmHistoryItems")
         return sorted(item["Timestamp"] for item in items if str(item.get("HistorySummary", "")).endswith("to ALARM"))
 
@@ -167,14 +167,17 @@ class GateStack:
         return {name: logical_id for logical_id, name in self.installation.resources.items() if "Alarm" in logical_id}
 
     def fired_alarms(self, since: str) -> list[dict[str, Any]]:
-        """Every time one of the install's alarms entered ALARM. An alarm that has not changed since has no history
-        to read."""
+        """Every time one of the install's metric alarms entered ALARM, and the composite alarms still in ALARM: AWS
+        shows a composite alarm's history only to a role that may read every alarm of the account."""
         ids = self.alarm_ids()
         found = self._aws("cloudwatch", "describe-alarms", *EVERY_ALARM_TYPE, "--alarm-names", *ids)
-        changed = [alarm["AlarmName"] for kind in ("MetricAlarms", "CompositeAlarms") for alarm in found.get(kind) or []
-                   if as_utc(alarm["StateTransitionedTimestamp"]) >= as_utc(since)]
-        return [{"at": at, "alarm": name, "logicalId": ids[name]}
-                for name in changed for at in self.alarm_times(name, since)]
+        metric, composite = (
+            [alarm for alarm in found.get(kind) or [] if as_utc(alarm["StateTransitionedTimestamp"]) >= as_utc(since)]
+            for kind in ("MetricAlarms", "CompositeAlarms"))
+        fired = [(alarm["AlarmName"], at) for alarm in metric for at in self.alarm_times(alarm["AlarmName"], since)]
+        fired += [(alarm["AlarmName"], alarm["StateTransitionedTimestamp"])
+                  for alarm in composite if alarm["StateValue"] == "ALARM"]
+        return [{"at": at, "alarm": name, "logicalId": ids[name]} for name, at in fired]
 
     def released_deployments(self, since: str) -> list[dict[str, Any]]:
         """ECS deployments started since the given moment, each with the task definition it released."""
