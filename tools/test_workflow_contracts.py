@@ -675,6 +675,37 @@ def test_promotion_dispatches_server_ga_container_tag_promotion(tmp_path: Path):
         assert res.returncode != 0 and rec == []
 
 
+def test_the_withdrawal_guide_names_the_floating_tags_and_points_them_back():
+    guide = (Path(__file__).resolve().parents[1] / "docs/RELEASE-WITHDRAWAL.md").read_text(encoding="utf-8")
+    publication, procedure = guide.split("## What an operator can do")
+    procedure, notice = procedure.split("## Advisory text")
+    for section in (publication, notice):
+        assert ":latest" in section and ":latest-aot" in section and ":<version>-aot" in section
+    assert "a container floating tag" not in notice
+
+    dispatch = next(step["run"] for step in _workflow("promote.yml")["jobs"]["promote"]["steps"]
+                    if "gh workflow run promote-server-tags.yml" in step.get("run", ""))
+    inputs = re.compile(r'-f "?(\w+)=')
+    assert set(inputs.findall(procedure)) == set(inputs.findall(dispatch)) == {
+        "server_aot_digest", "release_version", "channel", "dry_run"}
+    assert "-f channel=ga -f dry_run=true" in procedure
+    assert "server_aot_digest=<previous digest>" in procedure
+
+
+def test_the_devkit_workflow_packs_from_the_checkout_with_the_sdk_of_its_global_json():
+    jobs = _workflow("gp-devkit-candidate.yml")["jobs"]
+    package, qualification = jobs["package"], jobs["installed-qualification"]
+    steps = {step["name"]: step for step in package["steps"] if "name" in step}
+    pack = steps["Pack the actual CLI with source provenance"]
+    assert pack["working-directory"] == "server"
+    assert "dotnet pack src/Honua.Geoprocessing/Cli/Honua.Geoprocessing.Cli.csproj" in pack["run"]
+    assert 'global_json_version("server/global.json")' in steps["Read the SDK the server builds with"]["run"]
+    setup, = [step for step in package["steps"] if "setup-dotnet" in step.get("uses", "")]
+    assert setup["with"]["dotnet-version"] == "${{ steps.sdk.outputs.version }}"
+    acquired, = [step for step in qualification["steps"] if "tools/gp_fetch_sdk.py --version" in step.get("run", "")]
+    assert acquired["env"]["SDK_VERSION"] == "${{ needs.package.outputs.sdk_version }}"
+
+
 def test_promotion_request_uses_the_scoped_claude_app_identity():
     workflow = _workflow("request-promotion.yml")
     triggers = _triggers(workflow)
