@@ -2,24 +2,26 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass
+from typing import Any
 
 from .aws_calls import AwsCall
-from .gate_stack import SETTLED_STACK_STATUSES, GateStack
-from .injectors import (
-    ChangeSetRequest,
-    InjectionGuardError,
-    NO_ROLLBACK_TRIGGERS,
-    RollbackTriggers,
-    STACK_ID_RE,
-    TargetContext,
-    build_create_change_set_command,
-)
-from .models import INSTALL_LOGICAL_ID, CaseSpec
+from .gate_stack import RELEASE_ERROR_ALARMS, SETTLED_STACK_STATUSES, GateStack
+from .injectors import STACK_ID_RE, InjectionGuardError
+from .models import INSTALL_LOGICAL_ID
 from .waiting import Deadline, Moment
 
 CHANGE_SET_LIMIT_SECONDS = 300.0
 FAILED_UPDATE_SUFFIX = "_FAILED"
+ALARM_TRIGGER_TYPE = "AWS::CloudWatch::Alarm"
+
+
+@dataclass(frozen=True)
+class RollbackWatch:
+    """What makes CloudFormation undo an update: these alarms, until so many minutes after it deployed."""
+
+    alarms: tuple[str, ...]
+    minutes: int
 
 
 def alarm_arns(stack: GateStack, names: tuple[str, ...]) -> tuple[str, ...]:
@@ -30,6 +32,23 @@ def alarm_arns(stack: GateStack, names: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(f"arn:{partition}:cloudwatch:{region}:{account}:alarm:{name}" for name in names)
 
 
+def installer_rollback_watch(stack: GateStack, change_set: dict[str, Any]) -> RollbackWatch:
+    """Read back what the installer's script chose, and refuse an update no release error alarm can undo."""
+    names = stack.installation.alarm_names(RELEASE_ERROR_ALARMS)
+    if len(names) != len(RELEASE_ERROR_ALARMS):
+        raise InjectionGuardError(f"the install lacks one of the alarms {', '.join(RELEASE_ERROR_ALARMS)}")
+    configuration = change_set.get("RollbackConfiguration") or {}
+    triggers = [(item.get("Type"), item.get("Arn")) for item in configuration.get("RollbackTriggers") or []]
+    if not triggers:
+        raise InjectionGuardError("the installer's update script set no rollback triggers")
+    if sorted(triggers, key=str) != sorted((ALARM_TRIGGER_TYPE, arn) for arn in alarm_arns(stack, names)):
+        raise InjectionGuardError("the installer's rollback triggers are not the install's release error alarms")
+    minutes = configuration.get("MonitoringTimeInMinutes") or 0
+    if minutes <= 0:
+        raise InjectionGuardError("the installer's rollback triggers have no monitoring time after the update")
+    return RollbackWatch(RELEASE_ERROR_ALARMS, minutes)
+
+
 class ChangeSetRunner:
     def __init__(self, aws: AwsCall, stack: GateStack, deadline: Deadline) -> None:
         self._aws = aws
@@ -38,16 +57,11 @@ class ChangeSetRunner:
         self._pending = ""
         self._updated_before = ""
         self.executed: Moment | None = None
+        self.rollback_watch: RollbackWatch | None = None
 
-    def prepare(
-        self, spec: CaseSpec, context: TargetContext, rollback: RollbackTriggers = NO_ROLLBACK_TRIGGERS,
-    ) -> str:
-        """Create the change set and return its name; refuse one that does more than update the install in place."""
-        name = f"live-failure-{spec.case_id}-{context.client_token}".replace("_", "-")
-        current = replace(context, existing_parameters=self._stack.parameters(),
-                          stack_id=self._stack.installation.stack_id)
+    def review(self, name: str) -> None:
+        """Refuse a change set that does more than update the install in place, or that CloudFormation would not watch."""
         self._pending = name
-        self._aws(*build_create_change_set_command(spec, current, ChangeSetRequest(name, rollback)))
         self._deadline.wait_until(lambda: self._created(name), (CHANGE_SET_LIMIT_SECONDS, "the change set"))
         described = self._describe(name)
         changes = [item.get("ResourceChange") or {} for item in described.get("Changes") or []]
@@ -55,13 +69,13 @@ class ChangeSetRunner:
         if (described.get("NextToken") or scope != [(INSTALL_LOGICAL_ID, "Modify")]
                 or changes[0].get("Replacement") != "False"):
             raise InjectionGuardError("the change set does more than update the install in place")
-        return name
+        self.rollback_watch = installer_rollback_watch(self._stack, described)
 
     def execute(self, name: str) -> None:
         self._updated_before = self._stack.last_updated()
         requested = self._deadline.clock.moment()
         self._aws("cloudformation", "execute-change-set", "--stack-name", self._stack.installation.stack_id,
-                  "--change-set-name", name)
+                  "--change-set-name", name, "--no-disable-rollback")
         self.executed = requested
         self._pending = ""
 

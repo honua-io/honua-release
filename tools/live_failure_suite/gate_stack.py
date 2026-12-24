@@ -15,6 +15,7 @@ SETTLED_STACK_STATUSES = frozenset({"CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDAT
 SERVICE_ALARMS = ("OpsAlarmTarget5xx", "OpsAlarmTargetLatency", "OpsAlarmNoHealthyTargets")
 EDGE_ALARM = "OpsAlarmEdge5xx"
 RELEASE_ERROR_ALARMS = ("OpsAlarmTarget5xx", EDGE_ALARM)
+UPDATE_ACCEPTED = "UPDATE_COMPLETE"
 ROLLBACK_STARTED = "UPDATE_ROLLBACK_IN_PROGRESS"
 FAILOVER_COMPLETED = re.compile(r"failover (completed|to standby complete)")
 MAX_DESCRIBED_TASKS = 100
@@ -102,8 +103,11 @@ class GateStack:
     def last_updated(self) -> str:
         return str(self._describe(self.installation.stack_id).get("LastUpdatedTime", ""))
 
+    def description(self) -> dict[str, Any]:
+        return self._describe(self.installation.stack_id)
+
     def parameters(self) -> tuple[dict[str, Any], ...]:
-        return tuple(self._describe(self.installation.stack_id).get("Parameters") or [])
+        return tuple(self.description().get("Parameters") or [])
 
     def service(self) -> dict[str, Any]:
         installed = self.installation.resources
@@ -215,6 +219,13 @@ class GateStack:
                  "status": item["ResourceStatus"], "reason": item.get("ResourceStatusReason", "")}
                 for stack_id in (self.installation.stack_id, self.installation.install_id)
                 for item in self.stack_events(stack_id, since)]
+
+    def update_completed_at(self, since: str) -> dt.datetime | None:
+        """When the stack first counted as updated, which is before CloudFormation removes the old resources."""
+        accepted = [as_utc(item["Timestamp"]) for item in self.stack_events(self.installation.stack_id, since)
+                    if item.get("PhysicalResourceId") == self.installation.stack_id
+                    and item["ResourceStatus"].startswith(UPDATE_ACCEPTED)]
+        return min(accepted, default=None)
 
     def rollback_reason(self, since: str) -> str:
         """Why CloudFormation started to roll the stack back, in its own words."""

@@ -20,7 +20,7 @@ from live_failure_evidence import collect
 from live_failure_suite.assertions import redact_value
 from live_failure_suite.aws_calls import all_pages
 from live_failure_suite.gate_stack import discover_installation
-from live_failure_suite.models import DEFAULT_BAKE_WINDOW_MINUTES, GATE_STACK_NAME_RE, StackVariant
+from live_failure_suite.models import GATE_STACK_NAME_RE, StackVariant
 from live_failure_suite.waiting import Clock, Deadline, StepTimeout
 from native_ecs_attempt import RetryableStackRead
 from reap_gate_stacks import delete_stack, retained_snapshots
@@ -146,10 +146,25 @@ def install_request(config: InstallConfig, variant: StackVariant, environ: dict[
         "MaxTtlHours": "6", "RunId": config.run_id, "AdminEmail": config.admin_email,
         "OpsNotificationEmail": config.admin_email,
         **sign_in_parameters(environ)}
-    return StackRequest(name, config.harness_dir / INSTALL_TEMPLATE, config.cfn_role_arn, parameters, {
-        **owner_tags(config), "honua:qualification": "true", "honua:chaos-target": "true",
+    # The installer's update script adds HonuaStack to an update that lacks it, which would then change every resource.
+    return StackRequest(name, install_template_url(config), config.cfn_role_arn, parameters, {
+        **owner_tags(config), "HonuaStack": name, "honua:qualification": "true", "honua:chaos-target": "true",
         "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral",
         "honua:stack-variant": variant.value, "honua:stack-name": name})
+
+
+def install_template_key(config: InstallConfig) -> str:
+    return f"templates/{config.template_version}/{INSTALL_TEMPLATE.name}"
+
+
+def install_template_url(config: InstallConfig) -> str:
+    return f"https://{config.template_bucket}.s3.{config.region}.amazonaws.com/{install_template_key(config)}"
+
+
+def publish_install_template(config: InstallConfig, aws: Any) -> None:
+    """The installer's update script takes a template by its URL only."""
+    aws("s3api", "put-object", "--bucket", config.template_bucket, "--key", install_template_key(config),
+        "--body", str(config.harness_dir / INSTALL_TEMPLATE), "--content-type", "application/yaml")
 
 
 def owner_tags(config: InstallConfig) -> dict[str, str]:
@@ -163,9 +178,11 @@ def create_install(config: InstallConfig, aws: Any, variant: StackVariant) -> No
     journal = Journal(config.journal_dir / "stacks.json")
     require_no_other_install(aws)
     publish_bound_template(config, build_disposable_template(config))
+    publish_install_template(config, aws)
     request = install_request(config, variant, dict(os.environ))
     require(GATE_STACK_NAME_RE.fullmatch(request.name) is not None, "the stack name is not a gate stack name")
-    stack = create(aws, request, lambda **facts: journal.record("install", variant=variant.value, **facts))
+    stack = create(aws, request, lambda **facts: journal.record(
+        "install", variant=variant.value, templateUrl=request.template, **facts))
     journal.record("install", url=discover_installation(aws, stack).origin)
     export_stack_url(journal.stacks["install"]["url"])
 
@@ -189,7 +206,6 @@ def experiments_request(config: InstallConfig, aws: Any, install: dict[str, Any]
         "TargetServiceName": installation.service_name,
         "TargetDatabaseArn": prefix.format(service="rds") + f"db:{database}",
         "TargetDatabaseInstanceIdentifier": database,
-        "BakeWindowMinutes": str(DEFAULT_BAKE_WINDOW_MINUTES),
         "ServiceHealthAlarmArn": alarm + installation.resources["OpsAlarmNoHealthyTargets"],
         "ServiceErrorAlarmArn": alarm + installation.resources["OpsAlarmTarget5xx"],
         "BudgetNotificationEmail": config.admin_email,

@@ -366,7 +366,8 @@ def test_the_states_are_read_once_with_each_repositorys_own_token_and_kept_for_t
 
 
 @pytest.mark.parametrize("answer", [
-    (500, "open"), (200, "draft"), (0, ""), (403, "closed", {"x-ratelimit-remaining": "0"})])
+    (500, "open"), (200, "draft"), (0, ""), (403, "closed", {"x-ratelimit-remaining": "0"}),
+    (403, "closed", {"retry-after": "60"})])
 def test_an_unreadable_state_stops_the_run_without_naming_the_repository(tmp_path, monkeypatch, answer):
     answer_states(monkeypatch, {"hidden-name": answer})
     with pytest.raises(ValueError, match="installer#439") as stopped:

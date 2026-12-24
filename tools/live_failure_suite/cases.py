@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 from .assertions import titled_kind
 from .cause_catalogue import CAUSE_EVIDENCE
 from .models import (
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
-    DEFAULT_BAKE_WINDOW_MINUTES,
     DEFAULT_DEPLOYMENT_STRATEGY,
     GATE_TAG_KEY,
     GATE_TAG_VALUE,
@@ -222,13 +219,12 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             target_scope=TAG_SCOPE,
             parameters={
                 "deploymentStrategy": DEFAULT_DEPLOYMENT_STRATEGY,
-                "bakeWindowMinutes": DEFAULT_BAKE_WINDOW_MINUTES,
                 "parameterKey": "QualificationFault",
                 "parameterValue": "ServeErrors",
             },
             description=(
                 "Release a server that passes its health checks and answers every other request with an error. "
-                "The stack update names the install's 5xx alarms as rollback triggers for the bake window."
+                "The installer's update script names the install's 5xx alarms as rollback triggers for the bake window."
             ),
         ),
         pass_rule=PassRule(
@@ -365,16 +361,6 @@ CASE_SETS: dict[str, tuple[str, ...]] = {
     "core": CORE_CASES,
     "all": tuple(spec.case_id for spec in _CASE_LIST),
 }
-
-
-def with_bake_window(cases: tuple[CaseSpec, ...], minutes: int) -> tuple[CaseSpec, ...]:
-    """The same cases, with the bake window this run was asked for."""
-    return tuple(
-        replace(spec, injection=replace(
-            spec.injection, parameters={**spec.injection.parameters, "bakeWindowMinutes": minutes}))
-        if spec.kind is CaseKind.BAKE_PROBE else spec
-        for spec in cases
-    )
 
 
 def get_case(case_id: str) -> CaseSpec:

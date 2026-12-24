@@ -232,9 +232,9 @@ def test_the_install_request_carries_every_tag_the_experiments_and_the_reaper_ma
     request = live_failure_stack.install_request(config, StackVariant.STANDARD, {"HONUA_GATE_OIDC_CLIENT_ID": "id"})
     assert request.name == STACK_NAME
     assert request.tags == {
-        "HonuaGate": "true", "HonuaGateAttempt": f"{RUN_ID}-1", "honua:qualification": "true",
-        "honua:chaos-target": "true", "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral", "honua:stack-variant": "standard",
-        "honua:stack-name": STACK_NAME}
+        "HonuaGate": "true", "HonuaGateAttempt": f"{RUN_ID}-1", "honua:qualification": "true", "honua:chaos-target": "true",
+        "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral", "honua:stack-variant": "standard",
+        "honua:stack-name": STACK_NAME, "HonuaStack": STACK_NAME}
     assert request.parameters["OidcClientId"] == "id"
     assert "OidcAuthority" not in request.parameters
 
@@ -277,6 +277,28 @@ def test_the_experiments_stack_tags_leave_every_tag_the_guard_reads_intact(confi
     answers = {"list-experiment-templates": {"experimentTemplates": [stored]},
                "get-experiment-template": {"experimentTemplate": template}}
     assert resolve_fis_template(lambda _service, operation, *_args: answers[operation], spec, context)[0] == "EXT1"
+
+
+def test_the_install_is_created_from_the_template_url_its_updates_will_use(config, monkeypatch):
+    calls = []
+
+    def answer(service, operation, *args):
+        calls.append((service, operation, *args))
+        return {"StackId": STACK_ID, "Stacks": [{}]}
+
+    for step in ("validate_config", "require_no_other_install", "build_disposable_template", "publish_bound_template"):
+        monkeypatch.setattr(live_failure_stack, step, lambda *_: None)
+    monkeypatch.setattr(live_failure_stack, "discover_installation", lambda *_: SimpleNamespace(origin="https://x"))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    live_failure_stack.create_install(config, as_gate_lane(answer), StackVariant.STANDARD)
+    [published] = [call for call in calls if call[:2] == ("s3api", "put-object")]
+    options = dict(zip(published[2::2], published[3::2]))
+    url = f"https://{options['--bucket']}.s3.us-east-1.amazonaws.com/{options['--key']}"
+    assert options["--key"].endswith("/ephemeral-test-stack.yaml")
+    assert options["--body"].endswith("aws/cloudformation/chaos/ephemeral-test-stack.yaml")
+    [created] = [call for call in calls if call[1] == "create-stack"]
+    assert created[created.index("--template-url") + 1] == url
+    assert json.loads((config.journal_dir / "stacks.json").read_text())["install"]["templateUrl"] == url
 
 
 def test_a_stack_is_recorded_before_it_is_awaited(config, tmp_path):

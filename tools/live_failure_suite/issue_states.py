@@ -47,7 +47,8 @@ def _read_state(reference: str, send: Callable[..., Any]) -> str:
 
 def _refuses_access(answer: Any) -> bool:
     """GitHub also answers 403 to a token that has used up its requests."""
-    return answer.status_code in NO_ACCESS_CODES and answer.headers.get("x-ratelimit-remaining") != "0"
+    limited = answer.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in answer.headers
+    return answer.status_code in NO_ACCESS_CODES and not limited
 
 
 def write_issue_states(issues: IssueStates, out_dir: Path) -> None:
