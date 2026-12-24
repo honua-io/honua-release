@@ -60,8 +60,6 @@ source "$HERE/lib/report.sh"
 # The local stack has one topology: the durable control plane on PostgreSQL.
 export E2E_REPORT_TOPOLOGY=postgresql
 DRIVERS=(mcp protocols gp formats console demos)
-# A driver that exits 0 without a verdict on one of these fails the gate.
-E2E_REQUIRED_SCENARIOS="${E2E_REQUIRED_SCENARIOS:-$(required_scenarios "$E2E_DIR/drivers")}"; export E2E_REQUIRED_SCENARIOS
 
 cmd_check() {
   echo "== static checks =="
@@ -132,6 +130,8 @@ cmd_run() {
   [ "$booted" = 0 ] && bash "$HERE/boot.sh" down || true
 
   echo "== assembling gate-report.json =="
+  # A driver that exits 0 without a verdict on one of its scenarios fails the gate.
+  export E2E_REQUIRED_SCENARIOS="${E2E_REQUIRED_SCENARIOS:-$(required_scenarios "$E2E_DIR/drivers")}"
   if assemble_report "$E2E_OUT"; then
     echo "== formatCoverage[] =="; jq -r '.formatCoverage[] | "  \(.format): read=\(.read) write=\(.write) roundtrip=\(.roundtrip)"' "$E2E_OUT/gate-report.json" || true
     cp "$E2E_OUT/gate-report.json" "$E2E_DIR/gate-report.json"
