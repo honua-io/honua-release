@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import subprocess
 
 import pytest
 
-from tools.live_failure_suite import StackVariant, get_case
+from launch_stack_aws import AwsCommandError, AwsJsonTransport
+from tools.live_failure_suite import StackVariant, evaluate_suite, get_case, render_summary_markdown
 from tools.live_failure_suite.assertions import (
     DataProbe,
     ProbeTransport,
@@ -14,6 +16,7 @@ from tools.live_failure_suite.assertions import (
     redact_value,
 )
 from tools.live_failure_suite.cli import main as cli_main
+from tools.live_failure_suite.models import CaseObservation
 from tools.live_failure_suite.injectors import (
     InjectionGuardError,
     TargetContext,
@@ -108,7 +111,6 @@ def test_resolve_fis_template_and_verify_target_use_injected_client():
                             "HonuaGate": "true",
                             "honua:chaos-target": "true",
                             "honua:stack-name": "honua-gate-42",
-                            "honua:stack-role": "fis-template",
                             "honua:stack-variant": "standard",
                             "honua:chaos-case": "ecs_task_kill",
                         },
@@ -153,7 +155,6 @@ def _make_ha_aws(tag_variant: str, param_variant: str):
                         "HonuaGate": "true",
                         "honua:chaos-target": "true",
                         "honua:stack-name": "honua-gate-42",
-                        "honua:stack-role": "fis-template",
                         "honua:stack-variant": tag_variant,
                         "honua:chaos-case": "database_failover",
                     },
@@ -213,7 +214,6 @@ def test_resolve_fis_template_rejects_other_stack_template():
                         "HonuaGate": "true",
                         "honua:chaos-target": "true",
                         "honua:stack-name": "honua-gate-99",
-                        "honua:stack-role": "fis-template",
                         "honua:chaos-case": "ecs_task_kill",
                     },
                 }
@@ -224,6 +224,51 @@ def test_resolve_fis_template_rejects_other_stack_template():
     ctx = TargetContext(stack_name="honua-gate-42", region="us-east-1", client_token="tok-1")
     with pytest.raises(InjectionGuardError):
         resolve_fis_template(fake_aws, spec, ctx)
+
+
+def _resolve_among(templates):
+    spec = get_case("ecs_task_kill")
+    context = TargetContext(stack_name="honua-gate-42", region="us-east-1", client_token="tok-1")
+    return resolve_fis_template(lambda *args: {"experimentTemplates": templates}, spec, context)
+
+
+def test_missing_fis_template_error_names_the_searched_tags_and_what_differs():
+    own = {"HonuaGate": "true", "honua:chaos-target": "true", "honua:stack-name": "honua-gate-42",
+           "honua:stack-variant": "high-availability", "honua:chaos-case": "ecs_task_kill"}
+    other = {**own, "honua:stack-name": "honua-gate-99"}
+    with pytest.raises(InjectionGuardError) as refused:
+        _resolve_among([{"id": "EXTown", "tags": own}, {"id": "EXTother", "tags": other}, {"id": "EXTbare"}])
+    message = str(refused.value)
+    assert "found 0 of 3 listed" in message
+    for searched in ("HonuaGate=true", "honua:chaos-target=true", "honua:stack-name=honua-gate-42",
+                     "honua:stack-variant=standard", "honua:chaos-case=ecs_task_kill"):
+        assert searched in message
+    assert "EXTown has honua:stack-variant=high-availability" in message
+    assert "EXTother" not in message
+    skipped = CaseObservation(case_id="ecs_task_kill", executed=False, error=message)
+    summary = evaluate_suite([get_case("ecs_task_kill")], {"ecs_task_kill": skipped})
+    assert message in render_summary_markdown(summary)
+
+
+def test_empty_fis_listing_is_told_apart_from_a_tag_mismatch():
+    with pytest.raises(InjectionGuardError, match="AWS listed no experiment template at all"):
+        _resolve_among([])
+
+
+def test_two_matching_fis_templates_are_refused():
+    tags = {"HonuaGate": "true", "honua:chaos-target": "true", "honua:stack-name": "honua-gate-42",
+            "honua:stack-variant": "standard", "honua:chaos-case": "ecs_task_kill"}
+    with pytest.raises(InjectionGuardError, match="found 2 of 2 listed"):
+        _resolve_among([{"id": "EXT1", "tags": tags}, {"id": "EXT2", "tags": tags}])
+
+
+def test_denied_fis_listing_is_reported_as_denied():
+    denied = subprocess.CompletedProcess(
+        [], 254, "", "An error occurred (AccessDeniedException) when calling the ListExperimentTemplates operation")
+    aws = AwsJsonTransport("us-east-1", runner=lambda *_args, **_options: denied)
+    context = TargetContext(stack_name="honua-gate-42", region="us-east-1", client_token="tok-1")
+    with pytest.raises(AwsCommandError, match=r"fis list-experiment-templates failed \(AccessDeniedException\)"):
+        resolve_fis_template(aws, get_case("ecs_task_kill"), context)
 
 
 @pytest.mark.parametrize("unsafe", [

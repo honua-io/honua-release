@@ -98,19 +98,19 @@ class ExperimentRunner:
 
     def require_quiet_alarms(self, prepared: PreparedExperiment) -> None:
         """Start only when every stop alarm is OK: FIS does not document what an alarm already firing does."""
-        states: set[str] = set()
+        states: dict[str, str] = {}
 
         def judged() -> bool:
-            states.clear()
-            states.update(self._stack.alarm_states(prepared.stop_alarms).values())
-            return "INSUFFICIENT_DATA" not in states
+            states.update(self._stack.alarm_states(prepared.stop_alarms))
+            return "INSUFFICIENT_DATA" not in states.values()
 
         try:
             self._deadline.wait_until(judged, (NEW_ALARM_LIMIT_SECONDS, "the stop alarms to have data"))
         except StepTimeout:
             pass
-        if states != {"OK"}:
-            raise InjectionGuardError(f"stop alarms are not OK: {', '.join(sorted(states))}")
+        problems = [f"{name} is {state}" for name, state in sorted(states.items()) if state != "OK"]
+        if problems:
+            raise InjectionGuardError(f"stop alarms are not OK: {', '.join(problems)}")
 
     def start(self, prepared: PreparedExperiment, spec: CaseSpec, context: TargetContext) -> None:
         token = f"{context.client_token}-{spec.case_id}".replace("_", "-")

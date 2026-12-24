@@ -166,7 +166,7 @@ def test_a_target_outside_the_install_stops_the_experiment():
 def test_nothing_starts_unless_every_stop_alarm_is_ok(alarm, state):
     subject = lab()
     subject.world.alarms[alarm] = state
-    expected = "stop alarms are not OK" if alarm == STOP_ALARM else "waiting for the install to be healthy"
+    expected = f"stop alarms are not OK: {alarm} is {state}" if alarm == STOP_ALARM else "waiting for the install to be healthy"
     red(subject.run("ecs_task_kill"), expected)
     assert subject.aws.did("fis", "start-experiment") == 0
 

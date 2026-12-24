@@ -389,6 +389,10 @@ class FakeAws:
         }
 
 
+# CloudFormation puts a stack's tags on its experiment templates, over a template's own tag of the same key.
+EXPERIMENTS_STACK_TAGS = {"honua:stack-role": "fis-harness"}
+
+
 def fis_template(case_id: str, variant: StackVariant) -> dict[str, Any]:
     """A stored experiment template, as the companion stack creates it."""
     scope = {"HonuaGate": "true", "honua:chaos-target": "true", "honua:stack-name": STACK_NAME}
@@ -409,6 +413,6 @@ def fis_template(case_id: str, variant: StackVariant) -> dict[str, Any]:
         "targets": {"target": target}, "actions": {"action": action},
         "stopConditions": [{"source": "aws:cloudwatch:alarm", "value": alarm_arn(name)} for name in alarms],
         "experimentOptions": {"accountTargeting": "single-account", "emptyTargetResolutionMode": "fail"},
-        "tags": {**scope, "honua:stack-role": "fis-template", "honua:stack-variant": variant.value,
-                 "honua:chaos-case": case_id, "Name": f"{STACK_NAME}-{case_id}"},
+        "tags": {"honua:stack-variant": variant.value, "honua:chaos-case": case_id,
+                 "Name": f"{STACK_NAME}-{case_id.replace('_', '-')}", **scope, **EXPERIMENTS_STACK_TAGS},
     }
