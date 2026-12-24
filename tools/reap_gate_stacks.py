@@ -28,7 +28,7 @@ from gate_buckets import answer_unless, delete_bucket
 from gate_restored_databases import remove_restored_copy, restore_names, restores_database
 from gate_stacks import listed_gate_stacks
 from launch_stack_aws import AwsCliAdapter, AwsCommandError, disable_deletion_protection
-from launch_stack_observations import ObservationError
+from launch_stack_observations import ObservationError, resource_summaries
 from leftover_reads import BUCKET, manual_snapshots, parse_time
 from stack_leftovers import describe_leftover, remaining_resources, template_resources, undocumented
 
@@ -132,13 +132,8 @@ def _delete_once(aws: Any, stack_id: str) -> str:
     return str(_describe(aws, stack_id).get('StackStatus', ''))
 
 
-def _resources(aws: Any, stack_id: str) -> list[dict]:
-    summaries = aws('cloudformation', 'list-stack-resources', '--stack-name', stack_id)
-    return summaries.get('StackResourceSummaries', [])
-
-
 def _resources_in(aws: Any, stack_id: str, status: str) -> list[dict]:
-    return [item for item in _resources(aws, stack_id) if item.get('ResourceStatus') == status]
+    return [item for item in resource_summaries(aws, stack_id) if item.get('ResourceStatus') == status]
 
 
 def _failed_resources(aws: Any, stack_id: str) -> list[str]:
@@ -161,7 +156,7 @@ def delete_stack(aws: Any, stack: dict, role_arn: str) -> dict:
 def database_instances(aws: Any, stack_id: str) -> list[str]:
     """The names of the database instances of a stack and its nested stacks, deleted ones included."""
     names: list[str] = []
-    for item in _resources(aws, stack_id):
+    for item in resource_summaries(aws, stack_id):
         physical_id = item.get('PhysicalResourceId')
         if physical_id and item.get('ResourceType') == DATABASE_TYPE:
             names.append(physical_id)
@@ -261,7 +256,7 @@ def _remove_restored_databases(aws: Any, stack: dict, report: ReapReport) -> Non
     try:
         problems = [problem for database_id in database_instances(aws, stack['StackId'])
                     for problem in remove_restored_copy(aws, restore_names(database_id, name))]
-    except (AwsCommandError, TimeoutError) as error:
+    except (AwsCommandError, ObservationError, TimeoutError) as error:
         problems = [f'restored databases could not be looked up: {error}']
     report.failed += [{'stack': name, 'reason': problem} for problem in problems]
 

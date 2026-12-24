@@ -146,6 +146,40 @@ def test_a_key_or_secret_in_its_waiting_period_is_reported_as_scheduled():
                           ('Secret', 'AdminSecret', None): ('scheduled for deletion', True)}
 
 
+def test_a_deletion_that_failed_is_not_excused_by_a_waiting_period():
+    aws = DeletedStackAws([('StackKey', 'key-1', 'DELETE_FAILED')])
+    aws.account.keys = {'key-1': 'PendingDeletion'}
+    assert found(aws) == {('Key', 'StackKey', None): ('scheduled for deletion', False)}
+
+
+def test_a_key_or_secret_an_update_removed_may_wait_for_its_deletion():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
+    aws.account.keys, aws.account.secrets = {'key-0': 'PendingDeletion'}, {SECRET: {'DeletedDate': LATER}}
+    aws.account.tagged = {key_arn('key-0'): OWNER_TAGS, SECRET: stack_tags('AdminSecret')}
+    assert set(found(aws).values()) == {('scheduled for deletion', True)}
+
+
+def test_a_key_made_before_an_update_changed_the_stacks_other_tags_is_found():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
+    aws.account.keys, aws.account.tagged = {'key-0': 'Enabled'}, {key_arn('key-0'): OWNER_TAGS}
+    assert [entry['name'] for entry in look(aws, tags={**OWNER_TAGS, 'Release': 'next'})] == ['key-0']
+
+
+def test_a_tagged_resource_of_an_unexpected_type_is_named_as_unreadable():
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
+    aws.account.tagged = {'arn:aws:rds:us-east-1:000000000000:cluster:other': stack_tags('Database')}
+    with pytest.raises(UnreadableLeftovers, match='unexpected type'):
+        look(aws)
+
+
+@pytest.mark.parametrize('missing', ['LogicalResourceId', 'ResourceStatus'])
+def test_a_listed_resource_without_its_id_or_status_is_named_as_unreadable(missing):
+    aws = DeletedStackAws([('Topic', 'topic', 'DELETE_COMPLETE')])
+    del aws.resources[STACK_ID][0][missing]
+    with pytest.raises(UnreadableLeftovers, match='no logical id or status'):
+        look(aws)
+
+
 def test_a_key_or_secret_reported_deleted_but_still_there_is_refused():
     aws = DeletedStackAws([('StackKey', 'key-1', 'DELETE_COMPLETE'), ('AdminSecret', SECRET, 'DELETE_COMPLETE')])
     aws.account.keys, aws.account.secrets = {'key-1': 'Enabled'}, {SECRET: {}}

@@ -41,7 +41,7 @@ def gate(monkeypatch, tmp_path, capsys):
     (tmp_path / "manifest.yaml").write_text(yaml.safe_dump(manifest))
     scan = tmp_path / "scan.cdx.json"
 
-    def run(attestations=None, lock=LOCK, scanned_digest=DIGEST):
+    def run(attestations=None, lock=LOCK, scanned_digest=DIGEST, architecture="amd64"):
         calls = []
 
         def gh(*arguments):
@@ -51,7 +51,7 @@ def gate(monkeypatch, tmp_path, capsys):
         monkeypatch.setattr(bom, "_gh_json", gh)
         scan.write_text(json.dumps({"metadata": {"component": {"version": scanned_digest}},
                                     "components": OPERATING_SYSTEM}))
-        code = bom.main(["--manifest", str(tmp_path / "manifest.yaml"), "--architecture", "amd64",
+        code = bom.main(["--manifest", str(tmp_path / "manifest.yaml"), "--architecture", architecture,
                          "--scan", str(scan)])
         return code, capsys.readouterr().out.strip(), json.loads(scan.read_text()), calls
 
@@ -96,6 +96,19 @@ def test_an_incomplete_or_foreign_statement_is_refused(gate, attestations, missi
 def test_an_unreadable_source_is_refused(gate, arguments, reason):
     code, why, _, _ = gate(attestations=verified(SHIPPED), **arguments)
     assert code == 1 and reason in why
+
+
+@pytest.mark.parametrize("architecture,runtime,digest", [
+    ("amd64", "linux-x64", DIGEST), ("arm64", "linux-arm64", "sha256:" + "c" * 64)])
+def test_the_lock_and_the_attestation_are_those_of_the_pinned_build(gate, architecture, runtime, digest):
+    _, _, _, (lock_read, attestation_read) = gate(
+        attestations=verified(SHIPPED, digest), scanned_digest=digest, architecture=architecture)
+    assert lock_read[-1] == (f"repos/honua-io/honua-server/contents/eng/nuget-locks/"
+                             f"honua-server.aot-postgis.{runtime}.lock.json?ref={SHA}")
+    assert attestation_read == (
+        "attestation", "verify", f"oci://ghcr.io/honua-io/honua-server@{digest}", "--repo", "honua-io/honua-server",
+        "--signer-workflow", "honua-io/honua-server/.github/workflows/nightly-container-build.yml", "--source-digest", SHA,
+        "--predicate-type", "https://cyclonedx.org/bom", "--format", "json")
 
 
 def test_names_compare_as_nuget_does():

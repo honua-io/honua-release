@@ -148,6 +148,22 @@ def test_a_proof_from_another_installer_package_is_refused(tmp_path, monkeypatch
     assert re.search('installer package|candidate lock|platform-lock.json', capsys.readouterr().err)
 
 
+@pytest.mark.parametrize('kind,facts', [('launch-stack', LAUNCH_STACK_FACTS), ('runs-itself', RUNS_ITSELF_FACTS)])
+def test_a_proof_without_an_installer_does_not_match_a_lock_without_one(tmp_path, monkeypatch, capsys, kind, facts):
+    monkeypatch.chdir(tmp_path)
+    Path('proof').mkdir()
+    Path('proof/platform-lock.json').write_text('{}')
+    digest = 'sha256:' + hashlib.sha256(b'{}').hexdigest()
+    install = {**candidate_lock.LAUNCH_STACK_INSTALL, **candidate_lock.RUNS_ITSELF_INSTALL}
+    Path(f'proof/{kind}-proof.json').write_text(json.dumps(
+        {**{key: value for key, value in facts.items() if key not in install}, **_identity(),
+         'platformLockDigest': digest}))
+    with pytest.raises(SystemExit):
+        emitter.main([kind, '--proof-dir', 'proof', '--server-sha', SHA, '--server-digest', DIGEST,
+                      '--lock-digest', digest, '--out', 'out'])
+    assert 'pins no installer commit' in capsys.readouterr().err
+
+
 def test_emit_whitehat(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pdir = Path('proof')

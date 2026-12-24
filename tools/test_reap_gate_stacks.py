@@ -12,6 +12,7 @@ from gate_buckets import DELETE_OBJECTS_BATCH
 from gate_lane_role_fake import as_gate_lane
 import reap_gate_stacks as reaper
 from launch_stack_aws import AwsCommandError
+from launch_stack_observations import ObservationError
 from leftover_account_fake import LeftoverAccount, bucket_arn
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +38,12 @@ def stack(name, created=OLD, status='CREATE_COMPLETE', tags=None, protected=Fals
             {'ParameterKey': 'DatabaseDeletionProtection', 'ParameterValue': 'false'},
         ],
     }
+
+
+@pytest.mark.parametrize('answer', [{}, {'StackResourceSummaries': None}])
+def test_a_resource_list_the_answer_does_not_hold_is_not_an_empty_stack(answer):
+    with pytest.raises(ObservationError, match='Incomplete stack resource response'):
+        reaper._failed_resources(lambda *_command: answer, STACK_ARN.format('honua-gate-1'))
 
 
 TEMPLATE = {'Resources': {'Database': {'Type': 'AWS::RDS::DBInstance', 'DeletionPolicy': 'Snapshot'}}}
