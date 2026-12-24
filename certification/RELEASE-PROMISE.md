@@ -257,7 +257,11 @@ Both `produce-launch-stack-proof.yml` and `produce-runs-itself-proof.yml` verify
 package prefix through `tools/installer_package.py` without credentials: `manifest.json` must hash
 to `manifestSha256`, and both `manifest.json` and `deploy.yaml` must give `templateSha256`. While
 any required pin is `pending`, or if `installer.package` and `installer.qualificationPackage` share
-the same URL or template hash, verification fails before any network call. The gates pass their own
+the same URL or template hash, verification fails before any network call. The same holds unless the
+qualification URL is the customer prefix with `-qualification` added to its version. Before the Launch Stack
+proof takes credentials, `tools/verify_qualification_package.py` runs the installer's own scripts at the
+lock's `installer.sha` on the published customer template and requires the published qualification template
+to be the result; every other file hash in the two `manifest.json` files must be equal. The gates pass their own
 server image to every stack, so the image a customer gets by default is compared instead: the
 `Mappings.Published.Server.Image` of each package's `deploy.yaml` must name a repository in
 `SERVER_REPOSITORIES` and the digest of `components.honua-server`, and the `ServerImageUri` default

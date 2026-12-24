@@ -27,7 +27,7 @@ on:
         type: string
         default: ""
       harness_commit:
-        description: Installer harness commit whose Launch Stack template is published (40 hex); empty pins trunk
+        description: Installer commit that published the candidate packages (40 hex); empty takes the lock's, the only one a gate accepts
         required: false
         type: string
         default: ""
@@ -151,7 +151,6 @@ jobs:
             echo "::error::harness_commit must be 40 lowercase hex characters"
             exit 1
           fi
-          echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
           if [[ -z "$STACK_SUFFIX" ]]; then
             stack_name="honua-gate-ls-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           elif [[ "$STACK_SUFFIX" == honua-gate-* ]]; then
@@ -203,7 +202,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: honua-io/honua-marketplace
-          ref: ${{ steps.preflight.outputs.harness_ref }}
+          ref: ${{ inputs.harness_commit || steps.package.outputs.installer_sha }}
           path: harness
           fetch-depth: 0
           token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
@@ -226,6 +225,13 @@ jobs:
             || { echo "::error::The installer harness commit is not on its trunk"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Installer harness: $sha" >> "$GITHUB_STEP_SUMMARY"
+
+      # The install receipt names the customer template, so the installed copy has to be derived from it.
+      - name: Verify that the qualification package is the customer package with the gate changes
+        if: inputs.template_url == ''
+        run: |
+          python3 tools/verify_qualification_package.py --package "$RUNNER_TEMP/package" \
+            --qualification-package "$RUNNER_TEMP/qualification-package" --harness harness
 
       - name: Assume release gate OIDC role
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2

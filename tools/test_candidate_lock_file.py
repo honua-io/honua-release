@@ -26,8 +26,9 @@ def checked_out_manifest() -> dict:
 
 def pinned_manifest() -> dict:
     manifest = copy.deepcopy(checked_out_manifest())
-    for number, section in enumerate(('package', 'qualificationPackage'), start=1):
-        manifest['installer'][section] = {'url': f'https://example.invalid/candidates/{section}/',
+    for number, (section, version) in enumerate(
+            (('package', 'x'), ('qualificationPackage', 'x-qualification')), start=1):
+        manifest['installer'][section] = {'url': f'https://example.invalid/candidates/{version}/',
                                           'manifestSha256': f'sha256:{number}{"a" * 63}',
                                           'templateSha256': f'sha256:{number}{"b" * 63}'}
     return manifest
