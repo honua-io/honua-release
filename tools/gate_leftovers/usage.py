@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from gate_buckets import NO_BUCKET, answer_unless
 from gate_leftovers.account import READ_ERRORS, Account, ReadOnce, in_parallel
 from gate_leftovers.kinds import (
-    BUCKET, KEY, KINDS, LOG_GROUP, PARAMETER, RECOVERY_POINT, ROLE, SECRET, SNAPSHOT, VAULT, Leftover, describe,
+    BUCKET, KEY, KINDS, LOG_GROUP, PARAMETER, RECOVERY_POINT, ROLE, SECRET, SERVICE_LOG_GROUP, SNAPSHOT, VAULT, Leftover,
+    describe,
 )
 from launch_stack_observations import ObservationError
 
@@ -31,7 +32,7 @@ class Usage:
         self._account = account
 
     def users_of(self, leftover: Leftover) -> set[User]:
-        find = {SNAPSHOT: self._source_databases, VAULT: self._vault_points, BUCKET: self._bucket_writers,
+        find = {SNAPSHOT: self._source_database, SERVICE_LOG_GROUP: self._source_database, VAULT: self._vault_points, BUCKET: self._bucket_writers,
                 KEY: self._key_users, ROLE: self._recorders}.get(leftover.kind)
         return find(leftover) if find else set()
 
@@ -39,10 +40,10 @@ class Usage:
         """Resources that may use this key: what they are encrypted with could not be established."""
         return self.key_use.unknown if leftover.kind == KEY else set()
 
-    def _source_databases(self, snapshot: Leftover) -> set[User]:
-        source = next(item['DBInstanceIdentifier'] for item in self._account.snapshots
-                      if item['DBSnapshotIdentifier'] == snapshot.identifier)
-        return {('database', source) for item in self._account.databases if item['DBInstanceIdentifier'] == source}
+    def _source_database(self, leftover: Leftover) -> set[User]:
+        sources = describe(self._account, leftover).names
+        return {('database', item['DBInstanceIdentifier']) for item in self._account.databases
+                if item['DBInstanceIdentifier'] in sources}
 
     def _vault_points(self, vault: Leftover) -> set[User]:
         return {(RECOVERY_POINT, point['RecoveryPointArn'])

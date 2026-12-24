@@ -21,8 +21,8 @@ STACK_ID_RE = re.compile(r'^arn:aws:cloudformation:[a-z0-9-]+:[0-9]{12}:stack/[^
 NEVER_RE = re.compile(r'^honua-gate-templates|honua-audit|tfstate|terraform-state|^honua-gate/idp/|honua-gate-reaper'
                       r'|^HonuaGate|:secret:honua-gate/idp/')
 TEMPLATE_BUCKET = 'TemplateBucket'
-# CloudFormation deletes the source of these; only the copies stay.
-KINDS_WITHOUT_A_KEPT_RECORD = frozenset({SNAPSHOT, SERVICE_LOG_GROUP})
+# CloudFormation deleted the database or cluster these come from; only they stay.
+KINDS_OF_DELETED_SOURCES = frozenset({SNAPSHOT, SERVICE_LOG_GROUP})
 UNREADABLE_REASON = 'could not be read'
 NO_OWNER_REASON = 'no deleted stack on record made it'
 
@@ -102,7 +102,7 @@ class Judge:
             return 'not tagged HonuaGate=true'
         if any(name.casefold() in self._account.live_text for name in names):
             return 'a live stack refers to it'
-        return details.problem
+        return 'already scheduled for deletion' if details.scheduled else details.problem
 
     def _owner_refusal(self, owner: Recorded, kind: str) -> str:
         summary = owner.stack
@@ -111,8 +111,9 @@ class Judge:
             return 'a stack without the gate prefix made it'
         if name in self._protected.entries or summary['StackId'] in self._protected.entries:
             return 'its stack is protected'
-        if owner.logical_id == TEMPLATE_BUCKET or (owner.status != KEPT and kind not in KINDS_WITHOUT_A_KEPT_RECORD):
-            return 'its stack did not leave it behind'
+        expected = DELETED if kind in KINDS_OF_DELETED_SOURCES else KEPT
+        if owner.logical_id == TEMPLATE_BUCKET or owner.status != expected:
+            return 'the record of its stack does not show a leftover'
         if summary.get('RootId', summary['StackId']) not in self._account.deleted_stacks:
             return 'the parent of its stack is not deleted'
         if any(stack['StackName'] == name for stack in self._account.live_stacks):

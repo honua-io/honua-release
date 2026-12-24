@@ -170,6 +170,12 @@ class FakeAccount:
         points[:] = [item for item in points if item['RecoveryPointArn'] != option(args, '--recovery-point-arn')]
         return {}
 
+    def _describe_recovery_point(self, args):
+        for item in self.points[option(args, '--backup-vault-name')]:
+            if item['RecoveryPointArn'] == option(args, '--recovery-point-arn'):
+                return {'Status': 'EXPIRED'}
+        raise aws_refusal('describe-recovery-point', 'ResourceNotFoundException')
+
     def _delete_backup_vault(self, args):
         del self.vaults[option(args, '--backup-vault-name')]
         return {}
@@ -237,6 +243,7 @@ class FakeAccount:
         return {'UserPool': {'CreationDate': CREATED, 'UserPoolTags': GATE_TAGS}}
 
     def _update_user_pool(self, args):
+        assert json.loads(option(args, '--user-pool-tags')) == GATE_TAGS
         self.pools[option(args, '--user-pool-id')] = option(args, '--deletion-protection')
         return {}
 

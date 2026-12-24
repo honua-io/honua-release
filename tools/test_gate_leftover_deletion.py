@@ -129,6 +129,36 @@ def test_the_limit_counts_attempted_deletions(runs):
     assert sorted(runs.results.values()) == ['already gone'] * 3 + ['deleted']
 
 
+def test_later_batches_pass_over_what_is_already_scheduled(runs):
+    for name in ('one', 'two', 'three'):
+        runs.aws.leave_secret(runs.gate, name)
+    runs.list()
+
+    assert runs.delete('secret', '--limit', '2') == 0
+    assert runs.delete('secret', '--limit', '2') == 0
+    assert sorted(runs.results.values()) == ['already scheduled'] * 2 + ['deleted']
+
+
+def test_a_recovery_point_that_aws_only_expires_is_a_failure(runs, monkeypatch):
+    vault = runs.aws.leave_vault(runs.gate)
+    runs.list()
+    monkeypatch.setattr(runs.aws, '_delete_recovery_point', lambda _args: {})
+
+    assert runs.delete('backup-recovery-point') == 1
+    assert runs.results == {f'arn:point:{vault}': 'failed'}
+
+
+def test_a_bucket_with_long_names_is_emptied_in_arguments_that_fit(runs):
+    bucket = runs.aws.leave_bucket(runs.gate)
+    runs.aws.objects[bucket] = [f'{number:03}' + 'k' * 1000 for number in range(300)]
+    runs.list()
+
+    assert runs.delete('s3-bucket') == 0
+    arguments = [command[-1] for command in runs.aws.calls if command[1] == 'delete-objects']
+    assert len(arguments) > 1
+    assert max(map(len, arguments)) < 128 * 1024
+
+
 def test_a_failed_deletion_is_red_and_does_not_print_names(runs, capsys):
     snapshot = runs.aws.leave_snapshot(runs.gate)
     runs.list()

@@ -138,7 +138,7 @@ def test_a_live_stack_with_a_hidden_parameter_stops_the_list(runs, capsys):
      'its stack was deleted less than 7 days ago'),
     (lambda aws, stack: stack.update(RootId=PROTECTED_STACK), 'the parent of its stack is not deleted'),
     (lambda aws, stack: aws.resources[stack['StackId']][0].update(LogicalResourceId='TemplateBucket'),
-     'its stack did not leave it behind'),
+     'the record of its stack does not show a leftover'),
     (lambda aws, stack: aws.locked_buckets.update(aws.buckets), 'the bucket has Object Lock'),
     (lambda aws, stack: next(iter(aws.buckets.values())).update(tags={}), 'not tagged HonuaGate=true'),
     (lambda aws, stack: aws.trails.append({'Name': 'audit', 'S3BucketName': next(iter(aws.buckets))}), 'still in use'),
@@ -196,6 +196,32 @@ def test_service_log_groups_are_found_by_their_recorded_source(runs):
 
     assert {name for name, item in runs.items.items() if item['resource_type'] == 'service-log-group'} == ours
     assert runs.kept['/aws/rds/instance/honua-gate-other/postgresql'] == 'no deleted stack on record made it'
+
+
+@pytest.mark.parametrize(('use', 'reason'), [
+    (lambda aws, database: aws.databases.append({'DBInstanceIdentifier': database}), 'still in use'),
+    (lambda aws, database: aws.record(aws.stacks[0], ('Db', 'AWS::RDS::DBInstance', database), 'IMPORT_COMPLETE'),
+     'a live stack refers to it'),
+    (lambda aws, database: aws.resources[stack_id(GATE)][0].update(ResourceStatus='DELETE_SKIPPED'),
+     'the record of its stack does not show a leftover'),
+], ids=['it exists', 'a live stack took it over', 'its stack kept it'])
+def test_logs_and_snapshots_of_a_database_that_may_live_are_kept(runs, use, reason):
+    snapshot, database = runs.aws.leave_snapshot(runs.gate), f'{GATE}-database-1'
+    logs = f'/aws/rds/instance/{database}/postgresql'
+    runs.aws.log_groups[logs] = {}
+    use(runs.aws, database)
+
+    runs.list()
+
+    assert runs.items == {}
+    assert runs.kept[logs] == runs.kept[snapshot] == reason
+
+
+def test_a_kept_resource_of_another_type_is_reported(runs):
+    runs.aws.record(runs.gate, ('Files', 'AWS::EFS::FileSystem', 'fs-1'))
+
+    assert runs.list().kept == {'fs-1': 'this tool does not handle its type; it may still exist'}
+    assert runs.details['fs-1'] == 'AWS::EFS::FileSystem'
 
 
 def test_gate_named_resources_without_a_recorded_owner_are_only_reported(runs):

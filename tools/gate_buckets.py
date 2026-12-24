@@ -1,15 +1,17 @@
 """Emptying and deleting a bucket that a deleted gate stack kept."""
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 import json
 from typing import Any
 
 from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError
 
-# Keeps one delete-objects --delete argument under the 128 KiB limit on a single command-line argument.
+# Together they keep one delete-objects --delete argument under the 128 KiB limit on a single command-line argument.
 DELETE_OBJECTS_BATCH = 400
+DELETE_OBJECTS_BYTES = 120_000
+SEPARATOR_BYTES = 2
 NO_BUCKET = frozenset({'NoSuchBucket'})
 
 
@@ -23,13 +25,26 @@ def answer_unless(aws: Any, codes: Collection[str], *command: str) -> dict | Non
         raise
 
 
+def _batches(objects: list[dict]) -> Iterator[list[dict]]:
+    batch, size = [], 0
+    for item in objects:
+        item_size = len(json.dumps(item)) + SEPARATOR_BYTES
+        if len(batch) == DELETE_OBJECTS_BATCH or size + item_size > DELETE_OBJECTS_BYTES:
+            yield batch
+            batch, size = [], 0
+        batch.append(item)
+        size += item_size
+    if batch:
+        yield batch
+
+
 def _empty_bucket(aws: Any, bucket: str) -> None:
     listing = answer_unless(aws, NO_BUCKET, 's3api', 'list-object-versions', '--bucket', bucket) or {}
     objects = [{'Key': item['Key'], 'VersionId': item['VersionId']}
                for item in [*(listing.get('Versions') or []), *(listing.get('DeleteMarkers') or [])]]
-    for start in range(0, len(objects), DELETE_OBJECTS_BATCH):
-        batch = {'Objects': objects[start:start + DELETE_OBJECTS_BATCH], 'Quiet': True}
-        response = aws('s3api', 'delete-objects', '--bucket', bucket, '--delete', json.dumps(batch))
+    for batch in _batches(objects):
+        response = aws('s3api', 'delete-objects', '--bucket', bucket,
+                       '--delete', json.dumps({'Objects': batch, 'Quiet': True}))
         if response.get('Errors'):
             raise ObservationError(f'{len(response["Errors"])} objects of the retained bucket were not deleted')
 

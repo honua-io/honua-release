@@ -4,7 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from gate_leftovers.account import READ_ERRORS, Account, describe_error, in_parallel
-from gate_leftovers.kinds import BUCKET, KINDS, LOG_GROUP, PARAMETER, ROLE, SECRET, VAULT, Leftover
+from gate_leftovers.kinds import (
+    BUCKET, KEPT, KINDS, LOG_GROUP, PARAMETER, RECORDED_TYPES, ROLE, SECRET, VAULT, Leftover,
+)
 from gate_leftovers.records import Candidate
 from gate_leftovers.rules import NO_OWNER_REASON, UNREADABLE_REASON, Judge, Kept, Protected
 from gate_leftovers.usage import User
@@ -55,6 +57,13 @@ def _unproven(account: Account, judged: set[str]) -> list[Kept]:
                        if not arn.endswith(known) and _resource_name(arn).casefold() not in account.live_text]
 
 
+def _unhandled(account: Account) -> list[Kept]:
+    return [Kept('other resource', physical_id, 'this tool does not handle its type; it may still exist', resource_type)
+            for (resource_type, physical_id), owners in account.recorded.items()
+            if resource_type not in RECORDED_TYPES.values() and any(
+                owner.status == KEPT and owner.stack['StackName'].startswith(GATE_PREFIX) for owner in owners)]
+
+
 def _unread(kind: str, error: BaseException) -> Kept:
     return Kept(kind, '(all)', UNREADABLE_REASON, describe_error(error))
 
@@ -81,6 +90,7 @@ def list_leftovers(account: Account, protected: Protected) -> Listing:
             listing.add(_judge_kind(judge, kind.find(account), may_go_first))
         except READ_ERRORS as error:
             listing.kept.append(_unread(name, error))
+    listing.kept += _unhandled(account)
     try:
         listing.kept += _unproven(account, listing.judged)
     except READ_ERRORS as error:

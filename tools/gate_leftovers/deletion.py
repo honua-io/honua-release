@@ -7,11 +7,12 @@ import time
 from typing import Any
 
 from gate_leftovers.account import READ_ERRORS, Account, describe_error
-from gate_leftovers.kinds import KINDS, Leftover
+from gate_leftovers.kinds import KINDS, Leftover, describe
 from gate_leftovers.records import Candidate
 from gate_leftovers.rules import UNREADABLE_REASON, Judge, Kept, Protected
 
-STARTED, DELETED, GONE, REFUSED, FAILED, NOT_REACHED = 'started', 'deleted', 'already gone', 'refused', 'failed', 'not reached'
+STARTED, DELETED, FAILED, REFUSED = 'started', 'deleted', 'failed', 'refused'
+GONE, SCHEDULED, NOT_REACHED = 'already gone', 'already scheduled', 'not reached'
 # A chained role session ends after one hour; nothing new starts close to that.
 START_BUDGET_SECONDS = 45 * 60
 
@@ -57,12 +58,15 @@ class Remover:
 
     def _remove(self, item: Candidate) -> Outcome:
         account = Account(self._aws, self._history)
+        listed = Leftover(item.resource_type, item.identifier, (), item.container)
         try:
-            leftover = self._found(account, item)
+            details = describe(account, listed)
+            if details is None or details.scheduled:
+                return Outcome(item, SCHEDULED if details else GONE)
+            leftover = next((found for found in KINDS[item.resource_type].find(account)
+                             if (found.identifier, found.container) == (item.identifier, item.container)), listed)
         except READ_ERRORS as error:
             return Outcome(item, REFUSED, f'{UNREADABLE_REASON}: {describe_error(error)}')
-        if leftover is None:
-            return Outcome(item, GONE)
         verdict = Judge(account, self._protected).judge(leftover)
         if verdict is None:
             return Outcome(item, GONE)
@@ -71,10 +75,6 @@ class Remover:
         if not verdict.same_resource(item):
             return Outcome(item, REFUSED, 'it changed after the list was made')
         return self._delete(item, leftover)
-
-    def _found(self, account: Account, item: Candidate) -> Leftover | None:
-        return next((leftover for leftover in KINDS[item.resource_type].find(account)
-                     if (leftover.identifier, leftover.container) == (item.identifier, item.container)), None)
 
     def _delete(self, item: Candidate, leftover: Leftover) -> Outcome:
         self._note(Outcome(item, STARTED))

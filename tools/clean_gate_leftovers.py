@@ -43,7 +43,10 @@ def _publish(lines: list[str]) -> None:
 
 
 def _write(path: Path, document: dict) -> None:
-    path.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
+    """Replace the file in one step: a run that is cut off leaves the last complete version."""
+    partial = path.with_suffix('.partial')
+    partial.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
+    partial.replace(path)
 
 
 def _count_lines(title: str, counts: Counter) -> list[str]:
