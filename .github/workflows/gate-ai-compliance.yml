@@ -7,8 +7,10 @@ on:
       - "certification/ai-guardrails/**"
       - "certification/schemas/ai-compliance-matrix.v1.schema.json"
       - "tools/ai_compliance_gate.py"
+      - "tools/ai_compliance_admission.py"
       - "tools/ai_compliance_render.py"
       - "tools/test_ai_compliance_gate.py"
+      - "tools/test_ai_compliance_admission.py"
       - ".github/workflows/gate-ai-compliance.yml"
   workflow_dispatch:
     inputs:
@@ -85,7 +87,7 @@ jobs:
         run: python3 tools/ai_compliance_gate.py --check-matrix-only
 
       - name: Run AI compliance gate unit tests
-        run: python -m pytest tools/test_ai_compliance_gate.py -q
+        run: python -m pytest tools/test_ai_compliance_gate.py tools/test_ai_compliance_admission.py -q
 
   compliance:
     if: github.event_name != 'pull_request' && github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'

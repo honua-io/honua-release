@@ -160,7 +160,7 @@ def test_rc_profile_passes_and_renders_deterministic_pack_and_checklist(tmp_path
     files = _passing_source_map(matrix)
     reader = gate.SourceReader(lambda repo, path: files.get((repo, path)))
     inputs = gate.GateInputs(CANDIDATE, "rc", "2026.1-rc.3", NOW)
-    pack, errors = gate.evaluate_matrix(matrix, (contract_by_id, records, inputs), reader)
+    pack, errors = gate.evaluate_matrix(matrix, (gate.contract_evidence(contract_by_id, records, inputs), inputs), reader)
     assert errors == []
     assert pack["summary"]["verdict"] == "PASS"
     assert pack["summary"]["driftedControls"] == 0
@@ -188,7 +188,7 @@ def test_drift_detected_when_source_invariant_fails():
     files[mcp_key] = "public void honua_edit_features() {}"
     reader = gate.SourceReader(lambda repo, path: files.get((repo, path)))
     inputs = gate.GateInputs(CANDIDATE, "rc", "2026.1-rc.3", NOW)
-    pack, errors = gate.evaluate_matrix(matrix, (contract_by_id, records, inputs), reader)
+    pack, errors = gate.evaluate_matrix(matrix, (gate.contract_evidence(contract_by_id, records, inputs), inputs), reader)
     assert pack["summary"]["verdict"] == "FAIL"
     assert pack["summary"]["driftedControls"] == 1
     assert any(err.startswith("DRIFT_DETECTED:HONUA-AI-001:") for err in errors)
@@ -204,7 +204,7 @@ def test_drift_detected_when_receipt_is_stale():
     files = _passing_source_map(matrix)
     reader = gate.SourceReader(lambda repo, path: files.get((repo, path)))
     inputs = gate.GateInputs(CANDIDATE, "rc", "2026.1-rc.3", NOW)
-    pack, errors = gate.evaluate_matrix(matrix, (contract_by_id, records, inputs), reader)
+    pack, errors = gate.evaluate_matrix(matrix, (gate.contract_evidence(contract_by_id, records, inputs), inputs), reader)
     assert pack["summary"]["verdict"] == "FAIL"
     assert pack["summary"]["driftedControls"] > 0
     assert any(err.startswith("DRIFT_DETECTED:") for err in errors)
@@ -217,7 +217,7 @@ def test_ga_profile_blocks_unresolved_p0_controls():
     files = _passing_source_map(matrix)
     reader = gate.SourceReader(lambda repo, path: files.get((repo, path)))
     inputs = gate.GateInputs(CANDIDATE, "ga", "2026.1", NOW)
-    pack, errors = gate.evaluate_matrix(matrix, (contract_by_id, records, inputs), reader)
+    pack, errors = gate.evaluate_matrix(matrix, (gate.contract_evidence(contract_by_id, records, inputs), inputs), reader)
     assert pack["summary"]["verdict"] == "FAIL"
     assert any(err.startswith("P0_UNRESOLVED_FOR_GA:") for err in errors)
 
@@ -228,7 +228,7 @@ def test_ga_profile_blocks_unresolved_p0_controls():
             ctrl["publicClaimAllowed"] = True
     clean_files = _passing_source_map(ga_clean)
     clean_pack, clean_errors = gate.evaluate_matrix(
-        ga_clean, (contract_by_id, records, inputs),
+        ga_clean, (gate.contract_evidence(contract_by_id, records, inputs), inputs),
         gate.SourceReader(lambda repo, path: clean_files.get((repo, path))),
     )
     assert clean_errors == []

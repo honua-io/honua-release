@@ -118,10 +118,12 @@ def observed_identities(install: dict, deployed_template: dict, source: Installe
     package_template = (source.package / installer_package.ENTRY_TEMPLATE).read_bytes()
     package_manifest = (source.package / installer_package.PACKAGE_MANIFEST).read_bytes()
     console_sha = installer_package.packaged_console_sha256(package_manifest)
+    server_digest = install['imageDigest']
     if source.qualification_package is None:
-        return {'serverDigest': install['imageDigest'], 'installerSha': source.installer_sha,
-                'templateSha256': packaged_template_sha256(deployed_template, package_template),
-                'consoleBundleSha256': console_sha}
+        template_sha = packaged_template_sha256(deployed_template, package_template)
+        installer_package.require_server_image(package_template, server_digest, 'installer.package')
+        return {'serverDigest': server_digest, 'installerSha': source.installer_sha,
+                'templateSha256': template_sha, 'consoleBundleSha256': console_sha}
     qual_template = (source.qualification_package / installer_package.ENTRY_TEMPLATE).read_bytes()
     qual_manifest = (source.qualification_package / installer_package.PACKAGE_MANIFEST).read_bytes()
     qual_sha = packaged_template_sha256(deployed_template, qual_template)
@@ -130,7 +132,9 @@ def observed_identities(install: dict, deployed_template: dict, source: Installe
         raise ValueError('qualification template must differ from the customer installer package template')
     if installer_package.packaged_console_sha256(qual_manifest) != console_sha:
         raise ValueError('qualification package console.zip differs from the customer installer package')
-    return {'serverDigest': install['imageDigest'], 'installerSha': source.installer_sha,
+    installer_package.require_server_image(package_template, server_digest, 'installer.package')
+    installer_package.require_server_image(qual_template, server_digest, 'installer.qualificationPackage')
+    return {'serverDigest': server_digest, 'installerSha': source.installer_sha,
             'templateSha256': customer_sha, 'qualificationTemplateSha256': qual_sha,
             'consoleBundleSha256': console_sha}
 
