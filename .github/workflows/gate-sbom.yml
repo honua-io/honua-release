@@ -237,6 +237,11 @@ jobs:
 
   # ── per-artifact SBOM of the pinned server image (CycloneDX + SPDX) via Syft ─────────────────────
   image-sbom:
+    # The workflow permissions plus attestations: read (the image build's bill of materials).
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
