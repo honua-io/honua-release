@@ -3,15 +3,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import json
+import re
 from typing import Any, Callable
 
+from launch_stack_aws import AwsCommandError
+
+from .assertions import redact_value
 from .aws_calls import AwsCall, all_pages
 from .gate_stack import GateStack, Installation
 from .injectors import InjectionGuardError, TargetContext, build_fis_start_command, resolve_fis_template
 from .models import CaseSpec
 from .waiting import Deadline, StepTimeout
 
-ENDED_EXPERIMENT_STATUSES = frozenset({"completed", "stopped", "failed", "cancelled"})
+COMPLETED = "completed"
+ENDED_EXPERIMENT_STATUSES = frozenset({COMPLETED, "stopped", "failed", "cancelled"})
+STARTING_EXPERIMENT_STATUSES = frozenset({"pending", "initiating"})
+# AWS refuses to list the targets of an experiment that has not resolved them yet with a bad-request error.
+UNRESOLVED_TARGETS_CODES = frozenset({"ValidationException", "BadRequestException"})
+START_LIMIT_SECONDS = 180.0
+TARGET_FORM_CHARACTERS = 300
+ARN_RE = re.compile(r'arn:[\w-]*:([\w-]*):[\w-]*:\d*:([\w-]*)([^\s"]*)')
 EXPERIMENT_LIMIT_SECONDS = 600.0
 NEW_ALARM_LIMIT_SECONDS = 600.0
 STOP_LIMIT_SECONDS = 180.0
@@ -81,12 +93,24 @@ class PreparedExperiment:
     stop_alarms: tuple[str, ...]
 
 
+def target_form(target: dict[str, Any]) -> str:
+    """A resolved target as AWS returned it, with each ARN reduced to its service, resource type and depth."""
+    def arn_form(match: re.Match[str]) -> str:
+        service, resource_type, path = match.groups()
+        return f"<{service} {resource_type}{re.sub('[^:/]+', '*', path)}>"
+
+    text = ARN_RE.sub(arn_form, json.dumps(target, sort_keys=True))
+    return str(redact_value(text))[:TARGET_FORM_CHARACTERS]
+
+
 class ExperimentRunner:
     def __init__(self, aws: AwsCall, stack: GateStack, deadline: Deadline) -> None:
         self._aws = aws
         self._stack = stack
         self._deadline = deadline
         self._running_id = ""
+        self._started_at = 0.0
+        self._last_state: dict[str, Any] = {}
 
     def prepare(self, spec: CaseSpec, context: TargetContext) -> PreparedExperiment:
         template_id, template = resolve_fis_template(self._aws, spec, context)
@@ -121,24 +145,57 @@ class ExperimentRunner:
             # The same client token returns the experiment the lost answer belonged to, and starts no second one.
             started = self._aws(*command)
         self._running_id = str(started["experiment"]["id"])
+        self._started_at = self._deadline.clock.monotonic()
+        self._last_state = {}
 
     def finish(self, each_round: Callable[[], object]) -> str:
-        """Wait for the experiment to complete and return the one resource it acted on."""
-        checked: list[str] = []
+        """Wait for the experiment to complete and return the one resource it acted on.
 
-        def ended() -> bool:
+        The template's action begins as soon as AWS has resolved the targets, so this records what was hit. What can
+        be hit is settled before the start, by the checks on the template and by the experiment role.
+        """
+        try:
+            targets = self._watch_to_the_end(each_round)
+        except (AwsCommandError, InjectionGuardError, StepTimeout, TimeoutError) as error:
+            status = self._last_state.get("status", "in an unknown state")
+            elapsed = self._deadline.clock.monotonic() - self._started_at
+            raise ExperimentFailed(f"{error}; the experiment was {status} {elapsed:.0f} s after its start") from error
+        self._running_id = ""
+        if self._last_state["status"] != COMPLETED:
+            reason = self._last_state.get("reason", "no reason given")
+            raise ExperimentFailed(f"experiment {self._last_state['status']}: {reason}")
+        if len(targets) != 1:
+            raise ExperimentFailed(f"experiment resolved {len(targets)} targets instead of one")
+        return targets[0]
+
+    def _watch_to_the_end(self, each_round: Callable[[], object]) -> list[str]:
+        targets: list[str] = []
+
+        def has_started() -> bool:
             each_round()
-            checked[:] = self._resolved_targets()
-            return self._status() in ENDED_EXPERIMENT_STATUSES
+            return self._read_targets(targets)
 
-        self._deadline.wait_until(ended, (EXPERIMENT_LIMIT_SECONDS, "the experiment to end"))
-        state = self._state()
-        self._running_id = "" if state["status"] in ENDED_EXPERIMENT_STATUSES else self._running_id
-        if state["status"] != "completed":
-            raise ExperimentFailed(f"experiment {state['status']}: {state.get('reason', 'no reason given')}")
-        if len(checked) != 1:
-            raise ExperimentFailed(f"experiment resolved {len(checked)} targets instead of one")
-        return checked[0]
+        def has_ended() -> bool:
+            return self._was_over() or (has_started() and self._was_over())
+
+        self._deadline.wait_until(has_started, (START_LIMIT_SECONDS, "the experiment to start"))
+        self._deadline.wait_until(has_ended, (EXPERIMENT_LIMIT_SECONDS, "the experiment to end"))
+        return targets
+
+    def _read_targets(self, targets: list[str]) -> bool:
+        """Read the state and then the targets; false while AWS is still resolving them."""
+        status = self._status()
+        if status in STARTING_EXPERIMENT_STATUSES:
+            return False
+        if status in ENDED_EXPERIMENT_STATUSES - {COMPLETED}:
+            return True
+        try:
+            targets[:] = self._resolved_targets()
+        except AwsCommandError as error:
+            if error.error_code in UNRESOLVED_TARGETS_CODES and self._status() in STARTING_EXPERIMENT_STATUSES:
+                return False
+            raise
+        return True
 
     def stop_if_running(self) -> None:
         if not self._running_id:
@@ -150,11 +207,12 @@ class ExperimentRunner:
                 lambda: self._status() in ENDED_EXPERIMENT_STATUSES, (STOP_LIMIT_SECONDS, "the experiment to stop"))
         self._running_id = ""
 
-    def _state(self) -> dict[str, Any]:
-        return self._aws("fis", "get-experiment", "--id", self._running_id)["experiment"]["state"]
+    def _was_over(self) -> bool:
+        return self._last_state["status"] in ENDED_EXPERIMENT_STATUSES
 
     def _status(self) -> str:
-        return str(self._state()["status"])
+        self._last_state = self._aws("fis", "get-experiment", "--id", self._running_id)["experiment"]["state"]
+        return str(self._last_state["status"])
 
     def _resolved_targets(self) -> list[str]:
         command = ("fis", "list-experiment-resolved-targets", "--experiment-id", self._running_id)
@@ -167,5 +225,6 @@ class ExperimentRunner:
         own_tasks = [value for value in values if f":task/{installation.cluster_name}/" in value]
         own_database = [value for value in values if value.rsplit(":", 1)[-1] == installation.resources["Database"]]
         if not own_tasks and not own_database:
-            raise InjectionGuardError("the experiment resolved a target outside this install")
+            raise InjectionGuardError(
+                f"the experiment resolved a target that is not known to be this install's: {target_form(target)}")
         return (own_tasks or own_database)[0]
