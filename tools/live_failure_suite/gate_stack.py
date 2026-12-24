@@ -104,6 +104,12 @@ class GateStack:
     def running_task_arns(self) -> set[str]:
         return {task["taskArn"] for task in self.tasks() if task.get("lastStatus") == "RUNNING"}
 
+    def stop_times(self, task_arn: str) -> tuple[Any, Any]:
+        """When ECS began to stop the task and when it had stopped; None for a time that ECS does not report."""
+        found = self._aws("ecs", "describe-tasks", "--cluster", self.installation.resources["Cluster"],
+                          "--tasks", task_arn).get("tasks") or [{}]
+        return found[0].get("stoppingAt"), found[0].get("stoppedAt")
+
     def database(self) -> dict[str, Any]:
         instances = self._aws(
             "rds", "describe-db-instances", "--db-instance-identifier", self.installation.resources["Database"],

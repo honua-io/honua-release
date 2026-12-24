@@ -86,9 +86,11 @@ class CaseRunner:
         self._session.settle_inbox(self._procedure.quiet_inbox_seconds)
         self._session.require_lasting_recovery()
         probe = self._session.verify_probe()
+        judged_seconds, clock = self._procedure.judged_recovery(recovery)
         return replace(
             self._unmeasured(),
-            recovery_seconds=recovery.seconds,
+            recovery_seconds=judged_seconds,
+            recovery_clock=clock,
             data_probe=probe,
             operator_actions=len(actions),
             ops_inbox_entries=self._session.judged_inbox_kinds(),

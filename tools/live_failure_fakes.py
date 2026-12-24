@@ -37,6 +37,9 @@ START = dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc)
 CALL_SECONDS = 0.01
 ZONE_REPORT_LAG_SECONDS = 300
 RELEASE_SECONDS = 30
+# AWS takes this long to resolve an experiment's targets, and then to run its action.
+EXPERIMENT_START_SECONDS = 20
+EXPERIMENT_ACTION_SECONDS = 7
 TASK_REPLACEMENT_SECONDS = 60
 # An old task loses new database connections once a new task has changed the password.
 PASSWORD_CHANGE_SECONDS = 20
@@ -94,6 +97,7 @@ class World:
     findings: list[dict[str, Any]] = field(default_factory=list)
     rollback: dict[str, Any] = field(default_factory=dict)
     experiment: dict[str, Any] = field(default_factory=dict)
+    stopped_tasks: dict[str, dict[str, str]] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
     database_password: str = ""
@@ -339,9 +343,13 @@ class FakeAws:
     def ecs_list_tasks(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         return {"taskArns": list(self.world.tasks)}
 
-    def ecs_describe_tasks(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        return {"tasks": [{"taskArn": arn, "lastStatus": "RUNNING",
-                           "containers": [{"name": "honua", "image": self.world.image}]} for arn in self.world.tasks]}
+    def ecs_describe_tasks(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        asked = args[args.index("--tasks") + 1:]
+        running = [{"taskArn": arn, "lastStatus": "RUNNING",
+                    "containers": [{"name": "honua", "image": self.world.image}]}
+                   for arn in self.world.tasks if arn in asked]
+        return {"tasks": running + [{"taskArn": arn, "lastStatus": "STOPPED", "containers": [], **times}
+                                    for arn, times in self.world.stopped_tasks.items() if arn in asked]}
 
     def ecs_list_service_deployments(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         since = options["--created-at"].removeprefix("after=")
@@ -402,15 +410,20 @@ class FakeAws:
 
         def act() -> None:
             stopped = self.world.fail_over() if failover else self.world.stop_task()
-            self.world.experiment.update(status="completed", target=stopped)
+            now = self.world.time.utc().isoformat()
+            self.world.experiment.update(status="completed", target=stopped, ended=now)
+            if not failover:
+                self.world.stopped_tasks[stopped] = {"stoppingAt": now, "stoppedAt": now}
 
-        self.world.time.after(10, run)
-        self.world.time.after(15, act)
+        self.world.time.after(EXPERIMENT_START_SECONDS, run)
+        self.world.time.after(EXPERIMENT_START_SECONDS + EXPERIMENT_ACTION_SECONDS, act)
         return {"experiment": {"id": "EXP1", "state": {"status": "initiating"}}}
 
     def fis_get_experiment(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         state = self.world.experiment
-        return {"experiment": {"id": "EXP1", "state": {"status": state["status"], "reason": state["reason"]}}}
+        action = {"state": {"status": state["status"]}, **({"endTime": state["ended"]} if "ended" in state else {})}
+        return {"experiment": {"id": "EXP1", "actions": {"action": action},
+                               "state": {"status": state["status"], "reason": state["reason"]}}}
 
     def fis_list_experiment_resolved_targets(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         """AWS refuses the listing until the experiment has resolved its targets."""

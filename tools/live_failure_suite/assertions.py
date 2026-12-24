@@ -159,6 +159,7 @@ def observation_from_dict(data: dict[str, Any]) -> CaseObservation:
         executed=executed,
         skipped_reason=str(data.get("skippedReason", "")),
         recovery_seconds=data.get("recoverySeconds"),
+        recovery_clock=dict(data.get("recoveryClock") or {}),
         data_probe=_parse_probe(data.get("dataProbe")),
         operator_actions=data.get("operatorActions"),
         ops_inbox_entries=_parse_entries(data.get("opsInboxEntries")),
