@@ -122,6 +122,22 @@ def test_every_case_scopes_targets_and_requires_core_assertions():
         assert watchdog_kinds == TOLERATED_WATCHDOG_NOTICES.get(spec.case_id, set())
 
 
+@pytest.mark.parametrize(("case_id", "measured_seconds"), [
+    ("ecs_task_kill", 121.4),
+    ("bake_time_synthetic_probe", 555.2),
+    ("upgrade_good_config", 526.6),
+])
+def test_a_limit_leaves_a_quarter_of_the_time_a_live_run_measured(case_id, measured_seconds):
+    rule = get_case(case_id).pass_rule
+    assert rule.max_recovery_seconds >= 1.25 * measured_seconds
+    assert not rule.limit_is_provisional
+
+
+def test_only_the_limit_of_the_rotation_nobody_has_measured_is_provisional():
+    assert get_case("expired_credential").pass_rule.max_recovery_seconds == 600.0
+    assert {cid for cid, spec in CASES.items() if spec.pass_rule.limit_is_provisional} == {"expired_credential"}
+
+
 def test_resolve_cases_custom_and_invalid():
     picked = resolve_cases("custom", "ecs_task_kill, upgrade_good_image")
     assert [spec.case_id for spec in picked] == ["ecs_task_kill", "upgrade_good_image"]
