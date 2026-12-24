@@ -174,12 +174,13 @@ def _package_directory(path: Path, template: bytes) -> Path:
     return path
 
 
-@pytest.mark.parametrize(("customer", "qualification", "refused"), [
-    (published_template(STALE_IMAGE), QUAL_TEMPLATE, "installer.package"),
-    (CUSTOMER_TEMPLATE, _qualification_template(STALE_IMAGE), "installer.qualificationPackage"),
-    (published_template(""), QUAL_TEMPLATE, "installer.package"),
+@pytest.mark.parametrize(("templates", "refused"), [
+    ((published_template(STALE_IMAGE), QUAL_TEMPLATE), "installer.package"),
+    ((CUSTOMER_TEMPLATE, _qualification_template(STALE_IMAGE)), "installer.qualificationPackage"),
+    ((published_template(""), QUAL_TEMPLATE), "installer.package"),
 ])
-def test_an_install_receipt_is_refused_when_a_package_pins_another_server(tmp_path, customer, qualification, refused):
+def test_an_install_receipt_is_refused_when_a_package_pins_another_server(tmp_path, templates, refused):
+    customer, qualification = templates
     source = rounds.InstalledFrom(_package_directory(tmp_path / "customer", customer), REVISION,
                                   _package_directory(tmp_path / "qual", qualification))
     with pytest.raises(pkg.PackageError, match=f"{refused} .*Server.Image"):
