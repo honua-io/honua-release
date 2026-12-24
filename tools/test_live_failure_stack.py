@@ -234,6 +234,14 @@ def test_the_install_request_carries_every_tag_the_experiments_and_the_reaper_ma
     assert "OidcAuthority" not in request.parameters
 
 
+def test_an_install_that_signs_in_through_the_gate_pool_reads_its_groups_as_roles(config):
+    external = live_failure_stack.install_request(
+        config, StackVariant.STANDARD, {"HONUA_GATE_OIDC_AUTHORITY": "https://idp.example.test/pool"})
+    assert external.parameters["OidcRoleClaimType"] == "cognito:groups"
+    managed = live_failure_stack.install_request(config, StackVariant.STANDARD, {})
+    assert not [name for name in managed.parameters if name.startswith("Oidc")]
+
+
 def test_the_experiments_are_scoped_to_the_install_just_created(config):
     install = {"name": STACK_NAME, "id": STACK_ID, "variant": "standard"}
     request = live_failure_stack.experiments_request(config, as_gate_lane(FakeAws(World())), install)

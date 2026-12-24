@@ -118,6 +118,7 @@ def test_aws_cli_adapter_passes_external_oidc_parameters(tmp_path, provider):
     assert f'ParameterKey=OidcAuthority,ParameterValue={OIDC_AUTHORITY}' in params
     assert f'ParameterKey=OidcClientId,ParameterValue={OIDC_CLIENT_ID}' in params
     assert f'ParameterKey=OidcClientSecretArn,ParameterValue={OIDC_SECRET_ARN}' in params
+    assert 'ParameterKey=OidcRoleClaimType,ParameterValue=cognito:groups' in params
     joined = ' '.join(captured[0])
     assert f'ParameterKey=OidcAuthority,ParameterValue={OIDC_AUTHORITY}' in joined
 

@@ -110,8 +110,29 @@ def test_a_generated_value_is_removed_without_a_name_beside_it():
     assert not [value for value in generated if value in redacted_text(f'got {value} here')]
 
 
+def test_a_generated_value_in_a_type_name_field_is_removed():
+    assert 'Zm9vYmFy' not in redacted_text('{"SourceContext": "' + 'Zm9vYmFy' * 6 + '"}')
+
+
+def test_the_correlation_id_of_a_refused_answer_is_kept(tmp_path):
+    log = AnswerLog(tmp_path / 'answers.json')
+    correlation = '00-' + 'c3' * 16 + '-' + 'd4' * 8 + '-01'
+    log.keep('mint API key', SimpleNamespace(status_code=403, text='', headers={'X-Correlation-ID': correlation}))
+    assert log.answers[0]['headers'] == {'x-correlation-id': correlation}
+
+
 def test_a_session_id_after_the_word_task_is_removed():
     assert 'd4' * 32 not in redacted_text('task ' + 'd4' * 32)
+
+
+@pytest.mark.parametrize(('text', 'kept_text'), [
+    ('{"Host": "d1abc2def3.cloudfront.net"}', '{"Host": "<public host>"}'),
+    ('{"Host": "10.42.11.23:8080"}', '{"Host": "<address>:8080"}'),
+    ('{"MachineName": "ip-10-42-11-23"}', '{"MachineName": "<machine>"}'),
+    ('{"NodeId": "ip-10-42-11-23.ec2.internal:7"}', '{"NodeId": "<machine>:7"}'),
+    ('no answer from db.abc.us-east-1.rds.amazonaws.com:5432 (172.31.4.9)', 'no answer from <aws host>:5432 (<address>)')])
+def test_the_install_is_not_located_but_each_hop_stays_apart(text, kept_text):
+    assert redacted_text(text) == kept_text
 
 
 def test_a_huge_line_is_cut_between_words_and_costs_little():
@@ -129,7 +150,9 @@ def test_a_huge_line_is_cut_between_words_and_costs_little():
     'HTTP 503 from /api/v1/admin/auth/bearer in 12 ms', 'POST /api/v1/admin/auth/providers/oidc/authorize-url',
     'Honua.Server.Features.Admin.AdminAuthEndpoints started', 'has stopped 1 running tasks: (task ' + 'a1' * 16 + ').',
     'commit ' + 'b2' * 20, 'Authorization session is invalid or expired.', 'pulled registry/server@sha256:' + 'a1' * 32,
-    'Root=1-67891233-abcdef012345678912345678', '{"traceId": "' + 'c3' * 16 + '"}'])
+    'Root=1-67891233-abcdef012345678912345678', '{"traceId": "' + 'c3' * 16 + '"}',
+    '{"CorrelationId": "00-' + 'c3' * 16 + '-' + 'd4' * 8 + '-01"}', '{"Version": "2026.1.0.0"}', 'listening on 0.0.0.0:8080',
+    '{"SourceContext": "Honua.Infrastructure.Authentication.AdminPermissionAuthorizationHandler"}'])
 def test_the_reason_for_a_failure_stays_readable(text):
     assert redacted_text(text) == text
 
