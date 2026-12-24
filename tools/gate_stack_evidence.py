@@ -1,4 +1,4 @@
-"""What a gate keeps of the answers and log lines of an install it is about to delete, with no credential or host in it."""
+"""What a gate keeps of the answers and log lines of an install it is about to delete, with no credential in it."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -35,9 +35,14 @@ CREDENTIAL_RES = (
 # Each kind keeps its own mark, so a reader still sees whether a request came through the edge or from inside.
 HOST_MARKS = (
     (re.compile(r'\b[\w-]{1,63}\.cloudfront\.net\b', re.I), '<public host>'),
-    (re.compile(r'\b[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.amazonaws\.com\b', re.I), '<aws host>'),
+    (re.compile(r'\b[\w-]{1,63}\.auth\.[\w-]{1,63}\.amazoncognito\.com\b', re.I), '<sign-in host>'),
+    # A service's own endpoint names no install and says which dependency failed.
+    (re.compile(r'(?<![\w.-])(?!(?:s3|[a-z-]{2,40})(?:\.[a-z]{2}(?:-[a-z]+){1,3}-\d)?\.amazonaws\.com\b)'
+                r'[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.amazonaws\.com\b', re.I), '<aws host>'),
     (re.compile(r'\bip(?:-\d{1,3}){4}(?:\.[\w-]{1,63}){0,4}\b', re.I), '<machine>'),
-    (re.compile(r'(?<![\w.])(?!127\.|0\.0\.0\.0)\d{1,3}(?:\.\d{1,3}){3}(?![\w.])'), '<address>'),
+    (re.compile(r'(?<![\w.])(?<!Version=)(?!127\.|0\.0\.0\.0)\d{1,3}(?:\.\d{1,3}){3}(?!\w|\.\w)'), '<address>'),
+    (re.compile(r'(?<![\w:.])(?=[0-9a-f]{1,4}:)(?=[0-9a-f:]{0,39}::|(?:[0-9a-f]{1,4}:){7})[0-9a-f:]{3,39}(?![\w:])', re.I),
+     '<address>'),
 )
 NAMED_SECRET_RE = re.compile(
     rf'({SECRET_WORDS}\w{{0,40}}[\\"\']*(?:\s*[:=]\s*|\s+is\s+(?=[\"\']|\S{{0,200}}\d)|\s+(?=\')))'
@@ -45,7 +50,7 @@ NAMED_SECRET_RE = re.compile(
 LONG_VALUE_RE = re.compile(r'(sha256:(?=[0-9a-f]{64}\b)|\btask (?=[0-9a-f]{32}\b))?([\w.~+/=-]{32,})')
 HEXADECIMAL_RE = re.compile(r'[0-9a-f]{32}|[0-9a-f]{64}')
 TRACE_ID_RE = re.compile(r'[0-9a-f]{32}|00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}')
-TYPE_NAME_RE = re.compile(r'(?:Honua|Microsoft|System|Npgsql)(?:\.[A-Za-z_]\w{0,99}){1,12}')
+TYPE_NAME_RE = re.compile(r'(?:Honua|Microsoft|System|Npgsql)(?:\.[A-Za-z]{1,99}\d{0,4}){1,12}')
 READABLE_FIELDS = {'traceid': TRACE_ID_RE, '@tr': TRACE_ID_RE, 'correlationid': TRACE_ID_RE, 'x-correlation-id': TRACE_ID_RE,
                    'sourcecontext': TYPE_NAME_RE}
 PUBLIC_ID_RE = re.compile(
@@ -65,9 +70,9 @@ def without_credentials(text: str) -> str:
     text = CREDENTIAL_LINE_RE.sub(rf'\1{REDACTED}', text)
     for pattern in CREDENTIAL_RES:
         text = pattern.sub(REDACTED, text)
+    text = NAMED_SECRET_RE.sub(rf'\1{REDACTED}', text)
     for pattern, mark in HOST_MARKS:
         text = pattern.sub(mark, text)
-    text = NAMED_SECRET_RE.sub(rf'\1{REDACTED}', text)
     return redact_value(LONG_VALUE_RE.sub(_without_generated_value, text))
 
 
@@ -80,7 +85,8 @@ def _is_secret_field(name: str, owner: dict[str, Any]) -> bool:
 def _is_readable_field(name: str, item: Any) -> bool:
     """A trace id or a logger name: long, but known by its field and shape not to be a credential."""
     shape = READABLE_FIELDS.get(name.lower())
-    return shape is not None and isinstance(item, str) and shape.fullmatch(item) is not None
+    return (shape is not None and isinstance(item, str) and shape.fullmatch(item) is not None
+            and not any(pattern.search(item) for pattern in CREDENTIAL_RES))
 
 
 def redacted(value: Any) -> Any:
