@@ -52,7 +52,7 @@ SCOPED = {
     **{('ecs', operation): {'--cluster': GATE_CLUSTER_RE} for operation in (
         'describe-services', 'describe-tasks', 'list-tasks')},
     **{('logs', operation): {'--log-group-name': GATE_LOG_GROUP_RE} for operation in (
-        'describe-log-streams', 'get-log-events')},
+        'describe-log-streams', 'filter-log-events', 'get-log-events')},
     ('secretsmanager', 'get-secret-value'): {'--secret-id': GATE_SECRET_RE},
     ('secretsmanager', 'describe-secret'): {'--secret-id': ANY_NAME_RE},
     ('kms', 'describe-key'): {'--key-id': ANY_NAME_RE},

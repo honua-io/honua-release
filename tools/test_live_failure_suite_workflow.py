@@ -82,15 +82,16 @@ def test_a_run_creates_its_own_install_and_always_deletes_it():
         return index
 
     order = [position(command) for command in (
-        "cli.py plan", "create-install", "create-experiments", "cli.py run", "collect-evidence", "tear-down")]
-    assert order == sorted(order)
+        "cli.py plan", "cli.py read-issue-states", "create-install", "create-experiments", "cli.py run",
+        "collect-evidence", "tear-down")]
+    assert order == sorted(order) and order[0] == order[1]
     teardown = steps[order[-1]]
     assert teardown["if"] == "always() && steps.install.outcome != 'skipped'"
     for command, step in ((order[-2], steps[order[-2] - 1]), (order[-1], steps[order[-1] - 1])):
         assert step["uses"].endswith("/gate-roles") and step["if"] == steps[command]["if"]
     evidence = steps[order[-2]]
     assert evidence["if"] == "failure() && steps.install.outcome != 'skipped'" and evidence["timeout-minutes"] <= 5
-    assert steps[order[1]]["id"] == "install"
+    assert steps[order[2]]["id"] == "install"
 
 
 def test_evidence_and_sign_in_answers_land_in_the_uploaded_report():

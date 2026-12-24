@@ -1,13 +1,16 @@
-"""Stops a task while it runs an import, and proves the job ends cleanly with no partial layer."""
+"""Stops a task gracefully while it runs an import, and proves the job is handed back or ends with no partial layer.
+
+A worker that dies without a shutdown, so that its lease has to expire, is not covered."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 import io
 from typing import Any, ClassVar
 
+from .cause_evidence import EvidenceSource, Fact
 from .probe_layer import (
     BackgroundJob,
     import_job_path,
@@ -17,7 +20,8 @@ from .probe_layer import (
     submit_import,
 )
 from .procedures import TaskKill, check
-from .service_api import COLLECTIONS_PATH, CONNECTIONS_PATH, ServiceError
+from .service_api import COLLECTIONS_PATH, CONNECTIONS_PATH, JOBS_PATH, NOT_FOUND, ServiceError
+from .waiting import StepTimeout
 
 # Seen on the smallest install, for each of two imports on one task: 133,000 rows in the 16 s since it was queued.
 MEASURED_ROWS_PER_SECOND = 133_000 / 16
@@ -46,6 +50,8 @@ PUBLISH_LIMIT_SECONDS = 300.0 + 200e-6 * LARGEST_JOB_ROWS
 # Counting millions of rows for the first time reads them from disk. The install's edge waits a minute for an answer.
 COUNT_TIMEOUT_SECONDS = 60
 COUNT_LIMIT_SECONDS = 300.0
+# Another task may not know a layer yet that was published a moment ago.
+LAYER_VISIBLE_SECONDS = 60.0
 # The server's own word for an import that its task's shutdown ended; such an import keeps the id of that task.
 INTERRUPTED_ERROR_CODE = "import.interrupted"
 JOB_FAILED_RULE = "background-job-failed"
@@ -67,7 +73,12 @@ class ImportJob(BackgroundJob):
     table: str
     queued: float
     publication: BackgroundJob | None = None
+    publish_answer_lost: bool = False
     published_rows: Any = None
+
+    @property
+    def job_id(self) -> str:
+        return self.path.rsplit("/", 1)[-1]
 
     @property
     def rows_done(self) -> int:
@@ -145,6 +156,27 @@ class WorkerKilledMidJob(TaskKill):
             "imports": [{"status": job.status, "ranOnStoppedTask": job in self.on_stopped_task,
                          "endedOnStoppedTask": self._ended_uninterrupted(job)} for job in self.jobs]}
 
+    def learned_values(self) -> dict[str, tuple[str, ...]]:
+        return {**super().learned_values(),
+                "failed_job": tuple(job.job_id for job in self.jobs if job.status == "Failed"),
+                "resumed_job": tuple(job.job_id for job in self.on_stopped_task if not self._ran_on_stopped_task(job))}
+
+    def evidence_reads(self) -> dict[EvidenceSource, Callable[[], list[Fact]]]:
+        return {EvidenceSource.JOB: lambda: [fact for job in self.jobs for fact in self._job_facts(job)]}
+
+    def _job_facts(self, job: ImportJob) -> list[Fact]:
+        """How the job ended, and the attempts its diagnostics list; a job no runner kept has no diagnostics."""
+        end = {"job": job.job_id, "status": job.status, "errorCode": job.state.get("errorCode") or "",
+               "message": job.state.get("errorMessage") or "", "worker": job.state.get("instanceId") or ""}
+        try:
+            events = self.harness.api.request("GET", f"{JOBS_PATH}/{job.job_id}/diagnostics")["events"]["items"]
+        except ServiceError as error:
+            if error.status != NOT_FOUND:
+                raise
+            events = []
+        return [end, *({"at": event["timestamp"], "job": job.job_id, "message": event["message"],
+                        "worker": (event.get("metadata") or {}).get("worker.id", "")} for event in events)]
+
     def _all_jobs_are_over(self) -> bool:
         for job in self.jobs:
             job.refresh(self.harness.api)
@@ -196,12 +228,33 @@ class WorkerKilledMidJob(TaskKill):
             self.harness.api.request("POST", f"{job.path}/cancel")
 
     def _unpublish(self, job: ImportJob) -> None:
+        if job.publish_answer_lost:
+            self._remove_unanswered_service(job)
         if job.publication is None:
             return
         self._wait_for(job.publication, (PUBLISH_LIMIT_SECONDS, "a table's publication to end"))
         if job.publication.status == "Completed":
-            connection = imported_table(job.state).connection_id
-            self.harness.api.request("DELETE", f"{CONNECTIONS_PATH}/{connection}/services/{job.table}")
+            self._remove_service(job)
+
+    def _remove_service(self, job: ImportJob) -> None:
+        connection = imported_table(job.state).connection_id
+        self.harness.api.request("DELETE", f"{CONNECTIONS_PATH}/{connection}/services/{job.table}")
+
+    def _remove_unanswered_service(self, job: ImportJob) -> None:
+        """The server may have accepted the publication and still be working on it, or may never have seen it."""
+        def removed() -> bool:
+            try:
+                self._remove_service(job)
+            except ServiceError as error:
+                if error.status == NOT_FOUND or error.is_transient:
+                    return False
+                raise
+            return True
+
+        try:
+            self.harness.deadline.wait_until(removed, (PUBLISH_LIMIT_SECONDS, "a service that may have been published"))
+        except StepTimeout:
+            pass
 
     def _drop(self, job: ImportJob) -> None:
         """A table that a job is still publishing stays, because its publication could commit after the drop."""
@@ -240,23 +293,33 @@ class WorkerKilledMidJob(TaskKill):
         return {arn.rsplit("/", 1)[-1] for arn in self.harness.stack.running_task_arns()} <= busy
 
     def _published_rows(self, job: ImportJob) -> int:
-        job.publication = start_publishing(self.harness.api, imported_table(job.state), {
-            "layerName": job.table, "serviceName": job.table, "srid": 4326})
+        try:
+            job.publication = start_publishing(self.harness.api, imported_table(job.state), {
+                "layerName": job.table, "serviceName": job.table, "srid": 4326})
+        except ServiceError as error:
+            job.publish_answer_lost = error.is_transient
+            raise
         self.session.watch_until(
             partial(self._has_ended, job.publication), (PUBLISH_LIMIT_SECONDS, "the imported table to be published"))
         collection = published_collection(job.publication)
-        self.session.watch_until(partial(self._count, collection, job), (COUNT_LIMIT_SECONDS, "a count of the rows"))
+        visible_by = self.harness.clock.monotonic() + LAYER_VISIBLE_SECONDS
+
+        def counted() -> bool:
+            may_be_unknown = self.harness.clock.monotonic() < visible_by
+            return self._count(collection, job, (NOT_FOUND,) if may_be_unknown else ())
+
+        self.session.watch_until(counted, (COUNT_LIMIT_SECONDS, "a count of the rows"))
         if not isinstance(job.published_rows, int):
             raise ServiceError("the imported layer reports no row count")
         return job.published_rows
 
-    def _count(self, collection: str, job: ImportJob) -> bool:
+    def _count(self, collection: str, job: ImportJob, passing_statuses: tuple[int, ...]) -> bool:
         """Whether the service answered; a count that took too long is asked for again."""
         try:
             answer = self.harness.api.request(
                 "GET", f"{COLLECTIONS_PATH}/{collection}/items", params={"limit": 1}, timeout=COUNT_TIMEOUT_SECONDS)
         except ServiceError as error:
-            if not error.is_transient:
+            if not error.is_transient and error.status not in passing_statuses:
                 raise
             return False
         job.published_rows = answer.get("numberMatched")

@@ -62,3 +62,13 @@ def test_a_write_lost_in_the_rotation_window_is_red():
     subject = lab()
     subject.service.lose_writes_after = 35
     red(subject.run("expired_credential"), "checksum mismatch")
+
+
+def test_two_short_interruptions_far_apart_in_one_rotation_are_red(monkeypatch):
+    monkeypatch.setattr("tools.live_failure_fakes.TASK_REPLACEMENT_SECONDS", 200)
+    monkeypatch.setattr("tools.live_failure_fakes.FakeUpdates._change_password", lambda updates: setattr(
+        updates.world, "database_password", updates.world.parameters["ApplicationDatabasePasswordGeneration"]))
+    subject = lab()
+    break_after(subject, "_start_release", 10)
+    break_after(subject, "_start_release", 160)
+    red(subject.run("expired_credential"), "more than the documented 120 s")

@@ -9,8 +9,10 @@ from typing import Any
 
 from gate_stack_evidence import redacted
 from launch_stack_aws import AwsCommandError
-from live_failure_suite.gate_stack import stack_resources
+from live_failure_suite.case_evidence import CASES_DIRECTORY
+from live_failure_suite.gate_stack import stack_resources, stopped_tasks
 from live_failure_suite.models import INSTALL_LOGICAL_ID
+from live_failure_suite.server_log import LOG_GROUP_RESOURCE, ServerLog
 from native_ecs_attempt import RetryableStackRead
 
 RECENT_STREAMS = 5
@@ -33,13 +35,9 @@ def service_state(aws: Any, resources: dict[str, str]) -> list[dict[str, Any]]:
             for service in found.get('services') or []]
 
 
-def stopped_tasks(aws: Any, resources: dict[str, str]) -> list[dict[str, Any]]:
-    arns = aws('ecs', 'list-tasks', '--cluster', resources['Cluster'], '--desired-status', 'STOPPED').get('taskArns')
-    if not arns:
-        return []
-    found = aws('ecs', 'describe-tasks', '--cluster', resources['Cluster'], '--tasks', *arns[:100])
+def stopped_task_facts(aws: Any, resources: dict[str, str]) -> list[dict[str, Any]]:
     return [{**_picked(task, TASK_FACTS), 'containers': [_picked(item, CONTAINER_FACTS) for item in task['containers']]}
-            for task in found.get('tasks') or []]
+            for task in stopped_tasks(aws, resources['Cluster'])]
 
 
 def application_log(aws: Any, resources: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
@@ -52,6 +50,15 @@ def application_log(aws: Any, resources: dict[str, str]) -> dict[str, list[dict[
         for event in aws('logs', 'get-log-events', '--log-group-name', group, '--log-stream-name',
                          stream['logStreamName'], '--limit', str(LINES_PER_STREAM)).get('events') or []]
             for stream in streams}
+
+
+def case_log(aws: Any, resources: dict[str, str], case: Path) -> dict[str, Any]:
+    """The log of one case's own time window, unless the suite could read it itself."""
+    record = json.loads(case.read_text(encoding='utf-8'))
+    if isinstance(record['sources'].get('log'), list):
+        return {'keptIn': case.name}
+    log = ServerLog(aws, resources[LOG_GROUP_RESOURCE])
+    return {'window': record['window'], 'lines': log.case_lines(tuple(record['window']), record['logTerms'])}
 
 
 def _or_reason(read: Callable[[], Any]) -> Any:
@@ -77,7 +84,9 @@ def collect_install(aws: Any, find_install: Callable[[], str], out: Path) -> Non
         return sorted(resources)
 
     parts = {'install-resources': discover, 'service': partial(service_state, aws, resources),
-             'stopped-tasks': partial(stopped_tasks, aws, resources),
-             'application-log': partial(application_log, aws, resources)}
+             'stopped-tasks': partial(stopped_task_facts, aws, resources),
+             'application-log': partial(application_log, aws, resources),
+             **{f'log-{case.stem}': partial(case_log, aws, resources, case)
+                for case in sorted((out.parent / CASES_DIRECTORY).glob('*.json'))}}
     for name, read in parts.items():
         (out / f'{name}.json').write_text(json.dumps(_or_reason(read), indent=2) + '\n', encoding='utf-8')

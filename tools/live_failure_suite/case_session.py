@@ -8,6 +8,7 @@ from typing import Callable
 
 from .assertions import DataProbe
 from .aws_calls import RecordedAws
+from .cause_evidence import EvidenceSettings
 from .gate_stack import GateStack
 from .models import CaseSpec, ProbeResult
 from .ops_inbox import InboxLog
@@ -37,6 +38,7 @@ class Harness:
     layer: ProbeLayer
     deadline: Deadline
     inbox: InboxLog
+    evidence: EvidenceSettings = EvidenceSettings()
 
     @property
     def clock(self) -> Clock:
@@ -192,12 +194,12 @@ class CaseSession:
                 raise
 
     def inbox_kinds(self) -> tuple[str, ...]:
-        return self.harness.inbox.kinds_between(self._window())
+        return self.harness.inbox.kinds_between(self.window())
 
     def judged_inbox_kinds(self) -> tuple[str, ...]:
-        return self.harness.inbox.judge(self._window())
+        return self.harness.inbox.judge(self.window())
 
-    def _window(self) -> tuple[str, str]:
+    def window(self) -> tuple[str, str]:
         if self.fault is None:
             raise RuntimeError("the ops inbox cannot be judged before the fault is marked")
         return self.fault.utc, self.harness.clock.moment().utc

@@ -100,3 +100,19 @@ def test_a_recovery_of_an_incident_no_case_judged_is_red():
 
     subject.aws.updates.execute = another_recovery
     red(subject.run("ecs_task_kill", "upgrade_good_config"), "Watchdog incident: recovered")
+
+
+@pytest.mark.parametrize(("checked", "overall"), [
+    ({"workloadId": "sign-in-providers"}, "pass"), ({"workloadId": "sign-in-failures"}, "pass"),
+    ({"workloadId": "release-feed"}, "fail"), ({}, "fail")])
+def test_only_a_self_check_that_reads_the_database_may_fail_during_a_failover(checked, overall):
+    subject = lab(HA)
+    subject.world.failed_check = checked
+    assert subject.run("database_failover").overall == overall
+
+
+def test_a_failed_self_check_is_red_in_every_other_case():
+    subject = lab()
+    subject.world.time.after(40, lambda: subject.world.find(
+        "self-check-unavailable", subject={"workloadId": "sign-in-providers"}))
+    red(subject.run("ecs_task_kill"), "unexpected ops-inbox entries: self-check-unavailable: sign-in-providers")

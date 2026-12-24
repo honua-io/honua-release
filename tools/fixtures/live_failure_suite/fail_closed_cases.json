@@ -1,6 +1,7 @@
 {
   "rto_exceeded": {
     "caseId": "ecs_task_kill",
+    "causeEvidence": [{"shows": "the stopped task with its stop code", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "no entry that blames the image, memory, a secret or the database", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
     "executed": true,
     "recoverySeconds": 240.0,
     "dataProbe": {
@@ -22,6 +23,7 @@
   },
   "data_loss_mismatch": {
     "caseId": "database_failover",
+    "causeEvidence": [{"shows": "a failover entry about this database", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the database's own event message", "source": "inbox", "status": "found", "providedBy": ["server#12197"], "openIssues": [], "held": ""}, {"shows": "a request or readiness failure that names the database", "source": "log", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "liveness answers 200 all through", "source": "probe", "status": "found", "providedBy": ["server#12195"], "openIssues": [], "held": ""}, {"shows": "no task is replaced", "source": "ecs", "status": "found", "providedBy": ["server#12195"], "openIssues": [], "held": ""}, {"shows": "no watchdog notice that blames the deployment or the tasks", "source": "inbox", "status": "found", "providedBy": ["server#12195", "installer#439"], "openIssues": [], "held": ""}],
     "executed": true,
     "recoverySeconds": 90.0,
     "dataProbe": {
@@ -44,6 +46,7 @@
   },
   "operator_action_detected": {
     "caseId": "worker_killed_mid_job",
+    "causeEvidence": [{"shows": "why a failed import's attempt ended, with its worker", "source": "job", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the lost attempt of an import another worker took over, with the first worker", "source": "job", "status": "found", "providedBy": ["server#12199"], "openIssues": [], "held": ""}, {"shows": "a failed-job entry that names the job", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
     "executed": true,
     "recoverySeconds": 120.0,
     "dataProbe": {
@@ -66,6 +69,7 @@
   },
   "missing_ops_inbox_entry": {
     "caseId": "expired_credential",
+    "causeEvidence": [{"shows": "the refused key's request", "source": "log", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "no database or crash entry", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
     "executed": true,
     "recoverySeconds": 60.0,
     "dataProbe": {
@@ -89,11 +93,13 @@
   },
   "skipped_case": {
     "caseId": "ecs_task_kill",
+    "causeEvidence": [{"shows": "the stopped task with its stop code", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "no entry that blames the image, memory, a secret or the database", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
     "executed": false,
     "skippedReason": "runner skipped task kill"
   },
   "missing_assertion_expected_fail": {
     "caseId": "bad_image_deploy",
+    "causeEvidence": [{"shows": "the pull or start error with the image", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the same error in the entry", "source": "inbox", "status": "found", "providedBy": ["server#12197"], "openIssues": [], "held": ""}, {"shows": "the failed service resource with its reason", "source": "stack-event", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
     "executed": true,
     "recoverySeconds": 300.0,
     "dataProbe": {
@@ -115,6 +121,7 @@
   },
   "unexpected_pass_bad_image": {
     "caseId": "bad_image_deploy",
+    "causeEvidence": [{"shows": "the pull or start error with the image", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the same error in the entry", "source": "inbox", "status": "found", "providedBy": ["server#12197"], "openIssues": [], "held": ""}, {"shows": "the failed service resource with its reason", "source": "stack-event", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
     "executed": true,
     "recoverySeconds": 180.0,
     "dataProbe": {
@@ -137,6 +144,7 @@
   },
   "bake_alarm_missed": {
     "caseId": "bake_time_synthetic_probe",
+    "causeEvidence": [{"shows": "the alarm that fired in the bake window", "source": "alarm", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the undo's reason, which names that alarm", "source": "stack-event", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the alarm's name in the entry", "source": "inbox", "status": "found", "providedBy": ["server#12101"], "openIssues": [], "held": ""}, {"shows": "that the release was undone", "source": "inbox", "status": "found", "providedBy": ["server#12199", "installer#439"], "openIssues": [], "held": ""}],
     "executed": true,
     "recoverySeconds": 640.0,
     "dataProbe": {
@@ -162,6 +170,7 @@
   },
   "bake_probe_missing_assertion": {
     "caseId": "bake_time_synthetic_probe",
+    "causeEvidence": [{"shows": "the alarm that fired in the bake window", "source": "alarm", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the undo's reason, which names that alarm", "source": "stack-event", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the alarm's name in the entry", "source": "inbox", "status": "found", "providedBy": ["server#12101"], "openIssues": [], "held": ""}, {"shows": "that the release was undone", "source": "inbox", "status": "found", "providedBy": ["server#12199", "installer#439"], "openIssues": [], "held": ""}],
     "executed": true,
     "recoverySeconds": 620.0,
     "dataProbe": {

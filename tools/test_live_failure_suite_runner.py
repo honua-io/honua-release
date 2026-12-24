@@ -477,7 +477,7 @@ def test_an_upgrade_to_the_running_image_proves_nothing():
 
 def test_a_missing_inbox_entry_is_red():
     subject = lab(HA)
-    subject.world.find = lambda _rule: None
+    subject.world.find = lambda _rule, **_facts: None
     red(subject.run("database_failover"), "missing expected ops-inbox entry 'rds-failover'")
 
 

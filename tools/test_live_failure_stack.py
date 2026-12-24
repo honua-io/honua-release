@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr
+import io
 import json
 from types import SimpleNamespace
 
@@ -315,3 +317,62 @@ def test_teardown_problems_fail_the_command(config, account, monkeypatch, capsys
     account.retained = {}
     assert live_failure_stack.main(arguments) == 0
     assert json.loads((config.journal_dir / "stacks.json").read_text())["install"]["id"] == STACK_ID
+
+
+def test_a_failed_creation_names_the_resource_that_failed_inside_the_nested_stack(tmp_path):
+    events = {STACK_ID: ("LaunchStack", "Embedded stack was not created"), INSTALL_ID: ("Database", "no capacity left")}
+
+    def aws(_service, operation, *args):
+        if operation == "create-stack":
+            return {"StackId": STACK_ID}
+        if operation == "wait":
+            raise AwsCommandError("wait failed")
+        name, reason = events[args[1]]
+        if operation == "describe-stack-events":
+            return {"StackEvents": [
+                {"LogicalResourceId": name, "ResourceStatus": "CREATE_FAILED", "ResourceStatusReason": reason}]}
+        kind = "AWS::CloudFormation::Stack" if args[1] == STACK_ID else "AWS::RDS::DBInstance"
+        return {"StackResourceSummaries": [{"LogicalResourceId": name, "ResourceType": kind,
+                                            "PhysicalResourceId": INSTALL_ID, "ResourceStatus": "CREATE_FAILED"}]}
+
+    request = live_failure_stack.StackRequest(STACK_NAME, tmp_path / "t.yaml", ROLE, {}, {})
+    with pytest.raises(live_failure_stack.ObservationError, match="LaunchStack: Database: no capacity left"):
+        live_failure_stack.create(aws, request, lambda **_facts: None)
+
+
+@pytest.fixture
+def hanging_update(account, monkeypatch) -> list[str]:
+    """An update that ends only when it is cancelled, or after the first wait for it."""
+    cancelled = []
+    account.status[STACK_ID] = "UPDATE_IN_PROGRESS"
+
+    def end_update(_options=None):
+        account.status[STACK_ID] = "UPDATE_ROLLBACK_COMPLETE"
+        cancelled.append(STACK_ID)
+        return {}
+
+    account.cancel_update_stack = end_update
+    monkeypatch.setattr(live_failure_stack, "SYSTEM_CLOCK", live_failure_stack.Clock(
+        monotonic=lambda: 0.0, sleep=lambda _seconds: account.status.update({STACK_ID: "UPDATE_COMPLETE"})))
+    return cancelled
+
+
+def test_teardown_cancels_a_hanging_update_before_it_deletes_the_stack(config, account, hanging_update):
+    account._as_lane = account._answer
+    assert live_failure_stack.tear_down(config, account) == []
+    assert (hanging_update, account.deleted) == ([STACK_ID], [FIS_ID, STACK_ID])
+
+
+def test_an_update_the_role_may_not_cancel_is_reported_and_waited_for(config, account, hanging_update):
+    said = io.StringIO()
+    with redirect_stderr(said):
+        assert live_failure_stack.tear_down(config, account) == []
+    assert (hanging_update, account.deleted) == ([], [FIS_ID, STACK_ID])
+    assert "was not cancelled" in said.getvalue()
+
+
+def test_teardown_never_cancels_an_update_of_another_run(config, account, hanging_update):
+    account._as_lane = account._answer
+    account.tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "7-1"}]
+    assert live_failure_stack.tear_down(config, account)
+    assert (hanging_update, account.deleted) == ([], [])

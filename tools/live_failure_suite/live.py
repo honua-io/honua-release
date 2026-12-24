@@ -8,6 +8,7 @@ from typing import Any, Callable, Sequence
 
 from .aws_calls import AwsCall, RecordedAws
 from .case_session import Harness
+from .cause_evidence import EvidenceSettings
 from .gate_stack import GateStack, discover_installation
 from .injectors import InjectionGuardError, TargetContext, verify_target_before_injection
 from .models import CaseSpec
@@ -27,6 +28,7 @@ class LiveInputs:
     api_key: str
     minutes: float
     clock: Clock = Clock()
+    evidence: EvidenceSettings = EvidenceSettings()
 
 
 def run_live(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInputs) -> SuiteRun:
@@ -42,5 +44,5 @@ def run_live(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInpu
     api = ServiceApi(installation.origin, inputs.api_key, inputs.send)
     layer = ProbeLayer(api, f"gate_probe_{context.client_token}".replace("-", "_"))
     deadline = Deadline.after(inputs.clock, inputs.minutes * 60 - CLEAN_UP_RESERVE_SECONDS)
-    harness = Harness(aws, GateStack(aws, installation), api, layer, deadline, InboxLog(api))
+    harness = Harness(aws, GateStack(aws, installation), api, layer, deadline, InboxLog(api), inputs.evidence)
     return SuiteRunner(harness, context, print).run(cases)

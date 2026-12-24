@@ -7,7 +7,7 @@ import datetime as dt
 import pytest
 
 from tools.live_failure_fakes import SHUTDOWN_SECONDS, START, TASK_REPLACEMENT_SECONDS
-from tools.live_failure_lab import HA, Lab, lab, outage, red, small_import  # noqa: F401
+from tools.live_failure_lab import HA, Lab, lab, outage, red, shown, small_import  # noqa: F401
 from tools.live_failure_suite import get_case
 from tools.live_failure_suite.evaluator import evaluate_case, render_summary_markdown
 from tools.live_failure_suite.models import CaseObservation, OutcomeStatus, ProbeResult
@@ -46,7 +46,7 @@ def test_recovery_is_judged_from_the_stop_of_the_task_and_both_times_are_kept(ca
     assert 27 <= clock["secondsSinceExperimentRequested"] - clock["secondsSinceTaskStopped"] <= 28
     assert clock["actionEndedAt"] == clock["taskStoppingAt"] == clock["taskStoppedAt"]
     assert result.to_dict()["recoveryClock"] == clock
-    [row] = [line for line in render_summary_markdown(summary).splitlines() if line.startswith(f"| `{case_id}`")]
+    [row] = [line for line in render_summary_markdown(summary).splitlines() if line.startswith(f"| `{case_id}` | failure")]
     assert f"| {clock['secondsSinceTaskStopped']:.1f} | {clock['secondsSinceExperimentRequested']:.1f} |" in row
 
 
@@ -105,7 +105,9 @@ def test_task_times_that_cannot_be_read_do_not_fail_the_case():
     describe = subject.aws.ecs_describe_tasks
 
     def deny_the_stopped_one(*command):
-        if any(arn in command for arn in subject.world.stopped_tasks):
+        """Only until the case reads all its stopped tasks as evidence, which it does need."""
+        if ("--desired-status", "STOPPED") not in [call[-2:] for call in subject.world.calls] and any(
+                arn in command for arn in subject.world.stopped_tasks):
             raise TimeoutError("no answer")
         return describe({}, list(command[2:]))
 
@@ -129,6 +131,6 @@ def test_the_writes_must_be_read_back_after_the_recovery_however_it_is_judged():
         case_id="ecs_task_kill", executed=True, recovery_seconds=60.0, operator_actions=0, ops_inbox_entries=(),
         recovery_clock={"secondsSinceExperimentRequested": 90.0}, started_at=moment(10), ended_at=moment(200),
         data_probe=ProbeResult("probe", "sum", "sum", moment(0), moment(50), moment(80)),
-        extra_checks={"desired_count_restored": {"executed": True, "passed": True}})
+        extra_checks={"desired_count_restored": {"executed": True, "passed": True}}, cause_evidence=shown("ecs_task_kill"))
     result = evaluate_case(get_case("ecs_task_kill"), observation)
     assert "data probe was verified before recovery" in result.error

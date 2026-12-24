@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, ClassVar
+from dataclasses import dataclass, field
+from typing import Any, Callable, ClassVar
 
 from launch_stack_aws import AwsCommandError
 
 from .case_session import CaseSession, Harness, Recovery
+from .cause_evidence import EvidenceSource, Fact
 from .change_sets import ChangeSetRunner, alarm_arns
 from .experiments import ExperimentFailed, ExperimentRunner, PreparedExperiment
 from .gate_stack import RELEASE_ERROR_ALARMS, as_utc
-from .injectors import RollbackTriggers, TargetContext
+from .injectors import MISSING_WEBHOOK_SECRET, RollbackTriggers, TargetContext
 from .models import CaseSpec
 from .recovery_clock import task_stop_clock
+from .service_api import LIVENESS_PATH
 from .update_timeline import UpdateTimeline
 from .waiting import StepTimeout
 
@@ -76,6 +78,18 @@ class Procedure:
         """What the summary keeps whatever the verdict is, also of a case that failed half-way."""
         return {}
 
+    def learned_values(self) -> dict[str, tuple[str, ...]]:
+        """What this fault produced, by the names the cause evidence uses."""
+        return {}
+
+    def log_terms(self) -> tuple[str, ...]:
+        """Exact texts of log lines the case needs besides those that report trouble."""
+        return ()
+
+    def evidence_reads(self) -> dict[EvidenceSource, Callable[[], list[Fact]]]:
+        """Sources that only this kind of case has."""
+        return {}
+
     def clean_up(self) -> None:
         """Undo what the procedure itself left behind."""
 
@@ -128,6 +142,9 @@ class TaskKill(ExperimentProcedure):
         running = set(stack.running_task_arns())
         return self.target not in running and bool(running - self.prior_tasks) and not stack.health_problems()
 
+    def learned_values(self) -> dict[str, tuple[str, ...]]:
+        return {"stopped_task": (self.target,) if self.target else ()}
+
     def judged_recovery(self, recovery: Recovery) -> tuple[float, dict[str, Any]]:
         """The time AWS takes to start the experiment is not the product's; both times are kept."""
         ended = self.experiments.action_ended_at()
@@ -156,9 +173,11 @@ class TaskKill(ExperimentProcedure):
 class DatabaseFailover(ExperimentProcedure):
     primary_zone: str = ""
     zones_changed: bool = False
+    liveness: list[Fact] = field(default_factory=list)
 
     def prepare(self) -> None:
         super().prepare()
+        self.session.observers.append(self._sample_liveness)
         database = self.harness.stack.database()
         if database.get("MultiAZ") is not True:
             raise ExperimentFailed("the database has no standby to fail over to")
@@ -168,7 +187,7 @@ class DatabaseFailover(ExperimentProcedure):
         stack = self.harness.stack
         if self.session.fault is None:
             raise RuntimeError("the failover has not started")
-        return stack.failover_completed(self.session.fault.utc) and not stack.health_problems()
+        return bool(stack.completed_failovers(self.session.fault.utc)) and not stack.health_problems()
 
     def checks(self) -> dict[str, dict[str, Any]]:
         moved = self.zones_changed
@@ -191,6 +210,20 @@ class DatabaseFailover(ExperimentProcedure):
         except StepTimeout:
             return
         self.zones_changed = True
+
+    def learned_values(self) -> dict[str, tuple[str, ...]]:
+        fault = self.session.fault
+        return {"database": (self.harness.stack.installation.resources["Database"],),
+                "failover_message": tuple(self.harness.stack.completed_failovers(fault.utc)) if fault else ()}
+
+    def evidence_reads(self) -> dict[EvidenceSource, Callable[[], list[Fact]]]:
+        return {EvidenceSource.PROBE: lambda: self.liveness}
+
+    def _sample_liveness(self) -> None:
+        """From the fault to the recovery, in every round of the case."""
+        if self.session.fault is not None and self.session.recovery is None:
+            at = self.harness.clock.moment().utc
+            self.liveness.append({"at": at, "status": str(self.harness.api.status_of(LIVENESS_PATH))})
 
 
 @dataclass
@@ -297,6 +330,10 @@ class RolledBackRelease(ChangeSetProcedure):
             "prior_version_restored": check(self._on_prior_task(), "the service runs its previous task definition"),
         }
 
+    def learned_values(self) -> dict[str, tuple[str, ...]]:
+        digest = self.context.bad_image_uri.rpartition("@")[2]
+        return {"missing_secret": (MISSING_WEBHOOK_SECRET,), "bad_image": (digest,) if digest else ()}
+
     def _ended(self) -> bool:
         return self.changes.ended_as(ROLLED_BACK)
 
@@ -338,11 +375,8 @@ class BakeWindowRelease(RolledBackRelease):
     def checks(self) -> dict[str, dict[str, Any]]:
         if self.session.recovery is None:
             raise RuntimeError("the bake window cannot be judged before the recovery")
-        fault, recovered = (as_utc(moment.utc) for moment in (
-            self.session.recovery.fault, self.session.recovery.recovered))
         stack, tally = self.harness.stack, self.session.outage_tally
-        fired = [at for name in stack.installation.alarm_names(RELEASE_ERROR_ALARMS)
-                 for at in stack.alarm_times(name, self.update_started) if fault <= as_utc(at) <= recovered]
+        fired = self._fired_alarms(self.session.recovery)
         rate = tally.sent / max(self.session.recovery.seconds / 60, 1)
         restored = self._ended() and self._on_prior_task()
         return {
@@ -355,3 +389,15 @@ class BakeWindowRelease(RolledBackRelease):
             "release_rolled_back": check(
                 restored, f"the stack update was undone: {stack.rollback_reason(self.update_started)}"),
         }
+
+    def learned_values(self) -> dict[str, tuple[str, ...]]:
+        recovery = self.session.recovery
+        fired = self._fired_alarms(recovery) if recovery else []
+        return {**super().learned_values(), "fired_alarm": tuple(dict.fromkeys(name for name, _ in fired))}
+
+    def _fired_alarms(self, recovery: Recovery) -> list[tuple[str, str]]:
+        """Each time a release alarm went off between the first error and the recovery."""
+        fault, recovered = as_utc(recovery.fault.utc), as_utc(recovery.recovered.utc)
+        stack = self.harness.stack
+        return [(name, at) for name in stack.installation.alarm_names(RELEASE_ERROR_ALARMS)
+                for at in stack.alarm_times(name, self.update_started) if fault <= as_utc(at) <= recovered]

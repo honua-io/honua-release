@@ -2,6 +2,7 @@
   "observations": [
     {
       "caseId": "ecs_task_kill",
+      "causeEvidence": [{"shows": "the stopped task with its stop code", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "no entry that blames the image, memory, a secret or the database", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 42.5,
       "dataProbe": {
@@ -23,6 +24,7 @@
     },
     {
       "caseId": "database_failover",
+      "causeEvidence": [{"shows": "a failover entry about this database", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the database's own event message", "source": "inbox", "status": "found", "providedBy": ["server#12197"], "openIssues": [], "held": ""}, {"shows": "a request or readiness failure that names the database", "source": "log", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "liveness answers 200 all through", "source": "probe", "status": "found", "providedBy": ["server#12195"], "openIssues": [], "held": ""}, {"shows": "no task is replaced", "source": "ecs", "status": "found", "providedBy": ["server#12195"], "openIssues": [], "held": ""}, {"shows": "no watchdog notice that blames the deployment or the tasks", "source": "inbox", "status": "found", "providedBy": ["server#12195", "installer#439"], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 98.0,
       "dataProbe": {
@@ -45,6 +47,7 @@
     },
     {
       "caseId": "worker_killed_mid_job",
+      "causeEvidence": [{"shows": "why a failed import's attempt ended, with its worker", "source": "job", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the lost attempt of an import another worker took over, with the first worker", "source": "job", "status": "found", "providedBy": ["server#12199"], "openIssues": [], "held": ""}, {"shows": "a failed-job entry that names the job", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 185.0,
       "dataProbe": {
@@ -67,6 +70,7 @@
     },
     {
       "caseId": "bad_config_push",
+      "causeEvidence": [{"shows": "the missing secret, or that a task could not be initialized", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the same reason in the failed-deployment or failed-task entry", "source": "inbox", "status": "found", "providedBy": ["server#12197", "server#12101"], "openIssues": [], "held": ""}, {"shows": "the failed service resource with its reason", "source": "stack-event", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 420.0,
       "dataProbe": {
@@ -89,6 +93,7 @@
     },
     {
       "caseId": "bad_image_deploy",
+      "causeEvidence": [{"shows": "the pull or start error with the image", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the same error in the entry", "source": "inbox", "status": "found", "providedBy": ["server#12197"], "openIssues": [], "held": ""}, {"shows": "the failed service resource with its reason", "source": "stack-event", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 480.0,
       "dataProbe": {
@@ -111,6 +116,7 @@
     },
     {
       "caseId": "expired_credential",
+      "causeEvidence": [{"shows": "the refused key's request", "source": "log", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "no database or crash entry", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 76.0,
       "dataProbe": {
@@ -134,6 +140,7 @@
     },
     {
       "caseId": "bake_time_synthetic_probe",
+      "causeEvidence": [{"shows": "the alarm that fired in the bake window", "source": "alarm", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the undo's reason, which names that alarm", "source": "stack-event", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the alarm's name in the entry", "source": "inbox", "status": "found", "providedBy": ["server#12101"], "openIssues": [], "held": ""}, {"shows": "that the release was undone", "source": "inbox", "status": "found", "providedBy": ["server#12199", "installer#439"], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 620.0,
       "dataProbe": {
@@ -159,6 +166,7 @@
     },
     {
       "caseId": "upgrade_good_image",
+      "causeEvidence": [{"shows": "no entry", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "no alarm", "source": "alarm", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 140.0,
       "dataProbe": {
@@ -181,6 +189,7 @@
     },
     {
       "caseId": "upgrade_bad_image",
+      "causeEvidence": [{"shows": "the pull or start error with the image", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the same error in the entry", "source": "inbox", "status": "found", "providedBy": ["server#12197"], "openIssues": [], "held": ""}, {"shows": "the failed service resource with its reason", "source": "stack-event", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 480.0,
       "dataProbe": {
@@ -203,6 +212,7 @@
     },
     {
       "caseId": "upgrade_good_config",
+      "causeEvidence": [{"shows": "no entry", "source": "inbox", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "no alarm", "source": "alarm", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 95.0,
       "dataProbe": {
@@ -225,6 +235,7 @@
     },
     {
       "caseId": "upgrade_bad_config",
+      "causeEvidence": [{"shows": "the missing secret, or that a task could not be initialized", "source": "ecs", "status": "found", "providedBy": [], "openIssues": [], "held": ""}, {"shows": "the same reason in the failed-deployment or failed-task entry", "source": "inbox", "status": "found", "providedBy": ["server#12197", "server#12101"], "openIssues": [], "held": ""}, {"shows": "the failed service resource with its reason", "source": "stack-event", "status": "found", "providedBy": [], "openIssues": [], "held": ""}],
       "executed": true,
       "recoverySeconds": 420.0,
       "dataProbe": {

@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from .waiting import Clock
 
-READ_OPERATION_PREFIXES = ("describe-", "get-", "list-")
+READ_OPERATION_PREFIXES = ("describe-", "filter-", "get-", "list-")
 MAX_PAGES = 50
 
 AwsCall = Callable[..., dict[str, Any]]

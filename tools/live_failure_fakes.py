@@ -21,6 +21,7 @@ CLUSTER = f"{INSTALL_NAME}-Cluster-C1"
 SERVICE_ARN = f"arn:aws:ecs:us-east-1:{ACCOUNT}:service/{CLUSTER}/server"
 DATABASE = f"{STACK_NAME}-db"
 DATABASE_ARN = f"arn:aws:rds:us-east-1:{ACCOUNT}:db:{DATABASE}"
+LOG_GROUP = f"/honua/{STACK_NAME}"
 STOP_ALARM = f"{STACK_NAME}-fis-runaway-stop"
 GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
 BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
@@ -31,9 +32,10 @@ INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
     "Targets": f"arn:aws:elasticloadbalancing:us-east-1:{ACCOUNT}:targetgroup/t/1",
     "ApplicationDatabaseCredentials": f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:ApplicationDatabaseCredentials-x",
-    **ALARMS,
+    "ApplicationLogs": LOG_GROUP, **ALARMS,
 }
 START = dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc)
+LONG_AGO = (START - dt.timedelta(days=1)).isoformat()
 CALL_SECONDS = 0.01
 ZONE_REPORT_LAG_SECONDS = 300
 RELEASE_SECONDS = 30
@@ -47,6 +49,12 @@ SHUTDOWN_SECONDS = 30 + 120
 # An old task loses new database connections once a new task has changed the password.
 PASSWORD_CHANGE_SECONDS = 20
 WATCHDOG_RULE = "watchdog-incident"
+MISSING_SECRET_REASON = (
+    "ResourceInitializationError: unable to pull secrets or registry auth: unable to retrieve secret from asm: "
+    "ResourceNotFoundException: Secrets Manager can't find the specified secret")
+IMAGE_PULL_REASON = "CannotPullContainerError: pull image manifest has been retried 1 time(s): not found"
+DATABASE_UNAVAILABLE = {"@l": "Warning", "@mt": "Database unavailable for {RequestPath} [{CorrelationId}]",
+                        "EventId": {"Id": 5021}}
 
 
 def task_arn(number: int) -> str:
@@ -100,11 +108,14 @@ class World:
     findings: list[dict[str, Any]] = field(default_factory=list)
     rollback: dict[str, Any] = field(default_factory=dict)
     experiment: dict[str, Any] = field(default_factory=dict)
-    stopped_tasks: dict[str, dict[str, str]] = field(default_factory=dict)
+    stopped_tasks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    created: dict[str, str] = field(default_factory=dict)
+    log: list[dict[str, Any]] = field(default_factory=list)
     work_ends: dict[str, float] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
     database_password: str = ""
+    failed_check: dict[str, str] = field(default_factory=lambda: {"workloadId": "sign-in-providers"})
     fault: str = ""
     reachable: bool = True
     recovers: bool = True
@@ -114,6 +125,7 @@ class World:
         count = 2 if self.variant is StackVariant.HIGH_AVAILABILITY else 1
         self.desired = count
         self.tasks = [task_arn(number) for number in range(1, count + 1)]
+        self.created = dict.fromkeys(self.tasks, (START - dt.timedelta(hours=1)).isoformat())
         self._next_task = count + 1
         self.alarms = {name: "OK" for name in (*ALARMS.values(), STOP_ALARM)}
         self.parameters = {
@@ -135,13 +147,32 @@ class World:
 
     def start_task(self) -> None:
         self.tasks.append(task_arn(self._next_task))
+        self.created[self.tasks[-1]] = self.time.utc().isoformat()
         self._next_task += 1
         self.reachable = True
 
+    def retire(self, arn: str, stop: tuple[str, str], container: dict[str, Any]) -> None:
+        """A task ends the way ECS describes it: a stop code and a reason, and what became of its container."""
+        now = self.time.utc().isoformat()
+        self.stopped_tasks[arn] = {
+            "createdAt": self.created.setdefault(arn, now), "stoppingAt": now, "stoppedAt": now, "stopCode": stop[0],
+            "stoppedReason": stop[1], "containers": [{"name": "honua", "image": self.image, **container}]}
+
+    def fail_to_start(self, reason: str, container: dict[str, Any]) -> None:
+        self.retire(task_arn(self._next_task), ("TaskFailedToStart", reason), container)
+        self._next_task += 1
+
+    def write_log(self, **line: Any) -> None:
+        now = self.time.utc()
+        self.log.append({"timestamp": int(now.timestamp() * 1000), "logStreamName": "honua/honua/1",
+                         "message": json.dumps({"@t": now.isoformat(), **line}, separators=(",", ":"))})
+
     def fail_over(self) -> str:
         self.reachable = False
-        self.find("rds-failover")
+        self.write_log(**DATABASE_UNAVAILABLE)
+        self.find("rds-failover", subject={"targetId": DATABASE_ARN})
         self.find("rds-availability")
+        self.find("self-check-unavailable", subject=self.failed_check)
         if self.recovers:
             self.time.after(70, self.finish_failover)
         return DATABASE_ARN
@@ -154,10 +185,10 @@ class World:
             "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()})
         self.time.after(ZONE_REPORT_LAG_SECONDS, lambda: setattr(self, "zones", self.zones[::-1]))
 
-    def find(self, rule: str) -> None:
+    def find(self, rule: str, **facts: Any) -> None:
         self.findings.append({
             "id": f"{rule}-{len(self.findings)}", "rule": rule, "severity": "warning", "title": f"A {rule} finding",
-            "detectedAt": self.time.utc().isoformat()})
+            "explanation": "", "subject": {}, "evidenceRefs": [], "detectedAt": self.time.utc().isoformat(), **facts})
 
     def report_watchdog_stage(self, stage: str, incident: str = "incident-1") -> None:
         """The server shows an incident as one finding: its latest stage, dated from its first sighting."""
@@ -180,6 +211,9 @@ class World:
 
     def replace_tasks(self, release: int) -> None:
         self.release = release
+        for arn in self.tasks:
+            self.retire(arn, ("ServiceSchedulerInitiated", "Scaling activity initiated by (deployment ecs-svc/1)"),
+                        {"exitCode": 0})
         self.tasks = []
         for _ in range(self.desired):
             self.start_task()
@@ -236,12 +270,19 @@ class FakeUpdates:
             world.time.after(120, lambda: self._serve_errors(release, prior))
         elif BAD_IMAGE in change["overrides"].values() or "FeatureChangeWebhookSecretArn" in change["overrides"]:
             world.time.after(30, lambda: world.deploy(release, "STOPPED"))
+            world.time.after(40, lambda: self._fail_to_start(change["overrides"]))
             if BAD_IMAGE in change["overrides"].values():
                 world.time.after(60, lambda: world.find("ecs-task-stopped"))
                 world.time.after(180, lambda: world.find("ecs-task-crash-loop"))
             world.time.after(240, lambda: self._roll_back(prior, "ecs-deployment-failed"))
         else:
             world.time.after(RELEASE_SECONDS, lambda: self._start_release(release))
+
+    def _fail_to_start(self, overrides: dict[str, str]) -> None:
+        if BAD_IMAGE in overrides.values():
+            self.world.fail_to_start("Task failed to start", {"image": BAD_IMAGE, "reason": IMAGE_PULL_REASON})
+        else:
+            self.world.fail_to_start(MISSING_SECRET_REASON, {})
 
     def _start_release(self, release: int) -> None:
         world = self.world
@@ -280,9 +321,11 @@ class FakeUpdates:
         world = self.world
         if finding:
             world.find(finding)
+            world.record_event((INSTALL_ID, "Service"), "UPDATE_FAILED",
+                               "Resource handler returned message: ECS Deployment Circuit Breaker was triggered")
         world.status = "UPDATE_ROLLBACK_IN_PROGRESS"
-        world.update_stacks(
-            world.status, "a rollback trigger fired" if not finding else "a resource failed to update")
+        world.update_stacks(world.status, "a resource failed to update" if finding else (
+            f"The following CloudWatch Alarms were in ALARM state: {ALARMS['OpsAlarmTarget5xx']}"))
         if not world.recovers:
             return
 
@@ -372,18 +415,21 @@ class FakeAws:
         world = self.world
         return {"services": [{
             "serviceArn": SERVICE_ARN, "taskDefinition": world.task_definition, "desiredCount": world.desired,
-            "runningCount": len(world.tasks), "deployments": [{"status": "PRIMARY", "rolloutState": "COMPLETED"}]}]}
+            "runningCount": len(world.tasks), "events": [
+                {"id": arn, "createdAt": at, "message": f"(service server) has started 1 tasks: (task {arn})."}
+                for arn, at in world.created.items()], "deployments": [{"status": "PRIMARY", "rolloutState": "COMPLETED"}]}]}
 
-    def ecs_list_tasks(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
-        return {"taskArns": list(self.world.tasks)}
+    def ecs_list_tasks(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        stopped = options.get("--desired-status") == "STOPPED"
+        return {"taskArns": list(self.world.stopped_tasks if stopped else self.world.tasks)}
 
     def ecs_describe_tasks(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
         asked = args[args.index("--tasks") + 1:]
-        running = [{"taskArn": arn, "lastStatus": "RUNNING",
+        running = [{"taskArn": arn, "lastStatus": "RUNNING", "createdAt": self.world.created.get(arn, START.isoformat()),
                     "containers": [{"name": "honua", "image": self.world.image}]}
                    for arn in self.world.tasks if arn in asked]
-        return {"tasks": running + [{"taskArn": arn, "lastStatus": "STOPPED", "containers": [], **times}
-                                    for arn, times in self.world.stopped_tasks.items() if arn in asked]}
+        return {"tasks": running + [{"taskArn": arn, "lastStatus": "STOPPED", **facts}
+                                    for arn, facts in self.world.stopped_tasks.items() if arn in asked]}
 
     def ecs_list_service_deployments(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         since = options["--created-at"].removeprefix("after=")
@@ -413,13 +459,25 @@ class FakeAws:
             "AvailabilityZone": self.world.zones[0], "SecondaryAvailabilityZone": self.world.zones[1]}]}
 
     def cloudwatch_describe_alarms(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
-        return {"MetricAlarms": [{"AlarmName": name, "StateValue": self.world.alarms[name]}
+        return {"MetricAlarms": [{"AlarmName": name, "StateValue": self.world.alarms[name],
+                                  "StateTransitionedTimestamp": self.world.alarm_history.get(name, [LONG_AGO])[-1]}
                                  for name in args[1:] if name in self.world.alarms]}
 
     def cloudwatch_describe_alarm_history(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         return {"AlarmHistoryItems": [
             {"Timestamp": at, "HistorySummary": "Alarm updated from OK to ALARM"}
             for at in self.world.alarm_history.get(options["--alarm-name"], [])]}
+
+    def logs_filter_log_events(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        """Terms with a question mark are alternatives, and a quoted phrase must appear as it is."""
+        assert options["--log-group-name"] == LOG_GROUP
+        started, ended = int(options["--start-time"]), int(options["--end-time"])
+        pattern = options["--filter-pattern"]
+        terms = [pattern.strip('"')] if pattern.startswith('"') else [term.strip("?") for term in pattern.split()]
+        found = [line for line in self.world.log if started <= line["timestamp"] <= ended
+                 and any(term in line["message"] for term in terms)]
+        limit = int(options["--max-items"])
+        return {"events": found[:limit], **({"NextToken": "more"} if len(found) > limit else {})}
 
     def secretsmanager_put_secret_value(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         with open(options["--secret-string"].removeprefix("file://"), encoding="utf-8") as stream:
@@ -452,10 +510,10 @@ class FakeAws:
 
         def act() -> None:
             stopped = self.world.fail_over() if failover else self.world.stop_task()
-            now = self.world.time.utc().isoformat()
-            self.world.experiment.update(status="completed", target=stopped, ended=now)
+            self.world.experiment.update(status="completed", target=stopped, ended=self.world.time.utc().isoformat())
             if not failover:
-                self.world.stopped_tasks[stopped] = {"stoppingAt": now, "stoppedAt": now}
+                self.world.retire(stopped, ("UserInitiated", "Task stopped by AWS FIS (Experiment ID: EXP1)"),
+                                  {"exitCode": 137})
 
         self.world.time.after(EXPERIMENT_START_SECONDS, run)
         self.world.time.after(EXPERIMENT_START_SECONDS + EXPERIMENT_ACTION_SECONDS, act)

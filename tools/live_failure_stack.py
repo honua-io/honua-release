@@ -84,6 +84,20 @@ def template_argument(template: Path | str) -> tuple[str, str]:
     return ("--template-url", template) if isinstance(template, str) else ("--template-body", f"file://{template}")
 
 
+def creation_failures(aws: Any, stack_id: str) -> str:
+    """The failed resources of a stack and of every nested stack that failed, whose own events alone name them."""
+    reasons = [failure_reasons(aws, stack_id)]
+    try:
+        resources = all_pages(aws, ("cloudformation", "list-stack-resources", "--stack-name", stack_id),
+                              "StackResourceSummaries")
+    except (AwsCommandError, RetryableStackRead):
+        return "; ".join([*reasons, "nested stacks unreadable"])
+    reasons += [f"{item['LogicalResourceId']}: {creation_failures(aws, item['PhysicalResourceId'])}"
+                for item in resources if item["ResourceType"] == NESTED_STACK and item.get("PhysicalResourceId")
+                and item["ResourceStatus"].endswith("_FAILED")]
+    return "; ".join(reasons)
+
+
 def create(aws: Any, request: StackRequest, record: Callable[..., None]) -> dict[str, Any]:
     record(name=request.name)
     created = aws(
@@ -99,7 +113,7 @@ def create(aws: Any, request: StackRequest, record: Callable[..., None]) -> dict
     try:
         aws("cloudformation", "wait", "stack-create-complete", "--stack-name", stack_id)
     except AwsCommandError as error:
-        raise ObservationError(f"{request.name} was not created: {failure_reasons(aws, stack_id)}") from error
+        raise ObservationError(f"{request.name} was not created: {creation_failures(aws, stack_id)}") from error
     return aws("cloudformation", "describe-stacks", "--stack-name", stack_id)["Stacks"][0]
 
 
@@ -261,11 +275,27 @@ def attempt(facts: dict[str, Any], step: Callable[[], list[str] | None]) -> list
         return [f"{facts['name']} was not proven deleted: {error}"]
 
 
+def owns(config: InstallConfig, stack: dict[str, Any]) -> bool:
+    return owner_tags(config).items() <= {tag["Key"]: tag["Value"] for tag in stack.get("Tags") or []}.items()
+
+
+def cancel_update(config: InstallConfig, aws: Any, stack_ref: str) -> None:
+    """Ask for the end of an update in flight, which may otherwise hang for hours; without it, wait as before."""
+    try:
+        stack = aws("cloudformation", "describe-stacks", "--stack-name", stack_ref)["Stacks"][0]
+        if stack["StackStatus"] == "UPDATE_IN_PROGRESS" and owns(config, stack):
+            aws("cloudformation", "cancel-update-stack", "--stack-name", stack["StackId"])
+    except (AwsCommandError, RetryableStackRead) as error:
+        print(f"::warning::the update in flight was not cancelled, so teardown waits for it: {redact_value(str(error))}",
+              file=sys.stderr)
+
+
 def request_deletion(config: InstallConfig, aws: Any, facts: dict[str, Any]) -> None:
     """Start deleting a stack, if it is this run's own, without waiting: a cancelled job has minutes left."""
-    stack = settled(aws, facts.get("id") or facts["name"])
-    tags = {tag["Key"]: tag["Value"] for tag in stack.get("Tags") or []}
-    own = owner_tags(config).items() <= tags.items()
+    stack_ref = facts.get("id") or facts["name"]
+    cancel_update(config, aws, stack_ref)
+    stack = settled(aws, stack_ref)
+    own = owns(config, stack)
     require(own or stack["StackStatus"] == DELETED, "it does not belong to this run")
     facts.update(id=stack["StackId"], own=own)
     if stack["StackStatus"] != DELETED:
