@@ -173,6 +173,8 @@ if pathlib.Path(sys.argv[0]).name == "python":
     result = _run(run, tmp_path, {"PATH": f"{bindir}:{os.environ['PATH']}", "CALLS": str(calls),
                                 "GH_TOKEN": "test-only", "GITHUB_ENV": str(tmp_path / "env")})
     assert result.returncode == 0, result.stderr
+    recorded_env = (tmp_path / "env").read_text()
+    assert f"status={status}\n" in recorded_env and found in recorded_env
     recorded = [json.loads(line) for line in calls.read_text().splitlines()]
     pull = next(args for args in recorded if args[:2] == ["docker", "pull"])
     scan = next(args for args in recorded if args[0] == "syft")
@@ -184,8 +186,6 @@ if pathlib.Path(sys.argv[0]).name == "python":
     assert check[check.index("--architecture") + 1] == architecture
     scanned = next(arg.split("=", 1)[1] for arg in scan if arg.startswith("cyclonedx-json="))
     assert check[check.index("--scan") + 1] == scanned
-    recorded_env = (tmp_path / "env").read_text()
-    assert f"status={status}\n" in recorded_env and found in recorded_env
 
 
 def test_findings_permissions_are_available_through_both_train_callers():
