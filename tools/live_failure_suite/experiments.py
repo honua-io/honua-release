@@ -9,7 +9,6 @@ from typing import Any, Callable
 
 from launch_stack_aws import AwsCommandError
 
-from .assertions import redact_value
 from .aws_calls import AwsCall, all_pages
 from .gate_stack import GateStack, Installation
 from .injectors import InjectionGuardError, TargetContext, build_fis_start_command, resolve_fis_template
@@ -18,6 +17,7 @@ from .waiting import Deadline, StepTimeout
 
 COMPLETED = "completed"
 ENDED_EXPERIMENT_STATUSES = frozenset({COMPLETED, "stopped", "failed", "cancelled"})
+UNSUCCESSFUL_EXPERIMENT_STATUSES = ENDED_EXPERIMENT_STATUSES - {COMPLETED}
 STARTING_EXPERIMENT_STATUSES = frozenset({"pending", "initiating"})
 # AWS refuses to list the targets of an experiment that has not resolved them yet with a bad-request error.
 UNRESOLVED_TARGETS_CODES = frozenset({"ValidationException", "BadRequestException"})
@@ -95,12 +95,15 @@ class PreparedExperiment:
 
 def target_form(target: dict[str, Any]) -> str:
     """A resolved target as AWS returned it, with each ARN reduced to its service, resource type and depth."""
+    # Imported here because the redaction imports this package.
+    from gate_stack_evidence import redacted_text
+
     def arn_form(match: re.Match[str]) -> str:
         service, resource_type, path = match.groups()
         return f"<{service} {resource_type}{re.sub('[^:/]+', '*', path)}>"
 
     text = ARN_RE.sub(arn_form, json.dumps(target, sort_keys=True))
-    return str(redact_value(text))[:TARGET_FORM_CHARACTERS]
+    return redacted_text(text)[:TARGET_FORM_CHARACTERS]
 
 
 class ExperimentRunner:
@@ -187,25 +190,36 @@ class ExperimentRunner:
         status = self._status()
         if status in STARTING_EXPERIMENT_STATUSES:
             return False
-        if status in ENDED_EXPERIMENT_STATUSES - {COMPLETED}:
+        if status in UNSUCCESSFUL_EXPERIMENT_STATUSES:
             return True
         try:
             targets[:] = self._resolved_targets()
         except AwsCommandError as error:
-            if error.error_code in UNRESOLVED_TARGETS_CODES and self._status() in STARTING_EXPERIMENT_STATUSES:
+            if error.error_code not in UNRESOLVED_TARGETS_CODES:
+                raise
+            status = self._status()
+            if status in STARTING_EXPERIMENT_STATUSES:
                 return False
-            raise
+            if status not in UNSUCCESSFUL_EXPERIMENT_STATUSES:
+                raise
         return True
 
     def stop_if_running(self) -> None:
         if not self._running_id:
             return
-        if self._status() not in ENDED_EXPERIMENT_STATUSES:
+        if not self._is_known_to_be_over():
             self._aws("fis", "stop-experiment", "--id", self._running_id)
             # Its own time: an experiment must be seen to stop even when the run's time is up.
             Deadline.after(self._deadline.clock, STOP_LIMIT_SECONDS).wait_until(
                 lambda: self._status() in ENDED_EXPERIMENT_STATUSES, (STOP_LIMIT_SECONDS, "the experiment to stop"))
         self._running_id = ""
+
+    def _is_known_to_be_over(self) -> bool:
+        """An experiment whose state cannot be read may still be running."""
+        try:
+            return self._status() in ENDED_EXPERIMENT_STATUSES
+        except (AwsCommandError, TimeoutError):
+            return False
 
     def _was_over(self) -> bool:
         return self._last_state["status"] in ENDED_EXPERIMENT_STATUSES

@@ -200,10 +200,11 @@ def test_a_listing_refused_as_the_experiment_is_still_starting_is_asked_again():
     assert subject.aws.did("fis", "stop-experiment") == 1
 
 
-def test_an_experiment_that_never_leaves_its_start_is_stopped_and_red():
+@pytest.mark.parametrize("status", ["pending", "initiating"])
+def test_an_experiment_that_never_leaves_its_start_is_stopped_and_red(status):
     subject = lab()
-    _refuse_listing(subject, ["initiating"])
-    red(subject.run("ecs_task_kill"), "timed out waiting for the experiment to start; the experiment was initiating")
+    _refuse_listing(subject, [status])
+    red(subject.run("ecs_task_kill"), f"timed out waiting for the experiment to start; the experiment was {status} 18")
     assert subject.aws.did("fis", "list-experiment-resolved-targets") == 0
     assert subject.aws.did("fis", "stop-experiment") == 1
 
@@ -220,12 +221,42 @@ def test_another_listing_error_stops_the_experiment():
     assert subject.aws.did("fis", "stop-experiment") == 1
 
 
+def test_only_an_unresolved_listing_is_asked_again():
+    subject = lab()
+    _refuse_listing(subject, ["running", "initiating"])
+
+    def deny(*_command):
+        raise AwsCommandError("aws fis list failed (AccessDeniedException)", "AccessDeniedException")
+
+    subject.aws.overrides["fis", "list-experiment-resolved-targets"] = deny
+    red(subject.run("ecs_task_kill"), "AccessDeniedException")
+    assert subject.aws.did("fis", "list-experiment-resolved-targets") == 1
+
+
+def test_an_experiment_that_fails_as_its_targets_are_listed_gives_its_own_reason():
+    subject = lab()
+    _refuse_listing(subject, ["running", "failed"])
+    red(subject.run("ecs_task_kill"), "experiment failed: no reason given")
+
+
+@pytest.mark.parametrize("error", [AwsCommandError("throttled", "ThrottlingException"), TimeoutError("no answer")])
+def test_an_experiment_whose_state_cannot_be_read_is_still_stopped(error):
+    subject = lab()
+
+    def unreadable(*_command):
+        raise error
+
+    subject.aws.overrides["fis", "get-experiment"] = unreadable
+    red(subject.run("ecs_task_kill"), f"{error}; the experiment was in an unknown state")
+    assert subject.aws.did("fis", "stop-experiment") == 1
+
+
 def test_a_target_in_an_unknown_form_is_red_and_its_form_is_recorded():
     subject = lab()
     subject.aws.overrides["fis", "list-experiment-resolved-targets"] = lambda *_: {"resolvedTargets": [
-        {"resourceType": "aws:ecs:task", "targetInformation": {"taskId": "f" * 32, "task": f"arn:aws:ecs:us-east-1:{ACCOUNT}:task/x"}}]}
+        {"resourceType": "aws:ecs:task", "targetInformation": {"taskId": "f" * 32, "task": f"arn:aws:ecs:us-east-1:{ACCOUNT}:task/x", "user": "ops@example.invalid"}}]}
     summary = subject.run("ecs_task_kill")
-    red(summary, f'"targetInformation": {{"task": "<ecs task/*>", "taskId": "{"f" * 32}"}}')
+    red(summary, '"targetInformation": {"task": "<ecs task/*>", "taskId": "<redacted>", "user": "<redacted>"}')
     assert ACCOUNT not in summary.results[0].error
 
 

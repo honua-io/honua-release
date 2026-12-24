@@ -36,6 +36,10 @@ NO_UPDATES_MESSAGE = 'no updates are to be performed'
 AWS_ERROR_CODE_RE = re.compile(r'An error occurred \(([^)]+)\)')
 AWS_ERROR_TEXT_RE = re.compile(r'An error occurred \([^)]+\) when calling the \w+ operation(?: \([^)]*\))?:\s*(.+)', re.S)
 AWS_ERROR_TEXT_CHARACTERS = 300
+# Beyond the general redaction: values a validation error quotes, web addresses, and account ids inside a name.
+AWS_ERROR_PRIVATE_RES = (
+    re.compile(r"(?<=\bvalue )(?:'[^']*'|\"[^\"]*\")", re.I), re.compile(r'\bhttps?://[^\s\'",)]+', re.I),
+    re.compile(r'(?<!\d)(?:\d{12}|\d{4}-\d{4}-\d{4})(?!\d)'))
 # A validation error can quote the value that was sent, which these services take credentials in.
 SERVICES_WITH_SECRET_INPUT = frozenset({'cognito-idp', 'secretsmanager', 'ssm'})
 ACCOUNT_ID_RE = re.compile(r'^[0-9]{12}$')
@@ -101,7 +105,7 @@ def resolve_identity_provider(idp: IdentityProviderConfig, region: str) -> str:
 
 
 class AwsCommandError(RuntimeError):
-    """Sanitized AWS CLI failure: service, operation, error code, and what AWS said without credentials or hosts."""
+    """Sanitized AWS CLI failure: service, operation, error code, and what AWS said, redacted."""
 
     def __init__(self, message: str, error_code: str = '') -> None:
         super().__init__(message)
@@ -120,12 +124,15 @@ def parse_aws_error_code(stderr: str) -> str:
 def aws_error_text(service: str, stderr: str) -> str:
     """What AWS answered, fit for a public log. The CLI's own complaints are left out: they repeat the arguments."""
     # Imported here because the redaction's package itself imports this module.
-    from gate_stack_evidence import redacted_text
+    from gate_stack_evidence import REDACTED, redacted_text
 
     match = AWS_ERROR_TEXT_RE.search(stderr)
     if match is None or service in SERVICES_WITH_SECRET_INPUT:
         return ''
-    text = ' '.join(redacted_text(match.group(1)).split())
+    text = match.group(1)
+    for pattern in AWS_ERROR_PRIVATE_RES:
+        text = pattern.sub(REDACTED, text)
+    text = ' '.join(redacted_text(text).split())
     return text if len(text) <= AWS_ERROR_TEXT_CHARACTERS else f'{text[:AWS_ERROR_TEXT_CHARACTERS]}...'
 
 
@@ -175,7 +182,7 @@ def _raise_aws_error(service: str, operation: str, stderr: str) -> None:
 
 
 class AwsJsonTransport:
-    """Shared region-bound AWS CLI JSON transport whose errors carry no credential, account or host."""
+    """Shared region-bound AWS CLI JSON transport whose errors carry only redacted text."""
 
     def __init__(
         self, region: str, timeout: int = AWS_CMD_TIMEOUT_SECONDS, runner: Callable[..., Any] = subprocess.run,

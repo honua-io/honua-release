@@ -119,6 +119,17 @@ def test_an_aws_error_says_what_aws_answered_without_accounts_hosts_or_credentia
         assert private not in said
 
 
+@pytest.mark.parametrize(('text', 'private'), [
+    ("Value 'S3cretPw!' at 'parameters.1.member.parameterValue' failed to satisfy constraint", 'S3cretPw'),
+    ('Unable to reach https://sign-in.example.invalid/oauth2/default', 'example.invalid'),
+    ('Bucket honua-state_123456789012_x does not exist', '123456789012'),
+    ('Account 1234-5678-9012 is suspended', '5678'),
+])
+def test_an_aws_error_does_not_repeat_private_values(text, private):
+    said = _aws_failure('cloudformation', f'An error occurred (ValidationError) when calling the X operation: {text}')
+    assert private not in said and '<redacted>' in said
+
+
 def test_a_long_aws_error_is_cut():
     said = _aws_failure('fis', f'An error occurred (X) when calling the Y operation: {"many words " * 200}')
     assert len(said) < 400 and said.endswith('...')
@@ -127,6 +138,8 @@ def test_a_long_aws_error_is_cut():
 @pytest.mark.parametrize(('service', 'stderr', 'said'), [
     ('fis', 'An error occurred (ValidationException) when calling the X operation: ', ' (ValidationException)'),
     ('fis', "Error parsing parameter '--parameters': received: 'hunter2'", ''),
+    ('cognito-idp', 'An error occurred (X) when calling the Y operation: hunter2', ' (X)'),
+    ('ssm', 'An error occurred (X) when calling the Y operation: hunter2', ' (X)'),
     ('secretsmanager', "An error occurred (ValidationException) when calling the PutSecretValue operation: 'hunter2'",
      ' (ValidationException)'),
 ])
