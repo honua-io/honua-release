@@ -156,11 +156,15 @@ class GateStack:
         return any(as_utc(item["Date"]) >= as_utc(since) and FAILOVER_COMPLETED.search(item["Message"])
                    for item in events)
 
+    def stack_events(self, stack_id: str, since: str) -> list[dict[str, Any]]:
+        """What CloudFormation did in one stack since the given moment, newest first."""
+        events = self._aws("cloudformation", "describe-stack-events", "--stack-name", stack_id).get("StackEvents") or []
+        return [item for item in events if as_utc(item["Timestamp"]) >= as_utc(since)]
+
     def rollback_reason(self, since: str) -> str:
         """Why CloudFormation started to roll the stack back, in its own words."""
-        events = self._aws("cloudformation", "describe-stack-events", "--stack-name", self.installation.stack_id)
-        reasons = [item.get("ResourceStatusReason", "") for item in events.get("StackEvents") or []
-                   if item.get("ResourceStatus") == ROLLBACK_STARTED and as_utc(item["Timestamp"]) >= as_utc(since)]
+        reasons = [item.get("ResourceStatusReason", "") for item in self.stack_events(self.installation.stack_id, since)
+                   if item.get("ResourceStatus") == ROLLBACK_STARTED]
         return reasons[-1] if reasons else "no reason recorded"
 
     def guarded_alarms(self) -> tuple[str, ...]:
@@ -194,16 +198,18 @@ class GateStack:
         rollouts = [item.get("rolloutState") for item in service.get("deployments") or []]
         if rollouts != ["COMPLETED"]:
             problems.append(f"service deployments are {rollouts}")
-        healthy = self._healthy_targets()
+        healthy = len(self.healthy_targets())
         if healthy < max(desired, 1):
             problems.append(f"load balancer sees {healthy} healthy of {desired} tasks")
         return problems
 
-    def _healthy_targets(self) -> int:
+    def healthy_targets(self) -> list[str]:
+        """The address of every task the load balancer finds healthy."""
         targets = self._aws(
             "elbv2", "describe-target-health", "--target-group-arn", self.installation.resources["Targets"],
         ).get("TargetHealthDescriptions") or []
-        return sum(1 for item in targets if item.get("TargetHealth", {}).get("State") == "healthy")
+        return [str((item.get("Target") or {}).get("Id")) for item in targets
+                if item.get("TargetHealth", {}).get("State") == "healthy"]
 
     def _describe(self, stack_id: str) -> dict[str, Any]:
         stacks = self._aws("cloudformation", "describe-stacks", "--stack-name", stack_id).get("Stacks") or []

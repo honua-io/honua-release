@@ -78,6 +78,8 @@ class OutcomeStatus(str, Enum):
     UNEXPECTED_PASS = "unexpected_pass"
     SKIPPED = "skipped"
     MISSING_ASSERTION = "missing_assertion"
+    # The fault interrupted nothing, so the case shows neither that the product recovers nor that it does not.
+    INCONCLUSIVE = "inconclusive"
 
 
 @dataclass(frozen=True)
@@ -174,6 +176,10 @@ class CaseObservation:
     started_at: str = ""
     ended_at: str = ""
     recovery_clock: dict[str, Any] = field(default_factory=dict)
+    # Why the fault proved nothing; empty when it did what the case needs.
+    inconclusive: str = ""
+    # What the summary records beside the verdict. No verdict rests on it.
+    notes: dict[str, Any] = field(default_factory=dict)
 
     @property
     def seconds_to_recover(self) -> Any:
@@ -193,6 +199,7 @@ class CaseResult:
     recovery_seconds: float | None = None
     expectation_note: str = ""
     recovery_clock: dict[str, Any] = field(default_factory=dict)
+    notes: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -206,6 +213,7 @@ class CaseResult:
             "assertions": [item.to_dict() for item in self.assertions],
             "error": self.error,
             "expectationNote": self.expectation_note,
+            "notes": self.notes,
         }
 
 

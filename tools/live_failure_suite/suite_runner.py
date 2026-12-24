@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 
 from .assertions import DataProbe, redact_value
 from .case_session import CaseSession, Harness
 from .credential_rotation import CredentialRotation
+from .evaluator import evaluate_case
 from .injectors import TargetContext, verify_target_before_injection
-from .models import CaseObservation, CaseSpec
+from .models import CaseObservation, CaseResult, CaseSpec, OutcomeStatus
 from .procedures import BakeWindowRelease, DatabaseFailover, GoodUpgrade, Procedure, RolledBackRelease, TaskKill
 from .service_api import ServiceError
 from .waiting import Clock, Deadline
@@ -65,8 +66,9 @@ class CaseRunner:
         except Exception as error:  # noqa: BLE001
             observation = self._unmeasured()
             problems.append(describe(error))
+        notes = self._notes()
         problems += self._clean_up()
-        return replace(observation, error="; ".join(problems))
+        return replace(observation, error="; ".join(problems), notes=notes)
 
     def _inject(self) -> None:
         verify_target_before_injection(self._harness.aws, self._session.spec, self._context)
@@ -95,6 +97,7 @@ class CaseRunner:
             operator_actions=len(actions),
             ops_inbox_entries=self._session.judged_inbox_kinds(),
             extra_checks=self._procedure.checks(),
+            inconclusive=self._procedure.inconclusive(),
             ended_at=self._harness.clock.moment().utc,
         )
 
@@ -108,12 +111,29 @@ class CaseRunner:
             ended_at=self._harness.clock.moment().utc,
         )
 
+    def _notes(self) -> dict[str, Any]:
+        try:
+            return self._procedure.notes()
+        except Exception as error:  # noqa: BLE001
+            return {"notCollected": describe(error)}
+
     def _clean_up(self) -> list[str]:
         try:
             self._procedure.clean_up()
         except Exception as error:  # noqa: BLE001
             return [f"clean-up failed: {describe(error)}"]
         return []
+
+
+def _attempt(number: int, result: CaseResult) -> dict[str, Any]:
+    return {"attempt": number, "status": result.status.value, "recoverySeconds": result.recovery_seconds,
+            "error": result.error, **result.notes}
+
+
+def _outcome(observation: CaseObservation) -> str:
+    if observation.error or observation.inconclusive:
+        return observation.error or f"inconclusive: {observation.inconclusive}"
+    return f"recovered in {observation.recovery_seconds:.0f} s"
 
 
 class SuiteRunner:
@@ -136,15 +156,33 @@ class SuiteRunner:
         return run
 
     def _run_cases(self, cases: Sequence[CaseSpec], run: SuiteRun) -> None:
-        for spec in cases:
+        for index, spec in enumerate(cases):
             if self._harness.deadline.remaining() < CASE_MINIMUM_SECONDS:
                 run.problems.append(f"no time was left to start {spec.case_id}")
                 return
+            self._run_case(spec, run, CASE_MINIMUM_SECONDS * (len(cases) - index - 1))
+
+    def _run_case(self, spec: CaseSpec, run: SuiteRun, reserved_seconds: float) -> None:
+        """Run the case, and again with a bigger job while its fault proved nothing and the later cases keep their time."""
+        procedure, attempts = PROCEDURES[spec.case_id], []
+        for number in range(1, procedure.max_attempts + 1):
             run.problems += self._wait_until_healthy()
-            self._report(f"{spec.case_id}: starting")
-            observation = CaseRunner(self._harness, spec, self._context).run()
+            self._report(f"{spec.case_id}: starting" + (f" attempt {number}" if number > 1 else ""))
+            observation = CaseRunner(self._harness, spec, self._context.for_attempt(number)).run()
+            result = evaluate_case(spec, observation)
+            attempts.append(_attempt(number, result))
+            if procedure.max_attempts > 1:
+                observation = replace(observation, notes={"attempts": list(attempts)})
+            is_last = number == procedure.max_attempts
+            has_time = self._harness.deadline.remaining() >= procedure.retry_seconds + reserved_seconds
+            if result.status is OutcomeStatus.INCONCLUSIVE:
+                observation = replace(observation, inconclusive=(
+                    f"{observation.inconclusive}; {number} of {procedure.max_attempts} attempts"
+                    + ("" if is_last or has_time else ", because the run has no time for another")))
             run.observations[spec.case_id] = observation
-            self._report(f"{spec.case_id}: {observation.error or f'recovered in {observation.recovery_seconds:.0f} s'}")
+            self._report(f"{spec.case_id}: {_outcome(observation)}")
+            if result.status is not OutcomeStatus.INCONCLUSIVE or not has_time:
+                return
 
     def _entries_outside_cases(self, started: str) -> list[str]:
         """An entry no case answered for would otherwise be judged by nobody."""

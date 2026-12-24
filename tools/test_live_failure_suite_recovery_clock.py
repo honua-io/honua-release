@@ -6,7 +6,7 @@ import datetime as dt
 
 import pytest
 
-from tools.live_failure_fakes import START
+from tools.live_failure_fakes import SHUTDOWN_SECONDS, START, TASK_REPLACEMENT_SECONDS
 from tools.live_failure_lab import HA, Lab, lab, outage, red, small_import  # noqa: F401
 from tools.live_failure_suite import get_case
 from tools.live_failure_suite.evaluator import evaluate_case, render_summary_markdown
@@ -34,14 +34,15 @@ def report_action_end(subject: Lab, end: object) -> None:
     subject.aws.overrides["fis", "get-experiment"] = answer
 
 
-@pytest.mark.parametrize("case_id", ["ecs_task_kill", "worker_killed_mid_job"])
-def test_recovery_is_judged_from_the_stop_of_the_task_and_both_times_are_kept(case_id):
+@pytest.mark.parametrize(("case_id", "at_least"), [
+    ("ecs_task_kill", TASK_REPLACEMENT_SECONDS), ("worker_killed_mid_job", SHUTDOWN_SECONDS)])
+def test_recovery_is_judged_from_the_stop_of_the_task_and_both_times_are_kept(case_id, at_least):
     summary = lab().run(case_id)
     [result] = summary.results
     clock = result.recovery_clock
     assert result.status is OutcomeStatus.PASS
     assert clock["judgedFrom"] == FROM_TASK_STOP
-    assert 60 <= result.recovery_seconds == clock["secondsSinceTaskStopped"] <= 75
+    assert at_least <= result.recovery_seconds == clock["secondsSinceTaskStopped"] <= at_least + 15
     assert 27 <= clock["secondsSinceExperimentRequested"] - clock["secondsSinceTaskStopped"] <= 28
     assert clock["actionEndedAt"] == clock["taskStoppingAt"] == clock["taskStoppedAt"]
     assert result.to_dict()["recoveryClock"] == clock
