@@ -210,9 +210,10 @@ class ChangeSetProcedure(Procedure):
         self.session.observers.append(self.timeline.look_for_new_task)
 
     def notes(self) -> dict[str, Any]:
+        if self.changes.executed is None:
+            return {}
         recovery = self.session.recovery
-        return {"timeline": self.timeline.collect(self.changes.executed, recovery and recovery.recovered)} \
-            if self.changes.executed else {}
+        return {"timeline": self.timeline.collect(self.changes.executed, recovery and recovery.recovered)}
 
     def inject(self) -> None:
         self.session.mark_fault()

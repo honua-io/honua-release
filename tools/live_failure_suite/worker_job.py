@@ -27,7 +27,8 @@ EXPERIMENT_START_SECONDS = 60
 DEREGISTRATION_SECONDS = 30
 STOP_TIMEOUT_SECONDS = 120
 SECONDS_TO_OUTLAST = EXPERIMENT_START_SECONDS + DEREGISTRATION_SECONDS + STOP_TIMEOUT_SECONDS
-# For a faster task than the measured one. More would only fill the test database, which starts with 20 GB.
+# For a faster task than the measured one, and for the rows imported before the last look: the case waits until every
+# import has some progress, then checks the install and writes its baseline. More would only fill the test database, which starts with 20 GB.
 ROWS_MARGIN = 1.5
 JOB_ROWS = int(round(MEASURED_ROWS_PER_SECOND * SECONDS_TO_OUTLAST * ROWS_MARGIN, -5))
 # An import that still completed on the stopped task proves nothing; the next attempt imports this many times more.
@@ -45,6 +46,8 @@ PUBLISH_LIMIT_SECONDS = 300.0 + 200e-6 * LARGEST_JOB_ROWS
 # Counting millions of rows for the first time reads them from disk. The install's edge waits a minute for an answer.
 COUNT_TIMEOUT_SECONDS = 60
 COUNT_LIMIT_SECONDS = 300.0
+# The server's own word for an import that its task's shutdown ended; such an import keeps the id of that task.
+INTERRUPTED_ERROR_CODE = "import.interrupted"
 JOB_FAILED_RULE = "background-job-failed"
 CSV_HEADER = "name,longitude,latitude\n"
 # A task runs up to two imports at once, so fewer could all land on one task.
@@ -132,7 +135,7 @@ class WorkerKilledMidJob(TaskKill):
                          if job in self.on_stopped_task or job.status != "Completed"]
 
     def inconclusive(self) -> str:
-        if all(self._completed_on_stopped_task(job) for job in self.on_stopped_task):
+        if all(job.status == "Completed" and self._ended_uninterrupted(job) for job in self.on_stopped_task):
             return "every import of the stopped task completed before the task was gone, so nothing interrupted it"
         return ""
 
@@ -140,7 +143,7 @@ class WorkerKilledMidJob(TaskKill):
         return {
             "rowsPerImport": self.rows, "progressAtFault": self.progress_at_fault,
             "imports": [{"status": job.status, "ranOnStoppedTask": job in self.on_stopped_task,
-                         "endedOnStoppedTask": job.is_over and self._ran_on_stopped_task(job)} for job in self.jobs]}
+                         "endedOnStoppedTask": self._ended_uninterrupted(job)} for job in self.jobs]}
 
     def _all_jobs_are_over(self) -> bool:
         for job in self.jobs:
@@ -165,6 +168,8 @@ class WorkerKilledMidJob(TaskKill):
         """Whether an import of the stopped task, or one that failed, ended without a partial layer, and how."""
         if job.status == "Cancelled":
             return False, "the import ended Cancelled, although nobody cancelled it"
+        if job.status != "Completed" and not self._was_interrupted(job):
+            return False, f"an import that nothing interrupted ended {job.status} ({job.state.get('errorCode')})"
         if job.status != "Completed":
             left = self._table_exists(job)
             return not left, f"the import ended {job.status} and left {'a' if left else 'no'} partial table"
@@ -215,8 +220,14 @@ class WorkerKilledMidJob(TaskKill):
     def _ran_on_stopped_task(self, job: ImportJob) -> bool:
         return job.state.get("instanceId") == self.target.rsplit("/", 1)[-1]
 
-    def _completed_on_stopped_task(self, job: ImportJob) -> bool:
-        return job.status == "Completed" and self._ran_on_stopped_task(job)
+    def _ended_uninterrupted(self, job: ImportJob) -> bool:
+        """Whether an import came to its own end on the stopped task, before that task was gone."""
+        return (job.is_over and self._ran_on_stopped_task(job)
+                and job.state.get("errorCode") != INTERRUPTED_ERROR_CODE)
+
+    def _was_interrupted(self, job: ImportJob) -> bool:
+        moved = job in self.on_stopped_task and not self._ran_on_stopped_task(job)
+        return moved or job.state.get("errorCode") == INTERRUPTED_ERROR_CODE
 
     def _every_task_is_importing(self) -> bool:
         goal = self.spec.injection.parameters["targetProgressPct"]

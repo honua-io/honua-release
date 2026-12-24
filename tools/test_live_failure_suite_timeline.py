@@ -94,6 +94,17 @@ def test_a_part_that_cannot_be_read_says_so_and_leaves_the_rest_and_the_verdict(
     assert found["changeSetExecutedAt"]
 
 
+def test_a_look_for_the_new_task_that_fails_does_not_change_the_verdict(monkeypatch):
+    def time_out(_timeline):
+        raise TimeoutError(f"no answer from {ACCOUNT}")
+
+    monkeypatch.setattr("tools.live_failure_suite.update_timeline.UpdateTimeline._note_new_task", time_out)
+    [result] = lab().run("upgrade_good_config").results
+    assert result.status is OutcomeStatus.PASS
+    assert "TimeoutError" in result.notes["timeline"]["firstNewHealthyTask"]["notCollected"]
+    assert ACCOUNT not in json.dumps(result.notes)
+
+
 def test_an_event_in_an_unknown_form_does_not_change_the_verdict():
     subject = lab()
     subject.aws.overrides[STACK_READS] = lambda *_: {"StackEvents": [{"Timestamp": "2099-01-01T00:00:00+00:00"}]}

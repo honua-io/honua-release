@@ -41,8 +41,9 @@ RELEASE_SECONDS = 30
 EXPERIMENT_START_SECONDS = 20
 EXPERIMENT_ACTION_SECONDS = 7
 TASK_REPLACEMENT_SECONDS = 60
-# A stopped task goes on with the work it has for this long: ECS asks it to stop and kills it only then.
-SHUTDOWN_SECONDS = 120
+# A stopped task goes on with the work it has for this long: it leaves the load balancer, then ECS asks it to stop and
+# at last kills it.
+SHUTDOWN_SECONDS = 30 + 120
 # An old task loses new database connections once a new task has changed the password.
 PASSWORD_CHANGE_SECONDS = 20
 WATCHDOG_RULE = "watchdog-incident"

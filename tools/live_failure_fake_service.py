@@ -49,6 +49,7 @@ class Job:
     worker: str
     started: float
     outcome: int | None = None
+    error_code: str | None = None
 
 
 @dataclass
@@ -226,7 +227,7 @@ class FakeService:
             self._advance(job, duration)
         elapsed = (self.world.time.now - job.started) / duration
         return {"status": 1 if job.outcome is None else job.outcome, "instanceId": job.worker,
-                "featuresProcessed": int(job.rows * min(elapsed, 1)), "connectionId": None if self.stored_password is None else CONNECTION,
+                "errorCode": job.error_code, "featuresProcessed": int(job.rows * min(elapsed, 1)), "connectionId": None if self.stored_password is None else CONNECTION,
                 "schema": "public", "physicalTableName": job.table}
 
     def _advance(self, job: Job, duration: float) -> None:
@@ -238,11 +239,10 @@ class FakeService:
             job.outcome = COMPLETED
             self.tables[job.table] = job.rows - (self.lost_rows if job.rows > 1 else 0)
             return
-        job.worker = "another-worker"
         if self.interrupted_outcome == COMPLETED:
-            job.started = gone_at
+            job.worker, job.started = "another-worker", gone_at
             return
-        job.outcome = self.interrupted_outcome
+        job.outcome, job.error_code = self.interrupted_outcome, "import.interrupted"
         if job.outcome == FAILED:
             self.world.find("background-job-failed")
         if self.leave_partial_table:

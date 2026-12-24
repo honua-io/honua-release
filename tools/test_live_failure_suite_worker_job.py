@@ -16,6 +16,8 @@ from tools.live_failure_fake_service import (
     Job,
 )
 from tools.live_failure_lab import HA, STANDARD, Lab, lab, red, small_import  # noqa: F401
+from tools.live_failure_suite.assertions import observation_from_dict
+from tools.live_failure_suite.service_api import ServiceApi, ServiceError
 from tools.live_failure_suite import StackVariant, SuiteSummary, render_summary_markdown, worker_job
 
 # The server's default Limits:Imports:MaxImportSize.
@@ -191,7 +193,7 @@ def attempts_of(summary: SuiteSummary) -> list[dict]:
 
 @pytest.mark.parametrize("variant", [STANDARD, HA])
 def test_an_import_that_outruns_the_stopped_task_is_tried_again_with_a_bigger_one(variant):
-    subject = import_lasting(120, variant)
+    subject = import_lasting(140, variant)
     summary = subject.run("worker_killed_mid_job")
     assert summary.overall == "pass", summary.reasons
     first, second = attempts_of(summary)
@@ -217,7 +219,7 @@ def test_attempts_that_all_prove_nothing_end_the_case_red_and_say_so():
 
 
 def test_no_second_attempt_starts_without_the_time_for_it():
-    subject = import_lasting(120)
+    subject = import_lasting(140)
     subject.minutes = 60
     summary = subject.run("worker_killed_mid_job")
     red(summary, "1 of 2 attempts, because the run has no time for another")
@@ -225,10 +227,10 @@ def test_no_second_attempt_starts_without_the_time_for_it():
 
 
 def test_a_second_attempt_leaves_the_later_cases_their_time():
-    subject = import_lasting(120)
+    subject = import_lasting(140)
     subject.minutes = 120
     assert subject.run("worker_killed_mid_job").overall == "pass"
-    subject = import_lasting(120)
+    subject = import_lasting(140)
     subject.minutes = 120
     later = ("bake_time_synthetic_probe", "upgrade_good_image", "upgrade_good_config")
     summary = subject.run("worker_killed_mid_job", *later)
@@ -259,7 +261,7 @@ def keep_a_table(subject: Lab) -> None:
     (keep_a_table, "/gate_job_run_1_0 answered 409"),
 ])
 def test_an_attempt_that_proves_nothing_does_not_hide_a_failure_seen_in_it(spoil, reason):
-    subject = import_lasting(120)
+    subject = import_lasting(140)
     spoil(subject)
     summary = subject.run("worker_killed_mid_job")
     red(summary, reason)
@@ -282,11 +284,50 @@ def test_one_import_that_moved_to_another_task_is_enough():
     subject.service._import = first_one_is_shorter
     summary = subject.run("worker_killed_mid_job")
     assert summary.overall == "pass", summary.reasons
-    assert [item["endedOnStoppedTask"] for item in attempts_of(summary)[0]["imports"]] == [True, False]
+    [attempt] = attempts_of(summary)
+    assert attempt["status"] == "pass"
+    assert [item["endedOnStoppedTask"] for item in attempt["imports"]] == [True, False]
+
+
+def test_an_import_that_fails_by_itself_on_the_stopped_task_is_red():
+    subject = import_lasting(400)
+    stop_task = subject.world.stop_task
+
+    def fail_imports():
+        subject.world.find("background-job-failed")
+        for job in imports_of(subject):
+            job.outcome, job.error_code = FAILED, "import.source_invalid"
+
+    subject.world.stop_task = lambda: (subject.world.time.after(5, fail_imports), stop_task())[1]
+    summary = subject.run("worker_killed_mid_job")
+    red(summary, "an import that nothing interrupted ended Failed (import.source_invalid)")
+    assert [item["status"] for item in attempts_of(summary)] == ["unexpected_fail"]
+
+
+@pytest.mark.parametrize(("status", "overall"), [(503, "pass"), (NO_ANSWER, "pass"), (404, "fail")])
+def test_a_row_count_is_asked_for_again_only_when_the_service_could_not_answer(status, overall):
+    subject = import_lasting(400)
+    request, refused = ServiceApi.request, []
+
+    def refuse_first_count(api, method, path, **options):
+        if options.get("timeout") == worker_job.COUNT_TIMEOUT_SECONDS and not refused:
+            refused.append(path)
+            raise ServiceError(f"GET {path} answered {status}", status)
+        return request(api, method, path, **options)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ServiceApi, "request", refuse_first_count)
+        assert subject.run("worker_killed_mid_job").overall == overall
+    assert refused
+
+
+def test_a_recorded_inconclusive_case_is_still_inconclusive_when_read_back():
+    read = observation_from_dict({"caseId": "worker_killed_mid_job", "executed": True, "inconclusive": "nothing moved"})
+    assert read.inconclusive == "nothing moved"
 
 
 def test_an_entry_between_two_attempts_is_judged_by_the_run():
-    subject = import_lasting(120)
+    subject = import_lasting(140)
     stop_task, drop = subject.world.stop_task, subject.service._delete
 
     def drop_and_report(path):
