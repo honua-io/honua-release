@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any, Callable
 
+NO_ANSWER = 0
 REQUEST_TIMEOUT_SECONDS = 10
 UPLOAD_TIMEOUT_SECONDS = 300
 FAULT_HEADER = "X-Honua-Qualification-Fault"
@@ -21,10 +22,15 @@ USER_AGENT = "honua-live-failure-suite"
 class ServiceError(RuntimeError):
     """The service did not do what was asked; status 0 means it did not answer."""
 
-    def __init__(self, message: str, status: int = 0, fault: str = "") -> None:
+    def __init__(self, message: str, status: int = NO_ANSWER, fault: str = "") -> None:
         super().__init__(message)
         self.status = status
         self.fault = fault
+
+    @property
+    def is_transient(self) -> bool:
+        """No answer, or an error of the server's own, says nothing about what was asked for."""
+        return self.status == NO_ANSWER or self.status >= HTTPStatus.INTERNAL_SERVER_ERROR
 
 
 @dataclass(frozen=True)

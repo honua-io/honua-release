@@ -36,6 +36,11 @@ INSTALL_RESOURCES = {
 START = dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc)
 CALL_SECONDS = 0.01
 ZONE_REPORT_LAG_SECONDS = 300
+RELEASE_SECONDS = 30
+TASK_REPLACEMENT_SECONDS = 60
+# An old task loses new database connections once a new task has changed the password.
+PASSWORD_CHANGE_SECONDS = 20
+WATCHDOG_RULE = "watchdog-incident"
 
 
 def task_arn(number: int) -> str:
@@ -91,6 +96,7 @@ class World:
     experiment: dict[str, Any] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
+    database_password: str = ""
     fault: str = ""
     reachable: bool = True
     recovers: bool = True
@@ -141,8 +147,17 @@ class World:
 
     def find(self, rule: str) -> None:
         self.findings.append({
-            "id": f"{rule}-{len(self.findings)}", "rule": rule, "severity": "warning",
+            "id": f"{rule}-{len(self.findings)}", "rule": rule, "severity": "warning", "title": f"A {rule} finding",
             "detectedAt": self.time.utc().isoformat()})
+
+    def report_watchdog_stage(self, stage: str, incident: str = "incident-1") -> None:
+        """The server shows an incident as one finding: its latest stage, dated from its first sighting."""
+        shown = next((item for item in self.findings if item["id"] == incident), None)
+        first_seen = shown["detectedAt"] if shown else self.time.utc().isoformat()
+        self.findings = [item for item in self.findings if item is not shown]
+        self.findings.append({
+            "id": incident, "rule": WATCHDOG_RULE, "severity": "warning", "title": f"Watchdog incident: {stage}",
+            "detectedAt": first_seen})
 
     def raise_alarm(self, logical_id: str) -> None:
         name = ALARMS[logical_id]
@@ -161,8 +176,8 @@ class World:
             self.start_task()
 
     def deploy(self, release: int, status: str) -> None:
-        self.deployments.append({
-            "release": release, "status": status, "createdAt": self.time.utc().isoformat()})
+        now = self.time.utc().isoformat()
+        self.deployments.append({"release": release, "status": status, "createdAt": now, "finishedAt": now})
 
 
 class FakeUpdates:
@@ -189,10 +204,23 @@ class FakeUpdates:
                 world.time.after(180, lambda: world.find("ecs-task-crash-loop"))
             world.time.after(240, lambda: self._roll_back(prior, "ecs-deployment-failed"))
         else:
-            world.time.after(90, lambda: self._complete(release))
+            world.time.after(RELEASE_SECONDS, lambda: self._start_release(release))
 
-    def _complete(self, release: int) -> None:
-        self.world.deploy(release, "SUCCESSFUL")
+    def _start_release(self, release: int) -> None:
+        world = self.world
+        world.deploy(release, "IN_PROGRESS")
+        deployment = world.deployments[-1]
+        del deployment["finishedAt"]
+        if world.parameters["ApplicationDatabasePasswordGeneration"] != world.database_password:
+            world.time.after(PASSWORD_CHANGE_SECONDS, self._change_password)
+        world.time.after(TASK_REPLACEMENT_SECONDS, lambda: self._complete(release, deployment))
+
+    def _change_password(self) -> None:
+        self.world.database_password = self.world.parameters["ApplicationDatabasePasswordGeneration"]
+        self.world.reachable = False
+
+    def _complete(self, release: int, deployment: dict[str, Any]) -> None:
+        deployment.update(status="SUCCESSFUL", finishedAt=self.world.time.utc().isoformat())
         self.world.image = self.world.parameters["ServerImageUri"]
         self.world.replace_tasks(release)
         self.world.time.after(20, lambda: setattr(self.world, "status", "UPDATE_COMPLETE"))
@@ -319,7 +347,8 @@ class FakeAws:
     def ecs_describe_service_deployments(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
         chosen = [self.world.deployments[int(arn.rsplit("-", 1)[1])] for arn in args[1:]]
         return {"serviceDeployments": [
-            {"status": item["status"], "targetServiceRevision": {"arn": f"revision-{item['release']}"}} for item in chosen]}
+            {**{key: item[key] for key in ("status", "createdAt", "finishedAt") if key in item},
+             "targetServiceRevision": {"arn": f"revision-{item['release']}"}} for item in chosen]}
 
     def ecs_describe_service_revisions(self, _options: dict[str, str], args: list[str]) -> dict[str, Any]:
         prefix = self.world.task_definition.rsplit(":", 1)[0]

@@ -181,13 +181,6 @@ class ChangeSetProcedure(Procedure):
             raise RuntimeError("another release ran during this update, so its outcome cannot be told apart")
         return next(iter(released), "")
 
-    def availability(self) -> dict[str, dict[str, Any]]:
-        """A planned change may not interrupt the service, however quickly it comes back."""
-        tally = self.session.outage_tally
-        return {"stayed_available": check(
-            tally.sent > 0 and tally.failed == 0,
-            f"{tally.failed} of {tally.sent} writes failed during the change")}
-
     def clean_up(self) -> None:
         self.changes.discard_unexecuted()
 
@@ -224,6 +217,13 @@ class GoodUpgrade(ChangeSetProcedure):
         on_target = mode.get("WatchdogMode") == "NotifyOnly"
         return {**self.availability(), "target_config_active": check(
             released and on_target, "every task runs the new configuration" if released else "no new release is active")}
+
+    def availability(self) -> dict[str, dict[str, Any]]:
+        """A planned upgrade may not interrupt the service, however quickly it comes back."""
+        tally = self.session.outage_tally
+        return {"stayed_available": check(
+            tally.sent > 0 and tally.failed == 0,
+            f"{tally.failed} of {tally.sent} writes failed during the change")}
 
     def _running_digests(self) -> set[str]:
         return {str(container.get("image")).rpartition("@")[2] for task in self.harness.stack.tasks()

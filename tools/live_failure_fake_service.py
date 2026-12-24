@@ -11,12 +11,18 @@ from tools.live_failure_fakes import ORIGIN, World
 
 OPERATOR_KEY = "operator-key"
 CONNECTION = "c1"
+COMPLETED = 2
 FAILED = 3
 CANCELLED = 4
 JOB_SECONDS = 100.0
 # One task takes imports until it is full, before another gets any.
 IMPORTS_PER_TASK = 2
 REQUEST_SECONDS = 0.05
+NO_ANSWER = 0
+# Above this many rows the server publishes a table in a background job.
+SYNCHRONOUS_PUBLISH_ROWS = 10_000
+PUBLISH_SECONDS = 200.0
+PUBLISH_QUEUED_SECONDS = 5.0
 
 
 @dataclass
@@ -42,14 +48,31 @@ class Job:
     outcome: int | None = None
 
 
+@dataclass
+class Publication:
+    """One table on its way to becoming a service's layer; an outcome is set only to bend it."""
+
+    job_id: str
+    table: str
+    rows: int
+    started: float
+    outcome: str = "Completed"
+
+
 class FakeService:
     def __init__(self, world: World) -> None:
         self.world = world
-        self.connections_listed = False
+        # The built-in connection exists, and holds the current database password, only once connections are listed.
+        self.stored_password: str | None = None
         self.keys = {OPERATOR_KEY: True}
         self.features: dict[str, dict[str, Any]] = {}
         self.tables: dict[str, int] = {}
         self.jobs: dict[str, Job] = {}
+        self.services: dict[str, str] = {}
+        self.publications: dict[str, Publication] = {}
+        self.publish_outcome = "Completed"
+        self.failed_job_reads: list[int] = []
+        self.kept_tables: set[str] = set()
         self.lose_writes_after: float | None = None
         self.refuse_removal = False
         self.interrupted_outcome = FAILED
@@ -75,18 +98,81 @@ class FakeService:
             ("POST", r"/api/v1/admin/import/jobs/([^/]+)/cancel", lambda found: self._cancel(found[1])),
             ("GET", r"/api/v1/admin/import/jobs/([^/]+)", lambda found: self._job(found[1])),
             ("GET", r"/api/v1/admin/connections", lambda _: self._list_connections()),
-            ("GET", rf"/api/v1/admin/connections/{CONNECTION}/tables",
-             lambda _: {"tables": [{"schema": "public", "table": name} for name in self.tables]}),
-            ("POST", rf"/api/v1/admin/connections/{CONNECTION}/layers",
-             lambda _: {"storageLayerId": options["json"]["table"]}),
         )
+        if self.failed_job_reads and method == "GET" and path.startswith("/api/v1/admin/import/jobs/"):
+            return self._fail_job_read()
         for verb, pattern, answer in routes:
             if verb == method and (found := re.fullmatch(pattern, path)):
                 return Answer(200, {"data": answer(found)})
-        if method == "DELETE" and path.startswith(f"/api/v1/admin/connections/{CONNECTION}/"):
-            self.tables.pop(path.rsplit("/", 1)[-1], None)
-            return Answer(409 if self.refuse_removal else 204)
+        prefix = f"/api/v1/admin/connections/{CONNECTION}/"
+        if path.startswith(prefix):
+            return self._use_connection(method, path.removeprefix(prefix), options)
         return self._features(method, path, options)
+
+    def _fail_job_read(self) -> Answer:
+        status = self.failed_job_reads.pop(0)
+        if status == NO_ANSWER:
+            raise ConnectionError("connection reset")
+        return Answer(status)
+
+    def _use_connection(self, method: str, path: str, options: dict[str, Any]) -> Answer:
+        """Everything but the state of a publish job opens a database connection with the stored password."""
+        if method == "GET" and path.startswith("layers/jobs/"):
+            return self._publish_job(path.rsplit("/", 1)[-1])
+        if self.stored_password != self.world.database_password:
+            return Answer(500)
+        if (method, path) == ("GET", "tables"):
+            return Answer(200, {"data": {"tables": [{"schema": "public", "table": name} for name in self.tables]}})
+        if (method, path) == ("POST", "layers"):
+            return self._publish(options["json"])
+        assert method == "DELETE", f"the suite made an unexpected request: {method} {path}"
+        return self._delete(path)
+
+    def _publish(self, layer: dict[str, Any]) -> Answer:
+        table, rows = layer["table"], self.tables[layer["table"]]
+        if rows <= SYNCHRONOUS_PUBLISH_ROWS:
+            self.services[layer["serviceName"]] = table
+            return Answer(201, {"data": {"storageLayerId": table, "serviceName": layer["serviceName"]}})
+        job = Publication(f"publish-{len(self.publications) + 1}", table, rows, self.world.time.now, self.publish_outcome)
+        self.publications[job.job_id] = job
+
+        def commit() -> None:
+            if job.outcome == "Completed":
+                self.services[layer["serviceName"]] = table
+
+        self.world.time.after(PUBLISH_SECONDS, commit)
+        url = f"/api/v1/admin/connections/{CONNECTION}/layers/jobs/{job.job_id}"
+        return Answer(202, {"data": {"jobId": job.job_id, "statusUrl": url, "rowsTotal": rows, "status": "Queued"}})
+
+    def _publish_status(self, job: Publication) -> str:
+        elapsed = self.world.time.now - job.started
+        if elapsed < PUBLISH_QUEUED_SECONDS:
+            return "Queued"
+        return "Processing" if elapsed < PUBLISH_SECONDS else job.outcome
+
+    def _publish_job(self, job_id: str) -> Answer:
+        if self.failed_job_reads:
+            return self._fail_job_read()
+        job = self.publications[job_id]
+        status = self._publish_status(job)
+        done = status == "Completed"
+        layer_id = job.table if done else None
+        return Answer(200, {"data": {
+            "jobId": job_id, "status": status, "rowsMaterialized": job.rows if done else 0, "rowsTotal": job.rows,
+            "storageLayerId": layer_id, "layerId": layer_id,
+            "errorMessage": "Layer publish failed." if status == "Failed" else None}})
+
+    def _delete(self, path: str) -> Answer:
+        kind, *_, name = path.split("/")
+        if self.refuse_removal:
+            return Answer(409)
+        if kind == "services":
+            return Answer(200, {"data": {}}) if self.services.pop(name, None) else Answer(404)
+        publishing = any(job.table == name and self._publish_status(job) in ("Queued", "Processing")
+                         for job in self.publications.values())
+        if publishing or name in self.services.values() or name in self.kept_tables:
+            return Answer(409)
+        return Answer(204) if self.tables.pop(name, None) else Answer(404)
 
     def _features(self, method: str, path: str, options: dict[str, Any]) -> Answer:
         found = re.fullmatch(r"/ogc/features/collections/([^/]+)/items(?:/(.+))?", path)
@@ -121,7 +207,7 @@ class FakeService:
         return {"jobId": job_id}
 
     def _list_connections(self) -> list[dict[str, str]]:
-        self.connections_listed = True
+        self.stored_password = self.world.database_password
         return [{"connectionId": CONNECTION, "name": "Imported data"}]
 
     def _cancel(self, job_id: str) -> dict[str, Any]:
@@ -137,11 +223,11 @@ class FakeService:
             job.worker = "another-worker"
             if job.outcome == FAILED:
                 self.world.find("background-job-failed")
-            if job.outcome == 2 or self.leave_partial_table:
-                self.tables[job.table] = job.rows if job.outcome == 2 else job.rows // 2
+            if job.outcome == COMPLETED or self.leave_partial_table:
+                self.tables[job.table] = job.rows if job.outcome == COMPLETED else job.rows // 2
         elif job.outcome is None and elapsed >= 1:
-            job.outcome = 2
+            job.outcome = COMPLETED
             self.tables[job.table] = job.rows
         return {"status": 1 if job.outcome is None else job.outcome, "instanceId": job.worker,
-                "featuresProcessed": int(job.rows * min(elapsed, 1)), "connectionId": CONNECTION if self.connections_listed else None,
+                "featuresProcessed": int(job.rows * min(elapsed, 1)), "connectionId": None if self.stored_password is None else CONNECTION,
                 "schema": "public", "physicalTableName": job.table}

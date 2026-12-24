@@ -12,7 +12,7 @@ from tools.live_failure_suite import StackVariant, evaluate_suite, get_case, ren
 from tools.live_failure_suite.assertions import (
     DataProbe,
     ProbeTransport,
-    ops_inbox_rules_between,
+    ops_inbox_kinds_between,
     redact_value,
 )
 from tools.live_failure_suite.cli import main as cli_main
@@ -398,16 +398,16 @@ def test_data_probe_without_an_acknowledged_write_cannot_be_verified():
         DataProbe("probe-1", _store_transport({})).verify("2026-12-22T00:01:00Z")
 
 
-def test_ops_inbox_rules_ignore_findings_from_outside_the_case():
+def test_ops_inbox_kinds_ignore_findings_from_outside_the_case():
     findings = [
         {"rule": "rds-failover", "detectedAt": "2026-12-21T23:59:59Z"},
         {"rule": "cloudwatch-alarm", "detectedAt": "2026-12-22T00:00:30Z"},
         {"rule": "ecs-deployment-failed", "detectedAt": "2026-12-22T00:05:01Z"},
     ]
     window = ("2026-12-22T00:00:00Z", "2026-12-22T00:05:00Z")
-    assert ops_inbox_rules_between(findings, window) == ("cloudwatch-alarm",)
+    assert ops_inbox_kinds_between(findings, window) == ("cloudwatch-alarm",)
     with pytest.raises(ValueError):
-        ops_inbox_rules_between([{"rule": "rds-failover"}], window)
+        ops_inbox_kinds_between([{"rule": "rds-failover"}], window)
 
 
 def test_redaction_removes_arns_and_account_ids():

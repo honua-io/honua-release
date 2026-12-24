@@ -32,6 +32,8 @@ MIN_BAKE_WINDOW_MINUTES = 5
 MAX_BAKE_WINDOW_MINUTES = 30
 
 INSTALL_LOGICAL_ID = "LaunchStack"
+WATCHDOG_RULE = "watchdog-incident"
+WATCHDOG_RECOVERED_TITLE = "Watchdog incident: recovered"
 
 GATE_STACK_NAME_RE = re.compile(r"^honua-gate-[1-9][0-9]*$")
 IMAGE_URI_RE = re.compile(r"^[^\s,]+@sha256:[0-9a-f]{64}$")
