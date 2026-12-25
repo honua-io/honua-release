@@ -79,6 +79,7 @@ class FakeService:
         self.kept_tables: set[str] = set()
         self.lose_writes_after: float | None = None
         self.refuse_removal = False
+        self.lacks_table_delete = False
         self.interrupted_outcome = FAILED
         self.leave_partial_table = False
         self.lost_rows = 0
@@ -140,6 +141,9 @@ class FakeService:
         """Everything but the state of a publish job opens a database connection with the stored password."""
         if method == "GET" and path.startswith("layers/jobs/"):
             return self._publish_job(path.rsplit("/", 1)[-1])
+        if self.lacks_table_delete and method == "DELETE" and path.startswith("tables/"):
+            # Routing answers this itself: only the catch-all GET route matches the path.
+            return Answer(405, headers={"Allow": "GET"})
         if self.stored_password != self.world.database_password:
             return Answer(500)
         if (method, path) == ("GET", "tables"):

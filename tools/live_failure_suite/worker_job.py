@@ -14,6 +14,7 @@ from .cause_evidence import EvidenceSource, Fact
 from .phase_times import AWAITING_IMPORTS, COUNTING_ROWS, PUBLISHING
 from .probe_layer import (
     BackgroundJob,
+    drop_table,
     import_job_path,
     imported_table,
     published_collection,
@@ -262,7 +263,7 @@ class WorkerKilledMidJob(TaskKill):
         """A table that a job is still publishing stays, because its publication could commit after the drop."""
         self._wait_for(job, (JOB_CANCEL_LIMIT_SECONDS, "a cancelled import to end"))
         if job.status == "Completed" and (job.publication is None or job.publication.is_over):
-            self.harness.api.request("DELETE", imported_table(job.state).path)
+            drop_table(self.harness.api, imported_table(job.state))
 
     def _wait_for(self, job: BackgroundJob, limit: tuple[float, str]) -> None:
         self.harness.deadline.wait_until(partial(self._has_ended, job), limit)

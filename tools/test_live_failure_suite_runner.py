@@ -493,6 +493,23 @@ def test_the_probe_layer_is_removed_after_the_database_password_changed():
     assert (subject.service.tables, subject.service.services) == ({}, {})
 
 
+def test_a_server_without_a_route_to_delete_tables_is_red_and_names_the_probe_table():
+    subject = lab()
+    subject.service.lacks_table_delete = True
+    summary = subject.run("ecs_task_kill")
+    [table] = subject.service.tables
+    red(summary, f"the server image has no route to delete imported tables, so public.{table} was left behind")
+    assert summary.counts["pass"] == 1 and subject.service.services == {}
+
+
+def test_a_probe_table_that_is_already_gone_is_not_a_missing_route():
+    subject = lab()
+    subject.world.time.after(100, subject.service.tables.clear)
+    summary = subject.run("ecs_task_kill")
+    red(summary, "answered 404")
+    assert "has no route" not in "; ".join(summary.reasons)
+
+
 def test_a_failed_clean_up_turns_a_passing_run_red():
     subject = lab()
     subject.service.refuse_removal = True

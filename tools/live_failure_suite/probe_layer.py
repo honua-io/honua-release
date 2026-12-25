@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from http import HTTPStatus
 import json
 from typing import Any
 from urllib.parse import quote
@@ -98,6 +99,16 @@ def imported_table(job: dict[str, Any]) -> ImportedTable:
     return ImportedTable(*place)
 
 
+def drop_table(api: ServiceApi, table: ImportedTable) -> None:
+    try:
+        api.request("DELETE", table.path)
+    except ServiceError as error:
+        if error.status != HTTPStatus.METHOD_NOT_ALLOWED:
+            raise
+        raise ServiceError("the server image has no route to delete imported tables, so "
+                           f"{table.schema}.{table.table} was left behind", error.status) from error
+
+
 def start_publishing(api: ServiceApi, table: ImportedTable, layer: dict[str, Any]) -> BackgroundJob:
     """Publish the table. The server does so at once for a small table and queues a job for a large one."""
     path = f"{CONNECTIONS_PATH}/{table.connection_id}/layers"
@@ -156,7 +167,7 @@ class ProbeLayer:
         # so after a password change every delete through that connection is refused until then.
         self._api.request("GET", CONNECTIONS_PATH)
         self._api.request("DELETE", f"{CONNECTIONS_PATH}/{self._table.connection_id}/services/{quote(self._name)}")
-        self._api.request("DELETE", self._table.path)
+        drop_table(self._api, self._table)
         self._table = None
 
     def _items(self) -> str:
