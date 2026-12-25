@@ -11,6 +11,7 @@ docs index: `docs/README.md`.
 ```bash
 python3 -m pip install -r tools/requirements-validation.txt
 python3 tools/check_action_pins.py                     # every action pinned to a SHA
+python3 tools/check_workflow_pipes.py                 # no pipe without pipefail in a workflow step
 python3 tools/validate_platform.py                     # manifest + matrix + release-promise v2 coherence
 python3 tools/validate_customer_install_manifest.py customer-install-manifest.json
 python3 tools/validate_compatibility_ledger.py compatibility-ledger.v1.yaml
