@@ -54,6 +54,33 @@ esac
     }
 
 
+def _dispatch_options(producer: str, option: str) -> list[str]:
+    command = next(
+        line for line in DISPATCH["run"].replace("\\\n", "").splitlines() if f"--id {producer} " in line
+    )
+    words = shlex.split(command)
+    return [words[index + 1] for index, word in enumerate(words) if word == option]
+
+
+@pytest.mark.parametrize("producer,uploaded", [
+    ("sdk-python", "python-sdk-conformance-123-2"),
+    ("protocol-grpc", "grpc-protocol-certification-release-123-2"),
+    ("protocol-mcp", "mcp-protocol-certification-123-2"),
+])
+def test_artifact_name_is_the_one_the_producer_uploads(producer, uploaded):
+    (template,) = _dispatch_options(producer, "--artifact-name")
+    assert template.replace("{run_id}", "123").replace("{run_attempt}", "2") == uploaded
+
+
+def test_mcp_dispatch_names_the_governed_requirements():
+    inputs = set(_dispatch_options("protocol-mcp", "--input"))
+    assert {
+        "tier=release",
+        "requirements_ref=$REQUIREMENTS_REF",
+        "requirements_revision=$REQUIREMENTS_REVISION",
+    } <= inputs
+
+
 @pytest.mark.parametrize("branch,accepted", [
     (("true", "identical"), True),
     (("true", "ahead"), True),
