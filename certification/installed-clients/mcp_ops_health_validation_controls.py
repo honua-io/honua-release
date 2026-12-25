@@ -377,6 +377,7 @@ class OpsHealthControls(unittest.TestCase):
             "error rate not measured": {"cacheLookups": 0, "cacheHitRatio": 0, "errorRate": None},
             "error rate measured as zero": {"cacheLookups": 0, "cacheHitRatio": 0, "errorRate": 0},
             "only replica": {"replicaId": "replica-a", "clusterReplicaCount": 1},
+            "null replica name": {"replicaId": None, "clusterReplicaCount": None},
         }.items():
             with self.subTest(name=name):
                 judged = self.judged_with(lambda body, change=change: body["database"].update(change))
