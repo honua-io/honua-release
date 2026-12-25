@@ -9,7 +9,10 @@ PROTOCOL_PROBLEM = "about:blank"
 
 
 def problem(status: int, detail: str = "refused", kind: str = ADMIN_PROBLEM) -> dict[str, Any]:
-    """Refused sign-ins and import requests under the admin routes, and every refusal under the protocol routes."""
+    """Refused sign-ins and import requests under the admin routes, and refusals under the OGC API routes.
+
+    WFS and OData refuse in formats of their own.
+    """
     return {"type": kind, "title": HTTPStatus(status).phrase, "status": status, "detail": detail}
 
 

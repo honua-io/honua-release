@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 
 import pytest
 
+import candidate_lock_fake as candidate_lock
 import run_runs_itself_qualification as driver
 from report_fields import fields, moved_fields
 from test_run_runs_itself_qualification import (  # noqa: F401 - traceable_inbox is a fixture
@@ -49,11 +51,18 @@ ROW_CHANGES = {
 }
 
 
-def qualify(tmp_path, aws=None, config=None, **gate):
-    tap = FakeTap()
+def qualify(tmp_path, aws=None, config=None, tap=None, **gate):
+    tap = tap or FakeTap()
     runner, _ = _fake_gate_runner(tap=tap, **gate)
     deps = _deps(aws or FakeRunsItselfAws(), runner, tap)
     return driver.run_qualification(config or _config(tmp_path), deps)
+
+
+def qualify_with_a_package(tmp_path, **gate):
+    aws, package = FakeRunsItselfAws(), tmp_path / 'package'
+    deployed = aws('cloudformation', 'get-template', '--stack-name', STACK)['TemplateBody']
+    template_sha256 = candidate_lock.write_package(package, deployed)
+    return qualify(tmp_path, aws, _config(tmp_path, qualification_package=package), **gate), template_sha256
 
 
 @pytest.mark.parametrize(('change', 'expected'), STACK_CHANGES.values(), ids=STACK_CHANGES)
@@ -74,6 +83,36 @@ def test_the_proof_names_the_two_stacks_of_the_run(tmp_path, traceable_inbox):  
     swapped = _config(tmp_path, stack_name=BUDGET_STACK, budget_stack_name=STACK)
     proof = qualify(tmp_path, config=swapped)
     assert (proof['stackName'], proof['budgetStackName']) == (BUDGET_STACK, STACK)
+
+
+def test_the_proof_gives_the_time_it_was_made(tmp_path):
+    tap = FakeTap()
+    observed_at = dt.datetime.fromisoformat(qualify(tmp_path, tap=tap)['observedAt'])
+    assert observed_at == tap.clock.current
+
+
+def test_the_proof_names_the_packaged_template_the_stacks_were_created_from(tmp_path):
+    proof, template_sha256 = qualify_with_a_package(tmp_path)
+    assert proof['qualificationTemplateSha256'] == template_sha256
+
+
+def test_each_row_names_the_stack_it_ran_on(tmp_path):
+    rows = qualify(tmp_path)['rows']
+    assert {row: rows[driver.ROW_TO_OPERATES_ID[row]]['stackName'] for row in driver.REQUIRED_ROWS} == {
+        row: BUDGET_STACK if row == 3 else STACK for row in driver.REQUIRED_ROWS}
+
+
+def test_each_row_ends_when_its_gate_returned(tmp_path):
+    class TimedTap(FakeTap):
+        def deliver(self, row, stack):
+            super().deliver(row, stack)
+            started[row] = self.clock.current
+
+    started = {}
+    rows = qualify(tmp_path, tap=TimedTap())['rows']
+    for row in driver.REQUIRED_ROWS:
+        ended_at = dt.datetime.fromisoformat(rows[driver.ROW_TO_OPERATES_ID[row]]['endedAt'])
+        assert ended_at == started[row] + dt.timedelta(minutes=5)
 
 
 @pytest.mark.parametrize(('row', 'gate', 'expected'), ROW_CHANGES.values(), ids=ROW_CHANGES)
@@ -102,11 +141,32 @@ def test_a_rows_topic_evidence_names_its_own_notices(tmp_path):
 def test_a_rows_inbox_evidence_names_the_incidents_of_its_own_notices(tmp_path):
     rows = qualify(tmp_path)['rows']
     for row in driver.ROW_WATCHDOG_STAGES:
-        assert rows[driver.ROW_TO_OPERATES_ID[row]]['inboxIncidentIds'] == [f'incident-{row}']
+        entry = rows[driver.ROW_TO_OPERATES_ID[row]]
+        assert entry['inboxVerified'] is True and entry['inboxIncidentIds'] == [f'incident-{row}']
 
 
-def test_no_proof_field_is_without_a_test_that_moves_it(tmp_path, traceable_inbox):  # noqa: F811
-    proof = fields({name: value for name, value in qualify(tmp_path).items() if name != 'rows'})
+def test_a_row_whose_gate_could_not_start_names_its_stack_and_the_reason(tmp_path):
+    def no_gate(_command):
+        raise FileNotFoundError('no such gate')
+
+    proof = driver.run_qualification(_config(tmp_path), _deps(FakeRunsItselfAws(), no_gate))
+    assert proof['rows']['operates-3'] == {
+        'status': 'FAIL', 'stackName': BUDGET_STACK, 'inboxVerified': False,
+        'error': 'Gate harness did not run: no such gate'}
+
+
+def test_no_proof_field_is_without_a_test_that_moves_it(tmp_path):
+    with_a_package, _ = qualify_with_a_package(tmp_path)
+    proof = fields({**qualify(tmp_path), **with_a_package, 'rows': None}).keys() - {'rows'}
     moved = set().union(*(expected for _, expected in (*STACK_CHANGES.values(), *CONFIG_CHANGES.values())))
-    named_by_the_run = {'imageDigest', 'observedAt', 'stackName', 'budgetStackName', 'unattendedPersonMinutes'}
-    assert proof.keys() - moved - named_by_the_run == set()
+    # Each of these has a test of its own above, except the image digest, which the round-trip test's verifier compares.
+    compared = {'observedAt', 'stackName', 'budgetStackName', 'qualificationTemplateSha256', 'unattendedPersonMinutes',
+                'imageDigest'}
+    assert proof - moved - compared == set()
+
+
+def test_no_row_field_is_without_a_test_that_moves_it(tmp_path):
+    with_every_field = set().union(*(fields(entry) for entry in qualify(tmp_path, fail_row=2)['rows'].values()))
+    moved = set().union(*(expected for *_, expected in ROW_CHANGES.values()))
+    # Each of these has a test of its own above.
+    assert with_every_field - moved == {'stackName', 'endedAt', 'inboxIncidentIds'}
