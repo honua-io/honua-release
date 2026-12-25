@@ -10,7 +10,7 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from aws_refusals import REFUSAL_CODES, refusal_kind
+from aws_refusals import REFUSAL_CODES, Refusal, named_refusal, refusal_kind
 from launch_stack_observations import ObservationError, one, require
 from launch_stack_profile import (
     COMPLETE_STATUSES, ELASTICACHE_PREFIX, PROTECTED_STAGES, REDIS_TOKEN, REQUIRED_PROTECTION,
@@ -107,9 +107,10 @@ def resolve_identity_provider(idp: IdentityProviderConfig, region: str) -> str:
 class AwsCommandError(RuntimeError):
     """Sanitized AWS CLI failure: service, operation, error code, and what AWS said, redacted."""
 
-    def __init__(self, message: str, error_code: str = '') -> None:
+    def __init__(self, message: str, error_code: str = '', refusal: Refusal | None = None) -> None:
         super().__init__(message)
         self.error_code = error_code
+        self.refusal = refusal
 
 
 class NoStackUpdatesNeeded(AwsCommandError):
@@ -119,6 +120,10 @@ class NoStackUpdatesNeeded(AwsCommandError):
 def parse_aws_error_code(stderr: str) -> str:
     match = AWS_ERROR_CODE_RE.search(stderr)
     return match.group(1) if match else ''
+
+
+def refusal_in(stderr: str, called: str) -> Refusal | None:
+    return named_refusal(stderr, called) if parse_aws_error_code(stderr) in REFUSAL_CODES else None
 
 
 def aws_error_text(service: str, stderr: str) -> str:
@@ -183,7 +188,8 @@ def _raise_aws_error(service: str, operation: str, stderr: str) -> None:
         )
     detail = f' ({code})' if code else ''
     text = aws_error_text(service, stderr)
-    raise AwsCommandError(f'aws {service} {operation} failed{detail}{": " + text if text else ""}', error_code=code)
+    raise AwsCommandError(f'aws {service} {operation} failed{detail}{": " + text if text else ""}', error_code=code,
+                          refusal=refusal_in(stderr, f'{service} {operation}'))
 
 
 class AwsJsonTransport:

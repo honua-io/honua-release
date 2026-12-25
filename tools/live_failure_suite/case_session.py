@@ -4,16 +4,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
-from typing import Callable
+from typing import Any, Callable
 
 from .assertions import DataProbe
 from .aws_calls import RecordedAws
-from .cause_evidence import EvidenceSettings
+from .cause_evidence import LOG_ACCESS, EvidenceSettings
 from .gate_stack import GateStack
 from .installer_update import InstallerUpdateScript
 from .models import CaseSpec, ProbeResult
 from .ops_inbox import InboxLog
+from .phase_times import PhaseLog
 from .probe_layer import ProbeLayer
+from .readable_names import ReadableNames
+from .server_log import READ_LOG_CALL
 from .service_api import NO_ANSWER, ServiceApi, ServiceError
 from .waiting import POLL_SECONDS, Clock, Deadline, Moment, StepTimeout
 
@@ -41,10 +44,23 @@ class Harness:
     inbox: InboxLog
     installer_update: InstallerUpdateScript
     evidence: EvidenceSettings = EvidenceSettings()
+    phases: PhaseLog = field(default_factory=lambda: PhaseLog(Clock()))
 
     @property
     def clock(self) -> Clock:
         return self.deadline.clock
+
+    def redacted(self, value: Any) -> Any:
+        # Imported here, because the redaction imports this package.
+        from gate_stack_evidence import redacted
+
+        return redacted(ReadableNames(self.stack.alarm_ids()).in_value(value))
+
+    def take_rig_faults(self) -> tuple[str, ...]:
+        """What AWS refused the suite's own role since the last call, except the log while access to it is awaited."""
+        return tuple(dict.fromkeys(
+            str(refusal) for called, refusal in self.aws.take_refusals()
+            if called != READ_LOG_CALL or not self.evidence.issues.is_open(LOG_ACCESS)))
 
 
 @dataclass
@@ -198,7 +214,7 @@ class CaseSession:
     def inbox_kinds(self) -> tuple[str, ...]:
         return self.harness.inbox.kinds_between(self.window())
 
-    def judged_inbox_kinds(self) -> tuple[str, ...]:
+    def judged_inbox_entries(self) -> list[dict[str, Any]]:
         return self.harness.inbox.judge(self.window())
 
     def window(self) -> tuple[str, str]:
@@ -209,7 +225,7 @@ class CaseSession:
     def verify_probe(self) -> ProbeResult:
         """A last write and inbox read that must succeed, then every acknowledged write read back."""
         self.probe.write(self.harness.clock.moment().utc)
-        self.harness.inbox.read()
+        self.harness.inbox.read_in_full(self.harness.deadline)
         return self.probe.verify(
             self.harness.clock.moment().utc, lambda: self.harness.deadline.require_time("reading the writes back"))
 

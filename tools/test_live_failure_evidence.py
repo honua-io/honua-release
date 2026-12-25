@@ -103,6 +103,16 @@ def test_no_credential_survives(text):
     assert TOKEN not in redacted_text(text) and 's3cr3t-value' not in redacted_text(text)
 
 
+@pytest.mark.parametrize(('text', 'kept_text'), [
+    ('cannot connect: Host=database-one;Port=5432', 'cannot connect: Host=<host>;Port=5432'),
+    ('Server = db1 refused', 'Server = <host> refused'),
+    ('Host=10.42.11.23;Port=5432', 'Host=<address>;Port=5432'),
+    ('account 1234-5678-9012 waits', 'account <redacted> waits'),
+    ('on 2026-12-24, build 12345-6789-0123', 'on 2026-12-24, build 12345-6789-0123')])
+def test_a_plain_host_name_and_a_dashed_account_id_are_removed(text, kept_text):
+    assert redacted_text(text) == kept_text
+
+
 def test_a_generated_value_is_removed_without_a_name_beside_it():
     source = random.Random(1)
     alphabet = string.ascii_letters + string.digits + '._-'

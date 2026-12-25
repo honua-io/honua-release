@@ -81,6 +81,8 @@ class OutcomeStatus(str, Enum):
     MISSING_ASSERTION = "missing_assertion"
     # The fault interrupted nothing, so the case shows neither that the product recovers nor that it does not.
     INCONCLUSIVE = "inconclusive"
+    # AWS refused a call to the suite's own role, so the case says nothing certain about the product.
+    RIG_FAULT = "rig_fault"
 
 
 @dataclass(frozen=True)
@@ -197,6 +199,11 @@ class CaseObservation:
     notes: dict[str, Any] = field(default_factory=dict)
     # One judgement for each cause evidence of the case, as the evidence judge returned them.
     cause_evidence: list[dict[str, Any]] | None = None
+    # What AWS refused the suite's own role during the case.
+    rig_faults: tuple[str, ...] = ()
+    # The entries the case answers for, in full and redacted.
+    ops_inbox_records: tuple[dict[str, Any], ...] = ()
+    phases: tuple[dict[str, Any], ...] = ()
 
     @property
     def seconds_to_recover(self) -> Any:
@@ -219,6 +226,10 @@ class CaseResult:
     expectation_note: str = ""
     recovery_clock: dict[str, Any] = field(default_factory=dict)
     notes: dict[str, Any] = field(default_factory=dict)
+    executed: bool = True
+    rig_faults: tuple[str, ...] = ()
+    ops_inbox_records: tuple[dict[str, Any], ...] = ()
+    phases: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -234,6 +245,10 @@ class CaseResult:
             "error": self.error,
             "expectationNote": self.expectation_note,
             "notes": self.notes,
+            "executed": self.executed,
+            "rigFaults": list(self.rig_faults),
+            "opsInboxEntries": list(self.ops_inbox_records),
+            "phases": list(self.phases),
         }
 
 

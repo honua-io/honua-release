@@ -11,7 +11,7 @@ from tools.live_failure_suite import StackVariant, resolve_cases
 from tools.live_failure_suite.cases import CASE_SETS
 from tools.live_failure_suite.injectors import validate_case_variant
 from tools.live_failure_suite.issue_states import ACCESS
-from tools.live_failure_suite.suite_runner import CLEAN_UP_RESERVE_SECONDS, PROCEDURES
+from tools.live_failure_suite.suite_runner import CLEAN_UP_RESERVE_SECONDS, INBOX_SETTLE_SECONDS, PROCEDURES
 
 WORKFLOW_PATH = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "live-failure-suite.yml"
 
@@ -69,6 +69,8 @@ def test_workflow_checks_zero_executed_skipped_and_missing_assertions():
         'counts.get("missing_assertion", 1) == 0',
         'counts.get("unexpected_fail", 1) == 0',
         'counts.get("unexpected_pass", 1) == 0',
+        'counts.get("inconclusive", 1) == 0',
+        'counts.get("rig_fault", 1) == 0',
     ):
         assert token in text
 
@@ -124,9 +126,10 @@ def test_the_suite_ends_before_the_fault_role_and_the_job_do():
     [fault_role] = [step["with"] for step in job["steps"] if "role-duration-seconds" in step.get("with", {})]
     minutes = int(re.search(r"--max-minutes (\d+)", run)[1])
     assert minutes * 60 < fault_role["role-duration-seconds"]
+    time_for_cases = minutes * 60 - CLEAN_UP_RESERVE_SECONDS - INBOX_SETTLE_SECONDS
     core = [PROCEDURES[case_id] for case_id in CASE_SETS["core"]]
-    one_attempt_of_each = sum(max(case.minimum_seconds, case.retry_seconds) for case in core)
-    assert one_attempt_of_each <= minutes * 60 - CLEAN_UP_RESERVE_SECONDS
+    assert sum(max(case.minimum_seconds, case.retry_seconds) for case in core) <= time_for_cases
+    assert sum(PROCEDURES[case_id].minimum_seconds for case_id in CASE_SETS["all"]) <= time_for_cases
     install_and_teardown_minutes = 140
     assert minutes + install_and_teardown_minutes < job["timeout-minutes"]
 

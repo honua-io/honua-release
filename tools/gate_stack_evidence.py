@@ -45,6 +45,8 @@ HOST_MARKS = (
     (re.compile(r'(?<![\w:.])(?=[0-9a-f]{1,4}:)(?=[a-f:]{0,39}\d)(?=[0-9a-f:]{0,39}::|(?:[0-9a-f]{1,4}:){7})[0-9a-f:]{3,39}(?![\w:])', re.I),
      '<address>'),
 )
+# The host of a connection string, which may be a plain name. A mark that already stands there is kept.
+CONNECTION_HOST_RE = re.compile(r'\b((?:host|server)\s*=\s*)(?!<)[^\s;,"\'\\&]+', re.I)
 HOST_MARK_RE = re.compile('(' + '|'.join(sorted({mark for _, mark in HOST_MARKS})) + ')')
 NAMED_SECRET_RE = re.compile(
     rf'({SECRET_WORDS}\w{{0,40}}[\\"\']*(?:\s*[:=]\s*|\s+is\s+(?=[\"\']|\S{{0,200}}\d)|\s+(?=\')))'
@@ -87,7 +89,8 @@ def without_credentials(text: str) -> str:
     for pattern in CREDENTIAL_RES:
         text = pattern.sub(REDACTED, text)
     text = NAMED_SECRET_RE.sub(rf'\1{REDACTED}', text)
-    return _with_hosts_marked(redact_value(LONG_VALUE_RE.sub(_without_generated_value, text)))
+    text = _with_hosts_marked(redact_value(LONG_VALUE_RE.sub(_without_generated_value, text)))
+    return CONNECTION_HOST_RE.sub(r'\1<host>', text)
 
 
 def _is_secret_field(name: str, owner: dict[str, Any]) -> bool:

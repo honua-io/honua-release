@@ -10,7 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from typing import Any, Callable
 
-from launch_stack_aws import public_text
+from launch_stack_aws import AwsCommandError, parse_aws_error_code, public_text, refusal_in
 
 UPDATE_SCRIPT = Path("aws/scripts/create-launch-stack-change-set.sh")
 SCRIPT_TIMEOUT_SECONDS = 300
@@ -47,8 +47,10 @@ class InstallerUpdateScript:
             except subprocess.TimeoutExpired as error:
                 raise TimeoutError("the installer's update script timed out") from error
         if completed.returncode != 0:
-            raise RuntimeError(f"the installer's update script ended with exit code {completed.returncode}: "
-                               f"{public_text(completed.stderr)}")
+            raise AwsCommandError(
+                f"the installer's update script ended with exit code {completed.returncode}: "
+                f"{public_text(completed.stderr)}",
+                parse_aws_error_code(completed.stderr), refusal_in(completed.stderr, "the installer's update script"))
         return _change_set_name(completed.stdout)
 
 

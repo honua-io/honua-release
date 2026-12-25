@@ -246,7 +246,8 @@ class ChangeSetProcedure(Procedure):
     def prepare(self) -> None:
         self.prior_task = self.harness.stack.service()["taskDefinition"]
         request = build_update_request(self.spec, self.context, self.harness.stack.description())
-        self.update = self.harness.installer_update(request)
+        self.update = self.harness.aws.noting_refusal(
+            "the installer's update script", lambda: self.harness.installer_update(request))
         self.changes.review(self.update)
         self.timeline.note_prior_tasks()
         self.session.observers.append(self.timeline.look_for_new_task)

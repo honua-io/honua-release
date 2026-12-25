@@ -356,7 +356,13 @@ def test_an_unrelated_entry_is_red_beside_an_expected_one():
 
 def test_an_entry_detected_outside_every_case_is_red():
     subject = lab()
-    subject.world.time.after(1, lambda: subject.world.find("gp-queue-depth"))
+    submit = subject.service._import
+
+    def import_and_report(options):
+        subject.world.find("gp-queue-depth")
+        return submit(options)
+
+    subject.service._import = import_and_report
     red(subject.run("ecs_task_kill"), "outside every case: gp-queue-depth")
 
 
@@ -492,6 +498,23 @@ def test_the_probe_layer_is_removed_after_the_database_password_changed():
     assert subject.run("expired_credential").overall == "pass"
     assert subject.world.database_password
     assert (subject.service.tables, subject.service.services) == ({}, {})
+
+
+def test_a_server_without_a_route_to_delete_tables_is_red_and_names_the_probe_table():
+    subject = lab()
+    subject.service.lacks_table_delete = True
+    summary = subject.run("ecs_task_kill")
+    [table] = subject.service.tables
+    red(summary, f"the server image has no route to delete imported tables, so public.{table} was left behind")
+    assert summary.counts["pass"] == 1 and subject.service.services == {}
+
+
+def test_a_probe_table_that_is_already_gone_is_not_a_missing_route():
+    subject = lab()
+    subject.world.time.after(100, subject.service.tables.clear)
+    summary = subject.run("ecs_task_kill")
+    red(summary, "answered 404")
+    assert "has no route" not in "; ".join(summary.reasons)
 
 
 def test_a_failed_clean_up_turns_a_passing_run_red():

@@ -91,6 +91,31 @@ def test_clean_up_never_drops_a_table_that_is_still_being_published(monkeypatch)
     assert "gate_job_run_1_0" in subject.service.tables
 
 
+def test_a_server_without_a_route_to_delete_tables_is_red_and_names_every_table_of_the_case():
+    subject = lab(HA)
+    subject.service.lacks_table_delete = True
+    summary = subject.run("worker_killed_mid_job")
+    left = [name for name in subject.service.tables if name.startswith("gate_job_")]
+    assert len(left) > 1 and subject.service.services == {}
+    for table in left:
+        red(summary, f"the server image has no route to delete imported tables, so public.{table} was left behind")
+
+
+def test_an_imported_table_that_is_already_gone_is_not_a_missing_route_and_the_others_are_dropped():
+    subject = lab(HA)
+    delete = subject.service._delete
+
+    def delete_after_somebody_else(path):
+        if path.endswith("/gate_job_run_1_1"):
+            subject.service.tables.pop("gate_job_run_1_1", None)
+        return delete(path)
+
+    subject.service._delete = delete_after_somebody_else
+    summary = subject.run("worker_killed_mid_job")
+    red(summary, "/gate_job_run_1_1 answered 404")
+    assert "has no route" not in "; ".join(summary.reasons) and subject.service.tables == {}
+
+
 def test_clean_up_removes_what_it_can_and_reports_every_table_it_cannot():
     subject = lab(HA)
     subject.service.kept_tables = {"gate_job_run_1_1", "gate_job_run_1_2"}

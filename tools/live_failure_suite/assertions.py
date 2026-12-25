@@ -16,6 +16,7 @@ REDACTION_PATTERNS = (
     re.compile(r"arn:aws[a-z-]*:[^\s'\",)]*"),
     re.compile(r"https://sqs\.[^\s'\",)]*"),
     re.compile(r"\b[0-9]{12}\b"),
+    re.compile(r"(?<![\w-])[0-9]{4}-[0-9]{4}-[0-9]{4}(?![\w-])"),
 )
 
 
@@ -180,6 +181,7 @@ def observation_from_dict(data: dict[str, Any]) -> CaseObservation:
         started_at=str(data.get("startedAt", "")),
         ended_at=str(data.get("endedAt", "")),
         inconclusive=str(redact_value(data.get("inconclusive", ""))),
+        rig_faults=tuple(str(redact_value(item)) for item in data.get("rigFaults") or ()),
     )
 
 

@@ -106,6 +106,8 @@ class FakeService:
         self.kept_tables: set[str] = set()
         self.lose_writes_after: float | None = None
         self.refuse_removal = False
+        self.lacks_table_delete = False
+        self.source_completeness: dict[str, str] = {}
         self.interrupted_outcome = FAILED
         self.leave_partial_table = False
         self.lost_rows = 0
@@ -137,7 +139,7 @@ class FakeService:
 
     def _route(self, method: str, path: str, options: dict[str, Any]) -> Answer:
         routes = (
-            ("GET", r"/api/v1/admin/observability/findings", lambda _: wrapped({"findings": list(self.world.findings)})),
+            ("GET", r"/api/v1/admin/observability/findings", lambda _: Answer(200, self._inbox())),
             ("POST", r"/api/v1/admin/api-keys", lambda _: self._mint_key()),
             ("POST", r"/api/v1/admin/api-keys/([^/]+)/revoke", lambda found: self._revoke(found[1])),
             ("POST", r"/api/v1/admin/import/upload", lambda _: self._import(options)),
@@ -156,6 +158,14 @@ class FakeService:
             return self._use_connection(method, path.removeprefix(prefix), options)
         return self._features(method, path, options)
 
+    def _inbox(self) -> dict[str, Any]:
+        """As the server does, with a source that is not set up on this install and the sum of all sources."""
+        completeness = {"external_events": "complete", "batch_backends": "notConfigured", **self.source_completeness}
+        sources = [{"sourceId": "honua_ops_findings", "completeness": "partial"},
+                   *({"sourceId": f"honua_ops_findings.{name}", "completeness": state}
+                     for name, state in completeness.items())]
+        return {"findings": list(self.world.findings), "evidencePosture": {"status": "unavailable", "sources": sources}}
+
     def _fail_job_read(self) -> Answer:
         status = self.failed_job_reads.pop(0)
         if status == NO_ANSWER:
@@ -166,6 +176,9 @@ class FakeService:
         """Everything but the state of a publish job opens a database connection with the stored password."""
         if method == "GET" and path.startswith("layers/jobs/"):
             return self._publish_job(path.rsplit("/", 1)[-1])
+        if self.lacks_table_delete and method == "DELETE" and path.startswith("tables/"):
+            # Routing answers this itself: only the catch-all GET route matches the path.
+            return Answer(405, headers={"Allow": "GET"})
         if self.stored_password != self.world.database_password:
             return Answer(500)
         if (method, path) == ("GET", "tables"):

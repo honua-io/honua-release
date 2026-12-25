@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from aws_refusals import named_refusal
 from launch_stack_aws import aws_error_text
 
 USER = "User: arn:aws:sts::999999999999:assumed-role/Gate/run"
@@ -43,3 +44,31 @@ def test_nothing_of_the_message_itself_is_repeated(service):
 def test_another_error_of_such_a_service_still_adds_nothing():
     assert said("KMS kms:Decrypt hunter2", code="ValidationException") == ""
     assert said("KMS kms:Decrypt hunter2", code="hunter2AccessDenied") == ""
+
+
+ARN = "arn:aws:{}:us-east-1:999999999999:{}"
+
+
+@pytest.mark.parametrize(("resource", "shown"), [
+    (ARN.format("secretsmanager", "secret:ApplicationDatabaseCredenti-a1B2c3D4e5F6-g7H8i9"),
+     "secret:ApplicationDatabaseCredenti-*"),
+    (ARN.format("cloudformation", "stack/honua-gate-41234567890-LaunchStack-A1B2/1111-22"), "stack:honua-gate-*"),
+    (ARN.format("logs", "log-group:/honua/honua-gate-41234567890:log-stream:x"), "log-group:honua-gate-*"),
+    ("*", "every resource"),
+    (SECRET, "secret:*"),
+    (ARN.format("secretsmanager", "secret:hunter2"), "secret:*"),
+    (ARN.format("secretsmanager", "hunter:hunter2"), ""),
+    (ARN.format("hunter", "secret:hunter2"), ""),
+    ("hunter2", ""),
+])
+def test_a_refused_resource_is_named_by_its_kind_and_only_the_readable_part_of_its_name(resource, shown):
+    refusal = named_refusal(
+        f"{USER} is not authorized to perform: secretsmanager:PutSecretValue on resource: {resource} because hunter2",
+        "secretsmanager put-secret-value")
+    assert (refusal.action, refusal.resource) == ("secretsmanager:PutSecretValue", shown)
+    assert "hunter2" not in str(refusal) and "9999" not in str(refusal)
+
+
+def test_an_action_that_is_not_listed_goes_by_the_call_that_was_made():
+    refusal = named_refusal(f"{USER} is not authorized to perform: hunter2:Hunter2 on resource: {SECRET}", "ssm get-parameter")
+    assert refusal.action == "ssm get-parameter"

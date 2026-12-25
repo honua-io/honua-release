@@ -1,4 +1,4 @@
-"""The summary shows where the time of every stack update went, and its verdict never depends on it."""
+"""The summary shows where the time of every stack update went, and only a call AWS refuses changes its verdict."""
 
 from __future__ import annotations
 
@@ -23,11 +23,11 @@ def timeline_of(subject: Lab, case_id: str) -> dict:
     return json.loads(json.dumps(result.to_dict()))["notes"]["timeline"]
 
 
-def refused(*command: str):
-    def refuse(*_command):
-        raise AwsCommandError(f"aws {command[0]} {command[1]} failed (AccessDenied): {ACCOUNT}", "AccessDenied")
+def failing(code: str, *command: str):
+    def fail(*_command):
+        raise AwsCommandError(f"aws {command[0]} {command[1]} failed ({code}): {ACCOUNT}", code)
 
-    return refuse
+    return fail
 
 
 def answer_only_the_timeline(monkeypatch, subject: Lab, answer) -> None:
@@ -81,7 +81,7 @@ def test_an_update_and_its_undoing_are_separate_changes_and_a_bad_image_never_be
 
 def test_a_resource_that_never_ends_lasts_until_the_last_event():
     subject = lab()
-    subject.world.time.after(20, lambda: subject.world.record_event((INSTALL_ID, "Listener"), "UPDATE_IN_PROGRESS"))
+    subject.world.time.after(60, lambda: subject.world.record_event((INSTALL_ID, "Listener"), "UPDATE_IN_PROGRESS"))
     slowest = timeline_of(subject, "upgrade_good_image")["slowestResources"][0]
     assert (slowest["resource"], slowest["status"]) == ("Listener", "UPDATE_IN_PROGRESS")
 
@@ -91,21 +91,22 @@ def test_the_timeline_names_no_account_and_no_task_address():
     assert ACCOUNT not in written and "10.0.0." not in written and "arn:" not in written
 
 
-def test_a_part_that_cannot_be_read_says_so_and_leaves_the_rest_and_the_verdict(monkeypatch):
+@pytest.mark.parametrize("code, status", [("Throttling", OutcomeStatus.PASS), ("AccessDenied", OutcomeStatus.RIG_FAULT)])
+def test_a_part_that_cannot_be_read_says_so_and_only_a_refusal_changes_the_verdict(monkeypatch, code, status):
     subject = lab()
-    answer_only_the_timeline(monkeypatch, subject, refused(*STACK_READS))
+    answer_only_the_timeline(monkeypatch, subject, failing(code, *STACK_READS))
     [result] = subject.run("upgrade_good_config").results
     found = result.notes["timeline"]
-    assert result.status is OutcomeStatus.PASS
+    assert result.status is status
     for stack in ("test stack", "install stack"):
-        assert "AccessDenied" in found["stackStatuses"][stack]["notCollected"]
+        assert code in found["stackStatuses"][stack]["notCollected"]
     assert ACCOUNT not in json.dumps(found) and found["changeSetExecutedAt"]
 
 
 def test_targets_that_cannot_be_read_leave_the_rest_of_the_timeline():
     subject = lab()
     targets = ("elbv2", "describe-target-health")
-    subject.world.time.after(130, lambda: subject.aws.overrides.update({targets: refused(*targets)}))
+    subject.world.time.after(130, lambda: subject.aws.overrides.update({targets: failing("AccessDenied", *targets)}))
     found = timeline_of(subject, "upgrade_good_config")
     assert ACCOUNT not in json.dumps(found) and found["changeSetExecutedAt"]
 

@@ -1,4 +1,4 @@
-"""Where the time of a stack update went, from AWS's own records. No verdict rests on it."""
+"""Where the time of a stack update went, from AWS's own records. Only a call AWS refuses changes a verdict."""
 
 from __future__ import annotations
 

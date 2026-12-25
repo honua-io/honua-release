@@ -48,17 +48,29 @@ manifest.
    `<year>.<n>` of the withdrawn release:
 
    ```bash
-   for tag in latest latest-aot <line>; do
+   for tag in latest latest-aot <line> <version> <version>-aot; do
      echo "$tag $(docker buildx imagetools inspect "ghcr.io/honua-io/honua-server:$tag" \
        --format '{{json .Manifest}}' | jq -r .digest)"
    done
    ```
 
-   When `latest` and `latest-aot` do not show the withdrawn digest, a newer release holds them: do not
-   start the run below, because it would move them back behind that release. Otherwise point them to
-   the previous build. Take the previous release's version and its `components.honua-server.digest`
-   from the finalized manifest attached to that GitHub release, then rehearse the move and read the
-   planned tags in the run summary:
+   When neither `latest` nor `latest-aot` shows the withdrawn digest, there are two possible reasons. Do not
+   start the run below in either case:
+
+   - A newer release holds them. The run would move them back behind that release.
+   - The `promote-server-tags.yml` run for the withdrawn release has not finished, or it failed before it
+     moved them. Look at that run in honua-server. If it is still going, cancel it or let it end, then read
+     the tags again and start this step over.
+
+   When only one of the two shows the withdrawn digest, a tag run stopped half-way. Wait until no
+   `promote-server-tags.yml` run is going and read the tags again. If that has not settled it:
+
+   - A newer release is published: run its tag run again, which moves both tags to that release.
+   - No newer release is published: start the run below. It moves both tags to the previous build.
+
+   When both show the withdrawn digest, point them to the previous build. Take the previous release's
+   version and its `components.honua-server.digest` from the finalized manifest attached to that GitHub
+   release, then rehearse the move and read the planned tags in the run summary:
 
    ```bash
    gh workflow run promote-server-tags.yml --repo honua-io/honua-server --ref trunk \
@@ -70,7 +82,9 @@ manifest.
    the build provenance of the previous digest and fails if a tag does not resolve to it. Then read the
    tags again: `latest` and `latest-aot` must show the previous digest.
 
-   The version tags of the withdrawn release stay on the withdrawn build, so the notice names them.
+   The version tags of the withdrawn release stay on the withdrawn build, so the notice names them. There is
+   one exception: a later patch takes `:<version>` over when it is also the tag of the line, as `2026.1.1`
+   does with `:2026.1`. The notice then names `:<version>-aot` only.
    The tag of the release line moves back only when the previous release is in the same line.
    When the withdrawn release is the first one published, there is no previous build to point to. The
    notice must name every tag that still shows the withdrawn digest.
@@ -96,8 +110,11 @@ after step 3 has moved the tags. Use one of these instead when they were not mov
 - A newer release holds them: "If you pulled :latest or :latest-aot of ghcr.io/honua-io/honua-server
   between <publication time> and <publication time of the newer release>, you may be running the withdrawn
   build: compare your digest with <withdrawn digest>."
+- The tag run never moved them: leave the paragraph out, up to the list of tags.
+- The tag run moved only one of them: name only that tag in the paragraph.
 
-Add `:<line>` to the last list of tags when step 3 showed that it still points at the withdrawn build.
+The last list of tags holds exactly the tags that step 3 showed at the withdrawn digest. Add `:<line>` when
+it is one of them. Leave out `:<version>` when a later patch holds that tag.
 
 ```text
 Subject: Honua support: critical withdrawal of <tag>

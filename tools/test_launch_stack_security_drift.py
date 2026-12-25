@@ -1,20 +1,16 @@
-"""Unit tests for Launch Stack security-control drift verification and workflow wiring."""
+"""Unit tests for Launch Stack security-control drift verification."""
 
 from __future__ import annotations
 
 import copy
-import os
 from pathlib import Path
-import subprocess
 
 import pytest
-import yaml
 
 from launch_stack_observations import ObservationError
 import launch_stack_security_drift as drift
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW_PATH = REPO_ROOT / '.github' / 'workflows' / 'gate-launch-stack-security-drift.yml'
 ORIGIN = 'https://d111111abcdef8.cloudfront.net'
 STACK_NAME = 'honua-gate-drift-1'
 
@@ -259,42 +255,6 @@ def test_an_empty_aws_answer_fails_without_a_report(tmp_path, monkeypatch, opera
     assert not out.exists()
 
 
-def _drift_steps() -> list[dict]:
-    return yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))['jobs']['security-drift']['steps']
-
-
-@pytest.mark.parametrize('case', [
-    ({}, None),
-    ({'VAR_STACK_NAME': STACK_NAME}, STACK_NAME),
-    ({'INPUT_STACK_NAME': 'honua-other', 'VAR_STACK_NAME': STACK_NAME}, 'honua-other'),
-    ({'VAR_STACK_NAME': 'not a stack'}, None),
-    ({'VAR_STACK_NAME': STACK_NAME, 'LANE_ROLE': ''}, None),
-    ({'VAR_STACK_NAME': STACK_NAME, 'RELEASE_ROLE': ''}, None),
-])
-@pytest.mark.parametrize('event', ['schedule', 'workflow_dispatch'])
-def test_the_drift_check_needs_a_stack_and_its_roles(tmp_path, event, case) -> None:
-    settings, resolved = case
-    script = next(step['run'] for step in _drift_steps() if step.get('id') == 'target')
-    output = tmp_path / 'output'
-    output.touch()
-    completed = subprocess.run(['bash', '-e', '-c', script], capture_output=True, text=True, check=False, env={
-        'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(output), 'EVENT_NAME': event, 'INPUT_STACK_NAME': '',
-        'VAR_STACK_NAME': '', 'INPUT_REGION': '', 'RELEASE_ROLE': 'release', 'LANE_ROLE': 'lane', **settings})
-    assert (completed.returncode == 0) is (resolved is not None), completed.stdout
-    assert output.read_text(encoding='utf-8') == (
-        f'stack_name={resolved}\nregion=us-east-1\n' if resolved else '')
-
-
-def test_every_drift_step_runs_and_the_report_is_required() -> None:
-    steps = _drift_steps()
-    assert not [step for step in steps if 'if' in step or 'continue-on-error' in step]
-    assert steps[-1]['with']['path'] == 'launch-stack-security-drift.json'
-    assert steps[-1]['with']['if-no-files-found'] == 'error'
-
-
-def test_drift_workflow_contract() -> None:
-    doc = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
-    triggers = doc.get('on') or doc.get(True)
-    assert 'schedule' in triggers and 'workflow_dispatch' in triggers
-    steps = doc['jobs']['security-drift']['steps']
-    assert any('launch_stack_security_drift.py' in str(step.get('run', '')) for step in steps)
+def test_no_workflow_runs_the_check_without_a_role_that_may_read_drift() -> None:
+    workflows = (REPO_ROOT / '.github' / 'workflows').glob('*.yml')
+    assert not [path.name for path in workflows if 'launch_stack_security_drift.py' in path.read_text(encoding='utf-8')]

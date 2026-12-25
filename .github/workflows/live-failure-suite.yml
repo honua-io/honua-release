@@ -328,6 +328,8 @@ jobs:
               and counts.get("missing_assertion", 1) == 0
               and counts.get("unexpected_fail", 1) == 0
               and counts.get("unexpected_pass", 1) == 0
+              and counts.get("inconclusive", 1) == 0
+              and counts.get("rig_fault", 1) == 0
           )
           print("pass" if valid else "fail")
           ' "$SUMMARY_FILE")"

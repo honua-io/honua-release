@@ -6,7 +6,7 @@ import datetime as dt
 import math
 from typing import Any, Sequence
 
-from .assertions import parse_utc
+from .assertions import inbox_kind, parse_utc
 from .cause_evidence import EvidenceStatus
 from .models import (
     CAUSE_EVIDENCE_ASSERTION,
@@ -19,6 +19,8 @@ from .models import (
     SuiteSummary,
     seconds_since_fault,
 )
+from .ops_inbox import described
+from .phase_times import phase_table
 
 # Room for a refusal that names every tag it searched for.
 SUMMARY_DETAIL_LIMIT = 600
@@ -34,6 +36,7 @@ COUNT_KEYS = (
     OutcomeStatus.SKIPPED.value,
     OutcomeStatus.MISSING_ASSERTION.value,
     OutcomeStatus.INCONCLUSIVE.value,
+    OutcomeStatus.RIG_FAULT.value,
 )
 
 
@@ -107,7 +110,9 @@ def _check_ops_inbox(spec: CaseSpec, obs: CaseObservation) -> AssertionResult:
         return AssertionResult("ops_inbox_entry", False, False, "ops_inbox_entries missing")
     unexpected = sorted(set(entries) - {expected, *spec.pass_rule.tolerated_ops_inbox_kinds})
     if expected is None or unexpected:
-        detail = f"unexpected ops-inbox entries: {', '.join(unexpected)}" if unexpected else "ops inbox stayed quiet"
+        records = [described(record) for record in obs.ops_inbox_records if inbox_kind(record) in unexpected]
+        detail = ("; ".join([f"unexpected ops-inbox entries: {', '.join(unexpected)}", *records])
+                  if unexpected else "ops inbox stayed quiet")
         return AssertionResult("ops_inbox_entry", True, not unexpected, detail, list(entries))
     ok = expected in entries
     detail = (
@@ -170,6 +175,8 @@ def _classify_status(
     assertions: tuple[AssertionResult, ...],
     obs: CaseObservation,
 ) -> OutcomeStatus:
+    if obs.rig_faults:
+        return OutcomeStatus.RIG_FAULT
     if not obs.executed:
         return OutcomeStatus.SKIPPED
     if obs.error:
@@ -201,14 +208,17 @@ def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
             case_id=spec.case_id,
             kind=spec.kind,
             expectation=spec.expectation,
-            status=OutcomeStatus.SKIPPED,
+            status=_classify_status(spec, (), obs),
             assertions=(),
             recovery_limit=spec.pass_rule.recovery_limit,
             missing_assertions=spec.pass_rule.required_assertions(),
-            error=reason,
+            error="; ".join([*obs.rig_faults, reason]),
             recovery_seconds=None,
             expectation_note=spec.expectation_note,
             notes=obs.notes,
+            executed=False,
+            rig_faults=obs.rig_faults,
+            phases=obs.phases,
         )
     assertions = _collect_assertions(spec, obs)
     missing = _missing_names(assertions)
@@ -227,24 +237,23 @@ def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
         recovery_clock=obs.recovery_clock,
         expectation_note=spec.expectation_note,
         notes=obs.notes,
+        rig_faults=obs.rig_faults,
+        ops_inbox_records=obs.ops_inbox_records,
+        phases=obs.phases,
     )
 
 
-def _case_error(
-    status: OutcomeStatus,
-    obs: CaseObservation,
-    assertions: tuple[AssertionResult, ...],
-) -> str:
+def _case_error(status: OutcomeStatus, obs: CaseObservation, assertions: tuple[AssertionResult, ...]) -> str:
+    failed = [item.detail or item.name for item in assertions if item.executed and not item.passed]
+    if status is OutcomeStatus.RIG_FAULT or obs.error:
+        return "; ".join([*obs.rig_faults, *([obs.error] if obs.error else []), *failed])
     if status is OutcomeStatus.UNEXPECTED_PASS:
         return "expected_fail case passed all assertions; update expectation to pass"
     if status is OutcomeStatus.MISSING_ASSERTION:
         names = ", ".join(item.name for item in assertions if not item.executed)
         return f"missing assertions: {names}"
-    if obs.error:
-        return obs.error
     if status is OutcomeStatus.INCONCLUSIVE:
         return f"inconclusive: {obs.inconclusive}"
-    failed = [item.detail or item.name for item in assertions if not item.passed]
     return "; ".join(failed)
 
 
@@ -256,7 +265,7 @@ def _fail_reasons(
     reasons: list[str] = []
     if not planned:
         reasons.append("zero cases planned")
-    executed = sum(1 for item in results if item.status is not OutcomeStatus.SKIPPED)
+    executed = sum(1 for item in results if item.executed)
     if executed == 0:
         reasons.append("zero cases executed")
     if executed != len(planned):
@@ -267,9 +276,15 @@ def _fail_reasons(
         (OutcomeStatus.UNEXPECTED_FAIL.value, "unexpected failures"),
         (OutcomeStatus.UNEXPECTED_PASS.value, "unexpected passes"),
         (OutcomeStatus.INCONCLUSIVE.value, "inconclusive cases"),
+        (OutcomeStatus.RIG_FAULT.value, "rig faults"),
     ):
         if counts[key] > 0:
             reasons.append(f"{counts[key]} {label}")
+    for item in results:
+        reasons += [f"{item.case_id}: {fault}" for fault in item.rig_faults]
+        failed = [assertion.name for assertion in item.assertions if assertion.executed and not assertion.passed]
+        if item.rig_faults and failed:
+            reasons.append(f"{item.case_id}: beside its rig fault it failed {', '.join(failed)}")
     return tuple(reasons)
 
 
@@ -289,7 +304,7 @@ def evaluate_suite(
     for result in results:
         counts[result.status.value] += 1
     result_tuple = tuple(results)
-    executed = sum(1 for item in result_tuple if item.status is not OutcomeStatus.SKIPPED)
+    executed = sum(1 for item in result_tuple if item.executed)
     reasons = _fail_reasons(planned, result_tuple, counts)
     unplanned = sorted(set(observations) - {spec.case_id for spec in planned})
     if unplanned:
@@ -325,7 +340,13 @@ def _attempt_line(case_id: str, attempt: dict[str, Any]) -> str:
 
 
 def _cell(text: str, limit: int) -> str:
-    return text.replace("|", "/").replace("\n", " ")[:limit]
+    return " ".join(text.replace("|", "/").split())[:limit]
+
+
+def _cut_details(summary: SuiteSummary) -> list[str]:
+    """In full what a cell of the table cut off, because the end may name what a clean-up left behind."""
+    return [f"\n`{item.case_id}` in full: {' '.join(item.error.split())}"
+            for item in summary.results if len(item.error) > SUMMARY_DETAIL_LIMIT]
 
 
 def _cause_evidence_table(summary: SuiteSummary) -> list[str]:
@@ -348,7 +369,8 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
             f"Unexpected pass: {summary.counts['unexpected_pass']} | "
             f"Skipped: {summary.counts['skipped']} | "
             f"Missing assertions: {summary.counts['missing_assertion']} | "
-            f"Inconclusive: {summary.counts['inconclusive']}"
+            f"Inconclusive: {summary.counts['inconclusive']} | "
+            f"Rig faults: {summary.counts['rig_fault']}"
         ),
         "",
     ]
@@ -369,7 +391,9 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
             f"{_seconds(clock.get('secondsSinceTaskStopped'))} | "
             f"{_seconds(seconds_since_fault(clock))} | {clock.get('judgedFrom', '')} | {detail} |"
         )
+    lines += _cut_details(summary)
     lines += [_attempt_line(item.case_id, attempt)
               for item in summary.results for attempt in item.notes.get("attempts") or []]
     lines += _cause_evidence_table(summary)
+    lines += phase_table((item.case_id, item.phases) for item in summary.results)
     return "\n".join(lines) + "\n"

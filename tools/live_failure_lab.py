@@ -20,6 +20,7 @@ from tools.live_failure_suite.injectors import TargetContext
 from tools.live_failure_suite.installer_update import InstallerUpdateScript
 from tools.live_failure_suite.live import LiveInputs, run_live
 from tools.live_failure_suite.models import SuiteSummary
+from tools.live_failure_suite.suite_runner import SuiteRun
 
 HA = StackVariant.HIGH_AVAILABILITY
 STANDARD = StackVariant.STANDARD
@@ -34,6 +35,7 @@ class Lab:
     closed_issues: set[str] = field(default_factory=set)
     evidence_dir: Path | None = None
     script: FakeInstallerScript = field(init=False)
+    last_run: SuiteRun = field(init=False)
 
     def __post_init__(self) -> None:
         self.script = FakeInstallerScript(self.aws)
@@ -47,6 +49,7 @@ class Lab:
             aws=self.aws, send=self.service.send, api_key=OPERATOR_KEY, minutes=self.minutes,
             clock=self.world.time.clock(), evidence=EvidenceSettings(self._issues(), self.evidence_dir),
             installer_update=InstallerUpdateScript(Path("harness"), REGION, TEMPLATE_URL, self.script)))
+        self.last_run = run
         return evaluate_suite(cases, run.observations, run.problems)
 
     def _issues(self) -> IssueStates:

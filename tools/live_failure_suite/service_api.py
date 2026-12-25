@@ -21,6 +21,13 @@ JOBS_PATH = "/api/v1/admin/jobs"
 LIVENESS_PATH = "/healthz/live"
 LIVENESS_TIMEOUT_SECONDS = 5
 NOT_FOUND = 404
+# The sum of the other sources: incomplete whenever one of them is not configured, so it says nothing of its own.
+ALL_SOURCES = "honua_ops_findings"
+# A scheduled check that cannot finish opens an entry of its own. One stays unavailable for good on an install whose role
+# may send to the alert topic but not read it.
+SELF_CHECK_SOURCES = "honua_ops_findings.self-check."
+# The server gives a source it was never set up to read its own word, apart from one it failed to read.
+READ_COMPLETENESS = ("complete", "notConfigured")
 CORRELATION_HEADER = "X-Correlation-ID"
 USER_AGENT = "honua-live-failure-suite"
 
@@ -38,6 +45,13 @@ class ServiceError(RuntimeError):
     def is_transient(self) -> bool:
         """No answer, or an error of the server's own, says nothing about what was asked for."""
         return self.status == NO_ANSWER or self.status >= HTTPStatus.INTERNAL_SERVER_ERROR
+
+
+@dataclass(frozen=True)
+class InboxAnswer:
+    entries: list[dict[str, Any]]
+    # The sources the server could not read for this answer, so that an entry of theirs may be missing.
+    unread_sources: list[str]
 
 
 @dataclass(frozen=True)
@@ -80,11 +94,21 @@ class ServiceApi:
     def with_key(self, api_key: str) -> ServiceApi:
         return ServiceApi(self.origin, api_key, self.send)
 
-    def findings(self) -> list[dict[str, Any]]:
-        found = self.request("GET", FINDINGS_PATH).get("findings")
-        if not isinstance(found, list):
+    def findings(self) -> InboxAnswer:
+        answer = self.request("GET", FINDINGS_PATH)
+        found = answer.get("findings")
+        if not isinstance(found, list) or not all(isinstance(entry, dict) for entry in found):
             raise ServiceError("the ops inbox answered without a findings list")
-        return found
+        return InboxAnswer(found, _unread_sources(answer))
+
+
+def _unread_sources(answer: dict[str, Any]) -> list[str]:
+    sources = (answer.get("evidencePosture") or {}).get("sources")
+    if not sources:
+        raise ServiceError("the ops inbox answered without saying which sources it read")
+    return [f"{source['sourceId']} ({source['completeness']})" for source in sources
+            if source["completeness"] not in READ_COMPLETENESS and source["sourceId"] != ALL_SOURCES
+            and not source["sourceId"].startswith(SELF_CHECK_SOURCES)]
 
 
 def http_sender() -> Callable[..., Any]:
