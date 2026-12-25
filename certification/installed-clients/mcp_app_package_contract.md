@@ -1,10 +1,12 @@
 # Authored map-to-app draft certification
 
 Refs honua-release#716 (actual installed-candidate execution remains) and
-geospatial-mcp#122 (thin producer adoption remains). This covers eight original
-catalog rows: create_app, App resources/read, validate_package
-and preview_package through the official SDK and Inspector. It changes no
-catalog, platform pin, candidate binding or qualification denominator.
+geospatial-mcp#122 (thin producer adoption remains). It exercises create_app,
+App resources/read, validate_package and preview_package through the official SDK
+and Inspector. The requirement catalog has no rows for these operations: the
+standard's certification no longer covers them and the server no longer serves
+them. Only server images built before the removal still serve them. This changes
+no platform pin or candidate binding.
 
 The release-owned producer runs immediately after each named client's existing
 execute_plan journey. Its independent oracle rejudges that journey's complete

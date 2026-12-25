@@ -75,5 +75,5 @@ preparation stage to break the stale-catalog/certification cycle. Literal packag
 and lock snapshots must come from one authenticated producer source. The normal
 resolver's certification verdict remains enforced. A source-only projection may
 stage a coherent catalog for actual certification, but cannot grant candidate
-admission. That bootstrap and all 82 actual MCP authorization/cohort observations
+admission. That bootstrap and all 70 actual MCP authorization/cohort observations
 remain open under issues #181 and #695.

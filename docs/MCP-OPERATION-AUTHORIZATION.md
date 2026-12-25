@@ -1,8 +1,8 @@
 # MCP operation authorization qualification
 
 The release-owned `certification/sources/mcp-operation-auth-policy.v1.json`
-assigns an explicit decision to all 41 governed operations. Both canonical
-clients retain all 82 rows and the positive, negative and media-schema facets.
+assigns an explicit decision to all 35 governed operations. Both canonical
+clients retain all 70 rows and the positive, negative and media-schema facets.
 Each row now also requires the auth facet. Missing, unknown, duplicate or
 contradictory decisions stop generation and validation.
 
