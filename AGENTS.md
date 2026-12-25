@@ -69,7 +69,7 @@ BLOCKING:
 WARNING: the rubric's other smells (N2-N7, G6-G36, T1-T9), e.g. G25 magic numbers or G12
 single-implementation interfaces.
 
-<!-- fleet:begin v3 sha256=1179d93681560c84b06e620d785bc6e0c42b09d471f96691644b6e0d2c1fd642 -->
+<!-- fleet:begin v3 sha256=95ff51cee927879da9034c353eb59cbc82b6d5498e144307eb0ebf0cab21d724 -->
 ## Fleet rules (all Honua repos)
 
 Generated from the org fleet-rules source; do not edit this block. Start with org skill `honua-system-map`.
@@ -79,7 +79,7 @@ Generated from the org fleet-rules source; do not edit this block. Start with or
 3. Run .NET builds and tests only through the approved remote build-host shims. Never fall back to a local build. See org skill `honua-build-host`.
 4. Commit and push completed work; keep existing branches, commits and worktrees until their retention rules permit cleanup.
 5. Claim work before starting, reread the issue and current lane rulings, and release the claim after completion. See org skill `honua-dev-loop`.
-6. Reserve PR capacity and bundle at least three issues, or use a permitted single-work exception (trunk-red, security-tracker, or main-named). Current caps and exceptions come from current lane rulings.
+6. Reserve PR capacity. A PR closes at least one issue (except trunk-red, security-tracker, main-named) in one area: 1 to 5 fixes, about 600 changed product lines. Caps and exceptions: see current lane rulings.
 7. Target the default branch with the repository's PR template and conventional title. Never force-push or use an admin merge.
 8. Run pre-PR checks, obtain one independent review of the final head, and resolve every review thread. Merge on green required checks; arm auto-merge where enforced checks support it. See org skill `honua-pr-flow`.
 9. Read failed required-check logs and fix in one push. For red trunk, fix forward or revert within the repository's current ruling deadline; see org skills `honua-red-pr` and `honua-trunk-red`.
