@@ -293,7 +293,7 @@ provenance, without asking the server geometry engine for expected output.
 
 The required self-test floor runs pure semantic and source-binding controls.
 These are offline controls; only retained actual installed-client evidence against
-the selected immutable candidate can qualify the operation. All 82 governed rows,
+the selected immutable candidate can qualify the operation. All 70 governed rows,
 per-operation auth, frozen client cohort and global gates remain required. Native/cloud parity,
 cancellation/worker cessation and `publish_result` remain separate obligations.
 

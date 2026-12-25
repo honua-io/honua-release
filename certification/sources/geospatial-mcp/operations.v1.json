@@ -33,14 +33,6 @@
                        },
                        {
                            "kind":  "tool",
-                           "operation":  "tools/call:create_app"
-                       },
-                       {
-                           "kind":  "tool",
-                           "operation":  "tools/call:create_map"
-                       },
-                       {
-                           "kind":  "tool",
                            "operation":  "tools/call:validate_plan"
                        },
                        {
@@ -78,10 +70,6 @@
                        {
                            "kind":  "tool",
                            "operation":  "tools/call:plan_analysis"
-                       },
-                       {
-                           "kind":  "tool",
-                           "operation":  "tools/call:preview_package"
                        },
                        {
                            "kind":  "tool",
@@ -137,23 +125,11 @@
                        },
                        {
                            "kind":  "tool",
-                           "operation":  "tools/call:validate_package"
-                       },
-                       {
-                           "kind":  "tool",
                            "operation":  "tools/call:validate_plan"
                        },
                        {
                            "kind":  "resource",
-                           "operation":  "resources/read:App"
-                       },
-                       {
-                           "kind":  "resource",
                            "operation":  "resources/read:Deployment"
-                       },
-                       {
-                           "kind":  "resource",
-                           "operation":  "resources/read:Map"
                        },
                        {
                            "kind":  "resource",

@@ -2,7 +2,7 @@
 
 This producer covers `get_style` and `apply_style_preset` through both actual
 installed canonical clients. Its four implementation paths do not qualify the
-unchanged 82-row catalog. Per-operation authorization, the authenticated client
+unchanged 70-row catalog. Per-operation authorization, the authenticated client
 cohort, global behavior and exact-candidate replay remain required.
 
 The independent fixture consists of two authored opaque polygon fill styles.
