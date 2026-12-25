@@ -805,32 +805,6 @@ def test_kind_upgrade_discovers_the_selected_immutable_candidate():
     assert "gh release download" in resolve["run"]
 
 
-def test_release_train_requires_signed_one_operation_rollback_certification():
-    workflow = _workflow("release-train.yml")
-    assert "gate_one_operation_rollback" in workflow["jobs"]
-    rollback = workflow["jobs"]["gate_one_operation_rollback"]
-    assert rollback["uses"] == "./.github/workflows/rollback-certification.yml"
-    report = workflow["jobs"]["report"]
-    assert "gate_one_operation_rollback" in report["needs"]
-    commands = "\n".join(_step_text(step) for step in report["steps"])
-    assert "one-operation-rollback|$S_ROLLBACK" in commands
-
-
-def test_rollback_certification_signs_success_and_mixed_state_receipts():
-    workflow = _workflow("rollback-certification.yml")
-    commands = "\n".join(_step_text(step) for step in workflow["jobs"]["certify"]["steps"])
-    assert "test_release_rollback.py" in commands
-    assert "certify_release_rollback.py" in commands
-    assert "Succeeded" in commands and "ManualInterventionRequired" in commands
-    assert "candidate-manifest" in commands
-    assert "verify_lock_attestation.sh _candidate/platform-lock.json" in commands
-    assert "verify_lock_attestation.sh _retained/platform-lock.json" in commands
-    assert "--candidate-manifest _candidate/platform-manifest.yaml" in commands
-    assert "--compatibility-matrix _candidate/compatibility-matrix.yaml" in commands
-    rendered = str(workflow["jobs"]["certify"])
-    assert rendered.count("actions/attest-build-provenance@") == 2
-
-
 def test_upgrade_gate_runs_the_fast_policy_layer_on_every_relevant_pr_but_not_the_kind_smoke():
     """release#321: fast, decidable-now upgrade-compat checks must run per PR; the expensive real
     kind cluster seed/upgrade/rollback smoke stays release-train/nightly/dispatch-only."""
@@ -963,6 +937,11 @@ def test_rollback_certification_signs_success_and_mixed_state_receipts():
     assert "test_release_rollback.py" in commands
     assert "certify_release_rollback.py" in commands
     assert "Succeeded" in commands and "ManualInterventionRequired" in commands
+    assert "candidate-manifest" in commands
+    assert "verify_lock_attestation.sh _candidate/platform-lock.json" in commands
+    assert "verify_lock_attestation.sh _retained/platform-lock.json" in commands
+    assert "--candidate-manifest _candidate/platform-manifest.yaml" in commands
+    assert "--compatibility-matrix _candidate/compatibility-matrix.yaml" in commands
     rendered = str(workflow["jobs"]["certify"])
     assert rendered.count("actions/attest-build-provenance@") == 2
 

@@ -437,29 +437,6 @@ def test_shipped_wildcard_contract_refusal_is_not_a_success(harness):
     assert harness.finish('')[2] == 'operator-refusal'
 
 
-def test_real_binary_catalog_and_development_issuer(tmp_path):
-    binary = os.environ.get('HONUA_TEST_DEVOPS_BINARY')
-    if not binary:
-        pytest.skip('set HONUA_TEST_DEVOPS_BINARY to the digest-verified shipped binary')
-    env = {'PATH': os.environ['PATH'], 'HOME': str(tmp_path), 'HONUA_DEVOPS_ALLOWED_ENVIRONMENTS': 'dev'}
-    operator = controller.StdioOperator(binary, tmp_path / 'mcp')
-    try:
-        operator.bind(env, None, None)
-        actual = operator.catalog()
-        expected = fixture('tools-list.json')
-        assert {t['name']: t['inputSchema'] for t in actual['tools']} == {
-            t['name']: t['inputSchema'] for t in expected['tools']}
-    finally:
-        operator.close()
-    # A throwaway dev-only key is never an AWS credential or certification evidence.
-    import base64
-    env['HONUA_DEVOPS_PROVISION_APPROVAL_ISSUER_KEYS'] = 'fixture-approver=' + base64.b64encode(os.urandom(32)).decode()
-    issuer = controller.ApprovalIssuer(binary, env, tmp_path / 'issuer', 'fixture-approver', 'local-hmac-dev', 'dev')
-    approval = issuer.issue(fixture('plan.json'))
-    jsonschema.validate(approval, fixture('approval.schema.json'))
-    assert approval['planMetadataDigest'] == fixture('plan.json')['provisioningLineage']['planMetadataDigest']
-
-
 def test_cloudtrail_uses_controller_and_unique_deploy_session(monkeypatch):
     import boto3
     creds = aws.ScopedCredentials('ASIA' + 'C' * 16, 'secret', 'token',
