@@ -95,6 +95,8 @@ export function createOpsHealthValidation({ directory, sourceSha, sha256, bootst
       }
       proof = { ...python({ observations: observed }), schema: "honua.mcp-ops-health-proof/v1", helperSourceSha: sourceSha,
         helperSha256: `sha256:${sha256["mcp_ops_health_validation.py"]}`, observations: observed };
+      if (proof.newFieldsSinceValidator.length) console.warn(`Ops health: new fields since the validator's version: ${proof.newFieldsSinceValidator.join(", ")}`);
+      if (proof.partialSections.length) console.warn(`Ops health: sections with partial coverage: ${proof.partialSections.join(", ")}`);
       return proof;
     });
     await record(operations[1], async () => {

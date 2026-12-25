@@ -43,7 +43,8 @@ test("complete offline health proof rejudges both operations and refuses missing
   try {
     for (const operation of control.proof.operations) assert.equal(control.api.verifyOpsHealthProof(control.proof, control.proof.candidateSourceSha,
       control.proof.candidateImage, operation, control.proof.canonicalClient, control.proof.clientVersion), true);
-    for (const key of ["observations", "independentStores", "restartRecomputed", "liveNotPersisted", "anonymousInvocationRefusal"]) {
+    for (const key of ["observations", "independentStores", "restartRecomputed", "liveNotPersisted", "anonymousInvocationRefusal",
+      "newFieldsSinceValidator", "partialSections"]) {
       const changed = structuredClone(control.proof); delete changed[key]; assert.equal(control.verify(changed), false);
     }
     const missing = structuredClone(control.proof); delete missing.observations.calls[0].before;

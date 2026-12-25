@@ -24,6 +24,8 @@ SCHEMA = "honua.mcp-ops-health-scenario/v1"
 OPERATIONS = ["tools/call:ops_health", "resources/read:Ops health"]
 URI = "honua://ops/health"
 STATES = ("Queued", "Provisioning", "Running", "Succeeded", "Failed", "Cancelled")
+COVERAGE_FIELDS = ("requestedFrom", "requestedTo", "returnedFrom", "returnedTo", "page", "pageSize", "hasMore", "truncated",
+                   "observedReplicaCount", "expectedReplicaCount", "includedComponentIds", "expectedComponentIds")
 SECTIONS = ("health_checks", "serving_latency", "gp_queue", "alert_dispatch", "deploy_release", "database_cache")
 
 
@@ -38,6 +40,21 @@ def number(value, lower=0, upper=None):
     if type(value) not in (int, float) or not math.isfinite(value) or value < lower or (upper is not None and value > upper):
         raise ValueError("health numeric field malformed")
     return value
+
+
+class Findings:
+    """What an accepted answer still has to show to whoever reads the gate's output."""
+
+    def __init__(self):
+        self.new_fields, self.partial_sections = set(), set()
+
+    def fields(self, value, path, required=(), optional=()):
+        """Requires the named fields and records, by name only, each one this validator does not know."""
+        missing = set(required) - set(value)
+        if missing: raise ValueError(f"health field missing: {path}{sorted(missing)[0]}")
+        for name in set(value) - set(required) - set(optional):
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", name): raise ValueError("health field name malformed")
+            self.new_fields.add(path + name)
 
 
 def scenario(fixture, bootstrap, nonce, canonical):
@@ -90,8 +107,10 @@ def census(value, bootstrap):
     return [{"status": status, "backend": backend, "count": count} for (status, backend), count in sorted(counts.items())]
 
 
-def posture(value, generated, observation_end):
-    if not isinstance(value, dict) or set(value) != {"schemaVersion", "status", "sources"} or value["schemaVersion"] != "1.0" or not isinstance(value["sources"], list):
+def posture(value, generated, observation_end, findings):
+    if not isinstance(value, dict): raise ValueError("health evidence posture missing")
+    findings.fields(value, "evidencePosture.", {"schemaVersion", "status", "sources"})
+    if value["schemaVersion"] != "1.0" or not isinstance(value["sources"], list):
         raise ValueError("health evidence posture missing")
     sources = value["sources"]
     expected = {"honua_ops_health"} | {"honua_ops_health." + suffix for suffix in SECTIONS}
@@ -100,8 +119,10 @@ def posture(value, generated, observation_end):
     by_id = {source["sourceId"]: source for source in sources}
     actionable = []
     for source in sources:
-        if not isinstance(source, dict) or set(source) - {"sourceId", "backendKind", "backendId", "observedAt", "lastSuccessfulAt", "completeness", "reasonCodes", "coverage", "maximumAgeSeconds", "validUntil"}:
-            raise ValueError("health source contains unsupported schema fields")
+        findings.fields(source, "evidencePosture.sources[].", {"sourceId", "backendKind", "backendId", "completeness", "reasonCodes"},
+                        {"observedAt", "lastSuccessfulAt", "coverage", "maximumAgeSeconds", "validUntil"})
+        if isinstance(source.get("coverage"), dict):
+            findings.fields(source["coverage"], "evidencePosture.sources[].coverage.", optional=COVERAGE_FIELDS)
         for key in ("observedAt", "lastSuccessfulAt", "validUntil"):
             if source.get(key) is not None: instant(source[key])
         complete = source.get("completeness")
@@ -155,7 +176,65 @@ def tool_output(result):
     return wire.structured_text_content(result, summary="Ops health snapshot returned in structuredContent.")
 
 
-def health_output(result, method, before, after, bootstrap):
+def recent_failures(queue, jobs):
+    """The recent failures a server counts by job kind; older servers do not report them."""
+    if "failedLast24h" not in queue and "failedByKindLast24h" not in queue: return 0
+    total, kinds = queue.get("failedLast24h"), queue.get("failedByKindLast24h")
+    if (type(total) is not int or not isinstance(kinds, dict) or any(type(count) is not int or count < 1 for count in kinds.values())
+            or total != sum(kinds.values()) or total > sum(STATES[row["status"]] == "Failed" for row in jobs)):
+        raise ValueError("recent job failures differ from actual independent job store census")
+    return total
+
+
+def database_section(database, findings):
+    if not isinstance(database, dict) or type(database.get("hasConnectionPoolData")) is not bool:
+        raise ValueError("database telemetry projection missing")
+    counters = ("activeConnections", "connectionAcquisitionTimeouts", "connectionAcquisitionFailures")
+    findings.fields(database, "database.", {"hasConnectionPoolData", *counters, "cacheHitRatio", "errorRate"},
+                    {"connectionPoolUtilization", "cacheLookups", "replicaId", "clusterReplicaCount"})
+    for key in counters + (("cacheLookups",) if "cacheLookups" in database else ()):
+        if type(database[key]) is not int: raise ValueError("database counter malformed")
+        number(database[key])
+    if number(database["cacheHitRatio"], upper=1) and database.get("cacheLookups") == 0:
+        raise ValueError("database cache ratio invented without lookups")
+    # Null: too few requests were measured. A measured rate without errors is 0.
+    if database["errorRate"] is not None: number(database["errorRate"], upper=1)
+    if database.get("replicaId") is not None and (not isinstance(database["replicaId"], str) or not database["replicaId"].strip()):
+        raise ValueError("database replica identity malformed")
+    if database.get("clusterReplicaCount") is not None:
+        if type(database["clusterReplicaCount"]) is not int: raise ValueError("database replica count malformed")
+        number(database["clusterReplicaCount"], lower=1)
+        if database.get("replicaId") is None: raise ValueError("database replica count lacks its replica identity")
+    if database["hasConnectionPoolData"]: number(database.get("connectionPoolUtilization"), upper=1)
+    elif database.get("connectionPoolUtilization") is not None: raise ValueError("database invents absent pool data")
+
+
+def database_source(database, source, generated, findings):
+    if not database["hasConnectionPoolData"]:
+        if source["completeness"] != "unavailable" or "sourceUnavailable" not in source["reasonCodes"]:
+            raise ValueError("missing pool telemetry falsely declared available")
+        return
+    if instant(source.get("observedAt")) != generated:
+        raise ValueError("available pool telemetry not represented by its actual source")
+    # A server that names its replica reports figures of that process only, so it is complete only when it is alone.
+    # The count is absent or null while unknown.
+    replicas, coverage = database.get("clusterReplicaCount"), source.get("coverage")
+    covers_this_replica = (isinstance(coverage, dict) and wire.same_json(coverage.get("observedReplicaCount"), 1)
+                           and wire.same_json(coverage.get("expectedReplicaCount"), replicas))
+    if database.get("replicaId") is None or replicas == 1:
+        if source["completeness"] != "complete" or replicas == 1 and coverage is not None and not covers_this_replica:
+            raise ValueError("available pool telemetry not represented by actual complete source")
+        return
+    if source["completeness"] != "partial" or source["reasonCodes"] != ["incompleteCoverage"] or not covers_this_replica:
+        raise ValueError("single-replica pool telemetry hides its partial coverage")
+    if (instant(source.get("lastSuccessfulAt")) != generated or not wire.same_json(source.get("maximumAgeSeconds"), 120)
+            or instant(source.get("validUntil")) != generated + timedelta(seconds=120)):
+        raise ValueError("partial pool telemetry is stale or undated")
+    findings.partial_sections.add("database_cache")
+
+
+def health_output(call, bootstrap, findings):
+    result, method, before, after = (call[key] for key in ("result", "method", "before", "after"))
     expected = census(before, bootstrap)
     if census(after, bootstrap) != expected or before["databaseIdentity"] != after["databaseIdentity"] or before["jobs"] != after["jobs"]:
         raise ValueError("underlying health/queue changed inside observation bracket")
@@ -165,8 +244,9 @@ def health_output(result, method, before, after, bootstrap):
         if not isinstance(contents, list) or len(contents) != 1 or contents[0].get("uri") != URI or contents[0].get("mimeType") != "application/json":
             raise ValueError("health resource lacks exact JSON media/URI")
         value = wire.strict_json(contents[0]["text"])
-    if (not isinstance(value, dict) or set(value) != {"taskId", "evidencePosture", "generatedAt", "overallStatus", "health", "servingLatency", "geoprocessing", "alertDispatch", "deploy", "managedTargets", "database"}
-            or not isinstance(value.get("taskId"), str) or not value["taskId"].strip() or len(value["taskId"]) > 200):
+    if not isinstance(value, dict): raise ValueError("health response lacks server-supported sections")
+    findings.fields(value, "", {"taskId", "evidencePosture", "generatedAt", "overallStatus", "health", "servingLatency", "geoprocessing", "alertDispatch", "deploy", "managedTargets", "database"})
+    if not isinstance(value["taskId"], str) or not value["taskId"].strip() or len(value["taskId"]) > 200:
         raise ValueError("health response lacks server-supported sections")
     # This fixture owns a standalone server and declares no managed Compose
     # targets. Never accept unobserved target health or silently drop the field.
@@ -176,14 +256,16 @@ def health_output(result, method, before, after, bootstrap):
     if not instant(before["completedAt"]) <= generated <= instant(after["startedAt"]):
         raise ValueError("health timestamp outside independent live observations")
     checks = value["health"]
-    if not isinstance(checks, dict) or set(checks) != {"status", "totalDurationMs", "entries"} or not isinstance(checks["entries"], list) or not checks["entries"]:
+    if not isinstance(checks, dict) or not isinstance(checks.get("entries"), list) or not checks["entries"]:
         raise ValueError("actual health checks missing")
+    findings.fields(checks, "health.", {"status", "totalDurationMs", "entries"})
     number(checks["totalDurationMs"])
     names, statuses = [], []
     for entry in checks["entries"]:
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or entry.get("status") not in ("Healthy", "Degraded", "Unhealthy"):
             raise ValueError("health check name/status malformed")
-        if set(entry) - {"name", "status", "description", "durationMs", "outputStoreAttestation"} or entry.get("description") is not None and not isinstance(entry["description"], str):
+        findings.fields(entry, "health.entries[].", {"name", "status", "durationMs"}, {"description", "outputStoreAttestation"})
+        if entry.get("description") is not None and not isinstance(entry["description"], str):
             raise ValueError("health check description/schema malformed")
         attestation = entry.get("outputStoreAttestation")
         if attestation is not None and (entry["name"] != "gp-output-store" or not isinstance(attestation, dict)
@@ -198,24 +280,30 @@ def health_output(result, method, before, after, bootstrap):
         if entry["name"] in REQUIRED_HEALTHY_CHECKS and entry["status"] != "Healthy":
             raise ValueError("owned candidate required health check is not healthy")
     worst = max(statuses, key=("Healthy", "Degraded", "Unhealthy").index)
-    if checks["status"] != worst or value["overallStatus"] != worst:
-        raise ValueError("health rollup hides actual degraded/unhealthy check")
+    if checks["status"] != worst: raise ValueError("health rollup hides actual degraded/unhealthy check")
     queue = value["geoprocessing"]
-    if (not isinstance(queue, dict) or set(queue) != {"totalActive", "available", "buckets"} or queue["available"] is not True
-            or not wire.same_json(queue["buckets"], expected) or type(queue["totalActive"]) is not int
+    if not isinstance(queue, dict) or not isinstance(queue.get("buckets"), list) or any(not isinstance(row, dict) for row in queue["buckets"]):
+        raise ValueError("health GP queue missing")
+    findings.fields(queue, "geoprocessing.", {"totalActive", "available", "buckets"}, {"failedLast24h", "failedByKindLast24h"})
+    bucket_fields = ("status", "backend", "count")
+    for row in queue["buckets"]: findings.fields(row, "geoprocessing.buckets[].", bucket_fields)
+    if (queue["available"] is not True
+            or not wire.same_json([{key: row[key] for key in bucket_fields} for row in queue["buckets"]], expected) or type(queue["totalActive"]) is not int
             or queue["totalActive"] != sum(row["count"] for row in expected)):
         raise ValueError("health GP queue differs from actual independent job store census")
+    failures = recent_failures(queue, before["jobs"])
+    if value["overallStatus"] != ("Degraded" if worst == "Healthy" and failures else worst):
+        raise ValueError("overall health hides a degraded/unhealthy check or recent job failures")
     latency = value["servingLatency"]
     if not isinstance(latency, dict) or not isinstance(latency.get("protocols"), list):
         raise ValueError("serving latency projection missing")
-    if set(latency) - {"windowSeconds", "protocols", "clusterReplicaCount"}: raise ValueError("serving latency schema fields differ")
+    findings.fields(latency, "servingLatency.", {"windowSeconds", "protocols"}, {"clusterReplicaCount"})
     number(latency.get("windowSeconds"), lower=1)
     protocols = set()
     for row in latency["protocols"]:
         if not isinstance(row, dict) or not isinstance(row.get("protocol"), str) or not row["protocol"] or row["protocol"] in protocols:
             raise ValueError("serving protocol identity malformed")
-        if set(row) != {"protocol", "requestCount", "errorCount", "errorRate", "p50Ms", "p95Ms", "p99Ms", "maxMs"}:
-            raise ValueError("serving protocol schema fields differ")
+        findings.fields(row, "servingLatency.protocols[].", {"protocol", "requestCount", "errorCount", "errorRate", "p50Ms", "p95Ms", "p99Ms", "maxMs"})
         protocols.add(row["protocol"])
         for key in ("requestCount", "errorCount"):
             if type(row.get(key)) is not int: raise ValueError("serving sample count malformed")
@@ -225,21 +313,12 @@ def health_output(result, method, before, after, bootstrap):
         quantiles = [number(row.get(key)) for key in ("p50Ms", "p95Ms", "p99Ms", "maxMs")]
         if quantiles != sorted(quantiles): raise ValueError("serving latency quantiles inverted")
     database = value["database"]
-    if not isinstance(database, dict) or type(database.get("hasConnectionPoolData")) is not bool:
-        raise ValueError("database telemetry projection missing")
-    if set(database) - {"connectionPoolUtilization", "hasConnectionPoolData", "activeConnections", "connectionAcquisitionTimeouts", "connectionAcquisitionFailures", "cacheHitRatio", "errorRate"}:
-        raise ValueError("database telemetry schema fields differ")
-    for key in ("activeConnections", "connectionAcquisitionTimeouts", "connectionAcquisitionFailures"):
-        if type(database.get(key)) is not int: raise ValueError("database counter malformed")
-        number(database[key])
-    for key in ("cacheHitRatio", "errorRate"): number(database.get(key), upper=1)
-    if database["hasConnectionPoolData"]: number(database.get("connectionPoolUtilization"), upper=1)
-    elif database.get("connectionPoolUtilization") is not None: raise ValueError("database invents absent pool data")
+    database_section(database, findings)
     alert = value["alertDispatch"]
     if not isinstance(alert, dict) or any(type(alert.get(key)) is not bool for key in ("dispatcherRunning", "dispatcherEnabled", "storagePollFailing")):
         raise ValueError("alert dispatch availability malformed")
-    if set(alert) - {"dispatcherRunning", "dispatcherEnabled", "storagePollFailing", "lastPollAt", "backlogObservedAt", "pendingCount", "deadLetteredCount", "retryingCount", "oldestItemAgeSeconds", "channels"}:
-        raise ValueError("alert telemetry schema fields differ")
+    findings.fields(alert, "alertDispatch.", {"dispatcherRunning", "dispatcherEnabled", "storagePollFailing", "channels"},
+                    {"lastPollAt", "backlogObservedAt", "pendingCount", "deadLetteredCount", "retryingCount", "oldestItemAgeSeconds"})
     for key in ("pendingCount", "deadLetteredCount", "retryingCount", "oldestItemAgeSeconds"):
         if alert.get(key) is not None:
             if type(alert[key]) is not int: raise ValueError("alert backlog counter malformed")
@@ -249,8 +328,9 @@ def health_output(result, method, before, after, bootstrap):
     if not isinstance(alert.get("channels"), list): raise ValueError("alert channel projection missing")
     channels = set()
     for channel in alert["channels"]:
-        if (not isinstance(channel, dict) or set(channel) != {"channel", "paused", "pendingCount", "retryingCount", "deadLetteredCount", "oldestItemAgeSeconds"}
-                or not isinstance(channel["channel"], str) or not channel["channel"] or channel["channel"] in channels or type(channel["paused"]) is not bool):
+        if not isinstance(channel, dict): raise ValueError("alert channel schema malformed")
+        findings.fields(channel, "alertDispatch.channels[].", {"channel", "paused", "pendingCount", "retryingCount", "deadLetteredCount", "oldestItemAgeSeconds"})
+        if (not isinstance(channel["channel"], str) or not channel["channel"] or channel["channel"] in channels or type(channel["paused"]) is not bool):
             raise ValueError("alert channel schema malformed")
         channels.add(channel["channel"])
         for key in ("pendingCount", "retryingCount", "deadLetteredCount", "oldestItemAgeSeconds"):
@@ -261,8 +341,7 @@ def health_output(result, method, before, after, bootstrap):
             or type(deploy.get("readyForCoordinatedDeploy")) is not bool
             or deploy["readyForCoordinatedDeploy"] != (deploy["status"] == "ready")):
         raise ValueError("deploy readiness projection contradicts status")
-    if set(deploy) != {"status", "readyForCoordinatedDeploy", "pendingMigrationsCount", "pendingContractScriptsCount", "platformRelease"}:
-        raise ValueError("deploy readiness schema fields differ")
+    findings.fields(deploy, "deploy.", {"status", "readyForCoordinatedDeploy", "pendingMigrationsCount", "pendingContractScriptsCount", "platformRelease"})
     for key in ("pendingMigrationsCount", "pendingContractScriptsCount"):
         if type(deploy.get(key)) is not int: raise ValueError("deploy migration count malformed")
         number(deploy[key])
@@ -273,9 +352,8 @@ def health_output(result, method, before, after, bootstrap):
             or release["releaseDeclared"] and (not isinstance(release.get("releaseVersion"), str) or not release["releaseVersion"])
             or release["isCoVersioned"] and release["skewedIds"]):
         raise ValueError("declared release posture malformed")
-    if set(release) - {"releaseVersion", "releaseDeclared", "isCoVersioned", "skewedIds"}:
-        raise ValueError("release posture schema fields differ")
-    sources = posture(value["evidencePosture"], generated, instant(after["startedAt"]))
+    findings.fields(release, "deploy.platformRelease.", {"releaseDeclared", "isCoVersioned", "skewedIds"}, {"releaseVersion"})
+    sources = posture(value["evidencePosture"], generated, instant(after["startedAt"]), findings)
     for suffix, backend, identifier in (("health_checks", "inProcess", "aspnet-health-checks"),
             ("serving_latency", "inProcess", "honua-telemetry"), ("gp_queue", "durableStore", "execution-job-store"),
             ("alert_dispatch", "durableStore", "alert-dispatch-store"), ("deploy_release", "configProjection", "control-plane-options"),
@@ -287,12 +365,7 @@ def health_output(result, method, before, after, bootstrap):
             if (source["completeness"] != "complete" or instant(source["observedAt"]) != generated
                     or source.get("maximumAgeSeconds") != (300 if suffix == "deploy_release" else 120)):
                 raise ValueError("fresh health/queue/config observation source differs")
-    source = sources["honua_ops_health.database_cache"]
-    if database["hasConnectionPoolData"]:
-        if source["completeness"] != "complete" or instant(source["observedAt"]) != generated:
-            raise ValueError("available pool telemetry not represented by actual complete source")
-    elif source["completeness"] != "unavailable" or "sourceUnavailable" not in source["reasonCodes"]:
-        raise ValueError("missing pool telemetry falsely declared available")
+    database_source(database, sources["honua_ops_health.database_cache"], generated, findings)
     source = sources["honua_ops_health.alert_dispatch"]
     if not alert["dispatcherEnabled"]:
         if source["completeness"] != "notConfigured" or "notConfigured" not in source["reasonCodes"]:
@@ -316,6 +389,7 @@ def health_output(result, method, before, after, bootstrap):
     elif (source["completeness"] != "partial" or coverage.get("expectedReplicaCount") is not None
             or "incompleteCoverage" not in source["reasonCodes"]):
         raise ValueError("serving latency degraded rollup posture hidden")
+    else: findings.partial_sections.add("serving_latency")
     return generated
 
 
@@ -332,7 +406,7 @@ def judge(fixture, bootstrap, observed):
     if before != {**restarted, "startedAt": before["startedAt"]} or restarted != after or instant(restarted["startedAt"]) <= instant(before["startedAt"]):
         raise ValueError("health did not prove exact same-container restart and live recomputation")
     if not isinstance(observed["calls"], list) or len(observed["calls"]) != len(authored["calls"]): raise ValueError("health calls incomplete")
-    sessions, fingerprints, generated = set(), set(), []
+    sessions, fingerprints, generated, findings = set(), set(), [], Findings()
     for expected, actual in zip(authored["calls"], observed["calls"], strict=True):
         positive = expected["id"] in ("tool", "resource", "restarted-tool", "restarted-resource")
         fields = set(expected) | {"wire", "client", "result"} | ({"before", "after"} if positive else set())
@@ -345,7 +419,7 @@ def judge(fixture, bootstrap, observed):
         if expected["authenticated"]: fingerprints.add(actual["wire"]["expectedCredentialFingerprint"])
         wire.client_observation(actual["client"], frame, actual["wire"], authored["canonicalClient"], version)
         if positive:
-            stamp = health_output(actual["result"], expected["method"], actual["before"], actual["after"], bootstrap)
+            stamp = health_output(actual, bootstrap, findings)
             runtime = restarted if expected["id"].startswith("restarted-") else before
             if stamp <= instant(runtime["startedAt"]): raise ValueError("health was cached from before actual server start")
             generated.append(stamp)
@@ -357,7 +431,8 @@ def judge(fixture, bootstrap, observed):
         raise ValueError("health caller changed or live health was not recomputed")
     return {k: authored[k] for k in ("candidateSourceSha", "candidateImage", "fixtureSha256", "bootstrapSha256", "canonicalClient")} | {
         "clientVersion": version, "operations": OPERATIONS, "positive": True, "negative": True, "mediaSchema": True,
-        "independentStores": True, "restartRecomputed": True, "anonymousInvocationRefusal": True, "liveNotPersisted": True}
+        "independentStores": True, "restartRecomputed": True, "anonymousInvocationRefusal": True, "liveNotPersisted": True,
+        "newFieldsSinceValidator": sorted(findings.new_fields), "partialSections": sorted(findings.partial_sections)}
 
 
 def main():

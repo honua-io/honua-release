@@ -278,12 +278,11 @@ class OpsHealthControls(unittest.TestCase):
 
     def test_known_server_media_shapes_reject_malformed_nested_fields(self):
         channel = {"channel": "owned-channel", "paused": False, "pendingCount": 0, "retryingCount": 0, "deadLetteredCount": 0, "oldestItemAgeSeconds": 0}
-        for name in ("description", "attestation", "protocol-extra", "channel-kind", "channel-paused", "channel-count", "unknown-reason"):
+        for name in ("description", "attestation", "channel-kind", "channel-paused", "channel-count", "unknown-reason"):
             with self.subTest(name=name):
                 def change(body):
                     if name == "description": body["health"]["entries"][0]["description"] = {}
                     elif name == "attestation": body["health"]["entries"][0]["outputStoreAttestation"] = {"secret": 42}
-                    elif name == "protocol-extra": body["servingLatency"]["protocols"][0]["unknown"] = True
                     elif name == "unknown-reason": body["evidencePosture"]["sources"][0]["reasonCodes"] = ["invented"]
                     else:
                         item = copy.deepcopy(channel)
@@ -366,7 +365,168 @@ class OpsHealthControls(unittest.TestCase):
             body["evidencePosture"]["status"] = "unavailable"
             if entry["method"] == "tools/call": entry["result"]["content"] = server_content(entry["result"]["structuredContent"])
             else: entry["result"]["contents"][0]["text"] = json.dumps(body)
-        self.assertTrue(validation.judge(FIXTURE, bootstrap(), rebind(value))["positive"])
+        self.assertEqual(validation.judge(FIXTURE, bootstrap(), rebind(value))["partialSections"], ["serving_latency"])
+
+    def judged_with(self, transform):
+        return validation.judge(FIXTURE, bootstrap(), mutate_payload(controls(), transform))
+
+    def test_database_answers_of_older_current_and_coming_servers_pass_without_findings(self):
+        for name, change in {
+            "before cacheLookups": {},
+            "cache lookups counted": {"cacheLookups": 40},
+            "error rate not measured": {"cacheLookups": 0, "cacheHitRatio": 0, "errorRate": None},
+            "error rate measured as zero": {"cacheLookups": 0, "cacheHitRatio": 0, "errorRate": 0},
+            "only replica": {"replicaId": "replica-a", "clusterReplicaCount": 1},
+            "null replica name": {"replicaId": None, "clusterReplicaCount": None},
+        }.items():
+            with self.subTest(name=name):
+                judged = self.judged_with(lambda body, change=change: body["database"].update(change))
+                self.assertTrue(judged["positive"])
+                self.assertEqual((judged["newFieldsSinceValidator"], judged["partialSections"]), ([], []))
+
+    def test_recent_job_failures_must_match_the_store_and_the_overall_status(self):
+        def answer(total, kinds, overall, failed_rows=1):
+            value = controls()
+            first = value["calls"][0]
+            for moment in ("before", "after"):
+                first[moment]["jobs"] += [{"jobId": f"owned-failed-{index}", "status": validation.STATES.index("Failed"), "backend": "local",
+                                           "sha256": "sha256:" + "2" * 64} for index in range(failed_rows)]
+            def change(body):
+                body["geoprocessing"].update(failedLast24h=total, failedByKindLast24h=kinds)
+                body["overallStatus"] = overall
+            return mutate_payload(value, change)
+        for accepted in (answer(0, {}, "Healthy", failed_rows=0), answer(0, {}, "Healthy"), answer(1, {"Buffer": 1}, "Degraded")):
+            judged = validation.judge(FIXTURE, bootstrap(), accepted)
+            self.assertEqual(judged["newFieldsSinceValidator"], [])
+        for name, value in {
+            "hidden in the overall status": answer(1, {"Buffer": 1}, "Healthy"),
+            "degraded without a failure": answer(0, {}, "Degraded"),
+            "kinds do not add up": answer(1, {"Buffer": 2}, "Degraded", failed_rows=2),
+            "more than the store holds": answer(2, {"Buffer": 2}, "Degraded"),
+            "wrong total type": answer(True, {"Buffer": 1}, "Degraded"),
+            "negative kind": answer(1, {"Buffer": 2, "Clip": -1}, "Degraded", failed_rows=2),
+            "wrong kind count type": answer(1, {"Buffer": True}, "Degraded"),
+            "wrong kinds type": answer(1, 1, "Degraded"),
+        }.items():
+            with self.subTest(name=name): self.refused(value)
+        self.refused(mutate_payload(controls(), lambda body: body["geoprocessing"].update(failedLast24h=0)))
+
+        def unhealthy_check(value):
+            body = value["calls"][0]["result"]["structuredContent"]
+            next(entry for entry in body["health"]["entries"] if entry["name"] == "licensing")["status"] = "Unhealthy"
+            body["health"]["status"] = "Unhealthy"
+            return mutate_payload(value, lambda _: None)
+        self.assertTrue(validation.judge(FIXTURE, bootstrap(), unhealthy_check(answer(1, {"Buffer": 1}, "Unhealthy")))["positive"])
+        self.refused(unhealthy_check(answer(1, {"Buffer": 1}, "Degraded")))
+
+        def hidden_check_status(body):
+            next(entry for entry in body["health"]["entries"] if entry["name"] == "licensing")["status"] = "Degraded"
+            body["overallStatus"] = "Degraded"
+        self.refused(mutate_payload(controls(), hidden_check_status))
+
+    def test_malformed_database_answers_refuse(self):
+        for field, values in {"errorRate": ("0", False, -0.1, 1.1), "cacheLookups": (None, "4", 1.5, True, -1),
+                              "cacheHitRatio": (None, "1"), "clusterReplicaCount": ("1", True)}.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.refused(mutate_payload(controls(), lambda body, f=field, v=value: body["database"].update({f: v})))
+        for replica in (7, " "):
+            with self.subTest(replicaId=replica):
+                self.refused(mutate_payload(controls(), lambda body, r=replica: body["database"].update(replicaId=r, clusterReplicaCount=1)))
+        self.refused(mutate_payload(controls(), lambda body: body["database"].update(cacheLookups=0, cacheHitRatio=0.5)))
+        for field in ("errorRate", "cacheHitRatio", "activeConnections"):
+            with self.subTest(missing=field):
+                self.refused(mutate_payload(controls(), lambda body, f=field: body["database"].pop(f)))
+
+    def test_new_field_in_any_section_passes_and_is_reported_by_name_only(self):
+        def owned_channel(body):
+            body["alertDispatch"]["channels"] = [{"channel": "owned-channel", "paused": False, "pendingCount": 0, "retryingCount": 0,
+                                                  "deadLetteredCount": 0, "oldestItemAgeSeconds": 0}]
+            return body["alertDispatch"]["channels"][0]
+        sections = {
+            "addedField": lambda body: body,
+            "health.addedField": lambda body: body["health"],
+            "health.entries[].addedField": lambda body: body["health"]["entries"][0],
+            "geoprocessing.addedField": lambda body: body["geoprocessing"],
+            "geoprocessing.buckets[].addedField": lambda body: body["geoprocessing"]["buckets"][0],
+            "servingLatency.addedField": lambda body: body["servingLatency"],
+            "servingLatency.protocols[].addedField": lambda body: body["servingLatency"]["protocols"][0],
+            "database.addedField": lambda body: body["database"],
+            "alertDispatch.addedField": lambda body: body["alertDispatch"],
+            "alertDispatch.channels[].addedField": owned_channel,
+            "deploy.addedField": lambda body: body["deploy"],
+            "deploy.platformRelease.addedField": lambda body: body["deploy"]["platformRelease"],
+            "evidencePosture.addedField": lambda body: body["evidencePosture"],
+            "evidencePosture.sources[].coverage.addedField": lambda body: body["evidencePosture"]["sources"][0]["coverage"],
+            "evidencePosture.sources[].addedField": lambda body: body["evidencePosture"]["sources"][1],
+        }
+        for path, section in sections.items():
+            with self.subTest(path=path):
+                judged = self.judged_with(lambda body, section=section: section(body).update(addedField="private value"))
+                self.assertEqual(judged["newFieldsSinceValidator"], [path])
+                self.assertNotIn("private value", json.dumps(judged))
+        self.refused(mutate_payload(controls(), lambda body: body["database"].update({"not a field\n::error::": 1})))
+
+    def partial_database(self, count, **changed):
+        def change(body):
+            body["database"].update(replicaId="replica-a", clusterReplicaCount=count)
+            sources = {source["sourceId"]: source for source in body["evidencePosture"]["sources"]}
+            sources["honua_ops_health.database_cache"].update({"completeness": "partial", "reasonCodes": ["incompleteCoverage"],
+                "coverage": {"observedReplicaCount": 1, "expectedReplicaCount": count}, **changed})
+            aggregate = sources["honua_ops_health"]
+            aggregate["coverage"]["includedComponentIds"].remove("honua_ops_health.database_cache")
+            aggregate.update(completeness="partial", reasonCodes=["incompleteCoverage"])
+            body["evidencePosture"]["status"] = "partial"
+        return change
+
+    def test_database_figures_of_one_among_several_or_unknown_replicas_pass_as_reported_partial(self):
+        for count in (2, None):
+            with self.subTest(count=count):
+                self.assertEqual(self.judged_with(self.partial_database(count))["partialSections"], ["database_cache"])
+
+        def omitted_count(body):
+            self.partial_database(None)(body)
+            body["database"].pop("clusterReplicaCount")
+        self.assertEqual(self.judged_with(omitted_count)["partialSections"], ["database_cache"])
+
+    def test_undocumented_partial_or_complete_database_source_refuses(self):
+        def older_server(body):
+            self.partial_database(2)(body)
+            for field in ("replicaId", "clusterReplicaCount"): body["database"].pop(field)
+        def nameless(change):
+            def without_name(body):
+                change(body)
+                body["database"].pop("replicaId")
+            return without_name
+        def unavailable_source(body):
+            self.partial_database(2, completeness="unavailable")(body)
+            body["evidencePosture"]["status"] = "unavailable"
+        def single_replica_with_coverage_of_three(body):
+            body["database"].update(replicaId="replica-a", clusterReplicaCount=1)
+            source = next(item for item in body["evidencePosture"]["sources"] if item["sourceId"] == "honua_ops_health.database_cache")
+            source["coverage"] = {"observedReplicaCount": 1, "expectedReplicaCount": 3}
+        for name, change in {
+            "partial for the only replica": self.partial_database(1),
+            "partial for another reason": self.partial_database(2, reasonCodes=["truncated"]),
+            "partial with an invented count": self.partial_database(2, coverage={"observedReplicaCount": 1, "expectedReplicaCount": 3}),
+            "partial without a replica field": older_server,
+            "partial without the replica's name": nameless(self.partial_database(2)),
+            "complete without the replica's name": lambda body: body["database"].update(clusterReplicaCount=2),
+            "partial for no replica": self.partial_database(0),
+            "partial for a fractional count": self.partial_database(2.5),
+            "partial with two replicas observed": self.partial_database(3, coverage={"observedReplicaCount": 2, "expectedReplicaCount": 3}),
+            "unavailable in place of partial": unavailable_source,
+            "partial observed earlier": self.partial_database(2, observedAt=timestamp(0)),
+            "partial with an old success": self.partial_database(2, lastSuccessfulAt=timestamp(0)),
+            "partial without a success": self.partial_database(2, lastSuccessfulAt=None),
+            "partial without an expiry": self.partial_database(2, validUntil=None),
+            "partial that has expired": self.partial_database(2, validUntil=timestamp(0)),
+            "partial without a maximum age": self.partial_database(2, maximumAgeSeconds=None),
+            "complete with contradictory coverage": single_replica_with_coverage_of_three,
+            "complete for one of two": lambda body: body["database"].update(replicaId="replica-a", clusterReplicaCount=2),
+            "complete for an unknown count": lambda body: body["database"].update(replicaId="replica-a", clusterReplicaCount=None),
+        }.items():
+            with self.subTest(name=name): self.refused(mutate_payload(controls(), change))
 
     def test_owned_job_store_census_parsing(self):
         rows = [{"jobId": "controlled", "status": "Provisioning", "backend": "local", "sha256": "sha256:" + "1" * 64}]
