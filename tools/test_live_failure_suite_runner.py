@@ -355,7 +355,13 @@ def test_an_unrelated_entry_is_red_beside_an_expected_one():
 
 def test_an_entry_detected_outside_every_case_is_red():
     subject = lab()
-    subject.world.time.after(1, lambda: subject.world.find("gp-queue-depth"))
+    submit = subject.service._import
+
+    def import_and_report(options):
+        subject.world.find("gp-queue-depth")
+        return submit(options)
+
+    subject.service._import = import_and_report
     red(subject.run("ecs_task_kill"), "outside every case: gp-queue-depth")
 
 

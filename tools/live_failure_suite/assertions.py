@@ -16,6 +16,7 @@ REDACTION_PATTERNS = (
     re.compile(r"arn:aws[a-z-]*:[^\s'\",)]*"),
     re.compile(r"https://sqs\.[^\s'\",)]*"),
     re.compile(r"\b[0-9]{12}\b"),
+    re.compile(r"(?<![\w-])[0-9]{4}-[0-9]{4}-[0-9]{4}(?![\w-])"),
 )
 
 

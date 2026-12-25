@@ -1,31 +1,26 @@
-"""What a run says about itself: its own refused calls, the times of its phases, and every ops inbox entry in full."""
+"""What a run says about itself: its own refused calls, the times of its phases, its progress and its summary."""
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import re
 import sys
 from types import SimpleNamespace
 
 import pytest
 
 from launch_stack_aws import AwsJsonTransport
-from tools.live_failure_fake_service import COMPLETED, Answer
+from tools.live_failure_fake_service import COMPLETED, USUAL_IMPORT_ROWS
 from tools.live_failure_fakes import ACCOUNT, INSTALL_RESOURCES
-from tools.live_failure_lab import Lab, lab, red, refuse, refuse_the_log, small_import  # noqa: F401
+from tools.live_failure_lab import HA, Lab, lab, red, refuse, refuse_the_log, small_import  # noqa: F401
 from tools.live_failure_suite import cli
 from tools.live_failure_suite.assertions import observation_from_dict
 from tools.live_failure_suite.cause_evidence import LOG_ACCESS
 from tools.live_failure_suite.evaluator import render_summary_markdown
 from tools.live_failure_suite.models import OutcomeStatus
-from tools.live_failure_suite.suite_runner import INBOX_SETTLE_SECONDS, SuiteRun
-
-FINDINGS = "/api/v1/admin/observability/findings"
-CACHE_RULE = "cache-inprocess-ttl-exceeds-cdn"
-CACHE_FACTS = {
-    "id": "cache-finding", "title": "In-process cache TTL exceeds CDN lifetime for Tile",
-    "explanation": "The TTL for 'Tile' (3600s) is longer than the CDN lifetime (300s).",
-    "subject": {"targetId": "cache", "workloadId": "Tile"}}
+from tools.live_failure_suite.suite_runner import SuiteRun
 
 
 def aws_refuses(subject: Lab, operation: tuple[str, str], refused: tuple[str, str]) -> None:
@@ -124,6 +119,37 @@ def test_an_error_that_is_no_refusal_is_no_rig_fault():
     assert subject.run("ecs_task_kill").results[0].status is OutcomeStatus.SKIPPED
 
 
+def test_a_rig_fault_hides_neither_the_failed_clean_up_nor_the_failed_assertions():
+    subject = lab()
+    subject.aws.overrides["cloudformation", "describe-stack-events"] = refuse(
+        "cloudformation", "describe-stack-events", "AccessDenied")
+    subject.service.interrupted_outcome = COMPLETED
+    subject.service.lost_rows = USUAL_IMPORT_ROWS - 5
+    subject.service.lacks_table_delete = True
+    summary = subject.run("worker_killed_mid_job")
+    [result] = summary.results
+    assert result.status is OutcomeStatus.RIG_FAULT
+    for part in ("AWS refused the suite's own role", "has no route to delete", f"with 5 of {USUAL_IMPORT_ROWS} rows"):
+        assert part in result.error
+    [also] = [reason for reason in summary.reasons if "beside its rig fault it failed" in reason]
+    assert "no_partial_layer" in also
+
+
+def test_a_call_refused_while_a_case_waits_for_health_is_a_rig_fault_of_that_case():
+    subject = lab()
+    submit = subject.service._import
+
+    def import_then_lose_the_permission(options):
+        subject.aws.overrides["elbv2", "describe-target-health"] = refuse(
+            "elbv2", "describe-target-health", "AccessDenied")
+        return submit(options)
+
+    subject.service._import = import_then_lose_the_permission
+    [result] = subject.run("ecs_task_kill").results
+    assert result.status is OutcomeStatus.RIG_FAULT and not result.executed
+    assert "describe-target-health" in result.error and phases_of(result) == ["waiting for health"]
+
+
 def test_a_recorded_rig_fault_is_still_one_when_read_back():
     assert observation_from_dict({"caseId": "x", "executed": False, "rigFaults": ["refused"]}).rig_faults == ("refused",)
 
@@ -163,7 +189,9 @@ def test_every_attempt_of_a_case_has_its_own_phases():
     subject.service.rows_per_second *= 400 / 140
     subject.service.interrupted_outcome = COMPLETED
     [result] = subject.run("worker_killed_mid_job").results
-    assert [item["attempt"] for item in result.phases if item["phase"] == "injecting"] == [1, 2]
+    attempts = [[item["phase"] for item in result.phases if item["attempt"] == number] for number in (1, 2)]
+    for phases in attempts:
+        assert (phases[0], phases[-1]) == ("waiting for health", "cleaning up")
 
 
 def test_a_case_that_fails_half_way_keeps_the_phases_it_reached():
@@ -189,109 +217,56 @@ def test_progress_reaches_the_job_log_while_the_run_goes_on(monkeypatch):
     assert "ecs_task_kill: starting" in seen[0] and "ecs_task_kill: confirming the fault" in seen[0]
 
 
-def open_at_rest(subject: Lab, **facts) -> None:
-    """A standing condition: the server dates its entry anew at each read, as it does until it opened an episode."""
-    send = subject.service.send
-
-    def with_standing_entry(method, url, **options):
-        subject.world.findings = [item for item in subject.world.findings if item["id"] != CACHE_FACTS["id"]]
-        subject.world.find(CACHE_RULE, **{**CACHE_FACTS, **facts})
-        return send(method, url, **options)
-
-    subject.service.send = with_standing_entry
+def progress_of(subject: Lab, *case_ids: str) -> list[str]:
+    with contextlib.redirect_stdout(io.StringIO()) as written:
+        subject.run(*case_ids)
+    return written.getvalue().splitlines()
 
 
-def test_an_entry_open_at_rest_fails_the_run_in_full_and_no_case():
+def test_progress_names_the_status_of_a_case_and_the_settling_of_the_inbox():
+    lines = progress_of(lab(), "ecs_task_kill")
+    assert "ops inbox: settling" in lines
+    assert any(re.fullmatch(r"ops inbox: settled after \d+ s, 0 open, 0 closed", line) for line in lines)
+    assert any(line.startswith("ecs_task_kill: pass: recovered in ") for line in lines)
     subject = lab()
-    open_at_rest(subject)
-    summary = subject.run("ecs_task_kill", "upgrade_good_config")
-    red(summary, f"open at rest, before any case: {CACHE_RULE}; {CACHE_RULE} (warning): {CACHE_FACTS['title']}")
-    assert [item.status for item in summary.results] == [OutcomeStatus.PASS] * 2
-    assert len(summary.reasons) == 1
-    [entry] = subject.last_run.inbox_at_rest["open"]
-    assert entry["subject"] == CACHE_FACTS["subject"] and entry["detectedAt"] and entry["severity"] == "warning"
-    assert entry["explanation"] == CACHE_FACTS["explanation"]
+    refuse_the_new_password(subject)
+    assert any(line.startswith("expired_credential: rig_fault: AWS refused")
+               for line in progress_of(subject, "expired_credential"))
 
 
-def test_an_entry_from_long_before_the_run_counts_at_rest():
+def test_a_text_of_the_inbox_cannot_give_the_job_a_command():
     subject = lab()
-    subject.world.find("ecs-task-oom", detectedAt="2026-12-01T00:00:00+00:00")
-    red(subject.run("ecs_task_kill"), "open at rest, before any case: ecs-task-oom")
+    explanation = "first line\n::error::second\r\n::add-mask::x"
+    subject.world.time.after(130, lambda: subject.world.find("job-failed", explanation=explanation))
+    lines = progress_of(subject, "ecs_task_kill")
+    assert any("first line ::error::second" in line for line in lines)
+    assert not [line for line in lines if line.startswith("::")]
+    [entry] = subject.last_run.observations["ecs_task_kill"].ops_inbox_records
+    assert entry["explanation"] == "first line ::error::second ::add-mask::x"
 
 
-def test_the_inbox_is_judged_before_the_suites_own_layer_exists():
+def test_an_error_of_several_lines_cannot_give_the_job_a_command():
+    def fail(*_command):
+        raise RuntimeError("first line\n::error::second")
+
     subject = lab()
-    submit = subject.service._import
-
-    def import_and_report(options):
-        subject.world.find("gp-queue-depth")
-        return submit(options)
-
-    subject.service._import = import_and_report
-    summary = subject.run("ecs_task_kill")
-    assert subject.last_run.inbox_at_rest == {"open": [], "closedWhileSettling": []}
-    red(summary, "outside every case: gp-queue-depth")
+    subject.aws.overrides["fis", "start-experiment"] = fail
+    lines = progress_of(subject, "ecs_task_kill")
+    assert any("first line ::error::second" in line for line in lines)
+    assert not [line for line in lines if line.startswith("::")]
 
 
-def test_an_entry_that_closes_while_the_install_settles_is_kept_and_not_red():
-    subject = lab()
-    subject.world.find("cloudwatch-alarm")
-    subject.world.time.after(INBOX_SETTLE_SECONDS / 2, subject.world.clear_alarms)
-    assert subject.run("ecs_task_kill").overall == "pass"
-    [entry] = subject.last_run.inbox_at_rest["closedWhileSettling"]
-    assert entry["rule"] == "cloudwatch-alarm"
-
-
-def test_an_entry_that_closed_and_comes_back_in_a_case_is_the_cases():
-    subject = lab()
-    subject.world.find("disk-full", id="disk")
-    subject.world.time.after(INBOX_SETTLE_SECONDS + 8, lambda: subject.world.findings.clear())
-    subject.world.time.after(INBOX_SETTLE_SECONDS + 100, lambda: subject.world.find("disk-full", id="disk"))
-    summary = subject.run("ecs_task_kill")
-    assert "unexpected ops-inbox entries: disk-full" in summary.results[0].error
-
-
-@pytest.mark.parametrize("answer", [Answer(403), Answer(200, {"data": {}}), Answer(200, {"data": {"findings": ["x"]}})])
-def test_an_inbox_that_cannot_be_read_at_rest_is_red_and_the_cases_still_run(answer):
-    subject = lab()
-    send = subject.service.send
-
-    def unreadable(method, url, **options):
-        found = send(method, url, **options)
-        return answer if url.endswith(FINDINGS) and not subject.service.tables else found
-
-    subject.service.send = unreadable
-    summary = subject.run("ecs_task_kill")
-    red(summary, "the ops inbox could not be read at rest")
-    assert "notRead" in subject.last_run.inbox_at_rest and summary.executed_count == 1
-
-
-FULL_ENTRY = {"title": "A queue is deep", "explanation": f"Account {ACCOUNT} waits", "subject": {"targetId": "queue"}}
-
-
-def test_an_unexpected_entry_of_a_case_is_recorded_in_full():
-    subject = lab()
-    subject.world.time.after(100, lambda: subject.world.find("gp-queue-depth", **FULL_ENTRY))
-    summary = subject.run("ecs_task_kill")
-    red(summary, "gp-queue-depth (warning): A queue is deep: Account <redacted> waits [subject {\"targetId\": \"queue\"}, "
-                 "detected 2026-12-22T")
-    [entry] = summary.results[0].to_dict()["opsInboxEntries"]
-    assert {"rule", "severity", "title", "explanation", "subject", "detectedAt"} <= entry.keys()
-    assert ACCOUNT not in json.dumps(entry)
-
-
-def test_an_entry_outside_every_case_is_recorded_in_full():
-    subject = lab()
-    submit = subject.service._import
-
-    def import_and_report(options):
-        subject.world.find("gp-queue-depth", **FULL_ENTRY)
-        return submit(options)
-
-    subject.service._import = import_and_report
-    red(subject.run("ecs_task_kill"), "Account <redacted> waits [subject")
-    [entry] = subject.last_run.inbox_outside_cases
-    assert entry["subject"] == {"targetId": "queue"} and entry["detectedAt"]
+def test_a_detail_too_long_for_its_cell_is_in_the_summary_in_full():
+    subject = lab(HA)
+    subject.service.lacks_table_delete = True
+    subject.aws.overrides["cloudformation", "describe-stack-events"] = refuse(
+        "cloudformation", "describe-stack-events", "AccessDenied")
+    subject.world.time.after(300, lambda: subject.world.find("job-failed", explanation="long " * 200))
+    summary = subject.run("worker_killed_mid_job")
+    left = [name for name in subject.service.tables if name.startswith("gate_job_")]
+    text = render_summary_markdown(summary)
+    assert left and all(f"public.{name} was left behind" in text for name in left)
+    assert len(summary.results[0].error) > 600 and "`worker_killed_mid_job` in full: " in text
 
 
 def test_the_report_file_holds_the_inbox_at_rest_and_outside_cases(tmp_path, monkeypatch):

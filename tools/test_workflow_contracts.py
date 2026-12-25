@@ -692,6 +692,8 @@ def test_the_withdrawal_guide_names_the_floating_tags_and_points_them_back():
     assert "server_aot_digest=<previous digest>" in procedure
     assert "for tag in latest latest-aot <line> <version> <version>-aot;" in procedure
     assert "has not finished" in procedure, "an unfinished tag run also leaves latest on another build"
+    assert "When only one of the two shows the withdrawn digest" in procedure
+    assert "moved only one of them" in notice
     assert "Leave out `:<version>` when a later patch holds that tag" in notice
 
 

@@ -54,7 +54,7 @@ manifest.
    done
    ```
 
-   When `latest` and `latest-aot` do not show the withdrawn digest, there are two possible reasons. Do not
+   When neither `latest` nor `latest-aot` shows the withdrawn digest, there are two possible reasons. Do not
    start the run below in either case:
 
    - A newer release holds them. The run would move them back behind that release.
@@ -62,7 +62,13 @@ manifest.
      moved them. Look at that run in honua-server. If it is still going, cancel it or let it end, then read
      the tags again and start this step over.
 
-   When they do show the withdrawn digest, point them to the previous build. Take the previous release's
+   When only one of the two shows the withdrawn digest, a tag run stopped half-way. Wait until no
+   `promote-server-tags.yml` run is going and read the tags again. If that has not settled it:
+
+   - A newer release is published: run its tag run again, which moves both tags to that release.
+   - No newer release is published: start the run below. It moves both tags to the previous build.
+
+   When both show the withdrawn digest, point them to the previous build. Take the previous release's
    version and its `components.honua-server.digest` from the finalized manifest attached to that GitHub
    release, then rehearse the move and read the planned tags in the run summary:
 
@@ -105,6 +111,7 @@ after step 3 has moved the tags. Use one of these instead when they were not mov
   between <publication time> and <publication time of the newer release>, you may be running the withdrawn
   build: compare your digest with <withdrawn digest>."
 - The tag run never moved them: leave the paragraph out, up to the list of tags.
+- The tag run moved only one of them: name only that tag in the paragraph.
 
 The last list of tags holds exactly the tags that step 3 showed at the withdrawn digest. Add `:<line>` when
 it is one of them. Leave out `:<version>` when a later patch holds that tag.

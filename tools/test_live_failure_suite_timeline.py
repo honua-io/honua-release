@@ -81,7 +81,7 @@ def test_an_update_and_its_undoing_are_separate_changes_and_a_bad_image_never_be
 
 def test_a_resource_that_never_ends_lasts_until_the_last_event():
     subject = lab()
-    subject.world.time.after(20, lambda: subject.world.record_event((INSTALL_ID, "Listener"), "UPDATE_IN_PROGRESS"))
+    subject.world.time.after(60, lambda: subject.world.record_event((INSTALL_ID, "Listener"), "UPDATE_IN_PROGRESS"))
     slowest = timeline_of(subject, "upgrade_good_image")["slowestResources"][0]
     assert (slowest["resource"], slowest["status"]) == ("Listener", "UPDATE_IN_PROGRESS")
 

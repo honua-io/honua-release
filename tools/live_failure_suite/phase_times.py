@@ -30,18 +30,18 @@ class PhaseLog:
     report: Callable[[str], None] = lambda _phase: None
     attempt: int = 1
     ended: list[dict[str, Any]] = field(default_factory=list)
-    _current: tuple[str, Moment] | None = None
+    _current: tuple[int, str, Moment] | None = None
 
     def enter(self, phase: str) -> None:
         self.end()
-        self._current = (phase, self.clock.moment())
+        self._current = (self.attempt, phase, self.clock.moment())
         self.report(phase)
 
     def end(self) -> None:
         if self._current is None:
             return
-        phase, started = self._current
-        self.ended.append({"attempt": self.attempt, "phase": phase, "startedAt": started.utc,
+        attempt, phase, started = self._current
+        self.ended.append({"attempt": attempt, "phase": phase, "startedAt": started.utc,
                            "seconds": round(self.clock.monotonic() - started.monotonic, 1)})
         self._current = None
 

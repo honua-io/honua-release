@@ -225,7 +225,7 @@ class CaseSession:
     def verify_probe(self) -> ProbeResult:
         """A last write and inbox read that must succeed, then every acknowledged write read back."""
         self.probe.write(self.harness.clock.moment().utc)
-        self.harness.inbox.read()
+        self.harness.inbox.read_in_full(self.harness.deadline)
         return self.probe.verify(
             self.harness.clock.moment().utc, lambda: self.harness.deadline.require_time("reading the writes back"))
 

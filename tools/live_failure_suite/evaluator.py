@@ -243,21 +243,15 @@ def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
     )
 
 
-def _case_error(
-    status: OutcomeStatus,
-    obs: CaseObservation,
-    assertions: tuple[AssertionResult, ...],
-) -> str:
-    failed = [item.detail or item.name for item in assertions if not item.passed]
-    if status is OutcomeStatus.RIG_FAULT:
-        return "; ".join([*obs.rig_faults, *([obs.error] if obs.error else failed)])
+def _case_error(status: OutcomeStatus, obs: CaseObservation, assertions: tuple[AssertionResult, ...]) -> str:
+    failed = [item.detail or item.name for item in assertions if item.executed and not item.passed]
+    if status is OutcomeStatus.RIG_FAULT or obs.error:
+        return "; ".join([*obs.rig_faults, *([obs.error] if obs.error else []), *failed])
     if status is OutcomeStatus.UNEXPECTED_PASS:
         return "expected_fail case passed all assertions; update expectation to pass"
     if status is OutcomeStatus.MISSING_ASSERTION:
         names = ", ".join(item.name for item in assertions if not item.executed)
         return f"missing assertions: {names}"
-    if obs.error:
-        return obs.error
     if status is OutcomeStatus.INCONCLUSIVE:
         return f"inconclusive: {obs.inconclusive}"
     return "; ".join(failed)
@@ -286,7 +280,11 @@ def _fail_reasons(
     ):
         if counts[key] > 0:
             reasons.append(f"{counts[key]} {label}")
-    reasons += [f"{item.case_id}: {fault}" for item in results for fault in item.rig_faults]
+    for item in results:
+        reasons += [f"{item.case_id}: {fault}" for fault in item.rig_faults]
+        failed = [assertion.name for assertion in item.assertions if assertion.executed and not assertion.passed]
+        if item.rig_faults and failed:
+            reasons.append(f"{item.case_id}: beside its rig fault it failed {', '.join(failed)}")
     return tuple(reasons)
 
 
@@ -342,7 +340,13 @@ def _attempt_line(case_id: str, attempt: dict[str, Any]) -> str:
 
 
 def _cell(text: str, limit: int) -> str:
-    return text.replace("|", "/").replace("\n", " ")[:limit]
+    return " ".join(text.replace("|", "/").split())[:limit]
+
+
+def _cut_details(summary: SuiteSummary) -> list[str]:
+    """In full what a cell of the table cut off, because the end may name what a clean-up left behind."""
+    return [f"\n`{item.case_id}` in full: {' '.join(item.error.split())}"
+            for item in summary.results if len(item.error) > SUMMARY_DETAIL_LIMIT]
 
 
 def _cause_evidence_table(summary: SuiteSummary) -> list[str]:
@@ -387,6 +391,7 @@ def render_summary_markdown(summary: SuiteSummary) -> str:
             f"{_seconds(clock.get('secondsSinceTaskStopped'))} | "
             f"{_seconds(seconds_since_fault(clock))} | {clock.get('judgedFrom', '')} | {detail} |"
         )
+    lines += _cut_details(summary)
     lines += [_attempt_line(item.case_id, attempt)
               for item in summary.results for attempt in item.notes.get("attempts") or []]
     lines += _cause_evidence_table(summary)
