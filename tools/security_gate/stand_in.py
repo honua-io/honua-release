@@ -9,7 +9,6 @@ import socket
 import time
 from urllib.parse import parse_qs, urlsplit
 import urllib.request
-import xml.etree.ElementTree as ElementTree
 
 from server_answer_shapes import (
     PROTOCOL_PROBLEM, failure, geoservices_refusal, odata_refusal, problem, soap_refusal, wfs_refusal, wms_refusal, wps_refusal,
@@ -35,6 +34,9 @@ XML_ANSWERS = {
     WPS_PATH: b'<wps:Capabilities xmlns:wps="http://www.opengis.net/wps/2.0"/>',
     SOAP_PATH: b'<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"/>'}
 XML_DEPTH_LIMIT = 128
+XML_TAG = re.compile(r"<([^<>]*)>")
+ENTITY = re.compile(r'<!ENTITY (\w+) "([^"]*)">')
+LONGEST_STYLE_DOCUMENT = 4096
 
 
 @dataclass
@@ -92,21 +94,33 @@ def names_an_unknown_layer(path: str) -> bool:
 
 
 def is_readable_xml(document: bytes) -> bool:
-    try:
-        root = ElementTree.fromstring(document)
-    except ElementTree.ParseError:
-        return False
-    return b"<!DOCTYPE" not in document and _depth(root) < XML_DEPTH_LIMIT
-
-
-def _depth(element: ElementTree.Element) -> int:
-    return 1 + max(map(_depth, element), default=0)
+    """Whether every element is closed in order and none lies too deep. No XML parser sees the request."""
+    text = document.decode("utf-8", errors="replace").strip()
+    if text.startswith("<?xml "):
+        text = text.partition("?>")[2].lstrip()
+    open_elements: list[str] = []
+    for tag in XML_TAG.finditer(text):
+        name = (tag[1].strip("/").split() or [""])[0]
+        if not name[:1].isalpha():
+            return False
+        if tag[1].startswith("/"):
+            if not open_elements or open_elements.pop() != name:
+                return False
+        elif not tag[1].endswith("/"):
+            open_elements.append(name)
+        if len(open_elements) >= XML_DEPTH_LIMIT or (not open_elements and tag.end() < len(text)):
+            return False
+    return not open_elements and text.startswith("<") and "<" not in XML_TAG.sub("", text) and "&" not in text
 
 
 def restyles_the_layer(document: str) -> bool:
-    """Whether a reader that resolves entities finds a style for the listed layer in it."""
-    layer = ElementTree.fromstring(document).find("{*}NamedLayer")
-    return layer.findtext("{*}Name") == LISTED_LAYER and layer.find(".//{*}Fill") is not None
+    """Whether a reader that resolves the gate's two entities finds a fill for the listed layer. No XML parser sees the request."""
+    entities = ENTITY.findall(document)
+    if len(entities) > 2 or len(document) > LONGEST_STYLE_DOCUMENT:
+        return False
+    for name, value in reversed(entities):
+        document = document.replace(f"&{name};", value)
+    return f"<NamedLayer><Name>{LISTED_LAYER}</Name>" in document and "<Fill>" in document
 
 
 class StandInHandler(BaseHTTPRequestHandler):
