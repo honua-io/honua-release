@@ -19,6 +19,17 @@ and queue evidence. Other sections retain their actual unavailable, partial or
 not-configured posture. Fresh sessions, exact private credential binding, typed
 invalid arguments, unknown resource and anonymous refusals are required.
 
+Known fields stay strict: a missing required field or a wrong type refuses the
+answer. A field this validator does not know is accepted. The proof lists it by
+name, never by value, in `newFieldsSinceValidator`, and the run prints it.
+`geoprocessing.failedLast24h` must agree with its kinds and the overall status,
+and cannot exceed the failed jobs in the store. A count that is too low is not
+detected. `database.errorRate` is null when too few requests were measured.
+
+With pool data, a server that names its replica and is not the only one, or does
+not know the count, must report the database source as `partial` with the reason
+`incompleteCoverage`. The proof lists partial sections in `partialSections`.
+
 After an owned same-container restart the producer invokes both clients' health
 surfaces again with fresh sessions and newly bracketed store observations. It
 checks live recomputation with newer timestamps and unchanged source/image
