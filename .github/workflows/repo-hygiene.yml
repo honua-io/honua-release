@@ -13,4 +13,4 @@ concurrency:
 
 jobs:
   repo-hygiene:
-    uses: honua-io/.github/.github/workflows/repo-hygiene.yml@46be644a25ffc119d61ed1e0e865e0cb1b293306 # one closing issue per pull request
+    uses: honua-io/.github/.github/workflows/repo-hygiene.yml@46be644a25ffc119d61ed1e0e865e0cb1b293306 # v1 - repository hygiene policy interface (one closing issue per pull request)
