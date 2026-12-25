@@ -13,6 +13,8 @@ WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 DRILL_COMMAND = "tools/run_cfn_upgrade_dr_drill.py "
 CLOUD_COMMANDS = {"install", "seed", "restore", "restore-steps", "open", "verify-restored", "upgrade", "roll-back", "tear-down",
                   "collect-evidence"}
+# These need no AWS call, or a short one on the session the step before them renewed.
+SHORT_COMMANDS = {"keep-session", "snapshot", "measurements", "proof"}
 
 
 def load(name):
@@ -75,6 +77,11 @@ def test_a_failed_drill_keeps_its_evidence_and_no_upload_holds_the_session(jobs)
 def test_every_drill_command_the_workflow_calls_exists(jobs):
     called = {command_of(step) for job in jobs.values() for step in job["steps"]} - {""}
     assert called == set(cli.STEPS)
+
+
+def test_every_drill_command_is_known_to_need_a_renewed_session_or_not():
+    assert CLOUD_COMMANDS.isdisjoint(SHORT_COMMANDS)
+    assert CLOUD_COMMANDS | SHORT_COMMANDS == set(cli.STEPS)
 
 
 def test_an_upgrade_drill_takes_each_template_from_the_installer_commit_its_release_names(jobs):

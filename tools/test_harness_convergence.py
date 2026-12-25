@@ -167,19 +167,23 @@ def test_exact_catalog_denominator_remains_required(candidate, mutation):
     assert "denominator differs from the governed server harness contract" in result.stderr
 
 
-@pytest.mark.parametrize("mutation", ["unknown", "duplicate", "gap"])
-def test_bad_contract_still_refused(candidate, mutation):
+@pytest.mark.parametrize(("mutation", "reason"), [
+    ("unknown", "assignment names an unknown capability"), ("duplicate", "contains duplicate operation assignments"),
+    ("gap", "has 0 production dispositions")])
+def test_bad_contract_still_refused(candidate, mutation, reason):
     harness = read(candidate / HARNESS)
     if mutation == "unknown":
-        harness["assignments"][0]["capability_key"] = "serve.unknown-synthetic"
+        harness["assignments"].append({**harness["assignments"][0], "capability_key": "serve.unknown-synthetic"})
     elif mutation == "duplicate":
         harness["assignments"].append(copy.deepcopy(harness["assignments"][0]))
     else:
         harness["assignments"] = [a for a in harness["assignments"] if a["capability_key"] != "ai.grounding"]
     write(candidate / HARNESS, harness)
-    generated = run(candidate, "generate-protocol-requirements.py")
-    if generated.returncode == 0:
-        assert validate(candidate).returncode != 0
+    refused = run(candidate, "generate-protocol-requirements.py")
+    if refused.returncode == 0:
+        refused = validate(candidate)
+    assert refused.returncode != 0
+    assert reason in refused.stderr
 
 
 def test_projection_tracks_implemented_surface_without_altering_other_policy(candidate):

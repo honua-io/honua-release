@@ -269,26 +269,42 @@ def test_every_file_the_partitions_may_skip_whole_runs_in_the_database_job():
     assert sum("tools/self_test_partitions.py database" in command for command in commands) == 1
 
 
+def test_every_single_test_the_partitions_may_skip_runs_where_its_tool_is_present():
+    module = load_partition_runner()
+    single = {entry for entry in module.ALLOWED_SKIPS if not entry.endswith("::")}
+    assert single == set(module.RUNNER_TOOL_TESTS)
+    for test in single:
+        file, name = test.split("::")
+        assert f"def {name}(" in (ROOT / file).read_text()
+    workflow = yaml.safe_load((ROOT / ".github/workflows/agent-e2e-contracts.yml").read_text())
+    commands = [step.get("run", "") for step in workflow["jobs"]["runner-tool-contracts"]["steps"]]
+    assert sum("tools/self_test_partitions.py runner-tools" in command for command in commands) == 1
+    triggers = workflow.get("on") or workflow[True]
+    for event in ("pull_request", "push"):
+        assert {"e2e/test_cloud.py", "e2e/targets/**", "tools/ai_journey_eval/**"} <= set(triggers[event]["paths"])
+
+
 @pytest.mark.parametrize("body,exit_code,reason", [
     ("def test_ran(): pass", 0, ""),
     ("import pytest\ndef test_ran(): pass\ndef test_idle(): pytest.skip('no database')", 1, "were skipped"),
     ("import pytest\n@pytest.fixture\ndef db(): pytest.skip('no database')\ndef test_idle(db): pass", 1, "were skipped"),
     ("def test_failed(): assert False", 1, ""),
 ])
-def test_database_command_refuses_a_skip(tmp_path, body, exit_code, reason):
+def test_a_run_without_skips_refuses_a_skip(tmp_path, body, exit_code, reason):
     (tmp_path / "sample_test.py").write_text(body + "\n")
     script = (f"import sys; sys.path.insert(0, {str(RUNNER.parent)!r})\n"
               "from pathlib import Path\nimport self_test_partitions as runner\n"
-              "sys.exit(runner.run_database_tests(Path('.'), Path('junit.xml'), ('sample_test.py',)))\n")
+              "sys.exit(runner.run_without_skips(Path('.'), Path('junit.xml'), ('sample_test.py',)))\n")
     completed = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert completed.returncode == exit_code, completed.stdout + completed.stderr
     assert reason in completed.stderr
     assert (tmp_path / "junit.xml").is_file()
 
 
-def test_database_command_refuses_a_file_that_executed_nothing():
+@pytest.mark.parametrize("idle", ["tools/b_test.py", "tools/a_test.py::test_other"])
+def test_a_run_without_skips_refuses_a_target_that_executed_nothing(idle):
     module = load_partition_runner()
     record = module.ExecutionRecord()
     record.executed = ["tools/a_test.py::test_ran"]
-    with pytest.raises(ValueError, match="executed nothing: tools/b_test.py"):
-        module.require_every_file_executed(("tools/a_test.py", "tools/b_test.py"), record)
+    with pytest.raises(ValueError, match=f"executed nothing: {idle}$"):
+        module.require_every_target_executed(("tools/a_test.py", "tools/a_test.py::test_ran", idle), record)

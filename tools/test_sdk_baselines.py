@@ -207,8 +207,11 @@ def test_a_platform_version_no_server_artifact_ships_is_not_a_floor():
 
 
 def test_a_lock_without_a_platform_version_or_receipt_stays_unqualified():
-    assert all("does not name" in error for error in findings(first_release_lock(platform_id="snapshot")))
-    assert all("publication-history receipt" in error for error in findings(first_release_lock(receipt=False)))
+    for lock, reason in ((first_release_lock(platform_id="snapshot"), "does not name"),
+                         (first_release_lock(receipt=False), "publication-history receipt")):
+        errors = findings(lock)
+        assert len(errors) == len(SDK_COMPONENTS)
+        assert all(reason in error for error in errors)
 
 
 def test_an_explicit_publisher_release_version_takes_precedence():

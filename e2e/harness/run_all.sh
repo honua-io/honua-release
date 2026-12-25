@@ -93,8 +93,11 @@ cmd_check() {
   bash -n "$HERE/boot.sh" "$HERE/run_all.sh" "$HERE/seed/seed.sh" "$HERE/lib/tls-cert.sh"
   for d in "${DRIVERS[@]}"; do bash -n "$E2E_DIR/drivers/$d/run.sh"; done
   python3 -m py_compile "$E2E_DIR/drivers/formats/formats.py"
-  command -v node >/dev/null && node --check "$E2E_DIR/drivers/demos/drive.mjs" && echo "demos driver: parses"
-  jq -e . "$E2E_DIR/drivers/mcp/expected-tools.json" >/dev/null && echo "mcp snapshot: valid"
+  # Each check on its own line: left of && its failure would not end the script.
+  node --check "$E2E_DIR/drivers/demos/drive.mjs"
+  echo "demos driver: parses"
+  jq -e . "$E2E_DIR/drivers/mcp/expected-tools.json" >/dev/null
+  echo "mcp snapshot: valid"
   # The verdict logic is the gate. Fixture-test it here, in the static tier, so a regression that
   # would let a non-booting candidate go green fails on the PR that introduces it - with no images.
   bash "$HERE/test_report.sh"
