@@ -403,7 +403,7 @@ def test_a_new_layer_may_be_unknown_for_a_moment(seconds, overall):
     answer, first_asked = subject.service._features, []
 
     def unknown_at_first(method, path, options):
-        if "gate_job" in path:
+        if subject.service.table_of(path).startswith("gate_job"):
             first_asked.append(subject.world.time.now)
             if subject.world.time.now < first_asked[0] + seconds:
                 return Answer(404)

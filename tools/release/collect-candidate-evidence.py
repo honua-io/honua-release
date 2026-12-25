@@ -9,12 +9,11 @@ import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, NamedTuple
+from typing import Any, Callable, Iterator, NamedTuple
 
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
-REQUIRED = {"realtime", "sdk-python", "protocol-grpc", "protocol-mcp"}
 IDENTITY_KEYS = {"image_digest", "imageDigest", "serverImage", "server_image", "image"}
 SOURCE_KEYS = {"source_sha", "sourceSha", "serverRevision", "server_revision"}
 TIME_KEYS = {"generatedAt", "generated_at", "generated_at_utc"}
@@ -28,6 +27,11 @@ class CandidateIdentity(NamedTuple):
 class PythonCertification(NamedTuple):
     wheel: dict[str, str]
     requirements_revision: str
+
+
+class VerdictForm(NamedTuple):
+    marker: dict[str, str]
+    errors: Callable[[dict[str, Any]], list[str]]
 
 
 def values_at(value: Any, names: set[str], path: str = "") -> Iterator[tuple[str, Any]]:
@@ -75,14 +79,51 @@ def _check_identities(receipt: Any, digest: str) -> tuple[list[str], list[str]]:
     return matching, errors
 
 
-def _check_status(receipt: Any) -> list[str]:
+def _protocol_certificate_errors(certificate: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    scope = certificate.get("operation_scope")
+    if not isinstance(scope, dict) or scope.get("complete") is not True:
+        errors.append("receipt operation_scope.complete is not true")
+    observations = certificate.get("observations")
+    if not isinstance(observations, list) or not observations:
+        errors.append("receipt has no observations")
+        return errors
+    not_passed = sum(not matches_fields(observation, {"result": "pass"}) for observation in observations)
+    if not_passed:
+        errors.append(f"receipt: {not_passed} of {len(observations)} observations are not pass")
+    return errors
+
+
+def _realtime_evidence_errors(evidence: dict[str, Any]) -> list[str]:
+    summary = evidence.get("summary")
+    status = summary.get("status") if isinstance(summary, dict) else None
+    return [] if status == "executed" else [f"receipt summary.status is not executed: {status!r}"]
+
+
+PROTOCOL_VERDICT = VerdictForm(
+    {"schema": "honua.protocol-certification-fragment/v1"}, _protocol_certificate_errors,
+)
+VERDICT_FORMS = {
+    "realtime": VerdictForm(
+        {"format": "honua.sdk.realtime-conformance-evidence.v1"}, _realtime_evidence_errors,
+    ),
+    "sdk-python": PROTOCOL_VERDICT,
+    "protocol-grpc": PROTOCOL_VERDICT,
+    "protocol-mcp": PROTOCOL_VERDICT,
+}
+
+
+def _check_verdict(producer: Any, receipt: Any) -> list[str]:
     if not isinstance(receipt, dict):
         return ["receipt must be a JSON object"]
-    errors: list[str] = []
-    for key in ("status", "result"):
-        if key in receipt and receipt[key] != "pass":
-            errors.append(f"receipt {key} is not pass: {receipt[key]!r}")
-    return errors
+    errors = [
+        f"receipt {key} is not pass: {receipt[key]!r}"
+        for key in ("status", "result") if key in receipt and receipt[key] != "pass"
+    ]
+    form = VERDICT_FORMS.get(producer)
+    if form is None or not matches_fields(receipt, form.marker):
+        return [*errors, f"receipt does not state its verdict in a form known for producer {producer!r}"]
+    return errors + form.errors(receipt)
 
 
 def _check_timestamps(receipt: Any, now: datetime) -> list[str]:
@@ -107,7 +148,7 @@ def validate_receipt(
     meta: dict[str, Any], receipt: Any, candidate: CandidateIdentity, now: datetime,
 ) -> dict[str, Any]:
     digest, source_sha = candidate
-    errors = _check_status(receipt)
+    errors = _check_verdict(meta.get("id"), receipt)
     if not meta.get("runId") or not meta.get("runAttempt") or not meta.get("artifactId"):
         errors.append("dispatcher metadata is missing immutable run/artifact identity")
 
@@ -205,11 +246,11 @@ def collect(
         rows.append(row)
 
     ids = {row.get("id") for row in rows}
-    for required in sorted(REQUIRED - ids):
+    for required in sorted(VERDICT_FORMS.keys() - ids):
         rows.append({"id": required, "status": "fail", "errors": ["required post-candidate receipt is missing"]})
     result = {
         "schemaVersion": 1,
-        "status": "pass" if ids >= REQUIRED and rows and all(row["status"] == "pass" for row in rows) else "fail",
+        "status": "pass" if ids >= VERDICT_FORMS.keys() and rows and all(row["status"] == "pass" for row in rows) else "fail",
         "candidate": {"sourceSha": source_sha, "imageDigest": digest},
         "evidence": rows,
     }

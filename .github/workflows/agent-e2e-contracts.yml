@@ -13,6 +13,9 @@ on:
       - 'tools/conftest.py'
       - 'tools/*agent_e2e*.py'
       - 'tools/hosted_pilot/**'
+      - 'tools/ai_journey_eval/**'
+      - 'e2e/test_cloud.py'
+      - 'e2e/targets/**'
       - 'tools/self_test_partitions.py'
       - 'tools/*promotion*.py'
       - 'tools/*mint_nightly_lock.py'
@@ -36,6 +39,9 @@ on:
       - 'tools/conftest.py'
       - 'tools/*agent_e2e*.py'
       - 'tools/hosted_pilot/**'
+      - 'tools/ai_journey_eval/**'
+      - 'e2e/test_cloud.py'
+      - 'e2e/targets/**'
       - 'tools/self_test_partitions.py'
       - 'tools/*promotion*.py'
       - 'tools/*mint_nightly_lock.py'
@@ -85,6 +91,26 @@ jobs:
           name: agent-e2e-postgres-contracts-${{ github.run_attempt }}
           path: agent-e2e-postgres-contracts.xml
           if-no-files-found: error
+  runner-tool-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.13.5
+          terraform_wrapper: false
+      - name: Install the self-test dependencies
+        run: python -m pip install -r tools/requirements-validation.txt
+      - name: Allow the unprivileged user namespaces the trial sandbox is built on
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the tests that need Terraform or a sandbox, and refuse a skip
+        run: python tools/self_test_partitions.py runner-tools --junit runner-tool-contracts.xml
   contracts:
     runs-on: ubuntu-latest
     timeout-minutes: 20

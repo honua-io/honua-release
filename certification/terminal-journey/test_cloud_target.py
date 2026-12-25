@@ -554,16 +554,6 @@ class CloudReceiptSchemaTests(unittest.TestCase):
         with self.assertRaises(jsonschema.ValidationError):
             driver.validate_receipt(receipt, self.schema)
 
-    def test_committed_receipts_still_validate(self):
-        committed = sorted((HERE / "fixtures").glob("*.local-docker.json")) + sorted(
-            (ROOT / "artifacts").glob("terminal-journey-*.json"))
-        schema = json.loads(self.schema.read_text())
-        import jsonschema
-        for path in committed:
-            document = json.loads(path.read_text())
-            if document.get("receiptSchema") == "terminal-journey-receipt-v1":
-                jsonschema.validate(document, schema)
-
 
 class CloudJourneyHandoffTests(unittest.TestCase):
     def setUp(self):

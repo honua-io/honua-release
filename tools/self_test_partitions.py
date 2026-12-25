@@ -35,14 +35,15 @@ DATABASE_TEST_FILES = (
     "tools/test_agent_e2e_studio_tenant_database.py",
 )
 
-# The single tests skip where the runner lacks a tool, a shipped binary or a sibling checkout.
-ALLOWED_SKIPS = (
-    *(f"{file}::" for file in DATABASE_TEST_FILES),
+# These need Terraform or user namespaces, which the partitions' runner lacks; the `runner-tools` command,
+# run by agent-e2e-contracts.yml with both present, executes the same list and refuses any skip.
+RUNNER_TOOL_TESTS = (
     "e2e/test_cloud.py::test_cell_operation_policy_literal_is_accepted_by_terraform_for_the_iac_type",
-    "tools/test_agent_e2e_aws_install.py::test_real_binary_catalog_and_development_issuer",
-    "tools/test_g3_compose_quickstart.py::test_live_public_quickstart_when_the_server_checkout_is_present",
     "tools/ai_journey_eval/test_isolation_and_campaign.py::test_sandbox_drops_capabilities_before_exec",
 )
+
+ALLOWED_SKIPS = (*(f"{file}::" for file in DATABASE_TEST_FILES), *RUNNER_TOOL_TESTS)
+UNSKIPPED_RUNS = {"database": DATABASE_TEST_FILES, "runner-tools": RUNNER_TOOL_TESTS}
 
 
 def is_allowed_skip(nodeid, allowed_skips=ALLOWED_SKIPS):
@@ -131,21 +132,21 @@ def run_pytest(root, arguments, record):
         sys.path[:] = previous_import_path
 
 
-def require_every_file_executed(files, record):
+def require_every_target_executed(targets, record):
     if record.skipped:
-        raise ValueError(f"database tests were skipped: {', '.join(sorted(record.skipped))}")
-    executed = {node.split("::", 1)[0] for node in record.executed}
-    idle = [file for file in files if file not in executed]
+        raise ValueError(f"tests were skipped: {', '.join(sorted(record.skipped))}")
+    idle = [target for target in targets
+            if not any(node == target or node.startswith(f"{target}::") for node in record.executed)]
     if idle:
-        raise ValueError(f"database test files executed nothing: {', '.join(idle)}")
+        raise ValueError(f"executed nothing: {', '.join(idle)}")
 
 
-def run_database_tests(root, junit, files=DATABASE_TEST_FILES):
+def run_without_skips(root, junit, targets):
     record = ExecutionRecord()
-    exit_code = run_pytest(root, [*files, "-q", f"--junitxml={junit.resolve()}"], record)
+    exit_code = run_pytest(root, [*targets, "-q", f"--junitxml={junit.resolve()}"], record)
     if exit_code == 0:
         try:
-            require_every_file_executed(files, record)
+            require_every_target_executed(targets, record)
         except ValueError as error:
             print(error, file=sys.stderr)
             exit_code = 1
@@ -204,15 +205,15 @@ def main():
     run = commands.add_parser("run")
     run.add_argument("partition", type=int, choices=range(PARTITION_COUNT))
     run.add_argument("--output", type=Path, required=True)
-    database = commands.add_parser("database")
-    database.add_argument("--junit", type=Path, required=True)
+    for name in UNSKIPPED_RUNS:
+        commands.add_parser(name).add_argument("--junit", type=Path, required=True)
     verify = commands.add_parser("verify")
     verify.add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.command == "run":
         return run_partition(Path(__file__).resolve().parents[1], args.partition, args.output)
-    if args.command == "database":
-        return run_database_tests(Path(__file__).resolve().parents[1], args.junit)
+    if args.command in UNSKIPPED_RUNS:
+        return run_without_skips(Path(__file__).resolve().parents[1], args.junit, UNSKIPPED_RUNS[args.command])
     verify_receipts([json.loads(path.read_text()) for path in sorted(args.directory.glob("partition-*.json"))])
     print("All six self-test partitions executed the complete inventory exactly once.")
     return 0

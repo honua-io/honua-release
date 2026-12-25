@@ -5,8 +5,9 @@
 # false-passes is the worst kind (it manufactures release confidence). So:
 #   - the mcp job runs the real checker at the exact evidenceSources.mcp producer SHA and parses it with
 #     certification/parse_conformance.py, which FAILS on any manifest FAIL, on a reference impl that
-#     is not FULL, and — the anti-false-pass guard — on NO verdict at all (vacuous/no evidence). That
-#     parser is self-tested in-job before it is trusted.
+#     is not FULL, on a reference tool that the pinned honua-server does not serve, and — the
+#     anti-false-pass guard — on NO verdict at all (vacuous/no evidence). That parser is self-tested
+#     in-job before it is trusted.
 #   - the OGC/STAC CITE suites need a live candidate server, so they report BLOCKED honestly until
 #     a candidate endpoint is provided — never a fake green.
 #
@@ -34,6 +35,7 @@ on:
     paths:
       - "certification/parse_conformance.py"
       - "certification/test_conformance.py"
+      - "tools/check_mcp_roster.py"
       - "platform-manifest.yaml"
       - ".github/workflows/certification.yml"
   schedule:
@@ -199,7 +201,7 @@ jobs:
             # Turn the human output into a verdict that can FAIL (parser is self-tested above). The
             # parser exits nonzero on a fail verdict; `|| true` stops that from aborting the step under
             # `bash -e` — we read the verdict from its printed status= line, not its exit code.
-            VERDICT="$(printf '%s' "$OUT" | python "$GITHUB_WORKSPACE/certification/parse_conformance.py" --rc "$RC" || true)"
+            VERDICT="$(printf '%s' "$OUT" | python "$GITHUB_WORKSPACE/certification/parse_conformance.py" --rc "$RC" --producer-root "$PWD" || true)"
             STATUS="$(printf '%s\n' "$VERDICT" | sed -n 's/^status=//p')"
             WHY="$(printf '%s\n' "$VERDICT" | sed -n 's/^why=//p') [producer=${REPO}@${SHA:0:12}; artifact=${ARTIFACT}]"
             [ -n "$STATUS" ] || { STATUS=fail; WHY="parser produced no verdict"; }
