@@ -10,6 +10,7 @@ from urllib.parse import quote
 import zipfile
 
 from .client import RequestSpec, TargetConfig, featureserver_layer_path
+from .xml_routes import soap_request
 
 MIN_NEST_DEPTH = 4
 MAX_NEST_DEPTH = 48
@@ -123,15 +124,13 @@ def build_wkt_geojson_request(rng: random.Random, target: TargetConfig, index: i
     )
 
 
-def build_xml_request(rng: random.Random, target: TargetConfig, index: int) -> RequestSpec:
+def build_xml_request(rng: random.Random, _target: TargetConfig, index: int) -> RequestSpec:
     depth = rng.randint(MIN_NEST_DEPTH, MAX_NEST_DEPTH)
     nested = "<n>" * depth + "v" + "</n>" * max(0, depth + rng.choice((-1, 0, 1)))
     doc = _mutate_text(rng, rng.choice(XML_FRAGMENTS) + nested)
     if index % 2 == 0:
         return RequestSpec("POST", "/wfs", headers={"Content-Type": "application/xml"}, body=doc.encode("utf-8"))
-    svc = quote(target.service_name, safe="")
-    encoded = quote(doc, safe="")
-    return RequestSpec("GET", f"/ogc/services/{svc}/wms?SERVICE=WMS&REQUEST=GetMap&SLD_BODY={encoded}")
+    return soap_request(doc)
 
 
 def _write_entries(archive: zipfile.ZipFile, rng: random.Random) -> None:
@@ -185,6 +184,6 @@ SURFACE_REQUEST_BUILDERS: dict[str, Callable[[random.Random, TargetConfig, int],
     "odata": build_odata_request,
     "geoservices-where": build_where_request,
     "wkt-geojson": build_wkt_geojson_request,
-    "xml-fes-wfs-sld": build_xml_request,
+    "xml-wfs-soap": build_xml_request,
     "zip-import": build_zip_request,
 }

@@ -74,8 +74,13 @@ class Publication:
 
 
 def guid(kind: str, number: int) -> str:
-    """The server names every key, connection and job with a GUID."""
+    """The server names every key and connection with a GUID."""
     return f"{kind}{number:07x}-0000-4000-8000-000000000001"
+
+
+def job_name(kind: str, number: int) -> str:
+    """Background jobs are named with a GUID without its hyphens."""
+    return guid(kind, number).replace("-", "")
 
 
 def wrapped(data: Any, status: int = 200) -> Answer:
@@ -84,6 +89,11 @@ def wrapped(data: Any, status: int = 200) -> Answer:
 
 def refused(status: int) -> Answer:
     return Answer(status, failure())
+
+
+def physical_name(table: str) -> str:
+    """The name an import gives the table it stores its rows in."""
+    return f"imported_{table}"
 
 
 class FakeService:
@@ -182,7 +192,7 @@ class FakeService:
         if self.stored_password != self.world.database_password:
             return Answer(500)
         if (method, path) == ("GET", "tables"):
-            return wrapped({"tables": [{"schema": "public", "table": name} for name in self.tables]})
+            return Answer(200, {"tables": [{"schema": "public", "table": name} for name in self.tables]})
         if (method, path) == ("POST", "layers"):
             return self._publish(options["json"])
         assert method == "DELETE", f"the suite made an unexpected request: {method} {path}"
@@ -195,7 +205,7 @@ class FakeService:
         rows = self.tables[table]
         if rows <= SYNCHRONOUS_PUBLISH_ROWS:
             return wrapped({"storageLayerId": self._commit_layer(name, table), "serviceName": name}, 201)
-        job = Publication(guid("b", len(self.publications) + 1), table, rows, self.world.time.now, self.publish_outcome)
+        job = Publication(job_name("b", len(self.publications) + 1), table, rows, self.world.time.now, self.publish_outcome)
         self.publications[job.job_id] = job
 
         def commit() -> None:
@@ -268,9 +278,9 @@ class FakeService:
         return Answer(200, {"numberMatched": self.tables[self.collections[int(found[1])]]})
 
     def _create_feature(self, feature: dict[str, Any]) -> Answer:
-        feature_id = str(len(self.features) + 1)
+        feature_id = len(self.features) + 1
         lost = self.lose_writes_after is not None and self.world.time.now >= self.lose_writes_after
-        self.features[feature_id] = {} if lost else {**feature, "id": feature_id}
+        self.features[str(feature_id)] = {} if lost else {**feature, "id": feature_id}
         return Answer(201, {**feature, "id": feature_id})
 
     def _mint_key(self) -> Answer:
@@ -282,13 +292,13 @@ class FakeService:
         if key_id not in self.minted:
             return refused(404)
         self.keys[self.minted[key_id]] = False
-        return wrapped({})
+        return wrapped({"id": key_id, "status": "revoked"})
 
     def _import(self, options: dict[str, Any]) -> Answer:
         content = options["files"]["file"][1]
         rows = content.read().count(b"\n") - 1 if hasattr(content, "read") else 1
         worker = self.world.tasks[(len(self.jobs) // IMPORTS_PER_TASK) % len(self.world.tasks)].rsplit("/", 1)[-1]
-        job_id = guid("f", len(self.jobs) + 1)
+        job_id = job_name("f", len(self.jobs) + 1)
         self.jobs[job_id] = Job(options["data"]["TableName"], rows, worker, self.world.time.now)
         url = f"/api/v1/admin/import/jobs/{job_id}"
         return Answer(202, {"jobId": job_id, "statusUrl": url, "cancelUrl": f"{url}/cancel"})
@@ -299,7 +309,7 @@ class FakeService:
 
     def _diagnostics(self, job_id: str) -> Answer:
         lost = self.lost_attempts.get(job_id)
-        return wrapped({"events": {"items": [lost] if lost else []}})
+        return Answer(200, {"events": {"items": [lost] if lost else []}})
 
     def _cancel(self, job_id: str) -> Answer:
         job = self.jobs.get(job_id)
@@ -318,11 +328,12 @@ class FakeService:
         self._advance(job)
         elapsed = (self.world.time.now - job.started) / self._duration(job)
         stored = job.outcome == COMPLETED
-        return Answer(200, {
+        known = {
             "status": 1 if job.outcome is None else job.outcome, "instanceId": job.worker, "errorCode": job.error_code,
             "featuresProcessed": int(job.rows * min(elapsed, 1)), "schema": "public" if stored else None,
             "connectionId": CONNECTION if stored and self.stored_password is not None else None,
-            "physicalTableName": job.table if stored else None})
+            "physicalTableName": physical_name(job.table) if stored else None}
+        return Answer(200, {name: value for name, value in known.items() if value is not None})
 
     def _duration(self, job: Job) -> float:
         return job.rows / self.rows_per_second if job.rows > 1 else 1
@@ -340,7 +351,7 @@ class FakeService:
             return
         if done_at <= gone_at:
             job.outcome = COMPLETED
-            self.tables[job.table] = job.rows - (self.lost_rows if job.rows > 1 else 0)
+            self.tables[physical_name(job.table)] = job.rows - (self.lost_rows if job.rows > 1 else 0)
             return
         if self.interrupted_outcome == COMPLETED:
             self._lose_attempt(job)
@@ -350,7 +361,7 @@ class FakeService:
         if job.outcome == FAILED:
             self.world.find("background-job-failed", evidenceRefs=[f"execution-job:{self._id_of(job)}"])
         if self.leave_partial_table:
-            self.tables[job.table] = job.rows // 2
+            self.tables[physical_name(job.table)] = job.rows // 2
 
     def _id_of(self, job: Job) -> str:
         return next(job_id for job_id, item in self.jobs.items() if item is job)

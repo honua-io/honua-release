@@ -27,7 +27,7 @@ def test_all_surface_builders_are_registered_and_deterministic():
         "odata",
         "geoservices-where",
         "wkt-geojson",
-        "xml-fes-wfs-sld",
+        "xml-wfs-soap",
         "zip-import",
     }
     assert set(payloads.SURFACE_REQUEST_BUILDERS) == expected
@@ -57,9 +57,9 @@ def test_text_and_xml_builders_encode_target_and_alternate_modes():
     assert wkt_post.path == "/ogc/features/collections/write%20layer/items"
 
     xml_wfs = payloads.build_xml_request(random.Random(5), target, 0)
-    xml_wms = payloads.build_xml_request(random.Random(5), target, 1)
+    xml_soap = payloads.build_xml_request(random.Random(5), target, 1)
     assert xml_wfs.method == "POST" and xml_wfs.path == "/wfs"
-    assert xml_wms.method == "GET" and "/ogc/services/svc%20name/wms?" in xml_wms.path
+    assert xml_soap.method == "POST" and xml_soap.path == "/services" and xml_soap.headers["Content-Type"] == "text/xml"
 
 
 def test_zip_builder_produces_all_four_adversarial_variants_and_optional_auth_header():
