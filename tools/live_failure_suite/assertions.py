@@ -180,6 +180,7 @@ def observation_from_dict(data: dict[str, Any]) -> CaseObservation:
         started_at=str(data.get("startedAt", "")),
         ended_at=str(data.get("endedAt", "")),
         inconclusive=str(redact_value(data.get("inconclusive", ""))),
+        rig_faults=tuple(str(redact_value(item)) for item in data.get("rigFaults") or ()),
     )
 
 

@@ -69,6 +69,8 @@ def test_workflow_checks_zero_executed_skipped_and_missing_assertions():
         'counts.get("missing_assertion", 1) == 0',
         'counts.get("unexpected_fail", 1) == 0',
         'counts.get("unexpected_pass", 1) == 0',
+        'counts.get("inconclusive", 1) == 0',
+        'counts.get("rig_fault", 1) == 0',
     ):
         assert token in text
 

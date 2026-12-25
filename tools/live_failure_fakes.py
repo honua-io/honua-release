@@ -35,7 +35,7 @@ COMPOSITE_ALARMS = {ALARMS["OpsAlarmSiteDown"]}
 INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
     "Targets": f"arn:aws:elasticloadbalancing:us-east-1:{ACCOUNT}:targetgroup/t/1",
-    "ApplicationDatabaseCredentials": f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:ApplicationDatabaseCredentials-x",
+    "ApplicationDatabaseCredentials": f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:ApplicationDatabaseCredenti-a1B2c3D4e5F6-g7H8i9",
     "ApplicationLogs": LOG_GROUP, **ALARMS,
 }
 START = dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc)

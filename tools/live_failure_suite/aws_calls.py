@@ -1,9 +1,12 @@
-"""AWS calls of one run: paging, and a record of every call that changes something."""
+"""AWS calls of one run: paging, and a record of every call that changes something or that AWS refused."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
+
+from aws_refusals import REFUSAL_CODES, Refusal
+from launch_stack_aws import AwsCommandError
 
 from .waiting import Clock
 
@@ -11,6 +14,7 @@ READ_OPERATION_PREFIXES = ("describe-", "filter-", "get-", "list-")
 MAX_PAGES = 50
 
 AwsCall = Callable[..., dict[str, Any]]
+Result = TypeVar("Result")
 
 
 @dataclass
@@ -20,12 +24,27 @@ class RecordedAws:
     aws: AwsCall
     clock: Clock
     changes: list[tuple[float, str]] = field(default_factory=list)
+    refusals: list[tuple[str, Refusal]] = field(default_factory=list)
 
     def __call__(self, *command: str) -> dict[str, Any]:
         service, operation, *_ = command
         if not operation.startswith(READ_OPERATION_PREFIXES):
             self.changes.append((self.clock.monotonic(), f"{service}:{operation}"))
-        return self.aws(*command)
+        return self.noting_refusal(f"{service} {operation}", lambda: self.aws(*command))
+
+    def noting_refusal(self, called: str, call: Callable[[], Result]) -> Result:
+        """Remember a refusal by the call it answered, because a caller may go on without the answer."""
+        try:
+            return call()
+        except AwsCommandError as error:
+            if error.error_code in REFUSAL_CODES:
+                self.refusals.append((called, error.refusal or Refusal(called)))
+            raise
+
+    def take_refusals(self) -> list[tuple[str, Refusal]]:
+        """The refusals nobody has answered for yet."""
+        taken, self.refusals = self.refusals, []
+        return taken
 
     def changes_between(self, started: float, ended: float) -> list[str]:
         return [name for at, name in self.changes if started < at <= ended]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 import re
 from typing import Any, Callable, Sequence
 
@@ -48,4 +49,5 @@ def run_live(cases: Sequence[CaseSpec], context: TargetContext, inputs: LiveInpu
     deadline = Deadline.after(inputs.clock, inputs.minutes * 60 - CLEAN_UP_RESERVE_SECONDS)
     harness = Harness(aws, GateStack(aws, installation), api, layer, deadline, InboxLog(api),
                       inputs.installer_update, inputs.evidence)
-    return SuiteRunner(harness, context, print).run(cases)
+    # A job's log is no terminal, so Python would keep these lines back until the run ends.
+    return SuiteRunner(harness, context, partial(print, flush=True)).run(cases)

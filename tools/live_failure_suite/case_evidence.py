@@ -10,8 +10,8 @@ from .case_session import CaseSession, Harness
 from .cause_evidence import EvidenceJudge, EvidenceSource, EvidenceStatus, Fact, SourceRead
 from .evidence_reads import read_source, with_one_retry
 from .gate_stack import as_utc
+from .ops_inbox import inbox_record
 from .procedures import Procedure
-from .readable_names import ReadableNames
 from .server_log import LOG_GROUP_RESOURCE, ServerLog
 
 CASES_DIRECTORY = "cases"
@@ -48,16 +48,10 @@ class CaseEvidence:
 
     def _judge(self) -> EvidenceJudge:
         values = with_one_retry(self.procedure.learned_values, self.harness.deadline)
-        return EvidenceJudge(self.harness.evidence.issues, values, self._redacted)
+        return EvidenceJudge(self.harness.evidence.issues, values, self.harness.redacted)
 
     def _read(self, source: EvidenceSource, read: Callable[[], list[Fact]]) -> SourceRead:
         return read_source(source, lambda: with_one_retry(read, self.harness.deadline))
-
-    def _redacted(self, value: Any) -> Any:
-        # Imported here, because the redaction imports this package.
-        from gate_stack_evidence import redacted
-
-        return redacted(ReadableNames(self.harness.stack.alarm_ids()).in_value(value))
 
     def _sources(self, window: tuple[str, str]) -> dict[EvidenceSource, Callable[[], list[Fact]]]:
         stack = self.harness.stack
@@ -93,15 +87,14 @@ class CaseEvidence:
             return
         path = self.harness.evidence.out_dir / CASES_DIRECTORY / f"{record['caseId']}-attempt-{record['attempt']}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self._redacted(record), indent=1) + "\n", encoding="utf-8")
+        path.write_text(json.dumps(self.harness.redacted(record), indent=1) + "\n", encoding="utf-8")
 
 
 def inbox_fact(entry: dict[str, Any]) -> Fact:
-    subject = entry.get("subject") or {}
     title, explanation = str(entry.get("title", "")), str(entry.get("explanation", ""))
-    return {"at": entry["detectedAt"], "rule": entry["rule"], "severity": entry.get("severity"), "title": title,
-            "headline": f"{entry['rule']}: {title}", "text": f"{title} {explanation}",
-            "subject": subject, "evidenceRefs": entry.get("evidenceRefs") or []}
+    return {**inbox_record(entry), "at": entry["detectedAt"], "headline": f"{entry['rule']}: {title}",
+            "text": f"{title} {explanation}", "subject": entry.get("subject") or {},
+            "evidenceRefs": entry.get("evidenceRefs") or []}
 
 
 def _inside(window: tuple[str, str], facts: list[Fact]) -> list[Fact]:

@@ -11,6 +11,7 @@ import io
 from typing import Any, ClassVar
 
 from .cause_evidence import EvidenceSource, Fact
+from .phase_times import AWAITING_IMPORTS, COUNTING_ROWS, PUBLISHING
 from .probe_layer import (
     BackgroundJob,
     import_job_path,
@@ -141,6 +142,7 @@ class WorkerKilledMidJob(TaskKill):
                    for job in self.on_stopped_task)
 
     def gather_evidence(self) -> None:
+        self.harness.phases.enter(AWAITING_IMPORTS)
         self.session.watch_until(self._all_jobs_are_over, (JOB_FINISH_LIMIT_SECONDS, "every import to end"))
         self.verdicts = [self._outcome_of(job) for job in self.jobs
                          if job in self.on_stopped_task or job.status != "Completed"]
@@ -293,6 +295,7 @@ class WorkerKilledMidJob(TaskKill):
         return {arn.rsplit("/", 1)[-1] for arn in self.harness.stack.running_task_arns()} <= busy
 
     def _published_rows(self, job: ImportJob) -> int:
+        self.harness.phases.enter(PUBLISHING)
         try:
             job.publication = start_publishing(self.harness.api, imported_table(job.state), {
                 "layerName": job.table, "serviceName": job.table, "srid": 4326})
@@ -302,6 +305,7 @@ class WorkerKilledMidJob(TaskKill):
         self.session.watch_until(
             partial(self._has_ended, job.publication), (PUBLISH_LIMIT_SECONDS, "the imported table to be published"))
         collection = published_collection(job.publication)
+        self.harness.phases.enter(COUNTING_ROWS)
         visible_by = self.harness.clock.monotonic() + LAYER_VISIBLE_SECONDS
 
         def counted() -> bool:

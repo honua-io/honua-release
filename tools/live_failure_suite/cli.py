@@ -176,7 +176,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                "goodImage": args.good_image_uri, "badImage": args.bad_image_uri}
     refusals = {"signIn": _sign_in_answers(args.out), "serviceTotal": answers.total, "serviceFile": SERVICE_ANSWERS}
     report = {**summary.to_dict(), "subject": subject, "refusedAnswers": refusals,
-              "refusedServerActions": run.refused_actions}
+              "refusedServerActions": run.refused_actions,
+              "opsInbox": {"atRest": run.inbox_at_rest, "outsideCases": run.inbox_outside_cases}}
     _write_outputs((report, render_summary_markdown(summary)), args.out, args.summary)
     if summary.exit_code != 0:
         print(f"Live failure suite failed: {redact_value('; '.join(summary.reasons))}", file=sys.stderr)

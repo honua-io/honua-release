@@ -12,6 +12,7 @@ from .aws_calls import AwsCall
 from .gate_stack import as_utc
 
 LOG_GROUP_RESOURCE = "ApplicationLogs"
+READ_LOG_CALL = "logs filter-log-events"
 # A healthy server writes hundreds of lines a minute about requests and health checks; these are the others.
 TROUBLE = "?Warning ?Error ?Fatal ?Exception ?Unhealthy"
 REFUSED_ACTIONS = '"not authorized to perform"'
@@ -45,7 +46,7 @@ class ServerLog:
     def _part(self, span: tuple[dt.datetime, dt.datetime], pattern: str) -> list[dict[str, Any]]:
         start, end = (str(int(moment.timestamp() * 1000)) for moment in span)
         found = self.aws(
-            "logs", "filter-log-events", "--log-group-name", self.group, "--start-time", start, "--end-time", end,
+            *READ_LOG_CALL.split(), "--log-group-name", self.group, "--start-time", start, "--end-time", end,
             "--filter-pattern", pattern, "--max-items", str(LINES_PER_PART))
         lines = [{"at": _utc(event["timestamp"]), "stream": event["logStreamName"], "line": event["message"]}
                  for event in found.get("events") or []]

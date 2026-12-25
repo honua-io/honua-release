@@ -82,7 +82,7 @@ class ServiceApi:
 
     def findings(self) -> list[dict[str, Any]]:
         found = self.request("GET", FINDINGS_PATH).get("findings")
-        if not isinstance(found, list):
+        if not isinstance(found, list) or not all(isinstance(entry, dict) for entry in found):
             raise ServiceError("the ops inbox answered without a findings list")
         return found
 

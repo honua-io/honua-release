@@ -14,10 +14,24 @@ from .evaluator import evaluate_case
 from .evidence_reads import read_source, with_one_retry
 from .injectors import TargetContext, verify_target_before_injection
 from .models import CaseObservation, CaseResult, CaseSpec, OutcomeStatus
+from .ops_inbox import described, distinct, distinct_kinds, inbox_record
+from .phase_times import (
+    AWAITING_HEALTH,
+    CHECKING_OUTCOME,
+    CLEANING_UP,
+    COLLECTING_CAUSE,
+    CONFIRMING_FAULT,
+    GATHERING_EVIDENCE,
+    INJECTING,
+    PREPARING,
+    RECOVERING,
+    WATCHING_INBOX,
+    PhaseLog,
+)
 from .procedures import BakeWindowRelease, DatabaseFailover, GoodUpgrade, Procedure, RolledBackRelease, TaskKill
 from .server_log import LOG_GROUP_RESOURCE, REFUSED_ACTIONS, ServerLog, refused_actions, repeated_write_refusals
 from .service_api import ServiceError
-from .waiting import Clock, Deadline
+from .waiting import Clock, Deadline, StepTimeout
 from .worker_job import WorkerKilledMidJob
 
 HEALTHY_LIMIT_SECONDS = 1200.0
@@ -25,6 +39,8 @@ HEALTHY_LIMIT_SECONDS = 1200.0
 CLEAN_UP_RESERVE_SECONDS = 600.0
 # Replacing one task between cases is normal; a longer gap is an outage no case measures.
 GAP_LIMIT_SECONDS = 300.0
+# An alarm that clears needs one period of five minutes, and its notice some time to reach the inbox.
+INBOX_SETTLE_SECONDS = 600.0
 
 PROCEDURES: dict[str, type[Procedure]] = {
     "ecs_task_kill": TaskKill,
@@ -47,6 +63,9 @@ class SuiteRun:
     problems: list[str] = field(default_factory=list)
     # How often AWS refused the server each action during the run, or why that is not known.
     refused_actions: dict[str, Any] = field(default_factory=dict)
+    # The entries open before the first case, those that closed while the install settled, or why neither is known.
+    inbox_at_rest: dict[str, Any] = field(default_factory=dict)
+    inbox_outside_cases: list[dict[str, Any]] = field(default_factory=list)
 
 
 def describe(error: BaseException) -> str:
@@ -71,37 +90,50 @@ class CaseRunner:
         except Exception as error:  # noqa: BLE001
             observation = self._unmeasured()
             problems.append(describe(error))
+        self._harness.phases.enter(COLLECTING_CAUSE)
         notes = self._notes()
         evidence, uncollected = self._cause_evidence()
+        self._harness.phases.enter(CLEANING_UP)
         problems += uncollected + self._clean_up()
-        return replace(observation, error="; ".join(problems), notes=notes, cause_evidence=evidence)
+        return replace(observation, error="; ".join(problems), notes=notes, cause_evidence=evidence,
+                       rig_faults=self._harness.take_rig_faults())
 
     def _inject(self) -> None:
+        self._harness.phases.enter(PREPARING)
         verify_target_before_injection(self._harness.aws, self._session.spec, self._context)
         self._procedure.prepare()
         problems = self._harness.stack.health_problems() + self._harness.stack.alarm_problems()
         if problems:
             raise RuntimeError(f"nothing was injected, because the install is not healthy: {'; '.join(problems)}")
         self._session.write_baseline()
+        self._harness.phases.enter(INJECTING)
         self._procedure.inject()
         self._session.injected = self._harness.clock.moment()
+        self._harness.phases.enter(CONFIRMING_FAULT)
         self._procedure.confirm_fault()
 
     def _measure(self) -> CaseObservation:
+        phases = self._harness.phases
+        phases.enter(RECOVERING)
         recovery = self._session.wait_for_recovery(self._procedure.restored, self._procedure.monitoring_seconds)
         actions = self._session.operator_actions(recovery)
+        phases.enter(GATHERING_EVIDENCE)
         self._procedure.gather_evidence()
+        phases.enter(WATCHING_INBOX)
         self._session.settle_inbox(self._procedure.quiet_inbox_seconds)
+        phases.enter(CHECKING_OUTCOME)
         self._session.require_lasting_recovery()
         probe = self._session.verify_probe()
         judged_seconds, clock = self._procedure.judged_recovery(recovery)
+        entries = self._session.judged_inbox_entries()
         return replace(
             self._unmeasured(),
             recovery_seconds=judged_seconds,
             recovery_clock=clock,
             data_probe=probe,
             operator_actions=len(actions),
-            ops_inbox_entries=self._session.judged_inbox_kinds(),
+            ops_inbox_entries=distinct_kinds(entries),
+            ops_inbox_records=tuple(self._harness.redacted([inbox_record(entry) for entry in entries])),
             extra_checks=self._procedure.checks(),
             inconclusive=self._procedure.inconclusive(),
             ended_at=self._harness.clock.moment().utc,
@@ -160,15 +192,52 @@ class SuiteRunner:
     def run(self, cases: Sequence[CaseSpec]) -> SuiteRun:
         run = SuiteRun()
         try:
+            self._judge_inbox_at_rest(run)
             started = self._harness.clock.moment().utc
             self._harness.layer.create(self._harness.deadline)
             self._run_cases(cases, run)
-            run.problems += self._entries_outside_cases(started) + self._refused_writes(started, run)
+            run.problems += self._entries_outside_cases(started, run) + self._refused_writes(started, run)
         except Exception as error:  # noqa: BLE001
             run.problems.append(describe(error))
         finally:
-            run.problems += self._leave_healthy()
+            run.problems += [*self._leave_healthy(), *self._harness.take_rig_faults()]
         return run
+
+    def _judge_inbox_at_rest(self, run: SuiteRun) -> None:
+        """An entry that stays open on a healthy install fails the run, whenever the server dates it. Judged before the
+        probe layer exists, because an import or a publication can open entries of its own."""
+        run.problems += self._wait_until_healthy()
+        try:
+            still_open, closed = self._settled_inbox()
+            run.inbox_at_rest = {"open": self._records(still_open), "closedWhileSettling": self._records(closed)}
+            run.problems += self._inbox_problem("open at rest, before any case", still_open)
+        except Exception as error:  # noqa: BLE001
+            run.inbox_at_rest = {"notRead": describe(error)}
+            run.problems.append(f"the ops inbox could not be read at rest: {describe(error)}")
+
+    def _settled_inbox(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """The entries that stay open, and those that closed within the time an alarm needs to clear."""
+        reads: list[list[dict[str, Any]]] = []
+
+        def is_empty() -> bool:
+            reads.append(with_one_retry(self._harness.inbox.read, self._harness.deadline))
+            return not reads[-1]
+
+        try:
+            self._harness.deadline.wait_until(is_empty, (INBOX_SETTLE_SECONDS, "the ops inbox to be empty"))
+        except StepTimeout:
+            # What is still open now is a standing entry, which the caller reports.
+            pass
+        self._harness.inbox.report_at_rest(reads[-1])
+        open_ids = {entry["id"] for entry in reads[-1]}
+        return reads[-1], [entry for entry in distinct(sum(reads, [])) if entry["id"] not in open_ids]
+
+    def _records(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return self._harness.redacted([inbox_record(entry) for entry in entries])
+
+    def _inbox_problem(self, where: str, entries: list[dict[str, Any]]) -> list[str]:
+        return [f"ops-inbox entries {where}: {', '.join(sorted(distinct_kinds(entries)))}; "
+                f"{'; '.join(map(described, self._records(entries)))}"] if entries else []
 
     def _run_cases(self, cases: Sequence[CaseSpec], run: SuiteRun) -> None:
         for index, spec in enumerate(cases):
@@ -178,12 +247,27 @@ class SuiteRunner:
             self._run_case(spec, run, sum(PROCEDURES[later.case_id].minimum_seconds for later in cases[index + 1:]))
 
     def _run_case(self, spec: CaseSpec, run: SuiteRun, reserved_seconds: float) -> None:
-        """Run the case, and again with a bigger job while its fault proved nothing and the later cases keep their time."""
+        """Run the case and keep the times of its phases, also when it could not start or ended the run."""
+        phases = PhaseLog(self._harness.clock, lambda phase: self._report(f"{spec.case_id}: {phase}"))
+        try:
+            self._run_attempts((spec, replace(self._harness, phases=phases)), run, reserved_seconds)
+        finally:
+            phases.end()
+            seen = run.observations.get(spec.case_id) or CaseObservation(
+                spec.case_id, executed=False, skipped_reason="the case never started")
+            run.observations[spec.case_id] = replace(
+                seen, phases=tuple(phases.ended), rig_faults=(*seen.rig_faults, *self._harness.take_rig_faults()))
+
+    def _run_attempts(self, case: tuple[CaseSpec, Harness], run: SuiteRun, reserved_seconds: float) -> None:
+        """Again with a bigger job while the fault proved nothing and the later cases keep their time."""
+        spec, harness = case
         procedure, attempts = PROCEDURES[spec.case_id], []
         for number in range(1, procedure.max_attempts + 1):
+            harness.phases.attempt = number
+            harness.phases.enter(AWAITING_HEALTH)
             run.problems += self._wait_until_healthy()
             self._report(f"{spec.case_id}: starting" + (f" attempt {number}" if number > 1 else ""))
-            observation = CaseRunner(self._harness, spec, self._context.for_attempt(number)).run()
+            observation = CaseRunner(harness, spec, self._context.for_attempt(number)).run()
             result = evaluate_case(spec, observation)
             attempts.append(_attempt(number, result))
             if procedure.max_attempts > 1:
@@ -199,11 +283,12 @@ class SuiteRunner:
             if result.status is not OutcomeStatus.INCONCLUSIVE or not has_time:
                 return
 
-    def _entries_outside_cases(self, started: str) -> list[str]:
+    def _entries_outside_cases(self, started: str, run: SuiteRun) -> list[str]:
         """An entry no case answered for would otherwise be judged by nobody."""
         self._harness.inbox.read()
-        kinds = self._harness.inbox.unjudged_kinds((started, self._harness.clock.moment().utc))
-        return [f"ops-inbox entries appeared outside every case: {', '.join(sorted(kinds))}"] if kinds else []
+        entries = self._harness.inbox.unjudged_entries((started, self._harness.clock.moment().utc))
+        run.inbox_outside_cases = self._records(entries)
+        return self._inbox_problem("appeared outside every case", entries)
 
     def _refused_writes(self, started: str, run: SuiteRun) -> list[str]:
         """A write that AWS keeps refusing the server fails no single case, so the whole run is searched for it."""
@@ -241,7 +326,7 @@ class SuiteRunner:
         except RuntimeError as error:
             raise RuntimeError(f"{error}: {'; '.join(problems)}") from error
         gap = max(broken_until - started, 0)
-        self._report(f"before this case the install was unhealthy for {gap:.0f} s")
+        self._report(f"until now the install was unhealthy for {gap:.0f} s")
         return [f"the install was unhealthy for {gap:.0f} s outside every case"] if gap > GAP_LIMIT_SECONDS else []
 
     def _read_inbox_if_answered(self) -> None:
