@@ -88,14 +88,14 @@ def test_clean_up_never_drops_a_table_that_is_still_being_published(monkeypatch)
     summary = subject.run("worker_killed_mid_job")
     red(summary, "timed out waiting for a table's publication to end")
     assert "DELETE" not in summary.results[0].error
-    assert "gate_job_run_1_0" in subject.service.tables
+    assert "imported_gate_job_run_1_0" in subject.service.tables
 
 
 def test_a_server_without_a_route_to_delete_tables_is_red_and_names_every_table_of_the_case():
     subject = lab(HA)
     subject.service.lacks_table_delete = True
     summary = subject.run("worker_killed_mid_job")
-    left = [name for name in subject.service.tables if name.startswith("gate_job_")]
+    left = [name for name in subject.service.tables if name.startswith("imported_gate_job_")]
     assert len(left) > 1 and subject.service.services == {}
     for table in left:
         red(summary, f"the server image has no route to delete imported tables, so public.{table} was left behind")
@@ -106,23 +106,23 @@ def test_an_imported_table_that_is_already_gone_is_not_a_missing_route_and_the_o
     delete = subject.service._delete
 
     def delete_after_somebody_else(path):
-        if path.endswith("/gate_job_run_1_1"):
-            subject.service.tables.pop("gate_job_run_1_1", None)
+        if path.endswith("/imported_gate_job_run_1_1"):
+            subject.service.tables.pop("imported_gate_job_run_1_1", None)
         return delete(path)
 
     subject.service._delete = delete_after_somebody_else
     summary = subject.run("worker_killed_mid_job")
-    red(summary, "/gate_job_run_1_1 answered 404")
+    red(summary, "/imported_gate_job_run_1_1 answered 404")
     assert "has no route" not in "; ".join(summary.reasons) and subject.service.tables == {}
 
 
 def test_clean_up_removes_what_it_can_and_reports_every_table_it_cannot():
     subject = lab(HA)
-    subject.service.kept_tables = {"gate_job_run_1_1", "gate_job_run_1_2"}
+    subject.service.kept_tables = {"imported_gate_job_run_1_1", "imported_gate_job_run_1_2"}
     summary = subject.run("worker_killed_mid_job")
-    red(summary, "/gate_job_run_1_1 answered 409")
-    red(summary, "/gate_job_run_1_2 answered 409")
-    assert set(subject.service.tables) == {"gate_job_run_1_1", "gate_job_run_1_2"}
+    red(summary, "/imported_gate_job_run_1_1 answered 409")
+    red(summary, "/imported_gate_job_run_1_2 answered 409")
+    assert set(subject.service.tables) == {"imported_gate_job_run_1_1", "imported_gate_job_run_1_2"}
 
 
 def test_a_service_that_cannot_be_removed_does_not_keep_its_table_from_being_tried():
@@ -131,7 +131,7 @@ def test_a_service_that_cannot_be_removed_does_not_keep_its_table_from_being_tri
     subject.service.refuse_removal = True
     summary = subject.run("worker_killed_mid_job")
     red(summary, "/services/gate_job_run_1_0 answered 409")
-    red(summary, "/tables/public/gate_job_run_1_0 answered 409")
+    red(summary, "/tables/public/imported_gate_job_run_1_0 answered 409")
 
 
 def fail_job_reads(subject: Lab, statuses: list[int]) -> None:
@@ -159,7 +159,7 @@ def test_a_publish_job_read_that_the_service_cannot_answer_is_repeated():
     publish = subject.service._publish
 
     def publish_then_fail_a_read(layer):
-        if layer["table"].startswith("gate_job"):
+        if layer["table"].startswith("imported_gate_job"):
             subject.service.failed_job_reads = [503]
         return publish(layer)
 
@@ -277,14 +277,14 @@ def lose_a_write(subject: Lab) -> None:
 
 
 def keep_a_table(subject: Lab) -> None:
-    subject.service.kept_tables = {"gate_job_run_1_0"}
+    subject.service.kept_tables = {"imported_gate_job_run_1_0"}
 
 
 @pytest.mark.parametrize(("spoil", "reason"), [
     (lose_rows, f"completed with {USUAL_IMPORT_ROWS - 1} of {USUAL_IMPORT_ROWS} rows"),
     (report_something_else, "unexpected ops-inbox entries: disk-full"),
     (lose_a_write, "data loss probe checksum mismatch"),
-    (keep_a_table, "/gate_job_run_1_0 answered 409"),
+    (keep_a_table, "/imported_gate_job_run_1_0 answered 409"),
 ])
 def test_an_attempt_that_proves_nothing_does_not_hide_a_failure_seen_in_it(spoil, reason):
     subject = import_lasting(140)
@@ -383,7 +383,7 @@ def test_a_publication_whose_answer_was_lost_leaves_no_service_and_no_table(acce
     publish = subject.service._publish
 
     def publish_and_lose_the_answer(layer):
-        if not layer["table"].startswith("gate_job"):
+        if not layer["table"].startswith("imported_gate_job"):
             return publish(layer)
         if accepted:
             publish(layer)
@@ -403,7 +403,7 @@ def test_a_new_layer_may_be_unknown_for_a_moment(seconds, overall):
     answer, first_asked = subject.service._features, []
 
     def unknown_at_first(method, path, options):
-        if subject.service.table_of(path).startswith("gate_job"):
+        if subject.service.table_of(path).startswith("imported_gate_job"):
             first_asked.append(subject.world.time.now)
             if subject.world.time.now < first_asked[0] + seconds:
                 return Answer(404)

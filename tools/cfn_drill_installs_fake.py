@@ -11,14 +11,15 @@ import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from server_answer_shapes import PROTOCOL_PROBLEM, failure, problem
+from server_answer_shapes import PROTOCOL_PROBLEM, failure, geoservices_refusal, problem
 
 if TYPE_CHECKING:
     from cfn_drill_fakes import FakeAccount, Stack
 
 CONNECTION_ID = "c0000000-0000-4000-8000-000000000001"
-IMPORT_ID = "f0000000-0000-4000-8000-000000000001"
-PUBLISH_ID = "b0000000-0000-4000-8000-000000000001"
+# Background jobs are named with a GUID without its hyphens.
+IMPORT_ID = "f0000000000040008000000000000001"
+PUBLISH_ID = "b0000000000040008000000000000001"
 IMPORT_SECONDS = 4
 
 
@@ -78,7 +79,7 @@ class FakeInstalls:
         if path.startswith("/ogc/") and not stack.data.published:
             return Answer(404, problem(404, kind=PROTOCOL_PROBLEM))
         if path.startswith("/rest/") and not stack.data.published:
-            return Answer(200, {"error": {"code": 404, "message": "Not Found", "details": []}})
+            return Answer(200, geoservices_refusal(404))
         service = "/rest/services/restore_drill/FeatureServer"
         routes = (
             ("GET", "/api/v1/admin/(?:connections|api-keys)", lambda _: wrapped([])),
@@ -91,7 +92,7 @@ class FakeInstalls:
             ("GET", service, lambda _: Answer(200, {"layers": [{"id": 0}]})),
             ("GET", f"{service}/0/query", lambda _: Answer(200, {"objectIds": sorted(map(int, stack.data.features))})),
             ("GET", rf"{service}/[1-9]\d*/query", lambda _: Answer(
-                200, {"error": {"code": 404, "message": "Layer not found", "details": []}})),
+                200, geoservices_refusal(404))),
             ("POST", rf"{service}/0/(\d+)/addAttachment", lambda found: self._attach(stack, options)),
             ("GET", rf"{service}/0/\d+/attachments/(\d+)", lambda found: self._download(stack, found[1])),
             ("GET", "/ogc/features/collections/7/items", lambda _: Answer(
@@ -114,7 +115,7 @@ class FakeInstalls:
         if key_id not in stack.data.keys.values():
             return refused(404)
         stack.data.keys = {key: known for key, known in stack.data.keys.items() if known != key_id}
-        return wrapped({})
+        return wrapped({"id": key_id, "status": "revoked"})
 
     def _import(self, stack: Stack, options: dict) -> Answer:
         for feature in json.loads(options["files"]["file"][1])["features"]:
@@ -126,9 +127,10 @@ class FakeInstalls:
         return stack.data.imported_at is not None and self._account.time.now >= stack.data.imported_at
 
     def _import_job(self, stack: Stack) -> Answer:
-        done = self._is_imported(stack)
-        return Answer(200, {"status": 2 if done else 1, "connectionId": CONNECTION_ID if done else None,
-                            "schema": "public" if done else None, "physicalTableName": "restore_drill" if done else None})
+        if not self._is_imported(stack):
+            return Answer(200, {"status": 1})
+        return Answer(200, {"status": 2, "connectionId": CONNECTION_ID, "schema": "public",
+                            "physicalTableName": "imported_restore_drill"})
 
     def _publish(self, stack: Stack, layer: dict) -> Answer:
         if not self._is_imported(stack):
@@ -144,9 +146,9 @@ class FakeInstalls:
     @staticmethod
     def _create(stack: Stack, feature: dict) -> Answer:
         stack.data.last_feature += 1
-        feature_id = str(stack.data.last_feature)
-        stack.data.features[feature_id] = {**feature, "id": feature_id}
-        return Answer(201, stack.data.features[feature_id])
+        created = {**feature, "id": stack.data.last_feature}
+        stack.data.features[str(created["id"])] = created
+        return Answer(201, created)
 
     @staticmethod
     def _delete(stack: Stack, feature_id: str) -> Answer:

@@ -18,6 +18,7 @@ from .client import (
     send_http,
 )
 from .parser_fuzz_payloads import SURFACE_REQUEST_BUILDERS
+from .xml_routes import SOAP_PATH, SOAP_READER_REFUSAL
 
 DEFAULT_BUDGET_S = 60.0
 DEFAULT_PER_CASE_TIMEOUT_S = 5.0
@@ -30,7 +31,7 @@ FUZZ_SURFACES = (
     "odata",
     "geoservices-where",
     "wkt-geojson",
-    "xml-fes-wfs-sld",
+    "xml-wfs-soap",
     "zip-import",
 )
 
@@ -136,6 +137,10 @@ def _evaluate_case(
     if leaks:
         return result.elapsed_ms, _failure_record(
             case, config.seed, (result.status, result.elapsed_ms, f"error detail leak: {leaks}"),
+        )
+    if case.spec.path == SOAP_PATH and SOAP_READER_REFUSAL not in result.text:
+        return result.elapsed_ms, _failure_record(
+            case, config.seed, (result.status, result.elapsed_ms, f"malformed XML not refused as such: HTTP {result.status}"),
         )
     if result.elapsed_ms > budget_ms:
         return result.elapsed_ms, _failure_record(

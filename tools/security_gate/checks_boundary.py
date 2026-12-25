@@ -8,6 +8,7 @@ import http.client
 import ipaddress
 import json
 from urllib.parse import quote
+import xml.etree.ElementTree as ElementTree
 
 from .client import (
     HTTP_BAD_REQUEST,
@@ -23,6 +24,15 @@ from .client import (
     send_http,
 )
 from .session_csrf import run_cross_site_session_checks
+from .xml_routes import (
+    WPS_READER_REFUSAL,
+    first_map_layer,
+    map_capabilities_request,
+    map_request,
+    nested_elements,
+    with_style_document,
+    wps_request,
+)
 
 HTTP_UNAUTHORIZED = 401
 HTTP_FORBIDDEN = 403
@@ -49,8 +59,8 @@ DEFAULT_PG_PORT = 5432
 
 FILTER_NEST_DEPTH = 80
 XML_NEST_DEPTH = 150
-WMS_XML_NEST_DEPTH = 80
 GEOJSON_NEST_DEPTH = 120
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 BURST_REQUEST_COUNT = 20
 BURST_MAX_WORKERS = 8
@@ -66,6 +76,7 @@ class _NamedProbe:
     allow_jsonrpc_auth_error: bool = False
     allowed_statuses: frozenset[int] = frozenset()
     check_feature_cap: bool = False
+    refusal: str = ""
 
 
 def _send_safe(base_url: str, spec: RequestSpec, timeout: float) -> tuple[HttpResult | None, str]:
@@ -238,6 +249,11 @@ def _parser_baseline_controls(target: TargetConfig) -> tuple[_NamedProbe, ...]:
     )
 
 
+XML_ROUTE_CONTROLS = (
+    _NamedProbe("parser-bounds", "control-wps-capabilities", wps_request("")),
+)
+
+
 def _evaluate_baseline_control(target: TargetConfig, probe: _NamedProbe) -> CheckOutcome:
     result, error = _send_safe(target.base_url, probe.spec, target.timeout_s)
     if result is None:
@@ -247,7 +263,6 @@ def _evaluate_baseline_control(target: TargetConfig, probe: _NamedProbe) -> Chec
 
 
 def _parser_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
-    svc = quote(target.service_name, safe="")
     lid = quote(str(target.layer_id), safe="")
     write_lid = quote(str(target.write_layer_id), safe="")
     nested_filter = quote("(" * FILTER_NEST_DEPTH + "a=1" + ")" * FILTER_NEST_DEPTH, safe="")
@@ -255,8 +270,7 @@ def _parser_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
     bad_odata = quote("((((invalid syntax eq", safe="")
     bad_where = quote("1=1;DROP TABLE users--", safe="")
     bad_wkt = quote("S_INTERSECTS(geom,POLYGON((((invalid", safe="")
-    nested_xml = ("<a>" * XML_NEST_DEPTH + "x" + "</a>" * XML_NEST_DEPTH).encode("utf-8")
-    wms_xml = quote("<a>" * WMS_XML_NEST_DEPTH + "x" + "</a>" * WMS_XML_NEST_DEPTH, safe="")
+    nested_xml = nested_elements(XML_NEST_DEPTH)
     nested_geojson = ('{"type":"Feature","geometry":{"type":"Polygon","coordinates":' + "[" * GEOJSON_NEST_DEPTH + "0" + "]" * GEOJSON_NEST_DEPTH + "}}").encode("utf-8")
     return (
         _NamedProbe("parser-bounds", "cql2-deep-nesting", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?filter-lang=cql2-text&filter={nested_filter}")),
@@ -264,8 +278,8 @@ def _parser_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
         _NamedProbe("parser-bounds", "odata-invalid-filter", RequestSpec("GET", f"/odata/Layers({lid})/Features?$filter={bad_odata}")),
         _NamedProbe("parser-bounds", "featureserver-deep-where", RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where={nested_filter}&f=json"), allow_geoservices_envelope=True),
         _NamedProbe("parser-bounds", "featureserver-invalid-where", RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where={bad_where}&f=json"), allow_geoservices_envelope=True),
-        _NamedProbe("parser-bounds", "wfs-nested-xml", RequestSpec("POST", "/wfs", headers={"Content-Type": "application/xml"}, body=nested_xml)),
-        _NamedProbe("parser-bounds", "wms-nested-xml", RequestSpec("GET", f"/ogc/services/{svc}/wms?SERVICE=WMS&REQUEST=GetMap&SLD_BODY={wms_xml}")),
+        _NamedProbe("parser-bounds", "wfs-nested-xml", RequestSpec("POST", "/wfs", headers={"Content-Type": "application/xml"}, body=nested_xml.encode("utf-8"))),
+        _NamedProbe("parser-bounds", "wps-nested-xml", wps_request(nested_xml), refusal=WPS_READER_REFUSAL),
         _NamedProbe("parser-bounds", "geojson-deep-nesting", RequestSpec("POST", f"/ogc/features/collections/{write_lid}/items", headers={"Content-Type": "application/geo+json"}, body=nested_geojson)),
         _NamedProbe("parser-bounds", "wkt-invalid-geometry", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?filter-lang=cql2-text&filter={bad_wkt}")),
     )
@@ -277,14 +291,36 @@ def _evaluate_parser_probe(target: TargetConfig, probe: _NamedProbe) -> CheckOut
         return _fail_outcome(probe.group, probe.name, error)
     leaks = _leaks_for_result(result, target.secrets)
     rejected = result.status in PARSER_REJECT_STATUSES or (probe.allow_geoservices_envelope and _is_geoservices_validation_rejection(result))
-    return CheckOutcome(group=probe.group, name=probe.name, passed=rejected and not leaks, detail=_format_detail(result.status, leaks), status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
+    named = probe.refusal in result.text
+    detail = _format_detail(result.status, leaks) + ("" if named else f"; the answer does not say {probe.refusal!r}")
+    return CheckOutcome(group=probe.group, name=probe.name, passed=rejected and named and not leaks, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
+
+
+def _map_ignores_a_style_document(target: TargetConfig) -> CheckOutcome:
+    group, name = "parser-bounds", "wms-ignores-style-document"
+    listed, error = _send_safe(target.base_url, map_capabilities_request(target), target.timeout_s)
+    if listed is None:
+        return _fail_outcome(group, name, error)
+    try:
+        layer = first_map_layer(listed.text)
+    except (ElementTree.ParseError, ValueError) as exc:
+        return _fail_outcome(group, name, f"no layer to draw: {exc}")
+    request = map_request(target, layer)
+    plain, plain_error = _send_safe(target.base_url, request, target.timeout_s)
+    styled, styled_error = _send_safe(target.base_url, with_style_document(request, layer), target.timeout_s)
+    if plain is None or styled is None:
+        return _fail_outcome(group, name, plain_error or styled_error)
+    drawn = plain.status == HTTP_OK and plain.body.startswith(PNG_SIGNATURE) and not plain.truncated
+    same = styled.status == HTTP_OK and styled.body == plain.body
+    detail = f"HTTP {plain.status} without and HTTP {styled.status} with the document; {'same' if same else 'different'} answers"
+    return CheckOutcome(group=group, name=name, passed=drawn and same, detail=detail, status=styled.status, elapsed_ms=round(styled.elapsed_ms, 2))
 
 
 def run_parser_bound_checks(target: TargetConfig) -> list[CheckOutcome]:
     """Group 2: prove seeded handlers respond 200, then verify malformed inputs reject cleanly."""
-    controls = [_evaluate_baseline_control(target, probe) for probe in _parser_baseline_controls(target)]
+    controls = [_evaluate_baseline_control(target, probe) for probe in (*_parser_baseline_controls(target), *XML_ROUTE_CONTROLS)]
     probes = [_evaluate_parser_probe(target, probe) for probe in _parser_probes(target)]
-    return controls + probes
+    return [*controls, *probes, _map_ignores_a_style_document(target)]
 
 
 def _unauth_and_forged_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:

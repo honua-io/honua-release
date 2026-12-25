@@ -263,7 +263,7 @@ def test_a_detail_too_long_for_its_cell_is_in_the_summary_in_full():
         "cloudformation", "describe-stack-events", "AccessDenied")
     subject.world.time.after(300, lambda: subject.world.find("job-failed", explanation="long " * 200))
     summary = subject.run("worker_killed_mid_job")
-    left = [name for name in subject.service.tables if name.startswith("gate_job_")]
+    left = [name for name in subject.service.tables if name.startswith("imported_gate_job_")]
     text = render_summary_markdown(summary)
     assert left and all(f"public.{name} was left behind" in text for name in left)
     assert len(summary.results[0].error) > 600 and "`worker_killed_mid_job` in full: " in text
