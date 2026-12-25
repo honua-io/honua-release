@@ -186,6 +186,29 @@ def recent_failures(queue, jobs):
     return total
 
 
+def database_section(database, findings):
+    if not isinstance(database, dict) or type(database.get("hasConnectionPoolData")) is not bool:
+        raise ValueError("database telemetry projection missing")
+    counters = ("activeConnections", "connectionAcquisitionTimeouts", "connectionAcquisitionFailures")
+    findings.fields(database, "database.", {"hasConnectionPoolData", *counters, "cacheHitRatio", "errorRate"},
+                    {"connectionPoolUtilization", "cacheLookups", "replicaId", "clusterReplicaCount"})
+    for key in counters + (("cacheLookups",) if "cacheLookups" in database else ()):
+        if type(database[key]) is not int: raise ValueError("database counter malformed")
+        number(database[key])
+    if number(database["cacheHitRatio"], upper=1) and database.get("cacheLookups") == 0:
+        raise ValueError("database cache ratio invented without lookups")
+    # Null: too few requests were measured. A measured rate without errors is 0.
+    if database["errorRate"] is not None: number(database["errorRate"], upper=1)
+    if database.get("replicaId") is not None and (not isinstance(database["replicaId"], str) or not database["replicaId"].strip()):
+        raise ValueError("database replica identity malformed")
+    if database.get("clusterReplicaCount") is not None:
+        if type(database["clusterReplicaCount"]) is not int: raise ValueError("database replica count malformed")
+        number(database["clusterReplicaCount"], lower=1)
+        if database.get("replicaId") is None: raise ValueError("database replica count lacks its replica identity")
+    if database["hasConnectionPoolData"]: number(database.get("connectionPoolUtilization"), upper=1)
+    elif database.get("connectionPoolUtilization") is not None: raise ValueError("database invents absent pool data")
+
+
 def database_source(database, source, generated, findings):
     if not database["hasConnectionPoolData"]:
         if source["completeness"] != "unavailable" or "sourceUnavailable" not in source["reasonCodes"]:
@@ -210,7 +233,8 @@ def database_source(database, source, generated, findings):
     findings.partial_sections.add("database_cache")
 
 
-def health_output(result, method, before, after, bootstrap, findings):
+def health_output(call, bootstrap, findings):
+    result, method, before, after = (call[key] for key in ("result", "method", "before", "after"))
     expected = census(before, bootstrap)
     if census(after, bootstrap) != expected or before["databaseIdentity"] != after["databaseIdentity"] or before["jobs"] != after["jobs"]:
         raise ValueError("underlying health/queue changed inside observation bracket")
@@ -289,26 +313,7 @@ def health_output(result, method, before, after, bootstrap, findings):
         quantiles = [number(row.get(key)) for key in ("p50Ms", "p95Ms", "p99Ms", "maxMs")]
         if quantiles != sorted(quantiles): raise ValueError("serving latency quantiles inverted")
     database = value["database"]
-    if not isinstance(database, dict) or type(database.get("hasConnectionPoolData")) is not bool:
-        raise ValueError("database telemetry projection missing")
-    counters = ("activeConnections", "connectionAcquisitionTimeouts", "connectionAcquisitionFailures")
-    findings.fields(database, "database.", {"hasConnectionPoolData", *counters, "cacheHitRatio", "errorRate"},
-                    {"connectionPoolUtilization", "cacheLookups", "replicaId", "clusterReplicaCount"})
-    for key in counters + (("cacheLookups",) if "cacheLookups" in database else ()):
-        if type(database[key]) is not int: raise ValueError("database counter malformed")
-        number(database[key])
-    if number(database["cacheHitRatio"], upper=1) and database.get("cacheLookups") == 0:
-        raise ValueError("database cache ratio invented without lookups")
-    # Null: too few requests were measured. A measured rate without errors is 0.
-    if database["errorRate"] is not None: number(database["errorRate"], upper=1)
-    if database.get("replicaId") is not None and (not isinstance(database["replicaId"], str) or not database["replicaId"].strip()):
-        raise ValueError("database replica identity malformed")
-    if database.get("clusterReplicaCount") is not None:
-        if type(database["clusterReplicaCount"]) is not int: raise ValueError("database replica count malformed")
-        number(database["clusterReplicaCount"], lower=1)
-        if database.get("replicaId") is None: raise ValueError("database replica count lacks its replica identity")
-    if database["hasConnectionPoolData"]: number(database.get("connectionPoolUtilization"), upper=1)
-    elif database.get("connectionPoolUtilization") is not None: raise ValueError("database invents absent pool data")
+    database_section(database, findings)
     alert = value["alertDispatch"]
     if not isinstance(alert, dict) or any(type(alert.get(key)) is not bool for key in ("dispatcherRunning", "dispatcherEnabled", "storagePollFailing")):
         raise ValueError("alert dispatch availability malformed")
@@ -414,7 +419,7 @@ def judge(fixture, bootstrap, observed):
         if expected["authenticated"]: fingerprints.add(actual["wire"]["expectedCredentialFingerprint"])
         wire.client_observation(actual["client"], frame, actual["wire"], authored["canonicalClient"], version)
         if positive:
-            stamp = health_output(actual["result"], expected["method"], actual["before"], actual["after"], bootstrap, findings)
+            stamp = health_output(actual, bootstrap, findings)
             runtime = restarted if expected["id"].startswith("restarted-") else before
             if stamp <= instant(runtime["startedAt"]): raise ValueError("health was cached from before actual server start")
             generated.append(stamp)
