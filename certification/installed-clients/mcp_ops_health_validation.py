@@ -198,7 +198,7 @@ def database_source(database, source, generated, findings):
     replicas, coverage = database.get("clusterReplicaCount"), source.get("coverage")
     covers_this_replica = (isinstance(coverage, dict) and wire.same_json(coverage.get("observedReplicaCount"), 1)
                            and wire.same_json(coverage.get("expectedReplicaCount"), replicas))
-    if "replicaId" not in database and "clusterReplicaCount" not in database or replicas == 1:
+    if database.get("replicaId") is None or replicas == 1:
         if source["completeness"] != "complete" or replicas == 1 and coverage is not None and not covers_this_replica:
             raise ValueError("available pool telemetry not represented by actual complete source")
         return
@@ -297,7 +297,8 @@ def health_output(result, method, before, after, bootstrap, findings):
     for key in counters + (("cacheLookups",) if "cacheLookups" in database else ()):
         if type(database[key]) is not int: raise ValueError("database counter malformed")
         number(database[key])
-    number(database["cacheHitRatio"], upper=1)
+    if number(database["cacheHitRatio"], upper=1) and database.get("cacheLookups") == 0:
+        raise ValueError("database cache ratio invented without lookups")
     # Null: too few requests were measured. A measured rate without errors is 0.
     if database["errorRate"] is not None: number(database["errorRate"], upper=1)
     if database.get("replicaId") is not None and (not isinstance(database["replicaId"], str) or not database["replicaId"].strip()):
@@ -305,6 +306,7 @@ def health_output(result, method, before, after, bootstrap, findings):
     if database.get("clusterReplicaCount") is not None:
         if type(database["clusterReplicaCount"]) is not int: raise ValueError("database replica count malformed")
         number(database["clusterReplicaCount"], lower=1)
+        if database.get("replicaId") is None: raise ValueError("database replica count lacks its replica identity")
     if database["hasConnectionPoolData"]: number(database.get("connectionPoolUtilization"), upper=1)
     elif database.get("connectionPoolUtilization") is not None: raise ValueError("database invents absent pool data")
     alert = value["alertDispatch"]

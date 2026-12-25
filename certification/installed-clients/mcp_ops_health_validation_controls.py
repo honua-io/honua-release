@@ -374,8 +374,8 @@ class OpsHealthControls(unittest.TestCase):
         for name, change in {
             "before cacheLookups": {},
             "cache lookups counted": {"cacheLookups": 40},
-            "error rate not measured": {"cacheLookups": 0, "errorRate": None},
-            "error rate measured as zero": {"cacheLookups": 0, "errorRate": 0},
+            "error rate not measured": {"cacheLookups": 0, "cacheHitRatio": 0, "errorRate": None},
+            "error rate measured as zero": {"cacheLookups": 0, "cacheHitRatio": 0, "errorRate": 0},
             "only replica": {"replicaId": "replica-a", "clusterReplicaCount": 1},
         }.items():
             with self.subTest(name=name):
@@ -418,6 +418,11 @@ class OpsHealthControls(unittest.TestCase):
         self.assertTrue(validation.judge(FIXTURE, bootstrap(), unhealthy_check(answer(1, {"Buffer": 1}, "Unhealthy")))["positive"])
         self.refused(unhealthy_check(answer(1, {"Buffer": 1}, "Degraded")))
 
+        def hidden_check_status(body):
+            next(entry for entry in body["health"]["entries"] if entry["name"] == "licensing")["status"] = "Degraded"
+            body["overallStatus"] = "Degraded"
+        self.refused(mutate_payload(controls(), hidden_check_status))
+
     def test_malformed_database_answers_refuse(self):
         for field, values in {"errorRate": ("0", False, -0.1, 1.1), "cacheLookups": (None, "4", 1.5, True, -1),
                               "cacheHitRatio": (None, "1"), "clusterReplicaCount": ("1", True)}.items():
@@ -427,11 +432,16 @@ class OpsHealthControls(unittest.TestCase):
         for replica in (7, " "):
             with self.subTest(replicaId=replica):
                 self.refused(mutate_payload(controls(), lambda body, r=replica: body["database"].update(replicaId=r, clusterReplicaCount=1)))
+        self.refused(mutate_payload(controls(), lambda body: body["database"].update(cacheLookups=0, cacheHitRatio=0.5)))
         for field in ("errorRate", "cacheHitRatio", "activeConnections"):
             with self.subTest(missing=field):
                 self.refused(mutate_payload(controls(), lambda body, f=field: body["database"].pop(f)))
 
     def test_new_field_in_any_section_passes_and_is_reported_by_name_only(self):
+        def owned_channel(body):
+            body["alertDispatch"]["channels"] = [{"channel": "owned-channel", "paused": False, "pendingCount": 0, "retryingCount": 0,
+                                                  "deadLetteredCount": 0, "oldestItemAgeSeconds": 0}]
+            return body["alertDispatch"]["channels"][0]
         sections = {
             "addedField": lambda body: body,
             "health.addedField": lambda body: body["health"],
@@ -442,6 +452,7 @@ class OpsHealthControls(unittest.TestCase):
             "servingLatency.protocols[].addedField": lambda body: body["servingLatency"]["protocols"][0],
             "database.addedField": lambda body: body["database"],
             "alertDispatch.addedField": lambda body: body["alertDispatch"],
+            "alertDispatch.channels[].addedField": owned_channel,
             "deploy.addedField": lambda body: body["deploy"],
             "deploy.platformRelease.addedField": lambda body: body["deploy"]["platformRelease"],
             "evidencePosture.addedField": lambda body: body["evidencePosture"],
@@ -481,6 +492,11 @@ class OpsHealthControls(unittest.TestCase):
         def older_server(body):
             self.partial_database(2)(body)
             for field in ("replicaId", "clusterReplicaCount"): body["database"].pop(field)
+        def nameless(change):
+            def without_name(body):
+                change(body)
+                body["database"].pop("replicaId")
+            return without_name
         def unavailable_source(body):
             self.partial_database(2, completeness="unavailable")(body)
             body["evidencePosture"]["status"] = "unavailable"
@@ -493,6 +509,8 @@ class OpsHealthControls(unittest.TestCase):
             "partial for another reason": self.partial_database(2, reasonCodes=["truncated"]),
             "partial with an invented count": self.partial_database(2, coverage={"observedReplicaCount": 1, "expectedReplicaCount": 3}),
             "partial without a replica field": older_server,
+            "partial without the replica's name": nameless(self.partial_database(2)),
+            "complete without the replica's name": lambda body: body["database"].update(clusterReplicaCount=2),
             "partial for no replica": self.partial_database(0),
             "partial for a fractional count": self.partial_database(2.5),
             "partial with two replicas observed": self.partial_database(3, coverage={"observedReplicaCount": 2, "expectedReplicaCount": 3}),
