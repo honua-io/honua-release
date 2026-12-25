@@ -8,6 +8,7 @@ import pytest
 
 from booted_restore_proof import build_booted_receipts
 from cfn_drill_proof import ProofError
+import cfn_drill_runs
 from cfn_drill_runs import restore_proof, upgrade_proof
 from cfn_upgrade_proof import build_upgrade_receipts
 from report_fields import fields, moved_fields
@@ -76,7 +77,8 @@ UPGRADED_DIGEST = "cfnUpgrade.candidateDigest"
 # These state that a step was reached. The tests that drop a step's record prove them.
 REACHED = {"status", "cleanup.alwaysRan", "rdsRestore.status", "serverBoot.status", "cfnUpgrade.changeSetExecuted",
            "cfnUpgrade.rollbackExecuted"}
-NAMED_BY_THE_RUN = {"schema", "observedAt", "stackName", "region"}
+RUN_SETTINGS = {"region": ("eu-west-1", "eu-west-1"), "run_id": ("43", "honua-gate-43-src")}
+RUN_FIELDS = {"region": "region", "run_id": "stackName"}
 
 
 @pytest.fixture
@@ -131,12 +133,32 @@ def test_the_upgrade_proof_follows_each_fact_of_the_candidate(upgraded, name, fi
     assert fields_that_follow_the_candidate(upgraded, upgrade_proof, name) == {field} | upgraded_to
 
 
+DRILLS = [("restored", restore_proof), ("upgraded", upgrade_proof)]
+
+
+@pytest.mark.parametrize("setting", RUN_SETTINGS)
+@pytest.mark.parametrize(("drill", "build"), DRILLS)
+def test_the_proof_names_the_region_and_the_stack_of_the_run(request, drill, build, setting):
+    ran = request.getfixturevalue(drill)
+    value, named = RUN_SETTINGS[setting]
+    after = build(replace(ran, config=replace(ran.config, **{setting: value})), CANDIDATE)
+    field = RUN_FIELDS[setting]
+    assert moved_fields(build(ran, CANDIDATE), after) - {"observedAt"} == {field} and after[field] == named
+
+
+@pytest.mark.parametrize(("drill", "build"), DRILLS)
+def test_the_proof_gives_the_time_it_was_made(request, monkeypatch, drill, build):
+    monkeypatch.setattr(cfn_drill_runs, "utc_now_iso", lambda: "2027-01-05T00:00:00Z")
+    assert build(request.getfixturevalue(drill), CANDIDATE)["observedAt"] == "2027-01-05T00:00:00Z"
+
+
 @pytest.mark.parametrize(("drill", "build", "facts"), [
     ("restored", restore_proof, RESTORE_FACTS), ("upgraded", upgrade_proof, UPGRADE_FACTS)])
 def test_no_proof_field_is_without_a_test_that_moves_it(request, drill, build, facts):
     proof = fields(build(request.getfixturevalue(drill), CANDIDATE))
-    moved = set().union(*(expected for *_, expected in facts), CANDIDATE_FACTS.values(), {UPGRADED_DIGEST})
-    assert proof.keys() - moved - REACHED - NAMED_BY_THE_RUN == set()
+    moved = set().union(*(expected for *_, expected in facts), CANDIDATE_FACTS.values(), RUN_FIELDS.values(), {UPGRADED_DIGEST, "observedAt"})
+    # The verifiers refuse any other schema.
+    assert proof.keys() - moved - REACHED == {"schema"}
 
 
 @pytest.mark.parametrize("step", ["baseline", "recovery", "steps", "verified",

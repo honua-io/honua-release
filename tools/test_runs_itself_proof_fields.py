@@ -70,6 +70,12 @@ def test_the_proof_follows_the_run_it_belongs_to(tmp_path, traceable_inbox, name
     assert moved_fields(qualify(tmp_path), qualify(tmp_path, config=config)) == expected
 
 
+def test_the_proof_names_the_two_stacks_of_the_run(tmp_path, traceable_inbox):  # noqa: F811
+    swapped = _config(tmp_path, stack_name=BUDGET_STACK, budget_stack_name=STACK)
+    proof = qualify(tmp_path, config=swapped)
+    assert (proof['stackName'], proof['budgetStackName']) == (BUDGET_STACK, STACK)
+
+
 @pytest.mark.parametrize(('row', 'gate', 'expected'), ROW_CHANGES.values(), ids=ROW_CHANGES)
 def test_a_rows_entry_follows_what_its_gate_reported(tmp_path, traceable_inbox, row, gate, expected):  # noqa: F811
     before, after = qualify(tmp_path), qualify(tmp_path, **gate)

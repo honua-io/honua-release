@@ -29,6 +29,7 @@ if str(TOOLS_DIR) not in sys.path:
 from security_gate.checks_boundary import run_auth_checks, run_outbound_url_checks, run_parser_bound_checks, run_resource_limit_checks  # noqa: E402
 from security_gate.client import HttpResult, TargetConfig, check_readiness, find_error_leaks, resolve_featureserver_layer  # noqa: E402
 import security_regression_gate as gate_cli  # noqa: E402
+from server_answer_shapes import PROTOCOL_PROBLEM, failure, problem  # noqa: E402
 
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "gate-security-regression.yml"
 COMPOSE_OVERLAY_PATH = REPO_ROOT / "e2e" / "harness" / "compose.security-regression.yml"
@@ -96,11 +97,11 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
     def _reply_json(self, status: int, payload: dict[str, object]) -> None:
         self._write_response(status, json.dumps(payload).encode("utf-8"))
 
-    def _refuse_admin(self, status: int, message: str) -> None:
-        self._reply_json(status, {"success": False, "message": message})
+    def _refuse_admin(self, status: int, detail: str) -> None:
+        self._reply_json(status, problem(status, detail))
 
     def _refuse_protocol(self, status: int, detail: str) -> None:
-        self._reply_json(status, {"type": "about:blank", "title": "Request failed", "status": status, "detail": detail})
+        self._reply_json(status, problem(status, detail, PROTOCOL_PROBLEM))
 
     def _reply_with_cookie(self, status: int, payload: dict[str, object] | None, cookie: str) -> None:
         body = b"" if payload is None else json.dumps(payload).encode("utf-8")
@@ -226,7 +227,7 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
         if faults.connection_test_200_fail:
             self._reply_json(200, {"success": False, "data": {"isSuccessful": False}})
             return
-        self._refuse_admin(400, "non-public host blocked")
+        self._reply_json(400, failure("non-public host blocked"))
 
     def _handle_mcp_post(self) -> None:
         mode = self.server.faults.mcp_response_mode
@@ -245,7 +246,9 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
         if mode == "jsonrpc_non_auth_error":
             self._reply_json(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid params", "data": {"code": "invalid_argument"}}})
             return
-        self._refuse_admin(401, "unauthorized")
+        self._reply_json(401, {"jsonrpc": "2.0", "id": None, "error": {
+            "code": -32000, "message": "Authentication is required to use the MCP operator surface.",
+            "data": {"code": "unauthenticated", "requiresReauthentication": True}}})
 
     def _handle_session_login(self, raw: bytes) -> None:
         payload = json.loads(raw or b"{}")
@@ -253,7 +256,7 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
         if payload.get("password") == ADMIN_TEST_KEY and csrf == CSRF_TEST_TOKEN and not self.server.faults.reject_all_auth:
             self._reply_with_cookie(204, None, f"{SESSION_TEST_COOKIE}; Path=/")
             return
-        self._refuse_admin(401, "invalid credentials")
+        self._write_response(401, b"")
 
     def do_POST(self) -> None:  # noqa: N802
         raw = self._read_body()

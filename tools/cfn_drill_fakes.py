@@ -10,7 +10,6 @@ from dataclasses import dataclass, field
 import datetime as dt
 import json
 from pathlib import Path
-import re
 from typing import Any
 
 from cfn_drill_installs_fake import FakeInstalls

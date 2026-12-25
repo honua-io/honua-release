@@ -11,6 +11,8 @@ import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from server_answer_shapes import PROTOCOL_PROBLEM, failure, problem
+
 if TYPE_CHECKING:
     from cfn_drill_fakes import FakeAccount, Stack
 
@@ -43,7 +45,7 @@ def wrapped(data: Any, status: int = 200) -> Answer:
 
 
 def refused(status: int) -> Answer:
-    return Answer(status, {"success": False, "message": "refused"})
+    return Answer(status, failure())
 
 
 class FakeInstalls:
@@ -68,13 +70,15 @@ class FakeInstalls:
         if parts.path == "/api/v1/admin/auth/session":
             return Answer(200, {"isAuthenticated": headers["Cookie"].split("=", 1)[1] in stack.data.sessions})
         if headers.get("X-API-Key") not in stack.data.keys:
-            return Answer(401)
+            return Answer(401, problem(401))
         return self._route(stack, (method, parts.path), options)
 
     def _route(self, stack: Stack, request: tuple[str, str], options: dict) -> Answer:
         method, path = request
-        if path.startswith(("/rest/", "/ogc/")) and not stack.data.published:
-            return Answer(404)
+        if path.startswith("/ogc/") and not stack.data.published:
+            return Answer(404, problem(404, kind=PROTOCOL_PROBLEM))
+        if path.startswith("/rest/") and not stack.data.published:
+            return Answer(200, {"error": {"code": 404, "message": "Not Found", "details": []}})
         service = "/rest/services/restore_drill/FeatureServer"
         routes = (
             ("GET", "/api/v1/admin/(?:connections|api-keys)", lambda _: wrapped([])),
@@ -103,7 +107,7 @@ class FakeInstalls:
     @staticmethod
     def _feature(stack: Stack, feature_id: str) -> Answer:
         found = stack.data.features.get(feature_id)
-        return Answer(200, found) if found else Answer(404)
+        return Answer(200, found) if found else Answer(404, problem(404, kind=PROTOCOL_PROBLEM))
 
     @staticmethod
     def _revoke(stack: Stack, key_id: str) -> Answer:
@@ -124,7 +128,7 @@ class FakeInstalls:
     def _import_job(self, stack: Stack) -> Answer:
         done = self._is_imported(stack)
         return Answer(200, {"status": 2 if done else 1, "connectionId": CONNECTION_ID if done else None,
-                            "schema": "public", "physicalTableName": "restore_drill" if done else None})
+                            "schema": "public" if done else None, "physicalTableName": "restore_drill" if done else None})
 
     def _publish(self, stack: Stack, layer: dict) -> Answer:
         if not self._is_imported(stack):

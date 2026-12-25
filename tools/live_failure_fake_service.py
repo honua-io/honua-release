@@ -8,6 +8,7 @@ import math
 import re
 from typing import Any
 
+from server_answer_shapes import PROTOCOL_PROBLEM, failure, problem
 from tools.live_failure_fakes import ORIGIN, World
 
 OPERATOR_KEY = "operator-key"
@@ -82,7 +83,7 @@ def wrapped(data: Any, status: int = 200) -> Answer:
 
 
 def refused(status: int) -> Answer:
-    return Answer(status, {"success": False, "message": "refused"})
+    return Answer(status, failure())
 
 
 class FakeService:
@@ -98,6 +99,7 @@ class FakeService:
         self.services: dict[str, str] = {}
         # The table each published layer reads, by the layer's id.
         self.collections: dict[int, str] = {}
+        self.last_layer = 0
         self.publications: dict[str, Publication] = {}
         self.publish_outcome = "Completed"
         self.failed_job_reads: list[int] = []
@@ -131,7 +133,7 @@ class FakeService:
         request = f"00-{self.refusals:032x}-{self.refusals:016x}-02"
         self.world.write_log(**{"@mt": "HTTP {RequestMethod} {RequestPath} responded {StatusCode}", "RequestMethod": method,
                                 "RequestPath": path, "StatusCode": 401, "CorrelationId": request})
-        return Answer(401, headers={"X-Correlation-ID": request})
+        return Answer(401, problem(401), headers={"X-Correlation-ID": request})
 
     def _route(self, method: str, path: str, options: dict[str, Any]) -> Answer:
         routes = (
@@ -193,9 +195,9 @@ class FakeService:
 
     def _commit_layer(self, service: str, table: str) -> int:
         self.services[service] = table
-        layer_id = len(self.collections) + 1
-        self.collections[layer_id] = table
-        return layer_id
+        self.last_layer += 1
+        self.collections[self.last_layer] = table
+        return self.last_layer
 
     def _is_publishing(self, table: str) -> bool:
         return any(job.table == table and self._publish_status(job) in ("Queued", "Processing")
@@ -244,12 +246,12 @@ class FakeService:
         found = re.fullmatch(r"/ogc/features/collections/([^/]+)/items(?:/(.+))?", path)
         assert found, f"the suite made an unexpected request: {method} {path}"
         if int(found[1]) not in self.collections:
-            return Answer(404)
+            return Answer(404, problem(404, kind=PROTOCOL_PROBLEM))
         if method == "POST":
             return self._create_feature(json.loads(options["data"]))
         if found[2]:
             feature = self.features.get(found[2])
-            return Answer(200, feature) if feature else Answer(404)
+            return Answer(200, feature) if feature else Answer(404, problem(404, kind=PROTOCOL_PROBLEM))
         return Answer(200, {"numberMatched": self.tables[self.collections[int(found[1])]]})
 
     def _create_feature(self, feature: dict[str, Any]) -> Answer:
@@ -289,28 +291,34 @@ class FakeService:
     def _cancel(self, job_id: str) -> Answer:
         job = self.jobs.get(job_id)
         if job is None:
-            return refused(404)
+            return Answer(404, problem(404))
+        self._advance(job)
+        if job.outcome is not None:
+            return Answer(409, problem(409))
         job.cancel_requested = min(job.cancel_requested, self.world.time.now)
         return Answer(200, {"jobId": job_id, "message": "Import job cancellation requested"})
 
     def _job(self, job_id: str) -> Answer:
         job = self.jobs.get(job_id)
         if job is None:
-            return refused(404)
-        duration = job.rows / self.rows_per_second if job.rows > 1 else 1
-        if job.outcome is None:
-            self._advance(job, duration)
-        elapsed = (self.world.time.now - job.started) / duration
+            return Answer(404, problem(404))
+        self._advance(job)
+        elapsed = (self.world.time.now - job.started) / self._duration(job)
         stored = job.outcome == COMPLETED
         return Answer(200, {
             "status": 1 if job.outcome is None else job.outcome, "instanceId": job.worker, "errorCode": job.error_code,
-            "featuresProcessed": int(job.rows * min(elapsed, 1)), "schema": "public",
+            "featuresProcessed": int(job.rows * min(elapsed, 1)), "schema": "public" if stored else None,
             "connectionId": CONNECTION if stored and self.stored_password is not None else None,
             "physicalTableName": job.table if stored else None})
 
-    def _advance(self, job: Job, duration: float) -> None:
+    def _duration(self, job: Job) -> float:
+        return job.rows / self.rows_per_second if job.rows > 1 else 1
+
+    def _advance(self, job: Job) -> None:
         """A stopped task finishes what it can before it is gone; another one starts the rest from the beginning."""
-        done_at, gone_at = job.started + duration, self.world.work_ends.get(job.worker, math.inf)
+        if job.outcome is not None:
+            return
+        done_at, gone_at = job.started + self._duration(job), self.world.work_ends.get(job.worker, math.inf)
         cancelled_at = job.cancel_requested + CANCEL_SECONDS
         if self.world.time.now < min(done_at, gone_at, cancelled_at):
             return
