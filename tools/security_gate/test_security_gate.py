@@ -96,9 +96,15 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
     def _reply_json(self, status: int, payload: dict[str, object]) -> None:
         self._write_response(status, json.dumps(payload).encode("utf-8"))
 
-    def _reply_with_cookie(self, payload: dict[str, object], cookie: str) -> None:
-        body = json.dumps(payload).encode("utf-8")
-        self.send_response(200)
+    def _refuse_admin(self, status: int, message: str) -> None:
+        self._reply_json(status, {"success": False, "message": message})
+
+    def _refuse_protocol(self, status: int, detail: str) -> None:
+        self._reply_json(status, {"type": "about:blank", "title": "Request failed", "status": status, "detail": detail})
+
+    def _reply_with_cookie(self, status: int, payload: dict[str, object] | None, cookie: str) -> None:
+        body = b"" if payload is None else json.dumps(payload).encode("utf-8")
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", str(len(body)))
@@ -141,7 +147,7 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
     def _handle_parser_or_resource_get(self, path: str, query: str) -> None:
         faults = self.server.faults
         if faults.missing_resources:
-            self._reply_json(404, {"error": "not found"})
+            self._refuse_protocol(404, "not found")
             return
         if "/FeatureServer/" in path and path.split("/FeatureServer/")[1].split("/")[0] != str(FEATURESERVER_LAYER_INDEX):
             self._reply_json(200, {"error": {"code": 400, "message": "Invalid layer"}})
@@ -152,10 +158,10 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
             self._reply_parser_error()
             return
         if faults.fail_500_on_resource:
-            self._reply_json(500, {"error": "internal error"})
+            self._refuse_protocol(500, "internal error")
             return
         if path.startswith("/ogc/tiles/"):
-            self._reply_json(400, {"error": "tile zoom out of range"})
+            self._refuse_protocol(400, "tile zoom out of range")
             return
         self._reply_feature_page()
 
@@ -165,12 +171,12 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
             self._reply_json(200, {"error": {"code": faults.geoservices_error_code, "message": "query error"}})
             return
         if faults.fail_500_on_parser:
-            self._reply_json(500, {"error": "unhandled server error"})
+            self._refuse_protocol(500, "unhandled server error")
             return
         if faults.leak_npgsql_on_parser:
             self._write_response(400, b"Npgsql.PostgresException: syntax error\n   at Honua.Query in /app/src/Query.cs")
             return
-        self._reply_json(400, {"error": "invalid syntax"})
+        self._refuse_protocol(400, "invalid syntax")
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlsplit(self.path)
@@ -178,13 +184,13 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
             self._handle_health()
             return
         if parsed.path == "/api/v1/admin/auth/csrf":
-            self._reply_with_cookie({"requestToken": CSRF_TEST_TOKEN}, "honua_csrf=ok; Path=/")
+            self._reply_with_cookie(200, {"requestToken": CSRF_TEST_TOKEN}, "honua_csrf=ok; Path=/")
             return
         if parsed.path == "/api/v1/admin/connections" and (self._has_valid_api_key() or self.server.faults.allow_unauth_connections):
-            self._reply_json(200, {"connections": []})
+            self._reply_json(200, {"success": True, "data": []})
             return
         if parsed.path.startswith(("/api/v1/admin/", "/api/v1/console/", "/api/v1/operations/")):
-            self._reply_json(401, {"error": "unauthorized"})
+            self._refuse_admin(401, "unauthorized")
             return
         if parsed.path.endswith("/FeatureServer"):
             self._reply_json(200, {"layers": [{"id": FEATURESERVER_LAYER_INDEX}]})
@@ -198,29 +204,29 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
 
     def _handle_upload_url(self) -> None:
         if not self._has_valid_api_key():
-            self._reply_json(401, {"error": "unauthorized"})
+            self._refuse_admin(401, "unauthorized")
             return
         if self.server.faults.trigger_outbound_hit and self.server.faults.sink_url:
             urllib.request.urlopen(f"{self.server.faults.sink_url}/probe", timeout=3).read()
-        self._reply_json(400, {"error": "non-public sourceUrl blocked"})
+        self._refuse_admin(400, "non-public sourceUrl blocked")
 
     def _handle_connection_test(self) -> None:
         faults = self.server.faults
         if self._is_cross_site_request() and faults.cross_site_returns_400_csrf:
-            self._reply_json(400, {"error": "Browser session requests require same-origin HTTPS, the session's antiforgery cookie and a fresh X-Honua-CSRF token."})
+            self._refuse_admin(400, "Browser session requests require same-origin HTTPS, the session's antiforgery cookie and a fresh X-Honua-CSRF token.")
             return
         if not self._is_cross_site_request() and faults.same_origin_returns_400_csrf:
-            self._reply_json(400, {"error": "Browser session requests require same-origin HTTPS, the session's antiforgery cookie and a fresh X-Honua-CSRF token."})
+            self._refuse_admin(400, "Browser session requests require same-origin HTTPS, the session's antiforgery cookie and a fresh X-Honua-CSRF token.")
             return
         if not (self._has_valid_api_key() or self._has_valid_session()):
-            self._reply_json(401, {"error": "unauthorized"})
+            self._refuse_admin(401, "unauthorized")
             return
         if faults.trigger_raw_tcp_hit and faults.sink_url:
             self._send_raw_tcp_to_sink()
         if faults.connection_test_200_fail:
             self._reply_json(200, {"success": False, "data": {"isSuccessful": False}})
             return
-        self._reply_json(400, {"error": "non-public host blocked"})
+        self._refuse_admin(400, "non-public host blocked")
 
     def _handle_mcp_post(self) -> None:
         mode = self.server.faults.mcp_response_mode
@@ -239,15 +245,15 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
         if mode == "jsonrpc_non_auth_error":
             self._reply_json(200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid params", "data": {"code": "invalid_argument"}}})
             return
-        self._reply_json(401, {"error": "unauthorized"})
+        self._refuse_admin(401, "unauthorized")
 
     def _handle_session_login(self, raw: bytes) -> None:
         payload = json.loads(raw or b"{}")
         csrf = self.headers.get("X-Honua-CSRF", "")
         if payload.get("password") == ADMIN_TEST_KEY and csrf == CSRF_TEST_TOKEN and not self.server.faults.reject_all_auth:
-            self._reply_with_cookie({"authenticated": True}, f"{SESSION_TEST_COOKIE}; Path=/")
+            self._reply_with_cookie(204, None, f"{SESSION_TEST_COOKIE}; Path=/")
             return
-        self._reply_json(401, {"error": "invalid credentials"})
+        self._refuse_admin(401, "invalid credentials")
 
     def do_POST(self) -> None:  # noqa: N802
         raw = self._read_body()
@@ -265,9 +271,9 @@ class _MockCandidateHandler(BaseHTTPRequestHandler):
             self._handle_mcp_post()
             return
         if path in {"/wfs", "/ogc/features/collections/7/items"}:
-            self._reply_json(404, {"error": "not found"}) if self.server.faults.missing_resources else self._reply_parser_error()
+            self._refuse_protocol(404, "not found") if self.server.faults.missing_resources else self._reply_parser_error()
             return
-        self._reply_json(401, {"error": "unauthorized"})
+        self._refuse_admin(401, "unauthorized")
 
 
 def _wrap_tls(server: _MockCandidateServer, tls_dir: Path) -> None:

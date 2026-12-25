@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from launch_stack_aws import AwsCommandError
+from tools.live_failure_fake_service import Answer
 from tools.live_failure_fakes import ACCOUNT, ALARMS, GOOD_IMAGE, STOP_ALARM, World, fis_template, task_arn
 from tools.live_failure_lab import HA, STANDARD, Lab, lab, outage, red, small_import  # noqa: F401
 from tools.live_failure_suite import CASES
@@ -475,7 +476,7 @@ def test_an_unexpected_inbox_entry_is_red():
 
 def test_a_revoked_key_that_still_works_is_red():
     subject = lab()
-    subject.service._revoke = lambda _key: {}
+    subject.service._revoke = lambda _key: Answer(200, {})
     red(subject.run("expired_credential"), "revoked key")
 
 

@@ -1,7 +1,6 @@
 """An in-memory gate account and the installs in it, for the drill tests.
 
 The account answers as the lane role sees it, pages its lists, and reports an update as running before it ends.
-An installed server answers only while its service runs a task, from its own database, files and credentials.
 """
 from __future__ import annotations
 
@@ -13,8 +12,8 @@ import json
 from pathlib import Path
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
+from cfn_drill_installs_fake import FakeInstalls
 from gate_lane_role_fake import as_gate_lane
 from launch_stack_aws import AwsCommandError
 from live_failure_suite.waiting import Clock
@@ -22,7 +21,7 @@ from native_ecs_attempt import RetryableStackRead
 
 ACCOUNT = "000000000000"
 OPERATOR_KEY = "source-key"
-OPERATOR_KEY_ID = "source-key-id"
+OPERATOR_KEY_ID = "a0000000-0000-4000-8000-000000000001"
 OPERATOR_SESSION = "source-session"
 PAGE = 2
 CREATE_SECONDS = 1500
@@ -72,8 +71,9 @@ class Data:
     attachments: dict[str, str] = field(default_factory=dict)
     keys: dict[str, str] = field(default_factory=lambda: {OPERATOR_KEY: OPERATOR_KEY_ID})
     sessions: set[str] = field(default_factory=lambda: {OPERATOR_SESSION})
-    imported: bool = False
+    imported_at: float | None = None
     published: bool = False
+    last_feature: int = 0
 
 
 @dataclass
@@ -333,117 +333,3 @@ class FakeAccount:
             return {"tasks": [{"lastStatus": "STOPPED" if ended else "DEACTIVATING", "containers": []}]}
         return {"tasks": [{"attributes": [{"name": "ecs.cpu-architecture", "value": "arm64"}], "containers": [
             {"name": "postgis", "imageDigest": "sha256:" + "9" * 64}, {"name": "honua", "imageDigest": stack.image}]}]}
-
-
-@dataclass
-class Answer:
-    status_code: int
-    body: Any = None
-    raw: bytes = b""
-
-    @property
-    def content(self) -> bytes:
-        return self.raw or (b"" if self.body is None else json.dumps(self.body).encode())
-
-    @property
-    def headers(self) -> dict[str, str]:
-        return {}
-
-    def json(self) -> Any:
-        return self.body
-
-
-class FakeInstalls:
-    """The HTTP side of every install in the account."""
-
-    def __init__(self, account: FakeAccount) -> None:
-        self._account = account
-        self.queues_publishing = False
-        self.before_answer: Callable[[Stack], None] = lambda _stack: None
-
-    def send(self, method: str, url: str, **options: Any) -> Answer:
-        assert options["allow_redirects"] is False and options["timeout"] > 0
-        self._account.time.advance(0.1)
-        parts = urlsplit(url)
-        stack = self._account.stacks[parts.netloc.removesuffix(".example.invalid")]
-        if stack.status == "DELETE_COMPLETE" or not stack.tasks:
-            raise ConnectionError("no task answers")
-        self.before_answer(stack)
-        if parts.path == "/healthz/ready":
-            return Answer(200, raw=b"Healthy")
-        headers = options["headers"]
-        if parts.path == "/api/v1/admin/auth/session":
-            return Answer(200, {"isAuthenticated": headers["Cookie"].split("=", 1)[1] in stack.data.sessions})
-        if headers.get("X-API-Key") not in stack.data.keys:
-            return Answer(401)
-        return self._route(stack, (method, parts.path), options)
-
-    def _route(self, stack: Stack, request: tuple[str, str], options: dict) -> Answer:
-        method, path = request
-        if path.startswith(("/rest/", "/ogc/")) and not stack.data.published:
-            return Answer(404)
-        service = "/rest/services/restore_drill/FeatureServer"
-        routes = (
-            ("GET", "/api/v1/admin/(?:connections|api-keys)", lambda _: Answer(200, {"data": []})),
-            ("POST", "/api/v1/admin/api-keys/([^/]+)/revoke", lambda found: self._revoke(stack, found[1])),
-            ("POST", "/api/v1/admin/import/upload", lambda _: self._import(stack, options)),
-            ("GET", "/api/v1/admin/import/jobs/job", lambda _: Answer(200, {
-                "status": "Completed", "connectionId": "c1", "schema": "public", "physicalTableName": "restore_drill"})),
-            ("POST", "/api/v1/admin/connections/c1/layers", lambda _: self._publish(stack, options["json"])),
-            ("GET", "/api/v1/admin/connections/c1/layers/jobs/publish", lambda _: Answer(
-                200, {"data": {"jobId": "publish", "status": "Completed", "storageLayerId": 7}})),
-            ("GET", service, lambda _: Answer(200, {"layers": [{"id": 0}]})),
-            ("GET", f"{service}/0/query", lambda _: Answer(200, {"objectIds": sorted(map(int, stack.data.features))})),
-            ("POST", rf"{service}/0/(\d+)/addAttachment", lambda found: self._attach(stack, options)),
-            ("GET", rf"{service}/0/\d+/attachments/(\d+)", lambda found: self._download(stack, found[1])),
-            ("GET", "/ogc/features/collections/7/items", lambda _: Answer(
-                200, {"type": "FeatureCollection", "features": list(stack.data.features.values())})),
-            ("POST", "/ogc/features/collections/7/items", lambda _: self._create(stack, json.loads(options["data"]))),
-            ("GET", r"/ogc/features/collections/7/items/(\d+)", lambda found: Answer(200, stack.data.features[found[1]])),
-            ("DELETE", r"/ogc/features/collections/7/items/(\d+)", lambda found: self._delete(stack, found[1])))
-        for verb, pattern, answer in routes:
-            if verb == method and (found := re.fullmatch(pattern, path)):
-                return answer(found)
-        return Answer(404)
-
-    @staticmethod
-    def _revoke(stack: Stack, key_id: str) -> Answer:
-        stack.data.keys = {key: known for key, known in stack.data.keys.items() if known != key_id}
-        return Answer(200, {"data": {}})
-
-    def _import(self, stack: Stack, options: dict) -> Answer:
-        for feature in json.loads(options["files"]["file"][1])["features"]:
-            self._create(stack, feature)
-        stack.data.imported = True
-        return Answer(200, {"data": {"jobId": "job"}})
-
-    def _publish(self, stack: Stack, layer: dict) -> Answer:
-        if not stack.data.imported:
-            return Answer(404)
-        stack.data.published = True
-        assert layer["supportsAttachments"] is True, "a layer takes attachments only when it is published with them"
-        if self.queues_publishing:
-            return Answer(202, {"data": {"jobId": "publish", "status": "Queued"}})
-        return Answer(200, {"data": {"storageLayerId": 7}})
-
-    @staticmethod
-    def _create(stack: Stack, feature: dict) -> Answer:
-        feature_id = str(len(stack.data.features) + 1)
-        stack.data.features[feature_id] = {**feature, "id": feature_id}
-        return Answer(201, stack.data.features[feature_id])
-
-    @staticmethod
-    def _delete(stack: Stack, feature_id: str) -> Answer:
-        del stack.data.features[feature_id]
-        return Answer(204)
-
-    @staticmethod
-    def _attach(stack: Stack, options: dict) -> Answer:
-        stack.files["attachments/native/one"] = options["files"]["attachment"][1]
-        stack.data.attachments["1"] = "attachments/native/one"
-        return Answer(200, {"addAttachmentResult": {"objectId": 1, "success": True}})
-
-    @staticmethod
-    def _download(stack: Stack, attachment: str) -> Answer:
-        found = stack.files.get(stack.data.attachments[attachment])
-        return Answer(404) if found is None else Answer(200, raw=found)
