@@ -23,6 +23,19 @@ CANDIDATE = CandidateIdentity(DIGEST, SHA)
 NOW = datetime(2026, 9, 4, 12, 0, tzinfo=timezone.utc)
 
 
+def _passing_verdict(name: str) -> dict:
+    if name == "realtime":
+        return {
+            "format": "honua.sdk.realtime-conformance-evidence.v1",
+            "summary": {"status": "executed", "executed": 3, "failed": 0},
+        }
+    return {
+        "schema": "honua.protocol-certification-fragment/v1",
+        "operation_scope": {"complete": True},
+        "observations": [{"operation": "read", "result": "pass"}, {"operation": "write", "result": "pass"}],
+    }
+
+
 def _write(root: Path, name: str, *, digest: str = DIGEST, source: str = SHA, generated: str = "2026-09-04T11:00:00Z") -> None:
     folder = root / name
     folder.mkdir()
@@ -30,6 +43,7 @@ def _write(root: Path, name: str, *, digest: str = DIGEST, source: str = SHA, ge
     receipt.write_text(json.dumps({
         "candidate": {"image_digest": digest, "source_sha": source},
         "generatedAt": generated,
+        **_passing_verdict(name),
     }) + "\n")
     (folder / "metadata.json").write_text(json.dumps({
         "id": name, "runId": "1", "runAttempt": "1", "artifactId": "2", "receipt": str(receipt),
@@ -41,6 +55,59 @@ def test_all_required_receipts_bound_to_candidate_pass(tmp_path):
         _write(tmp_path, name)
     result = collect(tmp_path, CANDIDATE, NOW)
     assert result["status"] == "pass"
+
+
+def _collect_with_changed_receipt(root: Path, name: str, changes: dict) -> dict:
+    for producer in ("realtime", "sdk-python", "protocol-grpc", "protocol-mcp"):
+        _write(root, producer)
+    path = root / name / "receipt.json"
+    receipt = {**json.loads(path.read_text()), **changes}
+    path.write_text(json.dumps({key: value for key, value in receipt.items() if value is not None}))
+    result = collect(root, CANDIDATE, NOW)
+    row = next(row for row in result["evidence"] if row["id"] == name)
+    assert result["status"] == row["status"]
+    return row
+
+
+@pytest.mark.parametrize("name", ["sdk-python", "protocol-grpc", "protocol-mcp"])
+@pytest.mark.parametrize("changes,expected", [
+    ({"operation_scope": {"complete": False}}, "operation_scope.complete is not true"),
+    ({"operation_scope": {"complete": "true"}}, "operation_scope.complete is not true"),
+    ({"operation_scope": {}}, "operation_scope.complete is not true"),
+    ({"operation_scope": None}, "operation_scope.complete is not true"),
+    ({"observations": [{"result": "pass"}, {"result": "skip"}]}, "1 of 2 observations are not pass"),
+    ({"observations": [{"result": "fail"}]}, "1 of 1 observations are not pass"),
+    ({"observations": [{}, "pass"]}, "2 of 2 observations are not pass"),
+    ({"observations": []}, "has no observations"),
+    ({"observations": None}, "has no observations"),
+    ({"schema": None, "status": "pass"}, "does not state its verdict"),
+])
+def test_incomplete_protocol_certificate_fails_closed(tmp_path, name, changes, expected):
+    row = _collect_with_changed_receipt(tmp_path, name, changes)
+    assert row["status"] == "fail"
+    assert any(expected in error for error in row["errors"]), row
+
+
+@pytest.mark.parametrize("changes,expected", [
+    ({"summary": {"status": "unsupported"}}, "'unsupported'"),
+    ({"summary": {"status": "degraded"}}, "'degraded'"),
+    ({"summary": {}}, "None"),
+    ({"summary": None}, "None"),
+    ({"format": None, "result": "pass"}, "does not state its verdict"),
+])
+def test_realtime_evidence_that_did_not_execute_fails_closed(tmp_path, changes, expected):
+    row = _collect_with_changed_receipt(tmp_path, "realtime", changes)
+    assert row["status"] == "fail"
+    assert any(expected in error for error in row["errors"]), row
+
+
+def test_receipt_of_an_unknown_producer_fails_closed(tmp_path):
+    for name in ("realtime", "sdk-python", "protocol-grpc", "protocol-mcp", "other"):
+        _write(tmp_path, name)
+    result = collect(tmp_path, CANDIDATE, NOW)
+    assert result["status"] == "fail"
+    row = next(row for row in result["evidence"] if row["id"] == "other")
+    assert row["errors"] == ["receipt does not state its verdict in a form known for producer 'other'"]
 
 
 def test_wrong_digest_fails_closed(tmp_path):
@@ -188,7 +255,7 @@ def test_python_receipt_must_match_manifest_wheel_and_requirements(tmp_path):
     receipt.update(requirements_revision=revision, observations=[observation])
     cases = [
         ({}, "pass"),
-        ({"observations": [observation, skip]}, "pass"),
+        ({"observations": [observation, skip]}, "fail"),
         ({"observations": [{**observation, "evidence_receipt": None}]}, "fail"),
         ({"requirements_revision": "stale"}, "fail"),
         ({"observations": []}, "fail"),

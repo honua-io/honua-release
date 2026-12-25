@@ -321,7 +321,9 @@ jobs:
             --expected-head-sha "${{ steps.producer_pins.outputs.mcp_sha }}" \
             --input tier=release --input server_image="$CANDIDATE_IMAGE" \
             --input server_source_sha="$SERVER_REVISION" --input server_seed_ref="$SERVER_REVISION" \
-            --input release_cut="$CANDIDATE_CUT"
+            --input release_cut="$CANDIDATE_CUT" \
+            --input requirements_ref="$REQUIREMENTS_REF" \
+            --input requirements_revision="$REQUIREMENTS_REVISION"
           python3 tools/release/collect-candidate-evidence.py \
             --evidence-dir evidence --candidate-digest "$CANDIDATE_DIGEST" \
             --candidate-source-sha "$SERVER_REVISION" --output evidence/candidate-evidence.json \

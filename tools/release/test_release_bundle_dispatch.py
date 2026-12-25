@@ -54,6 +54,19 @@ esac
     }
 
 
+def test_mcp_dispatch_names_the_governed_requirements():
+    command = next(
+        line for line in DISPATCH["run"].replace("\\\n", "").splitlines() if "--id protocol-mcp" in line
+    )
+    words = shlex.split(command)
+    inputs = {words[index + 1] for index, word in enumerate(words) if word == "--input"}
+    assert {
+        "tier=release",
+        "requirements_ref=$REQUIREMENTS_REF",
+        "requirements_revision=$REQUIREMENTS_REVISION",
+    } <= inputs
+
+
 @pytest.mark.parametrize("branch,accepted", [
     (("true", "identical"), True),
     (("true", "ahead"), True),
