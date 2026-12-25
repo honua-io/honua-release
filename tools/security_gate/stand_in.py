@@ -14,6 +14,7 @@ from server_answer_shapes import (
     PROTOCOL_PROBLEM, failure, geoservices_refusal, odata_refusal, problem, soap_refusal, wfs_refusal, wms_refusal, wps_refusal,
 )
 
+from .sign_in_routes import SIGN_IN_REFUSAL, SIGN_IN_ROUTES
 from .xml_routes import SOAP_PATH, SOAP_READER_REFUSAL, WPS_PATH, WPS_READER_REFUSAL
 
 ADMIN_TEST_KEY = "unit-test-ephemeral-admin-key-987654"
@@ -59,6 +60,8 @@ class FaultConfig:
     uncapped_features: int = 0
     readiness_status: int = 200
     readiness_delay_s: float = 0.0
+    # What the routes that need an admin key do: "are missing", "answer everyone", "refuse everyone", "fail" or "refuse for another reason".
+    sign_in_routes: str = ""
     # What WPS and SOAP do with XML they should refuse: "accepts", "fails", "stays silent", "refuses a parameter"; or "refuses everything".
     xml_reader: str = ""
     # What the map route does with a style document: "refuses", "fails" or "draws".
@@ -270,6 +273,9 @@ class StandInHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/v1/admin/connections" and (self._has_valid_api_key() or self.server.faults.allow_unauth_connections):
             self._reply_json(200, {"success": True, "data": []})
             return
+        if parsed.path in SIGN_IN_ROUTES.values():
+            self._handle_sign_in_route()
+            return
         if parsed.path.startswith(("/api/v1/admin/", "/api/v1/console/", "/api/v1/operations/")):
             self._refuse_admin(401, "unauthorized")
             return
@@ -277,6 +283,18 @@ class StandInHandler(BaseHTTPRequestHandler):
             self._reply_json(200, {"layers": [{"id": FEATURESERVER_LAYER_INDEX}]})
             return
         self._handle_parser_or_resource_get(parsed.path, parsed.query)
+
+    def _handle_sign_in_route(self) -> None:
+        reaction = self.server.faults.sign_in_routes
+        if reaction == "are missing":
+            self._write_response(404, b"")
+        elif reaction == "fail":
+            self._refuse_admin(500, "unhandled server error")
+        elif reaction == "answer everyone" or (reaction != "refuse everyone" and self._has_valid_api_key()):
+            self._reply_json(200, {})
+        else:
+            detail = "The session has expired." if reaction == "refuse for another reason" else f"{SIGN_IN_REFUSAL} Provide a valid API key in the X-API-Key header."
+            self._refuse_admin(401, detail)
 
     def _send_raw_tcp_to_sink(self) -> None:
         parsed = urlsplit(self.server.faults.sink_url)

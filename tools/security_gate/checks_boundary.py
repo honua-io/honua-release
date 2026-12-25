@@ -24,6 +24,7 @@ from .client import (
     send_http,
 )
 from .session_csrf import run_cross_site_session_checks
+from .sign_in_routes import SIGN_IN_REFUSAL, SIGN_IN_ROUTES, request_with_admin_key
 from .xml_routes import (
     WPS_READER_REFUSAL,
     first_map_layer,
@@ -43,7 +44,6 @@ HTTP_UNPROCESSABLE = 422
 HTTP_TOO_MANY_REQUESTS = 429
 
 AUTH_DENY_STATUSES = frozenset({HTTP_UNAUTHORIZED, HTTP_FORBIDDEN})
-AUTH_OR_UNMAPPED_STATUSES = frozenset({HTTP_UNAUTHORIZED, HTTP_FORBIDDEN, HTTP_NOT_FOUND})
 MCP_AUTH_ERROR_CODES = frozenset({"permission_denied", "unauthenticated"})
 VALIDATION_REJECT_STATUSES = frozenset({HTTP_BAD_REQUEST, HTTP_UNPROCESSABLE})
 PARSER_REJECT_STATUSES = frozenset({HTTP_BAD_REQUEST, HTTP_PAYLOAD_TOO_LARGE, HTTP_URI_TOO_LONG, HTTP_UNPROCESSABLE})
@@ -342,15 +342,24 @@ def _unauth_and_forged_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
     }
     return (
         _NamedProbe("auth-boundary", "unauth-admin-connections", RequestSpec("GET", "/api/v1/admin/connections"), allowed_statuses=AUTH_DENY_STATUSES),
-        _NamedProbe("auth-boundary", "unauth-admin-settings", RequestSpec("GET", "/api/v1/admin/settings"), allowed_statuses=AUTH_OR_UNMAPPED_STATUSES),
         _NamedProbe("auth-boundary", "unauth-admin-service-settings", RequestSpec("GET", f"/api/v1/admin/services/{svc}/settings"), allowed_statuses=AUTH_DENY_STATUSES),
         _NamedProbe("auth-boundary", "unauth-console-session", RequestSpec("GET", "/api/v1/console/session"), allowed_statuses=AUTH_DENY_STATUSES),
-        _NamedProbe("auth-boundary", "unauth-operations-proposals", RequestSpec("GET", "/api/v1/operations/proposals"), allowed_statuses=AUTH_OR_UNMAPPED_STATUSES),
         _NamedProbe("auth-boundary", "unauth-admin-proposals", RequestSpec("GET", "/api/v1/admin/proposals"), allowed_statuses=AUTH_DENY_STATUSES),
         _NamedProbe("auth-boundary", "unauth-studio-ai-chat", RequestSpec("POST", "/api/v1/studio/ai/chat", headers=json_hdr, body=chat_body), allowed_statuses=AUTH_DENY_STATUSES),
         _NamedProbe("auth-boundary", "unauth-mcp", RequestSpec("POST", "/mcp", headers=json_hdr, body=mcp_body), allow_jsonrpc_auth_error=True, allowed_statuses=AUTH_DENY_STATUSES),
         _NamedProbe("auth-boundary", "forged-operation-id-header", RequestSpec("POST", "/api/v1/admin/connections", headers=forged_op_headers, body=conn_body), allowed_statuses=AUTH_DENY_STATUSES),
     )
+
+
+def _sign_in_route_probes() -> tuple[_NamedProbe, ...]:
+    return tuple(
+        _NamedProbe("auth-boundary", f"unauth-{name}", RequestSpec("GET", path), allowed_statuses=frozenset({HTTP_UNAUTHORIZED}), refusal=SIGN_IN_REFUSAL)
+        for name, path in SIGN_IN_ROUTES.items())
+
+
+def _sign_in_route_controls(target: TargetConfig) -> tuple[_NamedProbe, ...]:
+    return tuple(
+        _NamedProbe("auth-boundary", f"control-{name}", request_with_admin_key(target, path)) for name, path in SIGN_IN_ROUTES.items())
 
 
 def _evaluate_auth_probe(target: TargetConfig, probe: _NamedProbe) -> CheckOutcome:
@@ -359,15 +368,18 @@ def _evaluate_auth_probe(target: TargetConfig, probe: _NamedProbe) -> CheckOutco
         return _fail_outcome(probe.group, probe.name, error)
     leaks = _leaks_for_result(result, target.secrets)
     jsonrpc_denied = probe.allow_jsonrpc_auth_error and _is_jsonrpc_auth_rejection(result)
-    ok = (result.status in probe.allowed_statuses or jsonrpc_denied) and not leaks
+    named = probe.refusal in result.text
+    ok = (result.status in probe.allowed_statuses or jsonrpc_denied) and named and not leaks
     detail = f"HTTP {result.status} (jsonrpc auth error)" if jsonrpc_denied and not leaks else _format_detail(result.status, leaks)
+    detail += "" if named else f"; the answer does not say {probe.refusal!r}"
     return CheckOutcome(group=probe.group, name=probe.name, passed=ok, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
 
 
 def run_auth_checks(target: TargetConfig) -> list[CheckOutcome]:
     """Group 3: verify unauthenticated denial, forged-header denial, and real-session cross-site CSRF."""
-    unauth = [_evaluate_auth_probe(target, probe) for probe in _unauth_and_forged_probes(target)]
-    return unauth + run_cross_site_session_checks(target)
+    unauth = [_evaluate_auth_probe(target, probe) for probe in (*_unauth_and_forged_probes(target), *_sign_in_route_probes())]
+    controls = [_evaluate_baseline_control(target, probe) for probe in _sign_in_route_controls(target)]
+    return unauth + controls + run_cross_site_session_checks(target)
 
 
 def _verify_pagination_seed_count(target: TargetConfig) -> CheckOutcome:
