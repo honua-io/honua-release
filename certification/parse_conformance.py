@@ -113,6 +113,8 @@ def evaluate_served_tools(output: str, producer_root: Path, roster_source: str |
         return "fail", f"cannot compare the manifest with the server: no tool roster at {exc}"
     except (check_mcp_roster.UsageError, OSError, ValueError) as exc:
         return "fail", f"cannot compare the manifest with the server: {exc}"
+    if not advertised:
+        return "fail", "cannot compare the manifest with the server: no reference manifest"
     unserved = sorted(advertised - served)
     if unserved:
         return "fail", f"reference manifest names {len(unserved)} tools the server does not serve: {', '.join(unserved)}"

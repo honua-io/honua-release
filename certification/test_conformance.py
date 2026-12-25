@@ -38,12 +38,14 @@ def _producer(root: Path, *advertised: str) -> Path:
     return root
 
 
-def _verdict(root: Path, capsys, roster: dict = ROSTER) -> tuple[int, str]:
+def _verdict(
+    root: Path, capsys, roster: dict = ROSTER, checker: str = REF_FULL, options: tuple[str, ...] = (),
+) -> tuple[int, str]:
     (root / "roster.json").write_text(json.dumps(roster))
-    (root / "checker.txt").write_text(REF_FULL)
+    (root / "checker.txt").write_text(checker)
     code = pc.main([
         "--rc", "0", "--output", str(root / "checker.txt"),
-        "--producer-root", str(root), "--roster", str(root / "roster.json"),
+        "--producer-root", str(root), "--roster", str(root / "roster.json"), *options,
     ])
     return code, capsys.readouterr().out
 
@@ -77,6 +79,12 @@ def test_reference_manifest_that_names_no_tools_fails(tmp_path, capsys, manifest
     (root / "conformance/manifests/honua.manifest.json").write_text(manifest)
     code, out = _verdict(root, capsys)
     assert code == 1 and "status=fail" in out and "cannot compare" in out
+
+
+def test_no_reference_manifest_to_compare_fails_when_full_is_not_required(tmp_path, capsys):
+    code, out = _verdict(tmp_path, capsys, checker=OTHER_MAPPED, options=("--no-require-reference-full",))
+    assert code == 1 and "status=fail" in out
+    assert "cannot compare the manifest with the server: no reference manifest" in out
 
 
 def test_parse_extracts_level_and_reference_flag():
