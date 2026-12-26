@@ -70,9 +70,9 @@ RC2_AND_RC3 = [rc("2026.1-rc.2", "2026-11-20T00:00:00Z", "2"), rc("2026.1-rc.3",
 
 
 @pytest.mark.parametrize("label", PROMOTABLE_LABELS)
-def test_a_candidate_promotable_to_ga_upgrades_from_rc2_and_carries_the_ga_version(label):
+def test_a_candidate_promotable_to_ga_skips_pre_kms_rc2_and_carries_the_ga_version(label):
     pair = resolve_ga(RC2_AND_RC3, label)
-    assert pair["prior_selected_from"] == "2026.1-rc.2"
+    assert pair["prior_selected_from"] == "2026.1-rc.3"
     assert pair["candidate_version"] == "2026.1.0"
 
 

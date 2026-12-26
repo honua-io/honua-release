@@ -36,11 +36,11 @@ def resolve(releases=(), locks=()):
 
 
 def test_latest_published_rc_image_is_the_prior_by_digest():
-    out = resolve([rc("2026.1-rc.1", "2026-10-27T00:00:00Z", "1"), rc("2026.1-rc.2", "2026-10-29T00:00:00Z", "2"),
-                   rc("honua-2026.1", "2026-12-01T00:00:00Z", "9"),           # not an rc tag
-                   rc("2026.1-rc.3", "2026-12-02T00:00:00Z", "3", draft=True)])  # draft never counts
+    out = resolve([rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3"), rc("2026.1-rc.4", "2026-12-02T00:00:00Z", "4"),
+                   rc("honua-2026.1", "2026-12-03T00:00:00Z", "9"),           # not an rc tag
+                   rc("2026.1-rc.5", "2026-12-04T00:00:00Z", "5", draft=True)])  # draft never counts
     assert out["ready"] == "1" and out["prior_source"] == "published-rc"
-    assert out["prior"] == f"{REPO}@sha256:" + "2" * 64 and out["prior_selected_from"] == "2026.1-rc.2"
+    assert out["prior"] == f"{REPO}@sha256:" + "4" * 64 and out["prior_selected_from"] == "2026.1-rc.4"
     assert out["candidate"] == f"{REPO}@sha256:" + "d" * 64, "candidate is the amd64 child"
     assert out["candidate_schema"] == "136" and out["platform"] == "linux/amd64"
     assert ":nightly" not in out["prior"]
@@ -48,16 +48,16 @@ def test_latest_published_rc_image_is_the_prior_by_digest():
 
 @pytest.mark.parametrize("same", ["c", "d"])  # index digest or amd64 child: the same image
 def test_an_rc_that_ships_the_candidate_image_is_skipped_never_used_as_prior(same):
-    out = resolve([rc("2026.1-rc.2", "2026-10-29T00:00:00Z", same), rc("2026.1-rc.1", "2026-10-27T00:00:00Z", "1")])
-    assert out["prior_selected_from"] == "2026.1-rc.1" and "2026.1-rc.2 (same image" in out["skipped"]
+    out = resolve([rc("2026.1-rc.4", "2026-12-02T00:00:00Z", same), rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3")])
+    assert out["prior_selected_from"] == "2026.1-rc.3" and "2026.1-rc.4 (same image" in out["skipped"]
     with pytest.raises(cu.PairError, match="never the candidate itself"):
-        resolve([rc("2026.1-rc.2", "2026-10-29T00:00:00Z", same)])
+        resolve([rc("2026.1-rc.4", "2026-12-02T00:00:00Z", same)])
 
 
 def test_an_rc_without_an_immutable_server_digest_fails_closed():
-    broken = rc("2026.1-rc.2", "2026-10-29T00:00:00Z", "2", body=f"| honua-server | x | y | {REPO}:nightly-x |\n")
+    broken = rc("2026.1-rc.4", "2026-12-02T00:00:00Z", "4", body=f"| honua-server | x | y | {REPO}:nightly-x |\n")
     with pytest.raises(cu.PairError, match="does not name exactly one honua-server image digest"):
-        resolve([broken, rc("2026.1-rc.1", "2026-10-27T00:00:00Z", "1")])
+        resolve([broken, rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3")])
 
 
 def test_pinned_components_rc_table_format_resolves_server_digest():
@@ -65,12 +65,12 @@ def test_pinned_components_rc_table_format_resolves_server_digest():
         "| Component | Version / Artifact | Pinned Revision / Digest |\n"
         "|---|---|---|\n"
         f"| `honua-server` | `{REPO}:nightly-aot-1234567` (multi-arch Native AOT) | "
-        f"`{'1' * 40}`<br>`sha256:{'2' * 64}` |\n"
+        f"`{'1' * 40}`<br>`sha256:{'3' * 64}` |\n"
     )
-    out = resolve([rc("2026.1-rc.2", "2026-12-01T00:00:00Z", "2", body=body)])
+    out = resolve([rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3", body=body)])
     assert out["ready"] == "1" and out["prior_source"] == "published-rc"
-    assert out["prior"] == f"{REPO}@sha256:{'2' * 64}"
-    assert out["prior_selected_from"] == "2026.1-rc.2"
+    assert out["prior"] == f"{REPO}@sha256:{'3' * 64}"
+    assert out["prior_selected_from"] == "2026.1-rc.3"
 
 
 def test_ambiguous_server_rows_across_formats_fail_closed():
@@ -79,7 +79,7 @@ def test_ambiguous_server_rows_across_formats_fail_closed():
         f"| `honua-server` | `{REPO}:nightly-aot-1234567` | `{'1' * 40}`<br>`sha256:{'3' * 64}` |\n"
     )
     with pytest.raises(cu.PairError, match="does not name exactly one honua-server image digest"):
-        resolve([rc("2026.1-rc.2", "2026-12-01T00:00:00Z", "2", body=body)])
+        resolve([rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3", body=body)])
 
 
 def test_else_the_previous_signed_nightly_lock_is_the_prior():
@@ -92,7 +92,7 @@ def test_else_the_previous_signed_nightly_lock_is_the_prior():
 
 
 def test_a_published_rc_wins_over_a_nightly_lock_and_an_unsigned_lock_fails_closed():
-    out = resolve([rc("2026.1-rc.1", "2026-10-27T00:00:00Z", "1")], [("2026.1-rc.9", lock("9", "9" * 40), True)])
+    out = resolve([rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3")], [("2026.1-rc.9", lock("9", "9" * 40), True)])
     assert out["prior_source"] == "published-rc"
     with pytest.raises(cu.PairError, match="no signature bundle"):
         resolve(locks=[("2026.1-rc.9", lock("9", "9" * 40), False)])
@@ -183,9 +183,20 @@ def test_no_rc_and_no_lock_falls_back_to_the_newest_certified_nightly_by_digest(
 
 def test_a_published_rc_wins_over_the_certified_nightly_and_the_walk_never_runs():
     source = nightly_source(nightly(OLDER, "8"))
-    out = resolve_with_nightlies(source, releases=[rc("2026.1-rc.1", "2026-10-27T00:00:00Z", "1")])
-    assert (out["prior_source"], out["prior"]) == (cu.PUBLISHED_RC, f"{REPO}@sha256:{'1' * 64}")
+    out = resolve_with_nightlies(source, releases=[rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3")])
+    assert (out["prior_source"], out["prior"]) == (cu.PUBLISHED_RC, f"{REPO}@sha256:{'3' * 64}")
     assert source.calls == []
+
+
+def test_pre_kms_rc_releases_are_skipped_for_rc_candidates():
+    source = nightly_source(nightly(OLDER, "8"))
+    out = resolve_with_nightlies(
+        source,
+        releases=[rc("2026.1-rc.1", "2026-10-27T00:00:00Z", "1"), rc("2026.1-rc.2", "2026-10-29T00:00:00Z", "2")],
+    )
+    assert out["prior_source"] == cu.CERTIFIED_NIGHTLY
+    assert out["prior"] == f"{REPO}@sha256:{'8' * 64}"
+    assert source.calls == [C]
 
 
 @pytest.mark.parametrize("same", [
@@ -259,7 +270,7 @@ def test_a_published_rc_wins_even_when_the_nightly_lock_tags_cannot_be_read(tmp_
     manifest = tmp_path / "platform-manifest.yaml"
     manifest.write_text(yaml.safe_dump(candidate_manifest()), encoding="utf-8")
     releases = tmp_path / "releases.json"
-    releases.write_text(json.dumps([[rc("2026.1-rc.1", "2026-10-27T00:00:00Z", "1")]]), encoding="utf-8")
+    releases.write_text(json.dumps([[rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3")]]), encoding="utf-8")
     assert cu.main(["resolve", "--candidate-manifest", str(manifest), "--releases-json", str(releases),
                     "--nightly-locks-from-git"]) == 0
     out = capsys.readouterr().out

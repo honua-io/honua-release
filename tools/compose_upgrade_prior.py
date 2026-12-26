@@ -4,14 +4,15 @@
 Docker Compose on-prem is a GA topology. Its forward upgrade and idempotent
 candidate restart are required runtime evidence; Helm on kind is Preview evidence.
 
-Promotion publishes a 2026.1-rc.N lock's bytes as 2026.1.0, so for every candidate labelled
-2026.1-rc.N or 2026.1.0 the only prior is the published 2026.1.0-rc.2 release (legacy 2026.1-rc.2
+For a 2026.1.0 GA candidate the only prior is the published 2026.1.0-rc.2 release (legacy 2026.1-rc.2
 tags are accepted). Missing, ambiguous or candidate-identical baselines fail closed without nightly
-fallbacks. For any other release line, a promoted platform release refuses the pair: customers upgrade
-from that release, and this resolver reads no GA image. Until one exists, "prior" is defined in this order:
+fallbacks. For RC candidates (2026.1-rc.N) and any other release line, a promoted platform release
+refuses the pair: customers upgrade from that release, and this resolver reads no GA image. Until one
+exists, "prior" is defined in this order:
 
-  1. published-rc   The newest published (non-draft) GitHub release of this repository tagged
-                    `2026.1-rc.N` / `honua-2026.1-rc.N` (tools/rc_release_notes.py, rc-release.yml).
+  1. published-rc   The newest published (non-draft) managed-custody GitHub release of this repository
+                    tagged `2026.1-rc.N` / `honua-2026.1-rc.N` (excluding pre-KMS `rc.1` / `rc.2`;
+                    tools/rc_release_notes.py, rc-release.yml).
                     Prior = the honua-server image digest those release notes publish
                     (`... @ \\`sha256:<64 hex>\\``). A release whose server row has no immutable digest
                     fails closed; it is never skipped silently.
@@ -65,7 +66,7 @@ import yaml
 from check_upgrade import prior_platform_release
 from upgrade_trunk_pair import DIGEST, PairError, server_identity
 from digests import sha256_digest
-from platform_version import promoted_version
+from platform_version import artifact_version, promoted_version
 from compose_upgrade_forward import forward_evidence
 from compose_upgrade_credentials import credential_evidence
 from compose_upgrade_maps import map_evidence
@@ -88,6 +89,10 @@ D9_RULING = "https://github.com/honua-io/honua-release/issues/950"
 RETIER_RULING = "https://github.com/honua-io/honua-release/issues/376#issuecomment-6407009748"
 RC_TAG = re.compile(r"(?:honua-)?(\d{4})\.(\d+)-rc\.([1-9][0-9]*)\Z")
 LOCK_LABEL = re.compile(r"(?:honua-)?(\d{4})\.(\d+)-rc\.([1-9][0-9]*)\Z")
+PRE_KMS_RC_TAGS = frozenset({
+    "2026.1-rc.1", "honua-2026.1-rc.1",
+    "2026.1-rc.2", "honua-2026.1-rc.2",
+})
 # The honua-server row rc_release_notes.component_rows renders:
 #   | honua-server | pre-release | `see image tag` | ghcr.io/honua-io/honua-server:<tag> @ `sha256:<hex>` |
 RC_SERVER_ROW = re.compile(
@@ -120,9 +125,10 @@ def candidate_identity(manifest: dict) -> dict:
 
 
 def rc_releases(releases) -> list[dict]:
-    """Published (non-draft) rc releases, newest first by published_at."""
+    """Published (non-draft) managed-custody rc releases, newest first by published_at."""
     rows = [r for r in releases or [] if isinstance(r, dict) and not r.get("draft") and r.get("published_at")
-            and RC_TAG.fullmatch(str(r.get("tag_name", "")))]
+            and RC_TAG.fullmatch(str(r.get("tag_name", "")))
+            and str(r.get("tag_name", "")) not in PRE_KMS_RC_TAGS]
     return sorted(rows, key=lambda r: r["published_at"], reverse=True)
 
 
@@ -141,8 +147,8 @@ def rc_server_reference(release: dict) -> str:
 
 
 def candidate_releases(manifest: dict, releases) -> tuple[list[dict], bool]:
-    """A candidate promotable to 2026.1.0 must prove rc.2 -> GA, whatever newer RCs or nightlies exist."""
-    if promoted_version(manifest.get("platformRelease")) != RC2_BASELINE_TARGET:
+    """GA 2026.1.0 requires rc.2; RC candidates use published post-KMS RCs (rc.3+) or nightly fallback."""
+    if artifact_version(manifest.get("platformRelease")) != RC2_BASELINE_TARGET:
         published = prior_platform_release(r for r in releases or [] if isinstance(r, dict))
         if published:
             raise PairError(f"{published['tag_name']} is published, so customers upgrade from it; "
@@ -379,8 +385,8 @@ def build_receipt(pair: dict, *, scenario: str, status: str, why: str, observed:
             "verdict": "required",
             "ruling": D9_RULING,
             "tierRuling": RETIER_RULING,
-            "priorDefinition": "2026.1-rc.N and 2026.1.0 require published rc.2; other release lines use the latest published "
-                               "rc, else signed nightly lock, else certified older nightly; never the candidate itself",
+            "priorDefinition": "2026.1.0 GA requires published rc.2; RC candidates use the latest published "
+                               "post-KMS rc (rc.3+), else signed nightly lock, else certified older nightly; never the candidate itself",
             "note": "negative-control cells inject a defect and pass only when the gate's own assertion fails",
         },
         "certifiedReleasePair": False,

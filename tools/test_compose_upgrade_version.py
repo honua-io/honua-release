@@ -16,7 +16,8 @@ from test_compose_upgrade_prior import harness_identity, rc
 
 
 def evidence(label="2026.1.0"):
-    pair = resolve_ga([rc("2026.1-rc.2", "2026-11-20T00:00:00Z", "2")], label)
+    pair = resolve_ga([rc("2026.1-rc.2", "2026-11-20T00:00:00Z", "2"),
+                       rc("2026.1-rc.3", "2026-12-01T00:00:00Z", "3")], label)
     identity = harness_identity(pair["candidate"], pair["candidate"].rsplit("@", 1)[1])
     identity["runtimeIdentity"]["observedVersion"] = "2026.1.0"
     identity["imageVersion"] = "2026.1.0"
