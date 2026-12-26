@@ -204,23 +204,6 @@ def test_committed_capabilities_are_all_backed():
     assert overall == "pass", f"committed capabilities have unbacked claims: {unbacked}"
 
 
-if __name__ == "__main__":
-    import traceback
-
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print(f"PASS {name}")
-            except Exception:  # noqa: BLE001
-                failures += 1
-                print(f"FAIL {name}")
-                traceback.print_exc()
-    print(f"\n{'OK' if not failures else 'FAILED'}: {failures} failure(s)")
-    sys.exit(1 if failures else 0)
-
-
 def test_experimental_claim_passes_without_evidence_and_needs_its_key():
     experimental = {"id": "scene", "status": "experimental", "capabilityKey": "serve.3d-tiles-scene"}
     rows, overall = cap.check([experimental], CHECKS, GATES)
@@ -241,3 +224,20 @@ def test_every_experimental_scene_capability_the_candidate_boots_is_declared_exp
     assert booted <= cap.declared_capability_keys(claims, "experimental")
     assert booted <= {entry["id"] for entry in policy["excluded"]}
     assert not booted & set(policy["expectedGa"])
+
+
+if __name__ == "__main__":
+    import traceback
+
+    failures = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print(f"PASS {name}")
+            except Exception:  # noqa: BLE001
+                failures += 1
+                print(f"FAIL {name}")
+                traceback.print_exc()
+    print(f"\n{'OK' if not failures else 'FAILED'}: {failures} failure(s)")
+    sys.exit(1 if failures else 0)
