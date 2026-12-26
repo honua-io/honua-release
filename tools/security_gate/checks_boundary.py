@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import http.client
@@ -344,15 +345,30 @@ def _map_ignores_a_style_document(target: TargetConfig, layer: object | None, la
     return CheckOutcome(group=group, name=name, passed=drawn and same, detail=detail, status=styled.status, elapsed_ms=round(styled.elapsed_ms, 2))
 
 
-def _evaluate_filter_xml_probe(target: TargetConfig, name: str, spec: RequestSpec, allow_200_xml: bool) -> CheckOutcome:
-    result, error = _send_safe(target.base_url, spec, target.timeout_s)
+@dataclass(frozen=True)
+class _FilterXmlCheck:
+    name: str
+    spec: RequestSpec
+    is_rejected: Callable[[HttpResult], bool]
+
+
+def _filter_xml_outcome(target: TargetConfig, check: _FilterXmlCheck) -> CheckOutcome:
+    result, error = _send_safe(target.base_url, check.spec, target.timeout_s)
     if result is None:
-        return _fail_outcome("parser-bounds", name, error)
+        return _fail_outcome("parser-bounds", check.name, error)
     leaks = _leaks_for_result(result, target.secrets)
-    rejected = result.status in PARSER_REJECT_STATUSES or (allow_200_xml and result.status == HTTP_OK and not result.body.startswith(PNG_SIGNATURE))
+    rejected = check.is_rejected(result)
     named = FILTER_XML_REFUSAL in result.text
     detail = _format_refusal_detail(result, leaks, FILTER_XML_REFUSAL)
-    return CheckOutcome(group="parser-bounds", name=name, passed=rejected and named and not leaks, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
+    return CheckOutcome(group="parser-bounds", name=check.name, passed=rejected and named and not leaks, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
+
+
+def _is_wfs_filter_rejection(result: HttpResult) -> bool:
+    return result.status in PARSER_REJECT_STATUSES
+
+
+def _is_wms_filter_rejection(result: HttpResult) -> bool:
+    return result.status in PARSER_REJECT_STATUSES or (result.status == HTTP_OK and not result.body.startswith(PNG_SIGNATURE))
 
 
 def _wfs_filter_rejects_bad_xml(target: TargetConfig) -> CheckOutcome:
@@ -363,13 +379,15 @@ def _wfs_filter_rejects_bad_xml(target: TargetConfig) -> CheckOutcome:
         type_name = first_wfs_type_name(caps.text)
     except (ElementTree.ParseError, ValueError) as exc:
         return _fail_outcome("parser-bounds", "wfs-filter-invalid-xml", f"no WFS feature type: {exc}")
-    return _evaluate_filter_xml_probe(target, "wfs-filter-invalid-xml", wfs_filter_request(type_name), allow_200_xml=False)
+    check = _FilterXmlCheck("wfs-filter-invalid-xml", wfs_filter_request(type_name), _is_wfs_filter_rejection)
+    return _filter_xml_outcome(target, check)
 
 
 def _wms_filter_rejects_bad_xml(target: TargetConfig, layer: object | None, layer_error: str) -> CheckOutcome:
     if layer is None:
         return _fail_outcome("parser-bounds", "wms-filter-invalid-xml", layer_error)
-    return _evaluate_filter_xml_probe(target, "wms-filter-invalid-xml", with_filter_xml(map_request(target, layer)), allow_200_xml=True)
+    check = _FilterXmlCheck("wms-filter-invalid-xml", with_filter_xml(map_request(target, layer)), _is_wms_filter_rejection)
+    return _filter_xml_outcome(target, check)
 
 
 def _xml_filter_checks(target: TargetConfig, layer: object | None, layer_error: str) -> list[CheckOutcome]:
