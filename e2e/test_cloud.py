@@ -1694,7 +1694,7 @@ _FILE_STORAGE_PASSED = ("file_storage_provider", "file_storage_aws_s3_bucket_nam
 
 def test_serverless_file_storage_stays_off_on_an_older_root(monkeypatch):
     _serverless_env(monkeypatch)
-    for env in ("release-cells-file-storage-585192672263", None):
+    for env in ("release-cells-file-storage-123456789012", None):
         if env:
             monkeypatch.setenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET", env)
         else:
