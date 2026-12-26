@@ -529,7 +529,7 @@ declares it (honua-iac fix unit C4 renders `Cors__AllowedOrigins__0`). That is t
 `e2e/drivers/demos/run.sh` serves the demo pages from (`E2E_SITE_PORT`), so the cell answers CORS for
 the demos without a stub.
 
-**Owner step (done for honua-io/honua-release, account 585192672263):** set the repository
+**Owner step (done for honua-io/honua-release, account 123456789012):** set the repository
 variables `HONUA_AWS_CELL_DNS_ZONE_ID` (the public hosted zone id, `Z089181827C9GKIKHXUTT`) and
 `HONUA_AWS_CELL_DNS_PARENT` (`demo.honua.io`). They are not secrets. The cell workflow exports both
 to the provision and teardown steps, and the zone id to the admit step. The OIDC cell role needs ACM

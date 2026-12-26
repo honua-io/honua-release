@@ -59,8 +59,8 @@ def worker(attempt_id='attempt-local'):
             'context': {'campaignId': 'offline-campaign', 'caseId': CASE, 'attempt': 1, 'campaignMode': 'development'},
             'reservationIds': {'infrastructure': 'infrastructure-1', 'cleanup': 'cleanup-1'},
             'liability': {'basisDigest': 'sha256:'+'c'*64, 'maximumInfrastructureUsd': '0.20', 'maximumCleanupUsd': '0.20'},
-            'transport': {'commandQueueUrl': 'https://sqs.us-east-1.amazonaws.com/585192672263/'+attempt_id+'-commands.fifo',
-                          'replyQueueUrl': 'https://sqs.us-east-1.amazonaws.com/585192672263/'+attempt_id+'-replies.fifo',
+            'transport': {'commandQueueUrl': 'https://sqs.us-east-1.amazonaws.com/123456789012/'+attempt_id+'-commands.fifo',
+                          'replyQueueUrl': 'https://sqs.us-east-1.amazonaws.com/123456789012/'+attempt_id+'-replies.fifo',
                           'attemptId': attempt_id, 'expiresEpoch': int(time.time())+1000}}
 
 
