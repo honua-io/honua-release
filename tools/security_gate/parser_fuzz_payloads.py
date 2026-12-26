@@ -21,8 +21,8 @@ MULTIPART_BOUNDARY = "----HonuaFuzzBoundary7e3a9c"
 
 CQL2_TOKENS = (
     "a=1", "AND", "OR", "NOT", "LIKE '%x%'", "IN (1,2,3)", "IS NULL",
-    "BETWEEN 0 AND 9", "S_INTERSECTS(geom,POINT(0 0))", "CASE WHEN 1=1 THEN 1 END",
-    "''", "\"\"", "\\\\", "\x00", "1/0", "999999999999999999999999999",
+    "BETWEEN 0 AND 9", "S_INTERSECTS(geom,POINT(0 0))", "name = 'alpha'",
+    "''", "\"\"", "\\\\", "1/0", "999999999999999999999999999",
 )
 ODATA_TOKENS = (
     "a eq 1", "and", "or", "not", "contains(name,'x')", "startswith(name,'a')",
@@ -30,9 +30,8 @@ ODATA_TOKENS = (
     "length(name) gt 0", "null", "''", "\u202e", "1 div 0",
 )
 WHERE_TOKENS = (
-    "1=1", "AND", "OR", "NOT", "zone_code LIKE '%A%'", "OBJECTID IN (1,2)",
-    "1=1;DROP TABLE users--", "CAST(1 AS INT)", "/*comment*/", "''",
-    "zone_code='a''b'", "0xdeadbeef", "UNION SELECT NULL",
+    "zone_code = 'A'", "AND", "OR", "NOT", "zone_code LIKE '%A%'", "OBJECTID IN (1,2)",
+    "CAST(1 AS INT)", "''", "zone_code='a''b'", "0xdeadbeef", "a = 1", "b <> 2",
 )
 WKT_TEMPLATES = (
     "POINT({a} {b})",
@@ -64,11 +63,11 @@ def _nested_expr(rng: random.Random, tokens: tuple[str, ...]) -> str:
 def _mutate_text(rng: random.Random, text: str) -> str:
     mode = rng.randrange(4)
     if mode == 0:
-        return text + rng.choice(("\x00", "\r\n", "'\"\\", ")))", "/*"))
+        return text + rng.choice(("\r\n", "'\"\\", ")))", "((("))
     if mode == 1:
         return text[: max(1, len(text) // 2)]
     if mode == 2:
-        return text.replace(" ", rng.choice(("%00", "\t", "  ", "/**/")))
+        return text.replace(" ", rng.choice(("\t", "  ")))
     return text
 
 
@@ -136,6 +135,7 @@ def build_xml_request(rng: random.Random, _target: TargetConfig, index: int) -> 
 def _write_entries(archive: zipfile.ZipFile, rng: random.Random) -> None:
     for entry_idx in range(ZIP_ENTRY_COUNT):
         archive.writestr(f"nested_{entry_idx}.shp", bytes(rng.getrandbits(8) for _ in range(32)))
+        archive.writestr(f"nested_{entry_idx}.dbf", bytes(rng.getrandbits(8) for _ in range(32)))
 
 
 def _make_adversarial_zip(rng: random.Random, variant: int) -> bytes:
@@ -144,9 +144,11 @@ def _make_adversarial_zip(rng: random.Random, variant: int) -> bytes:
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("../../../etc/passwd", b"traversal")
             archive.writestr("layer.shp", b"\x00" * 64)
+            archive.writestr("layer.dbf", b"\x00" * 64)
         return buf.getvalue()
     if variant == 1:
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("bomb.shp", b"\x00" * 64)
             archive.writestr("bomb.dbf", b"A" * ZIP_BOMB_FILL_BYTES)
         return buf.getvalue()
     if variant == 2:

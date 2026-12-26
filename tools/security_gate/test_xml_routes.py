@@ -13,8 +13,17 @@ from security_gate.checks_boundary import run_parser_bound_checks
 from security_gate.client import CheckOutcome, TargetConfig
 from security_gate.parser_fuzz import FuzzConfig, FuzzFailure, run_parser_fuzzing
 from security_gate.parser_fuzz_payloads import build_xml_request
-from security_gate.stand_in import MAP_CAPABILITIES, FaultConfig, StandInServer
-from security_gate.xml_routes import SOAP_PATH, first_map_layer, map_request, with_style_document
+from security_gate.stand_in import MAP_CAPABILITIES, WFS_CAPABILITIES, FaultConfig, StandInServer
+from security_gate.xml_routes import (
+    FILTER_XML_REFUSAL,
+    SOAP_PATH,
+    first_map_layer,
+    first_wfs_type_name,
+    map_request,
+    wfs_filter_request,
+    with_filter_xml,
+    with_style_document,
+)
 
 TIME_LIMIT_S = 0.3
 MISREAD_XML = {
@@ -117,3 +126,31 @@ def test_the_map_request_names_the_listed_layer_and_all_required_parameters():
     assert with_style_document(request, layer).path.startswith(f"{request.path}&SLD_BODY=%3C%21DOCTYPE")
     with pytest.raises(ValueError, match="no layer"):
         first_map_layer("<WMS_Capabilities/>")
+
+
+def test_wfs_and_wms_filter_xml_checks_pass_when_reader_refuses(stand_in):
+    target, _ = stand_in
+    assert outcome(target, "wfs-filter-invalid-xml").passed
+    assert outcome(target, "wms-filter-invalid-xml").passed
+
+
+@pytest.mark.parametrize("reaction", ["accepts", "fails", "early"])
+def test_wfs_and_wms_filter_xml_checks_fail_on_wrong_stage_or_accept(stand_in, reaction):
+    target, faults = stand_in
+    faults.filter_xml_reaction = reaction
+    wfs = outcome(target, "wfs-filter-invalid-xml")
+    wms = outcome(target, "wms-filter-invalid-xml")
+    assert not wfs.passed and FILTER_XML_REFUSAL in wfs.detail
+    assert not wms.passed and FILTER_XML_REFUSAL in wms.detail
+
+
+def test_wfs_filter_helpers_encode_type_name_and_filter():
+    type_name = first_wfs_type_name(WFS_CAPABILITIES.decode())
+    assert type_name == "maui_zoning"
+    request = wfs_filter_request(type_name)
+    assert request.path.startswith("/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=maui_zoning&FILTER=%3C%21DOCTYPE")
+    layer = first_map_layer(MAP_CAPABILITIES.decode())
+    wms = with_filter_xml(map_request(TargetConfig("", sink_url="", admin_key=""), layer))
+    assert "&FILTER=%3C%21DOCTYPE" in wms.path
+    with pytest.raises(ValueError, match="no WFS|no feature type"):
+        first_wfs_type_name("<WFS_Capabilities/>")

@@ -9,12 +9,16 @@ from xml.sax.saxutils import escape
 from .client import RequestSpec, TargetConfig
 
 WPS_PATH = "/wps"
+WFS_PATH = "/wfs"
 SOAP_PATH = "/services"
 WPS_NAMESPACE = "http://www.opengis.net/wps/2.0"
+WFS_VERSION = "2.0.0"
 WMS_VERSION = "1.3.0"
 # What each route answers when its XML reader, or the check of the envelope that comes with it, refuses a document.
 WPS_READER_REFUSAL = "The XML request is not valid or contains prohibited constructs."
 SOAP_READER_REFUSAL = "Malformed SOAP request."
+FILTER_XML_REFUSAL = "Filter is not well-formed XML."
+INVALID_FILTER_XML = '<!DOCTYPE f [<!ENTITY a "x">]><fes:Filter xmlns:fes="http://www.opengis.net/fes/2.0">&a;</fes:Filter>'
 RED_FILL = '<Fill><CssParameter name="fill">#ff0000</CssParameter></Fill>'
 RED_FEATURES = (
     f'<PolygonSymbolizer>{RED_FILL}</PolygonSymbolizer>'
@@ -80,3 +84,27 @@ def style_document(layer: MapLayer) -> str:
 
 def with_style_document(request: RequestSpec, layer: MapLayer) -> RequestSpec:
     return RequestSpec(request.method, f"{request.path}&SLD_BODY={quote(style_document(layer), safe='')}")
+
+
+def with_filter_xml(request: RequestSpec, filter_xml: str = INVALID_FILTER_XML) -> RequestSpec:
+    return RequestSpec(request.method, f"{request.path}&FILTER={quote(filter_xml, safe='')}")
+
+
+def wfs_capabilities_request() -> RequestSpec:
+    return RequestSpec("GET", f"{WFS_PATH}?SERVICE=WFS&VERSION={WFS_VERSION}&REQUEST=GetCapabilities")
+
+
+def first_wfs_type_name(capabilities: str) -> str:
+    for feature_type in ElementTree.fromstring(capabilities).iterfind(".//{*}FeatureType"):
+        name = feature_type.findtext("{*}Name", "").strip()
+        if name:
+            return name
+    raise ValueError("the WFS service lists no feature type")
+
+
+def wfs_filter_request(type_name: str, filter_xml: str = INVALID_FILTER_XML) -> RequestSpec:
+    query = (
+        f"SERVICE=WFS&VERSION={WFS_VERSION}&REQUEST=GetFeature"
+        f"&TYPENAMES={quote(type_name, safe='')}&FILTER={quote(filter_xml, safe='')}"
+    )
+    return RequestSpec("GET", f"{WFS_PATH}?{query}")
