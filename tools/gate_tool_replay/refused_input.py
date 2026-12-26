@@ -39,7 +39,9 @@ class GateTarget:
 def read_refusals(target: GateTarget) -> dict[str, Any]:
     missing = replace(target.config, layer_id=UNKNOWN_LAYER, featureserver_layer=UNKNOWN_LAYER)
     probes = [probe for probe in checks_boundary._parser_probes(target.config) if probe.name not in UNRECORDED_PROBES]
-    with patch.object(checks_boundary, "send_http", target.send), patch.object(checks_boundary, "_parser_probes", lambda _: probes):
+    with (patch.object(checks_boundary, "send_http", target.send),
+          patch.object(checks_boundary, "_parser_probes", lambda _: probes),
+          patch.object(checks_boundary, "_xml_filter_checks", lambda *_: [])):
         outcomes = checks_boundary.run_parser_bound_checks(target.config)
         controls = [checks_boundary._evaluate_baseline_control(missing, probe)
                     for probe in checks_boundary._parser_baseline_controls(missing)]

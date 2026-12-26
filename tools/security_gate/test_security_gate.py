@@ -284,3 +284,39 @@ def test_security_workflow_masks_ephemeral_run_credentials(security_workflow_ste
     assert len(api_key) >= 16 and any(c.isupper() for c in api_key) and any(c.islower() for c in api_key) and any(c.isdigit() for c in api_key) and any(not c.isalnum() for c in api_key)
     assert re.fullmatch(r"[0-9a-f]{48}", generated["E2E_DB_PASSWORD"])
     assert all(f"::add-mask::{val}" in proc.stdout for val in generated.values())
+
+
+def test_upload_url_probes_use_https_and_fail_on_scheme_check_refusal(harness):
+    from security_gate.checks_boundary import _outbound_url_targets
+
+    target, faults = harness
+    urls = dict(_outbound_url_targets())
+    assert len(urls) == 6 and all(url.startswith("https://") for url in urls.values())
+
+    faults.upload_url_refusal = "SourceUrl must be a valid HTTPS URL."
+    outcomes = {item.name: item for item in run_outbound_url_checks(target)}
+    for name in urls:
+        probe = outcomes[f"upload-url-{name}"]
+        assert not probe.passed and "resolves to a private" in probe.detail
+
+
+def test_connection_test_probes_fail_when_allowlist_stage_does_not_answer(harness):
+    target, faults = harness
+    faults.connection_test_refusal = "invalid request"
+    outcomes = {item.name: item for item in run_outbound_url_checks(target)}
+    assert not outcomes["connection-test-internal-sink"].passed
+    assert not outcomes["connection-test-link-local"].passed
+
+
+def test_every_parser_probe_names_its_stage_and_fails_on_early_input_guard(harness):
+    from security_gate.checks_boundary import _parser_probes
+
+    target, faults = harness
+    probes = _parser_probes(target)
+    assert probes and all(probe.refusal for probe in probes)
+
+    faults.early_input_guard = True
+    outcomes = {item.name: item for item in run_parser_bound_checks(target)}
+    assert not outcomes["cql2-invalid-syntax"].passed
+    assert not outcomes["featureserver-invalid-where"].passed
+    assert not outcomes["cql2-deep-nesting"].passed
