@@ -79,7 +79,7 @@ def validate_grade(grade, root):
         raise ValueError("independent grade status required")
     if not isinstance(grade.get("grader"), str) or not grade["grader"].strip():
         raise ValueError("independent grader identity required")
-    if grade["status"] != "success" and not grade.get("reason"):
+    if grade["status"] != "success" and (not isinstance(grade.get("reason"), str) or not grade["reason"].strip()):
         raise ValueError("non-success reason required")
     verify_files(root, grade.get("evidence"))
     if grade.get("workflow") not in WORKFLOWS or grade.get("modality") not in {"agent", "browser"}:
@@ -157,7 +157,7 @@ def _summarize(events, grade, root):
 
 def summarize(events_path, grade_path):
     """Count the exact transcript pinned by the independent grade."""
-    grade = parse_json(grade_path.read_text())
+    grade = parse_json(grade_path.read_text(encoding="utf-8"))
     if not isinstance(grade, dict) or not isinstance(grade.get("evidence"), dict):
         raise ValueError("grade and evidence must be objects")
     event_name = str(events_path.resolve().relative_to(grade_path.parent.resolve()))
@@ -189,7 +189,7 @@ def main():
         if args.command == "plan":
             write_new(args.output, plan())
         elif args.command == "verify-pins":
-            verify_files(args.manifest.parent, parse_json(args.manifest.read_text())["files"])
+            verify_files(args.manifest.parent, parse_json(args.manifest.read_text(encoding="utf-8"))["files"])
             print("Pinned files match; this is not live admission or grading.")
         else:
             write_new(args.output, summarize(args.events, args.grade))

@@ -255,6 +255,13 @@ class OutcomeChecks(unittest.TestCase):
         self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
         self.assertEqual(output.read_bytes(), retained)
 
+    def test_non_success_requires_nonblank_string_reason(self):
+        for bad_reason in ("   ", True, 123):
+            with self.subTest(reason=bad_reason):
+                self.grade.update(status="failed", reason=bad_reason)
+                with self.assertRaisesRegex(ValueError, "reason"):
+                    h.validate_grade(self.grade, self.root)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

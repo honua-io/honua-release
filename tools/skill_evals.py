@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 import source_facts  # noqa: F401  puts certification/ on sys.path
 from execution_order import instant  # noqa: E402  the admission parser: UTC 'Z' stamps only
@@ -93,7 +94,7 @@ def check_policy(policy) -> dict:
 
 def _git(checkout: Path, *args: str) -> str:
     return subprocess.check_output(['git', '-C', str(checkout), *args], text=True,
-                                   stderr=subprocess.DEVNULL)
+                                   stderr=subprocess.DEVNULL, timeout=30)
 
 
 def _tree(checkout: Path, prefix: str) -> list[str]:
@@ -150,6 +151,18 @@ def model_verdict(arms, policy: dict) -> tuple[str | None, bool]:
     return None, treated['successes'] * control['runs'] > control['successes'] * treated['runs'] or faster
 
 
+def _is_safe_https_url(value: object) -> bool:
+    if not isinstance(value, str) or not value or any(ch.isspace() or ord(ch) < 0x21 or ord(ch) == 0x7F for ch in value):
+        return False
+    parsed = urlsplit(value)
+    return (
+        parsed.scheme == 'https'
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
 def provenance_gap(result: dict, context: SkillContext) -> str | None:
     if not isinstance(result.get('serverSha'), str) or not SHA.fullmatch(result['serverSha']):
         return 'serverSha must be the 40-character server commit the runs used'
@@ -158,7 +171,7 @@ def provenance_gap(result: dict, context: SkillContext) -> str | None:
     if observed is None or observed > context.now or context.now - observed > dt.timedelta(days=limit):
         return f'observedAt must be a UTC stamp no older than {limit} days'
     evidence = result.get('evidence')
-    if not (isinstance(evidence, str) and evidence.startswith('https://')) and not repo_file(context.root, evidence):
+    if not _is_safe_https_url(evidence) and not repo_file(context.root, evidence):
         return 'evidence must be an https URL or a file in this repository'
     return None
 
@@ -185,20 +198,42 @@ def result_gap(result, row: dict, context: SkillContext) -> str | None:
     return provenance_gap(result, context) or keep_gap(result, context.policy)
 
 
+def _reject_json_constant(constant: str) -> None:
+    raise ValueError(f'non-standard JSON constant {constant!r}')
+
+
+def _unique_json_pairs(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f'duplicate JSON key {key!r}')
+        result[key] = value
+    return result
+
+
 def _read(path: Path):
-    return json.loads(path.read_text())
+    return json.loads(
+        path.read_text(encoding='utf-8'),
+        object_pairs_hook=_unique_json_pairs,
+        parse_constant=_reject_json_constant,
+    )
 
 
 def evaluate_skills(checkout: Path, context: SkillContext) -> list[dict]:
     """One row per shipped skill, with the reason it fails or None."""
     rows = []
+    root_resolved = context.root.resolve()
     for name in shipped_skills(checkout):
         row = {'skill': name, 'skillTreeSha256': tree_digest(checkout, name), 'observedAt': None, 'gap': None}
-        path = context.root / context.policy['resultsDir'] / f'{name}.json'
+        rel = f"{context.policy['resultsDir']}/{name}.json"
+        path = context.root / rel
         try:
-            record = _read(path) if path.is_file() else None
-            row['gap'] = 'no with/without evaluation result recorded' if record is None else \
-                result_gap(record, row, context)
+            if not path.resolve().is_relative_to(root_resolved):
+                row['gap'] = 'evaluation result path escapes repository root'
+            else:
+                record = _read(path) if path.is_file() else None
+                row['gap'] = 'no with/without evaluation result recorded' if record is None else \
+                    result_gap(record, row, context)
         except (OSError, ValueError) as error:
             row['gap'] = f'evaluation result is unreadable: {error}'
         else:
