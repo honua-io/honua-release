@@ -54,6 +54,7 @@ on:
       - "tools/compose_upgrade_version.py"
       - "tools/test_compose_upgrade_version.py"
       - "tools/test_compose_upgrade_ga_baseline.py"
+      - "e2e/harness/compose.upgrade-custody.yml"
       - "e2e/harness/upgrade-chaos.sh"
       - "tools/image_requirement.py"
       - "tools/digests.py"
