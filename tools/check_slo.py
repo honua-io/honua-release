@@ -76,6 +76,7 @@ clamped to zero.
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import sys
 import urllib.parse
@@ -114,6 +115,10 @@ CONTINUITY_WITNESS_SERIES = (
 MIN_CONTINUITY_WITNESSES = 3
 
 
+def _is_nonnegative_finite(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
 def counter_delta(before: float | None, after: float | None) -> tuple[float | None, str | None]:
     """Difference of a cumulative counter across a window. Returns (delta, None) or (None, why).
 
@@ -128,6 +133,10 @@ def counter_delta(before: float | None, after: float | None) -> tuple[float | No
                            would silently convert "I measured two unrelated containers" into "no
                            errors", which is the fail-open shape this gate exists to prevent.
     """
+    if before is not None and not _is_nonnegative_finite(before):
+        return None, f"before counter sample is not a finite non-negative number ({before!r})"
+    if after is not None and not _is_nonnegative_finite(after):
+        return None, f"after counter sample is not a finite non-negative number ({after!r})"
     if after is None:
         if before is None:
             return 0.0, None
@@ -137,6 +146,8 @@ def counter_delta(before: float | None, after: float | None) -> tuple[float | No
     if before is None:
         return float(after), None
     delta = float(after) - float(before)
+    if not math.isfinite(delta):
+        return None, f"counter delta is not finite ({before!r} -> {after!r})"
     if delta < 0:
         return None, (f"series went BACKWARDS across the window ({before:g} -> {after:g}) — cumulative "
                       "counters only decrease when the process restarts or a different instance "
@@ -160,6 +171,12 @@ def evaluate_process_continuity(before: dict[str, float | None],
     comparable, regressed = [], []
     for name in CONTINUITY_WITNESS_SERIES:
         b, a = before.get(name), after.get(name)
+        if b is not None and not _is_nonnegative_finite(b):
+            regressed.append(f"{name} invalid before sample {b!r}")
+            continue
+        if a is not None and not _is_nonnegative_finite(a):
+            regressed.append(f"{name} invalid after sample {a!r}")
+            continue
         if b is None or a is None:
             # Absent before => the counter started inside the window, which is normal and witnesses
             # nothing either way. Absent after but present before is caught as a regression below.
@@ -187,7 +204,9 @@ def minimum_resolvable_window(max_error_rate: float) -> int:
     1% budget can only ever read as 0% or 20%, so a `pass` means "no errors happened to land in five
     requests", which is not evidence about a release.
     """
-    if max_error_rate <= 0:
+    if isinstance(max_error_rate, bool) or not isinstance(max_error_rate, (int, float)):
+        return 0
+    if not math.isfinite(max_error_rate) or max_error_rate <= 0 or max_error_rate > 1:
         return 0
     return int(-(-1 // max_error_rate))  # ceil(1 / max_error_rate)
 
@@ -221,6 +240,18 @@ def evaluate_slo_window(error_before: float | None, error_after: float | None,
         return "blocked", f"window measurement is not a rate — {why}"
     continuity_why = why
 
+    if (
+        isinstance(max_error_rate, bool)
+        or not isinstance(max_error_rate, (int, float))
+        or not math.isfinite(max_error_rate)
+        or max_error_rate <= 0
+        or max_error_rate > 1
+    ):
+        return "blocked", f"max_error_rate must be a finite number in (0, 1], got {max_error_rate!r}"
+
+    if unrated_errors is not None and not _is_nonnegative_finite(unrated_errors):
+        return "blocked", f"unrated_errors must be a finite non-negative number, got {unrated_errors!r}"
+
     requests, invalid = counter_delta(request_before, request_after)
     if invalid is not None:
         return "blocked", f"request denominator unusable — {invalid}"
@@ -228,7 +259,7 @@ def evaluate_slo_window(error_before: float | None, error_after: float | None,
     if invalid is not None:
         return "blocked", f"error numerator unusable — {invalid}"
 
-    if probe_requests <= 0:
+    if isinstance(probe_requests, bool) or not isinstance(probe_requests, int) or probe_requests <= 0:
         return "blocked", ("no probe traffic was delivered to the candidate, so the window has no "
                            "denominator this gate can vouch for")
     if requests < probe_requests:
@@ -381,16 +412,15 @@ def _opt_float(v: str | None) -> float | None:
     if v is None or v == "":
         return None
     try:
-        return float(v)
+        parsed = float(v)
     except ValueError:
         return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def _opt_int(v: str | None) -> int:
-    try:
-        return int(float(v or 0))
-    except ValueError:
-        return 0
+    parsed = _opt_float(v)
+    return int(parsed) if parsed is not None else 0
 
 
 def parse_continuity(value: str | None) -> tuple[str, str]:

@@ -52,13 +52,19 @@ class ReleaseLookupError(RuntimeError):
     """The release list could not be read; never treated as "no prior release exists"."""
 
 
+def _reject_json_constant(constant: str) -> None:
+    raise ValueError(f"non-standard JSON constant {constant!r}")
+
+
 def is_platform_release(release: dict) -> bool:
     """True for a promoted `honua-*` platform release: published, not a pre-release, signed lock attached."""
+    if not isinstance(release, dict):
+        return False
     if release.get("draft") or release.get("prerelease"):
         return False
     if not str(release.get("tag_name", "")).startswith("honua-"):
         return False
-    names = {asset.get("name") for asset in release.get("assets") or []}
+    names = {asset.get("name") for asset in release.get("assets") or [] if isinstance(asset, dict)}
     return all(name in names for name in SIGNED_LOCK_ASSETS)
 
 
@@ -70,7 +76,10 @@ def prior_platform_release(releases: Iterable[dict],
 
 
 def _gh(*args: str) -> str:
-    result = subprocess.run(["gh", *args], text=True, capture_output=True, check=False)
+    try:
+        result = subprocess.run(["gh", *args], text=True, capture_output=True, check=False, timeout=60)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ReleaseLookupError(str(exc)) from exc
     if result.returncode:
         raise ReleaseLookupError(result.stderr or result.stdout)
     return result.stdout
@@ -78,8 +87,17 @@ def _gh(*args: str) -> str:
 
 def list_releases(repository: str, command: Callable[..., str] | None = None) -> list[dict]:
     """Every GitHub Release of `repository` (all pages; a lock on page 2 still counts)."""
-    pages = json.loads((command or _gh)("api", "--paginate", "--slurp", f"repos/{repository}/releases?per_page=100"))
-    return [release for page in pages for release in page]
+    raw = (command or _gh)("api", "--paginate", "--slurp", f"repos/{repository}/releases?per_page=100")
+    try:
+        pages = json.loads(raw, parse_constant=_reject_json_constant)
+    except ValueError as exc:
+        raise ReleaseLookupError(f"invalid release response JSON: {exc}") from exc
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        raise ReleaseLookupError("release response must be a JSON array of pages")
+    releases = [release for page in pages for release in page]
+    if not all(isinstance(release, dict) for release in releases):
+        raise ReleaseLookupError("release response contains a non-object release entry")
+    return releases
 
 
 def _schema_floor(schema: str) -> int | None:
@@ -125,9 +143,11 @@ def evaluate_upgrade(prior: dict, candidate: dict, candidate_matrix: dict) -> tu
     # 1. Old-client compatibility: each client version the prior release pinned must satisfy the
     #    candidate matrix range for every contract that still names it.
     for contract, body in (candidate_matrix.get("contracts") or {}).items():
+        if not isinstance(body, dict):
+            continue
         for client, spec in (body.get("clients") or {}).items():
             prior_comp = prior_comps.get(client)
-            if not prior_comp:
+            if not isinstance(prior_comp, dict) or not prior_comp:
                 continue
             prior_ver = str(prior_comp.get("version", "")).strip()
             if prior_ver == PRERELEASE:

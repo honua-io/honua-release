@@ -516,6 +516,51 @@ def test_upgrade_nothing_comparable_is_blocked():
     assert overall == "blocked" and rows == []
 
 
+def test_slo_rejects_nan_inf_negative_and_bool_values():
+    import math
+
+    # counter_delta must reject non-finite and negative counters instead of returning NaN/Inf.
+    for bad_before, bad_after in (
+        (0, math.nan),
+        (math.nan, 10),
+        (0, math.inf),
+        (-1, 5),
+        (5, -1),
+        (True, 5),
+    ):
+        delta, why = slo.counter_delta(bad_before, bad_after)
+        assert delta is None and why is not None, (bad_before, bad_after, delta, why)
+
+    # NaN error/request counts must NEVER return pass!
+    status, _ = slo.evaluate_slo_window(0, math.nan, 0, 200, 100, 0.01)
+    assert status == "blocked"
+    status, _ = slo.evaluate_slo_window(0, 0, 0, math.nan, 100, 0.01)
+    assert status == "blocked"
+    status, _ = slo.evaluate_slo_window(0, 0, 0, 200, 100, math.nan)
+    assert status == "blocked"
+    status, _ = slo.evaluate_slo_window(0, 0, 0, 200, 100, True)
+    assert status == "blocked"
+    status, _ = slo.evaluate_slo_window(0, 0, 0, 200, 100, 1.5)
+    assert status == "blocked"
+    status, _ = slo.evaluate_slo_window(0, 0, 0, 200, 100, 0.01, unrated_errors=math.inf)
+    assert status == "blocked"
+    status, _ = slo.evaluate_slo_window(0, 0, 0, 200, 100, 0.01, unrated_errors=-1)
+    assert status == "blocked"
+
+    # CLI numeric parsers must not return NaN/Inf or crash.
+    assert slo._opt_float("nan") is None
+    assert slo._opt_float("inf") is None
+    assert slo._opt_int("nan") == 0
+    assert slo._opt_int("inf") == 0
+
+    # Continuity witness must reject non-finite values instead of silently skipping `nan < b`.
+    witness_names = slo.CONTINUITY_WITNESS_SERIES[:3]
+    before = {name: 10.0 for name in witness_names}
+    after = {name: 12.0 for name in witness_names}
+    after[witness_names[0]] = math.nan
+    assert slo.evaluate_process_continuity(before, after)[0] == "blocked"
+
+
 if __name__ == "__main__":
     import traceback
 

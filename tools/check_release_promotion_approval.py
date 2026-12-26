@@ -60,12 +60,15 @@ class ApprovalPolicyError(ValueError):
 def _timestamp(value: object, field: str) -> datetime:
     if not isinstance(value, str) or not value.strip():
         raise ApprovalPolicyError(f"{field} must be an ISO-8601 UTC timestamp")
+    raw = value.strip()
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
     try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(raw)
     except ValueError as exc:
         raise ApprovalPolicyError(f"{field} is not an ISO-8601 timestamp: {value!r}") from exc
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        raise ApprovalPolicyError(f"{field} must include an explicit UTC timezone offset: {value!r}")
     return parsed.astimezone(timezone.utc)
 
 
@@ -472,13 +475,20 @@ def evaluate(
     }
 
 
+def _reject_json_constant(constant: str) -> None:
+    raise ValueError(f"non-standard JSON constant {constant!r}")
+
+
 def _read_json(path: Path | None) -> tuple[dict | None, str | None]:
     if path is None:
         return None, None
     try:
-        return json.loads(path.read_text(encoding="utf-8")), None
-    except (OSError, json.JSONDecodeError) as exc:
+        data = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
         return None, f"{path.name} is not readable JSON: {exc}"
+    if not isinstance(data, dict):
+        return None, f"{path.name} must contain a JSON object"
+    return data, None
 
 
 def main(argv: list[str] | None = None) -> int:

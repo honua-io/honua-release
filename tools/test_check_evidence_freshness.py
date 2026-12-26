@@ -320,6 +320,55 @@ def test_malformed_acknowledgement_raises_rather_than_silently_disabling_the_gua
         raise AssertionError("expected a ValueError for missing required fields")
 
 
+def test_naive_and_future_timestamps_and_malformed_entries_fail_closed(tmp_path):
+    # Naive ISO timestamp must return blocked, never crash with TypeError.
+    naive_matrix = {"freshness": {"server-matrix": {"sourceVersion": f"{'a' * 40}@2026-07-20T10:00:00Z",
+                                                    "fetchedAt": "2026-07-20T10:00:00", "status": "fresh"}}}
+    rows, overall = ef.evaluate_evidence_freshness("a" * 40, naive_matrix, "identical",
+                                                   {"server-matrix": {"maxAgeHours": 48}}, now=NOW)
+    assert overall == "blocked"
+    assert next(r for r in rows if r["check"] == "freshness:server-matrix")["status"] == "blocked"
+
+    # Future timestamp must FAIL instead of passing as negative age <= maxAgeHours.
+    future_matrix = {"generatedAt": "2026-07-22T00:00:00Z",
+                     "freshness": {"server-matrix": {"sourceVersion": f"{'a' * 40}@2026-07-22T00:00:00Z",
+                                                     "fetchedAt": "2026-07-22T00:00:00Z", "status": "fresh"}}}
+    rows, overall = ef.evaluate_evidence_freshness("a" * 40, future_matrix, "identical",
+                                                   {"server-matrix": {"maxAgeHours": 48}}, now=NOW,
+                                                   ledger_policy={"maxAgeHours": 36})
+    assert overall == "fail"
+    assert next(r for r in rows if r["check"] == "ledger")["status"] == "fail"
+    assert next(r for r in rows if r["check"] == "freshness:server-matrix")["status"] == "fail"
+
+    # Non-dict freshness entry must not crash with AttributeError.
+    bad_entry_matrix = {"freshness": {"server-matrix": "stale", "other": []}}
+    _rows, overall = ef.evaluate_evidence_freshness("a" * 40, bad_entry_matrix, "identical",
+                                                    {"server-matrix": {"maxAgeHours": 48}}, now=NOW)
+    assert overall in ("blocked", "fail")
+
+    # Bool maxAgeHours must fail closed.
+    _rows, overall = ef.evaluate_evidence_freshness("a" * 40, {"freshness": {"server-matrix": _fresh_server_matrix()}},
+                                                    "identical", {"server-matrix": {"maxAgeHours": True}}, now=NOW)
+    assert overall == "blocked"
+
+    # load_matrix must reject NaN/Infinity JSON constants.
+    bad_json = tmp_path / "matrix.json"
+    bad_json.write_text('{"freshness":{"x":NaN}}', encoding="utf-8")
+    assert ef.load_matrix(bad_json) is None
+
+    # load_acknowledged must reject bogus URL prefixes like "httpfoo" or "http://".
+    for bad_url in ("httpfoo", "http://", "https://"):
+        cfg = tmp_path / "evidence-freshness.yaml"
+        cfg.write_text(f"acknowledged:\n  x:\n    issue: {bad_url!r}\n    reason: r\n"
+                       "    since: '2026-01-01'\n    reviewBy: '2026-12-31'\n", encoding="utf-8")
+        try:
+            ef.load_acknowledged(cfg)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for invalid issue URL {bad_url!r}")
+
+
 if __name__ == "__main__":
     import inspect
     import tempfile
