@@ -735,7 +735,7 @@ cu_start_server() {
   export HONUA_SERVER_IMAGE="$image"
   set_historical_env "$image"
   if [ -n "$override" ]; then
-    docker compose -f "$COMPOSE_FILE" -f "$override" up -d --force-recreate --no-deps server >/dev/null 2>&1
+    "${COMPOSE[@]}" -f "$override" up -d --force-recreate --no-deps server >/dev/null 2>&1
   else
     compose up -d --force-recreate --no-deps server >/dev/null 2>&1
   fi
@@ -954,6 +954,7 @@ require_tools
 if [ "$SCENARIO" = compose-upgrade-rollback ]; then
   # x86_64 only (2026-10-25 re-tier): every service of this run is the linux/amd64 image.
   export DOCKER_DEFAULT_PLATFORM="$COMPOSE_PLATFORM"
+  COMPOSE+=(-f "$HERE/compose.upgrade-custody.yml")
 elif [ "$SKIP_PREPARE" = true ]; then
   [ -s "$BASELINE_DUMP" ] || die "CHAOS_SKIP_PREPARE=true requires an existing baseline dump at $BASELINE_DUMP"
   [ -s "$EXPECTED_JOURNAL" ] || die "CHAOS_SKIP_PREPARE=true requires an existing expected journal at $EXPECTED_JOURNAL"
