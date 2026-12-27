@@ -130,3 +130,29 @@ def test_upgrade_gate_downloads_and_passes_prior_compatibility_matrix():
     workflow = (root / ".github/workflows/gate-upgrade.yml").read_text()
     assert "--pattern 'compatibility-matrix.yaml'" in workflow
     assert workflow.count("--prior-matrix prior/compatibility-matrix.yaml") == 2
+
+
+def test_gh_uses_timeout_and_wraps_timeout_expired():
+    import subprocess
+    from unittest import mock
+
+    with mock.patch.object(
+        up.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd="gh", timeout=60)
+    ) as mocked:
+        with pytest.raises(up.ReleaseLookupError):
+            up._gh("api", "repos/honua-io/honua-release/releases")
+    assert "timeout" in mocked.call_args.kwargs
+
+
+def test_malformed_releases_and_matrix_entries_do_not_crash():
+    assert up.is_platform_release({"tag_name": "honua-1.0.0", "assets": ["not-a-dict"]}) is False
+    assert up.is_platform_release("not-a-dict") is False
+    with pytest.raises(up.ReleaseLookupError):
+        up.list_releases("honua-io/honua-release", command=lambda *args: "[[NaN]]")
+    with pytest.raises(up.ReleaseLookupError):
+        up.list_releases("honua-io/honua-release", command=lambda *args: '{"bad": true}')
+
+    prior = {"components": {"honua-server": {"dbSchema": "metadata-v1"}}}
+    cand = {"components": {"honua-server": {"dbSchema": "metadata-v2"}}}
+    rows, overall = up.evaluate_upgrade(prior, cand, {"contracts": {"c1": None}})
+    assert overall == "pass" and rows
