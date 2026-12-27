@@ -15,13 +15,17 @@ from server_answer_shapes import (
 )
 
 from .sign_in_routes import SIGN_IN_REFUSAL, SIGN_IN_ROUTES
-from .xml_routes import SOAP_PATH, SOAP_READER_REFUSAL, WPS_PATH, WPS_READER_REFUSAL
+from .xml_routes import FILTER_XML_REFUSAL, SOAP_PATH, SOAP_READER_REFUSAL, WPS_PATH, WPS_READER_REFUSAL
 
 ADMIN_TEST_KEY = "unit-test-ephemeral-admin-key-987654"
 CSRF_TEST_TOKEN = "csrf-token-unit-test"
 SESSION_TEST_COOKIE = "honua_admin_session=valid-session-unit-test"
 DRAWN_MAP = b"\x89PNG\r\n\x1a\n the zoning layer"
 DRAWN_IN_ANOTHER_STYLE = DRAWN_MAP + b" in another style"
+WFS_CAPABILITIES = b"""<?xml version="1.0" encoding="UTF-8"?>
+<wfs:WFS_Capabilities version="2.0.0" xmlns:wfs="http://www.opengis.net/wfs/2.0">
+<FeatureTypeList><FeatureType><Name>maui_zoning</Name></FeatureType></FeatureTypeList>
+</wfs:WFS_Capabilities>"""
 MAP_CAPABILITIES = b"""<?xml version="1.0" encoding="UTF-8"?>
 <WMS_Capabilities version="1.3.0" xmlns="http://www.opengis.net/wms"><Capability><Layer><Title>Zoning</Title>
 <Layer queryable="1"><Name>maui_zoning</Name><EX_GeographicBoundingBox>
@@ -66,6 +70,11 @@ class FaultConfig:
     xml_reader: str = ""
     # What the map route does with a style document: "refuses", "fails" or "draws".
     style_document: str = ""
+    # Override refusal text to simulate an earlier stage (scheme check, input guard) answering first.
+    upload_url_refusal: str = ""
+    connection_test_refusal: str = ""
+    early_input_guard: bool = False
+    filter_xml_reaction: str = ""
     drawn_map: bytes = DRAWN_MAP
     silence_s: float = 1.0
 
@@ -205,6 +214,9 @@ class StandInHandler(BaseHTTPRequestHandler):
         self._reply_json(200, page)
 
     def _handle_map(self, params: dict[str, list[str]]) -> None:
+        if "FILTER" in params:
+            self._handle_filter_xml("/wms")
+            return
         reaction = self.server.faults.style_document if "SLD_BODY" in params else ""
         if params["REQUEST"] == ["GetCapabilities"]:
             self._write_response(200, MAP_CAPABILITIES)
@@ -215,6 +227,30 @@ class StandInHandler(BaseHTTPRequestHandler):
         else:
             redrawn = reaction == "draws" and restyles_the_layer(params["SLD_BODY"][0])
             self._write_response(200, DRAWN_IN_ANOTHER_STYLE if redrawn else self.server.faults.drawn_map)
+
+    def _handle_filter_xml(self, route: str) -> None:
+        reaction = self.server.faults.filter_xml_reaction
+        if reaction == "accepts":
+            self._write_response(200, self.server.faults.drawn_map if route == "/wms" else b"<wfs:FeatureCollection/>")
+            return
+        if reaction == "fails":
+            status, detail = 500, "unhandled server error"
+        elif reaction == "early":
+            status, detail = 400, "SQL injection attempt detected in query parameter 'FILTER'"
+        else:
+            status, detail = (200 if route == "/wms" else 400), FILTER_XML_REFUSAL
+        body = wms_refusal(detail) if route == "/wms" else wfs_refusal(detail)
+        self._write_response(status, body.encode("utf-8"))
+
+    def _handle_wfs_get(self, query: str) -> None:
+        if self.server.faults.missing_resources:
+            self._refuse_protocol(404, "not found")
+            return
+        params = parse_qs(query)
+        if "FILTER" in params:
+            self._handle_filter_xml("/wfs")
+            return
+        self._write_response(200, WFS_CAPABILITIES)
 
     def _handle_xml(self, path: str, document: bytes) -> None:
         shape, refusal = XML_ROUTES[path]
@@ -239,7 +275,7 @@ class StandInHandler(BaseHTTPRequestHandler):
             return
         is_parser = "filter" in params or "$filter" in params or ("where" in params and params["where"] != ["1=1"])
         if is_parser:
-            self._reply_parser_error()
+            self._reply_parser_error(path, params)
             return
         if faults.fail_500_on_resource:
             self._refuse_protocol(500, "internal error")
@@ -249,10 +285,26 @@ class StandInHandler(BaseHTTPRequestHandler):
             return
         self._reply_feature_page(path, params)
 
-    def _reply_parser_error(self) -> None:
+    def _parser_detail(self, path: str, params: dict[str, list[str]]) -> str:
+        if self.server.faults.early_input_guard:
+            return "SQL injection attempt detected in query parameter 'filter'"
+        if path == "/wfs":
+            return "Invalid WFS XML request body."
+        if path.startswith("/ogc/features/collections/7/items"):
+            return "Invalid JSON payload."
+        if path.startswith("/odata/"):
+            return "Expected ')' (position 12)."
+        if path.startswith("/rest/services/"):
+            where = (params.get("where") or [""])[0]
+            return "Filter expression exceeds the maximum nesting depth of 50." if "))" in where else "Expected ')' after expression."
+        if "filter" in params:
+            return "Invalid CQL filter: Failed to parse CQL2 expression."
+        return "invalid syntax"
+
+    def _reply_parser_error(self, path: str = "", params: dict[str, list[str]] | None = None) -> None:
         faults = self.server.faults
         if faults.geoservices_error_code:
-            self._reply_json(200, geoservices_refusal(faults.geoservices_error_code, "query error"))
+            self._reply_json(200, geoservices_refusal(faults.geoservices_error_code, "Filter expression exceeds the maximum nesting depth of 50."))
             return
         if faults.fail_500_on_parser:
             self._refuse_protocol(500, "unhandled server error")
@@ -260,7 +312,7 @@ class StandInHandler(BaseHTTPRequestHandler):
         if faults.leak_npgsql_on_parser:
             self._write_response(400, b"Npgsql.PostgresException: syntax error\n   at Honua.Query in /app/src/Query.cs")
             return
-        self._refuse_protocol(400, "invalid syntax")
+        self._refuse_protocol(400, self._parser_detail(path, params or {}))
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlsplit(self.path)
@@ -281,6 +333,9 @@ class StandInHandler(BaseHTTPRequestHandler):
             return
         if parsed.path.endswith("/FeatureServer"):
             self._reply_json(200, {"layers": [{"id": FEATURESERVER_LAYER_INDEX}]})
+            return
+        if parsed.path == "/wfs":
+            self._handle_wfs_get(parsed.query)
             return
         self._handle_parser_or_resource_get(parsed.path, parsed.query)
 
@@ -307,7 +362,10 @@ class StandInHandler(BaseHTTPRequestHandler):
             return
         if self.server.faults.trigger_outbound_hit and self.server.faults.sink_url:
             urllib.request.urlopen(f"{self.server.faults.sink_url}/probe", timeout=3).read()
-        self._refuse_admin(400, "non-public sourceUrl blocked")
+        detail = self.server.faults.upload_url_refusal or (
+            "SourceUrl resolves to a private, loopback, or unresolvable network address, which is not allowed."
+        )
+        self._refuse_admin(400, detail)
 
     def _handle_connection_test(self) -> None:
         faults = self.server.faults
@@ -325,7 +383,10 @@ class StandInHandler(BaseHTTPRequestHandler):
         if faults.connection_test_200_fail:
             self._reply_json(200, {"success": False, "data": {"isSuccessful": False}})
             return
-        self._reply_json(400, failure("non-public host blocked"))
+        detail = faults.connection_test_refusal or (
+            "Connection host is not in the configured allowlist of permitted database destinations."
+        )
+        self._reply_json(400, failure(detail))
 
     def _handle_mcp_post(self) -> None:
         mode = self.server.faults.mcp_response_mode
@@ -375,6 +436,6 @@ class StandInHandler(BaseHTTPRequestHandler):
             self._handle_xml(path, raw)
             return
         if path in {"/wfs", "/ogc/features/collections/7/items"}:
-            self._refuse_protocol(404, "not found") if self.server.faults.missing_resources else self._reply_parser_error()
+            self._refuse_protocol(404, "not found") if self.server.faults.missing_resources else self._reply_parser_error(path)
             return
         self._refuse_admin(401, "unauthorized")

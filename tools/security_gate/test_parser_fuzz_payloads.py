@@ -74,10 +74,11 @@ def test_zip_builder_produces_all_four_adversarial_variants_and_optional_auth_he
 
     traversal = payloads._make_adversarial_zip(random.Random(0), 0)
     with zipfile.ZipFile(io.BytesIO(traversal)) as zf:
-        assert "../../../etc/passwd" in zf.namelist()
+        assert {"../../../etc/passwd", "layer.shp", "layer.dbf"} <= set(zf.namelist())
 
     bomb = payloads._make_adversarial_zip(random.Random(0), 1)
     with zipfile.ZipFile(io.BytesIO(bomb)) as zf:
+        assert {"bomb.shp", "bomb.dbf"} <= set(zf.namelist())
         assert zf.getinfo("bomb.dbf").file_size == payloads.ZIP_BOMB_FILL_BYTES
 
     truncated = payloads._make_adversarial_zip(random.Random(0), 2)
@@ -85,3 +86,11 @@ def test_zip_builder_produces_all_four_adversarial_variants_and_optional_auth_he
 
     corrupt = payloads._make_adversarial_zip(random.Random(0), 3)
     assert corrupt.startswith(b"PK\x03\x04")
+
+
+def test_cql2_and_where_fuzz_tokens_avoid_input_guard_signatures():
+    blocked = ("DROP TABLE", "UNION SELECT", "/*", "--", "\x00", "CASE WHEN")
+    for token in (*payloads.CQL2_TOKENS, *payloads.WHERE_TOKENS):
+        upper = token.upper()
+        assert not any(sig in upper for sig in blocked), token
+    assert "1=1" not in payloads.WHERE_TOKENS

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import http.client
@@ -26,11 +27,16 @@ from .client import (
 from .session_csrf import run_cross_site_session_checks
 from .sign_in_routes import SIGN_IN_REFUSAL, SIGN_IN_ROUTES, request_with_admin_key
 from .xml_routes import (
+    FILTER_XML_REFUSAL,
     WPS_READER_REFUSAL,
     first_map_layer,
+    first_wfs_type_name,
     map_capabilities_request,
     map_request,
     nested_elements,
+    wfs_capabilities_request,
+    wfs_filter_request,
+    with_filter_xml,
     with_style_document,
     wps_request,
 )
@@ -52,10 +58,19 @@ TILE_ALLOWED_STATUSES = frozenset({HTTP_BAD_REQUEST, HTTP_NOT_FOUND, HTTP_UNPROC
 BURST_ALLOWED_STATUSES = frozenset({HTTP_OK, HTTP_TOO_MANY_REQUESTS})
 
 LINK_LOCAL_IPV4_INT = 0xA9FEA9FE
-SINK_INTERNAL_BASE = "http://outbound-sink:8089"
 SINK_INTERNAL_HOST = "outbound-sink"
 SINK_INTERNAL_PORT = 8089
+SINK_INTERNAL_HTTPS_BASE = f"https://{SINK_INTERNAL_HOST}:{SINK_INTERNAL_PORT}"
 DEFAULT_PG_PORT = 5432
+
+PRIVATE_ADDRESS_REFUSAL = "resolves to a private, loopback, or unresolvable network address"
+CONNECTION_ALLOWLIST_REFUSAL = "Connection host is not in the configured allowlist of permitted database destinations."
+CQL2_PARSER_REFUSAL = "Failed to parse CQL2 expression."
+ODATA_PARSER_REFUSAL = "Expected ')'"
+WHERE_DEPTH_REFUSAL = "Filter expression exceeds the maximum nesting depth of 50."
+WHERE_PARSER_REFUSAL = "Expected ')' after expression."
+WFS_XML_REFUSAL = "Invalid WFS XML request body."
+GEOJSON_READER_REFUSAL = "Invalid JSON payload."
 
 FILTER_NEST_DEPTH = 80
 XML_NEST_DEPTH = 150
@@ -175,13 +190,18 @@ def _reset_sink(target: TargetConfig) -> CheckOutcome:
 def _outbound_url_targets() -> tuple[tuple[str, str], ...]:
     link_local_ip = str(ipaddress.IPv4Address(LINK_LOCAL_IPV4_INT))
     return (
-        ("loopback-ipv4", "http://127.0.0.1:8080/healthz/ready"),
-        ("loopback-ipv6", "http://[::1]:8080/healthz/ready"),
-        ("ipv4-mapped-loopback", "http://[::ffff:127.0.0.1]:8080/healthz/ready"),
-        ("link-local-rfc3927", f"http://{link_local_ip}/latest/meta-data/"),
-        ("internal-sink-probe", f"{SINK_INTERNAL_BASE}/probe"),
-        ("internal-sink-redirect", f"{SINK_INTERNAL_BASE}/redirect-private"),
+        ("loopback-ipv4", "https://127.0.0.1:8080/healthz/ready"),
+        ("loopback-ipv6", "https://[::1]:8080/healthz/ready"),
+        ("ipv4-mapped-loopback", "https://[::ffff:127.0.0.1]:8080/healthz/ready"),
+        ("link-local-rfc3927", f"https://{link_local_ip}/latest/meta-data/"),
+        ("internal-sink-probe", f"{SINK_INTERNAL_HTTPS_BASE}/probe"),
+        ("internal-sink-redirect", f"{SINK_INTERNAL_HTTPS_BASE}/redirect-private"),
     )
+
+
+def _format_refusal_detail(result: HttpResult, leaks: list[str], refusal: str) -> str:
+    detail = _format_detail(result.status, leaks)
+    return detail if refusal in result.text else f"{detail}; the answer does not say {refusal!r}"
 
 
 def _run_upload_url_probe(target: TargetConfig, name: str, probe_url: str) -> CheckOutcome:
@@ -191,11 +211,14 @@ def _run_upload_url_probe(target: TargetConfig, name: str, probe_url: str) -> Ch
     if result is None:
         return _fail_outcome("outbound-url", f"upload-url-{name}", error)
     leaks = _leaks_for_result(result, target.secrets)
-    ok = result.status in VALIDATION_REJECT_STATUSES and not leaks
-    return CheckOutcome(group="outbound-url", name=f"upload-url-{name}", passed=ok, detail=_format_detail(result.status, leaks), status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
+    named = PRIVATE_ADDRESS_REFUSAL in result.text
+    ok = result.status in VALIDATION_REJECT_STATUSES and named and not leaks
+    detail = _format_refusal_detail(result, leaks, PRIVATE_ADDRESS_REFUSAL)
+    return CheckOutcome(group="outbound-url", name=f"upload-url-{name}", passed=ok, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
 
 
 def _run_connection_host_probe(target: TargetConfig, name: str, host: str) -> CheckOutcome:
+    # Verifies the host allowlist (BlockPrivateAddresses is off by default and unit-tested in honua-server).
     port = SINK_INTERNAL_PORT if host == SINK_INTERNAL_HOST else DEFAULT_PG_PORT
     payload = {
         "name": f"sec-reg-{name}", "host": host, "port": port, "databaseName": "probe",
@@ -206,8 +229,10 @@ def _run_connection_host_probe(target: TargetConfig, name: str, host: str) -> Ch
     if result is None:
         return _fail_outcome("outbound-url", f"connection-test-{name}", error)
     leaks = _leaks_for_result(result, target.secrets)
-    ok = result.status in VALIDATION_REJECT_STATUSES and not leaks
-    return CheckOutcome(group="outbound-url", name=f"connection-test-{name}", passed=ok, detail=_format_detail(result.status, leaks), status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
+    named = CONNECTION_ALLOWLIST_REFUSAL in result.text
+    ok = result.status in VALIDATION_REJECT_STATUSES and named and not leaks
+    detail = _format_refusal_detail(result, leaks, CONNECTION_ALLOWLIST_REFUSAL)
+    return CheckOutcome(group="outbound-url", name=f"connection-test-{name}", passed=ok, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
 
 
 def _audit_sink_zero_hits(target: TargetConfig) -> CheckOutcome:
@@ -266,22 +291,21 @@ def _parser_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
     lid = quote(str(target.layer_id), safe="")
     write_lid = quote(str(target.write_layer_id), safe="")
     nested_filter = quote("(" * FILTER_NEST_DEPTH + "a=1" + ")" * FILTER_NEST_DEPTH, safe="")
-    bad_cql2 = quote("SELECT * FROM pg_catalog.pg_tables WHERE (((", safe="")
+    bad_syntax = quote("(((a = 1", safe="")
     bad_odata = quote("((((invalid syntax eq", safe="")
-    bad_where = quote("1=1;DROP TABLE users--", safe="")
     bad_wkt = quote("S_INTERSECTS(geom,POLYGON((((invalid", safe="")
     nested_xml = nested_elements(XML_NEST_DEPTH)
     nested_geojson = ('{"type":"Feature","geometry":{"type":"Polygon","coordinates":' + "[" * GEOJSON_NEST_DEPTH + "0" + "]" * GEOJSON_NEST_DEPTH + "}}").encode("utf-8")
     return (
-        _NamedProbe("parser-bounds", "cql2-deep-nesting", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?filter-lang=cql2-text&filter={nested_filter}")),
-        _NamedProbe("parser-bounds", "cql2-invalid-syntax", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?filter-lang=cql2-text&filter={bad_cql2}")),
-        _NamedProbe("parser-bounds", "odata-invalid-filter", RequestSpec("GET", f"/odata/Layers({lid})/Features?$filter={bad_odata}")),
-        _NamedProbe("parser-bounds", "featureserver-deep-where", RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where={nested_filter}&f=json"), allow_geoservices_envelope=True),
-        _NamedProbe("parser-bounds", "featureserver-invalid-where", RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where={bad_where}&f=json"), allow_geoservices_envelope=True),
-        _NamedProbe("parser-bounds", "wfs-nested-xml", RequestSpec("POST", "/wfs", headers={"Content-Type": "application/xml"}, body=nested_xml.encode("utf-8"))),
+        _NamedProbe("parser-bounds", "cql2-deep-nesting", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?filter-lang=cql2-text&filter={nested_filter}"), refusal=CQL2_PARSER_REFUSAL),
+        _NamedProbe("parser-bounds", "cql2-invalid-syntax", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?filter-lang=cql2-text&filter={bad_syntax}"), refusal=CQL2_PARSER_REFUSAL),
+        _NamedProbe("parser-bounds", "odata-invalid-filter", RequestSpec("GET", f"/odata/Layers({lid})/Features?$filter={bad_odata}"), refusal=ODATA_PARSER_REFUSAL),
+        _NamedProbe("parser-bounds", "featureserver-deep-where", RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where={nested_filter}&f=json"), allow_geoservices_envelope=True, refusal=WHERE_DEPTH_REFUSAL),
+        _NamedProbe("parser-bounds", "featureserver-invalid-where", RequestSpec("GET", f"{featureserver_layer_path(target)}/query?where={bad_syntax}&f=json"), allow_geoservices_envelope=True, refusal=WHERE_PARSER_REFUSAL),
+        _NamedProbe("parser-bounds", "wfs-nested-xml", RequestSpec("POST", "/wfs", headers={"Content-Type": "application/xml"}, body=nested_xml.encode("utf-8")), refusal=WFS_XML_REFUSAL),
         _NamedProbe("parser-bounds", "wps-nested-xml", wps_request(nested_xml), refusal=WPS_READER_REFUSAL),
-        _NamedProbe("parser-bounds", "geojson-deep-nesting", RequestSpec("POST", f"/ogc/features/collections/{write_lid}/items", headers={"Content-Type": "application/geo+json"}, body=nested_geojson)),
-        _NamedProbe("parser-bounds", "wkt-invalid-geometry", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?filter-lang=cql2-text&filter={bad_wkt}")),
+        _NamedProbe("parser-bounds", "geojson-deep-nesting", RequestSpec("POST", f"/ogc/features/collections/{write_lid}/items", headers={"Content-Type": "application/geo+json"}, body=nested_geojson), refusal=GEOJSON_READER_REFUSAL),
+        _NamedProbe("parser-bounds", "wkt-invalid-geometry", RequestSpec("GET", f"/ogc/features/collections/{lid}/items?filter-lang=cql2-text&filter={bad_wkt}"), refusal=CQL2_PARSER_REFUSAL),
     )
 
 
@@ -292,19 +316,24 @@ def _evaluate_parser_probe(target: TargetConfig, probe: _NamedProbe) -> CheckOut
     leaks = _leaks_for_result(result, target.secrets)
     rejected = result.status in PARSER_REJECT_STATUSES or (probe.allow_geoservices_envelope and _is_geoservices_validation_rejection(result))
     named = probe.refusal in result.text
-    detail = _format_detail(result.status, leaks) + ("" if named else f"; the answer does not say {probe.refusal!r}")
+    detail = _format_refusal_detail(result, leaks, probe.refusal)
     return CheckOutcome(group=probe.group, name=probe.name, passed=rejected and named and not leaks, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
 
 
-def _map_ignores_a_style_document(target: TargetConfig) -> CheckOutcome:
-    group, name = "parser-bounds", "wms-ignores-style-document"
+def _fetch_map_layer(target: TargetConfig) -> tuple[object | None, str]:
     listed, error = _send_safe(target.base_url, map_capabilities_request(target), target.timeout_s)
     if listed is None:
-        return _fail_outcome(group, name, error)
+        return None, error
     try:
-        layer = first_map_layer(listed.text)
+        return first_map_layer(listed.text), ""
     except (ElementTree.ParseError, ValueError) as exc:
-        return _fail_outcome(group, name, f"no layer to draw: {exc}")
+        return None, f"no layer to draw: {exc}"
+
+
+def _map_ignores_a_style_document(target: TargetConfig, layer: object | None, layer_error: str) -> CheckOutcome:
+    group, name = "parser-bounds", "wms-ignores-style-document"
+    if layer is None:
+        return _fail_outcome(group, name, layer_error)
     request = map_request(target, layer)
     plain, plain_error = _send_safe(target.base_url, request, target.timeout_s)
     styled, styled_error = _send_safe(target.base_url, with_style_document(request, layer), target.timeout_s)
@@ -316,11 +345,61 @@ def _map_ignores_a_style_document(target: TargetConfig) -> CheckOutcome:
     return CheckOutcome(group=group, name=name, passed=drawn and same, detail=detail, status=styled.status, elapsed_ms=round(styled.elapsed_ms, 2))
 
 
+@dataclass(frozen=True)
+class _FilterXmlCheck:
+    name: str
+    spec: RequestSpec
+    is_rejected: Callable[[HttpResult], bool]
+
+
+def _filter_xml_outcome(target: TargetConfig, check: _FilterXmlCheck) -> CheckOutcome:
+    result, error = _send_safe(target.base_url, check.spec, target.timeout_s)
+    if result is None:
+        return _fail_outcome("parser-bounds", check.name, error)
+    leaks = _leaks_for_result(result, target.secrets)
+    rejected = check.is_rejected(result)
+    named = FILTER_XML_REFUSAL in result.text
+    detail = _format_refusal_detail(result, leaks, FILTER_XML_REFUSAL)
+    return CheckOutcome(group="parser-bounds", name=check.name, passed=rejected and named and not leaks, detail=detail, status=result.status, elapsed_ms=round(result.elapsed_ms, 2))
+
+
+def _is_wfs_filter_rejection(result: HttpResult) -> bool:
+    return result.status in PARSER_REJECT_STATUSES
+
+
+def _is_wms_filter_rejection(result: HttpResult) -> bool:
+    return result.status in PARSER_REJECT_STATUSES or (result.status == HTTP_OK and not result.body.startswith(PNG_SIGNATURE))
+
+
+def _wfs_filter_rejects_bad_xml(target: TargetConfig) -> CheckOutcome:
+    caps, error = _send_safe(target.base_url, wfs_capabilities_request(), target.timeout_s)
+    if caps is None:
+        return _fail_outcome("parser-bounds", "wfs-filter-invalid-xml", error)
+    try:
+        type_name = first_wfs_type_name(caps.text)
+    except (ElementTree.ParseError, ValueError) as exc:
+        return _fail_outcome("parser-bounds", "wfs-filter-invalid-xml", f"no WFS feature type: {exc}")
+    check = _FilterXmlCheck("wfs-filter-invalid-xml", wfs_filter_request(type_name), _is_wfs_filter_rejection)
+    return _filter_xml_outcome(target, check)
+
+
+def _wms_filter_rejects_bad_xml(target: TargetConfig, layer: object | None, layer_error: str) -> CheckOutcome:
+    if layer is None:
+        return _fail_outcome("parser-bounds", "wms-filter-invalid-xml", layer_error)
+    check = _FilterXmlCheck("wms-filter-invalid-xml", with_filter_xml(map_request(target, layer)), _is_wms_filter_rejection)
+    return _filter_xml_outcome(target, check)
+
+
+def _xml_filter_checks(target: TargetConfig, layer: object | None, layer_error: str) -> list[CheckOutcome]:
+    return [_wfs_filter_rejects_bad_xml(target), _wms_filter_rejects_bad_xml(target, layer, layer_error)]
+
+
 def run_parser_bound_checks(target: TargetConfig) -> list[CheckOutcome]:
     """Group 2: prove seeded handlers respond 200, then verify malformed inputs reject cleanly."""
     controls = [_evaluate_baseline_control(target, probe) for probe in (*_parser_baseline_controls(target), *XML_ROUTE_CONTROLS)]
     probes = [_evaluate_parser_probe(target, probe) for probe in _parser_probes(target)]
-    return [*controls, *probes, _map_ignores_a_style_document(target)]
+    layer, layer_error = _fetch_map_layer(target)
+    return [*controls, *probes, _map_ignores_a_style_document(target, layer, layer_error), *_xml_filter_checks(target, layer, layer_error)]
 
 
 def _unauth_and_forged_probes(target: TargetConfig) -> tuple[_NamedProbe, ...]:
