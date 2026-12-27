@@ -516,7 +516,7 @@ def test_upgrade_nothing_comparable_is_blocked():
     assert overall == "blocked" and rows == []
 
 
-def test_slo_rejects_nan_inf_negative_and_bool_values():
+def test_slo_counter_and_window_reject_nonfinite_and_bool():
     import math
 
     # counter_delta must reject non-finite and negative counters instead of returning NaN/Inf.
@@ -532,20 +532,17 @@ def test_slo_rejects_nan_inf_negative_and_bool_values():
         assert delta is None and why is not None, (bad_before, bad_after, delta, why)
 
     # NaN error/request counts must NEVER return pass!
-    status, _ = slo.evaluate_slo_window(0, math.nan, 0, 200, 100, 0.01)
-    assert status == "blocked"
-    status, _ = slo.evaluate_slo_window(0, 0, 0, math.nan, 100, 0.01)
-    assert status == "blocked"
-    status, _ = slo.evaluate_slo_window(0, 0, 0, 200, 100, math.nan)
-    assert status == "blocked"
-    status, _ = slo.evaluate_slo_window(0, 0, 0, 200, 100, True)
-    assert status == "blocked"
-    status, _ = slo.evaluate_slo_window(0, 0, 0, 200, 100, 1.5)
-    assert status == "blocked"
-    status, _ = slo.evaluate_slo_window(0, 0, 0, 200, 100, 0.01, unrated_errors=math.inf)
-    assert status == "blocked"
-    status, _ = slo.evaluate_slo_window(0, 0, 0, 200, 100, 0.01, unrated_errors=-1)
-    assert status == "blocked"
+    assert slo.evaluate_slo_window(0, math.nan, 0, 200, 100, 0.01)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, math.nan, 100, 0.01)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, 200, 100, math.nan)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, 200, 100, max_error_rate=True)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, 200, 100, 1.5)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, 200, 100, 0.01, unrated_errors=math.inf)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, 200, 100, 0.01, unrated_errors=-1)[0] == "blocked"
+
+
+def test_slo_cli_parsers_and_continuity_reject_nonfinite():
+    import math
 
     # CLI numeric parsers must not return NaN/Inf or crash.
     assert slo._opt_float("nan") is None

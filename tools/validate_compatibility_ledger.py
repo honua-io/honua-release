@@ -70,8 +70,9 @@ def _validate_component_releases(records: dict[str, Any], reverse: Any) -> list[
 
 
 def _validate_reference_collection(
-    collection: str, fields: tuple[str, ...], entries: Any, records: dict[str, Any]
+    spec: tuple[str, tuple[str, ...]], entries: Any, records: dict[str, Any]
 ) -> list[str]:
+    collection, fields = spec
     if entries is None:
         return []
     if not isinstance(entries, list):
@@ -99,8 +100,8 @@ def validate(ledger: dict[str, Any]) -> list[str]:
     for digest, record in records.items():
         errors.extend(_validate_platform_lock_record(digest, record))
     errors.extend(_validate_component_releases(records, ledger.get("componentReleases")))
-    for collection, fields in (("upgradeEdges", ("fromLockDigest", "toLockDigest")), ("experimentalExclusions", ("lockDigest",))):
-        errors.extend(_validate_reference_collection(collection, fields, ledger.get(collection), records))
+    for spec in (("upgradeEdges", ("fromLockDigest", "toLockDigest")), ("experimentalExclusions", ("lockDigest",))):
+        errors.extend(_validate_reference_collection(spec, ledger.get(spec[0]), records))
     return errors
 
 

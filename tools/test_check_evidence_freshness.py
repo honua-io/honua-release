@@ -320,7 +320,7 @@ def test_malformed_acknowledgement_raises_rather_than_silently_disabling_the_gua
         raise AssertionError("expected a ValueError for missing required fields")
 
 
-def test_naive_and_future_timestamps_and_malformed_entries_fail_closed(tmp_path):
+def test_naive_and_future_timestamps_fail_closed():
     # Naive ISO timestamp must return blocked, never crash with TypeError.
     naive_matrix = {"freshness": {"server-matrix": {"sourceVersion": f"{'a' * 40}@2026-07-20T10:00:00Z",
                                                     "fetchedAt": "2026-07-20T10:00:00", "status": "fresh"}}}
@@ -340,6 +340,8 @@ def test_naive_and_future_timestamps_and_malformed_entries_fail_closed(tmp_path)
     assert next(r for r in rows if r["check"] == "ledger")["status"] == "fail"
     assert next(r for r in rows if r["check"] == "freshness:server-matrix")["status"] == "fail"
 
+
+def test_malformed_freshness_entries_and_urls_fail_closed(tmp_path):
     # Non-dict freshness entry must not crash with AttributeError.
     bad_entry_matrix = {"freshness": {"server-matrix": "stale", "other": []}}
     _rows, overall = ef.evaluate_evidence_freshness("a" * 40, bad_entry_matrix, "identical",

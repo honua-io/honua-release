@@ -237,7 +237,8 @@ def _lineage_row(candidate_sha: str | None, freshness: dict, lineage_status: str
                    f"release's history"}
 
 
-def _producer_freshness_row(producer: str, cfg: object, freshness: dict, now: datetime) -> dict:
+def _producer_freshness_row(producer: str, cfg: object, state: tuple[dict, datetime]) -> dict:
+    freshness, now = state
     max_age = (cfg or {}).get("maxAgeHours") if isinstance(cfg, dict) else None
     if max_age is not None and not _is_valid_max_age(max_age):
         return {"check": f"freshness:{producer}", "status": "blocked",
@@ -280,8 +281,9 @@ def evaluate_evidence_freshness(candidate_sha: str | None, matrix: dict | None,
     freshness = matrix.get("freshness") or {}
     rows: list[dict] = _ledger_rows(matrix, ledger_policy or {}, now)
     rows.append(_lineage_row(candidate_sha, freshness, lineage_status))
+    state = (freshness, now)
     for producer, cfg in (thresholds or {}).items():
-        rows.append(_producer_freshness_row(producer, cfg, freshness, now))
+        rows.append(_producer_freshness_row(producer, cfg, state))
     rows.extend(_ledger_declared_rows(freshness, thresholds or {}, acknowledged or {}, now))
 
     if any(r["status"] == "fail" for r in rows):
