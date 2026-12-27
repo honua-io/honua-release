@@ -238,19 +238,10 @@ def evaluate_slo_window(error_before: float | None, error_after: float | None,
     status, why = (continuity or ("pass", "process continuity not checked"))
     if status != "pass":
         return "blocked", f"window measurement is not a rate — {why}"
-    continuity_why = why
 
-    if (
-        isinstance(max_error_rate, bool)
-        or not isinstance(max_error_rate, (int, float))
-        or not math.isfinite(max_error_rate)
-        or max_error_rate <= 0
-        or max_error_rate > 1
-    ):
-        return "blocked", f"max_error_rate must be a finite number in (0, 1], got {max_error_rate!r}"
-
-    if unrated_errors is not None and not _is_nonnegative_finite(unrated_errors):
-        return "blocked", f"unrated_errors must be a finite non-negative number, got {unrated_errors!r}"
+    input_error = _validate_slo_window_inputs(max_error_rate, unrated_errors)
+    if input_error is not None:
+        return "blocked", input_error
 
     requests, invalid = counter_delta(request_before, request_after)
     if invalid is not None:
@@ -259,30 +250,50 @@ def evaluate_slo_window(error_before: float | None, error_after: float | None,
     if invalid is not None:
         return "blocked", f"error numerator unusable — {invalid}"
 
-    if isinstance(probe_requests, bool) or not isinstance(probe_requests, int) or probe_requests <= 0:
-        return "blocked", ("no probe traffic was delivered to the candidate, so the window has no "
-                           "denominator this gate can vouch for")
-    if requests < probe_requests:
-        return "blocked", (f"probe attribution incomplete: the scraped instance observed "
-                           f"{requests:g} in-scope requests but the gate delivered {probe_requests} — "
-                           "the burst was spread across instances, or the scrape landed on one that "
-                           "did not serve it, so the delta is a fraction of an unknown population")
-
-    floor = minimum_resolvable_window(max_error_rate)
-    if requests < floor:
-        return "blocked", (f"window too small to resolve a {max_error_rate:.4f} budget: {requests:g} "
-                           f"requests, where a single error reads as {1 / requests:.4f}; need at least "
-                           f"{floor}")
+    volume_error = _validate_slo_window_volume(requests, probe_requests, max_error_rate)
+    if volume_error is not None:
+        return "blocked", volume_error
 
     rate = errors / requests
     verdict = "fail" if rate > max_error_rate else "pass"
     detail = (f"error rate {rate:.4f} {'exceeds' if verdict == 'fail' else 'within'} budget "
               f"{max_error_rate:.4f} over a bounded probe window ({int(errors)}/{int(requests)} "
-              f"in-scope requests, {probe_requests} of them driven by this gate) [{continuity_why}]")
+              f"in-scope requests, {probe_requests} of them driven by this gate) [{why}]")
     if unrated_errors:
         detail += (f" [plus {int(unrated_errors)} error(s) on GeoServices surfaces the denominator "
                    "emits no request series for — reported, not rated]")
     return verdict, detail
+
+
+def _validate_slo_window_inputs(max_error_rate: object, unrated_errors: object) -> str | None:
+    if (
+        isinstance(max_error_rate, bool)
+        or not isinstance(max_error_rate, (int, float))
+        or not math.isfinite(max_error_rate)
+        or max_error_rate <= 0
+        or max_error_rate > 1
+    ):
+        return f"max_error_rate must be a finite number in (0, 1], got {max_error_rate!r}"
+    if unrated_errors is not None and not _is_nonnegative_finite(unrated_errors):
+        return f"unrated_errors must be a finite non-negative number, got {unrated_errors!r}"
+    return None
+
+
+def _validate_slo_window_volume(requests: float, probe_requests: object, max_error_rate: float) -> str | None:
+    if isinstance(probe_requests, bool) or not isinstance(probe_requests, int) or probe_requests <= 0:
+        return ("no probe traffic was delivered to the candidate, so the window has no "
+                "denominator this gate can vouch for")
+    if requests < probe_requests:
+        return (f"probe attribution incomplete: the scraped instance observed "
+                f"{requests:g} in-scope requests but the gate delivered {probe_requests} — "
+                "the burst was spread across instances, or the scrape landed on one that "
+                "did not serve it, so the delta is a fraction of an unknown population")
+    floor = minimum_resolvable_window(max_error_rate)
+    if requests < floor:
+        return (f"window too small to resolve a {max_error_rate:.4f} budget: {requests:g} "
+                f"requests, where a single error reads as {1 / requests:.4f}; need at least "
+                f"{floor}")
+    return None
 
 
 def service_root_url(metrics_url: str | None) -> str | None:

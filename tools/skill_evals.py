@@ -151,8 +151,14 @@ def model_verdict(arms, policy: dict) -> tuple[str | None, bool]:
     return None, treated['successes'] * control['runs'] > control['successes'] * treated['runs'] or faster
 
 
+_MIN_PRINTABLE_ASCII = 0x21
+_ASCII_DEL = 0x7F
+
+
 def _is_safe_https_url(value: object) -> bool:
-    if not isinstance(value, str) or not value or any(ch.isspace() or ord(ch) < 0x21 or ord(ch) == 0x7F for ch in value):
+    if not isinstance(value, str) or not value or any(
+        ch.isspace() or ord(ch) < _MIN_PRINTABLE_ASCII or ord(ch) == _ASCII_DEL for ch in value
+    ):
         return False
     parsed = urlsplit(value)
     return (

@@ -215,80 +215,73 @@ def _source_sha(entry: object) -> str | None:
     return m.group("sha") if m else None
 
 
+def _lineage_row(candidate_sha: str | None, freshness: dict, lineage_status: str | None) -> dict:
+    server_entry = freshness.get("server-matrix") or {}
+    evidence_sha = _source_sha(server_entry)
+    if not candidate_sha:
+        return {"check": "lineage", "status": "blocked",
+                "why": "no honua-server sha pinned in the candidate manifest"}
+    if not evidence_sha:
+        return {"check": "lineage", "status": "blocked",
+                "why": "server-matrix producer has no parseable sourceVersion sha in the evidence freshness block"}
+    if lineage_status is None:
+        return {"check": "lineage", "status": "blocked",
+                "why": f"could not determine ancestry between evidence sha {evidence_sha[:12]} "
+                       f"and candidate sha {candidate_sha[:12]} (compare unreachable)"}
+    if lineage_status in LINEAGE_OK:
+        return {"check": "lineage", "status": "pass",
+                "why": f"evidence sha {evidence_sha[:12]} is {lineage_status} with candidate sha {candidate_sha[:12]}"}
+    return {"check": "lineage", "status": "fail",
+            "why": f"evidence sha {evidence_sha[:12]} has DIVERGED from candidate sha "
+                   f"{candidate_sha[:12]} ({lineage_status}) — evidence is not about this "
+                   f"release's history"}
+
+
+def _producer_freshness_row(producer: str, cfg: object, freshness: dict, now: datetime) -> dict:
+    max_age = (cfg or {}).get("maxAgeHours") if isinstance(cfg, dict) else None
+    if max_age is not None and not _is_valid_max_age(max_age):
+        return {"check": f"freshness:{producer}", "status": "blocked",
+                "why": f"producer {producer!r} has invalid maxAgeHours threshold {max_age!r}"}
+    entry = freshness.get(producer)
+    if entry is None:
+        return {"check": f"freshness:{producer}", "status": "blocked",
+                "why": f"producer {producer!r} not present in the evidence freshness metadata "
+                       f"yet (see honua-io/honua-evidence#8)"}
+    if not isinstance(entry, dict):
+        return {"check": f"freshness:{producer}", "status": "blocked",
+                "why": f"producer {producer!r} freshness entry must be an object"}
+    if entry.get("status") == "missing":
+        return {"check": f"freshness:{producer}", "status": "blocked",
+                "why": f"producer {producer!r} freshness status=missing: {entry.get('detail', 'no detail')}"}
+    age = _age_hours(entry, now)
+    if age is None:
+        return {"check": f"freshness:{producer}", "status": "blocked",
+                "why": f"producer {producer!r} has no parseable fetchedAt timestamp"}
+    if age < 0:
+        return {"check": f"freshness:{producer}", "status": "fail",
+                "why": f"producer {producer!r} fetchedAt is in the future ({-age:.1f}h ahead)"}
+    if max_age is not None and age > max_age:
+        return {"check": f"freshness:{producer}", "status": "fail",
+                "why": f"producer {producer!r} is {age:.1f}h old, exceeds threshold {max_age}h"}
+    return {"check": f"freshness:{producer}", "status": "pass",
+            "why": f"producer {producer!r} is {age:.1f}h old (threshold {max_age}h)"}
+
+
 def evaluate_evidence_freshness(candidate_sha: str | None, matrix: dict | None,
                                 lineage_status: str | None, thresholds: dict,
                                 now: datetime | None = None, ledger_policy: dict | None = None,
                                 acknowledged: dict | None = None) -> tuple[list[dict], str]:
     now = now or datetime.now(timezone.utc)
-    rows: list[dict] = []
-
     if matrix is None:
-        rows.append({"check": "matrix", "status": "blocked",
-                     "why": "honua-evidence capability-matrix.v1.json unavailable/unfetchable — "
-                            "cannot verify evidence lineage or freshness"})
-        return rows, "blocked"
+        return ([{"check": "matrix", "status": "blocked",
+                  "why": "honua-evidence capability-matrix.v1.json unavailable/unfetchable — "
+                         "cannot verify evidence lineage or freshness"}], "blocked")
 
     freshness = matrix.get("freshness") or {}
-    rows.extend(_ledger_rows(matrix, ledger_policy or {}, now))
-
-    # lineage: the server-matrix producer's observed sha must share history with the candidate
-    server_entry = freshness.get("server-matrix") or {}
-    evidence_sha = _source_sha(server_entry)
-    if not candidate_sha:
-        rows.append({"check": "lineage", "status": "blocked",
-                     "why": "no honua-server sha pinned in the candidate manifest"})
-    elif not evidence_sha:
-        rows.append({"check": "lineage", "status": "blocked",
-                     "why": "server-matrix producer has no parseable sourceVersion sha in the evidence freshness block"})
-    elif lineage_status is None:
-        rows.append({"check": "lineage", "status": "blocked",
-                     "why": f"could not determine ancestry between evidence sha {evidence_sha[:12]} "
-                            f"and candidate sha {candidate_sha[:12]} (compare unreachable)"})
-    elif lineage_status in LINEAGE_OK:
-        rows.append({"check": "lineage", "status": "pass",
-                     "why": f"evidence sha {evidence_sha[:12]} is {lineage_status} with candidate sha {candidate_sha[:12]}"})
-    else:
-        rows.append({"check": "lineage", "status": "fail",
-                     "why": f"evidence sha {evidence_sha[:12]} has DIVERGED from candidate sha "
-                            f"{candidate_sha[:12]} ({lineage_status}) — evidence is not about this "
-                            f"release's history"})
-
-    # freshness: each configured producer must be within its threshold
+    rows: list[dict] = _ledger_rows(matrix, ledger_policy or {}, now)
+    rows.append(_lineage_row(candidate_sha, freshness, lineage_status))
     for producer, cfg in (thresholds or {}).items():
-        max_age = (cfg or {}).get("maxAgeHours") if isinstance(cfg, dict) else None
-        if max_age is not None and not _is_valid_max_age(max_age):
-            rows.append({"check": f"freshness:{producer}", "status": "blocked",
-                         "why": f"producer {producer!r} has invalid maxAgeHours threshold {max_age!r}"})
-            continue
-        entry = freshness.get(producer)
-        if entry is None:
-            rows.append({"check": f"freshness:{producer}", "status": "blocked",
-                         "why": f"producer {producer!r} not present in the evidence freshness metadata "
-                                f"yet (see honua-io/honua-evidence#8)"})
-            continue
-        if not isinstance(entry, dict):
-            rows.append({"check": f"freshness:{producer}", "status": "blocked",
-                         "why": f"producer {producer!r} freshness entry must be an object"})
-            continue
-        if entry.get("status") == "missing":
-            rows.append({"check": f"freshness:{producer}", "status": "blocked",
-                         "why": f"producer {producer!r} freshness status=missing: {entry.get('detail', 'no detail')}"})
-            continue
-        age = _age_hours(entry, now)
-        if age is None:
-            rows.append({"check": f"freshness:{producer}", "status": "blocked",
-                         "why": f"producer {producer!r} has no parseable fetchedAt timestamp"})
-            continue
-        if age < 0:
-            rows.append({"check": f"freshness:{producer}", "status": "fail",
-                         "why": f"producer {producer!r} fetchedAt is in the future ({-age:.1f}h ahead)"})
-        elif max_age is not None and age > max_age:
-            rows.append({"check": f"freshness:{producer}", "status": "fail",
-                         "why": f"producer {producer!r} is {age:.1f}h old, exceeds threshold {max_age}h"})
-        else:
-            rows.append({"check": f"freshness:{producer}", "status": "pass",
-                         "why": f"producer {producer!r} is {age:.1f}h old (threshold {max_age}h)"})
-
+        rows.append(_producer_freshness_row(producer, cfg, freshness, now))
     rows.extend(_ledger_declared_rows(freshness, thresholds or {}, acknowledged or {}, now))
 
     if any(r["status"] == "fail" for r in rows):
