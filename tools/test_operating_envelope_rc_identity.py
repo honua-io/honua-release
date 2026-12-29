@@ -3,6 +3,7 @@
 from pathlib import Path
 
 ENVELOPE = Path(__file__).resolve().parents[1] / "docs" / "2026.1-operating-envelope.md"
+RELEASE_NOTES = Path(__file__).resolve().parents[1] / "release-notes" / "2026.1.md"
 
 # Retired September draft identities. They must not remain as current pins.
 RETIRED = (
@@ -39,3 +40,12 @@ def test_envelope_states_two_step_migration_rule_without_retired_n1_disclaimer()
     assert "previous-image-on-new-schema" in normalized
     assert "additive migration" in lowered or "additive migrations" in lowered
     assert "n-1 reader" in lowered
+
+
+def test_release_notes_states_six_ga_dimensions_and_eight_slo_signals():
+    normalized = " ".join(RELEASE_NOTES.read_text(encoding="utf-8").split())
+    lowered = normalized.lower()
+    assert "eight ga dimensions" not in lowered
+    assert "six ga dimensions and eight required slo signals" in lowered
+    assert "`gpWorkers` and `gpQueueDepth`" in normalized
+    assert "preview evidence" in lowered
