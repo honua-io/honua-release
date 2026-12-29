@@ -176,13 +176,21 @@ def build(catalog, production, audit):
             'audit_workstreams': audit['workstreams'], 'gate_sequence': audit['gate_sequence']}
 
 
+def _verify_source_artifact(root, rel_path, expected_sha256):
+    path = Path(rel_path)
+    if path.is_absolute() or '..' in path.parts or not (root / path).resolve().is_relative_to(root.resolve()):
+        raise ValueError('source-review artifact escapes repository')
+    if hashlib.sha256((root / path).read_bytes()).hexdigest() != expected_sha256:
+        raise ValueError(f'source-review artifact digest mismatch: {path}')
+
+
 def validate_source_artifacts(root, audit):
     for artifact in audit.get('deeper_source_review', {}).get('source_artifacts', []):
-        path = Path(artifact['path'])
-        if path.is_absolute() or '..' in path.parts or not (root / path).resolve().is_relative_to(root.resolve()):
-            raise ValueError('source-review artifact escapes repository')
-        if hashlib.sha256((root / path).read_bytes()).hexdigest() != artifact['sha256']:
-            raise ValueError(f'source-review artifact digest mismatch: {path}')
+        _verify_source_artifact(root, artifact['path'], artifact['sha256'])
+    for workstream in audit.get('workstreams', []):
+        supplement = workstream.get('supplemental_review')
+        if isinstance(supplement, dict) and 'artifact' in supplement and 'sha256' in supplement:
+            _verify_source_artifact(root, supplement['artifact'], supplement['sha256'])
 
 
 def main(argv=None):
