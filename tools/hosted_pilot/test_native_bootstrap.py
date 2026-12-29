@@ -277,3 +277,43 @@ class CredentialCustody(unittest.TestCase):
         ecs = MagicMock(); ecs.describe_task_definition.return_value = {'taskDefinition': task}
         with self.assertRaisesRegex(ValueError, 'command/isolation'):
             dispatch.verify_task(ecs, config)
+
+    def test_sql_identities_grants_cleanup_role_set_membership_to_app_role(self):
+        import contextlib
+        import sys
+        import types
+
+        executed = []
+        tables = (*bootstrap.FixtureDatabase.CATALOG, 'metadata_v2_current', 'metadata_v2_snapshots',
+                  *bootstrap.FixtureDatabase.SIDECARS, *bootstrap.StudioFixtureDatabase.TABLES,
+                  *bootstrap.StudioFixtureDatabase.PROTECTED)
+        rows = [{'name': name, 'oid': index + 1} for index, name in enumerate(dict.fromkeys(tables))]
+        identity = {'database': self.config['database'], 'principal': self.config['appRole'],
+                    'databaseOid': 1, 'serverAddress': '127.0.0.1', 'serverPort': 5432, 'ssl': True}
+
+        class FakeSql:
+            def __init__(self, template): self.template = template
+            def format(self, *args): return self.template.format(*args)
+
+        fake_conninfo = types.SimpleNamespace(conninfo_to_dict=lambda dsn: {
+            'user': self.config[dsn + 'Role'], 'dbname': self.config['database'],
+            'host': self.config['databaseHost'], 'sslmode': 'verify-full', 'password': 'p' * 48})
+        fake_psycopg = types.ModuleType('psycopg')
+        fake_psycopg.sql = types.SimpleNamespace(
+            SQL=FakeSql, Identifier=lambda *parts: '.'.join(f'"{part}"' for part in parts), Literal=repr)
+        fake_psycopg.conninfo = fake_conninfo
+
+        class FakeConnection:
+            transaction = staticmethod(contextlib.nullcontext)
+            def execute(self, statement, params=None):
+                text = str(statement)
+                executed.append(text)
+                return types.SimpleNamespace(
+                    fetchone=lambda: identity if 'SELECT current_database()' in text else None,
+                    fetchall=lambda: rows,
+                )
+
+        with patch.dict(sys.modules, {'psycopg': fake_psycopg, 'psycopg.conninfo': fake_conninfo}):
+            bootstrap.sql_identities(FakeConnection(), self.config, {'cleanup': 'cleanup', 'observer': 'observer'}, guard=lambda: None)
+        self.assertIn('GRANT "honua_agent_cleanup" TO "honua_agent_app" WITH SET TRUE, INHERIT FALSE', executed)
+        self.assertFalse(any(s.startswith('GRANT "honua_agent_observer" TO "honua_agent_app"') for s in executed))
