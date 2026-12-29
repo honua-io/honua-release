@@ -2870,7 +2870,7 @@ def test_eks_admission_grants_this_runner_then_adds_the_journey_source_range(mon
 
 
 # run 38128300695: a failed fixture publication names its call, status and answering task
-def _seed_cell_against(handler_answers):
+def _seed_cell_result(handler_answers):
     """Run the real seed against a loopback admin API answering `handler_answers(method, path)`
     with (status, body bytes, instance)."""
     import http.server
@@ -2892,7 +2892,7 @@ def _seed_cell_against(handler_answers):
             self.end_headers()
             self.wfile.write(body)
 
-        do_POST = do_PUT = _answer
+        do_GET = do_POST = do_PUT = _answer
 
         def log_message(self, *args):
             pass
@@ -2910,11 +2910,17 @@ def _seed_cell_against(handler_answers):
     try:
         with tempfile.TemporaryDirectory() as out:
             error = cloud_driver.seed_cell(f"http://127.0.0.1:{server.server_address[1]}", target=Cell(), out=out)
-            wrote = (Path(out) / "seed-manifest.json").exists()
+            manifest_path = Path(out) / "seed-manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else None
     finally:
         server.shutdown()
         server.server_close()
-    return error, calls, wrote
+    return error, calls, manifest
+
+
+def _seed_cell_against(handler_answers):
+    error, calls, manifest = _seed_cell_result(handler_answers)
+    return error, calls, manifest is not None
 
 
 def test_seed_failure_names_the_call_status_instance_and_a_masked_body():
@@ -2956,10 +2962,19 @@ def test_cloud_editing_fixture_requires_actual_managed_publication(acknowledgeme
         if method == "POST":
             published += 1
             data = {id_field: published}
+            if id_field == "storageLayerId":
+                data["serviceLayerIndex"] = 0
             if published == 7:
                 data.update(acknowledgement)
             return 201, json.dumps({"data": data}).encode(), "task-a"
-        return 200, b'{}', "task-a"
+        if method == "GET" and path.startswith("/rest/services/") and path.endswith("/FeatureServer?f=json"):
+            svc = path[len("/rest/services/"):-len("/FeatureServer?f=json")]
+            return 200, json.dumps({"layers": [{"id": 0, "name": svc}]}).encode(), "task-a"
+        if method == "PUT" and path.endswith("/access-policy"):
+            return 200, b"{}", "task-a"
+        if method == "PUT" and path.endswith("/layers/0/metadata"):
+            return 200, b"{}", "task-a"
+        return 404, b'{"message":"Layer not found"}', "task-a"
 
     error, calls, wrote = _seed_cell_against(answers)
     accepted = acknowledgement.get("storageMode") == "managed" and "Update" in acknowledgement.get("capabilities", [])
@@ -2972,6 +2987,98 @@ def test_cloud_editing_fixture_requires_actual_managed_publication(acknowledgeme
     assert editable[0]["capabilities"] == ["Query", "Create", "Update", "Delete"]
     if not accepted:
         assert not any(call[0] == "PUT" and "/maui-inspections/" in call[1] for call in calls)
+
+
+@pytest.mark.parametrize("service_index", [0, 2])
+def test_cloud_seed_uses_service_layer_index_for_layer_metadata(service_index):
+    published = 0
+
+    def answers(method, path):
+        nonlocal published
+        if path == "/api/v1/admin/connections/":
+            return 201, b'{"data":{"connectionId":"c1"}}', "task-a"
+        if method == "POST":
+            published += 1
+            data = {"storageLayerId": published + 6, "serviceLayerIndex": service_index}
+            if published == 7:
+                data.update(storageMode="managed", capabilities=["Query", "Create", "Update", "Delete"])
+            return 201, json.dumps({"data": data}).encode(), "task-a"
+        if method == "PUT" and path.endswith("/access-policy"):
+            return 200, b"{}", "task-a"
+        if method == "PUT" and path.endswith(f"/layers/{service_index}/metadata"):
+            return 200, b"{}", "task-a"
+        return 404, b'{"message":"Layer not found"}', "task-a"
+
+    error, calls, manifest = _seed_cell_result(answers)
+    assert error is None
+    assert manifest is not None
+    assert manifest["demo"]["maui-parcels"] == {"service": "maui-parcels", "layerId": 7}
+    assert manifest["slice1"]["e2e_src_fs"] == {"service": "e2e", "layerId": 15}
+    metadata_paths = [path for method, path, _, _ in calls if method == "PUT" and path.endswith("/metadata")]
+    assert len(metadata_paths) == 8
+    assert all(path.endswith(f"/layers/{service_index}/metadata") for path in metadata_paths)
+    assert not any(method == "GET" for method, _, _, _ in calls)
+
+
+@pytest.mark.parametrize("id_field", ["storageLayerId", "layerId"])
+def test_cloud_seed_resolves_service_layer_index_from_featureserver_when_omitted(id_field):
+    published = 0
+
+    def answers(method, path):
+        nonlocal published
+        if path == "/api/v1/admin/connections/":
+            return 201, b'{"data":{"connectionId":"c1"}}', "task-a"
+        if method == "POST":
+            published += 1
+            data = {id_field: published + 6}
+            if published == 7:
+                data.update(storageMode="managed", capabilities=["Query", "Create", "Update", "Delete"])
+            return 201, json.dumps({"data": data}).encode(), "task-a"
+        if method == "GET" and path.startswith("/rest/services/") and path.endswith("/FeatureServer?f=json"):
+            svc = path[len("/rest/services/"):-len("/FeatureServer?f=json")]
+            return 200, json.dumps({"layers": [{"id": 99, "name": "other"}, {"id": 0, "name": svc}]}).encode(), "task-a"
+        if method == "PUT" and path.endswith("/access-policy"):
+            return 200, b"{}", "task-a"
+        if method == "PUT" and path.endswith("/layers/0/metadata"):
+            return 200, b"{}", "task-a"
+        return 404, b'{"message":"Layer not found"}', "task-a"
+
+    error, calls, manifest = _seed_cell_result(answers)
+    assert error is None
+    assert manifest is not None
+    assert manifest["demo"]["maui-parcels"] == {"service": "maui-parcels", "layerId": 7}
+    fs_gets = [path for method, path, _, _ in calls if method == "GET"]
+    assert len(fs_gets) == 8
+    metadata_paths = [path for method, path, _, _ in calls if method == "PUT" and path.endswith("/metadata")]
+    assert len(metadata_paths) == 8
+    assert all(path.endswith("/layers/0/metadata") for path in metadata_paths)
+
+
+@pytest.mark.parametrize("publish_extra,fs_body", [
+    ({"serviceLayerIndex": True}, None),
+    ({"serviceLayerIndex": -1}, None),
+    ({"serviceLayerIndex": "0"}, None),
+    ({}, {"layers": []}),
+    ({}, {"layers": [{"id": 0, "name": "wrong-layer"}]}),
+    ({}, {"layers": [{"id": 0, "name": "maui-parcels"}, {"id": 1, "name": "maui-parcels"}]}),
+    ({}, {"layers": [{"id": True, "name": "maui-parcels"}]}),
+])
+def test_cloud_seed_fails_when_service_layer_index_cannot_be_resolved(publish_extra, fs_body):
+    def answers(method, path):
+        if path == "/api/v1/admin/connections/":
+            return 201, b'{"data":{"connectionId":"c1"}}', "task-a"
+        if method == "POST":
+            return 201, json.dumps({"data": {"storageLayerId": 7, **publish_extra}}).encode(), "task-a"
+        if method == "GET" and path.endswith("/FeatureServer?f=json"):
+            return 200, json.dumps(fs_body).encode(), "task-a"
+        if method == "PUT" and path.endswith("/access-policy"):
+            return 200, b"{}", "task-a"
+        return 404, b'{"message":"unexpected"}', "task-a"
+
+    error, calls, manifest = _seed_cell_result(answers)
+    assert error == "ValueError"
+    assert manifest is None
+    assert not any(method == "PUT" and path.endswith("/metadata") for method, path, _, _ in calls)
 
 
 def test_seed_failure_on_a_non_json_body_is_bounded_and_unnamed_instances_are_said():
