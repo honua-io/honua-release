@@ -145,7 +145,12 @@ class McpGateway:
             **{header: headers[header] for header in FORWARDED_REQUEST_HEADERS if headers.get(header)}})
         status, received, answer = self._exchange(request)
         content_type = received.get('Content-Type', '')
-        messages = response_messages(content_type, answer) if answer else []
+        messages = []
+        if answer:
+            try:
+                messages = response_messages(content_type, answer)
+            except ValueError:
+                messages = [{'error': {'code': -32000, 'message': f'non-JSON upstream response (HTTP {status})'}}]
         if method == 'resources/list' and messages:
             answer = _filter_resource_listing(content_type, answer, messages)
         self._keep(name, message, messages)

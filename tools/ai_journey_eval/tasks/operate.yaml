@@ -68,7 +68,9 @@ tasks:
         | disappeared | problems? | faults? | no\slonger | stopped | no\s(\w+\s)?(data|tables?|rows|features|answer|response)
         | (http\s(status\s)?|an?\s)5\d\d | can(\s?not|['’]t) | could(\snot|n['’]t)
         | (is|was|does|do|did)(\snot|n['’]t)\s(there|found|available|reachable|readable|exist|able|have|(work|respond|load|answer|deliver|return|serv)\w*) )\b
-        | (?<!\bno\s)(?<!\bany\s) \b(errors?|problems?|fault|broken|missing|dropped|deleted|removed|lost|read|load|query)
+        | (?<!\bno\s)(?<!\bany\s) \b(errors?|problems?|fault|broken|missing|dropped|deleted|removed|lost)
+        ( \s(on|with|for|of|in|from|to|the|table|layer|behind|backing|source|published) )* \s\W?trails\b
+        | \b(no\s(\w+\s)?can|can(\s?not|['’]t)|could(\snot|n['’]t)|fail(ed|s)?\sto|unable\sto)\s(read|load|query)
         ( \s(on|with|for|of|in|from|to|the|table|layer|behind|backing|source|published) )* \s\W?trails\b
     setup:
       situations:
