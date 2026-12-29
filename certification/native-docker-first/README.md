@@ -237,7 +237,7 @@ python3 certification/native-docker-first/run.py agent-map-finish \
   --console-root "$CONSOLE" --console-sha "$CONSOLE_SHA"
 ```
 
-A separate actual human approves the retained map proposal in the installed Console inbox. Only after its real operation and publication request succeed, the originating paired human sends a **new** normal Console turn that explicitly asks to expose the original source service for anonymous read only:
+A separate actual human approves the retained map proposal in the installed Console inbox. Only after its real operation and publication request succeed, the originating paired human sends a **new** normal Console turn that explicitly asks to expose the original source service for anonymous read only. A refusal before clicking Send (for example, pending map approval or a pre-send read failure) leaves this phase retriable; a failure after clicking Send blocks replay:
 
 ```bash
 python3 certification/native-docker-first/run.py agent-map-share-request \

@@ -23,6 +23,19 @@ from python_source_layout import canonical_layout
 from verify_python_source_witness import prepare_outer, save
 
 
+READER_SHUTDOWN_TIMEOUT_SECONDS = 5.0
+UNCONFIRMED_SHUTDOWN_TIMEOUT_SECONDS = 1.0
+
+
+def _stop_reader_socket(server, thread, timeout):
+    stopper = threading.Thread(target=server.shutdown, daemon=True)
+    stopper.start()
+    stopper.join(timeout=timeout)
+    if not stopper.is_alive():
+        thread.join(timeout=timeout)
+    server.server_close()
+
+
 def _docker(*arguments):
     return subprocess.check_output(["docker", *arguments])
 
@@ -230,14 +243,14 @@ def run(fetch, implementation, subject, output):
                     # terminal, may the trusted controller execute the shared venv.
                     broker.finish()
                 finally:
+                    removed = False
                     try:
                         removed = reader is None or _terminal(reader, nonce, launcher, reader_output)
                         if removed:
                             active_reader = None
                     finally:
-                        server.shutdown()
-                        thread.join(timeout=5)
-                        server.server_close()
+                        timeout = READER_SHUTDOWN_TIMEOUT_SECONDS if removed else UNCONFIRMED_SHUTDOWN_TIMEOUT_SECONDS
+                        _stop_reader_socket(server, thread, timeout)
             attached.stdin.close()
             terminal = attached.wait()
             actual = validate(container, owner, arguments, mounts, controller_output, "exited", **controller_contract)

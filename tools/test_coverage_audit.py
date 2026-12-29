@@ -199,6 +199,17 @@ def test_supplemental_review_artifact_drift_cannot_pass(tmp_path, mutation):
         audit.validate_source_artifacts(tmp_path, findings)
 
 
+def test_supplemental_review_artifact_missing_digest_fails(tmp_path):
+    supplement = tmp_path / 'certification/coverage-inputs/protocol-data-supplement.v1.json'
+    supplement.parent.mkdir(parents=True)
+    supplement.write_bytes(b'{}')
+    findings = {'workstreams': [{'supplemental_review': {
+        'artifact': 'certification/coverage-inputs/protocol-data-supplement.v1.json',
+    }}]}
+    with pytest.raises(ValueError, match='missing sha256'):
+        audit.validate_source_artifacts(tmp_path, findings)
+
+
 def test_committed_supplement_artifact_is_in_deeper_source_review(inputs):
     paths = {row['path'] for row in inputs[2]['deeper_source_review']['source_artifacts']}
     assert 'certification/coverage-inputs/protocol-data-supplement.v1.json' in paths

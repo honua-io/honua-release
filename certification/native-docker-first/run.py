@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -1786,11 +1787,15 @@ def phase_agent_map_share_request(args, state, binding, attempt):
     receipt = attempt / 'agent-map-share-request.json'
     if receipt.exists():
         raise Blocked('existing human sharing turn needs read-only reconciliation')
-    state['stages']['agentMapShareRequest'] = 'started'
-    private_json(attempt / 'receipt.json', state)
     values = dict(line.split('=', 1) for line in
                   (Path(state['installDirectory']) / '.env').read_text().splitlines()
                   if '=' in line and not line.startswith('#'))
+    if 'HONUA_AGENT_API_KEY' not in values:
+        raise Blocked('HONUA_AGENT_API_KEY missing before sharing request')
+    if shutil.which('node') is None:
+        raise Blocked('node executable is required for sharing request')
+    state['stages']['agentMapShareRequest'] = 'started'
+    private_json(attempt / 'receipt.json', state)
     env = {**os.environ, 'HONUA_AGENT_MAP_CONSOLE_ROOT': str(args.console_root),
            'HONUA_AGENT_MAP_FINAL_HANDOFF': str(handoff),
            'HONUA_AGENT_MAP_INITIAL_HANDOFF': str(attempt / 'agent-map-handoff.json'),
@@ -1836,6 +1841,8 @@ def phase_agent_map_share_request(args, state, binding, attempt):
         state['agentMapShareRequestScriptSha256'] = sha256(script)
         state['stages']['agentMapApproval'] = 'pass'
         state['stages']['agentMapShareRequest'] = 'pass'
+        state.pop('blocker', None)
+        state.pop('lastAgentMapShareRequest', None)
         private_json(attempt / 'receipt.json', state)
         print('Separate map approval and new human service-sharing turn observed; original agent must act.')
     except PreSendBlocked as exc:

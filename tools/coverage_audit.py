@@ -189,7 +189,9 @@ def validate_source_artifacts(root, audit):
         _verify_source_artifact(root, artifact['path'], artifact['sha256'])
     for workstream in audit.get('workstreams', []):
         supplement = workstream.get('supplemental_review')
-        if isinstance(supplement, dict) and 'artifact' in supplement and 'sha256' in supplement:
+        if isinstance(supplement, dict) and 'artifact' in supplement:
+            if 'sha256' not in supplement or not isinstance(supplement['sha256'], str):
+                raise ValueError(f"supplemental review artifact missing sha256: {supplement['artifact']}")
             _verify_source_artifact(root, supplement['artifact'], supplement['sha256'])
 
 
