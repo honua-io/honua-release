@@ -267,50 +267,32 @@ def test_native_lambda_and_ecs_use_actual_supported_deploy_operation_contract():
         assert not any(path.endswith("/promote") for _, path, _ in api.calls + approval.calls)
 
 
+def _with_loopback(handler_cls, call):
+    import http.server, threading
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        try: return call(proof.Api(f"http://127.0.0.1:{server.server_port}", "synthetic-wire-key", loopback=True))
+        finally: server.shutdown(); thread.join()
+
+
 def test_auth_endpoint_redirect_credentials_and_cross_origin_fail_closed():
     import http.server
-    import threading
     for endpoint in ("http://public.example", "https://key@host", "https://host/?token=x"):
         with pytest.raises(proof.ProofError): proof.Api(endpoint, "key")
     with pytest.raises(proof.ProofError): proof.Api("https://host", "key\nASPNETCORE_ENVIRONMENT=Development")
-
     req = proof.urllib.request.Request("https://host/start")
     assert proof.NoRedirect().redirect_request(req, None, 302, "Found", {"Location": "https://other/secret"}, "https://other/secret") is None
-
-    api = proof.Api("https://host", "key")
     for bad_path in ("//other", "https://other", "/ok#frag"):
-        with pytest.raises(proof.ProofError, match="same-origin"):
-            api.request("GET", bad_path)
-
+        with pytest.raises(proof.ProofError, match="same-origin"): proof.Api("https://host", "key").request("GET", bad_path)
     seen = []
-    class RedirectHandler(http.server.BaseHTTPRequestHandler):
+    class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            seen.append(self.path)
-            if self.path == "/start":
-                payload = b'{"error":"redirected"}'
-                self.send_response(302)
-                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/redirected")
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-            else:
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b"{}")
+            seen.append(self.path); self.send_response(302 if self.path == "/start" else 200)
+            if self.path == "/start": self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/next")
+            self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}")
         def log_message(self, *args): pass
-
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            loopback_api = proof.Api(f"http://127.0.0.1:{server.server_port}", "key", loopback=True)
-            with pytest.raises(proof.ProofError, match="candidate read refused"):
-                loopback_api.get("/start")
-            assert seen == ["/start"]
-        finally:
-            server.shutdown()
-            thread.join()
+    with pytest.raises(proof.ProofError, match="candidate read refused"): _with_loopback(Handler, lambda api: api.get("/start"))
+    assert seen == ["/start"]
 
 
 def test_authored_workload_is_real_symmetric_wkb_with_independent_oracle():
@@ -410,7 +392,8 @@ def test_real_schema_preflight_requires_both_live_set_differences_empty(mutation
     if mutation == "error": view["migration"]["planError"] = "unavailable"
     runtime.api = FakeApi([(200, view)])
     if mutation:
-        with pytest.raises(proof.ProofError): runtime.schema_journal()
+        with pytest.raises(proof.ProofError) as exc: runtime.schema_journal()
+        assert isinstance(exc.value, native.SchemaMismatchError) is (mutation in ("pending", "extra"))
     else: assert runtime.schema_journal()["pendingScripts"] == 0
     assert runtime.api.calls == [("GET", "/api/v1/admin/deploy/preflight?includeDiagnostics=true", None)]
 
@@ -501,22 +484,18 @@ def test_private_transition_handoff_refuses_before_any_plan(tmp_path, monkeypatc
 
 def _schema_probe_runtime(tmp_path, monkeypatch, sleep_fn):
     runtime = native.AwsRuntime.__new__(native.AwsRuntime)
-    runtime.controller_env = None
-    runtime.api = SimpleNamespace(credential="synthetic-admin")
-    runtime.probe_cleanup_failures = []
-    runtime.sleep = sleep_fn
-    runtime.journal = {"method": "live-bidirectional-migration-plan", "pendingScripts": 0, "extraScripts": 0,
-                       "readyForCoordinatedDeploy": True}
-    target = ecs(run_id="123")
-    target._workdir = tmp_path
+    runtime.controller_env = None; runtime.api = SimpleNamespace(credential="synthetic-admin")
+    runtime.probe_cleanup_failures = []; runtime.sleep = sleep_fn
+    runtime.journal = {"method": "live-bidirectional-migration-plan", "pendingScripts": 0, "extraScripts": 0, "readyForCoordinatedDeploy": True}
+    target = ecs(run_id="123"); target._workdir = tmp_path
     monkeypatch.setattr(target, "_connection_string", lambda: "Host=cell-db;Port=5432;Database=honua;Password=synthetic")
     monkeypatch.setattr(target, "_state_secrets", lambda *a: ["synthetic-master"])
-    state = {"values": {"root_module": {"resources": [{"type": "aws_db_instance", "values": {
-        "address": "cell-db", "publicly_accessible": True, "vpc_security_group_ids": ["owned-db-sg"]}}]}}}
+    state = {"values": {"root_module": {"resources": [{"type": "aws_db_instance", "values": {"address": "cell-db", "publicly_accessible": True, "vpc_security_group_ids": ["owned-db-sg"]}}]}}}
     monkeypatch.setattr(target, "_tf", lambda *a: SimpleNamespace(stdout=json.dumps(state)))
-    runtime.target = target
-    monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "203.0.113.1/32")
+    runtime.target = target; monkeypatch.setenv("HONUA_AWS_RUNNER_CIDR", "203.0.113.1/32")
     monkeypatch.setattr(runtime, "controller_credentials", lambda: {"AWS_ACCESS_KEY_ID": "approved-controller-role"})
+    runtime.aws = lambda *a: {"SecurityGroupRules": [] if a[1] == "describe-security-group-rules" else [{"SecurityGroupRuleId": "owned-rule"}]}
+    runtime.run = lambda *a, **k: SimpleNamespace(stdout="container", returncode=0)
     return runtime
 
 
@@ -555,34 +534,28 @@ def test_actual_candidate_schema_probe_removes_only_owned_network_admission_and_
     assert not runtime.probe_cleanup_failures
 
 
-def test_schema_probe_fails_fast_on_deterministic_migration_mismatch(tmp_path, monkeypatch):
-    sleeps = []
-    runtime = _schema_probe_runtime(tmp_path, monkeypatch, sleeps.append)
-    runtime.aws = lambda *a: {"SecurityGroupRules": []} if a[1] == "describe-security-group-rules" else (
-        {"SecurityGroupRules": [{"SecurityGroupRuleId": "owned-rule"}]} if a[1] == "authorize-security-group-ingress" else {})
-    runtime.run = lambda *a, **k: SimpleNamespace(stdout="container", returncode=0)
-    calls = 0
-    def fake_preflight_api(*_args, **_kwargs):
-        class StubApi:
-            def get(self, _path):
-                nonlocal calls
-                calls += 1
-                return {"readyForCoordinatedDeploy": False, "migration": {
-                    "planAvailable": True, "upgradeRequired": True,
-                    "pendingScripts": ["20261229_extra.sql"], "executedButNotDiscoveredScripts": [], "planError": None}}
-        return StubApi()
-    monkeypatch.setattr(native, "Api", fake_preflight_api)
+_CLEAN_PREFLIGHT = {"readyForCoordinatedDeploy": True, "migration": {"planAvailable": True, "upgradeRequired": False, "pendingScripts": [], "executedButNotDiscoveredScripts": [], "planError": None}}
+_PLAN_UNAVAILABLE = {"readyForCoordinatedDeploy": False, "migration": {"planAvailable": False, "planError": "Migration planning is temporarily unavailable."}}
 
-    with pytest.raises(proof.ProofError, match="migration-set comparison refused or incomplete"):
-        runtime.schema_probe(release("b"))
-    assert calls == 1
-    assert sleeps == []
-    assert not runtime.probe_cleanup_failures
+
+@pytest.mark.parametrize("case", [
+    ([{"readyForCoordinatedDeploy": False, "reason": "warming up", "migration": _CLEAN_PREFLIGHT["migration"]}, _CLEAN_PREFLIGHT], 2, 1, None),
+    ([_PLAN_UNAVAILABLE, _CLEAN_PREFLIGHT], 2, 1, None),
+    ([_PLAN_UNAVAILABLE] * 90, 90, 90, "Migration planning is temporarily unavailable"),
+    ([{"readyForCoordinatedDeploy": False, "migration": {"planAvailable": True, "upgradeRequired": True, "pendingScripts": ["20261229_extra.sql"], "executedButNotDiscoveredScripts": [], "planError": None}}], 1, 0, "migration-set mismatch"),
+])
+def test_schema_probe_retries_transient_preflight_and_fails_fast_on_mismatch(tmp_path, monkeypatch, case):
+    responses, expected_calls, expected_sleeps, error_match = case
+    sleeps = []; runtime = _schema_probe_runtime(tmp_path, monkeypatch, sleeps.append)
+    stub = FakeApi([(200, body) for body in responses]); monkeypatch.setattr(native, "Api", lambda *_a, **_k: stub)
+    if error_match:
+        with pytest.raises(proof.ProofError, match=error_match): runtime.schema_probe(release("b"))
+    else: runtime.schema_probe(release("b"))
+    assert len(stub.calls) == expected_calls and len(sleeps) == expected_sleeps and not runtime.probe_cleanup_failures
 
 
 def test_async_preference_reaches_actual_http_boundary():
     import http.server
-    import threading
     seen = []
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
@@ -593,14 +566,9 @@ def test_async_preference_reaches_actual_http_boundary():
             self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(payload)))
             self.end_headers(); self.wfile.write(payload)
         def log_message(self, *args): pass
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
-        try:
-            api = proof.Api(f"http://127.0.0.1:{server.server_port}", "synthetic-wire-key", loopback=True)
-            status, document = api.request("POST", "/ogc/processes/processes/geometry.centroid/execution", native.centroid_workload(4))
-            assert status == 201 and document["status"] == "accepted"
-            assert seen == [("/ogc/processes/processes/geometry.centroid/execution", "respond-async", "synthetic-wire-key")]
-        finally: server.shutdown(); thread.join()
+    status, document = _with_loopback(Handler, lambda api: api.request("POST", "/ogc/processes/processes/geometry.centroid/execution", native.centroid_workload(4)))
+    assert status == 201 and document["status"] == "accepted"
+    assert seen == [("/ogc/processes/processes/geometry.centroid/execution", "respond-async", "synthetic-wire-key")]
 
 
 @pytest.mark.parametrize("confirm", [True, False])
@@ -638,35 +606,21 @@ def test_cloudwatch_settle_never_turns_missing_or_duplicate_execution_into_succe
         assert result["started"] == (2 if mode == "duplicate" else 1) and len(reads) == 3
 
 
-def _ecs_observe_runtime(layer_id=1, wrong_parent=False):
-    runtime = native.AwsRuntime.__new__(native.AwsRuntime)
-    build = release("b")
-    child = "sha256:" + "c" * 64
-    server = build.manifest["components"]["honua-server"]
-    server.update(awsEcsArchitecture="x86_64", platformDigests={"amd64": child}, contractVersions={"admin": "v1"})
-    runtime.cell = "aws-ecs/postgresql"
-    runtime.output_value = lambda name: "owned-cluster" if name == "ecs_cluster_name" else "owned-service"
-    runtime.fixture = {"serviceId": "e2e", "layerId": layer_id, "expectedFeatures": [
-        {"id": "1", "name": "alpha", "geometry": {}}, {"id": "2", "name": "bravo", "geometry": {}}]}
-    runtime.journal = {"proof": "unchanged"}
-    runtime.schema_journal = lambda: dict(runtime.journal)
-    image = "ghcr.io/honua-io/honua-server@sha256:" + "d" * 64 if wrong_parent else build.image
-    def aws(*args):
-        if args[1] == "list-tasks": return {"taskArns": ["owned-task"]}
-        return {"tasks": [{"lastStatus": "RUNNING", "containers": [
-            {"lastStatus": "RUNNING", "imageDigest": child, "image": image}]}]}
-    runtime.aws = aws
+def _ecs_observe_runtime(layer_id=1, image_override=None, layer_name="e2e"):
+    runtime = native.AwsRuntime.__new__(native.AwsRuntime); build = release("b"); child = "sha256:" + "c" * 64
+    build.manifest["components"]["honua-server"].update(awsEcsArchitecture="x86_64", platformDigests={"amd64": child}, contractVersions={"admin": "v1"})
+    runtime.cell = "aws-ecs/postgresql"; runtime.output_value = lambda n: "owned-cluster" if n == "ecs_cluster_name" else "owned-service"
+    runtime.fixture = {"serviceId": "e2e", "layerId": layer_id, "expectedFeatures": [{"id": "1", "name": "alpha", "geometry": {}}, {"id": "2", "name": "bravo", "geometry": {}}]}
+    runtime.journal = {"proof": "unchanged"}; runtime.schema_journal = lambda: dict(runtime.journal)
+    runtime.aws = lambda *a: {"taskArns": ["owned-task"]} if a[1] == "list-tasks" else {"tasks": [{"lastStatus": "RUNNING", "containers": [{"lastStatus": "RUNNING", "imageDigest": child, "image": image_override or build.image}]}]}
+    runtime.api = FakeApi([(200, {"server": {"deploymentRevision": build.source, "deploymentRevisionSource": "commit-sha"}}), (200, {"data": {"contractVersions": {"admin": "v1"}, "schemaVersions": {"database": build.schema}}}),
+                           (200, {"layers": [{"id": 0, "name": layer_name}]}), (200, {"features": [{"id": 1, "properties": {"name": "alpha"}, "geometry": {}}, {"id": 2, "properties": {"name": "bravo"}, "geometry": {}}]})])
     return runtime, build
 
 
 @pytest.mark.parametrize("wrong_parent", [False, True])
 def test_ecs_readback_cannot_use_an_unrelated_parent_with_a_declared_child_digest(wrong_parent):
-    runtime, build = _ecs_observe_runtime(layer_id=1, wrong_parent=wrong_parent)
-    runtime.api = FakeApi([(200, {"server": {"deploymentRevision": build.source, "deploymentRevisionSource": "commit-sha"}}),
-                          (200, {"data": {"contractVersions": {"admin": "v1"}, "schemaVersions": {"database": build.schema}}}),
-                          (200, {"layers": [{"id": 0, "name": "e2e"}]}),
-                          (200, {"features": [{"id": 1, "properties": {"name": "alpha"}, "geometry": {}},
-                                               {"id": 2, "properties": {"name": "bravo"}, "geometry": {}}]})])
+    runtime, build = _ecs_observe_runtime(image_override="ghcr.io/honua-io/honua-server@sha256:" + "d" * 64 if wrong_parent else None)
     if wrong_parent:
         with pytest.raises(proof.ProofError, match="actual serving ECS image"): runtime.observe(build, "candidate")
         assert runtime.api.calls == []
@@ -674,32 +628,15 @@ def test_ecs_readback_cannot_use_an_unrelated_parent_with_a_declared_child_diges
 
 
 def test_observe_resolves_e2e_featureserver_layer_index_instead_of_global_layer_id():
-    runtime, build = _ecs_observe_runtime(layer_id=9, wrong_parent=False)
-    runtime.api = FakeApi([
-        (200, {"server": {"deploymentRevision": build.source, "deploymentRevisionSource": "commit-sha"}}),
-        (200, {"data": {"contractVersions": {"admin": "v1"}, "schemaVersions": {"database": build.schema}}}),
-        (200, {"layers": [{"id": 0, "name": "e2e_src_fs"}]}),
-        (200, {"features": [{"id": 1, "properties": {"name": "alpha"}, "geometry": {}},
-                             {"id": 2, "properties": {"name": "bravo"}, "geometry": {}}]}),
-    ])
-
-    observed = runtime.observe(build, "candidate")
-    assert observed["sourceRevision"] == build.source
+    runtime, build = _ecs_observe_runtime(layer_id=9, layer_name="e2e_src_fs")
+    assert runtime.observe(build, "candidate")["sourceRevision"] == build.source
     paths = [path for _, path, _ in runtime.api.calls]
-    assert "/rest/services/e2e/FeatureServer?f=json" in paths
-    assert any(path.startswith("/rest/services/e2e/FeatureServer/0/query?") for path in paths)
-    assert not any("/FeatureServer/9/query" in path for path in paths)
+    assert "/rest/services/e2e/FeatureServer?f=json" in paths and any(p.startswith("/rest/services/e2e/FeatureServer/0/query?") for p in paths) and not any("/FeatureServer/9/query" in p for p in paths)
 
 
-@pytest.mark.parametrize("listing", [
-    {"layers": []},
-    {"layers": [{"id": True, "name": "e2e"}]},
-    {"layers": [{"id": -1, "name": "e2e"}]},
-    {"layers": [{"id": 0, "name": "other-a"}, {"id": 1, "name": "other-b"}]},
-])
+@pytest.mark.parametrize("listing", [{"layers": []}, {"layers": [{"id": True, "name": "e2e"}]}, {"layers": [{"id": -1, "name": "e2e"}]}, {"layers": [{"id": 0, "name": "other-a"}, {"id": 1, "name": "other-b"}]}])
 def test_serving_layer_index_rejects_missing_ambiguous_or_invalid_layers(listing):
-    with pytest.raises(proof.ProofError):
-        native.serving_layer_index(FakeApi([(200, listing)]))
+    with pytest.raises(proof.ProofError): native.serving_layer_index(FakeApi([(200, listing)]))
 
 
 @pytest.mark.parametrize("key", ["ControlPlane__DeployTargets__0__TargetId", "controlplane:deploytargets:0:targetid",

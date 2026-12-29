@@ -286,17 +286,13 @@ def _scenario_ctx(monkeypatch) -> harness.Ctx:
         manifest=Manifest(
             platform_release="2026.1-rc.3",
             server=ServerPin(version="1.0.0", image="ghcr.io/honua-io/honua-server:1.0.0"),
-            sdks={
-                "python": SdkPin("honua-sdk-python", "1.0.0", "pypi:honua-sdk"),
-                "js": SdkPin("honua-sdk-js", "1.0.0", "npm:@honua/sdk-js"),
-                "dotnet": SdkPin("honua-sdk-dotnet", "1.0.0", "nuget:Honua.Sdk"),
-            },
+            sdks={"python": SdkPin("honua-sdk-python", "1.0.0", "pypi:honua-sdk"),
+                  "js": SdkPin("honua-sdk-js", "1.0.0", "npm:@honua/sdk-js"),
+                  "dotnet": SdkPin("honua-sdk-dotnet", "1.0.0", "nuget:Honua.Sdk")},
             raw={},
         ),
-        server_url="http://server",
-        metrics_url="http://server/metrics",
-        probes_python=sys.executable,
-        require_real=True,
+        server_url="http://server", metrics_url="http://server/metrics",
+        probes_python=sys.executable, require_real=True,
     )
     monkeypatch.setattr(ctx, "sdk_available", lambda _short: True)
     return ctx
@@ -314,9 +310,7 @@ def test_geoservices_scenario_surfaces_metrics_http_error(monkeypatch, code, rea
     monkeypatch.setattr(geo_scenario.time, "sleep", lambda _s: None)
 
     result = geo_scenario.run(_scenario_ctx(monkeypatch))
-    assert result.status == Status.FAIL
-    assert str(code) in result.why
-    assert "not exposed" not in result.why
+    assert result.status == Status.FAIL and str(code) in result.why and "not exposed" not in result.why
     assert result.evidence.get("metric_http_status") == code
 
 
@@ -326,14 +320,9 @@ def test_geoservices_scenario_surfaces_mid_run_metrics_http_error(monkeypatch):
     calls = 0
 
     class Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self):
-            return b"honua_geoservices_error_total 1\n"
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def read(self): return b"honua_geoservices_error_total 1\n"
 
     def fake_urlopen(_request: urllib.request.Request, timeout: int):
         nonlocal calls
@@ -347,9 +336,7 @@ def test_geoservices_scenario_surfaces_mid_run_metrics_http_error(monkeypatch):
     monkeypatch.setattr(geo_scenario.time, "sleep", lambda _s: None)
 
     result = geo_scenario.run(_scenario_ctx(monkeypatch))
-    assert result.status == Status.FAIL
-    assert "500" in result.why
-    assert "not exposed" not in result.why
+    assert result.status == Status.FAIL and "500" in result.why and "not exposed" not in result.why
     assert result.evidence.get("metric_http_status") == 500
 
 
@@ -379,9 +366,10 @@ def test_load_manifest_rejects_invalid_yaml(tmp_path):
         load_manifest(broken)
 
 
-def test_load_manifest_rejects_non_mapping_yaml(tmp_path):
+@pytest.mark.parametrize("content", ["- item1\n- item2\n", "", "# comment only\n"])
+def test_load_manifest_rejects_non_mapping_yaml(tmp_path, content):
     non_mapping = tmp_path / "platform-manifest.yaml"
-    non_mapping.write_text("- item1\n- item2\n", encoding="utf-8")
+    non_mapping.write_text(content, encoding="utf-8")
     with pytest.raises(ValueError, match="mapping"):
         load_manifest(non_mapping)
 

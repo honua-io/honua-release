@@ -140,11 +140,22 @@ class AwsRuntime:
         # set difference. Empty pending + extra sets, with a successful plan, proves the database
         # matches this booted immutable build's migration set without opening database ingress.
         view = (api or self.api).get("/api/v1/admin/deploy/preflight?includeDiagnostics=true")
-        migration = view.get("migration", {})
-        if not (view.get("readyForCoordinatedDeploy") is True and migration.get("planAvailable") is True
-                and migration.get("upgradeRequired") is False and migration.get("pendingScripts") == []
-                and migration.get("executedButNotDiscoveredScripts") == [] and not migration.get("planError")):
-            raise SchemaMismatchError("live database/immutable build migration-set comparison refused or incomplete")
+        migration = view.get("migration") if isinstance(view.get("migration"), dict) else {}
+        plan_error = migration.get("planError")
+        if migration.get("planAvailable") is not True or plan_error:
+            detail = f": {plan_error}" if plan_error else ""
+            raise ProofError(f"live database/immutable build migration plan unavailable{detail}")
+        pending = migration.get("pendingScripts")
+        extra = migration.get("executedButNotDiscoveredScripts")
+        upgrade_required = migration.get("upgradeRequired")
+        if upgrade_required is True or (isinstance(pending, list) and pending) or (isinstance(extra, list) and extra):
+            raise SchemaMismatchError("live database/immutable build migration-set mismatch")
+        if view.get("readyForCoordinatedDeploy") is not True:
+            reason = view.get("reason") or view.get("status")
+            detail = f": {reason}" if isinstance(reason, str) and reason else ""
+            raise ProofError(f"deploy preflight not ready for coordinated deploy{detail}")
+        if upgrade_required is not False or pending != [] or extra != []:
+            raise ProofError("live database/immutable build migration-set comparison refused or incomplete")
         return {"method": "live-bidirectional-migration-plan", "pendingScripts": 0, "extraScripts": 0,
                 "readyForCoordinatedDeploy": True}
 
@@ -680,11 +691,9 @@ def serving_layer_index(api, service="e2e"):
     return layer_id
 
 
-def serving_path(fixture, layer_index=None):
-    index = fixture["layerId"] if layer_index is None else layer_index
-    require(type(index) is int and index >= 0, "authored serving fixture FeatureServer layer index invalid")
+def serving_path(fixture, layer_index):
     query = urllib.parse.urlencode({"f": "geojson", "where": "1=1", "outFields": "*", "outSR": 4326, "returnGeometry": "true"})
-    return f"/rest/services/{fixture.get('serviceId', 'e2e')}/FeatureServer/{index}/query?{query}"
+    return f"/rest/services/{fixture.get('serviceId', 'e2e')}/FeatureServer/{layer_index}/query?{query}"
 
 
 def prove_serving_features(document, fixture):

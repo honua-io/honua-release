@@ -72,12 +72,8 @@ class Manifest:
 
 
 def load_manifest(path: Path = MANIFEST_PATH) -> Manifest:
-    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if loaded is None:
-        data = {}
-    elif isinstance(loaded, dict):
-        data = loaded
-    else:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
         raise ValueError(f"manifest {path} must decode to a YAML mapping")
     components = data.get("components", {}) or {}
 
