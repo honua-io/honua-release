@@ -35,8 +35,15 @@ def test_the_manifest_pin_is_loadable():
     assert produce.server_pin((produce.ROOT / "platform-manifest.yaml").read_text())["image"].count("@sha256:") == 1
 
 
+class ComposeLoader(yaml.SafeLoader):
+    """Reads Compose files, whose ``!override`` tag replaces an inherited list."""
+
+
+ComposeLoader.add_constructor("!override", ComposeLoader.construct_yaml_seq)
+
+
 def test_both_instances_share_two_managed_keys():
-    services = yaml.safe_load(produce.OVERLAY.read_text())["services"]
+    services = yaml.load(produce.OVERLAY.read_text(), Loader=ComposeLoader)["services"]
     assert services["server"]["depends_on"]["kms"] == {"condition": "service_healthy"}
     keys = []
     for name in ("server", "replica"):
