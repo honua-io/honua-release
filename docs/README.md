@@ -71,7 +71,6 @@ and workflows finish migrating.
 - [`gp-devkit-artifacts.md`](gp-devkit-artifacts.md) — Installed GP devkit candidate artifact qualification
 - [`gp-devkit-publication.md`](gp-devkit-publication.md) — Exact GP devkit publication rules
 - [`gp-native-cancellation-observer.md`](gp-native-cancellation-observer.md) — Native GP cancellation and filesystem effects on AWS
-- [`devops-native-provisioner.md`](devops-native-provisioner.md) — Native DevOps provisioning artifact prerequisite
 
 ### MCP, protocol, and client qualification specs
 

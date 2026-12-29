@@ -163,7 +163,6 @@ def test_check_fails_on_drift(tmp_path: Path, monkeypatch) -> None:
 
 
 def _json(payload: dict) -> str:
-    import json
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
@@ -382,8 +381,6 @@ def _git_fixture(root: Path, files: dict[str, str]) -> str:
 
 
 def test_extract_js_reads_entry_points_from_the_committed_package_json(tmp_path: Path) -> None:
-    import json
-
     sha = _git_fixture(tmp_path, {
         "package.json": '{"name":"@honua/fixture","exports":{".":{"types":"./dist/src/index.d.ts"}}}\n',
         "src/index.ts": 'export { Widget } from "./widget.js";\n',
@@ -396,8 +393,6 @@ def test_extract_js_reads_entry_points_from_the_committed_package_json(tmp_path:
 
 
 def test_extract_js_falls_back_when_no_entry_point_resolves(tmp_path: Path) -> None:
-    import json
-
     sha = _git_fixture(tmp_path, {"src/thing.ts": "export const Thing = 1;\n"})  # no package.json
     payload = json.loads(cs._extract_js(tmp_path, sha)["public-api.json"])
     assert payload["mode"] == "declaration-files"

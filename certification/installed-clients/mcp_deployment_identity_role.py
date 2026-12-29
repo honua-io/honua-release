@@ -121,7 +121,7 @@ class ManagedRoleFixture:
         verify_configuration(configuration, configuration_observation, self.runtime)
         self.configuration=configuration; self.admin=admin_credential; self.observe=observe; self.http=http or self.request
         self.marker="mcp-owned-deployment:"+self.runtime["containerId"]+":"+digest(configuration)
-        self.role_id=None; self.grants=[]
+        self.role_id=None
         self.receipt={"schema":"honua.mcp-deployment-role-fixture/v1","marker":self.marker,
             "candidate":{key:self.runtime.get(key) for key in ("containerId","imageId","candidateSourceSha")},
             "configurationSha256":digest(configuration),"events":[],"failures":[],"cleanupComplete":False,
@@ -168,11 +168,11 @@ class ManagedRoleFixture:
         before=self.observe(identifier)
         owned_record(before,identifier,self.marker,[])
         self.role_id=identifier; self.receipt["createdStore"]=before; self.receipt["roleId"]=identifier
-        permissions=self.http("PUT","/api/v1/admin/roles/"+identifier+"/permissions",{"permissions":GRANTS})
+        self.http("PUT","/api/v1/admin/roles/"+identifier+"/permissions",{"permissions":GRANTS})
         # Independently read even if the normal response body is malformed.
         configured=self.observe(identifier)
         owned_record(configured,identifier,self.marker,GRANTS)
-        self.grants=GRANTS; self.receipt["configuredStore"]=configured
+        self.receipt["configuredStore"]=configured
         self.receipt["normalReadback"]=self.http("GET","/api/v1/admin/roles/"+identifier)
         self.receipt["normalPermissions"]=self.http("GET","/api/v1/admin/roles/"+identifier+"/permissions")
         return self.receipt

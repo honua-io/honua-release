@@ -1,7 +1,6 @@
 """Release promise checks run by validate_platform.py: the candidate binding fields, and the v2 contract, rulings and producer liveness."""
 from __future__ import annotations
 
-import base64
 import datetime as dt
 import json
 import re

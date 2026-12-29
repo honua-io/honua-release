@@ -5,7 +5,6 @@ from pathlib import Path
 import shutil
 
 import pytest
-import yaml
 
 import image_row_receipt as rows
 import mint_nightly_lock

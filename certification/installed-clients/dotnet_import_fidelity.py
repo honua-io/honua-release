@@ -130,32 +130,6 @@ def canonical_revision(cells: list[dict[str, Any]]) -> str:
     return "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
 
 
-def requirements_document() -> dict[str, Any]:
-    cells = expected_requirement_cells()
-    supported = sum(1 for cell in cells if cell["kind"] == "supported")
-    not_applicable = sum(1 for cell in cells if cell["kind"] == "not-applicable")
-    return {
-        "schema": REQUIREMENTS_SCHEMA,
-        "revision": canonical_revision(cells),
-        "issue": ISSUE,
-        "dependencies": list(DEPENDENCIES),
-        "publicRegistries": list(PUBLIC_REGISTRIES),
-        "frozenBaseline": {
-            "source": "honua-server tests/dotnet/Honua.Server.Tests/Import/import-fidelity-scorecard-baseline.json",
-            "serviceCases": len(FROZEN_SERVICE_CASES),
-            "checksPerCase": len(FROZEN_CHECKS),
-            "supportedBaselineCells": supported - len(JOURNEY_REQUIREMENTS),
-            "notApplicableCells": not_applicable,
-            "note": (
-                "time_query_parity is not applicable on the frozen baseline and is outside the pass "
-                "denominator. Journey cells add the published-SDK consumer requirements; they do not "
-                "replace or shrink the baseline."
-            ),
-        },
-        "cells": cells,
-    }
-
-
 def load_requirements(path: Path | None = None) -> dict[str, Any]:
     return json.loads((path or DEFAULT_REQUIREMENTS).read_text())
 

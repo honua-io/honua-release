@@ -141,11 +141,6 @@ permissions:
   id-token: write
   attestations: write
 
-env:
-  # Immutable schema-106 baseline for the first platform cut. After the first promotion, the prior
-  # image always comes from the latest honua-* release manifest instead.
-  FIRST_RELEASE_BASELINE_IMAGE: ghcr.io/honua-io/honua-server:nightly-aot-ac30266
-
 concurrency:
   group: gate-upgrade-${{ github.ref }}-${{ inputs.platform_label }}
   cancel-in-progress: true

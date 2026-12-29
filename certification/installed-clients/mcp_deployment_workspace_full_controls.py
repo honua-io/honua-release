@@ -141,8 +141,7 @@ def full_controls():
         'credentialSalt':keys.SALT,'configuration':configuration,'configurationObservation':observed_config,
         'roleReceipt':role_fixture.receipt,'keys':{},'failures':[],'cleanupComplete':False}
     members={};pending=[]
-    original_advance=semantic.advance;original_tool=legacy.tool_output;original_rebind=legacy.rebind
-    original_gp=legacy.prerequisite;original_stores=legacy.stores;original_history=legacy.history;original_proposal=legacy.proposal_state
+    original_advance=semantic.advance;original_history=legacy.history
     with tempfile.TemporaryDirectory() as directory,patch.object(role,'build_opener',return_value=api),patch.object(role,'stamp',side_effect=clock_string),patch.object(managed,'stamp',side_effect=clock_string),patch.object(managed,'datetime',Clock),patch.object(keys,'datetime',Clock):
         role_fixture.create();clock[0]=BASE+timedelta(seconds=1)
         for selector in ('sdk','inspector'):

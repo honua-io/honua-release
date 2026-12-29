@@ -248,7 +248,7 @@ def equal(expected: Any, actual: Any, tolerance: float = 0) -> bool:
     return type(expected) is type(actual) and expected == actual
 
 
-def feature_rows(document: dict, fields: list[str], oid: str) -> list:
+def feature_rows(document: dict, fields: list[str]) -> list:
     if not isinstance(document.get("features"), list) or document.get("exceededTransferLimit") is True:
         raise ProducerError("query omitted features or exceeded its transfer limit")
     rows = []
@@ -501,8 +501,8 @@ def baseline_case(score: Scorecard, sdk: Sdk, compose: list[str], name: str, bas
 
     score.record(prefix + "all_fields_diff", schema)
     score.record(prefix + "core_query_parity", lambda: require_equal(
-        feature_rows(source_doc, fields, source_snapshot["objectIdField"]),
-        feature_rows(target_doc, fields, source_snapshot["objectIdField"]), "every source field value and exact integer/null semantics"))
+        feature_rows(source_doc, fields),
+        feature_rows(target_doc, fields), "every source field value and exact integer/null semantics"))
     def geometry():
         oid = source_snapshot["objectIdField"].lower()
         def geometries(snapshot):
@@ -552,8 +552,8 @@ def baseline_case(score: Scorecard, sdk: Sdk, compose: list[str], name: str, bas
     def mapserver():
         map_url = state["targetUrl"].replace("/FeatureServer", "/MapServer")
         map_snapshot = read_snapshot(sdk, map_url, state["targetLayer"], candidate=True)
-        return require_equal(feature_rows(target_doc, fields, source_snapshot["objectIdField"]),
-                             feature_rows({"features": map_snapshot["features"]}, fields, source_snapshot["objectIdField"]), "target MapServer/FeatureServer values")
+        return require_equal(feature_rows(target_doc, fields),
+                             feature_rows({"features": map_snapshot["features"]}, fields), "target MapServer/FeatureServer values")
     score.record(prefix + "mapserver_featureserver_parity", mapserver)
 
 

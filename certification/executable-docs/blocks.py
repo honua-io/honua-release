@@ -372,8 +372,6 @@ def _settle_blocked(block: Block) -> None:
     if block.language in runnable and block.intent == "run":
         block.blocked_by = issue
         block.intent_source = "marker"
-        if (block.marker_error or "").startswith("doc-run: blocked on a language"):
-            block.marker_error = None
         return
     if block.language not in runnable:
         shown = block.language or "unlabelled"

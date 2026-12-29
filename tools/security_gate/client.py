@@ -70,7 +70,6 @@ class HttpResult:
     body: bytes
     elapsed_ms: float
     truncated: bool = False
-    set_cookies: tuple[str, ...] = ()
 
     @property
     def text(self) -> str:
@@ -125,14 +124,12 @@ def send_http(base_url: str, spec: RequestSpec, timeout: float = DEFAULT_TIMEOUT
         elapsed_ms = (time.perf_counter() - started) * MS_PER_SECOND
         raw_headers = response.getheaders()
         headers = {key.lower(): value for key, value in raw_headers}
-        cookies = tuple(value for key, value in raw_headers if key.lower() == "set-cookie")
         return HttpResult(
             status=response.status,
             headers=headers,
             body=body,
             elapsed_ms=elapsed_ms,
             truncated=truncated,
-            set_cookies=cookies,
         )
     finally:
         conn.close()

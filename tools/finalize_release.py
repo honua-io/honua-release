@@ -215,7 +215,6 @@ def render_release_notes(manifest: dict, matrix: dict, label: str, gate_report: 
     lines.append("## Verification & provenance")
     lines.append("")
     gates = gate_report.get("gates") or []
-    skipped = [gate for gate in gates if isinstance(gate, dict) and _gate_status(gate) == "skipped"]
     all_passed = bool(gates) and all(
         isinstance(gate, dict) and _gate_status(gate) == "pass" for gate in gates
     )

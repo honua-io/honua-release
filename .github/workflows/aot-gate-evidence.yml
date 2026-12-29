@@ -1,0 +1,36 @@
+name: aot-gate-evidence
+run-name: AOT gate evidence for the pinned candidate (${{ github.event_name }})
+# `validate` refuses every pull request once either AOT gate has no successful trunk run in 30 days.
+# A weekly run leaves three weeks to repair a failure before that happens.
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aot-gate-evidence
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 195
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      # GITHUB_TOKEN cannot start a workflow in honua-server.
+      - name: Prove the pinned image and run both AOT gates
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::RELEASE_GH_TOKEN is required to start the honua-server proof run"; exit 1
+          fi
+          python tools/aot_gate_evidence.py

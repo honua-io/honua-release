@@ -109,7 +109,6 @@ services AS (SELECT DISTINCT svc#>>'{metadata,name}' AS name FROM snap CROSS JOI
 SELECT json_build_object(
   'layers', COALESCE((SELECT json_agg(json_build_object('id', id, 'name', name) ORDER BY id, name) FROM layers WHERE id IS NOT NULL AND name IS NOT NULL AND name <> ''), '[]'::json),
   'services', COALESCE((SELECT json_agg(name ORDER BY name) FROM services WHERE name IS NOT NULL AND name <> ''), '[]'::json))::text;"""
-DATASET_TYPES = ("feature-dataset", "table", "raster-dataset", "tile-dataset")
 
 
 def dataset_catalog(*, execute):

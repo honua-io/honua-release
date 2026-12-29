@@ -7,7 +7,7 @@ import pytest
 import release_promise_checks as checks
 import trunk_reachability as tr
 import validate_platform as vp
-from test_platform import StubCompareClient, _bound_sdk_fixture, _real_files
+from test_platform import _bound_sdk_fixture, _real_files
 
 
 @pytest.mark.parametrize(("path", "value", "message"), [

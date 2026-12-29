@@ -8,7 +8,6 @@ import zipfile
 
 import pytest
 
-import generate_platform_lock as generator
 import mint_nightly_lock as mint
 import platform_version
 import resolve_trunk_candidate as resolver
