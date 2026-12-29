@@ -3,7 +3,6 @@ import ast
 import base64
 import contextlib
 import copy
-import hashlib
 import importlib.util
 import io
 import json
@@ -24,7 +23,6 @@ SUITE = HERE.parent
 sys.path[:0] = [str(HERE), str(SUITE)]
 import engine  # noqa: E402
 import judge  # noqa: E402
-import oracles  # noqa: E402
 import regression  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("installed_cert_interop", SUITE / "run.py")
@@ -58,13 +56,6 @@ RUNNER_CALLS = {
     "IHonuaFeatureServerClient.QueryAsync": ("honua-sdk-dotnet", "IHonuaFeatureServerClient>().QueryAsync("),
     "honua_sdk.HonuaGeoprocessing.job": ("honua-sdk-python-wheel", "gp.job(args[\"jobId\"])"),
     "honua_sdk.HonuaGeoprocessing.results": ("honua-sdk-python-wheel", ".geoprocessing().results(args[\"jobId\"])"),
-    "HonuaStudioLifecycleClient.drafts.create": ("honua-sdk-js", "studio.drafts.create("),
-    "HonuaStudioLifecycleClient.drafts.createContentVersion": ("honua-sdk-js", "studio.drafts.createContentVersion("),
-    "HonuaStudioLifecycleClient.publicationRequests.create": ("honua-sdk-js", "studio.publicationRequests.create("),
-    "HonuaStudioLifecycleClient.publicationRequests.poll": ("honua-sdk-js", "studio.publicationRequests.poll("),
-    "IHonuaStudioPackageClient.GetContentItemPointersAsync": ("honua-sdk-dotnet", ".GetContentItemPointersAsync("),
-    "IHonuaStudioPackageClient.GetVersionAsync": ("honua-sdk-dotnet", ".GetVersionAsync("),
-    "IHonuaStudioPackageClient.GetPublishedArtifactAsync": ("honua-sdk-dotnet", ".GetPublishedArtifactAsync("),
     "honua_sdk.HonuaClient(api_key).feature_server(...).query": ("honua-sdk-python-wheel", "HonuaClient(BASE, api_key=handle.read().strip())"),
     "HonuaClient({apiKey}).featureLayer().queryFeatures": ("honua-sdk-js", "new HonuaClient({ baseUrl: base, apiKey: readFileSync(args.secretFile"),
     "IHonuaFeatureServerClient.QueryAsync (HonuaSdkOptions.ApiKey)": ("honua-sdk-dotnet", "identity = Provider("),
@@ -155,7 +146,7 @@ class ContractTests(unittest.TestCase):
                                           "interop-proposal-approval", "interop-api-key-revocation"})
         for sid, scenario in SCENARIOS.items():
             clients = {step["client"] for step in scenario["steps"]}
-            self.assertGreaterEqual(len(clients), 3 if sid != "interop-proposal-approval" else 2, sid)
+            self.assertGreaterEqual(len(clients), 3, sid)
             seams = [step for step in scenario["steps"] if judge.seam(scenario, step, LABELS)]
             self.assertTrue(seams, sid)
 
@@ -173,13 +164,12 @@ class ContractTests(unittest.TestCase):
                             for s in ("read", "render", "buffer-submit", "buffer-job")))
         self.assertEqual(clients("interop-import-render-buffer", "buffer-approve")[0], judge.HUMAN_SESSION)
         self.assertEqual(clients("interop-import-render-buffer", "job-result")[0], "honua-sdk-python-wheel")
-        # (c) JS proposes -> the admin CLI's key approvals are refused -> a person approves in Console -> .NET verifies.
-        self.assertEqual(clients("interop-proposal-approval", "request-publication")[0], "honua-sdk-js")
+        # (c) the MCP proxy proposes -> the admin CLI's key approvals are refused -> a person approves in Console -> .NET verifies.
+        self.assertEqual(clients("interop-proposal-approval", "propose-publication")[0], "honua-mcp-server")
         self.assertIn("--profile proposer", clients("interop-proposal-approval", "self-approval-refused")[1])
         self.assertIn("--profile approver", clients("interop-proposal-approval", "key-approval-refused")[1])
         self.assertEqual(clients("interop-proposal-approval", "approve")[0], judge.HUMAN_SESSION)
-        self.assertEqual({clients("interop-proposal-approval", s)[0] for s in ("published-pointer", "published-content", "published-url")},
-                         {"honua-sdk-dotnet"})
+        self.assertEqual(clients("interop-proposal-approval", "published-features")[0], "honua-sdk-dotnet")
         # (d) one key minted by the admin CLI, used and then refused by all three SDKs and the proxy.
         revocation = SCENARIOS["interop-api-key-revocation"]
         self.assertIn("createAdminApiKey", clients("interop-api-key-revocation", "mint")[1])
@@ -202,7 +192,7 @@ class ContractTests(unittest.TestCase):
                     continue
                 if step["client"] == "honua-mcp-server" or step["api"].startswith("honua "):
                     # The orchestrator drives the proxy over stdio and the installed honua command line.
-                    self.assertTrue(step["api"].startswith(("honua-mcp-proxy ", "honua admin ")), (sid, step["id"]))
+                    self.assertTrue(step["api"].startswith(("honua-mcp-proxy ", "honua admin ", "honua layers ")), (sid, step["id"]))
                     continue
                 client, call = RUNNER_CALLS[step["api"]]
                 self.assertEqual(client, step["client"], (sid, step["id"]))
@@ -253,8 +243,6 @@ class ContractTests(unittest.TestCase):
 
     def test_matrix_blocks_only_the_observed_seams(self):
         self.assertEqual(CELLS["interop-import-render-buffer"]["status"], "active")
-        # Honua.Sdk 1.12.0 carries honua-sdk-dotnet#424: PublishLayerRequest declares a managed, editable layer
-        # (#410) and IHonuaStudioPackageClient reads the final publication route (#411). No interop step is blocked.
         for cell_id in ("interop-publish-query-edit", "interop-proposal-approval"):
             self.assertEqual(CELLS[cell_id]["status"], "active", cell_id)
             self.assertNotIn("blockedSteps", CELLS[cell_id], cell_id)
@@ -398,93 +386,12 @@ class OracleTests(unittest.TestCase):
         self.assertFalse(judge.oracle_key_revoked({"status": "active", "revokedAt": None})[0])
         self.assertEqual(plan()["identity"]["siteCount"], len(SUITE_FIXTURE["sites"]["features"]))
 
-    def test_publication_oracles(self):
-        p = plan()
-        body = p["proposal"]["envelope"]["body"]
-        # Stand-in canonical hash input: the oracle hashes the exact bytes it is handed, whatever their serialization.
-        canonical = json.dumps({"family": "map", "validation": {"status": "valid"}, "body": body}).encode()
-        digest = hashlib.sha256(canonical).hexdigest()
-        saved = {"itemId": "i", "versionId": "v", "contentHash": digest}
-        self.assertTrue(judge.oracle_version_saved(saved, {"itemId": "i"})[0])
-        self.assertFalse(judge.oracle_version_saved(saved, {"itemId": "other"})[0])
-        self.assertTrue(judge.oracle_publication_proposed({"proposalId": "proposal-1", "requestId": None})[0])
-        self.assertFalse(judge.oracle_publication_proposed({"proposalId": None})[0])
-        resolved = {"status": "Succeeded", "kind": "StudioDraftMutation", "requestedBy": "apikey:api-key:p-id",
-                    "resolvedBy": PERSON}
-        self.assertTrue(judge.oracle_proposal_resolved(resolved, p["principals"])[0])
-        self.assertFalse(judge.oracle_proposal_resolved(dict(resolved, resolvedBy="x:p-id"), p["principals"])[0])
-        # The approver's API key is not a person: a key actor as resolver is red.
-        self.assertFalse(judge.oracle_proposal_resolved(dict(resolved, resolvedBy="apikey:api-key:a-id"), p["principals"])[0])
-        self.assertFalse(judge.oracle_proposal_resolved(dict(resolved, kind="ServicePublish"), p["principals"])[0])
-        ok, summary = judge.oracle_publication_active({"requestId": None}, p)
-        self.assertFalse(ok)
-        self.assertIn("cannot be polled", summary)
-        # Active without a URL is its own finding, not a request that never went live.
-        ok, summary = judge.oracle_publication_active({"requestId": "r", "state": "Active", "status": "accepted",
-                                                       "publicationUrl": None}, p)
-        self.assertFalse(ok)
-        self.assertEqual(summary, "publication request polled to 'Active' (server status 'accepted'), "
-                                  "but the read carries no final publication URL")
-        self.assertFalse(judge.oracle_publication_active({"requestId": "r", "state": "Executing", "publicationUrl": None}, p)[0])
-        self.assertFalse(judge.oracle_publication_active({"requestId": "r", "state": "Active",
-                                                          "publicationUrl": "http://c/elsewhere"}, p)[0])
-        self.assertTrue(judge.oracle_publication_active({"requestId": "r", "state": "Active",
-                                                         "publicationUrl": "http://c" + p["proposal"]["route"]}, p)[0])
-        self.assertTrue(judge.oracle_published_pointer({"publishedVersionId": "v"}, saved)[0])
-        self.assertFalse(judge.oracle_published_pointer({"publishedVersionId": None}, saved)[0])
-        content = {"family": "Map", "contentHash": digest, "body": body,
-                   "contentHashInput": base64.b64encode(canonical).decode()}
-        self.assertTrue(judge.oracle_published_content(content, FIXTURE, p, saved)[0])
-        self.assertFalse(judge.oracle_published_content(dict(content, contentHash="b" * 64), FIXTURE, p, saved)[0])
-        self.assertFalse(judge.oracle_published_content(dict(content, body={}), FIXTURE, p, saved)[0])
-        polled = {"state": "Active", "publicationUrl": "http://c" + p["proposal"]["route"]}
-        self.assertTrue(judge.oracle_published_url(dict(content, url=polled["publicationUrl"]), FIXTURE, p, saved, polled)[0])
-        # The .NET reader must consume the URL the JS SDK polled, not rebuild it from the fixture route.
-        for url in ("http://other" + p["proposal"]["route"], p["proposal"]["route"], None):
-            ok, summary = judge.oracle_published_url(dict(content, url=url), FIXTURE, p, saved, polled)
-            self.assertFalse(ok)
-            self.assertIn("not the URL the JS SDK polled", summary)
-        self.assertFalse(judge.oracle_published_url(dict(content, url=None), FIXTURE, p, saved, None)[0])
-
-    def test_published_content_hash_is_recomputed_not_agreed(self):
-        p = plan()
-        body = p["proposal"]["envelope"]["body"]
-        canonical = json.dumps({"family": "map", "body": body}).encode()
-        digest = hashlib.sha256(canonical).hexdigest()
-        encoded = base64.b64encode(canonical).decode()
-        # Both clients agree on an arbitrary digest: agreement alone must not pass.
-        agreed = "c" * 64
-        ok, summary = judge.oracle_published_content({"family": "Map", "contentHash": agreed, "body": body},
-                                                     FIXTURE, p, {"contentHash": agreed})
-        self.assertFalse(ok)
-        self.assertIn("published version agrees across clients", summary)
-        self.assertIn("not recomputed from the approved content", summary)
-        self.assertIn("honua-server#5449", summary)
-        # Disagreement is reported as a difference, never as the declared canonical-form blocker.
-        for drift in ({"contentHash": "d" * 64}, {"body": {}}, {"family": "Form"}):
-            ok, summary = judge.oracle_published_content(dict({"family": "Map", "contentHash": agreed, "body": body}, **drift),
-                                                         FIXTURE, p, {"contentHash": agreed})
-            self.assertFalse(ok)
-            self.assertTrue(summary.startswith("published version differs"), summary)
-            self.assertNotIn("5449", summary)
-        ok, summary = judge.oracle_published_content(
-            {"family": "Map", "contentHash": agreed, "body": body, "contentHashInput": encoded}, FIXTURE, p, {"contentHash": agreed})
-        self.assertFalse(ok)
-        self.assertIn("not the SHA-256 of its canonical input", summary)
-        # A correct digest of content that is not the approved map body.
-        other = json.dumps({"family": "map", "body": {"layers": []}}).encode()
-        other_digest = hashlib.sha256(other).hexdigest()
-        ok, summary = judge.oracle_published_content(
-            {"family": "Map", "contentHash": other_digest, "body": body, "contentHashInput": base64.b64encode(other).decode()},
-            FIXTURE, p, {"contentHash": other_digest})
-        self.assertFalse(ok)
-        self.assertIn("does not carry the fixture map body", summary)
-        ok, summary = judge.oracle_published_content(
-            {"family": "Map", "contentHash": digest, "body": body, "contentHashInput": "not base64!"}, FIXTURE, p, {"contentHash": digest})
-        self.assertFalse(ok)
-        self.assertIn("not base64-encoded JSON", summary)
-        self.assertTrue(judge.oracle_published_content(
-            {"family": "Map", "contentHash": digest, "body": body, "contentHashInput": encoded}, FIXTURE, p, {"contentHash": digest})[0])
+    def test_published_layer_is_the_one_proposed_layer(self):
+        name = FIXTURE["proposal"]["layerName"]
+        self.assertTrue(judge.oracle_published_layer({"layers": [{"id": 0, "name": name}]}, FIXTURE)[0])
+        for layers in ([], None, [{"id": 0, "name": "other"}], [{"id": None, "name": name}],
+                       [{"id": 0, "name": name}, {"id": 1, "name": name}]):
+            self.assertFalse(judge.oracle_published_layer({"layers": layers}, FIXTURE)[0], layers)
 
 
 class HandoffIdsTests(unittest.TestCase):
@@ -561,73 +468,40 @@ class SeamTests(unittest.TestCase):
         self.assertEqual(status, "fail")
         self.assertIn("contract names", detail)
 
-    def test_the_declared_signatures_match_the_recorded_summaries(self):
-        """honua-server#5794 serves publicationUrl and contentHashInput, and Honua.Sdk 1.12.0 reads the final
-        publication route (honua-sdk-dotnet#411), so every step passes; a missing reader is now red."""
+    def test_a_governed_publication_passes_only_with_every_approval_rule_observed(self):
         sid, p = "interop-proposal-approval", plan()
-        steps = [step["id"] for step in SCENARIOS[sid]["steps"]]
-        body = p["proposal"]["envelope"]["body"]
-        canonical = json.dumps({"family": "map", "body": body}).encode()
-        digest = hashlib.sha256(canonical).hexdigest()
-        encoded = base64.b64encode(canonical).decode()
-        url = "/api/v1/studio/published" + p["proposal"]["route"]
-        version = {"itemId": "i", "versionId": "v", "contentHash": digest}
+        proposal = FIXTURE["proposal"]
+        rows = [{"attributes": {name: row[name] for name in proposal["fields"]}, "x": row["x"], "y": row["y"]}
+                for row in proposal["features"]]
+        proposed = {"status": "RequiresApproval", "requiresApproval": True, "proposalId": "proposal-1", "servedBeforeApproval": False}
+        resolved = {"status": "Succeeded", "kind": "ServicePublish", "requestedBy": "apikey:api-key:p-id", "resolvedBy": PERSON}
+        refused = {"type": "CommandFailed", "status": 403}
+        waiting = {"status": "AwaitingApproval", "humanSessionRequired": True}
         observations = {
-            (sid, "create-draft"): obs(sid, "create-draft", observed={"draftId": "d", "itemId": "i", "family": "map", "validation": "valid"}),
-            (sid, "save-version"): obs(sid, "save-version", observed=version),
-            (sid, "request-publication"): obs(sid, "request-publication", observed={
-                "proposalId": "proposal-1", "requestId": "r", "requestIdSource": "handle.resourceIds", "status": "RequiresApproval"}),
-            (sid, "self-approval-refused"): obs(sid, "self-approval-refused", error={"type": "CommandFailed", "status": 403},
-                                               observed={"status": "AwaitingApproval"}),
-            (sid, "key-approval-refused"): obs(sid, "key-approval-refused", error={"type": "CommandFailed", "status": 403},
-                                              observed={"status": "AwaitingApproval", "humanSessionRequired": True}),
+            (sid, "propose-publication"): obs(sid, "propose-publication", observed=proposed),
+            (sid, "self-approval-refused"): obs(sid, "self-approval-refused", error=refused, observed=waiting),
+            (sid, "key-approval-refused"): obs(sid, "key-approval-refused", error=refused, observed=waiting),
             (sid, "approve"): obs(sid, "approve", observed=HUMAN_APPROVED),
-            (sid, "proposal-resolved"): obs(sid, "proposal-resolved", observed={
-                "status": "Succeeded", "kind": "StudioDraftMutation", "requestedBy": "x:p-id", "resolvedBy": PERSON}),
-            (sid, "publication-url"): obs(sid, "publication-url", observed={
-                "requestId": "r", "state": "Active", "active": True, "publicationUrl": url, "status": "accepted"}),
-            (sid, "published-pointer"): obs(sid, "published-pointer", observed={"publishedVersionId": "v"}),
-            (sid, "published-content"): obs(sid, "published-content", observed={
-                "family": "Map", "contentHash": digest, "body": body, "contentHashInput": encoded}),
-            (sid, "published-url"): obs(sid, "published-url", observed={
-                "url": url, "versionId": "v", "family": "Map", "contentHash": digest, "body": body, "contentHashInput": encoded}),
+            (sid, "proposal-resolved"): obs(sid, "proposal-resolved", observed=resolved),
+            (sid, "published-layer"): obs(sid, "published-layer", observed={"layers": [{"id": 0, "name": proposal["layerName"]}]}),
+            (sid, "published-features"): obs(sid, "published-features", observed={"features": rows}),
         }
-        status, detail, rows = evaluate(sid, observations, p)
+        status, detail, judged = evaluate(sid, observations, p)
         self.assertEqual(status, "pass", detail)
-        self.assertEqual([row["step"] for row in rows], steps)
-        # A missing reader is no longer a declared blocker.
-        drift = dict(observations)
-        drift[(sid, "published-url")] = obs(sid, "published-url", unsupported=(
-            "Honua.Sdk has no reader for a published Studio route (no published-content API in any Honua.Sdk.* package)"))
-        self.assertEqual(evaluate(sid, drift, p)[0], "fail")
-        # The .NET reader must read the URL the JS SDK polled, and that URL must serve the saved content.
-        drift = dict(observations)
-        drift[(sid, "published-url")] = obs(sid, "published-url", observed=dict(
-            observations[(sid, "published-url")]["observed"], url="/api/v1/studio/published/elsewhere"))
-        self.assertEqual(evaluate(sid, drift, p)[0], "fail")
-        drift = dict(observations)
-        drift[(sid, "published-url")] = obs(sid, "published-url", observed=dict(
-            observations[(sid, "published-url")]["observed"], contentHash="c" * 64))
-        self.assertEqual(evaluate(sid, drift, p)[0], "fail")
-        # The pre-#5794 shapes are no longer declared blockers: a read without the final URL or without the
-        # canonical hash input is red.
-        drift = dict(observations)
-        drift[(sid, "publication-url")] = obs(sid, "publication-url", observed={
-            "requestId": "r", "state": "Active", "active": True, "publicationUrl": None, "status": "accepted"})
-        self.assertEqual(evaluate(sid, drift, p)[0], "fail")
-        drift = dict(observations)
-        drift[(sid, "published-content")] = obs(sid, "published-content", observed={"family": "Map", "contentHash": digest, "body": body})
-        self.assertEqual(evaluate(sid, drift, p)[0], "fail")
-        # A content hash the .NET read does not share with the JS save is a difference.
-        drift = dict(observations)
-        drift[(sid, "published-content")] = obs(sid, "published-content", observed={
-            "family": "Map", "contentHash": "b" * 64, "body": body, "contentHashInput": encoded})
-        self.assertEqual(evaluate(sid, drift, p)[0], "fail")
-        # A publication that never reaches Active is not the missing-URL blocker either.
-        drift = dict(observations)
-        drift[(sid, "publication-url")] = obs(sid, "publication-url", observed={
-            "requestId": "r", "state": "Executing", "active": False, "publicationUrl": None, "status": "pending"})
-        self.assertEqual(evaluate(sid, drift, p)[0], "fail")
+        self.assertEqual([row["step"] for row in judged], [step["id"] for step in SCENARIOS[sid]["steps"]])
+        drifts = {
+            "published without a proposal": ("propose-publication", {"observed": dict(proposed, status="Published", proposalId=None)}),
+            "served before approval": ("propose-publication", {"observed": dict(proposed, servedBeforeApproval=True)}),
+            "proposer approved": ("self-approval-refused", {"observed": waiting}),
+            "key approved": ("key-approval-refused", {"observed": waiting}),
+            "refused for another reason": ("key-approval-refused", {"error": refused, "observed": dict(waiting, humanSessionRequired=False)}),
+            "resolved by a key": ("proposal-resolved", {"observed": dict(resolved, resolvedBy="apikey:api-key:a-id")}),
+            "another kind": ("proposal-resolved", {"observed": dict(resolved, kind="StudioDraftMutation")}),
+            "missing row": ("published-features", {"observed": {"features": rows[:-1]}}),
+        }
+        for name, (step, payload) in drifts.items():
+            with self.subTest(name=name):
+                self.assertEqual(evaluate(sid, {**observations, (sid, step): obs(sid, step, **payload)}, p)[0], "fail")
 
 
 class RunnerTests(unittest.TestCase):
@@ -719,6 +593,30 @@ class RunnerTests(unittest.TestCase):
                 code = "permission_denied" if self.calls == 1 else "internal"
                 return {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "data": {"code": code}}}
 
+        def upstream(status):
+            """The proxy's reply when the server answers its request with an HTTP error."""
+            reply = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "data": {"statusCode": status, "retryable": False}}}
+            return mock.Mock(request=mock.Mock(return_value=reply), initialize=mock.Mock(return_value=reply))
+
+        def observe(ended, reconnected):
+            """Revoke against a session the proxy ends on its first HTTP refusal."""
+            with mock.patch.object(mcp, "McpProxySession") as sessions:
+                sessions.return_value.__enter__.return_value = reconnected
+                observed = interop._mcp_revoked(ended, probe)
+            for opened in sessions.call_args_list:
+                self.assertEqual(opened, mock.call(ended.argv, ended.remote_url, env=ended.env))
+            return observed
+        rejected = observe(upstream(401), upstream(401))
+        self.assertEqual((rejected["status"], rejected["confirmations"]), (401, [401, 401]))
+        self.assertTrue(judge.oracle_revocation_observed(rejected, FIXTURE)[0])
+        served = {"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": {"features": []}}}
+        accepted = mock.Mock(request=mock.Mock(return_value=served), initialize=mock.Mock(return_value=served))
+        hanging = mock.Mock(initialize=mock.Mock(side_effect=mcp.McpError("proxy did not answer initialize within 30s")))
+        for ended, reconnected in ((upstream(500), upstream(500)), (upstream(None), upstream(401)), (upstream(True), upstream(401)),
+                                   (upstream(401), upstream(500)), (upstream(401), accepted), (upstream(401), hanging)):
+            observed = observe(ended, reconnected)
+            self.assertFalse(judge.oracle_revocation_observed(observed, FIXTURE)[0], observed)
+
         unhealthy = interop._mcp_revoked(ThenServerError(), probe)
         self.assertEqual(unhealthy["confirmations"], ["internal", "internal"])
         self.assertFalse(judge.oracle_revocation_observed(unhealthy, FIXTURE)[0])
@@ -787,42 +685,45 @@ class RunnerTests(unittest.TestCase):
         timed_out = {"timedOut": True, "timeoutSeconds": revocation["observationSeconds"], "succeededAfterRevocation": 0}
         self.assertEqual(observe(lambda session, probe: dict(timed_out)), {"observed": timed_out})
 
-    def test_published_url_reader_is_handed_the_polled_url(self):
-        calls = []
-
-        class Fake:
-            def __init__(self, reply):
-                self.reply = reply
-
-            def call(self, op, timeout=None, **kwargs):
-                calls.append((op, kwargs))
-                return {"observed": self.reply(op)}
+    def test_approved_layer_id_is_handed_from_the_cli_to_the_dotnet_reader(self):
+        listings = iter([None, [{"id": 4, "name": "proposal"}]])
+        orchestrator, calls, sessions = self.orchestrator, [], []
 
         class Cli:
             def write_profiles(self):
                 pass
 
-            def run(self, args, env):
-                pass
+            def run(self, args, credentials):
+                raise orchestrator.HumanSessionRequired(1, 403)
 
-            def json(self, args, env):
-                return {"status": "Succeeded"}
+            def json(self, args, credentials):
+                if args[0] != "layers":
+                    return {"status": "Succeeded"}
+                layers = next(listings)
+                if layers is None:
+                    raise orchestrator.CommandFailed(1, 404)
+                return {"layers": layers}
 
-        route = self.orchestrator.PLAN["proposal"]["route"]
-        # Wrong origin and prefixed: the reader must be handed this string, not the fixture route.
-        polled = "https://elsewhere.example/prefix" + route
-        js = {"studio-create-draft": {"draftId": "d", "itemId": "i"},
-              "studio-save-version": {"itemId": "i", "versionId": "v", "contentHash": "a" * 64},
-              "studio-request-publication": {"proposalId": "proposal-1", "requestId": "r"},
-              "studio-publication-url": {"requestId": "r", "state": "Active", "publicationUrl": polled}}
-        interop = self.orchestrator.Interop.__new__(self.orchestrator.Interop)
-        interop.js, interop.dotnet, interop.cli = Fake(js.get), Fake(lambda op: {"publishedVersionId": "v"}), Cli()
-        interop.proposer = interop.approver = "key"
-        with mock.patch.object(self.orchestrator, "emit"), \
-                mock.patch.object(self.orchestrator, "approve_as_person", side_effect=lambda state: state.update(approved=True)):
+        class Dotnet:
+            def call(self, op, **kwargs):
+                calls.append((op, kwargs["layerId"]))
+                return {"observed": {"features": []}}
+
+        @contextlib.contextmanager
+        def session(proxy, key):
+            sessions.append(key)
+            yield mock.Mock()
+        interop = orchestrator.Interop.__new__(orchestrator.Interop)
+        interop.dotnet, interop.cli, interop.proxy = Dotnet(), Cli(), "proxy"
+        interop.root, interop.proposer, interop.approver = "root", "proposer", "approver"
+        with mock.patch.object(orchestrator, "emit") as emitted, mock.patch.object(orchestrator, "mcp_session", session), \
+                mock.patch.object(orchestrator, "mcp_tool", return_value={"proposalId": "proposal-1"}), \
+                mock.patch.object(orchestrator, "approve_as_person", side_effect=lambda state: state.update(approved=True)):
             interop.proposal_approval()
-        self.assertIn(("studio-published-url", {"url": polled}), calls)
-        self.assertNotIn(route, [kwargs.get("route") for op, kwargs in calls if op == "studio-published-url"])
+        observed = {call.args[1]: call.kwargs.get("observed") for call in emitted.call_args_list}
+        self.assertIs(observed["propose-publication"]["servedBeforeApproval"], False)
+        self.assertEqual(calls, [("query-features", 4)])
+        self.assertEqual(sessions, ["proposer"])
 
     def test_sdk_runners_receive_only_their_own_credentials(self):
         script = "import json, os\nprint(json.dumps(dict(os.environ)), flush=True)\n"
@@ -851,7 +752,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(credentials(dotnet), shared)
         self.assertEqual(dotnet["DOTNET_ROOT"], "/usr/share/dotnet")
         self.assertEqual(dotnet["NUGET_PACKAGES"], "/tmp/packages")
-        self.assertEqual(credentials(captured("js-runner")), {**shared, "SDKREG_PROPOSER_KEY": "proposer-key"})
+        self.assertEqual(credentials(captured("js-runner")), {**shared})
         self.assertNotIn("DOTNET_ROOT", captured("python-runner"))
         # An unnamed runner still receives the plan (it holds no credentials) and nothing else.
         fake = captured("fake")
@@ -887,17 +788,16 @@ class WiringTests(unittest.TestCase):
         self.assertNotIn("hnua_", text)
         self.assertEqual(p["principals"], {"proposerId": "p-id", "approverId": "a-id"})
         self.assertEqual(p["handoff"]["table"], "sdkreg_interop_handoff_abc123")
-        self.assertEqual(p["proposal"]["route"], "/sdkreg-interop-map-abc123")
+        self.assertEqual(p["proposal"]["service"], "sdkreg-interop-proposal-abc123")
         self.assertEqual((p["sites"]["layerId"], p["sites"]["collectionId"]), (0, "7"))
-        self.assertIn("/ogc/features/collections/7/items", json.dumps(p["proposal"]["envelope"]["body"]))
-        self.assertNotIn("{sitesCollectionId}", text)
         self.assertEqual(p["baseUrl"], "http://candidate:8080")
 
-    def test_seed_sql_is_the_fixture_handoff_table(self):
+    def test_seed_sql_is_the_fixture_tables_the_clients_publish(self):
         sql = engine.seed_sql(regression, FIXTURE, "abc123")
-        self.assertIn("CREATE TABLE honua_data.sdkreg_interop_handoff_abc123", sql)
-        for row in FIXTURE["handoff"]["features"]:
-            self.assertIn(f"ST_MakePoint({row['x']!r}, {row['y']!r})", sql)
+        for key, table in (("handoff", "sdkreg_interop_handoff_abc123"), ("proposal", "sdkreg_interop_proposal_abc123")):
+            self.assertIn(f"CREATE TABLE honua_data.{table}", sql)
+            for row in FIXTURE[key]["features"]:
+                self.assertIn(f"ST_MakePoint({row['x']!r}, {row['y']!r})", sql)
 
     def test_install_uses_the_pinned_bytes_of_every_client(self):
         manifest, _ = run.load_inputs(run.ROOT / "platform-manifest.yaml", run.DEFAULT_MATRIX)

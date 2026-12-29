@@ -169,7 +169,7 @@ class MatrixExpectationTests(unittest.TestCase):
                 "npm-cli-workflow": ("active", None),
                 "pypi-cli-workflow": ("active", None),
                 "npm-mcp-workflow": ("active", None),
-                # Honua.Sdk 1.12.0 carries honua-sdk-dotnet#424 (#410, #411): both interop cells are active.
+                # Honua.Sdk 1.12.0 publishes a managed, editable layer, so no interop cell is blocked.
                 "interop-publish-query-edit": ("active", None),
                 "interop-import-render-buffer": ("active", None),
                 "interop-proposal-approval": ("active", None),
@@ -563,6 +563,16 @@ class McpExchangeTests(unittest.TestCase):
         self.proxy.write_text(FAKE_MCP.format(python=sys.executable))
         self.proxy.chmod(0o755)
         self.expect = {"workflowView": "setup", "toolCount": 37}
+        mint = mock.patch.object(mod, "_agent_api_key", return_value="agent-key")
+        self.minted = mint.start()
+        self.addCleanup(mint.stop)
+
+    def test_a_probe_key_that_cannot_be_minted_fails_the_probe(self):
+        self.minted.side_effect = mod._regression().RegressionError("harness could not mint the agent principal")
+        for ok, detail in (mod.mcp_tools_list(self.proxy, "mcp-proxy", "http://127.0.0.1:9"),
+                           mod.probe_setup_view(self.proxy, "http://127.0.0.1:9/mcp", self.expect)):
+            self.assertFalse(ok)
+            self.assertIn("could not mint", detail)
 
     @contextlib.contextmanager
     def fake(self, config):

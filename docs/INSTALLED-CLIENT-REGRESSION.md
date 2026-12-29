@@ -62,8 +62,10 @@ unchanged. That rule is what makes the governed proposal path in `cli-workflow` 
 
 **Harness setup versus client under test.** Seeding the tables and publishing the shared read-only
 layers uses SQL and the admin REST API directly. So does publishing each client's managed edit layer
-and minting the short-lived proposer (`admin:write`) and approver (`admin:approve`) API keys for the
-command-line workflow. That is fixture preparation. Only the principals' key ids enter the driver's
+and minting the short-lived proposer (`admin:write`), approver (`admin:approve`) and agent API keys.
+That is fixture preparation. The server treats a credential used on `/mcp` as an agent's on every other
+route, so MCP sessions present the agent or proposer key and never the operator key that the SDK
+scenarios' REST writes use. Only the principals' key ids enter the driver's
 plan; the keys travel in its environment. Everything a scenario does goes through the client under test.
 
 **Child environments.** No client process inherits the suite's credentials. Each `honua` command starts
@@ -72,8 +74,7 @@ directory and the one credential its step needs. Each `honua-mcp-proxy` starts f
 variables and the remote URL (`probes.proxy_environment`). An anonymous
 session carries no `SDKREG_*`, `E2E_*` or `HONUA_*` credential. An authenticated session carries its one
 `HONUA_API_KEY`. Each SDK runner starts from the same startup variables plus `SDKREG_PLAN` and only the
-keys that runner reads: Python and .NET get `SDKREG_API_KEY`; JavaScript gets `SDKREG_API_KEY` and
-`SDKREG_PROPOSER_KEY` (the map-proposal principal). The .NET runner also receives the installer runtime
+keys that runner reads: `SDKREG_API_KEY`. The .NET runner also receives the installer runtime
 locations (`DOTNET_ROOT`, `DOTNET_CLI_HOME`, `DOTNET_CLI_TELEMETRY_OPTOUT`, `DOTNET_NOLOGO`,
 `DOTNET_MULTILEVEL_LOOKUP`, `DOTNET_ROLL_FORWARD`, `NUGET_PACKAGES`, `NUGET_HTTP_CACHE_PATH`) when they
 are set. No runner receives the operator bearer, the database password, the approver key, or any other
@@ -102,21 +103,15 @@ All steps run against the one booted candidate, in contract order. The scenarios
   `honua-sdk` reads that job by its id (`HonuaGeoprocessing.job`) and its result
   (`HonuaGeoprocessing.results`); the ring must be that polygon's buffer at the fixture distance,
   vertices and edges.
-- **`interop-proposal-approval`.** `@honua/sdk-js` creates a map draft as the proposer, saves a
-  version and requests its publication.
-  - `honua admin operate approveOperationProposal --profile proposer` must fail with the server's 403.
-  - The separate approver approves; `getOperationProposal` must show it requested by the proposer and
-    resolved by the approver.
-  - The JS SDK polls the request to `Active` and its final URL. On the governed path the 202 operation
-    handle names the pending request in `resourceIds.requestId`
-    ([honua-server#5434](https://github.com/honua-io/honua-server/issues/5434)), and the driver polls that id.
-  - `Honua.Sdk` verifies the published pointer, the published version's content hash and map body, and
-    the final publication. The judge checks agreement first: the family, the content hash the JS SDK saved,
-    and the fixture map body. A disagreement is a red. Agreeing digests are still not a pass: the judge also
-    recomputes the content hash as SHA-256 of the canonical hash input the reader returns (base64
-    `contentHashInput`) and requires that input to carry the fixture map body. The .NET runner
-    reports `StudioContentVersion.ContentHashInput`; the publication read must also return
-    `publicationUrl`. Missing derivation input cannot be replaced by agreement between clients.
+- **`interop-proposal-approval`.** `honua-mcp-proxy` asks to publish the fixture's proposal table as the
+  proposer (`honua_publish_service`). The server must record a proposal, and `honua layers` must not find
+  the service yet.
+  - `honua admin operate approveOperationProposal` must fail with the server's 403 for the proposer's key
+    and for the approver's key: only a person's Console session approves.
+  - A person approves in a Console password session with the review capability; `getOperationProposal` must
+    show the proposal requested by the proposer and resolved by that person.
+  - `honua layers` then lists exactly the proposed layer, and `Honua.Sdk` reads the fixture's proposal
+    features from it.
 - **`interop-api-key-revocation`.** `honua admin secure createAdminApiKey --secret-output` mints one key.
   The secret goes to a private file, never to output or a log. Each of `honua-sdk`, `@honua/sdk-js`,
   `Honua.Sdk` and `honua-mcp-proxy` reads the sites layer with it on a client instance (one proxy
@@ -127,7 +122,9 @@ All steps run against the one booted candidate, in contract order. The scenarios
   - So the first call after the revoke command returns must be refused (401, 403 or 499, or an MCP
     `permission_denied`) within the 30 s observation bound. A refusal that arrives later is a hang.
   - Each confirmation call must itself come back as an authentication refusal. A timeout, a connection
-    error or any other status is not evidence that revocation held.
+    error or any other status is not evidence that revocation held. `honua-mcp-proxy` ends its session when
+    the server refuses a request with an HTTP status, so each of its confirmations presents the revoked key
+    on a new session.
   - A client that keeps succeeding, or that hangs for the 30 s observation bound, fails.
 
 **A failure names the seam.** When a step that consumed another client's state fails, its oracle summary
@@ -144,7 +141,7 @@ Each interop receipt row also names the client that performed the step (`client`
 issue in the repository that owns the failing side, and the row is `blocked` by it with the observed
 signature.
 
-**Harness setup.** Seeding the handoff table, creating the datasource the publishing clients publish
+**Harness setup.** Seeding the handoff and proposal tables, creating the datasource the publishing clients publish
 through, and minting the short-lived proposer and approver keys is fixture preparation (SQL and the admin
 REST API). Names carry a per-run tag. The plan carries only ids; the keys travel in the orchestrator's
 environment and reach each runner, `honua` command and proxy session only as the credential that step needs.
@@ -165,7 +162,7 @@ environment and reach each runner, `honua` command and proxy session only as the
 
 | `interop-publish-query-edit` | .NET `PublishLayerAsync` (names, enabled, id); Python `query` (fixture rows, exact ordinates, object ids handed on); Python ids (exactly the object ids the query read; the managed layer assigns them); Python count (fixture row count); JS `applyEdits(updates)` through the Python-read id (one successful result); .NET `QueryAsync` (fixture rows with the edit applied) | A layer one SDK publishes is the layer every other SDK reads and edits. |
 | `interop-import-render-buffer` | CLI `uploadImportFile` (the fixture's feature count imported); CLI table discovery and `publishLayer` (names, enabled, polygon); proxy `honua_query_features` (fixture envelope ring in order, with gid and name); proxy `honua_render_map` (sample pixels); proxy `honua_execute_plan` (job accepted); Python `job` (successful); Python `results` (buffer boundary at the fixture distance, bounds expanded by it) | Terminal, agent and SDK hand the same data and the same job to each other. |
-| `interop-proposal-approval` | JS draft (valid map draft); JS save version (version id, sha-256 hash, same item); JS publication request (a proposal); CLI self-approval (exit 1 with 403, still awaiting approval); CLI approval (succeeded); CLI proposal read (requested by the proposer, resolved by the approver); JS poll (`Active` at the fixture route); .NET pointer (the saved version is published); .NET version (hash and map body equal the saved version and fixture); .NET final publication | A publication one client proposes is only published after a different principal approves, and another client sees exactly the approved content. |
+| `interop-proposal-approval` | MCP proxy publish request (a proposal awaiting approval; the service is not served); CLI self-approval (exit 1 with 403, still awaiting approval); CLI approver-key approval (exit 1 with 403, still awaiting a person); approval in a Console session (approved); CLI proposal read (requested by the proposer, resolved by the person); CLI layers (exactly the proposed layer); .NET feature query (the proposal fixture rows) | A publication an agent proposes is only served after a person approves it, and other clients see exactly the approved content. |
 | `interop-api-key-revocation` | CLI mint (fixture permissions, secret only in a private file); Python, JS, .NET and proxy reads with that key (fixture row count); CLI revoke (revoked); Python, JS, .NET and proxy on the same instance or session (first call refused within 30 s, each confirmation an authentication refusal) | One credential works across every client and its revocation reaches every client within the documented window. |
 
 A failure names the client, the SDK API and the candidate. For example: `@honua/sdk-js 0.1.12
@@ -206,8 +203,8 @@ Declared blocked cells for 2026.1 (founder decision D6, 2026-10-26; pins .NET `H
 |---|---|---|---|---|
 | `nuget-service-layer-import-fidelity` | the cell | [honua-release#418](https://github.com/honua-io/honua-release/issues/418): no producer emits the published-.NET-SDK import-fidelity receipt | `mikemcdougall` | `2026.1.x` |
 
-Every other cell is active. The .NET interop runner uses `PublishLayerRequest.StorageMode`,
-`Capabilities` and `IHonuaStudioPackageClient.GetPublishedArtifactAsync`;
+Every other cell is active. The .NET interop runner uses `PublishLayerRequest.StorageMode` and
+`Capabilities`;
 `interop-publish-query-edit` and `interop-proposal-approval` must execute with no blocked steps.
 The matrix and qualification policy define these expectations; this page records no live pass.
 

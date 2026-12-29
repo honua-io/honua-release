@@ -33,6 +33,7 @@ import sys
 import threading
 import time
 import traceback
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Callable
 
@@ -76,17 +77,13 @@ API = {
         "job-result": "honua_sdk.HonuaGeoprocessing.results",
     },
     "interop-proposal-approval": {
-        "create-draft": "HonuaStudioLifecycleClient.drafts.create",
-        "save-version": "HonuaStudioLifecycleClient.drafts.createContentVersion",
-        "request-publication": "HonuaStudioLifecycleClient.publicationRequests.create",
+        "propose-publication": "honua-mcp-proxy tools/call honua_publish_service (proposer)",
         "self-approval-refused": "honua admin operate approveOperationProposal --profile proposer --yes",
         "key-approval-refused": "honua admin operate approveOperationProposal --profile approver --yes",
         "approve": "Console password session: open approval-review, approve with the review capability (e2e/harness/lib/human_approval.py)",
         "proposal-resolved": "honua admin operate getOperationProposal --profile approver (until terminal)",
-        "publication-url": "HonuaStudioLifecycleClient.publicationRequests.poll",
-        "published-pointer": "IHonuaStudioPackageClient.GetContentItemPointersAsync",
-        "published-content": "IHonuaStudioPackageClient.GetVersionAsync",
-        "published-url": "IHonuaStudioPackageClient.GetPublishedArtifactAsync",
+        "published-layer": "honua layers <service> --json",
+        "published-features": "IHonuaFeatureServerClient.QueryAsync",
     },
     "interop-api-key-revocation": {
         "mint": "honua admin secure createAdminApiKey --secret-output --yes",
@@ -162,7 +159,7 @@ _DOTNET_RUNTIME = ("DOTNET_ROOT", "DOTNET_CLI_HOME", "DOTNET_CLI_TELEMETRY_OPTOU
 # Each runner reads only these keys. The bearer, database password and approver key stay in the orchestrator.
 _RUNNER_CREDENTIALS = {
     "python-runner": ("SDKREG_API_KEY",),
-    "js-runner": ("SDKREG_API_KEY", "SDKREG_PROPOSER_KEY"),
+    "js-runner": ("SDKREG_API_KEY",),
     "dotnet-runner": ("SDKREG_API_KEY",),
 }
 
@@ -345,12 +342,18 @@ def mcp_session(proxy: str, key: str) -> probes.McpProxySession:
     return probes.McpProxySession([proxy], f"{BASE}/mcp", env={"HONUA_API_KEY": key})
 
 
-def mcp_tool_call(session: probes.McpProxySession, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    response = session.request("tools/call", {"name": name, "arguments": arguments})
+def raise_rpc_error(response: dict[str, Any]) -> None:
     if "error" in response:
         error = response["error"] if isinstance(response["error"], dict) else {}
         data = error.get("data") if isinstance(error.get("data"), dict) else {}
-        raise StepError({"type": str(data.get("code") or error.get("code")), "status": None})
+        # The proxy reports an HTTP refusal from the server as an internal error that carries the HTTP status.
+        status = data.get("statusCode")
+        raise StepError({"type": str(data.get("code") or error.get("code")), "status": status if type(status) is int else None})
+
+
+def mcp_tool_call(session: probes.McpProxySession, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    response = session.request("tools/call", {"name": name, "arguments": arguments})
+    raise_rpc_error(response)
     result = response.get("result") if isinstance(response.get("result"), dict) else {}
     content = result.get("structuredContent")
     if result.get("isError") or not isinstance(content, dict):
@@ -361,6 +364,33 @@ def mcp_tool_call(session: probes.McpProxySession, name: str, arguments: dict[st
 
 def mcp_tool(session: probes.McpProxySession, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     return mcp_tool_call(session, name, arguments)["structuredContent"]
+
+
+def mcp_refusal(exc: StepError) -> int | str:
+    """How a call was refused: the HTTP status when the proxy reports one, otherwise the refusal code."""
+    if exc.error.get("status") is not None:
+        return exc.error["status"]
+    # An error with no code is still not a successful read.
+    return str(exc.error.get("type") or "").removeprefix("tool-error:") or "error"
+
+
+def mcp_query_refusal(session: probes.McpProxySession, arguments: dict[str, Any]) -> int | str | None:
+    """The query's refusal, or None when it succeeded. A timeout is not a refusal."""
+    try:
+        mcp_tool(session, "honua_query_features", arguments)
+        return None
+    except StepError as exc:
+        return mcp_refusal(exc)
+
+
+def mcp_reconnected_refusal(ended: probes.McpProxySession, arguments: dict[str, Any]) -> int | str | None:
+    """The refusal the ended session's key gets on a new session, at initialize or at the query."""
+    with probes.McpProxySession(ended.argv, ended.remote_url, env=ended.env) as session:
+        try:
+            raise_rpc_error(session.initialize())
+        except StepError as exc:
+            return mcp_refusal(exc)
+        return mcp_query_refusal(session, arguments)
 
 
 def mcp_resource(session: probes.McpProxySession, uri: str) -> dict[str, Any]:
@@ -558,8 +588,7 @@ class Interop:
         scenario, area, state = "interop-import-render-buffer", PLAN["area"], {}
         step(scenario, "import", lambda: self._upload_area(state), state)
         step(scenario, "publish", lambda: self._publish_area(state), state, ("table",))
-        # Proposal-gated plan execution requires a server-managed API key rather than the bootstrap credential.
-        with mcp_session(self.proxy, self.proposer or self.root) as session:
+        with mcp_session(self.proxy, self.proposer) as session:
             step(scenario, "read", lambda: self._read_area(session, state), state, ("layer",))
             step(scenario, "render", lambda: self._render_area(session, state), state, ("layer",))
             step(scenario, "buffer-submit", lambda: self._submit_buffer_plan(session, state), state, ("polygon",))
@@ -570,35 +599,11 @@ class Interop:
             timeoutSeconds=area["buffer"]["pollTimeoutSeconds"])), state, ("job",))
         step(scenario, "job-result", lambda: outcome(self.python.call("job-result", jobId=state["job"])), state, ("job",))
 
-    # (c) JS SDK proposes -> the admin CLI's key approvals are refused -> a person approves -> .NET verifies
+    # (c) MCP proxy proposes -> the admin CLI's key approvals are refused -> a person approves -> .NET verifies
     def proposal_approval(self) -> None:
         scenario, proposal, state = "interop-proposal-approval", PLAN["proposal"], {}
         self.cli.write_profiles()
-
-        def draft() -> dict[str, Any]:
-            observed = outcome(self.js.call("studio-create-draft", packageKey=proposal["packageKey"], envelope=proposal["envelope"]))
-            if observed.get("draftId"):
-                state["draft"] = observed["draftId"]
-            return observed
-        step(scenario, "create-draft", draft, state)
-
-        def save() -> dict[str, Any]:
-            observed = outcome(self.js.call("studio-save-version", draftId=state["draft"]))
-            if observed.get("versionId") and observed.get("itemId"):
-                state["version"] = observed
-            return observed
-        step(scenario, "save-version", save, state, ("draft",))
-
-        def request() -> dict[str, Any]:
-            version = state["version"]
-            observed = outcome(self.js.call("studio-request-publication", itemId=version["itemId"], versionId=version["versionId"],
-                                            contentHash=version["contentHash"], route=proposal["route"],
-                                            visibility=proposal["visibility"]))
-            state["request"] = observed
-            if observed.get("proposalId"):
-                state["proposal"] = observed["proposalId"]
-            return observed
-        step(scenario, "request-publication", request, state, ("version",))
+        step(scenario, "propose-publication", lambda: self._propose_publication(state), state)
 
         def read_proposal() -> dict[str, Any]:
             return unwrap(self.cli.json(["admin", "operate", "getOperationProposal", "--path", f"id={state['proposal']}",
@@ -623,33 +628,37 @@ class Interop:
             return {key: record.get(key) for key in ("status", "kind", "requestedBy", "resolvedBy")}
         step(scenario, "proposal-resolved", resolved, state, ("approved",))
 
-        def publication_url() -> dict[str, Any]:
-            request_id = state["request"].get("requestId")
-            if not request_id:
-                # The create response named no publication request, so there is nothing to poll.
-                return {"requestId": None}
-            version = state["version"]
-            observed = outcome(self.js.call("studio-publication-url", timeout=proposal["publicationPollSeconds"] + 60,
-                                            itemId=version["itemId"], versionId=version["versionId"], requestId=request_id,
-                                            timeoutMs=proposal["publicationPollSeconds"] * 1000))
-            if observed.get("state") == "Active" and isinstance(observed.get("publicationUrl"), str):
-                # The handoff: the .NET reader consumes this exact URL, never one rebuilt from the fixture route.
-                state["publicationUrl"] = observed["publicationUrl"]
-            return observed
-        step(scenario, "publication-url", publication_url, state, ("request", "resolved"))
+        def published_layer() -> dict[str, Any]:
+            layers = self._service_layers()
+            if len(layers) == 1:
+                state["layer"] = layers[0].get("id")
+            return {"layers": [{key: layer.get(key) for key in ("id", "name")} for layer in layers]}
+        step(scenario, "published-layer", published_layer, state, ("resolved",))
+        step(scenario, "published-features", lambda: outcome(self.dotnet.call(
+            "query-features", service=proposal["service"], layerId=state["layer"], fields=proposal["fields"])), state, ("layer",))
 
-        def pointer() -> dict[str, Any]:
-            observed = outcome(self.dotnet.call("studio-pointers", itemId=state["version"]["itemId"]))
-            if observed.get("publishedVersionId"):
-                state["published"] = observed["publishedVersionId"]
-            return observed
-        step(scenario, "published-pointer", pointer, state, ("version", "resolved"))
-        step(scenario, "published-content", lambda: outcome(self.dotnet.call(
-            "studio-version", itemId=state["version"]["itemId"], versionId=state["published"])), state, ("published",))
-        # No dependency gate: the .NET reader (Honua.Sdk 1.12.0, honua-sdk-dotnet#411) surfaces whatever the upstream
-        # steps did. A reader handed no polled URL refuses, and the judge compares the URL it read with the one the JS SDK polled.
-        step(scenario, "published-url", lambda: outcome(self.dotnet.call(
-            "studio-published-url", url=state.get("publicationUrl"))), state)
+    def _service_layers(self) -> list[dict[str, Any]]:
+        """The layers the proposed service serves; a service the server does not know (404) serves none."""
+        try:
+            listing = self.cli.json(["layers", PLAN["proposal"]["service"], "--json"], {"HONUA_API_KEY": self.root})
+        except CommandFailed as exc:
+            if exc.status == HTTPStatus.NOT_FOUND:
+                return []
+            raise
+        return listing.get("layers") or []
+
+    def _propose_publication(self, state: dict[str, Any]) -> dict[str, Any]:
+        proposal = PLAN["proposal"]
+        with mcp_session(self.proxy, self.proposer) as session:
+            session.initialize(workflow_view="setup")
+            content = mcp_tool(session, "honua_publish_service", {
+                "connectionId": PLAN["connectionId"], "schema": proposal["schema"], "table": proposal["table"],
+                "layerName": proposal["layerName"], "serviceName": proposal["service"], "geometryColumn": "geom",
+                "geometryType": proposal["geometryType"], "srid": 4326, "primaryKey": "gid"})
+        if content.get("proposalId"):
+            state["proposal"] = content["proposalId"]
+        return {**{key: content.get(key) for key in ("status", "requiresApproval", "proposalId")},
+                "servedBeforeApproval": bool(self._service_layers())}
 
     # (d) one API key minted by the admin CLI, used by every client, revoked, refused by every client
     def api_key_revocation(self) -> None:
@@ -755,32 +764,27 @@ class Interop:
             emit(scenario, "mcp-revoked", error={"type": "probe exited without an observation", "status": None})
 
     def _mcp_revoked(self, session: probes.McpProxySession, probe: dict[str, Any]) -> dict[str, Any]:
-        """Probe the same proxy session; the per-call deadline is the observation bound."""
+        """Probe the same proxy session; the per-call deadline is the observation bound.
+
+        The proxy ends its session once the server refuses a request with an HTTP status, so those
+        confirmations present the same key on new sessions."""
         bound = probe["observationSeconds"]
         arguments = mcp_layer_address.query_arguments(probe["serviceAddress"], where="1=1", limit=1)
         previous, probes.MCP_TIMEOUT_SECONDS = probes.MCP_TIMEOUT_SECONDS, bound
         try:
-            def attempt() -> Any:
-                """The call's refusal status, or None when the call succeeded. A timeout is not a status."""
-                try:
-                    mcp_tool(session, "honua_query_features", arguments)
-                    return None
-                except StepError as exc:
-                    kind = str(exc.error.get("type") or "")
-                    # An error with no code is still not a successful read.
-                    return kind.removeprefix("tool-error:") or "error"
             successes, started = 0, time.time()
             while True:
                 try:
-                    status = attempt()
+                    status = mcp_query_refusal(session, arguments)
                 except probes.McpError:
                     return {"timedOut": True, "timeoutSeconds": bound, "succeededAfterRevocation": successes}
                 if status is not None:
                     after = round(time.time() - (probe["revokedAt"] or started), 3)
+                    confirm = mcp_reconnected_refusal if type(status) is int else mcp_query_refusal
                     confirmations = []
                     for _ in range(probe["confirmations"]):
                         try:
-                            confirmations.append(attempt())
+                            confirmations.append(confirm(session, arguments))
                         except probes.McpError:
                             confirmations.append(None)
                     return {"refused": True, "status": status, "succeededAfterRevocation": successes,

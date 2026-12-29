@@ -125,7 +125,7 @@ same nightly class. Each one hands one piece of work between clients on the same
 every step names the client and API that performed it. The four hand-offs are:
 - .NET publishes, Python queries, JS edits, .NET reads the edit back;
 - the CLI imports and publishes, the MCP proxy renders and buffers, Python reads the job;
-- JS proposes, the admin CLI approves as a separate principal, .NET verifies;
+- the MCP proxy proposes, the admin CLI's API-key approvals are refused, a person approves, .NET verifies;
 - one admin-CLI key is used and then revoked across all three SDKs and the proxy.
 
 A failing hand-off names its seam (the producing client and API, and the consuming client and API) in the

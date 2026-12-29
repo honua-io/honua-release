@@ -3336,7 +3336,7 @@ def _serve(handler_for):
         def _handle(self, method):
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             payload = json.loads(body) if body else None
-            status, reply = handler_for(method, self.path, payload, bool(self.headers.get("X-API-Key")))
+            status, reply = handler_for(method, self.path, payload, self.headers.get("X-API-Key"))
             data = json.dumps(reply).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -3370,7 +3370,7 @@ def _common_routes(method, path, topology, signal, environment="Production"):
     return None
 
 
-def _mcp_handler(catalog, topology, signal, anonymous_leak=False):
+def _mcp_handler(catalog, topology, signal, anonymous_leak=False, agent_key="agent-key"):
     dv = _EXPECTED_TOOLS["defaultView"]
     page = _EXPECTED_TOOLS["fullCatalog"]["pageSize"]
     meta = {"view": dv["view"], "title": dv["title"], "revision": dv["revision"], "toolCount": dv["toolCount"],
@@ -3385,7 +3385,10 @@ def _mcp_handler(catalog, topology, signal, anonymous_leak=False):
         common = _common_routes(method, path, topology, signal)
         if common:
             return common
+        if (method, path) == ("POST", "/api/v1/admin/api-keys/"):
+            return (201, {"data": {"key": agent_key}}) if agent_key else (403, {})
         assert method == "POST" and path == "/mcp", path
+        assert authed in (None, agent_key), "the operator key was used on /mcp"
         m, params = body["method"], body.get("params") or {}
         if m == "initialize":
             return rpc_result({"protocolVersion": "2025-06-18", "serverInfo": {"name": "honua.operator.mcp"}})
@@ -3443,6 +3446,12 @@ def test_s2_full_catalog_passes():
     assert row["status"] == "pass", row["why"]
     assert row["evidence"]["topology"]["topology"] == "available"
     assert row["evidence"]["topology"]["durableControlPlaneTools"]["state"] == "required"
+
+
+def test_mcp_scenarios_fail_without_an_agent_key():
+    rows = _run_driver("mcp", _mcp_handler(sorted(_FULL_ROSTER), "available", "jobs.runner", agent_key=None))
+    assert [(r["scenario"], r["status"]) for r in rows] == [("S1-mcp-handshake", "fail"), ("S2-mcp-tool-catalog", "fail")]
+    assert all("could not mint the MCP agent key (HTTP 403)" in r["why"] for r in rows)
 
 
 def test_s2_unauthenticated_client_served_the_default_tools_fails():

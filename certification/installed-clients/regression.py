@@ -15,7 +15,7 @@ The suite has three parts.
   ``interop/`` holds their orchestrator, SDK runners, fixture and judge.
 
 Harness setup (seeding tables, publishing the shared read-only layers and the managed edit layer,
-minting the proposer and approver principals) uses the admin REST API directly. It is fixture
+minting the proposer, approver and agent principals) uses the admin REST API directly. It is fixture
 preparation, not the client under test.
 """
 from __future__ import annotations
@@ -62,11 +62,15 @@ DRIVER_CLIENTS = {
     "interop": ("interop", None),
 }
 # The workflow principals the harness mints for the proposal steps: the proposer may publish, the
-# approver key may only approve and read proposals. The server refuses every API key approval, so the
+# approver key may only approve and read proposals, and the agent key is the one the read-only MCP
+# sessions carry. The server treats a credential that was used on /mcp as an agent on every other
+# route too, so the operator key, which a person's REST writes use, never opens an MCP session.
+# The server refuses every API key approval, so the
 # approver key proves that refusal and reads the outcome; the approval itself is a person's Console
 # password session (e2e/harness/lib/human_approval.py). Keys travel in the driver's environment, never
 # in the plan.
-PRINCIPAL_GRANTS = {"proposer": ["admin:write"], "approver": ["admin:approve"]}
+PRINCIPAL_GRANTS = {"proposer": ["admin:write"], "approver": ["admin:approve"],
+                    "agent": ["agent", "admin:read", "admin:write", "read:*"]}
 BEARER_ISSUER = "https://sdk-regression.invalid"
 BEARER_AUDIENCE = "sdk-regression"
 BEARER_TENANT = "default"
@@ -291,19 +295,21 @@ def publish_harness(api: AdminApi, fixture: dict[str, Any], slugs: list[str], db
     return published
 
 
-def mint_principals(api: AdminApi, tag: str) -> dict[str, dict[str, str]]:
-    """Short-lived proposer and approver API keys. Returns {name: {"id", "key"}}; only ids enter the plan."""
+def mint_principal(api: AdminApi, tag: str, name: str) -> dict[str, str]:
+    """One short-lived API key with the named principal's grants, as {"id", "key"}."""
     expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
-    principals = {}
-    for name, grants in PRINCIPAL_GRANTS.items():
-        created = api.request("POST", "/api/v1/admin/api-keys/", {"name": f"sdkreg-{tag}-{name}", "permissions": grants,
-                                                                 "expiresAt": expires})
-        key_id = (created.get("apiKey") or {}).get("id") if isinstance(created, dict) else None
-        key = created.get("key") if isinstance(created, dict) else None
-        if not isinstance(key_id, str) or not key_id or not isinstance(key, str) or not key:
-            raise RegressionError(f"harness could not mint the {name} principal")
-        principals[name] = {"id": key_id, "key": key}
-    return principals
+    created = api.request("POST", "/api/v1/admin/api-keys/", {
+        "name": f"sdkreg-{tag}-{name}", "permissions": PRINCIPAL_GRANTS[name], "expiresAt": expires})
+    key_id = (created.get("apiKey") or {}).get("id") if isinstance(created, dict) else None
+    key = created.get("key") if isinstance(created, dict) else None
+    if not isinstance(key_id, str) or not key_id or not isinstance(key, str) or not key:
+        raise RegressionError(f"harness could not mint the {name} principal")
+    return {"id": key_id, "key": key}
+
+
+def mint_principals(api: AdminApi, tag: str) -> dict[str, dict[str, str]]:
+    """Every principal's key, by name. Only the ids enter the plan."""
+    return {name: mint_principal(api, tag, name) for name in PRINCIPAL_GRANTS}
 
 
 def mint_bearer(signing_key: str, *, lifetime: int = 3600, issuer: str = BEARER_ISSUER,

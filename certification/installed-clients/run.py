@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import hashlib
 import importlib.util
 import json
@@ -436,10 +437,21 @@ def _operator_api_key() -> str:
     return os.environ.get("E2E_API_KEY") or os.environ.get("HONUA_API_KEY") or DEFAULT_ADMIN_KEY
 
 
+@functools.cache
+def _agent_api_key(server: str) -> str:
+    """The key the MCP probes present. The operator key stays off /mcp, or the server treats it as an agent's."""
+    regression = _regression()
+    api = regression.AdminApi(server, _operator_api_key())
+    return regression.mint_principal(api, f"probe-{secrets.token_hex(4)}", "agent")["key"]
+
+
 def mcp_tools_list(shim: Path, contract: str, server: str) -> tuple[bool, str]:
     """initialize + tools/list through the installed npm shim, exactly as a customer launches it."""
     probes = _terminal_probes()
-    key = {"HONUA_API_KEY": _operator_api_key()}
+    try:
+        key = {"HONUA_API_KEY": _agent_api_key(server)}
+    except _regression().RegressionError as exc:
+        return False, str(exc)
     if contract == "mcp-proxy":
         remote, env = f"{server}/mcp", key
     else:
@@ -461,7 +473,11 @@ def probe_setup_view(proxy: Path, remote_url: str, expect: dict[str, Any]) -> tu
     probes = _terminal_probes()
     view, count = expect["workflowView"], expect["toolCount"]
     try:
-        with probes.McpProxySession([str(proxy)], remote_url, env={"HONUA_API_KEY": _operator_api_key()}) as session:
+        key = _agent_api_key(remote_url.removesuffix("/mcp"))
+    except _regression().RegressionError as exc:
+        return False, str(exc)
+    try:
+        with probes.McpProxySession([str(proxy)], remote_url, env={"HONUA_API_KEY": key}) as session:
             initialized = session.initialize(workflow_view=view)
             validate_initialize(initialized)
             payload = session.request("tools/list")

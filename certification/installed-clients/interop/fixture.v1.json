@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": "interop-fixture-v1",
+  "revision": "interop-fixture-v2",
   "description": "Deterministic inputs for the cross-client interop scenarios. One client produces state from these rows and a different client consumes it; every oracle is computed from this file, never from a server response.",
   "connection": {
     "namePrefix": "sdkreg-interop-",
@@ -39,23 +39,16 @@
     "buffer": {"processId": "geometry.buffer", "distance": 2.0, "unit": "degrees", "tolerance": 1e-06, "pollTimeoutSeconds": 90}
   },
   "proposal": {
-    "packageKeyPrefix": "sdkreg-interop-map-",
-    "routePrefix": "/sdkreg-interop-map-",
-    "visibility": "public",
-    "envelope": {"family": "map", "schemaVersion": "1.0", "format": "honua_map.v1"},
-    "body": {
-      "mapId": "sdkreg-interop-map",
-      "format": "honua_map.v1",
-      "sourceBindings": [{"sourceId": "sites", "protocol": "ogc_features", "locator": {"collectionId": "{sitesCollectionId}"}}],
-      "initialView": {"center": [-122.1, 37.85], "zoom": 8, "pitch": 0, "bearing": 0, "crs": "EPSG:4326"},
-      "mapSpec": {
-        "version": 8,
-        "sources": {"sites": {"type": "geojson", "data": "/ogc/features/collections/{sitesCollectionId}/items"}},
-        "layers": [{"id": "sites-circle", "source": "sites", "type": "circle", "paint": {"circle-radius": 6, "circle-color": "#2050ef"}}]
-      }
-    },
-    "proposalPollSeconds": 120,
-    "publicationPollSeconds": 60
+    "tablePrefix": "sdkreg_interop_proposal_",
+    "servicePrefix": "sdkreg-interop-proposal-",
+    "layerName": "proposal",
+    "geometryType": "Point",
+    "fields": {"gid": "integer", "name": "text", "rank": "integer"},
+    "features": [
+      {"gid": 1, "name": "summit", "rank": 5, "x": -111.5, "y": 41.25},
+      {"gid": 2, "name": "meadow", "rank": 15, "x": -110.75, "y": 40.5}
+    ],
+    "proposalPollSeconds": 120
   },
   "identity": {
     "keyNamePrefix": "sdkreg-interop-identity-",
