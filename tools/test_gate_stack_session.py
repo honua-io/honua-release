@@ -276,8 +276,16 @@ def test_a_mask_registers_the_literal_value(capsys, tmp_path, monkeypatch):
 
 
 def test_the_operator_command_gets_the_sign_in_and_no_cloud_credentials():
-    environment = {'PATH': '/bin', 'AWS_ACCESS_KEY_ID': 'a', 'AWS_SESSION_TOKEN': 't', 'HONUA_GATE_STACK_URL': ORIGIN}
+    environment = {
+        'PATH': '/bin',
+        'AWS_ACCESS_KEY_ID': 'a',
+        'AWS_SECRET_ACCESS_KEY': 's',
+        'AWS_SESSION_TOKEN': 't',
+        'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://oidc.example/token',
+        'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'oidc-token',
+        'HONUA_GATE_STACK_URL': ORIGIN,
+    }
     command = gate.operator_environment(environment, OPERATOR)
-    assert not [name for name in command if name.startswith('AWS_')]
+    assert not [name for name in command if name.startswith(('AWS_', 'ACTIONS_ID_TOKEN_REQUEST_'))]
     assert command['HONUA_GATE_OPERATOR_PASSWORD'] == 'operator-password'
     assert command['HONUA_GATE_IDP_ORIGIN'] == 'https://idp.example' and command['PATH'] == '/bin'
