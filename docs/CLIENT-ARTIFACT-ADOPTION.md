@@ -9,7 +9,8 @@ For an existing npm, PyPI wheel or public NuGet client coordinate, generate a
 proposal for an exact published version with:
 
 ```sh
-python3 tools/propose_client_artifact.py --client honua-sdk-dotnet --version 1.11.1
+python3 tools/propose_client_artifact.py --client honua-sdk-dotnet --version 1.11.1 \
+  > /tmp/honua-sdk-dotnet-proposal.json
 ```
 
 The tool reads the exact version from the public registry, derives its source

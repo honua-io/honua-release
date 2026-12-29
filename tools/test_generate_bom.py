@@ -3,7 +3,7 @@
 A BOM the customer scans must be valid CycloneDX, cover every shipped component, carry correct purls,
 and be deterministic (so it is reproducible + diff-able). All checked against the real manifest.
 
-Run: python -m pytest tools/test_generate_bom.py    (or: python tools/test_generate_bom.py)
+Run: python -m pytest tools/test_generate_bom.py
 """
 from __future__ import annotations
 
