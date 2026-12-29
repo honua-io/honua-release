@@ -1384,3 +1384,41 @@ def test_proto_breaking_refuses_to_judge_an_unpinned_checkout():
                 if step.get("id") == "consume")
     assert "using default branch" not in step["run"]
     assert 'WHY="manifest-pinned geospatial-grpc sha' in step["run"]
+
+
+def _workflow_call_jobs(path: Path) -> list[tuple[str, str, str, dict]]:
+    prefix = "./.github/workflows/"
+    workflow = _workflow(path.name)
+    return [
+        (path.name, job_id, job["uses"][len(prefix):], job.get("with") or {})
+        for job_id, job in (workflow.get("jobs") or {}).items()
+        if isinstance(job.get("uses"), str) and job["uses"].startswith(prefix)
+    ]
+
+
+def _local_workflow_calls() -> list[tuple[str, str, str, dict]]:
+    workflows_dir = REPO_ROOT / ".github" / "workflows"
+    paths = sorted(workflows_dir.glob("*.yml")) + sorted(workflows_dir.glob("*.yaml"))
+    calls = []
+    for path in paths:
+        calls.extend(_workflow_call_jobs(path))
+    return calls
+
+
+def test_local_workflow_callers_only_pass_declared_inputs():
+    calls = _local_workflow_calls()
+    assert any(
+        caller == "release-train.yml" and job_id == "gate_dr" and "producer_run_id" in passed
+        for caller, job_id, _, passed in calls
+    )
+    for caller, job_id, callee_name, passed in calls:
+        callee_path = REPO_ROOT / ".github" / "workflows" / callee_name
+        assert callee_path.is_file(), f"{caller}:{job_id} calls missing workflow {callee_name}"
+        triggers = _triggers(_workflow(callee_name))
+        assert "workflow_call" in triggers, f"{caller}:{job_id} calls {callee_name} without workflow_call"
+        declared = (triggers["workflow_call"] or {}).get("inputs") or {}
+        unknown = sorted(set(passed) - set(declared))
+        assert not unknown, f"{caller}:{job_id} passes undeclared inputs to {callee_name}: {unknown}"
+        required = {name for name, spec in declared.items() if isinstance(spec, dict) and spec.get("required")}
+        missing = sorted(required - set(passed))
+        assert not missing, f"{caller}:{job_id} omits required inputs for {callee_name}: {missing}"
