@@ -1007,6 +1007,60 @@ def test_transport_reports_a_persistent_connection_failure(monkeypatch):
         preflight.UrllibTransport().get("https://registry.npmjs.org/x")
 
 
+def _scripted_transport_errors(monkeypatch, phase: str, errors: list[Exception]):
+    calls, sleeps = [], []
+
+    class _Body(io.BytesIO):
+        status = 200
+
+        def geturl(self):
+            return "https://registry.npmjs.org/x"
+
+        def read(self, *args, **kwargs):
+            if phase == "read" and errors:
+                raise errors.pop(0)
+            return super().read(*args, **kwargs)
+
+    def urlopen(request, timeout):  # noqa: ARG001
+        calls.append(request.full_url)
+        if phase == "open" and errors:
+            raise errors.pop(0)
+        return _Body(b"{}")
+
+    monkeypatch.setattr(preflight.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(preflight, "_sleep", sleeps.append)
+    return calls, sleeps
+
+
+@pytest.mark.parametrize("phase", ["open", "read"])
+@pytest.mark.parametrize("factory", [
+    lambda: __import__("http.client").client.RemoteDisconnected("closed"),
+    lambda: __import__("http.client").client.IncompleteRead(b"{", 2),
+    lambda: ConnectionResetError("reset"),
+])
+def test_transport_retries_dropped_or_truncated_connections_then_succeeds(monkeypatch, phase, factory):
+    calls, sleeps = _scripted_transport_errors(monkeypatch, phase, [factory()])
+    response = preflight.UrllibTransport().get("https://registry.npmjs.org/x")
+    assert response.status == 200
+    assert len(calls) == 2
+    assert sleeps == [preflight.REQUEST_DELAYS[1]]
+
+
+@pytest.mark.parametrize("phase", ["open", "read"])
+@pytest.mark.parametrize("factory", [
+    lambda: __import__("http.client").client.RemoteDisconnected("closed"),
+    lambda: __import__("http.client").client.IncompleteRead(b"{", 2),
+    lambda: ConnectionResetError("reset"),
+])
+def test_transport_raises_preflight_error_after_persistent_dropped_or_truncated_connections(monkeypatch, phase, factory):
+    errors = [factory() for _ in preflight.REQUEST_DELAYS]
+    calls, sleeps = _scripted_transport_errors(monkeypatch, phase, errors)
+    with pytest.raises(preflight.PreflightError, match="registry probe failed"):
+        preflight.UrllibTransport().get("https://registry.npmjs.org/x")
+    assert len(calls) == len(preflight.REQUEST_DELAYS)
+    assert sleeps == list(preflight.REQUEST_DELAYS[1:])
+
+
 def test_transport_retries_qgis_timeout_then_preserves_actual_not_found(monkeypatch):
     calls, sleeps = _scripted_urlopen(monkeypatch, [522, 404])
     response = preflight.UrllibTransport().get("https://plugins.qgis.org/plugins/honua_gis_assistant/")

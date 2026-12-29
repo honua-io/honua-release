@@ -17,6 +17,7 @@ import argparse
 import base64
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import re
@@ -219,7 +220,7 @@ class UrllibTransport:
             final = exc.geturl() or url
             _require_host(final)
             return Response(exc.code, exc.read(), final, _header_map(exc))
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except (OSError, http.client.HTTPException) as exc:
             raise _TransientProbeFailure() from exc
 
 
