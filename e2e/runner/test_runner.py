@@ -21,6 +21,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+import yaml
 from types import SimpleNamespace
 
 E2E_DIR = Path(__file__).resolve().parents[1]
@@ -369,6 +370,20 @@ def test_placeholder_pins_are_not_real():
     assert ServerPin(version="1.0.0", image="ghcr.io/x:1.0.0").is_real
     assert not SdkPin(name="x", version="TBD", artifact="npm:x").is_real
     assert SdkPin(name="x", version="1.2.3", artifact="npm:@scope/x").coord == "@scope/x"
+
+
+def test_load_manifest_rejects_invalid_yaml(tmp_path):
+    broken = tmp_path / "platform-manifest.yaml"
+    broken.write_text("components:\n  honua-server: [unclosed\n", encoding="utf-8")
+    with pytest.raises(yaml.YAMLError):
+        load_manifest(broken)
+
+
+def test_load_manifest_rejects_non_mapping_yaml(tmp_path):
+    non_mapping = tmp_path / "platform-manifest.yaml"
+    non_mapping.write_text("- item1\n- item2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="mapping"):
+        load_manifest(non_mapping)
 
 
 if __name__ == "__main__":
