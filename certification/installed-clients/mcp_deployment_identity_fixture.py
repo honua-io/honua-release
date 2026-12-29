@@ -163,7 +163,6 @@ def close(args,inspect):
         original=state.get("roleReceipt")
         if not isinstance(original,dict):raise ValueError("owned role receipt missing")
         role.receipt=original;role.role_id=original.get("roleId")
-        role.grants=role.receipt.get("configuredStore",{}).get("value",{}).get("permissions",[])
         originals=[]
         for filename in (args.sdk_journey,args.inspector_journey):
             if filename is None:break

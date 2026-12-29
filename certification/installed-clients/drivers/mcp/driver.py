@@ -33,7 +33,6 @@ import mcp_proposal  # noqa: E402
 PLAN = json.loads(open(os.environ["SDKREG_PLAN"], encoding="utf-8").read())
 BASE = PLAN["baseUrl"]
 SCENARIO = "mcp-workflow"
-VIEW_SELECTOR = "honua.io/workflow-view"
 TERMINAL_JOB_STATES = {"Succeeded", "Failed", "Cancelled"}
 MAX_PAGES = 100
 

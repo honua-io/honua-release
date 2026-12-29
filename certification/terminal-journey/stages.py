@@ -63,7 +63,6 @@ class Observation:
     tools_error: str | None = None
     proxy_available: bool = False
     proxy_detail: str = ""
-    proxy_note: str | None = None
     image_ref: str | None = None
     # A cloud target's account of the image it observed (or why it observed none), e.g. which ECS
     # task or digest disagreed. Local Docker leaves it unset.
@@ -584,9 +583,3 @@ def run_stages(
             result.blocked_by = list(dict.fromkeys(result.blocked_by))
         results.append(result)
     return results
-
-
-def unblocking_prs(blockers: list[str]) -> dict[str, str]:
-    """No closed issue is mapped to an in-flight PR."""
-    del blockers
-    return {}

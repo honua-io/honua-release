@@ -360,7 +360,7 @@ def _title_bound_without_receipt(run, candidate, gate):
             and not any(matches_candidate(doc, candidate) for doc in _documents(run)))
 
 
-def _classify(run: dict, candidate: Candidate, gate: str = "", arm: str = "") -> str:
+def _classify(run: dict, candidate: Candidate, gate: str = "") -> str:
     """'qualifying', 'superseding', or 'unrelated' for one completed run."""
     if run.get("status") not in (None, "completed"):
         return "unrelated"

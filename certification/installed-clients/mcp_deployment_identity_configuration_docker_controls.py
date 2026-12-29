@@ -5,7 +5,6 @@ import re
 import secrets
 import subprocess
 import unittest
-from unittest.mock import patch
 import mcp_deployment_identity_configuration as config
 
 IMAGE="postgis/postgis:16-3.4@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5"

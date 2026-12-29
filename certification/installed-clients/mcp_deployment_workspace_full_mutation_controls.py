@@ -1,5 +1,4 @@
 """Pending integration controls; explicit offline originals, no candidate credit."""
-import base64
 import copy
 import json
 import unittest

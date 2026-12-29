@@ -201,11 +201,6 @@ def controls(selector="sdk", nonce="abcdef123456"):
     raise AssertionError("controlled lifecycle action bound exceeded")
 
 
-def inspector_controls():
-    """Independent complete Inspector vector; no actual client/candidate credit."""
-    return controls("inspector")
-
-
 class DeploymentWorkspaceControls(unittest.TestCase):
     def test_deploy_operations_text_is_exactly_the_server_shape(self):
         large = {"items": [{"id": f"op-{n}", "status": "Succeeded", "detail": "x" * 60} for n in range(20)]}

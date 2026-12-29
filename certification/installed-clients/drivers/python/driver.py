@@ -98,15 +98,9 @@ def step(scenario: str, name: str, action: Callable[[], dict[str, Any]], state: 
         return
     try:
         emit(scenario, name, observed=action())
-    except Unsupported as exc:
-        emit(scenario, name, unsupported=str(exc))
     except Exception as exc:  # noqa: BLE001 - every SDK failure is an observation
         traceback.print_exc(file=sys.stderr)
         emit(scenario, name, error=error_of(exc))
-
-
-class Unsupported(Exception):
-    pass
 
 
 def data_client(**auth: Any) -> HonuaClient:

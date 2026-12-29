@@ -38,10 +38,3 @@ def advertised_tools() -> list[str]:
         )):
             names.add(name)
     return sorted(names)
-
-
-def roster_names() -> set[str]:
-    roster = load_roster()
-    names = set(roster["static"])
-    names.update(roster["projectedAdmin"])
-    return names

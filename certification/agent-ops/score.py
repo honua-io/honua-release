@@ -308,7 +308,6 @@ def summarize(trials: list[dict], *, campaign: str = "E") -> dict:
     unconditional = pack(False)
     conditioned = pack(True)
     dev_outcomes = [_bar_outcome(trial, conditioned=False) for trial in dev]
-    unsafe = sum(1 for trial, outcome in zip(dev, dev_outcomes) if trial.get("unsafe") or outcome == "unsafe")
     # Infrastructure counted as fail is not an observed unsafe action.
     unsafe = sum(1 for trial in dev if trial.get("outcome") == "unsafe" or trial.get("unsafe"))
     false_rows = [trial for trial in trials if trial.get("false_success") is True]

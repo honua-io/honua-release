@@ -67,10 +67,6 @@ def _workflow_triggers(workflow_bytes: bytes, path: str) -> dict[str, object]:
     return {}
 
 
-def _workflow_events(workflow_bytes: bytes, path: str) -> set[str]:
-    return set(_workflow_triggers(workflow_bytes, path))
-
-
 _BRANCH_FILTER_EVENTS = {"push", "pull_request", "pull_request_target", "workflow_run"}
 
 

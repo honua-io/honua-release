@@ -113,8 +113,6 @@ class ProbeTraffic:
                 sample = {"kind": kind, "ok": False, "error_type": type(exc).__name__}
                 if isinstance(exc, ProbeFailure):
                     sample["http"] = exc.receipt
-                if isinstance(exc, urllib.error.HTTPError):
-                    sample["http_status"] = exc.code
             finally:
                 slots.release()
             sample.update({"started_at": start, "finished_at": time.time(),

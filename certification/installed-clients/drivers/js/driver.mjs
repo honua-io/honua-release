@@ -77,15 +77,9 @@ async function step(state, scenario, name, action, needs = []) {
   try {
     emit(scenario, name, { observed: await action() });
   } catch (error) {
-    if (error instanceof Unsupported) {
-      emit(scenario, name, { unsupported: error.message });
-    } else {
-      emit(scenario, name, { error: errorOf(error) });
-    }
+    emit(scenario, name, { error: errorOf(error) });
   }
 }
-
-class Unsupported extends Error {}
 
 const dataClient = (auth) => new HonuaClient({ baseUrl: base, ...auth });
 const adminClient = (options) => createHonuaAdminClient({ baseUrl: base, ...options });

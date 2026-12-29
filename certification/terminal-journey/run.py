@@ -535,8 +535,6 @@ def run_live(
             discovery_path.parent.mkdir(parents=True, exist_ok=True)
             discovery_path.write_text(json.dumps(observation.setup_discovery, indent=2) + "\n", encoding="utf-8")
             notices.append(f"Setup discovery sidecar: {discovery_path}; SHA-256: {_sha256_file(discovery_path)}")
-        if observation.proxy_note:
-            notices.append(observation.proxy_note)
         discovery.mark_step("evaluate observed stages")
         results = stagelib.run_stages(journey, observation, workspace_blockers)
         import executor

@@ -371,7 +371,7 @@ class Producer:
         return self.identity("server")
 
     # refusals
-    def refusals(self, owner: str) -> dict[str, str]:
+    def refusals(self) -> dict[str, str]:
         result: dict[str, str] = {}
 
         def unchanged() -> bool:
@@ -459,7 +459,7 @@ class Producer:
         public_unchanged = self.public_unchanged()
 
         phases = {"shared": self.phase("shared", "server")}
-        policy = self.refusals(owner)
+        policy = self.refusals()
         runtime["afterRestart"] = self.restart()
         phases["sharedAfterRestart"] = self.phase("sharedAfterRestart", "server")
         runtime["replica"] = self.identity("replica")
