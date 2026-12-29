@@ -198,6 +198,15 @@ def _evaluate_cite(candidate_sha, cite, lineage, cfg, now, rows) -> None:
     age = _days_between(cite.get("lastReviewed"), now)
     if age is None:
         rows.append(_row("cite:freshness", "blocked", "cite-status.md 'Last reviewed' date is unparseable"))
+    elif age < 0:
+        rows.append(
+            _row(
+                "cite:freshness",
+                "fail",
+                f"CITE snapshot 'Last reviewed' date is in the future ({cite.get('lastReviewed')}, "
+                f"{-age:.1f}d ahead)",
+            )
+        )
     elif max_age_days is not None and age > max_age_days:
         rows.append(
             _row(
@@ -237,7 +246,7 @@ def _evaluate_cite(candidate_sha, cite, lineage, cfg, now, rows) -> None:
     if not all_suites:
         rows.append(_row("cite:suites", "blocked", "cite-status.md carried no parseable per-suite table"))
     else:
-        regressed = [s for s in suites if s["passed"] < s["total"]]
+        regressed = [s for s in suites if s["total"] <= 0 or s["passed"] != s["total"]]
         if regressed:
             detail = ", ".join(f"{s['suite']} {s['passed']}/{s['total']}" for s in regressed)
             rows.append(_row("cite:suites", "fail", f"CITE suites not fully passing: {detail}"))
@@ -252,7 +261,7 @@ def _evaluate_cite(candidate_sha, cite, lineage, cfg, now, rows) -> None:
                 )
             )
 
-        missing = sorted(required - {s["suite"] for s in suites})
+        missing = sorted(required - {s["suite"] for s in suites if s["total"] > 0})
         if missing:
             rows.append(
                 _row(
