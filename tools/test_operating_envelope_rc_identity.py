@@ -3,6 +3,8 @@
 from pathlib import Path
 
 ENVELOPE = Path(__file__).resolve().parents[1] / "docs" / "2026.1-operating-envelope.md"
+CAPACITY_ENVELOPE = Path(__file__).resolve().parents[1] / "docs" / "CAPACITY-ENVELOPE-2026.1.md"
+PLATFORM_MANIFEST = Path(__file__).resolve().parents[1] / "platform-manifest.yaml"
 RELEASE_NOTES = Path(__file__).resolve().parents[1] / "release-notes" / "2026.1.md"
 
 # Retired September draft identities. They must not remain as current pins.
@@ -49,3 +51,22 @@ def test_release_notes_states_six_ga_dimensions_and_eight_slo_signals():
     assert "six ga dimensions and eight required slo signals" in lowered
     assert "`gpWorkers` and `gpQueueDepth`" in normalized
     assert "preview evidence" in lowered
+
+
+def test_capacity_and_recovery_contracts_mark_aws_ecs_unmeasured():
+    manifest_text = PLATFORM_MANIFEST.read_text(encoding="utf-8")
+    dr_lines = manifest_text.split("disasterRecovery:", 1)[0].splitlines()[-8:]
+    dr_comments = " ".join(line.lstrip("# ") for line in dr_lines)
+    capacity_text = CAPACITY_ENVELOPE.read_text(encoding="utf-8")
+    notes_text = RELEASE_NOTES.read_text(encoding="utf-8")
+    sections = {
+        "CAPACITY-ENVELOPE-2026.1.md": capacity_text.split("## Substrate", 1)[1].split("## ", 1)[0],
+        "2026.1.md": notes_text.split("Capacity: ", 1)[1].split("\n\n", 1)[0],
+        "platform-manifest.yaml": dr_comments,
+    }
+    for name, section in sections.items():
+        lowered = " ".join(section.split()).lower()
+        assert "aws ecs fargate" in lowered, name
+        assert "unmeasured" in lowered, name
+        assert "unqualified in 2026.1" in lowered, name
+    assert "topology: local-docker-single-tenant" in manifest_text
