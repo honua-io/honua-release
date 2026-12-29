@@ -24,7 +24,6 @@ ROLLED_BACK = "UPDATE_ROLLBACK_COMPLETE"
 FIRST_ERROR_LIMIT_SECONDS = 1200.0
 MIN_PROBES_PER_MINUTE = 3.0
 ZONE_REPORT_LIMIT_SECONDS = 900.0
-ECS_ROLLED_BACK = "ROLLBACK_SUCCESSFUL"
 FROM_UPDATE_WITHOUT_MONITORING = "the start of the update, less the time CloudFormation watched its alarms afterwards"
 
 
@@ -370,12 +369,27 @@ class RolledBackRelease(ChangeSetProcedure):
 
     def checks(self) -> dict[str, dict[str, Any]]:
         released = self.released_task()
-        statuses = [item.get("status") for item in self._deployments() if item["taskDefinition"] == released]
-        by_ecs = ECS_ROLLED_BACK in statuses
+        problems = self.harness.stack.health_problems()
+        on_prior = self._on_prior_task()
+        prior_healthy = on_prior and not problems
+        rolled_back = bool(released) and self._ended() and prior_healthy
+        failure_detail = "; ".join([
+            *([] if on_prior else ["the service does not run its previous task definition"]),
+            *problems,
+        ])
         return {
-            "rollback_completed": check(by_ecs, "ECS rolled the deployment back" if by_ecs
-                                        else "ECS did not roll back; the failed stack update did"),
-            "prior_version_restored": check(self._on_prior_task(), "the service runs its previous task definition"),
+            "rollback_completed": check(
+                rolled_back,
+                "CloudFormation rolled the stack update back and restored the prior task definition"
+                if rolled_back
+                else failure_detail or "stack rollback did not complete",
+            ),
+            "prior_version_restored": check(
+                prior_healthy,
+                "the service runs its previous task definition"
+                if prior_healthy
+                else failure_detail,
+            ),
         }
 
     def learned_values(self) -> dict[str, tuple[str, ...]]:

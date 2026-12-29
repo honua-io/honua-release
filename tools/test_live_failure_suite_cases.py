@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+from types import SimpleNamespace
 import pytest
 
+from tools.live_failure_lab import lab
 from tools.live_failure_suite import (
     CASE_SETS,
     CASES,
@@ -16,10 +18,12 @@ from tools.live_failure_suite import (
     STACK_VARIANT_TAG_KEY,
     CaseKind,
     Expectation,
+    OutcomeStatus,
     StackVariant,
     get_case,
     resolve_cases,
 )
+from tools.live_failure_suite.procedures import RolledBackRelease
 
 EXPECTED_FAILURE_IDS = {
     "ecs_task_kill",
@@ -36,7 +40,7 @@ EXPECTED_UPGRADE_IDS = {
     "upgrade_good_config",
     "upgrade_bad_config",
 }
-EXPECTED_FAIL_IDS = {
+BAD_RELEASE_ROLLBACK_IDS = {
     "bad_config_push",
     "bad_image_deploy",
     "upgrade_bad_image",
@@ -101,14 +105,70 @@ def test_bake_time_synthetic_probe_targets_rolling_deploy():
     }
 
 
-def test_rollback_cases_are_marked_expected_fail():
+def test_rollback_cases_expect_pass_within_recovery_limit():
     marked = {cid for cid, spec in CASES.items() if spec.expectation is Expectation.EXPECTED_FAIL}
-    assert marked == EXPECTED_FAIL_IDS
-    for cid in EXPECTED_FAIL_IDS:
-        assert "rollback_completed" in get_case(cid).pass_rule.extra_assertions
-        assert "prior_version_restored" in get_case(cid).pass_rule.extra_assertions
-        assert get_case(cid).pass_rule.required_failure_assertions == ("rollback_completed",)
-        assert "prior_version_restored" not in get_case(cid).pass_rule.expected_failure_assertions
+    assert marked == set()
+    for cid in BAD_RELEASE_ROLLBACK_IDS:
+        spec = get_case(cid)
+        assert spec.expectation is Expectation.PASS
+        assert "rollback_completed" in spec.pass_rule.extra_assertions
+        assert "prior_version_restored" in spec.pass_rule.extra_assertions
+        assert spec.pass_rule.expected_failure_assertions == ()
+        assert spec.pass_rule.required_failure_assertions == ()
+        assert spec.expectation_note == ""
+
+
+@pytest.mark.parametrize("case_id", sorted(BAD_RELEASE_ROLLBACK_IDS))
+def test_bad_release_stack_rollback_passes_within_limit(case_id):
+    summary = lab().run(case_id)
+    assert summary.overall == "pass"
+    assert summary.results[0].status is OutcomeStatus.PASS
+    by_name = {item.name: item for item in summary.results[0].assertions}
+    assert by_name["rollback_completed"].passed is True
+    assert by_name["prior_version_restored"].passed is True
+    assert by_name["recovery_time"].passed is True
+
+
+@pytest.mark.parametrize("case_id", sorted(BAD_RELEASE_ROLLBACK_IDS))
+def test_bad_release_stack_rollback_exceeding_limit_fails_suite(case_id):
+    subject = lab()
+    roll_back = subject.aws.updates._roll_back
+    subject.aws.updates._roll_back = lambda prior, finding: subject.world.time.after(
+        300, lambda: roll_back(prior, finding))
+    summary = subject.run(case_id)
+    assert summary.overall == "fail"
+    assert summary.results[0].status is OutcomeStatus.UNEXPECTED_FAIL
+    assert "RTO exceeded" in summary.results[0].error
+
+
+def _rollback_procedure(ended: bool, task_def: str, problems: list[str]) -> RolledBackRelease:
+    stack = SimpleNamespace(service=lambda: {"taskDefinition": task_def}, health_problems=lambda: problems)
+    proc = object.__new__(RolledBackRelease)
+    proc.prior_task = "arn:task:1"
+    proc.harness = SimpleNamespace(stack=stack)
+    proc.changes = SimpleNamespace(ended_as=lambda expected: ended and expected == "UPDATE_ROLLBACK_COMPLETE")
+    proc.released_task = lambda: "arn:task:2"
+    return proc
+
+
+def test_bad_release_rollback_check_fails_when_prior_task_is_unhealthy_or_not_restored():
+    healthy = _rollback_procedure(True, "arn:task:1", []).checks()
+    assert healthy["rollback_completed"]["passed"] is True
+    assert healthy["prior_version_restored"]["passed"] is True
+
+    wrong_task = _rollback_procedure(True, "arn:task:2", []).checks()
+    assert wrong_task["rollback_completed"]["passed"] is False
+    assert wrong_task["prior_version_restored"]["passed"] is False
+    assert "previous task definition" in wrong_task["rollback_completed"]["detail"]
+
+    unhealthy = _rollback_procedure(True, "arn:task:1", ["service runs 0 of 1 tasks"]).checks()
+    assert unhealthy["rollback_completed"]["passed"] is False
+    assert unhealthy["prior_version_restored"]["passed"] is False
+    assert "service runs 0 of 1 tasks" in unhealthy["rollback_completed"]["detail"]
+
+    not_rolled_back = _rollback_procedure(False, "arn:task:1", []).checks()
+    assert not_rolled_back["rollback_completed"]["passed"] is False
+    assert not_rolled_back["prior_version_restored"]["passed"] is True
 
 
 def test_every_case_scopes_targets_and_requires_core_assertions():
