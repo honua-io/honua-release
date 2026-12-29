@@ -209,6 +209,10 @@ class McpError(RuntimeError):
     pass
 
 
+class McpTimeoutError(McpError):
+    pass
+
+
 # The only parent variables a proxy inherits: what Node needs to start and locate its temp
 # directory. No credential, token or base URL crosses unless the session names it.
 PROXY_INHERITED_ENV = ("PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT", "PATHEXT")
@@ -295,7 +299,7 @@ class McpProxySession:
                     raise McpError("proxy response exceeds the byte bound")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not selector.select(remaining):
-                    raise McpError(f"proxy did not answer {method} within {MCP_TIMEOUT_SECONDS}s")
+                    raise McpTimeoutError(f"proxy did not answer {method} within {MCP_TIMEOUT_SECONDS}s")
                 chunk = os.read(self._process.stdout.fileno(), min(65536, MCP_MAX_RESPONSE_BYTES + 1 - len(self._stdout_buffer)))
                 if not chunk:
                     raise McpError(f"proxy exited during {method}" + self._exit_reason())
