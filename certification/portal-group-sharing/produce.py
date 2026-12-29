@@ -111,16 +111,12 @@ def error_code(document: Any) -> int | None:
     return code if type(code) is int else None
 
 
-def publication_handle(published: dict[str, Any]) -> int:
-    """The global layer id the FeatureServer routes address.
-
-    honua-server 5edec5d4 renamed it storageLayerId; older candidates sent layerId. The new
-    serviceLayerIndex is the position inside the service, not the route id.
-    """
-    handle = published.get("storageLayerId", published.get("layerId"))
-    if not isinstance(handle, int) or isinstance(handle, bool):
-        raise ProducerError("publish returned no storageLayerId")
-    return handle
+def service_layer_index(published: dict[str, Any]) -> int:
+    """The layer's position in its service, which the FeatureServer routes address."""
+    index = published.get("serviceLayerIndex")
+    if not isinstance(index, int) or isinstance(index, bool):
+        raise ProducerError("publish returned no serviceLayerIndex")
+    return index
 
 
 def item_visible(document: Any, item: str) -> bool:
@@ -325,7 +321,7 @@ class Producer:
         published = self.admin("publish layer", "POST", f"/api/v1/admin/connections/{connection_id}/layers", {
             "schema": "honua_data", "table": TABLE, "layerName": "sites", "serviceName": SERVICE,
             "geometryColumn": "geom", "geometryType": "Point", "primaryKey": "gid", "srid": 4326, "enabled": True})
-        self.layer = publication_handle(published)
+        self.layer = service_layer_index(published)
         # Private to the publisher role: an org_user reads it only through a group share.
         self.admin("restrict service", "PUT", f"/api/v1/admin/services/{SERVICE}/access-policy",
                    {"allowAnonymous": False, "allowAnonymousWrite": False, "allowedRoles": ["publisher"],

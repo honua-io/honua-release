@@ -138,15 +138,11 @@ def test_running_image_is_bound_by_reference_revision_and_registry_digest():
             produce.verify_running_image(broken_container, broken_image, pin, "server")
 
 
-@pytest.mark.parametrize("field", ["storageLayerId", "layerId"])
-def test_publication_handle_reads_the_current_and_the_older_name(field):
-    assert produce.publication_handle({field: 7, "serviceLayerIndex": 0}) == 7
+def test_feature_routes_address_the_layer_by_its_position_in_the_service():
+    assert produce.service_layer_index({"storageLayerId": 7, "layerId": 7, "serviceLayerIndex": 0}) == 0
 
 
-def test_publication_handle_prefers_the_current_name():
-    assert produce.publication_handle({"storageLayerId": 7, "layerId": 0}) == 7
-
-
-def test_publication_without_a_handle_fails_the_run():
-    with pytest.raises(produce.ProducerError, match="storageLayerId"):
-        produce.publication_handle({"serviceLayerIndex": 0})
+@pytest.mark.parametrize("published", [{"storageLayerId": 7, "layerId": 7}, {"serviceLayerIndex": True}])
+def test_a_publication_without_a_service_layer_index_fails_the_run(published):
+    with pytest.raises(produce.ProducerError, match="serviceLayerIndex"):
+        produce.service_layer_index(published)
