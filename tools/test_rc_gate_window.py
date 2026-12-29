@@ -516,6 +516,26 @@ def test_a_broken_read_is_asked_again_but_a_refusal_or_a_lasting_failure_is_not_
             w._get("https://api.github.com/x", "token")
 
 
+def test_get_bytes_retries_transient_errors_and_fails_fast_on_4xx(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(w.time, "sleep", sleeps.append)
+    monkeypatch.setattr(w, "_OPENER", _Broken(_http_error(502), TimeoutError("timed out"),
+                                              w.http.client.IncompleteRead(b"")))
+    assert w._get_bytes("https://api.github.com/x", "token", 100) == b'{"ok": true}'
+    assert len(sleeps) == 3
+    for code in (403, 404):
+        sleeps.clear()
+        monkeypatch.setattr(w, "_OPENER", _Broken(_http_error(code)))
+        with pytest.raises(w.urllib.error.HTTPError):
+            w._get_bytes("https://api.github.com/x", "token", 100)
+        assert sleeps == []
+    sleeps.clear()
+    monkeypatch.setattr(w, "_OPENER", _Broken(*([_http_error(503)] * w._READ_ATTEMPTS)))
+    with pytest.raises(w.urllib.error.HTTPError):
+        w._get_bytes("https://api.github.com/x", "token", 100)
+    assert len(sleeps) == w._READ_ATTEMPTS - 1
+
+
 @pytest.mark.parametrize(("gate", "failed"), [("cancelled", []), ("failure", ["CI Gate"])],
                          ids=["superseded", "a shard timed out"])
 def test_a_cancelled_affected_run_tells_a_timeout_from_a_replacement(monkeypatch, gate, failed):

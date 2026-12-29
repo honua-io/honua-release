@@ -122,6 +122,13 @@ def test_incomplete_protocol_certificate_fails_closed(tmp_path, name, changes, e
     ({"summary": {"status": "degraded"}}, "'degraded'"),
     ({"summary": {}}, "None"),
     ({"summary": None}, "None"),
+    ({"summary": {"status": "executed", "executed": 0, "failed": 0}}, "summary.executed"),
+    ({"summary": {"status": "executed", "executed": -1, "failed": 0}}, "summary.executed"),
+    ({"summary": {"status": "executed", "executed": True, "failed": 0}}, "summary.executed"),
+    ({"summary": {"status": "executed", "failed": 0}}, "summary.executed"),
+    ({"summary": {"status": "executed", "executed": 3, "failed": 2}}, "summary.failed"),
+    ({"summary": {"status": "executed", "executed": 3, "failed": False}}, "summary.failed"),
+    ({"summary": {"status": "executed", "executed": 3}}, "summary.failed"),
     ({"format": None, "result": "pass"}, "does not state its verdict"),
 ])
 def test_realtime_evidence_that_did_not_execute_fails_closed(tmp_path, changes, expected):
