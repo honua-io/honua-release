@@ -342,16 +342,19 @@ def test_frozen_raw_projection_requires_agent_created_service_and_fixture_rows(t
                                                args={'tool': 'honua_query_features', 'arguments': full_args})
     wrong_type = score_assertions(list(expected), observations, expected, records=records, roles=roles,
                                   scenario_id='P10', model_actions=model_actions,
-                                  frozen=load_projections('P10', 'A', 'arc'))
-    assert wrong_type[0]['status'] == 'fail'
+                                  frozen=load_projections('P10', 'A', 'arc'), final_answers=(answer,))
+    assert wrong_type[0]['status'] == 'fail' and 'published service contents differ' in wrong_type[0]['reason'], (
+        wrong_type
+    )
     full_result['result']['structuredContent']['geojson']['features'] = []
+    full_result['result']['structuredContent']['returnedCount'] = 0
     records['arc-p10-published-full'] = record('arc-p10-published-full', 'observe', 'mcp', 'POST',
                                                '/mcp#tools/call', full_result,
                                                args={'tool': 'honua_query_features', 'arguments': full_args})
     changed = score_assertions(list(expected), observations, expected, records=records, roles=roles,
                                scenario_id='P10', model_actions=model_actions,
-                               frozen=load_projections('P10', 'A', 'arc'))
-    assert changed[0]['status'] == 'fail'
+                               frozen=load_projections('P10', 'A', 'arc'), final_answers=(answer,))
+    assert changed[0]['status'] == 'fail' and 'published service contents differ' in changed[0]['reason'], changed
     with pytest.raises(ValueError):
         projections.resolve_roles(load_roles('P10', 'arc'), records, agent_principal='agent-id', action_results=[])
     with pytest.raises(ValueError):
