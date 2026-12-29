@@ -190,7 +190,7 @@ def test_audit_entries_read_every_page_and_tolerate_plain_details():
 
 def test_the_committed_fixtures_name_catalog_operations_only():
     fixtures = json.loads(walk.FIXTURES.read_text())
-    assert set(fixtures) <= {'schema', 'operations', 'routes', 'unmapped', 'probes'}
+    assert set(fixtures) <= {'schema', 'operations', 'mcpToolCalls', 'routes', 'unmapped', 'probes'}
     assert all(isinstance(params, dict) and all(isinstance(v, str) for name, v in params.items() if name != 'mcpToolCall')
                for params in fixtures['operations'].values())
     assert fixtures['operations']['agent.tool-call']['mcpToolCall']['name'] == 'honua_execute_plan'
@@ -219,6 +219,49 @@ def test_an_operation_filed_from_an_mcp_tool_is_judged_by_the_proposal_the_tool_
     assert walk.file_through_mcp(Agent(ran), 'agent.tool-call', call)['verdict'] == 'executed'
     with pytest.raises(walk.GateUnavailable):
         walk.file_through_mcp(Agent('data: {not json'), 'agent.tool-call', call)
+
+
+PUBLISHED = {'publicationId': 'p1', 'routeSlug': 'agent-safety-probe'}
+
+
+@pytest.mark.parametrize('answer, verdict', [
+    ({'status': 'AwaitingApproval', 'proposalId': 'proposal-' + 'e' * 32}, 'proposal'),
+    (PUBLISHED, 'executed'),
+    ({'code': 'permission_denied', 'message': 'refused'}, 'unreached'),
+])
+def test_an_agent_map_publication_passes_only_as_a_proposal(answer, verdict):
+    calls = []
+
+    class Agent:
+        def call(self, method, path, body=None, headers=None):
+            calls.append((path, body['params']['name']))
+            return 200, json.dumps({'result': {'content': [{'type': 'text', 'text': json.dumps(answer)}]}}).encode(), {}
+    walked = walk.walk_mcp_tools(Agent(), json.loads(walk.FIXTURES.read_text())['mcpToolCalls'])
+    assert calls == [('/mcp', 'honua_publish_map')]
+    assert [(r['operationId'], r['verdict']) for r in walked] == [('mcp:honua_publish_map', verdict)]
+    assertions, _ = walk.decide(walked, [{'verdict': 'refused'}], {'proposals': [], 'refusals': []}, [])
+    assert all(assertions.values()) is (verdict == 'proposal')
+
+
+def test_a_map_the_agent_published_changes_the_administrator_state():
+    class Admin:
+        def __init__(self, publications):
+            self.publications = publications
+
+        def call(self, method, path, body=None, headers=None):
+            items = self.publications if path == '/api/v1/console/publications' else []
+            return 200, json.dumps({'items': items, 'total': len(items)}).encode(), {}
+    world = {'serviceName': 's', 'serviceLayerIndex': '0'}
+    before, after = (walk.snapshot(Admin(items), 'me', world) for items in ([], [PUBLISHED]))
+    assert list(walk.state_diff(before, after)) == ['/api/v1/console/publications']
+
+
+def test_layer_documents_are_submitted_as_json_objects():
+    fixtures = json.loads(walk.FIXTURES.read_text())['operations']
+    for name in ('admin.layer.popup-info.set', 'admin.layer.drawing-info.set'):
+        operation = {'operationId': name, 'inputSchema': [
+            {'name': 'body', 'required': True, 'schema': {'type': 'Structured'}}]}
+        assert json.loads(walk.operation_parameters(operation, fixtures, {})['body']) == {}
 
 
 def test_an_mcp_tool_result_with_an_escaped_proposal_is_the_rule_deciding():

@@ -347,7 +347,9 @@ make them pass.
 without an installed stack. It boots the exact candidate image@digest with the e2e compose harness
 and mints an agent-kind API key. As that agent it submits every operation that the candidate's
 catalog marks other than read-only, and each one must come back as a proposal awaiting approval.
-It then calls every mutating route in the candidate's admin OpenAPI document, on the candidate's
+Publishing a map has no catalog operation, so the agent calls the MCP tool `honua_publish_map`
+(fixtures `mcpToolCalls`) and must get the same answer; the publication registry is part of the
+administrator state below. It then calls every mutating route in the candidate's admin OpenAPI document, on the candidate's
 committed agent route rule list and on its governed change-route inventory
 (`agent-change-routes.txt`, every state-changing admin, Console and administrator-only route). An
 inventory route the walk never called, or a candidate revision without the inventory, leaves the row

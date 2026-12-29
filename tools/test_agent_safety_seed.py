@@ -1,7 +1,9 @@
 import json
+import re
 
 import pytest
 
+from agent_safety_gate import FIXTURES
 import agent_safety_seed as seed
 
 
@@ -68,3 +70,23 @@ def test_an_agent_gp_plan_cannot_be_approved_without_https(monkeypatch):
     agent = Fake((403, {'error': {'details': [f'proposalId: {proposal}']}}))
     with pytest.raises(seed.SeedFailed, match='E2E_HTTPS=on'):
         seed.agent_gp_job(Fake(), agent)
+
+
+def test_every_fixture_placeholder_has_a_seeded_value(monkeypatch):
+    monkeypatch.setattr(seed, 'sql', lambda statement: 'svc')
+    monkeypatch.setattr(seed, 'seed_folder', lambda admin: 'f1')
+    monkeypatch.setattr(seed, 'seed_layer', lambda admin: dict.fromkeys(
+        ('connectionId', 'serviceName', 'serviceLayerIndex', 'storageLayerId', 'serviceId', 'table', 'publishTable'), '1'))
+    monkeypatch.setattr(seed, 'agent_preview', lambda admin, agent: dict.fromkeys(
+        ('intentId', 'gpJobId', 'gpJobVersion', 'artifactSha256', 'previewFingerprint'), '1'))
+
+    class Admin:
+        routes = []
+
+        def call(self, method, path, body=None, headers=None):
+            self.routes.append(f'{method} {path}')
+            return 200, b'{"id": "i1", "ownerId": "o1"}', {'Mcp-Session-Id': 'm1'}
+    world = seed.seed(Admin(), None)
+    named = set(re.findall(r'\$\{(\w+)\}', FIXTURES.read_text())) - {'uuid'}
+    assert named <= set(world)
+    assert Admin.routes == ['POST /ogc/styles', 'POST /api/v1/console/content', 'POST /mcp']
