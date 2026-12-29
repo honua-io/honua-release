@@ -1117,4 +1117,5 @@ def test_generator_refuses_unknown_artifact_coordinate_prefix(tmp_path):
     }
     draft = draft_of(tmp_path, manifest)
     assert any("unsupported artifact coordinate prefix" in item for item in draft.unresolved), draft.unresolved
+    assert not any("no artifact coordinate is declared" in item for item in draft.unresolved), draft.unresolved
     assert draft.lock["components"]["mystery"]["artifacts"] == []

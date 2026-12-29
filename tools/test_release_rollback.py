@@ -590,27 +590,7 @@ def test_rollback_uses_published_ga_tag(tmp_path, candidate_tag, expected_tag):
     assert download[2] == "honua-2025.1.0"
 
 
-@pytest.mark.parametrize("error_factory,expected_detail", [
-    (lambda cmd: subprocess.TimeoutExpired(cmd, 60), "timed out"),
-    (lambda cmd: OSError("permission denied"), "could not run"),
-])
-def test_provider_timeout_or_oserror_marks_child_failed_and_persists_receipt(
-    tmp_path, monkeypatch, error_factory, expected_detail
-):
-    a, b, env = _fixture(tmp_path)
-    real_run = subprocess.run
-    observe_calls = 0
-
-    def flaky_run(cmd, *args, **kwargs):
-        nonlocal observe_calls
-        if "observe" in cmd and "deploy/east" in cmd:
-            observe_calls += 1
-            if observe_calls == 2:
-                raise error_factory(cmd)
-        return real_run(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(rollback.subprocess, "run", flaky_run)
-    result = _run(tmp_path, a, b, env)
+def _assert_serving_east_failed(tmp_path, result, expected_detail):
     assert result["status"] == "ManualInterventionRequired"
     failed = next(c for c in result["children"] if c["id"] == "serving-east")
     assert failed["state"] == "Failed"
@@ -622,3 +602,48 @@ def test_provider_timeout_or_oserror_marks_child_failed_and_persists_receipt(
     receipt = json.loads((tmp_path / "receipt.json").read_text())
     assert receipt["status"] == "ManualInterventionRequired"
     assert next(c for c in receipt["children"] if c["id"] == "serving-east")["state"] == "Failed"
+
+
+@pytest.mark.parametrize("phase,error_factory,expected_detail", [
+    ("observe-after", lambda cmd: subprocess.TimeoutExpired(cmd, 60), "timed out"),
+    ("observe-after", lambda cmd: OSError("permission denied"), "could not run"),
+    ("mutate", lambda cmd: subprocess.TimeoutExpired(cmd, 60), "timed out"),
+])
+def test_provider_timeout_or_oserror_marks_child_failed_and_persists_receipt(
+    tmp_path, monkeypatch, phase, error_factory, expected_detail
+):
+    a, b, env = _fixture(tmp_path)
+    real_run = subprocess.run
+    observe_calls = 0
+
+    def flaky_run(cmd, *args, **kwargs):
+        nonlocal observe_calls
+        if phase == "observe-after" and "observe" in cmd and "deploy/east" in cmd:
+            observe_calls += 1
+            if observe_calls == 2:
+                raise error_factory(cmd)
+        if phase == "mutate" and "mutate" in cmd and "deploy/east" in cmd:
+            raise error_factory(cmd)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(rollback.subprocess, "run", flaky_run)
+    result = _run(tmp_path, a, b, env)
+    _assert_serving_east_failed(tmp_path, result, expected_detail)
+
+
+def test_provider_undecodable_output_marks_child_failed_and_persists_receipt(tmp_path, monkeypatch):
+    a, b, env = _fixture(tmp_path)
+    real_run = subprocess.run
+
+    def bad_utf8_run(cmd, *args, **kwargs):
+        if "mutate" in cmd and "deploy/east" in cmd:
+            return real_run(
+                [sys.executable, "-c", r"import sys; sys.stdout.buffer.write(b'\xff\xfe')"],
+                *args,
+                **kwargs,
+            )
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(rollback.subprocess, "run", bad_utf8_run)
+    result = _run(tmp_path, a, b, env)
+    _assert_serving_east_failed(tmp_path, result, "undecodable output")
