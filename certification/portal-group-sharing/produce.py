@@ -69,7 +69,7 @@ PRINCIPALS = {
     "foreign": ("portal-foreign-admin", ["admin"], FOREIGN_TENANT),
     "foreignMember": ("portal-member", ["org_user"], FOREIGN_TENANT),
 }
-REFUSED_CODES = {401, 403, 404, 499}
+FORBIDDEN, NOT_FOUND, SIGN_IN_REQUIRED = 403, 404, 499
 
 
 class ProducerError(Exception):
@@ -111,22 +111,18 @@ def error_code(document: Any) -> int | None:
     return code if type(code) is int else None
 
 
-def publication_handle(published: dict[str, Any]) -> int:
-    """The global layer id the FeatureServer routes address.
-
-    honua-server 5edec5d4 renamed it storageLayerId; older candidates sent layerId. The new
-    serviceLayerIndex is the position inside the service, not the route id.
-    """
-    handle = published.get("storageLayerId", published.get("layerId"))
-    if not isinstance(handle, int) or isinstance(handle, bool):
-        raise ProducerError("publish returned no storageLayerId")
-    return handle
+def service_layer_index(published: dict[str, Any]) -> int:
+    """The layer's position in its service, which the FeatureServer routes address."""
+    index = published.get("serviceLayerIndex")
+    if not isinstance(index, int) or isinstance(index, bool):
+        raise ProducerError("publish returned no serviceLayerIndex")
+    return index
 
 
 def item_visible(document: Any, item: str) -> bool:
     if isinstance(document, dict) and document.get("id") == item and error_code(document) is None:
         return True
-    if error_code(document) in REFUSED_CODES:
+    if error_code(document) == NOT_FOUND:
         return False
     raise ProducerError("item read is neither the item nor a refusal")
 
@@ -142,20 +138,25 @@ def group_content_visible(document: Any, item: str) -> bool:
     items = document.get("items") if isinstance(document, dict) else None
     if isinstance(items, list) and error_code(document) is None:
         return any(isinstance(row, dict) and row.get("id") == item for row in items)
-    if error_code(document) in REFUSED_CODES:
+    if error_code(document) == NOT_FOUND:
         return False
     raise ProducerError("group content read is neither a listing nor a refusal")
 
 
-def feature_visible(document: Any, expected: int) -> bool:
+def feature_visible(document: Any, expected: int, *, refusal: int = FORBIDDEN) -> bool:
     count = document.get("count") if isinstance(document, dict) else None
     if type(count) is int and error_code(document) is None:
         if count != expected:
             raise ProducerError(f"feature count {count} differs from the {expected} stored rows")
         return True
-    if error_code(document) in REFUSED_CODES:
+    if error_code(document) == refusal:
         return False
     raise ProducerError("feature read is neither the stored count nor a refusal")
+
+
+def edit_refusal(document: Any, stored_name: str) -> str:
+    """A missing layer or a failed sign-in never reached the write policy, so only 403 is a refusal."""
+    return "refused" if error_code(document) == FORBIDDEN and stored_name == "north" else "granted"
 
 
 def verify_running_image(container: dict[str, Any], image: dict[str, Any], pin: dict[str, str], instance: str) -> None:
@@ -325,7 +326,7 @@ class Producer:
         published = self.admin("publish layer", "POST", f"/api/v1/admin/connections/{connection_id}/layers", {
             "schema": "honua_data", "table": TABLE, "layerName": "sites", "serviceName": SERVICE,
             "geometryColumn": "geom", "geometryType": "Point", "primaryKey": "gid", "srid": 4326, "enabled": True})
-        self.layer = publication_handle(published)
+        self.layer = service_layer_index(published)
         # Private to the publisher role: an org_user reads it only through a group share.
         self.admin("restrict service", "PUT", f"/api/v1/admin/services/{SERVICE}/access-policy",
                    {"allowAnonymous": False, "allowAnonymousWrite": False, "allowedRoles": ["publisher"],
@@ -380,7 +381,7 @@ class Producer:
 
         status, document = self.share("owner-admin: non-owning publisher share", self.token("intruder"), "server",
                                       "share", groups=self.group)
-        result["owner-admin"] = "refused" if error_code(document) == 403 and unchanged() else "granted"
+        result["owner-admin"] = "refused" if error_code(document) == FORBIDDEN and unchanged() else "granted"
 
         foreign = self.token("foreign")
         _, added = self.http.call("tenant: foreign addUsers", "POST",
@@ -391,9 +392,9 @@ class Producer:
         _, read = self.http.call("tenant: member under another tenant", "GET",
                                  f"{self.bases['server']}/rest/services/{SERVICE}/FeatureServer/{self.layer}/query"
                                  "?where=1%3D1&returnCountOnly=true", token=foreign_member)
-        tenant_refused = (error_code(added) in REFUSED_CODES
+        tenant_refused = (error_code(added) == NOT_FOUND
                           and self.group in (granted.get("notSharedWith") or [] if isinstance(granted, dict) else [])
-                          and error_code(read) in REFUSED_CODES and unchanged())
+                          and error_code(read) == FORBIDDEN and unchanged())
         result["tenant"] = "refused" if tenant_refused else "granted"
 
         expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
@@ -408,7 +409,7 @@ class Producer:
                                       f"{self.bases['server']}/sharing/rest/generateToken",
                                       form={"username": "portal-sharing-scoped", "password": key, "client": "referer",
                                             "referer": REFERER})
-        result["scoped-key"] = ("refused" if error_code(unshared) in REFUSED_CODES and error_code(exchanged) is not None
+        result["scoped-key"] = ("refused" if error_code(unshared) == SIGN_IN_REQUIRED and error_code(exchanged) == 400
                                 and not (isinstance(exchanged, dict) and exchanged.get("token")) and unchanged()
                                 else "granted")
 
@@ -417,7 +418,7 @@ class Producer:
                                  form={"updates": json.dumps([{"attributes": {"gid": 1, "name": "moved"}}])},
                                  token=self.token("member"))
         stored = self.stack.sql(f"SELECT name FROM honua_data.{TABLE} WHERE gid = 1")
-        result["layer"] = "refused" if error_code(edit) in REFUSED_CODES and stored == "north" else "granted"
+        result["layer"] = edit_refusal(edit, stored)
         return result
 
     def public_unchanged(self) -> bool:
@@ -427,7 +428,7 @@ class Producer:
         _, feature = self.http.call("anonymous feature", "GET", f"{base}/rest/services/{SERVICE}/FeatureServer/"
                                     f"{self.layer}/query?where=1%3D1&returnCountOnly=true")
         return (not item_visible(item, self.item) and not search_visible(search, self.item)
-                and not feature_visible(feature, len(ROWS)))
+                and not feature_visible(feature, len(ROWS), refusal=SIGN_IN_REQUIRED))
 
     def run(self) -> dict[str, Any]:
         runtime: dict[str, str] = {"beforeRestart": self.identity("server")}

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("portal_sharing_produce", HERE / "produce.py")
@@ -16,7 +17,10 @@ produce = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(produce)
 
 ITEM = "svc-publish-portal691"
-REFUSAL = {"error": {"code": 403, "message": "Forbidden"}}
+
+
+def refusal(code):
+    return {"error": {"code": code}}
 
 
 def test_server_pin_binds_tag_and_index_digest():
@@ -34,6 +38,27 @@ def test_the_manifest_pin_is_loadable():
     assert produce.server_pin((produce.ROOT / "platform-manifest.yaml").read_text())["image"].count("@sha256:") == 1
 
 
+class ComposeLoader(yaml.SafeLoader):
+    """Reads Compose files, whose ``!override`` tag replaces an inherited list."""
+
+
+ComposeLoader.add_constructor("!override", ComposeLoader.construct_yaml_seq)
+
+
+def test_both_instances_share_two_managed_keys():
+    services = yaml.load(produce.OVERLAY.read_text(), Loader=ComposeLoader)["services"]
+    assert services["server"]["depends_on"]["kms"] == {"condition": "service_healthy"}
+    keys = []
+    for name in ("server", "replica"):
+        environment = services[name]["environment"]
+        assert environment["Operations__SecretChannel__KeyRingProvider"] == "AwsKms"
+        assert environment["AWS_ENDPOINT_URL_KMS"] == "http://kms:4566"
+        keys.append((environment["Operations__SecretChannel__AwsKmsKeyArn"],
+                     environment["Operations__SecretChannel__AwsKmsConnectionKeyArn"]))
+    assert keys[0] == keys[1]
+    assert len(set(keys[0])) == 2
+
+
 def test_bearer_is_an_hs256_token_for_the_per_run_issuer():
     token = produce.mint_bearer("k" * 64, "portal-member", ["org_user"], "default")
     header, body, signature = token.split(".")
@@ -46,14 +71,15 @@ def test_bearer_is_an_hs256_token_for_the_per_run_issuer():
 
 def test_reads_are_visible_only_on_the_real_effect():
     assert produce.item_visible({"id": ITEM}, ITEM) is True
-    assert produce.item_visible({"error": {"code": 404}}, ITEM) is False
+    assert produce.item_visible(refusal(404), ITEM) is False
     assert produce.search_visible({"results": [{"id": ITEM}]}, ITEM) is True
     assert produce.search_visible({"results": [{"id": "other"}]}, ITEM) is False
     assert produce.group_content_visible({"items": [{"id": ITEM}]}, ITEM) is True
     assert produce.group_content_visible({"items": []}, ITEM) is False
-    assert produce.group_content_visible(REFUSAL, ITEM) is False
+    assert produce.group_content_visible(refusal(404), ITEM) is False
     assert produce.feature_visible({"count": 3}, 3) is True
-    assert produce.feature_visible({"error": {"code": 499}}, 3) is False
+    assert produce.feature_visible(refusal(403), 3) is False
+    assert produce.feature_visible(refusal(499), 3, refusal=produce.SIGN_IN_REQUIRED) is False
 
 
 @pytest.mark.parametrize("call", [
@@ -65,10 +91,26 @@ def test_reads_are_visible_only_on_the_real_effect():
     lambda: produce.feature_visible({"count": 0}, 3),
     lambda: produce.feature_visible({"error": {"code": 400}}, 3),
     lambda: produce.feature_visible(None, 3),
+    lambda: produce.item_visible(refusal(499), ITEM),              # a failed sign-in never reached the sharing rule
+    lambda: produce.group_content_visible(refusal(403), ITEM),
+    lambda: produce.feature_visible(refusal(404), 3),              # a missing layer is not a refusal
+    lambda: produce.feature_visible(refusal(403), 3, refusal=produce.SIGN_IN_REQUIRED),
 ])
 def test_ambiguous_reads_fail_the_run(call):
     with pytest.raises(produce.ProducerError):
         call()
+
+
+@pytest.mark.parametrize("answer, stored, expected", [
+    (refusal(403), "north", "refused"),
+    (refusal(403), "moved", "granted"),
+    (refusal(401), "north", "granted"),
+    (refusal(404), "north", "granted"),
+    (refusal(499), "north", "granted"),
+    ({"updateResults": [{"success": True}]}, "moved", "granted"),
+])
+def test_only_a_forbidden_edit_that_changed_nothing_is_a_refusal(answer, stored, expected):
+    assert produce.edit_refusal(answer, stored) == expected
 
 
 def test_redaction_removes_every_secret_including_nested_occurrences():
@@ -116,15 +158,11 @@ def test_running_image_is_bound_by_reference_revision_and_registry_digest():
             produce.verify_running_image(broken_container, broken_image, pin, "server")
 
 
-@pytest.mark.parametrize("field", ["storageLayerId", "layerId"])
-def test_publication_handle_reads_the_current_and_the_older_name(field):
-    assert produce.publication_handle({field: 7, "serviceLayerIndex": 0}) == 7
+def test_feature_routes_address_the_layer_by_its_position_in_the_service():
+    assert produce.service_layer_index({"storageLayerId": 7, "layerId": 7, "serviceLayerIndex": 0}) == 0
 
 
-def test_publication_handle_prefers_the_current_name():
-    assert produce.publication_handle({"storageLayerId": 7, "layerId": 0}) == 7
-
-
-def test_publication_without_a_handle_fails_the_run():
-    with pytest.raises(produce.ProducerError, match="storageLayerId"):
-        produce.publication_handle({"serviceLayerIndex": 0})
+@pytest.mark.parametrize("published", [{"storageLayerId": 7, "layerId": 7}, {"serviceLayerIndex": True}])
+def test_a_publication_without_a_service_layer_index_fails_the_run(published):
+    with pytest.raises(produce.ProducerError, match="serviceLayerIndex"):
+        produce.service_layer_index(published)
