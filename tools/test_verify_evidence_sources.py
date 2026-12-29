@@ -53,6 +53,8 @@ def test_undeclared_trusted_event_is_rejected():
     "push:\n  branches: [release/**]\n",
     "push:\n  branches-ignore: [trunk]\n",
     "push:\n  branches: ['*', '!trunk']\n",
+    "push:\n  tags: ['v*']\n",
+    "push:\n  tags-ignore: ['draft-*']\n",
 ])
 def test_trusted_event_must_allow_the_trusted_branch(events):
     with pytest.raises(ves.VerificationError, match="cannot run for trusted branch 'trunk'"):
