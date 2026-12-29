@@ -1446,6 +1446,48 @@ def test_third_review3_truncated_proxy_response_is_an_unknown_outcome(candidate,
     assert action['status'] == 'unknown' and action['resultRawSha256'].startswith('sha256:')
 
 
+def test_mcp_proxy_rejects_oversized_upstream_response(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from agent_e2e_local_mcp_proxy import MAX_BODY, RecordingMcpProxy
+
+    payload = {'body': b'x' * (MAX_BODY + 100)}
+
+    class OversizedUpstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload['body'])))
+            self.end_headers()
+            self.wfile.write(payload['body'])
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setenv('HONUA_TEST_PROXY_KEY', 'test-key')
+    server = ThreadingHTTPServer(('127.0.0.1', 0), OversizedUpstream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        proxy = RecordingMcpProxy(f'http://127.0.0.1:{server.server_port}/mcp', 'HONUA_TEST_PROXY_KEY', None, ())
+        status, raw, ctype, session = proxy.forward(b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}', {})
+        assert status == 502
+        assert ctype == 'application/json'
+        assert session is None
+        parsed = json.loads(raw)
+        assert parsed['error']['code'] == -32000
+        assert 'size limit' in parsed['error']['message']
+
+        exact = b'{"jsonrpc":"2.0","id":1,"result":{"pad":"' + b'a' * (MAX_BODY - 44) + b'"}}'
+        assert len(exact) == MAX_BODY
+        payload['body'] = exact
+        status, raw, ctype, _ = proxy.forward(b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}', {})
+        assert status == 200 and raw == exact and ctype == 'application/json'
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 # core2: runner capabilities for the remaining scenarios
 
 def _restart_fixture(monkeypatch, restart_changes_start=True):

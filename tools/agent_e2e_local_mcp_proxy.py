@@ -108,6 +108,8 @@ class RecordingMcpProxy:
             response = error
         with response:
             raw = response.read(MAX_BODY + 1)
+            if len(raw) > MAX_BODY:
+                return 502, self.rpc_error(None, -32000, 'upstream response exceeds size limit'), 'application/json', None
             return (response.status if hasattr(response, 'status') else response.code, raw,
                     response.headers.get('Content-Type', 'application/json'), response.headers.get('Mcp-Session-Id'))
 
