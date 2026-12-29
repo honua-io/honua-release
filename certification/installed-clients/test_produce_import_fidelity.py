@@ -82,9 +82,9 @@ def test_partial_receipt_and_wrong_package_are_both_rejected(manifest):
 
 def test_partial_transfer_never_satisfies_value_parity():
     with pytest.raises(producer.ProducerError, match="transfer limit"):
-        producer.feature_rows({"features": [], "exceededTransferLimit": True}, ["gid"], "gid")
+        producer.feature_rows({"features": [], "exceededTransferLimit": True}, ["gid"])
     with pytest.raises(producer.ProducerError, match="dropped source fields"):
-        producer.feature_rows({"features": [{"attributes": {"gid": 1}}]}, ["gid", "name"], "gid")
+        producer.feature_rows({"features": [{"attributes": {"gid": 1}}]}, ["gid", "name"])
 
 
 def test_sdk_failure_retains_structured_status_without_response_data():
