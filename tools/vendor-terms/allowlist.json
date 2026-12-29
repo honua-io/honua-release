@@ -81,21 +81,6 @@
     {
       "repo": "honua-release",
       "paths": [
-        "certification/installed-clients/import-fidelity-consumer/Program.cs"
-      ],
-      "identifiers": [
-        "ArcGisServiceRoot.Parse",
-        "ArcGisSourceCredentialHandler",
-        "ArcGisSourceCredential",
-        "ArcGisCredentialMode.Token"
-      ],
-      "reason": "Exact public Honua.Sdk.GeoServices 1.11.0 service-root and source-credential API members. Their names belong to the manifest-pinned published package; renaming them invents an API or bypasses SDK credential handling. No prose or other consumer identifiers are covered.",
-      "owner": "@mikemcdougall",
-      "issue": "honua-io/honua-release#418"
-    },
-    {
-      "repo": "honua-release",
-      "paths": [
         "certification/installed-clients/import_fidelity_journeys.py"
       ],
       "identifiers": [
@@ -104,36 +89,6 @@
       "reason": "Exact published migration sourceKind wire value used by the SDK batch/scan APIs; changing it selects a different source family. No prose or other identifiers are covered.",
       "owner": "@mikemcdougall",
       "issue": "honua-io/honua-release#418"
-    },
-    {
-      "repo": "honua-release",
-      "paths": [
-        "certification/installed-clients/import-fidelity-inputs.md"
-      ],
-      "identifiers": [
-        ".github/workflows/esri-sdk-certification.yml"
-      ],
-      "reason": "Exact existing owning repository and workflow path bind authenticated reference evidence to its actual producer. These names are identity checks, not new product terminology. Native desktop implementation details stay in the private producer repository.",
-      "owner": "@mikemcdougall",
-      "issue": "honua-io/honua-release#418"
-    },
-    {
-      "repo": "honua-release",
-      "paths": [
-        "certification/coverage-audit.v1.json",
-        "certification/coverage-audit-summary.v1.json"
-      ],
-      "tokens": [
-        "esri",
-        "arcgis",
-        "arcgis_python"
-      ],
-      "identifiers": [
-        "arcgis-python-"
-      ],
-      "reason": "Exact existing repository/source-key, client-lane and immutable source-path identifiers are needed to join the coverage audit to governed producers. Prose remains neutral; this does not admit licensed desktop detail or expand the baseline.",
-      "owner": "@mikemcdougall",
-      "issue": "honua-io/honua-release#652"
     },
     {
       "repo": "honua-release",
