@@ -6,6 +6,7 @@ import argparse
 import base64
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -76,7 +77,7 @@ def _request(url: str, *, token: str | None = None) -> bytes:
             if exc.code not in _TRANSIENT_HTTP:
                 raise VerificationError(f"published artifact is unreachable at {url}: {exc}") from exc
             last = exc
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as exc:
             last = exc
     raise RegistryUnavailable(
         f"{RegistryUnavailable.outcome}: registry did not answer {url} after "

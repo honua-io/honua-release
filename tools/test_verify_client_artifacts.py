@@ -524,6 +524,51 @@ def test_verifier_cli_reports_a_registry_outage_with_its_own_exit_status(monkeyp
     assert 'TRANSIENT' in capsys.readouterr().out
 
 
+def test_registry_incomplete_read_is_retried_with_backoff_then_succeeds(monkeypatch):
+    import http.client
+    calls, sleeps = [], []
+    answers = [
+        http.client.IncompleteRead(b'{"o', 10),
+        http.client.IncompleteRead(b'{"ok"', 6),
+        b'{"ok": true}',
+    ]
+
+    def open_(url, headers):
+        calls.append(url)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(vca, '_open', open_)
+    monkeypatch.setattr(vca, '_sleep', sleeps.append)
+    assert vca._request(PYPI_PROVENANCE) == b'{"ok": true}'
+    assert len(calls) == 3
+    assert sleeps == list(vca.REQUEST_DELAYS[1:3])
+
+
+def test_registry_incomplete_read_that_outlasts_retries_exits_transient(monkeypatch, tmp_path, capsys):
+    import http.client
+    calls = []
+
+    def open_(url, headers):
+        calls.append(url)
+        raise http.client.IncompleteRead(b'{"partial', 20)
+
+    monkeypatch.setattr(vca, '_open', open_)
+    monkeypatch.setattr(vca, '_sleep', lambda seconds: None)
+    with pytest.raises(vca.RegistryUnavailable, match='transient-registry-unavailable') as caught:
+        vca._request(PYPI_PROVENANCE)
+    assert len(calls) == len(vca.REQUEST_DELAYS)
+    assert caught.value.outcome == 'transient-registry-unavailable'
+
+    manifest = tmp_path / 'm.yaml'
+    manifest.write_text('clientArtifacts: {}\n')
+    monkeypatch.setattr(vca, 'verify_manifest', lambda *args, **kwargs: vca._request(PYPI_PROVENANCE))
+    assert vca.main(['--manifest', str(manifest)]) == 75
+    assert 'TRANSIENT' in capsys.readouterr().out
+
+
 DOCUMENT_COMMIT = 'a' * 40
 
 
