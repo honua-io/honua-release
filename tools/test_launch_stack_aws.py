@@ -180,6 +180,58 @@ def test_cognito_default_omits_oidc_parameters(tmp_path, idp):
     assert all('IdentityProvider' not in item and 'Oidc' not in item for item in params)
 
 
+def test_explicit_cognito_override_keeps_default_sign_in_when_env_sets_oidc(tmp_path):
+    env = {
+        'HONUA_GATE_IDENTITY_PROVIDER': 'External',
+        'HONUA_GATE_OIDC_AUTHORITY': OIDC_AUTHORITY,
+        'HONUA_GATE_OIDC_CLIENT_ID': OIDC_CLIENT_ID,
+        'HONUA_GATE_OIDC_CLIENT_SECRET_ARN': OIDC_SECRET_ARN,
+    }
+    idp = driver.identity_provider_from_env(env, IdentityProviderConfig(provider='Cognito'))
+    assert resolve_identity_provider(idp, 'us-east-1') == 'Cognito'
+    params = stack_parameters(_config(tmp_path, identity_provider=idp), IMAGE_REF)
+    assert all('Oidc' not in item for item in params)
+
+
+def test_stack_parameters_applies_extra_package_parameters_and_role_claim_override(tmp_path):
+    class PackageConfig:
+        region = 'us-west-2'
+        admin_email = 'gate@honua.io'
+        console_bundle_version = ''
+        identity_provider = IdentityProviderConfig(
+            provider='External',
+            oidc_authority=OIDC_AUTHORITY,
+            oidc_client_id=OIDC_CLIENT_ID,
+            oidc_client_secret_arn=OIDC_SECRET_ARN.replace('us-east-1', 'us-west-2'),
+            oidc_role_claim_type='',
+        )
+        extra_parameters = {
+            'Protection': 'Watch',
+            'Size': 'Large',
+            'CpuArchitecture': 'X86_64',
+            'ServerImageUri': '',
+            'AdminEmail': '',
+            'OpsNotificationEmail': 'ops@honua.io',
+        }
+
+    params = stack_parameters(PackageConfig(), IMAGE_REF)
+    assert 'ParameterKey=Protection,ParameterValue=Watch' in params
+    assert 'ParameterKey=Size,ParameterValue=Large' in params
+    assert 'ParameterKey=CpuArchitecture,ParameterValue=X86_64' in params
+    assert 'ParameterKey=OpsNotificationEmail,ParameterValue=ops@honua.io' in params
+    assert not any(item.startswith('ParameterKey=ServerImageUri,') for item in params)
+    assert not any(item.startswith('ParameterKey=AdminEmail,') for item in params)
+    assert not any(item.startswith('ParameterKey=OidcRoleClaimType,') for item in params)
+    assert sum(item.startswith('ParameterKey=Protection,') for item in params) == 1
+
+    class SmuggledOidcConfig(PackageConfig):
+        identity_provider = IdentityProviderConfig(provider='Cognito')
+        extra_parameters = {'OidcAuthority': OIDC_AUTHORITY}
+
+    with pytest.raises(ObservationError, match='Oidc'):
+        stack_parameters(SmuggledOidcConfig(), IMAGE_REF)
+
+
 @pytest.mark.parametrize('case', [
     (IdentityProviderConfig(provider='External'), 'External identity provider requires'),
     (IdentityProviderConfig(oidc_authority=OIDC_AUTHORITY), 'External identity provider requires'),

@@ -444,7 +444,9 @@ def test_no_pull_request_reaches_a_cloud_credential_through_the_driver():
     driver = artifacts.load(DRIVER)
     assert driver['permissions'] == {'contents': 'read'}
     with_token = {name for name, job in driver['jobs'].items() if 'id-token' in (job.get('permissions') or {})}
-    assert with_token == {'candidate-round'}
+    assert with_token == {'candidate-round', 'parameter-packages'}
+    assert driver['jobs']['parameter-packages'].get('environment') == 'gate'
+    assert driver['jobs']['parameter-packages'].get('if') == 'inputs.live_aws'
     assert workflows_calling('candidate-round.yml') == {'release-gates.yml'}
 
 
@@ -455,3 +457,51 @@ def test_every_job_of_the_round_that_assumes_a_role_uses_the_trunk_only_environm
         for name, job in artifacts.load(artifacts.WORKFLOWS / path.name)['jobs'].items():
             if any('role-to-assume' in (step.get('with') or {}) for step in job.get('steps') or []):
                 assert job.get('environment') == 'gate', f'{path.name}/{name}'
+
+
+def test_parameter_packages_producer_is_built_and_wired_into_verdict():
+    producer = PLAN['producers']['parameter-packages']
+    assert producer == {'state': gates.BUILT, 'evidence': 'case-results', 'liveAws': True}
+    verdict_steps = artifacts.load(DRIVER)['jobs']['verdict']['steps']
+    downloads = [step['with'] for step in verdict_steps
+                 if str(step.get('uses', '')).startswith('actions/download-artifact@')]
+    assert {'name': 'parameter-packages', 'path': 'evidence/parameter-packages'} in downloads
+
+
+def test_missing_condition_coverage_in_parameter_packages_fails_closed(run, tmp_path):
+    import parameter_packages as pp
+    from test_parameter_packages import make_env, make_fake_deps, make_lock_and_template, make_mini_packages
+
+    lock_bytes, template_bytes = make_lock_and_template()
+    env = make_env()
+    packages = make_mini_packages()
+    run_spec = pp.RunSpec(
+        lock_bytes=lock_bytes, template_bytes=template_bytes,
+        template_url='https://templates.example.test/deploy.yaml',
+        cfn_role_arn='arn:aws:iam::000000000000:role/honua-gate-cfn',
+        run_id='42', run_attempt='1', run_url=RUN_URL,
+        journal_dir=tmp_path / 'journals', environ=env,
+    )
+    deps, created = make_fake_deps(template_bytes)
+    passing = pp.run_parameter_packages(run_spec, deps, packages)
+    assert passing['cases'][0]['status'] == pp.PASSED and len(created) == len(packages)
+
+    run.lock = lock_bytes
+    for name, producer in run.plan['producers'].items():
+        if producer['evidence'] == 'case-results':
+            run.edit(name, 'case-results.json', lambda doc: doc.update(candidateLockSha256=sha256(lock_bytes)))
+    run.write('parameter-packages', 'case-results.json', passing)
+    assert gate(run.verdict(), 'installs')['status'] == gates.PROVEN
+
+    created.clear()
+    incomplete = pp.run_parameter_packages(run_spec, deps, packages[:1])
+    assert incomplete['cases'][0]['status'] == pp.FAILED
+    assert 'Uncovered template condition branches' in incomplete['cases'][0]['detail']
+    assert created == []
+    run.write('parameter-packages', 'case-results.json', incomplete)
+    assert gate(run.verdict(), 'installs')['status'] == gates.RED
+
+    no_cognito = pp.run_parameter_packages(run_spec, deps, [p for p in packages if p.sign_in != 'Cognito'])
+    assert no_cognito['cases'][0]['status'] == pp.FAILED
+    assert 'default Cognito sign-in' in no_cognito['cases'][0]['detail']
+    assert created == []

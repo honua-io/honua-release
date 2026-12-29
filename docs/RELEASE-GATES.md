@@ -101,8 +101,10 @@ When its producer was asked to run, a case is red if its job failed, was skipped
 or names another candidate, or if it reports anything but a pass. "Blocked", "waived" and "expected failure" are
 not passes.
 
-The `install` case installs the qualification package. The customer package is checked by digest only, as the release
-promise says.
+The `install` case installs the qualification package with template defaults. The `every-template-condition` case runs
+the canonical parameter packages through `tools/parameter_packages.py` against the verified qualification template,
+covering both branches of every parameter-driven condition including a default Cognito sign-in install without external
+OIDC overrides. The customer package is checked by digest only, as the release promise says.
 
 `proven` is not permission to publish. The release promise also asks for the exploratory session and the count of open
 high security findings, which are not gates here.
@@ -137,7 +139,7 @@ Each gate result and each case has a `receipt` field. It is null until gates sig
 
 ## Who can use the cloud role
 
-A pull request cannot start the driver: `workflow_dispatch` is its only trigger. Only the `candidate-round` job may ask
-for an identity token, and only with `live_aws`. Every job of the round that assumes a role runs in the `gate`
-environment, which GitHub allows only for trunk. A branch that edits these files cannot enter that environment, so it
-cannot obtain the environment's identity.
+A pull request cannot start the driver: `workflow_dispatch` is its only trigger. Only the `candidate-round` and
+`parameter-packages` jobs may ask for an identity token, and only with `live_aws`. Every job that assumes a role runs
+in the `gate` environment, which GitHub allows only for trunk. A branch that edits these files cannot enter that
+environment, so it cannot obtain the environment's identity.

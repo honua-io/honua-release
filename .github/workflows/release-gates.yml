@@ -68,6 +68,94 @@ jobs:
       runs_itself: true
     secrets: inherit
 
+  parameter-packages:
+    needs: lock
+    if: inputs.live_aws
+    environment: gate
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt "requests>=2.31"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate-lock
+          path: candidate-lock
+      - name: Assume gate roles
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+      - name: Install and verify canonical parameter packages
+        env:
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+          HONUA_GATE_OIDC_AUTHORITY: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
+          HONUA_GATE_OIDC_CLIENT_ID: ${{ vars.HONUA_GATE_OIDC_CLIENT_ID }}
+          HONUA_GATE_OIDC_CLIENT_SECRET_ARN: ${{ vars.HONUA_GATE_OIDC_CLIENT_SECRET_ARN }}
+          HONUA_GATE_PP_STRICT_OPS_EMAIL: ${{ vars.HONUA_GATE_PP_STRICT_OPS_EMAIL }}
+          HONUA_GATE_PP_STRICT_SIGN_IN_EMAIL_SENDER: ${{ vars.HONUA_GATE_PP_STRICT_SIGN_IN_EMAIL_SENDER }}
+          HONUA_GATE_PP_STRICT_DOMAIN_NAMES: ${{ vars.HONUA_GATE_PP_STRICT_DOMAIN_NAMES }}
+          HONUA_GATE_PP_STRICT_HOSTED_ZONE_ID: ${{ vars.HONUA_GATE_PP_STRICT_HOSTED_ZONE_ID }}
+          HONUA_GATE_PP_STRICT_WEBHOOK_SECRET_ARN: ${{ vars.HONUA_GATE_PP_STRICT_WEBHOOK_SECRET_ARN }}
+          HONUA_GATE_PP_STRICT_PERMISSIONS_BOUNDARY_ARN: ${{ vars.HONUA_GATE_PP_STRICT_PERMISSIONS_BOUNDARY_ARN }}
+          HONUA_GATE_PP_STRICT_KMS_KEY_ARN: ${{ vars.HONUA_GATE_PP_STRICT_KMS_KEY_ARN }}
+          HONUA_GATE_PP_STRICT_CLOUDTRAIL_ARN: ${{ vars.HONUA_GATE_PP_STRICT_CLOUDTRAIL_ARN }}
+          HONUA_GATE_PP_STRICT_WRAPPING_KMS_KEY_ARNS: ${{ vars.HONUA_GATE_PP_STRICT_WRAPPING_KMS_KEY_ARNS }}
+          HONUA_GATE_PP_STRICT_CONNECTION_DESTINATION: ${{ vars.HONUA_GATE_PP_STRICT_CONNECTION_DESTINATION }}
+          HONUA_GATE_PP_STRICT_COPY_TO_VAULT_ARN: ${{ vars.HONUA_GATE_PP_STRICT_COPY_TO_VAULT_ARN }}
+          HONUA_GATE_PP_WEST_OPS_EMAIL: ${{ vars.HONUA_GATE_PP_WEST_OPS_EMAIL }}
+          HONUA_GATE_PP_WEST_EXISTING_VPC_ID: ${{ vars.HONUA_GATE_PP_WEST_EXISTING_VPC_ID }}
+          HONUA_GATE_PP_WEST_EXISTING_SUBNET_IDS: ${{ vars.HONUA_GATE_PP_WEST_EXISTING_SUBNET_IDS }}
+          HONUA_GATE_PP_WEST_WEB_ACL_ARN: ${{ vars.HONUA_GATE_PP_WEST_WEB_ACL_ARN }}
+          HONUA_GATE_PP_WEST_DOMAIN_NAMES: ${{ vars.HONUA_GATE_PP_WEST_DOMAIN_NAMES }}
+          HONUA_GATE_PP_WEST_ACM_CERT_ARN: ${{ vars.HONUA_GATE_PP_WEST_ACM_CERT_ARN }}
+          HONUA_GATE_PP_WEST_OIDC_AUTHORITY: ${{ vars.HONUA_GATE_PP_WEST_OIDC_AUTHORITY }}
+          HONUA_GATE_PP_WEST_OIDC_CLIENT_ID: ${{ vars.HONUA_GATE_PP_WEST_OIDC_CLIENT_ID }}
+          HONUA_GATE_PP_WEST_OIDC_CLIENT_SECRET_ARN: ${{ vars.HONUA_GATE_PP_WEST_OIDC_CLIENT_SECRET_ARN }}
+          HONUA_GATE_PP_WEST_CONSOLE_BUNDLE_VERSION: ${{ vars.HONUA_GATE_PP_WEST_CONSOLE_BUNDLE_VERSION }}
+          HONUA_GATE_PP_WEST_SERVER_IMAGE_URI: ${{ vars.HONUA_GATE_PP_WEST_SERVER_IMAGE_URI }}
+          HONUA_GATE_PP_WEST_COPY_TO_VAULT_ARN: ${{ vars.HONUA_GATE_PP_WEST_COPY_TO_VAULT_ARN }}
+          HONUA_GATE_PP_RESTORE_OPS_EMAIL: ${{ vars.HONUA_GATE_PP_RESTORE_OPS_EMAIL }}
+          HONUA_GATE_PP_RESTORE_WRAPPING_KMS_KEY_ARNS: ${{ vars.HONUA_GATE_PP_RESTORE_WRAPPING_KMS_KEY_ARNS }}
+          HONUA_GATE_PP_RESTORE_SNAPSHOT_ID: ${{ vars.HONUA_GATE_PP_RESTORE_SNAPSHOT_ID }}
+          HONUA_GATE_PP_RESTORE_SECRET_ARNS: ${{ vars.HONUA_GATE_PP_RESTORE_SECRET_ARNS }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 tools/parameter_packages.py --lock candidate-lock/candidate-lock.json \
+            --journal-dir "$RUNNER_TEMP/parameter-packages" --run-url "$RUN_URL" --out case-results.json
+      - name: Renew gate roles for teardown
+        if: always()
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+      - name: Guarantee parameter-package stack teardown
+        if: always()
+        env:
+          HONUA_GATE_CFN_ROLE_ARN: ${{ vars.HONUA_GATE_CFN_ROLE_ARN }}
+          HONUA_GATE_ADMIN_EMAIL: ${{ vars.HONUA_GATE_ADMIN_EMAIL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 tools/parameter_packages.py --cleanup-only --lock candidate-lock/candidate-lock.json \
+            --journal-dir "$RUNNER_TEMP/parameter-packages" --run-url "$RUN_URL" --out "$RUNNER_TEMP/cleanup-case-results.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: parameter-packages
+          path: case-results.json
+          if-no-files-found: error
+
   # Reads the newest trunk receipts that name this candidate; it runs no test itself. It waits for the
   # hours-long round so that a run which failed meanwhile is the one that counts.
   image-evidence:
@@ -132,7 +220,7 @@ jobs:
           if-no-files-found: error
 
   verdict:
-    needs: [lock, candidate-round, image-evidence, commit-evidence]
+    needs: [lock, candidate-round, parameter-packages, image-evidence, commit-evidence]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -155,6 +243,11 @@ jobs:
         with:
           name: release-promise-receipts
           path: evidence/candidate-round
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: parameter-packages
+          path: evidence/parameter-packages
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
