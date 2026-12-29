@@ -362,3 +362,28 @@ def test_preserved_rehearsal_expires_at_platform_mint(committed, release, advanc
             _advance_published_js(platform)
     errors = _errors(committed, platform_mutate=mint)
     assert any("rebind the customer manifest" in error for error in errors)
+
+
+def test_customer_install_doc_scopes_amd64_and_matches_current_pins():
+    import re
+    doc_path = vcim.PLATFORM_MANIFEST_PATH.parent / "docs" / "CUSTOMER-INSTALL.md"
+    text = doc_path.read_text(encoding="utf-8")
+    platform = vcim._load_yaml(vcim.PLATFORM_MANIFEST_PATH)
+    customer = vcim.load_customer_manifest(vcim.CUSTOMER_MANIFEST_PATH)
+
+    assert "2026.1 qualifies linux/amd64 only" not in text
+    assert "linux/arm64" in text
+
+    server = platform["components"]["honua-server"]
+    server_tag = server["image"].rsplit(":", 1)[1]
+    assert f"(`{server_tag}`, by digest)" in text
+    assert f"HONUA_SERVER_IMAGE:-ghcr.io/honua-io/honua-server@{server['digest']}" in text
+
+    dotnet_version = platform["clientArtifacts"]["honua-sdk-dotnet"]["version"]
+    assert f"`Honua.Sdk` {dotnet_version}" in text
+    assert f"dotnet add package Honua.Sdk --version {dotnet_version}" in text
+
+    rehearsal_dotnet = customer["alternativeClients"]["honua-sdk-dotnet"]["version"]
+    rehearsal_digest = customer["server"]["image"].split("@", 1)[1]
+    assert re.search(rf"historical.*{re.escape(rehearsal_dotnet)}|{re.escape(rehearsal_dotnet)}.*historical", text, re.I)
+    assert rehearsal_digest in text
