@@ -17,7 +17,10 @@ produce = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(produce)
 
 ITEM = "svc-publish-portal691"
-REFUSAL = {"error": {"code": 403, "message": "Forbidden"}}
+
+
+def refusal(code):
+    return {"error": {"code": code}}
 
 
 def test_server_pin_binds_tag_and_index_digest():
@@ -68,14 +71,15 @@ def test_bearer_is_an_hs256_token_for_the_per_run_issuer():
 
 def test_reads_are_visible_only_on_the_real_effect():
     assert produce.item_visible({"id": ITEM}, ITEM) is True
-    assert produce.item_visible({"error": {"code": 404}}, ITEM) is False
+    assert produce.item_visible(refusal(404), ITEM) is False
     assert produce.search_visible({"results": [{"id": ITEM}]}, ITEM) is True
     assert produce.search_visible({"results": [{"id": "other"}]}, ITEM) is False
     assert produce.group_content_visible({"items": [{"id": ITEM}]}, ITEM) is True
     assert produce.group_content_visible({"items": []}, ITEM) is False
-    assert produce.group_content_visible(REFUSAL, ITEM) is False
+    assert produce.group_content_visible(refusal(404), ITEM) is False
     assert produce.feature_visible({"count": 3}, 3) is True
-    assert produce.feature_visible({"error": {"code": 499}}, 3) is False
+    assert produce.feature_visible(refusal(403), 3) is False
+    assert produce.feature_visible(refusal(499), 3, refusal=produce.SIGN_IN_REQUIRED) is False
 
 
 @pytest.mark.parametrize("call", [
@@ -87,10 +91,26 @@ def test_reads_are_visible_only_on_the_real_effect():
     lambda: produce.feature_visible({"count": 0}, 3),
     lambda: produce.feature_visible({"error": {"code": 400}}, 3),
     lambda: produce.feature_visible(None, 3),
+    lambda: produce.item_visible(refusal(499), ITEM),              # a failed sign-in never reached the sharing rule
+    lambda: produce.group_content_visible(refusal(403), ITEM),
+    lambda: produce.feature_visible(refusal(404), 3),              # a missing layer is not a refusal
+    lambda: produce.feature_visible(refusal(403), 3, refusal=produce.SIGN_IN_REQUIRED),
 ])
 def test_ambiguous_reads_fail_the_run(call):
     with pytest.raises(produce.ProducerError):
         call()
+
+
+@pytest.mark.parametrize("answer, stored, expected", [
+    (refusal(403), "north", "refused"),
+    (refusal(403), "moved", "granted"),
+    (refusal(401), "north", "granted"),
+    (refusal(404), "north", "granted"),
+    (refusal(499), "north", "granted"),
+    ({"updateResults": [{"success": True}]}, "moved", "granted"),
+])
+def test_only_a_forbidden_edit_that_changed_nothing_is_a_refusal(answer, stored, expected):
+    assert produce.edit_refusal(answer, stored) == expected
 
 
 def test_redaction_removes_every_secret_including_nested_occurrences():
