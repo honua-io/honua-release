@@ -204,23 +204,25 @@ def _is_transient(error: Exception) -> bool:
     return isinstance(error, (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError))
 
 
-def _get(url: str, token: str) -> dict:
-    """One API answer. A server error or a broken transfer is asked again; any other refusal is final."""
+def _read_with_retry(url: str, token: str, reader):
     req = urllib.request.Request(url, headers=_headers(token))
     for attempt in itertools.count(1):
         try:
             with _OPENER.open(req, timeout=60) as resp:  # noqa: S310 (api.github.com, redirects stripped of the token)
-                return json.load(resp)
+                return reader(resp)
         except (OSError, http.client.HTTPException) as error:
             if attempt == _READ_ATTEMPTS or not _is_transient(error):
                 raise
             time.sleep(2 ** attempt)
 
 
+def _get(url: str, token: str) -> dict:
+    """One API answer. A server error or a broken transfer is asked again; any other refusal is final."""
+    return _read_with_retry(url, token, json.load)
+
+
 def _get_bytes(url: str, token: str, limit: int) -> bytes:
-    req = urllib.request.Request(url, headers=_headers(token))
-    with _OPENER.open(req, timeout=60) as resp:  # noqa: S310 (api.github.com, redirects stripped of the token)
-        return resp.read(limit)
+    return _read_with_retry(url, token, lambda resp: resp.read(limit))
 
 
 def normalize_sha(value: object) -> str | None:
