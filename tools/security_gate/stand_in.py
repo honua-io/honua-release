@@ -75,6 +75,7 @@ class FaultConfig:
     connection_test_refusal: str = ""
     early_input_guard: bool = False
     filter_xml_reaction: str = ""
+    filter_xml_leak: str = ""
     drawn_map: bytes = DRAWN_MAP
     silence_s: float = 1.0
 
@@ -239,6 +240,8 @@ class StandInHandler(BaseHTTPRequestHandler):
             status, detail = 400, "SQL injection attempt detected in query parameter 'FILTER'"
         else:
             status, detail = (200 if route == "/wms" else 400), FILTER_XML_REFUSAL
+        if self.server.faults.filter_xml_leak:
+            detail = f"{detail} {self.server.faults.filter_xml_leak}"
         body = wms_refusal(detail) if route == "/wms" else wfs_refusal(detail)
         self._write_response(status, body.encode("utf-8"))
 

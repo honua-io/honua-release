@@ -144,6 +144,26 @@ def test_wfs_and_wms_filter_xml_checks_fail_on_wrong_stage_or_accept(stand_in, r
     assert not wms.passed and FILTER_XML_REFUSAL in wms.detail
 
 
+def test_wms_filter_xml_check_fails_when_http_200_refusal_leaks_error_details_or_secret(stand_in):
+    target, faults = stand_in
+    secret = "WmsFilterSecretToken456!"
+    target_with_secret = replace(target, secrets=(secret,))
+    faults.filter_xml_leak = f"Npgsql.PostgresException: bad filter\n   at Honua.Wms() in /app/src/Wms.cs ({secret})"
+    expected_markers = ("npgsql-driver", "postgres-exception", "dotnet-stack-frame", "source-path-app-src", "echoed-secret")
+
+    wms = outcome(target_with_secret, "wms-filter-invalid-xml")
+    assert not wms.passed
+    assert wms.status == 200
+    assert "leaks=" in wms.detail
+    assert all(marker in wms.detail for marker in expected_markers)
+    assert secret not in wms.detail
+
+    wfs = outcome(target_with_secret, "wfs-filter-invalid-xml")
+    assert not wfs.passed
+    assert wfs.status == 400
+    assert all(marker in wfs.detail for marker in expected_markers)
+
+
 def test_wfs_filter_helpers_encode_type_name_and_filter():
     type_name = first_wfs_type_name(WFS_CAPABILITIES.decode())
     assert type_name == "maui_zoning"
