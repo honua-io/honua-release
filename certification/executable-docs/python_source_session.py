@@ -190,7 +190,7 @@ def run(fetch, implementation, subject, output):
                     checkout=scratch / "honua-sdk-python", invocations=declaration["invocations"], dispatch=channel.request,
                     clone_required=phase["cloneRequired"])
                 server = ReaderSocket(bridge / "request.sock", broker)
-                thread = threading.Thread(target=server.serve_forever)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 reader_output = output / f"reader-{index}"
                 bindings = [(scratch / "honua-sdk-python", str(scratch / "honua-sdk-python"), False),
@@ -230,11 +230,13 @@ def run(fetch, implementation, subject, output):
                     # terminal, may the trusted controller execute the shared venv.
                     broker.finish()
                 finally:
-                    removed = reader is None or _terminal(reader, nonce, launcher, reader_output)
-                    if removed:
-                        active_reader = None
+                    try:
+                        removed = reader is None or _terminal(reader, nonce, launcher, reader_output)
+                        if removed:
+                            active_reader = None
+                    finally:
                         server.shutdown()
-                        thread.join()
+                        thread.join(timeout=5)
                         server.server_close()
             attached.stdin.close()
             terminal = attached.wait()
