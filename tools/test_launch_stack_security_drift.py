@@ -197,6 +197,22 @@ def test_verify_cloudfront_fails_without_csp() -> None:
         drift.verify_cloudfront_hsts_and_csp(_fake_https_no_csp, ORIGIN)
 
 
+def test_verify_cloudfront_rejects_console_403_and_sends_waf_allowed_headers() -> None:
+    seen: list[dict | None] = []
+
+    def console_403(url: str, *, follow_redirects: bool = True, headers: dict | None = None) -> dict:
+        assert follow_redirects is False
+        seen.append(headers)
+        resp = _https_response(url, (('Content-Security-Policy', "default-src 'self'"),))
+        if url.endswith('/console/'):
+            resp['status'] = 403
+        return resp
+
+    with pytest.raises(ObservationError, match='HTTP 200'):
+        drift.verify_cloudfront_hsts_and_csp(console_403, ORIGIN)
+    assert seen and seen[0] is not None and 'User-Agent' in seen[0]
+
+
 def test_verify_waf_fails_when_managed_rule_is_counted_or_missing() -> None:
     tpl = copy.deepcopy(_secure_template())
     tpl['Resources']['WebAcl']['Properties']['Rules'] = [

@@ -22,9 +22,9 @@ from launch_stack_aws import AwsJsonTransport, extract_frontend_origin  # noqa: 
 from launch_stack_https import (  # noqa: E402
     CONSOLE_PATH,
     HEADER_CONTROL_RE,
-    HTTP_FORBIDDEN,
     HTTP_OK,
     READINESS_PATH,
+    call_console_request,
     checked_origin,
     hsts_age,
 )
@@ -284,9 +284,9 @@ def _single_header(headers: dict[str, list[str]], name: str, reason: str) -> str
 def verify_cloudfront_hsts_and_csp(request: Callable[..., dict], origin: str) -> dict[str, object]:
     """Assert live CloudFront Console and API responses enforce hardened HSTS, CSP, and framing headers."""
     clean_origin = checked_origin(origin)
-    console_resp = request(clean_origin + CONSOLE_PATH, follow_redirects=False)
-    require(console_resp.get('status') in (HTTP_OK, HTTP_FORBIDDEN) and console_resp.get('redirected') is False,
-            'Console endpoint did not return an unredirected 200 or WAF 403 response')
+    console_resp = call_console_request(request, clean_origin + CONSOLE_PATH)
+    require(console_resp.get('status') == HTTP_OK and console_resp.get('redirected') is False,
+            'Console endpoint did not return an unredirected HTTP 200 response')
     console_hdrs = _header_map(console_resp.get('headers') or [])
     console_hsts = hsts_age(console_resp.get('headers') or [])
     csp = _single_header(console_hdrs, 'content-security-policy', 'Console response missing Content-Security-Policy')

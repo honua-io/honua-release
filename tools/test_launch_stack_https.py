@@ -1,22 +1,28 @@
-"""Fault tests for effective frontend HSTS observations; no network access."""
+"""Fault tests for effective frontend HSTS and served Console observations; no network access."""
 import copy
+import hashlib
+import io
 import json
+import zipfile
 
 import pytest
 
+import launch_stack_https as https_probe
 from launch_stack_https import HttpsObservationError, observe_hardened_https, observe_https
+import round_receipts as rounds
+from test_installer_package import SERVER_DIGEST, published_template
 
 
 POLICY = 'max-age=31536000; includeSubDomains; preload'
 ORIGIN = 'https://qualification.example.test'
-CONSOLE_WAF_HEADERS = [
-    ('Server', 'CloudFront'),
+CONSOLE_SECURITY_HEADERS = [
     ('Strict-Transport-Security', POLICY),
     ('X-Frame-Options', 'SAMEORIGIN'),
     ('X-Content-Type-Options', 'nosniff'),
     ('Content-Security-Policy', "default-src 'self'"),
     ('Set-Cookie', 'private'),
 ]
+CONSOLE_WAF_HEADERS = [('Server', 'CloudFront'), *CONSOLE_SECURITY_HEADERS]
 
 
 def transport(headers=None, **overrides):
@@ -127,11 +133,13 @@ def test_case_whitespace_and_quoted_decimal_policy():
 
 def _route_transport(console, api=None):
     calls = []
+    sent_headers = []
     console_status, console_headers = console
     api_status, api_headers = (200, [('Strict-Transport-Security', POLICY), ('Set-Cookie', 'private')]) if api is None else api
 
-    def request(url, *, follow_redirects):
+    def request(url, *, follow_redirects, headers=None):
         calls.append((url, follow_redirects))
+        sent_headers.append((url, dict(headers) if headers is not None else None))
         if url.endswith('/console/'):
             return {
                 'url': url,
@@ -146,83 +154,220 @@ def _route_transport(console, api=None):
             'headers': copy.deepcopy(api_headers),
         }
 
-    return request, calls
+    return request, calls, sent_headers
+
+
+def _console_zip(files: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return buf.getvalue()
+
+
+def _console_bundle_transport(served: dict[str, tuple[int, bytes]]):
+    sent = []
+
+    def request(url, *, follow_redirects, headers=None):
+        assert follow_redirects is False
+        sent.append((url, dict(headers) if headers is not None else None))
+        path = url.removeprefix(ORIGIN)
+        status, body = served[path]
+        return {
+            'url': url,
+            'status': status,
+            'redirected': 300 <= status < 400,
+            'headers': copy.deepcopy(CONSOLE_SECURITY_HEADERS),
+            'body': body,
+        }
+
+    return request, sent
 
 
 def test_default_mode_still_rejects_cloudfront_403_on_console():
-    request, _ = _route_transport((403, CONSOLE_WAF_HEADERS))
+    request, _, _ = _route_transport((403, CONSOLE_WAF_HEADERS))
     with pytest.raises(HttpsObservationError):
         observe_https(request, ORIGIN)
 
 
-def test_waf_block_mode_accepts_cloudfront_403_on_console_with_security_headers():
-    request, calls = _route_transport((403, CONSOLE_WAF_HEADERS))
+def test_hardened_mode_rejects_cloudfront_403_on_console_even_with_security_headers():
+    request, _, _ = _route_transport((403, CONSOLE_WAF_HEADERS))
+    with pytest.raises(HttpsObservationError):
+        observe_hardened_https(request, ORIGIN)
+
+
+def test_hardened_mode_sends_waf_allowed_headers_and_requires_200_with_security_headers():
+    request, calls, sent_headers = _route_transport((200, CONSOLE_SECURITY_HEADERS))
     result = observe_hardened_https(request, ORIGIN)
     assert calls == [(ORIGIN + '/console/', False), (ORIGIN + '/healthz/ready', False)]
     assert result['responses'] == [
-        {'path': '/console/', 'status': 403, 'hstsMaxAge': 31536000},
+        {'path': '/console/', 'status': 200, 'hstsMaxAge': 31536000},
         {'path': '/healthz/ready', 'status': 200, 'hstsMaxAge': 31536000},
     ]
+    console_headers = sent_headers[0][1]
+    assert console_headers == dict(https_probe.CONSOLE_CLIENT_HEADERS)
+    assert console_headers['User-Agent'].startswith('Mozilla/5.0 ')
     encoded = json.dumps(result)
-    for secret in ('private', 'CloudFront', 'SAMEORIGIN', 'default-src', ORIGIN):
+    for secret in ('private', 'SAMEORIGIN', 'default-src', ORIGIN):
         assert secret not in encoded
 
 
-def test_waf_block_mode_accepts_case_insensitive_cloudfront_server_and_200_console():
-    mixed_headers = [
-        ('server', '  cloudfront  '),
-        ('strict-transport-security', POLICY),
-        ('x-frame-options', 'SAMEORIGIN'),
-        ('x-content-type-options', 'nosniff'),
-        ('content-security-policy', "default-src 'self'"),
-    ]
-    request_403, _ = _route_transport((403, mixed_headers))
-    res_403 = observe_hardened_https(request_403, ORIGIN)
-    assert res_403['responses'][0] == {'path': '/console/', 'status': 403, 'hstsMaxAge': 31536000}
-
-    request_200, _ = _route_transport((200, [('Strict-Transport-Security', POLICY)]))
-    res_200 = observe_hardened_https(request_200, ORIGIN)
-    assert res_200['responses'][0] == {'path': '/console/', 'status': 200, 'hstsMaxAge': 31536000}
-
-
-def test_waf_block_mode_always_rejects_403_on_healthz_ready():
-    request, _ = _route_transport((403, CONSOLE_WAF_HEADERS), api=(403, CONSOLE_WAF_HEADERS))
+def test_hardened_mode_always_rejects_403_on_healthz_ready():
+    request, _, _ = _route_transport((200, CONSOLE_SECURITY_HEADERS), api=(403, CONSOLE_WAF_HEADERS))
     with pytest.raises(HttpsObservationError):
         observe_hardened_https(request, ORIGIN)
 
 
 @pytest.mark.parametrize('headers', [
-    [('Server', 'AmazonS3'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
+    [('Strict-Transport-Security', POLICY),
+     ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
+    [('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'DENY'),
      ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
     [('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
-     ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
-    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY),
-     ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
-    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'DENY'),
-     ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
-    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
      ('Content-Security-Policy', "default-src 'self'")],
-    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
+    [('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
      ('X-Content-Type-Options', 'sniff'), ('Content-Security-Policy', "default-src 'self'")],
-    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
+    [('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
      ('X-Content-Type-Options', 'nosniff')],
-    [('Server', 'CloudFront'), ('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
+    [('Strict-Transport-Security', POLICY), ('X-Frame-Options', 'SAMEORIGIN'),
      ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', '   ')],
-    [('Server', 'CloudFront'), ('X-Frame-Options', 'SAMEORIGIN'),
+    [('X-Frame-Options', 'SAMEORIGIN'),
      ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'")],
-    [*CONSOLE_WAF_HEADERS, ('Server', 'CloudFront')],
-    [*CONSOLE_WAF_HEADERS, ('X-Frame-Options', 'SAMEORIGIN')],
-    [*CONSOLE_WAF_HEADERS, ('X-Content-Type-Options', 'nosniff')],
-    [*CONSOLE_WAF_HEADERS, ('Content-Security-Policy', "default-src 'none'")],
+    [*CONSOLE_SECURITY_HEADERS, ('X-Frame-Options', 'SAMEORIGIN')],
+    [*CONSOLE_SECURITY_HEADERS, ('X-Content-Type-Options', 'nosniff')],
+    [*CONSOLE_SECURITY_HEADERS, ('Content-Security-Policy', "default-src 'none'")],
 ])
-def test_waf_block_mode_rejects_console_403_without_complete_cloudfront_security_headers(headers):
-    request, _ = _route_transport((403, headers))
+def test_hardened_mode_rejects_console_200_without_complete_security_headers(headers):
+    request, _, _ = _route_transport((200, headers))
     with pytest.raises(HttpsObservationError):
         observe_hardened_https(request, ORIGIN)
 
 
-@pytest.mark.parametrize('status', [302, 401, 404, 500, 503])
-def test_waf_block_mode_rejects_other_error_or_redirect_statuses_on_console(status):
-    request, _ = _route_transport((status, CONSOLE_WAF_HEADERS))
+@pytest.mark.parametrize('status', [302, 401, 403, 404, 500, 503])
+def test_hardened_mode_rejects_non_200_statuses_on_console(status):
+    request, _, _ = _route_transport((status, CONSOLE_WAF_HEADERS))
     with pytest.raises(HttpsObservationError):
         observe_hardened_https(request, ORIGIN)
+
+
+def test_observe_console_bundle_verifies_served_bytes_and_rejects_403_or_mismatch():
+    files = {
+        'index.html': b'<!doctype html><base href="/console/"><h1>Honua</h1>',
+        'config.json': b'{"apiBaseUrl":"/"}\n',
+        'assets/app.js': b'console.log("ok");\n',
+    }
+    bundle = _console_zip(files)
+    expected_digest = 'sha256:' + hashlib.sha256(bundle).hexdigest()
+    served = {
+        '/console/': (200, files['index.html']),
+        '/console/config.json': (200, files['config.json']),
+        '/console/assets/app.js': (200, files['assets/app.js']),
+    }
+    request, sent = _console_bundle_transport(served)
+    assert https_probe.observe_console_bundle(request, ORIGIN, bundle) == expected_digest
+    assert all(hdrs == dict(https_probe.CONSOLE_CLIENT_HEADERS) for _, hdrs in sent)
+
+    forbidden_request, _ = _console_bundle_transport({**served, '/console/': (403, b'blocked')})
+    with pytest.raises(HttpsObservationError, match='HTTP 403'):
+        https_probe.observe_console_bundle(forbidden_request, ORIGIN, bundle)
+
+    tampered_request, _ = _console_bundle_transport({**served, '/console/assets/app.js': (200, b'corrupted')})
+    with pytest.raises(HttpsObservationError, match='digest mismatch'):
+        https_probe.observe_console_bundle(tampered_request, ORIGIN, bundle)
+
+
+def test_observed_identities_hashes_served_console_assets_and_rejects_403_or_mismatch(tmp_path):
+    files = {
+        'index.html': b'<!doctype html><base href="/console/">',
+        'config.json': b'{"apiBaseUrl":"/"}\n',
+    }
+    bundle = _console_zip(files)
+    bundle_hex = hashlib.sha256(bundle).hexdigest()
+    template = published_template()
+    (tmp_path / 'deploy.yaml').write_bytes(template)
+    (tmp_path / 'console.zip').write_bytes(bundle)
+    (tmp_path / 'manifest.json').write_text(
+        json.dumps({'version': 'rc', 'sha256': {'console.zip': bundle_hex}}),
+        encoding='utf-8',
+    )
+    install = {'imageDigest': SERVER_DIGEST, 'stackUrl': ORIGIN}
+    deployed = {'TemplateBody': template.decode('utf-8')}
+    served = {'/console/': (200, files['index.html']), '/console/config.json': (200, files['config.json'])}
+
+    good_request, _ = _console_bundle_transport(served)
+    observed = rounds.observed_identities(
+        install, deployed, rounds.InstalledFrom(tmp_path, '4' * 40, https_request=good_request),
+    )
+    assert observed['consoleBundleSha256'] == 'sha256:' + bundle_hex
+
+    forbidden_request, _ = _console_bundle_transport({**served, '/console/': (403, b'waf')})
+    with pytest.raises(HttpsObservationError, match='HTTP 403'):
+        rounds.observed_identities(
+            install, deployed, rounds.InstalledFrom(tmp_path, '4' * 40, https_request=forbidden_request),
+        )
+
+    tampered_request, _ = _console_bundle_transport({**served, '/console/': (200, b'wrong-html')})
+    with pytest.raises(HttpsObservationError, match='digest mismatch'):
+        rounds.observed_identities(
+            install, deployed, rounds.InstalledFrom(tmp_path, '4' * 40, https_request=tampered_request),
+        )
+
+    (tmp_path / 'manifest.json').write_text(
+        json.dumps({'version': 'rc', 'sha256': {'console.zip': '9' * 64}}),
+        encoding='utf-8',
+    )
+    with pytest.raises(ValueError, match='differs from package manifest'):
+        rounds.observed_identities(
+            install, deployed, rounds.InstalledFrom(tmp_path, '4' * 40, https_request=good_request),
+        )
+
+
+def test_observed_identities_fetches_console_bundle_url_when_archive_not_local(tmp_path):
+    files = {
+        'index.html': b'<!doctype html><base href="/console/">',
+        'config.json': b'{"apiBaseUrl":"/"}\n',
+    }
+    bundle = _console_zip(files)
+    bundle_hex = hashlib.sha256(bundle).hexdigest()
+    bundle_url = 'https://packages.example.test/candidate/abc/console.zip'
+    template = (
+        f"Parameters:\n  ServerImageUri:\n    Type: String\n    Default: ''\n"
+        f"Mappings:\n  Published:\n    Server:\n      Image: 'ghcr.io/honua-io/honua-server@{SERVER_DIGEST}'\n"
+        f"    Console:\n      Url: '{bundle_url}'\n"
+        f"Resources:\n  A:\n    Type: x\n"
+    ).encode('utf-8')
+    (tmp_path / 'deploy.yaml').write_bytes(template)
+    (tmp_path / 'manifest.json').write_text(
+        json.dumps({'version': 'rc', 'sha256': {'console.zip': bundle_hex}}),
+        encoding='utf-8',
+    )
+    install = {'imageDigest': SERVER_DIGEST, 'stackUrl': ORIGIN}
+    deployed = {'TemplateBody': template.decode('utf-8')}
+    served = {'/console/': (200, files['index.html']), '/console/config.json': (200, files['config.json'])}
+    fetched: list[str] = []
+
+    def fetch_pkg(url: str) -> bytes:
+        fetched.append(url)
+        return bundle
+
+    good_request, sent = _console_bundle_transport(served)
+    observed = rounds.observed_identities(
+        install, deployed,
+        rounds.InstalledFrom(tmp_path, '4' * 40, https_request=good_request, fetch_package=fetch_pkg),
+    )
+    assert fetched == [bundle_url]
+    assert observed['consoleBundleSha256'] == 'sha256:' + bundle_hex
+    assert len(sent) == 2
+
+    bad_fetch_sent: list = []
+
+    def unexpected_request(*args, **kwargs):
+        bad_fetch_sent.append((args, kwargs))
+        raise AssertionError('should fail before fetching served assets')
+
+    with pytest.raises(HttpsObservationError, match='differs from package manifest'):
+        rounds.observed_identities(
+            install, deployed,
+            rounds.InstalledFrom(tmp_path, '4' * 40, https_request=unexpected_request, fetch_package=lambda _u: b'bad'),
+        )
+    assert not bad_fetch_sent

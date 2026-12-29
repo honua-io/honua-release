@@ -207,13 +207,15 @@ class _StrictHttpsTransport:
             timeout=HTTP_TIMEOUT_SECONDS, context=context,
         )
         try:
-            connection.request('GET', parsed.path or '/', headers={'Host': parsed.netloc})
+            req_headers = {'Accept-Encoding': 'identity', **(options.get('headers') or {}), 'Host': parsed.netloc}
+            connection.request('GET', parsed.path or '/', headers=req_headers)
             response = connection.getresponse()
-            response.read()
+            body = response.read()
             return {
                 'url': url, 'status': response.status,
                 'redirected': 300 <= response.status < 400,
                 'headers': list(response.headers.items()),
+                'body': body,
             }
         finally:
             connection.close()

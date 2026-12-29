@@ -202,9 +202,11 @@ the installer commit and the Console commit whose journey runs come from that lo
    `deploy.yaml` with its defaults and the Console bundle both packages carry, runs the same image,
    Hardened, Redis-off and HTTPS checks as the standalone proof, and leaves the ready stack running.
    It records the identities it verified and installed (`observed.json`: image digest, installer
-   commit, customer `templateSha256`, deployed `qualificationTemplateSha256`, and the `console.zip`
-   sha256 both `manifest.json` files list) and registers the stack's sign-in callback with the gate
-   test identity provider. The qualification template identity is recorded only when the body
+   commit, customer `templateSha256`, deployed `qualificationTemplateSha256`, and the verified
+   `console.zip` sha256 after fetching and hashing the Console assets served by the stack against
+   the package archive and both `manifest.json` files) and registers the stack's sign-in callback
+   with the gate test identity provider. The qualification template identity is recorded only when
+   the body
    CloudFormation returns for the stack is the qualification package file: byte-equal for a string
    body, or for a JSON object equal to the file parsed as JSON; any other body fails the install job.
 2. `journey-installed` (`gate-journey.yml`), `clients-through-waf` (`gate-installed-clients.yml`)

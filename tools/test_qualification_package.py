@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 from pathlib import Path
+import zipfile
 
 import pytest
 import yaml
@@ -168,10 +170,22 @@ def test_a_qualification_package_pinning_another_server_is_refused(tmp_path, cap
     assert "installer.qualificationPackage" in capsys.readouterr().err
 
 
-def _package_directory(path: Path, template: bytes) -> Path:
+def _console_zip_bytes() -> tuple[bytes, dict[str, bytes]]:
+    files = {"index.html": b'<!doctype html><base href="/console/">', "config.json": b'{"apiBaseUrl":"/"}\n'}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return buf.getvalue(), files
+
+
+def _package_directory(path: Path, template: bytes, console_zip: bytes | None = None) -> Path:
     path.mkdir()
     (path / "deploy.yaml").write_bytes(template)
-    (path / "manifest.json").write_bytes(_manifest_bytes(template))
+    console_hex = hashlib.sha256(console_zip).hexdigest() if console_zip is not None else CONSOLE_HEX
+    if console_zip is not None:
+        (path / "console.zip").write_bytes(console_zip)
+    (path / "manifest.json").write_bytes(_manifest_bytes(template, console_hex))
     return path
 
 
@@ -189,21 +203,31 @@ def test_an_install_receipt_is_refused_when_a_package_pins_another_server(tmp_pa
 
 
 def test_observed_identities_record_both_distinct_templates_and_matching_console(tmp_path):
-    customer_dir = _package_directory(tmp_path / "customer", CUSTOMER_TEMPLATE)
-    qual_dir = _package_directory(tmp_path / "qual", QUAL_TEMPLATE)
-    install = {"imageDigest": SERVER_DIGEST}
+    console_zip, files = _console_zip_bytes()
+    console_hex = hashlib.sha256(console_zip).hexdigest()
+    origin = "https://d111.cloudfront.example"
+
+    def served_console(url: str, *, follow_redirects: bool, headers: dict | None = None) -> dict:
+        assert follow_redirects is False and headers and "User-Agent" in headers
+        rel = url.removeprefix(origin + "/console/") or "index.html"
+        return {"url": url, "status": 200, "redirected": False, "headers": [], "body": files[rel]}
+
+    customer_dir = _package_directory(tmp_path / "customer", CUSTOMER_TEMPLATE, console_zip)
+    qual_dir = _package_directory(tmp_path / "qual", QUAL_TEMPLATE, console_zip)
+    install = {"imageDigest": SERVER_DIGEST, "stackUrl": origin}
     deployed = {"TemplateBody": json.loads(QUAL_TEMPLATE)}
-    observed = rounds.observed_identities(install, deployed, rounds.InstalledFrom(customer_dir, REVISION, qual_dir))
+    source = rounds.InstalledFrom(customer_dir, REVISION, qual_dir, https_request=served_console)
+    observed = rounds.observed_identities(install, deployed, source)
     assert observed == {
         "serverDigest": SERVER_DIGEST,
         "installerSha": REVISION,
         "templateSha256": pkg.sha256_digest(CUSTOMER_TEMPLATE),
         "qualificationTemplateSha256": pkg.sha256_digest(QUAL_TEMPLATE),
-        "consoleBundleSha256": "sha256:" + CONSOLE_HEX,
+        "consoleBundleSha256": "sha256:" + console_hex,
     }
     (qual_dir / "manifest.json").write_bytes(_manifest_bytes(QUAL_TEMPLATE, "9" * 64))
     with pytest.raises(ValueError, match="console.zip differs"):
-        rounds.observed_identities(install, deployed, rounds.InstalledFrom(customer_dir, REVISION, qual_dir))
+        rounds.observed_identities(install, deployed, source)
 
 
 def test_runs_itself_install_skips_publish_when_using_verified_qualification_template_url(tmp_path):

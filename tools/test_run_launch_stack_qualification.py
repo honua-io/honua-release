@@ -504,23 +504,40 @@ def test_round_trip_with_external_idp_omits_oidc_config_from_proof(tmp_path):
         assert sensitive not in encoded
 
 
-def test_round_trip_accepts_hardened_console_waf_403_with_cloudfront_headers(tmp_path):
+def test_round_trip_rejects_hardened_console_403_and_accepts_200_with_security_headers(tmp_path):
     aws = FakeQualificationAws()
     hsts = ('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload')
     console_headers = [
-        ('Server', 'CloudFront'), hsts, ('X-Frame-Options', 'SAMEORIGIN'),
+        hsts, ('X-Frame-Options', 'SAMEORIGIN'),
         ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', "default-src 'self'"),
     ]
+    seen_headers: list[dict | None] = []
 
-    def fake_transport(url: str, *, follow_redirects: bool) -> dict:
+    def transport_403(url: str, *, follow_redirects: bool, headers: dict | None = None) -> dict:
         assert follow_redirects is False
         if url.endswith('/console/'):
-            return {'url': url, 'status': 403, 'redirected': False, 'headers': console_headers}
+            return {'url': url, 'status': 403, 'redirected': False,
+                    'headers': [('Server', 'CloudFront'), *console_headers]}
         return {'url': url, 'status': 200, 'redirected': False, 'headers': [hsts]}
 
-    deps = _deps(aws, probe_https=lambda origin: observe_hardened_https(fake_transport, origin))
-    proof = driver.run_qualification(_config(tmp_path), deps)
-    assert proof['protectionProfile'] == 'Hardened' and aws.delete_count == 1
+    deps_403 = _deps(aws, probe_https=lambda origin: observe_hardened_https(transport_403, origin))
+    with pytest.raises(ObservationError, match='HTTPS endpoints did not become ready'):
+        driver.run_qualification(_config(tmp_path / 'fail403'), deps_403)
+    assert aws.delete_count == 1
+
+    aws_ok = FakeQualificationAws()
+
+    def transport_200(url: str, *, follow_redirects: bool, headers: dict | None = None) -> dict:
+        assert follow_redirects is False
+        if url.endswith('/console/'):
+            seen_headers.append(headers)
+            return {'url': url, 'status': 200, 'redirected': False, 'headers': console_headers}
+        return {'url': url, 'status': 200, 'redirected': False, 'headers': [hsts]}
+
+    deps_ok = _deps(aws_ok, probe_https=lambda origin: observe_hardened_https(transport_200, origin))
+    proof = driver.run_qualification(_config(tmp_path / 'ok200'), deps_ok)
+    assert proof['protectionProfile'] == 'Hardened' and aws_ok.delete_count == 1
+    assert seen_headers and seen_headers[0] is not None and 'User-Agent' in seen_headers[0]
 
 
 def test_round_trip_waits_for_transient_readiness_alarm_to_clear(tmp_path):

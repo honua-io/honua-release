@@ -29,6 +29,7 @@ import release_promise_v2 as promise  # noqa: E402
 from emit_live_promise_receipts import RC_IMAGE_SIZE_BUDGET  # noqa: E402
 from execution_order import instant  # noqa: E402
 from kept_gate_receipt import ensure_lock  # noqa: E402
+from launch_stack_https import default_https_transport, load_console_bundle, verify_console_bundle  # noqa: E402
 from promise_receipt import Measured, verified_receipt, write_json, write_receipt  # noqa: E402
 
 INSTALL_CHECKS = ('create-complete', 'redis-off', 'hardened-profile', 'running-image-digest',
@@ -90,6 +91,8 @@ class InstalledFrom(NamedTuple):
     package: Path
     installer_sha: str
     qualification_package: Path | None = None
+    https_request: Callable[..., dict] | None = None
+    fetch_package: Callable[[str], bytes] | None = None
 
 
 def _json_document(content: bytes) -> object:
@@ -122,28 +125,40 @@ def packaged_template_sha256(get_template: dict, package_template: bytes) -> str
     return installer_package.sha256_digest(package_template)
 
 
+def _observed_console_sha256(install: dict, source: InstalledFrom, package_files: tuple[bytes, bytes]) -> str:
+    package_template, package_manifest = package_files
+    expected = installer_package.packaged_console_sha256(package_manifest)
+    origin = install.get('stackUrl')
+    if not isinstance(origin, str):
+        raise ValueError('install observation lacks stackUrl to verify served Console assets')
+    bundle = load_console_bundle(source.package, package_template,
+                                 source.fetch_package or installer_package.anonymous_https_get)
+    return verify_console_bundle(source.https_request or default_https_transport(), origin, (bundle, expected))
+
+
 def observed_identities(install: dict, deployed_template: dict, source: InstalledFrom) -> dict:
     package_template = (source.package / installer_package.ENTRY_TEMPLATE).read_bytes()
     package_manifest = (source.package / installer_package.PACKAGE_MANIFEST).read_bytes()
-    console_sha = installer_package.packaged_console_sha256(package_manifest)
     server_digest = install['imageDigest']
     if source.qualification_package is None:
         template_sha = packaged_template_sha256(deployed_template, package_template)
         installer_package.require_server_image(package_template, server_digest, 'installer.package')
-        return {'serverDigest': server_digest, 'installerSha': source.installer_sha,
-                'templateSha256': template_sha, 'consoleBundleSha256': console_sha}
-    qual_template = (source.qualification_package / installer_package.ENTRY_TEMPLATE).read_bytes()
-    qual_manifest = (source.qualification_package / installer_package.PACKAGE_MANIFEST).read_bytes()
-    qual_sha = packaged_template_sha256(deployed_template, qual_template)
-    customer_sha = installer_package.sha256_digest(package_template)
-    if qual_sha == customer_sha:
-        raise ValueError('qualification template must differ from the customer installer package template')
-    installer_package.require_same_files(package_manifest, qual_manifest)
-    installer_package.require_server_image(package_template, server_digest, 'installer.package')
-    installer_package.require_server_image(qual_template, server_digest, 'installer.qualificationPackage')
-    return {'serverDigest': server_digest, 'installerSha': source.installer_sha,
-            'templateSha256': customer_sha, 'qualificationTemplateSha256': qual_sha,
-            'consoleBundleSha256': console_sha}
+        identities = {'serverDigest': server_digest, 'installerSha': source.installer_sha,
+                      'templateSha256': template_sha}
+    else:
+        qual_template = (source.qualification_package / installer_package.ENTRY_TEMPLATE).read_bytes()
+        qual_manifest = (source.qualification_package / installer_package.PACKAGE_MANIFEST).read_bytes()
+        qual_sha = packaged_template_sha256(deployed_template, qual_template)
+        customer_sha = installer_package.sha256_digest(package_template)
+        if qual_sha == customer_sha:
+            raise ValueError('qualification template must differ from the customer installer package template')
+        installer_package.require_same_files(package_manifest, qual_manifest)
+        installer_package.require_server_image(package_template, server_digest, 'installer.package')
+        installer_package.require_server_image(qual_template, server_digest, 'installer.qualificationPackage')
+        identities = {'serverDigest': server_digest, 'installerSha': source.installer_sha,
+                      'templateSha256': customer_sha, 'qualificationTemplateSha256': qual_sha}
+    identities['consoleBundleSha256'] = _observed_console_sha256(install, source, (package_template, package_manifest))
+    return identities
 
 
 def runs_itself_observed(proof: dict | None) -> dict:
