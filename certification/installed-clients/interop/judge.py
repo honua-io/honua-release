@@ -9,8 +9,6 @@ names the seam: the producing client and API, and the consuming client and API.
 from __future__ import annotations
 
 import base64
-import binascii
-import hashlib
 import json
 import math
 import re
@@ -104,19 +102,6 @@ def edited_handoff(fixture: dict[str, Any]) -> list[dict[str, Any]]:
 def envelope_ring(envelope: list[float]) -> list[tuple[float, float]]:
     minx, miny, maxx, maxy = envelope
     return [(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)]
-
-
-def bound_map_body(fixture: dict[str, Any], sites_collection_id: str) -> Any:
-    """The proposal's map body with the fixture's sites collection bound in."""
-    def bind(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {key: bind(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [bind(item) for item in value]
-        if isinstance(value, str):
-            return value.replace("{sitesCollectionId}", sites_collection_id)
-        return value
-    return bind(fixture["proposal"]["body"])
 
 
 def distance_to_envelope(x: float, y: float, envelope: list[float]) -> float:
@@ -346,114 +331,11 @@ def oracle_area_buffer(observed: dict[str, Any], fixture: dict[str, Any]) -> tup
                 f"edges {'follow the offset' if edges else 'leave the offset (a vertex check is not a buffer)'}")
 
 
-def oracle_draft_valid(observed: dict[str, Any], fixture: dict[str, Any]) -> tuple[bool, str]:
-    family, status = observed.get("family"), observed.get("validation")
-    ids = all(isinstance(observed.get(key), str) and observed[key] for key in ("draftId", "itemId"))
-    want = fixture["proposal"]["envelope"]["family"]
-    return str(family or "").lower() == want and status == "valid" and ids, f"draft family {family!r}, validation {status!r}, ids present: {ids}"
-
-
-def oracle_version_saved(observed: dict[str, Any], plan_draft: dict[str, Any] | None) -> tuple[bool, str]:
-    version, digest = observed.get("versionId"), observed.get("contentHash")
-    same_item = bool(plan_draft) and observed.get("itemId") == plan_draft.get("itemId")
-    ok = isinstance(version, str) and bool(version) and isinstance(digest, str) and bool(re.fullmatch(r"[0-9a-f]{64}", digest)) and same_item
-    return ok, f"immutable version saved: version id present {bool(version)}, sha-256 content hash {bool(digest)}, same item as the draft {same_item}"
-
-
-def oracle_publication_proposed(observed: dict[str, Any]) -> tuple[bool, str]:
-    proposal = observed.get("proposalId")
-    ok = isinstance(proposal, str) and proposal.startswith("proposal-") and observed.get("published") is not True
-    return ok, f"publication recorded as proposal (id present: {bool(proposal)}), published before approval: {observed.get('published')!r}"
-
-
-def oracle_proposal_resolved(observed: dict[str, Any], principals: dict[str, Any]) -> tuple[bool, str]:
-    """The Studio publication proposal names the proposer as requester and a person's session as resolver."""
-    return oracles.resolved_by_person(observed, principals, "StudioDraftMutation")
-
-
-def oracle_publication_active(observed: dict[str, Any], plan: dict[str, Any]) -> tuple[bool, str]:
-    """The publication request the JS SDK created (by the id the server named) polls to Active with its final URL.
-
-    The governed path names the pending request in the 202 handle's `resourceIds.requestId` (honua-server#5434);
-    approval persists the request under that id. An Active request without a URL is reported on its own, so a
-    server read that omits the final URL is not confused with a request that never went live.
-    """
-    if not observed.get("requestId"):
-        return False, "the publication request id is absent from the create response, so the request cannot be polled"
-    state, url = observed.get("state"), observed.get("publicationUrl")
-    route = plan["proposal"]["route"]
-    if state == "Active" and not (isinstance(url, str) and url):
-        return False, (f"publication request polled to 'Active' (server status {observed.get('status')!r}), "
-                       "but the read carries no final publication URL")
-    at_route = isinstance(url, str) and url.rstrip("/").endswith(route)
-    ok = state == "Active" and at_route
-    return ok, f"publication state {state!r}, URL at the fixture route: {at_route}"
-
-
-def oracle_published_pointer(observed: dict[str, Any], saved: dict[str, Any] | None) -> tuple[bool, str]:
-    want = (saved or {}).get("versionId")
-    got = observed.get("publishedVersionId")
-    return bool(want) and got == want, f"published pointer {'is' if got == want and want else 'is not'} the version the JS SDK saved"
-
-
-def content_hash_derived(observed: dict[str, Any], body: Any) -> tuple[bool, str]:
-    """The content hash is recomputed here, not taken on agreement: SHA-256 of the canonical hash input, which must carry the fixture body.
-
-    Two clients reporting the same digest prove only that they read the same server value. The server
-    hashes its source-generated serialization of the whole stored envelope, so the digest cannot be
-    rebuilt from the fixture without copying that contract; the reader hands over the canonical input
-    bytes (base64 `contentHashInput`) instead (honua-server#5449): honua-server#5794 serves them and Honua.Sdk
-    1.11.0 exposes them (honua-sdk-dotnet#425).
-    """
-    encoded, digest = observed.get("contentHashInput"), observed.get("contentHash")
-    if not isinstance(encoded, str) or not encoded:
-        return False, "no canonical content-hash input from the reader, so the digest cannot be recomputed (honua-server#5449)"
-    try:
-        raw = base64.b64decode(encoded, validate=True)
-        envelope = json.loads(raw)
-    except (binascii.Error, ValueError):
-        return False, "the canonical content-hash input is not base64-encoded JSON"
-    if hashlib.sha256(raw).hexdigest() != digest:
-        return False, "the content hash is not the SHA-256 of its canonical input"
-    if not isinstance(envelope, dict) or envelope.get("body") != body:
-        return False, "the canonical content-hash input does not carry the fixture map body"
-    return True, "the content hash is the SHA-256 of a canonical input carrying the fixture map body"
-
-
-def oracle_published_content(observed: dict[str, Any], fixture: dict[str, Any], plan: dict[str, Any],
-                             saved: dict[str, Any] | None) -> tuple[bool, str]:
-    """Agreement across clients is checked first; the digest must then also be recomputed from its canonical input.
-
-    Agreement (family, the JS-saved content hash, the fixture map body) is what an oracle can check today.
-    Recomputing the digest needs a client-verifiable canonical form (honua-server#5449). Without one the
-    step reports agreement and names the missing derivation; it never passes on agreement alone.
-    """
-    body = bound_map_body(fixture, plan["sites"]["collectionId"])
-    agreement = {
-        "family map": str(observed.get("family") or "").lower() == fixture["proposal"]["envelope"]["family"],
-        "content hash equals the saved version's": bool(saved) and observed.get("contentHash") == (saved or {}).get("contentHash"),
-        "map body equals the fixture": observed.get("body") == body,
-    }
-    failed = [name for name, ok in agreement.items() if not ok]
-    derived, derivation = content_hash_derived(observed, body)
-    if failed:
-        return False, f"published version differs: failed {', '.join(failed)}"
-    agreed = ("published version agrees across clients: family map, the content hash the JS SDK saved, "
-              "and the fixture map body")
-    if not derived:
-        return False, f"{agreed}; the content hash is not recomputed from the approved content: {derivation}"
-    return True, f"{agreed}; {derivation}"
-
-
-def oracle_published_url(observed: dict[str, Any], fixture: dict[str, Any], plan: dict[str, Any],
-                         saved: dict[str, Any] | None, polled: dict[str, Any] | None) -> tuple[bool, str]:
-    """The .NET reader reads the exact URL the JS SDK polled, and that URL serves the saved version."""
-    want = (polled or {}).get("publicationUrl")
-    if not isinstance(want, str) or observed.get("url") != want:
-        return False, (f"final publication URL: the .NET reader read {observed.get('url')!r}, "
-                       f"not the URL the JS SDK polled ({want!r})")
-    ok, detail = oracle_published_content(observed, fixture, plan, saved)
-    return ok, f"final publication URL (the one the JS SDK polled): {detail}"
+def oracle_published_layer(observed: dict[str, Any], fixture: dict[str, Any]) -> tuple[bool, str]:
+    """The approved service serves exactly the proposed layer, under an id another client can read it by."""
+    layers, want = observed.get("layers"), fixture["proposal"]["layerName"]
+    ok = isinstance(layers, list) and [layer.get("name") for layer in layers] == [want] and type(layers[0].get("id")) is int
+    return ok, f"the approved service lists {layers!r}, fixture expects one layer {want!r} with an integer id"
 
 
 def oracle_key_minted(observed: dict[str, Any], fixture: dict[str, Any]) -> tuple[bool, str]:
@@ -527,21 +409,6 @@ def _queried(observations: dict[tuple[str, str], dict[str, Any]], scenario: str)
     return observed if isinstance(observed, dict) else None
 
 
-def _saved(observations: dict[tuple[str, str], dict[str, Any]], scenario: str) -> dict[str, Any] | None:
-    observed = observations.get((scenario, "save-version"), {}).get("observed")
-    return observed if isinstance(observed, dict) else None
-
-
-def _polled(observations: dict[tuple[str, str], dict[str, Any]], scenario: str) -> dict[str, Any] | None:
-    observed = observations.get((scenario, "publication-url"), {}).get("observed")
-    return observed if isinstance(observed, dict) else None
-
-
-def _draft(observations: dict[tuple[str, str], dict[str, Any]], scenario: str) -> dict[str, Any] | None:
-    observed = observations.get((scenario, "create-draft"), {}).get("observed")
-    return observed if isinstance(observed, dict) else None
-
-
 ORACLES: dict[str, Callable[..., tuple[bool, str]]] = {
     "interop-layer-published": lambda o, f, p, obs, s: _layer_published(o, p["handoff"]),
     "interop-handoff-features": lambda o, f, p, obs, s: oracles._compare_features(o, f["handoff"]["features"], ["gid", "name", "rank"], "published layer"),
@@ -561,17 +428,14 @@ ORACLES: dict[str, Callable[..., tuple[bool, str]]] = {
         o, obs.get((s, "buffer-submit"), {}).get("observed", {})),
     "interop-job-succeeded": lambda o, f, p, obs, s: oracles.oracle_job_succeeded(o),
     "interop-area-buffer": lambda o, f, p, obs, s: oracle_area_buffer(o, f),
-    "interop-draft-valid": lambda o, f, p, obs, s: oracle_draft_valid(o, f),
-    "interop-version-saved": lambda o, f, p, obs, s: oracle_version_saved(o, _draft(obs, s)),
-    "interop-publication-proposed": lambda o, f, p, obs, s: oracle_publication_proposed(o),
+    "proposal-pending": lambda o, f, p, obs, s: oracles.oracle_proposal_pending(o),
     "self-approval-refused": lambda o, f, p, obs, s: oracles.oracle_self_approval_refused(o),
     "key-approval-refused": lambda o, f, p, obs, s: oracles.oracle_key_approval_refused(o),
     "human-approved": lambda o, f, p, obs, s: oracles.oracle_human_approved(o),
-    "interop-proposal-resolved": lambda o, f, p, obs, s: oracle_proposal_resolved(o, p.get("principals") or {}),
-    "interop-publication-active": lambda o, f, p, obs, s: oracle_publication_active(o, p),
-    "interop-published-pointer": lambda o, f, p, obs, s: oracle_published_pointer(o, _saved(obs, s)),
-    "interop-published-content": lambda o, f, p, obs, s: oracle_published_content(o, f, p, _saved(obs, s)),
-    "interop-published-url": lambda o, f, p, obs, s: oracle_published_url(o, f, p, _saved(obs, s), _polled(obs, s)),
+    "proposal-resolved": lambda o, f, p, obs, s: oracles.oracle_proposal_resolved(o, p.get("principals") or {}),
+    "interop-published-layer": lambda o, f, p, obs, s: oracle_published_layer(o, f),
+    "interop-published-features": lambda o, f, p, obs, s: oracles._compare_features(
+        o, f["proposal"]["features"], list(f["proposal"]["fields"]), "approved publication"),
     "interop-key-minted": lambda o, f, p, obs, s: oracle_key_minted(o, f),
     "interop-key-count": lambda o, f, p, obs, s: _key_count(o, f, p),
     "interop-key-revoked": lambda o, f, p, obs, s: oracle_key_revoked(o),

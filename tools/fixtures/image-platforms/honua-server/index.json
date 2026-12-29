@@ -4,7 +4,7 @@
   "manifests": [
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:6262e4983ae9f5cea23525fdc13d49a8960152aaf63edeec23cfd49e57f8b30d",
+      "digest": "sha256:5d09511f3b1b632df64e3491e0862b4a6359d1161b6e0ee4dbd29c3c5054e441",
       "size": 2542,
       "platform": {
         "architecture": "amd64",
@@ -13,10 +13,10 @@
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:81acc48e5970ca1a23ebd3827bb47c03e90cdc36ef4e4a0d71c0738ad2b6847f",
+      "digest": "sha256:4d7561fa90df82ee9313bd032933baa8e68707efe3f66c3b27cb4b90193005a0",
       "size": 1110,
       "annotations": {
-        "vnd.docker.reference.digest": "sha256:6262e4983ae9f5cea23525fdc13d49a8960152aaf63edeec23cfd49e57f8b30d",
+        "vnd.docker.reference.digest": "sha256:5d09511f3b1b632df64e3491e0862b4a6359d1161b6e0ee4dbd29c3c5054e441",
         "vnd.docker.reference.type": "attestation-manifest"
       },
       "platform": {
@@ -26,7 +26,7 @@
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:3e9df2414814262e4263b563440fc3049a6c5046b776c932d6fa4e3b831217aa",
+      "digest": "sha256:abf5d394eb42f9137297a6353a5ba74ce8bf3618322b3be3b22ecef01bda6e79",
       "size": 2542,
       "platform": {
         "architecture": "arm64",
@@ -35,10 +35,10 @@
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:11399143baa3875966663936e67a7b20c1423aa19a685513668fcafd89a76b2e",
+      "digest": "sha256:5aece30973b757e4c27d56186e169b054a93730454ba8a120e60181f97c94e63",
       "size": 1110,
       "annotations": {
-        "vnd.docker.reference.digest": "sha256:3e9df2414814262e4263b563440fc3049a6c5046b776c932d6fa4e3b831217aa",
+        "vnd.docker.reference.digest": "sha256:abf5d394eb42f9137297a6353a5ba74ce8bf3618322b3be3b22ecef01bda6e79",
         "vnd.docker.reference.type": "attestation-manifest"
       },
       "platform": {
@@ -49,7 +49,7 @@
   ],
   "annotations": {
     "org.opencontainers.image.licenses": "LicenseRef-FCL-1.0-ALv2",
-    "org.opencontainers.image.revision": "45d2e6e741a94d1091edd6ebb9bd62b872c00792",
-    "org.opencontainers.image.version": "2026.1.0-nightly.g45d2e6e"
+    "org.opencontainers.image.revision": "4b5ae4f18805e24e0d6c09eace1f87bade7fa128",
+    "org.opencontainers.image.version": "2026.1.0-nightly.g4b5ae4f"
   }
 }

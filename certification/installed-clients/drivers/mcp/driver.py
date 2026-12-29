@@ -155,7 +155,7 @@ def anonymous_full_view(mcp: probes.McpProxySession) -> dict[str, Any]:
 
 
 def run(proxy: str) -> None:
-    key = os.environ["SDKREG_API_KEY"]
+    key = os.environ["SDKREG_AGENT_KEY"]
     sites, area, processes, render_spec = PLAN["sites"], PLAN["area"], PLAN["processes"], PLAN["mcp"]["render"]
     state: dict[str, Any] = {}
 
@@ -205,9 +205,7 @@ def run(proxy: str) -> None:
             return rendered_image(result)
         step("render", render, state)
 
-    # Proposal-gated plan execution requires a server-managed API key rather than the bootstrap credential.
-    proposer_key = os.environ.get("SDKREG_PROPOSER_KEY") or key
-    with session(proxy, proposer_key) as proposer:
+    with session(proxy, os.environ["SDKREG_PROPOSER_KEY"]) as proposer:
         initialized(proposer.initialize())
         run_gp(proposer, processes)
 

@@ -54,14 +54,14 @@ status: rc                             # draft | rc | released
 # Previous snapshotDate "2026-10-27": rc re-pin #4: honua-server 8cb074f -> a4bde4b (124 trunk commits; #6590, #6593, #6595, #6599, #6643, #6650, #6655, #6656, #6670, #6695, #6703, #6721, #6734)
 # Previous snapshotDate "2026-11-02": 2026-11-02 rc.2 cut: honua-server a4bde4b -> daf56db (87 trunk commits, #3213 and #6561-#6864; migrations 141-143)
 # Previous snapshotDate "2026-11-17": 2026-11-17 rc.2 re-pin: honua-server 8628668 -> 532565b (redesign stage-1 candidate, AOT index d56e8815)
-snapshotDate: "2026-12-08"
+snapshotDate: "2026-12-28"
 snapshotKind: candidate-manifest-snapshot  # hand snapshot of trunk; replaced by train-generated manifest in Phase 2
 
 # Producer-recorded dispatch identity. Release intake accepts candidates dispatched only from
 # honua-server's protected default branch; tools/validate_platform.py --exact-candidate fails closed
 # and names this ref when it is anything other than the literal `trunk`.
 candidate:
-  ref: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+  ref: "4b5ae4f18805e24e0d6c09eace1f87bade7fa128"
   refSource: "trunk"
 
 # Pipeline-owned certification boundary. Dispatchers cannot replace the cut or ledger. `pending`
@@ -91,11 +91,14 @@ protocolCertification:
   # Nightly Container Build run 45821428498 (ecs_only=true, full CI 45808430994 236/236, finished 13:49:07Z).
   # 2026-12-08 rc.3 candidate re-pin to 45d2e6e7: AOT index published by Nightly Container Build
   # run 48099088789 (Publish Compose executor finished 17:17:26Z); full CI 48075293768 green on attempt 2.
-  candidateCutAt: "2026-12-08T17:17:26Z"
+  # 2026-12-28 rc.3 candidate re-pin to 4b5ae4f1: ECS-only Nightly Container Build run 52044693042
+  # (tag nightly-candidate-4b5ae4f, Require nightly image evidence finished 04:18:56Z); scheduled
+  # CI full run 51835833650 green.
+  candidateCutAt: "2026-12-27T04:18:56Z"
   # The source-test-host harness must certify the exact frozen honua-server candidate.
   # validate_platform.check_structure enforces byte-equality with components.honua-server.sha, so this
   # moves in lockstep with the server re-pin below and is not independently selectable.
-  serverCertificationProducerSha: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+  serverCertificationProducerSha: "4b5ae4f18805e24e0d6c09eace1f87bade7fa128"
   # #181: the historical ledger certifies e3ab87ce, not this working snapshot.
   # The published Python 0.1.11 artifact also predates its certification contract;
   # advancing the working component pin does not change that package's provenance.
@@ -113,53 +116,14 @@ protocolCertification:
 # Certified component set (experimental+disabled surfaces are excluded — see `experimental:` below).
 components:
   honua-server:
-    # 2026-11-20 RC2 RE-PIN: certified source de512e8123bdfbfbe20f692b236e37853b4f8294 (trunk 2026-11-20T04:46Z,
-    # #8671). Full CI run 44676764753 passed at this SHA. Nightly Container Build run 44702980769 (tag
-    # nightly-candidate-de512e8) published the AOT index nightly-aot-de512e8 sha256:1eb5a482... (amd64
-    # b9b75f59..., arm64 d43d8740...), the Compose executor and the Lambda AOT leg. Every child config
-    # re-read from GHCR labels org.opencontainers.image.revision=de512e81..., version
-    # 2026.1.0-nightly.gde512e8, honua.runtime.compilation=native-aot and (serving + executor)
-    # honua.store.profile=postgis. `gh attestation verify --signer-workflow nightly-container-build.yml
-    # --source-ref refs/tags/nightly-candidate-de512e8 --source-digest de512e81...` passes for the index.
-    # This is the build the rc.2 bundle verification and the Launch Stack default (honua-marketplace#161) run.
-    # 2026-11-17 RC2 RE-PIN (release redesign stage 1): certified source 532565bc7215d4b9ce9657bc110cbd0366076e31
-    # (trunk 2026-11-17T03:40Z, #8154). Full CI run 44013566836 passed at this SHA. Nightly Container Build
-    # run 44069870471 (candidate_sha=532565bc) published the AOT index nightly-aot-532565b sha256:d56e8815...
-    # (amd64 dbfd0cb4..., arm64 671122ca...), the Compose executor and the Lambda AOT leg. Index and
-    # children were re-read anonymously from GHCR; every child config labels
-    # org.opencontainers.image.revision=532565bc... and the AOT children honua.runtime.compilation=native-aot.
-    # The run was a scheduled-mode nightly, so the image version label is 2026.1.0-nightly.g532565b, not
-    # 2026.1.0-rc.2; `nightly-532565b` is the JIT image, hence the -aot tag. Digests, not tags, bind the pin.
-    # RC size budget: 346,988,032 of 370,000,000 bytes (amd64).
-    # `gh attestation verify --signer-workflow nightly-container-build.yml --source-digest 532565bc...`
-    # passes for the index (signer ref refs/tags/nightly-candidate-532565b).
-    # 2026-11-03 RC2 REDO: certified source 8628668794df9f0c22a490e59cedaee409cc1bdd (trunk HEAD,
-    # 2026-11-03T07:49Z, #6904), the rc.2 candidate until 2026-11-17 (superseded by 532565bc, see the
-    # entry below). It replaced daf56db2, whose nightly tags
-    # were re-pushed by a scheduled build on 2026-11-02. Full-matrix ci.yml run 41598942111 passed at
-    # this SHA (158 success, Merge Queue Gate skipped; all 5 resolver lanes success); Nightly Container
-    # Build run 41608440714 (mode build-trunk, candidate_sha=86286687, release_version=2026.1.0-rc.2)
-    # published the AOT index sha256:24d20a86..., the Lambda AOT leg and the Compose executor image.
-    # `gh attestation verify --signer-workflow nightly-container-build.yml --source-digest 86286687...`
-    # passes for the server index, the executor index and the Lambda amd64 child. The index and its
-    # linux/amd64 + linux/arm64 children were read anonymously from GHCR and each child config labels
-    # this revision and version 2026.1.0-rc.2 (entrypoint /app/Honua.Server); the executor index
-    # annotation labels it too. The Lambda amd64 child labels this revision and /var/task/Honua.Server;
-    # its ECR mirror is not yet observed (pending-ecr-mirror). Every value below was produced by the
-    # repo's own readers (resolve_trunk_candidate, image_platforms, upgrade_lock_binding,
-    # platform_version) at this SHA, not carried forward.
-    # 2026-11-02 RC2 CUT: certified source daf56db25c208765f5440e484a7c24fbc5ba81ab (trunk HEAD,
-    # 2026-11-02T00:32Z, #6864). Full-matrix ci.yml run 41367703290 passed at this SHA (154 pass,
-    # 1 skipped, 0 failed); Nightly Container Build run 41374151792 (mode build-trunk,
-    # candidate_sha=daf56db2) published the AOT index sha256:0dd35051..., the Lambda AOT leg and,
-    # for the first time, the Compose executor image (composeExecutor below). `gh attestation verify
-    # --signer-workflow nightly-container-build.yml --source-digest daf56db2...` passes for both the
-    # server index and the executor index. The index and its linux/amd64 + linux/arm64 children were
-    # read anonymously from GHCR and each child config labels this revision (entrypoint
-    # /app/Honua.Server); the executor index annotation labels it too. The Lambda amd64 child labels
-    # this revision and /var/task/Honua.Server; its ECR mirror is not yet observed (pending-ecr-mirror).
-    # Every value below was produced by the repo's own readers (resolve_trunk_candidate,
-    # image_platforms, upgrade_lock_binding, platform_version) at this SHA, not carried forward.
+    # rc.3 candidate: certified source 4b5ae4f18805e24e0d6c09eace1f87bade7fa128, the newest trunk commit
+    # with both a green scheduled full-matrix ci.yml run (51835833650) and a green nightly candidate
+    # build (run 52044693042, ECS-only, tag nightly-candidate-4b5ae4f). That build published the AOT index
+    # and the Compose executor index below, amd64 and arm64 each; it built no Lambda image. Every child
+    # config labels org.opencontainers.image.revision=4b5ae4f1..., version 2026.1.0-nightly.g4b5ae4f,
+    # honua.runtime.compilation=native-aot and honua.store.profile=postgis. `gh attestation verify
+    # --signer-workflow nightly-container-build.yml --source-ref refs/tags/nightly-candidate-4b5ae4f
+    # --source-digest 4b5ae4f1...` passes for both indexes. Digests, not tags, bind the pin.
     repository: "https://github.com/honua-io/honua-server"
     lifecycleStatus: GA
     version: "pre-release"             # no GitHub releases or tags; pinned by sha
@@ -182,7 +146,7 @@ components:
     # matching published image is not a usable pin — gate-artifact-consume, gate-security and
     # gate-upgrade all resolve `image@digest`, and the cloud tier mirrors that exact index into ECR.
     #
-    # AT THIS RE-PIN THE TWO CONDITIONS COINCIDE WITH TRUNK HEAD — there is NO gap to declare, unlike
+    # AT THE 6b6d3b8 RE-PIN (2026-08-18) THE TWO CONDITIONS COINCIDED WITH TRUNK HEAD — there is NO gap to declare, unlike
     # the previous two pins. 6b6d3b8 IS origin/trunk HEAD (2026-08-18T19:36:35Z), because the
     # nightly-container-build was dispatched against it right after it landed:
     #   $ git -C honua-server fetch origin && git rev-parse origin/trunk
@@ -479,15 +443,15 @@ components:
     # dated nightly tags backwards, so they were not taken. 679f637 is an ancestor; 19 commits
     # separate this pin from trunk HEAD at re-pin time.
     # contractVersions below are CARRIED FORWARD and remain UNVERIFIED (release#282 item 4).
-    sha: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
-    image: "ghcr.io/honua-io/honua-server:nightly-aot-45d2e6e"   # immutable per-sha tag (NOT a floating tag)
-    digest: "sha256:834d2eda858b78b4130bb3a7ffef2dba056093ac35040ff69cf755106633c1db"
+    sha: "4b5ae4f18805e24e0d6c09eace1f87bade7fa128"
+    image: "ghcr.io/honua-io/honua-server:nightly-aot-4b5ae4f"   # immutable per-sha tag (NOT a floating tag)
+    digest: "sha256:6b5ff661bed99fe461f5b2c25177c0eb2dbb7939517c0478154300f0f9063a7d"
     # The image's source revision, from its child config labels and SLSA provenance; equals `sha`.
-    artifactSourceRevision: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+    artifactSourceRevision: "4b5ae4f18805e24e0d6c09eace1f87bade7fa128"
     architectures: [amd64, arm64]
     platformDigests:
-      amd64: "sha256:6262e4983ae9f5cea23525fdc13d49a8960152aaf63edeec23cfd49e57f8b30d"
-      arm64: "sha256:3e9df2414814262e4263b563440fc3049a6c5046b776c932d6fa4e3b831217aa"
+      amd64: "sha256:5d09511f3b1b632df64e3491e0862b4a6359d1161b6e0ee4dbd29c3c5054e441"
+      arm64: "sha256:abf5d394eb42f9137297a6353a5ba74ce8bf3618322b3be3b22ecef01bda6e79"
     # PUBLISHED VARIANT: the candidate ships the native-AOT, PostGIS-only serving image. The resolver
     # proves it from each platform's config labels and skips a commit whose bound tags all break
     # them; a tag name does not identify the variant. `whenDeclared`: images built before the
@@ -507,13 +471,13 @@ components:
     # org.opencontainers.image.revision=8628668794df...; SLSA provenance verifies (signer
     # nightly-container-build.yml, source digest 86286687...).
     composeExecutor:
-      image: "ghcr.io/honua-io/honua-server:nightly-compose-executor-45d2e6e"
-      digest: "sha256:7de1966b74661e5d20587c5651f44c882131563b5142425920ecc97c0c8aa317"
+      image: "ghcr.io/honua-io/honua-server:nightly-compose-executor-4b5ae4f"
+      digest: "sha256:d56327245f409d073bf693939f19a8a114c1f84c0ff685d660e841ca42f41661"
       architectures: [amd64, arm64]
       platformDigests:
-        amd64: "sha256:fde9b58f28994ee16c22f021d7b0c71df0e59b65b976506927b84805e61e5ece"
-        arm64: "sha256:83c65535675fd3e2cf52cdf885c48fea424be271fb14223d405f4631b00efde4"
-      artifactSourceRevision: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+        amd64: "sha256:98f95fd472d710e867f3a3040e803610902ce140dcbb0b5599333d1f8a5bbd33"
+        arm64: "sha256:a833d160a284b2774c82c644ffac6c91fb6ba341ce6c24a4d00208d45aa0cb2a"
+      artifactSourceRevision: "4b5ae4f18805e24e0d6c09eace1f87bade7fa128"
     # ARM64-ON-FARGATE EXCLUSION — CARRIED FORWARD, NOT RE-VERIFIED (honua-release#98).
     # The exclusion was established against the OLD pin (5cad074, index
     # sha256:7b3cffafebf481ca77d9576f7ee2d6d1a6e8e29a1752761763c4887e655467cd), whose ARM64 child
@@ -685,7 +649,10 @@ components:
       export-collection: "1.0.0"
       license-envelope: "2.0"
       studio-ai-transcript: "2.0"
-      database: "259"
+      zarr-support: "v1"
+      staged-artifact-reference: "1"
+      support-telemetry: "v1"
+      database: "297"
     # DB schema floor = highest applied migration in the PINNED source (src/Honua.Server/Migrations/,
     # NNN_ prefix). RE-VERIFIED at 6b6d3b8, not carried forward: none of #3347/#3349/#3352/#3353 adds
     # a migration, so the max is still 106.
@@ -765,11 +732,14 @@ components:
     # and the declared default-deployment journal has 236 scripts. component-versions.v1.json is unchanged.
     # RE-CHECKED AT 45d2e6e7 (2026-12-08): journal digest read with the resolver at the pin; migration_floor is 259
     # (259_AddStudioDraftExpectedCurrentVersion.sql). The conditional raster set is outside the default journal.
-    dbSchema: "259"
+    # RE-CHECKED AT 4b5ae4f1 (2026-12-28): migration_floor is 297 (297_AddReplicaResyncOriginGeneration.sql)
+    # and the default-deployment journal has 289 scripts. eng/release/component-versions.v1.json adds
+    # schemaVersions zarr-support, staged-artifact-reference and support-telemetry; contracts unchanged.
+    dbSchema: "297"
     # Digest of the exact declared migration set at `sha` (upgrade_lock_binding.journal_digest over
     # resolve_trunk_candidate.migration_journal). gate-upgrade and the platform lock bind this set;
     # it moves in lockstep with `sha` and dbSchema.
-    migrationJournalSha256: "sha256:8307ccc4860be29214ce83824fb7068e9525e13fe5b65c91f4abd7cc4c0b88d7"
+    migrationJournalSha256: "sha256:7e03dc879050f5ab17b529240b0dcbd77213bfbcf628be7d64e84a602d1449e9"
 
   honua-console:
     repository: "https://github.com/honua-io/honua-console"
@@ -1837,12 +1807,12 @@ platformLockEvidence:
     # range); the OKF bundle bytes are unchanged against daf56db2.
     catalog:
       repository: "https://github.com/honua-io/honua-server"
-      revision: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+      revision: "4b5ae4f18805e24e0d6c09eace1f87bade7fa128"
       path: "docs/gis/data/feature-catalog.json"
-      sha256: "sha256:16794f74cddae11f5d81c9b0b279213c0a7c476f66f5a025316947333e3c88cf"
+      sha256: "sha256:097b4a062afa32521eb8cb4f97df45a174d9284920f0f3c6f71d1dbad8e2690e"
     okf:
       repository: "https://github.com/honua-io/honua-server"
-      revision: "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+      revision: "4b5ae4f18805e24e0d6c09eace1f87bade7fa128"
       path: "scripts/ci/okf-bundle.v1.json"
       sha256: "sha256:96b1a2e1460fdbaa8d80e4fea6cdb9d1a23709498527f9db65baff1d129aa403"
   # fixtures: AT-CUT. The certified fixture repositories/revisions are chosen at the cut.

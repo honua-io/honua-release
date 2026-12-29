@@ -1,6 +1,6 @@
 """Candidate preparation and the driver plan for the cross-client interop scenarios.
 
-Harness setup is fixture preparation, not a client under test: it seeds the handoff table and
+Harness setup is fixture preparation, not a client under test: it seeds the published tables and
 creates the datasource the publishing clients publish through, using SQL and the admin REST API
 directly. Everything a scenario does goes through the client named on each step.
 """
@@ -15,14 +15,14 @@ SCHEMA = "honua_data"
 
 
 def seed_sql(rx: Any, fixture: dict[str, Any], tag: str) -> str:
-    """The handoff table the .NET SDK publishes (the area table is created by the CLI's import)."""
-    handoff = fixture["handoff"]
-    return f"CREATE SCHEMA IF NOT EXISTS {SCHEMA};\n" + rx._point_table(
-        handoff["tablePrefix"] + tag, handoff["fields"], handoff["features"])
+    """The tables the .NET SDK and the MCP proxy publish (the area table is created by the CLI's import)."""
+    return f"CREATE SCHEMA IF NOT EXISTS {SCHEMA};\n" + "".join(
+        rx._point_table(spec["tablePrefix"] + tag, spec["fields"], spec["features"])
+        for spec in (fixture["handoff"], fixture["proposal"]))
 
 
 def prepare(rx: Any, api: Any, fixture: dict[str, Any], tag: str, db_password: str, psql: list[str] | None = None) -> dict[str, Any]:
-    """Seed the handoff table and create the harness datasource; returns the context the plan needs."""
+    """Seed the published tables and create the harness datasource; returns the context the plan needs."""
     proc = subprocess.run([*(psql or rx.default_psql()), "-v", "ON_ERROR_STOP=1", "-q"], input=seed_sql(rx, fixture, tag),
                           text=True, capture_output=True, check=False)
     if proc.returncode:
@@ -41,7 +41,6 @@ def build_plan(fixture: dict[str, Any], suite_fixture: dict[str, Any], context: 
                scenario_ids: list[str], scenarios: dict[str, dict[str, Any]], base_url: str,
                principals: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     """Everything the orchestrator needs except credentials, which travel in the environment."""
-    import judge
     tag = context["tag"]
     handoff, area, proposal, identity = (fixture[key] for key in ("handoff", "area", "proposal", "identity"))
     sites_layer = published["sites"]["layerId"]
@@ -59,11 +58,9 @@ def build_plan(fixture: dict[str, Any], suite_fixture: dict[str, Any], context: 
         "area": {"tableName": area["tableNamePrefix"] + tag, "service": area["servicePrefix"] + tag,
                  "layerName": area["layerName"], "geometryType": area["geometryType"], "fileName": area["fileName"],
                  "features": area["features"], "render": area["render"], "buffer": area["buffer"]},
-        "proposal": {"packageKey": proposal["packageKeyPrefix"] + tag, "route": proposal["routePrefix"] + tag,
-                     "visibility": proposal["visibility"],
-                     "envelope": {**proposal["envelope"], "body": judge.bound_map_body(fixture, str(sites_layer))},
-                     "proposalPollSeconds": proposal["proposalPollSeconds"],
-                     "publicationPollSeconds": proposal["publicationPollSeconds"]},
+        "proposal": {"schema": SCHEMA, "table": proposal["tablePrefix"] + tag, "service": proposal["servicePrefix"] + tag,
+                     "layerName": proposal["layerName"], "geometryType": proposal["geometryType"],
+                     "fields": list(proposal["fields"]), "proposalPollSeconds": proposal["proposalPollSeconds"]},
         "identity": {"keyName": identity["keyNamePrefix"] + tag, "permissions": identity["permissions"],
                      "siteCount": len(suite_fixture["sites"]["features"]), "revocation": identity["revocation"]},
         "principals": {f"{name}Id": value["id"] for name, value in (principals or {}).items()},

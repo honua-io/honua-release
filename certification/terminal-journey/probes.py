@@ -328,7 +328,8 @@ class McpProxySession:
                 **({"_meta": {"honua.io/workflow-view": workflow_view}} if workflow_view is not None else {}),
             },
         )
-        self.notify("notifications/initialized")
+        if "error" not in response:
+            self.notify("notifications/initialized")
         return response
 
     def list_tools(self) -> list[dict[str, Any]]:

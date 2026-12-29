@@ -6,7 +6,7 @@
   "cells": [
     {"id": "npm-node-geoservices-error", "artifact": "honua-sdk-js", "driver": "npm", "scenario": "geoservices-error-surfacing", "status": "active"},
     {"id": "npm-mcp-tools-list", "artifact": "honua-mcp-server", "driver": "npm-mcp", "scenario": "mcp-tools-list", "status": "active", "executables": {"honua-agent-gateway": "help", "honua-agent-mcp": "help", "honua-mcp": "mcp-stdio", "honua-mcp-proxy": "mcp-proxy", "honua-zero-to-map-release": "help"}},
-    {"id": "npm-mcp-setup-view-tools-list", "artifact": "honua-mcp-server", "driver": "npm-mcp-setup-view", "scenario": "mcp-setup-view-tools-list", "status": "active", "expect": {"workflowView": "setup", "toolCount": 45}},
+    {"id": "npm-mcp-setup-view-tools-list", "artifact": "honua-mcp-server", "driver": "npm-mcp-setup-view", "scenario": "mcp-setup-view-tools-list", "status": "active", "expect": {"workflowView": "setup", "toolCount": 20}},
     {"id": "pypi-python-geoservices-error", "artifact": "honua-sdk-python-wheel", "driver": "pypi", "scenario": "geoservices-error-surfacing", "status": "active"},
     {"id": "pypi-admin-clean-install", "artifact": "honua-admin-python-wheel", "driver": "pypi-admin", "scenario": "clean-install-import", "status": "active"},
     {"id": "nuget-net10-geoservices-error", "artifact": "honua-sdk-dotnet", "driver": "nuget", "scenario": "geoservices-error-surfacing", "status": "active"},
@@ -37,7 +37,7 @@
     {"id": "npm-mcp-workflow", "artifact": "honua-mcp-server", "driver": "npm-mcp-workflow", "scenario": "mcp-workflow", "status": "active"},
     {"id": "interop-publish-query-edit", "artifact": "honua-sdk-dotnet", "driver": "interop", "scenario": "interop-publish-query-edit", "status": "active"},
     {"id": "interop-import-render-buffer", "artifact": "honua-sdk-js", "driver": "interop", "scenario": "interop-import-render-buffer", "status": "active"},
-    {"id": "interop-proposal-approval", "artifact": "honua-sdk-js", "driver": "interop", "scenario": "interop-proposal-approval", "status": "active"},
+    {"id": "interop-proposal-approval", "artifact": "honua-mcp-server", "driver": "interop", "scenario": "interop-proposal-approval", "status": "active"},
     {"id": "interop-api-key-revocation", "artifact": "honua-sdk-js", "driver": "interop", "scenario": "interop-api-key-revocation", "status": "active"},
     {"id": "npm-honua-sdk-installed-runtime", "artifact": "honua-sdk", "driver": "npm-companion", "scenario": "installed-companion-runtime", "status": "active"},
     {"id": "npm-honua-sdk-client-compat-installed-runtime", "artifact": "honua-sdk-client-compat", "driver": "npm-companion", "scenario": "installed-companion-runtime", "status": "active"},
