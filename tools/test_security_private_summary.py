@@ -169,10 +169,8 @@ def test_main_wires_security_summary_env_and_actor(monkeypatch, tmp_path):
         security_summary='', security_summary_json='', security_summary_actor='',
         out=str(output),
     )
-    seen = {}
 
     def fake_collect(rows, token, now, manifest_inputs=None):
-        seen['manifest_inputs'] = manifest_inputs
         return {promise.SECURITY_SUMMARY_ROW: manifest_inputs[promise.SECURITY_SUMMARY_ROW]}
 
     monkeypatch.setattr(promise, 'arguments', lambda: (None, args))

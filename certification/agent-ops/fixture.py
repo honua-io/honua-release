@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from pathlib import Path
 
 from constants import LAYERS, POSTGIS_IMAGE, PRIOR_IMAGE, PROJECTED_CRS
@@ -130,22 +128,3 @@ def write_fixture(work: Path, state: dict) -> Path:
         encoding="utf-8",
     )
     return root
-
-
-def compose_config(root: Path) -> str:
-    """Validate the compose file when the docker CLI is present. No image pull."""
-    env = os.environ.copy()
-    env.setdefault("HONUA_IMAGE", PRIOR_IMAGE)
-    env.setdefault("HONUA_ADMIN_PASSWORD", "local-only")
-    env.setdefault("POSTGRES_PASSWORD", "local-only")
-    completed = subprocess.run(
-        ["docker", "compose", "-f", str(root / "compose.yaml"), "config"],
-        cwd=root,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if completed.returncode != 0:
-        raise RuntimeError(completed.stderr.strip() or "docker compose config failed")
-    return completed.stdout

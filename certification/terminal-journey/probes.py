@@ -168,10 +168,6 @@ def wait_for_ready(url: str, *, timeout_seconds: int) -> tuple[bool, str]:
     return False, last
 
 
-class ComposeError(RuntimeError):
-    pass
-
-
 def resolve_env_default(name: str, default: str) -> str:
     """Honor an explicitly configured value and fall back only when absent."""
     return os.environ.get(name, default)
@@ -382,59 +378,6 @@ def parse_mcp_response(line: bytes) -> dict[str, Any]:
     elif not isinstance(payload.get("method"), str):
         raise McpError("proxy notification has no method")
     return payload
-
-
-def enumerate_tools(bin_path: Path, remote_url: str) -> tuple[tuple[str, ...], str | None, str | None]:
-    """Enumerate the candidate tool surface through the pinned proxy.
-
-    Two fixed attempts, in this order:
-
-    1. the installed executable exactly as npm exposes it, which is the only
-       invocation honua-release#136 permits a customer to make; then
-    2. the same pinned bytes launched by their resolved module path.
-
-    If (1) is silent and (2) works, that difference is itself evidence: the
-    published proxy guards its entry point on ``process.argv[1] ===
-    fileURLToPath(import.meta.url)``, which is false when Node is started through
-    npm's ``node_modules/.bin`` symlink, so the installed executable exits doing
-    nothing. The tool surface is still read from the pinned bytes; the packaging
-    defect is reported alongside it rather than hidden.
-    """
-    attempts: list[tuple[list[str], str]] = [([str(bin_path)], "installed executable")]
-    real = bin_path.resolve()
-    if real != bin_path:
-        attempts.append((["node", str(real)], "resolved module path"))
-
-    first_error: str | None = None
-    for index, (argv, label) in enumerate(attempts):
-        names, error = _enumerate_with(argv, remote_url)
-        if error is None:
-            note = None
-            if index > 0:
-                note = (
-                    "the pinned `honua-mcp-proxy` executable exits silently when launched "
-                    "through npm's node_modules/.bin shim; its published entry point is "
-                    "guarded on `process.argv[1] === fileURLToPath(import.meta.url)`, which "
-                    "the shim path never satisfies. The same pinned bytes were launched by "
-                    f"their resolved module path to read the tool surface ({label}). This is "
-                    "a defect in the pinned client artifact, not in the candidate server."
-                )
-            if index > 0:
-                return names, first_error or "installed executable failed", note
-            return names, None, note
-        if first_error is None:
-            first_error = f"{label}: {error}"
-    return (), first_error or "the pinned proxy could not be started", None
-
-
-def _enumerate_with(argv: list[str], remote_url: str) -> tuple[tuple[str, ...], str | None]:
-    try:
-        with McpProxySession(argv, remote_url) as session:
-            session.initialize()
-            tools = session.list_tools()
-        return tuple(sorted(str(tool.get("name", "")) for tool in tools)), None
-    except (McpError, OSError) as exc:
-        return (), str(exc)
 
 
 # Stage 2 credential preflight. Read-only discovery is not this probe.

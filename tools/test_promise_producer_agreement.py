@@ -1,5 +1,4 @@
 """The release promise contract and the workflows it names agree on rows, run names, artifacts and result files."""
-from pathlib import Path
 import re
 
 import pytest

@@ -22,7 +22,7 @@ from test_installer_package import (
 )
 from test_platform import _real_files
 from test_platform_lock import DIGEST, INSTALLER_PACKAGE, REVISION, evidence_manifest, valid_lock
-from test_release_promise_v2 import ADMISSION, CANDIDATE, LOCK, LOCK_BYTES, built_row, receipt, run
+from test_release_promise_v2 import LOCK, built_row, receipt
 from test_run_runs_itself_qualification import FakeRunsItselfAws, FakeTap, _config as _ri_config, _deps as _ri_deps, _fake_gate_runner
 from test_runs_itself_install import FakeAws as FakeInstallAws, _config as _install_config
 

@@ -12,7 +12,6 @@ Run: python -m pytest tools/test_platform.py    (or: python tools/test_platform.
 """
 from __future__ import annotations
 
-import base64
 import copy
 import json
 from functools import partial

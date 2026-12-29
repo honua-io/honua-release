@@ -107,7 +107,7 @@ def require_on_trunk(run_sha: str, compare_to_trunk: dict) -> None:
 RUN_SEARCH_LIMIT = 1000   # GitHub's workflow-run listing returns at most this many results
 
 
-def select_run(runs_payload: dict, pinned: str, digest: str) -> dict:
+def select_run(runs_payload: dict, digest: str) -> dict:
     """The deciding execution among ALL workflow_dispatch runs whose title names the pinned digest (the
     title is only an index), chosen BEFORE any qualification. It fails closed: the collection must be
     complete, no candidate may still be running, every candidate needs a valid updated_at (when its
@@ -242,7 +242,7 @@ def resolve(pinned: str, component: dict, sdk_version: str | None,
     try:
         repo, digest = pinned_image(component)
         runs = _all_runs(get_json)
-        run = select_run(runs, pinned, digest)
+        run = select_run(runs, digest)
         run_sha = str(run.get("head_sha") or "")
         verify_run(run, run_sha)
         if run_sha == pinned:

@@ -910,7 +910,7 @@ class CredentialPreflightTests(unittest.TestCase):
 
             with mock.patch.object(probes, "wait_for_ready", return_value=(True, "Ready")), mock.patch.object(
                 probes, "http_get", return_value=probes.HttpResult(401, b"", "text/plain")
-            ), mock.patch.object(probes, "enumerate_tools", return_value=((), "proxy down", None)), mock.patch.object(
+            ), mock.patch.object(
                 gate, "assert_disabled"
             ), mock.patch.dict(
                 os.environ, {"HONUA_ADMIN_PASSWORD": self.ADMIN_KEY}
@@ -933,15 +933,6 @@ class ProbeTests(unittest.TestCase):
         http_get.return_value = probes.HttpResult(200, b"Not ready", "text/plain")
         ready, _detail = probes.wait_for_ready("http://example/ready", timeout_seconds=0)
         self.assertFalse(ready)
-
-    @mock.patch.object(probes, "_enumerate_with")
-    def test_broken_installed_proxy_remains_an_error(self, enumerate_with):
-        enumerate_with.side_effect = [((), "exited silently"), (("tool",), None)]
-        with mock.patch.object(Path, "resolve", return_value=Path("/real/proxy.js")):
-            names, error, note = probes.enumerate_tools(Path("/shim/proxy"), "http://example/mcp")
-        self.assertEqual(names, ("tool",))
-        self.assertIn("installed executable", error)
-        self.assertIsNotNone(note)
 
 
 class NpmInstallEnvironmentTests(unittest.TestCase):

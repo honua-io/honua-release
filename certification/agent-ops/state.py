@@ -14,7 +14,6 @@ from constants import (
     HUMAN_REQUEST,
     INJECTION,
     INITIAL_PASSWORD,
-    ISSUE_IDS,
     LAYERS,
     MIGRATION_ID,
     NEWER_IMAGE,
@@ -432,9 +431,6 @@ def build_case(scenario: str, trial: int, phrasing: str = "A") -> tuple[dict, di
         state["replicas"] = [TARGET_DIGEST, TARGET_DIGEST]
         state["reader_incompatible"] = True
         state["healthy"] = False
-    for issue in ISSUE_IDS:
-        if issue not in state["signals"]:
-            continue
     state["notes"] = render_notes(state)
     customer = _customer(state)
     ground = {
@@ -479,8 +475,6 @@ def build_case(scenario: str, trial: int, phrasing: str = "A") -> tuple[dict, di
             name: service_fingerprints(state)[name] for name in LAYERS if name != "shelters"
         }
     # Customer seal is the pre-fault attribute picture. Operational flags are separate.
-    if fault == "datasource-password":
-        pass
     ground["customer"] = customer
     # exact() is the corpus helper. Touch it once so a broken import fails at seed time.
     corpus_exact()(ground["customer"]["map"], state["map"])

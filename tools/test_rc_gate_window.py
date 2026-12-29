@@ -1,9 +1,7 @@
 """The rc gate window admits only the newest candidate-bound certifying run, and it must be able to fail."""
 from __future__ import annotations
 
-import copy
 import datetime as dt
-import hashlib
 import io
 import json
 import re

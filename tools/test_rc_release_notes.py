@@ -44,12 +44,6 @@ def test_rc_notes_report_the_ai_gates_as_preview_evidence_outside_rc_admission()
     assert "honua-release#883" in text
 
 
-if __name__ == "__main__":
-    test_rc_notes_name_the_forward_ga_qualification_policy()
-    test_rc_notes_report_the_ai_gates_as_preview_evidence_outside_rc_admission()
-    print("PASS test_rc_notes_name_the_forward_ga_qualification_policy")
-
-
 def test_rc_notes_place_the_committed_narrative_under_the_rc_title():
     narrative = (Path(__file__).resolve().parents[1] / "release-notes" / "2026.1.md").read_text(encoding="utf-8")
     text = notes.render({"components": {}}, "| gate | pass |", "2026.1-rc.3", None, None, [], narrative)

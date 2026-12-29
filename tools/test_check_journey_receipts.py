@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import copy
 import json
 import re
 import subprocess
@@ -444,7 +443,7 @@ def test_reusable_workflow_downloads_named_run_and_enforces_report():
 
 @pytest.mark.parametrize("override", [{"head_branch": "feature"}, {"event": "pull_request"},
     {"path": ".github/workflows/untrusted.yml"}, {"id": 999}, {"run_attempt": 1}])
-def test_workflow_refuses_untrusted_producer_run(tmp_path, override):
+def test_workflow_refuses_untrusted_producer_run(override):
     workflow = yaml.safe_load((checker.ROOT / ".github/workflows/gate-journey.yml").read_text())
     step = next(s for s in workflow["jobs"]["journey"]["steps"]
                 if s.get("name") == "Verify the receipt producer is a trunk workflow run")

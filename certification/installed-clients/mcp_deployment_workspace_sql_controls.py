@@ -1,5 +1,4 @@
 """Actual isolated SQL query mapping; controlled DDL is not a migration/lifecycle proof."""
-import json
 import os
 import re
 import subprocess

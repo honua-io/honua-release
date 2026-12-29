@@ -413,7 +413,6 @@ def grpc_client_digest(published: dict[str, Any], lane: str) -> str:
     client = published.get(lane, {})
     value = client.get("integrity") if lane == "grpc-typescript" else client.get("digest")
     if lane == "grpc-typescript":
-        import base64
         try:
             raw = base64.b64decode(value.removeprefix("sha512-"), validate=True) if isinstance(value, str) and value.startswith("sha512-") else b""
         except ValueError:

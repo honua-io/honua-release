@@ -14,7 +14,6 @@ import xml.etree.ElementTree as ElementTree
 from .client import (
     HTTP_BAD_REQUEST,
     HTTP_OK,
-    HTTP_SERVER_ERROR,
     CheckOutcome,
     HttpResult,
     RequestSpec,

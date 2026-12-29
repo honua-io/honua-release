@@ -26,7 +26,6 @@ KEY_SALT = b"s" * 32
 class OfflineNormalApi:
     def __init__(self, fault=None):
         self.value = None
-        self.index = None
         self.active = False
         self.fault = fault
         self.create_calls = 0

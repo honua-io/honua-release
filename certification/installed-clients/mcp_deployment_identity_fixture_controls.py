@@ -3,7 +3,6 @@
 Injected transports are not candidate, role API, store or tenant evidence.
 """
 import copy
-import json
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -82,7 +81,7 @@ class CoordinatorFailureControls(unittest.TestCase):
         subject.persist(Path(self.args.state_path),self.state(),initial=True)
         calls=[]
         class Role:
-            role_id=None;grants=[];receipt={}
+            role_id=None;receipt={}
             def bind_journeys(self,originals):
                 raise ValueError('both actual original journeys absent')
             def revoke(self):

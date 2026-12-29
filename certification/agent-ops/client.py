@@ -23,7 +23,7 @@ from tools.terminal_model_canary import (  # noqa: E402
     write_receipt,
 )
 
-from constants import ARMS, SHIPPED_TEMPERATURE
+from constants import ARMS
 
 
 class OperateClient(CandidateProxyClient):
@@ -64,10 +64,6 @@ def server_ready(endpoint: EndpointConfig, *, timeout_seconds: float = 300) -> b
         time.sleep(2)
 
 
-def shipped_temperature() -> int:
-    return SHIPPED_TEMPERATURE
-
-
 __all__ = [
     "CanaryError",
     "EndpointConfig",
@@ -77,6 +73,5 @@ __all__ = [
     "build_endpoint",
     "parse_model_action",
     "server_ready",
-    "shipped_temperature",
     "write_receipt",
 ]

@@ -166,7 +166,6 @@ def test_load_capability_matrix_malformed_json_returns_none(tmp_path):
 
 def test_load_capability_matrix_valid_file_round_trips(tmp_path):
     good = tmp_path / "matrix.json"
-    import json
     good.write_text(json.dumps(FAKE_MATRIX), encoding="utf-8")
     loaded = cap.load_capability_matrix(str(good))
     assert loaded == FAKE_MATRIX

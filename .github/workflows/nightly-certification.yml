@@ -597,8 +597,6 @@ jobs:
       dr_producer_run_id: ${{ needs.dr.outputs.producer_run_id }}
       launch_stack_run_id: ${{ needs.cloud_qualification.outputs.launch_stack_run_id }}
       runs_itself_run_id: ${{ needs.cloud_qualification.outputs.runs_itself_run_id }}
-      # Nightly includes the advisory genuine-model verdict for its ECS cell.
-      genuine_model: true
     secrets: inherit
 
   mint:

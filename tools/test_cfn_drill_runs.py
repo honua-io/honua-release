@@ -332,7 +332,7 @@ def test_teardown_finds_the_stacks_by_name_when_the_journal_is_lost(make_drill):
     assert deleted == [drill.name("steps"), drill.name("restored"), drill.name("source")]
 
 
-def test_a_teardown_that_leaves_something_is_red_and_gets_no_receipt(make_drill, tmp_path):
+def test_a_teardown_that_leaves_something_is_red_and_gets_no_receipt(make_drill):
     drill = make_drill()
     restore(drill)
     verify(drill)
