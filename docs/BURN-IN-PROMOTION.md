@@ -181,11 +181,16 @@ skipped with a warning rather than stopping the check of every other candidate. 
 the lock signature against the validated minting workflow: `gh attestation verify` for a
 `release-train.yml` attestation, `cosign verify-blob` bound to `nightly-certification.yml` at the source
 commit for a nightly mint.
-The independent human approval and signature gates remain mandatory. `promote.yml` publishes the
-minting train's exact signed lock and artifacts as `honua-2026.1.0` (then `honua-2026.1.Z`) and moves
-npm, container, Helm and install-manifest channels. Only promotion may move those pointers.
+The independent human approval and signature gates remain mandatory. `promote.yml` signs and pushes
+the publication tag, creates the GitHub Release with the minting train's exact signed lock and
+artifacts as `honua-2026.1.0` (then `honua-2026.1.Z`), and dispatches `honua-server`'s
+`promote-server-tags.yml` on the `ga` channel to move GHCR GA tags (`:<version>`, `:<version>-aot`,
+`:<year>.<n>` for patch releases, `:latest`, and `:latest-aot`). `promote.yml` does not move npm
+dist-tags, `:stable`, Helm channels, or install-manifest channels; see
+[RELEASE-CUT-CHECKLIST.md](RELEASE-CUT-CHECKLIST.md) and
+[RELEASE-WITHDRAWAL.md](RELEASE-WITHDRAWAL.md).
 
-Preview qualification is informational; failed or unknown cleanup, leaked run-owned resources and run cost overruns remain fatal. EKS teardown always executes and its independent workflow/aggregation checks retain the pre-amendment safety bar.
+Preview qualification is informational; failed or unknown cleanup, leaked run-owned resources and run cost overruns remain fatal. Terraform cloud cells were retired during the 2026.1 cycle (see [RETIRED-CLOUD-CELLS.md](RETIRED-CLOUD-CELLS.md)); 2026.1 has no EKS teardown workflow.
 
 ## Owner-approved patch profile (2026-10-17)
 
