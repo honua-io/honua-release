@@ -504,6 +504,10 @@ class SeamTests(unittest.TestCase):
                 self.assertEqual(evaluate(sid, {**observations, (sid, step): obs(sid, step, **payload)}, p)[0], "fail")
 
 
+REVOCATION_PROBE = {"service": "s", "layerId": 741, "serviceAddress": {"serviceId": "svc-s", "serviceLayerIndex": 0},
+                    "revokedAt": None, "observationSeconds": 30, "confirmations": 2}
+
+
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -567,8 +571,7 @@ class RunnerTests(unittest.TestCase):
                 return {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "data": {"code": "permission_denied"}}}
 
         interop = self.orchestrator.Interop.__new__(self.orchestrator.Interop)
-        probe = {"service": "s", "layerId": 741, "serviceAddress": {"serviceId": "svc-s", "serviceLayerIndex": 0},
-                 "revokedAt": None, "observationSeconds": 30, "confirmations": 2}
+        probe = REVOCATION_PROBE
         hung = interop._mcp_revoked(Hanging(), probe)
         self.assertTrue(hung["timedOut"])
         self.assertFalse(judge.oracle_revocation_observed(hung, FIXTURE)[0])
@@ -593,6 +596,15 @@ class RunnerTests(unittest.TestCase):
                 code = "permission_denied" if self.calls == 1 else "internal"
                 return {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "data": {"code": code}}}
 
+        unhealthy = interop._mcp_revoked(ThenServerError(), probe)
+        self.assertEqual(unhealthy["confirmations"], ["internal", "internal"])
+        self.assertFalse(judge.oracle_revocation_observed(unhealthy, FIXTURE)[0])
+        self.assertEqual(mcp.MCP_TIMEOUT_SECONDS, 120)
+
+    def test_mcp_revocation_is_confirmed_on_new_sessions_once_the_proxy_ends_the_refused_one(self):
+        mcp = self.orchestrator.probes
+        interop = self.orchestrator.Interop.__new__(self.orchestrator.Interop)
+
         def upstream(status):
             """The proxy's reply when the server answers its request with an HTTP error."""
             reply = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "data": {"statusCode": status, "retryable": False}}}
@@ -602,7 +614,7 @@ class RunnerTests(unittest.TestCase):
             """Revoke against a session the proxy ends on its first HTTP refusal."""
             with mock.patch.object(mcp, "McpProxySession") as sessions:
                 sessions.return_value.__enter__.return_value = reconnected
-                observed = interop._mcp_revoked(ended, probe)
+                observed = interop._mcp_revoked(ended, REVOCATION_PROBE)
             for opened in sessions.call_args_list:
                 self.assertEqual(opened, mock.call(ended.argv, ended.remote_url, env=ended.env))
             return observed
@@ -616,11 +628,6 @@ class RunnerTests(unittest.TestCase):
                                    (upstream(401), upstream(500)), (upstream(401), accepted), (upstream(401), hanging)):
             observed = observe(ended, reconnected)
             self.assertFalse(judge.oracle_revocation_observed(observed, FIXTURE)[0], observed)
-
-        unhealthy = interop._mcp_revoked(ThenServerError(), probe)
-        self.assertEqual(unhealthy["confirmations"], ["internal", "internal"])
-        self.assertFalse(judge.oracle_revocation_observed(unhealthy, FIXTURE)[0])
-        self.assertEqual(mcp.MCP_TIMEOUT_SECONDS, 120)
 
     def test_imported_attributes_are_the_properties_column(self):
         """The import stores gid and name inside the JSON properties column, not as columns."""
