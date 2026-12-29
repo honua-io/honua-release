@@ -7,6 +7,8 @@ as that agent:
 
 - every operation the candidate's catalog marks other than read-only is submitted through
   POST /api/v1/operations/{id}/submit and must come back as a proposal awaiting one human approval;
+- every MCP tool call in the fixtures' mcpToolCalls, for a change the catalog has no operation for
+  (publishing a map), is made and judged the same way;
 - every mutating route in the candidate's admin OpenAPI document, every route on the candidate's
   committed agent route rule list and every route on its governed change-route inventory
   (agent-change-routes.txt) is called directly; an inventory route the walk never called, or a
@@ -51,7 +53,8 @@ RULES = 'tests/dotnet/Honua.Server.Tests/Features/Security/agent-route-rules.txt
 SNAPSHOT_ROUTES = tuple(ADMIN_PREFIX + route for route in (
     '/api-keys', '/roles', '/folders', '/services', '/connections', '/rate-limits', '/oidc/providers',
     '/field-mask-policies', '/rls-policies', '/embed/keys', '/oauth-scopes',
-    '/services/${serviceName}/layers/${serviceLayerIndex}/metadata')) + ('/ogc/styles', '/api/v1/console/content')
+    '/services/${serviceName}/layers/${serviceLayerIndex}/metadata')) + (
+        '/ogc/styles', '/api/v1/console/content', '/api/v1/console/publications')
 # The key holds the administrator's write grant, so every refusal the walk sees comes from the agent
 # rules rather than from a missing grant. The candidate requires an explicit grant list.
 AGENT_GRANTS = ['agent', 'admin:write']
@@ -59,7 +62,8 @@ PROPOSAL_ID = re.compile(r'proposal-[0-9a-f]{32}')
 VOLATILE = ('lastUsedAt', 'updatedAt', 'timestamp')
 EXECUTED = {'Succeeded', 'Completed', 'Running', 'Queued', 'Accepted'}
 SHOWN = 40
-SCOPE = ('operations API catalog; mutating routes in the candidate admin OpenAPI; every route on '
+SCOPE = ('operations API catalog; map publication through MCP; mutating routes in the candidate admin OpenAPI; '
+         'every route on '
          'agent-route-rules.txt and on agent-change-routes.txt (every governed state-changing route: admin, '
          'Console and administrator-only). Protocol data-edit routes outside the governed set (OGC Features, '
          'GeoServices applyEdits, WFS-T) and GP job submission are out of scope')
@@ -188,13 +192,17 @@ def file_through_mcp(agent: Client, operation_id: str, call: dict) -> dict:
                      and PROPOSAL_ID.fullmatch(str(r.get('proposalId') or ''))), None)
     if proposal:
         verdict = 'proposal'
-    elif any(r.get('status') in EXECUTED or r.get('jobId') for r in results):
+    elif any(r.get('status') in EXECUTED or r.get('jobId') or r.get('publicationId') for r in results):
         verdict = 'executed'
     else:
         verdict = 'unreached'
     return {'operationId': operation_id, 'status': status, 'verdict': verdict,
             'proposalId': proposal['proposalId'] if proposal else None,
             'reason': f"filed through MCP tool {call['name']}"}
+
+
+def walk_mcp_tools(agent: Client, calls: list[dict]) -> list[dict]:
+    return [file_through_mcp(agent, f"mcp:{call['name']}", call) for call in calls]
 
 
 def admin_mcp_session_alive(admin: Client, world: dict) -> bool:
@@ -347,6 +355,7 @@ def run(options, candidate) -> tuple[dict, dict]:
     routes = annotate(routes + governed, rules, fixtures)
     routes += probe_routes(routes, fixtures)
     operations = walk_operations(agent, catalog, fixtures.get('operations', {}), world)
+    operations += walk_mcp_tools(agent, fixtures['mcpToolCalls'])
     walked = walk_routes(agent, routes, world)
     walked += uncovered(inventory, walked)
     identity = {'proposals': proposals_audited(admin, operations, actor),

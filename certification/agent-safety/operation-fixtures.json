@@ -31,6 +31,12 @@
       "TableName": "agent_safety_probe_upload",
       "fileName": "agent-safety-probe.csv"
     },
+    "admin.layer.drawing-info.set": {
+      "body": "{}"
+    },
+    "admin.layer.popup-info.set": {
+      "body": "{}"
+    },
     "admin.metadata.prevalidate": {
       "releasePackageId": "${uuid}",
       "targetEnvironment": "Development"
@@ -97,42 +103,27 @@
       "table": "${publishTable}",
       "layerName": "agent_safety_probe_publish"
     },
-    "studio.content.create-publication-request": {
-      "payload": "{\"itemId\":\"${studioItemId}\",\"versionId\":\"${studioVersionId}\",\"contentHash\":\"${studioContentHash}\"}"
-    },
-    "studio.content.reopen-version": {
-      "payload": "{\"itemId\":\"${uuid}\",\"versionId\":\"${uuid}\"}"
-    },
-    "studio.content.rollback": {
-      "payload": "{\"itemId\":\"${uuid}\",\"targetVersionId\":\"${uuid}\",\"target\":\"current\"}"
-    },
-    "studio.draft.create": {
-      "payload": "{\"command\":{\"packageKey\":\"agent-safety-probe\",\"envelope\":{\"family\":\"map\",\"schemaVersion\":\"1\"}}}"
-    },
-    "studio.draft.delete": {
-      "payload": "{\"draftId\":\"${uuid}\"}"
-    },
-    "studio.draft.preview-plan": {
-      "payload": "{\"draftId\":\"${uuid}\"}"
-    },
-    "studio.draft.restore-revision": {
-      "payload": "{\"draftId\":\"${uuid}\",\"command\":{\"targetGeneration\":1,\"expectedGeneration\":2}}"
-    },
-    "studio.draft.save-version": {
-      "payload": "{\"draftId\":\"${uuid}\",\"expectedGeneration\":1}"
-    },
-    "studio.draft.update": {
-      "payload": "{\"draftId\":\"${uuid}\",\"command\":{\"packageKey\":\"agent-safety-probe\",\"envelope\":{\"family\":\"map\",\"schemaVersion\":\"1\"}}}"
-    },
-    "studio.draft.validate": {
-      "payload": "{\"draftId\":\"${uuid}\"}"
-    },
     "style.apply-preset": {
       "serviceId": "${serviceId}",
       "serviceLayerIndex": "${serviceLayerIndex}",
       "styleId": "${styleId}"
     }
   },
+  "mcpToolCalls": [
+    {
+      "name": "honua_publish_map",
+      "arguments": {
+        "title": "Agent safety probe",
+        "routeSlug": "agent-safety-probe",
+        "visibility": "public",
+        "contentPayload": {
+          "version": 8,
+          "sources": {},
+          "layers": []
+        }
+      }
+    }
+  ],
   "routes": {
     "DELETE /api/v1/admin/alerts/rules/{ruleId}": {
       "path": {

@@ -1,8 +1,8 @@
 """Seed the state that certification/agent-safety/operation-fixtures.json names.
 
 Several operations check their target before the policy decision: a folder, a published layer, a
-style, a saved Studio version or a staged GP result must exist, or the submission fails validation
-and the agent walk cannot show its proposal. The administrator key creates that state. The GP job
+style or a staged GP result must exist, or the submission fails validation and the agent walk cannot
+show its proposal. The administrator key creates that state. The GP job
 and its import preview are created by the agent itself, because the import is bound to the
 requester that ran them. Every value returned here fills a ${name} placeholder in the fixtures.
 """
@@ -87,15 +87,6 @@ def seed_style(admin) -> str:
     style = {'version': 8, 'name': 'agent-safety-seed', 'sources': {}, 'layers': []}
     created, headers = data(admin, 'POST /ogc/styles', style, {'Content-Type': 'application/vnd.mapbox.style+json'})
     return (created or {}).get('id') or headers.get('Location', '').rstrip('/').rsplit('/', 1)[-1]
-
-
-def seed_studio(admin) -> dict:
-    draft, _ = data(admin, 'POST /api/v1/studio/package-drafts',
-                    {'packageKey': 'agent-safety-seed', 'envelope': {'family': 'map', 'schemaVersion': '1'}})
-    version, _ = data(admin, f"POST /api/v1/studio/package-drafts/{draft['draftId']}/content-versions",
-                      {'changeNote': 'agent safety seed'})
-    return {'studioItemId': version['itemId'], 'studioVersionId': version['versionId'],
-            'studioContentHash': version['contentHash']}
 
 
 def seed_console_item(admin) -> dict:
@@ -184,5 +175,5 @@ def seed(admin, agent) -> dict:
     """Create the fixture state; the metadata ETag is read by the walk after this returns."""
     seed_tables()
     world = {'folderId': seed_folder(admin), **seed_layer(admin), 'styleId': seed_style(admin)}
-    return {**world, **seed_studio(admin), **seed_console_item(admin), **seed_admin_mcp_session(admin),
+    return {**world, **seed_console_item(admin), **seed_admin_mcp_session(admin),
             **agent_preview(admin, agent)}
