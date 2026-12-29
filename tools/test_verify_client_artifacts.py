@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import io
 import json
+import ssl
 import tarfile
 import zipfile
 
@@ -524,14 +526,13 @@ def test_verifier_cli_reports_a_registry_outage_with_its_own_exit_status(monkeyp
     assert 'TRANSIENT' in capsys.readouterr().out
 
 
-def test_registry_incomplete_read_is_retried_with_backoff_then_succeeds(monkeypatch):
-    import http.client
+@pytest.mark.parametrize('error', [
+    http.client.IncompleteRead(b'{"o', 10),
+    ssl.SSLError('EOF occurred in violation of protocol'),
+])
+def test_registry_incomplete_read_is_retried_with_backoff_then_succeeds(monkeypatch, error):
     calls, sleeps = [], []
-    answers = [
-        http.client.IncompleteRead(b'{"o', 10),
-        http.client.IncompleteRead(b'{"ok"', 6),
-        b'{"ok": true}',
-    ]
+    answers = [error, error, b'{"ok": true}']
 
     def open_(url, headers):
         calls.append(url)
@@ -548,7 +549,6 @@ def test_registry_incomplete_read_is_retried_with_backoff_then_succeeds(monkeypa
 
 
 def test_registry_incomplete_read_that_outlasts_retries_exits_transient(monkeypatch, tmp_path, capsys):
-    import http.client
     calls = []
 
     def open_(url, headers):

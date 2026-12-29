@@ -4,9 +4,11 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import tarfile
+import urllib.error
 from urllib.parse import urlparse
 import zipfile
 
@@ -1007,6 +1009,13 @@ def test_transport_reports_a_persistent_connection_failure(monkeypatch):
         preflight.UrllibTransport().get("https://registry.npmjs.org/x")
 
 
+_CONNECTION_ERROR_FACTORIES = (
+    lambda: http.client.RemoteDisconnected("closed"),
+    lambda: http.client.IncompleteRead(b"{", 2),
+    lambda: ConnectionResetError("reset"),
+)
+
+
 def _scripted_transport_errors(monkeypatch, phase: str, errors: list[Exception]):
     calls, sleeps = [], []
 
@@ -1021,10 +1030,18 @@ def _scripted_transport_errors(monkeypatch, phase: str, errors: list[Exception])
                 raise errors.pop(0)
             return super().read(*args, **kwargs)
 
+    class _ErrorBody(urllib.error.HTTPError):
+        def read(self, *args, **kwargs):
+            if errors:
+                raise errors.pop(0)
+            return b""
+
     def urlopen(request, timeout):  # noqa: ARG001
         calls.append(request.full_url)
         if phase == "open" and errors:
             raise errors.pop(0)
+        if phase == "http_error_read" and errors:
+            raise _ErrorBody(request.full_url, 502, "Bad Gateway", {}, io.BytesIO())
         return _Body(b"{}")
 
     monkeypatch.setattr(preflight.urllib.request, "urlopen", urlopen)
@@ -1032,12 +1049,8 @@ def _scripted_transport_errors(monkeypatch, phase: str, errors: list[Exception])
     return calls, sleeps
 
 
-@pytest.mark.parametrize("phase", ["open", "read"])
-@pytest.mark.parametrize("factory", [
-    lambda: __import__("http.client").client.RemoteDisconnected("closed"),
-    lambda: __import__("http.client").client.IncompleteRead(b"{", 2),
-    lambda: ConnectionResetError("reset"),
-])
+@pytest.mark.parametrize("phase", ["open", "read", "http_error_read"])
+@pytest.mark.parametrize("factory", _CONNECTION_ERROR_FACTORIES)
 def test_transport_retries_dropped_or_truncated_connections_then_succeeds(monkeypatch, phase, factory):
     calls, sleeps = _scripted_transport_errors(monkeypatch, phase, [factory()])
     response = preflight.UrllibTransport().get("https://registry.npmjs.org/x")
@@ -1046,12 +1059,8 @@ def test_transport_retries_dropped_or_truncated_connections_then_succeeds(monkey
     assert sleeps == [preflight.REQUEST_DELAYS[1]]
 
 
-@pytest.mark.parametrize("phase", ["open", "read"])
-@pytest.mark.parametrize("factory", [
-    lambda: __import__("http.client").client.RemoteDisconnected("closed"),
-    lambda: __import__("http.client").client.IncompleteRead(b"{", 2),
-    lambda: ConnectionResetError("reset"),
-])
+@pytest.mark.parametrize("phase", ["open", "read", "http_error_read"])
+@pytest.mark.parametrize("factory", _CONNECTION_ERROR_FACTORIES)
 def test_transport_raises_preflight_error_after_persistent_dropped_or_truncated_connections(monkeypatch, phase, factory):
     errors = [factory() for _ in preflight.REQUEST_DELAYS]
     calls, sleeps = _scripted_transport_errors(monkeypatch, phase, errors)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -365,7 +366,6 @@ def test_preserved_rehearsal_expires_at_platform_mint(committed, release, advanc
 
 
 def test_customer_install_doc_scopes_amd64_and_matches_current_pins():
-    import re
     doc_path = vcim.PLATFORM_MANIFEST_PATH.parent / "docs" / "CUSTOMER-INSTALL.md"
     text = doc_path.read_text(encoding="utf-8")
     platform = vcim._load_yaml(vcim.PLATFORM_MANIFEST_PATH)

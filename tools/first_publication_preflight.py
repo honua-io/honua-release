@@ -37,6 +37,7 @@ import yaml
 import bsr_archive
 import no_redirect
 from digests import sha256_digest, sha256_hex
+from github_api import is_throttling_message
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RECEIPT_PATH = REPO_ROOT / "certification" / "first-publication" / "preflight.v1.json"
@@ -212,14 +213,15 @@ class UrllibTransport:
         # The anonymous GHCR pull token goes only to ghcr.io/v2/ and never follows a redirect.
         opener = no_redirect.opener().open if bearer else urllib.request.urlopen
         try:
-            with opener(request, timeout=60) as response:
-                final = response.geturl()
+            try:
+                with opener(request, timeout=60) as response:
+                    final = response.geturl()
+                    _require_host(final)
+                    return Response(response.status, response.read(), final, _header_map(response))
+            except urllib.error.HTTPError as exc:
+                final = exc.geturl() or url
                 _require_host(final)
-                return Response(response.status, response.read(), final, _header_map(response))
-        except urllib.error.HTTPError as exc:
-            final = exc.geturl() or url
-            _require_host(final)
-            return Response(exc.code, exc.read(), final, _header_map(exc))
+                return Response(exc.code, exc.read(), final, _header_map(exc))
         except (OSError, http.client.HTTPException) as exc:
             raise _TransientProbeFailure() from exc
 
@@ -275,18 +277,7 @@ def _inconclusive_github_denial(response: Response) -> bool:
     """True when GitHub refused the request instead of answering whether the repo exists."""
     if response.status not in {403, 429}:
         return False
-    text = response.body.decode("utf-8", errors="replace").lower()
-    return any(
-        marker in text
-        for marker in (
-            "rate limit",
-            "secondary rate",
-            "too many requests",
-            "temporarily blocked",
-            "automated requests",
-            "abuse detection",
-        )
-    )
+    return is_throttling_message(response.body.decode("utf-8", errors="replace"))
 
 
 class QgisRepoProbe:
