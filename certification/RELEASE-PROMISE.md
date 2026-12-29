@@ -318,9 +318,11 @@ a failing receipt.
   `honua admin import`), so the `sdk-contract` row fails until it does.
 - `gate-rc2-aot-soak.yml` reads `architecture` and `platformDigest` from the soak proof, which the
   honua-server producer does not write yet, so `aot-soak` fails for every candidate until it does.
-- `gate-rc2-aot-regression.yml`, `gate-rc2-aot-soak.yml` and `gate-sbom.yml` need a proof run or a
-  frozen lock run, so an operator dispatches them. `dispatch-promise-producers.yml` starts the others
-  daily and whenever the pins change.
+- `gate-rc2-aot-regression.yml` and `gate-rc2-aot-soak.yml` need a honua-server proof run.
+  `aot-gate-evidence.yml` makes that run for trunk's pins every Monday and starts both gates with it; an
+  operator dispatches it after a pin change, and dispatches the gates directly for a candidate snapshot.
+- `gate-sbom.yml` needs a frozen lock run, so an operator dispatches it. `dispatch-promise-producers.yml`
+  starts the others daily and whenever the pins change.
 
 ## Producer changes owed by honua-server
 
