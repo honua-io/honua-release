@@ -2,7 +2,7 @@
 # server#2243/devops#113 at the gate level):
 #
 #  1. metric-contract — REAL and deployment-independent. Parses the platform's actual alert rules
-#     (honua-helm's PrometheusRule, honua-devops' recording/alert rules) and this gate's own metric
+#     (honua-helm's PrometheusRule) and this gate's own metric
 #     names, and requires every Honua series they reference to be declared in honua-server's
 #     eng/telemetry/slo-metric-contract.v1.json — a contract the server integration-tests against its
 #     real /metrics exposition. This is the check that was missing when #5 was filed: three
@@ -135,7 +135,6 @@ jobs:
       - name: Clone the alert-rule consumers
         env:
           GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
-          DEVOPS_REVISION: 694514001ef6b05dc8f3c0479b6e14cf222bc7e7
         run: |
           set -uo pipefail
           ROOT="$RUNNER_TEMP/components"; mkdir -p "$ROOT"; echo "REPOS_ROOT=$ROOT" >> "$GITHUB_ENV"
