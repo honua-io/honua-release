@@ -190,7 +190,7 @@ dist-tags, `:stable`, Helm channels, or install-manifest channels; see
 [RELEASE-CUT-CHECKLIST.md](RELEASE-CUT-CHECKLIST.md) and
 [RELEASE-WITHDRAWAL.md](RELEASE-WITHDRAWAL.md).
 
-Preview qualification is informational; failed or unknown cleanup, leaked run-owned resources and run cost overruns remain fatal. (Historical pre-2026.1 workflows also required EKS teardown checks; 2026.1 has no EKS teardown workflow.)
+Preview qualification is informational; failed or unknown cleanup, leaked run-owned resources and run cost overruns remain fatal. Terraform cloud cells were retired during the 2026.1 cycle (see [RETIRED-CLOUD-CELLS.md](RETIRED-CLOUD-CELLS.md)); 2026.1 has no EKS teardown workflow.
 
 ## Owner-approved patch profile (2026-10-17)
 
