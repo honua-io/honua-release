@@ -588,3 +588,37 @@ def test_rollback_uses_published_ga_tag(tmp_path, candidate_tag, expected_tag):
     assert report["scanned_releases"] == ["honua-2025.1.0"]
     download = next(call for call in calls if call[:2] == ("release", "download"))
     assert download[2] == "honua-2025.1.0"
+
+
+@pytest.mark.parametrize("error_factory,expected_detail", [
+    (lambda cmd: subprocess.TimeoutExpired(cmd, 60), "timed out"),
+    (lambda cmd: OSError("permission denied"), "could not run"),
+])
+def test_provider_timeout_or_oserror_marks_child_failed_and_persists_receipt(
+    tmp_path, monkeypatch, error_factory, expected_detail
+):
+    a, b, env = _fixture(tmp_path)
+    real_run = subprocess.run
+    observe_calls = 0
+
+    def flaky_run(cmd, *args, **kwargs):
+        nonlocal observe_calls
+        if "observe" in cmd and "deploy/east" in cmd:
+            observe_calls += 1
+            if observe_calls == 2:
+                raise error_factory(cmd)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(rollback.subprocess, "run", flaky_run)
+    result = _run(tmp_path, a, b, env)
+    assert result["status"] == "ManualInterventionRequired"
+    failed = next(c for c in result["children"] if c["id"] == "serving-east")
+    assert failed["state"] == "Failed"
+    assert expected_detail in failed["recovery"]
+    state_path = tmp_path / "store" / f"{result['id']}.json"
+    assert state_path.exists()
+    persisted = json.loads(state_path.read_text())
+    assert next(c for c in persisted["children"] if c["id"] == "serving-east")["state"] == "Failed"
+    receipt = json.loads((tmp_path / "receipt.json").read_text())
+    assert receipt["status"] == "ManualInterventionRequired"
+    assert next(c for c in receipt["children"] if c["id"] == "serving-east")["state"] == "Failed"

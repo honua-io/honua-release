@@ -62,7 +62,14 @@ def _provider(env: dict[str, Any], *arguments: str) -> dict[str, Any]:
     command = (env.get("provider") or {}).get("command")
     if not isinstance(command, list) or not command or not all(isinstance(item, str) and item for item in command):
         raise RollbackError("environment provider.command must be a non-empty argv array")
-    result = subprocess.run([*command, *arguments], text=True, capture_output=True, timeout=60, check=False)
+    try:
+        result = subprocess.run([*command, *arguments], text=True, capture_output=True, timeout=60, check=False)
+    except subprocess.TimeoutExpired as exc:
+        action = arguments[0] if arguments else "provider"
+        raise RollbackError(f"provider command {action!r} timed out after {exc.timeout}s") from exc
+    except OSError as exc:
+        action = arguments[0] if arguments else "provider"
+        raise RollbackError(f"provider command {action!r} could not run: {exc}") from exc
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
         raise RollbackError(f"provider command failed ({result.returncode}): {detail}")
