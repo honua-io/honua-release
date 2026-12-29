@@ -29,6 +29,7 @@ DB_PASSWORD = os.environ["SDKREG_DB_PASSWORD"]
 
 from honua_admin import HonuaAdminClient  # noqa: E402
 from honua_admin._models import CreateSecureConnectionRequest, PublishLayerRequest  # noqa: E402
+from honua_admin.raw import RawRequest  # noqa: E402
 from honua_sdk import HonuaClient  # noqa: E402
 from honua_sdk.auth import StaticAuthProvider  # noqa: E402
 
@@ -45,6 +46,7 @@ API = {
         "publish": "honua_admin.HonuaAdminClient.publish_layer",
         "list": "honua_admin.HonuaAdminClient.list_layers",
         "served": "honua_sdk.HonuaClient.feature_server(...).query",
+        "import": "honua_admin.HonuaAdminClient.raw.call(importRasterFile)",
         "unpublish": "honua_admin.HonuaAdminClient.set_layer_enabled(False)",
         "unpublished-refused": "honua_sdk.HonuaClient.feature_server(...).query",
     },
@@ -208,6 +210,22 @@ def run_admin(state: dict[str, Any]) -> None:
             state["featureLayer"] = service_layer_index(client, life["service"], life["layerName"])
             return rows_of(client, life["service"], state["featureLayer"])
 
+    def import_raster() -> dict[str, Any]:
+        raster = life["raster"]
+        stem = Path(raster["fileName"]).stem
+        response = admin.raw.call(
+            "importRasterFile",
+            RawRequest(
+                files={
+                    "file": (raster["fileName"], base64.b64decode(raster["pngBase64"]), raster["contentType"]),
+                    "worldFile": (f"{stem}.wld", raster["worldFileContent"].encode("utf-8"), "text/plain"),
+                },
+                data={"layerId": str(state["layer"]), "name": raster["name"], "srid": str(raster["srid"])},
+            ),
+        )
+        imported = response.data if isinstance(response.data, dict) else {}
+        return {key: imported.get(key) for key in ("success", "rasterId", "layerId", "name", "srid", "width", "height", "bandCount")}
+
     def unpublish() -> dict[str, Any]:
         summary = admin.set_layer_enabled(state["connection"], state["layer"], False, life["service"])
         state["unpublished"] = True
@@ -224,6 +242,7 @@ def run_admin(state: dict[str, Any]) -> None:
         step(scenario, "publish", publish, state, ("connection",))
         step(scenario, "list", listed, state, ("layer",))
         step(scenario, "served", served, state, ("layer",))
+        step(scenario, "import", import_raster, state, ("layer",))
         step(scenario, "unpublish", unpublish, state, ("layer",))
         step(scenario, "unpublished-refused", refused, state, ("unpublished", "featureLayer"))
     finally:

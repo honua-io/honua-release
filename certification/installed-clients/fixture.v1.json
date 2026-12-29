@@ -63,7 +63,18 @@
       {"gid": 1, "name": "first", "x": -100.0, "y": 40.0},
       {"gid": 2, "name": "second", "x": -101.0, "y": 41.0}
     ],
-    "database": {"host": "db", "port": 5432, "databaseName": "honua", "username": "honua", "provider": "PostGIS"}
+    "database": {"host": "db", "port": 5432, "databaseName": "honua", "username": "honua", "provider": "PostGIS"},
+    "raster": {
+      "fileName": "sdkreg-lifecycle.png",
+      "name": "sdkreg-lifecycle-raster",
+      "contentType": "image/png",
+      "srid": 4326,
+      "width": 2,
+      "height": 2,
+      "bandCount": 4,
+      "pngBase64": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGNQaHjwH4QZYAwAU/QJ/W7yQd4AAAAASUVORK5CYII=",
+      "worldFileContent": "0.01\n0\n0\n-0.01\n-100.0\n40.0\n"
+    }
   },
   "proposal": {
     "tablePrefix": "sdkreg_proposal_",

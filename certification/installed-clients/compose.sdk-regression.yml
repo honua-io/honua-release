@@ -12,6 +12,9 @@
 #   service.publish and leaves every other operation, and the admin REST publish, unchanged.
 services:
   db:
+    command: ["postgres", "-c", "postgis.gdal_enabled_drivers=PNG"]
+    volumes:
+      - ../../certification/installed-clients/init-postgis-raster.sql:/docker-entrypoint-initdb.d/20_postgis_raster.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U honua -d honua"]
   server:
