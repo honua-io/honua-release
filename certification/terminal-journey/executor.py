@@ -219,12 +219,14 @@ class JourneyExecutor(GatedApprovals):
                                  "consult terminalSurface.compositionContract and create or update the map draft")
         fault = self.state.get("armedError")
         injected = recovered = None
+        injected_now = False
         send_arguments = arguments
         if fault and fault["stageNumber"] == number and fault["status"] == "armed" and name == "honua_render_map":
             # Exercise the candidate's real invalid-argument response on a read-only
             # render. No fictional network failure and no hidden mutation of a write.
             send_arguments = {**arguments, "width": -1}
             fault["status"] = "submitted"
+            injected_now = True
         if name == "honua_publish_service":
             self.bind_publication(arguments)
         if name == "honua_render_map":
@@ -238,11 +240,14 @@ class JourneyExecutor(GatedApprovals):
         try:
             result = self.transport.tool(name, send_arguments, view, self.principal(number))
         except ExecutionError as exc:
+            if injected_now:
+                fault["status"] = "failed"
             self._attribute_request_validation(name, send_arguments, exc)
             raise
-        if fault and fault["status"] == "submitted":
+        if injected_now:
             error = result.get("structuredContent") or {}
             if result.get("isError") is not True or error.get("code") not in {"invalid_argument", "invalid_input"}:
+                fault["status"] = "failed"
                 raise ExecutionError(name, "injected invalid render was not refused by the candidate")
             fault["status"] = "observed"
             injected = {"id": fault["id"], "recoverable": True}
