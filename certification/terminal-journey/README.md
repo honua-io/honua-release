@@ -32,7 +32,7 @@ These are enforced by `receipt.schema.json` and asserted by `test_run.py`:
   cannot run yet is `blocked` and must name at least one missing dependency.
 - **A pass requires a live observation.** `harness-build` evidence can never be
   `verified-current`/`complete`, and build mode can never report `pass`.
-- **A failure names the numbered stage and the command or tool that broke it**, in
+- **A failure names the numbered stage (or `control-plane-roster`, with `failure.number: null`) and the command or tool that broke it**, in
   `failure.number` / `failure.stage` / `failure.command` / `failure.check`.
 - **No fabricated receipts.** If the pinned client artifacts cannot be consumed from
   published bytes at their manifest integrity, the run fails closed: every affected
