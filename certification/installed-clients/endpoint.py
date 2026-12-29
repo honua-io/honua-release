@@ -16,6 +16,7 @@ import secrets
 import stat
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -27,6 +28,9 @@ ENVIRONMENT = {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTE
 CLOUD_CREDENTIALS = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
                      "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
                      "AWS_CONTAINER_CREDENTIALS_FULL_URI", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"}
+IDENTITY_MAX_BYTES = 1024 * 1024
+IDENTITY_VALUE_LIMIT = 64
+INDEPENDENT_REVISION_SOURCES = ("commit-sha", "assembly-metadata")
 
 
 class PrerequisiteUnavailable(ValueError):
@@ -158,19 +162,48 @@ def validate_context(context, manifest, matrix, manifest_path):
         raise ValueError("endpoint context identity, freshness, fixture or credential contract differs")
 
 
+def _bounded_identity_value(value):
+    if value is None:
+        return "<missing>"
+    text = value if isinstance(value, str) else repr(value)
+    text = text.replace("\r", " ").replace("\n", " ")
+    return text if len(text) <= IDENTITY_VALUE_LIMIT else text[:IDENTITY_VALUE_LIMIT] + "..."
+
+
 def verify_live_identity(context, manifest):
     """The current endpoint must independently advertise the pinned source, before and after clients."""
+    url = context["binding"]["endpoint"].rstrip("/") + "/api/v1/capabilities/manifest"
+    expected = manifest["components"]["honua-server"]["sha"]
     try:
-        url = context["binding"]["endpoint"].rstrip("/") + "/api/v1/capabilities/manifest"
         with urllib.request.urlopen(url, timeout=30) as response:
-            server = json.load(response)["server"]
-        observed = server.get("deploymentRevision")
-        valid = (observed == manifest["components"]["honua-server"]["sha"]
-                 and server.get("deploymentRevisionSource") in ("commit-sha", "assembly-metadata"))
-    except Exception:
-        valid = False
-    if not valid:
-        raise ValueError("endpoint did not independently advertise the exact candidate source")
+            raw = response.read(IDENTITY_MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        raise ValueError(
+            f"endpoint capabilities manifest probe failed: HTTP {exc.code} ({type(exc).__name__})"
+        ) from exc
+    except Exception as exc:
+        status = getattr(exc, "code", None)
+        detail = f"HTTP {status} ({type(exc).__name__})" if type(status) is int else type(exc).__name__
+        raise ValueError(f"endpoint capabilities manifest probe failed: {detail}") from exc
+    if len(raw) > IDENTITY_MAX_BYTES:
+        raise ValueError("endpoint capabilities manifest exceeded size limit")
+    try:
+        payload = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError, TypeError) as exc:
+        raise ValueError(f"endpoint capabilities manifest was not valid JSON ({type(exc).__name__})") from exc
+    server = payload.get("server") if isinstance(payload, dict) else None
+    if not isinstance(server, dict):
+        raise ValueError("endpoint capabilities manifest omitted server object")
+    observed = server.get("deploymentRevision")
+    if observed != expected:
+        raise ValueError(
+            f"endpoint deploymentRevision mismatch: expected {expected}, observed {_bounded_identity_value(observed)}"
+        )
+    source = server.get("deploymentRevisionSource")
+    if source not in INDEPENDENT_REVISION_SOURCES:
+        raise ValueError(
+            f"endpoint deploymentRevisionSource {_bounded_identity_value(source)} is not an independent source"
+        )
 
 
 def redact_receipt(receipt, context, admin_key):
