@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 import authenticated_producers as producers
+import installed_gate_stack
 import outcome_eval as evaluation
 import rc_gate_window as gate
 import release_outcomes as outcomes
@@ -14,6 +15,7 @@ import release_promise
 
 ROOT = Path(__file__).resolve().parents[1]
 STACK = "honua-gate-outcome"
+STACK_ID = f"arn:aws:cloudformation:us-east-1:{'1' * 12}:stack/{STACK}/{'0' * 8}-{'0' * 4}-{'0' * 4}-{'0' * 4}-{'0' * 12}"
 CANDIDATE = {"serverSha": "a" * 40, "imageDigest": "sha256:" + "b" * 64,
              "platformLockDigest": "sha256:" + "c" * 64}
 SENTENCES = {"install": 1, "upload-publish": 2, "style": 3, "share": 4, "build-app": 5,
@@ -88,7 +90,9 @@ def build_admission(root, *, migrate=True, blocked=True, harness_stack=STACK):
     for workflow in SENTENCES:
         record(root, manifest, plan, f"r1-browser-{workflow}", sentences=0,
                end=ENDS.get((workflow, "browser", None), 60), field=workflow == "install")
-    proof = {"candidate": dict(CANDIDATE), "stackName": harness_stack, "phases": ["setup", "readback", "cleanup"],
+    proof = {"candidate": dict(CANDIDATE), "stackName": harness_stack, "stackId": STACK_ID,
+             "observedAt": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+             "phases": ["setup", "readback", "cleanup"],
              "injection": {}, "recovery": {}, "unattended": {"evidence": "unattended.json"}}
     for channel in producers.INJECTION_CHANNELS:
         name = f"injection/{channel}.json"
@@ -131,7 +135,10 @@ def window(document):
     return now, record
 
 
-def test_missing_harness_leaves_no_receipt(monkeypatch, tmp_path):
+def test_unconfirmed_installed_stack_leaves_no_receipt(monkeypatch, tmp_path):
+    def unanswered(_command, _stack_id):
+        raise installed_gate_stack.ObservationError("no answer")
+    monkeypatch.setattr(installed_gate_stack, "cloudformation", unanswered)
     monkeypatch.chdir(tmp_path)
     environment(monkeypatch)
     admission = tmp_path / "admission"
@@ -249,6 +256,52 @@ def test_installed_stack_mismatch_leaves_no_receipt(monkeypatch, tmp_path):
     assert list(tmp_path.glob("ai-*.json")) == []
 
 
+@pytest.mark.parametrize("observed_at", [
+    None,
+    "",
+    "not-a-date",
+    "stale",
+    "future",
+])
+def test_missing_stale_or_future_cohort_observation_time_leaves_no_receipt(monkeypatch, tmp_path, observed_at):
+    _admission, proof = admit(monkeypatch, tmp_path)
+    now = dt.datetime.now(dt.timezone.utc)
+    if observed_at is None:
+        proof.pop("observedAt", None)
+    elif observed_at == "stale":
+        proof["observedAt"] = (now - dt.timedelta(days=8)).isoformat().replace("+00:00", "Z")
+    elif observed_at == "future":
+        proof["observedAt"] = (now + dt.timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+    else:
+        proof["observedAt"] = observed_at
+    assert run("ai") == 1
+    assert list(tmp_path.glob("ai-*.json")) == []
+    assert run("outcomes") == 1
+    assert not (tmp_path / "release-notes.md").exists()
+
+
+def test_receipts_carry_cohort_source_observation_time(monkeypatch, tmp_path):
+    source_at = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3)).isoformat().replace("+00:00", "Z")
+    _admission, proof = admit(monkeypatch, tmp_path)
+    proof["observedAt"] = source_at
+    assert run("ai") == 0
+    migrate = json.loads((tmp_path / "ai-migrate.json").read_text())
+    assert migrate["sourceObservedAt"] == source_at
+    candidate = gate.Candidate(CANDIDATE["serverSha"], CANDIDATE["imageDigest"], CANDIDATE["platformLockDigest"])
+    row = next(r for r in producers.contract_rows(producers.AI_WORKFLOW) if r["id"] == "ai-migrate")
+    assert release_promise._receipt_valid(migrate, row, (candidate, *window(migrate)))
+    stale = {**migrate, "sourceObservedAt": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat().replace("+00:00", "Z")}
+    assert not release_promise._receipt_valid(stale, row, (candidate, *window(migrate)))
+    missing = {k: v for k, v in migrate.items() if k != "sourceObservedAt"}
+    assert not release_promise._receipt_valid(missing, row, (candidate, *window(migrate)))
+    assert run("outcomes") == 0
+    install = json.loads((tmp_path / "sentences-install.json").read_text())
+    assert install["sourceObservedAt"] == source_at
+    notes = (tmp_path / "release-notes.md").read_text()
+    assert outcomes.valid({**install, "releaseNotes": notes})
+    assert not outcomes.valid({**install, "releaseNotes": notes, "sourceObservedAt": stale["sourceObservedAt"]})
+
+
 def test_ai_receipts_require_migrate_and_blocked_hostile_input(monkeypatch, tmp_path):
     admit(monkeypatch, tmp_path)
     assert run("ai") == 0
@@ -272,13 +325,16 @@ def test_workflows_run_on_trunk_in_the_gate_environment_and_upload_contract_rece
             ("gate-release-outcomes.yml", "outcomes", "sentences-migrate-service.json")):
         workflow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
         assert set(workflow[True]) == {"workflow_dispatch"}
-        assert workflow["permissions"] == {"contents": "read"}
+        assert workflow["permissions"] == {"contents": "read", "id-token": "write"}
         job = workflow["jobs"]["produce"]
         assert job["environment"] == "gate"
         assert job["if"] == "github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'"
         step = next(item for item in job["steps"] if item.get("name") == "Produce receipts or leave none")
         install = next(i for i, item in enumerate(job["steps"]) if item.get("run") == "python -m pip install PyYAML")
         assert install < job["steps"].index(step)
+        roles = [item["with"]["role-to-assume"] for item in job["steps"]
+                 if str(item.get("uses", "")).startswith("aws-actions/configure-aws-credentials@")]
+        assert roles == ["${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}", "${{ vars.HONUA_GATE_LANE_ROLE_ARN }}"]
         assert step["env"]["ADMISSION_DIR"] == "${{ inputs.admission_dir }}"
         assert f"python tools/authenticated_producers.py {mode}" in step["run"]
         upload = job["steps"][-1]

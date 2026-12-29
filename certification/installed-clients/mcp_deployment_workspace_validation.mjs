@@ -13,7 +13,7 @@ export const deploymentWorkspaceDependencies = Object.freeze([
   "mcp_deployment_workspace_prerequisites.py", "mcp_execute_plan_state.py", "mcp_execute_plan_validation.py",
   "mcp_plan_validation.py", "mcp_style_validation.py", "mcp_ingest_publish_validation.py", "mcp_map_package_validation.py",
   "mcp_render_validation.py", "render_png.py", "mcp_style_state.py", "mcp_ingest_publish_state.py", "fixture.v1.json",
-  "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json",
+  "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"
 ]);
 const operations = ["tools/call:deploy_operations", "tools/call:propose_rollback", "resources/read:Deployment", "resources/read:Workspace"];
 const immutable = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);

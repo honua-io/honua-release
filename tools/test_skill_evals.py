@@ -202,3 +202,45 @@ def test_a_newline_in_a_file_name_cannot_imitate_two_files(tmp_path):
     blob = subprocess.check_output(['git', '-C', str(two), 'rev-parse', 'HEAD:skills/x/b'], text=True).strip()
     commit_skills(one, {f'skills/x/SKILL.md\n100644 blob {blob}\tskills/x/b': 's', 'skills/x/SKILL.md': 's'})
     assert skill_evals.tree_digest(one, 'x') != skill_evals.tree_digest(two, 'x')
+
+
+def test_git_uses_timeout():
+    from pathlib import Path
+    from unittest import mock
+
+    with mock.patch.object(
+        skill_evals.subprocess, "check_output", side_effect=subprocess.TimeoutExpired(cmd="git", timeout=30)
+    ) as mocked:
+        with pytest.raises(subprocess.TimeoutExpired):
+            skill_evals._git(Path("."), "status")
+    assert "timeout" in mocked.call_args.kwargs
+
+
+def test_malformed_evidence_url_and_symlinked_record_and_nan_json_are_refused(tmp_path):
+    for bad_url in ("https://", "https://example.invalid/has space", "https://user:pass@example.invalid/x"):
+        assert "evidence" in gap({**result(), "evidence": bad_url}, tmp_path), bad_url
+
+    checkout, release, outside = tmp_path / "server", tmp_path / "release", tmp_path / "outside.json"
+    commit_skills(checkout, {"skills/s/SKILL.md": "# s"})
+    digest = skill_evals.tree_digest(checkout, "s")
+    results_dir = release / "certification" / "skill-evals"
+    results_dir.mkdir(parents=True)
+    record = {**result(), "skill": "s", "skillTreeSha256": digest}
+    outside.write_text(json.dumps(record), encoding="utf-8")
+    (results_dir / "s.json").symlink_to(outside)
+    ctx = skill_evals.SkillContext(POLICY, release, NOW)
+    rows = skill_evals.evaluate_skills(checkout, ctx)
+    assert rows[0]["gap"] is not None
+
+    (results_dir / "s.json").unlink()
+    (results_dir / "s.json").write_text(
+        json.dumps(record).replace('"runs": 3', '"runs": NaN', 1), encoding="utf-8"
+    )
+    rows = skill_evals.evaluate_skills(checkout, ctx)
+    assert rows[0]["gap"] is not None
+
+    # Duplicate keys in the eval JSON must also fail closed.
+    raw = json.dumps(record)[:-1] + ', "skill": "s"}'
+    (results_dir / "s.json").write_text(raw, encoding="utf-8")
+    rows = skill_evals.evaluate_skills(checkout, ctx)
+    assert rows[0]["gap"] is not None

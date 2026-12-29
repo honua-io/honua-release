@@ -6,11 +6,11 @@ import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
-import { observeCandidateRequest, observedResponse } from "./mcp_candidate_wire.mjs";
+import { observeCandidateRequest, observedResponse, resourceJson, toolOutput } from "./mcp_candidate_wire.mjs";
 
 const required = ["mcp_ingest_publish_validation.py", "mcp_ingest_publish_state.py", "mcp_map_package_validation.py",
   "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs",
-  "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json"];
+  "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"];
 const operations = ["tools/call:ingest_dataset", "tools/call:publish_service", "resources/read:Published service"];
 const immutable = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const image = value => typeof value === "string" && /^[^\s]+@sha256:[a-f0-9]{64}$/.test(value);
@@ -83,8 +83,7 @@ export function createIngestPublishValidation({ directory, sourceSha, sha256, bo
           return entry.result;
         };
         const tool = (collection, id, name, args, auth = true) => invoke(collection, id, "tools/call", { name, arguments: args }, auth);
-        const output = result => result?.structuredContent ?? JSON.parse(result?.content?.find(item => item.type === "text")?.text ?? "null");
-        const ingested = output(await tool(observed.cases, "ingest", "honua_ingest_dataset", authored.ingestArguments));
+        const ingested = toolOutput(await tool(observed.cases, "ingest", "honua_ingest_dataset", authored.ingestArguments));
         // These fields select the next real operation only. The independent
         // judge and persisted geometry/metadata snapshots decide correctness.
         if (!ingested || ingested.success !== true || typeof ingested.connectionId !== "string" || !ingested.connectionId
@@ -92,13 +91,13 @@ export function createIngestPublishValidation({ directory, sourceSha, sha256, bo
         await tool(observed.cases, "invalid-ingest", "honua_ingest_dataset", authored.invalidIngestArguments);
         const args = { ...Object.fromEntries(["connectionId", "schema", "table", "geometryColumn", "primaryKey"].map(key => [key, ingested[key]])),
           serviceName: authored.serviceName, layerName: "authored-ingest", srid: 4326, geometryType: "Point" };
-        const published = output(await tool(observed.cases, "publish", "honua_publish_service", args));
+        const published = toolOutput(await tool(observed.cases, "publish", "honua_publish_service", args));
         if (!published || published.status !== "Completed" || typeof published.serviceUri !== "string"
             || typeof published.serviceName !== "string" || !/^(0|[1-9][0-9]{0,9})$/.test(published.layerId ?? "")) throw new Error("publication is not a completed readable operation; retain queued/approval/refusal without credit");
         await tool(observed.cases, "invalid-publish", "honua_publish_service", { ...args, table: "__missing_" + authored.datasetName });
         observed.snapshots.before = python("mcp_ingest_publish_state.py", ["--owned-disposable-candidate"], observed, 45_000);
         const fresh = await invoke(observed.reads, "fresh-created", "resources/read", { uri: published.serviceUri });
-        const view = JSON.parse(fresh?.contents?.[0]?.text ?? "null");
+        const view = resourceJson(fresh, published.serviceUri);
         if (!view || !Array.isArray(view.servingLayerIds) || view.servingLayerIds.length !== 1
             || !Number.isSafeInteger(view.servingLayerIds[0]) || view.servingLayerIds[0] < 0) throw new Error("fresh resource supplied no public service layer index");
         const query = { serviceId: published.serviceName, serviceLayerIndex: view.servingLayerIds[0], where: "1=1", outFields: ["*"], outSrid: 4326, returnGeometry: true, limit: 20 };

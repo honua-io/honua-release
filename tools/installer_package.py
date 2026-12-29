@@ -5,6 +5,9 @@ The candidate freeze publishes the installer package under a candidate prefix an
 `manifest.json` and `deploy.yaml` digests in `platform-manifest.yaml` `installer.package`. A stack
 installs from the candidate only through bytes that match both pins; while any pin is pending this
 refuses before the first network call, so no stack is installed from anything else.
+
+A gate passes its own server image to every install, so only a comparison shows which image a customer
+gets: the one the entry template pins must be the candidate's server digest in a listed repository.
 """
 from __future__ import annotations
 
@@ -20,7 +23,10 @@ from typing import Callable
 
 import yaml
 
-from candidate_prefix import PENDING, is_candidate_prefix, package_collisions
+from candidate_prefix import (
+    PENDING, UNBOUND_PACKAGE_VALUES, is_candidate_prefix, package_collisions, qualification_url,
+)
+from cfn_template import parse_template_body
 
 PACKAGE_PINS = ('url', 'manifestSha256', 'templateSha256')
 PACKAGE_SECTIONS = {'customer': 'package', 'qualification': 'qualificationPackage'}
@@ -30,6 +36,10 @@ CONSOLE_ARCHIVE = 'console.zip'
 FETCH_TIMEOUT_SECONDS = 60
 DIGEST_RE = re.compile(r'sha256:[0-9a-f]{64}')
 HEX_DIGEST_RE = re.compile(r'[0-9a-f]{64}')
+SERVER_IMAGE_PIN = 'Mappings.Published.Server.Image'
+SERVER_IMAGE_OVERRIDE = 'Parameters.ServerImageUri.Default'
+SERVER_REPOSITORIES = frozenset({'ghcr.io/honua-io/honua-server'})
+PINNED_IMAGE_RE = re.compile(r'(?P<repository>[^\s@]+?)(?::\w[\w.-]*)?@(?P<digest>sha256:[0-9a-f]{64})')
 
 Fetch = Callable[[str], bytes]
 
@@ -45,9 +55,16 @@ def _section_label(kind: str) -> tuple[str, str]:
     return section, f'installer.{section}'
 
 
-def _check_distinct(installer: dict) -> None:
-    for key in package_collisions(installer.get('package'), installer.get('qualificationPackage')):
+def _check_pair(installer: dict) -> None:
+    """Two distinct packages of one publishing run: pins copied from two runs name unrelated prefixes."""
+    customer, qualification = (installer.get(section) for section in PACKAGE_SECTIONS.values())
+    for key in package_collisions(customer, qualification):
         raise PackageError(f'installer.qualificationPackage.{key} must differ from installer.package.{key}')
+    if not (isinstance(customer, dict) and isinstance(qualification, dict)):
+        return
+    urls = customer.get('url'), qualification.get('url')
+    if not any(url in UNBOUND_PACKAGE_VALUES for url in urls) and qualification_url(str(urls[0])) != urls[1]:
+        raise PackageError('installer.qualificationPackage.url must be the qualification copy of installer.package.url')
 
 
 def published_package(manifest: dict, kind: str = 'customer') -> dict:
@@ -66,7 +83,7 @@ def published_package(manifest: dict, kind: str = 'customer') -> dict:
     for name in ('manifestSha256', 'templateSha256'):
         if not DIGEST_RE.fullmatch(str(package[name])):
             raise PackageError(f'{label}.{name} must be sha256:<64 hex>')
-    _check_distinct(installer)
+    _check_pair(installer)
     return package
 
 
@@ -93,6 +110,15 @@ def packaged_console_sha256(manifest_bytes: bytes) -> str:
     return 'sha256:' + digest
 
 
+def require_same_files(customer_manifest: bytes, qualification_manifest: bytes) -> None:
+    """Only the entry template may differ between the two packages."""
+    customer, qualification = map(manifest_digests, (customer_manifest, qualification_manifest))
+    differing = sorted(name for name in customer.keys() | qualification.keys()
+                       if name != ENTRY_TEMPLATE and customer.get(name) != qualification.get(name))
+    if differing:
+        raise PackageError(f'qualification package {", ".join(differing)} differs from the customer installer package')
+
+
 def verified_package(package: dict, fetch: Fetch, label: str = 'installer.package') -> dict[str, bytes]:
     """The package manifest and entry template, each proven to be the pinned bytes."""
     manifest_bytes = fetch(package['url'] + PACKAGE_MANIFEST)
@@ -104,6 +130,42 @@ def verified_package(package: dict, fetch: Fetch, label: str = 'installer.packag
     if sha256_digest(template_bytes) != package['templateSha256']:
         raise PackageError(f'{ENTRY_TEMPLATE} does not match {label}.templateSha256')
     return {PACKAGE_MANIFEST: manifest_bytes, ENTRY_TEMPLATE: template_bytes}
+
+
+def candidate_server_digest(manifest: dict) -> str:
+    """The server index digest the candidate lock takes from the manifest."""
+    components = manifest.get('components')
+    server = components.get('honua-server') if isinstance(components, dict) else None
+    digest = server.get('digest') if isinstance(server, dict) else None
+    if not DIGEST_RE.fullmatch(str(digest)):
+        raise PackageError('components.honua-server.digest must be sha256:<64 hex>')
+    return digest
+
+
+def _template_value(template: dict, path: str) -> object:
+    value: object = template
+    for key in path.split('.'):
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def require_server_image(template: bytes, server_digest: str, label: str) -> None:
+    """Refuse a package whose entry template installs another server than `server_digest`."""
+    document = parse_template_body(template.decode('utf-8'))
+    if _template_value(document, SERVER_IMAGE_OVERRIDE) not in (None, ''):
+        raise PackageError(f'{label} {ENTRY_TEMPLATE} {SERVER_IMAGE_OVERRIDE} must be empty, because it replaces '
+                           f'{SERVER_IMAGE_PIN}')
+    image = _template_value(document, SERVER_IMAGE_PIN)
+    pinned = PINNED_IMAGE_RE.fullmatch(image) if isinstance(image, str) else None
+    if pinned is None:
+        raise PackageError(f'{label} {ENTRY_TEMPLATE} {SERVER_IMAGE_PIN} must be <repository>@sha256:<64 hex>, '
+                           f'not {image!r}')
+    if pinned['repository'] not in SERVER_REPOSITORIES:
+        raise PackageError(f'{label} {ENTRY_TEMPLATE} {SERVER_IMAGE_PIN} pulls from {pinned["repository"]}, '
+                           f'not from {", ".join(sorted(SERVER_REPOSITORIES))}')
+    if pinned['digest'] != server_digest:
+        raise PackageError(f'{label} {ENTRY_TEMPLATE} {SERVER_IMAGE_PIN} is {pinned["digest"]}, '
+                           f'but the candidate server is {server_digest}')
 
 
 def anonymous_https_get(url: str) -> bytes:
@@ -135,8 +197,12 @@ def fetch_qualification_or_customer(manifest_path: Path, out: Path, target: tupl
     """Write the verified package files for `kind` to `out` and return the entry template URL."""
     kind, fetch = target
     _, label = _section_label(kind)
-    package = published_package(yaml.safe_load(manifest_path.read_text(encoding='utf-8')) or {}, kind)
-    _write_files(verified_package(package, fetch, label), out)
+    manifest = yaml.safe_load(manifest_path.read_text(encoding='utf-8')) or {}
+    package = published_package(manifest, kind)
+    server_digest = candidate_server_digest(manifest)
+    files = verified_package(package, fetch, label)
+    require_server_image(files[ENTRY_TEMPLATE], server_digest, label)
+    _write_files(files, out)
     return package['url'] + ENTRY_TEMPLATE
 
 

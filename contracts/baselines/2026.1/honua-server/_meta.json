@@ -3,6 +3,7 @@
     "ogc-coverages-openapi.json",
     "ogc-maps-openapi.json",
     "ogc-processes-openapi.json",
+    "ogc-styles-openapi.json",
     "ogc-tiles-openapi.json",
     "openapi.json"
   ],

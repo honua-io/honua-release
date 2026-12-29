@@ -13,7 +13,7 @@ import { observeCandidateRequest } from "./mcp_candidate_wire.mjs";
 const original = fileURLToPath(new URL("./", import.meta.url));
 const names = ["mcp_ingest_publish_validation.py", "mcp_ingest_publish_state.py", "mcp_map_package_validation.py",
   "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs",
-  "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json"];
+  "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"];
 const operations = ["tools/call:ingest_dataset", "tools/call:publish_service", "resources/read:Published service"];
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 function setup() {
@@ -50,7 +50,7 @@ test("all three scoped proofs require actual authored persisted/restart observat
   } finally { control.close(); }
 });
 
-for (const name of ["mcp_ingest_publish_validation.py", "mcp_ingest_publish_state.py", "fixture.v1.json", "mcp_fixed_client_launcher.mjs"]) {
+for (const name of ["mcp_ingest_publish_validation.py", "mcp_ingest_publish_state.py", "fixture.v1.json", "mcp_fixed_client_launcher.mjs", "mcp_result_frame.py"]) {
   test(`valid captured proof cannot rejudge after dependency mutation: ${name}`, () => {
     const control = setup();
     try {

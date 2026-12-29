@@ -44,7 +44,7 @@ not prove different tenants or owners. Missing prerequisites remain nonpassing.
 
 Offline API/store controls and workflow-owned database controls are source evidence,
 not installed-client, fresh-candidate, runtime lifecycle or tenant qualification.
-The original 82 MCP rows and their required facets remain unchanged.
+This work changes no MCP rows or required facets.
 
 Refs honua-io/honua-release#695 (actual authority/cohort qualification remains).
 Refs honua-io/honua-release#727 (Ops findings/events producer integration remains).

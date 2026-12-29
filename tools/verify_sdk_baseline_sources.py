@@ -92,17 +92,9 @@ def verify_publication_history(lock: dict, root: Path, collector=None) -> None:
         raise ValueError(f"{PUBLISHER}: publication-history receipt is missing at {relative}")
     if "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() != history.get("sha256"):
         raise ValueError(f"{PUBLISHER}: publication-history receipt bytes disagree with the lock pin")
-    # Emptiness proven once is not emptiness at the cut: the lock must bound how stale the
-    # enumeration may be, and the train re-collects it inside that bound before certification.
-    max_age = history.get("maxAgeDays")
-    if not isinstance(max_age, int) or isinstance(max_age, bool) or max_age < 1:
-        raise ValueError(f"{PUBLISHER}: publication-history pin must bound the enumeration's age "
-                         "with a positive maxAgeDays")
-    # The bound limits how stale the pin may be; it cannot prove nothing was published inside
-    # the window. Only a live re-enumeration can, so the gate re-reads the namespaces here.
+    # Emptiness proven once is not emptiness at the cut; only a live enumeration here proves that.
     server_publication_history.confirm_current(
-        json.loads(path.read_text(encoding="utf-8")),
-        max_age_days=max_age, collector=collector)
+        json.loads(path.read_text(encoding="utf-8")), collector=collector)
 
 
 def verify_sources(lock: dict, reader: SourceReader, root: Path = ROOT, collector=None) -> list[str]:

@@ -249,17 +249,24 @@ def test_manifest_validate_binds_python_snapshots_to_the_pinned_source():
 
 def test_manifest_validate_binds_server_and_dotnet_snapshots_to_pinned_sources():
     workflow = _workflow("manifest-validate.yml")
-    text = "\n".join(
-        _step_text(step) for step in workflow["jobs"]["validate"]["steps"]
-    )
+    steps = workflow["jobs"]["validate"]["steps"]
+    step, = [step for step in steps if "tools/dotnet_ledger.py" in step.get("run", "")]
+    assert "if" not in step and not _neutralised(step)
+    text = step["run"]
+    commands = _logical_lines(text)
+    assert "set -euo pipefail" in commands
     assert ".sources.server.commit" in text
     assert "honua-server/contents/docs/gis/data/capability-matrix.v1.json?ref=$server_sha" in text
     assert "cmp certification/sources/server/capability-matrix.v1.json" in text
-    assert '.sources["sdk-dotnet"].commit' in text
+    revision = '''sdk_dotnet_sha="$(jq -r '.sources["sdk-dotnet"].commit' certification/sources/source-revisions.v1.json)"'''
+    assert revision in commands
     assert "honua-sdk-dotnet/contents/contracts/sdk-coverage.v1.json?ref=$sdk_dotnet_sha" in text
-    assert "honua-sdk-dotnet/contents/contracts/sdk-certification.v1.json?ref=$sdk_dotnet_sha" in text
     assert "cmp certification/sources/sdk-dotnet/sdk-coverage.v1.json" in text
-    assert "cmp certification/sources/sdk-dotnet/sdk-certification.v1.json" in text
+    ledger = '"$RUNNER_TEMP/sdk-dotnet-sdk-certification.v1.json"'
+    fetch = f'python tools/dotnet_ledger.py "$sdk_dotnet_sha" > {ledger}'
+    compare = f"cmp certification/sources/sdk-dotnet/sdk-certification.v1.json {ledger}"
+    assert commands.index(revision) < commands.index(fetch)
+    assert commands[commands.index(fetch) + 1] == compare
 
 
 def test_manifest_validate_gates_the_published_customer_install_manifest():
@@ -668,6 +675,28 @@ def test_promotion_dispatches_server_ga_container_tag_promotion(tmp_path: Path):
         assert res.returncode != 0 and rec == []
 
 
+def test_the_withdrawal_guide_names_the_floating_tags_and_points_them_back():
+    guide = (Path(__file__).resolve().parents[1] / "docs/RELEASE-WITHDRAWAL.md").read_text(encoding="utf-8")
+    publication, procedure = guide.split("## What an operator can do")
+    procedure, notice = procedure.split("## Advisory text")
+    for section in (publication, notice):
+        assert ":latest" in section and ":latest-aot" in section and ":<version>-aot" in section
+    assert "a container floating tag" not in notice
+
+    dispatch = next(step["run"] for step in _workflow("promote.yml")["jobs"]["promote"]["steps"]
+                    if "gh workflow run promote-server-tags.yml" in step.get("run", ""))
+    inputs = re.compile(r'-f "?(\w+)=')
+    assert set(inputs.findall(procedure)) == set(inputs.findall(dispatch)) == {
+        "server_aot_digest", "release_version", "channel", "dry_run"}
+    assert "-f channel=ga -f dry_run=true" in procedure
+    assert "server_aot_digest=<previous digest>" in procedure
+    assert "for tag in latest latest-aot <line> <version> <version>-aot;" in procedure
+    assert "has not finished" in procedure, "an unfinished tag run also leaves latest on another build"
+    assert "When only one of the two shows the withdrawn digest" in procedure
+    assert "moved only one of them" in notice
+    assert "Leave out `:<version>` when a later patch holds that tag" in notice
+
+
 def test_promotion_request_uses_the_scoped_claude_app_identity():
     workflow = _workflow("request-promotion.yml")
     triggers = _triggers(workflow)
@@ -740,7 +769,7 @@ def test_contract_gate_certifies_the_breaking_change_suppression_state():
         step for step in suppression["steps"] if "gate-fragment" in str(step.get("uses", ""))
     )
     assert fragment.get("if") == "always()"
-    assert "blocked" in str(fragment["with"]["status"])
+    assert "fail" in str(fragment["with"]["status"])
 
 
 def test_contract_gate_holds_expected_mcp_tools_to_the_pinned_server_roster():
@@ -779,32 +808,6 @@ def test_kind_upgrade_discovers_the_selected_immutable_candidate():
     assert resolve["env"]["LOCK_DIGEST"] == "${{ inputs.lock_digest }}"
     assert "python tools/validate_platform_lock.py" in resolve["run"]
     assert "gh release download" in resolve["run"]
-
-
-def test_release_train_requires_signed_one_operation_rollback_certification():
-    workflow = _workflow("release-train.yml")
-    assert "gate_one_operation_rollback" in workflow["jobs"]
-    rollback = workflow["jobs"]["gate_one_operation_rollback"]
-    assert rollback["uses"] == "./.github/workflows/rollback-certification.yml"
-    report = workflow["jobs"]["report"]
-    assert "gate_one_operation_rollback" in report["needs"]
-    commands = "\n".join(_step_text(step) for step in report["steps"])
-    assert "one-operation-rollback|$S_ROLLBACK" in commands
-
-
-def test_rollback_certification_signs_success_and_mixed_state_receipts():
-    workflow = _workflow("rollback-certification.yml")
-    commands = "\n".join(_step_text(step) for step in workflow["jobs"]["certify"]["steps"])
-    assert "test_release_rollback.py" in commands
-    assert "certify_release_rollback.py" in commands
-    assert "Succeeded" in commands and "ManualInterventionRequired" in commands
-    assert "candidate-manifest" in commands
-    assert "gh attestation verify _candidate/platform-lock.json" in commands
-    assert "gh attestation verify _retained/platform-lock.json" in commands
-    assert "--candidate-manifest _candidate/platform-manifest.yaml" in commands
-    assert "--compatibility-matrix _candidate/compatibility-matrix.yaml" in commands
-    rendered = str(workflow["jobs"]["certify"])
-    assert rendered.count("actions/attest-build-provenance@") == 2
 
 
 def test_upgrade_gate_runs_the_fast_policy_layer_on_every_relevant_pr_but_not_the_kind_smoke():
@@ -939,6 +942,11 @@ def test_rollback_certification_signs_success_and_mixed_state_receipts():
     assert "test_release_rollback.py" in commands
     assert "certify_release_rollback.py" in commands
     assert "Succeeded" in commands and "ManualInterventionRequired" in commands
+    assert "candidate-manifest" in commands
+    assert "verify_lock_attestation.sh _candidate/platform-lock.json" in commands
+    assert "verify_lock_attestation.sh _retained/platform-lock.json" in commands
+    assert "--candidate-manifest _candidate/platform-manifest.yaml" in commands
+    assert "--compatibility-matrix _candidate/compatibility-matrix.yaml" in commands
     rendered = str(workflow["jobs"]["certify"])
     assert rendered.count("actions/attest-build-provenance@") == 2
 
@@ -1238,8 +1246,9 @@ def test_contract_live_boots_like_e2e_and_reads_admin_capabilities():
 @pytest.mark.parametrize("status, enforcement, code", [
     ("pass", "strict", 0), ("pass", "bootstrap", 0),
     ("fail", "bootstrap", 1), ("fail", "strict", 1),
-    ("blocked", "bootstrap", 0), ("blocked", "strict", 1),
-    ("", "bootstrap", 0), ("", "strict", 1),
+    ("blocked", "bootstrap", 1), ("blocked", "strict", 1),
+    ("skipped", "bootstrap", 1), ("skipped", "strict", 1),
+    ("", "bootstrap", 1), ("", "strict", 1),
 ])
 def test_contract_live_refusal_cannot_be_tolerated(tmp_path, status, enforcement, code):
     enforce = _contract_live_step("Enforce")
@@ -1250,7 +1259,7 @@ def test_contract_live_refusal_cannot_be_tolerated(tmp_path, status, enforcement
                             env={**os.environ, "GITHUB_OUTPUT": str(output), "STATUS": status,
                                  "ENFORCEMENT": enforcement})
     assert result.returncode == code
-    assert output.read_text() == f"status={status or 'blocked'}\n"
+    assert output.read_text() == f"status={status or 'fail'}\n"
 
 
 def test_release_train_requires_the_contract_live_gate_under_strict():
@@ -1265,7 +1274,7 @@ def test_release_train_requires_the_contract_live_gate_under_strict():
     assemble = next(step for step in report["steps"] if step.get("name") == "Assemble platform gate-report.json")
     assert assemble["env"]["S_CONTRACT_LIVE"] == (
         "${{ needs.gate_contract_live.result == 'success' && "
-        "needs.gate_contract_live.outputs.overall_status || needs.gate_contract_live.result }}")
+        "(needs.gate_contract_live.outputs.overall_status || 'missing-verdict') || needs.gate_contract_live.result }}")
     assert re.search(r"^\s*contract-live\|\$S_CONTRACT_LIVE$", assemble["run"], re.MULTILINE)
     assert 'row["gate"] == "contract-live"' in assemble["run"]
     names = [step.get("name") for step in report["steps"]]

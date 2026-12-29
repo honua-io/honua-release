@@ -5,8 +5,11 @@ extractors on sample source and the pure `check` decision on controlled surfaces
 """
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
+
+import pytest
 
 import contract_surface as cs
 
@@ -27,6 +30,40 @@ def test_git_show_decodes_committed_source_as_utf8(tmp_path: Path) -> None:
     ).stdout.strip()
 
     assert cs._git_show(tmp_path, sha, "openapi.json") == source
+
+
+def _commit_server(repo: Path, documents: dict[str, str]) -> str:
+    for name, text in documents.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    git = ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.com"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True)
+    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_every_openapi_document_of_the_server_project_is_compared(tmp_path: Path) -> None:
+    sha = _commit_server(tmp_path, {
+        "src/Honua.Server/openapi.json": "{}", "src/Honua.Server/ogc-styles-openapi.json": "{}",
+        "src/Honua.Server/a-later-api-openapi.json": "{}", "src/Honua.Server/appsettings.json": "{}",
+        "docs/admin-openapi.json": "{}"})
+    assert set(cs.extract_component(tmp_path, sha, "honua-server")) == {
+        "openapi.json", "ogc-styles-openapi.json", "a-later-api-openapi.json"}
+
+
+def test_a_server_without_openapi_documents_cannot_be_extracted(tmp_path: Path) -> None:
+    sha = _commit_server(tmp_path, {"src/Honua.Server/appsettings.json": "{}"})
+    with pytest.raises(ValueError, match="no OpenAPI documents"):
+        cs.extract_component(tmp_path, sha, "honua-server")
+    with pytest.raises(ValueError, match="cannot list"):
+        cs.extract_component(tmp_path, "0" * 40, "honua-server")
+
+
+def test_the_committed_baseline_holds_the_styles_contract() -> None:
+    baseline = cs.REPO_ROOT / "contracts/baselines/2026.1/honua-server/ogc-styles-openapi.json"
+    assert "/ogc/styles" in "".join(json.loads(baseline.read_text(encoding="utf-8"))["paths"])
 
 
 # ── syntactic extractors detect real surface changes ────────────────────────

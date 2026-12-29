@@ -1,0 +1,30 @@
+# Persistent KMS key custody overlay for compose-upgrade-rollback: keeps the
+# prior and candidate server containers on the same Data Protection key ring so
+# protected records written by the prior install remain readable after upgrade.
+services:
+  server:
+    depends_on:
+      kms:
+        condition: service_healthy
+    environment:
+      AWS_REGION: us-east-1
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL_KMS: http://kms:4566
+      Operations__SecretChannel__KeyRingProvider: AwsKms
+      Operations__SecretChannel__AwsKmsKeyArn: arn:aws:kms:us-east-1:000000000000:key/11111111-1111-4111-8111-111111111111
+      Operations__SecretChannel__AwsKmsConnectionKeyArn: arn:aws:kms:us-east-1:000000000000:key/22222222-2222-4222-8222-222222222222
+
+  kms:
+    image: localstack/localstack:3.6.0
+    environment:
+      SERVICES: kms
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
+      - ./kms-init.sh:/etc/localstack/init/ready.d/kms-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal kms describe-key --key-id 11111111-1111-4111-8111-111111111111 >/dev/null && awslocal kms describe-key --key-id 22222222-2222-4222-8222-222222222222 >/dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 30

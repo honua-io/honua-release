@@ -12,6 +12,10 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mcp_result_frame import unframe_tool_result
 
 SCHEMA = "honua.mcp-plan-validation-scenario/v1"
 
@@ -56,6 +60,7 @@ def scenario(fixture_bytes):
 def tool_output(result):
     if not isinstance(result, dict) or result.get("isError", False) is not False:
         raise ValueError("plan validation call did not return a successful tool envelope")
+    result = unframe_tool_result(result)
     outputs = []
     if "structuredContent" in result:
         outputs.append(result["structuredContent"])

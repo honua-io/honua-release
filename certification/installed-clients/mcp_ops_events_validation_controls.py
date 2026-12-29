@@ -12,6 +12,7 @@ from mcp_ops_events_config_controls import selected as configuration_declaration
 from mcp_ops_events_state_controls import seed, store
 from mcp_ops_events_setup_controls import fixture_seed
 from mcp_render_validation_controls import FIXTURE, bootstrap, runtime
+from mcp_result_frame_vectors import assert_resource_frames, assert_tool_frames
 
 
 def scenario_inputs():
@@ -309,6 +310,19 @@ class OperateSemanticControls(unittest.TestCase):
         self.assertEqual(oracle.payload(resource, "", resource=True), {"findings": []})
         resource["contents"][0]["uri"] += "/wrong"
         with self.assertRaises(ValueError): oracle.payload(resource, "", resource=True)
+
+    def test_payloads_and_refusal_read_every_frame(self):
+        summary = "Alert-event page returned in structuredContent."
+        page = alert_page(); page["items"] = [{"eventId": n, "title": "x" * 80} for n in range(12)]
+        for value in (alert_page(), page):
+            assert_tool_frames(self, lambda result: oracle.payload(result, summary), response(value, summary))
+        findings = {"contents": [{"uri": oracle.FINDINGS_URI, "mimeType": "application/json", "text": json.dumps({"findings": []})}]}
+        assert_resource_frames(self, lambda result: oracle.payload(result, "", resource=True), findings)
+        message = "Caller is not authorized to read operational observability."
+        denial = {"status": "error", "code": "permission_denied", "message": message,
+                  "error": {"kind": "AuthorizationDenied", "message": message}}
+        assert_tool_frames(self, oracle.limited_refusal, {"isError": True, "structuredContent": denial,
+                                                          "content": [{"type": "text", "text": json.dumps(denial)}]})
 
     def test_duplicates_missing_rows_and_wrong_order_do_not_satisfy_nonempty_read(self):
         for items in ([], [alert_page()["items"][0]] * 2):

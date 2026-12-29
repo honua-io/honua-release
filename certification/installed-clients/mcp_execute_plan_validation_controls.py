@@ -11,6 +11,7 @@ import mcp_execute_plan_validation as validation
 import mcp_execute_plan_state as state
 from mcp_render_validation_controls import FIXTURE, bootstrap, runtime, SOURCE, IMAGE
 from mcp_map_package_validation_controls import control_wire
+from mcp_result_frame_vectors import frame_variants
 
 
 def envelope(value, error=False):
@@ -78,6 +79,14 @@ def controls():
 
 
 class ExecutionControls(unittest.TestCase):
+    def test_framed_fixed_notice_and_half_framed_server_results(self):
+        for label, value, refused in frame_variants(controls, lambda value: value["calls"], rebind):
+            with self.subTest(server=label):
+                if refused:
+                    with self.assertRaises((ValueError, KeyError, TypeError)): validation.judge(FIXTURE, bootstrap(), value)
+                else:
+                    self.assertTrue(validation.judge(FIXTURE, bootstrap(), value))
+
     def assert_refused(self, value):
         with self.assertRaises((ValueError, TypeError, KeyError, IndexError, AttributeError)):
             validation.judge(FIXTURE, bootstrap(), value)

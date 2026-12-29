@@ -19,6 +19,9 @@
 #                       `evidence`; it makes no availability, performance or support claim and is
 #                       not counted in any GA denominator (check_ga_surface.py fails if the key is
 #                       ever advertised as GA). Lifecycle vocabulary: compatibility-matrix.yaml.
+#   status: experimental -> in the release binary, opt-in and off by default, as the server's
+#                       capability registry declares it. MUST cite `capabilityKey` and carry no
+#                       `evidence`; it makes no availability, support or GA claim.
 #
 # tools/check_capabilities.py fails the docs gate if a `shipped` claim has missing/unresolvable
 # evidence, or an unknown status — so a capability cannot be advertised without an actual test/gate.
@@ -115,6 +118,37 @@ capabilities:
     status: internal
     capabilityKey: admin.multi-tenancy
     ruling: "https://github.com/honua-io/honua-release/issues/376"
+
+  # --- experimental (opt-in, off by default; no GA claim) ------------------------------------------
+  - id: scene-3d-tiles
+    claim: "Published 3D scenes are served as OGC 3D Tiles once an operator enables the experimental capability."
+    status: experimental
+    capabilityKey: serve.3d-tiles-scene
+
+  - id: scene-i3s
+    claim: "Published 3D scenes are served as OGC I3S scene layers once an operator enables the experimental capability and the edition entitles it."
+    status: experimental
+    capabilityKey: serve.i3s-scene
+
+  - id: scene-geovolumes
+    claim: "Published 3D scenes are discoverable as OGC API - 3D GeoVolumes collections once an operator enables the experimental capability; the API follows a candidate draft, not an OGC Standard."
+    status: experimental
+    capabilityKey: serve.3d-geovolumes
+
+  - id: scene-catalog
+    claim: "A scene catalog lists published 3D scene layers once an operator enables the experimental capability."
+    status: experimental
+    capabilityKey: scene.catalog
+
+  - id: scene-bim-ingest
+    claim: "BIM models can be ingested into 3D scenes once an operator enables the experimental capability and the edition entitles it."
+    status: experimental
+    capabilityKey: scene.bim-ingest
+
+  - id: scene-pointcloud-ingest
+    claim: "Point clouds can be ingested into 3D scenes once an operator enables the experimental capability and the edition entitles it."
+    status: experimental
+    capabilityKey: scene.pointcloud-ingest
 
   # --- roadmap (honestly labelled; not yet shipped) -------------------------------------------------
   - id: slo-observability

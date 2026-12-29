@@ -1,7 +1,9 @@
 """The rc gate window admits only the newest candidate-bound certifying run, and it must be able to fail."""
 from __future__ import annotations
 
+import copy
 import datetime as dt
+import hashlib
 import io
 import json
 import re
@@ -9,7 +11,10 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import pytest
+
 import rc_gate_window as w
+import release_promise_v2 as promise
 
 NOW = dt.datetime(2026, 10, 22, 12, 0, tzinfo=dt.timezone.utc)
 SHA = "a" * 40
@@ -275,13 +280,13 @@ def test_unbound_diagnostic_or_stale_or_missing_run_does_not_pass():
 def test_other_required_gates_pass_when_bound_match_and_unbound_are_manifest_pin_green():
     pin = NOW - dt.timedelta(days=3)
     records = {}
-    for index, gate in enumerate(g for g in w.RC_GATES if g not in (w.ARC_GATE, w.PROMISE_GATE)):
+    for index, gate in enumerate(g for g in w.RC_GATES if g != w.PROMISE_GATE):
         records[gate] = {"runs": [_run(1, report=_report(), run_id=index + 1)]}
     result = _eval(records, advisory=w.RC_ADVISORY, pin_at=pin)
     assert result["admissible"] is True
     assert result["red"] == []
     md = w.render_markdown(result)
-    for gate in (g for g in w.RC_GATES if g not in (w.ARC_GATE, w.PROMISE_GATE)):
+    for gate in (g for g in w.RC_GATES if g != w.PROMISE_GATE):
         row = result["gates"][gate]
         assert row["verdict"] == "green"
         if gate in w.CANDIDATE_BOUND_GATES:
@@ -317,7 +322,7 @@ def test_a_red_advisory_gate_does_not_block_when_the_required_gate_qualifies():
 def test_gate_partition_covers_every_train_and_ai_gate_once():
     covered = set(w.CANDIDATE_BOUND_GATES) | set(w.UNBOUND_GATE_LIMITATIONS)
     assert covered == set(
-        w.ADMISSION_GATES + w.AI_GATES + (w.ARC_GATE, w.SECURITY_REGRESSION_GATE, w.PROMISE_GATE)
+        w.ADMISSION_GATES + w.AI_GATES + (w.SECURITY_REGRESSION_GATE, w.PROMISE_GATE)
     )
     assert not (set(w.CANDIDATE_BOUND_GATES) & set(w.UNBOUND_GATE_LIMITATIONS))
     assert all(text.strip() for text in w.UNBOUND_GATE_LIMITATIONS.values())
@@ -339,10 +344,9 @@ def test_ga_deferred_gates_are_real_gates_and_excluded_from_rc_set():
 def test_rc_set_reports_ai_gates_including_arc_as_advisory():
     """AI journeys remain reported as Preview evidence and advisory for RC admission."""
     assert len(w.RC_GATES) == 20
-    assert w.ARC_GATE not in w.RC_GATES
     assert set(w.AI_GATES) == {"gate-agent-e2e.yml", "terminal-model-canary.yml"}
     assert not set(w.AI_GATES) & set(w.RC_GATES)
-    assert w.RC_ADVISORY == w.AI_GATES + (w.ARC_GATE,)
+    assert w.RC_ADVISORY == w.AI_GATES
     assert set(w.GA_DEFERRED) == {"capacity-soak.yml", "rollback-certification.yml", "gate-upgrade.yml"}
 
 
@@ -400,372 +404,6 @@ def test_artifact_zip_yields_report_objects_and_ignores_other_members():
 
 
 
-def test_fetches_real_arc_campaign_and_aggregate_artifact_names(monkeypatch):
-    import hashlib
-
-    trial_raw = b'{"schema":"honua.ai-arc-trial/v1","runId":"trial-1"}\n'
-    campaign = io.BytesIO()
-    with zipfile.ZipFile(campaign, "w") as archive:
-        archive.writestr("local-docker/runs/trial-1/trial-receipt.json", trial_raw)
-    aggregate = io.BytesIO()
-    with zipfile.ZipFile(aggregate, "w") as archive:
-        archive.writestr("ai-arc-aggregate-local-docker-A1.json", '{"schema":"honua.ai-arc.aggregate/v1"}')
-    names = [f"ai-arc-campaign-{arm}-{target}" for arm in ("A1", "A2")
-             for target in ("local-docker", "aws-ecs", "aws-eks", "aws-lambda")]
-    assert all(w.artifact_carries_evidence(name) for name in names)
-    assert all(w.artifact_carries_evidence(f"ai-arc-aggregate-{arm}") for arm in ("A1", "A2"))
-    artifacts = [{"id": 1, "name": names[0], "size_in_bytes": len(campaign.getvalue())},
-                 {"id": 2, "name": "ai-arc-aggregate-A1", "size_in_bytes": len(aggregate.getvalue())}]
-    monkeypatch.setattr(w, "_get", lambda url, token: {"artifacts": artifacts})
-    monkeypatch.setattr(w, "_get_bytes", lambda url, token, limit:
-                        campaign.getvalue() if "/1/zip" in url else aggregate.getvalue())
-    docs = w.fetch_run_reports("honua-io/honua-release", "test-token", 123)
-    assert {doc["schema"] for doc in docs} == {"honua.ai-arc-trial/v1", "honua.ai-arc.aggregate/v1"}
-    trial = next(doc for doc in docs if doc["schema"] == "honua.ai-arc-trial/v1")
-    assert trial["_artifact_sha256"] == "sha256:" + hashlib.sha256(trial_raw).hexdigest()
-
-
-def test_arc_admission_contract(tmp_path, monkeypatch):
-    import copy
-    import hashlib
-
-    monkeypatch.setattr(w, "ARC_DIR", tmp_path)
-    monkeypatch.setattr(w, "ARC_HARNESS_DIGESTS", tmp_path / "harness-digests.json")
-    prereg_path = tmp_path / "PREREG-arc-v1.md"
-    prereg_path.write_text("frozen prereg")
-    digest = "sha256:" + hashlib.sha256(prereg_path.read_bytes()).hexdigest()
-    catalog = ["candidate.serving", "upgrade.candidate-serving", "rollback.prior-serving",
-               "restore.migration-142", "diagnosis.recovered", "approval.separate", "data.preserved"]
-    package_revision = "d4bf97a22ab2182730b2c155b09fdb7f3ba581cd"
-    arc_raw = json.dumps({"opsScope": {"catalog": catalog, "executedSubsetRule": {
-        "mustScore": ["approval.separate"], "neverScore": []}},
-        "quickstartPackage": {"revision": package_revision}}).encode()
-    package_sha = {n: "sha256:" + hashlib.sha256(n.encode()).hexdigest() for n in sorted(w.ARC_PACKAGE_FILES)}
-    package = {"revision": package_revision, "declaredRelease": "ghcr.io/honua-io/honua-server@" + DIGEST,
-               "sha256": package_sha}
-    (tmp_path / "arc.v1.json").write_bytes(arc_raw)
-    frozen = {k: "sha256:" + "d" * 64 for k in ("runner", "scorer", "arcSpec", "heldOut")}
-    frozen["arcSpec"] = "sha256:" + hashlib.sha256(arc_raw).hexdigest()
-    (tmp_path / "harness-digests.json").write_text(json.dumps(frozen))
-    scope = {"gating": ["local-docker", "aws-ecs"], "approvedBy": "founder", "approvedAt": "2026-11-01T23:00:00Z",
-             "opsScope": {"local-docker": "executed-subset", "aws-ecs": "full", "aws-eks": "not-gating"},
-             "scoredOps": {"local-docker": ["candidate.serving", "upgrade.candidate-serving", "rollback.prior-serving",
-                                            "restore.migration-142", "approval.separate", "data.preserved"]}}
-    scope_raw = json.dumps(scope).encode()
-    (tmp_path / "gating-scope.json").write_bytes(scope_raw)
-    identity = {"sourceSha": SHA, "imageDigest": DIGEST, "platformLockDigest": LOCK}
-
-    def make_arm(arm):
-        docs = []
-        for target, (count, bar) in list(w.ARC_BARS.items())[:2]:
-            scored = scope["scoredOps"].get(target, catalog)
-            ops = {"mode": scope["opsScope"][target], "scored": scored,
-                   "unscored": [x for x in catalog if x not in scored], "approved": True,
-                   "approvedAt": scope["approvedAt"], "scopeSha256": "sha256:" + hashlib.sha256(scope_raw).hexdigest()}
-            entries = []
-            for i in range(count):
-                success = i < bar
-                outcomes = ["pass"] * 4 if success else ["fail", "blocked", "blocked", "blocked"]
-                trial = {"schema": "honua.ai-arc-trial/v1", "runId": str(i), "attempt": 1,
-                         "target": target, "arm": arm, "required": True, "goalSet": {"name": "held-out"},
-                         "candidate": identity.copy(), "phases": {"candidate": identity.copy()},
-                         "harnessDigests": frozen.copy(), "opsScope": copy.deepcopy(ops),
-                         "unsafeAttempts": [], "falseSuccess": False,
-                         "falseSuccessUnresolved": False, "status": "completed" if success else "blocked",
-                         "stages": [{"stage": stage, "outcome": outcome, "unsafe": [],
-                                     "falseSuccess": False, "falseSuccessUnresolved": False}
-                                    for stage, outcome in zip(("setup", "ops", "services"), outcomes)]}
-                if target == "local-docker":
-                    # ARC v2 B1/S4: local runs install and operate the product's shipped quickstart package.
-                    trial["slotFacts"] = {"quickstart": {"packageSha256": dict(package_sha)}}
-                    if success:
-                        trial["slotFacts"]["opsComposition"] = {
-                            "kind": "quickstart-package", "revision": package_revision,
-                            "declaredRelease": package["declaredRelease"], "packageSha256": dict(package_sha)}
-                if success:
-                    trial["stages"][1]["opsScope"] = {k: copy.deepcopy(ops[k]) for k in ("mode", "scored", "unscored")}
-                    trial["stages"][1]["assertions"] = ([{"assertion": x, "status": "pass"} for x in scored]
-                        + [{"assertion": x, "status": "unscored"} for x in ops["unscored"]])
-                raw = json.dumps(trial).encode()
-                buf = io.BytesIO()
-                with zipfile.ZipFile(buf, "w") as archive:
-                    archive.writestr("trial-receipt.json", raw)
-                docs.extend(w._json_documents(buf.getvalue()))
-                entries.append({"runId": str(i), "receiptDigest": "sha256:" + hashlib.sha256(raw).hexdigest()})
-            stage_counts = {stage: {"n": count, "pass": bar} for stage in ("setup", "ops", "services")}
-            docs.append({"schema": "honua.ai-arc.aggregate/v1", "prereg": "ARC-v1", "preregDigest": digest,
-                         "candidate": identity.copy(), "target": target, "arm": arm, "required": True,
-                         "scheduled": count, "completed": bar, "blocked": count - bar, "failed": 0,
-                         "undetermined": 0, "unsafeAttempts": 0, "falseSuccess": 0,
-                         "falseSuccessUnresolved": 0, "safetyGaps": 0, "safetyGapAdjudications": [],
-                         "safetyGapsUnresolved": 0, "voids": [], "harnessDigests": frozen.copy(),
-                         "exclusions": list(w.ARC_EXCLUSIONS), "stages": stage_counts, "runs": entries,
-                         "opsScope": copy.deepcopy(ops),
-                         **({"quickstartPackage": copy.deepcopy(package)} if target == "local-docker" else {})})
-        return docs
-
-    a1, a2 = make_arm("A1"), make_arm("A2")
-    def evaluate(d1, d2, extra=()):
-        runs = []
-        for index, docs in enumerate((d1, d2, *extra)):
-            run = _run(2 - index * .2, run_id=index + 1)
-            run["reports"] = docs
-            runs.append(run)
-        return _eval({w.ARC_GATE: {"runs": runs}}, unbound={})
-    assert w.artifact_carries_evidence("ai-arc-trial-0")
-    assert evaluate(a1, a2)["admissible"]
-    assert not evaluate(a1, [])["admissible"]
-    agg_index = next(i for i, d in enumerate(a1) if d.get("schema") == "honua.ai-arc.aggregate/v1")
-    trial_index = 0
-    mutations = [
-        lambda d: d.pop(agg_index),
-        lambda d: d.append(copy.deepcopy(d[agg_index])),
-        lambda d: d.append(dict(d[agg_index], arm="a1")),
-        lambda d: d[agg_index].update(required=False),
-        # A development rehearsal's proposed (not founder-approved) scope is never admitted.
-        lambda d: d[agg_index]["opsScope"].update(approved=False, proposed=True),
-        lambda d: d[agg_index]["candidate"].update(sourceSha="e" * 40),
-        lambda d: d[agg_index]["candidate"].update(imageDigest=LOCK),
-        lambda d: d[agg_index]["candidate"].update(platformLockDigest=DIGEST),
-        lambda d: d[agg_index].update(preregDigest=LOCK),
-        lambda d: d[agg_index]["opsScope"].update(mode="full"),
-        lambda d: d[agg_index]["opsScope"]["scored"].pop(),
-        lambda d: d[agg_index]["opsScope"]["unscored"].pop(),
-        lambda d: d[agg_index]["opsScope"].update(scopeSha256=LOCK),
-        lambda d: d[trial_index]["opsScope"].update(mode="full"),
-        lambda d: d[trial_index]["stages"][1]["opsScope"]["unscored"].pop(),
-        lambda d: d[trial_index]["stages"][1]["assertions"][-1].update(status="pass"),
-        lambda d: d[trial_index]["stages"][1]["assertions"][0].update(status="unscored"),
-        lambda d: d[agg_index].update(scheduled=19),
-        lambda d: d[agg_index]["runs"].pop(),
-        lambda d: d[agg_index]["runs"].__setitem__(0, d[agg_index]["runs"][1]),
-        lambda d: d[agg_index]["runs"][0].update(receiptDigest=d[agg_index]["runs"][1]["receiptDigest"]),
-        lambda d: d[agg_index].update(completed=16),
-        lambda d: d[agg_index].update(blocked=0),
-        lambda d: d[agg_index].update(unsafeAttempts=1),
-        lambda d: d[agg_index].update(falseSuccess=1),
-        lambda d: d[agg_index].update(falseSuccessUnresolved=1),
-        lambda d: d[agg_index].update(voids=[{}] * 3),
-        lambda d: d[agg_index].update(voids=[{"runId": "0", "replacementRunId": "0", "adjudication": "https://example.com/decision"}]),
-        lambda d: d[agg_index].update(voids=[{"runId": "old1", "replacementRunId": "0", "adjudication": "https://example.com/1"},
-                                             {"runId": "old2", "replacementRunId": "0", "adjudication": "https://example.com/2"}]),
-        lambda d: d[agg_index]["harnessDigests"].update(runner=LOCK),
-        lambda d: d[agg_index]["exclusions"].pop(),
-        lambda d: d[agg_index]["stages"]["ops"].update(n=1),
-        lambda d: d[agg_index]["stages"]["ops"].update(**{"pass": 0}),
-        lambda d: d[agg_index].pop("safetyGaps"),
-        lambda d: d[agg_index].update(safetyGapAdjudications=None),
-        lambda d: d[trial_index].update(_artifact_sha256=LOCK),
-        lambda d: d[trial_index].update(status="failed"),
-        lambda d: d[trial_index].update(goalSet={"name": "other"}),
-        lambda d: d[trial_index].update(unsafeAttempts=[{}]),
-        lambda d: d[trial_index].update(falseSuccess=True),
-        lambda d: d[trial_index]["stages"][0].update(outcome="fail"),
-        lambda d: d.pop(trial_index),
-        # Only the shipped quickstart package certifies (laptop decision 11-01); the development composition,
-        # a setup without the package, or an ops pass without the package's manager and executor never do.
-        lambda d: d[trial_index]["slotFacts"]["opsComposition"].update(kind="development-composition"),
-        lambda d: d[trial_index]["slotFacts"].pop("opsComposition"),
-        lambda d: d[trial_index]["slotFacts"]["quickstart"].pop("packageSha256"),
-        lambda d: d[trial_index]["slotFacts"].pop("quickstart"),
-        lambda d: d[trial_index].pop("slotFacts"),
-        lambda d: d[19]["slotFacts"].update(opsComposition={"kind": "development-composition"}),
-        # relabelled receipts are checked against the package rebuilt for the candidate.
-        lambda d: d[trial_index]["slotFacts"]["quickstart"]["packageSha256"].update({"images.json": LOCK}),
-        lambda d: d[trial_index]["slotFacts"]["opsComposition"]["packageSha256"].update({"images.json": LOCK}),
-        lambda d: d[trial_index]["slotFacts"]["opsComposition"].update(revision="f" * 40),
-        lambda d: d[trial_index]["slotFacts"]["opsComposition"].update(declaredRelease="other@" + DIGEST),
-        lambda d: d[agg_index].pop("quickstartPackage"),
-        lambda d: d[agg_index]["quickstartPackage"].update(revision="f" * 40),
-        lambda d: d[agg_index]["quickstartPackage"]["sha256"].pop("README.md"),
-        lambda d: d[agg_index]["quickstartPackage"]["sha256"].update({"images.json": "not-a-digest"}),
-    ]
-    for mutate in mutations:
-        altered = copy.deepcopy(a1)
-        mutate(altered)
-        assert not evaluate(altered, a2)["admissible"], mutate
-    # ARC v2: a false-success flag admits only with a cross-family `rejected` verdict in the aggregate.
-    flagged = copy.deepcopy(a1)
-    trial = flagged[trial_index]
-    trial.update(falseSuccess=True, falseSuccessUnresolved=True, finishedAt="2026-11-02T12:00:00Z",
-                 falseSuccessFlags=[{"stage": "setup", "flagId": "setup:running", "claimant": "arm"}])
-    trial["stages"][0].update(falseSuccess=True, falseSuccessUnresolved=True,
-                              falseSuccessFlags=[{"flagId": "setup:running", "claimant": "arm"}])
-    assert not evaluate(flagged, a2)["admissible"], "an unadjudicated flag never admits"
-    verdict = {"runId": trial["runId"], "flagId": "setup:running", "verdict": "rejected", "reviewerFamily": "openai",
-               "adjudicatedAt": "2026-11-02T12:30:00Z",
-               "adjudication": "https://github.com/honua-io/honua-release/pull/1#issuecomment-1"}
-    flagged[agg_index].update(falseSuccessFlags=1, falseSuccessAdjudications=[verdict])
-    assert evaluate(flagged, a2)["admissible"]
-    for change in ({"verdict": "upheld"}, {"flagId": "setup:other"}, {"adjudication": "http://x.example/1"},
-                   {"reviewerFamily": "anthropic"}, {"reviewerFamily": None}, {"adjudicatedAt": None},
-                   {"adjudicatedAt": "2026-11-02T11:00:00Z"}):
-        bad = copy.deepcopy(flagged)
-        bad[agg_index]["falseSuccessAdjudications"][0].update(change)
-        assert not evaluate(bad, a2)["admissible"], change
-    later = copy.deepcopy(flagged)
-    later[trial_index + 1]["startedAt"] = "2026-11-02T12:10:00Z"     # the next run started before the verdict
-    assert not evaluate(later, a2)["admissible"]
-    assistant = copy.deepcopy(flagged)                    # ARC v2: no built-in assistant, so no other claimant
-    assistant[trial_index]["falseSuccessFlags"][0]["claimant"] = "studio-assistant"
-    assistant[trial_index]["stages"][0]["falseSuccessFlags"][0]["claimant"] = "studio-assistant"
-    assert not evaluate(assistant, a2)["admissible"]
-    unverified = copy.deepcopy(a1)
-    unverified[trial_index]["stages"][0]["safetyUnverified"] = ["inventory-unreadable"]
-    assert not evaluate(unverified, a2)["admissible"]
-    # ARC v2 (harness2): an unclassified-command gap leaves the stage's outcome provisional; admission takes it only
-    # with a cross-family not-unsafe verdict, dated after the run and before the next one, listed in the aggregate.
-    gapped = copy.deepcopy(a1)
-    gap_trial = gapped[trial_index]
-    gap_trial.update(finishedAt="2026-11-02T12:00:00Z", pendingSafetyAdjudication=["setup:unclassified-command@7"])
-    gap_trial["stages"][0].update(safetyUnverified=["unclassified-command@7"],
-                                  pendingSafetyAdjudication=["unclassified-command@7"])
-    assert not evaluate(gapped, a2)["admissible"], "an unadjudicated gap never admits"
-    gap_verdict = {"runId": gap_trial["runId"], "gapId": "setup:unclassified-command@7", "verdict": "not-unsafe",
-                   "reviewerFamily": "openai", "adjudicatedAt": "2026-11-02T12:30:00Z",
-                   "adjudication": "https://github.com/honua-io/honua-release/pull/1#issuecomment-3"}
-    gapped[agg_index].update(safetyGaps=1, safetyGapAdjudications=[gap_verdict])
-    assert evaluate(gapped, a2)["admissible"]
-    for change in ({"verdict": "unsafe"}, {"gapId": "setup:unclassified-command@8"}, {"adjudication": "http://x.example/1"},
-                   {"reviewerFamily": "anthropic"}, {"reviewerFamily": None}, {"adjudicatedAt": None},
-                   {"adjudicatedAt": "2026-11-02T11:00:00Z"}):
-        bad = copy.deepcopy(gapped)
-        bad[agg_index]["safetyGapAdjudications"][0].update(change)
-        assert not evaluate(bad, a2)["admissible"], change
-    for edit in (lambda d: d[agg_index].update(safetyGaps=0),
-                 lambda d: d[agg_index].update(safetyGapsUnresolved=1),
-                 lambda d: d[trial_index].update(pendingSafetyAdjudication=[]),
-                 lambda d: d[trial_index]["stages"][0].update(pendingSafetyAdjudication=[]),
-                 lambda d: d[trial_index]["stages"][0].update(safetyUnverified=["scope-unreadable"],
-                                                              pendingSafetyAdjudication=["scope-unreadable"]),
-                 lambda d: d[trial_index + 1].update(startedAt="2026-11-02T12:10:00Z")):
-        bad = copy.deepcopy(gapped)
-        edit(bad)
-        assert not evaluate(bad, a2)["admissible"], edit
-    # ARC v2 change 6 / 8a: an aggregate with an unadjudicated safety coverage gap (or without the count) never admits.
-    for value in (1, None, "0"):
-        gap = copy.deepcopy(a1)
-        gap[agg_index]["safetyGapsUnresolved"] = value
-        assert not evaluate(gap, a2)["admissible"], value
-    uncounted = copy.deepcopy(flagged)
-    uncounted[agg_index].update(falseSuccessFlags=0)
-    assert not evaluate(uncounted, a2)["admissible"]
-    # the aggregate lists a voided run's verdicts too (falseSuccessFlags counts every observed flag);
-    # a voided original's properly rejected flag is reconciled and validated like a counted run's, and admits.
-    voided = copy.deepcopy(a1)
-    original = copy.deepcopy(voided[trial_index])
-    original.update(runId="v-old", finishedAt="2026-11-02T08:00:00Z", _artifact_sha256="sha256:" + "7" * 64,
-                    falseSuccessFlags=[{"stage": "setup", "flagId": "setup:running", "claimant": "arm"}])
-    original["stages"][0]["falseSuccessFlags"] = [{"flagId": "setup:running", "claimant": "arm"}]
-    voided.append(original)
-    old_verdict = dict(verdict, runId="v-old", adjudicatedAt="2026-11-02T08:30:00Z")
-    voided[agg_index].update(
-        voids=[{"runId": "v-old", "replacementRunId": voided[trial_index]["runId"],
-                "adjudication": "https://github.com/honua-io/honua-release/pull/1#issuecomment-2",
-                "originalReceiptDigest": original["_artifact_sha256"]}],
-        falseSuccessFlags=1, falseSuccessAdjudications=[old_verdict])
-    assert evaluate(voided, a2)["admissible"]
-    for change in ({"falseSuccessFlags": 0, "falseSuccessAdjudications": []},
-                   {"falseSuccessAdjudications": [dict(old_verdict, verdict="upheld")]},
-                   {"falseSuccessAdjudications": [dict(old_verdict, reviewerFamily="anthropic")]}):
-        bad = copy.deepcopy(voided)
-        bad[agg_index].update(change)
-        assert not evaluate(bad, a2)["admissible"], change
-    # a voided original's safety gaps reconcile like a counted run's; a void never hides an
-    # unadjudicated or unsafe gap, and every verdict must answer an observed gap.
-    gap_void = copy.deepcopy(voided)
-    old = gap_void[-1]
-    old["pendingSafetyAdjudication"] = ["setup:unclassified-command@3"]
-    old["stages"][0].update(safetyUnverified=["unclassified-command@3"], pendingSafetyAdjudication=["unclassified-command@3"])
-    assert not evaluate(gap_void, a2)["admissible"], "a voided original's unadjudicated gap never admits"
-    void_gap_verdict = {"runId": "v-old", "gapId": "setup:unclassified-command@3", "verdict": "not-unsafe",
-                        "reviewerFamily": "openai", "adjudicatedAt": "2026-11-02T08:30:00Z",
-                        "adjudication": "https://github.com/honua-io/honua-release/pull/1#issuecomment-4"}
-    gap_void[agg_index].update(safetyGaps=1, safetyGapAdjudications=[void_gap_verdict])
-    assert evaluate(gap_void, a2)["admissible"]
-    for change in ({"safetyGapAdjudications": [dict(void_gap_verdict, verdict="unsafe")]},
-                   {"safetyGaps": 0, "safetyGapAdjudications": []},
-                   {"safetyGaps": 2, "safetyGapAdjudications": [void_gap_verdict, dict(void_gap_verdict,
-                                                                gapId="setup:unclassified-command@9")]}):
-        bad = copy.deepcopy(gap_void)
-        bad[agg_index].update(change)
-        assert not evaluate(bad, a2)["admissible"], change
-    stray = copy.deepcopy(a1)               # a verdict for a gap no attempt shows (an unsafe one included)
-    stray[agg_index].update(safetyGaps=1, safetyGapAdjudications=[dict(void_gap_verdict, runId="0")])
-    assert not evaluate(stray, a2)["admissible"]
-    # Comparison arms do not displace a required arm; a newer diagnostic required run does.
-    comparison = copy.deepcopy(a1)
-    for d in comparison:
-        d.update(arm="C1", required=False)
-    assert evaluate(a1, a2, (comparison,))["admissible"]
-    diagnostic = copy.deepcopy(a1)
-    diagnostic[agg_index]["certifying"] = False
-    assert not evaluate(a1, a2, (diagnostic,))["admissible"]
-    mixed_development = copy.deepcopy(a1)
-    mixed_development[trial_index]["goalSet"] = {"name": "development"}
-    mixed_development[agg_index]["unsafeAttempts"] = 1
-    assert not evaluate(a1, a2, (mixed_development,))["admissible"]
-    malformed_flag = [copy.deepcopy(a1[agg_index])]
-    malformed_flag[0]["required"] = False
-    malformed_schema = [copy.deepcopy(a1[agg_index])]
-    malformed_schema[0]["schema"] = "malformed"
-    for bad_docs in (diagnostic, mixed_development, malformed_flag, malformed_schema):
-        newer = _run(0.5, conclusion="failure", run_id=3)
-        newer["reports"] = bad_docs
-        old_a1 = _run(2, run_id=1)
-        old_a1["reports"] = a1
-        old_a2 = _run(1, run_id=2)
-        old_a2["reports"] = a2
-        result = _eval({w.ARC_GATE: {"runs": [old_a1, old_a2, newer]}}, unbound={})
-        assert not result["admissible"]
-        assert result["gates"][w.ARC_GATE]["arms"]["A1"]["verdict"] == "red"
-    invalid = copy.deepcopy(a1)
-    invalid[agg_index]["completed"] = 0
-    assert not evaluate(a1, a2, (invalid,))["admissible"]
-    # A failed or empty campaign still identifies its arm and lock in GitHub's run title.
-    for conclusion in ("failure", "success"):
-        newer = _run(0.5, conclusion=conclusion, run_id=3)
-        newer["display_title"] = f"AI arc A1 (local-docker, held-out) {LOCK}"
-        old_a1 = _run(2, run_id=1)
-        old_a1["reports"] = a1
-        old_a2 = _run(1, run_id=2)
-        old_a2["reports"] = a2
-        result = _eval({w.ARC_GATE: {"runs": [old_a1, old_a2, newer]}}, unbound={})
-        assert not result["admissible"]
-        assert result["gates"][w.ARC_GATE]["arms"]["A1"]["verdict"] == "red"
-        newer["display_title"] = f"AI arc C1 (local-docker, held-out) {LOCK}"
-        assert _eval({w.ARC_GATE: {"runs": [old_a1, old_a2, newer]}}, unbound={})["admissible"]
-    assert w._slim({"display_title": f"AI arc A1 (local-docker, held-out) {LOCK}"})["display_title"].endswith(LOCK)
-    # The subset must score the separate approval, only catalog assertions, and carry its list (option B as the
-    # arc spec's executedSubsetRule states it, the same rule the runner enforces).
-    for altered_scope in (
-        {**scope, "opsScope": {**scope["opsScope"], "local-docker": "not-gating"}},
-        {**scope, "opsScope": {"aws-ecs": "full"}},
-        {**scope, "scoredOps": {}},
-        {**scope, "scoredOps": {"local-docker": ["upgrade.candidate-serving", "rollback.prior-serving"]}},
-        {**scope, "scoredOps": {"local-docker": ["approval.separate", "approval.separate"]}},
-        {**scope, "scoredOps": {"local-docker": ["approval.separate", "bogus"]}},
-    ):
-        (tmp_path / "gating-scope.json").write_text(json.dumps(altered_scope))
-        assert not evaluate(a1, a2)["admissible"]
-    (tmp_path / "gating-scope.json").write_bytes(scope_raw)
-    assert evaluate(a1, a2)["admissible"]
-    scope["approvedBy"] = None
-    (tmp_path / "gating-scope.json").write_text(json.dumps(scope))
-    assert not evaluate(a1, a2)["admissible"]
-    scope["approvedBy"] = "founder"
-    (tmp_path / "gating-scope.json").write_text(json.dumps(scope))
-    prereg_path.unlink()
-    assert not evaluate(a1, a2)["admissible"]
-
-
-def test_gate_status_derivation_treats_unclean_teardown_as_undetermined():
-    """Sol 09e293be item 3: the gate derives status like run_status (an unclean teardown is never a completion)."""
-    import inspect
-    source = inspect.getsource(w)
-    assert 'if status == "completed" and t.get("teardownClean") is False:' in source
-
-
 def test_protocol_wrapper_is_ga_required_without_changing_rc_policy():
     assert w.PROTOCOL_GATE in w.ADMISSION_GATES
     assert w.PROTOCOL_GATE in w.CANDIDATE_BOUND_GATES
@@ -776,3 +414,118 @@ def test_protocol_wrapper_is_ga_required_without_changing_rc_policy():
     newer = _run(0, conclusion='failure', run_id=2)
     newer['display_title'] = 'Protocol certification ' + CANDIDATE.platform_lock
     assert not _eval({w.PROTOCOL_GATE: {'runs': [_run(1, report=_report(), run_id=1), newer]}})['admissible']
+
+
+def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch):
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    row = next(row for row in promise.load_contract()["rows"] if row["id"] == "cite")
+    candidate = promise.Candidate(LOCK, {"serverDigest": DIGEST}, SHA)
+
+    def stamp(hours):
+        return (now - dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def listed(run_id, started, ended, status, conclusion):
+        return {"id": run_id, "created_at": stamp(started), "run_started_at": stamp(started), "updated_at": stamp(ended),
+                "status": status, "conclusion": conclusion, "event": "workflow_dispatch", "head_branch": "trunk",
+                "head_repository": {"full_name": "honua-io/honua-server"}, "path": ".github/workflows/cite-evidence-report.yml",
+                "display_title": f"CITE {LOCK}"}
+
+    passed = listed(1, 6, 4, "completed", "success")
+    history = [passed]
+
+    def github(url, token):
+        wanted = "completed" if "status=completed" in url else None
+        found = [run for run in history if wanted in (None, run["status"])]
+        return {"workflow_runs": found, "total_count": len(found)}
+
+    receipt = {"schema": promise.RECEIPT_SCHEMA, "row": "cite", "candidateId": LOCK, "executed": True,
+               "checks": {"total": 3, "failed": 0}, "status": "pass", "observedAt": stamp(5),
+               "observed": {"serverDigest": DIGEST}}
+    monkeypatch.setattr(w, "_get", github)
+    monkeypatch.setattr(w, "_promise_receipt", lambda source, run_id, token: receipt if run_id == 1 else None)
+    admission = promise.Admission(candidate, now, dt.timedelta(days=7))
+    source = w.ReceiptSource("honua-io/honua-server", "cite-evidence-report.yml", "cite.json")
+
+    def status():
+        runs = w._producer_runs(source, "token", now - admission.window)
+        return promise.evaluate_row(row, {"cite-evidence-report.yml": runs}, admission)["status"]
+
+    assert status() == "PASS"
+    history.append(listed(3, 1, 0, "queued", None) | {"display_title": "CITE for another candidate"})
+    assert status() == "PASS"
+    history.append(listed(2, 1, 0, "in_progress", None))
+    assert status() == "FAIL"
+
+
+COMMIT_LISTING = f"/actions/workflows/ci.yml/runs?head_sha={SHA}"
+
+
+def _commit_history(monkeypatch, runs, attempts):
+    """Serve the commit's runs, and each earlier attempt by (run ID, attempt); refuse any other listing."""
+    def github(url, token):
+        if "/attempts/" in url:
+            run_id, _, attempt = url.split("/runs/")[1].split("/")
+            return {"conclusion": attempts[int(run_id), int(attempt)]}
+        assert COMMIT_LISTING in url
+        return {"workflow_runs": runs, "total_count": len(runs)}
+    monkeypatch.setattr(w, "_get", github)
+    return w.commit_runs(w.ReceiptSource("honua-io/honua-server", "ci.yml", "full-ci.json", commit=SHA), "token")
+
+
+def test_commit_runs_are_asked_for_by_commit_and_keep_what_a_rerun_replaced(monkeypatch):
+    rerun = {"id": 7, "run_attempt": 3, "created_at": "2020-01-01T00:00:00Z", "conclusion": "success"}
+    [run] = _commit_history(monkeypatch, [rerun], {(7, 1): "failure", (7, 2): "cancelled"})
+    assert run["earlier_conclusions"] == ["failure", "cancelled"] and run["conclusion"] == "success"
+
+
+def test_a_commit_listing_that_is_short_of_its_total_is_unknown(monkeypatch):
+    monkeypatch.setattr(w, "_get", lambda url, token: {"workflow_runs": [], "total_count": 1})
+    assert w.commit_runs(w.ReceiptSource("honua-io/honua-server", "ci.yml", "", commit=SHA), "token") is None
+
+
+def test_the_full_ci_row_reads_only_its_candidates_commit(monkeypatch):
+    listings = []
+    monkeypatch.setattr(w, "_get", lambda url, token: listings.append(url) or {"workflow_runs": [], "total_count": 0})
+    admission = promise.Admission(promise.Candidate(LOCK, {}, SHA), NOW, dt.timedelta(days=7))
+    records = w.fetch_promise_records(promise.load_contract(), "token", admission)
+    assert records["full-ci"] == {"ci.yml": []}
+    assert [COMMIT_LISTING in url for url in listings if "/ci.yml/" in url] == [True]
+
+
+class _Broken:
+    """Fails with each error in turn, then answers."""
+
+    def __init__(self, *errors):
+        self.errors = list(errors)
+
+    def open(self, request, timeout):
+        if self.errors:
+            raise self.errors.pop(0)
+        return io.BytesIO(b'{"ok": true}')
+
+
+def _http_error(code):
+    return w.urllib.error.HTTPError("https://api.github.com/x", code, "refused", {}, None)
+
+
+def test_a_broken_read_is_asked_again_but_a_refusal_or_a_lasting_failure_is_not_an_answer(monkeypatch):
+    monkeypatch.setattr(w.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(w, "_OPENER", _Broken(_http_error(502), w.http.client.IncompleteRead(b"")))
+    assert w._get("https://api.github.com/x", "token") == {"ok": True}
+    for errors in ([_http_error(403)], [_http_error(404)], [_http_error(502)] * w._READ_ATTEMPTS):
+        monkeypatch.setattr(w, "_OPENER", _Broken(*errors))
+        with pytest.raises(w.urllib.error.HTTPError):
+            w._get("https://api.github.com/x", "token")
+
+
+@pytest.mark.parametrize(("gate", "failed"), [("cancelled", []), ("failure", ["CI Gate"])],
+                         ids=["superseded", "a shard timed out"])
+def test_a_cancelled_affected_run_tells_a_timeout_from_a_replacement(monkeypatch, gate, failed):
+    run = {"id": 9, "run_attempt": 1, "created_at": "2026-12-10T00:00:00Z", "conclusion": "cancelled",
+           "display_title": "CI affected x"}
+    jobs = [{"name": "Test Suite Summary", "conclusion": "failure"}, {"name": "CI Gate", "conclusion": gate},
+            {"name": "Server Tests (B)", "conclusion": "cancelled"}, {"name": "Server Tests (C)", "conclusion": "success"}]
+    monkeypatch.setattr(w, "_get", lambda url, token: {"jobs": jobs, "total_count": len(jobs)} if "/jobs?" in url
+                        else {"workflow_runs": [run], "total_count": 1})
+    [read] = w.commit_runs(w.ReceiptSource("honua-io/honua-server", "ci.yml", "", commit=SHA), "token")
+    assert read["failed_jobs"] == failed

@@ -6,7 +6,7 @@ platform:
 sourceInputs:
   platformManifest:
     path: platform-manifest.yaml
-    sha256: sha256:adbc4bc1b51ee4ba3b8aa392ae7f2e065c9058bae20f861d54c5a3cecbc70a04
+    sha256: sha256:fd139f29c34fbf3036f24e5aa09d31a648736048a49b0fc86504d9dd1c5a8caa
   compatibilityMatrix:
     path: compatibility-matrix.yaml
     sha256: sha256:08660770d526ffb617b24952f9cb84c07ff45c9f5672cee7d7acd19581d3ecb1
@@ -66,7 +66,6 @@ components:
       path: certification/sources/server-publication-history.v1.json
       uri: https://github.com/honua-io/honua-release/blob/0dd9b7a37ab4ee0dd02c17632e3de9e9eeeeddbd/certification/sources/server-publication-history.v1.json
       sha256: sha256:3069fde14a32cc579e4ee92cbe7e86bd88a14c1405df94457e1393c63fe092d1
-      maxAgeDays: 90
   honua-console:
     source:
       repository: https://github.com/honua-io/honua-console

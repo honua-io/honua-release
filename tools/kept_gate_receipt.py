@@ -117,12 +117,13 @@ def validate_capacity(proof):
     return proof['window']['endedAt']
 
 
-def ensure_lock(lock, manifest, generate=None):
+def ensure_lock(lock, manifest, generate=None, policy=None):
     """Regenerate absent qualification-lock bytes from the exact manifest and matrix the gate read.
 
     Producers receive only the lock digest; release-train freezes the same canonical bytes from
     these inputs. candidate_document still requires sha256(lock) == the supplied digest and that
-    the lock binds the manifest pins, so regeneration cannot admit another candidate.
+    the lock binds the manifest pins, so regeneration cannot admit another candidate. `policy` is the
+    qualification policy to apply; without it the checkout's own applies.
     """
     if lock.exists() or manifest is None:
         return
@@ -135,11 +136,18 @@ def ensure_lock(lock, manifest, generate=None):
         def generate(manifest_path, matrix_path):
             # No registry inspection: it only re-checks values the digest comparison already binds,
             # and a registry timeout would surface as a misleading digest mismatch.
-            draft = generator.generate(manifest_path, matrix_path, qualification=True, image_inspector=None)
+            draft = generator.generate(manifest_path, matrix_path, qualification=True, image_inspector=None,
+                                       decision_overrides=policy)
             if draft.unresolved:
                 raise ValueError(f'cannot regenerate the qualification lock: {draft.unresolved}')
             return canonical_bytes(draft.lock)
     lock.write_bytes(generate(manifest, matrix))
+
+
+def validate_security_scan(proof):
+    severities = {part.strip() for part in str(proof.get('severity') or '').split(',')} if isinstance(proof, dict) else set()
+    if 'CRITICAL' not in severities:
+        raise ValueError('security scan report must include CRITICAL severity')
 
 
 def emit(verdict, out):
@@ -147,6 +155,8 @@ def emit(verdict, out):
     documents = [doc]
     if verdict.gate == 'capacity-soak':
         doc['sourceObservedAt'] = validate_capacity(verdict.proof)
+    if verdict.gate == 'gate-security':
+        validate_security_scan(verdict.proof)
     if verdict.gate == 'gate-upgrade':
         validate_upgrade(doc, verdict.proof)
     if verdict.gate == 'gate-dr':

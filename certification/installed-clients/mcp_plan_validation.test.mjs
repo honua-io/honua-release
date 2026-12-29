@@ -10,7 +10,8 @@ import { createPlanValidation } from "./mcp_plan_validation.mjs";
 const original = fileURLToPath(new URL("./", import.meta.url));
 const hash = (name) => createHash("sha256").update(readFileSync(join(original, name))).digest("hex");
 const context = { directory: original, sourceSha: "a".repeat(40),
-  helperSha256: hash("mcp_plan_validation.py"), fixtureSha256: hash("fixture.v1.json") };
+  helperSha256: hash("mcp_plan_validation.py"), fixtureSha256: hash("fixture.v1.json"),
+  frameSha256: hash("mcp_result_frame.py") };
 const candidateSourceSha = "b".repeat(40);
 function response(arguments_, mode) {
   const invalid = arguments_.plan.steps[0].inputs.wkb === "not-base64";
@@ -71,13 +72,13 @@ for (const mode of ["valid", "invalid-accepted", "wrong-path", "missing-schema",
 }
 test("source binding refuses changed helper/fixture before any callback", async () => {
   assert.throws(() => createPlanValidation({ ...context, sourceSha: [context.sourceSha] }));
-  for (const key of ["helperSha256", "fixtureSha256", "sourceSha"]) {
+  for (const key of ["helperSha256", "fixtureSha256", "frameSha256", "sourceSha"]) {
     assert.throws(() => createPlanValidation({ ...context, [key]: "0".repeat(64) }));
   }
-  for (const name of ["mcp_plan_validation.py", "fixture.v1.json"]) {
+  for (const name of ["mcp_plan_validation.py", "fixture.v1.json", "mcp_result_frame.py"]) {
     const directory = mkdtempSync(join(tmpdir(), "release-plan-integrity-"));
     try {
-      for (const file of ["mcp_plan_validation.py", "fixture.v1.json"]) copyFileSync(join(original, file), join(directory, file));
+      for (const file of ["mcp_plan_validation.py", "fixture.v1.json", "mcp_result_frame.py"]) copyFileSync(join(original, file), join(directory, file));
       const api = createPlanValidation({ ...context, directory });
       let proof;
       await api.planScenarios(async (_tool, arguments_) => response(arguments_, "valid"),

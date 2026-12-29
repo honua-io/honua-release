@@ -91,12 +91,13 @@ jobs:
           E2E_COMPOSE_EXTRA: e2e/harness/compose.agent-safety.yml
           E2E_HTTPS: "on"
           E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
+        shell: bash
         run: |
           bash e2e/harness/boot.sh up
           cid="$(docker compose -f e2e/harness/compose.candidate.yml ps -q server | head -1)"
           repo="${HONUA_SERVER_IMAGE%%@*}"
           docker image inspect --format '{{join .RepoDigests "\n"}}' "$(docker inspect --format '{{.Image}}' "$cid")" \
-            | grep -qxF "${repo}@${HONUA_SERVER_IMAGE##*@}" || { echo "the running server is not ${HONUA_SERVER_IMAGE}" >&2; exit 1; }
+            | grep -xF "${repo}@${HONUA_SERVER_IMAGE##*@}" > /dev/null || { echo "the running server is not ${HONUA_SERVER_IMAGE}" >&2; exit 1; }
           echo "tested_digest=${HONUA_SERVER_IMAGE##*@}" >> "$GITHUB_OUTPUT"
       # The walk seeds the state its fixtures name (tools/agent_safety_seed.py) before it starts.
       - name: Walk every mutating route as an agent

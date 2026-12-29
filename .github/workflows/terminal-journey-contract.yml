@@ -138,6 +138,9 @@ jobs:
           certification/terminal-journey/test_gated_approval.py
           certification/terminal-journey/test_compose_custody.py
           certification/terminal-journey/test_map_readback.py
+          certification/terminal-journey/test_admit_local.py
+          certification/terminal-journey/test_publication_intent.py
+          certification/terminal-journey/test_transport_failure.py
           tools/test_terminal_model_canary.py
           tools/test_terminal_transcript_v2.py -q
 

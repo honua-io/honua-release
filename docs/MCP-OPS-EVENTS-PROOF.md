@@ -1,8 +1,8 @@
 # Canonical Ops findings and event reads
 
 Refs #727 (producer). The thin consumer is geospatial-mcp#128. This work
-preserves the original 3,008 requirements and all 82 canonical MCP candidate
-rows. Source tests and synthetic controls do not qualify those rows.
+changes no requirement and no canonical MCP candidate row. Source tests and
+synthetic controls do not qualify those rows.
 
 The four exact primary operation keys are `tools/call:ops_findings`,
 `tools/call:alert_events`, `tools/call:operate_events`, and

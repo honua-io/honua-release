@@ -3,22 +3,25 @@
 The release-owned scenario in `mcp_map_package_validation.mjs` owns actual
 installed-client process launch and wire observation. It keeps the canonical producer's
 executable scenario and pure oracle outside the standard repository.
+The requirement catalog has no rows for create_map or the Map resource; other
+oracles use this module's shared result checks.
 
 The consumer authenticates one protected immutable release commit containing
 the complete existing eight-file render fixture/setup source set plus
 `mcp_map_package_validation.py`, `mcp_map_package_validation.mjs` and
 `mcp_candidate_wire.mjs`, `mcp_fixed_client_launcher.mjs`,
-`mcp_fixed_sdk_runner.mjs` and `mcp_fixed_client_manifest.v1.json` (fourteen files). It checks
+`mcp_fixed_sdk_runner.mjs`, `mcp_fixed_client_manifest.v1.json`, `mcp_result_frame.py` and
+`mcp_result_frame.mjs` (sixteen files). It checks
 all bytes before module import, setup and each client invocation. This scenario
 reuses the genuine seed/publish bootstrap and independently read PostGIS polygon,
 canonical service/public-layer identity and actual source/image/container
 binding; it cannot substitute a guessed fixture service.
 
 `createMapPackageValidation` receives the verified directory, full source SHA,
-eight runtime hashes (`mcp_map_package_validation.py`, `mcp_render_validation.py`,
+ten runtime hashes (`mcp_map_package_validation.py`, `mcp_render_validation.py`,
 `render_png.py`, `fixture.v1.json`, `mcp_candidate_wire.mjs`,
 `mcp_fixed_client_launcher.mjs`, `mcp_fixed_sdk_runner.mjs`,
-`mcp_fixed_client_manifest.v1.json`) and retained bootstrap path. Its
+`mcp_fixed_client_manifest.v1.json`, `mcp_result_frame.py`, `mcp_result_frame.mjs`) and retained bootstrap path. Its
 `mapPackageScenarios(record, identity)` calls actual
 `honua_create_map` with explicit authored bindings, selector IDs, filter,
 metadata and the polygon's world-coordinate envelope. It also sends a reversed
@@ -103,7 +106,7 @@ Each journey inspects the actual running container immediately before and after
 client calls. Full and partial original observations, including mismatching
 runtime telemetry, are retained as `.map-package.raw.json`. The pure Python
 oracle rejudges the original requests, selectors, geometry, readbacks, refusals
-and runtime identity before either governed row receives a proof. Missing or
+and runtime identity before either operation receives a proof. Missing or
 fabricated proof cannot select scenario-generation mode during rejudgment.
 
 Draft persistence has an explicit boundary: current `InMemoryPackageDraftStore`
@@ -117,11 +120,8 @@ fresh resource read proves that its identifier was recorded and resolves.
 
 The controlled Python/Node fixtures are offline controls only. The producer may
 never use their responses or executable Docker fixture. Both actual clients,
-all 82 governed rows, catalog/version/requirements policy and global behavior
-gates remain required. The current catalog's anonymous-public resource policy
-and selected client versions differ from this authenticated package journey
-and the installed client cohort; this slice does not change or waive those
-global failures. A historical-image operation run adds adapter evidence
+all 70 governed rows, catalog/version/requirements policy and global behavior
+gates remain required. A historical-image operation run adds adapter evidence
 only and cannot qualify the current release candidate.
 
 The public Inspector CLI currently refreshes discovery before tools/call. No

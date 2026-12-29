@@ -10,6 +10,7 @@ import executor
 import gated_approval
 import stages
 import transport as transport_module
+import mcp_frame_fixtures as frames  # importable once transport has added tools/ to the path
 from test_executor import (CANARY_NATIVE_PUBLICATION_KEYS, LOCAL_TARGET, PUBLISH_OUTPUT, SEALED_DIFF, SEALED_HANDLE,
                            approval_engine, publish_arguments, upload_engine)
 from transport import ExecutionError
@@ -373,3 +374,15 @@ def test_local_docker_reopen_and_features_scope_author_tenant(human_approver):
     assert row.status == "pass"
     assert transport.get_json.call_args.kwargs == {
         "principal": "operator", "extra_headers": {"X-Honua-Tenant": "public"}}
+
+
+def test_the_proposal_resource_is_read_framed_or_unframed_and_a_half_frame_is_refused():
+    uri = STYLE_RESOURCE["contents"][0]["uri"]
+    for read in (STYLE_RESOURCE, frames.frame_resource_result(STYLE_RESOURCE, uri)):
+        engine = style_engine()
+        engine.transport.resource_read.return_value = copy.deepcopy(read)
+        assert engine.proposal_operation_instance("proposal-style-1") == "opinst-style-1"
+    engine = style_engine()
+    engine.transport.resource_read.return_value = frames.half_framed_resource_result(STYLE_RESOURCE, uri)
+    with pytest.raises(ExecutionError, match="partly framed"):
+        engine.proposal_operation_instance("proposal-style-1")

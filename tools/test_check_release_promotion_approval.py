@@ -608,3 +608,27 @@ def test_evaluate_defaults_to_the_enforcing_mode():
     result = evaluate(_policy(), environment=_environment(), repository=_repository(), branch=_branch(), now=NOW)
     assert result["mode"] == "promote"
     assert result["status"] == "fail"
+
+
+def test_naive_timestamp_is_refused(tmp_path: Path):
+    policy = _policy()
+    policy["attestation"]["attested_at"] = "2026-08-18T00:00:00"
+    with pytest.raises(ApprovalPolicyError):
+        load_policy(_write(policy, tmp_path))
+
+    result = _evaluate(_environment(updated_at="2026-08-15T00:00:00"))
+    assert result["status"] == "fail"
+    assert "attestation-current" in _failed(result)
+
+
+def test_read_json_rejects_nan_and_non_object(tmp_path: Path):
+    from check_release_promotion_approval import _read_json
+
+    environment = tmp_path / "environment.json"
+    environment.write_text('{"id": 1, "bad": NaN}', encoding="utf-8")
+    data, err = _read_json(environment)
+    assert data is None and err is not None
+
+    environment.write_text("[]", encoding="utf-8")
+    data, err = _read_json(environment)
+    assert data is None and err is not None

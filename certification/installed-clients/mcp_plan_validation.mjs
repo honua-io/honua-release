@@ -7,11 +7,11 @@ import { spawnSync } from "node:child_process";
 
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-export function createPlanValidation({ directory, sourceSha, helperSha256, fixtureSha256 }) {
+export function createPlanValidation({ directory, sourceSha, helperSha256, fixtureSha256, frameSha256 }) {
   if (typeof sourceSha !== "string" || !/^[a-f0-9]{40}$/.test(sourceSha)) throw new Error("plan scenario requires immutable helper source");
   const pins = { sourceSha, sha256: { helper: helperSha256, fixture: fixtureSha256 } };
   const verifyBytes = () => {
-    for (const [name, expected] of [["mcp_plan_validation.py", helperSha256], ["fixture.v1.json", fixtureSha256]]) {
+    for (const [name, expected] of [["mcp_plan_validation.py", helperSha256], ["fixture.v1.json", fixtureSha256], ["mcp_result_frame.py", frameSha256]]) {
       if (!/^[a-f0-9]{64}$/.test(expected ?? "") || digest(readFileSync(join(directory, name))) !== expected) {
         throw new Error("shared plan scenario bytes differ from reviewed pins");
       }

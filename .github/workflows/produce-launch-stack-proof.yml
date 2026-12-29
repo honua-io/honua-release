@@ -27,7 +27,7 @@ on:
         type: string
         default: ""
       harness_commit:
-        description: Installer harness commit whose Launch Stack template is published (40 hex); empty pins trunk
+        description: Installer commit that published the candidate packages (40 hex); empty takes the lock's, the only one a gate accepts
         required: false
         type: string
         default: ""
@@ -151,7 +151,6 @@ jobs:
             echo "::error::harness_commit must be 40 lowercase hex characters"
             exit 1
           fi
-          echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
           if [[ -z "$STACK_SUFFIX" ]]; then
             stack_name="honua-gate-ls-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           elif [[ "$STACK_SUFFIX" == honua-gate-* ]]; then
@@ -192,7 +191,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/round_receipts.py lock --manifest platform-manifest.yaml --candidate-id "$LOCK_DIGEST" \
-            --out "$RUNNER_TEMP/package-lock/platform-lock.json" > /dev/null
+            --out proof/platform-lock.json > /dev/null
           GITHUB_OUTPUT="" python3 tools/installer_package.py --manifest platform-manifest.yaml \
             --kind customer --out "$RUNNER_TEMP/package" > /dev/null
           python3 tools/installer_package.py --manifest platform-manifest.yaml \
@@ -203,7 +202,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: honua-io/honua-marketplace
-          ref: ${{ steps.preflight.outputs.harness_ref }}
+          ref: ${{ inputs.harness_commit || steps.package.outputs.installer_sha }}
           path: harness
           fetch-depth: 0
           token: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
@@ -226,6 +225,13 @@ jobs:
             || { echo "::error::The installer harness commit is not on its trunk"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Installer harness: $sha" >> "$GITHUB_STEP_SUMMARY"
+
+      # The install receipt names the customer template, so the installed copy has to be derived from it.
+      - name: Verify that the qualification package is the customer package with the gate changes
+        if: inputs.template_url == ''
+        run: |
+          python3 tools/verify_qualification_package.py --package "$RUNNER_TEMP/package" \
+            --qualification-package "$RUNNER_TEMP/qualification-package" --harness harness
 
       - name: Assume release gate OIDC role
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
@@ -261,6 +267,8 @@ jobs:
           STACK_NAME: ${{ steps.preflight.outputs.stack_name }}
           CONSOLE_BUNDLE_VERSION: ${{ inputs.console_bundle_version }}
           KEEP_STACK: ${{ inputs.keep_stack == true }}
+          TEMPLATE_URL_OVERRIDE: ${{ inputs.template_url }}
+          INSTALLER_SHA: ${{ steps.harness.outputs.sha }}
         run: |
           set -euo pipefail
           umask 077
@@ -276,6 +284,9 @@ jobs:
           )
           if [[ -n "$CONSOLE_BUNDLE_VERSION" ]]; then
             args+=(--console-bundle-version "$CONSOLE_BUNDLE_VERSION")
+          fi
+          if [[ -z "$TEMPLATE_URL_OVERRIDE" ]]; then
+            args+=(--qualification-package "$RUNNER_TEMP/qualification-package" --installer-sha "$INSTALLER_SHA")
           fi
           if [[ "$KEEP_STACK" == "true" ]]; then
             args+=(--keep-stack)
@@ -311,6 +322,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # A chained session lasts at most one hour, and an install and its first deletion can take longer.
+      - name: Renew the gate roles for the teardown
+        if: always() && !inputs.keep_stack && steps.preflight.outcome == 'success' && (inputs.template_url != '' || steps.package.outcome == 'success')
+        uses: ./.github/actions/gate-roles
+        with:
+          release_role: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+
       - name: Guarantee disposable stack teardown
         if: always() && !inputs.keep_stack && steps.preflight.outcome == 'success' && (inputs.template_url != '' || steps.package.outcome == 'success')
         env:
@@ -340,8 +359,9 @@ jobs:
             --region us-east-1 \
             --out proof
 
+      # An overridden template or Console bundle is not the candidate's, so its install leaves no proof that a gate could take.
       - name: Verify emitted Launch Stack proof against receipt contract
-        if: ${{ !inputs.keep_stack }}
+        if: ${{ !inputs.keep_stack && inputs.template_url == '' && inputs.console_bundle_version == '' }}
         env:
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
@@ -356,10 +376,12 @@ jobs:
             --out "$RUNNER_TEMP/verified-receipts"
 
       - name: Upload Launch Stack qualification proof
-        if: ${{ !inputs.keep_stack }}
+        if: ${{ !inputs.keep_stack && inputs.template_url == '' && inputs.console_bundle_version == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launch-stack-proof
-          path: proof/launch-stack-proof.json
+          path: |
+            proof/launch-stack-proof.json
+            proof/platform-lock.json
           if-no-files-found: error
           retention-days: 14

@@ -323,9 +323,8 @@ jobs:
             artifacts/dr-drill-local-docker/receipt.json
 
   publish:
-    # Anonymous, immutable HTTPS home for the attested receipt, so gate-dr can fetch it with no
-    # credential. Commit-pinned raw content, never a branch ref: a branch URL would let the bytes
-    # behind an already-verified receipt change later.
+    # Retain the attested receipt as a run-scoped CI artifact so gate-dr and the nightly train
+    # verify the exact run artifact without committing receipts to another repository.
     needs: attest
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -337,82 +336,41 @@ jobs:
         with:
           name: dr-drill-full-platform-${{ github.sha }}
           path: artifacts/dr-drill-full-platform
-      - name: Check out the evidence landing zone
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: honua-io/honua-evidence
-          ref: trunk
-          token: ${{ secrets.RELEASE_GH_TOKEN }}
-          path: evidence-repo
-          fetch-depth: 0
-      - name: Publish the receipt to the evidence repository
-        id: publish
+      - name: Record the attested receipt artifact location
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          # data/producers/dr-drills/*.json is the aggregator's envelope glob and it is not
-          # recursive, so receipts land one level down and cannot be mistaken for an envelope.
-          path="data/producers/dr-drills/receipts/$(date -u +%Y-%m-%dT%H-%M-%SZ)-${GITHUB_RUN_ID}.json"
-          mkdir -p "evidence-repo/$(dirname "$path")"
-          cp artifacts/dr-drill-full-platform/receipt.json "evidence-repo/$path"
-          cd evidence-repo
-          git config user.name "Mike McDougall"
-          git config user.email "mike@honua.io"
-          git add "$path"
-          git commit -m "chore: ingest full-platform DR receipt from honua-release run ${GITHUB_RUN_ID}"
-          for attempt in 1 2 3; do
-            if git pull --rebase origin trunk && git push origin HEAD:trunk; then
-              commit="$(git rev-parse HEAD)"
-              break
-            fi
-            git rebase --abort 2>/dev/null || true
-            sleep "$((attempt * 2))"
-          done
-          [ -n "${commit:-}" ] || { echo "::error::could not publish the receipt after 3 attempts"; exit 1; }
-          cd ..
-          url="https://raw.githubusercontent.com/honua-io/honua-evidence/$commit/$path"
-          candidate="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["candidateLockDigest"])' artifacts/dr-drill-full-platform/receipt.json)"
-          echo "receipt_url=$url" >> "$GITHUB_OUTPUT"
+          test -s artifacts/dr-drill-full-platform/receipt.json
+          artifact="dr-drill-full-platform-receipt-${RUN_ID}-${RUN_ATTEMPT}"
+          candidate="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["candidateLockDigest"])' artifacts/dr-drill-full-platform/receipt.json)"
+          python3 - "$RUN_ID" "$RUN_ATTEMPT" "$artifact" <<'PY'
+          import json, sys
+          run_id, run_attempt, artifact_name = sys.argv[1:4]
+          with open("receipt-location.json", "w", encoding="utf-8") as stream:
+              json.dump({
+                  "producer_run_id": run_id,
+                  "run_attempt": run_attempt,
+                  "artifact_name": artifact_name,
+              }, stream)
+          PY
           {
             echo "## Full-platform DR receipt"
             echo
-            echo "\`dr=$url candidate=$candidate\`"
+            echo "\`artifact=$artifact run=$RUN_ID candidate=$candidate\`"
             echo
-            echo "Supply that URL to \`gate-dr\` (\`receipt_url\`) or to the release train (\`dr_receipt_url\`)."
+            echo "Supply \`producer_run_id=$RUN_ID\` to \`gate-dr\` or \`dr_producer_run_id=$RUN_ID\` to the release train."
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Retain the immutable receipt location
-        env:
-          RECEIPT_URL: ${{ steps.publish.outputs.receipt_url }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          with open("receipt-location.json", "w") as stream:
-              json.dump({"receipt_url": os.environ["RECEIPT_URL"]}, stream)
-          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dr-drill-full-platform-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/dr-drill-full-platform/receipt.json
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dr-receipt-location-${{ github.run_id }}-${{ github.run_attempt }}
           path: receipt-location.json
           if-no-files-found: error
-
-      - name: Confirm the published receipt is anonymously fetchable and byte-identical
-        env:
-          RECEIPT_URL: ${{ steps.publish.outputs.receipt_url }}
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3 4 5; do
-            if python - "$RECEIPT_URL" <<'PY'
-          import hashlib, sys, urllib.request
-          published = urllib.request.urlopen(sys.argv[1], timeout=60).read()
-          local = open("artifacts/dr-drill-full-platform/receipt.json", "rb").read()
-          if hashlib.sha256(published).hexdigest() != hashlib.sha256(local).hexdigest():
-              raise SystemExit("published receipt bytes differ from the attested receipt")
-          print("published receipt matches the attested bytes")
-          PY
-            then
-              exit 0
-            fi
-            # raw.githubusercontent.com serves a new commit's bytes a moment after the push.
-            sleep "$((attempt * 5))"
-          done
-          echo "::error::the published receipt never became anonymously fetchable"
-          exit 1
+          retention-days: 90

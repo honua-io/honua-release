@@ -13,6 +13,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
 import release_rollback as rollback  # noqa: E402
 
 
+def _assert_passed_local_scope(result: dict) -> None:
+    assert result["overall_status"] == "pass"
+    assert result["post_rollback_state_equals_lock"] is True
+    assert result["substrate"] == "local-provider-orchestration"
+    assert result["real_server_rollback_tested"] is False
+    assert result["real_db_rollback_tested"] is False
+    assert result["schema_change_supported"] is False
+
+
 def _write(path: Path, value):
     path.write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
     return path
@@ -401,6 +410,7 @@ def test_retained_lock_on_later_page_uses_ordinary_path(tmp_path):
     assert report["retained_release"] == "honua-2026.1"
     assert report["rollback_target_digest"] != report["candidate_lock_digest"]
     assert calls[-1][:2] == ("attestation", "verify")
+    assert calls[-1][-2:] == ("--source-ref", "refs/heads/trunk")
 
 
 def test_pre_release_snapshot_is_never_a_rollback_target(tmp_path):
@@ -512,8 +522,7 @@ def test_first_lock_report_and_real_operation(tmp_path, tamper, registry_docker)
             assert not (output / "success-provider.json").exists()
         return
     assert status == 0
-    assert result["overall_status"] == "pass"
-    assert result["post_rollback_state_equals_lock"] is True
+    _assert_passed_local_scope(result)
     receipt = json.loads((output / "success-receipt.json").read_text())
     assert receipt["fromLockDigest"] == receipt["toLockDigest"] == rollback.digest(candidate)
     assert receipt["restartCount"] == 1

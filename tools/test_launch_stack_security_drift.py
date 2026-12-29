@@ -1,4 +1,4 @@
-"""Unit tests for Launch Stack security-control drift verification and workflow wiring."""
+"""Unit tests for Launch Stack security-control drift verification."""
 
 from __future__ import annotations
 
@@ -6,13 +6,11 @@ import copy
 from pathlib import Path
 
 import pytest
-import yaml
 
 from launch_stack_observations import ObservationError
 import launch_stack_security_drift as drift
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW_PATH = REPO_ROOT / '.github' / 'workflows' / 'gate-launch-stack-security-drift.yml'
 ORIGIN = 'https://d111111abcdef8.cloudfront.net'
 STACK_NAME = 'honua-gate-drift-1'
 
@@ -243,9 +241,20 @@ def test_verify_private_rds_and_s3_fails_on_public_bucket() -> None:
         drift.verify_private_rds_and_s3_posture(tpl, _stack_doc(), _complete_summaries())
 
 
-def test_drift_workflow_contract() -> None:
-    doc = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
-    triggers = doc.get('on') or doc.get(True)
-    assert 'schedule' in triggers and 'workflow_dispatch' in triggers
-    steps = doc['jobs']['security-drift']['steps']
-    assert any('launch_stack_security_drift.py' in str(step.get('run', '')) for step in steps)
+@pytest.mark.parametrize('operation', [
+    'describe-stacks', 'list-stack-resources', 'get-template', 'detect-stack-drift',
+    'describe-stack-drift-detection-status',
+])
+def test_an_empty_aws_answer_fails_without_a_report(tmp_path, monkeypatch, operation) -> None:
+    answers = _FakeDriftAws()
+    monkeypatch.setattr(drift, 'AwsJsonTransport', lambda _region: (
+        lambda *command: {} if command[1] == operation else answers(*command)))
+    monkeypatch.setattr(drift, '_StrictHttpsTransport', lambda: _fake_https)
+    out = tmp_path / 'report.json'
+    assert drift.main(['--stack-name', STACK_NAME, '--out', str(out)]) == 1
+    assert not out.exists()
+
+
+def test_no_workflow_runs_the_check_without_a_role_that_may_read_drift() -> None:
+    workflows = (REPO_ROOT / '.github' / 'workflows').glob('*.yml')
+    assert not [path.name for path in workflows if 'launch_stack_security_drift.py' in path.read_text(encoding='utf-8')]

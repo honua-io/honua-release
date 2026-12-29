@@ -24,6 +24,7 @@ GA_ONLY_IDS = frozenset({
       for mode in ('with', 'without')),
 })
 IDS = RC_IDS | GA_ONLY_IDS
+COHORT_IDS = IDS - {'recovery-operates-restore'}
 
 
 def expected_profiles(row_id):
@@ -58,10 +59,17 @@ def notes_line(doc):
 
 
 def valid(doc):
+    source_fresh = True
+    if doc.get('row') in COHORT_IDS:
+        observed = instant(doc.get('observedAt'))
+        source = instant(doc.get('sourceObservedAt'))
+        source_fresh = (observed is not None and source is not None
+                        and observed - dt.timedelta(days=7) <= source <= observed)
     return (number(doc.get('value')) and doc.get('row') in IDS
             and doc.get('unit') == unit_for(doc['row'])
             and isinstance(doc.get('releaseNotes'), str)
-            and notes_line(doc) in doc['releaseNotes'].splitlines())
+            and notes_line(doc) in doc['releaseNotes'].splitlines()
+            and source_fresh)
 
 
 def summarize(row, docs):

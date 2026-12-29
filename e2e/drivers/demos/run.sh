@@ -27,7 +27,19 @@ REPO_ROOT="$(cd "$E2E_DIR/.." && pwd)"
 source "$HERE/../../harness/lib/common.sh"
 
 DEMOS=(shim-security two-protocols esri-leaflet geoprocessing editing analyst-workbench)
-block_all() { for d in "${DEMOS[@]}"; do emit_scenario "S9-demos-$d" blocked "$1"; done; }
+emitted=0
+SITE_PID=""
+cleanup() {
+  if [ -n "$SITE_PID" ]; then
+    kill "$SITE_PID" 2>/dev/null || true
+    wait "$SITE_PID" 2>/dev/null || true
+  fi
+  if [ "$emitted" -eq 0 ]; then
+    for d in "${DEMOS[@]}"; do emit_scenario "S9-demos-$d" fail "demo driver exited before emitting verdict"; done
+  fi
+}
+trap cleanup EXIT
+block_all() { emitted=1; for d in "${DEMOS[@]}"; do emit_scenario "S9-demos-$d" blocked "$1"; done; }
 
 # ── preconditions ──────────────────────────────────────────────────────────────────────────────
 if ! server_ready; then
@@ -99,8 +111,6 @@ SITE_PORT="${E2E_SITE_PORT:-18099}"
 SITE_LOG="$E2E_OUT/demos-site.log"
 python3 -m http.server "$SITE_PORT" --bind 127.0.0.1 --directory "$SITE_DIR" >"$SITE_LOG" 2>&1 &
 SITE_PID=$!
-cleanup() { kill "$SITE_PID" 2>/dev/null || true; wait "$SITE_PID" 2>/dev/null || true; }
-trap cleanup EXIT
 
 SITE_URL="http://127.0.0.1:$SITE_PORT/"
 for _ in $(seq 1 40); do
@@ -136,16 +146,27 @@ rm -f "$E2E_OUT/demos-results.json"
 export E2E_PW_MODULE="$PW_HOME/node_modules/playwright/index.js"
 export E2E_SITE_URL="$SITE_URL"
 DRIVE_LOG="$E2E_OUT/demos-drive.log"
-node "$HERE/drive.mjs" >"$DRIVE_LOG" 2>&1 || true
+drive_rc=0
+node "$HERE/drive.mjs" >"$DRIVE_LOG" 2>&1 || drive_rc=$?
 sed -n '1,200p' "$DRIVE_LOG" >&2 || true
 
+if [ "$drive_rc" -ne 0 ]; then
+  emitted=1
+  for d in "${DEMOS[@]}"; do
+    emit_scenario "S9-demos-$d" fail "the demo driver exited non-zero ($drive_rc; see $DRIVE_LOG)"
+  done
+  exit 0
+fi
+
 if [ ! -s "$E2E_OUT/demos-results.json" ]; then
+  emitted=1
   for d in "${DEMOS[@]}"; do
     emit_scenario "S9-demos-$d" fail "the demo driver produced no verdict (see $DRIVE_LOG)"
   done
   exit 0
 fi
 
+emitted=1
 for d in "${DEMOS[@]}"; do
   row="$(jq -c --arg id "$d" '.[] | select(.id == $id)' "$E2E_OUT/demos-results.json" 2>/dev/null | head -1)"
   if [ -z "$row" ]; then

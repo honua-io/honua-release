@@ -71,7 +71,7 @@ def test_finite_binding_rejects_wrong_stale_missing_or_privileged_originals_even
     # A caller can hash JSON; that never repairs wrong native relationships.
     report['originalRecord']['value'] = copy.deepcopy(proof)
     report['proofReference']['sha256'] = canonical_digest(report['originalRecord'])
-    with pytest.raises((PackError, KeyError, TypeError)):
+    with pytest.raises(PackError):
         custody.replay(report, declaration, context)
 
 

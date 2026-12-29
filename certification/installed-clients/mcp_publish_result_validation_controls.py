@@ -13,6 +13,7 @@ import mcp_publish_result_validation as validation
 import mcp_publish_result_state as state
 from mcp_render_validation_controls import FIXTURE, bootstrap as render_bootstrap, runtime, SOURCE, IMAGE
 from mcp_map_package_validation_controls import control_wire, CONTROL_FINGERPRINT
+from mcp_result_frame_vectors import frame_variants
 from mcp_ingest_publish_validation_controls import connection_control
 from mcp_execute_plan_validation_controls import envelope, resource
 
@@ -194,6 +195,14 @@ def rewrite_query_attributes(observations, change, representations=("features", 
 
 
 class PublicationControls(unittest.TestCase):
+    def test_framed_fixed_notice_and_half_framed_server_results(self):
+        for label, value, refused in frame_variants(controls, lambda value: value["calls"], rebind):
+            with self.subTest(server=label):
+                if refused:
+                    with self.assertRaises((ValueError, KeyError, TypeError)): validation.judge(FIXTURE, bootstrap(), value)
+                else:
+                    self.assertTrue(validation.judge(FIXTURE, bootstrap(), value))
+
     def assert_refused(self,value):
         with self.assertRaises((ValueError,TypeError,KeyError,IndexError,AttributeError)):
             validation.judge(FIXTURE,bootstrap(),value)

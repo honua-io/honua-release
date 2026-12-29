@@ -142,7 +142,7 @@ def test_mint_needs_a_successful_train_and_a_live_night():
 def test_train_judges_a_published_receipt_but_never_runs_for_a_cancelled_night():
     condition = workflow()['jobs']['train']['if']
     ready = {'needs.protocol_ledger.result': 'success', 'needs.capacity.outputs.receipt_url': 'https://raw/x',
-             'needs.dr.outputs.receipt_url': 'https://raw/y',
+             'needs.dr.outputs.producer_run_id': '789',
              'needs.cloud_qualification.result': 'success',
              'needs.cloud_qualification.outputs.launch_stack_run_id': '123',
              'needs.cloud_qualification.outputs.runs_itself_run_id': '456'}
@@ -158,7 +158,19 @@ def test_train_judges_a_published_receipt_but_never_runs_for_a_cancelled_night()
     # An unbound ledger never becomes a candidate: the train does not run without one.
     assert not evaluate(condition, {**ready, 'needs.protocol_ledger.result': 'failure'}, needs_ok=False)
     assert not evaluate(condition, {**ready, 'needs.capacity.outputs.receipt_url': ''}, needs_ok=False)
-    assert not evaluate(condition, {**ready, 'needs.dr.outputs.receipt_url': ''}, needs_ok=False)
+    assert not evaluate(condition, {**ready, 'needs.dr.outputs.producer_run_id': ''}, needs_ok=False)
+
+
+@pytest.mark.parametrize('job,producer', [('launch_stack_qualification', 'produce-launch-stack-proof.yml'),
+                                          ('cloud_qualification', 'produce-runs-itself-proof.yml')])
+def test_each_cloud_proof_wait_covers_the_producer_and_fits_its_own_job(job, producer):
+    waiting = workflow()['jobs'][job]
+    dispatched = step(waiting, 'Dispatch the')['run']
+    wait_minutes, = [int(seconds) / 60 for seconds in re.findall(r'--timeout (\d+)', dispatched)]
+    proof, = [spec for spec in workflow(producer)['jobs'].values()]
+    assert producer in dispatched
+    # GitHub stops a hosted job at six hours; ten minutes of it start and end the waiting job.
+    assert min(proof['timeout-minutes'], 350) <= wait_minutes <= waiting['timeout-minutes'] - 10
 
 
 def test_nightly_is_dispatch_only_and_takes_no_hand_supplied_input():
@@ -183,7 +195,8 @@ def test_write_scopes_live_only_on_the_jobs_that_use_them():
         'expected_ga': [],                       # boots the resolved server; writes only its artifact
         'protocol_ledger': ['contents'],         # refs/nightly-requirements/<sha>, refs/nightly-candidates/<sha>
         'capacity': [],                          # cross-repo work uses RELEASE_GH_TOKEN
-        'cloud_qualification': ['actions'],     # dispatches Launch Stack and Runs-Itself proofs in this repository
+        'launch_stack_qualification': ['actions'],  # dispatches the Launch Stack proof in this repository
+        'cloud_qualification': ['actions'],     # dispatches the Runs-Itself proof in this repository
         'dr': ['actions'],                       # dispatches the drill in this repository
         'train': ['attestations', 'id-token'],  # release-train's own declared scopes
         'mint': ['contents', 'id-token'],        # lock tag + keyless signature
@@ -242,7 +255,8 @@ def test_nightly_and_candidate_ref_are_call_only_inputs():
     assert called['nightly'] == {'required': False, 'type': 'boolean', 'default': False}
     assert called['candidate_ref'] == {'required': False, 'type': 'string', 'default': ''}
     assert called['capacity_receipt_url']['required'] is True
-    assert called['dr_receipt_url']['required'] is True
+    assert called['dr_receipt_url']['required'] is False
+    assert called['dr_producer_run_id']['required'] is False
     # Preparation needs no qualification receipt yet. The executable preflight
     # still requires both URLs for every full manual train, including dry runs.
     assert dispatch['capacity_receipt_url']['required'] is False
@@ -328,7 +342,8 @@ def test_the_strict_train_runs_the_installed_client_gate():
     assert 'gate_installed_clients' in jobs['report']['needs']
     assemble = step(jobs['report'], 'Assemble platform gate-report.json')
     assert assemble['env']['S_INSTALLED'] == \
-        '${{ needs.gate_installed_clients.outputs.overall_status || needs.gate_installed_clients.result }}'
+        ("${{ needs.gate_installed_clients.result == 'success' && (needs.gate_installed_clients.outputs.overall_status "
+         "|| 'missing-verdict') || needs.gate_installed_clients.result }}")
     assert 'installed-clients|$S_INSTALLED' in assemble['run']
     called = workflow('gate-installed-clients.yml')
     assert set(called['triggers']['workflow_call']['outputs']) == {'overall_status'}
@@ -393,7 +408,10 @@ if args[0] == 'run' and args[1] == 'download':
     if name != f"dr-receipt-location-{run_id}-{state['runs'][run_id]['run_attempt']}":
         save(); print('no artifact matches', file=sys.stderr); sys.exit(1)
     os.makedirs(directory, exist_ok=True)
-    json.dump({'receipt_url': state['dr_receipt_url']}, open(os.path.join(directory, 'receipt-location.json'), 'w'))
+    attempt = state['runs'][run_id]['run_attempt']
+    json.dump({'producer_run_id': run_id, 'run_attempt': str(attempt),
+               'artifact_name': f'dr-drill-full-platform-receipt-{run_id}-{attempt}'},
+              open(os.path.join(directory, 'receipt-location.json'), 'w'))
     save(); sys.exit(0)
 assert args[0] == 'api', args
 method = args[args.index('--method') + 1] if '--method' in args else 'GET'
@@ -514,9 +532,9 @@ def github(tmp_path):
             work.mkdir(exist_ok=True)
             shutil.copytree(ROOT / 'tools', work / 'tools', dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns('__pycache__'))
-            (work / 'certification').mkdir(exist_ok=True)
-            shutil.copy(ROOT / 'certification/generate-protocol-requirements.py', work / 'certification')
-            (work / 'certification/sources').mkdir(exist_ok=True)
+            (work / 'certification/sources').mkdir(parents=True, exist_ok=True)
+            for filename in ('generate-protocol-requirements.py', 'exact_semver.py'):
+                shutil.copy(ROOT / 'certification' / filename, work / 'certification')
             shutil.copy(ROOT / 'certification/sources/desktop-client-certification.v1.json',
                         work / 'certification/sources/desktop-client-certification.v1.json')
             for relative, text in (files or {}).items():
@@ -602,7 +620,7 @@ def test_dr_drill_runs_on_trunk_after_trunk_moved_past_the_nightly(github):
     [dispatched] = github.load()['dispatches']
     assert dispatched['ref'] == 'refs/heads/trunk'
     assert dispatched['inputs'] == {'candidate_ref': SNAPSHOT}
-    assert outputs['receipt_url'] == github.load()['dr_receipt_url']
+    assert outputs['producer_run_id'] == '9001'
 
 
 @pytest.mark.parametrize('status', ['diverged', 'behind'])

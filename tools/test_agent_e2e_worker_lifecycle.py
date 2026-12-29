@@ -209,7 +209,7 @@ def test_wrong_or_insufficient_reservation_blocks_start(rig, field, value):
     row[field] = value
     if field == 'state':
         row['actualUsd'] = '1'
-    with pytest.raises((PackError, ValueError)):
+    with pytest.raises(PackError):
         launch(rig)
     assert not any(op == 'start' for op, _ in rig.states.calls)
 
@@ -436,7 +436,7 @@ def test_lifecycle_not_delivered_to_worker_image(tmp_path):
 
 
 def test_foss4g_worker_start_requires_matching_active_admission_not_just_old_liabilities(tmp_path):
-    from agent_e2e_budget import update
+    from agent_e2e_budget import BudgetError, update
     from agent_e2e_worker_lifecycle import validate_reservations
     path=tmp_path/'paid-ledger.json';update(path,'init',candidate_key=CANDIDATE)
     update(path,'amend-foss4g',candidate_key=CANDIDATE)
@@ -469,5 +469,5 @@ def test_foss4g_worker_start_requires_matching_active_admission_not_just_old_lia
     # Even if an old caller supplies reserved-looking costs, the released
     # admission itself cannot fund another start.
     for row in released['entries']:row.update(state='reserved',actualUsd=None)
-    with pytest.raises((PackError,ValueError)):
+    with pytest.raises(BudgetError,match='settle before release'):
         validate_reservations(record,released,now=1000)

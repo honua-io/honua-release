@@ -2,8 +2,8 @@
 # Fixture for the S4 driver failure paths that must still produce a scenario row.
 # No images, no Docker daemon: docker/dotnet/npx are stubs. Three cases:
 #   1. An inherited S4_ACCESS_TOKEN_LIFESPAN below 7200 makes render.sh refuse. The driver
-#      must emit S4-console-studio fail and exit 0. A non-zero exit with no row lets
-#      assemble_report stay green (run_all.sh continues; a missing scenario is not a fail).
+#      must emit S4-console-studio fail and exit 0. A non-zero exit with no row leaves the
+#      gate report without the reason: it only names the scenario as missing.
 #   2. A listener already bound to the S4 server port must be released by the project
 #      `docker compose down` BEFORE the port check. If the check wins, the row blames the
 #      port and the stale project is never removed.

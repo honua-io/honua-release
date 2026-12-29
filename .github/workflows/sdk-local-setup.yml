@@ -77,6 +77,7 @@ jobs:
       - name: Authenticate candidate registry pull
         env:
           REGISTRY_TOKEN: ${{ github.token }}
+        shell: bash
         run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Verify exact public pair and shipped installer pins
         timeout-minutes: 12

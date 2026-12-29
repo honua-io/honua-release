@@ -7,9 +7,18 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../harness/lib/common.sh
 source "$HERE/../../harness/lib/common.sh"
 
+emitted=0
+emit_fallback() {
+  if [ "$emitted" -eq 0 ]; then
+    emit_scenario "S-protocol-parity" fail "protocol driver exited before emitting verdict"
+  fi
+}
+trap emit_fallback EXIT
+
 if ! server_ready || [ ! -f "$E2E_OUT/seed-manifest.json" ]; then
   emit_scenario "S-protocol-parity" blocked "server not ready or seed missing"
   for p in geoservices odata ogc-features; do emit_protocol "$p" "zone_code='030'" blocked "server/seed unavailable"; done
+  emitted=1
   exit 0
 fi
 
@@ -23,12 +32,14 @@ GEO_LAYER=""
 api_get "/rest/services/$SVC/FeatureServer?f=json"
 if [ "$HTTP_CODE" = 200 ]; then
   GEO_LAYER="$(jget 'if (.layers | length) == 1 then .layers[0].id else empty end')"
-fi
-if [[ "$GEO_LAYER" =~ ^[0-9]+$ ]]; then
-  api_get "/rest/services/$SVC/FeatureServer/$GEO_LAYER/query?where=zone_code%3D%27030%27&returnCountOnly=true&f=json"
-  GEO="$(jget '.count // empty')"; { [ "$HTTP_CODE" != 200 ] || [ -z "$GEO" ]; } && GEO="ERR:$HTTP_CODE"
+  if [[ "$GEO_LAYER" =~ ^[0-9]+$ ]]; then
+    api_get "/rest/services/$SVC/FeatureServer/$GEO_LAYER/query?where=zone_code%3D%27030%27&returnCountOnly=true&f=json"
+    GEO="$(jget '.count // empty')"; { [ "$HTTP_CODE" != 200 ] || [ -z "$GEO" ]; } && GEO="ERR:$HTTP_CODE"
+  else
+    GEO="ERR:service-layer-index"
+  fi
 else
-  GEO="ERR:service-layer-index"
+  GEO="ERR:$HTTP_CODE"
 fi
 
 # OData — use the canonical layer-scoped feature collection, then apply the
@@ -44,17 +55,22 @@ OGC_CID=""
 if [ "$HTTP_CODE" = 200 ]; then
   OGC_CID="$(printf '%s' "$HTTP_BODY" | jq -r --arg id "$LID" \
     '[.collections[]? | select(.id == $id)] | if length == 1 then .[0].id else empty end' 2>/dev/null || true)"
-fi
-if [ -n "$OGC_CID" ]; then
-  api_get "/ogc/features/collections/$OGC_CID/items?filter-lang=cql2-text&filter=zone_code%3D%27030%27&limit=100&f=json"
-  OGC="$(jget '.numberMatched // (.features|length)')"; { [ "$HTTP_CODE" != 200 ] || [ -z "$OGC" ]; } && OGC="ERR:$HTTP_CODE"
+  if [ -n "$OGC_CID" ]; then
+    api_get "/ogc/features/collections/$OGC_CID/items?filter-lang=cql2-text&filter=zone_code%3D%27030%27&limit=100&f=json"
+    OGC="$(jget '.numberMatched // (.features|length)')"; { [ "$HTTP_CODE" != 200 ] || [ -z "$OGC" ]; } && OGC="ERR:$HTTP_CODE"
+  else
+    OGC="not-exposed"
+  fi
 else
-  OGC="not-exposed"
+  OGC="ERR:$HTTP_CODE"
 fi
 
 row() { # protocol op value  (pass if value==EXPECT)
   local st="fail"; [ "$3" = "$EXPECT" ] && st="pass"
-  case "$3" in not-exposed|ERR:*) st="blocked" ;; esac
+  case "$3" in
+    not-exposed|ERR:service-layer-index|ERR:000) st="blocked" ;;
+    ERR:[45][0-9][0-9]) st="fail" ;;
+  esac
   emit_protocol "$1" "$2" "$st" "returned=$3 expected=$EXPECT"
   echo "$st"
 }
@@ -70,3 +86,4 @@ elif [ "$g" = "pass" ] && [ "$o" = "pass" ] && [ "$c" = "pass" ]; then
 else
   emit_scenario "S-protocol-parity" blocked "insufficient protocols exposed geoservices=$GEO odata=$ODATA ogc=$OGC"
 fi
+emitted=1

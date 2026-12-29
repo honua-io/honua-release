@@ -12,6 +12,11 @@ on:
       - 'tools/test_agent_e2e*.py'
       - 'tools/conftest.py'
       - 'tools/*agent_e2e*.py'
+      - 'tools/hosted_pilot/**'
+      - 'tools/ai_journey_eval/**'
+      - 'e2e/test_cloud.py'
+      - 'e2e/targets/**'
+      - 'tools/self_test_partitions.py'
       - 'tools/*promotion*.py'
       - 'tools/*mint_nightly_lock.py'
       - 'tools/*candidate_binding.py'
@@ -33,6 +38,11 @@ on:
       - 'tools/test_agent_e2e*.py'
       - 'tools/conftest.py'
       - 'tools/*agent_e2e*.py'
+      - 'tools/hosted_pilot/**'
+      - 'tools/ai_journey_eval/**'
+      - 'e2e/test_cloud.py'
+      - 'e2e/targets/**'
+      - 'tools/self_test_partitions.py'
       - 'tools/*promotion*.py'
       - 'tools/*mint_nightly_lock.py'
       - 'tools/*candidate_binding.py'
@@ -73,18 +83,7 @@ jobs:
         run: docker pull "$HONUA_AGENT_POSTGRES_TEST_IMAGE"
       - name: Prove actual transactions, rollback and independent SQL absence
         # Local contract fixtures only; no model calls or cloud infrastructure.
-        run: |
-          set -euo pipefail
-          python -m pytest --import-mode=importlib tools/test_agent_e2e_fixture_database.py \
-            tools/test_agent_e2e_studio_tenant_database.py \
-            tools/test_agent_e2e_local_sql_live.py \
-            -q --junitxml=agent-e2e-postgres-contracts.xml
-          python - <<'PY'
-          import xml.etree.ElementTree as ET
-          suites = list(ET.parse('agent-e2e-postgres-contracts.xml').getroot().iter('testsuite'))
-          assert sum(int(suite.get('tests', 0)) for suite in suites) >= 12
-          assert sum(int(suite.get('skipped', 0)) for suite in suites) == 0
-          PY
+        run: python tools/self_test_partitions.py database --junit agent-e2e-postgres-contracts.xml
       - name: Retain actual PostgreSQL contract results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -92,6 +91,26 @@ jobs:
           name: agent-e2e-postgres-contracts-${{ github.run_attempt }}
           path: agent-e2e-postgres-contracts.xml
           if-no-files-found: error
+  runner-tool-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.13.5
+          terraform_wrapper: false
+      - name: Install the self-test dependencies
+        run: python -m pip install -r tools/requirements-validation.txt
+      - name: Allow the unprivileged user namespaces the trial sandbox is built on
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the tests that need Terraform or a sandbox, and refuse a skip
+        run: python tools/self_test_partitions.py runner-tools --junit runner-tool-contracts.xml
   contracts:
     runs-on: ubuntu-latest
     timeout-minutes: 20

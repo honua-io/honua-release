@@ -10,8 +10,8 @@ It is deliberately BUILD-FREE and self-contained — no dotnet/npm/python-import
 gate. Every surface is extracted deterministically from committed source at the manifest-pinned sha,
 so re-extracting in CI reproduces the committed baseline byte-for-byte:
 
-  honua-server      the committed OpenAPI documents (openapi.json + the OGC tiles/maps/processes/
-                    coverages variants) — the server's published REST contract, canonicalised.
+  honua-server      every committed OpenAPI document of the server project (openapi.json and each
+                    <api>-openapi.json beside it, found by name) — the server's published REST contract, canonicalised.
   honua-sdk-python  the committed compatibility/public-api.json snapshot (the SDK already maintains
                     it via scripts/compatibility_gate.py).
   honua-sdk-dotnet  a syntactic C# public-surface digest (public/protected declarations under src/,
@@ -63,13 +63,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Components whose REST/SDK public surfaces this gate tracks, and the manifest key each is pinned by.
 SURFACE_COMPONENTS = ("honua-server", "honua-sdk-python", "honua-sdk-dotnet", "honua-sdk-js")
 
-SERVER_OPENAPI_FILES = (
-    "src/Honua.Server/openapi.json",
-    "src/Honua.Server/ogc-tiles-openapi.json",
-    "src/Honua.Server/ogc-maps-openapi.json",
-    "src/Honua.Server/ogc-processes-openapi.json",
-    "src/Honua.Server/ogc-coverages-openapi.json",
-)
+SERVER_OPENAPI_DIRECTORY = "src/Honua.Server/"
+SERVER_OPENAPI_SUFFIX = "openapi.json"
 PYTHON_SNAPSHOT_FILES = ("compatibility/public-api.json",)
 
 
@@ -84,6 +79,20 @@ def _git_show(repo: Path, sha: str, path: str) -> str | None:
         errors="strict",
     )
     return r.stdout if r.returncode == 0 else None
+
+
+def _server_openapi_paths(repo: Path, sha: str) -> list[str]:
+    """Every OpenAPI document committed directly in the server project at `sha`."""
+    listing = subprocess.run(
+        ["git", "-C", str(repo), "ls-tree", "--name-only", sha, SERVER_OPENAPI_DIRECTORY],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="strict",
+    )
+    if listing.returncode != 0:
+        raise ValueError(f"cannot list {SERVER_OPENAPI_DIRECTORY} at {sha[:12]}: {listing.stderr.strip()}")
+    return [path for path in listing.stdout.splitlines() if path.endswith(SERVER_OPENAPI_SUFFIX)]
 
 
 def _git_archive_tree(repo: Path, sha: str, subdir: str, dest: Path) -> Path | None:
@@ -119,17 +128,17 @@ def _rel(path: Path) -> str:
 def _extract_server(repo: Path, sha: str) -> dict[str, str]:
     """{artifact-filename: canonical-json-text} for each committed OpenAPI document present."""
     out: dict[str, str] = {}
-    for path in SERVER_OPENAPI_FILES:
+    for path in _server_openapi_paths(repo, sha):
         text = _git_show(repo, sha, path)
         if text is None:
-            continue
+            raise ValueError(f"{path} at {sha[:12]} cannot be read")
         name = Path(path).name
         try:
             out[name] = _canon(json.loads(text))
         except json.JSONDecodeError as exc:  # pragma: no cover
             raise ValueError(f"{path} at {sha[:12]} is not valid JSON: {exc}") from exc
     if not out:
-        raise ValueError(f"no OpenAPI documents found at {sha[:12]} (expected {SERVER_OPENAPI_FILES[0]})")
+        raise ValueError(f"no OpenAPI documents found at {sha[:12]} in {SERVER_OPENAPI_DIRECTORY}")
     return out
 
 

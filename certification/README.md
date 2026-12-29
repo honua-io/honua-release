@@ -18,7 +18,7 @@ result into a verdict that can FAIL — and refuses to manufacture a green (AGEN
 
 | job | kind | what it does |
 |---|---|---|
-| `conformance-mcp` | **real** | clones `geospatial-mcp` **trunk** (the maintained suite that carries the `geospatial-mcp#25` resource-coverage fix — the Phase 0 manifest still pins a pre-fix sha, recorded for traceability), runs its `conformance/check_manifest.py` (`--strict`, with a coverage-only fallback), and parses the verdict with `parse_conformance.py`. **Fails** on any manifest `FAIL`, on a reference impl that is not `FULL` (the exact `geospatial-mcp#25` overstatement), or on **no verdict at all** (vacuous / no evidence). The parser is self-tested in-job before it is trusted. |
+| `conformance-mcp` | **real** | clones `geospatial-mcp` at the commit that `evidenceSources.mcp` in `platform-manifest.yaml` pins, runs its `conformance/check_manifest.py` (`--strict`, with a coverage-only fallback), and parses the verdict with `parse_conformance.py`. **Fails** on any manifest `FAIL`, on a reference impl that is not `FULL` (the exact `geospatial-mcp#25` overstatement), on a reference tool that is not in the tool roster of the pinned honua-server, or on **no verdict at all** (vacuous / no evidence). The parser is self-tested in-job before it is trusted. |
 | `conformance-ogc-stac` | blocked | OGC API (CITE TEAM Engine) + STAC conformance run against a deployed candidate (Phase B). |
 
 **enforcement** (same contract as `gate-artifact-consume`): `bootstrap` (default) tolerates a
@@ -93,3 +93,24 @@ implementation issue; the full chain is replayed against fixture clocks.
 
 Workflow effort measurements use the [outcome recording contract](OUTCOME-RECORDING.md).
 Offline counters do not produce authenticated release gate receipts.
+
+## SDK declaration inputs
+
+Select the source commit before comparing client coverage or regenerating
+requirements. The JS client and version must match across the two declarations
+at that commit. Historical `@honua/sdk-js` remains distinct from the current
+`@honua/sdk` and its matching `@honua/ui`. A rebind also checks the manifest
+component and client artifact package. Changing the name cannot satisfy a
+missing required operation. In particular, keep the licensed realtime
+subscribe and resume checks when evaluating a new producer.
+
+For .NET, run `python3 tools/dotnet_ledger.py "$commit"` with GitHub CLI read
+access to the producer repository and Actions artifacts. This reads the
+tracked file when present. At revisions where the SDK generates its ledger,
+the input comes from the successful trunk push of the producer CI workflow.
+The archive must match the Actions SHA-256 digest and contain the selected
+commit in `source-revision.txt` alongside `sdk-certification.v1.json`.
+An unavailable artifact, expired artifact or failed comparison blocks the
+rebind. Retain the upstream run and artifact with the release evidence for
+as long as the selected revision must be revalidated. Do not substitute a
+build from a newer commit.

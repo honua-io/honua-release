@@ -1,12 +1,11 @@
 """The release train must keep a blocked verdict when the job itself succeeded."""
 import io
 import json
+import re
 import sys
-from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-import yaml
 
 from train_report import (
     ReportIdentity,
@@ -17,8 +16,8 @@ from train_report import (
     strict_overall,
     write_report,
 )
-
-ROOT = Path(__file__).resolve().parents[1]
+import workflow_artifacts as artifacts
+import workflow_expressions as expressions
 
 
 @pytest.mark.parametrize("signal,status", [
@@ -97,19 +96,47 @@ def test_cli_a_real_cut_rejects_a_skip_and_a_rehearsal_does_not(tmp_path, monkey
     assert tuple(row["status"] for row in document["gates"]) == case.statuses
 
 
-def test_train_keeps_a_published_verdict_only_when_the_job_succeeded():
-    workflow = yaml.safe_load((ROOT / ".github/workflows/release-train.yml").read_text())
-    env = next(step["env"] for step in workflow["jobs"]["report"]["steps"]
-               if step.get("name") == "Assemble platform gate-report.json")
-    for key, job in (
-        ("S_BUILD", "gate_build_test"),
-        ("S_CONTRACT", "gate_contract"),
-        ("S_CONFORMANCE", "gate_conformance"),
-    ):
-        assert env[key] == (
-            "${{ needs.%s.result == 'success' && "
-            "needs.%s.outputs.overall_status || needs.%s.result }}" % (job, job, job))
-    run = next(step["run"] for step in workflow["jobs"]["report"]["steps"]
-               if step.get("name") == "Assemble platform gate-report.json")
+def _assemble_step() -> dict:
+    steps = artifacts.load(artifacts.WORKFLOWS / "release-train.yml")["jobs"]["report"]["steps"]
+    return next(step for step in steps if step.get("name") == "Assemble platform gate-report.json")
+
+
+def _verdict_rows() -> dict[str, str]:
+    """Each train row that reads one gate's published verdict, and the job it reads."""
+    jobs = artifacts.load(artifacts.WORKFLOWS / "release-train.yml")["jobs"]
+    rows = {}
+    for key, signal in _assemble_step()["env"].items():
+        read = set(re.findall(r"needs\.(\w+)\.", str(signal)))
+        if key.startswith("S_") and len(read) == 1 and "outputs.overall_status" in signal:
+            rows[key], = read
+    published = {job for job, spec in jobs.items() if job.startswith("gate_") and _publishes_verdict(spec["uses"])}
+    # The Launch Stack and Runs-Itself verdicts are read together by the cloud-parity and journey rows.
+    assert set(rows.values()) == published - {"gate_cloud_parity", "gate_runs_itself"}
+    return rows
+
+
+def _publishes_verdict(uses: str) -> bool:
+    workflow = artifacts.WORKFLOWS / uses.split("@")[0].rsplit("/", 1)[1]
+    return "overall_status" in ((artifacts.triggers(artifacts.load(workflow))["workflow_call"] or {}).get("outputs") or {})
+
+
+@pytest.mark.parametrize("key,job", sorted(_verdict_rows().items()))
+@pytest.mark.parametrize("result,verdict,status", [
+    ("success", "pass", "pass"),
+    ("success", "blocked", "blocked"),
+    ("success", "fail", "fail"),
+    ("success", "", "fail"),
+    ("failure", "pass", "fail"),
+    ("failure", "", "fail"),
+    ("cancelled", "pass", "blocked"),
+    ("skipped", "", "skipped"),
+])
+def test_a_train_row_passes_only_on_a_successful_gate_that_said_pass(key, job, result, verdict, status):
+    values = {f"needs.{job}.result": result, f"needs.{job}.outputs.overall_status": verdict}
+    assert status_from_signal(expressions.evaluate(_assemble_step()["env"][key], values)) == status
+
+
+def test_the_train_assembles_its_report_with_the_shared_tool():
+    run = _assemble_step()["run"]
     assert "python tools/train_report.py" in run
     assert "jq -R" not in run

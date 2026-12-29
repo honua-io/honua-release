@@ -66,7 +66,10 @@ def decode_watchdog_state(raw: str) -> dict:
     if isinstance(value, dict) and 'zlib_v1' in value:
         packed = base64.b64decode(value['zlib_v1'], validate=True)
         decoder = zlib.decompressobj()
-        decoded = decoder.decompress(packed, 64001)
+        try:
+            decoded = decoder.decompress(packed, 64001)
+        except zlib.error as error:
+            raise ObservationError(f'Corrupt watchdog state parameter: {error}') from error
         require(len(decoded) <= 64000 and decoder.eof and not decoder.unused_data,
                 'Invalid or oversized watchdog state parameter')
         value = json.loads(decoded)
@@ -163,20 +166,50 @@ def notices_in_window(notices: list[dict], stack_name: str, window: tuple[dt.dat
             and start <= dt.datetime.fromisoformat(item['timestamp'].replace('Z', '+00:00')) <= latest]
 
 
-def _verify_inbox_clean(aws: Any, resources: dict[str, str]) -> None:
-    dlq_url = resources.get('OpsDeadLetters')
-    if dlq_url:
-        attrs = aws('sqs', 'get-queue-attributes', '--queue-url', dlq_url,
-                    '--attribute-names', 'ApproximateNumberOfMessages').get('Attributes', {})
-        require(int(attrs.get('ApproximateNumberOfMessages', '0')) == 0,
-                'OpsDeadLetters contains undelivered ops-inbox messages')
+def verify_inbox_clean(aws: Any, stack_name: str) -> None:
+    """Every ops-inbox message was sent, and the server has taken it off the queue.
+
+    The watchdog drops an incident notice from its outbox only after both OpsTopic and OpsEvents took it, so
+    an empty outbox read after that notice reached the topic shows that OpsEvents took the notice too.
+    """
+    resources = _notification_resources(aws, stack_name)
+    _require_outbox_empty(aws, resources)
+    if _message_count(aws, resources['OpsEvents']):
+        raise MetricPendingError('The server has not taken every message off OpsEvents')
+    # Read last: a message the server keeps failing leaves OpsEvents for the dead-letter queue.
+    _require_no_dead_letters(aws, resources)
+
+
+def _message_count(aws: Any, queue_url: str) -> int:
+    """Messages on the queue, whether waiting, delayed or received but not yet deleted."""
+    names = [f'ApproximateNumberOfMessages{state}' for state in ('', 'NotVisible', 'Delayed')]
+    attrs = aws('sqs', 'get-queue-attributes', '--queue-url', queue_url,
+                '--attribute-names', *names).get('Attributes', {})
+    counts = [str(attrs.get(name)) for name in names]
+    require(all(count.isdecimal() for count in counts), 'An ops queue did not report its message counts')
+    return sum(int(count) for count in counts)
+
+
+def _require_no_dead_letters(aws: Any, resources: dict[str, str]) -> None:
+    require(_message_count(aws, resources['OpsDeadLetters']) == 0,
+            'OpsDeadLetters contains undelivered ops-inbox messages')
+
+
+def _require_outbox_empty(aws: Any, resources: dict[str, str]) -> None:
     param = aws('ssm', 'get-parameter', '--name', resources['WatchdogState']).get('Parameter', {})
     state = decode_watchdog_state(str(param.get('Value', '')))
-    require(state.get('outbox') == [], 'Watchdog outbox still has undelivered notices')
+    if state['outbox']:
+        raise MetricPendingError('Watchdog outbox still has undelivered notices')
+
+
+def _require_inbox_clean(aws: Any, resources: dict[str, str]) -> None:
+    _require_no_dead_letters(aws, resources)
+    _require_outbox_empty(aws, resources)
 
 
 def _verify_inbox_channel(aws: Any, resources: dict[str, str], window: tuple[dt.datetime, dt.datetime]) -> dict:
-    _verify_inbox_clean(aws, resources)
+    """The inbox queue took some event: necessary for this row's event to be there, never proof that it is."""
+    _require_inbox_clean(aws, resources)
     queue_name = resources['OpsEvents'].rstrip('/').rsplit('/', 1)[-1]
     sent = _metric_sum(
         aws, {'namespace': 'AWS/SQS', 'metric': 'NumberOfMessagesSent',
@@ -189,7 +222,7 @@ def _verify_inbox_channel(aws: Any, resources: dict[str, str], window: tuple[dt.
 
 def _notification_resources(aws: Any, stack_name: str) -> dict[str, str]:
     resources = stack_resources(aws, stack_name)
-    for logical in ('OpsTopic', 'OpsEvents', 'WatchdogState'):
+    for logical in ('OpsTopic', 'OpsEvents', 'OpsDeadLetters', 'WatchdogState'):
         require(logical in resources, f'Missing required stack resource {logical}')
     return resources
 
@@ -197,11 +230,10 @@ def _notification_resources(aws: Any, stack_name: str) -> dict[str, str]:
 def verify_row_notifications(
     aws: Any, stack_name: str, window: tuple[dt.datetime, dt.datetime],
 ) -> dict:
-    """Inbox delivery for an outage row; the delivered OpsTopic messages are checked from the tap."""
+    """Both notification channels worked during an outage row; neither metric says what they carried."""
     resources = _notification_resources(aws, stack_name)
     _sns_failures(aws, resources['OpsTopic'], window)
-    inbox_info = _verify_inbox_channel(aws, resources, window)
-    return {'inboxVerified': True, **inbox_info}
+    return _verify_inbox_channel(aws, resources, window)
 
 
 def verify_row_channels_healthy(
@@ -210,8 +242,8 @@ def verify_row_channels_healthy(
     """SNS and inbox health without demanding a page, after sub-alarm recovery."""
     resources = _notification_resources(aws, stack_name)
     _sns_failures(aws, resources['OpsTopic'], window)
-    _verify_inbox_clean(aws, resources)
-    return {'inboxVerified': True, 'subAlarmRecovery': True}
+    _require_inbox_clean(aws, resources)
+    return {'subAlarmRecovery': True}
 
 
 def operations_topic(aws: Any, stack_name: str) -> str:

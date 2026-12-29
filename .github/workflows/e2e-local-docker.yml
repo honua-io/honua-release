@@ -27,10 +27,6 @@ on:
       - ".github/workflows/e2e-local-docker.yml"
   workflow_dispatch:
     inputs:
-      operate_joined:
-        description: "Run isolated finding-to-CLI-approved protected deployment proof"
-        type: boolean
-        default: false
       control_plane_parity:
         description: "Run independent Production SDK control-plane engineering replay"
         type: boolean
@@ -214,6 +210,18 @@ jobs:
           # which is truthy, so every dispatch silently ran require_real (rc.2 run 41683730172).
           E2E_REQUIRE_REAL: ${{ inputs.require_real == true && '1' || '' }}
         run: python run.py
+
+      - name: Seam coverage summary
+        if: always()
+        working-directory: e2e
+        run: |
+          [ -f gate-report.json ] || { echo "no gate-report"; exit 0; }
+          {
+            echo "## e2e seam: $(jq -r .status gate-report.json)"
+            echo ""; echo "| scenario | status |"; echo "|---|---|"
+            jq -r '.scenarios[] | "| \(.scenario) | \(.status) |"' gate-report.json
+            jq -r '.notCovered[]? | "| \(.scenario) | NOT COVERED: \(.why) |"' gate-report.json
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload gate-report.json
         if: always()
@@ -515,6 +523,7 @@ jobs:
       - name: Authenticate image pull
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
@@ -547,13 +556,3 @@ jobs:
           name: control-plane-parity
           path: ${{ runner.temp }}/control-plane-parity-public
           if-no-files-found: warn
-
-  operate-joined:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.operate_joined }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Refuse retired operate-joined dispatch
-        run: |
-          echo "::error::operate-joined is retired along with honua-devops; use produce-launch-stack-proof.yml and produce-runs-itself-proof.yml."
-          exit 1

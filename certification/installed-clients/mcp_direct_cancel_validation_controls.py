@@ -13,6 +13,7 @@ import mcp_deployment_identity_configuration as tenant_config
 from mcp_ops_events_journey_controls import managed_receipt, stamp, rebind as base_rebind
 from mcp_map_package_validation_controls import bind_launch
 from mcp_render_validation_controls import FIXTURE, bootstrap
+from mcp_result_frame_vectors import assert_resource_frames, assert_tool_frames
 
 
 def envelope(body, *, error=False):
@@ -242,6 +243,11 @@ class DirectCancelValidationControls(unittest.TestCase):
                     value["configuration"]["observation"]["environment"]["MultiTenancy__DefaultTenantId"] = "other"
                 with self.subTest(inspector=inspector, mutation=mutation), self.assertRaises(ValueError):
                     judge(value)
+
+    def test_catalog_and_refusal_read_every_frame(self):
+        results = {entry["id"]: entry["result"] for entry in journey()["calls"]}
+        assert_resource_frames(self, oracle.catalog, results["catalog"])
+        assert_tool_frames(self, oracle.refusal, results["limited-pre"])
 
 
 if __name__ == "__main__":

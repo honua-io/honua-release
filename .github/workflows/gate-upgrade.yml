@@ -54,6 +54,7 @@ on:
       - "tools/compose_upgrade_version.py"
       - "tools/test_compose_upgrade_version.py"
       - "tools/test_compose_upgrade_ga_baseline.py"
+      - "e2e/harness/compose.upgrade-custody.yml"
       - "e2e/harness/upgrade-chaos.sh"
       - "tools/image_requirement.py"
       - "tools/digests.py"
@@ -189,7 +190,8 @@ jobs:
             echo "prev=" >> "$GITHUB_OUTPUT"
             echo "no prior platform release (promoted honua-* with a signed lock) to upgrade from yet"
           elif gh release download "$PREV" --repo "${{ github.repository }}" \
-               --pattern 'finalized-manifest.yaml' --dir prior >/tmp/dl.log 2>&1; then
+               --pattern 'finalized-manifest.yaml' --pattern 'compatibility-matrix.yaml' --dir prior >/tmp/dl.log 2>&1 \
+               && [ -f prior/finalized-manifest.yaml ] && [ -f prior/compatibility-matrix.yaml ]; then
             echo "prev=$PREV" >> "$GITHUB_OUTPUT"
             echo "found prior release: $PREV"
           else
@@ -217,10 +219,10 @@ jobs:
             # subsequent cut runs the real prior-vs-candidate comparison below and must pass it.
             STATUS=pass; WHY="first platform release (R26) — no promoted honua-* release with a signed lock exists, so there is no upgrade path to certify (self-limiting: the next cut compares against this one)"; RC=0
           elif [ "$ENF" = "strict" ]; then
-            python tools/check_upgrade.py --prior-manifest prior/finalized-manifest.yaml --require-real; RC=$?
+            python tools/check_upgrade.py --prior-manifest prior/finalized-manifest.yaml --prior-matrix prior/compatibility-matrix.yaml --require-real; RC=$?
             if [ "$RC" = "0" ]; then STATUS=pass; else STATUS=fail; fi; WHY="see log"
           else
-            python tools/check_upgrade.py --prior-manifest prior/finalized-manifest.yaml; RC=$?
+            python tools/check_upgrade.py --prior-manifest prior/finalized-manifest.yaml --prior-matrix prior/compatibility-matrix.yaml; RC=$?
             if [ "$RC" = "0" ]; then STATUS=pass; else STATUS=fail; fi; WHY="see log"
           fi
           echo "status=$STATUS" >> "$GITHUB_ENV"
@@ -299,8 +301,8 @@ jobs:
              gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --pattern 'platform-lock.json' --dir _locks/prior &&
              python tools/validate_platform_lock.py "$CANDIDATE" &&
              python tools/validate_platform_lock.py _locks/prior/platform-lock.json &&
-             gh attestation verify "$CANDIDATE" --repo "$GITHUB_REPOSITORY" &&
-             gh attestation verify _locks/prior/platform-lock.json --repo "$GITHUB_REPOSITORY" &&
+             gh attestation verify "$CANDIDATE" --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/trunk &&
+             gh attestation verify _locks/prior/platform-lock.json --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/trunk &&
              python - "$CANDIDATE" "$RUNNER_TEMP/kind-signed-pair.json" <<'PY'
           import json
           import os
@@ -466,7 +468,8 @@ jobs:
   # candidate restart -> journal, rows and published resources unchanged. No old-image rollback.
   #
   # PRIOR (2026.1 is the first release; tools/compose_upgrade_prior.py is the only definition):
-  # GA 2026.1.0 requires the published rc.2 digest, with no fallback. For RC candidates:
+  # A candidate promotable to 2026.1.0 (2026.1-rc.N) requires the published rc.2 digest, with no
+  # fallback, and every preservation check. For any other release line:
   #   1. the newest published 2026.1 rc GitHub release's honua-server image digest (rc-release.yml), else
   #   2. the newest signed nightly lock's (refs/tags/nightly-lock/*) honua-server amd64 image, signature
   #      verified here before use.
@@ -536,7 +539,8 @@ jobs:
           for input in platform-manifest.yaml compatibility-matrix.yaml; do
             test -f "candidate-lock/$input"
             gh attestation verify "candidate-lock/$input" --repo "${{ github.repository }}" \
-              --signer-workflow "${{ github.repository }}/.github/workflows/release-train.yml"
+              --signer-workflow "${{ github.repository }}/.github/workflows/release-train.yml" \
+              --source-ref refs/heads/trunk
             cmp "candidate-lock/$input" "$input"
           done
           label="$(python -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["platformRelease"])' candidate-lock/platform-manifest.yaml)"
@@ -548,7 +552,7 @@ jobs:
           [ "$actual" = "$LOCK_DIGEST" ] || { echo "::error::platform lock digest $actual is not the dispatched $LOCK_DIGEST"; exit 1; }
           echo "verified=1" >> "$GITHUB_OUTPUT"
 
-      # GA requires published rc.2. RC candidates use latest published rc, else the newest
+      # 2026.1-rc.N requires published rc.2. Other lines use the latest published rc, else the newest
       # signed nightly lock, else the newest certified nightly-<sha7> image older than the candidate (green
       # full-matrix ci.yml, bound by digest). Never the candidate; none resolves -> ready=0 -> blocked/fail.
       - name: Resolve the required release baseline and the candidate
@@ -627,10 +631,6 @@ jobs:
           SCENARIO: ${{ matrix.scenario }}
           HONUA_PRIOR_SERVER_IMAGE: ${{ steps.pair.outputs.prior }}
           HONUA_CANDIDATE_SERVER_IMAGE: ${{ steps.pair.outputs.candidate }}
-          COMPOSE_UPGRADE_SERVICE_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
-          COMPOSE_UPGRADE_MAP_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
-          COMPOSE_UPGRADE_CREDENTIAL_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
-          COMPOSE_UPGRADE_VOCABULARY_PROOF: ${{ steps.pair.outputs.candidate_version == '2026.1.0' }}
           HONUA_CANDIDATE_DB_SCHEMA: ${{ steps.pair.outputs.candidate_schema }}
           HONUA_CANDIDATE_SOURCE_REVISION: ${{ steps.pull.outputs.candidate_revision_label }}
           GH_TOKEN: ${{ github.token }}
@@ -663,8 +663,8 @@ jobs:
             [ -n "$STATUS" ] || { STATUS=fail; WHY="harness verdict could not be classified (exit $RC)"; }
             echo "harness exit $RC -> $STATUS"
           fi
-          echo "compose_status=$STATUS" >> "$GITHUB_ENV"
-          echo "compose_why=$(printf '%s' "${WHY:-}" | tr '\n' ' ')" >> "$GITHUB_ENV"
+          echo "harness_status=$STATUS" >> "$GITHUB_ENV"
+          echo "harness_why=$(printf '%s' "${WHY:-}" | tr '\n' ' ')" >> "$GITHUB_ENV"
           echo "COMPOSE RESULT ($SCENARIO): $STATUS — ${WHY:-}"
 
       - name: Assemble the compose upgrade receipt
@@ -681,9 +681,7 @@ jobs:
           if [ -n "$LOCK_RUN_ID" ] || [ -n "$LOCK_DIGEST" ]; then
             if [ "$LOCK_VERIFIED" != 1 ]; then
               # An unverified lock never binds; the cell fails rather than reporting an unbound pass.
-              compose_status=fail; compose_why="candidate lock verification failed. ${compose_why:-}"
-              echo "compose_status=fail" >> "$GITHUB_ENV"
-              echo "compose_why=$(printf '%s' "$compose_why" | tr '\n' ' ')" >> "$GITHUB_ENV"
+              harness_status=fail; harness_why="candidate lock verification failed. ${harness_why:-}"
             else
               bind=(--candidate-lock candidate-lock/platform-lock.json --candidate-lock-digest "$LOCK_DIGEST"
                     --candidate-manifest platform-manifest.yaml --candidate-revision-label "$REVISION_LABEL"
@@ -691,19 +689,20 @@ jobs:
             fi
           fi
           if ! python tools/compose_upgrade_prior.py receipt --pair /tmp/cu/pair.json --scenario "${{ matrix.scenario }}" \
-               --status "${compose_status:-fail}" --why "${compose_why:-}" \
+               --status "${harness_status:-fail}" --why "${harness_why:-}" \
                --observed /tmp/cu/harness/compose-observed.json --harness /tmp/cu/harness/scenario-matrix.json \
                --phase-dir /tmp/cu/harness \
                --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --commit "$GITHUB_SHA" \
                "${bind[@]}" --output /tmp/cu/compose-upgrade-receipt.json; then
-            echo "compose_status=fail" >> "$GITHUB_ENV"
-            echo "compose_why=compose receipt could not be assembled" >> "$GITHUB_ENV"
+            rm -f /tmp/cu/compose-upgrade-receipt.json
           fi
-          # A version refusal or refused lock binding also fails an unbound dispatch.
-          if [ "$(jq -r .status /tmp/cu/compose-upgrade-receipt.json 2>/dev/null)" = fail ]; then
-            echo "compose_status=fail" >> "$GITHUB_ENV"
-            echo "compose_why=$(jq -r .why /tmp/cu/compose-upgrade-receipt.json 2>/dev/null | tr '\n' ' ')" >> "$GITHUB_ENV"
-          fi
+          # Only the receipt sets the fragment's status: a refusal fails an unbound dispatch too, and an
+          # unreadable receipt or a crash before this point proves nothing.
+          receipt_status="$(jq -r .status /tmp/cu/compose-upgrade-receipt.json 2>/dev/null)" || receipt_status=""
+          case "$receipt_status" in pass|blocked) ;; *) receipt_status=fail ;; esac
+          receipt_why="$(jq -r .why /tmp/cu/compose-upgrade-receipt.json 2>/dev/null | tr '\n' ' ')" || receipt_why=""
+          echo "compose_status=$receipt_status" >> "$GITHUB_ENV"
+          echo "compose_why=${receipt_why:-compose receipt is missing or unreadable}" >> "$GITHUB_ENV"
           cat /tmp/cu/compose-upgrade-receipt.json 2>/dev/null || true
 
       - name: Upload evidence
@@ -751,6 +750,13 @@ jobs:
           pattern: upg*-gate-fragment-*
           path: fragments
           merge-multiple: true
+
+      - name: Require every expected gate fragment
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 tools/require_gate_fragments.py --fragments fragments --run-url "$RUN_URL" \
+            upgrade-static-compat
 
       - name: Assemble gate-report.json
         id: assemble
@@ -822,11 +828,13 @@ jobs:
           path: out/gate-report.json
 
       - name: Enforce
+        env:
+          OVERALL: ${{ steps.assemble.outputs.overall_status }}
+          ENFORCEMENT: ${{ inputs.enforcement }}
         run: |
-          set -e
-          OVERALL='${{ steps.assemble.outputs.overall_status }}'
-          echo "upgrade gate: $OVERALL (enforcement=${{ inputs.enforcement }})"
-          [ "$OVERALL" = "fail" ] && { echo "::error::upgrade gate FAILED"; exit 1; } || echo "not red"
+          set -euo pipefail
+          echo "upgrade gate: ${OVERALL:-empty} (enforcement=${ENFORCEMENT:-unset})"
+          [ "$OVERALL" = "pass" ] || { echo "::error::upgrade gate did not pass (overall=${OVERALL:-empty})"; exit 1; }
       - name: Fetch and verify Launch Stack CFN upgrade/rollback proof from trunk producer
         id: cfn_proof
         if: ${{ success() && (inputs.platform_lock_digest || inputs.lock_digest) && inputs.cfn_upgrade_run_id != '' }}
@@ -836,34 +844,16 @@ jobs:
           LOCK_DIGEST: ${{ inputs.platform_lock_digest || inputs.lock_digest }}
         run: |
           set -euo pipefail
-          python3 tools/fetch_live_gate_artifact.py \
+          python3 tools/fetch_verified_evidence.py \
             --repo "$GITHUB_REPOSITORY" \
             --run-id "$SOURCE_RUN_ID" \
             --workflow produce-cfn-upgrade-dr-proof.yml \
             --artifact cfn-upgrade-dr-proof \
             --out cfn-evidence
-          eval "$(python3 - <<'PY'
-          import json, shlex, yaml
-          srv = yaml.safe_load(open('platform-manifest.yaml', encoding='utf-8'))['components']['honua-server']
-          proof = json.load(open('cfn-evidence/cfn-upgrade-dr-proof.json', encoding='utf-8'))
-          prior = str((proof.get('cfnUpgrade') or {}).get('nMinusOneDigest') or '')
-          vals = {
-              'SERVER_SHA': srv['sha'],
-              'SERVER_DIGEST': srv['digest'],
-              'ARM64_DIGEST': (srv.get('platformDigests') or {})['arm64'],
-              'PRIOR_DIGEST': prior,
-          }
-          print('\n'.join(f'{k}={shlex.quote(str(v))}' for k, v in vals.items()))
-          PY
-          )"
-          python3 tools/run_cfn_upgrade_dr_drill.py verify \
-            --server-sha "$SERVER_SHA" \
-            --server-digest "$SERVER_DIGEST" \
-            --arm64-digest "$ARM64_DIGEST" \
-            --prior-server-digest "$PRIOR_DIGEST" \
-            --platform-lock-digest "$LOCK_DIGEST" \
-            --proof cfn-evidence/cfn-upgrade-dr-proof.json \
-            --receipts-out cfn-receipts
+          bash tools/fetch_prior_manifest.sh cfn-prior
+          python3 tools/cfn_upgrade_proof.py --manifest platform-manifest.yaml --platform-lock-digest "$LOCK_DIGEST" \
+            --prior-manifest cfn-prior/finalized-manifest.yaml \
+            --proof cfn-evidence/cfn-upgrade-dr-proof.json --receipts-out cfn-receipts
           echo "proof=cfn-receipts/operates-8-upgrade.json" >> "$GITHUB_OUTPUT"
       - name: Emit candidate-bound release promise receipt
         # Compose and kind reports cannot certify operates-8-upgrade. An empty

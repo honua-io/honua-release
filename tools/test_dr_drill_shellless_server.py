@@ -44,9 +44,10 @@ def _uses_shell(argv: list[str]) -> bool:
 @pytest.mark.parametrize("compose", [SEAM, FULL, JOURNEY, CANDIDATE, CONSOLE_S4],
                          ids=["seam", "full-platform", "terminal-journey", "harness-candidate", "console-s4"])
 def test_no_service_runs_a_shell_on_the_server_image(compose):
-    for name, service in _services(compose).items():
-        if not str(service.get("image", "")).startswith(SERVER_IMAGE_VAR):
-            continue
+    on_the_server_image = {name: service for name, service in _services(compose).items()
+                           if str(service.get("image", "")).startswith(SERVER_IMAGE_VAR)}
+    assert "server" in on_the_server_image
+    for name, service in on_the_server_image.items():
         assert not _uses_shell(_argv(service.get("entrypoint"))), f"{name} entrypoint needs a shell"
         assert not _uses_shell(_argv(service.get("command"))), f"{name} command needs a shell"
         test = _argv((service.get("healthcheck") or {}).get("test"))

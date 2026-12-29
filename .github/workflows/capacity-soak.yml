@@ -93,7 +93,10 @@ jobs:
           PY
       - name: Read frozen lock before receipt
         id: lock
-        run: echo "sha256=$(sha256sum certification/capacity-envelope.v1.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        shell: bash
+        run: |
+          sha256="$(sha256sum certification/capacity-envelope.v1.json | cut -d' ' -f1)"
+          echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
       - name: Fetch candidate soak evidence bundle
         env:
           EVIDENCE_BUNDLE_URL: ${{ inputs.evidence_bundle_url }}

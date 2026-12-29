@@ -12,6 +12,8 @@ import unittest
 
 import mcp_map_package_validation as validation
 from mcp_render_validation_controls import FIXTURE, bootstrap, runtime
+from mcp_result_frame import FIXED_NOTICE
+from mcp_result_frame_vectors import frame_variants
 
 HERE = Path(__file__).resolve().parent
 CREDENTIAL = "controlled-private-key"
@@ -168,23 +170,25 @@ class MapPackageControls(unittest.TestCase):
         no_structured = {"isError": False, "content": [{"type": "text", "text": summary}]}
         with self.assertRaises(ValueError): validation.json_tool_output(no_structured)
 
-    def test_untrusted_result_accepts_only_the_leading_server_notice(self):
+    def test_framed_fixed_notice_and_half_framed_server_results(self):
+        for label, value, refused in frame_variants(observations, lambda value: value["cases"] + value["reads"], bind_controls):
+            with self.subTest(server=label):
+                if refused:
+                    with self.assertRaises(ValueError): validation.judge(FIXTURE, bootstrap(), value)
+                else:
+                    self.assertTrue(validation.judge(FIXTURE, bootstrap(), value)["freshReadback"])
+
+    def test_untrusted_structured_output_requires_its_notice(self):
         value = {"dataTrust": "untrusted_external_data", "status": "created"}
         serialized = json.dumps(value, separators=(",", ":"))
-        notice = validation.UNTRUSTED_DATA_NOTICE
-        for lead in (notice, notice + "\nOps health snapshot returned in structuredContent."):
-            result = {"isError": False, "structuredContent": value,
-                      "content": [{"type": "text", "text": lead}, {"type": "text", "text": serialized}]}
-            self.assertEqual(validation.json_tool_output(result), value)
-            self.assertEqual(validation.structured_text_content(result), value)
-        for content in ([{"type": "text", "text": serialized}, {"type": "text", "text": notice}],
+        for content in ([{"type": "text", "text": serialized}, {"type": "text", "text": FIXED_NOTICE}],
                         [{"type": "text", "text": "Untrusted data follows."}, {"type": "text", "text": serialized}],
                         [{"type": "text", "text": serialized}]):
             result = {"isError": False, "structuredContent": value, "content": content}
             with self.subTest(content=content[0]["text"][:30]), self.assertRaises(ValueError):
                 validation.structured_text_content(result)
         trusted = {"isError": False, "structuredContent": {"status": "created"},
-                   "content": [{"type": "text", "text": notice}, {"type": "text", "text": '{"status":"created"}'}]}
+                   "content": [{"type": "text", "text": FIXED_NOTICE}, {"type": "text", "text": '{"status":"created"}'}]}
         with self.assertRaises(ValueError): validation.json_tool_output(trusted)
 
     def test_refusals_accept_only_a_plain_next_action_sentence(self):

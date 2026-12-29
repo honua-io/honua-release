@@ -311,5 +311,5 @@ def test_the_fragment_defaults_to_blocked_and_the_job_cannot_be_soft_failed():
     assert "continue-on-error" not in job
     fragment = _step(job, "Emit fragment")
     assert fragment["with"]["gate"] == "contract-suppression"
-    assert "blocked" in str(fragment["with"]["status"]), "a crashed job must not default to pass"
+    assert "fail" in str(fragment["with"]["status"]), "a crashed job must default to fail"
     assert "continue-on-error" not in fragment

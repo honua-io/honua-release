@@ -482,12 +482,80 @@ def test_upgrade_db_schema_forward_passes():
     assert overall == "pass"
 
 
+def test_upgrade_unreadable_db_schema_fails():
+    client = {"honua-sdk-js": "0.0.14"}
+    matrix = _matrix("geoservices", {"honua-sdk-js": ">=0.0.10 <0.1.0"})
+    for prior_db, candidate_db, unread in ((None, "259", "prior"), ("259", "", "candidate"),
+                                           ("259", "invalid-999", "candidate"), ("259", "2.60", "candidate"),
+                                           ("unknown", None, "prior and candidate")):
+        rows, overall = up.evaluate_upgrade(_manifest(prior_db, client), _manifest(candidate_db, client), matrix)
+        assert overall == "fail"
+        assert [r["why"] for r in rows if r["status"] == "fail"] == [
+            f"{unread} db schema cannot be read; forward-only migration is not proven"]
+
+
+def test_upgrade_unreadable_client_version_or_range_fails():
+    for version, client_range in (("0.0.14", ">=garbage"), ("0.0.bad", ">=0.0.10"), ("", ">=0.0.10")):
+        manifest = _manifest("259", {"honua-sdk-js": version})
+        rows, overall = up.evaluate_upgrade(manifest, manifest, _matrix("geoservices", {"honua-sdk-js": client_range}))
+        assert overall == "fail"
+        assert [r["check"] for r in rows if r["status"] == "fail"] == ["old-client:geoservices:honua-sdk-js"]
+
+
+def test_upgrade_client_pinned_by_commit_has_no_version_to_check():
+    manifest = _manifest("259", {"honua-sdk-js": "pre-release"})
+    rows, overall = up.evaluate_upgrade(manifest, manifest, _matrix("geoservices", {"honua-sdk-js": ">=0.0.10"}))
+    assert overall == "pass" and [r["check"] for r in rows] == ["db-schema-forward"]
+
+
 def test_upgrade_nothing_comparable_is_blocked():
     # All sha-pinned, no db schema -> nothing to decide from manifests alone.
     prior = {"components": {"honua-server": {"version": "pre-release", "sha": "a" * 40}}}
     cand = {"components": {"honua-server": {"version": "pre-release", "sha": "c" * 40}}}
     rows, overall = up.evaluate_upgrade(prior, cand, {})
     assert overall == "blocked" and rows == []
+
+
+def test_slo_counter_and_window_reject_nonfinite_and_bool():
+    import math
+
+    # counter_delta must reject non-finite and negative counters instead of returning NaN/Inf.
+    for bad_before, bad_after in (
+        (0, math.nan),
+        (math.nan, 10),
+        (0, math.inf),
+        (-1, 5),
+        (5, -1),
+        (True, 5),
+    ):
+        delta, why = slo.counter_delta(bad_before, bad_after)
+        assert delta is None and why is not None, (bad_before, bad_after, delta, why)
+
+    # NaN error/request counts must NEVER return pass!
+    assert slo.evaluate_slo_window(0, math.nan, 0, 200, 100, 0.01)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, math.nan, 100, 0.01)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, 200, 100, math.nan)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, 200, 100, max_error_rate=True)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, 200, 100, 1.5)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, 200, 100, 0.01, unrated_errors=math.inf)[0] == "blocked"
+    assert slo.evaluate_slo_window(0, 0, 0, 200, 100, 0.01, unrated_errors=-1)[0] == "blocked"
+
+
+def test_slo_cli_parsers_and_continuity_reject_nonfinite():
+    import math
+
+    # CLI numeric parsers must not return NaN/Inf or crash.
+    assert slo._opt_float("nan") is None
+    assert slo._opt_float("inf") is None
+    assert slo._opt_int("nan") == 0
+    assert slo._opt_int("inf") == 0
+
+    # Continuity witness must reject non-finite values instead of silently skipping `nan < b`.
+    witness_names = slo.CONTINUITY_WITNESS_SERIES[:3]
+    before = {name: 10.0 for name in witness_names}
+    after = {name: 12.0 for name in witness_names}
+    after[witness_names[0]] = math.nan
+    assert slo.evaluate_process_continuity(before, after)[0] == "blocked"
 
 
 if __name__ == "__main__":

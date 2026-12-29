@@ -10,6 +10,7 @@ documented in [`certification/RELEASE-PROMISE.md`](../certification/RELEASE-PROM
 | Document | Purpose |
 | --- | --- |
 | [`certification/RELEASE-PROMISE.md`](../certification/RELEASE-PROMISE.md) | Authoritative release-promise v2 contract, 15 required rows, receipts, `candidate-round.yml`, `exploratory-receipt.yml`, `produce-runs-itself-proof.yml`, and `rulings.v1.json` |
+| [`RELEASE-GATES.md`](RELEASE-GATES.md) | Writing `candidate-lock.json`, running the six gates with `release-gates.yml`, and what each verdict means |
 | [`RELEASE-CUT-CHECKLIST.md`](RELEASE-CUT-CHECKLIST.md) | End-to-end 2026.1 release cut, burn-in, S3 Object Lock, and promotion checklist |
 | [`2026.1-operating-envelope.md`](2026.1-operating-envelope.md) | Supported 2026.1 operating envelope (AWS ECS Fargate ARM64 Launch Stack, licensing, durable state, limits, backup/restore) |
 | [`INSTALL-2026.1.md`](INSTALL-2026.1.md) | 2026.1 installation licensing settings (`Licensing__Mode=Disabled`) |
@@ -89,11 +90,4 @@ and workflows finish migrating.
 
 ### Agent evaluation, FOSS4G pilot, and pre-ADR-0081 development notes
 
-- [`AGENT-WORKFLOW-EVALUATION.md`](AGENT-WORKFLOW-EVALUATION.md) — Agent workflow evaluation boundaries and local rehearsal
-- [`foss4g-ai-qualification.md`](foss4g-ai-qualification.md) — FOSS4G AI pilot profile inventory and blockers
-- [`foss4g-hosted-candidate.md`](foss4g-hosted-candidate.md) — Hosted candidate qualification (post-ADR-0081 MCP architecture)
-- [`foss4g-pilot-budget.md`](foss4g-pilot-budget.md) — FOSS4G candidate budget amendment
 - [`agent-e2e-mcp-resources.md`](agent-e2e-mcp-resources.md) — Native MCP resource transport component
-- [`agent-e2e-p16-private-key-probes.md`](agent-e2e-p16-private-key-probes.md) — P16 private credential transport and item probes
-- [`agent-e2e-p17-development-observer.md`](agent-e2e-p17-development-observer.md) — Historical P17 development denial observer notes
-- [`ai-arc-instruction-comparison.md`](ai-arc-instruction-comparison.md) — Historical development comparison of operating instructions

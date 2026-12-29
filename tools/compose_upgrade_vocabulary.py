@@ -255,8 +255,8 @@ def vocabulary_fields(value: dict) -> dict:
     return {**source_identity(value), "counts": normalized, **snapshot_hash_fields(value, HASH_FIELDS)}
 
 
-def vocabulary_evidence(pair: dict, observed: dict) -> dict:
-    return preservation_evidence(pair, observed, {
+def vocabulary_evidence(observed: dict) -> dict:
+    return preservation_evidence(observed, {
         "key": "vocabulary", "checks": CHECKS, "fields": vocabulary_fields,
     })
 

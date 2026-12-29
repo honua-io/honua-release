@@ -121,7 +121,8 @@ def test_a_called_workflow_that_takes_a_snapshot_is_given_the_callers(workflow):
 
 
 def test_the_nightly_proof_producers_test_the_snapshot_whose_lock_they_are_given():
-    job = artifacts.load(artifacts.WORKFLOWS / 'nightly-certification.yml')['jobs']['cloud_qualification']
-    step, = [item for item in job['steps'] if 'dispatch-cloud-proof' in item.get('run', '')]
-    assert step['run'].count('dispatch-cloud-proof') == step['run'].count('--candidate-ref "$CANDIDATE_REF"') == 2
-    assert step['env']['CANDIDATE_REF'] == '${{ needs.protocol_ledger.outputs.candidate_ref }}'
+    jobs = artifacts.load(artifacts.WORKFLOWS / 'nightly-certification.yml')['jobs']
+    for job in ('launch_stack_qualification', 'cloud_qualification'):
+        step, = [item for item in jobs[job]['steps'] if 'dispatch-cloud-proof' in item.get('run', '')]
+        assert step['run'].count('dispatch-cloud-proof') == step['run'].count('--candidate-ref "$CANDIDATE_REF"') == 1
+        assert step['env']['CANDIDATE_REF'] == '${{ needs.protocol_ledger.outputs.candidate_ref }}'

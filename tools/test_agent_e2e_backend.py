@@ -435,6 +435,4 @@ def test_postgres_ci_explicitly_provisions_actual_fixture_and_rejects_skips():
     assert '@sha256:' in job['env']['HONUA_AGENT_POSTGRES_TEST_IMAGE']
     commands = '\n'.join(step.get('run', '') for step in job['steps'])
     assert 'psycopg[binary]' in commands and 'docker pull "$HONUA_AGENT_POSTGRES_TEST_IMAGE"' in commands
-    assert 'test_agent_e2e_fixture_database.py' in commands
-    assert "suite.get('tests', 0)" in commands and "suite.get('skipped', 0)" in commands
-    assert '>= 12' in commands and '== 0' in commands
+    assert 'python tools/self_test_partitions.py database --junit agent-e2e-postgres-contracts.xml' in commands

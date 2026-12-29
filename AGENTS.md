@@ -11,6 +11,7 @@ docs index: `docs/README.md`.
 ```bash
 python3 -m pip install -r tools/requirements-validation.txt
 python3 tools/check_action_pins.py                     # every action pinned to a SHA
+python3 tools/check_workflow_pipes.py                 # no pipe without pipefail in a workflow step
 python3 tools/validate_platform.py                     # manifest + matrix + release-promise v2 coherence
 python3 tools/validate_customer_install_manifest.py customer-install-manifest.json
 python3 tools/validate_compatibility_ledger.py compatibility-ledger.v1.yaml
@@ -41,6 +42,7 @@ Run the steps that cover what you changed; the workflow lists the rest.
 ## Read before you act
 - Release promise v2 contract and candidate admission: `certification/RELEASE-PROMISE.md`,
   `certification/release-promise.v2.json`, `docs/README.md`.
+- Candidate lock and the six release gates: `docs/RELEASE-GATES.md`, `certification/release-gates.v1.json`.
 - Cutting or promoting a release: `docs/RELEASE-CUT-CHECKLIST.md`, `docs/HYBRID-TRAIN.md`,
   `docs/RELEASE-PROMOTION-APPROVAL-GATE.md`.
 - Operating envelope and upgrade procedures: `docs/2026.1-operating-envelope.md`,
@@ -67,7 +69,7 @@ BLOCKING:
 WARNING: the rubric's other smells (N2-N7, G6-G36, T1-T9), e.g. G25 magic numbers or G12
 single-implementation interfaces.
 
-<!-- fleet:begin v3 sha256=2c5c9896ef56430ddcee7221072ff5685b96d73f4c51561e4862a1a965218242 -->
+<!-- fleet:begin v3 sha256=95ff51cee927879da9034c353eb59cbc82b6d5498e144307eb0ebf0cab21d724 -->
 ## Fleet rules (all Honua repos)
 
 Generated from the org fleet-rules source; do not edit this block. Start with org skill `honua-system-map`.
@@ -77,7 +79,7 @@ Generated from the org fleet-rules source; do not edit this block. Start with or
 3. Run .NET builds and tests only through the approved remote build-host shims. Never fall back to a local build. See org skill `honua-build-host`.
 4. Commit and push completed work; keep existing branches, commits and worktrees until their retention rules permit cleanup.
 5. Claim work before starting, reread the issue and current lane rulings, and release the claim after completion. See org skill `honua-dev-loop`.
-6. Reserve PR capacity and bundle at least three issues, a plan row, or a permitted single-work reason. Current caps and exceptions come from current lane rulings.
+6. Reserve PR capacity. A PR closes at least one issue (except trunk-red, security-tracker, main-named) in one area: 1 to 5 fixes, about 600 changed product lines. Caps and exceptions: see current lane rulings.
 7. Target the default branch with the repository's PR template and conventional title. Never force-push or use an admin merge.
 8. Run pre-PR checks, obtain one independent review of the final head, and resolve every review thread. Merge on green required checks; arm auto-merge where enforced checks support it. See org skill `honua-pr-flow`.
 9. Read failed required-check logs and fix in one push. For red trunk, fix forward or revert within the repository's current ruling deadline; see org skills `honua-red-pr` and `honua-trunk-red`.

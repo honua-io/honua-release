@@ -46,7 +46,7 @@ STAGE_TOOLS = {
     2: {"honua_list_capabilities"},
     3: {"honua_ingest_dataset", "honua_publish_service", "honua_query_features", "honua_list_layers"},
     4: set(stages.STYLE_TOOLS),
-    5: {"honua_plan_analysis", "honua_validate_plan", "honua_dry_run_plan", "honua_execute_plan", "honua_list_jobs"},
+    5: {*stages.GP_PLAN_TOOLS, "honua_list_jobs"},
     6: set(stages.STUDIO_DRAFT_TOOLS + stages.STUDIO_COMPOSITION_TOOLS) | {
         "honua_studio_save_version", "honua_studio_get_version", "honua_studio_reopen_version", "honua_studio_get_draft"},
     7: {"honua_studio_propose_publication", "honua_operation_status", "honua_get_operation_status"},

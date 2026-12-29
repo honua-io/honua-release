@@ -37,11 +37,11 @@ def evaluate(policy):
 
 def test_every_operation_has_explicit_policy(policy):
     selected = evaluate(policy)
-    assert len(selected) == 41
+    assert len(selected) == 35
     assert {op for op, value in selected.items() if value == "anonymous-public-v1"} == {
         "initialize", "ping", "tools/list", "resources/templates/list",
     }
-    assert sum(value == "mcp-protected-operation-v1" for value in selected.values()) == 37
+    assert sum(value == "mcp-protected-operation-v1" for value in selected.values()) == 31
 
 
 @pytest.mark.parametrize("mutation", [
@@ -74,7 +74,7 @@ def test_incomplete_or_misleading_policy_is_refused(policy, mutation):
 @pytest.mark.parametrize("mutation", ["anonymous-label", "missing-auth", "missing-client-row", "wrong-client-version", "wrong-target", "duplicate-row"])
 def test_catalog_cannot_suppress_or_relabel_auth_obligation(mutation):
     catalog = json.loads((ROOT / "certification/protocol-certification-requirements.v1.json").read_text())
-    row = next(row for row in catalog["requirements"] if row["operation"] == "tools/call:create_map")
+    row = next(row for row in catalog["requirements"] if row["operation"] == "tools/call:render_map")
     if mutation == "anonymous-label": row["auth_policy_revision"] = "anonymous-public-v1"
     elif mutation == "missing-auth": row["scenario_facets"].remove("auth")
     elif mutation == "missing-client-row": catalog["requirements"].remove(row)
@@ -90,9 +90,20 @@ def test_complete_catalog_keeps_all_governed_rows():
     VALIDATOR.validate_mcp_authorization(catalog)
     # Server 532565bc: realtime streams are Experimental, so their two licensed rows left.
     # Honua.Sdk 2.2.0 adds 14 .NET rows.
-    assert len(catalog["requirements"]) == 2120
+    assert len(catalog["requirements"]) == 2108
     assert sum(row["licensed"] for row in catalog["requirements"]) == 0
     rows = [row for row in catalog["requirements"] if row["surface"] == "mcp"]
-    assert len(rows) == 82
+    assert len(rows) == 70
     assert all(row["scenario_facets"] == ["positive", "negative", "media-schema", "auth"] for row in rows)
     assert {(row["canonical_client"], row["client_lane"], row["client_version"]) for row in rows} == set(GENERATOR.mcp_clients())
+
+
+def test_catalog_requires_no_map_or_app_package_operation():
+    dropped = {"tools/call:create_map", "tools/call:create_app", "tools/call:validate_package",
+               "tools/call:preview_package", "resources/read:Map", "resources/read:App"}
+    catalog = json.loads((ROOT / "certification/protocol-certification-requirements.v1.json").read_text())
+    sources = ROOT / "certification/sources"
+    inventory = json.loads((sources / "geospatial-mcp/operations.v1.json").read_text())
+    policy = json.loads((sources / "mcp-operation-auth-policy.v1.json").read_text())
+    for rows in (catalog["requirements"], inventory["operations"], policy["operations"]):
+        assert dropped.isdisjoint(row["operation"] for row in rows)

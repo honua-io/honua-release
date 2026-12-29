@@ -33,6 +33,7 @@ sys.path.insert(0, str(HERE))
 from blocks import extract  # noqa: E402
 from execution_contexts import ContextError, compile_plan  # noqa: E402
 from inputs import assigned_names, doc_id, load_vars, needs  # noqa: E402
+import source_build  # noqa: E402
 
 DEFAULT_SOURCES = HERE / "sources.json"
 DEFAULT_INVENTORY = HERE / "inventory.json"
@@ -190,6 +191,19 @@ class Resolver:
         return self.fetch(url, token=self.token).decode("utf-8")
 
 
+def require_source_build_blocks(document: dict[str, Any], revision: str, text: str) -> None:
+    """A source-build opt-in still names its checkout blocks at this revision, so the runner can admit them."""
+    if not document.get("sourceBuild"):
+        return
+    try:
+        admitted = source_build.source_build_blocks(text)
+    except ValueError as exc:
+        raise InventoryError(f"{doc_id(document['repo'], document['path'])} at {revision[:12]}: {exc}") from exc
+    if not admitted:
+        raise InventoryError(f"{doc_id(document['repo'], document['path'])} at {revision[:12]}: "
+                             f"{source_build.NO_SOURCE_BUILD_BLOCKS}; drop sourceBuild from sources.json")
+
+
 def document_record(document: dict[str, Any], revision: str, text: str,
                     defined_before: set[str] | None = None) -> tuple[dict[str, Any], set[str]]:
     fmt = document.get("format", "markdown")
@@ -248,6 +262,7 @@ def build(sources: dict[str, Any], resolver: Resolver, vars_dir: Path | None = N
     for document in sources["documents"]:
         revision = resolver.revision(document)
         text = resolver.read(document, revision)
+        require_source_build_blocks(document, revision, text)
         if vars_dir is not None:
             ident = doc_id(document["repo"], document["path"])
             unbound += [f"{ident} at {revision[:12]}: {problem}"

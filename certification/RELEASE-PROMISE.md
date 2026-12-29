@@ -91,11 +91,20 @@ A row passes only when:
   names the candidate (by receipt or run name) concluded success inside the window. A later run that
   names no candidate and was dispatched but did not succeed (a retry that failed before writing its
   receipt) also supersedes it, so an older pass never outranks a newer failure. Routine scheduled runs
-  do not;
+  do not. The `full-ci` row is judged by commit instead, see below;
 - its receipt names this candidate ID, records `executed: true`, a check total above zero and zero
   failed checks, and `status: "pass"`;
 - `observedAt` falls inside that run;
 - every observed identity equals the lock, and every identity the row observes is present.
+
+`full-ci` counts the `ci.yml` runs on the candidate's own source commit, and all of them:
+
+- runs on other commits never matter;
+- one run on that commit that failed, was cancelled or is unfinished fails the row, and no later run or re-run
+  clears it. A cancelled `CI affected` run in which no job failed is ignored, because `ci.yml` cancels it when a
+  full run covers it. Every other partial run counts;
+- with no full run on that commit, or none that names this candidate, the row is `NOT RUN`. That is not admissible
+  either, but it says nothing failed.
 
 A green run that uploads no receipt, a stub receipt, or a receipt for another candidate satisfies
 nothing. Receipts never carry over between candidate IDs.
@@ -128,7 +137,8 @@ GH_TOKEN=... python3 tools/rc_gate_window.py --platform-lock-file candidate-lock
 
 Cross-repository producers need a token with Actions read access to those repositories. After
 admission, the workflow refuses a `server_image_tag` whose digest, or a `server_sha`, differs from
-the admitted lock.
+the admitted lock. It publishes the manifest the lock was built from, not trunk's current one, and
+refuses the release when the commit it would tag pins other components, client artifacts or installer.
 
 ## Running promotion
 
@@ -183,8 +193,8 @@ receipts exist.
 `candidate-round.yml` measures `install`, `journey-installed`, `clients-through-waf`,
 `live-regression` and `runs-itself` for one candidate ID, given on dispatch or regenerated from the
 trunk manifest on its weekly schedule. Its first job regenerates the qualification lock from the
-checked-out manifest, or from the snapshot `candidate_ref` names, and refuses bytes whose sha256 is not the candidate ID; the server image and
-the installer commit come from that lock.
+checked-out manifest, or from the snapshot `candidate_ref` names, and refuses bytes whose sha256 is not the candidate ID; the server image,
+the installer commit and the Console commit whose journey runs come from that lock.
 
 1. `install` calls `produce-launch-stack-proof.yml` with `keep_stack`. It verifies both the
    customer package (`installer.package`) and the distinct qualification package
@@ -203,7 +213,8 @@ the installer commit come from that lock.
    admin API key named for the run that expires within four hours and is revoked when the job ends.
    A key never leaves the job that minted it, because GitHub drops a masked job output; the
    stack's sealed administrator credential is never read. The cloud credentials are dropped before
-   the clients or the browser run.
+   the clients or the browser run. The journey receipt names its Console commit (`consoleSha`); a commit
+   other than the lock's, or fewer checks than the row's criterion lists, fails the row.
 3. `runs-itself` calls `produce-runs-itself-proof.yml` on its own fresh stack set installed from the
    same lock-bound qualification package (`installer.qualificationPackage`) at the same time. Before
    running faults it verifies each stack's original CloudFormation template body against the
@@ -213,10 +224,19 @@ the installer commit come from that lock.
    that succeeded hands its result file to its receipt; any other outcome is an executed row with its
    checks failed. The install receipt probes readiness ten minutes or more after the stack was ready.
 5. `teardown` deletes the round stack (`tools/reap_gate_stacks.py --stack`, which accepts only the
-   stack whose `HonuaGateAttempt` tag is this run's). It runs whatever the rows did, lowers deletion
-   protection through the template's own parameters as the reaper does, and reports any retained
-   database snapshot. `reap-gate-stacks.yml` deletes a gate stack a cancelled runner left behind
-   after six hours.
+   stack whose `HonuaGateAttempt` tag is this run's). It runs whatever the rows did and lowers
+   deletion protection through the template's own parameters as the reaper does: `DeletionProtection=false`
+   alone, or `Protection=Watch` with `DatabaseDeletionProtection=false` on a template without that input.
+   A stack from the customer installer package keeps its `honua-protection-<stack-uuid>` CloudTrail trail
+   and the trail's bucket on delete; the teardown stops and deletes the trail, empties every version
+   from the bucket and deletes it with its policy. It then looks for everything else the deleted stack left
+   (resources CloudFormation skipped, database snapshots, buckets, log groups, secrets and keys) and lists
+   each entry with its type and logical id. What the template documents as kept is accepted; any other
+   entry, and any read that AWS refuses or throttles, makes the teardown red. The Launch Stack and
+   Runs-Itself proofs apply the same check. If AWS refuses to remove the trail or its bucket, the teardown
+   is red and names both. `reap-gate-stacks.yml` deletes a gate stack a cancelled runner left behind after six
+   hours, with the same cleanup. A re-run teardown and the hourly reaper also remove
+   the trail of a run stack deleted in the last 24 hours, so a failed removal is retried.
 6. `promise-receipts` adds the Runs-Itself receipt and uploads `release-promise-receipts`.
 
 A round is not re-run: its stack is gone once the first attempt ends, so the receipt jobs refuse a
@@ -239,11 +259,29 @@ Both `produce-launch-stack-proof.yml` and `produce-runs-itself-proof.yml` verify
 package prefix through `tools/installer_package.py` without credentials: `manifest.json` must hash
 to `manifestSha256`, and both `manifest.json` and `deploy.yaml` must give `templateSha256`. While
 any required pin is `pending`, or if `installer.package` and `installer.qualificationPackage` share
-the same URL or template hash, verification fails before any network call. A dispatch to
-`produce-launch-stack-proof.yml` that names an https `template_url` installs that template instead,
-and a kept stack refuses the override.
+the same URL or template hash, verification fails before any network call. The same holds unless the
+qualification URL is the customer prefix with `-qualification` added to its version. Before the Launch Stack
+proof takes credentials, `tools/verify_qualification_package.py` runs the installer's own scripts at the
+lock's `installer.revision` on the published customer template and requires the published qualification template
+to be the result; every other file hash in the two `manifest.json` files must be equal. The gates pass their own
+server image to every stack, so the image a customer gets by default is compared instead: the
+`Mappings.Published.Server.Image` of each package's `deploy.yaml` must name a repository in
+`SERVER_REPOSITORIES` and the digest of `components.honua-server`, and the `ServerImageUri` default
+that would replace it must be empty. The install receipt repeats that comparison for both packages
+with the digest the stack ran. A dispatch to
+`produce-launch-stack-proof.yml` that names an https `template_url` installs that template instead
+and uploads no proof, and a kept stack refuses the override.
 
-One parameter differs from the template defaults: the round's stack signs in through the gate test
+Both producers check out the installer at the lock's `installer.revision` unless the dispatch names another
+commit, record the installer commit and the qualification template hash of the stack in the proof, and
+upload the regenerated `platform-lock.json` beside it. `gate-launch-stack.yml` and `gate-runs-itself.yml`
+accept a proof only with that lock, when its sha256 is the candidate ID and its `installer.revision` and
+`installer.qualificationPackage.templateSha256` are the recorded ones.
+
+The round's stack takes the template defaults, the watchdog mode included, so the watchdog may restart
+the server or start the database after three failed minutes, as it would for a customer. Beside the
+server image and the operator's address, which every install names, it sets the `honua-gate` name prefix
+that the gate permissions are limited to and one other parameter: it signs in through the gate test
 identity provider (`IdentityProvider=External`), because a stack with its own Cognito user pool
 invites its operator by email and the gate holds no way to read that invitation. That provider asks
 for no second factor, so the journey signs in without an authenticator code. The recorded
@@ -333,6 +371,13 @@ this row; the receipt's `scope` field says so.
 `release-promise.v1.json` is kept as history until its remaining Python consumers migrate to v2 or
 are retired. RC admission (`rc-release.yml` / `tools/rc_gate_window.py`) evaluates only
 `release-promise.v2.json`.
+
+The AI guardrails pack of an rc is proven from the report that admitted it (`gate-window.json`):
+`tools/ai_compliance_admission.py` maps each promise row the compliance matrix names to the v2 row
+whose receipt covers it and the assertions that receipt proves. A waived row, a receipt older than
+`windowDays` and an assertion the v2 row does not prove are not evidence.
+`security-whitehat` has no v2 row, so control `HONUA-AI-014` fails and `rc-release.yml` stays red
+until a ruling gives the white-hat review a v2 row or changes what that control claims.
 
 Before deleting `certification/release-promise.v1.json`, retire or migrate these referencing files:
 

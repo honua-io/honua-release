@@ -11,7 +11,7 @@ The protected source consumer must authenticate its source fetch and verify the
 complete executable dependency set at one immutable protected release revision:
 `mcp_render_bootstrap.py`, `regression.py`, `oracles.py`,
 `mcp_plan_validation.py`, `render_png.py`, `fixture.v1.json`,
-`mcp_render_validation.py`, and `mcp_render_validation.mjs`. Verify every file
+`mcp_render_validation.py`, `mcp_result_frame.py` and `mcp_render_validation.mjs`. Verify every file
 before executing setup. The scenario's Python subprocess uses isolated mode and
 verifies the helper, PNG oracle and fixture digests before each invocation.
 

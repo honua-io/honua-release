@@ -429,6 +429,7 @@ def test_reusable_workflow_downloads_named_run_and_enforces_report():
     steps = workflow["jobs"]["journey"]["steps"]
     required = next(s for s in steps if s.get("name") == "Require the receipts run and the candidate")
     assert all(f'-n "${name}"' in required["run"] for name in ("RECEIPTS_RUN_ID", "RECEIPTS_RUN_ATTEMPT", "CANDIDATE_DIGEST"))
+    assert required["env"]["CANDIDATE_DIGEST"] == "${{ inputs.candidate_digest || needs.candidate.outputs.digest }}"
     download = next(s for s in steps if s.get("name") == "Download per-cell receipts from the named run")
     assert download["with"]["run-id"] == "${{ inputs.receipts_run_id }}"
     assert download["with"]["merge-multiple"] is False
@@ -462,17 +463,10 @@ def test_workflow_refuses_untrusted_producer_run(tmp_path, override):
     assert refused.returncode != 0
 
 
-@pytest.mark.parametrize("cell", [c for c in checker.GA_CELLS if not c.startswith("aws-ecs/")])
-def test_each_cell_passes_on_its_own_targets_evidence_and_not_on_ecs_evidence(intake, cell):
-    # honua-release#203: a valid aws-eks (or aws-serverless) receipt carries live-<target> evidence.
+def test_each_cell_passes_on_its_own_targets_evidence_and_not_on_ecs_evidence(intake):
+    non_ecs_cells = [c for c in checker.GA_CELLS if not c.startswith("aws-ecs/")]
+    assert non_ecs_cells == [], "update this test when non-ECS GA cells are added"
     assert intake.evaluate()["status"] == "pass"
-    data = receipt(cell)
-    assert {s["evidence"]["source"] for s in data["stages"]} == {f"live-{cell.split('/')[0]}"}
-    for stage in data["stages"]:
-        stage["evidence"]["source"] = "live-aws-ecs"
-    data["target"]["kind"] = "aws-ecs"
-    intake.write(cell, [data])
-    assert_red(intake, "wrong candidate or receipt cell pins")
 
 
 def test_the_verdict_names_the_number_of_cells_it_certified(intake):

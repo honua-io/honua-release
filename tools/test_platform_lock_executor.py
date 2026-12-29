@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-import ai_arc_runner as R
 import platform_lock_bundle as bundle
 from test_platform_lock_bundle import candidate  # noqa: F401  (the frozen-inputs fixture)
 from validate_platform_lock import validate
@@ -70,21 +69,6 @@ def test_the_executor_flows_from_manifest_through_lock_and_bundle_into_the_packa
         mutate(forged)
         with pytest.raises(ValueError, match='qualification lock differs'):
             bundle.bind_qualification(forged, *paths, '2026.1-rc.1', image_inspector=None)
-    # The arc resolves the candidate from the same lock bytes, and builds the product package with that executor.
-    lock_path = tmp_path / 'platform-lock.json'
-    lock_path.write_bytes(bundle.canonical_bytes(draft.lock))
-    digest = 'sha256:' + hashlib.sha256(lock_path.read_bytes()).hexdigest()
-    cand = R.candidate_from_lock(str(lock_path), digest)
-    assert cand['imageDigest'] == SERVER_INDEX and cand['sourceRevision'] == REV
-    assert cand['executorImage'] == 'ghcr.io/honua-io/honua-server@' + EXEC_INDEX
-    arc = R.load_arc()
-    lock = R.package_lock_for(arc, cand)
-    assert lock['server'] == 'ghcr.io/honua-io/honua-server@' + SERVER_INDEX
-    assert lock['executor'] == cand['executorImage'] and lock['worker'] == lock['server']
-    package = R.expected_package(arc, cand, SOURCE)
-    # 86286687 (#6885): the package also ships the agent guide as AGENTS.md.
-    assert set(package['sha256']) == {'compose.yaml', 'compose.executor.yaml', 'quickstart.py', 'images.json',
-                                      'README.md', 'AGENTS.md'} and package['declaredRelease'] == lock['server']
 
 
 @pytest.mark.parametrize('declared,reason', [
@@ -116,15 +100,10 @@ def test_the_signing_bind_treats_an_executor_refusal_as_fatal(candidate, monkeyp
         bundle.bind(draft.lock, *paths, '2026.1-rc.1', image_inspector=None)
 
 
-def test_without_a_declared_executor_the_lock_has_none_and_the_arc_package_fails_closed(candidate, tmp_path):
+def test_without_a_declared_executor_the_lock_has_none(candidate):
     paths = with_server(candidate, None)
     draft = bundle.generate(*paths, qualification=True)
     assert [r['kind'] for r in draft.lock['components']['honua-server']['artifacts']] == ['image']
-    lock_path = tmp_path / 'platform-lock.json'
-    lock_path.write_bytes(bundle.canonical_bytes(draft.lock))
-    cand = R.candidate_from_lock(str(lock_path), 'sha256:' + hashlib.sha256(lock_path.read_bytes()).hexdigest())
-    with pytest.raises(ValueError, match='no immutable compose executor image'):
-        R.package_lock_for(R.load_arc(), cand)
 
 
 def test_the_lock_schema_types_the_executor_artifact():

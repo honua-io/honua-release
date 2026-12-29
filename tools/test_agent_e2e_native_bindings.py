@@ -113,7 +113,7 @@ def test_native_replay_rejects_forged_cross_attempt_or_model_only_origins(bound,
     elif change == 'model-body': report['records']['proposal'] = {'structuredContent': {'proposalId': 'worker-authored-id'}}
     elif change == 'timestamp': context['startedAt'] = context['completedAt']
     elif change == 'relationship': declaration['relationships']['versionId'] = ITEM
-    with pytest.raises((PackError, KeyError)): native.replay(report, declaration, context)
+    with pytest.raises(PackError): native.replay(report, declaration, context)
 
 
 def test_original_binding_is_create_only_and_lost_binding_ack_does_not_authorize_rebinding(bound):

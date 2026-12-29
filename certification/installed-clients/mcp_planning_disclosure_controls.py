@@ -10,6 +10,7 @@ import unittest
 import mcp_planning_disclosure as oracle
 from mcp_ops_events_journey_controls import managed_receipt, stamp, rebind
 from mcp_render_validation_controls import FIXTURE, bootstrap
+from mcp_result_frame_vectors import assert_resource_frames
 
 
 def response(value, *, error=False):
@@ -144,6 +145,10 @@ class PlanningDisclosureControls(unittest.TestCase):
                 else:
                     calls[1]["params"]["cursor"] = "r1:0:1"
                 with self.assertRaises(ValueError): judge(rebind(value))
+
+    def test_catalog_pages_read_every_frame(self):
+        for call in journey(pages=3)["calls"][:3]:
+            assert_resource_frames(self, oracle.catalog_page, call["result"])
 
     def test_both_complete_original_wire_vectors_pass_without_model_or_execution_credit(self):
         for inspector in (False, True):

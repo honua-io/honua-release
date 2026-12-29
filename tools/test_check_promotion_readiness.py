@@ -51,7 +51,7 @@ def _postgres_workflow():
 
 
 def _update_cell(cell):
-    actuator = {"aws-ecs/postgresql": "honua-aws-ecs-alb", "aws-serverless/postgresql": "honua-gitops-aws-lambda"}[cell]
+    actuator = {"aws-ecs/postgresql": "terraform-exact-apply", "aws-serverless/postgresql": "honua-gitops-aws-lambda"}[cell]
     result = {"cell": cell, "updateStatus": "pass", "rollbackStatus": "pass", "actuator": actuator,
             "fromDigest": "sha256:" + "a" * 64, "toDigest": LAMBDA_IMAGE if cell.startswith("aws-serverless/") else ECS_IMAGE,
             "schemaBoundary": {"status": "pass", "outcome": "serving", "schemaVersion": "128",
@@ -84,6 +84,13 @@ def _update_cell(cell):
     for name in ("jobBeforeUpdate", "jobAfterUpdate", "jobBeforeRollback", "jobAfterRollback"):
         result[name] = {"jobId": "gp-flight-2" if "Rollback" in name else "gp-flight-1", "state": "running", "attemptCount": 1}
     return result
+
+
+def test_update_rollback_actuators_match_driver():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e"))
+    from runner import update_rollback
+    assert readiness.UPDATE_ROLLBACK_ACTUATORS == update_rollback.ACTUATORS
 
 
 def _fixture(tmp_path, *, age=54, minted=None):

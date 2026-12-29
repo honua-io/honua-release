@@ -13,6 +13,7 @@ SPEC = importlib.util.spec_from_file_location("shared_plan_validation", HERE / "
 PLAN = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PLAN)
 FIXTURE = (HERE / "fixture.v1.json").read_bytes()
+FRAME = importlib.import_module("mcp_result_frame_fixture")
 
 
 def observations():
@@ -24,6 +25,25 @@ def observations():
     return {"schema": value["schema"], "fixtureSha256": value["fixtureSha256"],
             "cases": [{**case, "result": {"isError": False, "structuredContent": output}}
                       for case, output in zip(value["cases"], outputs, strict=True)]}
+
+
+def with_text(result):
+    return {**result, "content": [{"type": "text", "text": json.dumps(result["structuredContent"], separators=(",", ":"))}]}
+
+
+@pytest.mark.parametrize("frame", [FRAME.frame_tool_result, FRAME.fixed_notice_tool_result])
+def test_framed_and_fixed_notice_results_are_judged_on_their_data(frame):
+    value = observations()
+    for case in value["cases"]:
+        case["result"] = frame(with_text(case["result"]))
+    assert PLAN.judge(FIXTURE, value)
+
+
+def test_half_framed_result_is_refused():
+    value = observations()
+    value["cases"][0]["result"] = FRAME.half_framed_tool_result(with_text(value["cases"][0]["result"]))
+    with pytest.raises(ValueError, match="framed"):
+        PLAN.judge(FIXTURE, value)
 
 
 def test_authored_request_pair_changes_only_wkb():

@@ -18,6 +18,10 @@ inputs:
   key_name:
     description: The key's gate-<run>-<purpose> name; exported as HONUA_GATE_STACK_KEY and HONUA_GATE_STACK_KEY_ID
     required: true
+  answers_file:
+    description: Where to keep every sign-in answer that was not the expected one, without credentials
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -31,6 +35,7 @@ runs:
         HONUA_GATE_STACK_URL: ${{ inputs.stack_url }}
         HONUA_GATE_OIDC_AUTHORITY: ${{ inputs.oidc_authority }}
         KEY_NAME: ${{ inputs.key_name }}
+        HONUA_GATE_ANSWERS_FILE: ${{ inputs.answers_file }}
       run: |
         set -euo pipefail
         python3 "$GITHUB_WORKSPACE/tools/gate_stack_session.py" mint-key --key-name "$KEY_NAME"

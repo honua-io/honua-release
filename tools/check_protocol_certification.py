@@ -85,6 +85,7 @@ FROZEN_RELEASE_SOURCES = (
 )
 SHIPPED_CLIENT_SOURCES = {
     "@honua/sdk-js": "sdk-js",
+    "@honua/sdk": "sdk-js",
     "Honua SDK JavaScript": "sdk-js",
     "Honua SDK Python": "sdk-python",
     "Honua SDK .NET": "sdk-dotnet",

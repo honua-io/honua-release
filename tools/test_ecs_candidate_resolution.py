@@ -32,16 +32,16 @@ def test_resolve_ecs_candidate_runs_structure_validation_without_lambda(monkeypa
     monkeypatch.setattr(resolver, 'component_versions', lambda github, name, component:
         {key: copy.deepcopy((manifest['components'].get(name) or manifest['experimental'][name])[key]) for key in ('contractVersions', 'schemaVersions')})
     monkeypatch.setattr(resolver, 'content_digest_declaration', lambda *args: None)
-    monkeypatch.setattr(resolver.validate_platform, 'check_legacy_evidence_pin_coherence', lambda *args: None)
+    monkeypatch.setattr(resolver.validate_platform.tr, 'verify_manifest_pins', lambda *args, **kwargs: None)
+    real_validate = resolver.validate_platform.validate
     validated = []
 
-    def structure_only(candidate, candidate_matrix, *args, **kwargs):
-        findings = resolver.validate_platform.Findings()
-        resolver.validate_platform.check_structure(candidate, candidate_matrix, findings)
+    def spy_validate(candidate, candidate_matrix, *args, **kwargs):
+        findings = real_validate(candidate, candidate_matrix, *args, **kwargs)
         validated.append(candidate)
         return findings
 
-    monkeypatch.setattr(resolver.validate_platform, 'validate', structure_only)
+    monkeypatch.setattr(resolver.validate_platform, 'validate', spy_validate)
     candidate, _ = resolver.resolve(manifest, matrix, source, registry, limit=1, protocol_ledger='produce')
     assert validated == [candidate]
     assert candidate['components']['honua-server']['sha'] == NEW

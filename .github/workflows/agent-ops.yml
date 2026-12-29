@@ -238,6 +238,7 @@ jobs:
       - name: Refuse off trunk
         run: test "$GITHUB_REF" = refs/heads/trunk
       - name: Require the recorded trunk sha
+        shell: bash
         run: echo "${{ inputs.newer_sha }}" | grep -Eq '^[0-9a-f]{40}$'
       - name: Require the prior pilot for a full run
         if: inputs.scope == 'full'
@@ -255,6 +256,7 @@ jobs:
       - name: Install harness dependencies
         run: python -m pip install "pyyaml>=6.0" "jsonschema>=4.23" "cryptography>=47.0" "boto3>=1.35,<2" pytest
       - name: Log in to the image registry
+        shell: bash
         run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
         env:
           GITHUB_TOKEN: ${{ github.token }}

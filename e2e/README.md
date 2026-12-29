@@ -33,7 +33,7 @@ e2e/
       probes/{probe.py, probe.mjs, dotnet/Probe.cs+csproj}   # one per-language probe, shared exit-code contract
     sync_no_duplicates/            # STUB
       scenario.py                  #   edit->sync->edit->sync->restart->sync => exactly ONE server feature
-    gp_batch_native/               # judge only; a missing native receipt stays blocked (honua-release#85)
+    gp_batch_native/               # judge only, not run by the local gate: gate-report.json lists it in notCovered[]
       scenario.py                  #   pass only for a native GDAL-worker OGC job; busybox and managed geometry fail
 ```
 
@@ -64,14 +64,6 @@ capability `jobs.runner` (`dependency-unavailable`/`license-required`).
 - **S10** (`large-import`) follows the large fixture's background import job (see "S10 large-import" below).
 - **S9** (`top-demo`) `S9-demos-geoprocessing` requires a completed live job.
 - A server that reports an unavailable durable control plane contradicts the cell and fails these scenarios.
-
-Diagnostic: `drivers/mcp/probe_topology.sh` prints one JSON summary of a running candidate —
-`topology`, `toolCount`, `missingFromRoster`, `extraOverRoster`, and `GET /api/v1/operations`. It writes
-no scenario rows.
-
-```bash
-E2E_BASE=http://localhost:8080 E2E_API_KEY=honua-console-dev-key bash e2e/drivers/mcp/probe_topology.sh
-```
 
 ## Phase B — AWS parity harness and retained evidence
 
@@ -537,7 +529,7 @@ declares it (honua-iac fix unit C4 renders `Cors__AllowedOrigins__0`). That is t
 `e2e/drivers/demos/run.sh` serves the demo pages from (`E2E_SITE_PORT`), so the cell answers CORS for
 the demos without a stub.
 
-**Owner step (done for honua-io/honua-release, account 585192672263):** set the repository
+**Owner step (done for honua-io/honua-release, account 123456789012):** set the repository
 variables `HONUA_AWS_CELL_DNS_ZONE_ID` (the public hosted zone id, `Z089181827C9GKIKHXUTT`) and
 `HONUA_AWS_CELL_DNS_PARENT` (`demo.honua.io`). They are not secrets. The cell workflow exports both
 to the provision and teardown steps, and the zone id to the admit step. The OIDC cell role needs ACM

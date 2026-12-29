@@ -6,7 +6,6 @@ import stat
 import threading
 
 import pytest
-import yaml
 
 import compose_upgrade_credentials as credentials
 import compose_upgrade_prior as cu
@@ -79,7 +78,7 @@ def test_verify_uses_old_key_and_tests_saved_credential_without_a_password(servi
     service["requests"].clear()
     proof = credentials.verify(api, state)
     assert proof["status"] == "pass"
-    assert credentials.credential_evidence({"candidate_version": "2026.1.0"}, {"credentials": proof}) == {
+    assert credentials.credential_evidence({"credentials": proof}) == {
         "status": "pass", "connectionId": CONNECTION_ID, "apiKeyId": KEY_ID,
         "checks": dict.fromkeys(credentials.CHECKS, True)}
     assert service["requests"] == [
@@ -192,11 +191,7 @@ def test_passing_receipt_only_contains_the_sanitized_evidence():
     assert SECRET not in json.dumps(result["credentialEvidence"])
 
 
-def test_workflow_enables_probe_for_ga_and_secret_state_is_outside_artifacts():
-    workflow = yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())
-    steps = workflow["jobs"]["compose-upgrade"]["steps"]
-    smoke = next(step for step in steps if step.get("id") == "smoke")
-    assert smoke["env"]["COMPOSE_UPGRADE_CREDENTIAL_PROOF"] == "${{ steps.pair.outputs.candidate_version == '2026.1.0' }}"
+def test_harness_brackets_upgrade_with_credential_probe_and_secret_state_is_outside_artifacts():
     shell = Path("e2e/harness/upgrade-chaos.sh").read_text()
     assert 'state="$(mktemp -d)"' in shell
     assert 'rm -rf -- "$CU_CREDENTIAL_STATE"' in shell

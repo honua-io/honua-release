@@ -42,16 +42,16 @@ def upgrade_edges(lock: dict, context: dict) -> list[str]:
     history = context.get("publicationHistory")
     rows = []
     if isinstance(history, dict) and history.get("sha256") and history.get("uri") and version:
-        rows.append(("none: honua-server has no earlier release", target,
-                     "fresh install only; no upgrade edge into the first release exists",
-                     "not applicable: no previous server", "not applicable", "not applicable",
+        rows.append(("none: no earlier GA honua-server release", target,
+                     "fresh install only; no GA-to-GA upgrade edge into the first release exists",
+                     "not applicable: no previous GA server", "not applicable", "not applicable",
                      f"Publication-history receipt `{history['sha256']}` ({history['uri']})"))
     else:
         reason = ("No locked honua-server artifact carries the first release version" if version is None
                   else "No first-release publication history is pinned in this lock")
         rows.append(("unqualified", target, *UNQUALIFIED_EDGE, reason))
     rows.append(("pre-release build (nightly or earlier candidate)", target, *UNQUALIFIED_EDGE,
-                 "No edge receipt is pinned; pre-release builds are not release identities"))
+                 "No edge receipt is pinned here; consult release notes for any declared pre-release upgrade source"))
     rows.append((target, "next honua-server release", *UNQUALIFIED_EDGE,
                  "No later release is locked; each column needs its own receipt"))
     return ["| " + " | ".join(cell(value) for value in row) + " |" for row in rows]

@@ -5,8 +5,9 @@
 # false-passes is the worst kind (it manufactures release confidence). So:
 #   - the mcp job runs the real checker at the exact evidenceSources.mcp producer SHA and parses it with
 #     certification/parse_conformance.py, which FAILS on any manifest FAIL, on a reference impl that
-#     is not FULL, and — the anti-false-pass guard — on NO verdict at all (vacuous/no evidence). That
-#     parser is self-tested in-job before it is trusted.
+#     is not FULL, on a reference tool that the pinned honua-server does not serve, and — the
+#     anti-false-pass guard — on NO verdict at all (vacuous/no evidence). That parser is self-tested
+#     in-job before it is trusted.
 #   - the OGC/STAC CITE suites need a live candidate server, so they report BLOCKED honestly until
 #     a candidate endpoint is provided — never a fake green.
 #
@@ -34,6 +35,7 @@ on:
     paths:
       - "certification/parse_conformance.py"
       - "certification/test_conformance.py"
+      - "tools/check_mcp_roster.py"
       - "platform-manifest.yaml"
       - ".github/workflows/certification.yml"
   schedule:
@@ -199,7 +201,7 @@ jobs:
             # Turn the human output into a verdict that can FAIL (parser is self-tested above). The
             # parser exits nonzero on a fail verdict; `|| true` stops that from aborting the step under
             # `bash -e` — we read the verdict from its printed status= line, not its exit code.
-            VERDICT="$(printf '%s' "$OUT" | python "$GITHUB_WORKSPACE/certification/parse_conformance.py" --rc "$RC" || true)"
+            VERDICT="$(printf '%s' "$OUT" | python "$GITHUB_WORKSPACE/certification/parse_conformance.py" --rc "$RC" --producer-root "$PWD" || true)"
             STATUS="$(printf '%s\n' "$VERDICT" | sed -n 's/^status=//p')"
             WHY="$(printf '%s\n' "$VERDICT" | sed -n 's/^why=//p') [producer=${REPO}@${SHA:0:12}; artifact=${ARTIFACT}]"
             [ -n "$STATUS" ] || { STATUS=fail; WHY="parser produced no verdict"; }
@@ -349,20 +351,19 @@ jobs:
             echo "STAC validation skipped: candidate did not boot" >&2
             exit 1
           fi
+          # The validator checks nothing at all unless it is given a collection of the candidate.
+          if ! bash e2e/harness/seed/seed.sh; then
+            echo "STAC validation skipped: the candidate could not be seeded" >&2
+            exit 1
+          fi
           COLLECTION="$(curl -sf http://localhost:8080/stac/collections | python -c "import sys,json;print((json.load(sys.stdin).get('collections') or [{}])[0].get('id',''))" || echo "")"
           ARGS=(--root-url http://localhost:8080/stac --conformance core --conformance collections)
           [ -n "$COLLECTION" ] && ARGS+=(--collection "$COLLECTION")
-          stac-api-validator "${ARGS[@]}" > _conformance/stac-raw.txt 2>&1
-          python - <<'PY'
-          import json, re, urllib.request
-          raw = open("_conformance/stac-raw.txt").read()
-          body = json.load(urllib.request.urlopen("http://localhost:8080/stac/conformance"))
-          errors = []
-          block = re.search(r"^Errors:\s*(.*)$", raw, re.M | re.S)
-          if block and block.group(1).strip().lower() not in ("none", ""):
-              errors = [line.strip("- ").strip() for line in block.group(1).splitlines() if line.strip().startswith("-")]
-          json.dump({"conformsTo": body.get("conformsTo", []), "errors": errors}, open("_conformance/stac.json", "w"))
-          PY
+          # The validator exits 1 when it finds errors; the report judges its output instead of the exit code.
+          stac-api-validator "${ARGS[@]}" > _conformance/stac-raw.txt || true
+          curl -sf http://localhost:8080/stac/conformance > _conformance/stac-conformance.json
+          python tools/stac_validator_report.py --validator-output _conformance/stac-raw.txt \
+            --conformance _conformance/stac-conformance.json --out _conformance/stac.json
 
       - name: Tear down the candidate stack
         if: always()
@@ -442,6 +443,13 @@ jobs:
           path: fragments
           merge-multiple: true
 
+      - name: Require every expected gate fragment
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 tools/require_gate_fragments.py --fragments fragments --run-url "$RUN_URL" \
+            conformance-mcp conformance-ogc-stac
+
       - name: Assemble gate-report.json
         id: assemble
         env:
@@ -453,8 +461,6 @@ jobs:
           set -euo pipefail
           mkdir -p out
           SCOPE_JSON="${RELEASE_SCOPE:-}"; [ -n "$SCOPE_JSON" ] || SCOPE_JSON='{}'
-          GATES=$(find fragments -maxdepth 1 -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
-          echo "collected $GATES fragment(s)"
           jq -s \
             --arg label "$PLATFORM_LABEL" \
             --arg enf "$ENFORCEMENT" \
@@ -506,11 +512,12 @@ jobs:
           path: out/gate-report.json
 
       - name: Enforce gate result
+        env:
+          OVERALL: ${{ steps.assemble.outputs.overall_status }}
+          ENFORCEMENT: ${{ inputs.enforcement }}
         run: |
-          set -e
-          OVERALL='${{ steps.assemble.outputs.overall_status }}'
-          echo "overall conformance status: $OVERALL (enforcement=${{ inputs.enforcement }})"
-          if [ "$OVERALL" = "fail" ]; then
-            echo "::error::cross-repo conformance gate FAILED"; exit 1
+          set -euo pipefail
+          echo "overall conformance status: ${OVERALL:-empty} (enforcement=${ENFORCEMENT:-unset})"
+          if [ "$OVERALL" != "pass" ]; then
+            echo "::error::cross-repo conformance gate did not pass (overall=${OVERALL:-empty})"; exit 1
           fi
-          echo "gate not red (overall=$OVERALL)"

@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from promise_receipt import Measured, receipt, utc_now, write_json, write_receipt
+from promise_receipt import Measured, utc_now, verified_receipt, write_json, write_receipt
 
 ROW = "live-regression"
 OUTCOMES = ("passed", "failed", "skipped", "xfailed", "missing")
@@ -68,7 +68,7 @@ def summary(result: RoundResult) -> dict:
 
 
 def round_receipt(result: RoundResult, lock_bytes: bytes, observed: dict) -> dict:
-    return receipt(ROW, lock_bytes, Measured(observed, (result.total, result.failed)))
+    return verified_receipt(ROW, lock_bytes, Measured(observed, (result.total, result.failed)))
 
 
 def main(argv: list[str] | None = None) -> int:

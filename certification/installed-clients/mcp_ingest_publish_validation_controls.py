@@ -8,6 +8,7 @@ import mcp_ingest_publish_validation as validation
 import mcp_ingest_publish_state as state
 from mcp_render_validation_controls import FIXTURE, bootstrap as render_bootstrap, runtime, SOURCE, IMAGE
 from mcp_map_package_validation_controls import control_wire, encoded_body
+from mcp_result_frame_vectors import frame_variants
 
 
 def bootstrap():
@@ -108,6 +109,14 @@ def replace_output(entry, transform):
 
 
 class IngestPublishControls(unittest.TestCase):
+    def test_framed_fixed_notice_and_half_framed_server_results(self):
+        for label, value, refused in frame_variants(controls, lambda value: value["cases"] + value["reads"] + value["queries"], rebind):
+            with self.subTest(server=label):
+                if refused:
+                    with self.assertRaises((ValueError, KeyError, TypeError)): validation.judge(FIXTURE, bootstrap(), value)
+                else:
+                    self.assertTrue(validation.judge(FIXTURE, bootstrap(), value))
+
     def test_complete_authored_persisted_restart_journey(self):
         proof = validation.judge(FIXTURE, bootstrap(), controls())
         self.assertEqual(proof["operations"], validation.OPERATIONS)

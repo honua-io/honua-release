@@ -1275,12 +1275,20 @@ jobs:
     outputs:
       overall_status: ${{ steps.assemble.outputs.overall_status }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1      # v7.0.1
       - name: Download fragments
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: gate-fragment-*
           path: fragments
           merge-multiple: true
+
+      - name: Require every expected gate fragment
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 tools/require_gate_fragments.py --fragments fragments --run-url "$RUN_URL" \
+            npm npm-mcp nuget pip terraform helm docker grpc-codegen
 
       - name: Assemble gate-report.json
         id: assemble
@@ -1291,10 +1299,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
-          # Merge every per-gate fragment into the gate array. A missing fragment (a job that died
-          # before emitting) becomes an explicit `fail` so a crash can never masquerade as green.
-          GATES=$(ls fragments/*.json 2>/dev/null | wc -l | tr -d ' ')
-          echo "collected $GATES fragment(s)"
           jq -s \
             --arg label "$PLATFORM_LABEL" \
             --arg enf "$ENFORCEMENT" \
@@ -1322,9 +1326,11 @@ jobs:
                   fail:    ([$g[]|select(.decided=="fail")]|length)
                 },
                 overallStatus: (
-                  if   any($g[]; .decided=="fail")    then "fail"
+                  if   ($g | length) == 0             then "fail"
+                  elif any($g[]; .decided=="fail")    then "fail"
                   elif any($g[]; .decided=="blocked") then "blocked"
-                  else "pass" end)      # a `skipped` gate does not reduce overall below pass
+                  elif any($g[]; .decided=="skipped") then "skipped"
+                  else "pass" end)
               }' fragments/*.json > out/gate-report.json
 
           cat out/gate-report.json
@@ -1346,13 +1352,11 @@ jobs:
           path: out/gate-report.json
 
       - name: Enforce gate result
+        env:
+          OVERALL: ${{ steps.assemble.outputs.overall_status }}
         run: |
-          set -e
-          OVERALL='${{ steps.assemble.outputs.overall_status }}'
-          echo "overall gate status: $OVERALL"
-          # The gate MUST be able to fail. Any real consume failure => fail, always.
-          # Under enforcement=strict a `blocked` or local source-build fallback also fails.
-          if [ "$OVERALL" = "fail" ]; then
-            echo "::error::artifact-consumption gate FAILED"; exit 1
+          set -euo pipefail
+          echo "overall gate status: ${OVERALL:-empty}"
+          if [ "$OVERALL" != "pass" ]; then
+            echo "::error::artifact-consumption gate did not pass (overall=${OVERALL:-empty})"; exit 1
           fi
-          echo "gate not red (overall=$OVERALL under enforcement='${{ inputs.enforcement }}')"

@@ -59,7 +59,7 @@ def test_the_attested_re_derived_lock_with_its_digest_verifies(workspace):
     assert f"lock_path={lock_dir}/platform-lock.json" in (tmp_path / "outputs").read_text()
     calls = (tmp_path / "gh-calls").read_text().splitlines()
     assert len(calls) == 2 and all("--signer-workflow honua-io/honua-release/.github/workflows/release-train.yml"
-                                   in call for call in calls)
+                                   " --source-ref refs/heads/trunk" in call for call in calls)
 
 
 def test_a_tampered_lock_fails(workspace):

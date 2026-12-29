@@ -1,6 +1,7 @@
 """Template-backed Redis-off and Hardened profile checks for Launch Stack qualification."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from urllib.parse import urlsplit
 
 from cfn_template import TemplateContext, TemplateError, collect_nested_names, is_cfn_value_present
@@ -15,6 +16,24 @@ COMPLETE_STATUSES = frozenset({'CREATE_COMPLETE', 'UPDATE_COMPLETE'})
 PROTECTED_STAGES = frozenset({'Contain', 'Strict'})
 BOT_CONTROL_RULE_GROUP = 'AWSManagedRulesBotControlRuleSet'
 CONSOLE_BUNDLE_LOGICAL_ID = 'ConsoleBundle'
+DELETION_PROTECTION = 'DeletionProtection'
+LEGACY_DELETION_PROTECTION = 'DatabaseDeletionProtection'
+
+
+def deletion_protection_input(parameter_keys: Iterable[str]) -> str:
+    """The template's deletion protection input: DeletionProtection, or DatabaseDeletionProtection before it."""
+    return DELETION_PROTECTION if DELETION_PROTECTION in set(parameter_keys) else LEGACY_DELETION_PROTECTION
+
+
+def unprotect_overrides(parameter_keys: Iterable[str]) -> dict[str, str]:
+    """The parameter values that let the stack be deleted.
+
+    DeletionProtection=false alone changes nothing else. A template that predates it also needs Protection=Watch.
+    """
+    key = deletion_protection_input(parameter_keys)
+    if key == DELETION_PROTECTION:
+        return {key: 'false'}
+    return {'Protection': 'Watch', key: 'false'}
 
 
 def _raw_server_container(template: dict) -> dict:
@@ -147,8 +166,9 @@ def verify_hardened_profile(stack: dict, summaries: list[dict], template: dict) 
     ctx = TemplateContext(template, stack)
     require(params.get('Protection') == REQUIRED_PROTECTION,
             'Stack Protection parameter must be Contain')
-    require(params.get('DatabaseDeletionProtection', 'true') == 'true'
-            and ctx.parameters.get('DatabaseDeletionProtection', 'true') == 'true',
+    protection_input = deletion_protection_input([*params, *ctx.parameters])
+    require(params.get(protection_input, 'true') == 'true'
+            and ctx.parameters.get(protection_input, 'true') == 'true',
             'RDS DeletionProtection must be enabled')
     outputs = {o.get('OutputKey'): o.get('OutputValue') for o in stack.get('Outputs', [])}
     if 'ProtectionStage' in outputs:

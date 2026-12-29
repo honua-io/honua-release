@@ -6,15 +6,17 @@ import math
 import time
 from typing import Any
 
-from cfn_template import TemplateError, parse_template_body
 from image_platforms import DIGEST_RE, image_platform_digests
 from launch_stack_observations import (
     ObservationError, ReadinessPendingError, observe_stack, one, require, resource_summaries,
 )
 
+from launch_stack_aws import AwsCommandError
 from native_ecs_attempt import AmbiguousStackCreate, describe_with_retry, open_attempt
+from stack_leftovers import remaining_resources, require_documented
 
-RETAINED_DELETION_POLICIES = frozenset({'Retain', 'RetainExceptOnCreate'})
+FAILED_INSTALL_STATUS = 'ROLLBACK_FAILED'
+FINISHED_DELETION_STATUSES = frozenset({'DELETE_COMPLETE', 'DELETE_SKIPPED'})
 DEFAULT_READINESS_ATTEMPTS = 1
 DEFAULT_READINESS_POLL_SECONDS = 15.0
 
@@ -39,61 +41,53 @@ def resource_identities(resources):
     return {(resource['LogicalResourceId'], resource.get('PhysicalResourceId')) for resource in resources}
 
 
-def _template_retained_ids(aws, stack_id):
-    response = aws('cloudformation', 'get-template', '--stack-name', stack_id)
-    body = response.get('TemplateBody') if isinstance(response, dict) else None
-    try:
-        document = parse_template_body(body, 'Stack resource deletion was not confirmed: invalid stack template')
-    except TemplateError as error:
-        raise ObservationError(str(error)) from None
-    return {
-        logical_id for logical_id, definition in document['Resources'].items()
-        if isinstance(logical_id, str)
-        and isinstance(definition, dict)
-        and definition.get('DeletionPolicy') in RETAINED_DELETION_POLICIES
-    }
-
-
-def _verify_resource_deletions(aws, stack_id, resources):
-    skipped = []
-    for resource in resources:
-        status = resource.get('ResourceStatus')
-        if status == 'DELETE_COMPLETE':
-            continue
-        require(status == 'DELETE_SKIPPED', 'Stack resource deletion was not confirmed')
-        skipped.append(resource.get('LogicalResourceId'))
-    if not skipped:
+def _prepare_deletion(aws, owned, stack):
+    """Turn off deletion protection. CloudFormation updates no stack whose install failed to roll back, so this
+    attempt's own is deleted as it is, and a resource that is still protected blocks the deletion."""
+    if stack['StackStatus'] == FAILED_INSTALL_STATUS and owned.retained_arn() == stack['StackId']:
+        require(not stack.get('EnableTerminationProtection'), 'The failed install has termination protection on')
         return
-    retained = _template_retained_ids(aws, stack_id)
-    require(all(logical_id in retained for logical_id in skipped),
-            'Stack resource deletion was not confirmed')
+    prepare = getattr(aws, 'prepare_delete', None)
+    if prepare is not None:
+        prepare(stack['StackId'])
+
+
+def _await_deletion(aws, stack_id):
+    try:
+        aws('cloudformation', 'wait', 'stack-delete-complete', '--stack-name', stack_id)
+    except AwsCommandError as error:
+        blocking = sorted(f"{item['LogicalResourceId']} ({item.get('ResourceType')})"
+                          for item in resource_summaries(aws, stack_id) if item.get('ResourceStatus') == 'DELETE_FAILED')
+        require(not blocking, f"Stack deletion was blocked by {', '.join(blocking)}: {error}")
+        raise
 
 
 def cleanup_stack(aws, owned, stack):
+    """Delete the stack and return what it left; anything its template does not document as kept is an error."""
     stack_id = stack['StackId']
     status = stack['StackStatus']
-    stack_arg = ('--stack-name', stack_id)
     deleting = status in ('DELETE_IN_PROGRESS', 'DELETE_COMPLETE')
     if not deleting:
-        prepare = getattr(aws, 'prepare_delete', None)
-        if prepare is not None:
-            prepare(stack_id)
+        _prepare_deletion(aws, owned, stack)
     known = owned.deletion_inventory(
         stack_id, lambda: resource_identities(resource_summaries(aws, stack_id)),
         already_deleting=deleting,
     )
     if not deleting:
-        aws('cloudformation', 'delete-stack', *stack_arg)
+        aws('cloudformation', 'delete-stack', '--stack-name', stack_id)
     if status != 'DELETE_COMPLETE':
-        aws('cloudformation', 'wait', 'stack-delete-complete', *stack_arg)
+        _await_deletion(aws, stack_id)
     response = describe_with_retry(aws, stack_id)
     stack = one(response.get('Stacks'), 'Missing or ambiguous deleted stack')
     require(stack.get('StackId') == stack_id and stack.get('StackStatus') == 'DELETE_COMPLETE',
             'Stack deletion was not confirmed')
     resources = resource_summaries(aws, stack_id)
     require(known <= resource_identities(resources), 'Incomplete resource deletion inventory')
-    _verify_resource_deletions(aws, stack_id, resources)
-    return {'stackId': stack_id, 'stackStatus': 'DELETE_COMPLETE', 'remainingResources': [],
+    require(all(resource.get('ResourceStatus') in FINISHED_DELETION_STATUSES for resource in resources),
+            'Stack resource deletion was not confirmed')
+    remaining = remaining_resources(aws, stack)
+    require_documented(remaining)
+    return {'stackId': stack_id, 'stackStatus': 'DELETE_COMPLETE', 'remainingResources': remaining,
             'observedAt': datetime.now(timezone.utc).isoformat()}
 
 

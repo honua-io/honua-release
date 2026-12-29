@@ -48,7 +48,7 @@ except ImportError as exc:  # pragma: no cover
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CAPABILITIES_PATH = REPO_ROOT / "docs" / "capabilities.yaml"
-VALID_STATUS = {"shipped", "roadmap", "internal"}
+VALID_STATUS = {"shipped", "roadmap", "internal", "experimental"}
 
 # Default GA floor for the `capability-key` evidence kind. docs/capabilities.yaml's top-level
 # `defaults.minProvingTests` overrides this for the committed claims (and for check_ga_surface.py,
@@ -70,10 +70,15 @@ def known_gates() -> set[str]:
     return set(re.findall(r"^\s*([a-z][a-z-]*)\|\$[A-Z]", text, flags=re.MULTILINE))
 
 
+def declared_capability_keys(capabilities: list[dict], status: str) -> set[str]:
+    """capability-matrix keys that docs/capabilities.yaml declares with `status` (internal, experimental)."""
+    return {str(c["capabilityKey"]) for c in capabilities
+            if isinstance(c, dict) and c.get("status") == status and c.get("capabilityKey")}
+
+
 def internal_capability_keys(capabilities: list[dict]) -> set[str]:
     """capability-matrix keys that docs/capabilities.yaml declares `internal` (ruling R29)."""
-    return {str(c["capabilityKey"]) for c in capabilities
-            if isinstance(c, dict) and c.get("status") == "internal" and c.get("capabilityKey")}
+    return declared_capability_keys(capabilities, "internal")
 
 
 def load_capability_matrix(path: str | Path | None) -> dict | None:
@@ -161,6 +166,20 @@ def _resolve(evidence: dict, known_checks: set[str], known_gates_: set[str],
     return "fail", f"unknown evidence kind {kind!r}"
 
 
+def _unbacked_claim(cap: dict) -> tuple[str, str]:
+    """Verdict for a claim that cites no shipped evidence: roadmap, internal or experimental."""
+    status = cap["status"]
+    if status == "roadmap":
+        return "pass", "labelled roadmap (not advertised as shipped)"
+    needs_ruling = status == "internal"
+    if cap.get("evidence") is not None or not cap.get("capabilityKey") or (needs_ruling and not cap.get("ruling")):
+        needed = "capabilityKey and ruling" if needs_ruling else "capabilityKey"
+        return "fail", f"{status} claim needs {needed} and must carry no shipped evidence"
+    if needs_ruling:
+        return "pass", f"internal ({cap['ruling']}): not offered to customers, outside every GA denominator"
+    return "pass", "experimental: opt-in and off by default, no GA claim"
+
+
 def check(capabilities: list[dict], known_checks: set[str], known_gates_: set[str],
           capability_matrix: dict | None = None,
           min_proving_tests: int = DEFAULT_MIN_PROVING_TESTS) -> tuple[list[dict], str]:
@@ -171,16 +190,9 @@ def check(capabilities: list[dict], known_checks: set[str], known_gates_: set[st
         if status not in VALID_STATUS:
             rows.append({"id": cid, "status": "fail", "why": f"unknown capability status {status!r}"})
             continue
-        if status == "roadmap":
-            rows.append({"id": cid, "status": "pass", "why": "labelled roadmap (not advertised as shipped)"})
-            continue
-        if status == "internal":
-            if cap.get("evidence") is not None or not cap.get("capabilityKey") or not cap.get("ruling"):
-                rows.append({"id": cid, "status": "fail",
-                             "why": "internal claim needs capabilityKey and ruling and must carry no shipped evidence"})
-            else:
-                rows.append({"id": cid, "status": "pass",
-                             "why": f"internal ({cap['ruling']}): not offered to customers, outside every GA denominator"})
+        if status != "shipped":
+            verdict, why = _unbacked_claim(cap)
+            rows.append({"id": cid, "status": verdict, "why": why})
             continue
         # shipped -> must be backed.
         res_status, detail = _resolve(cap.get("evidence") or {}, known_checks, known_gates_,

@@ -11,7 +11,7 @@ import { createExecutePlanValidation } from "./mcp_execute_plan_validation.mjs";
 const original = fileURLToPath(new URL("./", import.meta.url));
 const names = ["mcp_execute_plan_validation.py", "mcp_execute_plan_state.py", "mcp_plan_validation.py", "mcp_style_validation.py", "mcp_style_state.py", "mcp_ingest_publish_validation.py", "mcp_map_package_validation.py",
   "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs",
-  "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json"];
+  "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"];
 const operations = ["tools/call:execute_plan"];
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 function setup() {

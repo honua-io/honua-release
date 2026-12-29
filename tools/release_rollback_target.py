@@ -78,7 +78,7 @@ def resolve(candidate: Path, target: Path, repository: str, command=gh) -> dict:
         command("release", "download", tag, "--repo", repository, "--pattern", "platform-lock.json",
                 "--dir", str(target.parent))
         try:
-            command("attestation", "verify", str(target), "--repo", repository)
+            command("attestation", "verify", str(target), "--repo", repository, "--source-ref", "refs/heads/trunk")
         except Finding as exc:
             # An untrusted or unavailable historical asset is a finding, never permission
             # to downgrade to self-rollback or to reconstruct a lock from its manifest.

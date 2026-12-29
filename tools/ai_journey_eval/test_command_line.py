@@ -1,0 +1,175 @@
+import hashlib
+import json
+import shutil
+
+import pytest
+
+from ai_journey_eval import __main__ as command_line
+from ai_journey_eval.__main__ import main
+from ai_journey_eval.install_parameters import InstallParameters
+from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
+from ai_journey_eval.pass_rule import trial_key
+
+IDENTITY = {'taskSetSha256': 't', 'templateSha256': 'i', 'scorerSha256': 'c', 'answerContract': 'a',
+            'serverImage': 'v', 'models': {'opus': 'm'}, 'cliVersions': {'claude': '1'}}
+
+
+@pytest.fixture
+def finished_run(tmp_path):
+    def write(name, arms, **changes):
+        planned = [{'model': 'opus', 'arm': arm, 'task': f'task-{task}', 'run': run}
+                   for arm in arms for task in range(15) for run in range(1, 6)]
+        directory = tmp_path / name
+        for index, trial in enumerate(planned):
+            (directory / f'trials/{index}').mkdir(parents=True)
+            sentences = 3 if trial['arm'] == WITH_SKILL else 5
+            (directory / f'trials/{index}/trial.json').write_text(json.dumps(
+                trial | {'status': 'scored', 'success': True, 'sentencesToDone': sentences, 'seconds': 1.0}))
+        header = IDENTITY | {'skillSha256': 's', 'planned': planned} | changes
+        (directory / 'campaign.json').write_text(json.dumps(header))
+        return str(directory)
+    return write
+
+
+def test_exit_status_follows_the_verdict(finished_run):
+    complete = finished_run('complete', ARMS)
+    assert main(['report', complete]) == 0
+    assert main(['report', finished_run('treated-only', [WITH_SKILL])]) == 1
+
+
+def test_a_baseline_combines_with_a_later_run_of_a_changed_skill(finished_run):
+    baseline = finished_run('baseline', [WITHOUT_SKILL], skillSha256='earlier')
+    assert main(['report', baseline, finished_run('changed', [WITH_SKILL], skillSha256='later')]) == 0
+
+
+@pytest.mark.parametrize('field', [*IDENTITY, 'skillSha256'])
+def test_runs_that_differ_are_not_combined(finished_run, field):
+    first = finished_run('first', ARMS)
+    with pytest.raises(SystemExit, match=f'{field} differs'):
+        main(['report', first, finished_run('second', [WITH_SKILL], **{field: 'other'})])
+
+
+def test_a_trial_that_left_no_record_is_not_ignored(finished_run, tmp_path):
+    directory = finished_run('partial', ARMS)
+    (tmp_path / 'partial/trials/0/trial.json').unlink()
+    assert main(['report', directory]) == 1
+
+
+def test_held_out_tasks_show_in_no_number_until_revealed(finished_run, capsys):
+    directory = finished_run('split', ARMS, heldOut=['task-0', 'task-1'])
+    assert main(['report', directory]) == 1
+    sealed = capsys.readouterr().out
+    assert 'task-0' not in sealed and json.loads(sealed)['tuned']['opus'][WITH_SKILL]['runs'] == 65
+    assert main(['report', directory, '--reveal-held-out']) == 0
+    revealed = json.loads(capsys.readouterr().out)
+    assert revealed['heldOut']['opus'][WITH_SKILL]['runs'] == 10
+    assert revealed['models']['opus'][WITH_SKILL]['runs'] == 75
+
+
+def test_only_unscored_trials_run_again_and_the_crash_stays_on_record(tmp_path, monkeypatch, capsys):
+    output, tasks = tmp_path / 'out', tmp_path / 'tasks.yaml'
+    (tmp_path / 'template.yaml').write_text(TEMPLATE)
+    tasks.write_text(TASKS)
+    skill = tmp_path / 'skill'
+    skill.mkdir()
+    (skill / 'SKILL.md').write_text('---\nname: demo\n---\n')
+    statuses = iter(['scored', 'crashed', 'scored'])
+    ran = []
+
+    def write(campaign, planned, workers):
+        for trial in planned:
+            ran.append(trial['arm'])
+            directory = campaign.output / 'trials' / '-'.join(map(str, trial_key(trial)))
+            directory.mkdir(parents=True)
+            (directory / 'trial.json').write_text(json.dumps(trial | {
+                'status': next(statuses), 'success': True, 'sentencesToDone': 1, 'seconds': 1.0}))
+    monkeypatch.setattr(command_line, 'run_trials', write)
+    monkeypatch.setattr(command_line, '_cli_version', lambda command: '1')
+    monkeypatch.setattr(command_line, 'require_maskable', lambda paths: None)
+    inputs = ['--template', str(tmp_path / 'template.yaml'), '--tasks', str(tasks)]
+    main(['run', *inputs, '--skill', str(skill), '--output', str(output), '--models', 'opus', '--runs', '1'])
+    assert json.loads(capsys.readouterr().out)['verdict'] == 'invalid'
+    main(['retry', str(output), *inputs])
+    result = json.loads(capsys.readouterr().out)
+    assert (result['verdict'], result['crashedAttempts']) == ('insufficient-sample', 1)
+    assert ran == [WITHOUT_SKILL, WITH_SKILL, WITH_SKILL]
+    shutil.rmtree(output / 'trials' / '-'.join(('opus', WITH_SKILL, 'plain', '1')))
+    statuses, ran[:] = iter(['scored']), []
+    main(['retry', str(output), *inputs])
+    assert ran == [WITH_SKILL]
+    monkeypatch.setattr(command_line, '_cli_version', lambda command: '2')
+    with pytest.raises(SystemExit, match='cliVersions differs'):
+        main(['retry', str(output), *inputs])
+    monkeypatch.setattr(command_line, '_cli_version', lambda command: '1')
+    tasks.write_text(TASKS.replace('Install it.', 'Install it now.'))
+    with pytest.raises(SystemExit, match='taskSetSha256 differs'):
+        main(['retry', str(output), *inputs])
+
+
+def test_retry_stops_after_max_crash_retries(tmp_path, monkeypatch):
+    output, tasks = tmp_path / 'out', tmp_path / 'tasks.yaml'
+    (tmp_path / 'template.yaml').write_text(TEMPLATE)
+    tasks.write_text(TASKS)
+    skill = tmp_path / 'skill'
+    skill.mkdir()
+    (skill / 'SKILL.md').write_text('---\nname: demo\n---\n')
+
+    def always_crash(campaign, planned, workers):
+        for trial in planned:
+            directory = campaign.output / 'trials' / '-'.join(map(str, trial_key(trial)))
+            directory.mkdir(parents=True)
+            (directory / 'trial.json').write_text(json.dumps(trial | {
+                'status': 'crashed', 'success': False, 'sentencesToDone': None, 'seconds': 1.0}))
+
+    monkeypatch.setattr(command_line, 'run_trials', always_crash)
+    monkeypatch.setattr(command_line, '_cli_version', lambda command: '1')
+    monkeypatch.setattr(command_line, 'require_maskable', lambda paths: None)
+    inputs = ['--template', str(tmp_path / 'template.yaml'), '--tasks', str(tasks)]
+    main(['run', *inputs, '--skill', str(skill), '--output', str(output), '--models', 'opus', '--runs', '1'])
+    main(['retry', str(output), *inputs])
+    with pytest.raises(SystemExit, match='retry limit'):
+        main(['retry', str(output), *inputs])
+
+
+TASKS = 'schema: honua.ai-journey-task-set/v1\nskill: demo\n' \
+        'tasks: [{id: plain, opening: Install it., expected: {region: us-east-1}}]\n'
+TEMPLATE = """
+Parameters: {Email: {Type: String, Default: ''}}
+Rules: {Region: {Assertions: [{Assert: !Equals [!Ref 'AWS::Region', us-east-1], AssertDescription: No.}]}}
+Resources: {}
+"""
+
+
+@pytest.mark.parametrize('change,refusal', [
+    ({'templateSha256': 'other'}, 'another installer template'),
+    ({'answerContract': 'other'}, 'another answer format'),
+    ({'planned': [{'model': 'opus', 'arm': WITH_SKILL, 'task': 'dropped', 'run': 1}]}, 'do not cover exactly'),
+])
+def test_rescoring_refuses_runs_it_cannot_stand_for(tmp_path, change, refusal):
+    template, tasks = tmp_path / 'template.yaml', tmp_path / 'tasks.yaml'
+    template.write_text(TEMPLATE)
+    tasks.write_text(TASKS)
+    header = {'templateSha256': 'sha256:' + hashlib.sha256(template.read_bytes()).hexdigest(),
+              'answerContract': InstallParameters(template).answer_contract,
+              'planned': [{'model': 'opus', 'arm': WITH_SKILL, 'task': 'plain', 'run': 1}]} | change
+    (tmp_path / 'campaign.json').write_text(json.dumps(header))
+    with pytest.raises(SystemExit, match=refusal):
+        main(['rescore', str(tmp_path), '--template', str(template), '--tasks', str(tasks),
+              '--output', str(tmp_path / 'new')])
+
+
+def test_rescoring_keeps_the_record_of_crashed_attempts(tmp_path, capsys):
+    template, tasks, first = tmp_path / 'template.yaml', tmp_path / 'tasks.yaml', tmp_path / 'first'
+    template.write_text(TEMPLATE)
+    tasks.write_text(TASKS)
+    (first / 'crashed/opus-with-skill-plain-1/1').mkdir(parents=True)
+    (first / 'crashed/opus-with-skill-plain-1/1/trial.json').write_text('{"status": "crashed"}')
+    part = InstallParameters(template)
+    (first / 'campaign.json').write_text(json.dumps(part.identity() | {
+        'answerContract': part.answer_contract,
+        'planned': [{'model': 'opus', 'arm': WITH_SKILL, 'task': 'plain', 'run': 1}]}))
+    inputs = ['--template', str(template), '--tasks', str(tasks)]
+    main(['rescore', str(first), *inputs, '--output', str(tmp_path / 'second')])
+    assert json.loads(capsys.readouterr().out)['crashedAttempts'] == 1
+    main(['rescore', str(tmp_path / 'second'), *inputs, '--output', str(tmp_path / 'third')])
+    assert json.loads(capsys.readouterr().out)['crashedAttempts'] == 1

@@ -121,6 +121,15 @@ def _names(value, where: str) -> list:
     return value
 
 
+def served_tools(roster: dict) -> set:
+    """Every tool name the server can serve; raises ValueError when the roster cannot say."""
+    version = roster.get('schemaVersion')
+    if isinstance(version, bool) or version != SCHEMA_VERSION:
+        raise ValueError(f'roster schemaVersion is {version!r}, this gate reads version {SCHEMA_VERSION}')
+    return (set(_names(roster.get('static'), 'roster static'))
+            | set(_names(roster.get('projectedAdmin'), 'roster projectedAdmin')))
+
+
 def _expected_durable(full_catalog: dict) -> list:
     # honua-release#490 shape: {"_comment": ..., "tools": [...]}; a bare list is accepted too. Absent
     # means the snapshot declares no durable-control-plane subset.
@@ -152,13 +161,8 @@ def check(expected: dict, roster: dict, *, server_sha: str = '') -> dict:
     }
     reasons = summary['reasons']
 
-    version = roster.get('schemaVersion')
-    if isinstance(version, bool) or version != SCHEMA_VERSION:
-        reasons.append(f'roster schemaVersion is {version!r}, this gate reads version {SCHEMA_VERSION}')
-        return summary
     try:
-        static = _names(roster.get('static'), 'roster static')
-        projected = _names(roster.get('projectedAdmin'), 'roster projectedAdmin')
+        canonical = served_tools(roster)
         roster_durable = _names(roster.get('requiresDurableControlPlane'), 'roster requiresDurableControlPlane')
         roster_default = _names((roster.get('views') or {}).get('default'), 'roster views.default')
         retired = _names(roster.get('retired'), 'roster retired')
@@ -180,7 +184,6 @@ def check(expected: dict, roster: dict, *, server_sha: str = '') -> dict:
         reasons.append(f'malformed expected tools: {exc}')
         return summary
 
-    canonical = set(static) | set(projected)
     overlap = sorted(set(expected_full) & set(expected_omitted))
     if overlap:
         reasons.append('experimentalOmitted tool(s) also listed in fullCatalog.tools: ' + ', '.join(overlap))

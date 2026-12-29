@@ -72,6 +72,9 @@ jobs:
         run: |
           control_failures=0
           run_control() { "$@" || control_failures=1; }
+          run_control python -B certification/installed-clients/mcp_result_frame_controls.py
+          run_control node --test certification/installed-clients/mcp_result_frame.test.mjs
+          run_control node --test certification/installed-clients/mcp_candidate_wire.test.mjs
           run_control python -B certification/installed-clients/mcp_ops_events_state_controls.py
           run_control python -B certification/installed-clients/mcp_ops_events_config_controls.py
           run_control python -B certification/installed-clients/mcp_ops_events_setup_controls.py
@@ -160,7 +163,9 @@ jobs:
             certification/installed-clients/test_driver_pages.py \
             certification/installed-clients/test_regression_human_approval.py \
             certification/installed-clients/interop/test_interop_human_approval.py \
-            certification/installed-clients/test_cloud_not_applicable.py -q
+            certification/installed-clients/test_cloud_not_applicable.py \
+            certification/installed-clients/test_mcp_layer_address.py \
+            certification/installed-clients/test_regression_publish.py -q
       - name: Verify configured readback through the actual public SDK process
         run: python certification/installed-clients/check_import_client_readback.py
       # Qualification is explicit until every external prerequisite has a complete fresh proof.

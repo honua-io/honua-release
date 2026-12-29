@@ -21,9 +21,19 @@
 #   - a scenario-level `blocked`/`skipped` (a missing dep on an otherwise live stack) is tolerated
 #     per-PR but is promoted to fail when E2E_REQUIRE_REAL is set (nightly / release-train real cut).
 #     That is what require_real still means; the boot rule above is independent of it.
-#   - format read/roundtrip `fail` => overall fail; `na`/`blocked`/`skipped` never fail by themselves
-#     (a read-only format legitimately has write:"na").
+#   - a scenario status outside pass|fail|blocked|skipped => overall fail: it proves nothing.
+#   - formatCoverage[] never decides by itself. The S8 scenario fails when a core format (GeoJSON, CSV,
+#     GeoPackage, Shapefile) is not read, exported or re-imported; gaps in other formats are only reported.
 set -euo pipefail
+
+# required_scenarios DRIVERS_DIR -> the comma-separated scenarios a full run must report on.
+required_scenarios() {
+  local demos; demos="$(sed -n 's/^DEMOS=(\(.*\))$/\1/p' "$1/demos/run.sh")"
+  [ -n "$demos" ] || { echo "no DEMOS list in $1/demos/run.sh" >&2; return 1; }
+  printf 'S1-mcp-handshake,S2-mcp-tool-catalog,S-protocol-parity,S5-geoprocessing,S8-format-coverage,S4-console-studio'
+  # shellcheck disable=SC2086 # one word per demo
+  printf ',S9-demos-%s' $demos
+}
 
 assemble_report() { # out-dir  -> writes out-dir/gate-report.json, returns non-zero if overall != pass
   local out="$1"
@@ -55,6 +65,7 @@ assemble_report() { # out-dir  -> writes out-dir/gate-report.json, returns non-z
     --argjson boot "$boot_json" \
     --arg image "$image" \
     --arg topology "${E2E_REPORT_TOPOLOGY:-postgresql}" \
+    --arg required "${E2E_REQUIRED_SCENARIOS:-}" \
     --arg ts "$(date -u +%FT%TZ)" '
     ($boot // {}) as $b
     # boot.sh is authoritative about whether the stack came up; E2E_SERVER_BOOTED is the fallback.
@@ -99,7 +110,12 @@ assemble_report() { # out-dir  -> writes out-dir/gate-report.json, returns non-z
           detail: $bootInfo.detail
         }
       }] else [] end) as $bootRows
-    | ($bootRows + $scen) as $rows
+    | ($scen | map(.scenario)) as $seenScenarios
+    | ($required | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))
+       | map(select(. as $id | ($seenScenarios | index($id)) == null))
+       | map({scenario: ., status: "fail", why: "required scenario did not emit a verdict", evidence: null})
+      ) as $missingRows
+    | ($bootRows + $scen + $missingRows) as $rows
     | {
       gate: "e2e-local-docker",
       require_real: $require_real,
@@ -120,14 +136,14 @@ assemble_report() { # out-dir  -> writes out-dir/gate-report.json, returns non-z
     | .blockedCount = ([.scenarios[]?|select(.status=="blocked" or .status=="skipped")]|length)
     | .status = (
         # A scenario fail is a real regression and always fails the gate (the S8 scenario itself
-        # fails on a CORE-format regression). A stack that never booted always fails the gate too,
-        # on every trigger: there is no evidence to be green about. Individual formatCoverage
-        # read/roundtrip gaps on exotic formats are surfaced for the owner cut but do not
+        # fails when a core format is not read, exported or re-imported). A stack that never booted
+        # always fails the gate too, on every trigger: there is no evidence to be green about.
+        # formatCoverage gaps in the other formats are surfaced for the owner cut but do not
         # independently block every platform PR. Per-PR, scenario-level BLOCKED/SKIPPED on a LIVE
         # stack are tolerated (honest while a dep is missing); E2E_REQUIRE_REAL (nightly / real cut)
         # promotes them to fail.
         if   .boot.failed                            then "fail"
-        elif any(.scenarios[]?; .status=="fail")     then "fail"
+        elif any(.scenarios[]?; .status | IN("pass", "blocked", "skipped") | not) then "fail"
         elif ($require_real and (.blockedCount > 0)) then "fail"
         else "pass" end)
     ' > "$out/gate-report.json"

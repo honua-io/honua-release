@@ -9,8 +9,9 @@ import unittest
 from mcp_grounding_status_state import DATASET_CATALOG_SQL, admin_release_projection, dataset_catalog, graph_resource
 from mcp_grounding_status_validation import (clarification_output, declared_status,
                                              grounding_output, process_catalog_resource, catalog_cursors,
-                                             scenario, source_context)
+                                             scenario, source_context, successful_tool)
 from mcp_render_validation_controls import FIXTURE, bootstrap
+from mcp_result_frame_vectors import assert_resource_frames, assert_tool_frames
 
 
 AREA = {"serviceId": "service-42", "serviceName": "sdkreg-area", "layerId": 9,
@@ -152,6 +153,14 @@ class GroundingStatusControls(unittest.TestCase):
             invalid = copy.deepcopy(result)
             change(invalid)
             with self.assertRaises(ValueError): process_catalog_resource(invalid)
+
+    def test_catalog_and_tool_output_read_every_frame(self):
+        catalog = {"contents": [{"uri": "honua://catalog/processes", "mimeType": "application/json",
+                                 "text": json.dumps(CATALOG)}]}
+        assert_resource_frames(self, lambda result: process_catalog_resource([result]), catalog)
+        output = grounded()
+        assert_tool_frames(self, successful_tool, {"isError": False, "structuredContent": output,
+                                                   "content": [{"type": "text", "text": json.dumps(output)}]})
 
     def test_shortlist_may_rank_any_independently_observed_readable_dataset(self):
         context = source_context(AREA, METADATA, CATALOG, DATASETS)

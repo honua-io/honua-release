@@ -62,10 +62,17 @@ def test_sentence_and_click_contract():
 @pytest.mark.parametrize('unit', ['sentences', 'clicks'])
 def test_count_receipt_requires_correct_archived_unit(unit):
     doc = {'row': f'{unit}-install', 'value': 3, 'unit': unit,
+           'observedAt': '2026-11-14T00:00:00Z', 'sourceObservedAt': '2026-11-13T00:00:00Z',
            'releaseNotes': f'<!-- honua-outcome:{unit}-install --> 3 {unit}'}
     assert p.outcomes.valid(doc)
     doc['unit'] = 'minutes'
     assert not p.outcomes.valid(doc)
+
+
+def test_restore_outcome_remains_valid_without_cohort_source_timestamp():
+    doc = {'row': 'recovery-operates-restore', 'value': 1.5, 'unit': 'minutes',
+           'releaseNotes': '<!-- honua-outcome:recovery-operates-restore --> 1.5 minutes'}
+    assert p.outcomes.valid(doc)
 
 
 def test_ga_clicks_need_measurements_but_no_target(monkeypatch):

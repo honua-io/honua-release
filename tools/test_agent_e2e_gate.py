@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import agent_e2e_gate as gate
+from agent_e2e_budget import BudgetError
 from test_agent_e2e_knowledge import sample_manifest
 from test_agent_e2e_semantics import observation as semantic_observation
 from agent_e2e_semantics import CASES, response_evidence
@@ -161,7 +162,7 @@ def change_receipt(root, transform, *, reattest=True):
         trusted = gate.read_json(root / 'trusted.json')
         trusted['receipts'][0] = ref
         registry = gate.read_json(root / 'registry.json')
-        registry['attempts'][0].update({k: receipt[k] for k in ('status','failureAttribution','packDigest','corpusDigest','modelId')})
+        registry['attempts'][0].update({k: receipt[k] for k in ('status','failureAttribution','packDigest','corpusDigest','modelId') if k in receipt})
         registry['attempts'][0]['receiptDigest'] = ref['sha256']
         write(root / 'registry.json', registry)
         trusted['attemptRegistryDigest'] = gate.digest((root / 'registry.json').read_bytes())
@@ -198,10 +199,44 @@ def test_bad_receipt_rejected_even_if_controller_attested(campaign, field, value
 
 
 def test_forged_unattested_receipt_rejected(campaign):
-    change_receipt(campaign, lambda r: r.__setitem__('status', 'pass'), reattest=False)
-    path = campaign / 'receipts' / '0.json'
-    path.write_text(path.read_text() + ' ', encoding='utf-8')
+    change_receipt(campaign, lambda r: r.update(status='fail', failureAttribution='model'), reattest=False)
     with pytest.raises(gate.Invalid, match='hash mismatch'):
+        validate(campaign)
+
+
+def test_empty_receipt_rejected(campaign):
+    change_receipt(campaign, lambda r: r.clear())
+    with pytest.raises(gate.Invalid, match='missing|unsupported'):
+        validate(campaign)
+
+
+@pytest.mark.parametrize('field', [
+    'oracle', 'cleanup', 'costs', 'usage', 'transcript',
+    'runtimeInterfaces', 'workerKnowledge', 'mode', 'campaignMode', 'returnedModelId',
+])
+def test_receipt_missing_required_field_rejected(campaign, field):
+    change_receipt(campaign, lambda r: r.pop(field))
+    with pytest.raises(gate.Invalid, match=f'missing|{field}|unsupported'):
+        validate(campaign)
+
+
+def test_development_campaign_mode_rejected(campaign):
+    change_receipt(campaign, lambda r: r.__setitem__('campaignMode', 'development'))
+    with pytest.raises(gate.Invalid, match='development|campaignMode|mismatch'):
+        validate(campaign)
+
+
+@pytest.mark.parametrize('field', ['campaignDigest', 'knowledgeManifest', 'semanticReport', 'operationReports'])
+def test_tampered_trusted_inventory_field_rejected(campaign, field):
+    trusted = gate.read_json(campaign / 'trusted.json')
+    if field == 'campaignDigest':
+        trusted[field] = 'sha256:' + 'f' * 64
+    elif field == 'operationReports':
+        trusted[field][0]['sha256'] = 'sha256:' + 'f' * 64
+    else:
+        trusted[field]['sha256'] = 'sha256:' + 'f' * 64
+    write(campaign / 'trusted.json', trusted)
+    with pytest.raises(gate.Invalid):
         validate(campaign)
 
 
@@ -311,7 +346,7 @@ def test_prior_campaign_spending_counts(campaign):
     trusted = gate.read_json(campaign / 'trusted.json')
     trusted['budgetLedgerDigest'] = gate.digest((campaign / 'ledger.json').read_bytes())
     write(campaign / 'trusted.json', trusted)
-    with pytest.raises(ValueError, match='budget|reserve'):
+    with pytest.raises(BudgetError, match='budget|reserve'):
         validate(campaign)
 
 
@@ -420,9 +455,13 @@ def test_unsigned_and_signed_component_binding_is_stable():
     assert gate.component_binding(lock) != gate.component_binding(released)
 
 
-@pytest.mark.parametrize('payload', ['{"x":1,"x":2}', '{"x":NaN}', '{"x":Infinity}'])
-def test_ambiguous_json_rejected(tmp_path, payload):
+@pytest.mark.parametrize('payload,match', [
+    ('{"x":1,"x":2}', 'duplicate'),
+    ('{"x":NaN}', 'non-finite'),
+    ('{"x":Infinity}', 'non-finite'),
+])
+def test_ambiguous_json_rejected(tmp_path, payload, match):
     path = tmp_path / 'bad.json'
     path.write_text(payload, encoding='utf-8')
-    with pytest.raises(gate.Invalid):
+    with pytest.raises(gate.Invalid, match=match):
         gate.read_json(path)

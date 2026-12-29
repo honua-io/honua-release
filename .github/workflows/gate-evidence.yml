@@ -182,8 +182,10 @@ jobs:
           prefix: evidence-
 
       - name: Enforce
+        env:
+          STATUS: ${{ steps.check.outputs.status }}
         run: |
-          set -e
-          STATUS='${{ steps.check.outputs.status }}'
+          set -euo pipefail
+          STATUS="${STATUS:-fail}"
           echo "gate-evidence: $STATUS (enforcement=$ENFORCEMENT)"
-          [ "$STATUS" = "fail" ] && { echo "::error::evidence lineage/freshness gate FAILED"; exit 1; } || echo "not red"
+          [ "$STATUS" = "pass" ] || { echo "::error::evidence lineage/freshness gate did not pass (status=$STATUS)"; exit 1; }

@@ -43,7 +43,7 @@ SECURITY_SUMMARY_FIELDS = frozenset({
 })
 MAX_MANIFEST_INPUT_BYTES = 4096
 # Rows whose verdict rests on older source evidence; its time must stay inside the window too.
-SOURCE_DATED_IDS = frozenset({'operates-capacity', 'ga-capabilities'})
+SOURCE_DATED_IDS = frozenset({'operates-capacity', 'ga-capabilities', *AI_IDS})
 COMPANIONS = {'contract-compat': ['gate-contract-live.yml'],
               'docs-executable': ['gate-docs.yml']}
 

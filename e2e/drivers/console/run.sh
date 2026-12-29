@@ -159,8 +159,7 @@ compose_or_fail() { # stage fallback compose-args...
 }
 
 # Installed before render. render.sh can refuse (set -e would otherwise exit the driver with no
-# scenario row). run_all.sh keeps going after a non-zero driver, and assemble_report does not
-# require an S4 row, so that exit used to leave the gate green. stack_fail records the fail;
+# scenario row). stack_fail records the fail with its reason;
 # this trap still removes the realm dir on the way out.
 trap teardown EXIT
 
@@ -298,8 +297,8 @@ fi
 summary="$(jq -r 'if . == null then "no Playwright report" else "\(.passed) passed, \(.failed) failed, \(.flaky) flaky, \(.skipped) skipped" end' <<<"$counts")"
 evidence="$(jq -nc --argjson c "$counts" --arg sha "$CONSOLE_SHA" --arg image "$HONUA_SERVER_IMAGE" \
   '{consoleSha: $sha, serverImage: $image, playwright: $c}')"
-if [ "$suite" = 0 ]; then
+if [ "$(playwright_verdict "$suite" "$PW_RESULTS" chromium)" = pass ]; then
   emit_scenario "S4-console-studio" pass "honua-console live suite green as a governed operator ($summary)" "$evidence"
 else
-  emit_scenario "S4-console-studio" fail "honua-console live suite failed: $summary (see $LOG)" "$evidence"
+  emit_scenario "S4-console-studio" fail "honua-console live suite failed or ran no operator test: $summary (see $LOG)" "$evidence"
 fi

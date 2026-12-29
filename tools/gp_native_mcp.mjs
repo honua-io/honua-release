@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { unframeToolResult } from '../certification/installed-clients/mcp_result_frame.mjs';
 
 const clientRoot = new URL('../certification/sources/geospatial-mcp/', import.meta.url);
 const require = createRequire(new URL('package.json', clientRoot));
@@ -14,7 +15,8 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function outputs(result) {
   if (result.isError !== undefined && result.isError !== false) throw Error('tool-error');
-  const values = [result.structuredContent, ...(result.content ?? []).filter(x => x.type === 'text').map(x => JSON.parse(x.text))].filter(x => x !== undefined);
+  const { structuredContent, content } = unframeToolResult(result);
+  const values = [structuredContent, ...(content ?? []).filter(x => x.type === 'text').map(x => JSON.parse(x.text))].filter(x => x !== undefined);
   if (!values.length || values.some(x => !x || typeof x !== 'object' || Array.isArray(x))) throw Error('missing-output');
   if (values.some(x => JSON.stringify(x) !== JSON.stringify(values[0]))) throw Error('contradictory-output');
   return values[0];

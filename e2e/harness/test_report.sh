@@ -136,6 +136,47 @@ assert_contains "job summary" "did not boot"          "$(cat "$SUMMARY")"
 assert_contains "job summary" "134"                   "$(cat "$SUMMARY")"
 assert_contains "job summary" "Unhandled exception"   "$(cat "$SUMMARY")"
 
+echo "== case 9: missing required scenario fails the gate =="
+new_case missing-required
+{ scenario_row S1-mcp-handshake pass "initialize ok"
+} > "$CASE_DIR/scenarios.jsonl"
+echo '{"booted":true,"reason":null,"detail":null,"image":"x","healthUrl":null,"exitCode":null,"containerState":"running","errorLines":[]}' > "$CASE_DIR/boot.json"
+rc=0; ( unset E2E_REQUIRE_REAL; E2E_REQUIRED_SCENARIOS="S1-mcp-handshake,S-protocol-parity" E2E_SERVER_BOOTED=true assemble_report "$CASE_DIR" >/dev/null 2>&1 ) || rc=$?
+assert_eq "status" fail "$(jq -r .status "$REPORT")"
+assert_eq "exit code" 1 "$rc"
+assert_eq "missing row" fail "$(jq -r '.scenarios[]|select(.scenario=="S-protocol-parity")|.status' "$REPORT")"
+
+echo "== case 10: a status that is not a verdict never counts as a pass =="
+for status in na null error ""; do
+  new_case "unknown-status-${status:-empty}"
+  { scenario_row S1-mcp-handshake pass "initialize ok"
+    scenario_row S9-demos-editing "$status" "no verdict"
+  } > "$CASE_DIR/scenarios.jsonl"
+  ( E2E_REQUIRE_REAL=1 E2E_SERVER_BOOTED=true assemble_report "$CASE_DIR" >/dev/null 2>&1 )
+  assert_eq "status for '$status'" fail "$(jq -r .status "$REPORT")"
+done
+
+echo "== case 11: a driver that emits nothing fails a full run =="
+new_case silent-driver
+scenario_row S1-mcp-handshake pass "initialize ok" > "$CASE_DIR/scenarios.jsonl"
+REQUIRED="$(required_scenarios "$HERE/../drivers")"
+( E2E_REQUIRED_SCENARIOS="$REQUIRED" E2E_SERVER_BOOTED=true assemble_report "$CASE_DIR" >/dev/null 2>&1 )
+assert_eq "status" fail "$(jq -r .status "$REPORT")"
+assert_eq "silent scenarios named" 11 "$(jq -r '[.scenarios[]|select(.why=="required scenario did not emit a verdict")]|length' "$REPORT")"
+
+echo "== case 12: a Playwright run whose operator tests all skipped is not a pass =="
+suite_results() { # chromium-status
+  jq -nc --arg st "$1" '{suites:[{specs:[{tests:[{projectName:"setup",status:"expected"}]}],
+    suites:[{specs:[{tests:[{projectName:"chromium",status:$st}]}]}]}]}'
+}
+verdict_of() { ( E2E_OUT="$TMPROOT/common"; source "$HERE/lib/common.sh"; playwright_verdict "$@" ); }
+suite_results skipped > "$TMPROOT/skipped.json"
+suite_results expected > "$TMPROOT/passed.json"
+assert_eq "all skipped"      fail "$(verdict_of 0 "$TMPROOT/skipped.json" chromium)"
+assert_eq "no results file"  fail "$(verdict_of 0 "$TMPROOT/absent.json" chromium)"
+assert_eq "one test passed"  pass "$(verdict_of 0 "$TMPROOT/passed.json" chromium)"
+assert_eq "suite exited 1"   fail "$(verdict_of 1 "$TMPROOT/passed.json" chromium)"
+
 if [ "$FAILURES" -eq 0 ]; then
   echo "report.sh fixtures: OK"
 else

@@ -12,7 +12,8 @@ evaluation path. The Helm examples apply to releases that publish a compatible c
 2026.1 publishes no Helm chart.
 
 **2026.1 GA qualification baseline.** The Compose upgrade gate requires the published rc.2
-server image, resolved by immutable digest, as the source for a `2026.1.0` candidate. Both
+server image, resolved by immutable digest, as the source for every candidate that can be promoted
+to `2026.1.0`: the `2026.1-rc.N` labels the release train produces, and `2026.1.0` itself. Both
 `2026.1.0-rc.2` and legacy `2026.1-rc.2` release tags are accepted, with optional `honua-` prefixes.
 Earlier RCs, later RCs and nightly images cannot substitute for that baseline. This selection
 rule alone does not establish a supported upgrade: retain passing candidate-bound forward
@@ -30,6 +31,8 @@ Take every reference from the release, never from a floating tag:
 - **Server image.** Use the digest in the release's `finalized-manifest.yaml` (and its signed
   `platform-lock.json` once releases carry one), for example
   `ghcr.io/honua-io/honua-server@sha256:…`. Deploy by digest.
+  Note: `2026.1-rc.2` attaches `platform-manifest.yaml` instead of `finalized-manifest.yaml`
+  (`rc-release.yml` attaches `finalized-manifest.yaml` for later cuts).
 - **Chart.** Use the `honua-helm` revision the same manifest pins (`components.honua-helm.sha`).
 - **Schema.** Use `components.honua-server.dbSchema`, the migration number the release requires.
 
@@ -51,6 +54,16 @@ server or worker starts against the restored database, run the restore preflight
 all outstanding operation credential references. Follow the [server backup and restore runbook](https://github.com/honua-io/honua-server/blob/trunk/docs/guides/deploy/backup-and-restore.md).
 
 ## 3. Upgrade
+
+**AWS Launch Stack (2026.1 production target).** 2026.1 deploys on AWS ECS Fargate ARM64 with
+RDS PostGIS and zero Redis through the Launch Stack CloudFormation template. Back up the RDS
+instance with an explicit snapshot before updating. Update the stack via a CloudFormation change
+set targeting the new candidate template and immutable ARM64 server image digest, inspect the
+change set for unintended database or storage replacements, then execute it. Never downgrade
+the server image across reader-incompatible migrations; restore the pre-upgrade RDS snapshot
+with the matching prior artifacts instead.
+
+**Helm (releases that publish a compatible chart; 2026.1 publishes no chart).**
 
 ```sh
 helm upgrade honua <chart-at-release-sha> \
@@ -185,16 +198,17 @@ candidate, requires readiness and an unchanged journal and rows, and repeats the
 service, map and credential checks. The running container must match the expected
 `linux/amd64` digest at install, upgrade and restart. The receipt is
 `compose-upgrade-receipt.json` (`honua.upgrade-compose-receipt/v1`, `certification.verdict:
-required`) in the `upgrade-compose-evidence-normal` artifact. For GA admission its
-`forwardEvidence` must pass alongside the version, credential, map and service evidence.
-An absent backup, identity mismatch, failed restart or changed resource fails admission.
+required`) in the `upgrade-compose-evidence-normal` artifact. The cell passes only when
+`forwardEvidence` and the version, credential, map, service and vocabulary evidence all pass;
+`unprovenChecks` names each one that did not. An absent backup, identity mismatch, failed restart or changed resource fails admission.
 The legacy scenario name `compose-upgrade-rollback` remains for receipt consumers only.
 
-**Which release is "prior".** For `2026.1.0` GA the resolver requires the published
+**Which release is "prior".** For a `2026.1-rc.N` or `2026.1.0` candidate the resolver requires the published
 `2026.1.0-rc.2` release (legacy `2026.1-rc.2` spelling is accepted) and its immutable server
 digest. Draft releases, another RC, nightly substitutes and an image equal to the candidate
-are refused. Missing published rc.2 evidence blocks qualification. Historical non-GA trains
-retain their separate prior-selection policy; they do not qualify the rc.2-to-GA pair.
+are refused. Missing published rc.2 evidence blocks qualification. Other release lines use the
+newest published RC, else a nightly baseline, and need the same preservation evidence. Once a
+platform release is promoted, neither can stand in for it and the pair is refused.
 See [GA-UPGRADE-QUALIFICATION.md](GA-UPGRADE-QUALIFICATION.md) for the installed quickstart
 and platform-version evidence required in addition to this Compose receipt.
 
@@ -246,7 +260,7 @@ Actuators in `ACTUATORS`:
 
 | Cell | Actuator | What the driver checks |
 |---|---|---|
-| `aws-ecs/postgresql` | `honua-aws-ecs-alb` | The ALB listener rule has exactly one target group with weight greater than 0. That ARN is `aws.alb.canary_target_group_arn` in the candidate phase and `aws.alb.stable_target_group_arn` after rollback. Staging copies the running task definition, sets the essential container image to the candidate digest, and sets the `ControlPlane__PlatformRelease__*` environment entries to that image. |
+| `aws-ecs/postgresql` | `terraform-exact-apply` | Uses deploy target backend `honua-aws-ecs-alb`. The ALB listener rule has exactly one target group with weight greater than 0. That ARN is `aws.alb.canary_target_group_arn` in the candidate phase and `aws.alb.stable_target_group_arn` after rollback. Staging copies the running task definition, sets the essential container image to the candidate digest, and sets the `ControlPlane__PlatformRelease__*` environment entries to that image. |
 | `aws-serverless/postgresql` | `honua-gitops-aws-lambda` | Preview. Alias name `live` has no `AdditionalVersionWeights`. `ResolvedImageUri` ends with the selected Lambda image digest. Staging pins the alias to the previous version and requires `deregister_on_new_revision=false`. |
 
 In-flight geoprocessing, from the same driver: submit a centroid job and require it still `Running`

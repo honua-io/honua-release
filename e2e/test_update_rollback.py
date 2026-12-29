@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+from targets.base import ProvisionError
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -236,7 +237,7 @@ def test_exact_apply_keeps_all_other_inputs_and_uses_saved_plan(tmp_path, monkey
 
 
 def test_no_native_backend_is_silently_replaced_by_terraform(tmp_path):
-    with pytest.raises(Exception, match="only the ECS actuator"):
+    with pytest.raises(ProvisionError, match="only the ECS actuator"):
         serverless().update("ghcr.io/honua-io/honua-server@sha256:" + "b" * 64)
 
 
@@ -455,7 +456,7 @@ def test_private_transition_handoff_refuses_before_any_plan(tmp_path, monkeypatc
     target = ecs(run_id="123"); target._workdir = tmp_path; target.transition_release = release(mode="rehearsal")
     (tmp_path / "terraform.tfstate").write_text("{}")
     monkeypatch.setattr(target, "_tf", lambda *a, **k: pytest.fail("invalid private handoff must fail before planning"))
-    with pytest.raises(Exception): target.update("ghcr.io/honua-io/honua-server@sha256:" + "b" * 64)
+    with pytest.raises(ProvisionError, match="transition inputs"): target.update("ghcr.io/honua-io/honua-server@sha256:" + "b" * 64)
 
 
 @pytest.mark.parametrize("bad", [False, True])
@@ -652,7 +653,7 @@ def test_terraform_proof_refuses_missing_saved_plan_before_apply(tmp_path, monke
     target._last_vars = ['-var=honua_image=ghcr.io/honua-io/honua-server@sha256:'+'a'*64]
     calls = []
     monkeypatch.setattr(target, '_tf', lambda root, *args: calls.append(args) or SimpleNamespace(stdout='', returncode=0))
-    with pytest.raises(Exception, match='plan identity missing'):
+    with pytest.raises(ProvisionError, match='plan identity missing'):
         target.update('ghcr.io/honua-io/honua-server@sha256:'+'b'*64, capture_evidence=True)
     assert not any(args[0] == 'apply' for args in calls)
 

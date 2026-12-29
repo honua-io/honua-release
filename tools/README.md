@@ -6,6 +6,9 @@ procedure is documented in [`docs/ACTION-PINNING.md`](../docs/ACTION-PINNING.md)
 Offline outcome recording and complete-cohort reporting use `outcome_eval.py`
 and `outcome_report.py`; see [input pins and denominator rules](../docs/OUTCOME-REPORTING.md).
 
+`ai_journey_eval/` runs agent tasks with and without a skill and decides whether the skill is effective;
+see [its README](ai_journey_eval/README.md).
+
 ## Launch Stack observations
 
 `launch_stack_observations.observe_stack(aws, stack_name)` collects deployed ECS
@@ -59,6 +62,27 @@ the transport and output to the installed candidate. This is one component of th
 Hardened profile and never emits a security certification or gate receipt.
 
 Offline fault tests: `python -m pytest tools/test_launch_stack_https.py -q`.
+
+## `clean_gate_leftovers.py`: what deleted gate stacks kept
+
+A stack made from the customer template keeps its data when it is deleted: a final database snapshot, buckets, log
+groups, secrets and keys. The manual workflow `clean-gate-leftovers` lists those leftovers and deletes approved ones.
+
+- `list`, the default, only reads. It writes `candidates.json` (what may go, with type, name, creation date, size,
+  owning stack id and reason) and `kept.json` (what stays, and why). Both name resources, so the workflow uploads them
+  encrypted and prints only counts and the list's SHA-256.
+- `delete` needs the run and the SHA-256 of an approved list, and that SHA-256 must be recorded as the `gate`
+  environment variable `HONUA_GATE_LEFTOVER_APPROVED_SHA256`. It takes one resource type and a limit per run, deletes
+  only listed items, and checks every rule again just before each one. Encrypted content goes before its key.
+
+An item is listed only when the resource list of a deleted `honua-gate-*` stack proves whose it was, the item carries
+`HonuaGate=true`, no live stack has that name or refers to the item, and nothing outside the list uses it. Anything
+that cannot be read is kept, and the run is red. An item that changed or grew after the list was made is refused.
+Only the gate region is read: a user of a listed resource in another region would not be seen. The rules are in `gate_leftovers/rules.py`.
+
+The `gate` environment provides the secrets `HONUA_GATE_LEFTOVER_PROTECTED` (ids of stacks, and names, that must never
+be touched, separated by spaces), `HONUA_GATE_LEFTOVER_PASSPHRASE`, `HONUA_GATE_LEFTOVER_LIST_ROLE_ARN` and `HONUA_GATE_LEFTOVER_DELETE_ROLE_ARN`. To read a downloaded list:
+`gpg --decrypt candidates.json.gpg`.
 
 ## `validate_platform.py` — Phase 0 source-of-truth gate (issue #1)
 
@@ -216,13 +240,12 @@ does not replace each SDK's runtime declaration generation/drift checks.
 `tags`, `releases` and `git/refs/tags` namespaces and writes
 `certification/sources/server-publication-history.v1.json`. `verify` accepts the
 receipt only when each source is the exact `api.github.com` collection, each count
-is a genuine nonnegative integer, all three are completely enumerated and empty,
-and (with `--max-age-days`) the enumeration is inside its freshness bound. One ref
+is a genuine nonnegative integer, and all three are completely enumerated and empty. One ref
 of any shape withdraws the first-release introduction model, and every capability
 then needs its own introduction evidence again. The lock pins the receipt at
 `components.honua-server.publicationHistory`, and `verify_sdk_baseline_sources.py`
-binds that pin to the committed bytes. Because a freshness bound is not a proof of
-emptiness, the gate also re-enumerates live (`confirm_current`, or
+binds that pin to the committed bytes. The receipt records a past observation and does
+not expire. The gate proves current emptiness by re-enumerating live (`confirm_current`, or
 `verify --confirm-current`) and qualifies on that reading; `--source-root` is a
 byte check only and refuses a first-release lock offline.
 

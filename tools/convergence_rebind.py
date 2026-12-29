@@ -41,6 +41,8 @@ from typing import Any, Protocol
 
 import yaml
 
+import dotnet_ledger
+
 from check_protocol_certification import (NUGET_IDENTITY_FIELDS, NUGET_SDK_LANE, _valid_nuget_identity,
                                          _valid_python_wheel)
 from digests import receipt_digest
@@ -220,6 +222,11 @@ class GhCli:
         return checked_sha(sha, f"{repository} {branch} HEAD")
 
     def content(self, repository: str, path: str, revision: str) -> bytes:
+        if repository == dotnet_ledger.REPOSITORY and path == dotnet_ledger.PATH:
+            try:
+                return dotnet_ledger.fetch(revision)
+            except (ValueError, KeyError, subprocess.CalledProcessError) as exc:
+                raise Finding(f"upstream .NET ledger mismatch: {exc}") from exc
         obj = self._json(f"repos/{repository}/contents/{path}?ref={revision}")
         if obj.get("type") != "file" or obj.get("encoding") != "base64":
             raise Finding(f"upstream fetch mismatch: {repository}/{path}@{revision} is not a base64 file")
@@ -399,12 +406,20 @@ def project_official_protocol_assignments(root: Path) -> tuple[str, bytes]:
     manifest = load_manifest(root)
     bindings = {source: (component, artifact) for source, component, artifact in SDK_PRODUCERS}
     try:
+        js_name, js_version = declarations["sdk_js_identity"]()
+        js_component, js_artifact = bindings["sdk-js"]
+        if (manifest["components"][js_component]["artifact"] != f"npm:{js_name}"
+                or manifest["clientArtifacts"][js_artifact]["package"] != js_name):
+            raise Finding("pinned JS package differs from manifest component or published artifact")
+        identities["sdk-js"] = js_name
         for client in assignments["clients"]:
             source = client["source"]
+            if source == "sdk-js" and client["name"] in {"@honua/sdk-js", "@honua/sdk"}:
+                client["name"] = js_name
             if source not in identities or client["name"] != identities[source] or source in seen:
                 raise Finding("official client roster has an unknown, mismatched, or duplicate source identity")
             seen.add(source)
-            client["version"] = (declarations["sdk_js_version"]() if source == "sdk-js"
+            client["version"] = (js_version if source == "sdk-js"
                                  else declarations["source_sdk_version"](source))
             component, artifact = bindings[source]
             component_version = manifest["components"][component]["version"]
@@ -576,6 +591,21 @@ def run_catalog(root: Path, receipt_min: str) -> None:
         raise Finding(f"validator failure:\n{validation.stdout}{validation.stderr}")
 
 
+def client_changes(current: list[dict], proposed: list[dict]) -> list[dict]:
+    previous = {client["source"]: client for client in current}
+    changes = []
+    for new in proposed:
+        old = previous[new["source"]]
+        change = {"source": old["source"], "name": old["name"],
+                  "current": old["version"], "proposed": new["version"]}
+        if old["name"] != new["name"]:
+            change["proposed_name"] = new["name"]
+        elif old["version"] == new["version"]:
+            continue
+        changes.append(change)
+    return changes
+
+
 def prepare(root: Path, gh: GitHub, receipt_min_arg: str) -> tuple[dict[str, Any], dict[str, bytes], str]:
     # Refuse before any upstream fetch. A catalog staged from a non-shipping
     # component SHA cannot be bound to the bytes customers install.
@@ -632,15 +662,13 @@ def prepare(root: Path, gh: GitHub, receipt_min_arg: str) -> tuple[dict[str, Any
         },
         "gate_workflow_pins": [{"path": str(path), "current": PIN_RE.search((root / path).read_text()).group(0), "proposed_comment": REBIND_COMMENT} for path in CALLERS],
     }
+    original = load_json(root, Path(assignments_path))
+    projected = json.loads(assignments_bytes)
     plan["official_protocol_assignments"] = {
         "path": assignments_path,
-        "added": sorted(set(json.loads(assignments_bytes)["capabilities"]) - set(load_json(root, Path(assignments_path))["capabilities"])),
-        "removed": sorted(set(load_json(root, Path(assignments_path))["capabilities"]) - set(json.loads(assignments_bytes)["capabilities"])),
-        "client_versions": [
-            {"source": old["source"], "name": old["name"], "current": old["version"], "proposed": new["version"]}
-            for old, new in zip(load_json(root, Path(assignments_path))["clients"], json.loads(assignments_bytes)["clients"])
-            if old["version"] != new["version"]
-        ],
+        "added": sorted(set(projected["capabilities"]) - set(original["capabilities"])),
+        "removed": sorted(set(original["capabilities"]) - set(projected["capabilities"])),
+        "client_versions": client_changes(original["clients"], projected["clients"]),
     }
     plan["canonical_client_applicability"] = {
         "path": applicability_path,
@@ -688,7 +716,10 @@ def human(plan: dict[str, Any], root: Path = ROOT) -> str:
                   f"  added: {', '.join(policy['added']) or 'none'}",
                   f"  removed: {', '.join(policy['removed']) or 'none'}"]
         for client in policy["client_versions"]:
-            lines.append(f"  {client['source']} ({client['name']}): {client['current']} -> {client['proposed']}")
+            name = client["name"]
+            if "proposed_name" in client:
+                name += f" -> {client['proposed_name']}"
+            lines.append(f"  {client['source']} ({name}): {client['current']} -> {client['proposed']}")
     applicability = plan.get("canonical_client_applicability")
     if applicability:
         lines += ["", f"Canonical client applicability: {applicability['path']}",

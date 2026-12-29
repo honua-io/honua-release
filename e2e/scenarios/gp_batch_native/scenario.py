@@ -9,16 +9,7 @@ start `--require-real`. A confirmed candidate run can pass a receipt into
 """
 from __future__ import annotations
 
-from runner.harness import Ctx
-from runner.report import Result, Status
-
 SCENARIO_ID = "gp_batch_native"
-
-META = {
-    "name": SCENARIO_ID,
-    "seeded_from": "honua-release#85",
-    "requires_server": False,
-}
 
 _BLOCKED = (
     "native GDAL-worker Batch proof was not supplied (honua-release#85); "
@@ -82,15 +73,3 @@ def evaluate(receipt: dict | None) -> dict:
             },
         },
     }
-
-
-def run(ctx: Ctx) -> Result:
-    del ctx  # The live candidate run is a separate confirmation. Do not start it here.
-    row = evaluate(None)
-    return Result(
-        scenario=META["name"],
-        status=Status.BLOCKED,
-        seeded_from=META["seeded_from"],
-        why=row["why"],
-        evidence={"admission": "blocked-until-native-receipt"},
-    )

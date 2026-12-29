@@ -43,6 +43,19 @@ api_post() { api_json POST "$1" "${2:-}"; }
 # jget EXPR  — read a value from $HTTP_BODY via jq, empty string on any error.
 jget() { printf '%s' "$HTTP_BODY" | jq -r "$1" 2>/dev/null || true; }
 
+# tool_call_status — how the server answered the last tools/call: ok | tool-error | transport-error.
+# Only one JSON-RPC result envelope for request 1, the id every driver call sends, over a 2xx counts.
+tool_call_status() {
+  local status=""
+  case "${HTTP_CODE:-}" in
+    2??) status="$(printf '%s' "$HTTP_BODY" | jq -rs 'if length != 1 then empty else .[0]
+        | select(type == "object" and .jsonrpc == "2.0" and .id == 1 and .error == null)
+        | .result | select(type == "object" and (.content | type) == "array")
+        | if .isError == true then "tool-error" else "ok" end end' 2>/dev/null)" || status="" ;;
+  esac
+  printf '%s' "${status:-transport-error}"
+}
+
 # --- result emitters ------------------------------------------------------------------------------
 # All statuses are one of: pass | fail | blocked | skipped | na  (na only for format write/roundtrip)
 emit_scenario() { # id status why [evidence-json]
@@ -64,6 +77,15 @@ emit_format() { # format read write roundtrip notes
 server_ready() {
   local code; code="$(curl -sS -o /dev/null -w '%{http_code}' "${E2E_BASE}/healthz/ready" 2>/dev/null || echo 000)"
   [ "$code" = "200" ]
+}
+
+# playwright_verdict EXIT_CODE RESULTS_JSON PROJECT -> pass | fail
+# Playwright also exits 0 when every test skipped itself, so a pass needs a passed test of PROJECT.
+playwright_verdict() {
+  local passed
+  passed="$(jq --arg project "$3" '[.. | objects | select(.projectName? == $project and .status? == "expected")] | length' \
+    "$2" 2>/dev/null)" || passed=0
+  if [ "$1" = 0 ] && [ "${passed:-0}" -gt 0 ]; then echo pass; else echo fail; fi
 }
 
 # --- topology (the durable control plane on PostgreSQL) -------------------------------------------

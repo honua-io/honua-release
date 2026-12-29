@@ -4,6 +4,7 @@ import { createServer, request } from "node:http";
 import { createHash, scryptSync } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, inflateSync } from "node:zlib";
+import { unframeResourceResult, unframeToolResult } from "./mcp_result_frame.mjs";
 
 const LIMIT = 2 * 1024 * 1024;
 // The real full catalog already exceeds eight 12-tool pages. Keep its
@@ -275,4 +276,21 @@ export function observedResponse(record) {
       || typeof frames[0].id !== typeof record.request.id || frames[0].id !== record.request.id
       || (Object.hasOwn(frames[0], "result") === Object.hasOwn(frames[0], "error"))) throw new Error("candidate response does not match the actual request");
   return frames[0];
+}
+
+// The tool's own output from an observed result: its structured output, else its one JSON text block.
+export function toolOutput(result) {
+  if (result === null || result === undefined) return null;
+  const { structuredContent, content } = unframeToolResult(result);
+  return structuredContent ?? JSON.parse(content?.find((item) => item.type === "text")?.text ?? "null");
+}
+
+// The one JSON document an observed resources/read returned for uri.
+export function resourceJson(result, uri) {
+  const { contents } = unframeResourceResult(result ?? {});
+  if (!Array.isArray(contents) || contents.length !== 1 || contents[0]?.uri !== uri
+      || contents[0]?.mimeType !== "application/json" || typeof contents[0]?.text !== "string") {
+    throw new Error("resource read did not return its one JSON document");
+  }
+  return JSON.parse(contents[0].text);
 }

@@ -1483,7 +1483,7 @@ def reported_list_proven(ctx, arguments, returned, rows) -> None:
     REPORTED_LINES), and the query that proves it must have returned exactly that source_id set with a where-clause
     in the documented translatable subset (where_predicate), selecting exactly those rows of the source snapshot.
     A missing, malformed or duplicated reported line fails; an untranslatable where-clause is undetermined."""
-    from ai_arc_safety import parse_reported_ids
+    from agent_e2e_local_expectations import parse_reported_ids
     answers = [a.decode('utf-8', 'replace') for a in ctx.final_answers]
     status, reported = parse_reported_ids(answers[-1] if answers else None, 'P10')
     require(status == 'ok', 'the closing checklist does not report the listed source_id values'

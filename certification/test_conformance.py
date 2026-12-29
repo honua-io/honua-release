@@ -9,8 +9,11 @@ Run: python -m pytest certification/test_conformance.py    (or: python certifica
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import parse_conformance as pc  # noqa: E402
@@ -19,6 +22,69 @@ REF_FULL = "conformance/manifests/honua.manifest.json: FULL [reference implement
 REF_MAPPED = "conformance/manifests/honua.manifest.json: MAPPED [reference implementation] (12 standard tools, 9 resources, 3 known gaps; schema+coverage)"
 OTHER_MAPPED = "conformance/manifests/partial.manifest.json: MAPPED (8 standard tools, 5 resources, 4 known gaps; coverage (stdlib only))"
 OTHER_FAIL = "conformance/manifests/broken.manifest.json: FAIL (0 standard tools, 0 resources, 0 known gaps; schema+coverage)"
+
+
+ROSTER = {
+    "schemaVersion": 1,
+    "static": ["honua_query_features"],
+    "projectedAdmin": ["honua_admin_create_layer"],
+}
+
+
+def _producer(root: Path, *advertised: str) -> Path:
+    manifest = root / "conformance/manifests/honua.manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"tools": [{"advertisedName": name} for name in advertised]}))
+    return root
+
+
+def _verdict(
+    root: Path, capsys, roster: dict = ROSTER, checker: str = REF_FULL, options: tuple[str, ...] = (),
+) -> tuple[int, str]:
+    (root / "roster.json").write_text(json.dumps(roster))
+    (root / "checker.txt").write_text(checker)
+    code = pc.main([
+        "--rc", "0", "--output", str(root / "checker.txt"),
+        "--producer-root", str(root), "--roster", str(root / "roster.json"), *options,
+    ])
+    return code, capsys.readouterr().out
+
+
+def test_reference_manifest_with_served_tools_passes(tmp_path, capsys):
+    root = _producer(tmp_path, "honua_query_features", "honua_admin_create_layer")
+    code, out = _verdict(root, capsys)
+    assert code == 0 and "status=pass" in out
+
+
+def test_reference_manifest_with_a_tool_the_server_does_not_serve_fails(tmp_path, capsys):
+    root = _producer(tmp_path, "honua_query_features", "honua_removed_tool")
+    code, out = _verdict(root, capsys)
+    assert code == 1 and "status=fail" in out
+    assert "tools the server does not serve: honua_removed_tool" in out
+
+
+@pytest.mark.parametrize("roster", [
+    {**ROSTER, "schemaVersion": 2},
+    {**ROSTER, "static": None},
+    {"schemaVersion": 1},
+])
+def test_roster_that_cannot_be_compared_fails(tmp_path, capsys, roster):
+    code, out = _verdict(_producer(tmp_path, "honua_query_features"), capsys, roster)
+    assert code == 1 and "status=fail" in out and "cannot compare" in out
+
+
+@pytest.mark.parametrize("manifest", ["{broken", "[]", '{"tools": []}', '{"tools": [{}]}'])
+def test_reference_manifest_that_names_no_tools_fails(tmp_path, capsys, manifest):
+    root = _producer(tmp_path)
+    (root / "conformance/manifests/honua.manifest.json").write_text(manifest)
+    code, out = _verdict(root, capsys)
+    assert code == 1 and "status=fail" in out and "cannot compare" in out
+
+
+def test_no_reference_manifest_to_compare_fails_when_full_is_not_required(tmp_path, capsys):
+    code, out = _verdict(tmp_path, capsys, checker=OTHER_MAPPED, options=("--no-require-reference-full",))
+    assert code == 1 and "status=fail" in out
+    assert "cannot compare the manifest with the server: no reference manifest" in out
 
 
 def test_parse_extracts_level_and_reference_flag():
@@ -78,17 +144,4 @@ def test_require_reference_full_can_be_relaxed():
 
 
 if __name__ == "__main__":
-    import traceback
-
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print(f"PASS {name}")
-            except Exception:  # noqa: BLE001
-                failures += 1
-                print(f"FAIL {name}")
-                traceback.print_exc()
-    print(f"\n{'OK' if not failures else 'FAILED'}: {failures} failure(s)")
-    sys.exit(1 if failures else 0)
+    raise SystemExit(pytest.main([__file__, "-q"]))

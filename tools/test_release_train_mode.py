@@ -35,9 +35,13 @@ def test_full_train_still_requires_both_real_receipt_inputs(dry_run):
            'CAPACITY_RECEIPT_URL': 'https://example.test/capacity.zip',
            'DR_RECEIPT_URL': 'https://example.test/dr.json'}
     assert validate(env) is False
-    for key in ('CAPACITY_RECEIPT_URL', 'DR_RECEIPT_URL'):
+    assert validate({**env, 'DR_RECEIPT_URL': '', 'DR_PRODUCER_RUN_ID': '12345'}) is False
+    for bad in ({**env, 'CAPACITY_RECEIPT_URL': ''},
+                {**env, 'DR_RECEIPT_URL': '', 'DR_PRODUCER_RUN_ID': ''},
+                {**env, 'DR_RECEIPT_URL': '', 'DR_PRODUCER_RUN_ID': 'abc'},
+                {**env, 'DR_RECEIPT_URL': 'http://example.test/dr.json'}):
         with pytest.raises(ValueError):
-            validate({**env, key: ''})
+            validate(bad)
 
 
 @pytest.mark.parametrize('key', ['LAUNCH_STACK_RUN_ID', 'RUNS_ITSELF_RUN_ID'])

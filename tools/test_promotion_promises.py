@@ -62,7 +62,7 @@ class Promotion:
     def write(self, name, content):
         (self.root / name).write_bytes(content)
 
-    def records(self, contract, token, since):
+    def records(self, contract, token, admission):
         records = {}
         for row in contract['rows']:
             if row['id'] == promise.SECURITY_SUMMARY_ROW:
@@ -70,7 +70,7 @@ class Promotion:
             produced = receipt(row['id'], candidateId=self.receipt_candidate, observedAt=ago(30))
             records[row['id']] = {workflow: [run(
                 row['id'], workflow, receipt=produced, run_started_at=ago(60), created_at=ago(60), updated_at=ago(5),
-                display_title=f'run {self.receipt_candidate}')] for workflow in row['producer']['workflows']}
+                display_title=f'run {self.receipt_candidate}', head_sha=admission.candidate.server_sha)] for workflow in row['producer']['workflows']}
         return records
 
     def enforce(self):

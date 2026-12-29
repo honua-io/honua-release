@@ -6,12 +6,12 @@ import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
-import { observeCandidateRequest, observedResponse } from "./mcp_candidate_wire.mjs";
+import { observeCandidateRequest, observedResponse, toolOutput } from "./mcp_candidate_wire.mjs";
 
 export const appPackageDependencies = Object.freeze(["mcp_app_package_validation.py", "mcp_execute_plan_validation.py",
   "mcp_plan_validation.py", "mcp_style_validation.py", "mcp_ingest_publish_validation.py", "mcp_map_package_validation.py",
   "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs",
-  "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json"]);
+  "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"]);
 const operations = ["tools/call:create_app", "resources/read:App", "tools/call:validate_package", "tools/call:preview_package"];
 const immutable = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const image = value => typeof value === "string" && /^[^\s]+@sha256:[a-f0-9]{64}$/.test(value);
@@ -97,7 +97,7 @@ export function createAppPackageValidation({ directory, sourceSha, sha256, boots
         const created = observed.cases[0].result;
         // This step independently validates complete creation contents first.
         const reviews = python({ prerequisites: observed.prerequisites, created });
-        const output = created.structuredContent ?? JSON.parse(created.content.find(item => item.type === "text").text);
+        const output = toolOutput(created);
         const uri = output.resourceUri;
         if (typeof uri !== "string" || !/^honua:\/\/apps\/app_[A-Za-z0-9_-]{1,128}$/.test(uri)) throw new Error("app supplied no bounded URI");
         for (const [id, selected, authenticated] of [["fresh-created", uri, true], ["unknown-package", uri + "-uncreated", true], ["anonymous-created", uri, false]]) {

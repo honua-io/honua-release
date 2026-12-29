@@ -94,8 +94,8 @@ def service_fields(value: dict) -> dict:
             **snapshot_hash_fields(value, HASH_FIELDS)}
 
 
-def service_evidence(pair: dict, observed: dict) -> dict:
-    return preservation_evidence(pair, observed, {"key": "services", "checks": CHECKS, "fields": service_fields})
+def service_evidence(observed: dict) -> dict:
+    return preservation_evidence(observed, {"key": "services", "checks": CHECKS, "fields": service_fields})
 
 
 def main() -> int:

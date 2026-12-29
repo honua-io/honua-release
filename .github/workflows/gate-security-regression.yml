@@ -145,12 +145,13 @@ jobs:
           E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
           E2E_COMPOSE_EXTRA: e2e/harness/compose.security-regression.yml
           E2E_REQUIRE_MANAGED_CUSTODY: "true"
+        shell: bash
         run: |
           bash e2e/harness/boot.sh up
           cid="$(docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.https.yml -f e2e/harness/compose.security-regression.yml ps -q server | head -1)"
           repo="${HONUA_SERVER_IMAGE%%@*}"
           docker image inspect --format '{{join .RepoDigests "\n"}}' "$(docker inspect --format '{{.Image}}' "$cid")" \
-            | grep -qxF "${repo}@${HONUA_SERVER_IMAGE##*@}" || { echo "the running server is not ${HONUA_SERVER_IMAGE}" >&2; exit 1; }
+            | grep -xF "${repo}@${HONUA_SERVER_IMAGE##*@}" > /dev/null || { echo "the running server is not ${HONUA_SERVER_IMAGE}" >&2; exit 1; }
           curl -fsS http://127.0.0.1:18089/audit > /dev/null
           echo "tested_digest=${HONUA_SERVER_IMAGE##*@}" >> "$GITHUB_OUTPUT"
 
@@ -214,6 +215,7 @@ jobs:
       - name: Verify zero server container restarts
         env:
           E2E_TLS_DIR: ${{ runner.temp }}/honua-e2e-tls
+        shell: bash
         run: |
           cid="$(docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.https.yml -f e2e/harness/compose.security-regression.yml ps -q server | head -1)"
           restarts="$(docker inspect --format '{{.RestartCount}}' "$cid")"

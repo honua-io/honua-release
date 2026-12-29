@@ -28,9 +28,11 @@ def _artifacts(kind, *names):
 
 LOCK = {
     'components': {
+        'honua-console': {'source': {'revision': '8' * 40}},
         'honua-server': {'source': {'revision': SHA}, 'artifacts': [
             {'kind': 'image', 'coordinate': 'ghcr.io/honua-io/honua-server', 'digest': INDEX,
              'platformDigests': {'amd64': AMD64, 'arm64': ARM64}}]},
+        'geospatial-grpc': {'source': {'revision': '7' * 40}},
         'honua-sdk-js': _artifacts('npm', '@honua/sdk-js'),
         'honua-sdk-dotnet': _artifacts('nuget', 'Honua.Sdk'),
         'honua-sdk-python': _artifacts('wheel', 'honua-sdk', 'honua-admin'),
@@ -94,7 +96,8 @@ def passing(gate):
                      'summary': {'surfaces': 6, 'casesExecuted': 400, 'failed': 0}},
             'container': {'restartCount': 0}},
         'gate-agent-safety': {
-            'verdict': {**PROOF_IDENTITY, 'status': 'PASS', 'assertions': {'live': True, 'proposalOnly': True}},
+            'verdict': {**PROOF_IDENTITY, 'status': 'PASS', 'assertions': {
+                'live': True, 'allMutatingRoutesChecked': True, 'proposalOnly': True, 'agentIdentityAudited': True}},
             'report': {'operations': [{}] * 3, 'routes': [{}] * 4, 'findings': {'unchecked': [], 'notProposal': []}}},
         'gate-sbom': {'gate-report': {**scan, 'gates': [
             _gate('sbom-platform'), _gate('sbom-server-image-amd64', AMD64), _gate('sbom-server-image-arm64', ARM64)]}},
@@ -176,6 +179,7 @@ def test_an_image_outside_the_pinned_index_is_never_a_pass(gate):
     ('gate-agent-safety', ['report', 'findings', 'notProposal'], ['createService']),
     ('gate-agent-safety', ['report', 'routes'], []),
     ('gate-agent-safety', ['verdict', 'assertions', 'proposalOnly'], False),
+    ('gate-agent-safety', ['verdict', 'assertions'], {'live': True, 'proposalOnly': True}),
     ('gate-agent-safety', ['verdict', 'status'], 'FAIL'),
     ('gate-sbom', ['gate-report', 'gates', 1, 'imageDigest'], None),
     ('gate-sbom', ['gate-report', 'gates', 1, 'imageDigest'], ARM64),
@@ -193,7 +197,9 @@ def test_an_image_outside_the_pinned_index_is_never_a_pass(gate):
       for sdk in range(3) for step in range(3) for field, value in (('status', 'blocked'), ('step', 'other'))],
 ])
 def test_one_failed_check_fails_the_row(gate, path, value):
-    assert problem(gate, replaced(passing(gate), path, value))
+    import re
+    reason = problem(gate, replaced(passing(gate), path, value))
+    assert isinstance(reason, str) and re.fullmatch(r'[1-9]\d* of [1-9]\d* checks failed', reason), reason
 
 
 @pytest.mark.parametrize('architecture', ['aarch64', 'arm64'])

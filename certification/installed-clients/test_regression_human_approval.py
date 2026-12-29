@@ -13,6 +13,7 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 import oracles  # noqa: E402
 import mcp_proposal  # noqa: E402
+from mcp_result_frame_fixture import frame_resource_result, half_framed_resource_result  # noqa: E402
 import test_regression as suite  # noqa: E402
 
 load_driver = suite.load_driver
@@ -74,6 +75,18 @@ class HumanApprovalTests(unittest.TestCase):
         with mock.patch.object(mcp_proposal.time, "sleep"):
             failed = mcp_proposal.poll_approved_job(lambda uri: {"status": "Rejected"}, "proposal-8", 30)
         self.assertEqual(failed, {"proposalId": "proposal-8", "status": "Rejected", "jobId": None})
+
+    def test_mcp_resource_read_accepts_unframed_and_framed_pages_and_refuses_a_half_frame(self):
+        uri = "honua://proposals/proposal-1"
+        pages = [{"contents": [{"uri": uri, "mimeType": "application/json", "text": '{"status":'}], "nextCursor": "c2"},
+                 {"contents": [{"uri": uri, "mimeType": "application/json", "text": '"Submitted"}'}]}]
+        for wrap in (lambda page: page, lambda page: frame_resource_result(page, uri)):
+            responses = iter([{"result": wrap(page)} for page in pages])
+            self.assertEqual(mcp_proposal.read_json_resource(lambda method, params: next(responses), uri), {"status": "Submitted"})
+        half = {"result": half_framed_resource_result(pages[1], uri)}
+        with self.assertRaises(mcp_proposal.McpResourceError) as refused:
+            mcp_proposal.read_json_resource(lambda method, params: half, uri)
+        self.assertEqual(refused.exception.kind, "malformed-resource")
 
     def test_mcp_approve_in_session_requires_https_and_password(self):
         with self.assertRaises(mcp_proposal.ApprovalUnavailable):

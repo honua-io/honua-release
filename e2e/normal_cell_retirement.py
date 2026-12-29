@@ -9,7 +9,7 @@ from pathlib import Path
 
 from retire_cloud_cell import compute_absence, private_retirement_directory, require
 
-# serverless_cell_retirement.py at honua-iac eeca0567 (#299); moves with the e2e-cloud-aws-cell.yml pin.
+# serverless_cell_retirement.py at honua-iac eeca0567.
 HELPER_SHA256 = "6d0ab71fcaac87b5fa3088f7d60f6a5a807de768ffbbdc32ea76affce1efb0ce"
 
 

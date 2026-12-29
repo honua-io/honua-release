@@ -25,6 +25,7 @@ if str(ROOT / "certification") not in sys.path:
     sys.path.insert(0, str(ROOT / "certification"))
 
 import ai_compliance_render as render  # noqa: E402
+from ai_compliance_admission import AdmittedRows  # noqa: E402
 import rc_gate_window as w  # noqa: E402
 import release_promise as rp  # noqa: E402
 
@@ -62,6 +63,10 @@ class GateInputs:
 @dataclass(frozen=True)
 class SourceReader:
     read_file: Callable[[str, str], str | None]
+
+
+# Judges a control's evidence requirements: the failures, and the receipts that prove the rest.
+RowEvidence = Callable[[dict[str, Any]], tuple[list[str], list[dict[str, Any]]]]
 
 
 def validate_matrix(matrix: dict[str, Any], schema: dict[str, Any]) -> None:
@@ -160,33 +165,31 @@ def _select_receipt_doc(row: dict[str, Any], runs: list[dict[str, Any]], outcome
     return None
 
 
+def contract_evidence(
+    contract_by_id: dict[str, dict[str, Any]], records: dict[str, list[dict[str, Any]]], inputs: GateInputs,
+) -> RowEvidence:
+    """Evidence from the receipts of the promise v1 producers."""
+    def _prove(reqs: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
+        verdicts = [_verify_promise_row(row_id, reqs.get("requiredAssertions") or {}, (contract_by_id, records, inputs))
+                    for row_id in reqs["promiseRows"]]
+        return [err for err, _ in verdicts if err], [entry for _, entry in verdicts if entry]
+    return _prove
+
+
 def _verify_proven_control(
-    reqs: dict[str, Any],
-    context: tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], GateInputs],
-    reader: SourceReader,
+    reqs: dict[str, Any], evidence: RowEvidence, reader: SourceReader,
 ) -> tuple[list[str], list[dict[str, Any]], bool]:
-    failures: list[str] = []
-    bound: list[dict[str, Any]] = []
-    req_asserts = reqs.get("requiredAssertions") or {}
-    for row_id in reqs["promiseRows"]:
-        err, entry = _verify_promise_row(row_id, req_asserts, context)
-        if err:
-            failures.append(err)
-        elif entry:
-            bound.append(entry)
+    failures, bound = evidence(reqs)
     inv_errors = [err for inv in reqs["sourceInvariants"] if (err := _check_invariant(inv, reader))]
-    failures.extend(inv_errors)
-    return failures, bound, not inv_errors
+    return failures + inv_errors, bound, not inv_errors
 
 
 def _evaluate_control(
-    control: dict[str, Any],
-    context: tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], GateInputs],
-    reader: SourceReader,
+    control: dict[str, Any], evidence: RowEvidence, reader: SourceReader,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     declared = control["status"]
     if declared == "PROVEN_TODAY":
-        failures, bound, inv_passed = _verify_proven_control(control["evidenceRequirements"], context, reader)
+        failures, bound, inv_passed = _verify_proven_control(control["evidenceRequirements"], evidence, reader)
     else:
         failures, bound, inv_passed = [], [], True
     drifted = declared == "PROVEN_TODAY" and bool(failures)
@@ -207,22 +210,20 @@ def _evaluate_control(
 
 
 def evaluate_matrix(
-    matrix: dict[str, Any],
-    context: tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], GateInputs],
-    reader: SourceReader,
+    matrix: dict[str, Any], context: tuple[RowEvidence, GateInputs], reader: SourceReader,
 ) -> tuple[dict[str, Any], list[str]]:
     """Evaluate all controls, returning the evidence pack and blocking error reasons."""
-    _, _, inputs = context
+    evidence, inputs = context
     matrix_sha = "sha256:" + hashlib.sha256(
         json.dumps(matrix, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     evaluated: list[dict[str, Any]] = []
-    bound_by_row: dict[str, dict[str, Any]] = {}
+    receipts: dict[tuple[str, str], dict[str, Any]] = {}
     for control in matrix["controls"]:
-        item, bound = _evaluate_control(control, context, reader)
+        item, bound = _evaluate_control(control, evidence, reader)
         evaluated.append(item)
         for entry in bound:
-            bound_by_row[entry["row"]] = entry
+            receipts[entry["row"], entry["workflow"]] = entry
     pack = render.build_evidence_pack(
         {
             "releaseLabel": inputs.release_label,
@@ -237,7 +238,7 @@ def evaluate_matrix(
             },
         },
         evaluated,
-        list(bound_by_row.values()),
+        list(receipts.values()),
     )
     errors = _blocking_errors(pack, inputs.profile)
     return pack, errors
@@ -319,11 +320,34 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--platform-lock", default="")
     parser.add_argument("--profile", choices=("rc", "ga"), default="rc")
     parser.add_argument("--release-label", default="unreleased")
-    parser.add_argument("--receipts-dir", type=Path, default=None)
+    evidence = parser.add_mutually_exclusive_group()
+    evidence.add_argument("--receipts-dir", type=Path, default=None)
+    evidence.add_argument("--admission-report", type=Path, default=None,
+                          help="gate-window.json that admitted the candidate; replaces the promise v1 receipts")
     parser.add_argument("--source-root", type=Path, default=None)
     parser.add_argument("--out-dir", type=Path, default=Path("compliance-out"))
     parser.add_argument("--receipt-out", type=Path, default=None)
     return parser.parse_args(argv)
+
+
+def _collected_records(matrix: dict[str, Any], contract_by_id: dict[str, dict[str, Any]], now: dt.datetime) -> dict:
+    token = os.environ.get("GH_TOKEN", "")
+    if not token:
+        raise SystemExit("GH_TOKEN is required without --receipts-dir or --admission-report")
+    needed_ids = {r for c in matrix["controls"] if c["status"] == "PROVEN_TODAY"
+                  for r in c["evidenceRequirements"]["promiseRows"]}
+    needed_rows = [contract_by_id[rid] for rid in sorted(needed_ids) if rid in contract_by_id]
+    return rp.collect(needed_rows, token, now, {rp.SECURITY_SUMMARY_ROW: rp._admitted_security_summary(token, now)})
+
+
+def _row_evidence(args: argparse.Namespace, matrix: dict[str, Any], inputs: GateInputs) -> RowEvidence:
+    if args.admission_report is not None:
+        report = json.loads(args.admission_report.read_text(encoding="utf-8"))
+        return AdmittedRows(report, inputs.candidate, inputs.now)
+    contract_by_id = {row["id"]: row for row in rp.load_contract(args.contract)}
+    records = (_load_local_records(args.receipts_dir, contract_by_id, inputs.now) if args.receipts_dir is not None
+               else _collected_records(matrix, contract_by_id, inputs.now))
+    return contract_evidence(contract_by_id, records, inputs)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -339,23 +363,11 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("candidate server_sha, server_digest, and platform_lock are required")
     candidate = w.Candidate(args.server_sha, args.server_digest, args.platform_lock)
     now = dt.datetime.now(dt.timezone.utc)
-    contract_rows = rp.load_contract(args.contract)
-    contract_by_id = {row["id"]: row for row in contract_rows}
-    if args.receipts_dir is not None:
-        records = _load_local_records(args.receipts_dir, contract_by_id, now)
-    else:
-        token = os.environ.get("GH_TOKEN", "")
-        if not token:
-            raise SystemExit("GH_TOKEN is required when --receipts-dir is not set")
-        needed_ids = {r for c in matrix["controls"] if c["status"] == "PROVEN_TODAY"
-                      for r in c["evidenceRequirements"]["promiseRows"]}
-        needed_rows = [contract_by_id[rid] for rid in sorted(needed_ids) if rid in contract_by_id]
-        manifest_inputs = {rp.SECURITY_SUMMARY_ROW: rp._admitted_security_summary(token, now)}
-        records = rp.collect(needed_rows, token, now, manifest_inputs)
+    inputs = GateInputs(candidate, args.profile, args.release_label, now)
+    evidence = _row_evidence(args, matrix, inputs)
     reader = (_local_source_reader(args.source_root) if args.source_root is not None
               else _github_source_reader(args.server_sha, os.environ.get("GH_TOKEN", "")))
-    inputs = GateInputs(candidate, args.profile, args.release_label, now)
-    pack, errors = evaluate_matrix(matrix, (contract_by_id, records, inputs), reader)
+    pack, errors = evaluate_matrix(matrix, (evidence, inputs), reader)
     render.write_outputs(args.out_dir, pack, args.receipt_out)
     for err in errors:
         print(f"::error::{err}", file=sys.stderr)

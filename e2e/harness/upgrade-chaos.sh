@@ -166,9 +166,16 @@ start_db() {
   wait_db || die "PostGIS did not become reachable"
 }
 
+set_historical_env() {
+  local image="$1"
+  E2E_HISTORICAL_CANDIDATE_ENV_FILE="$(python3 "$REPO_ROOT/e2e/historical_candidate.py" "$image")" || die "could not resolve historical candidate env for $image"
+  export E2E_HISTORICAL_CANDIDATE_ENV_FILE
+}
+
 start_image() {
   local image="$1"
   export HONUA_SERVER_IMAGE="$image"
+  set_historical_env "$image"
   start_db
   compose up -d --force-recreate server >/dev/null || die "server service did not start"
 }
@@ -188,7 +195,7 @@ capture_schema() {
 
 capture_state() {
   local journal_file="$1" checksums_file="$2"
-  db_exec 'SELECT scriptname FROM public.schema_versions ORDER BY scriptname' > "$journal_file"
+  db_exec 'SELECT scriptname FROM public.schema_versions ORDER BY scriptname' > "$journal_file" || return 1
   db_exec "SELECT 'e2e_src_fs', count(*), md5(COALESCE(string_agg(to_jsonb(v)::text, E'\\n' ORDER BY to_jsonb(v)::text), '')) FROM honua_data.e2e_src_fs v UNION ALL SELECT 'maui_zoning', count(*), md5(COALESCE(string_agg(to_jsonb(v)::text, E'\\n' ORDER BY to_jsonb(v)::text), '')) FROM honua_data.maui_zoning v ORDER BY 1" > "$checksums_file"
 }
 
@@ -726,8 +733,9 @@ cu_start_server() {
   # holds for this run) stays up, exactly as `docker compose up -d` does for a changed image.
   local image="$1" override="${2:-}"
   export HONUA_SERVER_IMAGE="$image"
+  set_historical_env "$image"
   if [ -n "$override" ]; then
-    docker compose -f "$COMPOSE_FILE" -f "$override" up -d --force-recreate --no-deps server >/dev/null 2>&1
+    "${COMPOSE[@]}" -f "$override" up -d --force-recreate --no-deps server >/dev/null 2>&1
   else
     compose up -d --force-recreate --no-deps server >/dev/null 2>&1
   fi
@@ -735,8 +743,6 @@ cu_start_server() {
 
 cu_preservation() {
   local prefix="$1" probe="$2" mode="$3"
-  local enabled="COMPOSE_UPGRADE_${prefix}_PROOF"
-  [ "${!enabled:-false}" = true ] || return 0
   local -n state="CU_${prefix}_STATE" receipt="CU_${prefix}_RECEIPT"
   if [ "$mode" = seed ]; then
     state="$(mktemp -d)" || return 1
@@ -752,7 +758,6 @@ cu_services() { cu_preservation SERVICE services "$1"; }
 cu_vocabulary() {
   local mode="$1"
   local snapshot="$OUT/compose-vocabulary-$mode-db.json" sql
-  [ "${COMPOSE_UPGRADE_VOCABULARY_PROOF:-false}" = true ] || return 0
   if [ "$mode" = seed ]; then
     CU_VOCABULARY_STATE="$(mktemp -d)" || return 1
   fi
@@ -888,7 +893,8 @@ run_compose_upgrade_rollback() {
     CU_APPROVAL=approved-and-applied
   fi
   if [ "$COMPOSE_FAULT" = drop-seed-rows ]; then
-    db_exec 'DELETE FROM honua_data.e2e_src_fs WHERE ctid IN (SELECT ctid FROM honua_data.e2e_src_fs LIMIT 1)' >/dev/null 2>&1 || true
+    db_exec 'DELETE FROM honua_data.e2e_src_fs WHERE ctid IN (SELECT ctid FROM honua_data.e2e_src_fs LIMIT 1)' >/dev/null || {
+      cu_fail "could not inject drop-seed-rows fault"; return 1; }
     echo "FAULT INJECTED: drop-seed-rows deleted one honua_data.e2e_src_fs row during the upgrade"
   fi
   capture_state "$after_journal" "$after_sums" || { cu_fail "could not capture the upgraded state"; return 1; }
@@ -948,6 +954,7 @@ require_tools
 if [ "$SCENARIO" = compose-upgrade-rollback ]; then
   # x86_64 only (2026-10-25 re-tier): every service of this run is the linux/amd64 image.
   export DOCKER_DEFAULT_PLATFORM="$COMPOSE_PLATFORM"
+  COMPOSE+=(-f "$HERE/compose.upgrade-custody.yml")
 elif [ "$SKIP_PREPARE" = true ]; then
   [ -s "$BASELINE_DUMP" ] || die "CHAOS_SKIP_PREPARE=true requires an existing baseline dump at $BASELINE_DUMP"
   [ -s "$EXPECTED_JOURNAL" ] || die "CHAOS_SKIP_PREPARE=true requires an existing expected journal at $EXPECTED_JOURNAL"

@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'certification'))
 import rc2_rigor as rigor
 import release_adversarial as adversarial
 import release_outcomes as outcomes
+import release_promise_v2 as promise
 from oci_image_size import IMAGE_SIZE_BUDGETS, VERIFIED_UNCOMPRESSED_SIZE_METHOD
 
 DIGEST_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
@@ -24,6 +25,7 @@ STACK_RE = re.compile(r'^honua-gate-[a-zA-Z0-9-]+$')
 REPORT_RE = re.compile(r'^[a-z0-9-]+\.md$')
 RC_IMAGE_SIZE_BUDGET = IMAGE_SIZE_BUDGETS['rc']
 REQUIRED_WHITEHAT_REVIEWS = 2
+CANDIDATE_LOCK = 'platform-lock.json'
 OPERATES_IDS = tuple(
     [*(f'operates-{i}' for i in (1, 2, 3, 4, 5, 6, 9, 10, 11)), 'operates-12-notify']
 )
@@ -56,6 +58,19 @@ def _validate_identity(server_sha: str, server_digest: str, lock_digest: str) ->
 def _verify_proof_binding(proof: dict, context: EmitContext) -> str:
     req = rigor.ReceiptContext('live', context.server_sha, context.server_digest, context.lock_digest)
     return rigor.verify_proof_identity_and_age(proof, req, context.now)
+
+
+def _require_candidate_installer(context: EmitContext, installed: tuple[object, object]) -> None:
+    """Compare the installer commit and template a proof names with the lock its producer kept beside it."""
+    lock_bytes = (context.proof_dir / CANDIDATE_LOCK).read_bytes()
+    candidate = promise.Candidate.from_lock(lock_bytes)
+    if candidate.id != context.lock_digest:
+        raise ValueError(f'{CANDIDATE_LOCK} is not the candidate lock')
+    pinned = candidate.identities['installerSha'], candidate.identities['qualificationTemplateSha256']
+    if None in pinned:
+        raise ValueError('the candidate lock pins no installer commit and qualification template')
+    if installed != pinned:
+        raise ValueError("the proof's stack was not installed from the candidate's installer package")
 
 
 def _emitted_at(context: EmitContext) -> str:
@@ -112,6 +127,7 @@ def emit_launch_stack(context: EmitContext, out: Path) -> list[dict]:
     stack = str(proof.get('stackName', ''))
     if not STACK_RE.fullmatch(stack):
         raise ValueError('Launch Stack proof requires a honua-gate-* stackName')
+    _require_candidate_installer(context, (proof.get('installerSha'), proof.get('qualificationTemplateSha256')))
     budget = IMAGE_SIZE_BUDGETS[context.required_tier]
     size = proof.get('imageSizeBytes')
     if type(size) is not int or not 0 < size <= budget:
@@ -148,8 +164,7 @@ def emit_runs_itself(context: EmitContext, out: Path) -> list[dict]:
     stack = str(proof.get('stackName', ''))
     if not STACK_RE.fullmatch(stack):
         raise ValueError('Runs-Itself proof requires a honua-gate-* stackName')
-    if not SHA_RE.fullmatch(str(proof.get('harnessSha', ''))):
-        raise ValueError('Runs-Itself proof requires the pinned installer harness commit')
+    _require_candidate_installer(context, (proof.get('harnessSha'), proof.get('qualificationTemplateSha256')))
     if proof.get('freshInstall') is not True or proof.get('watchdogMode') != 'Act':
         raise ValueError('Runs-Itself proof requires a fresh default install with the watchdog in Act')
     tier = proof.get('releaseTier')

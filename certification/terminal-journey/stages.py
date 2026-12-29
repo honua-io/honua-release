@@ -30,7 +30,8 @@ JOURNEY_DRIVER = f"{RELEASE}/123"             # executable stages and per-run ob
 
 # Tool names each stage needs from the server-authored MCP surface.
 STYLE_TOOLS = ("honua_get_style", "honua_apply_style_preset", "honua_render_map")
-GP_TOOLS = ("honua_plan_analysis", "honua_execute_plan", "honua_cancel_job")
+GP_PLAN_TOOLS = ("honua_validate_plan", "honua_dry_run_plan", "honua_execute_plan")
+GP_TOOLS = (*GP_PLAN_TOOLS, "honua_cancel_job")
 STUDIO_DRAFT_TOOLS = (
     "honua_studio_create_draft",
     "honua_studio_update_draft",

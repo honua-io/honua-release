@@ -1,4 +1,4 @@
-"""Admit GA forward upgrades only with an observed, stable candidate restart."""
+"""Admit forward upgrades only with an observed, stable candidate restart."""
 from compose_upgrade_version import version_evidence
 
 
@@ -8,8 +8,6 @@ RESTART_CHECKS = ("ready", "identityMatched", "journalUnchanged", "seededRowsUnc
 
 def forward_evidence(pair: dict, observed: dict, phases: dict) -> dict:
     """A backup and actual restart prove forward recovery, never old-image compatibility."""
-    if pair.get("candidate_version") != "2026.1.0":
-        return {"status": "not-applicable", "why": "not the 2026.1.0 GA upgrade"}
     result = {"status": "fail", "policy": "forward-only"}
     if observed.get("migrationPolicy") != "forward-only":
         return {**result, "why": "forward-only migration policy is missing"}

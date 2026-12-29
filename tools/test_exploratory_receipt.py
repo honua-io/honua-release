@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import json
+
 import pytest
+import yaml
 
 import exploratory_receipt as exploratory
-from test_release_promise_v2 import CANDIDATE
+from test_release_promise_v2 import CANDIDATE, LOCK_BYTES, OBSERVED
 
 RECORD = 'https://github.com/honua-io/honua-release/issues/1#issuecomment-1'
+ISSUE_URL = 'https://github.com/honua-io/honua-release/issues/1'
+ISSUE_PATH = 'repos/honua-io/honua-release/issues/1'
 
 
 def counts(by_priority):
@@ -71,3 +76,53 @@ def test_a_token_that_cannot_see_every_repository_cannot_count_findings(organiza
     with pytest.raises(ValueError):
         exploratory.require_whole_organization(lambda path: organization, lambda: visible)
     exploratory.require_whole_organization(lambda path: {'public_repos': 30, 'total_private_repos': 15}, lambda: 45)
+
+
+def test_a_pull_request_cannot_serve_as_a_session_record():
+    pr = {ISSUE_PATH: {'body': RECORDED, 'created_at': '2026-12-10T12:00:00Z', 'pull_request': {'url': 'x'}}}
+    assert not exploratory.session_recorded(ISSUE_URL, CANDIDATE.id, records(pr))
+    issue = {ISSUE_PATH: {'body': RECORDED, 'created_at': '2026-12-10T12:00:00Z'}}
+    assert exploratory.session_recorded(ISSUE_URL, CANDIDATE.id, records(issue))
+
+
+def test_a_candidate_id_prefix_substring_does_not_match():
+    extended = {COMMENT: {'body': f'Session on {CANDIDATE.id}a\nSession minutes: 95\n', 'issue_url': ON_ISSUE}}
+    assert not exploratory.session_recorded(RECORD, CANDIDATE.id, records(extended))
+
+
+def test_a_session_record_predating_the_install_run_is_rejected():
+    dated = {COMMENT: {'body': RECORDED, 'issue_url': ON_ISSUE, 'created_at': '2026-12-10T09:00:00Z'}}
+    expect = exploratory.SessionExpectation(CANDIDATE.id, '2026-12-10T10:00:00Z')
+    assert not exploratory.session_recorded(RECORD, expect, records(dated))
+    undated = {COMMENT: {'body': RECORDED, 'issue_url': ON_ISSUE}}
+    assert not exploratory.session_recorded(RECORD, expect, records(undated))
+    fresh = {COMMENT: {'body': RECORDED, 'issue_url': ON_ISSUE, 'created_at': '2026-12-10T11:30:00Z'}}
+    assert exploratory.session_recorded(RECORD, expect, records(fresh))
+
+
+def test_main_refuses_missing_observed_and_fails_on_mismatched_observed(tmp_path, monkeypatch):
+    lock = tmp_path / 'lock.json'
+    lock.write_bytes(LOCK_BYTES)
+    monkeypatch.setattr(exploratory, 'session_recorded', lambda *args: True)
+    monkeypatch.setattr(exploratory, 'require_whole_organization', lambda: None)
+    monkeypatch.setattr(exploratory, 'open_findings', lambda label: 0)
+    base = ['--candidate-id', CANDIDATE.id, '--session-record', RECORD, '--lock', str(lock),
+            '--out', str(tmp_path / 'receipts')]
+    assert exploratory.main([*base, '--observed', str(tmp_path / 'missing.json')]) == 1
+    assert exploratory.main([*base, '--not-before', 'yesterday', '--observed', str(tmp_path / 'missing.json')]) == 1
+    bad_obs = tmp_path / 'observed.json'
+    bad_obs.write_text(json.dumps({**OBSERVED, 'serverDigest': 'sha256:' + '9' * 64}))
+    assert exploratory.main([*base, '--observed', str(bad_obs)]) == 0
+    written = json.loads((tmp_path / 'receipts/exploratory.json').read_text())
+    assert written['status'] == 'fail' and written['checks']['failed'] == 1
+
+
+def test_exploratory_workflow_requires_completed_trusted_install_run_and_fresh_session():
+    wf = yaml.safe_load((exploratory.TOOLS_DIR.parent / '.github/workflows/exploratory-receipt.yml').read_text())
+    steps = wf['jobs']['receipt']['steps']
+    check = next(s['run'] for s in steps if s.get('name') == 'Check the explored install belongs to this candidate')
+    assert '.head_repository.full_name == "honua-io/honua-release"' in check
+    assert '.status == "completed"' in check
+    assert 'workflow_dispatch' in check
+    write = next(s['run'] for s in steps if s.get('name') == 'Write the exploratory receipt')
+    assert '--not-before "$(jq -er \'.run_started_at\' install-run.json)"' in write

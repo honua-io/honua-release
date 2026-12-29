@@ -51,6 +51,11 @@ def artifact_version(label: str) -> str:
     return f"{match['year']}.{match['minor']}.{match['patch'] or 0}{match['rc'] or ''}"
 
 
+def promoted_version(label: str) -> str:
+    """The version promotion publishes a label's bytes under: `2026.1-rc.3` -> `2026.1.0`."""
+    return artifact_version(label).partition("-rc.")[0]
+
+
 def unbound_identity(component: dict[str, Any]) -> list[str]:
     """The manifest identity fields a platform version needs and this imaged component lacks."""
     chart = str(component.get("artifact") or "").startswith("oci-chart:") and not component.get("image")

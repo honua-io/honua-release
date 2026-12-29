@@ -158,3 +158,32 @@ def test_substitution_key_missing_from_its_document_fails_the_inventory(tmp_path
 def test_one_present_alternate_key_binds_its_value(tmp_path):
     inventory, sources, resolver = _substitution_case(tmp_path, "```sh\ndocker run image:pinned@sha256:abc\n```")
     assert inventory.build(sources, resolver, tmp_path)["summary"]["blocks"] == 1
+
+
+def _source_build_case(text):
+    import inventory
+    sources = {"documents": [{"repo": "honua-io/honua-sdk-js", "path": "README.md", "runtime": "node",
+                              "sourceBuild": True, "revision": {"defaultBranch": True}}]}
+
+    class FakeResolver:
+        manifest = {"platformRelease": "2026.1"}
+
+        def revision(self, document):
+            return "a" * 40
+
+        def read(self, document, revision):
+            return text
+
+    return inventory, sources, FakeResolver()
+
+
+def test_source_build_opt_in_without_checkout_blocks_fails_the_inventory():
+    inventory, sources, resolver = _source_build_case("```bash\nnpm install @honua/sdk\n```")
+    with pytest.raises(inventory.InventoryError, match="honua-sdk-js-readme at aaaaaaaaaaaa: opted-in document has no source build blocks"):
+        inventory.build(sources, resolver)
+
+
+def test_source_build_opt_in_with_its_clone_block_builds():
+    import source_build
+    inventory, sources, resolver = _source_build_case(f"```bash\n{source_build.CLONE}\ncd honua-sdk-js\nnpm ci\n```")
+    assert inventory.build(sources, resolver)["summary"]["blocks"] == 1

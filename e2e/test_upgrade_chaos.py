@@ -671,6 +671,9 @@ wait_ready_attempts() {
 }
 wait_ready() { wait_ready_attempts 1; }
 cu_wait_ready() { wait_ready_attempts 1; }
+for probe in services maps credentials vocabulary; do
+  eval "cu_$probe() { echo \"$probe \$1\" >> \"\$OUT/probes\"; }"
+done
 journal() {
   if [ "${DROP_PRIOR_ENTRY:-0}" = 1 ] && [ "$CURRENT" = "$HONUA_CANDIDATE_SERVER_IMAGE" ]; then
     printf 'Honua.Server.Migrations.136_B.sql\n'; return 0
@@ -732,6 +735,9 @@ def test_compose_upgrade_passes_only_through_the_full_customer_lifecycle(tmp_pat
     assert observed["customerSteps"]["preUpgradeBackup"] is True
     assert observed["migrationPolicy"] == "forward-only"
     assert all(observed["candidateRestart"].values())
+    assert (tmp_path / "probes").read_text().splitlines() == [
+        f"{probe} {mode}" for mode in ("seed", "verify", "verify")
+        for probe in ("services", "maps", "credentials", "vocabulary")]
     assert "rollback" not in observed["customerSteps"]
     assert observed["seededRows"]["checksumsMatched"] is True and observed["platform"] == "linux/amd64"
     for phase in ("install", "candidate", "restart"):
@@ -803,3 +809,27 @@ def test_compose_scenario_is_dispatchable_and_pins_x86_64():
     body = text.split("run_compose_upgrade_rollback() {", 1)[1].split("\n}\n", 1)[0]
     assert body.count('record "$CU_NAME" pass') == 1
     assert body.rstrip().splitlines()[-1].lstrip().startswith('record "$CU_NAME" pass')
+
+
+def test_start_image_and_cu_start_server_set_historical_env_file_per_image(tmp_path):
+    historical = "ghcr.io/honua-io/honua-server@sha256:f3010ae672447e74061b66c2a6bbec9478d22e57507f50790657056f62e087f2"
+    other = "ghcr.io/honua-io/honua-server@sha256:" + "a" * 64
+    result = run_driver(tmp_path, f"""
+REPO_ROOT='{REPO_ROOT}'
+start_db() {{ :; }}
+compose() {{ printf 'start_image:%s:%s\\n' "$HONUA_SERVER_IMAGE" "${{E2E_HISTORICAL_CANDIDATE_ENV_FILE:-<empty>}}" >> "$OUT/calls"; }}
+docker() {{ printf 'cu_start:%s:%s\\n' "$HONUA_SERVER_IMAGE" "${{E2E_HISTORICAL_CANDIDATE_ENV_FILE:-<empty>}}" >> "$OUT/calls"; }}
+start_image '{historical}'
+start_image '{other}'
+E2E_HISTORICAL_CANDIDATE_ENV_FILE=/stale.env cu_start_server '{other}'
+cu_start_server '{historical}'
+""")
+    assert result.returncode == 0, result.stderr
+    lines = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    expected_env = str((REPO_ROOT / "e2e/historical-connection-key.env").resolve())
+    assert lines == [
+        f"start_image:{historical}:{expected_env}",
+        f"start_image:{other}:<empty>",
+        f"start_image:{other}:<empty>",
+        f"start_image:{historical}:{expected_env}",
+    ]

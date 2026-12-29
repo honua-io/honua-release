@@ -11,8 +11,11 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+MISSING_TOOLS = [tool for tool in ("bash", "curl", "jq") if shutil.which(tool) is None]
+if MISSING_TOOLS and os.environ.get("CI") == "true":
+    raise RuntimeError(f"required shell driver tools missing on CI: {', '.join(MISSING_TOOLS)}")
 pytestmark = pytest.mark.skipif(
-    os.name == "nt" or not all(shutil.which(tool) for tool in ("bash", "curl", "jq")),
+    os.name == "nt" or bool(MISSING_TOOLS),
     reason="Shell driver controls require the Linux gate's bash, curl and jq",
 )
 
@@ -103,10 +106,11 @@ def test_actual_ogc_count_disagreement_fails(tmp_path):
 
 @pytest.mark.parametrize("options", [
     {"catalog_status": 503}, {"ogc_status": 503}, {"geo_status": 503}, {"odata_status": 503},
+    {"catalog_status": 404}, {"ogc_status": 404}, {"geo_status": 404}, {"odata_status": 404},
 ])
-def test_error_status_with_plausible_success_body_cannot_pass(tmp_path, options):
+def test_error_status_with_plausible_success_body_fails(tmp_path, options):
     scenario, _, _ = exercise(tmp_path, [{"id": "2"}], **options)
-    assert scenario["status"] == "blocked"
+    assert scenario["status"] == "fail"
 
 
 @pytest.mark.parametrize("service_layers", [(), ({"id": 0}, {"id": 1})])

@@ -214,8 +214,33 @@ def test_absent_lock_is_regenerated_from_the_consumed_manifest(tmp_path):
 
     k.ensure_lock(lock, manifest, generate)
     assert calls == [(manifest, tmp_path / 'compatibility-matrix.yaml')]
-    doc, = k.emit(k.Verdict('gate-security', 'pass', manifest, digest, lock=lock), tmp_path / 'receipt')
+    doc, = k.emit(k.Verdict('gate-security', 'pass', manifest, digest, lock=lock,
+                            proof={'severity': 'CRITICAL'}), tmp_path / 'receipt')
     assert (doc['row'], doc['platformLockDigest']) == ('supply-scan', digest)
+
+
+@pytest.mark.parametrize('proof', [None, {}, {'severity': ''}, {'severity': 'LOW'}, {'severity': 'HIGH'}])
+def test_security_receipt_requires_critical_severity(tmp_path, proof):
+    with pytest.raises(ValueError, match='CRITICAL'):
+        run(tmp_path, gate='gate-security', proof=proof)
+    assert not (tmp_path / 'receipt').exists()
+
+
+@pytest.mark.parametrize('severity', ['CRITICAL', 'HIGH,CRITICAL', 'HIGH, CRITICAL'])
+def test_security_receipt_accepts_critical_severity(tmp_path, severity):
+    doc, = run(tmp_path, gate='gate-security', proof={'severity': severity})
+    assert doc['row'] == 'supply-scan'
+
+
+def test_security_workflow_constrains_severity_and_passes_report_proof():
+    root = Path(__file__).resolve().parents[1]
+    workflow = yaml.safe_load((root / '.github/workflows/gate-security.yml').read_text())
+    dispatch_severity = workflow[True]['workflow_dispatch']['inputs']['severity']
+    assert dispatch_severity['type'] == 'choice'
+    assert dispatch_severity['options'] == ['CRITICAL']
+    step = next(s for j in workflow['jobs'].values() for s in j.get('steps', [])
+                if s.get('uses') == './.github/actions/kept-gate-receipt')
+    assert step['with'].get('proof') == 'out/gate-report.json'
 
 
 def test_regenerated_lock_for_another_candidate_cannot_emit(tmp_path):

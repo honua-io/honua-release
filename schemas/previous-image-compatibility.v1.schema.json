@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://honua.io/schemas/previous-image-compatibility.v1.schema.json",
+  "title": "Previous image on the new schema",
+  "description": "What honua-server's previous-image check measured: the previous release's image started on the schema the candidate commit migrated, read a layer, wrote to it and read the write back. Only this passing shape is accepted.",
+  "type": "object",
+  "required": ["schema", "candidate", "outcome", "previous", "ready", "journal", "journal_after", "smoke"],
+  "properties": {
+    "schema": {"const": "honua.previous-image-compatibility/v1"},
+    "candidate": {"description": "The honua-server commit whose migrations ran", "$ref": "#/$defs/commit"},
+    "outcome": {"const": "compatible"},
+    "previous": {
+      "type": "object",
+      "required": ["image", "revision"],
+      "properties": {
+        "image": {"description": "The image that ran, by digest", "type": "string", "pattern": "^ghcr\\.io/honua-io/honua-server@sha256:[0-9a-f]{64}$"},
+        "revision": {"$ref": "#/$defs/commit"}
+      }
+    },
+    "ready": {"const": true},
+    "journal": {"$ref": "#/$defs/journal"},
+    "journal_after": {"$ref": "#/$defs/journal"},
+    "smoke": {
+      "type": "object",
+      "required": ["count_before", "written", "count_after", "read_back"],
+      "properties": {
+        "count_before": {"type": "integer", "minimum": 1},
+        "written": {"const": true},
+        "count_after": {"type": "integer", "minimum": 2},
+        "read_back": {"const": 1}
+      }
+    }
+  },
+  "$defs": {
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "journal": {"description": "The applied migrations, in order", "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+  }
+}

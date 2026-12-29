@@ -12,6 +12,7 @@ on:
         type: string
 permissions:
   contents: read
+  id-token: write
 jobs:
   produce:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
@@ -26,8 +27,25 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install PyYAML
-      # Receipts are written only when gate.verify_installed confirms this candidate's stack.
-      # A missing harness or a bad cohort fails the step and leaves nothing to upload.
+      # The producer only describes the cohort's gate stack in CloudFormation; it never changes one.
+      - name: Assume the gate release role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-ai-release-${{ github.run_id }}
+      - name: Assume the Launch Stack lane role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
+          role-chaining: true
+          role-skip-session-tagging: true
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-ai-lane-${{ github.run_id }}
+      # Receipts are written only when CloudFormation confirms the cohort's gate stack served this
+      # candidate. An unconfirmed stack or a bad cohort fails the step and leaves nothing to upload.
       - name: Produce receipts or leave none
         env:
           SERVER_SHA: ${{ inputs.server_sha }}

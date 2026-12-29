@@ -1,8 +1,9 @@
-"""Compare the GA server's installed identity, runtime version and OCI version.
+"""Compare the candidate server's installed identity, runtime version and OCI version.
 
 Evidence comes from the actual Compose candidate container and its pulled image.
 The install/rollback phases cannot substitute for a missing candidate observation.
-RC/nightly runs retain their existing policy until they carry a versioned pair.
+Promotion publishes a candidate's bytes without rebuilding them, so every candidate must already
+report the version it would be published under.
 
 The server image stamps its informational version as `<version>+<sha7>` (honua-server Dockerfile,
 scripts/ci/container-version.py), so the runtime answer may carry exactly that build suffix. The
@@ -31,10 +32,8 @@ def runtime_platform_version(observed, source_revision) -> str | None:
 
 
 def version_evidence(pair: dict, phases: dict) -> dict:
-    """Return a receipt fragment; missing or inconsistent GA evidence fails closed."""
+    """Return a receipt fragment; missing or inconsistent evidence fails closed."""
     expected = pair.get("candidate_version")
-    if expected in (None, ""):
-        return {"status": "not-applicable", "why": "pair has no platform version requirement"}
     result = {"status": "fail", "expectedVersion": expected}
     try:
         if not isinstance(expected, str) or artifact_version(expected) != expected:

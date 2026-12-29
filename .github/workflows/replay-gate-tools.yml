@@ -1,0 +1,44 @@
+# The requests of the restore drill, the live failure suite and the security gate, sent to the pinned server every day.
+# The self-tests replay the same requests on recorded answers; this finds a server that no longer answers as recorded.
+name: replay-gate-tools
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "11 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: replay-gate-tools
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      E2E_HTTPS: "on"
+      E2E_OUT: ${{ github.workspace }}/e2e/out
+      E2E_TLS_DIR: ${{ github.workspace }}/e2e/out/tls
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt "requests>=2.31"
+      - name: Boot the pinned server
+        run: bash e2e/harness/boot.sh up
+      - name: Compare its answers to the gate tools with the recorded ones
+        env:
+          HONUA_ADMIN_PASSWORD: honua-console-dev-key
+        run: python tools/replay_gate_tools.py check --cafile "$E2E_TLS_DIR/tls.crt"
+      - name: Show the server's log
+        if: failure()
+        run: docker compose -f e2e/harness/compose.candidate.yml -f e2e/harness/compose.https.yml logs --tail 200 server
+      - name: Stop the server
+        if: always()
+        run: bash e2e/harness/boot.sh down

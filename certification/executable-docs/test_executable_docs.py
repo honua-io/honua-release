@@ -392,7 +392,7 @@ def test_js_sdk_readme_is_the_github_copy():
     documents = sources["documents"]
     readme = next(d for d in documents if d["repo"] == "honua-io/honua-sdk-js" and d["path"] == "README.md")
     assert readme["revision"] == {"defaultBranch": True}
-    assert readme["sourceBuild"] is True
+    assert "sourceBuild" not in readme
     pinned = {
         "INSTALL.md": "honua-sdk-js",
         "docs/quickstart.md": "honua-sdk-js",

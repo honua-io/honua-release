@@ -27,11 +27,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../../harness/lib/common.sh"
 EXPECTED="$HERE/expected-tools.json"
 
-# S2 MUST reach the report on every path. `run_all.sh` swallows a driver's nonzero exit
-# (`|| echo "::warning:: driver $d exited non-zero"`) and `report.sh` assembles the verdict from
-# whatever rows exist with no required-scenario list, so a driver that dies mid-way — one unguarded
-# `jq` on a malformed response under `set -e` is enough — drops S2 silently and the gate can read
-# green having never evaluated it. Two defences: `jq_or` below never fails the shell, and this trap
+# S2 MUST reach the report on every path, with its reason: one unguarded `jq` on a malformed response
+# under `set -e` is enough to end the driver mid-way. Two defences: `jq_or` below never fails the shell, and this trap
 # emits a hard S2 failure if the driver leaves without one.
 S2_EMITTED=false
 emit_s2() { # status why [evidence-json]
@@ -323,9 +320,7 @@ call_results="[]"
 non_error_ok=true
 for tool in $(jq -r '.criticalTools[]' "$EXPECTED") honua_list_capabilities honua_list_layers; do
   rpc tools/call "$(jq -nc --arg n "$tool" '{name:$n,arguments:{}}')"
-  transport_err="$(jget '.error.message // empty')"
-  is_err="$(jget '.result.isError // empty')"
-  status="ok"; [ -n "$transport_err" ] && status="transport-error"; [ "$is_err" = "true" ] && status="tool-error"
+  status="$(tool_call_status)"
   call_results="$(jq -nc --argjson acc "$call_results" --arg t "$tool" --arg s "$status" '$acc + [{tool:$t,result:$s}]')"
   # The two read-only tools must be genuinely non-error; the mutating critical tools must at least
   # respond over JSON-RPC (no transport error) — a tool-error on empty args is an expected validation

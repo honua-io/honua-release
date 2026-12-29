@@ -61,4 +61,4 @@ def test_unverified_or_incompatible_publication_cannot_reach_model_constructor(c
     if change == 'changed-index-digest': proof['runtimeBundleDigest'] = 'sha256:'+'b'*64
     if change == 'unversioned': proof['indexReference']['versionId'] = 'null'
     if change == 'extra-claim': proof['compatible'] = True
-    with pytest.raises((PackError, ValueError)): validate_worker_runtime(worker)
+    with pytest.raises(PackError): validate_worker_runtime(worker)

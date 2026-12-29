@@ -20,6 +20,7 @@ import shutil
 import yaml
 
 HERE = Path(__file__).resolve().parent
+RESULT_FRAME = HERE.parent/'installed-clients/mcp_result_frame.mjs'
 
 
 def digest(path):
@@ -238,6 +239,7 @@ def main():
             raise RuntimeError('generated MCP client pin differs from reviewed installed pair')
         for name in ['fixture.mjs', 'request.mjs', 'layer-identity.mjs']:
             shutil.copyfile(HERE/name, consumer/name)
+        shutil.copyfile(RESULT_FRAME, consumer/RESULT_FRAME.name)
         write(root/'state.json', {'schemaVersion':'honua.sdk1401-replay-preparation/v1',
             'platformSha256':args.platform_sha256, 'setupSha256':args.setup_sha256,
             'releaseCommit':actual, 'releaseVerifierSha256':digest(release/'tools/verify_client_artifacts.py'),
@@ -252,6 +254,7 @@ def main():
             'fixtureProducerSha256':digest(HERE/'fixture.mjs'),
             'requestProducerSha256':digest(HERE/'request.mjs'),
             'layerIdentityProducerSha256':digest(HERE/'layer-identity.mjs'),
+            'resultFrameProducerSha256':digest(RESULT_FRAME),
             'scope':'bounded-setup-style-only', 'port':19819})
         print('PREPARED: verified published pair and exact installer pin; no server started')
         return

@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mcp_map_package_validation as wire
 from mcp_render_validation import negative_output
 from mcp_execute_plan_validation import resource
+from mcp_result_frame import unframe_tool_result
 from mcp_deployment_workspace_store_oracle import instant, ticks, observation, rollback_selection, deployment, workspace, proposal
 
 OPERATIONS = ["tools/call:deploy_operations", "tools/call:propose_rollback", "resources/read:Deployment", "resources/read:Workspace"]
@@ -235,7 +236,8 @@ def workspace_read(result, expected, stores):
 
 
 def deploy_tool_output(result):
-    if (not isinstance(result, dict) or result.get("isError") is not False
+    result = unframe_tool_result(result)
+    if (result.get("isError") is not False
             or set(result) - {"isError", "structuredContent", "content"}
             or not isinstance(result.get("structuredContent"), dict)
             or not isinstance(result.get("content"), list)):

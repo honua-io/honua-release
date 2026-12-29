@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import re
+import subprocess
 
 import pytest
 import yaml
@@ -45,18 +47,22 @@ def test_a_report_with_no_cases_is_refused(tmp_path):
 
 
 def test_the_receipt_binds_the_candidate_and_fails_on_open_findings(tmp_path):
+    from test_release_promise_v2 import LOCK_BYTES, OBSERVED
     result = live.read_junit(write(tmp_path, JUNIT))
-    receipt = live.round_receipt(result, LOCK, {"serverDigest": "sha256:" + "0" * 64})
-    assert receipt["candidateId"] == promise.candidate_id(LOCK)
+    receipt = live.round_receipt(result, LOCK_BYTES, OBSERVED)
+    assert receipt["candidateId"] == promise.candidate_id(LOCK_BYTES)
     assert (receipt["row"], receipt["schema"], receipt["status"]) == ("live-regression", promise.RECEIPT_SCHEMA, "fail")
     assert receipt["checks"] == {"total": 4, "failed": 3}
+    unbound = live.round_receipt(result, LOCK, {"serverDigest": "sha256:" + "0" * 64})
+    assert unbound["status"] == "fail" and unbound["checks"] == {"total": 9, "failed": 8}
 
 
 def test_an_all_green_round_passes_and_writes_summary_and_receipt(tmp_path):
+    from test_release_promise_v2 import LOCK_BYTES, OBSERVED
     junit = write(tmp_path, JUNIT.split("<testcase classname=\"test_writes\"")[0] + "</testsuite></testsuites>")
     lock, observed = tmp_path / "lock.json", tmp_path / "observed.json"
-    lock.write_bytes(LOCK)
-    observed.write_text(json.dumps({"installerSha": "a" * 40}))
+    lock.write_bytes(LOCK_BYTES)
+    observed.write_text(json.dumps(OBSERVED))
     live.main(["--junit", str(junit), "--summary", str(tmp_path / "s.json"), "--expected-cases", "1",
                "--platform-lock-file", str(lock),
                "--observed", str(observed), "--out", str(tmp_path / "receipts")])
@@ -65,8 +71,36 @@ def test_an_all_green_round_passes_and_writes_summary_and_receipt(tmp_path):
     assert json.loads((tmp_path / "s.json").read_text())["checks"] == {"total": 1, "failed": 0}
 
 
+def test_a_green_round_with_mismatched_observed_fails_its_receipt(tmp_path):
+    from test_release_promise_v2 import LOCK_BYTES, OBSERVED
+    junit = write(tmp_path, JUNIT.split("<testcase classname=\"test_writes\"")[0] + "</testsuite></testsuites>")
+    result = live.read_junit(junit, expected_cases=1)
+    receipt = live.round_receipt(result, LOCK_BYTES, {**OBSERVED, "serverDigest": "sha256:" + "9" * 64})
+    assert receipt["status"] == "fail" and receipt["checks"] == {"total": 2, "failed": 1}
+
+
 def test_live_round_workflow_keeps_dispatch_and_call_without_schedule():
     workflow = yaml.safe_load((ROOT / ".github/workflows/live-round.yml").read_text(encoding="utf-8"))
     triggers = workflow.get("on") or workflow.get(True)
     assert "schedule" not in triggers
     assert {"workflow_call", "workflow_dispatch"} <= set(triggers)
+
+
+def test_the_round_compiles_the_protos_of_the_lock_and_never_a_typed_in_commit():
+    round_workflow = (ROOT / ".github/workflows/live-round.yml").read_text(encoding="utf-8")
+    action = (ROOT / ".github/actions/live-round/action.yml").read_text(encoding="utf-8")
+    assert not re.search(r"(?<!@)\b[0-9a-f]{40}\b", round_workflow + action)
+    called = yaml.safe_load(round_workflow)[True]["workflow_call"]["inputs"]
+    assert called["geospatial_grpc_sha"]["required"] is True
+    caller = yaml.safe_load((ROOT / ".github/workflows/candidate-round.yml").read_text(encoding="utf-8"))["jobs"]
+    assert caller["live-regression"]["with"]["geospatial_grpc_sha"] == "${{ needs.candidate.outputs.geospatial_grpc_sha }}"
+    assert caller["candidate"]["outputs"]["geospatial_grpc_sha"] == "${{ steps.lock.outputs.geospatial_grpc_sha }}"
+
+
+@pytest.mark.parametrize(("commit", "accepted"), [("7" * 40, True), ("", False), ("trunk", False), ("7" * 39, False)])
+def test_the_round_refuses_a_missing_or_moving_proto_commit(commit, accepted):
+    action = yaml.safe_load((ROOT / ".github/actions/live-round/action.yml").read_text(encoding="utf-8"))
+    script = action["runs"]["steps"][0]["run"]
+    done = subprocess.run(["bash", "-c", script], env={"GEOSPATIAL_GRPC_SHA": commit, "PATH": "/usr/bin:/bin"},
+                          capture_output=True, check=False)
+    assert (done.returncode == 0) is accepted

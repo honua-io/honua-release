@@ -22,6 +22,7 @@ from security_gate.parser_fuzz import (  # noqa: E402
     replay_reproducer,
     run_parser_fuzzing,
 )
+from security_gate.xml_routes import SOAP_PATH, SOAP_READER_REFUSAL  # noqa: E402
 import security_parser_fuzz as fuzz_cli  # noqa: E402
 
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "gate-security-regression.yml"
@@ -56,7 +57,7 @@ def _make_handler(state: _StubState):
             if state.leak_secret and "/api/v1/admin/import/upload" in self.path:
                 self._send(400, f"failed with {state.leak_secret}".encode("utf-8"))
                 return
-            self._send(400, b'{"error":"invalid input"}')
+            self._send(400, SOAP_READER_REFUSAL.encode() if self.path == SOAP_PATH else b'{"error":"invalid input"}')
 
         def _send(self, code: int, body: bytes) -> None:
             self.send_response(code)
@@ -122,7 +123,7 @@ def test_parser_fuzzing_emits_reproducer_on_5xx_and_replays(tmp_path: Path) -> N
         repro = json.loads(repro_path.read_text(encoding="utf-8"))
         assert report["status"] == "FAIL"
         assert repro["reproducers"]
-        assert all(entry["surface"] == "xml-fes-wfs-sld" for entry in repro["reproducers"])
+        assert all(entry["surface"] == "xml-wfs-soap" for entry in repro["reproducers"])
         assert all(entry["status"] == 500 for entry in repro["reproducers"])
         target = TargetConfig(base_url=url, sink_url="", admin_key="super-secret-admin-key")
         replayed = replay_reproducer(target, repro["reproducers"][0], timeout_s=2.0)

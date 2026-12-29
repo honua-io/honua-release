@@ -91,6 +91,30 @@
     {
       "id": "alerts.geofence",
       "reason": "Gated: disabled-by-configuration (geofence enter/exit alerting is not enabled on every deployment profile). Present in the manifest as supported=true but not asserted available on a bare/demo deployment."
+    },
+    {
+      "id": "serve.3d-tiles-scene",
+      "reason": "Experimental in 2026.1-rc.3: the server registers it with experimental maturity, opt-in and off by default (Capabilities:Experimental:serve.3d-tiles-scene:Enabled), so a boot advertises it supported=true, available=false. 3D scenes ship in rc.3 as experimental only; it is not a GA surface and is not asserted."
+    },
+    {
+      "id": "serve.i3s-scene",
+      "reason": "Experimental in 2026.1-rc.3: the server registers it with experimental maturity, opt-in and off by default (Capabilities:Experimental:serve.i3s-scene:Enabled), so a boot advertises it supported=true, available=false. 3D scenes ship in rc.3 as experimental only; it is not a GA surface and is not asserted."
+    },
+    {
+      "id": "serve.3d-geovolumes",
+      "reason": "Experimental in 2026.1-rc.3: OGC API - 3D GeoVolumes follows a candidate draft, not an OGC Standard. The server registers it with experimental maturity, opt-in and off by default (Capabilities:Experimental:serve.3d-geovolumes:Enabled); a server built before the GeoVolumes change does not advertise it at all. Not a GA surface and not asserted."
+    },
+    {
+      "id": "scene.catalog",
+      "reason": "Experimental in 2026.1-rc.3: the server registers it with experimental maturity, opt-in and off by default (Capabilities:Experimental:scene.catalog:Enabled), so a boot advertises it supported=true, available=false. 3D scenes ship in rc.3 as experimental only; it is not a GA surface and is not asserted."
+    },
+    {
+      "id": "scene.bim-ingest",
+      "reason": "Experimental in 2026.1-rc.3: the server registers it with experimental maturity, opt-in and off by default (Capabilities:Experimental:scene.bim-ingest:Enabled), so a boot advertises it supported=true, available=false. 3D scenes ship in rc.3 as experimental only; it is not a GA surface and is not asserted."
+    },
+    {
+      "id": "scene.pointcloud-ingest",
+      "reason": "Experimental in 2026.1-rc.3: the server registers it with experimental maturity, opt-in and off by default (Capabilities:Experimental:scene.pointcloud-ingest:Enabled), so a boot advertises it supported=true, available=false. 3D scenes ship in rc.3 as experimental only; it is not a GA surface and is not asserted."
     }
   ],
   "predecessors": [

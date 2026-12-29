@@ -16,7 +16,7 @@
     "checkout": "this repository's own checkout: the release docs that ship with the candidate"
   },
   "documents": [
-    {"repo": "honua-io/honua-sdk-js", "path": "README.md", "sourceBuild": true, "revision": {"defaultBranch": true}, "runtime": "node"},
+    {"repo": "honua-io/honua-sdk-js", "path": "README.md", "revision": {"defaultBranch": true}, "runtime": "node"},
     {"repo": "honua-io/honua-sdk-js", "path": "INSTALL.md", "revision": {"clientArtifact": "honua-sdk-js"}, "runtime": "node"},
     {"repo": "honua-io/honua-sdk-js", "path": "docs/quickstart.md", "sourceBuild": true, "revision": {"clientArtifact": "honua-sdk-js"}, "runtime": "node"},
     {"repo": "honua-io/honua-sdk-js", "path": "mcp/README.md", "sourceBuild": true, "revision": {"clientArtifact": "honua-mcp-server"}, "runtime": "node"},

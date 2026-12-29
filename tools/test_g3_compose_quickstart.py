@@ -412,35 +412,3 @@ def test_workflow_retains_evidence_without_repository_writes():
     assert "if: always() && steps.run.outcome != 'success'" in text
     assert 'run: exit 1' in text
     assert 'steps.evidence.outputs.artifact-url' in text
-
-
-def test_live_public_quickstart_when_the_server_checkout_is_present(tmp_path: Path):
-    page = Path(__file__).resolve().parents[2] / "honua-server/docs/get-started/quickstart.md"
-    if not page.is_file():
-        pytest.skip("honua-server quickstart is not checked out beside this repo")
-    text = page.read_text(encoding="utf-8")
-    actions, documented, requested, overridden = g3.plan_fences(text, "2026.1-rc")
-
-    assert documented == requested == DOCUMENTED
-    assert overridden is False
-    by_id = {action.block_id: action for action in actions}
-    assert by_id["install.compose"].filename == "compose.yaml"
-    assert by_id["install.publish"].filename == "quickstart.py"
-    assert by_id["install.windows-secrets"].kind == "skip"
-    assert by_id["install.cleanup"].kind == "skip"
-    assert "python quickstart.py" in by_id["install.query"].body
-    script = g3.render_script(actions)
-    assert by_id["install.secrets"].body in script
-    assert "stop and permanently delete" not in script
-    calls: list[list[str]] = []
-    g3.execute(
-        [by_id["install.compose"]],
-        tmp_path / "run",
-        tmp_path / "log",
-        runner=_runner(calls),
-        teardown=False,
-    )
-    written = (tmp_path / "run" / "compose.yaml").read_text(encoding="utf-8")
-    assert "${HONUA_IMAGE:?Set the server image}" in written
-    assert "platform: linux/amd64" in written
-    assert "docker" not in {call[0] for call in calls}

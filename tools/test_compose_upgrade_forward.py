@@ -9,7 +9,6 @@ import threading
 from urllib.parse import urlsplit
 
 import pytest
-import yaml
 
 from compose_upgrade_forward import RESTART_CHECKS, forward_evidence
 from compose_upgrade_prior import build_receipt, main
@@ -67,12 +66,12 @@ def test_valid_restart_passes_and_missing_restart_demotes_an_otherwise_valid_rec
     assert result["versionEvidence"]["status"] == "pass"
 
 
-def test_non_ga_policy_and_existing_failure_are_preserved():
+def test_existing_failure_is_preserved_and_a_pair_without_a_version_fails():
     pair, phases = evidence()
     assert receipt(pair, phases, status="blocked")["status"] == "blocked"
     assert receipt(pair, phases, status="fail")["status"] == "fail"
     pair.pop("candidate_version")
-    assert forward_evidence(pair, {}, {})["status"] == "not-applicable"
+    assert forward_evidence(pair, forward_observed(), phases)["status"] == "fail"
 
 
 @pytest.mark.parametrize("fault,reason", [
@@ -299,7 +298,7 @@ def test_vocabulary_db_snapshot_rejects_schema_or_duplicate_defects(damage, patt
         vocab.validate_db_snapshot(snap)
 
 
-def test_vocabulary_evidence_demotes_missing_or_failed_proof_and_brackets_workflow():
+def test_vocabulary_evidence_demotes_missing_or_failed_proof_and_brackets_upgrade():
     pair, phases = evidence()
     base = receipt(pair, phases)
     assert base["vocabularyEvidence"]["status"] == "pass"
@@ -308,11 +307,8 @@ def test_vocabulary_evidence_demotes_missing_or_failed_proof_and_brackets_workfl
                             phases=phases, harness={}, run="run", commit="commit")
     assert demoted["status"] == "fail"
     assert demoted["why"].startswith("vocabulary metadata preservation refused:")
-    assert vocab.vocabulary_evidence({"candidate_version": "2026.1.0-rc.2"}, {})["status"] == "not-applicable"
+    assert vocab.vocabulary_evidence({})["status"] == "fail"
 
-    workflow = yaml.safe_load(Path(".github/workflows/gate-upgrade.yml").read_text())
-    smoke = next(step for step in workflow["jobs"]["compose-upgrade"]["steps"] if step.get("id") == "smoke")
-    assert smoke["env"]["COMPOSE_UPGRADE_VOCABULARY_PROOF"] == "${{ steps.pair.outputs.candidate_version == '2026.1.0' }}"
     shell = Path("e2e/harness/upgrade-chaos.sh").read_text()
     assert 'rm -rf -- "$CU_VOCABULARY_STATE"' in shell
     rollback_fn = shell.split("run_compose_upgrade_rollback() {", 1)[1]

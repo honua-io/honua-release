@@ -176,6 +176,8 @@ def _assemble(tmp_path, fragments, expected):
 
     import yaml
     if not shutil.which("jq") or not shutil.which("bash"):
+        if os.environ.get("CI") == "true":
+            raise RuntimeError("jq and bash must be installed on CI")
         pytest.skip("jq/bash unavailable")
     workflow = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/gate-upgrade.yml").read_text())
     step = next(s for s in workflow["jobs"]["report"]["steps"] if s.get("id") == "assemble")

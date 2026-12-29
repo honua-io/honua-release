@@ -31,6 +31,21 @@ def load(path):
     return json.loads(raw)
 
 
+TOOL_ASSEMBLY = re.compile(r"tools/net([1-9][0-9]*)\.0/any/honua-gp\.dll")
+
+
+def tool_assembly(package):
+    """The packed CLI assembly and the .NET major version it targets."""
+    found = [match for match in map(TOOL_ASSEMBLY.fullmatch, package.namelist()) if match]
+    require(len(found) == 1, "Exactly one packed CLI assembly is required")
+    return found[0][0], int(found[0][1])
+
+
+def dotnet_major(path):
+    with zipfile.ZipFile(path) as package:
+        return tool_assembly(package)[1]
+
+
 def package_identity(path, source_sha):
     with zipfile.ZipFile(path) as package:
         nuspecs = [name for name in package.namelist() if name.endswith(".nuspec")]
@@ -45,7 +60,7 @@ def package_identity(path, source_sha):
         require(repository is not None and repository.get("commit") == source_sha and
                 repository.get("url", "").removesuffix(".git").rstrip("/") == "https://github.com/honua-io/honua-server",
                 "Package repository/source binding differs from the reviewed server source")
-        assembly = package.read("tools/net10.0/any/honua-gp.dll")
+        assembly = package.read(tool_assembly(package)[0])
         return version, sha256_hex(assembly)
 
 
@@ -61,7 +76,7 @@ def qualify(root, package, source_sha, *, expected_python_image=None):
     require(prepared.get("nupkg") == {"version": version, "sha256": file_sha256_hex(package)}, "Qualified package bytes/version differ")
     require(prepared.get("nuget") and prepared.get("wheels", {}).get("wheels"), "Locked dependency provenance is missing")
     sdk = prepared.get("sdk", {})
-    require(re.fullmatch(r"10\.0\.[0-9]+", sdk.get("version", "")) and
+    require(re.fullmatch(rf"{dotnet_major(package)}\.0\.[0-9]+", sdk.get("version", "")) and
             re.fullmatch(r"[0-9a-f]{64}", sdk.get("archiveSha256", "")), "Complete pinned .NET SDK archive identity required")
     require(re.fullmatch(r"(?:docker\.io/library/)?python@sha256:[0-9a-f]{64}", prepared.get("pythonBase", "")),
             "Reviewed immutable Python base required")

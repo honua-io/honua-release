@@ -55,4 +55,4 @@ def test_report_preserves_producer_failure_and_existing_verdicts(tmp_path, statu
     verdict = subprocess.run(['bash', '-c', enforce], cwd=tmp_path,
                              env={**env, 'OVERALL': report['overallStatus']},
                              capture_output=True, text=True, timeout=20)
-    assert verdict.returncode == (1 if expected == 'fail' else 0)
+    assert verdict.returncode == (0 if expected == 'pass' else 1)

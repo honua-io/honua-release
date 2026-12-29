@@ -14,7 +14,7 @@ export const planningDependencies = Object.freeze([
   "mcp_style_validation.py", "mcp_style_state.py", "mcp_ingest_publish_validation.py",
   "mcp_ingest_publish_state.py", "mcp_map_package_validation.py", "mcp_render_validation.py",
   "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs",
-  "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json",
+  "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"
 ]);
 export const planningOperation = "tools/call:plan_analysis";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");

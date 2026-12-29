@@ -12,15 +12,16 @@ label. Maintain that label on all high findings. The script never requests findi
 identifiers, titles, or bodies, suppresses API error content, and writes the sanitized
 receipt (`security-open-high.json`, mode `0600`) to the private artifacts directory.
 
-The receipt contains only the allowed public fields (`schema`, `row`, `status`,
-`serverSha`, `imageDigest`, `platformLockDigest`, `observedAt`, `assertions`, and
-`openHighFindings`). Zero produces `PASS`; a positive count produces `FAIL` and exits
-non-zero. Invalid candidate identity, inaccessible or public sources, missing labels, and
-malformed or partial API responses fail without leaving a receipt (any earlier receipt is
-removed before collection).
+The receipt uses the release promise v2 schema (`honua.release-promise-receipt/v2`) and
+contains only the allowed public fields (`schema`, `row`, `candidateId`, `executed`,
+`checks`, `status`, `observedAt`, `observed`, and `openHighFindings`), as defined by
+`SECURITY_SUMMARY_FIELDS` in `tools/release_promise_v2.py`. Integer zero `openHighFindings`
+with zero failed checks produces `status: "pass"`; a positive count produces `status: "fail"`
+and exits non-zero. Invalid candidate identity, inaccessible or public sources, missing
+labels, and malformed or partial API responses fail without leaving a receipt (any earlier
+receipt is removed before collection).
 
-Wire the receipt into `tools/release_promise.py` (or `gate-release-promise.yml` / `promote.yml`) as a
-manifest input:
+Wire the receipt into `gate-release-promise.yml` / `promote.yml` as a manifest input:
 
 - Locally on the lane host: pass `--security-summary <path>` (or `SECURITY_SUMMARY_FILE`)
   pointing to the private artifacts directory file, together with `--security-summary-actor`
@@ -39,13 +40,13 @@ manifest input:
   `gate-release-promise.yml` run, so a newer dispatch for another candidate or by a non-founder blocks
   GA promotion until the founder re-dispatches for this candidate.
 
-`tools/release_promise.py` enforces exact canonical candidate identity, seven-day freshness,
-`assertions: {"privateScoped": true}`, integer-zero `openHighFindings`, founder actor
-authentication (`mikemcdougall`), and the strict public-field allowlist (rejecting any
-unexpected keys or ambiguous dual file+JSON inputs). The aggregate report records `actor`
-and `summarySha256`, which `rc_gate_window.py` rechecks against the Actions run's
-`triggering_actor` / `actor` at admission. Missing, stale, oversized, unauthenticated, or
-malformed inputs fail closed.
+`tools/release_promise_v2.py` enforces exact `candidateId` (SHA-256 of `platform-lock.json`
+bytes), `executed: true`, integer `checks` (`total > 0`, `failed == 0`), `status: "pass"`,
+matching `observed` identities, integer-zero `openHighFindings`, seven-day freshness, founder
+actor authentication (`mikemcdougall`), and the strict `SECURITY_SUMMARY_FIELDS` allowlist
+(rejecting unexpected keys). `rc_gate_window.py` imports `release_promise_v2` and rechecks the
+Actions run's `triggering_actor` / `actor` at admission. Missing, stale, oversized,
+unauthenticated, or malformed inputs fail closed.
 
 Trust boundary note: because `honua-release` CI holds no private tracker token, the actor
 check verifies which `gh` login dispatched `gate-release-promise.yml`, not an independent

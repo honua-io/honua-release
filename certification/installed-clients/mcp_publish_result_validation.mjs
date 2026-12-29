@@ -6,14 +6,14 @@ import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
-import { observeCandidateRequest, observedResponse, retainedHelperRefusal } from "./mcp_candidate_wire.mjs";
+import { observeCandidateRequest, observedResponse, retainedHelperRefusal, toolOutput } from "./mcp_candidate_wire.mjs";
 
 const required = ["fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_execute_plan_state.py", "mcp_execute_plan_validation.mjs", "mcp_execute_plan_validation.py",
   "mcp_fixed_client_launcher.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_fixed_sdk_runner.mjs", "mcp_ingest_publish_state.py",
   "mcp_ingest_publish_validation.mjs", "mcp_ingest_publish_validation.py", "mcp_map_package_validation.mjs", "mcp_map_package_validation.py",
   "mcp_plan_validation.py", "mcp_render_bootstrap.py", "mcp_render_validation.mjs", "mcp_render_validation.py", "mcp_style_state.py",
   "mcp_style_validation.mjs", "mcp_style_validation.py", "oracles.py", "regression.py", "render_png.py",
-  "mcp_publish_result_validation.mjs", "mcp_publish_result_validation.py", "mcp_publish_result_state.py", "mcp_publish_result_setup.py"];
+  "mcp_publish_result_validation.mjs", "mcp_publish_result_validation.py", "mcp_publish_result_state.py", "mcp_publish_result_setup.py", "mcp_result_frame.py", "mcp_result_frame.mjs"];
 const operation = "tools/call:publish_result";
 const immutable = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const image = value => typeof value === "string" && /^[^\s]+@sha256:[a-f0-9]{64}$/.test(value);
@@ -120,7 +120,7 @@ export function createPublishResultValidation({ directory, sourceSha, sha256, bo
         observed.runtimePrePublish = inspect(candidateSourceSha, candidateImage);
         if (!isDeepStrictEqual(observed.runtimeBefore, observed.runtimePrePublish)) throw new Error("candidate changed before actual publication mutation");
         const submitted = await tool("publish", args);
-        const published = submitted?.structuredContent;
+        const published = toolOutput(submitted);
         if (submitted?.isError === true || published?.status !== "Completed" || typeof published?.serviceUri !== "string") throw new Error("actual result publication is not completed");
         observed.snapshots.published = state();
         await call("fresh-resource", "resources/read", { uri: published.serviceUri });

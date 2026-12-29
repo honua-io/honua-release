@@ -4,9 +4,11 @@ import json
 
 import pytest
 
+from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError, ReadinessPendingError
+from leftover_account_fake import LeftoverAccount
 from native_ecs_attempt import StackAttempt, open_attempt
-from native_ecs_lifecycle import QualificationRun, ReadinessWait, qualify_installation, verify_installation
+from native_ecs_lifecycle import QualificationRun, ReadinessWait, cleanup_stack, qualify_installation, verify_installation
 from test_launch_stack_observations import DIGEST, IMAGE, STACK, FakeAws
 
 STACK_ID = f'arn:aws:cloudformation:us-east-1:000000000000:stack/{STACK}/00000000-0000-0000-0000-000000000001'
@@ -34,6 +36,7 @@ class LifecycleAws(FakeAws):
         self.paginate_inventory = False
         self.inventory_continuations = 0
         self.cleanup_template = _UNSET
+        self.account = LeftoverAccount()
 
     def scope(self):
         return '000000000000', 'us-east-1'
@@ -61,6 +64,10 @@ class LifecycleAws(FakeAws):
         return {}
 
     def __call__(self, service, operation, *args):
+        if self.account.answers(service, operation):
+            return self.account(service, operation, *args)
+        if operation == 'list-stacks':
+            return {'StackSummaries': [{'StackName': STACK, 'StackId': STACK_ID}]}
         if operation == 'list-stack-resources' and self.paginate_inventory:
             resources = self.data[operation]['StackResourceSummaries']
             if args[-2:] == ('--next-token', 'page-2'):
@@ -178,7 +185,7 @@ def test_failed_journey_deletes_on_first_attempt_and_keeps_original_error(attemp
     operations = [call[1] for call in aws.calls]
     assert operations[0] == 'describe-stacks'
     assert operations[operations.index('delete-stack') - 1] == 'list-stack-resources'
-    assert aws.calls[-1][1] == 'list-stack-resources'
+    assert 'list-stack-resources' in operations[operations.index('delete-stack') + 1:]
 
 
 def test_wrong_runtime_digest_skips_journey_and_still_deletes(attempt):
@@ -188,6 +195,72 @@ def test_wrong_runtime_digest_skips_journey_and_still_deletes(attempt):
     with pytest.raises(ObservationError, match='platform digest'):
         qualify_installation(aws, candidate, _run(attempt, lambda _: pytest.fail('journey ran')))
     assert aws.delete_count == 1
+
+
+class FailedInstallAws(LifecycleAws):
+    """An install that failed late and could not roll back: CloudFormation refuses to update it."""
+
+    def __init__(self, blocking=()):
+        super().__init__()
+        self.blocking = set(blocking)
+
+    def prepare_delete(self, stack_id):
+        raise ObservationError('Cannot disable deletion protection while stack is in ROLLBACK_FAILED')
+
+    def __call__(self, service, operation, *args):
+        if operation == 'wait' and args[0] == 'stack-create-complete':
+            self.stack['StackStatus'] = 'ROLLBACK_FAILED'
+            raise AwsCommandError('aws cloudformation wait failed')
+        if operation == 'wait' and self.blocking:
+            self.stack['StackStatus'] = 'DELETE_FAILED'
+            for resource in self.data['list-stack-resources']['StackResourceSummaries']:
+                if resource['LogicalResourceId'] in self.blocking:
+                    resource['ResourceStatus'] = 'DELETE_FAILED'
+            raise AwsCommandError('aws cloudformation wait failed')
+        return super().__call__(service, operation, *args)
+
+
+def test_an_install_that_failed_to_roll_back_is_deleted_without_an_update(attempt):
+    aws = FailedInstallAws()
+    with pytest.raises(AwsCommandError):
+        qualify_installation(aws, CANDIDATE, _run(attempt))
+    assert aws.delete_count == 1 and aws.stack['StackStatus'] == 'DELETE_COMPLETE'
+
+
+def test_a_failed_update_rollback_still_has_deletion_protection_turned_off_first(attempt):
+    aws = FailedInstallAws()
+    aws.stack['StackStatus'] = 'UPDATE_ROLLBACK_FAILED'
+    with open_attempt(attempt, IMAGE) as owned:
+        owned.pin_arn(STACK_ID)
+        with pytest.raises(ObservationError, match='Cannot disable deletion protection'):
+            cleanup_stack(aws, owned, aws.stack)
+    assert aws.delete_count == 0
+
+
+def test_a_protected_resource_that_blocks_the_deletion_is_named(attempt):
+    aws = FailedInstallAws(blocking=['Service'])
+    with pytest.raises(ObservationError, match=r'blocked by Service \(AWS::ECS::Service\)'):
+        qualify_installation(aws, CANDIDATE, _run(attempt))
+
+
+def test_a_failed_install_with_termination_protection_is_not_deleted(attempt):
+    aws = FailedInstallAws()
+    aws.stack['EnableTerminationProtection'] = True
+    with pytest.raises(ObservationError, match='termination protection'):
+        qualify_installation(aws, CANDIDATE, _run(attempt))
+    assert aws.delete_count == 0
+
+
+@pytest.mark.parametrize('created_id', [None, STACK_ID[:-1] + '2'])
+def test_a_failed_install_this_attempt_did_not_create_is_not_deleted(attempt, created_id):
+    aws = FailedInstallAws()
+    aws.stack['StackStatus'] = 'ROLLBACK_FAILED'
+    with open_attempt(attempt, IMAGE) as owned:
+        if created_id:
+            owned.pin_arn(created_id)
+        with pytest.raises(ObservationError, match='ROLLBACK_FAILED'):
+            cleanup_stack(aws, owned, aws.stack)
+    assert aws.delete_count == 0
 
 
 def test_retained_resource_fails_cleanup(attempt):
@@ -331,7 +404,7 @@ def test_install_and_cleanup_follow_paginated_resource_inventory(attempt):
     with pytest.raises(RuntimeError, match='journey failed'):
         qualify_installation(aws, CANDIDATE, _run(attempt, fail_journey))
     assert aws.delete_count == 1
-    assert aws.inventory_continuations == 3
+    assert aws.inventory_continuations == 4
 
 
 RETAINED_TEMPLATE_DICT = {
@@ -416,8 +489,14 @@ def test_prepare_delete_removals_before_inventory_succeed_cleanup(attempt):
 def test_template_retained_delete_skipped_resources_succeed_cleanup(attempt, template_body):
     aws = _aws_with_extra_resources(template_body)
     aws.skipped_resources = {'AuditLogs', 'ProtectionTrail'}
+    aws.account.log_groups = {'audit-logs': 1_797_760_800_000}
+    aws.account.add_snapshot('final', 'db-1', '2026-12-20T10:00:00+00:00')
     result = qualify_installation(aws, CANDIDATE, _run(attempt))
-    assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE' and result['cleanup']['remainingResources'] == []
+    assert result['cleanup']['stackStatus'] == 'DELETE_COMPLETE'
+    assert result['cleanup']['remainingResources'] == [
+        {'type': 'AWS::CloudTrail::Trail', 'logicalId': 'ProtectionTrail', 'state': 'kept', 'accepted': True},
+        {'type': 'AWS::Logs::LogGroup', 'logicalId': 'AuditLogs', 'state': 'kept', 'accepted': True},
+        {'type': 'AWS::RDS::DBSnapshot', 'logicalId': 'Database', 'name': 'final', 'state': 'kept', 'accepted': True}]
     assert aws.delete_count == 1
 
 
@@ -431,6 +510,14 @@ def test_non_retained_delete_skipped_resource_fails_cleanup(attempt, template_bo
     aws = _aws_with_extra_resources(template_body)
     aws.skipped_resources = skipped
     with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
+        qualify_installation(aws, CANDIDATE, _run(attempt))
+    assert aws.delete_count == 1
+
+
+def test_cleanup_fails_when_what_is_left_cannot_be_read(attempt):
+    aws = LifecycleAws()
+    aws.account.errors = {'list-buckets': 'AccessDenied'}
+    with pytest.raises(ObservationError, match=r'could not be read: buckets .*AccessDenied'):
         qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.delete_count == 1
 
@@ -450,7 +537,7 @@ def test_invalid_template_fails_cleanup_when_delete_skipped(attempt, bad_templat
     aws = LifecycleAws()
     aws.cleanup_template = bad_template
     aws.skipped_resources = {'Service'}
-    with pytest.raises(ObservationError, match='Stack resource deletion was not confirmed'):
+    with pytest.raises(ObservationError, match='could not be read: .*template is unreadable'):
         qualify_installation(aws, CANDIDATE, _run(attempt))
     assert aws.delete_count == 1
 

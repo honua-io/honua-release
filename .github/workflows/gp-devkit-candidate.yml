@@ -18,11 +18,6 @@ on:
         description: "Reviewed python@sha256 base image for Linux x64"
         required: true
         type: string
-      sdk_version:
-        description: "Exact complete .NET 10 SDK archive from Microsoft release metadata"
-        required: true
-        default: "10.0.302"
-        type: string
 
 permissions:
   contents: read
@@ -37,6 +32,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       package_sha256: ${{ steps.identity.outputs.sha256 }}
+      sdk_version: ${{ steps.sdk.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,12 +42,11 @@ jobs:
           SERVER_SHA: ${{ inputs.server_sha }}
           PACKAGE_VERSION: ${{ inputs.version }}
           PYTHON_IMAGE: ${{ inputs.python_image }}
-          SDK_VERSION: ${{ inputs.sdk_version }}
         run: |
           python3 - <<'PY'
           import os, re
           patterns = {"SERVER_SHA": r"[0-9a-f]{40}", "PACKAGE_VERSION": r"[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+",
-                      "PYTHON_IMAGE": r"(?:docker.io/library/)?python@sha256:[0-9a-f]{64}", "SDK_VERSION": r"10\.0\.[0-9]+"}
+                      "PYTHON_IMAGE": r"(?:docker.io/library/)?python@sha256:[0-9a-f]{64}"}
           for name, pattern in patterns.items():
               if not re.fullmatch(pattern, os.environ[name]): raise SystemExit("Invalid immutable candidate input: " + name)
           PY
@@ -70,17 +65,25 @@ jobs:
           set -euo pipefail
           test "$(git -C server rev-parse HEAD)" = "$SERVER_SHA"
           git -C server merge-base --is-ancestor "$SERVER_SHA" refs/remotes/origin/trunk
+      - name: Read the SDK the server builds with
+        id: sdk
+        run: |
+          set -euo pipefail
+          VERSION="$(PYTHONPATH=tools python3 -c 'import gp_fetch_sdk; print(gp_fetch_sdk.global_json_version("server/global.json"))')"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: ${{ inputs.sdk_version }}
+          dotnet-version: ${{ steps.sdk.outputs.version }}
+      # The server's global.json selects the SDK only for commands that run inside the checkout.
       - name: Pack the actual CLI with source provenance
+        working-directory: server
         env:
           SERVER_SHA: ${{ inputs.server_sha }}
           PACKAGE_VERSION: ${{ inputs.version }}
           MSBUILDDISABLENODEREUSE: "1"
         run: |
           set -euo pipefail
-          dotnet pack server/src/Honua.Geoprocessing.Cli/Honua.Geoprocessing.Cli.csproj \
+          dotnet pack src/Honua.Geoprocessing/Cli/Honua.Geoprocessing.Cli.csproj \
             --configuration Release --output "$GITHUB_WORKSPACE/package" \
             -p:UseSharedCompilation=false -p:Version="$PACKAGE_VERSION" -p:PackageVersion="$PACKAGE_VERSION" \
             -p:RepositoryUrl=https://github.com/honua-io/honua-server -p:RepositoryCommit="$SERVER_SHA" \
@@ -100,7 +103,7 @@ jobs:
           if len(packages) != 1: raise SystemExit("Exactly one CLI package required")
           version, _ = gate.package_identity(packages[0], os.environ["SERVER_SHA"])
           if version != os.environ["PACKAGE_VERSION"]: raise SystemExit("Package version differs from candidate")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output: output.write("sha256=" + gate.sha256(packages[0]) + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output: output.write("sha256=" + gate.file_sha256_hex(packages[0]) + "\n")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -135,7 +138,7 @@ jobs:
           python3 -m pytest tools/test_gp_devkit_artifacts.py tools/test_gp_fetch_sdk.py -q
       - name: Acquire a complete SDK using Microsoft's independent SHA-512
         env:
-          SDK_VERSION: ${{ inputs.sdk_version }}
+          SDK_VERSION: ${{ needs.package.outputs.sdk_version }}
         run: python3 tools/gp_fetch_sdk.py --version "$SDK_VERSION" --output sdk-input
       - name: Install, bootstrap, assemble and exercise both languages without a source checkout
         env:

@@ -2,8 +2,8 @@
 
 This source is a prerequisite for the original deployment/workspace proof in
 Refs #729. It does not qualify any of the original four operations or eight
-client rows, and does not replace the complete tenant/owner/role proof. All
-82 candidate rows, original policy and frozen release bindings remain unchanged.
+client rows, and does not replace the complete tenant/owner/role proof. This
+work changes no candidate rows, policy or frozen release bindings.
 
 ## Existing callers
 

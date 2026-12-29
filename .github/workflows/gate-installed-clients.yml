@@ -93,7 +93,8 @@ jobs:
             certification/installed-clients/test_regression_human_approval.py \
             certification/installed-clients/interop/test_interop_human_approval.py \
             certification/installed-clients/test_endpoint.py e2e/test_installed_clients_cloud.py \
-            certification/installed-clients/test_cloud_not_applicable.py certification/clients-through-waf/test_clients_through_waf.py -q
+            certification/installed-clients/test_cloud_not_applicable.py certification/clients-through-waf/test_clients_through_waf.py \
+            certification/installed-clients/test_mcp_layer_address.py certification/installed-clients/test_regression_publish.py -q
       # Qualification is explicit until every external prerequisite has a complete fresh proof.
       # Incomplete receipts are uploaded and fail; they never reactivate the blocked matrix row.
       - name: Install the independent vector reader
@@ -224,8 +225,9 @@ jobs:
         env:
           OVERALL: ${{ steps.assemble.outputs.overall_status }}
         run: |
-          echo "installed-clients gate: $OVERALL"
-          [ "$OVERALL" = "fail" ] && { echo "::error::installed-clients gate FAILED"; exit 1; } || echo "not red (blocked is not a pass)"
+          set -euo pipefail
+          echo "installed-clients gate: ${OVERALL:-empty}"
+          [ "$OVERALL" = "pass" ] || { echo "::error::installed-clients gate did not pass (overall=${OVERALL:-empty})"; exit 1; }
       - name: Emit candidate-bound release promise receipt
         if: ${{ success() && (inputs.platform_lock_digest) }}
         uses: ./.github/actions/kept-gate-receipt
@@ -284,7 +286,7 @@ jobs:
           set -uo pipefail
           python certification/clients-through-waf/clients_through_waf.py --manifest platform-manifest.yaml --out "$RESULT"
           [[ -s "$RESULT" ]] || { echo "::error::The client readers wrote no result"; exit 1; }
-          status=$(jq -r 'if .checks.failed == 0 then "pass" else "fail" end' "$RESULT")
+          status=$(jq -r 'if .checks.total > 0 and .checks.failed == 0 then "pass" else "fail" end' "$RESULT")
           echo "status=$status" >> "$GITHUB_OUTPUT"
           jq -r '.readers[] | "| \(.id) | \(.status) | \(.featureCount) of \(.expectedCount) | \(.forbidden403) |"' "$RESULT" \
             | { echo "| reader | status | features | 403s |"; echo "|---|---|---|---|"; cat; } >> "$GITHUB_STEP_SUMMARY"

@@ -93,11 +93,15 @@ cmd_check() {
   bash -n "$HERE/boot.sh" "$HERE/run_all.sh" "$HERE/seed/seed.sh" "$HERE/lib/tls-cert.sh"
   for d in "${DRIVERS[@]}"; do bash -n "$E2E_DIR/drivers/$d/run.sh"; done
   python3 -m py_compile "$E2E_DIR/drivers/formats/formats.py"
-  command -v node >/dev/null && node --check "$E2E_DIR/drivers/demos/drive.mjs" && echo "demos driver: parses"
-  jq -e . "$E2E_DIR/drivers/mcp/expected-tools.json" >/dev/null && echo "mcp snapshot: valid"
+  # Each check on its own line: left of && its failure would not end the script.
+  node --check "$E2E_DIR/drivers/demos/drive.mjs"
+  echo "demos driver: parses"
+  jq -e . "$E2E_DIR/drivers/mcp/expected-tools.json" >/dev/null
+  echo "mcp snapshot: valid"
   # The verdict logic is the gate. Fixture-test it here, in the static tier, so a regression that
   # would let a non-booting candidate go green fails on the PR that introduces it - with no images.
   bash "$HERE/test_report.sh"
+  bash "$HERE/test_run_all.sh"
   # S4 used to exit under set -e before emit_scenario, which left the gate green. This fixture
   # runs with no images: a refused realm render must be a failing scenario, and a stale project
   # must be removed before the port check.
@@ -120,12 +124,20 @@ cmd_run() {
 
   for d in "${DRIVERS[@]}"; do
     echo "== driver: $d =="
-    bash "$E2E_DIR/drivers/$d/run.sh" || echo "::warning:: driver $d exited non-zero"
+    if ! bash "$E2E_DIR/drivers/$d/run.sh"; then
+      echo "::error:: driver $d exited non-zero"
+      jq -nc --arg s "S-driver-$d" --arg why "driver $d exited non-zero" \
+        '{scenario:$s, status:"fail", why:$why, evidence:null}' >> "$E2E_OUT/scenarios.jsonl"
+    fi
   done
 
   [ "$booted" = 0 ] && bash "$HERE/boot.sh" down || true
 
   echo "== assembling gate-report.json =="
+  # A driver that exits 0 without a verdict on one of its scenarios fails the gate.
+  # Assigned before the export, which would hide that the list could not be read.
+  E2E_REQUIRED_SCENARIOS="${E2E_REQUIRED_SCENARIOS:-$(required_scenarios "$E2E_DIR/drivers")}"
+  export E2E_REQUIRED_SCENARIOS
   if assemble_report "$E2E_OUT"; then
     echo "== formatCoverage[] =="; jq -r '.formatCoverage[] | "  \(.format): read=\(.read) write=\(.write) roundtrip=\(.roundtrip)"' "$E2E_OUT/gate-report.json" || true
     cp "$E2E_OUT/gate-report.json" "$E2E_DIR/gate-report.json"

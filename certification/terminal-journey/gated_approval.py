@@ -12,7 +12,8 @@ from pathlib import Path
 import discovery
 import local_fixture
 from identities import _token, identity, principal_identity
-from transport import PROPOSAL_URI, ExecutionError, credential_values, describe_fields, masked_fields
+from transport import (PROPOSAL_URI, ExecutionError, credential_values, describe_fields, masked_fields, unframed,
+                       unframe_resource_result)
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "e2e" / "harness" / "lib"))
 import human_approval  # noqa: E402
@@ -167,7 +168,8 @@ class GatedApprovals:
     def proposal_operation_instance(self, proposal_id):
         """The operation instance a gated proposal will replay, from its MCP resume resource."""
         command = "read proposal resource"
-        result = self.transport.resource_read(PROPOSAL_URI + proposal_id, self.view(), self.principal(4))
+        read = self.transport.resource_read(PROPOSAL_URI + proposal_id, self.view(), self.principal(4))
+        result = unframed(command, unframe_resource_result, read)
         try:
             document = json.loads(result["contents"][0]["text"])
         except (KeyError, IndexError, TypeError, ValueError) as exc:

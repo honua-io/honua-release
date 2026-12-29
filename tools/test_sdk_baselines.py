@@ -85,7 +85,7 @@ def test_table_is_deterministic_and_does_not_imply_upgrade_support():
     assert "## UPGRADE EDGES" in output
     edges = output.split("## UPGRADE EDGES", 1)[1]
     assert "fresh install" not in edges
-    assert "No edge receipt is pinned; pre-release builds are not release identities" in edges
+    assert "No edge receipt is pinned here; consult release notes for any declared pre-release upgrade source" in edges
     assert "No later release is locked" in edges
     assert "restoring a verified pre-upgrade backup is required" in output
     assert "| honua-sdk-python | source pin only | unqualified |" in output
@@ -143,8 +143,7 @@ PUBLISHED = "8a0a06c815baefd49e7398d38a9f22642a8c80c5"
 RECEIPT = {"path": "certification/sources/server-publication-history.v1.json",
            "uri": "https://github.com/honua-io/honua-release/blob/0dd9b7a37ab4ee0dd02c17632e3de9e9eeeeddbd/"
                   "certification/sources/server-publication-history.v1.json",
-           "sha256": "sha256:3069fde14a32cc579e4ee92cbe7e86bd88a14c1405df94457e1393c63fe092d1",
-           "maxAgeDays": 14}
+           "sha256": "sha256:3069fde14a32cc579e4ee92cbe7e86bd88a14c1405df94457e1393c63fe092d1"}
 ADVERTISED = frozenset({"ai.mcp-discovery", "discovery.capability-manifest",
                         "serve.geoservices-featureserver", "serve.ogc-api-features"})
 
@@ -208,8 +207,11 @@ def test_a_platform_version_no_server_artifact_ships_is_not_a_floor():
 
 
 def test_a_lock_without_a_platform_version_or_receipt_stays_unqualified():
-    assert all("does not name" in error for error in findings(first_release_lock(platform_id="snapshot")))
-    assert all("publication-history receipt" in error for error in findings(first_release_lock(receipt=False)))
+    for lock, reason in ((first_release_lock(platform_id="snapshot"), "does not name"),
+                         (first_release_lock(receipt=False), "publication-history receipt")):
+        errors = findings(lock)
+        assert len(errors) == len(SDK_COMPONENTS)
+        assert all(reason in error for error in errors)
 
 
 def test_an_explicit_publisher_release_version_takes_precedence():

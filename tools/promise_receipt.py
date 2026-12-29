@@ -31,6 +31,20 @@ def receipt(row: str, lock_bytes: bytes, measured: Measured) -> dict:
             'observed': {name: observed[name] for name in observed_names(row) if name in observed}}
 
 
+def identity_failures(row: str, lock_bytes: bytes, observed: dict) -> list[str]:
+    """Observed identities missing from `observed`, unbound in the lock, or differing from it."""
+    identities = promise.Candidate.from_lock(lock_bytes).identities
+    return [name for name in observed_names(row)
+            if identities.get(name) is None or observed.get(name) != identities.get(name)]
+
+
+def verified_receipt(row: str, lock_bytes: bytes, measured: Measured) -> dict:
+    """Build a row receipt, counting each missing, unbound, or mismatched identity as failed."""
+    observed, (total, failed) = measured
+    missing = identity_failures(row, lock_bytes, observed)
+    return receipt(row, lock_bytes, Measured(observed, (total + len(missing), failed + len(missing))))
+
+
 def write_json(path: Path, document: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2, sort_keys=True) + '\n', encoding='utf-8')

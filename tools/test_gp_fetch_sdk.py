@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gp_fetch_sdk as sdk
 
-VERSION = "10.0.302"
+VERSION = "11.0.100"
 ARCHIVE = b"complete official SDK archive fixture"
 URL = f"https://builds.dotnet.microsoft.com/dotnet/Sdk/{VERSION}/dotnet-sdk-{VERSION}-linux-x64.tar.gz"
 
@@ -26,7 +26,7 @@ def test_exact_sdk_can_appear_in_both_primary_and_sdk_list():
     assert sdk.select(metadata(), VERSION) == (URL, hashlib.sha512(ARCHIVE).hexdigest())
 
 
-@pytest.mark.parametrize("version", ["latest", "10.0.x", "10.0.302-preview.1", "9.0.302", "10.0.999"])
+@pytest.mark.parametrize("version", ["latest", "11.0.x", "11.0.100-preview.1", "9.0.302", "11.0.999"])
 def test_missing_or_nonexact_versions_are_rejected(version):
     with pytest.raises(sdk.InputError):
         sdk.select(metadata(), version)
@@ -36,7 +36,7 @@ def test_missing_or_nonexact_versions_are_rejected(version):
     URL.replace("builds.dotnet.microsoft.com", "example.com"),
     URL.replace("https://", "http://"),
     URL.replace("https://", "https://user@"),
-    URL.replace("10.0.302/", "10.0.301/"),
+    URL.replace("11.0.100/", "11.0.101/"),
     URL + "?token=credential",
     URL + "#fragment",
 ])
@@ -46,6 +46,16 @@ def test_archive_cannot_escape_official_exact_version_path(url):
         entry["files"][0]["url"] = url
     with pytest.raises(sdk.InputError, match="official release path"):
         sdk.select(document, VERSION)
+
+
+def test_the_metadata_belongs_to_the_channel_of_the_version_that_global_json_names(tmp_path):
+    (tmp_path / "global.json").write_text(json.dumps(
+        {"sdk": {"version": VERSION, "rollForward": "latestFeature", "allowPrerelease": False}}))
+    assert sdk.global_json_version(tmp_path / "global.json") == VERSION
+    assert sdk.metadata_url(VERSION) == "https://builds.dotnet.microsoft.com/dotnet/release-metadata/11.0/releases.json"
+    (tmp_path / "global.json").write_text(json.dumps({"sdk": {"version": "11.0.x"}}))
+    with pytest.raises(sdk.InputError, match="exact stable"):
+        sdk.global_json_version(tmp_path / "global.json")
 
 
 def test_conflicting_official_entries_fail_closed():
@@ -59,7 +69,7 @@ def install_opener(monkeypatch, archive):
     class Opener:
         def open(self, url, timeout):
             assert timeout == 90
-            if url == sdk.METADATA:
+            if url == sdk.metadata_url(VERSION):
                 return io.BytesIO(json.dumps(metadata()).encode())
             assert url == URL
             return io.BytesIO(archive)

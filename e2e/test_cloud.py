@@ -80,14 +80,6 @@ def _hermetic_cell_env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
-def test_self_test_clears_every_cell_workflow_env_var():
-    import yaml
-    workflow = E2E_DIR.parent / ".github/workflows/e2e-cloud-aws-cell.yml"
-    cell = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-    leaked = {name for name in cell.get("env", {}) if name.startswith(("HONUA_", "CELL_"))} - set(_CELL_WORKFLOW_ENV)
-    assert not leaked, f"cell workflow env reaches the self-test unreset: {sorted(leaked)}"
-
-
 def test_bedrock_flag_from_the_cell_env_does_not_reach_a_test():
     assert "HONUA_ENABLE_BEDROCK_AI" not in os.environ
 
@@ -768,8 +760,8 @@ def test_eks_teardown_passes_the_same_kms_var_it_applied(monkeypatch):
         _fake_eks_iac_root(monkeypatch, stack, declares_secret_encryption=True)
         target = _eks_env(monkeypatch)
         target._prefix = "honuaeksnrun123"
-        assert target._tf_vars() == target._tf_vars()
-        assert "-var=cluster_secret_encryption_enabled=false" in target._tf_vars()
+        assert target._tf_vars(destroy=True) == target._tf_vars()
+        assert "-var=cluster_secret_encryption_enabled=false" in target._tf_vars(destroy=True)
 
 
 def test_eks_rejects_a_broad_api_server_cidr(monkeypatch):
@@ -1508,11 +1500,10 @@ def test_reaper_covers_journey_workspace_and_attempts_destroy_after_cleanup_erro
     assert events == ["destroy"]
 
 
-def _cloud_workflows():
+def _cloud_workflow():
     import yaml
     workflows = E2E_DIR.parent / ".github/workflows"
-    return (yaml.safe_load((workflows / "e2e-cloud-aws.yml").read_text()),
-            yaml.safe_load((workflows / "e2e-cloud-aws-cell.yml").read_text()))
+    return yaml.safe_load((workflows / "e2e-cloud-aws.yml").read_text())
 
 
 def test_retained_cloud_driver_keeps_ecs_ga_and_lambda_and_eks_preview():
@@ -1703,7 +1694,7 @@ _FILE_STORAGE_PASSED = ("file_storage_provider", "file_storage_aws_s3_bucket_nam
 
 def test_serverless_file_storage_stays_off_on_an_older_root(monkeypatch):
     _serverless_env(monkeypatch)
-    for env in ("release-cells-file-storage-585192672263", None):
+    for env in ("release-cells-file-storage-123456789012", None):
         if env:
             monkeypatch.setenv("HONUA_AWS_CELL_FILE_STORAGE_BUCKET", env)
         else:
@@ -2422,10 +2413,10 @@ def test_application_key_reaches_the_journey_only_sealed_to_its_own_key():
         run_cloud.seal_key("cell-app-key", root / "public.pem", root / "key.sealed", run=run)
         assert b"application-key" not in (root / "key.sealed").read_bytes()
         assert run_cloud.open_key(root / "key.sealed", root / "private.pem") == "Honua-Gate-Aa1!application-key"
-    # Retired entry points cannot expose an application key through job outputs.
-    _, cell = _cloud_workflows()
-    assert set(cell["jobs"]) == {"retired"}
-    assert set(cell["jobs"]["retired"]["outputs"]) == {"status"}
+    # Retired entry point cannot expose an application key through job outputs.
+    workflow = _cloud_workflow()
+    assert set(workflow["jobs"]) == {"retired"}
+    assert set(workflow["jobs"]["retired"]["outputs"]) == {"status"}
 
 
 class _PhaseStub(_ServingStub):
@@ -3219,19 +3210,24 @@ def test_run_passes_the_cell_topology_to_the_extended_runner(monkeypatch, manage
 
 # S9-demos-geoprocessing: the verdict logic is unit-tested in node; the topology plumbing in run.sh is
 # exercised for real against a stub candidate serving a fake capability manifest.
-def test_demos_geoprocessing_topology_verdicts():
+def _require_node():
     node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
+    if node:
+        return node
+    if os.environ.get("CI") == "true":
+        raise RuntimeError("node must be installed on CI; demo driver tests cannot be skipped there")
+    pytest.skip("node is not installed")
+
+
+def test_demos_geoprocessing_topology_verdicts():
+    node = _require_node()
     completed = subprocess.run([node, "--test", str(E2E_DIR / "drivers/demos/gp-topology.test.mjs")],
                                capture_output=True, text=True, timeout=120)
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 def test_demo_gp_execution_diagnostics():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
+    node = _require_node()
     completed = subprocess.run([node, "--test", str(E2E_DIR / "drivers/demos/gp-execution.test.mjs")],
                                capture_output=True, text=True)
     assert completed.returncode == 0, completed.stdout + completed.stderr
@@ -3240,9 +3236,7 @@ def test_demo_gp_execution_diagnostics():
 # S9 demo call log (run 38192851328, aws-serverless): a gateway 5xx without CORS headers is a call
 # the sample made, not a shim failure; the editing/workbench verdicts name who answered.
 def test_demos_call_log_attributes_gateway_answers_and_cors_blocked_calls():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
+    node = _require_node()
     completed = subprocess.run([node, "--test", str(E2E_DIR / "drivers/demos/backend-calls.test.mjs")],
                                capture_output=True, text=True, timeout=120)
     assert completed.returncode == 0, completed.stdout + completed.stderr
@@ -3413,10 +3407,11 @@ def _mcp_handler(catalog, topology, signal, anonymous_leak=False):
         if name == "honua_list_capabilities":
             if args.get("fullExport"):
                 if not authed:
-                    return rpc_result({"isError": True, "structuredContent": {"code": "permission_denied"}})
-                return rpc_result({"structuredContent": {"toolCount": len(catalog), "resourceCount": 3,
-                                                         "tools": [{"name": n} for n in catalog]}})
-            return rpc_result({"structuredContent": {
+                    return rpc_result({"isError": True, "content": [],
+                                       "structuredContent": {"code": "permission_denied"}})
+                return rpc_result({"content": [], "structuredContent": {
+                    "toolCount": len(catalog), "resourceCount": 3, "tools": [{"name": n} for n in catalog]}})
+            return rpc_result({"content": [], "structuredContent": {
                 "toolCount": page, "resourceCount": 3, "totalToolCount": len(catalog), "totalResourceCount": 3,
                 "nextToolCursor": "t12",
                 "workflowViews": [{"name": dv["view"], "toolCount": dv["toolCount"], "revision": dv["revision"]}]}})
@@ -5287,13 +5282,10 @@ def test_verify_journey_expects_the_manifest_bound_server_identity(monkeypatch, 
     import cloud_journey
     seen = []
     monkeypatch.setattr(cloud_journey, "observed_server", lambda identity, image, pinned=None: seen.append(pinned) or {})
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError, match="journey attempt history"):
         run_cloud.verify_journey({"cell": "aws-eks/postgresql"}, {"journeyAttempts": "not-a-list"}, tmp_path)
     run_cloud_state = {"cell": "aws-eks/postgresql", "observedServer": {"source": "image-digest"}, "runningImage": "x"}
-    try:
-        run_cloud.verify_journey(run_cloud_state, {"journeyAttempts": []}, tmp_path)
-    except Exception:
-        pass
+    run_cloud.verify_journey(run_cloud_state, {"journeyAttempts": []}, tmp_path)
     assert seen and seen[-1] is not None and "components" in seen[-1]
 
 
@@ -5439,15 +5431,11 @@ def test_teardown_deletes_the_bedrock_cells_transcript_signer(monkeypatch):
 
 
 def test_retired_cell_workflow_never_hands_the_signing_seed_to_a_job():
-    _, cell = _cloud_workflows()
+    workflow = _cloud_workflow()
     seed = run_cloud.TRANSCRIPT_SIGNER_SEED_ENV
-    # Preserve caller compatibility without evaluating or forwarding any secret.
-    assert seed in cell[True]["workflow_call"]["secrets"]
-    assert seed not in json.dumps(cell.get("env", {}))
-    workflow, _ = _cloud_workflows()
-    for document in (workflow, cell):
-        assert set(document["jobs"]) == {"retired"}
-        assert seed not in json.dumps(document["jobs"])
+    assert seed not in json.dumps(workflow.get("env", {}))
+    assert set(workflow["jobs"]) == {"retired"}
+    assert seed not in json.dumps(workflow["jobs"])
 
 
 def test_ecs_bedrock_cell_raises_studio_proxy_limits_only_when_declared(monkeypatch):

@@ -94,31 +94,6 @@ def test_workflow_preserves_first_attempts_and_isolates_trials():
     assert 'verify_lock_binding' in script and 'docker image inspect' in script
 
 
-def test_ecs_readback_records_each_running_task_digest_and_refuses_mismatch():
-    import types
-    import terminal_model_ecs_image as ecs
-    digest, child = 'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64
-    manifest = {'components': {'honua-server': {'image': 'registry.example/honua:tag', 'digest': digest,
-        'platformDigests': {'amd64': child}, 'awsEcsArchitecture': 'x86_64'}}}
-    class Target:
-        _workdir = 'fixture'
-        def _tf(self, root, *args):
-            return types.SimpleNamespace(stdout={'ecs_cluster_name': 'cluster', 'ecs_service_name': 'service'}[args[-1]])
-    def run(cmd, **kwargs):
-        if cmd[2] == 'list-tasks':
-            body = {'taskArns': ['task-1']}
-        else:
-            body = {'tasks': [{'taskArn': 'task-1', 'lastStatus': 'RUNNING', 'containers': [
-                {'name': 'server', 'lastStatus': 'RUNNING', 'image': 'registry.example/honua@' + digest, 'imageDigest': child}]}]}
-        return types.SimpleNamespace(stdout=json.dumps(body))
-    proof = ecs.observe(Target(), manifest, run=run)
-    assert proof['observedDigests'] == [child]
-    assert proof['reference'] == 'registry.example/honua:tag@' + digest
-    wrong = {'components': {'honua-server': {**manifest['components']['honua-server'], 'platformDigests': {'amd64': 'sha256:' + 'c' * 64}}}}
-    with pytest.raises(ValueError, match='verification failed'):
-        ecs.observe(Target(), wrong, run=run)
-
-
 def test_ecs_lock_binding_requires_the_locked_platform_child(tmp_path):
     import hashlib
     import terminal_model_canary as canary
@@ -190,27 +165,6 @@ def test_lambda_lock_binding_requires_manifest_bytes_and_observed_mirror(tmp_pat
     manifest_path.write_text('{}')
     with pytest.raises(canary.CanaryError):
         canary.verify_lock_binding(lock_path, digest, manifest, proof, manifest_path)
-
-
-def test_lambda_readback_rejects_an_unexpected_ecr_digest():
-    import types
-    import terminal_model_ecs_image as cloud
-    source, mirror = ('sha256:' + c * 64 for c in 'ab')
-    manifest = {'components': {'honua-server': {'awsLambdaImage': 'registry.example/lambda:tag',
-        'awsLambdaDigest': source, 'awsLambdaEcrDigest': mirror}}}
-    class Target:
-        _workdir = 'fixture'
-        def _tf(self, root, *args):
-            return types.SimpleNamespace(stdout='function')
-    def response(digest):
-        def run(cmd, **kwargs):
-            body = {'Code': {'RepositoryType': 'ECR', 'ResolvedImageUri': 'ecr.example/server@' + digest},
-                    'Configuration': {'PackageType': 'Image'}}
-            return types.SimpleNamespace(stdout=json.dumps(body))
-        return run
-    assert cloud.observe_lambda(Target(), manifest, run=response(mirror))['observedDigests'] == [mirror]
-    with pytest.raises(ValueError, match='verification failed'):
-        cloud.observe_lambda(Target(), manifest, run=response(source))
 
 
 def test_terminal_trials_apply_aggregate_budget():

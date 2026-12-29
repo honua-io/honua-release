@@ -506,10 +506,7 @@ def test_codex_login_expiry_shapes(tmp_path):
 
 
 
-def test_the_cli_path_keeps_each_forwarded_result_and_the_channel_check_sees_an_elided_one(tmp_path):
-    """Sol console11 (PREREG A16): the CLI path kept only response digests, so an elided result passed the channel
-    check vacuously. RecordingProxy now keeps the exact forwarded result beside each action."""
-    import ai_arc_runner as R
+def test_the_cli_path_keeps_each_forwarded_result_beside_each_action(tmp_path):
     elided = {'content': [{'type': 'text', 'text': 'Structured result (1,093 chars) returned in structuredContent; '
                            'text summary elided to conserve context.'}], 'isError': False,
               'structuredContent': {'features': [{'id': i} for i in range(50)]}}
@@ -521,7 +518,5 @@ def test_the_cli_path_keeps_each_forwarded_result_and_the_channel_check_sees_an_
     with RecordingProxy(TOOLS, lambda *_: {'status': 'ok', 'result': next(results)}, cli, 1, 4) as proxy:
         proxy.rpc('tools/call', {'name': 'honua_query_features', 'arguments': {}})
         proxy.rpc('tools/call', {'name': 'honua_query_features', 'arguments': {}})
+    assert json.loads((cli / 'action-0001.response').read_text())['result'] == full
     assert json.loads((cli / 'action-0002.response').read_text())['result']['structuredContent'] == elided['structuredContent']
-    assert R.mcp_channel_gaps(tmp_path / 'ops') == ['cli/action-0002.response']
-    (cli / 'action-0001.response').unlink()                                  # an unrecorded result never passes
-    assert R.mcp_channel_gaps(tmp_path / 'ops') == ['cli/action-0001.response (unrecorded)', 'cli/action-0002.response']

@@ -111,9 +111,7 @@ def verify(api: Api, state: dict) -> dict:
             "checks": dict.fromkeys(CHECKS, True)}
 
 
-def preservation_evidence(pair: dict, observed: dict, contract: dict) -> dict:
-    if pair.get("candidate_version") != "2026.1.0":
-        return {"status": "not-applicable", "why": "pair is not the GA upgrade"}
+def preservation_evidence(observed: dict, contract: dict) -> dict:
     value = observed.get(contract["key"])
     checks = contract["checks"]
     try:
@@ -131,8 +129,8 @@ def credential_fields(value: dict) -> dict:
     return {field: identifier(value.get(field)) for field in ("connectionId", "apiKeyId")}
 
 
-def credential_evidence(pair: dict, observed: dict) -> dict:
-    return preservation_evidence(pair, observed, {
+def credential_evidence(observed: dict) -> dict:
+    return preservation_evidence(observed, {
         "key": "credentials", "checks": CHECKS, "fields": credential_fields})
 
 
