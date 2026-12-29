@@ -249,3 +249,38 @@ was hand-edited. `honua-server`, `honua-sdk-js` and `honua-sdk-python` extract b
 
 1.x to 2.x is a major release, which may remove surface. This refresh records reviewed release
 movement; the gate keeps failing on any unreviewed change at the next pin.
+
+## Server re-pin review (2026-12-29)
+
+honua-release#1800 re-pinned `honua-server` to `4b5ae4f18805` and did not refresh this baseline
+(captured at `45d2e6e741a9`), so `contract-rest-sdk` failed on gate-contract run 52600059375. The
+server was re-extracted at the manifest pin with `contract_surface.py update`; nothing was
+hand-edited. The three SDK surfaces extract byte-identically. **No operation, schema or parameter was
+removed**, and no parameter or property became required.
+
+- `ogc-edr-openapi.json` is new, with 7 `GET` operations: `/`, `/conformance`, `/openapi.json`,
+  `/collections`, `/collections/{collectionId}`, and its `position` and `cube` queries
+  (honua-server#11534).
+- `openapi.json` adds `POST /query` with its `AdHocQuery` schema (honua-server#12301), an optional
+  `cursor` parameter on `GET /collections/{collectionId}/items` (honua-server#11864), an optional
+  `If-Match` header on the item `DELETE`, and `f` and an HTML answer on `GET /api`. The existing
+  operations also document error answers they already gave.
+- **Removed request types:** `PATCH /collections/{collectionId}/items/{featureId}` no longer lists
+  `application/geo+json` or `application/json`; `application/merge-patch+json` stays. The server
+  already answered 415 to the other two, so the document was wrong (honua-server#11360).
+- **Renamed operation ids:** the six `ogc-tiles-openapi.json` operations keep their paths and take
+  the ids the standard gives (honua-server#12301). A client generated from the document gets new
+  method names:
+
+  | path | from | to |
+  |---|---|---|
+  | `/tiles` | `tilesets.getTilesets` | `tiles.dataset.vector.getTileSetsList` |
+  | `/tiles/{tileMatrixSetId}` | `tilesets.getTileset` | `tiles.dataset.vector.getTileSet` |
+  | `/tiles/{tileMatrixSetId}/{tileMatrix}/{tileRow}/{tileCol}` | `tilesets.getTile` | `tiles.dataset.vector.getTile` |
+  | `/collections/{collectionId}/tiles` | `collections.getTilesets` | `tiles.collection.vector.getTileSetsList` |
+  | `/collections/{collectionId}/tiles/{tileMatrixSetId}` | `collections.getTileset` | `tiles.collection.vector.getTileSet` |
+  | `/collections/{collectionId}/tiles/{tileMatrixSetId}/{tileMatrix}/{tileRow}/{tileCol}` | `collections.getTile` | `tiles.collection.vector.getTile` |
+
+- `ogc-styles-openapi.json` documents the 401 and 403 answers of the three write operations.
+- `ogc-coverages-`, `ogc-maps-` and `ogc-processes-openapi.json` change only the conformance text in
+  `info`.

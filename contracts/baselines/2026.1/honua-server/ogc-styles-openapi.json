@@ -89,6 +89,16 @@
         },
         "description": "A style with the requested identifier already exists"
       },
+      "Forbidden": {
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemDetails"
+            }
+          }
+        },
+        "description": "Administrator authorization required"
+      },
       "NotAcceptable": {
         "content": {
           "application/problem+json": {
@@ -118,6 +128,16 @@
           }
         },
         "description": "The stylesheet exceeds the configured size limit"
+      },
+      "Unauthorized": {
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemDetails"
+            }
+          }
+        },
+        "description": "Authentication required"
       },
       "UnsupportedMediaType": {
         "content": {
@@ -305,6 +325,12 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
@@ -381,6 +407,9 @@
           "204": {
             "description": "Style deleted"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
           "403": {
             "content": {
               "application/problem+json": {
@@ -389,7 +418,7 @@
                 }
               }
             },
-            "description": "The requested style is a protected per-layer default style"
+            "description": "Caller lacks administrator access or the requested style is a protected per-layer default style"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -497,6 +526,12 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
