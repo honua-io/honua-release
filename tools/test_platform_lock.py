@@ -1090,3 +1090,31 @@ def test_a_pending_installer_package_is_carried_without_refusal(tmp_path):
         draft = generator.generate(manifest_path, matrix_path, qualification=qualification)
         assert draft.lock["installer"]["package"]["templateSha256"] == "pending"
         assert not any("installer" in refusal for refusal in draft.unresolved)
+
+
+def test_refuses_artifact_kind_other_without_hash():
+    lock = valid_lock()
+    lock["components"]["sdk"]["artifacts"][0] = {
+        "kind": "other",
+        "coordinate": "typo:pkg",
+        "version": "1.2.3",
+        "sourceRevision": REVISION,
+    }
+    assert_refused(lock, "'other' is not one of")
+
+
+def test_generator_refuses_unknown_artifact_coordinate_prefix(tmp_path):
+    manifest = evidence_manifest()
+    manifest["components"]["mystery"] = {
+        "repository": "https://github.com/honua-io/mystery",
+        "sha": REVISION,
+        "lifecycleStatus": "GA",
+        "version": "1.2.3",
+        "artifact": "unknown-prefix:widget",
+        "artifactSourceRevision": REVISION,
+        "contractVersions": {"mystery": "1"},
+        "schemaVersions": {},
+    }
+    draft = draft_of(tmp_path, manifest)
+    assert any("unsupported artifact coordinate prefix" in item for item in draft.unresolved), draft.unresolved
+    assert draft.lock["components"]["mystery"]["artifacts"] == []

@@ -669,8 +669,7 @@
             "terraform",
             "spec",
             "archive",
-            "static-bundle",
-            "other"
+            "static-bundle"
           ]
         },
         "coordinate": {

@@ -223,6 +223,8 @@ def validate(lock: dict[str, Any]) -> Findings:
             if tag in FLOATING_TAGS or any(coordinate.lower().endswith(f":{item}") for item in FLOATING_TAGS):
                 f.error(f"{apath}.coordinate", f"floating tag {tag!r} is forbidden")
             kind = artifact.get("kind")
+            if kind == "other":
+                f.error(f"{apath}.kind", "artifact kind 'other' is forbidden")
             if kind == "npm" and not str(artifact.get("integrity", "")).startswith("sha512-"):
                 f.error(f"{apath}.integrity", "npm artifacts require an sha512 integrity value")
             if kind in ("nuget", "wheel", "terraform", "spec", "archive", "static-bundle") and not DIGEST_RE.fullmatch(str(artifact.get("sha256", ""))):
