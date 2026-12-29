@@ -180,7 +180,7 @@ def _merge_extra_parameters(params: dict[str, str], extra: Mapping[str, str]) ->
             params[key] = value
 
 
-def stack_parameters(config: Any, image: str) -> list[str]:
+def stack_parameters(config: Any, image: str) -> list[dict[str, str]]:
     params: dict[str, str] = {
         'Protection': REQUIRED_PROTECTION, 'NamePrefix': REQUIRED_GATE_PREFIX,
         'ServerImageUri': image, 'AdminEmail': config.admin_email,
@@ -190,7 +190,7 @@ def stack_parameters(config: Any, image: str) -> list[str]:
     params.update(_oidc_stack_parameters(config))
     if extra := getattr(config, 'extra_parameters', None):
         _merge_extra_parameters(params, extra)
-    return [f'ParameterKey={key},ParameterValue={value}' for key, value in params.items()]
+    return [{'ParameterKey': key, 'ParameterValue': value} for key, value in params.items()]
 
 
 def _raise_aws_error(service: str, operation: str, stderr: str) -> None:
@@ -269,7 +269,7 @@ class AwsCliAdapter:
                 '--capabilities', *STACK_CAPABILITIES,
                 '--client-request-token', owned.token,
                 '--tags', *tag_args,
-                '--parameters', *stack_parameters(self._config, image),
+                '--parameters', json.dumps(stack_parameters(self._config, image)),
             )
         except TimeoutError as error:
             raise AmbiguousStackCreate('CreateStack acknowledgement timed out') from error

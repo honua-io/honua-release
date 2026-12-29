@@ -8,7 +8,7 @@ WORKFLOWS = Path(__file__).resolve().parents[1] / '.github/workflows'
 TEARDOWNS = [('produce-launch-stack-proof.yml', 'produce', '--cleanup-only'),
              ('produce-runs-itself-proof.yml', 'produce', 'runs_itself_install.py teardown'),
              ('candidate-round.yml', 'teardown', 'reap_gate_stacks.py --stack'),
-             ('release-gates.yml', 'parameter-packages', '--cleanup-only')]
+             ('parameter-packages.yml', 'install', 'parameter_packages.py cleanup')]
 
 
 def _assumes_the_lane_role(step):

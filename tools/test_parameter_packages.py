@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import copy
+from email.message import Message
+import json
+import pytest
 import yaml
 
 from candidate_lock_file import canonical_bytes, sha256
 from launch_stack_aws import DEFAULT_IDENTITY_PROVIDER, EXTERNAL_IDENTITY_PROVIDER, stack_parameters
+from launch_stack_https import HttpsObservationError, observe_readiness_https
 from leftover_account_fake import LeftoverAccount
 from native_ecs_lifecycle import ReadinessWait
 import parameter_packages as pp
+import run_launch_stack_qualification as qual
 from test_cfn_template import hardened_template
 from test_launch_stack_observations import responses as base_runtime_responses
 from test_run_launch_stack_qualification import (
@@ -21,6 +26,7 @@ RUN_URL = 'https://github.com/honua-io/honua-release/actions/runs/42'
 OIDC_AUTHORITY = 'https://idp.example.test/pool'
 OIDC_CLIENT_ID = 'client-12345'
 OIDC_SECRET_ARN = f'arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:honua-gate-idp-AbCdEf'
+CLOUDFRONT_DOMAIN = 'd111111abcdef8.cloudfront.net'
 
 EXTRA_PARAMETERS = {
     'NamePrefix': {'Type': 'String', 'Default': 'honua'},
@@ -31,6 +37,10 @@ EXTRA_PARAMETERS = {
     'OidcClientSecretArn': {'Type': 'String', 'Default': ''},
     'OidcRoleClaimType': {'Type': 'String', 'Default': ''},
     'ConsoleBundleVersion': {'Type': 'String', 'Default': ''},
+    'DomainNames': {'Type': 'String', 'Default': ''},
+    'HostedZoneId': {'Type': 'String', 'Default': ''},
+    'OptionalFeatures': {'Type': 'String', 'Default': ''},
+    'EnableVaultLock': {'Type': 'String', 'Default': 'false', 'AllowedValues': ['true', 'false']},
     'Size': {'Type': 'String', 'Default': 'Small', 'AllowedValues': ['Small', 'Medium', 'Large']},
     'MinTasks': {'Type': 'Number', 'Default': -1, 'MinValue': -1, 'MaxValue': 10},
     'DeletionProtection': {'Type': 'String', 'Default': 'true', 'AllowedValues': ['true', 'false']},
@@ -45,10 +55,13 @@ EXTRA_CONDITIONS = {
     'ServerImageOverride': {'Fn::Not': [{'Fn::Equals': [{'Ref': 'ServerImageUri'}, '']}]},
     'ConsoleOff': {'Fn::Equals': [{'Ref': 'ConsoleBundleVersion'}, 'off']},
     'Console': {'Fn::And': [{'Fn::Not': [{'Condition': 'ConsoleOff'}]}, {'Condition': 'ConsolePublished'}]},
+    'ConsoleDeploy': {'Fn::And': [{'Condition': 'Console'},
+                                  {'Fn::Equals': [{'Ref': 'ConsoleBundleVersion'}, '']}]},
     'BurstableDatabase': {'Fn::Not': [{'Fn::Equals': [{'Ref': 'Size'}, 'Large']}]},
     'MaintenanceTasks': {'Fn::Equals': [{'Ref': 'MinTasks'}, '0']},
     'DeletionProtected': {'Fn::Equals': [{'Ref': 'DeletionProtection'}, 'true']},
     'OpsEast': {'Fn::Equals': [{'Ref': 'AWS::Region'}, 'us-east-1']},
+    'VaultLocked': {'Fn::Equals': [{'Ref': 'EnableVaultLock'}, 'true']},
 }
 
 EXTRA_RULES = {
@@ -106,7 +119,8 @@ def make_mini_packages() -> tuple[pp.ParameterPackage, ...]:
             name='watch-large-west', region='us-west-2', sign_in=EXTERNAL_IDENTITY_PROVIDER,
             oidc_env_prefix='HONUA_GATE_PP_WEST_', oidc_role_claim_type='groups',
             parameters={'Protection': 'Watch', 'DeletionProtection': 'false', 'ConsoleBundleVersion': 'off',
-                        'Size': 'Large', 'MinTasks': '0', 'OpsNotificationEmail': 'ops@honua.io'},
+                        'Size': 'Large', 'MinTasks': '0', 'OptionalFeatures': 'batch,public-data',
+                        'EnableVaultLock': 'true', 'OpsNotificationEmail': 'ops@honua.io'},
         ),
     )
 
@@ -123,8 +137,11 @@ def make_env(**overrides: str) -> dict[str, str]:
 
 
 def _build_outputs(parsed: dict[str, str]) -> list[dict[str, str]]:
+    first_domain = parsed.get('DomainNames', '').split(',', 1)[0]
+    origin = f'https://{first_domain}' if first_domain else FRONTEND_ORIGIN
     outputs = [
-        {'OutputKey': 'HonuaUrl', 'OutputValue': FRONTEND_ORIGIN},
+        {'OutputKey': 'HonuaUrl', 'OutputValue': origin},
+        {'OutputKey': 'CloudFrontDomain', 'OutputValue': CLOUDFRONT_DOMAIN},
         {'OutputKey': 'SignInIssuerUrl', 'OutputValue': 'https://signin.example.test'},
         {'OutputKey': 'SignInClientId', 'OutputValue': 'client-pub'},
     ]
@@ -134,12 +151,12 @@ def _build_outputs(parsed: dict[str, str]) -> list[dict[str, str]]:
             {'OutputKey': 'CognitoHostedUiUrl', 'OutputValue': 'https://honua.auth.us-east-1.amazoncognito.com'},
         ])
     if parsed.get('ConsoleBundleVersion') != 'off':
-        outputs.append({'OutputKey': 'ConsoleUrl', 'OutputValue': f'{FRONTEND_ORIGIN}/console/'})
+        outputs.append({'OutputKey': 'ConsoleUrl', 'OutputValue': f'{origin}/console/'})
     return outputs
 
 
 class FakePackageAws:
-    """In-memory regional AWS fake recording every created stack's parameters and teardown."""
+    """In-memory regional AWS fake decoding JSON stack parameters and recording teardown."""
 
     def __init__(self, config: pp.PackageStackConfig, template_bytes: bytes, state: dict) -> None:
         self.config = config
@@ -160,8 +177,8 @@ class FakePackageAws:
         stack['Parameters'] = [{'ParameterKey': k, 'ParameterValue': v} for k, v in params.items()]
 
     def create_stack(self, owned, image: str) -> str:
-        parsed = {part.split(',', 1)[0].split('=', 1)[1]: part.split(',', 1)[1].split('=', 1)[1]
-                  for part in stack_parameters(self.config, image)}
+        encoded = json.dumps(stack_parameters(self.config, image))
+        parsed = {entry['ParameterKey']: entry['ParameterValue'] for entry in json.loads(encoded)}
         stack_id = (f'arn:aws:cloudformation:{self.config.region}:{ACCOUNT}:stack/'
                     f'{owned.stack_name}/00000000-0000-0000-0000-000000000001')
         outputs = _build_outputs(parsed)
@@ -201,8 +218,7 @@ class FakePackageAws:
         data = base_runtime_responses()
         if operation == 'describe-tasks':
             arch = self.config.extra_parameters.get('CpuArchitecture', 'ARM64')
-            digest = ARM64_DIGEST if arch == 'ARM64' else AMD64_DIGEST
-            data['describe-tasks']['tasks'][0]['containers'][0]['imageDigest'] = digest
+            data['describe-tasks']['tasks'][0]['containers'][0]['imageDigest'] = ARM64_DIGEST if arch == 'ARM64' else AMD64_DIGEST
             return data['describe-tasks']
         if operation == 'get-metric-statistics':
             return data['get-metric-statistics'][args[args.index('--metric-name') + 1]]
@@ -211,22 +227,25 @@ class FakePackageAws:
     def __call__(self, service: str, operation: str, *args: str) -> dict:
         if self.account.answers(service, operation):
             return self.account(service, operation, *args)
-        if service == 'cloudformation':
-            return self._cloudformation(operation, args)
-        return self._runtime_read(operation, args)
+        return self._cloudformation(operation, args) if service == 'cloudformation' else self._runtime_read(operation, args)
 
 
-def make_fake_deps(template_bytes: bytes, mutate_outputs=None) -> tuple[pp.PackageDeps, list[dict]]:
+def make_fake_deps(
+    template_bytes: bytes, mutate_outputs=None, probe_https=None, probe_readiness=None,
+) -> tuple[pp.PackageDeps, list[dict]]:
     state = {'log': [], 'mutate_outputs': mutate_outputs}
+    ok_probe = lambda _origin, _host: {'responses': []}
     deps = pp.PackageDeps(
         adapter_factory=lambda cfg: FakePackageAws(cfg, template_bytes, state),
-        probe_https=lambda _origin: {'responses': []},
+        probe_https=probe_https or ok_probe,
+        probe_readiness=probe_readiness or probe_https or ok_probe,
         readiness_wait=ReadinessWait(attempts=1, poll_seconds=0, sleep=lambda _s: None),
+        https_wait=ReadinessWait(attempts=3, poll_seconds=0, sleep=lambda _s: None),
     )
     return deps, state['log']
 
 
-def _run_spec(tmp_path, bundle: tuple[bytes, bytes], env: dict[str, str] | None = None) -> pp.RunSpec:
+def make_run_spec(tmp_path, bundle: tuple[bytes, bytes], env: dict[str, str] | None = None) -> pp.RunSpec:
     lock_bytes, template_bytes = bundle
     return pp.RunSpec(
         lock_bytes=lock_bytes, template_bytes=template_bytes,
@@ -236,90 +255,114 @@ def _run_spec(tmp_path, bundle: tuple[bytes, bytes], env: dict[str, str] | None 
     )
 
 
-def test_canonical_catalog_includes_default_cognito_and_distinct_packages():
-    catalog = pp.load_canonical_packages()
-    names = [pkg.name for pkg in catalog]
-    assert len(names) == len(set(names)) and len(catalog) >= 4
-    cognito = [pkg for pkg in catalog if pkg.name == 'default-cognito']
-    assert len(cognito) == 1 and cognito[0].sign_in == DEFAULT_IDENTITY_PROVIDER
-    assert cognito[0].use_template_image is True and cognito[0].parameters == {}
-    assert any(pkg.region != 'us-east-1' for pkg in catalog)
-    assert any(pkg.sign_in == EXTERNAL_IDENTITY_PROVIDER for pkg in catalog)
-
-
-def test_default_cognito_package_omits_oidc_and_uses_template_image(tmp_path):
+def test_default_cognito_omits_oidc_preserves_commas_and_warns_on_vault_lock(tmp_path, capsys):
     bundle = make_lock_and_template()
     deps, created = make_fake_deps(bundle[1])
-    result = pp.run_parameter_packages(_run_spec(tmp_path, bundle), deps, make_mini_packages())
+    result = pp.run_parameter_packages(make_run_spec(tmp_path, bundle), deps, make_mini_packages())
     assert result['schema'] == pp.CASE_RESULTS_SCHEMA and result['producer'] == pp.PRODUCER
-    assert result['candidateLockSha256'] == sha256(bundle[0])
-    assert result['cases'][0]['status'] == pp.PASSED
+    assert result['candidateLockSha256'] == sha256(bundle[0]) and result['cases'][0]['status'] == pp.PASSED
     default_call = next(item for item in created if item['stack_name'].endswith('-default-cognito'))
     assert 'OidcAuthority' not in default_call['params'] and 'ServerImageUri' not in default_call['params']
     assert default_call['params']['AdminEmail'] == 'launch-stack-gate@honua.io'
+    west_call = next(item for item in created if item['stack_name'].endswith('-watch-large-west'))
+    assert west_call['params']['OptionalFeatures'] == 'batch,public-data'
+    stderr = capsys.readouterr().err
+    assert 'delete-backup-vault-lock-configuration' in stderr and '7 days' in stderr and ACCOUNT not in stderr
 
 
-def test_new_uncovered_template_condition_fails_closed_before_install(tmp_path):
-    tpl = make_template_dict()
-    tpl['Parameters']['NewFeature'] = {'Type': 'String', 'Default': 'false', 'AllowedValues': ['true', 'false']}
-    tpl['Conditions']['NewFeatureOn'] = {'Fn::Equals': [{'Ref': 'NewFeature'}, 'true']}
-    bundle = make_lock_and_template(tpl)
-    deps, created = make_fake_deps(bundle[1])
-    result = pp.run_parameter_packages(_run_spec(tmp_path, bundle), deps, make_mini_packages())
-    assert result['cases'][0]['status'] == pp.FAILED
-    assert 'NewFeatureOn' in result['cases'][0]['detail'] and created == []
-
-
-def test_broken_cognito_sign_in_output_fails_closed(tmp_path):
+def test_https_probe_retries_routes_custom_domain_and_skips_zero_task_maintenance(tmp_path):
     bundle = make_lock_and_template()
+    probes: list[tuple[str, str, str | None]] = []
 
-    def drop_cognito(stack_name: str, outputs: list[dict], _params: dict) -> None:
-        if stack_name.endswith('-default-cognito'):
-            outputs[:] = [o for o in outputs if o['OutputKey'] != 'CognitoHostedUiUrl']
+    def flaky(kind: str):
+        def _probe(origin: str, connect_host: str | None) -> dict:
+            probes.append((kind, origin, connect_host))
+            if len(probes) < 3:
+                raise HttpsObservationError('not ready yet')
+            return {'responses': []}
+        return _probe
 
-    deps, _ = make_fake_deps(bundle[1], mutate_outputs=drop_cognito)
-    result = pp.run_parameter_packages(_run_spec(tmp_path, bundle), deps, make_mini_packages())
-    assert result['cases'][0]['status'] == pp.FAILED and 'CognitoHostedUiUrl' in result['cases'][0]['detail']
-
-
-def test_non_candidate_image_override_and_missing_env_binding_fail_closed(tmp_path):
-    bundle = make_lock_and_template()
-    deps, created = make_fake_deps(bundle[1])
-    bad_pkg = (
-        *make_mini_packages()[:1],
-        pp.ParameterPackage(
-            name='bad-image', region='us-west-2', sign_in=EXTERNAL_IDENTITY_PROVIDER,
-            oidc_env_prefix='HONUA_GATE_PP_WEST_',
-            parameters={'Protection': 'Watch', 'DeletionProtection': 'false',
-                        'ConsoleBundleVersion': 'off', 'Size': 'Large', 'MinTasks': '0'},
-            env_bindings={'ServerImageUri': 'HONUA_GATE_PP_WEST_SERVER_IMAGE_URI'},
-        ),
+    no_dns_pkg = pp.ParameterPackage(
+        name='custom-no-dns', region='us-west-2', sign_in=EXTERNAL_IDENTITY_PROVIDER,
+        oidc_env_prefix='HONUA_GATE_PP_WEST_',
+        parameters={'Protection': 'Contain', 'DomainNames': 'west.example.test', 'ConsoleBundleVersion': '2026.1-rc.4'},
     )
-    res_missing = pp.run_parameter_packages(_run_spec(tmp_path / 'm', bundle), deps, bad_pkg)
-    assert res_missing['cases'][0]['status'] == pp.FAILED and 'HONUA_GATE_PP_WEST_SERVER_IMAGE_URI' in res_missing['cases'][0]['detail']
-
-    wrong_digest = f'123456789012.dkr.ecr.us-west-2.amazonaws.com/honua-server@sha256:{"9" * 64}'
-    res_wrong = pp.run_parameter_packages(
-        _run_spec(tmp_path / 'w', bundle, make_env(HONUA_GATE_PP_WEST_SERVER_IMAGE_URI=wrong_digest)),
-        deps, bad_pkg,
+    with_dns_pkg = pp.ParameterPackage(
+        name='custom-with-dns', region='us-east-1', sign_in=DEFAULT_IDENTITY_PROVIDER,
+        parameters={'Protection': 'Contain', 'DomainNames': 'a.example.test,b.example.test', 'HostedZoneId': 'Z12345'},
     )
-    assert res_wrong['cases'][0]['status'] == pp.FAILED and 'candidate digest' in res_wrong['cases'][0]['detail']
-    assert created == []
-
-
-def test_rule_violation_fails_closed(tmp_path):
-    bundle = make_lock_and_template()
-    deps, created = make_fake_deps(bundle[1])
-    bad = (
-        pp.ParameterPackage(name='no-admin-email', region='us-east-1', sign_in=DEFAULT_IDENTITY_PROVIDER,
-                            parameters={'AdminEmail': ''}, use_template_image=True),
-        make_mini_packages()[1],
+    maint_pkg = pp.ParameterPackage(
+        name='restore-maint', region='us-east-1', sign_in=EXTERNAL_IDENTITY_PROVIDER,
+        parameters={'Protection': 'Contain', 'MinTasks': '0'},
     )
-    res = pp.run_parameter_packages(_run_spec(tmp_path, bundle), deps, bad)
-    assert res['cases'][0]['status'] == pp.FAILED and 'CognitoAdmin' in res['cases'][0]['detail'] and created == []
+    deps, _ = make_fake_deps(bundle[1])
+    active = pp.PackageDeps(
+        adapter_factory=deps.adapter_factory, probe_https=flaky('console'), probe_readiness=flaky('readiness'),
+        readiness_wait=deps.readiness_wait, https_wait=deps.https_wait,
+        packages=(no_dns_pkg, with_dns_pkg, maint_pkg),
+    )
+    assert pp.run_one_package('custom-no-dns', make_run_spec(tmp_path / 'n', bundle), active)['status'] == pp.PASSED
+    assert probes == [('readiness', 'https://west.example.test', CLOUDFRONT_DOMAIN)] * 3
+
+    probes.clear()
+    assert pp.run_one_package('custom-with-dns', make_run_spec(tmp_path / 'd', bundle), active)['status'] == pp.PASSED
+    assert probes == [('console', 'https://a.example.test', None)] * 3
+
+    probes.clear()
+    assert pp.run_one_package('restore-maint', make_run_spec(tmp_path / 'm', bundle), active)['status'] == pp.PASSED
+    assert probes == []
+
+    always_fail = pp.PackageDeps(
+        adapter_factory=deps.adapter_factory,
+        probe_https=lambda _o, _h: (_ for _ in ()).throw(OSError('name resolution failed')),
+        readiness_wait=deps.readiness_wait, https_wait=ReadinessWait(2, 0, lambda _s: None),
+        packages=(with_dns_pkg,),
+    )
+    res_fail = pp.run_one_package('custom-with-dns', make_run_spec(tmp_path / 'f', bundle), always_fail)
+    assert res_fail['status'] == pp.FAILED and 'hardened HSTS' in res_fail['detail']
 
 
-def test_cleanup_started_packages_deletes_interrupted_stack(tmp_path):
+def test_direct_origin_https_transport_and_readiness_probe(monkeypatch):
+    recorded: dict[str, object] = {}
+
+    class FakeContext:
+        def wrap_socket(self, sock, *, server_hostname=None):
+            recorded['sni'] = server_hostname
+            return sock
+
+    class FakeResponse:
+        status = 200
+        headers = Message()
+        headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains; preload'
+
+        def read(self):
+            return b''
+
+    def fake_http_connect(conn):
+        recorded['tcp_host'] = conn.host
+        conn.sock = object()
+
+    def fake_request(conn, method, path, headers=None):
+        conn.connect()
+        recorded['request'] = (method, path, headers)
+
+    monkeypatch.setattr(qual.ssl, 'create_default_context', lambda: FakeContext())
+    monkeypatch.setattr(qual.http.client.HTTPConnection, 'connect', fake_http_connect)
+    monkeypatch.setattr(qual.http.client.HTTPSConnection, 'request', fake_request)
+    monkeypatch.setattr(qual.http.client.HTTPSConnection, 'getresponse', lambda _c: FakeResponse())
+    monkeypatch.setattr(qual.http.client.HTTPSConnection, 'close', lambda _c: None)
+
+    result = observe_readiness_https(
+        qual._StrictHttpsTransport(connect_host=CLOUDFRONT_DOMAIN), 'https://west.example.test',
+    )
+    assert result['responses'] == [{'path': '/healthz/ready', 'status': 200, 'hstsMaxAge': 31536000}]
+    assert recorded == {
+        'tcp_host': CLOUDFRONT_DOMAIN, 'sni': 'west.example.test',
+        'request': ('GET', '/healthz/ready', {'Host': 'west.example.test'}),
+    }
+
+
+def test_cleanup_subcommand_deletes_started_stack_without_fetching_package(tmp_path, monkeypatch):
     bundle = make_lock_and_template()
     state = {'log': []}
     holder: dict[str, FakePackageAws] = {}
@@ -327,17 +370,22 @@ def test_cleanup_started_packages_deletes_interrupted_stack(tmp_path):
     def factory(cfg: pp.PackageStackConfig) -> FakePackageAws:
         return holder.setdefault(cfg.region, FakePackageAws(cfg, bundle[1], state))
 
-    spec = _run_spec(tmp_path, bundle)
+    spec = make_run_spec(tmp_path, bundle)
     resolved = pp.resolve_packages(make_mini_packages()[:1], make_env(), '42-1')[0]
     aws = factory(pp.PackageStackConfig(
         region=resolved.spec.region, template_url=spec.template_url, cfn_role_arn=CFN_ROLE_ARN,
-        admin_email=resolved.admin_email, identity_provider=resolved.identity_provider,
-        extra_parameters=resolved.parameters,
+        admin_email=resolved.admin_email, identity_provider=resolved.identity_provider, extra_parameters=resolved.parameters,
     ))
     attempt = pp.StackAttempt(spec.journal_dir / 'default-cognito.json', resolved.stack_name,
                               ACCOUNT, 'us-east-1', 'run-42-attempt-1')
     with pp.open_attempt(attempt, IMAGE_REF) as owned:
         owned.begin_create()
         owned.observe(aws, stack_id=aws.create_stack(owned, IMAGE_REF))
-    cleaned = pp.cleanup_started_packages(spec, pp.PackageDeps(adapter_factory=factory))
-    assert cleaned == [resolved.stack_name] and aws.deleted == [resolved.stack_name]
+
+    monkeypatch.setenv('HONUA_GATE_CFN_ROLE_ARN', CFN_ROLE_ARN)
+    rc = pp.main(
+        ['cleanup', '--journal-dir', str(spec.journal_dir)],
+        fetch=lambda _url: pytest.fail('cleanup must not fetch the installer package'),
+        deps=pp.PackageDeps(adapter_factory=factory),
+    )
+    assert rc == 0 and aws.deleted == [resolved.stack_name]

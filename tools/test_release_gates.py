@@ -445,27 +445,46 @@ def test_no_pull_request_reaches_a_cloud_credential_through_the_driver():
     assert driver['permissions'] == {'contents': 'read'}
     with_token = {name for name, job in driver['jobs'].items() if 'id-token' in (job.get('permissions') or {})}
     assert with_token == {'candidate-round', 'parameter-packages'}
-    assert driver['jobs']['parameter-packages'].get('environment') == 'gate'
     assert driver['jobs']['parameter-packages'].get('if') == 'inputs.live_aws'
     assert workflows_calling('candidate-round.yml') == {'release-gates.yml'}
+    assert workflows_calling('parameter-packages.yml') == {'release-gates.yml'}
 
 
 def test_every_job_of_the_round_that_assumes_a_role_uses_the_trunk_only_environment():
     called = [Path(job['uses']) for job in artifacts.load(artifacts.WORKFLOWS / 'candidate-round.yml')['jobs'].values()
               if 'uses' in job]
-    for path in [Path('candidate-round.yml'), *called]:
+    for path in [Path('candidate-round.yml'), Path('parameter-packages.yml'), *called]:
         for name, job in artifacts.load(artifacts.WORKFLOWS / path.name)['jobs'].items():
-            if any('role-to-assume' in (step.get('with') or {}) for step in job.get('steps') or []):
+            assumes_role = any(
+                'role-to-assume' in (step.get('with') or {}) or step.get('uses') == './.github/actions/gate-roles'
+                for step in job.get('steps') or []
+            )
+            if assumes_role:
                 assert job.get('environment') == 'gate', f'{path.name}/{name}'
 
 
 def test_parameter_packages_producer_is_built_and_wired_into_verdict():
+    import parameter_packages as pp
+
     producer = PLAN['producers']['parameter-packages']
     assert producer == {'state': gates.BUILT, 'evidence': 'case-results', 'liveAws': True}
     verdict_steps = artifacts.load(DRIVER)['jobs']['verdict']['steps']
     downloads = [step['with'] for step in verdict_steps
                  if str(step.get('uses', '')).startswith('actions/download-artifact@')]
     assert {'name': 'parameter-packages', 'path': 'evidence/parameter-packages'} in downloads
+
+    wf = artifacts.load(artifacts.WORKFLOWS / 'parameter-packages.yml')
+    assert set(artifacts.triggers(wf)) == {'workflow_call'}
+    install = wf['jobs']['install']
+    assert install['strategy']['fail-fast'] is False
+    assert install['strategy']['matrix']['package'] == [pkg.name for pkg in pp.load_canonical_packages()]
+    assert install['timeout-minutes'] <= 75 and install['environment'] == 'gate'
+    merge = wf['jobs']['merge']
+    assert merge['if'] == 'always()' and set(merge['needs']) == {'preflight', 'install'}
+    assert 'id-token' not in (merge.get('permissions') or {})
+    uploads = [step['with'] for step in merge['steps']
+               if str(step.get('uses', '')).startswith('actions/upload-artifact@')]
+    assert any(item['name'] == 'parameter-packages' and item['path'] == 'case-results.json' for item in uploads)
 
 
 def test_missing_condition_coverage_in_parameter_packages_fails_closed(run, tmp_path):

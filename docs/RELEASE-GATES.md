@@ -102,9 +102,59 @@ or names another candidate, or if it reports anything but a pass. "Blocked", "wa
 not passes.
 
 The `install` case installs the qualification package with template defaults. The `every-template-condition` case runs
-the canonical parameter packages through `tools/parameter_packages.py` against the verified qualification template,
-covering both branches of every parameter-driven condition including a default Cognito sign-in install without external
-OIDC overrides. The customer package is checked by digest only, as the release promise says.
+the canonical parameter packages ([`certification/parameter-packages.v1.json`](../certification/parameter-packages.v1.json))
+through `.github/workflows/parameter-packages.yml` and `tools/parameter_packages.py` against the verified qualification
+template: `preflight` checks that all 5 packages satisfy template rules and cover both branches of every
+parameter-driven condition (including a customer default Cognito sign-in install without external OIDC overrides),
+each package runs in its own matrix job with its own 1-hour chained AWS session and renewed teardown session, and
+`merge` writes one fail-closed `case-results.json`. The customer package is checked by digest only, as the release
+promise says.
+
+### Parameter-packages `gate` environment variables and standing AWS resources
+
+Beyond the shared `HONUA_GATE_CFN_ROLE_ARN`, `HONUA_GATE_ADMIN_EMAIL`, and `HONUA_GATE_OIDC_*` variables, the
+`parameter-packages.yml` jobs read 27 `HONUA_GATE_PP_*` variables from the `gate` environment. If any variable is
+missing or violates template rules, `preflight` fails closed before creating any stack.
+
+| Package (Region) | Variable | Required standing resource and value constraints |
+|---|---|---|
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_OPS_EMAIL` | Operations notification email address |
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_SIGN_IN_EMAIL_SENDER` | Verified SES sender email identity in `us-east-1` |
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_DOMAIN_NAMES` | Three comma-separated hostnames covered by the hosted zone (no existing A/AAAA/CNAME records) |
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_HOSTED_ZONE_ID` | Same-account Route 53 public hosted zone ID for those three hostnames |
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_WEBHOOK_SECRET_ARN` | Existing Secrets Manager secret ARN in `us-east-1` for feature-change webhooks |
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_PERMISSIONS_BOUNDARY_ARN` | Existing IAM permissions boundary policy ARN in the gate account |
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_KMS_KEY_ARN` | Existing customer-managed KMS key ARN in `us-east-1` (shared with cross-account backup destination) |
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_CLOUDTRAIL_ARN` | Existing CloudTrail trail ARN in `us-east-1` |
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_WRAPPING_KMS_KEY_ARNS` | Two comma-separated KMS key ARNs in `us-east-1` (Data Protection key, saved-connection key) |
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_CONNECTION_DESTINATION` | AWS managed or customer prefix list ID (`pl-...`) in `us-east-1` |
+| `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_COPY_TO_VAULT_ARN` | Existing AWS Backup vault ARN in another account (exercises `CrossAccountBackupCopy`) |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OPS_EMAIL` | Operations notification email address |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_EXISTING_VPC_ID` | Standing VPC ID in `us-west-2` with NAT / private egress |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_EXISTING_SUBNET_IDS` | Two comma-separated private subnet IDs in that `us-west-2` VPC |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_WEB_ACL_ARN` | Existing CloudFront (`CLOUDFRONT`, `us-east-1`) WAFv2 Web ACL ARN |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_DOMAIN_NAMES` | Custom hostname covered by the ACM certificate (no `HostedZoneId`; `/healthz/ready` probed via `CloudFrontDomain` with TLS SNI and `Host`) |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_ACM_CERT_ARN` | Issued ACM certificate ARN in `us-east-1` covering `HONUA_GATE_PP_WEST_DOMAIN_NAMES` |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OIDC_AUTHORITY` | External OIDC HTTPS authority URL for `us-west-2` |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OIDC_CLIENT_ID` | External OIDC client ID |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OIDC_CLIENT_SECRET_ARN` | Secrets Manager secret ARN in `us-west-2` holding the OIDC client secret |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_CONSOLE_BUNDLE_VERSION` | Published Console bundle version token (`ConsoleDeploy=false` path) |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_SERVER_IMAGE_URI` | Standing private ECR repository (`<account>.dkr.ecr.us-west-2.amazonaws.com/<repo>`, pinned to the locked candidate digest automatically) or exact digest-pinned ECR URI |
+| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_COPY_TO_VAULT_ARN` | Existing same-account AWS Backup vault ARN (exercises same-account `BackupCopy`) |
+| `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_OPS_EMAIL` | Operations notification email address |
+| `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_WRAPPING_KMS_KEY_ARNS` | Two comma-separated KMS key ARNs in `us-east-1` matching the restore snapshot |
+| `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_SNAPSHOT_ID` | Standing RDS PostgreSQL snapshot identifier in `us-east-1` to restore from |
+| `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_SECRET_ARNS` | Two comma-separated Secrets Manager ARNs in `us-east-1` (database owner credentials, audit-chain key) |
+
+### Parameter-packages cleanup: multi-region stacks and 7-day Vault Lock window
+
+- **Multi-region stack reaper and leftovers:** `reap-gate-stacks.yml` sweeps both `us-east-1` and `us-west-2` hourly,
+  and `clean-gate-leftovers.yml` accepts a `region` input (`us-east-1` or `us-west-2`) for retained leftover cleanup.
+- **Compliance-locked backup vault (`EnableVaultLock=true`):** `production-strict-ha` creates a retained AWS Backup
+  vault with a 7-day `ChangeableForDays` compliance lock. `clean-gate-leftovers.yml` refuses locked vaults, and the
+  lock becomes irreversible after 7 days. Within 7 days of each live `production-strict-ha` run, an operator must
+  remove the lock with `aws backup delete-backup-vault-lock-configuration --region us-east-1 --backup-vault-name <vault>`
+  and then delete the recovery points and vault with `clean-gate-leftovers.yml`.
 
 `proven` is not permission to publish. The release promise also asks for the exploratory session and the count of open
 high security findings, which are not gates here.

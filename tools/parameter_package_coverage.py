@@ -19,6 +19,7 @@ from run_launch_stack_qualification import DEFAULT_ADMIN_EMAIL
 CATALOG_SCHEMA = 'honua.parameter-packages/v1'
 CATALOG_PATH = ROOT / 'certification/parameter-packages.v1.json'
 FIXED_PSEUDO_REFS = frozenset({'AWS::NoValue', 'AWS::StackName', 'AWS::StackId'})
+IMAGE_REPO_RE = re.compile(r'^[a-z0-9][a-z0-9._/-]*[a-z0-9]$')
 REF_RE = re.compile(r'"Ref": "([^"]+)"')
 CONDITION_RE = re.compile(r'"Condition": "([^"]+)"')
 FUNCTION_RE = re.compile(r'"(Fn::[^"]+|Condition)":')
@@ -207,20 +208,37 @@ def _resolve_oidc(spec: ParameterPackage, environ: Mapping[str, str]) -> Identit
     return idp
 
 
+def pin_candidate_image_overrides(resolved: Sequence[ResolvedPackage], server_digest: str) -> None:
+    for pkg in resolved:
+        override = pkg.parameters.get('ServerImageUri')
+        if not override:
+            continue
+        if '@' not in override:
+            if IMAGE_REPO_RE.fullmatch(override) is None:
+                raise ValueError(
+                    f'{pkg.spec.name}: ServerImageUri must be a repository coordinate or digest-pinned candidate image'
+                )
+            pkg.parameters['ServerImageUri'] = f'{override}@{server_digest}'
+            continue
+        if not override.endswith(f'@{server_digest}'):
+            raise ValueError(f'{pkg.spec.name}: ServerImageUri must pin candidate digest {server_digest}')
+
+
+def resolve_package(spec: ParameterPackage, environ: Mapping[str, str], run_tag: str) -> ResolvedPackage:
+    admin_email = environ.get('HONUA_GATE_ADMIN_EMAIL', '') or DEFAULT_ADMIN_EMAIL
+    missing = sorted(env_var for env_var in spec.env_bindings.values() if not environ.get(env_var, '').strip())
+    if missing:
+        raise ValueError(f'Package {spec.name} missing required environment bindings: {", ".join(missing)}')
+    params = dict(spec.parameters) | {key: environ[var].strip() for key, var in spec.env_bindings.items()}
+    if spec.use_template_image:
+        params['ServerImageUri'] = ''
+    if spec.sign_in == EXTERNAL_IDENTITY_PROVIDER:
+        params.setdefault('AdminEmail', '')
+    return ResolvedPackage(spec, params, _resolve_oidc(spec, environ),
+                           f'honua-gate-pp-{run_tag}-{spec.name}', admin_email)
+
+
 def resolve_packages(
     packages: Sequence[ParameterPackage], environ: Mapping[str, str], run_tag: str,
 ) -> list[ResolvedPackage]:
-    admin_email = environ.get('HONUA_GATE_ADMIN_EMAIL', '') or DEFAULT_ADMIN_EMAIL
-    resolved: list[ResolvedPackage] = []
-    for spec in packages:
-        missing = sorted(env_var for env_var in spec.env_bindings.values() if not environ.get(env_var, '').strip())
-        if missing:
-            raise ValueError(f'Package {spec.name} missing required environment bindings: {", ".join(missing)}')
-        params = dict(spec.parameters) | {key: environ[var].strip() for key, var in spec.env_bindings.items()}
-        if spec.use_template_image:
-            params['ServerImageUri'] = ''
-        if spec.sign_in == EXTERNAL_IDENTITY_PROVIDER:
-            params.setdefault('AdminEmail', '')
-        resolved.append(ResolvedPackage(spec, params, _resolve_oidc(spec, environ),
-                                        f'honua-gate-pp-{run_tag}-{spec.name}', admin_email))
-    return resolved
+    return [resolve_package(spec, environ, run_tag) for spec in packages]
