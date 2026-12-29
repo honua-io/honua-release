@@ -42,12 +42,12 @@ GOOD = {
     'analytics.h3': capability('analytics.h3'),
     'serve.wfs': capability('serve.wfs', 'Serve', interop=[lane(STALE), lane(FRESH)],
                             cite=[{'suite': 'WFS 2.0', 'passed': 9, 'total': 9, 'passRate': 100.0}]),
-    'ai.grounding': capability('ai.grounding', 'AI'),
+    'ai.spec-apply': capability('ai.spec-apply', 'AI'),
 }
 GOOD_TESTS = {
     'analytics.h3': ['H3Tests.Bins_ReturnCells', 'H3Tests.Bins_Anonymous_ReturnsUnauthorized'],
     'serve.wfs': ['WfsTests.Transaction_WithoutRole_IsForbidden', 'StudioTenantIsolationTests.Read_OtherTenant_Hidden'],
-    'ai.grounding': ['GroundingTests.Turn_PromptInjection_IsRejected'],
+    'ai.spec-apply': ['SpecApplyTests.Turn_PromptInjection_IsRejected'],
 }
 
 
@@ -105,9 +105,9 @@ def test_each_missing_proof_fails_its_capability(criterion, entries, tests):
 
 def test_a_broken_evaluation_reference_fails(monkeypatch):
     ledger = ga.load_ledger()
-    ledger['evaluations']['ai.grounding'] = ['promise:ai-missing', 'path:../outside.json', 'path:nope.md']
+    ledger['evaluations']['ai.spec-apply'] = ['promise:ai-missing', 'path:../outside.json', 'path:nope.md']
     monkeypatch.setattr(ga, 'load_ledger', lambda: ledger)
-    gap = evaluate()['ai.grounding']['gaps']['evaluation']
+    gap = evaluate()['ai.spec-apply']['gaps']['evaluation']
     assert 'promise:ai-missing' in gap and 'path:../outside.json' in gap and 'path:nope.md' in gap
 
 

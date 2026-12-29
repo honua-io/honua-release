@@ -3301,8 +3301,8 @@ def test_durable_control_plane_roster_is_the_gated_admin_tools():
     # rc.2 candidate 532565bc: 161 tools and 41 durable-control-plane names, read from the server's
     # generated MCP roster at the pin (+import preview/formats/limits, layer display/spatial, connection
     # layers and table validation, and the folder tools).
-    assert len(_FULL_ROSTER) == 168 and len(set(_FULL_ROSTER)) == 168
-    assert len(_DURABLE_ONLY) == 43 and set(_DURABLE_ONLY) <= set(_FULL_ROSTER)
+    assert len(_FULL_ROSTER) == 152 and len(set(_FULL_ROSTER)) == 152
+    assert len(_DURABLE_ONLY) == 49 and set(_DURABLE_ONLY) <= set(_FULL_ROSTER)
     assert all(n.startswith(("honua_admin_layer_", "honua_admin_services_", "honua_admin_connections_",
                              "honua_admin_connection_tables_", "honua_admin_connection_layers_",
                              "honua_admin_import_", "honua_admin_metadata_")) or n in _FOLDER_TOOLS for n in _DURABLE_ONLY)
