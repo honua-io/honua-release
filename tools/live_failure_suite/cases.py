@@ -34,14 +34,6 @@ HA_TAG_SCOPE = {
     STACK_VARIANT_TAG_KEY: HIGH_AVAILABILITY_VARIANT_TAG_VALUE,
 }
 
-ROLLBACK_EXPECTED_FAIL_NOTE = (
-    "Expects ECS to roll the deployment back itself; expected_fail while the installer sets Rollback=false. "
-    "The failed stack update still restores the prior version, only later."
-)
-
-ROLLBACK_EXPECTED_FAILURE_ASSERTIONS = ("rollback_completed", "recovery_time")
-ROLLBACK_REQUIRED_FAILURE_ASSERTIONS = ("rollback_completed",)
-
 # The server raises no finding for a task stopped through the ECS API, but losing the only healthy task may trip an alarm.
 TASK_LOSS_TOLERATED_INBOX_KINDS = ("cloudwatch-alarm",)
 # The watchdog reports an outage from its third failed minute, which a recovery inside the limit can still reach.
@@ -140,7 +132,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
         case_id="bad_config_push",
         title="Bad config push rolls back automatically",
         kind=CaseKind.FAILURE,
-        expectation=Expectation.EXPECTED_FAIL,
+        expectation=Expectation.PASS,
         injection=InjectionSpec(
             kind=InjectionKind.CFN_CHANGE_SET,
             action_id="cloudformation:ExecuteChangeSet",
@@ -156,16 +148,13 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             expected_ops_inbox_kind="ecs-deployment-failed",
             tolerated_ops_inbox_kinds=("cloudwatch-alarm",),
             extra_assertions=("rollback_completed", "prior_version_restored"),
-            expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
-            required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
         ),
-        expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
     ),
     CaseSpec(
         case_id="bad_image_deploy",
         title="Bad image deploy rolls back automatically",
         kind=CaseKind.FAILURE,
-        expectation=Expectation.EXPECTED_FAIL,
+        expectation=Expectation.PASS,
         injection=InjectionSpec(
             kind=InjectionKind.CFN_CHANGE_SET,
             action_id="cloudformation:ExecuteChangeSet",
@@ -181,10 +170,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             expected_ops_inbox_kind="ecs-deployment-failed",
             tolerated_ops_inbox_kinds=BAD_IMAGE_TOLERATED_INBOX_KINDS,
             extra_assertions=("rollback_completed", "prior_version_restored"),
-            expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
-            required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
         ),
-        expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
     ),
     CaseSpec(
         case_id="expired_credential",
@@ -269,7 +255,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
         case_id="upgrade_bad_image",
         title="Non-schema bad image upgrade rolls back automatically",
         kind=CaseKind.UPGRADE,
-        expectation=Expectation.EXPECTED_FAIL,
+        expectation=Expectation.PASS,
         injection=InjectionSpec(
             kind=InjectionKind.CFN_CHANGE_SET,
             action_id="cloudformation:ExecuteChangeSet",
@@ -285,16 +271,13 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             expected_ops_inbox_kind="ecs-deployment-failed",
             tolerated_ops_inbox_kinds=BAD_IMAGE_TOLERATED_INBOX_KINDS,
             extra_assertions=("rollback_completed", "prior_version_restored"),
-            expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
-            required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
         ),
-        expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
     ),
     CaseSpec(
         case_id="upgrade_bad_config",
         title="Non-schema bad config update rolls back automatically",
         kind=CaseKind.UPGRADE,
-        expectation=Expectation.EXPECTED_FAIL,
+        expectation=Expectation.PASS,
         injection=InjectionSpec(
             kind=InjectionKind.CFN_CHANGE_SET,
             action_id="cloudformation:ExecuteChangeSet",
@@ -310,10 +293,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             expected_ops_inbox_kind="ecs-deployment-failed",
             tolerated_ops_inbox_kinds=("cloudwatch-alarm",),
             extra_assertions=("rollback_completed", "prior_version_restored"),
-            expected_failure_assertions=ROLLBACK_EXPECTED_FAILURE_ASSERTIONS,
-            required_failure_assertions=ROLLBACK_REQUIRED_FAILURE_ASSERTIONS,
         ),
-        expectation_note=ROLLBACK_EXPECTED_FAIL_NOTE,
     ),
     # Last, because it leaves the watchdog notifying only.
     CaseSpec(

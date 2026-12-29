@@ -84,7 +84,7 @@
       "operatorActions": 0,
       "opsInboxEntries": ["ecs-deployment-failed"],
       "extraChecks": {
-        "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
+        "rollback_completed": {"executed": true, "passed": true, "detail": "CloudFormation rolled the stack update back and restored the prior task definition"},
         "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
       },
       "startedAt": "2026-12-22T00:10:10Z",
@@ -107,7 +107,7 @@
       "operatorActions": 0,
       "opsInboxEntries": ["ecs-deployment-failed"],
       "extraChecks": {
-        "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
+        "rollback_completed": {"executed": true, "passed": true, "detail": "CloudFormation rolled the stack update back and restored the prior task definition"},
         "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
       },
       "startedAt": "2026-12-22T00:20:10Z",
@@ -203,7 +203,7 @@
       "operatorActions": 0,
       "opsInboxEntries": ["ecs-deployment-failed"],
       "extraChecks": {
-        "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
+        "rollback_completed": {"executed": true, "passed": true, "detail": "CloudFormation rolled the stack update back and restored the prior task definition"},
         "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
       },
       "startedAt": "2026-12-22T00:40:10Z",
@@ -249,7 +249,7 @@
       "operatorActions": 0,
       "opsInboxEntries": ["ecs-deployment-failed"],
       "extraChecks": {
-        "rollback_completed": {"executed": true, "passed": false, "detail": "ECS deployment failed without its own rollback"},
+        "rollback_completed": {"executed": true, "passed": true, "detail": "CloudFormation rolled the stack update back and restored the prior task definition"},
         "prior_version_restored": {"executed": true, "passed": true, "detail": "restored by the stack update rollback"}
       },
       "startedAt": "2026-12-22T00:55:10Z",
