@@ -5,7 +5,7 @@
 2026.1 uses `Licensing__Mode=Disabled`: all catalog entitlements active; no edition gating,
 license enforcement or serving-unit metering. Maturity and safety limits still apply.
 
-Platform: `honua-2026.1-rc.2`. Lock canonical SHA-256: `sha256:df7dc2a4c26fe4b0ae72f472494a899c90eeabf75deb11b5ec9fe56c76554b0d`.
+Platform: `honua-2026.1-rc.2`. Lock canonical SHA-256: `sha256:1d93fe1eeee8bbea510cdfd9d3fb3dedf5e3868835fda81dab404de8cfcb4782`.
 
 Lock completeness: **unqualified — incomplete draft; not a certified release lock.**
 
@@ -29,9 +29,9 @@ require a Honua Server. `geospatial-mcp` is the protocol specification, not an S
 
 | From server / schema | To server / schema | Supported edge | Previous server reads migrated schema / application rollback | Database rollback | Restore backup required | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| none: no earlier GA honua-server release | 2026.1.0-rc.2 / database schema 267 | fresh install only; no GA-to-GA upgrade edge into the first release exists | not applicable: no previous GA server | not applicable | not applicable | Publication-history receipt `sha256:3069fde14a32cc579e4ee92cbe7e86bd88a14c1405df94457e1393c63fe092d1` (https://github.com/honua-io/honua-release/blob/0dd9b7a37ab4ee0dd02c17632e3de9e9eeeeddbd/certification/sources/server-publication-history.v1.json) |
-| pre-release build (nightly or earlier candidate) | 2026.1.0-rc.2 / database schema 267 | unqualified | unqualified | unqualified | unqualified | No edge receipt is pinned here; consult release notes for any declared pre-release upgrade source |
-| 2026.1.0-rc.2 / database schema 267 | next honua-server release | unqualified | unqualified | unqualified | unqualified | No later release is locked; each column needs its own receipt |
+| none: no earlier GA honua-server release | 2026.1.0-rc.2 / database schema 297 | fresh install only; no GA-to-GA upgrade edge into the first release exists | not applicable: no previous GA server | not applicable | not applicable | Publication-history receipt `sha256:3069fde14a32cc579e4ee92cbe7e86bd88a14c1405df94457e1393c63fe092d1` (https://github.com/honua-io/honua-release/blob/0dd9b7a37ab4ee0dd02c17632e3de9e9eeeeddbd/certification/sources/server-publication-history.v1.json) |
+| pre-release build (nightly or earlier candidate) | 2026.1.0-rc.2 / database schema 297 | unqualified | unqualified | unqualified | unqualified | No edge receipt is pinned here; consult release notes for any declared pre-release upgrade source |
+| 2026.1.0-rc.2 / database schema 297 | next honua-server release | unqualified | unqualified | unqualified | unqualified | No later release is locked; each column needs its own receipt |
 
 Application rollback reinstalls the previous server against the migrated database.
 Database rollback restores the previous schema and data state. They require separate evidence.

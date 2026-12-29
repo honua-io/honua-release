@@ -996,53 +996,53 @@
       ]
     },
     {
-      "digest": "sha256:92a70e9860b8414bfeee816a89daf56c1e6b8605d772d2dfcec77d054c823738",
+      "digest": "sha256:6b5ff661bed99fe461f5b2c25177c0eb2dbb7939517c0478154300f0f9063a7d",
       "disposition": "published",
       "evidence_class": "anonymous-oci-manifest",
       "http_status": 200,
-      "id": "oci:ghcr.io/honua-io/honua-server:nightly-aot-7f640c5",
-      "image": "ghcr.io/honua-io/honua-server:nightly-aot-7f640c5",
+      "id": "oci:ghcr.io/honua-io/honua-server:nightly-aot-4b5ae4f",
+      "image": "ghcr.io/honua-io/honua-server:nightly-aot-4b5ae4f",
       "manifest_fields": [
         "components.honua-server.image"
       ],
       "media_type": "application/vnd.oci.image.index.v1+json",
       "pins": {
-        "index_digest": "sha256:92a70e9860b8414bfeee816a89daf56c1e6b8605d772d2dfcec77d054c823738",
-        "linux_amd64_digest": "sha256:1be6e0381616ac0d3628862b3b9fa7e27ff984c82e38773b5367f0182711cc59"
+        "index_digest": "sha256:6b5ff661bed99fe461f5b2c25177c0eb2dbb7939517c0478154300f0f9063a7d",
+        "linux_amd64_digest": "sha256:5d09511f3b1b632df64e3491e0862b4a6359d1161b6e0ee4dbd29c3c5054e441"
       },
       "platform_digests": {
-        "linux/amd64": "sha256:1be6e0381616ac0d3628862b3b9fa7e27ff984c82e38773b5367f0182711cc59"
+        "linux/amd64": "sha256:5d09511f3b1b632df64e3491e0862b4a6359d1161b6e0ee4dbd29c3c5054e441"
       },
-      "publication": "ghcr.io/honua-io/honua-server:nightly-aot-7f640c5",
+      "publication": "ghcr.io/honua-io/honua-server:nightly-aot-4b5ae4f",
       "urls": [
         "https://ghcr.io/token?service=ghcr.io&scope=repository:honua-io/honua-server:pull",
-        "https://ghcr.io/v2/honua-io/honua-server/manifests/nightly-aot-7f640c5",
-        "https://ghcr.io/v2/honua-io/honua-server/manifests/sha256:1be6e0381616ac0d3628862b3b9fa7e27ff984c82e38773b5367f0182711cc59"
+        "https://ghcr.io/v2/honua-io/honua-server/manifests/nightly-aot-4b5ae4f",
+        "https://ghcr.io/v2/honua-io/honua-server/manifests/sha256:5d09511f3b1b632df64e3491e0862b4a6359d1161b6e0ee4dbd29c3c5054e441"
       ]
     },
     {
-      "digest": "sha256:cdeb5af6da5c696383c15dcb0a4c70effd20789b8873697d1962c6a9a1e3a255",
+      "digest": "sha256:d56327245f409d073bf693939f19a8a114c1f84c0ff685d660e841ca42f41661",
       "disposition": "published",
       "evidence_class": "anonymous-oci-manifest",
       "http_status": 200,
-      "id": "oci:ghcr.io/honua-io/honua-server:nightly-compose-executor-7f640c5",
-      "image": "ghcr.io/honua-io/honua-server:nightly-compose-executor-7f640c5",
+      "id": "oci:ghcr.io/honua-io/honua-server:nightly-compose-executor-4b5ae4f",
+      "image": "ghcr.io/honua-io/honua-server:nightly-compose-executor-4b5ae4f",
       "manifest_fields": [
         "components.honua-server.composeExecutor.image"
       ],
       "media_type": "application/vnd.oci.image.index.v1+json",
       "pins": {
-        "index_digest": "sha256:cdeb5af6da5c696383c15dcb0a4c70effd20789b8873697d1962c6a9a1e3a255",
-        "linux_amd64_digest": "sha256:bccd2b16464fe646e84c5841d6f7769d2e481704c86c85c12f895c40fd3226c1"
+        "index_digest": "sha256:d56327245f409d073bf693939f19a8a114c1f84c0ff685d660e841ca42f41661",
+        "linux_amd64_digest": "sha256:98f95fd472d710e867f3a3040e803610902ce140dcbb0b5599333d1f8a5bbd33"
       },
       "platform_digests": {
-        "linux/amd64": "sha256:bccd2b16464fe646e84c5841d6f7769d2e481704c86c85c12f895c40fd3226c1"
+        "linux/amd64": "sha256:98f95fd472d710e867f3a3040e803610902ce140dcbb0b5599333d1f8a5bbd33"
       },
-      "publication": "ghcr.io/honua-io/honua-server:nightly-compose-executor-7f640c5",
+      "publication": "ghcr.io/honua-io/honua-server:nightly-compose-executor-4b5ae4f",
       "urls": [
         "https://ghcr.io/token?service=ghcr.io&scope=repository:honua-io/honua-server:pull",
-        "https://ghcr.io/v2/honua-io/honua-server/manifests/nightly-compose-executor-7f640c5",
-        "https://ghcr.io/v2/honua-io/honua-server/manifests/sha256:bccd2b16464fe646e84c5841d6f7769d2e481704c86c85c12f895c40fd3226c1"
+        "https://ghcr.io/v2/honua-io/honua-server/manifests/nightly-compose-executor-4b5ae4f",
+        "https://ghcr.io/v2/honua-io/honua-server/manifests/sha256:98f95fd472d710e867f3a3040e803610902ce140dcbb0b5599333d1f8a5bbd33"
       ]
     },
     {
@@ -1177,6 +1177,6 @@
   },
   "issue": "honua-io/honua-release#57",
   "method": "Anonymous HTTPS with no registry credential; the only Authorization header sent is a GHCR pull token issued to an unauthenticated request. published rows are sha256 of bytes this probe downloaded, except the BSR module archive, which buf.build re-encodes on request: its row is the sha256 of the sorted sha256sum listing of the archive files, and its protos must equal the byte-pinned Geospatial.Grpc 1.0.0 nupkg protos. listed rows are registry indexes only. Blocked rows name the publication and the operator boundary and do not carry package bytes. deferred-experimental rows are channels of a component the platform manifest lists under experimental:; they are not GA evidence and not release blockers. anonymous-oci-manifest rows are container images pulled with an anonymous GHCR token: the digest is the sha256 of the manifest bytes, a multi-arch index also resolves its linux/amd64 manifest, and manifest pins must match. A floating channel tag records observed_* digests that are not compared for drift.",
-  "observed_at": "2026-12-21T16:33:30Z",
+  "observed_at": "2026-12-29T06:36:54Z",
   "schema": "honua.first-publication-preflight/v1"
 }

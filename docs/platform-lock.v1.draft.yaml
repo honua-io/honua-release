@@ -6,15 +6,15 @@ platform:
 sourceInputs:
   platformManifest:
     path: platform-manifest.yaml
-    sha256: sha256:fd139f29c34fbf3036f24e5aa09d31a648736048a49b0fc86504d9dd1c5a8caa
+    sha256: sha256:eabcb1aaf076b24cf4338a28817b69a00938fe8c9ba5f7211d88fc8a73a8c1eb
   compatibilityMatrix:
     path: compatibility-matrix.yaml
-    sha256: sha256:08660770d526ffb617b24952f9cb84c07ff45c9f5672cee7d7acd19581d3ecb1
+    sha256: sha256:63ec00eb4143cf21d23dffe2c9b161665afd7c6a9b0aefcce99139314bad691a
 components:
   honua-server:
     source:
       repository: https://github.com/honua-io/honua-server
-      revision: 7f640c5c006f4283425fe1184dfc2a7356f8d778
+      revision: 4b5ae4f18805e24e0d6c09eace1f87bade7fa128
     contractVersions:
       admin: v1
       metadata: metadata.honua.io/v2alpha1
@@ -33,32 +33,35 @@ components:
       export-collection: 1.0.0
       license-envelope: '2.0'
       studio-ai-transcript: '2.0'
-      database: '267'
+      zarr-support: v1
+      staged-artifact-reference: '1'
+      support-telemetry: v1
+      database: '297'
     artifacts:
     - kind: image
       coordinate: ghcr.io/honua-io/honua-server
-      sourceRevision: 7f640c5c006f4283425fe1184dfc2a7356f8d778
-      digest: sha256:92a70e9860b8414bfeee816a89daf56c1e6b8605d772d2dfcec77d054c823738
+      sourceRevision: 4b5ae4f18805e24e0d6c09eace1f87bade7fa128
+      digest: sha256:6b5ff661bed99fe461f5b2c25177c0eb2dbb7939517c0478154300f0f9063a7d
       architectures:
       - amd64
       - arm64
       platformDigests:
-        amd64: sha256:1be6e0381616ac0d3628862b3b9fa7e27ff984c82e38773b5367f0182711cc59
-        arm64: sha256:6961849eab14960721cb41e7cc74054a902358f5328b57c248bd64c99f00f889
+        amd64: sha256:5d09511f3b1b632df64e3491e0862b4a6359d1161b6e0ee4dbd29c3c5054e441
+        arm64: sha256:abf5d394eb42f9137297a6353a5ba74ce8bf3618322b3be3b22ecef01bda6e79
       version: 2026.1.0-rc.2
     - kind: executor-image
       coordinate: ghcr.io/honua-io/honua-server
       version: 2026.1.0-rc.2
-      sourceRevision: 7f640c5c006f4283425fe1184dfc2a7356f8d778
-      digest: sha256:cdeb5af6da5c696383c15dcb0a4c70effd20789b8873697d1962c6a9a1e3a255
+      sourceRevision: 4b5ae4f18805e24e0d6c09eace1f87bade7fa128
+      digest: sha256:d56327245f409d073bf693939f19a8a114c1f84c0ff685d660e841ca42f41661
       architectures:
       - amd64
       - arm64
       platformDigests:
-        amd64: sha256:bccd2b16464fe646e84c5841d6f7769d2e481704c86c85c12f895c40fd3226c1
-        arm64: sha256:c858e465431d116e369b8de4b37d4732e60a9bd03484cf66c6a63360b017109e
+        amd64: sha256:98f95fd472d710e867f3a3040e803610902ce140dcbb0b5599333d1f8a5bbd33
+        arm64: sha256:a833d160a284b2774c82c644ffac6c91fb6ba341ce6c24a4d00208d45aa0cb2a
     artifactIdentityModel: published
-    migrationJournalSha256: sha256:a85ca40e569794e223c69d3affa9569825d5f605a1e945b3040040cacbd51e4b
+    migrationJournalSha256: sha256:7e03dc879050f5ab17b529240b0dcbd77213bfbcf628be7d64e84a602d1449e9
     lifecycleStatus: GA
     supportTier: ga
     releaseVersion: 2026.1.0-rc.2
@@ -541,7 +544,7 @@ components:
     supportTier: experimental
 contentDigests:
   geospatialMcp: sha256:d38f55874c2a51c115dd3bd0a0873f32f13cd8b134157c166df5e7b958ce2895
-  catalog: sha256:95d4c3ba2c68de57b45b5f33a6b210edcf00ceaa6317312ef15b7177adc74189
+  catalog: sha256:097b4a062afa32521eb8cb4f97df45a174d9284920f0f3c6f71d1dbad8e2690e
   okf: sha256:96b1a2e1460fdbaa8d80e4fea6cdb9d1a23709498527f9db65baff1d129aa403
 fixtures: []
 sbom: []
