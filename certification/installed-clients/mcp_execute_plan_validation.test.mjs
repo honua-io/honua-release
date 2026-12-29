@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { createExecutePlanValidation } from "./mcp_execute_plan_validation.mjs";
 
 const original = fileURLToPath(new URL("./", import.meta.url));
-const names = ["mcp_execute_plan_validation.py", "mcp_execute_plan_state.py", "mcp_plan_validation.py", "mcp_style_validation.py", "mcp_style_state.py", "mcp_ingest_publish_validation.py", "mcp_map_package_validation.py",
+const names = ["mcp_execute_plan_validation.py", "mcp_execute_plan_state.py", "mcp_plan_validation.py", "mcp_style_validation.py", "mcp_style_state.py", "mcp_ingest_publish_validation.py", "mcp_ingest_publish_state.py", "mcp_map_package_validation.py",
   "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs", "mcp_fixed_client_launcher.mjs",
   "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"];
 const operations = ["tools/call:execute_plan"];
@@ -69,5 +69,23 @@ test("execution refuses absent disposable ownership before setup/client launch",
     assert.equal(entries.length, 1);
     assert.match(entries[0][1], /explicitly owned disposable candidate/);
     assert.ok(entries.every(([, status]) => status !== "pass"));
+  } finally { control.close(); }
+});
+
+test("staged required closure runs owned_database without ModuleNotFoundError and refuses absent mcp_ingest_publish_state.py", () => {
+  const control = setup();
+  try {
+    const result = spawnSync("python3", ["-I", "-B", "-c",
+      "import sys; sys.path.insert(0, sys.argv[1]); from mcp_execute_plan_state import owned_database; owned_database('SELECT 1')",
+      control.directory], { encoding: "utf8", timeout: 10_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
+    assert.notEqual(result.status, 0);
+    assert.doesNotMatch(result.stderr, /ModuleNotFoundError/);
+    assert.match(result.stderr, /database credential destination is outside the owned fixture/);
+    const withoutState = { ...control.context.sha256 };
+    delete withoutState["mcp_ingest_publish_state.py"];
+    assert.throws(() => createExecutePlanValidation({ ...control.context, sha256: withoutState }), /immutable source\/bootstrap/);
+    rmSync(join(control.directory, "mcp_ingest_publish_state.py"));
+    assert.equal(control.verify(), false);
+    assert.throws(() => createExecutePlanValidation(control.context));
   } finally { control.close(); }
 });
