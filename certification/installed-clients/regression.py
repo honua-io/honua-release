@@ -555,7 +555,9 @@ def run_driver(command: list[str], cwd: Path, env: dict[str, str], timeout: int 
     try:
         proc = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:
-        return 124, exc.stdout or "", f"driver timed out after {timeout}s"
+        raw = exc.stdout
+        stdout = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else (raw or "")
+        return 124, stdout, f"driver timed out after {timeout}s"
     except OSError as exc:
         return 127, "", f"driver could not start: {type(exc).__name__}"
     return proc.returncode, proc.stdout, proc.stderr
