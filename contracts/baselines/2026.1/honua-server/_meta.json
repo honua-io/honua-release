@@ -1,6 +1,7 @@
 {
   "artifacts": [
     "ogc-coverages-openapi.json",
+    "ogc-edr-openapi.json",
     "ogc-maps-openapi.json",
     "ogc-processes-openapi.json",
     "ogc-styles-openapi.json",
@@ -8,5 +9,5 @@
     "openapi.json"
   ],
   "component": "honua-server",
-  "sha": "45d2e6e741a94d1091edd6ebb9bd62b872c00792"
+  "sha": "4b5ae4f18805e24e0d6c09eace1f87bade7fa128"
 }

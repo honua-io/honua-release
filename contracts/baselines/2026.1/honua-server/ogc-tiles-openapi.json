@@ -488,16 +488,16 @@
     }
   },
   "info": {
-    "description": "OGC API Tiles implementation for vector tiles\n\nCompliance: OGC CITE 1138/1138 across 14 conformance suites; WFS 2.0 basic is 167/167 — see docs/cite-status.md and run 33583116921.",
+    "description": "OGC API Tiles implementation for vector tiles\n\nCompliance: OGC CITE 1162/1162 across 15 conformance suites; WFS 2.0 basic is 167/167 — see docs/cite-status.md and run 48266899315.",
     "title": "Honua OGC API Tiles",
     "version": "1.0.0",
     "x-honua-cite-compliance": {
       "authoritativeSource": "docs/cite-status.md",
       "evidenceRuns": {
-        "aggregate": "https://github.com/honua-io/honua-server/actions/runs/33205558805",
-        "wfs20Basic": "https://github.com/honua-io/honua-server/actions/runs/33583116921"
+        "aggregate": "https://github.com/honua-io/honua-server/actions/runs/48266899315",
+        "wfs20Basic": "https://github.com/honua-io/honua-server/actions/runs/48266899315"
       },
-      "lastEvidenceRun": "2026-09-02",
+      "lastEvidenceRun": "2026-12-09",
       "suites": [
         {
           "passRate": "100%",
@@ -514,7 +514,7 @@
           "total": 60
         }
       ],
-      "summary": "OGC API Tiles ETS passes 16/16; the full Honua suite is 1138/1138."
+      "summary": "OGC API Tiles ETS passes 16/16; the full Honua suite is 1162/1162."
     }
   },
   "openapi": "3.0.3",
@@ -725,7 +725,7 @@
     },
     "/collections/{collectionId}/tiles": {
       "get": {
-        "operationId": "collections.getTilesets",
+        "operationId": "tiles.collection.vector.getTileSetsList",
         "parameters": [
           {
             "in": "path",
@@ -824,7 +824,7 @@
     },
     "/collections/{collectionId}/tiles/{tileMatrixSetId}": {
       "get": {
-        "operationId": "collections.getTileset",
+        "operationId": "tiles.collection.vector.getTileSet",
         "parameters": [
           {
             "in": "path",
@@ -931,7 +931,7 @@
     },
     "/collections/{collectionId}/tiles/{tileMatrixSetId}/{tileMatrix}/{tileRow}/{tileCol}": {
       "get": {
-        "operationId": "collections.getTile",
+        "operationId": "tiles.collection.vector.getTile",
         "parameters": [
           {
             "in": "path",
@@ -1307,7 +1307,7 @@
     },
     "/tiles": {
       "get": {
-        "operationId": "tilesets.getTilesets",
+        "operationId": "tiles.dataset.vector.getTileSetsList",
         "parameters": [
           {
             "description": "Output format (json or html)",
@@ -1394,7 +1394,7 @@
     },
     "/tiles/{tileMatrixSetId}": {
       "get": {
-        "operationId": "tilesets.getTileset",
+        "operationId": "tiles.dataset.vector.getTileSet",
         "parameters": [
           {
             "in": "path",
@@ -1506,7 +1506,7 @@
     },
     "/tiles/{tileMatrixSetId}/{tileMatrix}/{tileRow}/{tileCol}": {
       "get": {
-        "operationId": "tilesets.getTile",
+        "operationId": "tiles.dataset.vector.getTile",
         "parameters": [
           {
             "in": "path",
