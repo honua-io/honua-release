@@ -41,6 +41,10 @@ on:
         required: false
         type: string
         default: ""
+      producer_run_id:
+        required: false
+        type: string
+        default: ""
       cfn_dr_run_id:
         required: false
         type: string
