@@ -268,31 +268,21 @@ def validate_harness_postures(catalog: dict, contract: dict) -> None:
             raise ValueError(f"Server protocol harness posture differs from the governed catalog: {key}.")
 
 
-def _canonical_assignment_expectations(
-    assignments: dict,
-    canonical_keys: set[str],
-    roster_and_sha: tuple[set[tuple[str, str, str]], str],
-) -> list[tuple[tuple[str, str, str, str, str], list[str]]]:
-    roster_preview_cells, server_sha = roster_and_sha
-    expectations = []
-    for assignment in assignments["assignments"]:
-        capability = assignment["capability_key"]
-        if capability not in canonical_keys:
-            continue
-        for client_id in assignment["clients"]:
-            client = assignments["clients"][client_id]
-            if (client["name"], assignment["surface"], capability) in roster_preview_cells:
-                continue
-            version = client["version"].replace("{server_sha}", server_sha)
-            key = (capability, assignment["surface"], capability, client["name"], version)
-            expectations.append((key, assignment["scenario_facets"]))
-    return expectations
+def _weakened_assignment_rows(item: dict, rows: list[dict]) -> list[tuple]:
+    weakened = []
+    for row in rows:
+        missing_facets = [
+            facet for facet in item["scenario_facets"] if facet not in row["scenario_facets"]
+        ]
+        if missing_facets or row["auth_policy_revision"] != item["auth_policy_revision"]:
+            weakened.append((
+                item["capability_key"], item["surface"], item["client_name"],
+                item["client_version"], missing_facets, row["auth_policy_revision"],
+            ))
+    return weakened
 
 
-def _validate_canonical_assignments(
-    catalog: dict,
-    expectations: list[tuple[tuple[str, str, str, str, str], list[str]]],
-) -> None:
+def _validate_canonical_assignments(catalog: dict, expectations: list[dict]) -> None:
     by_key: dict[tuple[str, str, str, str, str], list[dict]] = {}
     for row in catalog["requirements"]:
         key = (
@@ -302,15 +292,18 @@ def _validate_canonical_assignments(
         by_key.setdefault(key, []).append(row)
     missing = []
     weakened = []
-    for key, required_facets in expectations:
+    for item in expectations:
+        key = (
+            item["capability_key"], item["surface"], item["capability_key"],
+            item["client_name"], item["client_version"],
+        )
         rows = by_key.get(key)
         if not rows:
-            missing.append((key[0], key[1], key[3], key[4]))
+            missing.append((
+                item["capability_key"], item["surface"], item["client_name"], item["client_version"],
+            ))
             continue
-        for row in rows:
-            missing_facets = [facet for facet in required_facets if facet not in row["scenario_facets"]]
-            if missing_facets or row["auth_policy_revision"] != "anonymous-and-protected-v1":
-                weakened.append((key[0], key[1], key[3], key[4], missing_facets, row["auth_policy_revision"]))
+        weakened.extend(_weakened_assignment_rows(item, rows))
     if missing:
         raise ValueError(
             "Protocol certification denominator is missing governed canonical-client assignments: "
@@ -450,9 +443,12 @@ def main() -> None:
         (cell["canonical_client"], cell["surface"], cell["operation"])
         for cell in bounded_roster["preview_cells"]
     }
-    canonical_expectations = _canonical_assignment_expectations(
-        assignments, advertised_keys, (roster_preview_cells, revisions["server"]["commit"]),
-    )
+    canonical_expectations = [
+        item for item in generator.resolve_canonical_assignments(
+            assignments, advertised_keys, revisions["server"]["commit"],
+        )
+        if (item["client_name"], item["surface"], item["capability_key"]) not in roster_preview_cells
+    ]
     _validate_canonical_assignments(catalog, canonical_expectations)
     harness_source_sha = revisions["server-certification"]["commit"]
     harness_contract = (

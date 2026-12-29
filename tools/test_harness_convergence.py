@@ -698,11 +698,9 @@ def test_h3_projection_can_roll_back_to_pre_h3_source(candidate):
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize(
-    "field",
-    ["scenario_facets", "auth_policy_revision", "required_tier", "capability_key", "client_package_digest"],
-)
-def test_colliding_requirement_tuples_fail_generation_on_governed_field_conflicts(candidate, field):
+def _inject_format_row_conflict(candidate, field):
+    format_path = candidate / "sources/cloud-native-format-requirements.v1.json"
+    format_source = read(format_path)
     if field == "client_package_digest":
         generate(candidate)
         grpc_row = next(
@@ -711,24 +709,52 @@ def test_colliding_requirement_tuples_fail_generation_on_governed_field_conflict
         )
         conflicting = copy.deepcopy(grpc_row)
         conflicting["client_package_digest"] = "sha256:" + "0" * 64
-        format_path = candidate / "sources/cloud-native-format-requirements.v1.json"
-        format_source = read(format_path)
-        format_source["requirements"].append(conflicting)
-        write(format_path, format_source)
     else:
-        contract_path = candidate / "sources/sdk-python/protocol-certification.v1.json"
-        contract = read(contract_path)
-        duplicate = copy.deepcopy(contract["operations"][0])
-        if field == "scenario_facets":
-            duplicate["scenario_facets"] = ["positive"]
-        elif field == "auth_policy_revision":
-            duplicate["authPolicyRevision"] = "api-key-protected-v1"
-        elif field == "required_tier":
-            duplicate["requiredTier"] = "release"
-        elif field == "capability_key":
-            duplicate["capability_key"] = "serve.geoservices-featureserver"
-        contract["operations"].append(duplicate)
-        write(contract_path, contract)
+        conflicting = copy.deepcopy(format_source["requirements"][0])
+        if field == "maturity":
+            conflicting["maturity"] = "roadmap"
+        elif field == "budget_expectations":
+            conflicting["budget_expectations"]["max_requests"] = 1
+        elif field == "client_package":
+            conflicting["client_package"] = {"filename": "conflicting.whl"}
+    format_source["requirements"].append(conflicting)
+    write(format_path, format_source)
+
+
+def _inject_sdk_row_conflict(candidate, field):
+    contract_path = candidate / "sources/sdk-python/protocol-certification.v1.json"
+    contract = read(contract_path)
+    duplicate = copy.deepcopy(contract["operations"][0])
+    if field == "scenario_facets":
+        duplicate["scenario_facets"] = ["positive"]
+    elif field == "auth_policy_revision":
+        duplicate["authPolicyRevision"] = "api-key-protected-v1"
+    elif field == "required_tier":
+        duplicate["requiredTier"] = "release"
+    elif field == "capability_key":
+        duplicate["capability_key"] = "serve.geoservices-featureserver"
+    contract["operations"].append(duplicate)
+    write(contract_path, contract)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "scenario_facets",
+        "auth_policy_revision",
+        "required_tier",
+        "capability_key",
+        "client_package_digest",
+        "maturity",
+        "budget_expectations",
+        "client_package",
+    ],
+)
+def test_colliding_requirement_tuples_fail_generation_on_governed_field_conflicts(candidate, field):
+    if field in {"client_package_digest", "maturity", "budget_expectations", "client_package"}:
+        _inject_format_row_conflict(candidate, field)
+    else:
+        _inject_sdk_row_conflict(candidate, field)
 
     refused = run(candidate, "generate-protocol-requirements.py")
     assert refused.returncode != 0
