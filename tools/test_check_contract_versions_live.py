@@ -144,7 +144,7 @@ def test_todays_envelope_advertises_only_admin_and_metadata(inputs):
     ]
 
 
-def test_an_envelope_field_that_drifts_refuses(inputs):
+def test_an_envelope_field_that_drifts_refuses():
     response = copy.deepcopy(TODAY)
     response["data"]["compatibility"]["adminApiMajor"] = "v2"
     assert live.advertised_contract_versions(response) == {
@@ -154,7 +154,7 @@ def test_an_envelope_field_that_drifts_refuses(inputs):
         {"key": "admin", "kind": "mismatch", "declared": "v1", "advertised": "v2"}]
 
 
-def test_the_explicit_map_is_the_whole_advertised_set(inputs):
+def test_the_explicit_map_is_the_whole_advertised_set():
     """When the server publishes contractVersions, the flat fields do not add keys to it."""
     assert live.advertised_contract_versions(advertising({"admin": "v1"})) == {"admin": "v1"}
     assert live.advertised_contract_versions(advertising({})) == {}

@@ -75,20 +75,3 @@ def test_bom_is_deterministic():
     assert gb.build_bom(m, "2026.1", TS) == gb.build_bom(m, "2026.1", TS)
     # Same component set -> same serial number regardless of label suffix.
     assert gb.build_bom(m, "2026.1-rc.1", TS)["serialNumber"] == gb.build_bom(m, "2026.1", TS)["serialNumber"]
-
-
-if __name__ == "__main__":
-    import traceback
-
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print(f"PASS {name}")
-            except Exception:  # noqa: BLE001
-                failures += 1
-                print(f"FAIL {name}")
-                traceback.print_exc()
-    print(f"\n{'OK' if not failures else 'FAILED'}: {failures} failure(s)")
-    sys.exit(1 if failures else 0)

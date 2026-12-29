@@ -26,8 +26,6 @@ from tag_signing import (CONTROL_POLICY, SigningError, check_namespaces, load_po
 REPOSITORY = "honua-release"
 TAG = "honua-2026.1.0-rc.1"
 
-import os
-
 if shutil.which("ssh-keygen") is None and os.environ.get("CI") == "true":
     raise RuntimeError("ssh-keygen must be installed on CI; tag signing tests cannot be skipped there")
 pytestmark = pytest.mark.skipif(shutil.which("ssh-keygen") is None,
@@ -148,7 +146,7 @@ def test_mobile_signer_is_limited_to_the_dotnet_tag_namespace():
         assert "honua-mobile-dotnet" not in committed["repositories"][repository]["signers"]
 
 
-def test_namespace_drift_from_the_control_policy_is_rejected(tmp_path):
+def test_namespace_drift_from_the_control_policy_is_rejected():
     committed = load_policy()
     drifted = copy.deepcopy(committed)
     drifted["repositories"]["honua-release"]["tag_refs"] = ["refs/tags/*"]

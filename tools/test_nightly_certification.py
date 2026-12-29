@@ -12,7 +12,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import textwrap
 
 import pytest
 import yaml
@@ -505,8 +504,7 @@ def github(tmp_path):
                      'nightly_dispatch_id': True, 'requirements_context': True},
                  'honua-io/honua-sdk-python/conformance.yml': {
                      'server_image': True, 'server_seed_ref': True, 'candidate_cut_at': True,
-                     'certification_tier': False, 'nightly_dispatch_id': True, 'requirements_revision': False}},
-             'dr_receipt_url': 'https://raw.githubusercontent.com/honua-io/honua-evidence/' + '8' * 40 + '/r.json'}
+                     'certification_tier': False, 'nightly_dispatch_id': True, 'requirements_revision': False}}}
 
     class GitHub:
         def __init__(self):

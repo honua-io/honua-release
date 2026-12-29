@@ -5,7 +5,6 @@ import base64
 import dataclasses
 import datetime as dt
 import json
-import os
 from pathlib import Path
 import subprocess
 import zlib

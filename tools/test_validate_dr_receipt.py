@@ -321,7 +321,7 @@ def test_recovery_time_within_the_documented_tolerance_is_accepted(value):
     assert validate(FIXTURES / "candidate.json", receipt) == sorted(SUBSTRATES)
 
 
-def test_recovery_time_tracks_the_receipt_timestamps(tmp_path):
+def test_recovery_time_tracks_the_receipt_timestamps():
     # Stretching the observed outage without restating the measurement must fail; restating
     # it agrees again. A producer cannot keep a flattering number over a longer outage.
     receipt = complete()

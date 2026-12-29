@@ -101,7 +101,7 @@ def test_receipt_is_never_a_certified_release_pair_and_keeps_the_signed_lock_blo
     assert receipt["prior"]["sourceRevision"] == A and receipt["candidate"]["sourceRevision"] == C
 
 
-def test_receipt_normalises_unknown_status_to_fail(tmp_path):
+def test_receipt_normalises_unknown_status_to_fail():
     receipt = pair.build_receipt({}, scenario="normal", status="weird", why="", signed_lock_why="x",
                                  observed={}, phases={}, run="", commit="")
     assert receipt["status"] == "fail"
