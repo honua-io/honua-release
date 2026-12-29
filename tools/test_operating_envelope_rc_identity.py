@@ -29,3 +29,13 @@ def test_envelope_uses_release_identity_without_a_copied_pin_table():
     assert "single-tenant only" in text
     for retired in RETIRED:
         assert retired not in text, retired
+
+
+def test_envelope_states_two_step_migration_rule_without_retired_n1_disclaimer():
+    normalized = " ".join(ENVELOPE.read_text(encoding="utf-8").split())
+    lowered = normalized.lower()
+    assert "no rolling-rollback or n-1 reader compatibility" not in lowered
+    assert "two-step migration rule" in lowered
+    assert "previous-image-on-new-schema" in normalized
+    assert "additive migration" in lowered or "additive migrations" in lowered
+    assert "n-1 reader" in lowered
