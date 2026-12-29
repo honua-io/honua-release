@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("portal_sharing_produce", HERE / "produce.py")
@@ -32,6 +33,20 @@ def test_server_pin_binds_tag_and_index_digest():
 
 def test_the_manifest_pin_is_loadable():
     assert produce.server_pin((produce.ROOT / "platform-manifest.yaml").read_text())["image"].count("@sha256:") == 1
+
+
+def test_both_instances_share_two_managed_keys():
+    services = yaml.safe_load(produce.OVERLAY.read_text())["services"]
+    assert services["server"]["depends_on"]["kms"] == {"condition": "service_healthy"}
+    keys = []
+    for name in ("server", "replica"):
+        environment = services[name]["environment"]
+        assert environment["Operations__SecretChannel__KeyRingProvider"] == "AwsKms"
+        assert environment["AWS_ENDPOINT_URL_KMS"] == "http://kms:4566"
+        keys.append((environment["Operations__SecretChannel__AwsKmsKeyArn"],
+                     environment["Operations__SecretChannel__AwsKmsConnectionKeyArn"]))
+    assert keys[0] == keys[1]
+    assert len(set(keys[0])) == 2
 
 
 def test_bearer_is_an_hs256_token_for_the_per_run_issuer():
