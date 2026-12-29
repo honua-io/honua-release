@@ -2,6 +2,7 @@
 import base64
 import copy
 from datetime import datetime, timedelta, timezone
+import gc
 import json
 from pathlib import Path
 
@@ -248,7 +249,16 @@ def test_backend_deadline_keeps_both_liabilities_on_unknown_effects(tmp_path, ex
     assert all(row['state'] == 'reserved' for row in execution.store.state['ledger']['entries'])
 
 
-def test_backend_import_is_also_deadline_bounded(tmp_path, execution):
+@pytest.fixture
+def no_garbage_collection():
+    """An exception raised by an alarm during a collection is discarded, so a short deadline would be lost."""
+    gc.collect()
+    gc.disable()
+    yield
+    gc.enable()
+
+
+def test_backend_import_is_also_deadline_bounded(tmp_path, execution, no_garbage_collection):
     backend, _ = configured(tmp_path, 'import time\ntime.sleep(5)\n')
     bind(backend, execution, tmp_path)
     reserve(execution)
