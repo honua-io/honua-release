@@ -182,7 +182,7 @@ class MatrixExpectationTests(unittest.TestCase):
         cell = next(c for c in matrix["cells"] if c["id"] == "npm-mcp-setup-view-tools-list")
         self.assertEqual(cell["artifact"], "honua-mcp-server")
         self.assertEqual(cell["driver"], "npm-mcp-setup-view")
-        self.assertEqual(cell["expect"], {"workflowView": "setup", "toolCount": 45})
+        self.assertEqual(cell["expect"], {"workflowView": "setup", "toolCount": 20})
 
     def test_js_drivers_import_app_platform_entry_points_from_app_platform(self):
         # @honua/sdk-js 0.4.0 removed these forwarders; importing one crashes a whole JS driver.

@@ -824,7 +824,7 @@ class WorkflowTests(unittest.TestCase):
         cell_ = {**committed, "status": "blocked", "blockedBy": ["https://github.com/honua-io/honua-sdk-js/issues/1875"],
                  "blockedSteps": {"setup-tools-list": {
                      "blockedBy": "https://github.com/honua-io/honua-sdk-js/issues/1875",
-                     "signature": rf"returned view 'default' \({re.escape(PINNED_DEFAULT_REVISION)}\) with 12 tools"}}}
+                     "signature": rf"returned view 'default' \({re.escape(PINNED_DEFAULT_REVISION)}\) with {len(PINNED_DEFAULT_VIEW)} tools"}}}
         default = passing_mcp_observations()[("mcp-workflow", "default-tools-list")]["observed"]
         status, detail, rows = evaluate_workflow(cell_, passing_mcp_observations(setup=default), "honua-mcp-server", plan)
         self.assertEqual(status, "blocked", detail)
