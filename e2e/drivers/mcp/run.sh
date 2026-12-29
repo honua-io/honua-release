@@ -7,7 +7,7 @@
 #         (b) the same bound applies with no credential at all (it is a discovery bound, not a
 #             credential artifact);
 #         (c) the complete catalog is admin-only: `view: "full"` with no credential is denied;
-#         (d) `view: "full"` under the harness admin key returns the WHOLE catalog, reached by
+#         (d) `view: "full"` under an agent key with admin grants returns the WHOLE catalog, reached by
 #             following nextCursor across pages of the server's documented page size, and the
 #             assembled roster matches the committed snapshot AND the server's own totalToolCount;
 #         (e) honua_list_capabilities is bounded the same way (<= 12 tools AND <= 12 resources, each
@@ -55,7 +55,19 @@ if ! server_ready; then
   exit 0
 fi
 
-rpc() { # method params-json  -> HTTP_BODY holds the JSON-RPC response (carries the admin key)
+# The server treats a credential used on /mcp as an agent on every route, so this driver presents its own
+# agent key. The shared operator key stays off /mcp and the later drivers' REST writes stay a person's.
+api_post "/api/v1/admin/api-keys/" "$(jq -nc --arg expires "$(date -u -d '+1 hour' +%FT%TZ)" \
+  '{name:"e2e-mcp-agent",kind:"agent",permissions:["agent","admin:read","admin:write","read:*"],expiresAt:$expires}')"
+AGENT_KEY="$(jget '.data.key // empty')"
+if [ -z "$AGENT_KEY" ]; then
+  emit_scenario "S1-mcp-handshake" fail "could not mint the MCP agent key (HTTP $HTTP_CODE)"
+  emit_s2 fail "could not mint the MCP agent key (HTTP $HTTP_CODE)"
+  exit 0
+fi
+E2E_API_KEY="$AGENT_KEY"
+
+rpc() { # method params-json  -> HTTP_BODY holds the JSON-RPC response (carries the agent key)
   local params="$2"; [ -z "$params" ] && params='{}'
   api_post "/mcp" "$(jq -nc --arg m "$1" --argjson p "$params" \
     '{jsonrpc:"2.0",id:1,method:$m,params:$p}')"

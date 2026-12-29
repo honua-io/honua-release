@@ -1,42 +1,16 @@
 {
   "schemaVersion": 1,
   "id": "interop-proposal-approval",
-  "title": "Governed publication across clients: the JS SDK proposes, the honua admin CLI's API-key approval is refused, a person approves in a Console session, the .NET SDK verifies",
-  "promise": "A publication the JS SDK proposes is only published after a person approves it in a Console password session with the proposal's review capability. The typed admin CLI cannot approve with an API key: the proposer's own approval and the approver key's approval are both refused with 403, the latter with the server's human-approval refusal. The CLI then reads the proposal resolved by that person's session, and the .NET SDK sees exactly the approved version and content at the final publication.",
+  "title": "Governed publication across clients: the MCP proxy proposes, the honua admin CLI's API-key approval is refused, a person approves in a Console session, the .NET SDK verifies",
+  "promise": "A publication an agent proposes through the MCP proxy is not served until a person approves it in a Console password session with the proposal's review capability. The typed admin CLI cannot approve with an API key: the proposer's own approval and the approver key's approval are both refused with 403, the latter with the server's human-approval refusal. The CLI then reads the proposal resolved by that person's session and finds the approved layer, and the .NET SDK reads exactly the proposed features from it.",
   "steps": [
     {
-      "id": "create-draft",
-      "client": "honua-sdk-js",
-      "api": "HonuaStudioLifecycleClient.drafts.create",
-      "oracle": "interop-draft-valid",
+      "id": "propose-publication",
+      "client": "honua-mcp-server",
+      "api": "honua-mcp-proxy tools/call honua_publish_service (proposer)",
+      "oracle": "proposal-pending",
       "consumes": [],
-      "description": "As the proposer, create a map package draft bound to the fixture's sites layer; the server validates it."
-    },
-    {
-      "id": "save-version",
-      "client": "honua-sdk-js",
-      "api": "HonuaStudioLifecycleClient.drafts.createContentVersion",
-      "oracle": "interop-version-saved",
-      "consumes": [
-        {
-          "step": "create-draft",
-          "handoff": "draft"
-        }
-      ],
-      "description": "Save the draft as an immutable content version."
-    },
-    {
-      "id": "request-publication",
-      "client": "honua-sdk-js",
-      "api": "HonuaStudioLifecycleClient.publicationRequests.create",
-      "oracle": "interop-publication-proposed",
-      "consumes": [
-        {
-          "step": "save-version",
-          "handoff": "version"
-        }
-      ],
-      "description": "Request publication of the saved version at the fixture route; the server records a proposal awaiting approval."
+      "description": "As the proposer, ask to publish the fixture's proposal table; the server records a proposal awaiting approval and does not serve the service."
     },
     {
       "id": "self-approval-refused",
@@ -45,7 +19,7 @@
       "oracle": "self-approval-refused",
       "consumes": [
         {
-          "step": "request-publication",
+          "step": "propose-publication",
           "handoff": "proposal"
         }
       ],
@@ -58,7 +32,7 @@
       "oracle": "key-approval-refused",
       "consumes": [
         {
-          "step": "request-publication",
+          "step": "propose-publication",
           "handoff": "proposal"
         }
       ],
@@ -71,7 +45,7 @@
       "oracle": "human-approved",
       "consumes": [
         {
-          "step": "request-publication",
+          "step": "propose-publication",
           "handoff": "proposal"
         }
       ],
@@ -81,70 +55,48 @@
       "id": "proposal-resolved",
       "client": "honua-sdk-js",
       "api": "honua admin operate getOperationProposal --profile approver (until terminal)",
-      "oracle": "interop-proposal-resolved",
+      "oracle": "proposal-resolved",
       "consumes": [
         {
-          "step": "request-publication",
+          "step": "propose-publication",
           "handoff": "proposal"
         }
       ],
       "description": "Read the proposal with the typed admin CLI until it is terminal (bounded): it succeeded, was requested by the proposer and resolved by the person's Console session."
     },
     {
-      "id": "publication-url",
+      "id": "published-layer",
       "client": "honua-sdk-js",
-      "api": "HonuaStudioLifecycleClient.publicationRequests.poll",
-      "oracle": "interop-publication-active",
+      "api": "honua layers <service> --json",
+      "oracle": "interop-published-layer",
       "consumes": [
         {
-          "step": "request-publication",
-          "handoff": "publication request"
-        }
-      ],
-      "description": "Poll the publication request the JS SDK created to Active; it carries the final publication URL at the fixture route."
-    },
-    {
-      "id": "published-pointer",
-      "client": "honua-sdk-dotnet",
-      "api": "IHonuaStudioPackageClient.GetContentItemPointersAsync",
-      "oracle": "interop-published-pointer",
-      "consumes": [
-        {
-          "step": "save-version",
-          "handoff": "version"
+          "step": "propose-publication",
+          "handoff": "service"
         },
         {
           "step": "approve",
           "handoff": "approval"
         }
       ],
-      "description": "Read the content item's pointers through the .NET SDK; the published pointer is the version the JS SDK saved."
+      "description": "List the approved service's layers with the honua CLI; it serves exactly the proposed layer."
     },
     {
-      "id": "published-content",
+      "id": "published-features",
       "client": "honua-sdk-dotnet",
-      "api": "IHonuaStudioPackageClient.GetVersionAsync",
-      "oracle": "interop-published-content",
+      "api": "IHonuaFeatureServerClient.QueryAsync",
+      "oracle": "interop-published-features",
       "consumes": [
         {
-          "step": "published-pointer",
-          "handoff": "published version"
-        }
-      ],
-      "description": "Read the published version through the .NET SDK; its map body and content hash equal what the JS SDK saved."
-    },
-    {
-      "id": "published-url",
-      "client": "honua-sdk-dotnet",
-      "api": "IHonuaStudioPackageClient.GetPublishedArtifactAsync",
-      "oracle": "interop-published-url",
-      "consumes": [
+          "step": "published-layer",
+          "handoff": "layer id"
+        },
         {
-          "step": "publication-url",
-          "handoff": "publication URL"
+          "step": "approve",
+          "handoff": "approval"
         }
       ],
-      "description": "Read the final publication URL through the .NET SDK; it serves the approved version's content."
+      "description": "Read the approved layer through the .NET SDK; its features equal the fixture's proposal rows with exact ordinates."
     }
   ],
   "receiptFields": [

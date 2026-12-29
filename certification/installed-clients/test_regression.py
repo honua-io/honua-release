@@ -824,7 +824,7 @@ class WorkflowTests(unittest.TestCase):
         cell_ = {**committed, "status": "blocked", "blockedBy": ["https://github.com/honua-io/honua-sdk-js/issues/1875"],
                  "blockedSteps": {"setup-tools-list": {
                      "blockedBy": "https://github.com/honua-io/honua-sdk-js/issues/1875",
-                     "signature": rf"returned view 'default' \({re.escape(PINNED_DEFAULT_REVISION)}\) with 12 tools"}}}
+                     "signature": rf"returned view 'default' \({re.escape(PINNED_DEFAULT_REVISION)}\) with {len(PINNED_DEFAULT_VIEW)} tools"}}}
         default = passing_mcp_observations()[("mcp-workflow", "default-tools-list")]["observed"]
         status, detail, rows = evaluate_workflow(cell_, passing_mcp_observations(setup=default), "honua-mcp-server", plan)
         self.assertEqual(status, "blocked", detail)
@@ -1041,7 +1041,7 @@ class WorkflowTests(unittest.TestCase):
         api.request.side_effect = lambda method, path, body: {"apiKey": {"id": f"id-{body['permissions'][0]}"}, "key": f"key-{body['name']}"}
         principals = regression.mint_principals(api, "t1")
         self.assertEqual({name: value["id"] for name, value in principals.items()},
-                         {"proposer": "id-admin:write", "approver": "id-admin:approve"})
+                         {"proposer": "id-admin:write", "approver": "id-admin:approve", "agent": "id-agent"})
         api.request.side_effect = lambda method, path, body: {"apiKey": {"id": "x"}}
         with self.assertRaisesRegex(regression.RegressionError, "could not mint the proposer"):
             regression.mint_principals(api, "t2")
@@ -1052,6 +1052,14 @@ class WorkflowTests(unittest.TestCase):
         env = regression.driver_env({}, api_key="k", bearer="b", db_password="p", plan_path=Path("/tmp/plan.json"),
                                     principals=PRINCIPALS)
         self.assertEqual((env["SDKREG_PROPOSER_KEY"], env["SDKREG_APPROVER_KEY"]), ("secret-proposer", "secret-approver"))
+
+    def test_no_mcp_session_carries_the_operator_key(self):
+        for driver in ("drivers/mcp/driver.py", "drivers/cli/driver.py", "interop/orchestrator.py"):
+            source = (HERE / driver).read_text()
+            with self.subTest(driver=driver):
+                self.assertNotRegex(source, r"(McpProxySession|mcp_session|session)\([^)]*\broot\b")
+        self.assertNotIn("SDKREG_API_KEY", (HERE / "drivers/mcp/driver.py").read_text())
+        self.assertIn("agent", regression.PRINCIPAL_GRANTS["agent"])
 
     def test_workflow_policy_overlay_gates_only_service_publish(self):
         overlay = (HERE / "compose.sdk-regression.yml").read_text()

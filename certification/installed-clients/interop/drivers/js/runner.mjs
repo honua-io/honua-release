@@ -8,12 +8,9 @@
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { HonuaClient } from "@honua/sdk-js";
-import { createHonuaStudioLifecycleClient } from "@honua/app-platform/studio";
 
 const base = JSON.parse(readFileSync(process.env.SDKREG_PLAN, "utf8")).baseUrl;
 const root = new HonuaClient({ baseUrl: base, apiKey: process.env.SDKREG_API_KEY });
-// The proposer principal owns the Studio draft and the publication request; it cannot approve them.
-const studio = createHonuaStudioLifecycleClient({ client: new HonuaClient({ baseUrl: base, apiKey: process.env.SDKREG_PROPOSER_KEY }) });
 const identity = {};
 
 function errorOf(error) {
@@ -33,40 +30,6 @@ async function applyEdit(args) {
   return {
     results: (response.updateResults ?? []).map((item) => ({ success: item.success, objectId: item.objectId ?? null, code: item.error?.code ?? null })),
   };
-}
-
-// HonuaStudioLifecycleClient.drafts.create
-async function createDraft(args) {
-  const draft = await studio.drafts.create({ packageKey: args.packageKey, envelope: args.envelope });
-  return { draftId: draft?.draftId ?? null, itemId: draft?.itemId ?? null, family: draft?.family ?? draft?.envelope?.family ?? null,
-    validation: draft?.envelope?.validation?.status ?? draft?.validation?.status ?? null };
-}
-
-// HonuaStudioLifecycleClient.drafts.createContentVersion
-async function saveVersion(args) {
-  const version = await studio.drafts.createContentVersion(args.draftId);
-  return { itemId: version?.itemId ?? null, versionId: version?.versionId ?? null, contentHash: version?.contentHash ?? null };
-}
-
-// HonuaStudioLifecycleClient.publicationRequests.create
-async function requestPublication(args) {
-  const request = await studio.publicationRequests.create(args.itemId, args.versionId, {
-    contentHash: args.contentHash,
-    intent: { route: args.route, visibility: args.visibility },
-  });
-  // A direct publication answers 201 with the request itself (`requestId`). The governed path answers 202 with
-  // the operation handle, which names the pending publication request in `resourceIds.requestId`
-  // (honua-server#5434); approval persists the request under that id.
-  const pending = request?.resourceIds?.requestId ?? null;
-  return { proposalId: request?.proposalId ?? null, requestId: request?.requestId ?? pending,
-    requestIdSource: request?.requestId ? "request" : pending ? "handle.resourceIds" : null, status: request?.status ?? null };
-}
-
-// HonuaStudioLifecycleClient.publicationRequests.poll
-async function publicationUrl(args) {
-  const outcome = await studio.publicationRequests.poll(args.itemId, args.versionId, args.requestId, { timeoutMs: args.timeoutMs });
-  return { requestId: args.requestId, state: outcome.state ?? null, active: outcome.active, publicationUrl: outcome.publicationUrl ?? null,
-    status: outcome.request?.status ?? null, exhausted: outcome.exhausted ?? null };
 }
 
 const identityQuery = async (client, args) =>
@@ -108,10 +71,6 @@ async function identityRevoked(args) {
 
 const OPS = {
   "apply-edit": applyEdit,
-  "studio-create-draft": createDraft,
-  "studio-save-version": saveVersion,
-  "studio-request-publication": requestPublication,
-  "studio-publication-url": publicationUrl,
   "identity-use": identityUse,
   "identity-revoked": identityRevoked,
 };

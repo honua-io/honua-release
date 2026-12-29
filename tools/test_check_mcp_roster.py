@@ -85,9 +85,9 @@ def test_fixture_is_the_s4_roster_shape():
     # Re-copied verbatim at the rc.2 candidate 532565bc (roster body last changed at a4ffb51f): static
     # gained folder/studio/op-stage tools, projectedAdmin and requiresDurableControlPlane gained the
     # import-preview, layer display/spatial and folder tools, and a `folders` view was added.
-    assert len(r['static']) == 69 and len(r['projectedAdmin']) == 102
-    assert len(r['requiresDurableControlPlane']) == 43
-    assert set(r['views']) == {'access', 'analyze', 'configure', 'default', 'exports', 'folders', 'metadata', 'operate', 'review', 'setup'}
+    assert len(r['static']) == 47 and len(r['projectedAdmin']) == 108
+    assert len(r['requiresDurableControlPlane']) == 49
+    assert set(r['views']) == {'access', 'analyze', 'configure', 'default', 'exports', 'folders', 'metadata', 'operate', 'setup'}
     assert r['retired'] == ['honua_propose_operation']
 
 
@@ -108,7 +108,7 @@ def test_committed_expected_tools_matches_the_roster():
     # 26 since the rc.2 final candidate 86286687 added honua_admin_connections_list and
     # honua_admin_connection_tables_list; 41 since the rc.2 candidate 532565bc
     # added the import-preview, layer display/spatial and folder tools.
-    assert CONNECT_IMPORT <= set(durable) and len(durable) == 43
+    assert CONNECT_IMPORT <= set(durable) and len(durable) == 49
 
 
 def test_missing_tool_fails():

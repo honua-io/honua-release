@@ -14,7 +14,6 @@ using Honua.Sdk.Admin.Models;
 using Honua.Sdk.GeoServices.FeatureServer;
 using Honua.Sdk.GeoServices.FeatureServer.Exceptions;
 using Honua.Sdk.GeoServices.FeatureServer.Models;
-using Honua.Sdk.Studio.Packages;
 using Microsoft.Extensions.DependencyInjection;
 
 var plan = JsonNode.Parse(File.ReadAllText(Environment.GetEnvironmentVariable("SDKREG_PLAN")!))!.AsObject();
@@ -29,7 +28,6 @@ ServiceProvider Provider(string key) =>
         options.UseGeocoding = false;
         options.UseWfs = false;
         options.UseGeoServices = true;
-        options.UseStudio = true;
         options.EnableRetry = false;
     }).BuildServiceProvider();
 
@@ -116,77 +114,6 @@ async Task<JsonObject> QueryFeatures(JsonObject args)
     return new JsonObject { ["features"] = rows };
 }
 
-// IHonuaStudioPackageClient.GetContentItemPointersAsync
-async Task<JsonObject> StudioPointers(JsonObject args)
-{
-    var pointers = await root.GetRequiredService<IHonuaStudioPackageClient>().GetContentItemPointersAsync(Guid.Parse(Text(args, "itemId")));
-    return new JsonObject
-    {
-        ["found"] = pointers is not null,
-        ["currentVersionId"] = pointers?.CurrentVersionId?.ToString(),
-        ["publishedVersionId"] = pointers?.PublishedVersionId?.ToString(),
-    };
-}
-
-// IHonuaStudioPackageClient.GetVersionAsync. The judge recomputes contentHash from "contentHashInput" (base64 canonical
-// hash input bytes). Honua.Sdk 1.11.0 and later expose it as StudioContentVersion.ContentHashInput (honua-sdk-dotnet#425) from
-// the server's version read (honua-server#5794); a server or SDK without it reports null, which the judge refuses.
-async Task<JsonObject> StudioVersion(JsonObject args)
-{
-    var version = await root.GetRequiredService<IHonuaStudioPackageClient>().GetVersionAsync(Guid.Parse(Text(args, "itemId")), Guid.Parse(Text(args, "versionId")));
-    return new JsonObject
-    {
-        ["versionId"] = version.VersionId.ToString(),
-        ["contentHash"] = version.ContentHash,
-        ["contentHashInput"] = version.ContentHashInput,
-        ["family"] = version.Envelope?.Family.ToString(),
-        ["body"] = version.Envelope?.Body is { } body ? JsonNode.Parse(body.GetRawText()) : null,
-    };
-}
-
-// IHonuaStudioPackageClient.GetPublishedArtifactAsync (Honua.Sdk 1.12.0, honua-sdk-dotnet#411). The reader consumes
-// args.url, the exact publication URL the JS SDK polled, and refuses a missing one. The server names that URL as
-// the root-relative published-route resolver path (StudioPublishedRoutes.BuildActiveUrl: "/api/v1/studio/published"
-// plus each escaped route segment); the SDK takes the governed route, so the path is unescaped back to it. An
-// absolute URL must name the candidate origin. The URL is echoed as "url" for the judge to compare.
-const string PublishedBasePath = "/api/v1/studio/published/";
-
-async Task<JsonObject> StudioPublishedUrl(JsonObject args)
-{
-    var url = args["url"]?.GetValue<string>();
-    if (string.IsNullOrWhiteSpace(url))
-    {
-        throw new ArgumentException("no publication URL was handed over by the JS SDK poll");
-    }
-    var path = url;
-    if (Uri.TryCreate(url, UriKind.Absolute, out var absolute) && absolute.Scheme is "http" or "https")
-    {
-        if (!string.Equals(absolute.GetLeftPart(UriPartial.Authority), baseUrl.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ArgumentException("the publication URL names another origin than the candidate");
-        }
-        path = absolute.AbsolutePath;
-    }
-    if (!path.StartsWith(PublishedBasePath, StringComparison.Ordinal) || path.Contains('?') || path.Contains('#'))
-    {
-        throw new ArgumentException("the publication URL is not a published Studio route");
-    }
-    var route = "/" + string.Join('/', path[PublishedBasePath.Length..].Split('/').Select(Uri.UnescapeDataString));
-    var artifact = await root.GetRequiredService<IHonuaStudioPackageClient>().GetPublishedArtifactAsync(route);
-    return new JsonObject
-    {
-        ["url"] = url,
-        ["route"] = artifact.Route,
-        ["publicationId"] = artifact.PublicationId.ToString(),
-        ["itemId"] = artifact.ItemId.ToString(),
-        ["versionId"] = artifact.VersionId.ToString(),
-        ["contentHash"] = artifact.ContentHash,
-        ["contentHashInput"] = artifact.ContentHashInput,
-        ["family"] = artifact.Envelope.Family.ToString(),
-        ["body"] = artifact.Envelope.Body is { } body ? JsonNode.Parse(body.GetRawText()) : null,
-    };
-}
-
 async Task<int> IdentityQuery(JsonObject args) =>
     (await identity!.GetRequiredService<IHonuaFeatureServerClient>().QueryAsync(Text(args, "service"), Int(args, "layerId"), everything)).Features?.Count ?? 0;
 
@@ -252,9 +179,6 @@ var ops = new Dictionary<string, Func<JsonObject, Task<JsonObject>>>
 {
     ["publish-layer"] = PublishLayer,
     ["query-features"] = QueryFeatures,
-    ["studio-pointers"] = StudioPointers,
-    ["studio-version"] = StudioVersion,
-    ["studio-published-url"] = StudioPublishedUrl,
     ["identity-use"] = IdentityUse,
     ["identity-revoked"] = IdentityRevoked,
 };
