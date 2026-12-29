@@ -1752,6 +1752,13 @@ def phase_agent_map_finish(args, state, binding, attempt):
         raise
 
 
+PRE_SEND_FAILURE_EXIT = 75
+
+
+class PreSendBlocked(Blocked):
+    pass
+
+
 def phase_agent_map_share_request(args, state, binding, attempt):
     if (state.get('conversationMode') != 'external-agent' or
             state['stages'].get('agentMapApproval') != 'awaiting-separate-human-approval' or
@@ -1801,6 +1808,8 @@ def phase_agent_map_share_request(args, state, binding, attempt):
         log = attempt / 'agent-map-share-request.log'
         log.write_text(result.stdout + '\n' + result.stderr)
         log.chmod(0o600)
+        if result.returncode == PRE_SEND_FAILURE_EXIT and not receipt.exists():
+            raise PreSendBlocked('map approval pending or pre-send check failed; inspect private browser log')
         if result.returncode:
             raise Blocked('map approval or actual human service-sharing turn absent; inspect private browser log')
         value = read_json(receipt)
@@ -1829,6 +1838,12 @@ def phase_agent_map_share_request(args, state, binding, attempt):
         state['stages']['agentMapShareRequest'] = 'pass'
         private_json(attempt / 'receipt.json', state)
         print('Separate map approval and new human service-sharing turn observed; original agent must act.')
+    except PreSendBlocked as exc:
+        state['stages'].pop('agentMapShareRequest', None)
+        state['lastAgentMapShareRequest'] = 'pending-or-pre-send-failure'
+        state['blocker'] = str(exc)
+        private_json(attempt / 'receipt.json', state)
+        raise
     except Exception as exc:
         state['stages']['agentMapShareRequest'] = 'blocked'
         state['blocker'] = str(exc)

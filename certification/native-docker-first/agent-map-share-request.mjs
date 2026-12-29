@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { readFileSync, openSync, writeFileSync, closeSync } from 'node:fs';
 import { isDistinctHumanApproval } from './publication_identity.mjs';
 
+const PRE_SEND_FAILURE_EXIT = 75;
 const required = name => { const value = process.env[name]?.trim(); assert(value, `${name} required`); return value; };
 const requireConsole = createRequire(join(required('HONUA_AGENT_MAP_CONSOLE_ROOT'), 'e2e/playwright/package.json'));
 const { chromium, request } = requireConsole('@playwright/test');
@@ -14,6 +15,8 @@ const final = JSON.parse(readFileSync(required('HONUA_AGENT_MAP_FINAL_HANDOFF'),
 const first = JSON.parse(readFileSync(required('HONUA_AGENT_MAP_INITIAL_HANDOFF'), 'utf8'));
 const visual = JSON.parse(readFileSync(required('HONUA_AGENT_MAP_VISUAL_RECEIPT'), 'utf8'));
 const prompt = required('HONUA_AGENT_MAP_SHARE_PROMPT');
+let sendAttempted = false;
+try {
 const browser = await chromium.launch();
 try {
   const context = await browser.newContext({baseURL: required('HONUA_AGENT_MAP_ORIGIN'),
@@ -74,6 +77,7 @@ try {
   assert.deepEqual(draft.envelope.body, final.body);
   assert.equal(first.service.serviceName, required('HONUA_AGENT_MAP_SERVICE_NAME'));
   await conversation.getByRole('textbox', {name: 'Message', exact: true}).fill(prompt);
+  sendAttempted = true;
   await conversation.getByRole('button', {name: 'Send', exact: true}).click();
   await conversation.locator('[data-workspace-status]').filter({hasText:
     'Message saved. Native agent session is not configured'}).waitFor();
@@ -101,3 +105,8 @@ try {
   const fd = openSync(required('HONUA_AGENT_MAP_SHARE_REQUEST_RECEIPT'), 'wx', 0o600);
   try { writeFileSync(fd, JSON.stringify(receipt, null, 2) + '\n'); } finally { closeSync(fd); }
 } finally { await browser.close(); }
+} catch (error) {
+  if (sendAttempted) throw error;
+  process.stderr.write(`${error?.stack ?? error}\n`);
+  process.exitCode = PRE_SEND_FAILURE_EXIT;
+}

@@ -864,5 +864,121 @@ assert.equal(isPendingHumanProposal({...proposal, requestedBy:''}, 'proposal1', 
             self.assertEqual(len(state['priorExternalQualifications']), 1)
 
 
+class AgentMapShareRequestRetryTests(unittest.TestCase):
+    def _fixture(self, root):
+        install = root / 'install'
+        install.mkdir()
+        (install / '.env').write_text('HONUA_AGENT_API_KEY=test-key\n')
+        operator = root / 'operator.json'
+        operator.write_text('{}')
+        attempt = root / 'attempt'
+        attempt.mkdir()
+        for name in ('agent-map-visual.json', 'mcp.json'):
+            (attempt / name).write_text('{}')
+        final = {
+            'proposalId': 'map-proposal-1',
+            'operationInstanceId': 'map-op-1',
+            'itemId': 'item-1',
+            'versionId': 'version-2',
+            'contentHash': 'c' * 64,
+            'route': '/maps/map-1',
+            'reopenedDraftId': 'draft-final',
+            'workspaceId': 'workspace-1',
+            'turnId': 'final-turn',
+        }
+        first = {
+            'workspaceId': 'workspace-1',
+            'turnId': 'map-turn',
+            'service': {'serviceId': 'svc-1', 'serviceName': 'map-1', 'layerId': 42},
+        }
+        target = {
+            'origins': {'console': 'http://127.0.0.1:8081', 'server': 'http://127.0.0.1:8080'},
+            'nativeModelEnabled': 'false',
+            'nativeGatewayConfigured': False,
+        }
+        state = {
+            'conversationMode': 'external-agent',
+            'installDirectory': str(install),
+            'target': target,
+            'stages': {'agentMapApproval': 'awaiting-separate-human-approval'},
+            'agentMapFinish': final,
+            'agentMap': first,
+            'agentImportTask': {'ownerActorId': 'apikey:agent'},
+            'agentMapVisual': {'principalId': 'operator-1', 'environmentId': 'env-1', 'turnId': 'visual-turn'},
+            'agentMapVisualReceiptSha256': runner.sha256(attempt / 'agent-map-visual.json'),
+            'mcpConfigSha256': runner.sha256(attempt / 'mcp.json'),
+        }
+        args = SimpleNamespace(
+            operator_state=operator,
+            origin='http://127.0.0.1:8081',
+            server_origin='http://127.0.0.1:8080',
+            console_root=root,
+        )
+        return args, state, attempt, target, first, final
+
+    def _receipt(self, first, final):
+        return {
+            'status': 'human-sharing-turn-observed',
+            'workspaceId': first['workspaceId'],
+            'prompt': runner.map_share_prompt(first['service'], final),
+            'principalId': 'operator-1',
+            'environmentId': 'env-1',
+            'turnId': 'share-turn',
+            'serviceId': first['service']['serviceId'],
+            'serviceName': first['service']['serviceName'],
+            'layerId': first['service']['layerId'],
+            'mapProposalId': final['proposalId'],
+            'mapOperationInstanceId': final['operationInstanceId'],
+            'mapItemId': final['itemId'],
+            'mapVersionId': final['versionId'],
+            'mapContentHash': final['contentHash'],
+            'mapRequestedBy': 'apikey:agent',
+            'mapApproverId': 'human-approver-2',
+            'task': {'id': final['reopenedDraftId']},
+        }
+
+    def test_pre_send_refusal_stays_retriable_and_succeeds_after_approval(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args, state, attempt, target, first, final = self._fixture(root)
+            pre_send_exit = getattr(runner, 'PRE_SEND_FAILURE_EXIT', 75)
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if len(calls) == 1:
+                    return SimpleNamespace(returncode=pre_send_exit, stdout='', stderr='pending approval')
+                runner.private_json(attempt / 'agent-map-share-request.json', self._receipt(first, final), new=True)
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            with patch.object(runner, 'installed_target', return_value=target), \
+                    patch.object(runner, 'require_private_source'), \
+                    patch.object(runner, 'require_agent_map_approver'), \
+                    patch.object(runner.subprocess, 'run', side_effect=fake_run):
+                with self.assertRaises(runner.Blocked):
+                    runner.phase_agent_map_share_request(args, state, {}, attempt)
+                self.assertFalse(state['stages'].get('agentMapShareRequest'))
+                runner.phase_agent_map_share_request(args, state, {}, attempt)
+            self.assertEqual(state['stages']['agentMapShareRequest'], 'pass')
+            self.assertEqual(state['stages']['agentMapApproval'], 'pass')
+            self.assertEqual(len(calls), 2)
+
+    def test_post_send_failure_still_blocks_replay(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args, state, attempt, target, _, _ = self._fixture(root)
+            with patch.object(runner, 'installed_target', return_value=target), \
+                    patch.object(runner, 'require_private_source'), \
+                    patch.object(runner.subprocess, 'run',
+                                 return_value=SimpleNamespace(returncode=1, stdout='', stderr='boom')):
+                with self.assertRaises(runner.Blocked):
+                    runner.phase_agent_map_share_request(args, state, {}, attempt)
+                self.assertEqual(state['stages']['agentMapShareRequest'], 'blocked')
+                with self.assertRaises(runner.Blocked):
+                    runner.phase_agent_map_share_request(args, state, {}, attempt)
+
+
 if __name__ == '__main__':
     unittest.main()
