@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -28,11 +29,12 @@ import security_parser_fuzz as fuzz_cli  # noqa: E402
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "gate-security-regression.yml"
 
 
+@dataclass
 class _StubState:
-    def __init__(self, *, fail_path_substring: str = "", leak_secret: str = "") -> None:
-        self.fail_path_substring = fail_path_substring
-        self.leak_secret = leak_secret
-        self.requests: list[tuple[str, str]] = []
+    fail_path_substring: str = ""
+    leak_secret: str = ""
+    geoservices_response: tuple[int, bytes] | None = None
+    requests: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _make_handler(state: _StubState):
@@ -50,6 +52,9 @@ def _make_handler(state: _StubState):
                 return
             if self.path.endswith("/FeatureServer?f=json"):
                 self._send(200, b'{"layers":[{"id":0}]}')
+                return
+            if state.geoservices_response is not None and "/FeatureServer/" in self.path and "/query?" in self.path:
+                self._send(*state.geoservices_response)
                 return
             if state.fail_path_substring and state.fail_path_substring in self.path:
                 self._send(500, b"unhandled crash")
@@ -194,3 +199,87 @@ def test_security_regression_workflow_runs_parser_fuzzing_and_uploads_reproducer
     ]
     assert len(upload_steps) == 1
     assert upload_steps[0].get("if") == "always()"
+
+
+def _fuzz_with_geoservices_body(
+    payload: dict[str, object], secrets: tuple[str, ...] = ()
+):
+    body = json.dumps(payload).encode("utf-8")
+    state = _StubState(geoservices_response=(200, body))
+    server, url = _serve(state)
+    try:
+        target = TargetConfig(base_url=url, sink_url="", admin_key=secrets[0] if secrets else "key-1", secrets=secrets)
+        cfg = FuzzConfig(seed=11, budget_s=10.0, per_case_timeout_s=2.0, max_cases_per_surface=2)
+        return run_parser_fuzzing(target, cfg)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_parser_fuzzing_fails_on_http_200_geoservices_500_and_invalid_codes(tmp_path: Path) -> None:
+    payloads = (
+        {"error": {"code": 500, "message": "Internal server error"}},
+        {"error": {"code": True, "message": "Invalid code type"}},
+        {"error": {"code": "500", "message": "String error code"}},
+        {"error": {"message": "Missing error code"}},
+    )
+    for payload in payloads:
+        result = _fuzz_with_geoservices_body(payload)
+        where_failures = [item for item in result.failures if item.surface == "geoservices-where"]
+        assert len(where_failures) == 2
+        assert all(item.status == 200 for item in where_failures)
+
+    state = _StubState(geoservices_response=(200, json.dumps(payloads[0]).encode("utf-8")))
+    server, url = _serve(state)
+    try:
+        out_path = tmp_path / "geo-500-report.json"
+        repro_path = tmp_path / "geo-500-reproducers.json"
+        exit_code = fuzz_cli.main([
+            "--base-url", url,
+            "--seed", "11",
+            "--budget-seconds", "10",
+            "--max-cases-per-surface", "2",
+            "--out", str(out_path),
+            "--reproducers-out", str(repro_path),
+        ])
+        assert exit_code == 1
+        report = json.loads(out_path.read_text(encoding="utf-8"))
+        repro = json.loads(repro_path.read_text(encoding="utf-8"))
+        assert report["status"] == "FAIL"
+        assert repro["reproducers"]
+        assert all(entry["surface"] == "geoservices-where" for entry in repro["reproducers"])
+        replayed = replay_reproducer(TargetConfig(base_url=url, sink_url="", admin_key=""), repro["reproducers"][0], timeout_s=2.0)
+        assert replayed is not None and replayed.status == 200 and "500" in replayed.reason
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_parser_fuzzing_fails_on_http_200_geoservices_error_leaks() -> None:
+    secret = "GeoSecretToken987!"
+    expected_markers = ("npgsql-driver", "postgres-exception", "dotnet-stack-frame", "source-path-app-src", "echoed-secret")
+    for code in (400, 500):
+        leaky_payload = {
+            "error": {
+                "code": code,
+                "message": f"Npgsql.PostgresException: failed\n   at Honua.Exec() in /app/src/Query.cs ({secret})",
+            }
+        }
+        result = _fuzz_with_geoservices_body(leaky_payload, secrets=(secret,))
+        where_failures = [item for item in result.failures if item.surface == "geoservices-where"]
+        assert len(where_failures) == 2
+        for failure in where_failures:
+            assert failure.status == 200
+            assert "error detail leak" in failure.reason
+            assert all(marker in failure.reason for marker in expected_markers)
+            assert secret not in failure.reason
+
+
+def test_parser_fuzzing_accepts_clean_http_200_and_4xx_geoservices_responses() -> None:
+    for payload in (
+        {"features": []},
+        {"error": {"code": 400, "message": "Invalid where expression"}},
+    ):
+        result = _fuzz_with_geoservices_body(payload)
+        assert not result.failures
+        assert all(row.failed == 0 and row.readiness_ok for row in result.surfaces)

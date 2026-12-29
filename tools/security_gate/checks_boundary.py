@@ -21,6 +21,7 @@ from .client import (
     check_readiness,
     featureserver_layer_path,
     find_error_leaks,
+    geoservices_error_object,
     send_http,
 )
 from .session_csrf import run_cross_site_session_checks
@@ -105,23 +106,12 @@ def _json_post(path: str, payload: dict[str, object], headers: dict[str, str] | 
     return RequestSpec(method="POST", path=path, headers=merged, body=json.dumps(payload).encode("utf-8"))
 
 
-def _geoservices_error_object(result: HttpResult) -> dict[str, object] | None:
-    if result.status != HTTP_OK:
-        return None
-    try:
-        payload = json.loads(result.text)
-    except ValueError:
-        return None
-    err = payload.get("error") if isinstance(payload, dict) else None
-    return err if isinstance(err, dict) else None
-
-
 def _is_geoservices_error(result: HttpResult) -> bool:
-    return _geoservices_error_object(result) is not None
+    return geoservices_error_object(result) is not None
 
 
 def _is_geoservices_validation_rejection(result: HttpResult) -> bool:
-    err = _geoservices_error_object(result)
+    err = geoservices_error_object(result)
     code = err.get("code") if err is not None else None
     return isinstance(code, int) and not isinstance(code, bool) and code in PARSER_REJECT_STATUSES
 
