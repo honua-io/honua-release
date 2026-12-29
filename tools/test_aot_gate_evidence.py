@@ -40,18 +40,19 @@ def manifest(tmp_path, monkeypatch):
 
 def test_both_gates_receive_the_proof_of_the_pinned_image(manifest):
     api = FakeApi()
-    assert set(evidence.refresh(api, manifest)) == set(evidence.PROOF_ARTIFACTS)
+    evidence.refresh(api, manifest)
     (proof, sent), *gates = api.dispatched
-    assert proof == evidence.PROOF_WORKFLOW
+    assert proof == evidence.PROOF.name
     assert sent['inputs'] == {**CANDIDATE, 'amd64_digest': AMD64, 'arm64_digest': ARM64}
+    assert {workflow for workflow, _ in gates} == set(evidence.PROOF_ARTIFACTS)
     for _, body in gates:
         assert body['ref'] == evidence.TRUNK
         assert body['inputs'].items() >= {**CANDIDATE, 'source_run_id': str(PROOF_RUN)}.items()
 
 
 def test_a_failed_proof_dispatches_no_gate(manifest):
-    api = FakeApi(failing={evidence.PROOF_WORKFLOW})
-    with pytest.raises(LookupError, match=evidence.PROOF_WORKFLOW):
+    api = FakeApi(failing={evidence.PROOF.name})
+    with pytest.raises(LookupError, match=evidence.PROOF.name):
         evidence.refresh(api, manifest)
     assert len(api.dispatched) == 1
 
