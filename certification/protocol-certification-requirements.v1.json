@@ -40331,11 +40331,14 @@
       "addressability_reason": null,
       "scenario_facets": [
         "positive",
-        "metadata",
+        "negative",
+        "auth",
+        "pagination",
+        "limit",
         "media-schema"
       ],
-      "contract_revision": "server-capability-matrix@45d2e6e741a94d1091edd6ebb9bd62b872c00792",
-      "auth_policy_revision": "anonymous-public-v1",
+      "contract_revision": "canonical-client-assignments@2026-10-04.1",
+      "auth_policy_revision": "anonymous-and-protected-v1",
       "fixture_revision": "docker/cng/seed.sql@{source_sha}",
       "budget_expectations": null
     },
@@ -50103,11 +50106,15 @@
       "addressability_reason": null,
       "scenario_facets": [
         "positive",
-        "metadata",
+        "negative",
+        "auth",
+        "pagination",
+        "limit",
+        "crs-axis",
         "media-schema"
       ],
-      "contract_revision": "server-capability-matrix@45d2e6e741a94d1091edd6ebb9bd62b872c00792",
-      "auth_policy_revision": "anonymous-public-v1",
+      "contract_revision": "canonical-client-assignments@2026-10-04.1",
+      "auth_policy_revision": "anonymous-and-protected-v1",
       "fixture_revision": "docker/cng/seed.sql@{source_sha}",
       "budget_expectations": null,
       "test_ids": [
@@ -51083,11 +51090,13 @@
       "addressability_reason": null,
       "scenario_facets": [
         "positive",
-        "metadata",
+        "negative",
+        "auth",
+        "crs-axis",
         "media-schema"
       ],
-      "contract_revision": "server-capability-matrix@45d2e6e741a94d1091edd6ebb9bd62b872c00792",
-      "auth_policy_revision": "anonymous-public-v1",
+      "contract_revision": "canonical-client-assignments@2026-10-04.1",
+      "auth_policy_revision": "anonymous-and-protected-v1",
       "fixture_revision": "docker/cng/seed.sql@{source_sha}",
       "budget_expectations": null,
       "test_ids": [
