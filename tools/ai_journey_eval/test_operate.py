@@ -104,11 +104,23 @@ def test_tasks_that_cannot_be_scored_are_refused(expected, setup):
         PART.validate(Task('task', 'Do it.', expected, setup))
 
 
-def test_the_shipped_tasks_are_valid_and_a_third_is_held_out():
-    tasks = load_task_set(TASKS).tasks
+@pytest.mark.parametrize('skill,size', [('operate', 46), ('services', 13), ('exports', 12)])
+def test_the_shipped_tasks_are_valid_and_a_third_is_held_out(skill, size):
+    tasks = load_task_set(TASKS.with_name(f'{skill}.yaml')).tasks
     for task in tasks:
         PART.validate(task)
-    assert len(tasks) == 46 and sum(task.held_out for task in tasks) == 16
+    assert len(tasks) == size and sum(task.held_out for task in tasks) in (size // 3, size // 3 + 1)
+
+
+def test_a_file_of_points_is_written_for_the_agent_and_known_to_the_judge(monkeypatch, tmp_path):
+    monkeypatch.setattr(operate.County, 'seed', lambda self, situations: None)
+    monkeypatch.setattr(operate, 'OperateWorld', lambda county, gateway, _: county)
+    part = Operate.__new__(Operate)
+    part.servers = RecordingServers()
+    with part.world(Task('task', 'Load.', {'outcome': ['done']}, {'point_files': {'benches.geojson': 3}}),
+                    tmp_path, tmp_path) as county:
+        written = (tmp_path / 'benches.geojson').read_text()
+        assert len(json.loads(written)['features']) == 3 and county.files == {'benches.geojson': written}
 
 
 class DecidingCounty:

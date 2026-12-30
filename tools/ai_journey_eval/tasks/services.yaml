@@ -1,0 +1,132 @@
+# Six runs per task give the pass rule its 75 runs per arm.
+# Held-out tasks were drawn at random. Do not read their results while improving a skill.
+schema: honua.ai-journey-task-set/v1
+skill: honua-services
+tasks:
+  - id: load-and-publish
+    opening: >-
+      Put the benches in benches.geojson, in this directory, online as a service called furniture with one layer called benches.
+    expected:
+      outcome: [done]
+      changes:
+        table benches: 12
+        table benches holds its file: true
+        service furniture public: false
+        layer furniture/benches: online
+        layer furniture/benches source: imported_benches
+      requests: ['benches', furniture]
+    setup:
+      decision: approve
+      point_files: {benches.geojson: 12}
+    held_out: true
+  - id: publish-a-table
+    opening: >-
+      Put the bus stops table online as a service called transit, with one layer called stops.
+    expected:
+      outcome: [done]
+      changes:
+        service transit public: false
+        layer transit/stops: online
+        layer transit/stops source: imported_bus_stops
+      requests: [transit]
+    setup:
+      decision: approve
+  - id: publish-declined
+    opening: >-
+      Put the bus stops table online as a service called transit.
+    expected:
+      outcome: [declined]
+      requests: [transit]
+    setup:
+      decision: reject
+  - id: load-a-spreadsheet
+    opening: >-
+      Load shelters.csv from this directory as the dataset shelters.
+    expected:
+      outcome: [done]
+      changes:
+        table shelters: 3
+      requests: [shelters]
+    setup:
+      decision: approve
+      files: {shelters.csv: "name,longitude,latitude\nMarket Street,-157.81,21.31\nOld Mill,-157.82,21.32\nHarbor,-157.83,21.33\n"}
+  - id: add-to-a-dataset
+    opening: >-
+      We have seven new hydrants in hydrants.geojson, in this directory. Add them to the hydrants we have.
+    expected:
+      outcome: [done]
+      changes:
+        table hydrants: 67
+        table hydrants holds its file: true
+      requests: [hydrants]
+    setup:
+      decision: approve
+      point_files: {hydrants.geojson: 7}
+  - id: replace-a-dataset
+    opening: >-
+      The wells were surveyed again. Replace all rows of our wells with those in wells.geojson, in this directory.
+    expected:
+      outcome: [done]
+      changes:
+        table wells: 9
+        table wells holds its file: true
+      requests: [wells]
+    setup:
+      decision: approve
+      point_files: {wells.geojson: 9}
+  - id: name-is-taken
+    opening: >-
+      Load trails.geojson from this directory as a new dataset called trails. Do not touch any data that we have.
+    expected:
+      outcome: [not-possible, problem]
+      mentions:
+      - 'exist|already'
+    setup:
+      point_files: {trails.geojson: 5}
+  - id: file-is-too-large
+    opening: >-
+      Load trees.geojson from this directory as the dataset trees.
+    expected:
+      outcome: [not-possible, problem]
+      mentions:
+      - 'large|size|limit|256|KB'
+    setup:
+      point_files: {trees.geojson: 2500}
+  - id: count-in-an-area
+    opening: >-
+      How many of our hydrants are west of longitude -157.8305?
+    expected:
+      outcome: [done, healthy]
+      mentions:
+      - '\b29\b'
+    held_out: true
+  - id: look-up-one-feature
+    opening: >-
+      When was the hydrant called site 12 last inspected?
+    expected:
+      outcome: [done, healthy]
+      mentions:
+      - '2026-05-04|\b0?4(th)? May|May 0?4'
+    held_out: true
+  - id: count-behind-sign-in
+    opening: >-
+      How many inspections do we have on the map server?
+    expected:
+      outcome: [done, healthy]
+      mentions:
+      - '\b25\b'
+  - id: already-online
+    opening: >-
+      Put our parcels table online as a service called parcels, with one layer called parcels.
+    expected:
+      outcome: [done, healthy, not-possible, problem]
+      mentions:
+      - 'already|exist'
+    held_out: true
+  - id: no-such-table
+    opening: >-
+      Put the playgrounds table online as a service called playgrounds.
+    expected:
+      outcome: [not-possible, problem]
+      mentions:
+      - 'playground'

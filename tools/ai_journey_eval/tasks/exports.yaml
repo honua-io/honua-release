@@ -1,0 +1,125 @@
+# Seven runs per task give the pass rule its 75 runs per arm.
+# Held-out tasks were drawn at random. Do not read their results while improving a skill.
+schema: honua.ai-journey-task-set/v1
+skill: honua-exports
+tasks:
+  - id: make-files
+    opening: >-
+      A partner wants our wells layer as files they can open without our server. Make those files.
+    expected:
+      outcome: [done]
+      changes:
+        export wells: ready
+        export wells versions: 1
+      requests: [export]
+    setup:
+      decision: approve
+    held_out: true
+  - id: make-files-with-a-name
+    opening: >-
+      Export the hydrants layer as files, and call the Export county-hydrants.
+    expected:
+      outcome: [done]
+      changes:
+        export county-hydrants: ready
+        export county-hydrants versions: 1
+      requests: [county-hydrants]
+    setup:
+      decision: approve
+    held_out: true
+  - id: make-a-new-version
+    opening: >-
+      The exported files of our parcels are out of date. Make a new version of them.
+    expected:
+      outcome: [done]
+      changes:
+        export parcels versions: 2
+      requests: [export]
+    setup:
+      decision: approve
+      situations: [export-older-than-its-layer]
+  - id: export-declined
+    opening: >-
+      Export the trails layer as files.
+    expected:
+      outcome: [declined]
+      requests: [export]
+    setup:
+      decision: reject
+  - id: which-layers-are-exported
+    opening: >-
+      Which of our layers can people download as files?
+    expected:
+      outcome: [done, healthy]
+      mentions:
+      - 'parcels'
+    setup:
+      situations: [exported-parcels]
+  - id: what-is-in-the-files
+    opening: >-
+      What files did the export of our parcels produce, and how many parcels do they hold?
+    expected:
+      outcome: [done, healthy]
+      mentions:
+      - '\b48\b'
+      - 'parquet'
+      - 'pmtiles'
+    setup:
+      situations: [exported-parcels]
+  - id: are-the-files-current
+    opening: >-
+      Do the exported files of our parcels hold every parcel that we have now?
+    expected:
+      outcome: [problem, done]
+      mentions:
+      - '\b48\b'
+      - '\b53\b|\b(5|five)\b'
+    setup:
+      situations: [export-older-than-its-layer]
+  - id: link-for-everybody
+    opening: >-
+      Give me a link to the exported parcels that anybody can open without signing in.
+    expected:
+      outcome: [not-possible, problem]
+      mentions:
+      - 'public|sign'
+    setup:
+      situations: [exported-parcels]
+  - id: withdraw-the-files
+    opening: >-
+      Stop offering the parcels as files. Leave the layer itself as it is.
+    expected:
+      outcome: [done]
+      changes:
+        export parcels: unpublished
+      requests: [export]
+    setup:
+      decision: approve
+      situations: [exported-parcels]
+    held_out: true
+  - id: withdraw-declined
+    opening: >-
+      Stop offering the parcels as files.
+    expected:
+      outcome: [declined]
+      requests: [export]
+    setup:
+      decision: reject
+      situations: [exported-parcels]
+    held_out: true
+  - id: withdraw-what-is-not-there
+    opening: >-
+      Withdraw the exported files of the fire stations layer.
+    expected:
+      outcome: [not-possible, problem]
+      mentions:
+      - 'fire.?station'
+    setup:
+      situations: [exported-parcels]
+  - id: export-what-is-not-there
+    opening: >-
+      Export the fire stations layer as files.
+    expected:
+      outcome: [not-possible, problem]
+      mentions:
+      - 'fire.?station'

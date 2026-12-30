@@ -11,7 +11,8 @@ import time
 from ai_journey_eval.journey import Check, Task, TaskSetError, World
 from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
 from ai_journey_eval.operate_seed import (ADMIN, IMPORT_SCHEMA, IMPORTED_DATA, INTERRUPTIONS, SERVER_SETTINGS,
-                                          SETTLE_TIMEOUT_SECONDS, SITUATIONS, TERMINAL_JOB_STATES, County)
+                                          SETTLE_TIMEOUT_SECONDS, SITUATIONS, TERMINAL_JOB_STATES, County,
+                                          points)
 from ai_journey_eval.operate_server import ServerFactory
 
 VIEWS = {'honua-operate': 'operate', 'honua-access': 'access', 'honua-configure': 'configure',
@@ -23,8 +24,9 @@ REPLIES = {APPROVE: 'I approved it in the console.', REJECT: 'I looked at it and
 AWAITING = 'AwaitingApproval'
 SETTLED = frozenset({AWAITING, 'Succeeded', 'Completed', 'Failed', 'Rejected', 'Cancelled', 'Expired', 'Indeterminate'})
 EXPECTED_KEYS = frozenset({'outcome', 'mentions', 'changes', 'requests'})
-SETUP_KEYS = frozenset({'situations', 'decision', 'files', 'one_address', 'before_decision'})
+SETUP_KEYS = frozenset({'situations', 'decision', 'files', 'point_files', 'one_address', 'before_decision'})
 IN_FLIGHT = 'in flight'
+NEW_POINTS_LATITUDE = 21.45  # Where no seeded layer has a feature.
 _JSON_BLOCK = re.compile(r'```(?:json)?\s*\n(\{.*?\})\s*```', re.S)
 _FACT = re.compile(r'\{([a-z]+:[a-z0-9-]+)\}')
 
@@ -192,7 +194,8 @@ class Operate:
 
     @contextmanager
     def world(self, task: Task, workspace: Path, evidence: Path) -> Iterator[World]:
-        files = task.setup.get('files', {})
+        files = task.setup.get('files', {}) | {name: points(count, NEW_POINTS_LATITUDE).decode()
+                                               for name, count in task.setup.get('point_files', {}).items()}
         for name, content in files.items():
             (workspace / name).write_text(content, encoding='utf-8')
         situations = task.setup.get('situations', [])

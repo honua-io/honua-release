@@ -12,7 +12,9 @@ PYTHONPATH=tools python3 -m ai_journey_eval run \
 PYTHONPATH=tools python3 -m ai_journey_eval report artifacts/install-parameters
 ```
 
-`--template` judges the choice of install parameters, `--server-image` operating a server through MCP.
+`--template` judges the choice of install parameters, `--server-image` operating a server through MCP. With
+`--server-image`, `--tasks` chooses what the skill is judged on: `tasks/operate.yaml` for `honua-ops` (the default),
+`tasks/services.yaml` for `honua-services` with `--runs 6`, `tasks/exports.yaml` for `honua-exports` with `--runs 7`.
 
 Both CLIs must be signed in with a subscription; API keys are refused. The host must allow unprivileged user
 namespaces. The installer template and the skill are inputs, so neither has to live here. Results stay under
