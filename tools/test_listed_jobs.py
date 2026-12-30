@@ -17,7 +17,7 @@ IMAGE_BUILD, DEV_IMAGE = 'nightly-container-build.yml', 'dev-image.yml'
 COMPOSE = 'Publish Compose executor and customer quickstart'
 LAMBDA = 'Build & Push Lambda AOT'
 REAL_COMMIT = '4b5ae4f18805e24e0d6c09eace1f87bade7fa128'
-REAL_RUN = run(52538069811, f'Nightly Container Build · refs/tags/nightly-candidate-{REAL_COMMIT[:7]}', head_sha=REAL_COMMIT,
+REAL_RUN = run(52538069811, f'Nightly Container Build · refs/tags/nightly-candidate-{REAL_COMMIT[:7]}', run_number=1, head_sha=REAL_COMMIT,
                head_branch=f'nightly-candidate-{REAL_COMMIT[:7]}', repository={'full_name': SERVER}, created_at='2026-12-29T14:09:58Z',
                run_started_at='2026-12-29T14:09:58Z', updated_at='2026-12-29T16:09:58Z')
 REAL_JOBS = {

@@ -5,6 +5,7 @@ import pytest
 
 import yaml
 
+import attempt_rule
 from attempt_rule import (
     INPUT_CHECKS, OTHER, SAME, UNKNOWN, Attempt, Server, compared, counts_against, digests_in, every_run, gaps, never_began, not_counted, outcome, read_attempts,
     refused_call_fault, unstarted_fault)
@@ -133,6 +134,21 @@ def test_a_deleted_run_leaves_a_gap(numbers, since, asking, missing):
     listed = [{'run_number': number, 'created_at': f'2026-12-0{number}'} for number in numbers]
     found = gaps((listed, len(numbers)), f'2026-12-0{since}' if since else '', asking)
     assert found == ([f'runs are missing on GitHub, so their results are unknown: numbers {missing}'] if missing else [])
+
+
+@pytest.mark.parametrize(('number', 'asking'), [(52538069811, 0), (1, 52538069811)])
+def test_run_numbers_that_cannot_be_right_are_red_without_being_listed(number, asking):
+    def too_many(*bounds):
+        raise AssertionError(f'expands {bounds}')
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(attempt_rule, 'range', too_many, raising=False)
+        found = gaps(([{'run_number': number, 'created_at': ''}], 1), '', asking)
+    assert len(found) == 1 and found[0].startswith('run numbers not plausible: 525380698')
+
+
+@pytest.mark.parametrize(('until', 'said'), [(1001, 'runs are missing on GitHub'), (1002, 'run numbers not plausible: 1001 are missing between 0 and 1002')])
+def test_a_thousand_missing_runs_are_still_listed(until, said):
+    assert [found.startswith(said) for found in attempt_rule.missing_numbers({until}, 0, until)] == [True]
 
 
 def test_runs_github_counts_but_does_not_list_are_a_gap():
