@@ -660,3 +660,16 @@ def test_bind_refuses_a_lock_without_the_manifest_installer(candidate):
     _refreeze(lock, paths, manifest)
     with pytest.raises(ValueError, match=r"\$\.installer: the installer commit and candidate package are not declared"):
         bundle.bind(lock, *paths, "2026.1-rc.1")
+
+
+def test_bom_readme_documents_lock_derived_released_bom():
+    readme = (ROOT / "bom/README.md").read_text(encoding="utf-8")
+    released, _, gate_section = readme.partition("**Wired (gate f):**")
+    assert gate_section, "bom/README.md must keep the gate-sbom section"
+    for required in ("tools/platform_lock_bundle.py", "build_bom", "platform-lock.json",
+                     "tools/test_platform_lock_bundle.py", "honua:platformLockDigest",
+                     "honua:coordinate", "honua:artifactSourceRevision", "promote.yml"):
+        assert required in released
+    assert "generate_bom.py" not in released
+    assert "test_generate_bom.py" not in released
+    assert "generate_bom.py" in gate_section and "bootstrap mode" in gate_section
