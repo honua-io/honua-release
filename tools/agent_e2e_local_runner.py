@@ -1567,17 +1567,16 @@ class LocalRuntime:
         stack.extra['recorder'] = recorder
         expires = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3 * 3600))
 
-        def mint(step, principal, name, grants, kind='standard'):
+        def mint(step, principal, key):
             answer = recorder.json(step, 'POST', '/api/v1/admin/api-keys/',
-                                   {'name': name, 'kind': kind, 'permissions': grants, 'expiresAt': expires},
-                                   principal=principal)
+                                   {**key, 'expiresAt': expires}, principal=principal)
             observation = answer['observation']
             if observation['httpStatus'] != 201:
                 return None, None, observation['httpStatus']
             created = observation['body']['data']
             return created['apiKey']['id'], created['key'], 201
-        bootstrap_id, bootstrap_key, _ = mint('runner-custody-mint-bootstrap', 'controller',
-                                              f'{stack.compose_project}-bootstrap', ['admin:write'])
+        bootstrap_id, bootstrap_key, _ = mint('runner-custody-mint-bootstrap', 'controller', {
+            'name': f'{stack.compose_project}-bootstrap', 'kind': 'standard', 'permissions': ['admin:write']})
         if not bootstrap_id:
             raise RuntimeError('controller could not mint the case bootstrap credential')
         self._secrets.append(bootstrap_key)
@@ -1585,12 +1584,11 @@ class LocalRuntime:
         recorder.principals['bootstrap'] = (self.BOOTSTRAP_ENV, bootstrap_id)
         customer_subject = 'customer-' + uuid.uuid4().hex if stack.extra.get('needsStudioIdentity') else None
         agent_name = f'{stack.compose_project}-agent' + (f'-{customer_subject}' if customer_subject else '')
-        agent_id, agent_key, status = mint('runner-custody-mint-agent', 'bootstrap',
-                                           agent_name, permissions, 'agent')
+        case_agent = {'name': agent_name, 'kind': 'agent', 'permissions': permissions}
+        agent_id, agent_key, status = mint('runner-custody-mint-agent', 'bootstrap', case_agent)
         minted_by = 'bootstrap'
         if not agent_id:
-            agent_id, agent_key, status = mint('runner-custody-mint-agent-controller', 'controller',
-                                               agent_name, permissions, 'agent')
+            agent_id, agent_key, status = mint('runner-custody-mint-agent-controller', 'controller', case_agent)
             minted_by = 'controller'
         if not agent_id:
             raise RuntimeError('could not mint the case agent credential')
@@ -1598,8 +1596,9 @@ class LocalRuntime:
         os.environ[self.AGENT_ENV] = agent_key
         recorder.principals['agent'] = (self.AGENT_ENV, agent_id)
         controller_agent_id, controller_agent_key, _ = mint(
-            'runner-custody-mint-controller-agent', 'controller', f'{stack.compose_project}-controller-agent',
-            self.CONTROLLER_AGENT_GRANTS, 'agent')
+            'runner-custody-mint-controller-agent', 'controller',
+            {'name': f'{stack.compose_project}-controller-agent', 'kind': 'agent',
+             'permissions': self.CONTROLLER_AGENT_GRANTS})
         if not controller_agent_id:
             raise RuntimeError('could not mint the agent credential of the controller')
         self._secrets.append(controller_agent_key)
