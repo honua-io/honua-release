@@ -252,6 +252,7 @@ jobs:
   # The release verdict finds a failed night of a candidate's server by the name of this job.
   candidate_server:
     needs: resolve
+    if: needs.resolve.outputs.no_candidate_yet != 'true'
     name: Candidate server ${{ needs.resolve.outputs.server_image }} source ${{ needs.resolve.outputs.server_sha }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

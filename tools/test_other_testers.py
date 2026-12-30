@@ -211,5 +211,5 @@ def test_a_malformed_list_of_testers_is_refused(listed):
 
 def test_the_nightly_names_the_server_it_tests():
     nightly = artifacts.load(artifacts.WORKFLOWS / others.NIGHTLY)['jobs']['candidate_server']
-    assert nightly['needs'] == 'resolve'
+    assert nightly['needs'] == 'resolve' and nightly['if'] == "needs.resolve.outputs.no_candidate_yet != 'true'"
     assert nightly['name'] == ('Candidate server ${{ needs.resolve.outputs.server_image }} source ${{ needs.resolve.outputs.server_sha }}')
