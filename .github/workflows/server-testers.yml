@@ -1,0 +1,35 @@
+# The release promise lists the workflows that can test a server without writing a receipt. This check fails when one is
+# missing from that list. The release verdict stays blocked until it passes.
+name: server-testers
+
+on:
+  schedule:
+    - cron: '41 9 * * *'
+  push:
+    branches: [trunk]
+    paths:
+      - certification/release-promise.v2.json
+      - .github/workflows/**
+      - tools/tester_scan.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Every workflow that can test a server is named
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet -r tools/requirements-validation.txt
+      - name: Compare the workflows of honua-release, honua-server and the SDKs with the release promise
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/tester_scan.py

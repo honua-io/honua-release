@@ -12,7 +12,7 @@ import fetch_promotion_evidence as fetcher
 import promotion_promises as promotion
 import rc_gate_window as window
 import release_promise_v2 as promise
-from test_release_promise_v2 import LOCK, LOCK_BYTES, receipt, run
+from test_release_promise_v2 import LOCK, LOCK_BYTES, history, receipt, run
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / '.github/workflows'
@@ -56,6 +56,8 @@ class Promotion:
         monkeypatch.setattr(promise, 'CONTRACT', built)
         monkeypatch.setenv('GH_TOKEN', 'test-token')
         monkeypatch.setattr(window, 'fetch_promise_records', self.records)
+        monkeypatch.setattr(window.tester_check, 'blocking_limits', lambda *_: ())
+        monkeypatch.setattr(window.accepted_exceptions, 'blocking_limits', lambda *_: ())
         monkeypatch.setattr(window, '_completed_history', lambda *_: (self.history, True))
         monkeypatch.setattr(window, '_promise_receipt', lambda source, run_id, token: self.reports.get(run_id))
 
@@ -68,9 +70,9 @@ class Promotion:
             if row['id'] == promise.SECURITY_SUMMARY_ROW:
                 continue
             produced = receipt(row['id'], candidateId=self.receipt_candidate, observedAt=ago(30))
-            records[row['id']] = {workflow: [run(
+            records[row['id']] = {workflow: history(row['id'], [run(
                 row['id'], workflow, receipt=produced, run_started_at=ago(60), created_at=ago(60), updated_at=ago(5),
-                display_title=f'run {self.receipt_candidate}', head_sha=admission.candidate.server_sha)] for workflow in row['producer']['workflows']}
+                display_title=f'run {self.receipt_candidate}', head_sha=admission.candidate.server_sha)]) for workflow in row['producer']['workflows']}
         return records
 
     def enforce(self):
@@ -85,6 +87,18 @@ class Promotion:
 @pytest.fixture
 def bundle(tmp_path, monkeypatch):
     return Promotion(tmp_path, monkeypatch)
+
+
+def test_nothing_is_promoted_until_the_list_of_testers_is_checked(bundle, monkeypatch):
+    monkeypatch.setattr(window.tester_check, 'blocking_limits', lambda *_: (promise.UNCHECKED_TESTERS,))
+    assert bundle.enforce() == 1 and bundle.red() == []
+    assert promise.UNCHECKED_TESTERS in bundle.out.with_suffix('.md').read_text()
+
+
+def test_nothing_is_promoted_while_an_accepted_finding_is_hidden_and_the_error_says_so(bundle, monkeypatch, capsys):
+    monkeypatch.setattr(window.accepted_exceptions, 'blocking_limits', lambda *_: ('accepted-risk exceptions in use: 5',))
+    assert bundle.enforce() == 1 and bundle.red() == []
+    assert 'red: none; blocking limits: accepted-risk exceptions in use: 5' in capsys.readouterr().err
 
 
 def test_receipts_on_the_qualification_lock_admit_the_published_lock(bundle):
@@ -146,7 +160,7 @@ def test_a_later_re_run_of_an_earlier_dispatch_replaces_the_newer_dispatch(bundl
 
 
 def test_a_dispatch_before_the_window_counts_when_it_was_re_run_inside_it(bundle):
-    days = promise.load_contract()['windowDays'] + 1
+    days = window.evidence_age.longest_days(promise.load_contract()) + 1
     bundle.history = [gate_run(1, minutes=days * 24 * 60, run_started_at=ago(10), updated_at=ago(9))]
     assert bundle.enforce() == 0
     bundle.history = [gate_run(1, minutes=days * 24 * 60)]
@@ -174,7 +188,7 @@ def test_another_operators_later_run_does_not_replace_the_founders(bundle):
 def test_the_gate_report_retains_only_the_receipts_public_fields():
     supplied = {**receipt(promise.SECURITY_SUMMARY_ROW, observedAt=ago(5)), 'note': 'private'}
     row = next(item for item in promise.load_contract()['rows'] if item['id'] == promise.SECURITY_SUMMARY_ROW)
-    admission = promise.Admission(QUALIFIED, dt.datetime.now(dt.timezone.utc), dt.timedelta(days=7))
+    admission = promise.Admission(QUALIFIED, dt.datetime.now(dt.timezone.utc), dt.timedelta(days=7), blocking_limits=())
     result = promise.evaluate_row(row, {promise.MANIFEST_INPUT: {'actor': FOUNDER, 'receipt': supplied}}, admission)
     assert result['status'] == 'PASS' and 'note' not in result['receipt']
     assert promise.receipt_problem(result['receipt'], row, QUALIFIED) is None

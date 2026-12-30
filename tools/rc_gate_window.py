@@ -2,10 +2,10 @@
 """rc admission: evaluate release promise v2 for one candidate from row receipts only.
 
 The candidate is its platform-lock.json; the file's sha256 is the candidate ID. Each built row's producer
-workflows are read from trunk history inside the window. The newest run that names the candidate decides,
-and passes only with a receipt that carries the candidate ID, executed: true, a non-zero check count with no
-failures, and observed identities equal to the lock (tools/release_promise_v2.py). A waiver recorded in
-certification/rulings.v1.json can excuse one waivable row for one candidate.
+workflows are read from their whole history. Every attempt that says something about the candidate's server image
+counts (tools/attempt_rule.py), and the newest run that names the candidate, inside the window, passes only with a
+receipt that carries the candidate ID, executed: true, a non-zero check count with no
+failures, and observed identities equal to the lock (tools/release_promise_v2.py).
 
 The train-gate evaluation below (evaluate, matches_candidate and their helpers) serves the tools that
 import its helpers; main() does not call it.
@@ -31,6 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import dataclasses
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -39,8 +40,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, contenders, instant  # noqa: E402
+import accepted_exceptions  # noqa: E402
+import evidence_age  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
+import other_testers  # noqa: E402
+import producer_history  # noqa: E402
 import run_history  # noqa: E402
+import tester_check  # noqa: E402
 
 API = "https://api.github.com"
 SHA_RE_TEXT = r"[0-9a-f]{40}"
@@ -848,40 +854,39 @@ def _runs_with_receipts(source: ReceiptSource, token: str) -> list[dict] | None:
     return runs if runs is None else [run | {"receipt": _promise_receipt(source, run["id"], token)} for run in runs]
 
 
-def _producer_runs(source: ReceiptSource, token: str, since: dt.datetime) -> list[dict] | None:
-    """The producer's runs that executed inside the window, or None when its history could not be read in full."""
-    listing = (f"{API}/repos/{source.repo}/actions/workflows/{urllib.parse.quote(source.workflow)}/runs?"
-               + urllib.parse.urlencode({"branch": "trunk"}))
-    raws, complete = _completed_history(listing, token, since - RERUN_HORIZON)
-    if not complete:
-        return None
-    runs = []
-    for run in map(_slim, raws):
-        if (instant(run.get("updated_at")) or since) >= since:
-            run["receipt"] = _promise_receipt(source, run["id"], token)
-            runs.append(run)
-    return runs
-
-
 def _row_runs(row: dict, token: str, admission: promise.Admission) -> dict:
     producer, commit = row["producer"], admission.candidate.server_sha
     if row["id"] in promise.COMMIT_BOUND_ROWS:
         return {workflow: _runs_with_receipts(ReceiptSource(producer["repo"], workflow, row["receipt"], commit=commit), token)
                 for workflow in producer["workflows"]} if commit else {}
-    return {workflow: _producer_runs(ReceiptSource(producer["repo"], workflow, row["receipt"]), token,
-                                     admission.now - admission.window)
+    reader = producer_history.Reader(
+        lambda url: _get(url, token),
+        lambda asked, run_id: _promise_receipt(ReceiptSource(asked.repo, asked.workflow, row["receipt"]), run_id, token))
+    return {workflow: _history(producer_history.Producer(row["id"], producer["repo"], workflow), row, (reader, admission.candidate))
             for workflow in producer["workflows"]}
+
+
+def _history(producer: producer_history.Producer, row: dict, asked: tuple) -> dict:
+    """The producer's runs with the failures that other workflows found, and why any of them may be missing."""
+    reader, candidate = asked
+    found = [producer_history.history(producer, reader, candidate)]
+    found += [other_testers.failures(tester, reader, candidate)
+              for tester in other_testers.testers_of(producer, row["producer"].get("alsoTestedBy", {}))]
+    return {part: [item for history in found for item in history.get(part, ())] for part in ("runs", "gaps", "notCounted")}
 
 
 def fetch_promise_records(contract: dict, token: str, admission: promise.Admission) -> dict:
     """Runs of every built producer workflow, each with its row receipt: those on the candidate commit for a
-    commit-bound row, and the trunk runs inside the window for every other."""
+    commit-bound row, and every run there ever was for each other row. A row that cannot be read says so."""
     records = {}
     for row in contract["rows"]:
         producer = row["producer"]
         if producer["state"] != "built" or producer.get("source") == promise.MANIFEST_INPUT:
             continue
-        records[row["id"]] = _row_runs(row, token, admission)
+        try:
+            records[row["id"]] = _row_runs(row, token, admission)
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+            records[row["id"]] = {promise.UNREADABLE: f"{type(error).__name__}: {error} {getattr(error, 'url', '')}".strip()}
     return records
 
 
@@ -897,16 +902,18 @@ def _manifest_input(path: str, actor: str) -> dict:
 
 def _admission_report(args: argparse.Namespace, token: str) -> dict:
     contract = promise.load_contract(Path(args.promise))
-    rulings = json.loads(Path(args.rulings).read_text(encoding="utf-8"))
-    problems = promise.rulings_problems(rulings)
-    if problems:
-        raise ValueError("; ".join(problems))
+    longest = evidence_age.longest_days(contract)
+    if args.window_days is not None and args.window_days > longest:
+        raise ValueError(f"the release promise counts no evidence older than {longest} days, unless it is bound to the image or commit")
+    narrowed = None if args.window_days is None else dt.timedelta(days=args.window_days)
     candidate = promise.Candidate.from_lock(Path(args.platform_lock_file).read_bytes())
     now = dt.datetime.now(dt.timezone.utc)
-    admission = promise.Admission(candidate, now, dt.timedelta(days=args.window_days or contract["windowDays"]),
-                                  rulings)
+    admission = promise.Admission(candidate, now, narrowed,
+                                  tester_check.blocking_limits(lambda url: _get(url, token), Path(args.promise).read_bytes(), now))
     records = fetch_promise_records(contract, token, admission)
     records[promise.SECURITY_SUMMARY_ROW] = _manifest_input(args.security_summary, args.security_summary_actor)
+    exceptions = accepted_exceptions.blocking_limits(records.get(accepted_exceptions.ROW, {}), candidate)
+    admission = dataclasses.replace(admission, blocking_limits=admission.blocking_limits + exceptions)
     report = promise.evaluate(contract, records, admission)
     report["candidate"] = {"server_sha": candidate.server_sha,
                            "server_digest": candidate.identities["serverDigest"],
@@ -918,8 +925,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--platform-lock-file", required=True, help="candidate platform-lock.json; its sha256 is the candidate ID")
     ap.add_argument("--promise", default=str(promise.CONTRACT))
-    ap.add_argument("--rulings", default=str(promise.RULINGS))
-    ap.add_argument("--window-days", type=float, default=None, help="default: the promise's windowDays")
+    ap.add_argument("--window-days", type=float, default=None, help="shorten the age that each expiring row of the promise allows")
     ap.add_argument("--security-summary", default="", help="security-open-high receipt supplied by a trusted operator")
     ap.add_argument("--security-summary-actor", default="", help="authenticated actor supplying that receipt")
     ap.add_argument("--out", default="gate-window.json")
@@ -943,7 +949,8 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.markdown).write_text(md, encoding="utf-8")
     print(md)
     if args.enforce and not report["admissible"]:
-        print(f"rc gate window: not admissible; red: {', '.join(report['red']) or 'refused waiver'}", file=sys.stderr)
+        print(f"rc gate window: not admissible; red: {', '.join(report['red']) or 'none'}; "
+              f"blocking limits: {'; '.join(report['blockingLimits']) or 'none'}", file=sys.stderr)
         return 1
     return 0
 

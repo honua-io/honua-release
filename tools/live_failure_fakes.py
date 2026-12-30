@@ -31,7 +31,8 @@ GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
 BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
 FIRST_IMAGE = "registry.example.invalid/honua@sha256:" + "0" * 64
 ALARMS = {f"OpsAlarm{name}": f"{INSTALL_NAME}-ops-{name}"
-          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown", "DatabaseConnections")}
+          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown", "DatabaseConnections",
+                       "DatabaseStorage")}
 COMPOSITE_ALARMS = {ALARMS["OpsAlarmSiteDown"]}
 INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
@@ -191,6 +192,8 @@ class World:
     work_ends: dict[str, float] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
+    failover_event_lag_seconds: float = 0.0
+    alarm_title: str = "A cloudwatch-alarm finding"
     database_password: str = ""
     failed_check: dict[str, str] = field(default_factory=lambda: {"workloadId": "sign-in-providers"})
     fault: str = ""
@@ -276,7 +279,7 @@ class World:
     def stop_task(self) -> str:
         stopped = self.tasks.pop(0)
         self.work_ends[stopped.rsplit("/", 1)[-1]] = self.time.now + SHUTDOWN_SECONDS
-        self.reachable = bool(self.tasks)
+        self.reachable = self.reachable and bool(self.tasks)
         if self.recovers:
             self.time.after(60, self.start_task)
         return stopped
@@ -316,9 +319,10 @@ class World:
     def finish_failover(self) -> None:
         """RDS reports the completed failover at once and the new zones minutes later."""
         self.reachable = True
-        self.database_events.append({
+        event = {
             "SourceIdentifier": DATABASE, "SourceType": "db-instance", "EventCategories": ["failover"],
-            "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()})
+            "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()}
+        self.time.after(self.failover_event_lag_seconds, lambda: self.database_events.append(event))
         self.time.after(ZONE_REPORT_LAG_SECONDS, lambda: setattr(self, "zones", self.zones[::-1]))
 
     def find(self, rule: str, **facts: Any) -> None:
@@ -339,7 +343,7 @@ class World:
         name = ALARMS[logical_id]
         self.alarms[name] = "ALARM"
         self.alarm_history.setdefault(name, []).append(self.time.utc().isoformat())
-        self.find("cloudwatch-alarm")
+        self.find("cloudwatch-alarm", title=self.alarm_title.format(name=name))
 
     def clear_alarms(self) -> None:
         self.alarms = dict.fromkeys(self.alarms, "OK")
@@ -405,7 +409,8 @@ class FakeUpdates:
         world.parameters.update(change["overrides"])
         if world.parameters["QualificationFault"] == "ServeErrors":
             world.time.after(120, lambda: self._serve_errors(release, prior))
-        elif BAD_IMAGE in change["overrides"].values() or "FeatureChangeWebhookSecretArn" in change["overrides"]:
+        elif (BAD_IMAGE in change["overrides"].values() or "FeatureChangeWebhookSecretArn" in change["overrides"]
+              or world.parameters["QualificationFault"] == "CrashAtStart"):
             world.time.after(30, lambda: world.deploy(release, "STOPPED"))
             world.time.after(40, lambda: self._fail_to_start(change["overrides"]))
             if BAD_IMAGE in change["overrides"].values():
@@ -418,8 +423,10 @@ class FakeUpdates:
     def _fail_to_start(self, overrides: dict[str, str]) -> None:
         if BAD_IMAGE in overrides.values():
             self.world.fail_to_start("Task failed to start", {"image": BAD_IMAGE, "reason": IMAGE_PULL_REASON})
-        else:
+        elif "FeatureChangeWebhookSecretArn" in overrides:
             self.world.fail_to_start(MISSING_SECRET_REASON, {})
+        else:
+            self.world.fail_to_start("Essential container in task exited", {"exitCode": 1})
 
     def _start_release(self, release: int) -> None:
         world = self.world

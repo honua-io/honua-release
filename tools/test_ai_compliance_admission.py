@@ -14,7 +14,7 @@ import ai_compliance_gate as gate
 import release_promise_v2 as promise
 import round_receipts as rounds
 from test_ai_compliance_gate import _passing_source_map
-from test_release_promise_v2 import ADMISSION, CANDIDATE, CONTRACT, NOW, SERVER_DIGEST, receipt, run
+from test_release_promise_v2 import ADMISSION, CANDIDATE, CONTRACT, NOW, SERVER_DIGEST, history, receipt, run
 
 RC_CANDIDATE = gate.w.Candidate(CANDIDATE.server_sha, SERVER_DIGEST, CANDIDATE.id)
 INPUTS = gate.GateInputs(RC_CANDIDATE, "rc", "2026.1-rc.3", NOW)
@@ -24,7 +24,7 @@ WHITE_HAT_CONTROL = "HONUA-AI-014"
 def _record(row: dict) -> dict:
     if row["id"] == promise.SECURITY_SUMMARY_ROW:
         return {promise.MANIFEST_INPUT: {"actor": "mikemcdougall", "receipt": receipt(row["id"])}}
-    return {workflow: [run(row["id"], workflow, run_id, head_sha=CANDIDATE.server_sha)]
+    return {workflow: history(row["id"], [run(row["id"], workflow, run_id, head_sha=CANDIDATE.server_sha)])
             for run_id, workflow in enumerate(row["producer"]["workflows"], start=1)}
 
 
@@ -76,17 +76,23 @@ def test_a_row_that_did_not_pass_fails_every_control_it_proves(row_id, controls,
                for control in controls or {WHITE_HAT_CONTROL})
 
 
-@pytest.mark.parametrize("observed_at", ["2026-12-03T11:59:59Z", "2026-12-10T12:00:01Z", "yesterday", None])
-def test_a_receipt_outside_the_promise_window_is_not_evidence_however_wide_the_admission_window(observed_at):
+@pytest.mark.parametrize("observed_at", ["2026-12-08T11:59:59Z", "2026-12-10T12:00:01Z", "yesterday", None])
+def test_a_receipt_older_than_its_row_allows_is_not_evidence(observed_at):
     report = _admitted_report()
     _row(report, "supply")["receipts"][1]["observedAt"] = observed_at
-    assert _drifted(report)["HONUA-AI-006"] == ["promise row supply has no receipt inside the promise window"]
+    assert _drifted(report)["HONUA-AI-006"] == ["promise row supply has no receipt of an age that the row allows"]
+
+
+def test_a_receipt_bound_to_the_image_does_not_expire():
+    report = _admitted_report()
+    _row(report, "aot-soak")["receipts"][0]["observedAt"] = "2026-06-01T10:00:00Z"
+    assert set(_drifted(report)) == {WHITE_HAT_CONTROL}
 
 
 def test_a_passing_row_that_names_no_receipt_is_not_evidence():
     report = _admitted_report()
     _row(report, "aot-soak")["receipts"] = []
-    assert _drifted(report)["HONUA-AI-007"] == ["promise row aot-soak has no receipt inside the promise window"]
+    assert _drifted(report)["HONUA-AI-007"] == ["promise row aot-soak has no receipt of an age that the row allows"]
 
 
 @pytest.mark.parametrize("assertions", [{"live": True, "neverMeasured": True}, {"proposalOnly": 1}, {"proposalOnly": False}])

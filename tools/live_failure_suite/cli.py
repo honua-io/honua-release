@@ -45,9 +45,10 @@ AWS_CALL_TIMEOUT_SECONDS = 60
 DEFAULT_RUN_MINUTES = 200
 SIGN_IN_ANSWERS = "sign-in-answers.json"
 SERVICE_ANSWERS = "service-answers.json"
+CALLBACK_SYNC = "sign-in-callback.json"
 
 
-def _write_outputs(summary_data: tuple[dict, str], out_dir: Path, summary_path: Path | None) -> None:
+def write_outputs(summary_data: tuple[dict, str], out_dir: Path, summary_path: Path | None) -> None:
     summary, markdown = summary_data
     redacted_markdown = str(redact_value(markdown))
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -98,13 +99,12 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def _validate_target_plan(cases: Sequence[CaseSpec], args: argparse.Namespace) -> StackVariant:
+def _validate_target_plan(cases: Sequence[CaseSpec], args: argparse.Namespace) -> None:
     validate_stack_name(args.stack_name)
     variant = StackVariant(args.stack_variant)
     for spec in cases:
         validate_case_variant(spec, variant)
         validate_case_images(spec, args.good_image_uri, args.bad_image_uri)
-    return variant
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
@@ -120,13 +120,13 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
-def _issues_behind(cases: Sequence[CaseSpec]) -> tuple[str, ...]:
+def issues_behind_cases(cases: Sequence[CaseSpec]) -> tuple[str, ...]:
     return issues_behind([spec.case_id for spec in cases])
 
 
 def _cmd_read_issue_states(args: argparse.Namespace) -> int:
     cases = resolve_cases(args.case_set, args.cases)
-    write_issue_states(read_issue_states(_issues_behind(cases), http_sender()), args.out)
+    write_issue_states(read_issue_states(issues_behind_cases(cases), http_sender()), args.out)
     return 0
 
 
@@ -136,10 +136,34 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     require_current_run(observations, args.stack_name, args.run_started_at)
     summary = evaluate_suite(cases, observations)
     markdown = render_summary_markdown(summary)
-    _write_outputs((summary.to_dict(), markdown), args.out, args.summary)
+    write_outputs((summary.to_dict(), markdown), args.out, args.summary)
     if summary.exit_code != 0:
         print(f"Live failure suite failed: {'; '.join(summary.reasons)}", file=sys.stderr)
     return summary.exit_code
+
+
+def target_context(args: argparse.Namespace) -> TargetContext:
+    return TargetContext(
+        stack_name=args.stack_name,
+        region=args.region,
+        stack_variant=StackVariant(args.stack_variant),
+        good_image_uri=args.good_image_uri,
+        bad_image_uri=args.bad_image_uri,
+        client_token=args.run_token,
+    )
+
+
+def live_inputs(args: argparse.Namespace, answers: AnswerLog, issues: Sequence[str]) -> LiveInputs:
+    from launch_stack_aws import AwsJsonTransport
+
+    return LiveInputs(
+        aws=AwsJsonTransport(args.region, AWS_CALL_TIMEOUT_SECONDS),
+        send=recording(http_sender(), answers),
+        api_key=os.environ.get(API_KEY_VARIABLE, ""),
+        minutes=args.max_minutes,
+        evidence=EvidenceSettings(load_issue_states(args.out, issues), args.out),
+        installer_update=InstallerUpdateScript(args.harness, args.region, _stack_template_url(args.install_journal)),
+    )
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -147,38 +171,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if not cases:
         print("Zero cases planned; failing closed.", file=sys.stderr)
         return 1
-    variant = _validate_target_plan(cases, args)
+    _validate_target_plan(cases, args)
     if not args.execute:
         print("Refusing live execution without --execute; failing closed.", file=sys.stderr)
         return 1
-    from launch_stack_aws import AwsJsonTransport
-
     answers = AnswerLog(args.out / SERVICE_ANSWERS)
-    context = TargetContext(
-        stack_name=args.stack_name,
-        region=args.region,
-        stack_variant=variant,
-        good_image_uri=args.good_image_uri,
-        bad_image_uri=args.bad_image_uri,
-        client_token=args.run_token,
-    )
-    inputs = LiveInputs(
-        aws=AwsJsonTransport(args.region, AWS_CALL_TIMEOUT_SECONDS),
-        send=recording(http_sender(), answers),
-        api_key=os.environ.get(API_KEY_VARIABLE, ""),
-        minutes=args.max_minutes,
-        evidence=EvidenceSettings(load_issue_states(args.out, _issues_behind(cases)), args.out),
-        installer_update=InstallerUpdateScript(args.harness, args.region, _stack_template_url(args.install_journal)),
-    )
-    run = _run_or_report(cases, context, inputs)
+    run = _run_or_report(cases, target_context(args), live_inputs(args, answers, issues_behind_cases(cases)))
     summary = evaluate_suite(cases, run.observations, run.problems)
     subject = {"stackName": args.stack_name, "stackVariant": args.stack_variant,
                "goodImage": args.good_image_uri, "badImage": args.bad_image_uri}
-    refusals = {"signIn": _sign_in_answers(args.out), "serviceTotal": answers.total, "serviceFile": SERVICE_ANSWERS}
+    refusals = {"signIn": recorded_before(args.out, SIGN_IN_ANSWERS),
+                "serviceTotal": answers.total, "serviceFile": SERVICE_ANSWERS}
     report = {**summary.to_dict(), "subject": subject, "refusedAnswers": refusals,
+              "signInCallback": recorded_before(args.out, CALLBACK_SYNC),
               "refusedServerActions": run.refused_actions,
               "opsInbox": {"atRest": run.inbox_at_rest, "outsideCases": run.inbox_outside_cases}}
-    _write_outputs((report, render_summary_markdown(summary)), args.out, args.summary)
+    write_outputs((report, render_summary_markdown(summary)), args.out, args.summary)
     if summary.exit_code != 0:
         print(f"Live failure suite failed: {redact_value('; '.join(summary.reasons))}", file=sys.stderr)
     return summary.exit_code
@@ -189,9 +197,9 @@ def _stack_template_url(journal: Path) -> str:
     return json.loads(journal.read_text(encoding="utf-8"))["install"]["templateUrl"]
 
 
-def _sign_in_answers(out_dir: Path) -> dict | None:
-    """What the operator sign-in before this run recorded; none when another caller minted the key."""
-    kept = out_dir / SIGN_IN_ANSWERS
+def recorded_before(out_dir: Path, name: str) -> dict | None:
+    """What an earlier step of the job recorded; none when another caller prepared the install."""
+    kept = out_dir / name
     return json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else None
 
 
@@ -208,7 +216,7 @@ def _add_selection_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--cases", default="", help="Comma-separated case ids when --case-set=custom")
 
 
-def _add_target_args(parser: argparse.ArgumentParser) -> None:
+def add_target_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--stack-name", required=True)
     parser.add_argument(
         "--stack-variant",
@@ -217,6 +225,16 @@ def _add_target_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--good-image-uri", default="")
     parser.add_argument("--bad-image-uri", default="")
+
+
+def add_live_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--region", default=DEFAULT_REGION)
+    parser.add_argument("--run-token", required=True, help="Short unique token for names this run creates.")
+    parser.add_argument("--harness", type=Path, required=True, help="Installer checkout with the update script.")
+    parser.add_argument("--install-journal", type=Path, required=True, help="The stacks.json create-install wrote.")
+    parser.add_argument("--max-minutes", type=float, default=DEFAULT_RUN_MINUTES)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--summary", type=Path)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -228,7 +246,7 @@ def _build_parser() -> argparse.ArgumentParser:
     list_cmd.set_defaults(handler=_cmd_list)
 
     plan_cmd = sub.add_parser("plan", help="Validate stack scope and emit an execution plan.")
-    _add_target_args(plan_cmd)
+    add_target_args(plan_cmd)
     _add_selection_args(plan_cmd)
     plan_cmd.add_argument("--out", type=Path, required=True)
     plan_cmd.set_defaults(handler=_cmd_plan)
@@ -248,15 +266,9 @@ def _build_parser() -> argparse.ArgumentParser:
     eval_cmd.set_defaults(handler=_cmd_evaluate)
 
     run_cmd = sub.add_parser("run", help="Run a selected case set against a live ephemeral gate stack.")
-    _add_target_args(run_cmd)
+    add_target_args(run_cmd)
     _add_selection_args(run_cmd)
-    run_cmd.add_argument("--region", default=DEFAULT_REGION)
-    run_cmd.add_argument("--run-token", required=True, help="Short unique token for names this run creates.")
-    run_cmd.add_argument("--harness", type=Path, required=True, help="Installer checkout with the update script.")
-    run_cmd.add_argument("--install-journal", type=Path, required=True, help="The stacks.json create-install wrote.")
-    run_cmd.add_argument("--max-minutes", type=float, default=DEFAULT_RUN_MINUTES)
-    run_cmd.add_argument("--out", type=Path, required=True)
-    run_cmd.add_argument("--summary", type=Path)
+    add_live_args(run_cmd)
     run_cmd.add_argument("--execute", action="store_true")
     run_cmd.set_defaults(handler=_cmd_run)
     return parser

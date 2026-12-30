@@ -83,7 +83,12 @@ def call_action(call: Mapping[str, object]) -> dict:
     parameters = call['params']
     results = [response.get('result') for response in call['responses']]
     return {'do': parameters.get('name') or parameters.get('uri'), 'arguments': flatten(parameters.get('arguments') or {}),
-            'ok': bool(results) and all(map(_succeeded, results)), 'at': call['at']}
+            'ok': bool(results) and all(map(_succeeded, results)), 'at': call['at'],
+            'onlyFiled': any(map(_waits_for_approval, results))}
+
+
+def _waits_for_approval(result: Mapping[str, object] | None) -> bool:
+    return bool(((result or {}).get('structuredContent') or {}).get('requiresApproval'))
 
 
 def _succeeded(result: Mapping[str, object] | None) -> bool:
@@ -162,7 +167,8 @@ def _ended_at(action: Mapping[str, object]) -> str:
 
 def in_order(pair: list[Mapping[str, object]], actions: list[dict], facts: Mapping[str, str]) -> bool:
     """Nothing that matches the second pattern was asked for before the first one had succeeded: a person may decide on
-    two waiting requests in any order."""
+    two waiting requests in any order. A call that only filed a request did nothing yet; the request stands for it."""
+    actions = [action for action in actions if not action.get('onlyFiled')]
     first, second = ([action for action in actions if matches(pattern, action, facts)] for pattern in pair)
     succeeded = [_ended_at(action) for action in first if action.get('ok') or action.get('status') in FINISHED]
     return not second or bool(succeeded) and min(succeeded) < min(map(_began_at, second))

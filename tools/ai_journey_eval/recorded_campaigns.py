@@ -8,8 +8,8 @@ from ai_journey_eval.journey import WITH_SKILL
 from ai_journey_eval.pass_rule import Terms
 from ai_journey_eval.trial_seal import PLAN
 
-SHARED_IDENTITY = ('taskSetSha256', 'templateSha256', 'operatorScriptsSha256', 'serverImage', 'scorerSha256', 'answerContract',
-                   'passRule', 'passRuleSha256', 'heldOut', 'taught', 'models', 'cliVersions')
+SHARED_IDENTITY = ('taskSetSha256', 'templateSha256', 'operatorScriptsSha256', 'serverImage', 'installedServer', 'scorerSha256',
+                   'answerContract', 'passRule', 'passRuleSha256', 'heldOut', 'taught', 'models', 'cliVersions')
 
 
 def treated_plans(directories: list[Path]) -> list[dict]:

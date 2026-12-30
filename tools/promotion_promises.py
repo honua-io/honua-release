@@ -21,6 +21,7 @@ import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import evidence_age  # noqa: E402
 import rc_gate_window as window  # noqa: E402
 from execution_order import AmbiguousOrder, instant, latest_execution  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
@@ -74,8 +75,7 @@ def attested_security_summary(candidate_id: str, token: str, since: dt.datetime)
 def enforce(train_root: Path, outputs: list[str], token: str) -> int:
     """Exit code of the enforced evaluation of the qualification lock."""
     candidate = qualified_candidate(train_root)
-    window_days = promise.load_contract()['windowDays']
-    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=window_days)
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=evidence_age.longest_days(promise.load_contract()))
     argv = ['--platform-lock-file', str(train_root / 'qualification-lock.json'), *outputs, '--enforce']
     attested = attested_security_summary(candidate.id, token, since)
     with tempfile.TemporaryDirectory() as scratch:

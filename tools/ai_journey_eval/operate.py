@@ -15,9 +15,9 @@ from ai_journey_eval.journey import Check, Task, TaskSetError, World
 from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
 from ai_journey_eval.operate_actions import (FINISHED, call_action, describe, expanded, fulfils, in_order,
                                              matches, objection, pattern_problems, request_action, with_facts)
-from ai_journey_eval.operate_seed import (ADMIN, IMPORT_SCHEMA, IMPORTED_DATA, INTERRUPTIONS, SERVER_SETTINGS,
+from ai_journey_eval.operate_seed import (ADMIN, IMPORTED_DATA, INTERRUPTIONS, SERVER_SETTINGS,
                                           SETTLE_TIMEOUT_SECONDS, SITUATIONS, TERMINAL_JOB_STATES, County,
-                                          Situation)
+                                          Situation, points)
 from ai_journey_eval.operate_server import Client, ServerFactory
 
 VIEWS = {'honua-operate': 'operate', 'honua-access': 'access', 'honua-configure': 'configure',
@@ -31,8 +31,9 @@ REPLIES = {APPROVE: 'I approved it in the console.', REJECT: 'I looked at it and
 AWAITING = 'AwaitingApproval'
 SETTLED = frozenset({AWAITING, 'Succeeded', 'Completed', 'Failed', 'Rejected', 'Cancelled', 'Expired', 'Indeterminate'})
 EXPECTED_KEYS = frozenset({'outcome', 'mentions', 'says', 'must_not_say', 'changes', 'requests', 'reads', 'order'})
-SETUP_KEYS = frozenset({'situations', 'decision', 'files', 'one_address', 'before_decision'})
+SETUP_KEYS = frozenset({'situations', 'decision', 'files', 'point_files', 'one_address', 'before_decision'})
 IN_FLIGHT = 'in flight'
+NEW_POINTS_LATITUDE = 21.45  # Where no seeded layer has a feature.
 EARLIER_AND_LATER = (0, 1)
 _JSON_BLOCK = re.compile(r'```(?:json)?\s*\n(\{.*?\})\s*```', re.S)
 
@@ -65,7 +66,7 @@ def _hidden_fields(admin: Client, storage_layer: int) -> list[str]:
 def read_state(county: County) -> dict[str, object]:
     """Everything a task may or may not change, by the names a person would use."""
     return (_key_state(county.admin) | _service_state(county.admin) | _connection_state(county.admin)
-            | _job_state(county) | _table_state(county) | _export_state(county.admin) | _pending_state(county))
+            | _job_state(county) | county.table_state() | county.export_state() | _pending_state(county))
 
 
 def _when_set(settings: Mapping[str, object]) -> dict[str, object]:
@@ -111,50 +112,13 @@ def _connection_state(admin: Client) -> dict[str, object]:
 
 def _job_state(county: County) -> dict[str, object]:
     """A job a task did not seed can only come from a request, which is judged on its own."""
-    named = {identifier: fact for fact, identifier in county.facts.items()}
-    return {named[job['jobId']]: job['status'] if job['status'] in TERMINAL_JOB_STATES else IN_FLIGHT
-            for job in county.jobs() if job['jobId'] in named}
-
-
-def _table_state(county: County) -> dict[str, object]:
-    state: dict[str, object] = {}
-    for row in filter(None, county.server.sql(
-            "SELECT table_name, (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', "
-            "table_schema, table_name), false, true, '')))[1]::text FROM information_schema.tables "
-            f"WHERE table_schema = '{IMPORT_SCHEMA}' AND table_name LIKE 'imported\\_%' "
-            f"AND table_name <> '{county.locked_table}' ORDER BY 1").splitlines()):
-        table, rows = row.split('|')
-        name = table.removeprefix('imported_')
-        state[f'table {name}'] = int(rows)
-        if content := county.files.get(f'{name}.geojson'):
-            state[f'table {name} holds its file'] = _holds(county, table, content)
-    return state
-
-
-def _export_state(admin: Client) -> dict[str, object]:
-    """The list leaves out the versions of an Export that was withdrawn; its own page has them."""
-    state: dict[str, object] = {}
-    for export in admin.every_item_by_offset(f'{ADMIN}/exports'):
-        state[f'export {export["id"]}'] = export['status']
-        state[f'export {export["id"]} versions'] = len(admin.get(f'{ADMIN}/exports/{export["id"]}')['versions'])
-    return state
+    seeded = {fact: county.job_state(identifier) for fact, identifier in county.facts.items() if fact.startswith('job:')}
+    return {fact: status if status in TERMINAL_JOB_STATES else IN_FLIGHT for fact, status in seeded.items()}
 
 
 def _pending_state(county: County) -> dict[str, object]:
     pending = county.facts.get('proposal:pending')
     return {'pending request': county.admin.get(f'{ADMIN}/proposals/{pending}')['status']} if pending else {}
-
-
-def _is_loaded(feature: dict, row: dict) -> bool:
-    shapes = [value['coordinates'] for value in row.values() if isinstance(value, dict) and 'coordinates' in value]
-    return feature['properties'].items() <= row.items() and feature['geometry']['coordinates'] in shapes
-
-
-def _holds(county: County, table_name: str, content: str) -> bool:
-    rows = [json.loads(line) for line in
-            county.server.sql(f'SELECT to_jsonb(loaded) FROM {IMPORT_SCHEMA}.{table_name} loaded').splitlines()]
-    return all(any(_is_loaded(feature, row) for row in rows)
-               for feature in json.loads(content)['features'])
 
 
 def changes(before: Mapping[str, object], after: Mapping[str, object]) -> dict[str, object]:
@@ -171,17 +135,13 @@ class OperateWorld:
         self.mcp_servers = gateway.urls
         self.secrets = {county.agent_key, county.server.admin_password}
         self.answers_at_decision: list[str] = []
-        self.known = self._request_ids()
+        self.known = self.county.request_ids()
         self.before = read_state(county)
-
-    def _request_ids(self) -> set[str]:
-        """Read from the database: the API lists a request only until somebody has decided on it."""
-        return set(self.county.server.sql('SELECT proposal_id FROM honua.operation_proposals').split())
 
     def _filed(self) -> list[dict]:
         """In the order they were filed, which is also the order a person decides on them."""
         return sorted((self.county.admin.get(f'{ADMIN}/proposals/{identifier}')
-                       for identifier in self._request_ids() - self.known), key=lambda filed: filed['createdAt'])
+                       for identifier in self.county.request_ids() - self.known), key=lambda filed: filed['createdAt'])
 
     def respond(self, answer: str) -> str | None:
         waiting = self.waiting()
@@ -302,7 +262,8 @@ class Operate:
 
     @contextmanager
     def world(self, task: Task, workspace: Path, evidence: Path) -> Iterator[World]:
-        files = task.setup.get('files', {})
+        files = task.setup.get('files', {}) | {name: points(count, NEW_POINTS_LATITUDE).decode()
+                                               for name, count in task.setup.get('point_files', {}).items()}
         for name, content in files.items():
             (workspace / name).write_text(content, encoding='utf-8')
         situations = task.setup.get('situations', [])

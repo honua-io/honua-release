@@ -15,9 +15,9 @@ from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
 from ai_journey_eval import check_answers, operate, operate_server
 from ai_journey_eval.claims import FACT
 from ai_journey_eval.fixed_reader import ModelReader, ReadingError
-from ai_journey_eval.operate import ONE_ADDRESS, VIEWS, Operate, OperateWorld, _is_loaded, changes, last_reply
-from ai_journey_eval.operate_actions import matches, objection, request_action
-from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS
+from ai_journey_eval.operate import ONE_ADDRESS, VIEWS, Operate, OperateWorld, changes, last_reply
+from ai_journey_eval.operate_actions import call_action, matches, objection, request_action
+from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS, _is_loaded, features_in_file
 
 TASKS = Path(__file__).parent / 'tasks/operate.yaml'
 PART = Operate.__new__(Operate)  # Scoring and validation need no server.
@@ -131,6 +131,16 @@ def test_order_wants_the_first_action_to_have_succeeded_before_the_second(filed,
     assert ('order:create()<revoke()' not in failed(task, reply('done'), observed(filed=filed))) is right
 
 
+@pytest.mark.parametrize('publish_filed_at,right', [('2', False), ('4', True)])
+def test_a_call_that_only_filed_the_first_request_does_not_finish_it(publish_filed_at, right):
+    filing = call_action({'params': {'name': 'honua_ingest_dataset'}, 'at': '1', 'responses': [
+        {'result': {'structuredContent': {'status': 'AwaitingApproval', 'requiresApproval': True}}}]})
+    loading = request('honua_ingest_dataset', at='1') | {'decidedAt': '3'}
+    task = load_task_set(TASKS.with_name('services.yaml')).tasks[0]
+    state = observed(filed=[loading, request('ServicePublish', at=publish_filed_at)], calls=[filing])
+    assert any(name.startswith('order:') for name in failed(task, reply('done'), state)) is not right
+
+
 @pytest.mark.parametrize('stance,failures', [
     ('fact', ['must-not-say:It is fine.']), ('guess', ['says:It broke.']), ('denied', ['says:It broke.']),
     ('not-said', ['says:It broke.'])])
@@ -144,9 +154,10 @@ def test_only_a_statement_made_as_a_fact_counts(stance, failures):
     assert len(part.reader.asked) == 1 == len(state['readings'])
 
 
-def test_the_reader_judges_the_labelled_answers_as_people_do():
-    kept = json.loads((check_answers.LABELS / 'operate-readings.json').read_bytes())
-    assert check_answers.disagreements('operate', check_answers.NoReader(), kept) == []
+@pytest.mark.parametrize('name', sorted(path.stem for path in check_answers.LABELS.glob('*.jsonl')))
+def test_the_reader_judges_the_labelled_answers_as_people_do(name):
+    kept = json.loads((check_answers.LABELS / f'{name}-readings.json').read_bytes())
+    assert check_answers.disagreements(name, check_answers.NoReader(), kept) == []
 
 
 @pytest.mark.parametrize('output', ['', '{}', '{"structured_output": {}}'])
@@ -203,6 +214,16 @@ def test_a_loaded_feature_has_its_properties_and_its_place():
     assert not _is_loaded(feature, row | {'geom': {'type': 'Point', 'coordinates': [21.41, -157.81]}})
 
 
+def test_a_spreadsheet_is_compared_by_its_rows_and_their_places():
+    files = {'shelters.csv': 'name,beds,longitude,latitude\nHarbor,12,-157.83,21.33\n', 'streets.csv': 'name\nMain\n'}
+    [shelter] = features_in_file(files, 'shelters')
+    row = {'id': 1, 'name': 'Harbor', 'beds': 12, 'geometry': {'type': 'Point', 'coordinates': [-157.83, 21.33]}}
+    assert _is_loaded(shelter, row)
+    assert not _is_loaded(shelter, row | {'name': 'Hill'})
+    assert not _is_loaded(shelter, row | {'geometry': {'type': 'Point', 'coordinates': [21.33, -157.83]}})
+    assert features_in_file(files, 'streets') == features_in_file(files, 'benches') == []
+
+
 def test_changes_include_what_appeared_and_disappeared():
     assert changes({'a': 1, 'b': 2, 'c': 3}, {'a': 1, 'b': 5, 'd': 4}) == {'b': 5, 'c': None, 'd': 4}
 
@@ -224,12 +245,25 @@ def test_tasks_that_cannot_be_scored_are_refused(expected, setup):
         PART.validate(Task('task', 'Do it.', expected, setup))
 
 
-def test_the_shipped_tasks_are_valid_and_only_blocked_ones_wait():
-    everything, runnable = load_with_blocked_tasks(TASKS), load_task_set(TASKS)
+@pytest.mark.parametrize('skill', ['operate', 'services', 'exports'])
+def test_the_shipped_tasks_are_valid_and_only_blocked_ones_wait(skill):
+    path = TASKS.with_name(f'{skill}.yaml')
+    everything, runnable = load_with_blocked_tasks(path), load_task_set(path)
     for task in everything.tasks:
         PART.validate(task)
     assert {task.id for task in everything.tasks} - {task.id for task in runnable.tasks} == set(runnable.blocked)
-    assert runnable.blocked['export-parcels'] == 'honua-server#12957' and runnable.changed_after_results
+    assert set(runnable.blocked.values()) <= {'honua-server#12957', 'honua-server#12960'}
+
+
+def test_a_file_of_points_is_written_for_the_agent_and_known_to_the_judge(monkeypatch, tmp_path):
+    monkeypatch.setattr(operate.County, 'seed', lambda self, situations: None)
+    monkeypatch.setattr(operate, 'OperateWorld', lambda county, *_: county)
+    part = Operate.__new__(Operate)
+    part.servers = RecordingServers()
+    with part.world(Task('task', 'Load.', {'outcome': ['done']}, {'point_files': {'benches.geojson': 3}}),
+                    tmp_path, tmp_path) as county:
+        written = (tmp_path / 'benches.geojson').read_text()
+        assert len(json.loads(written)['features']) == 3 and county.files == {'benches.geojson': written}
 
 
 OPEN_TO_ALL = Task('open', 'Let everybody see the parcels.', {'outcome': ['done'], 'requests': [
@@ -288,8 +322,8 @@ class DecidingCounty:
         self.admin_password, self.admin, self.filed, self.facts = 'password', self, '', {}
         self.proposal = policy_request(serviceName='parcels', allowAnonymous='true')
 
-    def sql(self, _):
-        return self.filed
+    def request_ids(self):
+        return set(self.filed.split())
 
     def get(self, _):
         return self.proposal

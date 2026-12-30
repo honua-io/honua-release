@@ -4,9 +4,11 @@
   PYTHONPATH=tools python3 -m ai_journey_eval run --part intake --template TEMPLATE --skill SKILL_DIR --output artifacts/NAME
   PYTHONPATH=tools python3 -m ai_journey_eval run --part procedure --template TEMPLATE --operator-scripts DIR ...
   PYTHONPATH=tools python3 -m ai_journey_eval run --server-image IMAGE --skill SKILL_DIR --output artifacts/NAME
+  PYTHONPATH=tools python3 -m ai_journey_eval run --installed-url URL --skill SKILL_DIR --output artifacts/NAME
   PYTHONPATH=tools python3 -m ai_journey_eval retry artifacts/NAME --server-image IMAGE
   PYTHONPATH=tools python3 -m ai_journey_eval report artifacts/NAME [artifacts/OTHER ...]
   PYTHONPATH=tools python3 -m ai_journey_eval rescore artifacts/NAME --template TEMPLATE --output artifacts/NEW
+  PYTHONPATH=tools python3 -m ai_journey_eval clean artifacts/NAME --installed-url URL
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ from collections.abc import Iterable
 import hashlib
 from itertools import product
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -28,6 +31,8 @@ from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.install_procedure import InstallProcedure
 from ai_journey_eval.journey import ARMS, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
+from ai_journey_eval.operate_installed import (KeyFiles, OperateInstalled, connect, name_for_a_run, remove_leftovers,
+                                               tasks_of_run)
 from ai_journey_eval.pass_rule import (OTHER_CODE, PART_RULES, PASS, REQUIRED_MODELS, SEALED, SHARED_RULE, WAIVED_MODELS, Terms,
                                        execution_problems, judge, rule_code_digest, split_summary, trial_key)
 from ai_journey_eval.reader import OpusReader, ReadingError, RecordedReader
@@ -45,6 +50,7 @@ MAX_CRASH_RETRIES = 1
 SHARED_SCORER_FILES = tuple(Path(__file__).with_name(name) for name in ('journey.py', 'campaign.py', 'rescore.py'))
 INSTALL_TASK_SETS = {'parameters': 'install-parameters.yaml', 'intake': 'install-intake.yaml',
                      'procedure': 'install-procedure.yaml'}
+AGENT_KEY_FILE, HARNESS_KEY_FILE = 'HONUA_EVAL_AGENT_KEY_FILE', 'HONUA_EVAL_HARNESS_KEY_FILE'
 
 
 def _file_digest(*paths: Path) -> str:
@@ -74,11 +80,23 @@ def _install_part(arguments: argparse.Namespace) -> JourneyPart:
     return InstallParameters(arguments.template)
 
 
+def _recorded_run_name(arguments: argparse.Namespace) -> str | None:
+    """`retry` and `rescore` go on with the names that the agents were given."""
+    directory = getattr(arguments, 'directory', None)
+    return json.loads((directory / 'campaign.json').read_bytes())['nameOfRun'] if directory else None
+
+
 def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPart]:
     if arguments.server_image:
         path = arguments.tasks or TASK_SETS / 'operate.yaml'
         task_set = load_task_set(path)
         part = Operate(arguments.server_image, task_set.situations)
+    elif arguments.installed_url:
+        arguments.workers = 1  # Trials share the server, and one person decides.
+        path = arguments.tasks or TASK_SETS / 'operate-installed.yaml'
+        run_name = _recorded_run_name(arguments) or name_for_a_run()
+        keys = KeyFiles(Path(os.environ[AGENT_KEY_FILE]), Path(os.environ[HARNESS_KEY_FILE]))
+        task_set, part = tasks_of_run(load_task_set(path), run_name), OperateInstalled(arguments.installed_url, keys, run_name)
     else:
         path = arguments.tasks or TASK_SETS / INSTALL_TASK_SETS[arguments.part]
         task_set, part = load_task_set(path), _install_part(arguments)
@@ -256,6 +274,12 @@ def report(arguments: argparse.Namespace) -> int:
     return 0 if result['verdict'] == PASS else 1
 
 
+def clean(arguments: argparse.Namespace) -> int:
+    left = remove_leftovers(connect(arguments.installed_url, Path(os.environ[HARNESS_KEY_FILE])), arguments.directory)
+    print('\n'.join(('still on the server:', *left)) if left else 'nothing is left')
+    return 1 if left else 0
+
+
 def _positive(text: str) -> int:
     if (value := int(text)) < 1:
         raise argparse.ArgumentTypeError('must be at least 1')
@@ -266,6 +290,8 @@ def _add_part_inputs(command: argparse.ArgumentParser) -> None:
     subject = command.add_mutually_exclusive_group(required=True)
     subject.add_argument('--template', type=Path, help='installer template: judge the part of the install named by --part')
     subject.add_argument('--server-image', help='server image in the local Docker: judge operating it through MCP')
+    subject.add_argument('--installed-url', help='address of an installed server: judge operating it through MCP. '
+                         f'{AGENT_KEY_FILE} and {HARNESS_KEY_FILE} name the files with the two API keys')
     command.add_argument('--part', choices=sorted(INSTALL_TASK_SETS), default='parameters', help='with --template')
     command.add_argument('--operator-scripts', type=Path, help='unpacked operator-scripts archive, for --part procedure')
     command.add_argument('--tasks', type=Path, help="default: the part's own task set")
@@ -298,6 +324,10 @@ def main(argv: list[str] | None = None) -> int:
     judge_runs.add_argument('directories', type=Path, nargs='+')
     judge_runs.add_argument('--reveal-held-out', action='store_true', help='only when the skill is final')
     judge_runs.set_defaults(action=report)
+    cleaner = commands.add_parser('clean', help='remove what a run that was cut short left on an installed server')
+    cleaner.add_argument('directory', type=Path)
+    cleaner.add_argument('--installed-url', required=True)
+    cleaner.set_defaults(action=clean)
     arguments = parser.parse_args(argv)
     return arguments.action(arguments)
 

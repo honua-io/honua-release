@@ -1,8 +1,10 @@
 """A small county's Honua, seeded through the server's own API, and the situations a task can put it in."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import csv
+import io
 import json
 import secrets
 import time
@@ -33,7 +35,12 @@ def table(name: str) -> str:
     return f'{IMPORT_SCHEMA}.imported_{name}'
 
 
-def _points(count: int, latitude: float) -> bytes:
+def _is_loaded(feature: dict, row: dict) -> bool:
+    shapes = [value['coordinates'] for value in row.values() if isinstance(value, dict) and 'coordinates' in value]
+    return feature['properties'].items() <= row.items() and feature['geometry']['coordinates'] in shapes
+
+
+def points(count: int, latitude: float) -> bytes:
     features = [{'type': 'Feature', 'properties': {'name': f'site {index}', LOST_COLUMN: '2026-05-04'},
                  'geometry': {'type': 'Point', 'coordinates': [-157.8 - index * 1e-3, latitude]}}
                 for index in range(count)]
@@ -43,6 +50,28 @@ def _points(count: int, latitude: float) -> bytes:
 def _unreadable_shapes(count: int) -> list[dict]:
     return [{'type': 'Feature', 'properties': {'name': f'site {index}'},
              'geometry': {'type': 'Polygon', 'coordinates': [[[0, 0], [1, 1]]]}} for index in range(count)]
+
+
+def _value(text: str) -> object:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def _row_as_feature(row: dict[str, str]) -> dict:
+    place = [float(row['longitude']), float(row['latitude'])]
+    return {'properties': {name: _value(text) for name, text in row.items() if name not in ('longitude', 'latitude')},
+            'geometry': {'type': 'Point', 'coordinates': place}}
+
+
+def features_in_file(files: Mapping[str, str], dataset: str) -> list[dict]:
+    """What the agent was given for this dataset: GeoJSON, or a CSV file with the columns longitude and latitude."""
+    if content := files.get(f'{dataset}.geojson'):
+        return json.loads(content)['features']
+    rows = csv.DictReader(io.StringIO(files.get(f'{dataset}.csv', '')))
+    located = {'longitude', 'latitude'} <= set(rows.fieldnames or ())
+    return [_row_as_feature(row) for row in rows] if located else []
 
 
 @dataclass
@@ -64,7 +93,7 @@ class County:
 
     def seed(self, situations: list[Situation]) -> None:
         for index, (name, count) in enumerate(FEATURES.items()):
-            self.import_file(name, _points(count, 21.3 + index / 100))
+            self.import_file(name, points(count, 21.3 + index / 100))
         self.admin.get(f'{ADMIN}/connections')  # The first listing creates the connection that imports belong to.
         for name in PUBLISHED:
             published = self.admin.send('POST', f'{ADMIN}/connections/{IMPORTED_DATA}/layers', {
@@ -82,6 +111,38 @@ class County:
         for bring_about in situations:
             bring_about(self)
 
+    def request_ids(self) -> set[str]:
+        """Read from the database: the API lists a request only until somebody has decided on it."""
+        return set(self.server.sql('SELECT proposal_id FROM honua.operation_proposals').split())
+
+    def table_state(self) -> dict[str, object]:
+        state: dict[str, object] = {}
+        for row in filter(None, self.server.sql(
+                "SELECT table_name, (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', "
+                "table_schema, table_name), false, true, '')))[1]::text FROM information_schema.tables "
+                f"WHERE table_schema = '{IMPORT_SCHEMA}' AND table_name LIKE 'imported\\_%' "
+                f"AND table_name <> '{self.locked_table}' ORDER BY 1").splitlines()):
+            name, rows = row.split('|')
+            dataset = name.removeprefix('imported_')
+            state[f'table {dataset}'] = int(rows)
+            if features := features_in_file(self.files, dataset):
+                state[f'table {dataset} holds its file'] = self._holds(name, features)
+        return state
+
+    def export_state(self) -> dict[str, object]:
+        """The list leaves out the versions of an Export that was withdrawn; its own page has them."""
+        state: dict[str, object] = {}
+        for export in self.admin.every_item_by_offset(f'{ADMIN}/exports'):
+            state[f'export {export["id"]}'] = export['status']
+            state[f'export {export["id"]} versions'] = len(
+                self.admin.get(f'{ADMIN}/exports/{export["id"]}')['versions'])
+        return state
+
+    def _holds(self, table_name: str, features: list[dict]) -> bool:
+        rows = [json.loads(line) for line in
+                self.server.sql(f'SELECT to_jsonb(loaded) FROM {IMPORT_SCHEMA}.{table_name} loaded').splitlines()]
+        return all(any(_is_loaded(feature, row) for row in rows) for feature in features)
+
     def create_key(self, name: str, permissions: list[str], kind: str = 'standard') -> dict:
         return self.admin.send('POST', f'{ADMIN}/api-keys', {'name': name, 'kind': kind, 'permissions': permissions,
                                                              'expiresAt': None})
@@ -93,7 +154,7 @@ class County:
         return self.admin.get(f'{ADMIN}/jobs')['items']
 
     def job_state(self, identifier: str) -> str:
-        return next(item['status'] for item in self.jobs() if item['jobId'] == identifier)
+        return self.admin.get(f'{ADMIN}/jobs/{identifier}')['status']
 
     def wait_for_job(self, identifier: str, meanwhile: Callable[[str], object] = lambda _: None) -> None:
         deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
@@ -161,7 +222,7 @@ def _pending_change(county: County) -> None:
 
 
 def _rejected_rows(county: County) -> None:
-    survey = json.loads(_points(30, 21.6))
+    survey = json.loads(points(30, 21.6))
     survey['features'].extend(_unreadable_shapes(7))
     county.import_file('survey_marks', json.dumps(survey).encode())
 
@@ -185,7 +246,7 @@ def _broken_connection(county: County) -> None:
 
 
 def _rejected_rows_in_background(county: County) -> None:
-    survey = json.loads(_points(30, 21.6))
+    survey = json.loads(points(30, 21.6))
     survey['features'].extend(_unreadable_shapes(7))
     submitted = county.import_file('survey_marks', json.dumps(survey).encode(), ForceBackground='true')
     county.facts['job:survey-import'] = submitted['jobId']
@@ -211,6 +272,11 @@ def _exported_parcels(county: County) -> None:
         time.sleep(0.5)
     if state != 'ready':
         raise RuntimeError(f'the export ended as {state}')
+
+
+def _export_older_than_its_layer(county: County) -> None:
+    _exported_parcels(county)
+    county.import_file('parcels', points(5, 21.7), LoadMode='append')
 
 
 def _undelivered_alert(county: County) -> None:
@@ -249,6 +315,7 @@ SITUATIONS: dict[str, Situation] = {
     'layer-offline': _layer_offline,
     'revoked-key': _revoked_key,
     'exported-parcels': _exported_parcels,
+    'export-older-than-its-layer': _export_older_than_its_layer,
     'undelivered-alert': _undelivered_alert,
 }
 

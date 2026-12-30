@@ -27,23 +27,23 @@ packages therefore fail all fresh-install rows.
 
 All fifteen rows are required for RC and GA.
 
-| Row | Group | Producer | Can be waived |
-|---|---|---|---|
-| `install` | fresh install | `candidate-round.yml` (planned) | no |
-| `journey-installed` | fresh install | `candidate-round.yml` (planned) | no |
-| `clients-through-waf` | fresh install | `candidate-round.yml` (planned) | no |
-| `runs-itself` | fresh install | `candidate-round.yml` (planned) | yes |
-| `live-regression` | fresh install | `candidate-round.yml` (planned) | no |
-| `exploratory` | fresh install | `exploratory-receipt.yml` (planned) | no |
-| `full-ci` | candidate image | honua-server `ci.yml` | yes |
-| `cite` | candidate image | honua-server `cite-evidence-report.yml` | yes |
-| `aot-regression` | candidate image | `gate-rc2-aot-regression.yml` | yes |
-| `aot-soak` | candidate image | `gate-rc2-aot-soak.yml` | yes |
-| `security-regression` | candidate image | `gate-security-regression.yml` | yes |
-| `agent-default-deny` | candidate image | `gate-agent-safety.yml` | yes |
-| `sdk-contract` | candidate image | `gate-contract.yml` and `gate-contract-live.yml` | yes |
-| `supply` | candidate image | `gate-sbom.yml` and `gate-security.yml` | yes |
-| `security-open-high` | tracker count | manifest input from a trusted operator | no |
+| Row | Group | Producer |
+|---|---|---|
+| `install` | fresh install | `candidate-round.yml` (planned) |
+| `journey-installed` | fresh install | `candidate-round.yml` (planned) |
+| `clients-through-waf` | fresh install | `candidate-round.yml` (planned) |
+| `runs-itself` | fresh install | `candidate-round.yml` (planned) |
+| `live-regression` | fresh install | `candidate-round.yml` (planned) |
+| `exploratory` | fresh install | `exploratory-receipt.yml` (planned) |
+| `full-ci` | candidate image | honua-server `ci.yml` |
+| `cite` | candidate image | honua-server `cite-evidence-report.yml` |
+| `aot-regression` | candidate image | `gate-rc2-aot-regression.yml` |
+| `aot-soak` | candidate image | `gate-rc2-aot-soak.yml` |
+| `security-regression` | candidate image | `gate-security-regression.yml` |
+| `agent-default-deny` | candidate image | `gate-agent-safety.yml` |
+| `sdk-contract` | candidate image | `gate-contract.yml` and `gate-contract-live.yml` |
+| `supply` | candidate image | `gate-sbom.yml` and `gate-security.yml` |
+| `security-open-high` | tracker count | manifest input from a trusted operator |
 
 The fresh-install rows run on a Launch Stack installed from the candidate package with template
 defaults (Small, ARM64) and the gate test identity provider; other sizes are not qualified for rc.3.
@@ -86,11 +86,14 @@ per row at its root, named by `receipt` in the contract:
 
 A row passes only when:
 
-- the newest completed trunk run, in the producer's own repository, of each producer workflow that
-  names the candidate (by receipt or run name) concluded success inside the window. A later run that
-  names no candidate and was dispatched but did not succeed (a retry that failed before writing its
-  receipt) also supersedes it, so an older pass never outranks a newer failure. Routine scheduled runs
-  do not. The `full-ci` row is judged by commit instead, see below;
+- every attempt that says something about the candidate's server passed, however long ago it ran: trunk runs of each
+  producer workflow that name the candidate, failed runs of other candidates with the same server image or source commit (or
+  with a server nobody can determine), and failed jobs of the
+  workflows in the row's `alsoTestedBy`. No candidate is admitted until the daily check of that list
+  passes ([the rule](../docs/RELEASE-GATES.md#one-retry-only-for-a-proven-fault)). The newest run that names the candidate is
+  not older than the row's producer declares ([the rule](../docs/RELEASE-GATES.md#how-long-evidence-counts)). One failed attempt of the row may be followed by one retry, only for a proven fault of the rig; the report lists
+  both, and every run that does not count ([the rule](../docs/RELEASE-GATES.md#one-retry-only-for-a-proven-fault)). The
+  `full-ci` row is judged by commit instead, see below;
 - its receipt names this candidate ID, records `executed: true`, a check total above zero and zero
   failed checks, and `status: "pass"`;
 - `observedAt` falls inside that run;
@@ -112,18 +115,10 @@ nothing. Receipts never carry over between candidate IDs.
 with `--security-summary` and the authenticated actor. It carries the common receipt fields plus
 `openHighFindings`, which must be the integer zero. Never pass tracker titles, bodies or issue IDs.
 
-## Rulings
+## No exceptions
 
-`rulings.v1.json` is the only override, and CODEOWNERS routes every change to it to the owner:
-
-```json
-{"row": "aot-soak", "candidateId": "sha256:<64 hexadecimal characters>", "reason": "...", "ruledOn": "2026-12-10"}
-```
-
-A waiver names one row and one candidate ID; it is ignored for any other candidate. `install`,
-`journey-installed`, `clients-through-waf`, `live-regression`, `exploratory` and `security-open-high`
-cannot be waived: `validate` rejects such a waiver, and the evaluator refuses it and does not admit
-the candidate. A waived row is reported as WAIVED, and the report lists every waiver.
+Nothing can excuse a row: there is no waiver, and a field that the contract does not define is refused. A row that is not
+part of a release has to leave the contract, in a reviewed change.
 
 ## Running admission
 
@@ -379,8 +374,8 @@ are retired. RC admission (`rc-release.yml` / `tools/rc_gate_window.py`) evaluat
 
 The AI guardrails pack of an rc is proven from the report that admitted it (`gate-window.json`):
 `tools/ai_compliance_admission.py` maps each promise row the compliance matrix names to the v2 row
-whose receipt covers it and the assertions that receipt proves. A waived row, a receipt older than
-`windowDays` and an assertion the v2 row does not prove are not evidence.
+whose receipt covers it and the assertions that receipt proves. A receipt older than
+its row allows and an assertion the v2 row does not prove are not evidence.
 `security-whitehat` has no v2 row, so control `HONUA-AI-014` fails and `rc-release.yml` stays red
 until a ruling gives the white-hat review a v2 row or changes what that control claims.
 

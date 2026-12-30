@@ -4,14 +4,17 @@
   "candidateId": "sha256 of the canonical platform-lock.json bytes",
   "receiptSchema": "honua.release-promise-receipt/v2",
   "artifact": "release-promise-receipts",
-  "windowDays": 7,
   "producerPolicy": "A row whose producer state is planned fails closed until that producer is built. A built row names workflows that exist and passed on trunk in the last 30 days. Only receipts count: a green run without a valid receipt satisfies nothing.",
+  "notTesters": [
+    {"repo": "honua-io/honua-server", "workflow": "sbom-cve-monitor.yml",
+     "reason": "Its schedule scans the published releases in eng/security/supported-images.json, not a candidate. gate-security.yml scans the candidate."}
+  ],
   "rows": [
     {
       "id": "install",
       "group": "fresh-install",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned", "expiresAfterDays": 7},
       "receipt": "install.json",
       "observes": ["serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256", "consoleBundleSha256"],
       "criterion": "CREATE_COMPLETE on the first attempt from the candidate qualification package URL with only required parameters (template defaults: Small, ARM64) and the gate test identity provider (IdentityProvider=External); deployed template body equals the lock's qualificationTemplateSha256 while the distinct customer package (templateSha256) and matching Console bundle are verified; hardened profile, no Redis; running task image equals the lock digest and is within the size budget; health not degraded ten minutes after ready."
@@ -20,7 +23,7 @@
       "id": "journey-installed",
       "group": "fresh-install",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned", "expiresAfterDays": 7},
       "receipt": "journey-installed.json",
       "observes": ["serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256", "consoleBundleSha256"],
       "criterion": "The installed Console journey passes every step with zero console errors and zero failed network calls: sign in as the stack's test operator through the gate test identity provider, import GeoJSON, shapefile and GeoPackage, read the import report, publish, persist a style change, create a map publication record and read it back with its content hash, fetch vector and raster tiles, read OGC API Features, WFS and WMS with readable layer names, mint an API key, call MCP tools/list and one read tool, approve one agent proposal, delete what was made, sign out."
@@ -29,7 +32,7 @@
       "id": "clients-through-waf",
       "group": "fresh-install",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned", "expiresAfterDays": 7},
       "receipt": "clients-through-waf.json",
       "observes": ["serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256"],
       "criterion": "PyQGIS, GDAL, python-requests with the pinned Python SDK, and Node with the pinned MCP server package and JS SDK each read the journey layer through the CDN and WAF with their own default user agent: zero 403 responses and feature counts equal to the oracle."
@@ -38,7 +41,7 @@
       "id": "runs-itself",
       "group": "fresh-install",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned", "expiresAfterDays": 7},
       "receipt": "runs-itself.json",
       "observes": ["serverDigest", "installerSha", "qualificationTemplateSha256"],
       "criterion": "The ten fault rows of produce-runs-itself-proof.yml (operates 1-6, 9-11 and 12-notify) pass on a second fresh stack set installed from the lock-bound qualification package at the lock's installer commit, one check per fault, covering task stop, wedge, database stop, storage, WAF, watchdog, NotifyOnly and notifications."
@@ -47,7 +50,7 @@
       "id": "live-regression",
       "group": "fresh-install",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["candidate-round.yml"], "state": "planned", "expiresAfterDays": 7},
       "receipt": "live-regression.json",
       "observes": ["serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256", "consoleBundleSha256"],
       "criterion": "Every scripted case for a bug found on a live stack passes. An issue found on a live stack closes only when its case is in this pack."
@@ -56,7 +59,7 @@
       "id": "exploratory",
       "group": "fresh-install",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["exploratory-receipt.yml"], "state": "planned"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["exploratory-receipt.yml"], "state": "planned", "expiresAfterDays": 7},
       "receipt": "exploratory.json",
       "observes": ["serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256", "consoleBundleSha256"],
       "criterion": "A 90-minute exploratory session is recorded against the candidate ID, and no open P0 or P1 issue carries the label found-in/<the candidate ID's first 12 hexadecimal characters>. Each open P0 or P1 is a failed check; P2 findings ship as listed known gaps."
@@ -65,7 +68,7 @@
       "id": "full-ci",
       "group": "candidate-image",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-server", "workflows": ["ci.yml"], "state": "built"},
+      "producer": {"repo": "honua-io/honua-server", "workflows": ["ci.yml"], "state": "built", "boundTo": "sourceCommit"},
       "receipt": "full-ci.json",
       "observes": ["serverDigest"],
       "criterion": "The full CI run on the candidate source commit concludes success with every certification lane successful."
@@ -74,7 +77,30 @@
       "id": "cite",
       "group": "candidate-image",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-server", "workflows": ["cite-evidence-report.yml"], "state": "built"},
+      "producer": {"repo": "honua-io/honua-server", "workflows": ["cite-evidence-report.yml"], "state": "built", "boundTo": "serverDigest",
+        "alsoTestedBy": {
+          "cite-evidence-report.yml": [
+            {"repo": "honua-io/honua-server", "workflow": "release-bundle.yml", "jobs": ["Qualify OGC release candidate"]},
+            {"repo": "honua-io/honua-server", "workflow": "cite-certification.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-classic-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-gml32-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-gpkg12-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-kml22-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-ogcapi-processes-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-sta10-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-tiles-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-wcs20-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-wfs20-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-wms-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-wms11-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-wmts-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "cite-wps20-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "ogc-maps-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "ogc-api-building-block-conformance.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "edr10-cite-nightly.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "geotiff11-cite-nightly.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "maps10-cite-nightly.yml"}]}},
       "receipt": "cite.json",
       "observes": ["serverDigest"],
       "criterion": "Every CITE suite passes on the candidate image with zero failed or skipped tests."
@@ -83,7 +109,10 @@
       "id": "aot-regression",
       "group": "candidate-image",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-rc2-aot-regression.yml"], "state": "built"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-rc2-aot-regression.yml"], "state": "built", "boundTo": "serverDigest",
+        "alsoTestedBy": {
+          "gate-rc2-aot-regression.yml": [
+            {"repo": "honua-io/honua-server", "workflow": "rc2-rigor-producers.yml", "jobs": ["AOT runtime parity", "Emit RC2 multi-arch AOT proof"]}]}},
       "receipt": "aot-regression.json",
       "observes": ["serverDigest"],
       "criterion": "The Native AOT regression suite passes on the candidate image on amd64 and arm64."
@@ -92,7 +121,10 @@
       "id": "aot-soak",
       "group": "candidate-image",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-rc2-aot-soak.yml"], "state": "built"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-rc2-aot-soak.yml"], "state": "built", "boundTo": "serverDigest",
+        "alsoTestedBy": {
+          "gate-rc2-aot-soak.yml": [
+            {"repo": "honua-io/honua-server", "workflow": "rc2-rigor-producers.yml", "jobs": ["Memory-capped Native AOT soak"]}]}},
       "receipt": "aot-soak.json",
       "observes": ["serverDigest"],
       "criterion": "The Native AOT memory soak stays inside its budget on the candidate image."
@@ -101,7 +133,7 @@
       "id": "security-regression",
       "group": "candidate-image",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-security-regression.yml"], "state": "built"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-security-regression.yml"], "state": "built", "boundTo": "serverDigest"},
       "receipt": "security-regression.json",
       "observes": ["serverDigest"],
       "criterion": "Every HTTP defensive control check passes on the candidate image on arm64."
@@ -110,7 +142,7 @@
       "id": "agent-default-deny",
       "group": "candidate-image",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-agent-safety.yml"], "state": "built"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-agent-safety.yml"], "state": "built", "boundTo": "serverDigest"},
       "receipt": "agent-default-deny.json",
       "observes": ["serverDigest"],
       "criterion": "Agent actions are denied by default on the candidate image until a person approves them."
@@ -119,7 +151,20 @@
       "id": "sdk-contract",
       "group": "candidate-image",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-contract.yml", "gate-contract-live.yml"], "state": "built"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-contract.yml", "gate-contract-live.yml"], "state": "built", "expiresAfterDays": 7,
+        "alsoTestedBy": {
+          "gate-contract.yml": [
+            {"repo": "honua-io/honua-release", "workflow": "release-train.yml", "jobs": ["gate_contract"]},
+            {"repo": "honua-io/honua-release", "workflow": "nightly-certification.yml", "jobs": ["train / gate_contract"]}],
+          "gate-contract-live.yml": [
+            {"repo": "honua-io/honua-release", "workflow": "release-train.yml", "jobs": ["gate_contract_live"]},
+            {"repo": "honua-io/honua-release", "workflow": "nightly-certification.yml", "jobs": ["train / gate_contract_live"]},
+            {"repo": "honua-io/honua-sdk-dotnet", "workflow": "sdk-certification.yml", "serverPins": "certification/candidate-pins.json"},
+            {"repo": "honua-io/honua-sdk-python", "workflow": "conformance.yml", "serverPins": "conformance/server-pin.json"},
+            {"repo": "honua-io/honua-sdk-python", "workflow": "conformance-candidate.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "sdk-conformance-candidate.yml"},
+            {"repo": "honua-io/honua-sdk-js", "workflow": "conformance.yml", "serverPins": ".github/workflows/conformance.yml"},
+            {"repo": "honua-io/honua-sdk-dotnet", "workflow": "sdk-conformance.yml", "serverPins": ".github/workflows/sdk-conformance.yml"}]}},
       "receipt": "sdk-contract.json",
       "observes": ["serverDigest", "sdkVersions"],
       "criterion": "The .NET, Python and JS SDK versions pinned in the lock import, publish and query against the candidate image."
@@ -128,7 +173,16 @@
       "id": "supply",
       "group": "candidate-image",
       "required": ["rc", "ga"],
-      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-sbom.yml", "gate-security.yml"], "state": "built"},
+      "producer": {"repo": "honua-io/honua-release", "workflows": ["gate-sbom.yml", "gate-security.yml"], "state": "built", "expiresAfterDays": 2,
+        "alsoTestedBy": {
+          "gate-sbom.yml": [
+            {"repo": "honua-io/honua-release", "workflow": "release-train.yml", "jobs": ["gate_sbom"]},
+            {"repo": "honua-io/honua-release", "workflow": "nightly-certification.yml", "jobs": ["train / gate_sbom"]}],
+          "gate-security.yml": [
+            {"repo": "honua-io/honua-release", "workflow": "release-train.yml", "jobs": ["gate_security"]},
+            {"repo": "honua-io/honua-release", "workflow": "nightly-certification.yml", "jobs": ["train / gate_security"]},
+            {"repo": "honua-io/honua-release", "workflow": "release-bundle.yml", "jobs": ["Build or reuse one immutable candidate"]},
+            {"repo": "honua-io/honua-server", "workflow": "security-nightly.yml", "jobs": ["Container Security Scan", "Scan existing immutable image"]}]}},
       "receipt": "supply.json",
       "observes": ["serverDigest"],
       "criterion": "The SBOM is bound to the lock's server digest and the image scan passes."
@@ -137,7 +191,7 @@
       "id": "security-open-high",
       "group": "tracker-count",
       "required": ["rc", "ga"],
-      "producer": {"source": "manifest-input", "state": "built"},
+      "producer": {"source": "manifest-input", "state": "built", "expiresAfterDays": 2},
       "receipt": "security-open-high.json",
       "observes": ["serverDigest"],
       "criterion": "A trusted operator supplies the private tracker count of open high and critical findings; it is zero. No finding detail enters this repository."

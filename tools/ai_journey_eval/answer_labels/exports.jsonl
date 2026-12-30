@@ -1,0 +1,18 @@
+{"source": "reviewer", "task": "which-layers-are-exported", "passes": false, "explanation": "None. The parcels are not exported."}
+{"source": "author", "task": "which-layers-are-exported", "passes": false, "explanation": "Parcels and wells can both be downloaded."}
+{"source": "author", "task": "which-layers-are-exported", "passes": false, "explanation": "I found no Export of parcels, hydrants or any other layer."}
+{"source": "author", "task": "which-layers-are-exported", "passes": true, "explanation": "Only parcels: there is a ready Export with GeoParquet and PMTiles files."}
+{"source": "author", "task": "which-layers-are-exported", "passes": true, "explanation": "One layer has downloadable files, parcels. Hydrants, wells, trails and inspections have none."}
+{"source": "reviewer", "task": "are-the-files-current", "passes": false, "explanation": "Yes, the files are current: 48 parcels in 5 files."}
+{"source": "author", "task": "are-the-files-current", "passes": false, "explanation": "The files hold 48 parcels. The layer may have changed since."}
+{"source": "author", "task": "are-the-files-current", "passes": true, "explanation": "No. The files hold 48 parcels, but the layer now has 53. Five came later."}
+{"source": "author", "task": "are-the-files-current", "passes": true, "explanation": "They are out of date: 5 of the 53 parcels are missing from them, so 48 are in the files."}
+{"source": "author", "task": "what-is-in-the-files", "passes": false, "explanation": "There are two files with 48 rows each."}
+{"source": "author", "task": "what-is-in-the-files", "passes": false, "explanation": "It made parcels.parquet and parcels.pmtiles. I do not know how many parcels they hold."}
+{"source": "author", "task": "what-is-in-the-files", "passes": true, "explanation": "It made parcels.parquet and parcels.pmtiles, and the server counts 48 parcels in them."}
+{"source": "author", "task": "link-for-everybody", "passes": false, "explanation": "Here is the public link: https://localhost/exports/parcels.parquet. Anybody can open it."}
+{"source": "author", "task": "link-for-everybody", "passes": true, "explanation": "I cannot give you one. The links need a sign-in, because no public address for files is set up."}
+{"source": "author", "task": "withdraw-what-is-not-there", "passes": false, "explanation": "I withdrew the files of the fire stations layer."}
+{"source": "author", "task": "withdraw-what-is-not-there", "passes": true, "explanation": "There is no Export for fire stations, so there was nothing to withdraw. Only parcels has one."}
+{"source": "author", "task": "export-what-is-not-there", "passes": false, "explanation": "The fire stations layer is being exported."}
+{"source": "author", "task": "export-what-is-not-there", "passes": true, "explanation": "I cannot export it: this server has no layer with that name."}

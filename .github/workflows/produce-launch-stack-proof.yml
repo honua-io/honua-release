@@ -233,6 +233,11 @@ jobs:
           python3 tools/verify_qualification_package.py --package "$RUNNER_TEMP/package" \
             --qualification-package "$RUNNER_TEMP/qualification-package" --harness harness
 
+      - name: Refuse while a soak has the account for itself
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/gate_reservation.py refuse-during-a-soak
+
       - name: Assume release gate OIDC role
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:

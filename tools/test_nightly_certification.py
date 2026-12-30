@@ -191,6 +191,7 @@ def test_write_scopes_live_only_on_the_jobs_that_use_them():
     assert writes == {
         'resolve': ['contents'],               # unadmitted capacity preparation only
         'deployment_qualification': [],          # joins GA-scoped proof; Preview Lambda/EKS are not dispatched
+        'candidate_server': [],                  # its name states the server for the release verdict
         'expected_ga': [],                       # boots the resolved server; writes only its artifact
         'protocol_ledger': ['contents'],         # refs/nightly-requirements/<sha>, refs/nightly-candidates/<sha>
         'capacity': [],                          # cross-repo work uses RELEASE_GH_TOKEN

@@ -7,7 +7,7 @@ import math
 from typing import Any, Callable
 
 from .assertions import DataProbe
-from .aws_calls import RecordedAws
+from .aws_calls import RecordedAws, is_refusal
 from .cause_evidence import LOG_ACCESS, EvidenceSettings
 from .gate_stack import GateStack
 from .installer_update import InstallerUpdateScript
@@ -127,6 +127,16 @@ class CaseSession:
         self.fault = self.harness.clock.moment()
         self.tally = ProbeTally()
 
+    def start_fault(self, change: Callable[[], object]) -> None:
+        """Mark the fault and make the one call that starts it. A call that AWS refuses starts none."""
+        self.mark_fault()
+        try:
+            change()
+        except Exception as error:
+            if is_refusal(error):
+                self.fault = None
+            raise
+
     def watch(self) -> bool:
         """One round: a probe write and an ops inbox read. Returns whether the write was acknowledged."""
         acknowledged = self._try_write()
@@ -188,11 +198,16 @@ class CaseSession:
                 self.watch_until(healthy, (SCALING_LIMIT_SECONDS, "a healthy install"))
             except StepTimeout as error:
                 problems.append(str(error))
-        problems += self.relapse
-        if self.tally.failed:
-            problems.append(f"{self.tally.failed} of {self.tally.sent} writes failed")
+        problems += self.seen_after_recovery()
         if problems:
             raise RuntimeError(f"the install broke again after it recovered: {'; '.join(problems)}")
+
+    def seen_after_recovery(self) -> list[str]:
+        """What went wrong between the recovery and now."""
+        if self.recovery is None:
+            return []
+        failed = self.tally.failed
+        return [*self.relapse, *([f"{failed} of {self.tally.sent} writes failed"] if failed else [])]
 
     def settle_inbox(self, quiet_seconds: float) -> None:
         """Wait for the entry the case expects, then give any other one time to show."""
