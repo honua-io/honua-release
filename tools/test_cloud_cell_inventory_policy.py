@@ -220,8 +220,6 @@ def _readme_inventory_errors(readme: str, main_tf: str) -> list[str]:
         readable = model_key.replace("anthropic.", "").replace("openai.", "").replace("-", " ")
         if model_key not in lower and readable not in lower:
             errors.append(f"README omits canary model {model_key}")
-    if "three-model" not in lower and "first three canary models" not in lower:
-        errors.append("README omits the intermediate three-model accepted revision")
     if "exact original policy" not in lower or "exact desired policy" not in lower:
         errors.append("README omits original or desired accepted revision")
     rerun_section = readme.split("After an interrupted apply", 1)[-1].split("There is no policy deletion", 1)[0].lower()
@@ -234,7 +232,13 @@ def test_readme_documents_all_canary_models_and_accepted_revisions():
     readme = (SOURCE / "README.md").read_text(encoding="utf-8")
     main_tf = (SOURCE / "main.tf").read_text(encoding="utf-8")
     assert _readme_inventory_errors(readme, main_tf) == []
-    assert _readme_inventory_errors("After an interrupted apply, exact original policy or exact desired policy.", main_tf)
+    without_opus = readme.replace("anthropic.claude-opus-5-5", "").replace("Claude Opus\n   5.5", "")
+    assert _readme_inventory_errors(without_opus, main_tf) == ["README omits canary model anthropic.claude-opus-5-5"]
+    without_intermediate = readme.replace("intermediate three-model revision", "prior revision").replace(
+        "first three canary models", "earlier models")
+    assert _readme_inventory_errors(without_intermediate, main_tf) == [
+        "README rerun acceptance omits the intermediate three-model revision"
+    ]
 
 
 def test_canary_model_guardrail_snapshot_must_match():

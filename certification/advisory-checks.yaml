@@ -209,17 +209,27 @@ geospatial-grpc:
       built from. The earlier previous-tag fixture mismatch is fixed there:
       `.github/workflows/protocol-certification.yml` now checks out immutable fixtures at
       a316c500b15a03749955d725f73fc16d79f9d1f8, and six consecutive scheduled runs passed
-      (47434097609, 47573850901, 47706719394, 47979671496, 48198646249, 48476620363). However,
-      the workflow still hardcodes an older server pin
-      (a4bde4b8c5ee8cc3dec05ad8b3d4f84470c1ea6e,
-      sha256:c8d7aef98761618145725530b6a4e4b25ea4a9ae121da168362f9be4cf5f7d37) rather than
-      platform-manifest.yaml's honua-server pin (4b5ae4f18805e24e0d6c09eace1f87bade7fa128), and
-      the latest check-run on c10a9fbe (workflow_dispatch run 48504883979,
-      nightly-certification-48504262732-1, 2026-12-10T08:28Z) failed during `Seed exact server
-      fixtures` (`psql:certification/seed/sf-parks.sql:90: ERROR: column "raster" of relation
-      "raster_data" does not exist`), leaving 42 non-passing required cells. `honua-release`'s
-      own protocol certification certifies the pinned server candidate directly; same pin-lag
-      precedent as `honua-sdk-dotnet` and `geospatial-mcp`. Every other grpc lane on c10a9fbe
-      stays core (Conformance Fixtures, Lint and Validate Protobuf, Validate Protocol Schemas,
-      Build Once and Smoke, Prove Clean Public Consumption, the code generation and pack lanes).
-      Re-evaluate whenever geospatial-grpc is re-pinned.
+      (47434097609, 47573850901, 47706719394, 47979671496, 48198646249, 48476620363) against
+      the workflow's hardcoded older server pin (a4bde4b8c5ee8cc3dec05ad8b3d4f84470c1ea6e,
+      sha256:c8d7aef98761618145725530b6a4e4b25ea4a9ae121da168362f9be4cf5f7d37). That workflow
+      at c10a9fbe still installs and certifies the 1.0.3 client packages (Geospatial.Grpc 1.0.3,
+      geospatial-grpc==1.0.3, @honua/geospatial-grpc@1.0.3), not 1.7.0. The red check-run on
+      c10a9fbe (workflow_dispatch run 48504883979, nightly-certification-48504262732-1,
+      2026-12-10T08:28Z) was dispatched with INPUT_TIER=release against a newer candidate server
+      (INPUT_SOURCE_SHA=3beff0adb3a753057091ae524a0095ad01303d4d,
+      SERVER_IMAGE=ghcr.io/honua-io/honua-server@sha256:ff12be57bbafafc067eaf56f107818b19ca602fbd63c10af336ef618930cd148)
+      and failed during `Seed exact server fixtures` (`psql:certification/seed/sf-parks.sql:90:
+      ERROR: column "raster" of relation "raster_data" does not exist`), leaving 42 non-passing
+      required cells. That failure is a seed/schema incompatibility: honua-server migration
+      260_DropRasterDataPayload.sql (a6af3ac38f3a9886735c4835d847310dcada5362, 2026-12-07)
+      dropped `raster_data.raster`. geospatial-grpc fixed the seed after v1.7.0 in PR #233
+      (3c114e12c7e3f310bf2be75fbf11c4dad5b94108, merged 2026-12-10, closes #232). Because
+      platform-manifest.yaml pins honua-server at 4b5ae4f18805e24e0d6c09eace1f87bade7fa128
+      (3875 commits ahead of 3beff0ad), the v1.7.0 seed is expected to fail there too until
+      geospatial-grpc is re-pinned to a commit containing #233. Note that
+      `.github/workflows/release-bundle.yml` dispatches this same `protocol-certification.yml`
+      workflow at the manifest's geospatial-grpc pin, so this build-test advisory does not
+      provide independent certification or waive release-bundle protocol certification. Every
+      other grpc lane on c10a9fbe stays core (Conformance Fixtures, Lint and Validate Protobuf,
+      Validate Protocol Schemas, Build Once and Smoke, Prove Clean Public Consumption, the code
+      generation and pack lanes). Re-evaluate whenever geospatial-grpc is re-pinned.

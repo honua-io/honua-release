@@ -255,9 +255,11 @@ Do not wire that command into `validate`; it describes work this repository cann
 - Qualify the native tag namespace in repositories without declared tag rules, and
   enforce tag immutability. The renderer's tag rules prevent update/deletion; they
   do **not** require annotated-tag signatures.
-- Wire signing into publication after an authorized signer is nominated. Promotion
-  names the GA tag with the preserved `publication-tag` command and verifies an existing
-  remote signed tag; it cannot create a lightweight substitute and it does not sign.
+- For `honua-release`, `promote.yml` already signs the annotated publication tag keyless with
+  `gitsign` (using `honua-release-promote`), pushes it, and verifies the published remote tag
+  without creating a lightweight substitute. Wire keyless signing into publication for the
+  remaining four native tag-publishing repositories after each nominates a signer in
+  `tag-signing-policy.json`.
 - The signature receipt for the actual candidate/native release tags must wait
   until those tags exist. That receipt alone is candidate-dependent. The signing
   producer, trust policy, and branch controls remain pre-cut implementation work.

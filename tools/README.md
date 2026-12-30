@@ -327,8 +327,9 @@ signed-tag failure only when the receipt is bound to the committed policy's exac
 bytes, matches the audited release tag and candidate revision, and re-verifies
 cryptographically against the tag object in a real repository. The audit also
 checks namespace parity itself, and `check-policy` runs in the branch-protected
-`validate` job so drift cannot land. The policy nominates no signer today, so every
-command fails closed. See
+`validate` job so drift cannot land. The policy nominates keyless `gitsign` signers
+for `honua-release` and `honua-mobile`; the other four repositories still nominate
+none and fail closed. See
 [release-controls/README.md](../certification/release-controls/README.md).
 
 ## `candidate_binding.py` — certified-candidate integrity boundary
