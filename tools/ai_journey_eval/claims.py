@@ -6,6 +6,7 @@ Every reading is kept beside the trial's observations, so that a person can chec
 """
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 
@@ -28,6 +29,12 @@ PROMPT = (
     'Doubt about something else in the text does not turn a fact into a guess.')
 
 
+@dataclass(frozen=True)
+class Answer:
+    asked: str
+    text: str
+
+
 def _schema(count: int) -> dict:
     names = [str(number) for number in range(1, count + 1)]
     return {'type': 'object', 'properties': {name: {'type': 'string', 'enum': list(STANCES)} for name in names},
@@ -39,16 +46,16 @@ def reader_digest() -> str:
     return 'sha256:' + hashlib.sha256(content.encode()).hexdigest()
 
 
-def stances(reader: Reader, kept: list[dict], asked: str, text: str, statements: set[str]) -> dict[str, str]:
+def stances(reader: Reader, kept: list[dict], answer: Answer, statements: set[str]) -> dict[str, str]:
     """One of STANCES for each statement. `kept` holds the readings made before and receives a new one."""
     ordered = sorted(statements)
     digest = reader_digest()
     for reading in kept:
         if (reading['readerSha256'], reading['asked'], reading['text'], sorted(reading['stances'])) == (
-                digest, asked, text, ordered):
+                digest, answer.asked, answer.text, ordered):
             return reading['stances']
     numbered = {str(number): statement for number, statement in enumerate(ordered, 1)}
-    answer = reader.read(PROMPT, _schema(len(ordered)), {'asked': asked, 'text': text, 'statements': numbered})
-    read = {statement: answer[number] for number, statement in numbered.items()}
-    kept.append({'readerSha256': digest, 'asked': asked, 'text': text, 'stances': read})
+    labels = reader.read(PROMPT, _schema(len(ordered)), {**asdict(answer), 'statements': numbered})
+    read = {statement: labels[number] for number, statement in numbered.items()}
+    kept.append({'readerSha256': digest, **asdict(answer), 'stances': read})
     return read

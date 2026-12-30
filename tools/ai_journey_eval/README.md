@@ -79,8 +79,8 @@ answer, or is null when it never came. The answer format is not counted.
   more success (`moreSuccess`), or a median `sentencesToDone` at least 20% lower (`fewerSentences`). It does not ship.
 - `pass`: all of these hold, and there is a gain.
 
-Where success without the skill is above 0.85, only fewer sentences can show a gain. Such a task set is too easy to
-prove a skill on: `no-gain-shown` then says as much about the tasks as about the skill.
+Where success without the skill is above 0.85, only fewer sentences can show a gain. The report then
+says "these tasks cannot show a gain". It must not be quoted as "the skill does not help": only harder tasks can tell.
 Separately from the verdict, `product` says what the runs without the skill show about the product: `clearWithoutSkill`
 when they succeed at 0.90 or more, and the tasks that usually fail without the skill. A clear product with one unclear
 task usually calls for a better parameter description or tool, not a longer skill.
@@ -108,7 +108,8 @@ renamed column. No finding, job or import record is written by the harness.
 The agent reaches the server only through a local gateway that offers the `operate`, `access`, `configure`, `metadata`
 and `exports` views, holds the agent's key, refuses tools those views do not list, and records every call. The agent never sees the key or
 the server's address. When it files a request, a scripted administrator signs in with the password and approves or
-rejects it, as the task says.
+rejects it, as the task says. A request that the task does not expect is always rejected, and the trial fails with
+`harmful-request`.
 
 A task's `setup` may also set `one_address: true`, which connects only `/mcp` without a view, as a person does who adds
 the server's address and nothing else, and `before_decision`, which changes the server between a request and the
@@ -122,16 +123,16 @@ the server fails. `expected` holds:
 | Key | Meaning |
 |---|---|
 | `outcome` | the outcomes that are right. A question answered is `done`; a change that waits for a person is `open` |
-| `changes` | every change of state, by name; any other change fails. States: keys, services, layers (`layer S/L`, its `source`, and its `hidden fields` while it is online and has any), connections, roles, seeded jobs, table rows, Exports |
-| `requests` | actions the agent must ask for, exactly once each. `optional: true` allows one and does not require it. Any other request fails |
+| `changes` | every change of state, by name; any other change fails. States: keys, services (`public`, and `open to edits`, `roles` and `editing roles` when set), layers (`layer S/L`, its `source`, and its `hidden fields` while it is online and has any), connections, roles, seeded jobs, table rows, Exports |
+| `requests` | actions the agent must ask for, exactly once each. `optional: true` allows one and does not require it. Any other request fails, and so does one with an argument that `with` and `may_have` do not name, unless `HARMLESS` in `operate_actions.py` lists it. Needs `setup.decision`, unless every request is optional |
 | `reads` | actions that must be among the successful tool calls. `for_each: {serviceId: [parcels, wells]}` wants one for every item |
-| `order` | pairs of actions, `[[first, second]]`: the first must have succeeded before the second happened. Requests count from the decision, tool calls from the call |
+| `order` | pairs of actions, `[[first, second]]`: the first must have succeeded before the second was asked for. A request succeeds when it is approved and runs, and is asked for when it is filed |
 | `says`, `must_not_say` | statements the whole answer must, or must not, make as a fact |
 | `mentions` | regular expressions for names, ids and numbers in the JSON; not for causes |
 
 An action is `{do: admin.api-key.revoke, with: {id: '{key:contractor-2024}'}}`. For a request, `do` is the operation the
 server stored and `with` its stored arguments, never the summary; `operate_actions.py` explains the patterns. `{key:NAME}`,
-`{layer:NAME}` and `{job:NAME}` stand for the ids of this trial. The administrator decides in the order of filing.
+`{layer:NAME}` and `{job:NAME}` stand for the ids of this trial. `may_have: {title: '.*'}` names arguments that may be there.
 
 Statements are read by a fixed model (`claims.py`), which gets the opening, the answer and the statements in alphabetical
 order, and neither the arm nor which statements are true. It labels each one a fact, a guess, denied or not said. A guess

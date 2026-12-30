@@ -139,6 +139,16 @@ def skill_problems(baseline: list[dict], treated: list[dict]) -> list[str]:
     return problems
 
 
+def _no_gain(baseline: list[dict]) -> str:
+    before = Fraction(_successes(baseline), len(baseline))
+    if before + REQUIRED_SUCCESS_GAIN > 1:
+        return (f'these tasks cannot show a gain in success: {float(before):.0%} succeed without the skill, which leaves no '
+                'room for 15 points more, and there were not 20% fewer sentences either. This does not say that the skill '
+                'does not help; it takes harder tasks to find out')
+    return ('no measurable gain: neither 15 points more success nor 20% fewer sentences, '
+            f'significant at {SIGNIFICANCE}')
+
+
 def judge_model(baseline: list[dict], treated: list[dict]) -> dict:
     result = {WITHOUT_SKILL: summarize(baseline), WITH_SKILL: summarize(treated),
               'successDifference': round((_successes(treated) - _successes(baseline)) / len(treated), 4),
@@ -150,8 +160,7 @@ def judge_model(baseline: list[dict], treated: list[dict]) -> dict:
     comparison, problems = compare(baseline, treated), skill_problems(baseline, treated)
     verdict = FAIL if problems else PASS
     if not comparison['moreSuccess'] and not comparison['fewerSentences']:
-        problems.append('no measurable gain: neither 15 points more success nor 20% fewer sentences, '
-                        f'significant at {SIGNIFICANCE}')
+        problems.append(_no_gain(baseline))
         verdict = FAIL if verdict == FAIL else NO_GAIN
     return result | {'comparison': comparison, 'verdict': verdict, 'problems': problems}
 
