@@ -39,9 +39,7 @@ IDENTITY_FIELDS = ("surface", "operation", "canonical_client", "client_version",
 CANONICAL_ASSIGNMENT_AUTH_POLICY = "anonymous-and-protected-v1"
 
 
-def assert_compatible_duplicate(
-    key: tuple[str, ...], existing: dict[str, Any], incoming: dict[str, Any],
-) -> None:
+def assert_compatible_duplicate(key: tuple[str, ...], existing: dict[str, Any], incoming: dict[str, Any]) -> None:
     if existing == incoming:
         return
     conflicts = {
@@ -53,27 +51,35 @@ def assert_compatible_duplicate(
 
 
 def resolve_canonical_assignments(
-    assignments: dict[str, Any],
-    available_capabilities: set[str],
-    server_sha: str,
+    assignments: dict[str, Any], available_capabilities: set[str], server_sha: str,
 ) -> list[dict[str, Any]]:
-    resolved: list[dict[str, Any]] = []
-    for assignment in assignments["assignments"]:
-        capability_key = assignment["capability_key"]
-        if capability_key not in available_capabilities:
-            continue
-        for client_id in assignment["clients"]:
-            client = assignments["clients"][client_id]
-            resolved.append({
-                "capability_key": capability_key,
-                "surface": assignment["surface"],
-                "client_name": client["name"],
-                "client_version": client["version"].replace("{server_sha}", server_sha),
-                "client_lane_prefix": client["lane"],
-                "scenario_facets": assignment["scenario_facets"],
-                "auth_policy_revision": CANONICAL_ASSIGNMENT_AUTH_POLICY,
-            })
-    return resolved
+    clients = assignments["clients"]
+    contract = f"canonical-client-assignments@{assignments['revision']}"
+    return [
+        {
+            "capability_key": entry["capability_key"], "surface": entry["surface"],
+            "client_name": clients[cid]["name"],
+            "client_version": clients[cid]["version"].replace("{server_sha}", server_sha),
+            "client_lane_prefix": clients[cid]["lane"], "scenario_facets": entry["scenario_facets"],
+            "auth_policy_revision": CANONICAL_ASSIGNMENT_AUTH_POLICY, "contract_revision": contract,
+        }
+        for entry in assignments["assignments"] if entry["capability_key"] in available_capabilities
+        for cid in entry["clients"]
+    ]
+
+
+def _emit_canonical_assignments(
+    resolved_assignments: list[dict[str, Any]], interop_lanes: dict[tuple[str, str, str, str], str], add: Any,
+) -> None:
+    for item in resolved_assignments:
+        key = (item["capability_key"], item["surface"], item["client_name"], item["client_version"])
+        lane = interop_lanes.get(key, f"{item['client_lane_prefix']}-{slug(item['surface'])}")
+        add(
+            capability=item["capability_key"], surface=item["surface"], operation=item["capability_key"],
+            client=item["client_name"], lane=lane, version=item["client_version"],
+            contract=item["contract_revision"], auth_policy=item["auth_policy_revision"],
+            facets=item["scenario_facets"],
+        )
 
 
 # QGIS is certified against a release line, <major>.<minor>.x;
@@ -734,9 +740,7 @@ def main() -> None:
         raise ValueError(f"bounded-roster cell has more than one disposition: {sorted(overlap)}")
     bound_cells: set[tuple[str, str, str]] = set()
 
-    def resolve_bounded_cell(
-        row: dict[str, Any],
-    ) -> tuple[dict[str, Any] | None, tuple[str, str, str] | None]:
+    def resolve_bounded_cell(row: dict[str, Any]) -> tuple[dict[str, Any] | None, tuple[str, str, str] | None]:
         """Give a bounded-roster row its ruled lane and single governed test ID.
 
         A Preview cell (release#351) yields no supported requirement; a cell no
@@ -1039,13 +1043,8 @@ def main() -> None:
         "ci-bi": ("Microsoft.OData.Client", "8.3"),
     }
     assignments = load(SOURCES / "canonical-client-assignments.v1.json")
-    available_capabilities = {
-        key for key, capability in server_by_key.items()
-        if catalog_capability_available(capability)
-    }
-    resolved_assignments = resolve_canonical_assignments(
-        assignments, available_capabilities, revisions["server"]["commit"],
-    )
+    available = {k for k, cap in server_by_key.items() if catalog_capability_available(cap)}
+    resolved_assignments = resolve_canonical_assignments(assignments, available, revisions["server"]["commit"])
     governed_assignments = {
         (item["capability_key"], item["surface"], item["client_name"], item["client_version"])
         for item in resolved_assignments
@@ -1079,21 +1078,7 @@ def main() -> None:
                 auth_policy="anonymous-public-v1",
             )
 
-    for item in resolved_assignments:
-        assignment_key = (
-            item["capability_key"], item["surface"], item["client_name"], item["client_version"],
-        )
-        lane = interop_lanes.get(
-            assignment_key, f"{item['client_lane_prefix']}-{slug(item['surface'])}",
-        )
-        add(
-            capability=item["capability_key"], surface=item["surface"],
-            operation=item["capability_key"], client=item["client_name"],
-            lane=lane, version=item["client_version"],
-            contract=f"canonical-client-assignments@{assignments['revision']}",
-            auth_policy=item["auth_policy_revision"],
-            facets=item["scenario_facets"],
-        )
+    _emit_canonical_assignments(resolved_assignments, interop_lanes, add)
 
     protocol_harness = load(SOURCES / "server" / "protocol-harness-assignments.v1.json")
     harness_source_sha = revisions["server-certification"]["commit"]

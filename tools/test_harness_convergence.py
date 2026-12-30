@@ -698,64 +698,53 @@ def test_h3_projection_can_roll_back_to_pre_h3_source(candidate):
     assert result.returncode == 0, result.stderr
 
 
-def _inject_format_row_conflict(candidate, field):
-    format_path = candidate / "sources/cloud-native-format-requirements.v1.json"
-    format_source = read(format_path)
+SDK_ROW_CONFLICTS = {
+    "scenario_facets": ("scenario_facets", ["positive"]),
+    "auth_policy_revision": ("authPolicyRevision", "api-key-protected-v1"),
+    "required_tier": ("requiredTier", "release"),
+    "capability_key": ("capability_key", "serve.geoservices-featureserver"),
+}
+
+
+def _format_conflict_row(candidate, format_source, field):
     if field == "client_package_digest":
         generate(candidate)
         grpc_row = next(
             row for row in read(candidate / CATALOG)["requirements"]
             if row["surface"] == "grpc" and "client_package_digest" in row
         )
-        conflicting = copy.deepcopy(grpc_row)
-        conflicting["client_package_digest"] = "sha256:" + "0" * 64
-    else:
-        conflicting = copy.deepcopy(format_source["requirements"][0])
-        if field == "maturity":
-            conflicting["maturity"] = "roadmap"
-        elif field == "budget_expectations":
-            conflicting["budget_expectations"]["max_requests"] = 1
-        elif field == "client_package":
-            conflicting["client_package"] = {"filename": "conflicting.whl"}
-    format_source["requirements"].append(conflicting)
+        return {**copy.deepcopy(grpc_row), "client_package_digest": "sha256:" + "0" * 64}
+    conflicting = copy.deepcopy(format_source["requirements"][0])
+    if field == "budget_expectations":
+        conflicting["budget_expectations"]["max_requests"] = 1
+        return conflicting
+    conflicting[field] = "roadmap" if field == "maturity" else {"filename": "conflicting.whl"}
+    return conflicting
+
+
+def _inject_row_conflict(candidate, field):
+    if field in SDK_ROW_CONFLICTS:
+        contract_path = candidate / "sources/sdk-python/protocol-certification.v1.json"
+        contract = read(contract_path)
+        key, value = SDK_ROW_CONFLICTS[field]
+        contract["operations"].append({**copy.deepcopy(contract["operations"][0]), key: value})
+        write(contract_path, contract)
+        return
+    format_path = candidate / "sources/cloud-native-format-requirements.v1.json"
+    format_source = read(format_path)
+    format_source["requirements"].append(_format_conflict_row(candidate, format_source, field))
     write(format_path, format_source)
-
-
-def _inject_sdk_row_conflict(candidate, field):
-    contract_path = candidate / "sources/sdk-python/protocol-certification.v1.json"
-    contract = read(contract_path)
-    duplicate = copy.deepcopy(contract["operations"][0])
-    if field == "scenario_facets":
-        duplicate["scenario_facets"] = ["positive"]
-    elif field == "auth_policy_revision":
-        duplicate["authPolicyRevision"] = "api-key-protected-v1"
-    elif field == "required_tier":
-        duplicate["requiredTier"] = "release"
-    elif field == "capability_key":
-        duplicate["capability_key"] = "serve.geoservices-featureserver"
-    contract["operations"].append(duplicate)
-    write(contract_path, contract)
 
 
 @pytest.mark.parametrize(
     "field",
     [
-        "scenario_facets",
-        "auth_policy_revision",
-        "required_tier",
-        "capability_key",
-        "client_package_digest",
-        "maturity",
-        "budget_expectations",
-        "client_package",
+        "scenario_facets", "auth_policy_revision", "required_tier", "capability_key",
+        "client_package_digest", "maturity", "budget_expectations", "client_package",
     ],
 )
 def test_colliding_requirement_tuples_fail_generation_on_governed_field_conflicts(candidate, field):
-    if field in {"client_package_digest", "maturity", "budget_expectations", "client_package"}:
-        _inject_format_row_conflict(candidate, field)
-    else:
-        _inject_sdk_row_conflict(candidate, field)
-
+    _inject_row_conflict(candidate, field)
     refused = run(candidate, "generate-protocol-requirements.py")
     assert refused.returncode != 0
     assert field in refused.stderr
@@ -765,10 +754,7 @@ def test_canonical_client_assignments_preserve_facets_and_auth_over_server_inter
     generate(candidate)
     assert validate(candidate).returncode == 0
     assignments = read(candidate / "sources/canonical-client-assignments.v1.json")
-    expected_by_key = {
-        (assignment["capability_key"], assignment["surface"]): assignment["scenario_facets"]
-        for assignment in assignments["assignments"]
-    }
+    expected_by_key = {(a["capability_key"], a["surface"]): a["scenario_facets"] for a in assignments["assignments"]}
     expected_rows = [
         ("serve.wfs", "wfs", "QGIS", "3.44.x", "desktop-qgis"),
         ("serve.wms", "wms", "QGIS", "3.44.x", "desktop-qgis"),
@@ -778,48 +764,31 @@ def test_canonical_client_assignments_preserve_facets_and_auth_over_server_inter
         requirements = read(catalog_path)["requirements"]
         for capability, surface, client, version, lane in expected_rows:
             matches = [
-                row for row in requirements
-                if row["capability_key"] == capability
-                and row["surface"] == surface
-                and row["operation"] == capability
-                and row["canonical_client"] == client
-                and row["client_version"] == version
+                r for r in requirements
+                if (r["capability_key"], r["surface"], r["operation"], r["canonical_client"], r["client_version"])
+                == (capability, surface, capability, client, version)
             ]
             assert len(matches) == 1
-            row = matches[0]
-            assert row["client_lane"] == lane
-            assert row["auth_policy_revision"] == "anonymous-and-protected-v1"
-            assert row["scenario_facets"] == expected_by_key[(capability, surface)]
+            assert matches[0]["client_lane"] == lane
+            assert matches[0]["auth_policy_revision"] == "anonymous-and-protected-v1"
+            assert matches[0]["scenario_facets"] == expected_by_key[(capability, surface)]
 
 
-@pytest.mark.parametrize(
-    "target",
-    [
-        ("serve.wfs", "wfs", "QGIS"),
-        ("serve.wms", "wms", "QGIS"),
-        ("serve.odata", "odata", "Microsoft.OData.Client"),
-    ],
-)
+@pytest.mark.parametrize("target", [("serve.wfs", "wfs", "QGIS"), ("serve.wms", "wms", "QGIS"), ("serve.odata", "odata", "Microsoft.OData.Client")])
 @pytest.mark.parametrize("mutation", ["weak-facets", "weak-auth"])
-def test_validator_rejects_weakened_canonical_client_assignment_facets_or_auth(
-    candidate, target, mutation,
-):
+def test_validator_rejects_weakened_canonical_client_assignment_facets_or_auth(candidate, target, mutation):
     capability, surface, client = target
     generate(candidate)
     catalog = read(candidate / CATALOG)
     row = next(
         r for r in catalog["requirements"]
-        if r["capability_key"] == capability
-        and r["surface"] == surface
-        and r["operation"] == capability
-        and r["canonical_client"] == client
+        if (r["capability_key"], r["surface"], r["operation"], r["canonical_client"]) == (capability, surface, capability, client)
     )
     if mutation == "weak-facets":
         row["scenario_facets"] = ["positive", "metadata", "media-schema"]
     else:
         row["auth_policy_revision"] = "anonymous-public-v1"
     write(candidate / CATALOG, catalog)
-
     refused = validate(candidate)
     assert refused.returncode != 0
     assert "canonical-client assignment" in refused.stderr.lower()
