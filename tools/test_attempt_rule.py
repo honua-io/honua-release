@@ -151,6 +151,10 @@ def test_a_thousand_missing_runs_are_still_listed(until, said):
     assert [found.startswith(said) for found in attempt_rule.missing_numbers({until}, 0, until)] == [True]
 
 
+def test_a_long_history_without_a_gap_is_plausible():
+    assert attempt_rule.missing_numbers(set(range(1, 5001)), 0, 5001) == []
+
+
 def test_runs_github_counts_but_does_not_list_are_a_gap():
     listed = every_run('https://api/workflows/x.yml', lambda url: {'workflow_runs': [{'id': 1, 'run_number': 1, 'created_at': ''}], 'total_count': 2})
     assert gaps(listed, '') == ['GitHub counts 2 runs, but 1 were read']
