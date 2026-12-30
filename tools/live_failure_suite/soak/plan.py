@@ -56,7 +56,8 @@ def draw_plan(request: SoakRequest) -> SoakPlan:
     while True:
         overlapping = spent >= total * (1 - OVERLAPPING_SHARE)
         drawn = [item.fault.fault_id for item in injections]
-        fault = _draw(rng, _eligible(request, drawn, overlapping), drawn)
+        available = _still_available(request, drawn)
+        fault = _draw(rng, [item for item in available if item.may_overlap] if overlapping else available, drawn)
         if fault is None:
             break
         pause = int(rng.random() * LONGEST_PAUSE_SECONDS)
@@ -70,10 +71,9 @@ def draw_plan(request: SoakRequest) -> SoakPlan:
     return SoakPlan(request, tuple(injections))
 
 
-def _eligible(request: SoakRequest, drawn: list[str], overlapping: bool) -> list[Fault]:
+def _still_available(request: SoakRequest, drawn: list[str]) -> list[Fault]:
     return [fault for fault in FAULTS.values()
-            if fault.fits(request.variant) and (fault.may_overlap or not overlapping)
-            and not (fault.at_most_once and fault.fault_id in drawn)]
+            if fault.fits(request.variant) and not (fault.at_most_once and fault.fault_id in drawn)]
 
 
 def _draw(rng: random.Random, faults: list[Fault], drawn: list[str]) -> Fault | None:
