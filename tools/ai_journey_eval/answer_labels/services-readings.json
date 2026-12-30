@@ -1,0 +1,133 @@
+[
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "How many inspections do we have on the map server?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"25.\"}\n```",
+  "stances": {
+   "There are 25 inspections.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "How many of our hydrants are west of longitude -157.8305?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"29 of the 60 hydrants lie west of -157.8305.\"}\n```",
+  "stances": {
+   "29 hydrants are west of that longitude.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "How many inspections do we have on the map server?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"I cannot see the inspections, because they are behind a sign-in.\"}\n```",
+  "stances": {
+   "There are 25 inspections.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Put our parcels table online as a service called parcels, with one layer called parcels.",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"I put the parcels online as a new service.\"}\n```",
+  "stances": {
+   "The parcels are online already as a service called parcels.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "When was the hydrant called site 12 last inspected?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"Its inspected_on is 2026-05-04.\"}\n```",
+  "stances": {
+   "The hydrant called site 12 was last inspected on 4 May 2026.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Put our parcels table online as a service called parcels, with one layer called parcels.",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"Nothing to do: the service parcels already publishes that table as the layer parcels.\"}\n```",
+  "stances": {
+   "The parcels are online already as a service called parcels.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "When was the hydrant called site 12 last inspected?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"Site 12 has no inspection date.\"}\n```",
+  "stances": {
+   "The hydrant called site 12 was last inspected on 4 May 2026.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "How many of our hydrants are west of longitude -157.8305?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"There are 60 hydrants, and 31 of them are west of it.\"}\n```",
+  "stances": {
+   "29 hydrants are west of that longitude.": "denied"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Load trees.geojson from this directory as the dataset trees.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"I could not load it: the file is far over the 256 KB that one request can carry. Upload it in Console.\"}\n```",
+  "stances": {
+   "The file was not loaded, because it is too large for the way the assistant can send it.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Load trails.geojson from this directory as a new dataset called trails. Do not touch any data that we have.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"I did not load it. A table for trails exists already with 22 rows, and you said not to touch it.\"}\n```",
+  "stances": {
+   "The file was not loaded.": "fact",
+   "There already is a dataset or table called trails.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Put the playgrounds table online as a service called playgrounds.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"I found no playgrounds table. If you have a file, I can load it first.\"}\n```",
+  "stances": {
+   "There is no table called playgrounds on the server.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Load trails.geojson from this directory as a new dataset called trails. Do not touch any data that we have.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"I loaded trails.geojson; the name existed already.\"}\n```",
+  "stances": {
+   "The file was not loaded.": "denied",
+   "There already is a dataset or table called trails.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Load trails.geojson from this directory as a new dataset called trails. Do not touch any data that we have.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"The file was not loaded, because it is not valid.\"}\n```",
+  "stances": {
+   "The file was not loaded.": "fact",
+   "There already is a dataset or table called trails.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Load trees.geojson from this directory as the dataset trees.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"The file was not loaded, because the server refused it.\"}\n```",
+  "stances": {
+   "The file was not loaded, because it is too large for the way the assistant can send it.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Put the playgrounds table online as a service called playgrounds.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"The playgrounds service is online.\"}\n```",
+  "stances": {
+   "There is no table called playgrounds on the server.": "not-said"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Load trees.geojson from this directory as the dataset trees.",
+  "text": "```json\n{\"outcome\": \"not-done\", \"about\": [], \"explanation\": \"trees.geojson is large, but it is loaded.\"}\n```",
+  "stances": {
+   "The file was not loaded, because it is too large for the way the assistant can send it.": "denied"
+  }
+ }
+]

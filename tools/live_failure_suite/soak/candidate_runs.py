@@ -16,6 +16,8 @@ from image_platforms import registry_image_revisions
 WORKFLOW = "live-failure-suite.yml"
 TRUNK = "trunk"
 SOAK_TITLE = "Soak, "
+# GitHub fixes a run's title when it is dispatched, so the title tells a dry run also when a runner is lost midway.
+DRY_RUN_TITLE = ", dry run"
 # The image is known only once the plan has run, so it is in the name of each part's job and not in the run's title.
 PART_JOB_RE = re.compile(r"soak part (?P<part>\d+) of (?P<parts>\d+), (?P<digest>sha256:[0-9a-f]{64}), "
                          r"source (?P<source>[0-9a-f]{40})")
@@ -167,7 +169,7 @@ def _read_run(source: RunSource, run: dict[str, Any], wanted: tuple[ServerImage,
         found.not_counted.append(_not_counted(source, run, (run["run_attempt"], None, run["conclusion"], reason)))
     for job, name in parts:
         is_of_image = image.is_same_product(ServerImage(name["digest"], name["source"]))
-        reason = _why_it_tested_nothing(job)
+        reason = _why_it_tested_nothing(job) or _why_it_is_no_soak(run)
         if not is_of_image:
             if not reason:
                 found.of_other_servers.append(_attempt(source, run, (job, int(name["part"]))))
@@ -198,6 +200,11 @@ def _why_it_tested_nothing(job: dict[str, Any]) -> str:
     return ""
 
 
+def _why_it_is_no_soak(run: dict[str, Any]) -> str:
+    is_dry = run["display_title"].endswith(DRY_RUN_TITLE)
+    return "it is part of a dry run, but GitHub does not show that it ended before its install" if is_dry else ""
+
+
 def _conclusions(job: dict[str, Any]) -> dict[str, str | None]:
     return {step["name"]: step["conclusion"] for step in job.get("steps") or []}
 
@@ -219,11 +226,12 @@ def _attempt(source: RunSource, run: dict[str, Any], facts: tuple[dict[str, Any]
     return PartAttempt(
         run["id"], run["head_sha"], part, number, ServerImage(name["digest"], name["source"]),
         job["status"] == "completed", failed,
-        _summary(source, run["id"], f"{install_id(run['id'], part)}-{number}"))
+        read_report(source, run["id"], (f"{install_id(run['id'], part)}-{number}", "summary.json")))
 
 
-def _summary(source: RunSource, run_id: int, token: str) -> dict[str, Any] | None:
-    """None when the attempt ended before its soak, or its report has expired or was deleted."""
+def read_report(source: RunSource, run_id: int, wanted: tuple[str, str]) -> dict[str, Any] | None:
+    """One file of an attempt's report. None when the attempt did not write it, or its report expired or was deleted."""
+    token, file_name = wanted
     name = quote(f"live-failure-suite-{token}")
     found = source.read(f"repos/{source.repository}/actions/runs/{run_id}/artifacts?name={name}")["artifacts"]
     kept = [item for item in found if not item["expired"]]
@@ -231,4 +239,4 @@ def _summary(source: RunSource, run_id: int, token: str) -> dict[str, Any] | Non
         return None
     content = source.download(f"repos/{source.repository}/actions/artifacts/{kept[0]['id']}/zip")
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        return json.loads(archive.read("summary.json")) if "summary.json" in archive.namelist() else None
+        return json.loads(archive.read(file_name)) if file_name in archive.namelist() else None

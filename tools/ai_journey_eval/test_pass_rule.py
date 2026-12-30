@@ -38,6 +38,13 @@ def one_run_of(arm, tasks):
     return failing(arm, tasks, runs=(1,))
 
 
+def test_a_campaign_without_the_required_model_does_not_pass():
+    trials = [trial | {'model': 'sol'} for trial in campaign(failing(WITHOUT_SKILL, TASKS[:4]))]
+    result = judge(trials, trials)
+    assert result['verdict'] == 'insufficient-sample' and result['models']['sol']['verdict'] == 'pass'
+    assert result['problems'] == ['the required model opus did not run']
+
+
 def test_large_success_gain_passes():
     result = judge(*[campaign(failing(WITHOUT_SKILL, TASKS[:4]))] * 2)
     assert result['verdict'] == 'pass'
@@ -59,10 +66,9 @@ def test_a_skill_without_measurable_gain_fails_where_there_was_room_for_one():
     assert 'no measurable gain' in problems_of(trials)
 
 
-def test_no_gain_is_needed_when_the_baseline_leaves_no_room():
+def test_a_skill_that_changes_nothing_does_not_pass_however_good_the_baseline():
     result = judge(campaign(), campaign())
-    assert result['verdict'] == 'pass'
-    assert result['models']['opus']['comparison']['gainRequired'] is False
+    assert result['verdict'] == 'no-gain-shown' and 'cannot show a gain' in problems_of(campaign())
     assert result['models']['opus']['product'] == {'clearWithoutSkill': True, 'tasksUnclearWithoutSkill': []}
 
 
@@ -88,7 +94,7 @@ def test_fewer_sentences_cannot_buy_lower_success():
 
 
 def test_a_loss_within_noise_is_not_harm():
-    assert verdict_of(campaign(one_run_of(WITH_SKILL, TASKS[:3]))) == 'pass'
+    assert verdict_of(campaign(one_run_of(WITH_SKILL, TASKS[:3]))) == 'no-gain-shown'
 
 
 def test_a_small_loss_is_harm_when_chance_does_not_explain_it():

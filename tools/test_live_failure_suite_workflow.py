@@ -14,7 +14,7 @@ from tools.live_failure_suite.injectors import validate_case_variant
 from tools.live_failure_suite.issue_states import ACCESS
 from tools.live_failure_suite.soak import command
 from tools.live_failure_suite.soak.candidate_runs import (
-    CHECK_STEP, EXPERIMENTS_STEP, INSTALL_STEP, PART_JOB_RE, SOAK_TITLE, VERDICT_STEPS, ServerImage, install_id)
+    CHECK_STEP, DRY_RUN_TITLE, EXPERIMENTS_STEP, INSTALL_STEP, PART_JOB_RE, SOAK_TITLE, VERDICT_STEPS, ServerImage, install_id)
 from tools.live_failure_suite.soak.command import LONGEST_SOAK_MINUTES, SHORTEST_SOAK_MINUTES
 from tools.live_failure_suite.soak.steady_load import IMPORTS_END_LIMIT_SECONDS
 from tools.live_failure_suite.suite_runner import CLEAN_UP_RESERVE_SECONDS, INBOX_SETTLE_SECONDS, PROCEDURES
@@ -185,7 +185,7 @@ def test_a_soak_is_found_by_the_digest_in_the_name_of_its_jobs_and_by_nothing_th
     found = PART_JOB_RE.fullmatch(form.format(2, 5, digest, "1" * 40))
     assert (found["part"], found["parts"], found["digest"], found["source"]) == ("2", "5", digest, "1" * 40)
     title = doc["run-name"]
-    assert f"format('{SOAK_TITLE}{{0}}', inputs.stack_variant)" in title
+    assert f"format('{SOAK_TITLE}{{0}}{{1}}', inputs.stack_variant, inputs.soak_dry_run && '{DRY_RUN_TITLE}' || '')" in title
     assert not "Soak verdict on run".startswith(SOAK_TITLE) and "image" not in title
     assert not re.search(r"\$\{\{[^}]*(server_image|good_image_uri|bad_image_uri)", text)
 
