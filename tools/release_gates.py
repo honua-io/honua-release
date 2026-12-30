@@ -22,6 +22,7 @@ from typing import Callable
 
 from candidate_lock_file import GATE_PLAN, LOCK_NAME, PLATFORM_LOCK_NAME, RELEASE_PROMISE, ROOT, sha256
 from commit_evidence import CASE_RESULTS_SCHEMA, NO_EARLIER_RELEASE, NOT_RUN, PREVIOUS_IMAGE_CASE
+from fault_proof import proof_problems, rule_problems
 import release_promise_v2 as promise
 from attempt_rule import HISTORY_LIMITS, Attempt, outcome, refused_call_fault
 
@@ -34,9 +35,9 @@ BUILT, PLANNED = 'built', 'planned'
 PLAN_FIELDS = frozenset({'schema', 'producers', 'gates'})
 PRODUCER_FIELDS = frozenset({'state', 'evidence', 'liveAws', 'missing'})
 GATE_FIELDS = frozenset({'id', 'promise', 'cases'})
-CASE_FIELDS = frozenset({'id', 'producer'})
+CASE_FIELDS = frozenset({'id', 'producer', 'missing', 'fault', 'limitation'})
 CASE_RESULTS_FIELDS = frozenset({'schema', 'producer', 'candidateLockSha256', 'cases'})
-CASE_RESULT_FIELDS = frozenset({'id', 'status', 'detail', 'evidence', 'observedAt', 'problems', 'refusedCalls'})
+CASE_RESULT_FIELDS = frozenset({'id', 'status', 'detail', 'evidence', 'observedAt', 'problems', 'refusedCalls', 'proof'})
 RUN_LINK = re.compile(r'https://github\.com/honua-io/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]*')
 
 
@@ -98,12 +99,13 @@ class Round:
 
 @dataclass(frozen=True)
 class Question:
-    """One planned case, every case planned for the same producer, and whether its result goes stale. A result bound to
-    the exact server commit does not."""
+    """One planned case, every case planned for the same producer, whether its result goes stale, and the fault rule it
+    must meet. A result bound to the exact server commit does not go stale."""
     case: str
     producer: str
     planned: frozenset
     is_dated: bool
+    fault_rule: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -199,6 +201,8 @@ def _case_results(question: Question, released: Round) -> CaseEvidence:
         return CaseEvidence(f'the passing case reports {contradiction}')
     if question.is_dated and (problem := _age_problem(entry.get('observedAt'), released)):
         return CaseEvidence(problem)
+    if question.fault_rule and (problems := proof_problems(question.fault_rule, entry.get('proof'))):
+        return CaseEvidence('; '.join(problems))
     if not RUN_LINK.fullmatch(str(entry.get('evidence'))):
         return CaseEvidence('the passing case links no workflow run as its evidence')
     return CaseEvidence(None, [entry['evidence']])
@@ -223,6 +227,21 @@ def _producer_problems(name: str, producer: dict) -> list[str]:
     return problems
 
 
+def _case_problems(case: dict, producers: dict) -> list[str]:
+    problems = _unknown_fields('it', case, CASE_FIELDS)
+    if case['producer'] not in producers:
+        return [*problems, f'unknown producer {case["producer"]}']
+    problems += [f'{name} must be a text' for name in ('missing', 'limitation')
+                 if name in case and not (isinstance(case[name], str) and case[name])]
+    if 'fault' in case:
+        problems += rule_problems(case['fault'])
+        if producers[case['producer']].get('evidence') != 'case-results':
+            problems.append('only case results carry the proof a fault rule needs')
+        if 'missing' not in case and 'maxRecoverySeconds' not in case['fault']:
+            problems.append('a fault case without a recovery limit is not ready to be judged')
+    return problems
+
+
 def plan_problems(plan: dict) -> list[str]:
     if plan.get('schema') != PLAN_SCHEMA:
         return [f'the gate plan must declare schema {PLAN_SCHEMA}']
@@ -231,15 +250,13 @@ def plan_problems(plan: dict) -> list[str]:
     problems += _unknown_fields('the plan', plan, PLAN_FIELDS)
     for gate in gates:
         problems += _unknown_fields(f'gate {gate["id"]}', gate, GATE_FIELDS)
-        problems += [problem for case in gate['cases'] for problem in _unknown_fields(f'case {case["id"]}', case, CASE_FIELDS)]
+        problems += [f'case {case["id"]}: {problem}' for case in gate['cases'] for problem in _case_problems(case, producers)]
     if tuple(gate['id'] for gate in gates) != GATE_IDS:
         problems.append(f'the gates must be exactly {list(GATE_IDS)}')
     problems += [f'gate {gate["id"]} plans no case' for gate in gates if not gate['cases']]
     cases = [case for gate in gates for case in gate['cases']]
     if len({case['id'] for case in cases}) != len(cases):
         problems.append('a case is planned twice')
-    problems += [f'case {case["id"]}: unknown producer {case["producer"]}' for case in cases
-                 if case['producer'] not in producers]
     return problems
 
 
@@ -331,7 +348,9 @@ def _planned_for(producer: str, plan: dict) -> frozenset:
 
 def _judge_planned(case: dict, plan: dict, released: Round) -> dict:
     producer = plan['producers'][case['producer']]
-    question = Question(case['id'], case['producer'], _planned_for(case['producer'], plan), producer['liveAws'])
+    if 'missing' in case:
+        producer = producer | {'state': PLANNED, 'missing': case['missing']}
+    question = Question(case['id'], case['producer'], _planned_for(case['producer'], plan), producer['liveAws'], case.get('fault'))
     judged = _judge_case(question, producer, released)
     return _with_earlier_attempts(question, judged, released) if producer['liveAws'] else judged
 
@@ -344,6 +363,10 @@ def judge_gate(gate: dict, plan: dict, released: Round) -> dict:
             'proven': sum(case['status'] == PROVEN for case in cases), 'cases': cases, 'receipt': None}
 
 
+def _limitations(plan: dict) -> list[str]:
+    return [case['limitation'] for gate in plan['gates'] for case in gate['cases'] if 'limitation' in case]
+
+
 def judge(plan: dict, released: Round) -> dict:
     gates = [judge_gate(gate, plan, released) for gate in plan['gates']]
     lock = json.loads(released.lock)
@@ -351,7 +374,7 @@ def judge(plan: dict, released: Round) -> dict:
     return {'schema': VERDICT_SCHEMA, 'verdict': RED if problems else _combined([gate['status'] for gate in gates]),
             'candidateLockSha256': released.lock_sha256, 'platformRelease': lock['platformRelease'],
             'liveAws': released.live_aws, 'run': released.run_url, 'problems': problems,
-            'notCounted': [*released.history.not_counted, *_tested_nothing(plan, released.history)], 'limits': list(HISTORY_LIMITS),
+            'notCounted': [*released.history.not_counted, *_tested_nothing(plan, released.history)], 'limits': [*HISTORY_LIMITS, *_limitations(plan)],
             'gates': gates}
 
 

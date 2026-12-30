@@ -35,10 +35,14 @@ PLANNED_CASES = {
     'runs-itself': {'runs-itself': 'candidate-round', 'ecs_task_kill': 'live-failure-suite',
                     'database_failover': 'live-failure-suite', 'worker_killed_mid_job': 'live-failure-suite',
                     'bad_config_push': 'live-failure-suite', 'bad_image_deploy': 'live-failure-suite',
-                    'expired_credential': 'live-failure-suite'},
+                    'expired_credential': 'live-failure-suite', 'storage_outage': 'live-failure-suite',
+                    'storage_throttled': 'live-failure-suite', 'database_connections_exhausted': 'live-failure-suite',
+                    'zone_loss': 'live-failure-suite', 'origin_unreachable': 'live-failure-suite',
+                    'restore_boots_product': 'live-failure-suite'},
     'safe-to-change': {'bake_time_synthetic_probe': 'live-failure-suite', 'upgrade_good_image': 'live-failure-suite',
                        'upgrade_bad_image': 'live-failure-suite', 'upgrade_good_config': 'live-failure-suite',
                        'upgrade_bad_config': 'live-failure-suite', 'mixed_load_rolling_update': 'live-failure-suite',
+                       'failed_rollback_repaired': 'live-failure-suite',
                        'upgrade-good-template': 'stack-changes',
                        'upgrade-bad-template': 'stack-changes', 'upgrade-good-schema': 'stack-changes',
                        'upgrade-bad-schema': 'stack-changes', 'previous-image-on-new-schema': 'commit-evidence'},
@@ -58,7 +62,21 @@ def every_producer_built() -> dict:
     for producer in plan['producers'].values():
         producer.pop('missing', None)
         producer['state'] = gates.BUILT
+    for case in (case for gate in plan['gates'] for case in gate['cases'] if case.pop('missing', None)):
+        case['fault'].setdefault('maxRecoverySeconds', 900)
     return plan
+
+
+def passing_proof(rule: dict) -> dict:
+    healed = {'what': rule.get('event'), 'at': '2026-12-10T01:00:00Z', 'jobFinished': True, 'tookSeconds': rule.get('maxRecoverySeconds')}
+    return {'setting': rule['setting'], 'notice': rule.get('notice'),
+            'events': dict.fromkeys(rule.get('jobsFinishAfter', ()) if 'event' in rule else (), healed), 'holds': dict.fromkeys(rule['holds'], True),
+            'recoverySeconds': rule.get('maxRecoverySeconds', 900), 'readOutageSeconds': rule.get('maxReadOutageSeconds', 0),
+            'jobs': dict.fromkeys(rule.get('jobsFinishAfter', ()), 'completed'),
+            'manualSteps': rule.get('documentedSteps', []), 'faultConfirmed': True, 'lostWrites': 0}
+
+
+FAULT_RULES = {case['id']: case['fault'] for gate in PLAN['gates'] for case in gate['cases'] if 'fault' in case}
 
 
 def every_row_counted() -> dict:
@@ -99,7 +117,8 @@ class DriverRun:
     def _pass_case_results(self, producer: str) -> None:
         self.write(producer, 'case-results.json', {
             'schema': gates.CASE_RESULTS_SCHEMA, 'producer': producer, 'candidateLockSha256': sha256(LOCK),
-            'cases': [{'id': case, 'status': 'passed', 'evidence': RUN_URL, 'observedAt': OBSERVED_AT} for case in planned_cases(producer)]})
+            'cases': [{'id': case, 'status': 'passed', 'evidence': RUN_URL, 'observedAt': OBSERVED_AT}
+                      | ({'proof': passing_proof(FAULT_RULES[case])} if case in FAULT_RULES else {}) for case in planned_cases(producer)]})
 
     def write(self, producer: str, name: str, document: object) -> None:
         (self.directory / producer / name).write_text(json.dumps(document), encoding='utf-8')
@@ -563,7 +582,8 @@ def test_the_planned_cases_change_only_together_with_this_test():
 
 
 def test_every_live_failure_case_is_planned():
-    assert set(planned_cases(SUITE)) == set(CASES)
+    missing = {case['id'] for gate in PLAN['gates'] for case in gate['cases'] if 'missing' in case}
+    assert set(CASES) <= set(planned_cases(SUITE)) <= set(CASES) | missing
 
 
 def test_every_promise_case_is_a_release_promise_row():

@@ -86,6 +86,31 @@ Dispatch from trunk only. A run on a branch is red, and a branch that edits the 
 
 Do not re-run a driver run, whole or in part. A second attempt is always red.
 
+### A fault case must prove the fault and the recovery
+
+A live fault case with a `fault` rule in the gate plan counts only if its result carries a `proof` that meets the rule
+(`tools/fault_proof.py`). Anything the proof leaves out is red. The rule names the limits, the proof the measurements:
+
+| In the rule | In the proof | Red when |
+|---|---|---|
+| always | `faultConfirmed` | nothing confirms that the fault happened |
+| always | `lostWrites` | an acknowledged write was lost, or nobody counted |
+| always | `manualSteps` | somebody acted by hand, except for the rule's `documentedSteps` |
+| `setting` | `setting` | the case ran on another install setting |
+| `notice` | `notice` | the operator was told nothing, or another cause |
+| `event` | `events` | a loss that healed itself left no event with what was lost, when, that the job finished and how long it took, or the operator was told about it |
+| `holds` | `holds` | one of the named checks is not `true` |
+| `maxRecoverySeconds` | `recoverySeconds` | recovery was slower, or not measured |
+| `maxReadOutageSeconds` | `readOutageSeconds` | reads stopped for longer, or it was not measured |
+| `jobsFinishAfter` | `jobs` | a job did not end `completed` after that loss; a clean failure does not count |
+
+A rule has either `notice` or `event`. `event` is for a loss after which the job still finished in time and nothing was lost: the
+operator is not disturbed, but a person or agent who asks can read the event. In every other outcome the case is red.
+
+A case with `missing` is not proven, whatever its result says, although its producer is built. Remove `missing` in the change
+that builds the case. A case without `maxRecoverySeconds` needs a measured limit first. The verdict repeats every
+`limitation` of a case, such as that only the High setting survives the loss of a zone.
+
 ### One retry, only for a proven fault
 
 A case that failed once stays red, whatever ran after it. The failure follows the server: a new candidate with
