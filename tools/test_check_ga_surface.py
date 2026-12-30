@@ -172,6 +172,7 @@ def test_non_ga_status_excluded_even_with_implemented_maturity():
         {**_entry("serve.wmts", implemented=1, proving=10), "status": "preview"},
         {**_entry("scene.catalog", implemented=9, proving=10), "status": "deferred"},
         {**_entry("admin.multi-tenancy", implemented=7, proving=10), "status": "internal"},
+        {**_entry("analytics.future", implemented=3, proving=10), "status": "roadmap"},
     ]}
     assert {e["key"] for e in ga.advertised_ga_keys(matrix)} == {"serve.wfs"}
     rows, overall = ga.evaluate_ga_surface(matrix, min_proving_tests=5)

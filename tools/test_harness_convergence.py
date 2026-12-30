@@ -432,7 +432,7 @@ def test_wps_cite_disposition_must_be_exactly_once(candidate, mutation, count):
     assert f"client lane 'cite-wps-2-0' (local-docker) has {count} production dispositions" in refused.stderr
 
 
-def add_reviewed_h3_contract(candidate, *, implemented=True, assignments=True):
+def add_reviewed_h3_contract(candidate, *, implemented=True, assignments=True, status=None):
     """Reviewed adapter source data; never an executed or image-qualified receipt."""
     fixture = read(ROOT / "tools/fixtures/h3-contract-input.json")
     drop_matrix_capability(candidate, "analytics.h3")
@@ -441,6 +441,8 @@ def add_reviewed_h3_contract(candidate, *, implemented=True, assignments=True):
     capability = copy.deepcopy(fixture["capability"])
     if not implemented:
         capability["maturity"] = {"preview": 1}
+    if status is not None:
+        capability["status"] = status
     matrix["capabilities"].append(capability)
     write(matrix_path, matrix)
     if assignments:
@@ -449,15 +451,24 @@ def add_reviewed_h3_contract(candidate, *, implemented=True, assignments=True):
         write(candidate / HARNESS, harness)
 
 
-@pytest.mark.parametrize("state", ["absent", "preview", "implemented"])
+@pytest.mark.parametrize(
+    "state", ["absent", "preview", "experimental-implemented", "roadmap-implemented", "implemented"]
+)
 def test_h3_applicability_is_explicit_conditional_and_idempotent(candidate, state):
     # Reconstruct the pre-decision input. The pinned candidate already carries the decision.
     drop_matrix_capability(candidate, "analytics.h3")
     drop_h3_applicability(candidate)
     policy_path = candidate / "sources/canonical-client-applicability.v1.json"
     original = policy_path.read_bytes()
-    if state != "absent":
-        add_reviewed_h3_contract(candidate, implemented=state == "implemented")
+    h3_inputs = {
+        "preview": (False, None),
+        "experimental-implemented": (True, "experimental"),
+        "roadmap-implemented": (True, "roadmap"),
+        "implemented": (True, None),
+    }
+    if state in h3_inputs:
+        implemented, status = h3_inputs[state]
+        add_reviewed_h3_contract(candidate, implemented=implemented, status=status)
     path, data = REBIND.project_canonical_client_applicability(candidate.parent)
     assert candidate.parent / path == policy_path
     assert policy_path.read_bytes() == original

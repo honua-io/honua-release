@@ -489,7 +489,7 @@ def test_experimental_status_with_implemented_maturity_excluded_from_catalog():
     generator = _load_cert_module(
         "generate_protocol_requirements", "generate-protocol-requirements.py"
     )
-    for status in ("experimental", "preview", "deferred", "internal"):
+    for status in ("experimental", "preview", "deferred", "internal", "roadmap", " Experimental "):
         entry = {"key": "serve.i3s-scene", "status": status, "maturity": {"implemented": 16}}
         assert not generator.catalog_capability_available(entry)
 

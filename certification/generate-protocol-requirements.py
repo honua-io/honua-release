@@ -15,6 +15,7 @@ ROOT = Path(__file__).parent
 # runpy and importlib callers may not have the certification directory on sys.path.
 if str(ROOT.resolve()) not in sys.path:
     sys.path.insert(0, str(ROOT.resolve()))
+from capability_status import capability_is_implemented
 from exact_semver import is_exact_semver
 
 OUTPUT = ROOT / "protocol-certification-requirements.v1.json"
@@ -636,16 +637,6 @@ def dotnet_release_profile(contract: dict) -> dict[str, int]:
 
 
 GP_PREVIEW_FLOOR_RULING = "gp-preview-floor-2026-10-26"
-NON_GA_STATUSES = frozenset({"experimental", "preview", "deferred", "internal"})
-
-
-def capability_is_implemented(capability: dict | None) -> bool:
-    if not isinstance(capability, dict):
-        return False
-    status = capability.get("status")
-    if isinstance(status, str) and status.strip().lower() in NON_GA_STATUSES:
-        return False
-    return bool((capability.get("maturity") or {}).get("implemented"))
 
 
 def catalog_capability_available(capability: dict | None) -> bool:

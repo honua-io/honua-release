@@ -40,7 +40,7 @@ def test_h3_projection_creates_only_reviewed_unproduced_http_ownership(tmp_path)
     assert convergence.project_h3_production_gap(tmp_path) == (path, data)
 
 
-@pytest.mark.parametrize('status', ['preview', 'roadmap', 'experimental', 'internal'])
+@pytest.mark.parametrize('status', ['preview', 'roadmap', 'experimental', 'internal', 'deferred', ' Experimental '])
 def test_future_maturity_cannot_create_new_supported_gate(tmp_path, status):
     source(tmp_path, {'key': 'analytics.h3', 'status': status, 'maturity': {'implemented': 4}})
     original = (tmp_path / PRODUCTION).read_bytes()

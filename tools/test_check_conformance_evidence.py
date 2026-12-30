@@ -280,6 +280,13 @@ def test_only_wholly_non_implemented_capabilities_leave_the_verdict():
     assert non_implemented_cite_suites(experimental_matrix) == {"I3S 1.0": "serve.i3s-scene experimental"}
 
 
+def test_shared_suite_joined_to_ga_and_non_ga_capability_stays_enforced():
+    ga_cap = {"key": "serve.wfs", "status": "live", "maturity": {"implemented": 2}, "cite": ["WFS 2.0"]}
+    non_ga_cap = {"key": "serve.wfs-beta", "status": "experimental", "maturity": {"implemented": 1}, "cite": ["WFS 2.0"]}
+    assert non_implemented_cite_suites({"capabilities": [ga_cap, non_ga_cap]}) == {}
+    assert non_implemented_cite_suites({"capabilities": [non_ga_cap, ga_cap]}) == {}
+
+
 def test_a_preview_suite_regression_is_reported_but_does_not_fail():
     regressed = CITE_STATUS_MD.replace("| WMTS 1.0 | `default` | 60 / 60 |", "| WMTS 1.0 | `default` | 50 / 60 |")
     rows, overall = evaluate_conformance(ConformanceInputs(

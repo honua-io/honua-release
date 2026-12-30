@@ -531,7 +531,8 @@ def github(tmp_path):
             shutil.copytree(ROOT / 'tools', work / 'tools', dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns('__pycache__'))
             (work / 'certification/sources').mkdir(parents=True, exist_ok=True)
-            for filename in ('generate-protocol-requirements.py', 'exact_semver.py'):
+            for filename in ('generate-protocol-requirements.py', 'exact_semver.py',
+                             'capability_status.py', 'ga-capabilities.v1.json'):
                 shutil.copy(ROOT / 'certification' / filename, work / 'certification')
             shutil.copy(ROOT / 'certification/sources/desktop-client-certification.v1.json',
                         work / 'certification/sources/desktop-client-certification.v1.json')
