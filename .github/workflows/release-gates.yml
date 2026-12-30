@@ -26,6 +26,9 @@ concurrency:
 jobs:
   lock:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -48,6 +51,14 @@ jobs:
           set -euo pipefail
           printf '%s' "$CANDIDATE_LOCK" > "$RUNNER_TEMP/supplied-lock.json"
           python3 tools/candidate_lock_file.py verify --lock "$RUNNER_TEMP/supplied-lock.json" --out candidate-lock
+      # Later runs find this one by its name, so a run under another name must not test anything.
+      - name: Refuse a run whose name does not carry the candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          title="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .display_title)"
+          python3 tools/driver_history.py named --platform-lock candidate-lock/platform-lock.json --title "$title"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-lock
@@ -79,8 +90,8 @@ jobs:
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets: inherit
 
-  # Reads the newest trunk receipts that name this candidate; it runs no test itself. It waits for the
-  # hours-long round so that a run which failed meanwhile is the one that counts.
+  # Reads every run that says something about the candidate's server image; it runs no test itself. It waits for
+  # the hours-long round so that a run which failed meanwhile counts as well.
   image-evidence:
     needs: [lock, candidate-round]
     if: always() && needs.lock.result == 'success'
@@ -92,6 +103,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -153,6 +165,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -190,9 +203,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          python3 tools/driver_history.py --platform-lock candidate-lock/platform-lock.json --run-id "$RUN_ID" \
-            --out earlier-verdicts.json
+          python3 tools/driver_history.py earlier --platform-lock candidate-lock/platform-lock.json --run-id "$RUN_ID" \
+            --run-number "$RUN_NUMBER" --out earlier-verdicts.json
       - name: Judge the candidate
         env:
           JOBS: ${{ toJSON(needs) }}

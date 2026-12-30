@@ -126,6 +126,13 @@ def _platform_lock(manifest: bytes, matrix: bytes, policy: bytes) -> bytes:
         return (directory / PLATFORM_LOCK_NAME).read_bytes()
 
 
+def platform_lock_at(repository: ReleaseRepository, commit: str) -> bytes:
+    """The platform lock the pins of a commit derive."""
+    manifest = repository.file(commit, MANIFEST)
+    release = str(yaml.safe_load(manifest)['platformRelease'])
+    return _platform_lock(manifest, repository.file(commit, MATRIX), _qualification_policy(repository, commit, release))
+
+
 def _newest_release(repository: ReleaseRepository, commit: str) -> dict:
     tag = repository.newest_release_tag(commit)
     tagged = repository.commit(f'refs/tags/{tag}')
@@ -161,8 +168,7 @@ def derive(repository: ReleaseRepository, commit: str) -> tuple[dict, bytes]:
     installer = {'sourceRevision': manifest['installer']['sha'],
                  'package': published_package(manifest, 'customer'),
                  'qualificationPackage': published_package(manifest, 'qualification')}
-    platform_lock = _platform_lock(manifest_bytes, matrix_bytes,
-                                   _qualification_policy(repository, commit, str(manifest['platformRelease'])))
+    platform_lock = platform_lock_at(repository, commit)
     _require_every_identity(platform_lock)
     components = json.loads(platform_lock)['components']
     document = {

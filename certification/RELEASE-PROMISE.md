@@ -86,13 +86,12 @@ per row at its root, named by `receipt` in the contract:
 
 A row passes only when:
 
-- every trunk run, in the producer's own repository, of each producer workflow that names the candidate (by receipt or
-  run name) passed, and the newest one ended inside the window. A later run that names no candidate and was dispatched
-  but did not succeed (a retry that failed before writing its receipt) counts as one of them. Routine scheduled runs do
-  not. A failed run of another candidate with the same server image counts as well, and so does one whose image cannot
-  be determined. A run that never began its work is listed and does not count. One failed run may be followed by one retry, only for a proven fault of the rig; the report lists both
-  ([the rule](../docs/RELEASE-GATES.md#one-retry-only-for-a-proven-fault)). The `full-ci` row is judged by commit
-  instead, see below;
+- every attempt that says something about the candidate's server image passed, however long ago it ran: trunk runs of each
+  producer workflow that name the candidate, failed runs of other candidates with the same image (or with an image nobody
+  can determine), and release trains in which the workflow failed. The newest run that names the candidate ended inside the
+  window. One failed attempt of the row may be followed by one retry, only for a proven fault of the rig; the report lists
+  both, and every run that does not count ([the rule](../docs/RELEASE-GATES.md#one-retry-only-for-a-proven-fault)). The
+  `full-ci` row is judged by commit instead, see below;
 - its receipt names this candidate ID, records `executed: true`, a check total above zero and zero
   failed checks, and `status: "pass"`;
 - `observedAt` falls inside that run;

@@ -11,6 +11,7 @@ from candidate_lock_file import GATE_PLAN, RELEASE_PROMISE, ROOT, canonical_byte
 from live_failure_suite import CASES
 from commit_evidence import NOT_RUN
 import driver_history
+import rig_fixes
 import release_gates as gates
 import release_promise_v2 as promise
 from test_release_promise_v2 import LOCK_BYTES, receipt
@@ -79,8 +80,8 @@ class DriverRun:
         self.jobs = {name: {'result': 'success'} for name in self.plan['producers']}
         self.live_aws = True
         self.lock = LOCK
-        self.earlier = []
-        self.never_began = []
+        self.history = {'runs': [], 'not_counted': [], 'gaps': []}
+        self.fixes = rig_fixes.RigFixes({})
         for name, producer in self.plan['producers'].items():
             (directory / name).mkdir()
             getattr(self, '_pass_' + producer['evidence'].replace('-', '_'))(name)
@@ -109,8 +110,8 @@ class DriverRun:
 
     def verdict(self) -> dict:
         return gates.judge(self.plan, gates.Round(
-            self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL, tuple(self.earlier),
-            tuple(self.never_began)))
+            self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL,
+            gates.History(**{name: tuple(found) for name, found in self.history.items()}, fixes=self.fixes)))
 
 
     def judge_first_release(self) -> None:
@@ -323,21 +324,31 @@ def fail_first_case(run: DriverRun, **record) -> None:
              lambda document: document['cases'][0].update({'status': 'failed', 'detail': REFUSED, 'evidence': None} | record))
 
 
+def remember(run: DriverRun, verdict: dict | None, started: tuple = (f'{SUITE} / run',)) -> None:
+    run.history['runs'].append({'run': FAILED_RUN, 'commit': 'b' * 40, 'verdict': verdict, 'started': list(started)})
+
+
 def become_earlier(run: DriverRun, **record) -> None:
     """Judge a run in which the suite's first case failed, and keep its verdict beside the all-passing run."""
     passing = json.loads((run.directory / SUITE / 'case-results.json').read_text(encoding='utf-8'))
     fail_first_case(run, **record)
-    run.earlier.append({'run': FAILED_RUN, 'verdict': json.loads(json.dumps(run.verdict()))})
+    remember(run, json.loads(json.dumps(run.verdict())))
     run.write(SUITE, 'case-results.json', passing)
 
 
-@pytest.mark.parametrize('record', [{}, {'problems': [REFUSED]}, {'problems': [REFUSED, 'a write was lost'], 'refusedCalls': [CALL]},
-                                    {'excuse': 'the role lacked a grant'}])
+def reasons_of_red_cases(verdict: dict) -> dict:
+    return {case['id']: case['reason'] for item in verdict['gates'] for case in item['cases'] if case['status'] == gates.RED}
+
+
+@pytest.mark.parametrize('record', [
+    {}, {'problems': [REFUSED]}, {'refusedCalls': [CALL]}, {'problems': [REFUSED, 'a write was lost'], 'refusedCalls': [CALL]},
+    {'problems': [REFUSED], 'refusedCalls': [CALL], 'detail': '3 acknowledged writes were lost'},
+    {'problems': [REFUSED], 'refusedCalls': [CALL], 'lostWrites': 3}, {'excuse': 'the role lacked a grant'}],
+    ids=['no record', 'no refused call', 'no problems', 'another problem', 'another detail', 'a field nobody reads', 'an excuse'])
 def test_a_live_case_that_failed_before_stays_red_without_a_proven_fault(run, record):
     become_earlier(run, **record)
-    runs_itself = gate(run.verdict(), 'runs-itself')
-    assert runs_itself['status'] == gates.RED and FAILED_RUN in next(
-        case['reason'] for case in runs_itself['cases'] if case['status'] == gates.RED)
+    [reason] = reasons_of_red_cases(run.verdict()).values()
+    assert FAILED_RUN in reason
 
 
 def test_a_live_case_lost_to_aws_is_retried_once_and_both_runs_are_shown(run):
@@ -351,18 +362,53 @@ def test_a_live_case_lost_to_aws_is_retried_once_and_both_runs_are_shown(run):
     assert run.verdict()['verdict'] == gates.RED
 
 
+def test_a_live_case_that_failed_on_a_repaired_gate_is_retried_once(run, monkeypatch):
+    class Fixes:
+        def fault(self, failure, repeated_at):
+            return f'{failure.case} {failure.commit} {failure.workflow} {repeated_at}'
+    monkeypatch.setattr(gates, '_producer_workflow', lambda producer: f'{producer}.yml')
+    become_earlier(run)
+    run.fixes = Fixes()
+    [case] = [case for item in run.verdict()['gates'] for case in item['cases'] if case['retries']]
+    assert case['retries'][0]['fault'] == f"{case['id']} {'b' * 40} {SUITE}.yml ['HEAD']"
+
+
+def test_the_workflow_behind_a_live_producer_is_read_from_the_driver():
+    assert gates._producer_workflow('candidate-round') == '.github/workflows/candidate-round.yml'
+    assert gates._producer_workflow('image-evidence') is None and gates._producer_workflow('unknown') is None
+
+
 def test_an_earlier_run_that_did_not_ask_for_live_cases_says_nothing(run):
     run.live_aws = False
     earlier = run.verdict()
     run.live_aws = True
-    run.earlier.append({'run': FAILED_RUN, 'verdict': earlier})
+    remember(run, earlier)
     assert run.verdict()['verdict'] == gates.PROVEN
 
 
-def test_an_earlier_run_without_a_verdict_is_red(run):
-    run.earlier.append({'run': FAILED_RUN, 'verdict': None})
+@pytest.mark.parametrize('verdict', [None, gates.refused('no history'), {'problems': ['a gap'], 'gates': []}],
+                         ids=['no verdict', 'a refused verdict', 'a verdict with a problem'])
+def test_a_run_without_a_complete_verdict_is_red_for_every_live_case_it_started(run, verdict):
+    remember(run, verdict)
+    reasons = reasons_of_red_cases(run.verdict())
+    assert set(reasons) == set(planned_cases(SUITE)) and all(FAILED_RUN in reason for reason in reasons.values())
+    run.history['runs'] = []
+    remember(run, verdict, started=('lock',))
+    assert run.verdict()['verdict'] == gates.PROVEN
+
+
+def test_a_run_that_fails_and_cannot_read_its_history_is_not_forgotten(command, run):
+    """The next run reads what the refused one really wrote."""
+    command.earlier.unlink()
+    refused = command()[1]
+    remember(run, refused)
+    assert refused['verdict'] == gates.RED and run.verdict()['verdict'] == gates.RED
+
+
+def test_a_gap_in_the_drivers_history_is_red(run):
+    run.history['gaps'].append('runs are missing on GitHub')
     verdict = run.verdict()
-    assert verdict['verdict'] == gates.RED and FAILED_RUN in gates.render_markdown(verdict)
+    assert verdict['verdict'] == gates.RED and 'runs are missing on GitHub' in gates.render_markdown(verdict)
 
 
 def test_a_retry_of_an_image_row_is_shown_in_the_verdict(run):
@@ -373,14 +419,14 @@ def test_a_retry_of_an_image_row_is_shown_in_the_verdict(run):
     assert retried['sources'] == [RUN_URL, FAILED_RUN] and FAILED_RUN in gates.render_markdown(verdict)
 
 
-def test_every_run_that_never_began_is_listed_and_costs_nothing(run):
+def test_every_run_that_does_not_count_is_listed_and_costs_nothing(run):
     waited = {'run': f'{RUN_URL}1', 'actor': 'someone', 'reason': 'cancelled before any step ran'}
     refused = {'run': f'{RUN_URL}2', 'actor': None, 'reason': 'its inputs were refused'}
-    run.never_began.append(waited)
-    run.edit('image-evidence', 'release-promise-report.json', lambda report: report['rows'][0].update(neverBegan=[refused]))
+    run.history['not_counted'].append(waited)
+    run.edit('image-evidence', 'release-promise-report.json', lambda report: report['rows'][0].update(notCounted=[refused]))
     verdict = run.verdict()
     listed = gates.render_markdown(verdict)
-    assert verdict['verdict'] == gates.PROVEN and verdict['neverBegan'] == [waited]
+    assert verdict['verdict'] == gates.PROVEN and verdict['notCounted'] == [waited]
     assert f'| {waited["run"]} | someone | cancelled before any step ran |' in listed and refused['run'] in listed
 
 
@@ -421,8 +467,9 @@ def command(run, tmp_path, monkeypatch):
     monkeypatch.setenv('LIVE_AWS', 'true')
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
     monkeypatch.setenv('RUN_URL', RUN_URL)
+    monkeypatch.setenv('GITHUB_SHA', 'a' * 40)
     earlier = tmp_path / 'earlier-verdicts.json'
-    earlier.write_text('{"verdicts": [], "neverBegan": []}', encoding='utf-8')
+    earlier.write_text('{"runs": [], "notCounted": [], "gaps": []}', encoding='utf-8')
 
     def judge(lock_sha256: str = sha256(lock)) -> tuple[int, dict]:
         code = gates.main(['--locks', str(locks), '--lock-sha256', lock_sha256, '--evidence', str(run.directory),
@@ -467,16 +514,16 @@ def test_rules_swapped_after_the_lock_are_red(command, rules, swapped):
     assert command()[1]['verdict'] == gates.RED
 
 
-@pytest.mark.parametrize('content', [None, '', '{}', 'null', '[]', '{"verdicts": []}'])
+@pytest.mark.parametrize('content', [None, '', '{}', 'null', '[]', '{"runs": []}'])
 def test_an_unknown_history_of_the_candidate_is_red(command, content):
     command.earlier.unlink() if content is None else command.earlier.write_text(content, encoding='utf-8')
     assert command()[1]['verdict'] == gates.RED
 
 
-def test_the_command_reads_the_runs_that_never_began(command):
+def test_the_command_reads_the_runs_that_do_not_count(command):
     idle = {'run': FAILED_RUN, 'actor': 'someone', 'reason': 'its inputs were refused'}
-    command.earlier.write_text(json.dumps({'verdicts': [], 'neverBegan': [idle]}), encoding='utf-8')
-    assert command()[1]['neverBegan'] == [idle]
+    command.earlier.write_text(json.dumps({'runs': [], 'notCounted': [idle], 'gaps': []}), encoding='utf-8')
+    assert command()[1]['notCounted'] == [idle]
 
 
 def test_unreadable_job_results_are_red(command, monkeypatch):
@@ -522,8 +569,10 @@ def test_the_verdict_cannot_be_masked():
 
 def test_the_driver_names_the_candidate_and_reads_its_earlier_runs_before_it_judges():
     driver = artifacts.load(DRIVER)
-    assert 'platformLockSha256' in driver['run-name'] and "components['honua-server'].artifacts.*.digest" in driver['run-name']
+    assert '${{ fromJSON(inputs.candidate_lock).platformLockSha256 }}' in driver['run-name']
+    assert "fromJSON(inputs.candidate_lock).components['honua-server'].artifacts.*.digest" in driver['run-name']
     assert driver_history.LIVE_TITLE in driver['run-name']
+    assert 'driver_history.py named' in driver['jobs']['lock']['steps'][-2]['run']
     commands = [step.get('run', '') for step in driver['jobs']['verdict']['steps']]
     [reads], [judges] = ([index for index, command in enumerate(commands) if tool in command]
                          for tool in ('driver_history.py', 'release_gates.py'))

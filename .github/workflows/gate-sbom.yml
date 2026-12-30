@@ -79,7 +79,7 @@ env:
 
 concurrency:
   group: gate-sbom-${{ github.ref }}-${{ inputs.platform_label }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   # ── aggregated platform BOM (CycloneDX) from the pinned manifest ────────────────────────────────

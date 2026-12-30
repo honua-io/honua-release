@@ -16,18 +16,25 @@ WORKED = {'name': 'lock', 'conclusion': 'success', 'steps': [{'name': 'Set up jo
 
 
 def driver_run(run_id: int, **changes) -> dict:
-    return {'id': run_id, 'html_url': f'run-{run_id}', 'created_at': f'2026-12-{run_id:02}T10:00:00Z', 'run_attempt': 1, 'conclusion': 'failure',
-            'triggering_actor': {'login': 'someone'}, 'display_title': f'Release gates {CANDIDATE.id} image {DIGEST} (with live AWS)'} | changes
+    return {'id': run_id, 'run_number': run_id, 'html_url': f'run-{run_id}', 'head_sha': f'commit-{run_id}', 'run_attempt': 1,
+            'head_branch': 'trunk', 'status': 'completed', 'conclusion': 'failure', 'triggering_actor': {'login': 'someone'},
+            'display_title': f'Release gates {CANDIDATE.id} image {DIGEST} (with live AWS)'} | changes
+
+
+def titled(run_id: int, title: str, **changes) -> dict:
+    return driver_run(run_id, display_title=title, **changes)
 
 
 @pytest.fixture
 def github(monkeypatch):
-    """Serve these driver runs, each with one job and a verdict that names its run."""
+    """Serve these driver runs, each attempt with the same jobs, and a verdict that names its run."""
     answers = {'runs': [], 'jobs': [WORKED], 'missing': 0}
 
     def get(url, token):
         if '/jobs?' in url:
             return {'jobs': answers['jobs'], 'total_count': len(answers['jobs'])}
+        if '/attempts/' in url:
+            return driver_run(2)
         return {'workflow_runs': answers['runs'], 'total_count': len(answers['runs']) + answers['missing']}
 
     monkeypatch.setattr(history.window, '_get', get)
@@ -35,17 +42,29 @@ def github(monkeypatch):
     return answers
 
 
+def earlier() -> dict:
+    return history.earlier_runs(CANDIDATE, (OWN_RUN, OWN_RUN), 'token')
+
+
 def test_every_other_live_run_of_the_server_image_is_read_oldest_first(github):
-    github['runs'] = [driver_run(OWN_RUN), driver_run(3, display_title=f'Release gates {OTHER_LOCK} image {DIGEST} (with live AWS)'),
-                      driver_run(2), driver_run(4, display_title=f'Release gates {CANDIDATE.id} (without live AWS)'),
-                      driver_run(5, display_title=f'Release gates {OTHER_LOCK} image {OTHER_LOCK} (with live AWS)')]
-    assert history.earlier_runs(CANDIDATE, OWN_RUN, 'token') == {'neverBegan': [], 'verdicts': [
-        {'run': 'run-2', 'verdict': {'verdict': 2}}, {'run': 'run-3', 'verdict': {'verdict': 3}}]}
+    github['runs'] = [driver_run(OWN_RUN), titled(8, f'Release gates {OTHER_LOCK} image {DIGEST} (with live AWS)'), driver_run(7),
+                      titled(6, f'Release gates {CANDIDATE.id} (without live AWS)'), driver_run(5, head_branch='feature'),
+                      titled(4, f'Release gates {OTHER_LOCK} image {OTHER_LOCK} (with live AWS)')]
+    assert earlier() == {'notCounted': [], 'gaps': [], 'runs': [
+        {'run': f'run-{number}', 'commit': f'commit-{number}', 'verdict': {'verdict': number}, 'started': ['lock']}
+        for number in (7, 8)]}
 
 
 def test_a_run_repeated_in_place_has_no_readable_verdict(github):
-    github['runs'] = [driver_run(2, run_attempt=2)]
-    assert history.earlier_runs(CANDIDATE, OWN_RUN, 'token')['verdicts'] == [{'run': 'run-2', 'verdict': None}]
+    github['runs'] = [driver_run(8, run_attempt=2)]
+    assert [run['verdict'] for run in earlier()['runs']] == [None]
+
+
+def test_a_deleted_run_is_a_gap(github):
+    unrelated = titled(5, 'Release gates (without live AWS)')
+    for present, missing in (([driver_run(6), driver_run(8)], '7'), ([driver_run(6), driver_run(7)], '8'), ([], '6, 7, 8')):
+        github['runs'] = [unrelated, *present]
+        assert earlier()['gaps'] == [f'runs are missing on GitHub, so their results are unknown: numbers {missing}']
 
 
 REFUSED = {'name': 'lock', 'conclusion': 'failure', 'steps': [
@@ -55,17 +74,30 @@ REFUSED = {'name': 'lock', 'conclusion': 'failure', 'steps': [
 @pytest.mark.parametrize(('jobs', 'reason'), [
     ([], 'cancelled before any step ran'), ([REFUSED, WORKED | {'name': 'verdict'}], 'its inputs were refused')])
 def test_a_dispatch_that_never_began_is_listed_apart(github, jobs, reason):
-    github.update(runs=[driver_run(2, conclusion='cancelled')], jobs=jobs)
-    assert history.earlier_runs(CANDIDATE, OWN_RUN, 'token') == {
-        'verdicts': [], 'neverBegan': [{'run': 'run-2', 'actor': 'someone', 'reason': reason}]}
+    github.update(runs=[titled(7, 'Release gates (without live AWS)'), driver_run(8, conclusion='cancelled')], jobs=jobs)
+    assert earlier() == {'runs': [], 'gaps': [], 'notCounted': [{'run': 'run-8', 'actor': 'someone', 'reason': reason}]}
 
 
-@pytest.mark.parametrize('missing', [0, 1])
-def test_a_history_that_is_not_whole_writes_nothing(github, tmp_path, monkeypatch, missing):
-    lock, out = tmp_path / 'platform-lock.json', tmp_path / 'earlier.json'
-    lock.write_bytes(LOCK)
-    github.update(runs=[driver_run(2)], missing=missing)
+@pytest.fixture
+def lock(tmp_path):
+    path = tmp_path / 'platform-lock.json'
+    path.write_bytes(LOCK)
+    return path
+
+
+def test_the_command_writes_what_it_read_or_nothing(github, lock, tmp_path, monkeypatch):
+    out = tmp_path / 'earlier.json'
+    command = ['earlier', '--platform-lock', str(lock), '--run-id', str(OWN_RUN), '--run-number', str(OWN_RUN), '--out', str(out)]
     monkeypatch.setenv('GH_TOKEN', 'token')
-    code = history.main(['--platform-lock', str(lock), '--run-id', str(OWN_RUN), '--out', str(out)])
-    assert (code, out.exists()) == ((1, False) if missing else (0, True))
-    assert missing or len(json.loads(out.read_text())['verdicts']) == 1
+    github['runs'] = [driver_run(8)]
+    assert history.main(command) == 0 and len(json.loads(out.read_text())['runs']) == 1
+    out.unlink()
+    monkeypatch.delenv('GH_TOKEN')
+    assert history.main(command) == 1 and not out.exists()
+
+
+@pytest.mark.parametrize(('title', 'code'), [
+    (f'Release gates {CANDIDATE.id} image {DIGEST} (with live AWS)', 0), (f'Release gates {CANDIDATE.id} (with live AWS)', 1),
+    (f'Release gates  image {DIGEST} (with live AWS)', 1), ('Release gates  image  (with live AWS)', 1)])
+def test_a_run_that_later_runs_could_not_find_is_refused(lock, title, code):
+    assert history.main(['named', '--platform-lock', str(lock), '--title', title]) == code

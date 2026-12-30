@@ -88,13 +88,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - run: python -m pip install --quiet -r tools/requirements-validation.txt
       - name: Self-test release promise v2 admission
-        run: python -m pytest tools/test_release_promise_v2.py tools/test_rc_gate_window.py tools/test_rc_gate_window_ordering.py -q
+        run: python -m pytest tools/test_attempt_rule.py tools/test_producer_history.py tools/test_rig_fixes.py tools/test_release_promise_v2.py tools/test_rc_gate_window.py tools/test_rc_gate_window_ordering.py -q
       - name: Verify the frozen candidate lock
         if: ${{ inputs.lock_run_id != '' }}
         uses: ./.github/actions/candidate-lock

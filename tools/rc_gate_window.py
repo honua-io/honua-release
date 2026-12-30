@@ -2,9 +2,9 @@
 """rc admission: evaluate release promise v2 for one candidate from row receipts only.
 
 The candidate is its platform-lock.json; the file's sha256 is the candidate ID. Each built row's producer
-workflows are read from trunk history. Every run that names the candidate counts, every failed run on its server
-image counts too, and the newest, inside the
-window, passes only with a receipt that carries the candidate ID, executed: true, a non-zero check count with no
+workflows are read from their whole history. Every attempt that says something about the candidate's server image
+counts (tools/attempt_rule.py), and the newest run that names the candidate, inside the window, passes only with a
+receipt that carries the candidate ID, executed: true, a non-zero check count with no
 failures, and observed identities equal to the lock (tools/release_promise_v2.py). A waiver recorded in
 certification/rulings.v1.json can excuse one waivable row for one candidate.
 
@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
-import functools
 import http.client
 import io
 import itertools
@@ -42,7 +41,8 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, contenders, instant  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
-from retry_rule import unstarted_job_fault  # noqa: E402
+import producer_history  # noqa: E402
+import rig_fixes  # noqa: E402
 import run_history  # noqa: E402
 
 API = "https://api.github.com"
@@ -818,8 +818,8 @@ class ReceiptSource:
     commit: str = ""
 
 
-def _artifact_file(source: ReceiptSource, run_id: int, token: str) -> bytes | None:
-    """The file at the root of the one named artifact of a run, or None."""
+def _promise_receipt(source: ReceiptSource, run_id: int, token: str) -> dict | None:
+    """The document at the root of the one named artifact of a run, or None."""
     listing = _get(f"{API}/repos/{source.repo}/actions/runs/{run_id}/artifacts?per_page=100", token)
     found = [a for a in listing.get("artifacts") or []
              if a.get("name") == source.artifact and not a.get("expired")]
@@ -828,43 +828,10 @@ def _artifact_file(source: ReceiptSource, run_id: int, token: str) -> bytes | No
     blob = _get_bytes(f"{API}/repos/{source.repo}/actions/artifacts/{found[0]['id']}/zip", token, _RECEIPT_LIMIT + 1)
     try:
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            return archive.read(source.receipt)
-    except (KeyError, zipfile.BadZipFile):
-        return None
-
-
-def _promise_receipt(source: ReceiptSource, run_id: int, token: str) -> dict | None:
-    """The document in that file, or None."""
-    content = _artifact_file(source, run_id, token)
-    try:
-        doc = json.loads(content or b"")
-    except ValueError:
+            doc = json.loads(archive.read(source.receipt))
+    except (KeyError, zipfile.BadZipFile, ValueError):
         return None
     return doc if isinstance(doc, dict) else None
-
-
-LOCK_SOURCE = ReceiptSource("honua-io/honua-release", "release-train.yml", "platform-lock.json", "candidate-manifest")
-
-
-@functools.lru_cache(maxsize=1)
-def _locked_images(token: str) -> dict[str, str | None]:
-    """The server image of every candidate the release train froze. A candidate ID is the hash of its lock."""
-    listing = f"{API}/repos/{LOCK_SOURCE.repo}/actions/workflows/{LOCK_SOURCE.workflow}/runs?branch=trunk"
-    frozen, _ = _completed_history(listing, token, dt.datetime.min.replace(tzinfo=dt.timezone.utc))
-    locks = [lock for lock in (_artifact_file(LOCK_SOURCE, run["id"], token) for run in frozen) if lock]
-    candidates = [promise.Candidate.from_lock(lock) for lock in locks]
-    return {candidate.id: candidate.identities["serverDigest"] for candidate in candidates}
-
-
-def _server_digest(run: dict, token: str, candidate: promise.Candidate) -> str | None:
-    """The server image the run tested: the one it observed, or else the one locked by the candidate it names."""
-    observed = (run["receipt"] or {}).get("observed")
-    if isinstance(observed, dict) and isinstance(observed.get("serverDigest"), str):
-        return observed["serverDigest"]
-    named = promise.DIGEST_RE.findall(str(run.get("display_title")))
-    if not named or candidate.id in named:
-        return candidate.identities["serverDigest"] if named else None
-    return _locked_images(token).get(named[0])
 
 
 def commit_runs(source: ReceiptSource, token: str) -> list[dict] | None:
@@ -884,54 +851,22 @@ def _runs_with_receipts(source: ReceiptSource, token: str) -> list[dict] | None:
     return runs if runs is None else [run | {"receipt": _promise_receipt(source, run["id"], token)} for run in runs]
 
 
-def _with_failure_record(run: dict, repo: str, token: str) -> dict:
-    """The run with how its earlier attempts ended and, when it failed, whether it began and the rig fault GitHub recorded."""
-    run_url = f"{API}/repos/{repo}/actions/runs/{run['id']}"
-
-    def read(url: str) -> dict:
-        return _get(url, token)
-
-    known = run_history.with_history(run, run_url, read)
-    if run.get("status") != "completed" or run.get("conclusion") == "success":
-        return known
-    jobs = run_history.run_jobs(run_url, read)
-    left_nothing_to_judge = run.get("run_attempt") == 1 and run["receipt"] is None
-    return known | {"never_began": run_history.never_began(run, jobs),
-                    "fault": unstarted_job_fault(jobs) if left_nothing_to_judge else None}
-
-
-def _producer_runs(source: ReceiptSource, token: str, admission: promise.Admission) -> list[dict] | None:
-    """The producer's runs back to the re-run horizon, or None when that history could not be read in full.
-
-    A run that ended before the window proves nothing, but a failure of the candidate or its image in it still counts."""
-    since = admission.now - admission.window
-    listing = (f"{API}/repos/{source.repo}/actions/workflows/{urllib.parse.quote(source.workflow)}/runs?"
-               + urllib.parse.urlencode({"branch": "trunk"}))
-    raws, complete = _completed_history(listing, token, since - RERUN_HORIZON)
-    if not complete:
-        return None
-    runs = []
-    for run in map(_slim, raws):
-        if (instant(run.get("updated_at")) or since) >= since or promise.DIGEST_RE.search(str(run.get("display_title"))):
-            run["receipt"] = _promise_receipt(source, run["id"], token)
-            run = _with_failure_record(run, source.repo, token)
-            run["server_digest"] = _server_digest(run, token, admission.candidate)
-        runs.append(run)
-    return runs
-
-
 def _row_runs(row: dict, token: str, admission: promise.Admission) -> dict:
     producer, commit = row["producer"], admission.candidate.server_sha
     if row["id"] in promise.COMMIT_BOUND_ROWS:
         return {workflow: _runs_with_receipts(ReceiptSource(producer["repo"], workflow, row["receipt"], commit=commit), token)
                 for workflow in producer["workflows"]} if commit else {}
-    return {workflow: _producer_runs(ReceiptSource(producer["repo"], workflow, row["receipt"]), token, admission)
-            for workflow in producer["workflows"]}
+    reader = producer_history.Reader(
+        lambda url: _get(url, token),
+        lambda asked, run_id: _promise_receipt(ReceiptSource(asked.repo, asked.workflow, row["receipt"]), run_id, token),
+        rig_fixes.load())
+    return {workflow: producer_history.history(producer_history.Producer(row["id"], producer["repo"], workflow), reader,
+                                               admission.candidate) for workflow in producer["workflows"]}
 
 
 def fetch_promise_records(contract: dict, token: str, admission: promise.Admission) -> dict:
     """Runs of every built producer workflow, each with its row receipt: those on the candidate commit for a
-    commit-bound row, and the trunk runs inside the window for every other."""
+    commit-bound row, and every run there ever was for each other row."""
     records = {}
     for row in contract["rows"]:
         producer = row["producer"]

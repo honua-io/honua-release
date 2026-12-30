@@ -71,11 +71,16 @@ def built_row(row_id: str) -> dict:
     return row
 
 
+def history(row_id: str, runs: list[dict]) -> dict | list:
+    """The runs in the form their row is read in: every other row knows of gaps, a commit-bound one lists its commit."""
+    return runs if row_id in promise.COMMIT_BOUND_ROWS else {"runs": runs, "gaps": []}
+
+
 def verdict(row_id: str, runs: list[dict] | None = None, **receipt_changes) -> dict:
     row = built_row(row_id)
     workflow = row["producer"]["workflows"][0]
     runs = runs if runs is not None else [run(row_id, workflow, receipt=receipt(row_id, **receipt_changes))]
-    return promise.evaluate_row(row, {workflow: runs}, ADMISSION)
+    return promise.evaluate_row(row, {workflow: history(row_id, runs)}, ADMISSION)
 
 
 def test_committed_contract_has_the_fifteen_founder_rows():
@@ -139,11 +144,15 @@ def test_a_newer_failed_run_for_the_candidate_supersedes_an_older_pass():
     assert verdict("install", [older, newer])["reason"].endswith(": run conclusion failure")
 
 
-def test_a_newer_run_that_names_no_candidate_supersedes_an_older_pass():
-    workflow = "candidate-round.yml"
-    older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-09T11:00:00Z")
-    rerun = run("install", workflow, 2, conclusion="failure", receipt=None, display_title="install retry")
-    assert verdict("install", [older, rerun])["reason"].endswith(": run conclusion failure")
+def test_a_run_that_names_no_candidate_counts_for_nothing_and_is_listed():
+    named = soak(1, 9)
+    unnamed = soak(2, 10, conclusion="failure", display_title="AOT soak dev-local", receipt=None,
+                   triggering_actor={"login": "someone"})
+    result = verdict("aot-soak", [named, unnamed])
+    assert result["status"] == "PASS" and result["notCounted"] == [
+        {"run": unnamed["html_url"], "actor": "someone", "reason": "it names no candidate"}]
+    proving = soak(2, 10, display_title="AOT soak dev-local")
+    assert verdict("aot-soak", [proving])["reason"] == "gate-rc2-aot-soak.yml: no run names this candidate"
 
 
 def test_routine_runs_without_a_candidate_do_not_supersede_a_pass():
@@ -168,7 +177,8 @@ def test_a_green_run_without_a_receipt_fails():
     assert verdict("install", [green])["reason"].endswith(": receipt observedAt is not inside its run")
 
 
-FAULT = "GitHub started no step of verify"
+FAULT = "GitHub ran no step of any job and failed verify"
+OTHER = "sha256:" + "e" * 64
 FAILED_CHECKS = receipt("aot-soak", status="fail", checks={"total": 12, "failed": 3}, observedAt="2026-12-09T10:30:00Z")
 
 
@@ -178,66 +188,100 @@ def soak(run_id: int, day: int, **changes) -> dict:
     return run("aot-soak", "gate-rc2-aot-soak.yml", run_id, **times | changes)
 
 
+def attempt(run_id: int, **changes) -> dict:
+    return {"run": f"https://github.com/run/{run_id}", "actor": "someone", "conclusion": "failure", "neverBegan": None,
+            "fault": None} | changes
+
+
+def lost_soak(run_id: int, day: int, **changes) -> dict:
+    return soak(run_id, day, **{"conclusion": "failure", "receipt": None, "attempts": [attempt(run_id, fault=FAULT)]} | changes)
+
+
 @pytest.mark.parametrize("failed", [
     {"conclusion": "failure", "receipt": FAILED_CHECKS}, {"receipt": FAILED_CHECKS}, {"receipt": None},
     {"conclusion": "failure", "receipt": None}, {"conclusion": "cancelled", "receipt": None},
-    {"earlier_conclusions": ["failure"]}],
+    {"attempts": [attempt(1), attempt(1, conclusion="success")]}],
     ids=["failed checks", "a green run with failed checks", "no receipt", "no record", "cancelled", "a failed attempt"])
-@pytest.mark.parametrize("day", [1, 9], ids=["before the window", "in the window"])
-def test_a_later_pass_does_not_hide_a_failed_run_of_the_candidate(failed, day):
-    result = verdict("aot-soak", [soak(1, day, **failed), soak(2, 10)])
-    assert result["status"] == "FAIL" and "/actions/runs/1 did not pass" in result["reason"]
+@pytest.mark.parametrize("started", ["2026-06-01T10:00:00Z", "2026-12-09T10:00:00Z"], ids=["long ago", "in the window"])
+def test_a_later_pass_does_not_hide_a_failed_run_of_the_candidate(failed, started):
+    result = verdict("aot-soak", [soak(1, 9, **failed | {"run_started_at": started}), soak(2, 10)])
+    assert result["status"] == "FAIL" and "/1 did not pass" in result["reason"]
 
 
 def test_one_run_lost_to_the_rig_is_retried_once_and_both_runs_are_shown():
-    lost = soak(1, 9, conclusion="failure", receipt=None, fault=FAULT)
-    result = verdict("aot-soak", [lost, soak(2, 10)])
+    result = verdict("aot-soak", [lost_soak(1, 9), soak(2, 10)])
     assert result["status"] == "PASS" and result["retries"] == [{
-        "workflow": "gate-rc2-aot-soak.yml", "failedRun": lost["html_url"], "problem": "run conclusion failure",
+        "workflow": "gate-rc2-aot-soak.yml", "failedRun": "https://github.com/run/1", "problem": "run conclusion failure",
         "fault": FAULT, "retryRun": soak(2, 10)["html_url"]}]
     report = promise.render_markdown({"candidateId": "x", "admissible": True, "rows": [result], "waivers": [],
                                       "refusedWaivers": []})
-    assert lost["html_url"] in report and FAULT in report
-    assert "one full retry is allowed" in verdict("aot-soak", [lost])["reason"]
-    again = soak(3, 8, conclusion="failure", receipt=None, fault=FAULT)
-    assert verdict("aot-soak", [again, lost, soak(2, 10)])["status"] == "FAIL"
+    assert "https://github.com/run/1" in report and FAULT in report
+    assert "one full retry is allowed" in verdict("aot-soak", [lost_soak(1, 9)])["reason"]
+    assert verdict("aot-soak", [lost_soak(3, 8), lost_soak(1, 9), soak(2, 10)])["status"] == "FAIL"
 
 
-OTHER = "sha256:" + "e" * 64
-IDLE = {"run": "https://github.com/idle", "actor": "someone", "reason": "its inputs were refused"}
+def test_the_workflows_of_one_case_share_its_one_retry():
+    row = ROWS["supply"]
+    first, second = row["producer"]["workflows"]
+    earlier = {"run_started_at": "2026-12-09T10:00:00Z", "updated_at": "2026-12-09T11:00:00Z", "conclusion": "failure",
+               "receipt": None}
+    records = {name: {"gaps": [], "runs": [run("supply", name, number), run(
+        "supply", name, number + 10, **earlier, attempts=[attempt(number + 10, fault=FAULT)])]}
+        for number, name in enumerate((first, second), 1)}
+    assert "2 attempts did not pass" in promise.evaluate_row(row, records, ADMISSION)["reason"]
+    records[second]["runs"].pop()
+    assert promise.evaluate_row(row, records, ADMISSION)["status"] == "PASS"
+
+
+def test_a_gap_in_the_history_is_red():
+    row = built_row("aot-soak")
+    record = {"gate-rc2-aot-soak.yml": {"runs": [soak(2, 10)], "gaps": ["runs are missing on GitHub"]}}
+    assert "runs are missing on GitHub" in promise.evaluate_row(row, record, ADMISSION)["reason"]
 
 
 def soak_of_another_candidate(run_id: int, day: int, **changes) -> dict:
     return soak(run_id, day, **{"display_title": f"AOT soak {OTHER}", "receipt": None, "conclusion": "failure",
-                                "server_digest": CANDIDATE.identities["serverDigest"]} | changes)
+                                "server_digest": CANDIDATE.identities["serverDigest"], "attempts": [attempt(run_id)]} | changes)
 
 
 @pytest.mark.parametrize(("changes", "status"), [
-    ({}, "FAIL"), ({"server_digest": None}, "FAIL"), ({"conclusion": "success", "receipt": {"status": "fail"}}, "FAIL"),
-    ({"conclusion": "success", "earlier_conclusions": ["failure"]}, "FAIL"), ({"fault": FAULT}, "PASS"),
-    ({"server_digest": "sha256:" + "f" * 64}, "PASS"), ({"conclusion": "success"}, "PASS"), ({"never_began": IDLE}, "PASS")],
+    ({}, "FAIL"), ({"server_digest": "unknown"}, "FAIL"),
+    ({"conclusion": "success", "receipt": {"status": "fail"}, "attempts": []}, "FAIL"),
+    ({"conclusion": "success", "attempts": [attempt(1), attempt(1, conclusion="success")]}, "FAIL"),
+    ({"attempts": [attempt(1, fault=FAULT)]}, "PASS"), ({"server_digest": "sha256:" + "f" * 64}, "PASS"),
+    ({"conclusion": "success", "attempts": []}, "PASS"), ({"status": "in_progress", "conclusion": None}, "PASS"),
+    ({"attempts": [attempt(1, neverBegan="cancelled before any step ran")]}, "PASS")],
     ids=["same image", "unknown image", "failed checks", "failed attempt", "a rig fault", "another image", "it passed",
-         "it never began"])
+         "it still runs", "it never began"])
 def test_a_failure_follows_the_server_image_to_the_next_candidate(changes, status):
     result = verdict("aot-soak", [soak_of_another_candidate(1, 9, **changes), soak(2, 10)])
     assert result["status"] == status
-    assert status == "PASS" or "another candidate failed with" in result["reason"]
+    assert status == "PASS" or f"AOT soak {OTHER} failed with" in result["reason"] or "run conclusion failure" in result["reason"]
 
 
 def test_a_later_failure_of_the_server_image_undoes_a_pass_until_it_is_retried():
-    later = soak_of_another_candidate(3, 10, fault=FAULT, run_started_at="2026-12-10T12:00:00Z",
-                                      updated_at="2026-12-10T12:30:00Z")
+    later = soak_of_another_candidate(3, 10, run_started_at="2026-12-10T12:00:00Z", updated_at="2026-12-10T12:30:00Z",
+                                      attempts=[attempt(3, fault=FAULT)])
     assert "one full retry is allowed" in verdict("aot-soak", [soak(2, 10), later])["reason"]
 
 
 def test_a_run_that_never_began_is_listed_but_is_no_attempt():
-    idle = soak(3, 9, conclusion="failure", receipt=None, never_began=IDLE)
-    result = verdict("aot-soak", [idle, soak(1, 8, conclusion="failure", receipt=None, fault=FAULT), soak(2, 10)])
-    assert result["status"] == "PASS" and result["neverBegan"] == [IDLE]
-    assert "https://github.com/idle by someone, its inputs were refused" in promise.render_markdown(
+    idle = soak(3, 10, conclusion="failure", receipt=None, run_started_at="2026-12-10T12:00:00Z",
+                attempts=[attempt(3, neverBegan="its inputs were refused")])
+    listed = [{"run": "https://github.com/run/3", "actor": "someone", "reason": "its inputs were refused"}]
+    result = verdict("aot-soak", [idle, lost_soak(1, 8), soak(2, 10)])
+    assert result["status"] == "PASS" and result["notCounted"] == listed
+    assert "https://github.com/run/3 by someone, its inputs were refused" in promise.render_markdown(
         {"candidateId": "x", "admissible": True, "rows": [result], "waivers": [], "refusedWaivers": []})
     alone = verdict("aot-soak", [idle])
-    assert alone["status"] == "FAIL" and alone["neverBegan"] == [IDLE]
+    assert alone["status"] == "FAIL" and alone["notCounted"] == listed
+
+
+def test_a_failure_on_another_branch_is_listed():
+    elsewhere = soak(1, 9, conclusion="failure", receipt=None, head_branch="feature", triggering_actor={"login": "someone"},
+                     server_digest=CANDIDATE.identities["serverDigest"])
+    result = verdict("aot-soak", [elsewhere, soak(2, 10)])
+    assert result["status"] == "PASS" and result["notCounted"][0]["reason"] == "it ran on feature, not trunk"
 
 
 def test_a_pass_older_than_the_window_does_not_count():
@@ -246,7 +290,7 @@ def test_a_pass_older_than_the_window_does_not_count():
 
 def test_a_run_outside_trunk_or_the_window_fails():
     workflow = "candidate-round.yml"
-    assert "trusted trunk run" in verdict("install", [run("install", workflow, head_branch="feature")])["reason"]
+    assert "no run names this candidate" in verdict("install", [run("install", workflow, head_branch="feature")])["reason"]
     fork = run("install", workflow, head_repository={"full_name": "someone/honua-release"})
     assert "trusted trunk run" in verdict("install", [fork])["reason"]
     old = run("install", workflow, run_started_at="2026-11-01T10:00:00Z", updated_at="2026-11-01T11:00:00Z",
@@ -257,10 +301,10 @@ def test_a_run_outside_trunk_or_the_window_fails():
 def test_every_producer_of_a_multi_workflow_row_must_pass():
     row = ROWS["sdk-contract"]
     first, second = row["producer"]["workflows"]
-    records = {first: [run("sdk-contract", first)], second: []}
+    records = {first: {"runs": [run("sdk-contract", first)], "gaps": []}, second: {"runs": [], "gaps": []}}
     result = promise.evaluate_row(row, records, ADMISSION)
     assert result["reason"] == f"{second}: no run names this candidate"
-    records[second] = [run("sdk-contract", second, 2)]
+    records[second]["runs"] = [run("sdk-contract", second, 2)]
     assert promise.evaluate_row(row, records, ADMISSION)["status"] == "PASS"
 
 
