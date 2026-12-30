@@ -95,7 +95,7 @@ def records(uses=None, run_id=RUN):
     return [{'schema': fixture_revisions.SCHEMA, 'gate': gate, 'job': job, 'runId': run_id, 'runAttempt': '1',
              'fixtures': uses.get((gate, job), [dict(DECLARED)])}
             for gate, jobs in fixture_revisions.FIXTURE_GATES.items() for job in jobs]
-PROTECTED = [{'id': 7, 'target': 'tag', 'enforcement': 'active',
+PROTECTED = [{'id': 7, 'target': 'tag', 'enforcement': 'active', 'bypass_actors': [],
               'conditions': {'ref_name': {'include': ['refs/tags/nightly-lock/**'], 'exclude': []}},
               'rules': [{'type': 'deletion'}, {'type': 'update'}, {'type': 'non_fast_forward'}]}]
 
@@ -560,6 +560,9 @@ def test_a_missing_binding_mints_nothing(inputs, tmp_path):
     None, [],
     [{**PROTECTED[0], 'enforcement': 'evaluate'}],
     [{**PROTECTED[0], 'target': 'branch'}],
+    [{**PROTECTED[0], 'bypass_actors': [{'actor_type': 'RepositoryRole', 'actor_id': 5, 'bypass_mode': 'always'}]}],
+    [{k: v for k, v in PROTECTED[0].items() if k != 'bypass_actors'}],
+    [{**PROTECTED[0], 'bypass_actors': None}],
     [{**PROTECTED[0], 'rules': [{'type': 'update'}]}],
     [{**PROTECTED[0], 'rules': [{'type': 'deletion'}]}],
     [{**PROTECTED[0], 'conditions': {'ref_name': {'include': ['refs/tags/v*'], 'exclude': []}}}],
@@ -569,6 +572,19 @@ def test_a_missing_binding_mints_nothing(inputs, tmp_path):
 def test_unprotected_lock_refs_mint_nothing(inputs, tmp_path, rulesets):
     report, paths = inputs
     refuses_before_signing(report, paths, tmp_path, 'no active tag ruleset', rulesets=rulesets)
+
+
+def test_lock_ref_protected_requires_empty_bypass_actors():
+    ref = 'refs/tags/nightly-lock/2026.1-rc.3'
+    assert nightly.lock_ref_protected(PROTECTED, ref)
+    omitted = [{k: v for k, v in PROTECTED[0].items() if k != 'bypass_actors'}]
+    non_empty = [{**PROTECTED[0], 'bypass_actors': [{'actor_type': 'RepositoryRole', 'actor_id': 5, 'bypass_mode': 'always'}]}]
+    assert not nightly.lock_ref_protected(omitted, ref)
+    assert not nightly.lock_ref_protected(non_empty, ref)
+    assert not nightly.lock_ref_protected([{**PROTECTED[0], 'bypass_actors': None}], ref)
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[1] / '.github/workflows/nightly-certification.yml').read_text())
+    step = next(s for s in workflow['jobs']['mint']['steps'] if s.get('name') == 'Read the rulesets that protect lock tags')
+    assert step['env']['GH_TOKEN'] == '${{ secrets.RELEASE_GH_TOKEN || github.token }}'
 
 
 def test_ruleset_patterns_cover_the_next_lock_ref():

@@ -792,9 +792,11 @@ def _ref_pattern(pattern: str) -> re.Pattern:
 
 
 def lock_ref_protected(rulesets: list, ref: str) -> bool:
-    """True when an active tag ruleset covering `ref` forbids deleting and moving it."""
+    """True when an active tag ruleset covering `ref` forbids deleting and moving it with no bypass actors."""
     for ruleset in rulesets if isinstance(rulesets, list) else []:
         if not isinstance(ruleset, dict) or ruleset.get('target') != 'tag' or ruleset.get('enforcement') != 'active':
+            continue
+        if ruleset.get('bypass_actors') != []:
             continue
         names = (ruleset.get('conditions') or {}).get('ref_name') or {}
         if not any(_ref_pattern(str(p)).match(ref) for p in names.get('include') or []):
@@ -915,7 +917,7 @@ def mint(report: dict, manifest: Path, matrix: Path, history: Path, output: Path
     if published is None or label in published:
         raise ValueError(f'no lock minted: {LOCK_REFS}{label} is not known to be unpublished')
     if not lock_ref_protected(rulesets, LOCK_REFS + label):
-        raise ValueError(f'no lock minted: no active tag ruleset forbids deleting or moving {LOCK_REFS}{label}')
+        raise ValueError(f'no lock minted: no active tag ruleset without bypass actors forbids deleting or moving {LOCK_REFS}{label}')
     with tempfile.TemporaryDirectory(prefix='.fixtures-') as scratch:
         from platform_lock_bundle import bind_qualification
         if qualification_lock is None or post_gate_evidence is None:

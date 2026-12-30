@@ -631,7 +631,7 @@ jobs:
       # nothing unless an active tag ruleset forbids deleting and moving refs/tags/nightly-lock/*.
       - name: Read the rulesets that protect lock tags
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
         run: |
           set -euo pipefail
           ids="$(gh api "repos/${GITHUB_REPOSITORY}/rulesets?includes_parents=true&per_page=100" --jq '.[].id')"
