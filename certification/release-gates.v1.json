@@ -37,7 +37,7 @@
       "state": "planned",
       "evidence": "case-results",
       "liveAws": true,
-      "missing": "live-failure-suite.yml cannot be called by the driver and its summary names no candidate"
+      "missing": "live-failure-suite.yml cannot be called by the driver, its summary names no candidate, and its standard and high-availability runs must be combined to cover all planned cases"
     },
     "stack-changes": {
       "state": "planned",
@@ -111,6 +111,7 @@
         {"id": "upgrade_bad_image", "producer": "live-failure-suite"},
         {"id": "upgrade_good_config", "producer": "live-failure-suite"},
         {"id": "upgrade_bad_config", "producer": "live-failure-suite"},
+        {"id": "mixed_load_rolling_update", "producer": "live-failure-suite"},
         {"id": "upgrade-good-template", "producer": "stack-changes"},
         {"id": "upgrade-bad-template", "producer": "stack-changes"},
         {"id": "upgrade-good-schema", "producer": "stack-changes"},

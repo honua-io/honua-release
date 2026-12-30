@@ -97,6 +97,7 @@ CAUSE_EVIDENCE: dict[str, tuple[CauseEvidence, ...]] = {
     ),
     "upgrade_good_image": QUIET_UPGRADE,
     "upgrade_good_config": QUIET_UPGRADE,
+    "mixed_load_rolling_update": QUIET_UPGRADE,
 }
 
 
