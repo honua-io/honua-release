@@ -1,5 +1,7 @@
 schema: honua.ai-journey-task-set/v1
 skill: honua-cloudformation-setup
+changed_after_results:
+  - '2026-12-30: the answer format says that needless topics are counted, not questions; no check changed'
 tasks:
   - id: everything-said
     opening: >-

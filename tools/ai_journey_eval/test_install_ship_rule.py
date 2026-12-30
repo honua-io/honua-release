@@ -7,6 +7,7 @@ from ai_journey_eval import install_ship_rule
 from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.install_ship_rule import FAIL, INCOMPLETE, PARTS, REQUIRED_MODELS, WAIVED_MODELS, decide, main, ship_problems
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
+from ai_journey_eval.pass_rule import NO_GAIN
 from ai_journey_eval.trial_seal import SEAL, seal_campaign
 
 
@@ -20,8 +21,9 @@ GOOD = {'intake': report(), 'procedure': report(), 'parameters': report(gain=Fal
 
 def test_the_parameters_need_no_gain_but_the_claimed_parts_do():
     assert ship_problems(GOOD) == []
+    assert ship_problems(GOOD | {'parameters': report(NO_GAIN, gain=False)}) == []
     for part in ('intake', 'procedure'):
-        problems = ship_problems(GOOD | {part: report(gain=False)})
+        problems = ship_problems(GOOD | {part: report(NO_GAIN, gain=False)})
         assert len(problems) == len(REQUIRED_MODELS) and all(problem.startswith(f'{part}: no gain') for problem in problems)
 
 

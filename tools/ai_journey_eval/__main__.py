@@ -76,18 +76,20 @@ def _install_part(arguments: argparse.Namespace) -> JourneyPart:
 
 def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPart]:
     if arguments.server_image:
-        tasks, part = TASK_SETS / 'operate.yaml', Operate(arguments.server_image)
+        path = arguments.tasks or TASK_SETS / 'operate.yaml'
+        task_set = load_task_set(path)
+        part = Operate(arguments.server_image, task_set.situations)
     else:
-        tasks, part = TASK_SETS / INSTALL_TASK_SETS[arguments.part], _install_part(arguments)
-    path = arguments.tasks or tasks
-    task_set = load_task_set(path)
+        path = arguments.tasks or TASK_SETS / INSTALL_TASK_SETS[arguments.part]
+        task_set, part = load_task_set(path), _install_part(arguments)
     for task in task_set.tasks:
         part.validate(task)
     return path, task_set, part
 
 
-def _held_out(task_set: TaskSet) -> list[str]:
-    return [task.id for task in task_set.tasks if task.held_out]
+def _about_tasks(task_set: TaskSet) -> dict:
+    return {'heldOut': [task.id for task in task_set.tasks if task.held_out], 'blocked': dict(task_set.blocked),
+            'changedAfterResults': list(task_set.changed_after_results)}
 
 
 def _paths_to_hide(*inputs: Path | None) -> tuple[Path, ...]:
@@ -109,7 +111,7 @@ def run(arguments: argparse.Namespace) -> int:
     shutil.copytree(arguments.skill, skill)
     campaign = Campaign(part, task_set, skill, hidden, arguments.output)
     header = {'schema': CAMPAIGN_SCHEMA, 'taskSetSha256': _file_digest(tasks), **part.identity(),
-              'scorerSha256': _scorer_digest(part), 'heldOut': _held_out(task_set),
+              'scorerSha256': _scorer_digest(part), **_about_tasks(task_set),
               'answerContract': part.answer_contract, 'skillSha256': tree_digest(skill),
               **_agents(arguments.models),
               'planned': planned}
@@ -166,10 +168,11 @@ def rescore(arguments: argparse.Namespace) -> int:
     if header['answerContract'] != part.answer_contract:
         raise SystemExit('the agents were asked for another answer format')
     tasks = {task.id: task for task in task_set.tasks}
+    header['planned'] = [trial for trial in header['planned'] if trial['task'] not in task_set.blocked]
     if {trial['task'] for trial in header['planned']} != tasks.keys():
         raise SystemExit('the runs do not cover exactly the tasks of this task set')
-    records = [rescore_trial(json.loads(path.read_bytes()), tasks, part)
-               for path in sorted(arguments.directory.glob('trials/*/trial.json'))]
+    recorded = (json.loads(path.read_bytes()) for path in sorted(arguments.directory.glob('trials/*/trial.json')))
+    records = [rescore_trial(record, tasks, part) for record in recorded if record['task'] in tasks]
     arguments.output.mkdir(parents=True)
     for record in records:
         directory = arguments.output / 'trials' / '-'.join(map(str, trial_key(record)))
@@ -178,7 +181,7 @@ def rescore(arguments: argparse.Namespace) -> int:
     if (arguments.directory / CRASHED).is_dir():
         shutil.copytree(arguments.directory / CRASHED, arguments.output / CRASHED)
     header |= {'taskSetSha256': _file_digest(tasks_path), 'scorerSha256': _scorer_digest(part),
-               'heldOut': _held_out(task_set), 'rescoredFrom': str(arguments.directory)}
+               **_about_tasks(task_set), 'rescoredFrom': str(arguments.directory)}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     seal_campaign(arguments.output)
     return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
@@ -218,8 +221,10 @@ def report(arguments: argparse.Namespace) -> int:
         by_arm = ', '.join(f'{count} {arm}' for arm, count in sorted(failures.items()))
         result['readerFailures'] = (f'{failures.total()} attempts ({by_arm}) have no score because the reader gave no usable reading; '
                                     'they are never passes, and the verdict stays invalid until they are run again')
-    result |= {'trialDigestsSha256': seals, 'modelIds': json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())['models'],
-               'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS}
+    header = json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())
+    result |= {'trialDigestsSha256': seals, 'modelIds': header['models'], 'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS,
+               'tasksBlockedByAServerFault': header.get('blocked', {}),
+               'scoringChangedAfterResults': header.get('changedAfterResults', [])}
     text = json.dumps(result, indent=2) + '\n'
     last = arguments.directories[-1]
     (last / 'report.json').write_text(text, encoding='utf-8')

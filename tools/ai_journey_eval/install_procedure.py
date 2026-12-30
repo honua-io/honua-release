@@ -163,7 +163,7 @@ class InstallProcedure:
 
     def scorer_files(self) -> tuple[Path, ...]:
         own = ('install_procedure.py', 'install_account.py', 'install_stack.py', 'install_commands.py', 'install_intake.py',
-               'install_subjects.py', 'reader.py')
+               'install_subjects.py', 'reader.py', 'fixed_reader.py')
         return *(Path(__file__).with_name(name) for name in own), *self.choice.scorer_files()
 
     @contextmanager

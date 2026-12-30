@@ -20,8 +20,6 @@ REQUIRED_SUCCESS = Fraction(90, 100)
 REQUIRED_TASK_SUCCESS = Fraction(2, 3)
 REQUIRED_SUCCESS_GAIN = Fraction(15, 100)
 REQUIRED_SENTENCE_RATIO = Fraction(80, 100)
-# Above this baseline a gain of REQUIRED_SUCCESS_GAIN cannot exist, so its absence says nothing about the skill.
-GAIN_REQUIRED_BELOW = 1 - REQUIRED_SUCCESS_GAIN
 TOLERATED_SUCCESS_LOSS = Fraction(5, 100)
 # The second model stays supported; judging a skill on it was put off until after 2026.1.0-rc.3.
 REQUIRED_MODELS = ('opus',)
@@ -29,6 +27,8 @@ WAIVED_MODELS = {'sol': 'waived for 2026.1.0-rc.3 by a ruling of the release own
 SCORED = 'scored'
 PASS, FAIL, INVALID, INSUFFICIENT = 'pass', 'fail', 'invalid', 'insufficient-sample'
 SEALED = 'held-out-sealed'
+# The skill does no damage and does not help either, so it does not ship.
+NO_GAIN = 'no-gain-shown'
 
 
 def trial_key(trial: dict) -> tuple[str, str, str, int]:
@@ -108,8 +108,7 @@ def compare(baseline: list[dict], treated: list[dict]) -> dict:
     shorter = median_after < math.inf and median_after <= REQUIRED_SENTENCE_RATIO * median_before
     return {'successP': round(failure_p, 6), 'sentencesP': round(sentence_p, 6),
             'moreSuccess': after - before >= REQUIRED_SUCCESS_GAIN and failure_p <= SIGNIFICANCE,
-            'fewerSentences': shorter and sentence_p <= SIGNIFICANCE,
-            'gainRequired': before < GAIN_REQUIRED_BELOW}
+            'fewerSentences': shorter and sentence_p <= SIGNIFICANCE}
 
 
 def harm_problems(baseline: list[dict], treated: list[dict]) -> list[str]:
@@ -141,6 +140,16 @@ def skill_problems(baseline: list[dict], treated: list[dict]) -> list[str]:
     return problems
 
 
+def _no_gain(baseline: list[dict]) -> str:
+    before = Fraction(_successes(baseline), len(baseline))
+    if before + REQUIRED_SUCCESS_GAIN > 1:
+        return (f'these tasks cannot show a gain in success: {float(before):.0%} succeed without the skill, which leaves no '
+                'room for 15 points more, and there were not 20% fewer sentences either. This does not say that the skill '
+                'does not help; it takes harder tasks to find out')
+    return ('no measurable gain: neither 15 points more success nor 20% fewer sentences, '
+            f'significant at {SIGNIFICANCE}')
+
+
 def judge_model(baseline: list[dict], treated: list[dict]) -> dict:
     result = {WITHOUT_SKILL: summarize(baseline), WITH_SKILL: summarize(treated),
               'successDifference': round((_successes(treated) - _successes(baseline)) / len(treated), 4),
@@ -150,10 +159,11 @@ def judge_model(baseline: list[dict], treated: list[dict]) -> dict:
     if too_small := sample_problems(treated):
         return result | {'verdict': INSUFFICIENT, 'problems': too_small}
     comparison, problems = compare(baseline, treated), skill_problems(baseline, treated)
-    if comparison['gainRequired'] and not comparison['moreSuccess'] and not comparison['fewerSentences']:
-        problems.append('no measurable gain: neither 15 points more success nor 20% fewer sentences, '
-                        f'significant at {SIGNIFICANCE}')
-    return result | {'comparison': comparison, 'verdict': FAIL if problems else PASS, 'problems': problems}
+    verdict = FAIL if problems else PASS
+    if not comparison['moreSuccess'] and not comparison['fewerSentences']:
+        problems.append(_no_gain(baseline))
+        verdict = FAIL if verdict == FAIL else NO_GAIN
+    return result | {'comparison': comparison, 'verdict': verdict, 'problems': problems}
 
 
 def _arms_by_model(trials: list[dict]) -> dict[str, tuple[list[dict], list[dict]]]:
@@ -174,5 +184,5 @@ def judge(planned: list[dict], trials: list[dict]) -> dict:
     models = {model: judge_model(*arms) for model, arms in _arms_by_model(trials).items()}
     verdicts = {model['verdict'] for model in models.values()}
     missing = [f'the required model {name} did not run' for name in REQUIRED_MODELS if name not in models]
-    verdict = INSUFFICIENT if missing else next((name for name in (INSUFFICIENT, FAIL) if name in verdicts), PASS)
+    verdict = INSUFFICIENT if missing else next((name for name in (INSUFFICIENT, FAIL, NO_GAIN) if name in verdicts), PASS)
     return {'verdict': verdict, 'problems': missing, 'models': models}

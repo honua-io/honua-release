@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 
 from ai_journey_eval.agents import AGENTS
-from ai_journey_eval.pass_rule import FAIL, INSUFFICIENT, PASS, REQUIRED_MODELS, SEALED, WAIVED_MODELS, judge
+from ai_journey_eval.pass_rule import FAIL, INSUFFICIENT, NO_GAIN, PASS, REQUIRED_MODELS, SEALED, WAIVED_MODELS, judge
 from ai_journey_eval.recorded_campaigns import load_campaigns, treated_plans
 from ai_journey_eval.trial_seal import REPORT, require_unchanged
 
@@ -26,7 +26,7 @@ SAME_INPUTS = ('skillSha256', 'templateSha256', 'models')
 def ship_problems(reports: dict[str, dict]) -> list[str]:
     """`reports` are revealed reports by part. A part that is good without the skill gives the skill nothing to claim."""
     problems = [f'{part}: the verdict is {reports[part]["verdict"]}, not {PASS}'
-                for part in reports if reports[part]['verdict'] not in (PASS, INSUFFICIENT)]
+                for part in reports if reports[part]['verdict'] not in (PASS, INSUFFICIENT, NO_GAIN)]
     for part in CLAIMED_PARTS:
         for model, result in reports[part].get('models', {}).items():
             comparison = result.get('comparison', {})

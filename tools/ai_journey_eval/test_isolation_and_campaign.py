@@ -87,6 +87,15 @@ def test_sandbox_drops_capabilities_before_exec(tmp_path):
     assert fields['NoNewPrivs'] == '1'
 
 
+@pytest.mark.parametrize('tool_input,opened', [
+    ({'skill': SKILL}, True), ({'file_path': f'.claude/skills/{SKILL}/SKILL.md'}, True),
+    ({'query': f'select:mcp__{SKILL}__look'}, False)])
+def test_a_server_with_the_skills_name_is_not_the_skill(tool_input, opened):
+    used = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'input': tool_input}]}}
+    finished = {'type': 'result', 'session_id': 's', 'result': 'Answer.'}
+    assert ClaudeCli().read_turn(lines(used, finished), SKILL).skill_opened is opened
+
+
 def test_claude_transcript():
     started = {'type': 'system', 'subtype': 'init', 'skills': [SKILL], 'mcp_servers': [{'name': 'x'}]}
     opened = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'input': {'skill': SKILL}}]}}

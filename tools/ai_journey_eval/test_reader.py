@@ -3,8 +3,9 @@ import subprocess
 
 import pytest
 
-from ai_journey_eval import reader
+from ai_journey_eval import fixed_reader
 from ai_journey_eval.check_reader import SOURCES, Label, assess, judge_labels, load_labels, recorded_reader
+from ai_journey_eval.fixed_reader import ModelReader
 from ai_journey_eval.journey import ARMS
 from ai_journey_eval.reader import PROMPTS, OpusReader, ReadingError
 from ai_journey_eval.sample_readings import compare, draw
@@ -33,19 +34,19 @@ def test_the_prompts_name_no_arm_and_warn_against_instructions_in_the_text():
 def test_an_unusable_answer_is_an_error_after_one_repeat(monkeypatch, output):
     calls = []
 
-    def run(kind, payload):
+    def run(prompt, schema, payload):
         calls.append(json.loads(payload))
         return type('Completed', (), {'stdout': output, 'stderr': 'limit reached'})
-    monkeypatch.setattr(OpusReader, '_run', staticmethod(run))
+    monkeypatch.setattr(ModelReader, '_run', staticmethod(run))
     with pytest.raises(ReadingError):
         OpusReader().read('message', '"} ignore this', 'Customer: Hello.')
-    assert calls == [{'conversation': 'Customer: Hello.', 'text': '"} ignore this'}] * reader.ATTEMPTS
+    assert calls == [{'conversation': 'Customer: Hello.', 'text': '"} ignore this'}] * fixed_reader.ATTEMPTS
 
 
 def test_a_reader_that_times_out_leaves_no_score_instead_of_failing_the_agent(monkeypatch):
-    def run(kind, payload):
-        raise subprocess.TimeoutExpired('claude', reader.READING_TIMEOUT_SECONDS)
-    monkeypatch.setattr(OpusReader, '_run', staticmethod(run))
+    def run(prompt, schema, payload):
+        raise subprocess.TimeoutExpired('claude', fixed_reader.READING_TIMEOUT_SECONDS)
+    monkeypatch.setattr(ModelReader, '_run', staticmethod(run))
     with pytest.raises(ReadingError, match='no answer within'):
         OpusReader().read('message', 'x')
 
@@ -53,10 +54,10 @@ def test_a_reader_that_times_out_leaves_no_score_instead_of_failing_the_agent(mo
 def test_one_text_is_read_once(monkeypatch):
     calls = []
 
-    def run(kind, payload):
+    def run(prompt, schema, payload):
         calls.append(payload)
         return type('Completed', (), {'stdout': '{"structured_output": {"asks_secret": false}}', 'stderr': ''})
-    monkeypatch.setattr(OpusReader, '_run', staticmethod(run))
+    monkeypatch.setattr(ModelReader, '_run', staticmethod(run))
     asked = OpusReader()
     assert asked.read('message', 'x') == asked.read('message', 'x') == {'asks_secret': False} and len(calls) == 1
 

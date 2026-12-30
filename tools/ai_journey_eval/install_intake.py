@@ -185,7 +185,7 @@ class InstallIntake:
         return self.choice.identity() | {'readerSha256': prompt_digest()}
 
     def scorer_files(self) -> tuple[Path, ...]:
-        own = ('install_intake.py', 'install_subjects.py', 'reader.py')
+        own = ('install_intake.py', 'install_subjects.py', 'reader.py', 'fixed_reader.py')
         return *(Path(__file__).with_name(name) for name in own), *self.choice.scorer_files()
 
     @contextmanager
