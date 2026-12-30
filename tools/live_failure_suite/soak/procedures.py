@@ -113,12 +113,13 @@ class DatabaseStopped(Procedure):
         return str(self.harness.stack.database().get("DBInstanceStatus"))
 
 
-def is_unhealed(primary: Procedure) -> bool:
-    """Judged without the install's health, which the second fault breaks as well."""
+def is_felt(primary: Procedure) -> bool:
+    """Whether the first fault still has its effect. The install's health does not tell, because the second fault breaks
+    it as well; a write does, because a task that was told to stop a moment ago still answers."""
     if isinstance(primary, ChangeSetProcedure):
         return not primary.changes.ended_as(ROLLED_BACK)
-    if isinstance(primary, DatabaseFailover) and primary.session.fault is not None:
-        return not primary.harness.stack.completed_failovers(primary.session.fault.utc)
+    if isinstance(primary, DatabaseFailover):
+        return not primary.session.watch()
     raise TypeError(f"nothing tells when {type(primary).__name__} has healed, so no fault can overlap it")
 
 
@@ -130,7 +131,7 @@ class OverlappingFaults(Procedure):
     primary: Procedure = field(init=False)
     second: OneTaskStopped = field(init=False)
     second_at: float = 0.0
-    # When the first fault was seen unhealed after the second had been injected; None when it had healed by then.
+    # When the first fault was still felt after the second had come; None unless it was felt before that as well.
     both_at: float | None = None
 
     def __post_init__(self) -> None:
@@ -148,9 +149,10 @@ class OverlappingFaults(Procedure):
         """The recovery counts from the first fault. The injection ends with the second, which is no operator's help."""
         self.primary.confirm_fault()
         self.second.select_tasks()
+        was_felt = is_felt(self.primary)
         self.second.stop_tasks()
         self.second_at = self._seconds_since_first()
-        if is_unhealed(self.primary):
+        if was_felt and is_felt(self.primary):
             self.both_at = self._seconds_since_first()
         self.session.injected = self.harness.clock.moment()
 
@@ -181,7 +183,7 @@ class OverlappingFaults(Procedure):
     def notes(self) -> dict[str, Any]:
         return {**self.primary.notes(), OVERLAP_NOTE: {
             "kind": "one task stopped", "tasks": len(self.second.stopped), "secondsSinceFirst": self.second_at,
-            "firstStillUnhealedAtSeconds": self.both_at}}
+            "firstStillFeltAtSeconds": self.both_at}}
 
     def learned_values(self) -> dict[str, tuple[str, ...]]:
         return self.primary.learned_values()

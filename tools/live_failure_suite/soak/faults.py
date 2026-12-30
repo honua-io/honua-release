@@ -31,15 +31,19 @@ from .procedures import DatabaseStopped, TasksStopped, WorkerKilledMustFinish, o
 from .telling import AlarmHeld, PlainCause, WatchdogStopped
 
 SECOND_TASK_LIMIT_SECONDS = CASES["ecs_task_kill"].pass_rule.max_recovery_seconds
-# Every alarm that lost tasks can rightly raise, by its id in the installer's template.
-TASK_LOSS_ALARMS = (
-    "OpsAlarmNoHealthyTargets", "OpsAlarmUnhealthyTargets", "OpsAlarmTasksBelowMinimum", "OpsAlarmTargetLatency",
-    "OpsAlarmTarget5xx", "OpsAlarmAlb5xx", "OpsAlarmEdge5xx", "OpsAlarmEdgeDown", "OpsAlarmEdgeLatency",
-    "OpsAlarmPublicProbe", "OpsAlarmHeartbeat", "OpsAlarmReadinessHealthy", "OpsAlarmSiteDown")
+# Alarms by their ids in the installer's template. A lost task rightly raises these while another one goes on serving.
+DEGRADED_ALARMS = (
+    "OpsAlarmUnhealthyTargets", "OpsAlarmTasksBelowMinimum", "OpsAlarmTargetLatency", "OpsAlarmTarget5xx",
+    "OpsAlarmAlb5xx", "OpsAlarmEdge5xx", "OpsAlarmEdgeLatency")
+# These say that nobody is served.
+OUTAGE_ALARMS = (
+    "OpsAlarmNoHealthyTargets", "OpsAlarmEdgeDown", "OpsAlarmPublicProbe", "OpsAlarmHeartbeat",
+    "OpsAlarmReadinessHealthy", "OpsAlarmSiteDown")
+SERVICE_LOSS_ALARMS = (*DEGRADED_ALARMS, *OUTAGE_ALARMS)
 IMPORT_LOAD_ALARMS = (
     "OpsAlarmDatabaseCpu", "OpsAlarmDatabaseMemory", "OpsAlarmDatabaseReadLatency", "OpsAlarmDatabaseWriteLatency")
 DATABASE_LOSS_ALARMS = (
-    *TASK_LOSS_ALARMS, *IMPORT_LOAD_ALARMS, "OpsAlarmDatabaseConnections", "OpsAlarmSelfCheckFailures")
+    *SERVICE_LOSS_ALARMS, *IMPORT_LOAD_ALARMS, "OpsAlarmDatabaseConnections", "OpsAlarmSelfCheckFailures")
 # A release that never serves anyone may be noticed only by its own tasks.
 UNSERVED_RELEASE_ALARMS = ("OpsAlarmUnhealthyTargets", "OpsAlarmTasksBelowMinimum")
 WATCHDOG_LOSS_ALARMS = ("OpsAlarmSiteDown", "WatchdogAlarmHeartbeat")
@@ -64,6 +68,8 @@ class Fault:
     outcome: ExpectedOutcome = ExpectedOutcome.HEALED
     at_most_once: bool = False
     may_overlap: bool = False
+    # Explained as well where the install has only one task to lose.
+    single_task_alarms: tuple[str, ...] = ()
 
     @property
     def fault_id(self) -> str:
@@ -71,6 +77,9 @@ class Fault:
 
     def fits(self, variant: StackVariant) -> bool:
         return self.spec.required_stack_variant in (None, variant)
+
+    def explained_alarms(self, variant: StackVariant) -> tuple[str, ...]:
+        return self.alarms + (self.single_task_alarms if variant is StackVariant.STANDARD else ())
 
     def with_second_fault(self) -> Fault:
         rule = self.spec.pass_rule
@@ -81,7 +90,8 @@ class Fault:
             tolerated_ops_inbox_kinds=(*rule.tolerated_ops_inbox_kinds, *TASK_KILL_TOLERATED_INBOX_KINDS),
             extra_assertions=(*rule.extra_assertions, "desired_count_restored"))
         return replace(self, spec=replace(self.spec, pass_rule=both), procedure=overlapped(self.procedure),
-                       alarms=(*self.alarms, *TASK_LOSS_ALARMS))
+                       alarms=(*self.alarms, *DEGRADED_ALARMS),
+                       single_task_alarms=(*self.single_task_alarms, *OUTAGE_ALARMS))
 
 
 def _soak_case(case_id: str, injection: tuple[InjectionKind, str, dict[str, Any]], rule: PassRule) -> CaseSpec:
@@ -137,9 +147,13 @@ def _crash_at_start() -> CaseSpec:
 
 # A site that is down has another cause and another remedy, so a text that offers both names neither.
 WATCHDOG_SILENT = PlainCause(
-    (("watchdog",), ("stopped", "not running", "not reporting", "no longer", "silent", "missing")), ("outage",))
-STORAGE_LOW = PlainCause((("storage", "disk"), ("running out", "nearly full", "almost full", "low", "little")))
-CONNECTIONS_HIGH = PlainCause((("connections",), ("running out", "nearly", "almost", "limit", "too many", "exhaust")))
+    (("watchdog",), ("stopped", "not running", "not reporting", "no longer", "silent", "missing")),
+    ("outage", "site is down", "site down", "unavailable"))
+STORAGE_LOW = PlainCause(
+    (("storage", "disk"), ("running out", "nearly full", "almost full", "low", "little")), ("healthy", "not low"))
+CONNECTIONS_HIGH = PlainCause(
+    (("connections",), ("running out", "too many", "exhausted", "near the limit", "close to the limit", "at the limit",
+                        "nearly all", "almost all")), ("healthy", "below the limit"))
 
 
 def _watchdog_stopped() -> CaseSpec:
@@ -149,17 +163,18 @@ def _watchdog_stopped() -> CaseSpec:
 
 
 _FAULT_LIST = (
-    Fault(CASES["ecs_task_kill"], TaskKill, 6, 900, TASK_LOSS_ALARMS),
-    Fault(_whole_service_stopped(), TasksStopped, 4, 1200, TASK_LOSS_ALARMS),
-    Fault(_worker_killed(), WorkerKilledMustFinish, 3, 3600, (*TASK_LOSS_ALARMS, *IMPORT_LOAD_ALARMS)),
+    Fault(CASES["ecs_task_kill"], TaskKill, 6, 900, DEGRADED_ALARMS, single_task_alarms=OUTAGE_ALARMS),
+    Fault(_whole_service_stopped(), TasksStopped, 4, 1200, SERVICE_LOSS_ALARMS),
+    Fault(_worker_killed(), WorkerKilledMustFinish, 3, 3600, (*DEGRADED_ALARMS, *IMPORT_LOAD_ALARMS),
+          single_task_alarms=OUTAGE_ALARMS),
     Fault(CASES["database_failover"], DatabaseFailover, 5, 1800, DATABASE_LOSS_ALARMS, may_overlap=True),
     # The watchdog may act once in six hours, so a second stop in one soak would rightly stay unhealed.
     Fault(_database_stopped(), DatabaseStopped, 2, 4500, DATABASE_LOSS_ALARMS, at_most_once=True),
     Fault(CASES["bad_config_push"], RolledBackRelease, 3, 1500, UNSERVED_RELEASE_ALARMS, may_overlap=True),
     Fault(CASES["bad_image_deploy"], RolledBackRelease, 3, 1500, UNSERVED_RELEASE_ALARMS, may_overlap=True),
     Fault(_crash_at_start(), RolledBackRelease, 3, 1500, UNSERVED_RELEASE_ALARMS, may_overlap=True),
-    Fault(CASES["bake_time_synthetic_probe"], BakeWindowRelease, 2, 1800, TASK_LOSS_ALARMS),
-    Fault(CASES["expired_credential"], CredentialRotation, 2, 1800, TASK_LOSS_ALARMS),
+    Fault(CASES["bake_time_synthetic_probe"], BakeWindowRelease, 2, 1800, SERVICE_LOSS_ALARMS),
+    Fault(CASES["expired_credential"], CredentialRotation, 2, 1800, SERVICE_LOSS_ALARMS),
     Fault(_watchdog_stopped(), WatchdogStopped, 2, 3600, WATCHDOG_LOSS_ALARMS, ExpectedOutcome.ESCALATED,
           at_most_once=True),
     _held_alarm("storage_nearly_full_alarm", "OpsAlarmDatabaseStorage", STORAGE_LOW),

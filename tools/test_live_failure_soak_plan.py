@@ -6,12 +6,10 @@ import pytest
 
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.soak.command import LONGEST_SOAK_MINUTES, SHORTEST_SOAK_MINUTES, main
-from tools.live_failure_suite.soak.combined import combine_parts
-from tools.live_failure_suite.soak.coverage import LEAST_PROVEN_OVERLAPS, faults_for, missing_proof
-from tools.live_failure_suite.soak.faults import FAULTS, HARD_WORKER_DEATH
+from tools.live_failure_suite.soak.coverage import LEAST_PROVEN_OVERLAPS, faults_for, missing_proof, overlap_counts
+from tools.live_failure_suite.soak.faults import FAULTS
 from tools.live_failure_suite.soak.ledger import WriteLedger
-from tools.live_failure_suite.soak.plan import SoakPlan, SoakRequest, draw_plan
-from tools.live_failure_suite.soak.report import SoakRun, render_markdown
+from tools.live_failure_suite.soak.plan import SoakPlan, SoakRequest, _Draft, draw_plan
 
 HA, STANDARD = StackVariant.HIGH_AVAILABILITY, StackVariant.STANDARD
 SEEDS = range(60)
@@ -60,6 +58,12 @@ def test_the_parts_of_every_soak_can_prove_all_that_a_pass_needs(variant, minute
             assert [item.fault.fault_id for item in plan.injections].count("database_stopped") <= 1
 
 
+def test_a_fault_that_may_come_once_has_no_room_after_it_came():
+    once, again = FAULTS["database_stopped"], FAULTS["ecs_task_kill"]
+    draft = _Draft([(once, 0), (again, 0)])
+    assert not draft.has_room(once, 1e6) and draft.has_room(again, 1e6)
+
+
 def test_a_soak_too_short_for_a_fault_and_a_part_it_does_not_have_are_refused():
     with pytest.raises(ValueError, match="too short"):
         plan_of(1, minutes=60)
@@ -81,45 +85,27 @@ def test_a_pass_needs_every_fault_and_enough_overlaps():
     assert "0 of at least 3" in missing_proof(HA, healed_too_early)[0]
 
 
-def part_summary(number: int, injections: list[dict], **facts) -> dict:
-    empty = SoakRun(SoakPlan(SoakRequest(1, 120, HA, number), (), parts=2)).summary()
-    return {**empty, "reasons": [], "injections": injections, **facts}
-
-
-def test_the_parts_of_a_soak_are_judged_together():
-    injections = healed_everything(HA)
-    first, second = part_summary(1, injections[:5]), part_summary(2, injections[5:])
-    assert combine_parts([first, second])["overall"] == "pass"
-    alone = combine_parts([first])
-    assert (alone["overall"], alone["exitCode"]) == ("incomplete", 2) and "parts not run: 2" in alone["missingProof"]
-    assert combine_parts([first, {**second, "reasons": ["a write was lost"]}])["overall"] == "fail"
-
-
-def test_nothing_may_claim_a_hard_worker_death_no_soak_can_inject():
-    injections = healed_everything(HA)
-    parts = [part_summary(1, injections[:5]), part_summary(2, injections[5:])]
-    assert combine_parts(parts, ["worker_killed_mid_job"])["overall"] == "pass"
-    claimed = combine_parts(parts, [HARD_WORKER_DEATH])
-    assert claimed["overall"] == "fail" and "hard_worker_death is claimed" in claimed["reasons"][0]
-    assert "NOT covered" in claimed["notices"][0]
-    assert "Hard worker death is NOT covered" in render_markdown(part_summary(1, []))
-
-
-def test_parts_of_different_soaks_are_not_added_up():
-    first, second = part_summary(1, []), part_summary(2, [], serverImage="another")
-    with pytest.raises(ValueError, match="differ in serverImage"):
-        combine_parts([first, second])
-    with pytest.raises(ValueError, match="more than once"):
-        combine_parts([first, first])
+def test_the_overlaps_that_were_tried_are_counted_beside_those_that_were_proven():
+    outcomes = ("healed", "not_overlapping", "failed", "not_reached")
+    assert overlap_counts([{"overlapping": True, "outcome": outcome} for outcome in outcomes]) == {
+        "planned": 4, "tried": 3, "proven": 1, "notOverlapping": 1}
 
 
 def test_the_command_refuses_a_stack_that_is_not_a_gate_stack(tmp_path, capsys):
-    code = main(["plan", "--stack-name", "honua-dogfood", "--seed", "1", "--minutes", "120", "--out", str(tmp_path)])
+    code = main(["plan", "--stack-name", "honua-dogfood", "--seed", "1", "--minutes", "120", "--campaign", "test-soak",
+                 "--out", str(tmp_path)])
     assert code == 1 and "non-gate stack" in capsys.readouterr().err
 
 
+def test_a_soak_without_a_campaign_is_refused(tmp_path, capsys):
+    code = main(["plan", "--stack-name", "honua-gate-1", "--seed", "1", "--minutes", "120", "--campaign", "",
+                 "--out", str(tmp_path)])
+    assert code == 1 and "name of its campaign" in capsys.readouterr().err
+
+
 def test_the_command_runs_nothing_without_execute(tmp_path):
-    code = main(["run", "--stack-name", "honua-gate-1", "--seed", "1", "--minutes", "120", "--out", str(tmp_path),
+    code = main(["run", "--stack-name", "honua-gate-1", "--seed", "1", "--minutes", "120", "--campaign", "test-soak",
+                 "--out", str(tmp_path),
                  "--bad-image-uri", "registry.example.invalid/honua@sha256:" + "b" * 64,
                  "--run-token", "1-1", "--harness", "harness", "--install-journal", "stacks.json"])
     assert code == 1 and (tmp_path / "soak-plan.json").exists()

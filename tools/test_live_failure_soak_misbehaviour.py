@@ -12,7 +12,8 @@ from tools.live_failure_lab import small_import  # noqa: F401
 from tools.live_failure_soak_lab import RUN_TOKEN, SoakLab, soak_lab
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.soak import load_lane, steady_load
-from tools.live_failure_suite.soak.faults import WATCHDOG_SILENT
+from tools.live_failure_suite.soak.faults import CONNECTIONS_HIGH, FAULTS, STORAGE_LOW, WATCHDOG_SILENT
+from tools.live_failure_suite.soak.load_tally import LoadKind, LoadTally
 from tools.live_failure_suite.soak.procedures import TasksStopped
 from tools.live_failure_suite.soak.telling import AlarmHeld
 from tools.live_failure_suite.waiting import Clock
@@ -168,12 +169,13 @@ def test_a_first_fault_that_healed_before_the_second_counts_for_nothing():
     assert summary["overall"] == "incomplete"
     assert "bad_config_push" in summary["missingProof"][0] and "0 of at least" in summary["missingProof"][1]
     note = summary["injections"][0]["case"]["notes"]["secondFault"]
-    assert note["firstStillUnhealedAtSeconds"] is None and note["secondsSinceFirst"] >= 300
+    assert note["firstStillFeltAtSeconds"] is None and note["secondsSinceFirst"] >= 300
 
 
 def test_a_failover_that_ended_before_the_second_fault_counts_for_nothing():
     subject = soak_lab(StackVariant.HIGH_AVAILABILITY)
     subject.aws.stop_task_seconds = 100
+    subject.world.failover_event_lag_seconds = 45
     assert subject.soak("database_failover+").summary()["outcomes"]["not_overlapping"] == 1
 
 
@@ -181,6 +183,41 @@ def test_the_installers_text_about_an_outage_does_not_name_a_stopped_watchdog():
     subject = soak_lab()
     subject.aws.watchdog_explanation = INSTALLERS_SITE_DOWN_TEXT
     assert "must explain the cause" in reasons(subject, "watchdog_stopped")
+
+
+@pytest.mark.parametrize(("cause", "text", "is_named"), [
+    (STORAGE_LOW, "The database is running low on storage.", True),
+    (STORAGE_LOW, "Database storage is healthy; follow the runbook.", False),
+    (STORAGE_LOW, "Database storage: follow the runbook.", False),
+    (CONNECTIONS_HIGH, "The database is close to the limit of its connections.", True),
+    (CONNECTIONS_HIGH, "Connections are far below the limit.", False),
+    (WATCHDOG_SILENT, "The site is down, or the watchdog has stopped.", False)])
+def test_whole_words_name_a_cause(cause, text, is_named):
+    assert cause.is_named_by(text) is is_named
+
+
+@pytest.mark.parametrize("fault_id", ["ecs_task_kill", "database_failover"])
+def test_one_lost_task_of_two_does_not_explain_an_outage(fault_id):
+    subject = soak_lab(StackVariant.HIGH_AVAILABILITY)
+    after(subject, DURING_FIRST_CASE, lambda: subject.world.raise_alarm("OpsAlarmNoHealthyTargets"))
+    after(subject, AFTER_RECOVERY + 60, subject.world.clear_alarms)
+    explained = "OpsAlarmNoHealthyTargets" in FAULTS[fault_id].explained_alarms(StackVariant.HIGH_AVAILABILITY)
+    assert explained is (fault_id == "database_failover")
+    assert ("OpsAlarmNoHealthyTargets" in "; ".join(subject.soak(fault_id).summary()["reasons"])) is not explained
+
+
+def test_the_only_task_lost_does_explain_an_outage():
+    fault = FAULTS["ecs_task_kill"]
+    assert "OpsAlarmNoHealthyTargets" in fault.explained_alarms(StackVariant.STANDARD)
+    overlapped = FAULTS["bad_config_push"].with_second_fault()
+    assert "OpsAlarmNoHealthyTargets" not in overlapped.explained_alarms(StackVariant.HIGH_AVAILABILITY)
+
+
+def test_an_import_that_goes_on_does_not_hide_silent_requests():
+    tally = LoadTally()
+    for moment in range(0, 100, 10):
+        tally.note_success(LoadKind.IMPORT, moment)
+    assert tally.longest_silence(0, 100) == 100
 
 
 @pytest.mark.parametrize(("text", "is_named"), [

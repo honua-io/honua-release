@@ -26,6 +26,13 @@ def unproven_claims(claims: Iterable[str], injections: Iterable[dict[str, Any]])
     return [f"{claim} is claimed, but no part of this soak proved it" for claim in claims if claim not in proven]
 
 
+def overlap_counts(injections: Iterable[dict[str, Any]]) -> dict[str, int]:
+    outcomes = [item["outcome"] for item in injections if item["overlapping"]]
+    return {"planned": len(outcomes), "tried": sum(item != "not_reached" for item in outcomes),
+            "proven": sum(item in PROVEN_OUTCOMES for item in outcomes),
+            "notOverlapping": outcomes.count("not_overlapping")}
+
+
 def faults_for(variant: StackVariant) -> list[str]:
     return [fault_id for fault_id, fault in FAULTS.items() if fault.fits(variant)]
 
@@ -34,7 +41,7 @@ def missing_proof(variant: StackVariant, injections: Iterable[dict[str, Any]]) -
     """What the injections, of one part of a soak or of all, still leave unproven."""
     proven = [item for item in injections if item["outcome"] in PROVEN_OUTCOMES]
     unproven = sorted(set(faults_for(variant)) - {item["fault"] for item in proven})
-    overlaps = sum(item["overlapping"] for item in proven)
+    overlaps = overlap_counts(proven)["proven"]
     return [*([f"faults not proven: {', '.join(unproven)}"] if unproven else []),
             *([f"{overlaps} of at least {LEAST_PROVEN_OVERLAPS} overlapping faults proven"]
               if overlaps < LEAST_PROVEN_OVERLAPS else [])]

@@ -11,7 +11,7 @@ from typing import Any
 from ..evaluator import COUNT_KEYS
 from ..models import CaseResult, OutcomeStatus
 from ..ops_inbox import distinct_kinds
-from .coverage import faults_for, missing_proof, notices
+from .coverage import faults_for, missing_proof, notices, overlap_counts
 from .faults import FAULTS, NOT_COVERED, ExpectedOutcome
 from .ledger import LedgerVerdict
 from .plan import PlannedInjection, SoakPlan
@@ -66,7 +66,7 @@ class InjectionVerdict:
 
     @staticmethod
     def _was_overlap_seen(result: CaseResult) -> bool:
-        return result.notes.get(OVERLAP_NOTE, {}).get("firstStillUnhealedAtSeconds") is not None
+        return result.notes.get(OVERLAP_NOTE, {}).get("firstStillFeltAtSeconds") is not None
 
     @property
     def told_kinds(self) -> list[str]:
@@ -84,6 +84,10 @@ class SoakRun:
     plan: SoakPlan
     verdicts: list[InjectionVerdict] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    # Lost or unfinished work, which no fault of the rig excuses.
+    sweep_problems: list[str] = field(default_factory=list)
+    started_at: str = ""
+    ended_at: str = ""
     ledger: LedgerVerdict | None = None
     load: dict[str, Any] = field(default_factory=dict)
     server_image: str = ""
@@ -102,7 +106,7 @@ class SoakRun:
                    for item in self.every_verdict if item.outcome not in ACCEPTED]
         if self.ledger is None:
             reasons.append("the acknowledged writes were not verified")
-        return [*reasons, *self.problems]
+        return [*reasons, *self.problems, *self.sweep_problems]
 
     def summary(self) -> dict[str, Any]:
         verdicts, reasons, variant = self.every_verdict, self.reasons, self.plan.request.variant
@@ -115,6 +119,8 @@ class SoakRun:
         return {
             "schema": SUMMARY_SCHEMA, "overall": overall, "exitCode": EXIT_CODES[overall],
             **self.plan.identity, "part": self.plan.request.part, "serverImage": self.server_image,
+            "startedAt": self.started_at, "endedAt": self.ended_at, "overlaps": overlap_counts(injections),
+            "sweepProblems": self.sweep_problems,
             "plannedCount": len(verdicts), "executedCount": sum(result.executed for result in results),
             "counts": {name: statuses[name] for name in COUNT_KEYS},
             "outcomes": {outcome.value: outcomes[outcome.value] for outcome in InjectionOutcome},
@@ -123,6 +129,15 @@ class SoakRun:
             "notices": notices(), "reasons": reasons, "missingProof": missing, "alarmsOnBefore": self.alarms_on_before,
             "ledger": self.ledger.to_dict() if self.ledger else None, "load": self.load, "injections": injections,
             "needsAnotherVariant": sorted(set(FAULTS) - set(faults_for(variant))), "notCovered": NOT_COVERED}
+
+
+def with_teardown(summary: dict[str, Any], teardown: dict[str, Any] | None) -> dict[str, Any]:
+    """An install that is not proven to be gone turns its part red."""
+    if teardown is not None and teardown.get("nothingLeft") is True:
+        return {**summary, "teardown": teardown}
+    left = "; ".join((teardown or {}).get("left") or []) or "the deletion left no report"
+    return {**summary, "teardown": teardown, "overall": "fail", "exitCode": EXIT_CODES["fail"],
+            "reasons": [*summary["reasons"], f"the install was not proven to be deleted: {left}"]}
 
 
 def overall_of(reasons: list[str], missing: list[str]) -> str:
@@ -146,6 +161,7 @@ def render_markdown(summary: dict[str, Any]) -> str:
         f"Seed {summary['seed']}, part {summary['part']} of {summary['parts']}, {summary['stackVariant']}, "
         f"{summary['plannedCount']} injections: {outcomes}. "
         f"Mean recovery {recovery['mean']} s, worst {recovery['worst']} s. "
+        f"Overlaps: {summary['overlaps']['proven']} of {summary['overlaps']['tried']} tried were proven. "
         f"Load: {load.get('attempts', 0)} attempts, {load.get('failed', 0)} failed.", "",
         *[f"- {reason}" for reason in summary["reasons"]],
         *[f"- Incomplete: {item}" for item in summary["missingProof"]],

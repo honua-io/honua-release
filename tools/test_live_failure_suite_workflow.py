@@ -11,6 +11,7 @@ from tools.live_failure_suite import StackVariant, resolve_cases
 from tools.live_failure_suite.cases import CASE_SETS
 from tools.live_failure_suite.injectors import validate_case_variant
 from tools.live_failure_suite.issue_states import ACCESS
+from tools.live_failure_suite.soak.campaign import DELETION_STEP, RUN_TITLE_RE, VERDICT_STEPS
 from tools.live_failure_suite.soak.command import LONGEST_SOAK_MINUTES, SHORTEST_SOAK_MINUTES
 from tools.live_failure_suite.soak.steady_load import IMPORTS_END_LIMIT_SECONDS
 from tools.live_failure_suite.suite_runner import CLEAN_UP_RESERVE_SECONDS, INBOX_SETTLE_SECONDS, PROCEDURES
@@ -169,3 +170,15 @@ def test_a_soak_ends_before_the_fault_role_does_and_its_choices_are_in_range():
     assert LONGEST_SOAK_MINUTES * 60 + reserved <= minutes * 60
     default = int(doc.get("on", doc.get(True))["workflow_dispatch"]["inputs"]["soak_minutes"]["default"])
     assert SHORTEST_SOAK_MINUTES <= default <= LONGEST_SOAK_MINUTES
+
+
+def test_a_soak_can_be_found_by_its_campaign_and_carries_its_deletion():
+    _, doc = _load_workflow()
+    title = doc["run-name"]
+    assert "format('Soak {0}, part {1}', inputs.soak_campaign, inputs.soak_part)" in title
+    found = RUN_TITLE_RE.fullmatch("Soak {0}, part {1}".format("rc3-first", 2))
+    assert (found["campaign"], found["part"]) == ("rc3-first", "2")
+    names = [step.get("name") for step in doc["jobs"]["live-failure-suite"]["steps"]]
+    assert {*VERDICT_STEPS, DELETION_STEP} <= set(names)
+    added = names.index("Add the deletion to the soak's summary")
+    assert names.index(DELETION_STEP) < added < names.index("Upload live failure suite report")

@@ -39,9 +39,9 @@ def require_disposable_install(aws: AwsCall, installation: Installation, context
         raise InjectionGuardError("the install was not created from the qualification template")
 
 
-def unexplained_alarms(fault: Fault, records: Sequence[dict[str, Any]]) -> list[str]:
+def unexplained_alarms(explained_ids: Sequence[str], records: Sequence[dict[str, Any]]) -> list[str]:
     """The alarms the ops inbox reported in a case, less those its fault can rightly raise."""
-    explained = re.compile(rf"(?<![\w-])(?:{'|'.join(fault.alarms)})(?![\w-])")
+    explained = re.compile(rf"(?<![\w-])(?:{'|'.join(explained_ids)})(?![\w-])")
     return sorted({str(record["title"]) for record in records
                    if record["rule"] == ALARM_RULE and not explained.search(str(record["title"]))})
 
@@ -64,8 +64,10 @@ class SoakRunner(SuiteRunner):
         """Saves after every injection, so that a run that is cut off still leaves what it proved."""
         self._soak, self._save = SoakRun(plan), save
         self._load = SteadyLoad(self._harness, LoadIdentity(self._context.client_token, plan.request.seed))
+        self._soak.started_at = self._harness.clock.moment().utc
         suite = self.run([item.fault.spec for item in plan.injections])
         self._soak.problems += suite.problems
+        self._soak.ended_at = self._harness.clock.moment().utc
         return self._soak
 
     def _run_cases(self, cases: Sequence[CaseSpec], run: SuiteRun) -> None:
@@ -98,9 +100,10 @@ class SoakRunner(SuiteRunner):
         result = evaluate_case(item.fault.spec, replace(observation, phases=tuple(phases.ended)))
         failed_requests = self._load.tally.failures_since(started)
         seconds, problems = self._settle()
+        explained = item.fault.explained_alarms(self._context.stack_variant)
         problems += self._load_problems(started) + [
             f"an alarm this fault does not explain: {title}"
-            for title in unexplained_alarms(item.fault, observation.ops_inbox_records)]
+            for title in unexplained_alarms(explained, observation.ops_inbox_records)]
         verdict = InjectionVerdict(item, result, seconds, tuple(problems), failed_requests)
         self._report(f"{name}: {verdict.outcome.value} {verdict.detail}")
         return verdict
@@ -137,9 +140,9 @@ class SoakRunner(SuiteRunner):
         soak = self._soak
         for step in (self._sweep_imports, self._sweep_writes, self._sweep_alarms):
             try:
-                soak.problems += step()
+                soak.sweep_problems += step()
             except Exception as error:  # noqa: BLE001
-                soak.problems.append(describe(error))
+                soak.sweep_problems.append(describe(error))
         soak.load = self._load.to_dict()
 
     def _sweep_imports(self) -> list[str]:

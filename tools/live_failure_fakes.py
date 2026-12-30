@@ -192,6 +192,7 @@ class World:
     work_ends: dict[str, float] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
+    failover_event_lag_seconds: float = 0.0
     alarm_title: str = "A cloudwatch-alarm finding"
     database_password: str = ""
     failed_check: dict[str, str] = field(default_factory=lambda: {"workloadId": "sign-in-providers"})
@@ -278,7 +279,7 @@ class World:
     def stop_task(self) -> str:
         stopped = self.tasks.pop(0)
         self.work_ends[stopped.rsplit("/", 1)[-1]] = self.time.now + SHUTDOWN_SECONDS
-        self.reachable = bool(self.tasks)
+        self.reachable = self.reachable and bool(self.tasks)
         if self.recovers:
             self.time.after(60, self.start_task)
         return stopped
@@ -318,9 +319,10 @@ class World:
     def finish_failover(self) -> None:
         """RDS reports the completed failover at once and the new zones minutes later."""
         self.reachable = True
-        self.database_events.append({
+        event = {
             "SourceIdentifier": DATABASE, "SourceType": "db-instance", "EventCategories": ["failover"],
-            "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()})
+            "Message": "Multi-AZ instance failover completed", "Date": self.time.utc().isoformat()}
+        self.time.after(self.failover_event_lag_seconds, lambda: self.database_events.append(event))
         self.time.after(ZONE_REPORT_LAG_SECONDS, lambda: setattr(self, "zones", self.zones[::-1]))
 
     def find(self, rule: str, **facts: Any) -> None:

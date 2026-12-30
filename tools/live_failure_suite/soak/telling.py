@@ -28,12 +28,16 @@ class PlainCause:
 
     def is_named_by(self, explanation: str) -> bool:
         text = IDENTIFIER_RE.sub("", explanation).lower()
-        return all(any(word in text for word in group) for group in self.says) and not any(
-            word in text for word in self.never)
+        return all(_says_one_of(group, text) for group in self.says) and not _says_one_of(self.never, text)
 
     def __str__(self) -> str:
         wanted = " and ".join(f"one of ({', '.join(group)})" for group in self.says)
         return wanted + (f" and none of ({', '.join(self.never)})" if self.never else "")
+
+
+def _says_one_of(words: tuple[str, ...], text: str) -> bool:
+    """Whole words only: "follow the runbook" does not say that something is low."""
+    return any(re.search(rf"\b{re.escape(word)}\b", text) for word in words)
 
 
 @dataclass(kw_only=True)

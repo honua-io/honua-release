@@ -8,6 +8,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from typing import Any, Sequence
 
@@ -30,10 +31,11 @@ from live_failure_suite.issue_states import read_issue_states, write_issue_state
 from live_failure_suite.live import LiveInputs, connect
 from live_failure_suite.models import StackVariant
 from live_failure_suite.service_api import http_sender
-from live_failure_suite.soak.combined import combine_parts
+from live_failure_suite.soak.campaign import RunSource, gh_bytes, gh_json, read_campaign, require_campaign
+from live_failure_suite.soak.combined import Excuse, combine_attempts
 from live_failure_suite.soak.faults import FAULTS
 from live_failure_suite.soak.plan import SoakPlan, SoakRequest, draw_plan
-from live_failure_suite.soak.report import SoakRun, render_markdown
+from live_failure_suite.soak.report import SoakRun, render_markdown, with_teardown
 from live_failure_suite.soak.runner import SoakRunner, require_disposable_install
 from live_failure_suite.suite_runner import describe
 
@@ -49,6 +51,7 @@ def _planned(args: argparse.Namespace) -> SoakPlan:
     if not SHORTEST_SOAK_MINUTES <= args.minutes <= LONGEST_SOAK_MINUTES:
         raise ValueError(f"a soak lasts from {SHORTEST_SOAK_MINUTES} to {LONGEST_SOAK_MINUTES} minutes")
     validate_stack_name(args.stack_name)
+    require_campaign(args.campaign)
     request = SoakRequest(args.seed, args.minutes, StackVariant(args.stack_variant), args.part)
     plan = replace(draw_plan(request), commit=os.environ.get("GITHUB_SHA", ""))
     for item in plan.injections:
@@ -93,15 +96,31 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 1
     answers = AnswerLog(args.out / SERVICE_ANSWERS)
     live = target_context(args), live_inputs(args, answers, _evidence_issues())
-    summary = run_soak(plan, live, args.out / PROGRESS_FILE).summary()
+    summary = {**run_soak(plan, live, args.out / PROGRESS_FILE).summary(), "campaign": args.campaign,
+               "runToken": args.run_token, "stackName": args.stack_name, "teardown": None}
     write_outputs((summary, render_markdown(summary)), args.out, args.summary)
     return summary["exitCode"]
 
 
 def _cmd_combine(args: argparse.Namespace) -> int:
-    combined = combine_parts([json.loads(path.read_text(encoding="utf-8")) for path in args.summaries], args.claim)
+    attempts, others = read_campaign(args.campaign, RunSource(args.repository, gh_json, gh_bytes))
+    combined = {"campaign": args.campaign, **combine_attempts(attempts, args.rig_fault, args.claim),
+                "otherCampaignsOnTheseCommits": others}
     print(json.dumps(combined, indent=2))
     return combined["exitCode"]
+
+
+def _cmd_record_teardown(args: argparse.Namespace) -> int:
+    """The install is deleted after the soak has written its summary."""
+    summary_file = args.out / "summary.json"
+    if not summary_file.exists():
+        print("The soak left no summary, so there is nothing to add the deletion to.", file=sys.stderr)
+        return 0
+    teardown_file = args.out / "teardown.json"
+    teardown = json.loads(teardown_file.read_text(encoding="utf-8")) if teardown_file.exists() else None
+    summary = json.loads(summary_file.read_text(encoding="utf-8"))
+    _write_json(summary_file, with_teardown(summary, teardown))
+    return 0
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -117,9 +136,16 @@ def _build_parser() -> argparse.ArgumentParser:
         command.add_argument("--seed", type=int, required=True)
         command.add_argument("--minutes", type=float, required=True)
         command.add_argument("--part", type=int, default=1)
+        command.add_argument("--campaign", required=True, help="The name all parts of one soak share.")
         command.set_defaults(handler=handler)
-    combine = commands.add_parser("combine", help="Judge the parts of one soak together.")
-    combine.add_argument("summaries", type=Path, nargs="+")
+    teardown = commands.add_parser("record-teardown", help="Add the deletion of the install to the soak's summary.")
+    teardown.add_argument("--out", type=Path, required=True)
+    teardown.set_defaults(handler=_cmd_record_teardown)
+    combine = commands.add_parser("combine", help="Judge every run of one campaign together.")
+    combine.add_argument("--campaign", required=True)
+    combine.add_argument("--repository", default="honua-io/honua-release")
+    combine.add_argument("--rig-fault", action="append", default=[], type=Excuse.parse, metavar="RUN-ATTEMPT=CAUSE",
+                         help="A red attempt that AWS or the rig caused, and the evidence for it.")
     combine.add_argument("--claim", action="append", default=[], metavar="FAULT",
                          help="A fault the verdict is used to prove; the soak fails when no part proved it.")
     combine.set_defaults(handler=_cmd_combine)
@@ -130,7 +156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         return int(args.handler(args))
-    except (InjectionGuardError, ValueError, OSError) as error:
+    except (InjectionGuardError, ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"live-failure-soak error: {error}", file=sys.stderr)
         return 1
 

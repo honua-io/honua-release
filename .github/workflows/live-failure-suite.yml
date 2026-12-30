@@ -1,5 +1,7 @@
 name: live-failure-suite
-run-name: Live failure suite (${{ inputs.case_set }} / ${{ inputs.stack_variant }})
+run-name: >-
+  ${{ inputs.case_set == 'soak' && format('Soak {0}, part {1}', inputs.soak_campaign, inputs.soak_part)
+  || format('Live failure suite ({0} / {1})', inputs.case_set, inputs.stack_variant) }}
 
 on:
   workflow_dispatch:
@@ -54,6 +56,11 @@ on:
         required: false
         type: string
         default: ""
+      soak_campaign:
+        description: Name that every part of one soak shares; its verdict counts every run that carries it
+        required: false
+        type: string
+        default: ""
       soak_part:
         description: Which part of the seed's soak to run; the plan says how many it takes to inject every fault
         required: false
@@ -89,6 +96,7 @@ jobs:
       SOAK_MINUTES: ${{ inputs.soak_minutes }}
       SOAK_SEED: ${{ inputs.soak_seed || github.run_id }}
       SOAK_PART: ${{ inputs.soak_part }}
+      SOAK_CAMPAIGN: ${{ inputs.soak_campaign }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,8 +141,9 @@ jobs:
                   --good-image-uri "$GOOD_IMAGE_URI" --bad-image-uri "$BAD_IMAGE_URI"
                   --out "$RUNNER_TEMP/live-failure-suite")
           if [[ "$CASE_SET" == soak ]]; then
+            [[ "$SOAK_PART" =~ ^[0-9]+$ ]] || { echo "::error::soak_part must be a whole number"; exit 1; }
             python3 tools/live_failure_suite/soak/command.py plan "${target[@]}" \
-              --seed "$SOAK_SEED" --part "$SOAK_PART" --minutes "$SOAK_MINUTES"
+              --seed "$SOAK_SEED" --part "$SOAK_PART" --minutes "$SOAK_MINUTES" --campaign "$SOAK_CAMPAIGN"
           else
             python3 tools/live_failure_suite/cli.py plan "${target[@]}" --case-set "$CASE_SET" --cases "$CASES"
             python3 tools/live_failure_suite/cli.py read-issue-states \
@@ -271,6 +280,7 @@ jobs:
             --harness harness --install-journal "$RUNNER_TEMP/gate-stack/stacks.json" \
             --seed "$SOAK_SEED" \
             --part "$SOAK_PART" \
+            --campaign "$SOAK_CAMPAIGN" \
             --minutes "$SOAK_MINUTES" \
             --good-image-uri "$GOOD_IMAGE_URI" \
             --bad-image-uri "$BAD_IMAGE_URI" \
@@ -330,6 +340,11 @@ jobs:
             --journal-dir "$RUNNER_TEMP/gate-stack" \
             --report "$RUNNER_TEMP/live-failure-suite/teardown.json"
 
+      - name: Add the deletion to the soak's summary
+        if: always() && inputs.case_set == 'soak' && steps.install.outcome != 'skipped'
+        run: |
+          python3 tools/live_failure_suite/soak/command.py record-teardown --out "$RUNNER_TEMP/live-failure-suite"
+
       - name: Drop the deleted install's sign-in callback
         if: always() && steps.install.outcome != 'skipped'
         run: python3 tools/gate_stack_session.py sync-callbacks
@@ -371,7 +386,7 @@ jobs:
               and counts.get("inconclusive", 1) == 0
               and counts.get("rig_fault", 1) == 0
           )
-          print("pass" if valid else "fail")
+          print("pass" if valid else "incomplete" if data.get("overall") == "incomplete" else "fail")
           ' "$SUMMARY_FILE")"
           if [ "$OVERALL" = "pass" ]; then
             echo "Live failure suite verdict: pass"
