@@ -16,6 +16,8 @@ from image_platforms import registry_image_revisions
 WORKFLOW = "live-failure-suite.yml"
 TRUNK = "trunk"
 SOAK_TITLE = "Soak, "
+# GitHub fixes a run's title when it is dispatched, so the title tells a dry run also when a runner is lost midway.
+DRY_RUN_TITLE = ", dry run"
 # The image is known only once the plan has run, so it is in the name of each part's job and not in the run's title.
 PART_JOB_RE = re.compile(r"soak part (?P<part>\d+) of (?P<parts>\d+), (?P<digest>sha256:[0-9a-f]{64}), "
                          r"source (?P<source>[0-9a-f]{40})")
@@ -167,7 +169,7 @@ def _read_run(source: RunSource, run: dict[str, Any], wanted: tuple[ServerImage,
         found.not_counted.append(_not_counted(source, run, (run["run_attempt"], None, run["conclusion"], reason)))
     for job, name in parts:
         is_of_image = image.is_same_product(ServerImage(name["digest"], name["source"]))
-        reason = _why_it_tested_nothing(job)
+        reason = _why_it_tested_nothing(job) or _why_it_is_no_soak(run)
         if not is_of_image:
             if not reason:
                 found.of_other_servers.append(_attempt(source, run, (job, int(name["part"]))))
@@ -196,6 +198,11 @@ def _why_it_tested_nothing(job: dict[str, Any]) -> str:
         failed = ", ".join(name for name, conclusion in steps.items() if conclusion not in ("success", "skipped"))
         return f"it ended before it began to create its install, at: {failed or 'no step'}"
     return ""
+
+
+def _why_it_is_no_soak(run: dict[str, Any]) -> str:
+    is_dry = run["display_title"].endswith(DRY_RUN_TITLE)
+    return "it is part of a dry run, but GitHub does not show that it ended before its install" if is_dry else ""
 
 
 def _conclusions(job: dict[str, Any]) -> dict[str, str | None]:

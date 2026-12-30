@@ -12,11 +12,11 @@ import yaml
 
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.soak import command
-from tools.live_failure_suite.soak.candidate_runs import INSTALL_STEP, SOAK_STEP, RunSource
+from tools.live_failure_suite.soak.candidate_runs import DRY_RUN_TITLE, INSTALL_STEP, SOAK_STEP, RunSource, ServerImage
 from tools.live_failure_suite.soak.combined import ImageVerdict, Question
 from tools.live_failure_suite.soak.dry_run import PLAN_FILE, STOP_STEP, plan_reader, problems_of_dry_run
 from tools.live_failure_suite.soak.plan import SoakRequest, draw_plan
-from tools.test_live_failure_soak_candidate_runs import DIGEST, RAN, FakeGitHub
+from tools.test_live_failure_soak_candidate_runs import DIGEST, IMAGE, RAN, FakeGitHub
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "live-failure-suite.yml"
 STOPPED = [(STOP_STEP, "failure"), (INSTALL_STEP, "skipped"), (SOAK_STEP, "skipped")]
@@ -28,7 +28,7 @@ class DryRun(FakeGitHub):
 
     def __init__(self) -> None:
         super().__init__()
-        self.add_run(RUN)
+        self.add_run(RUN, f"Soak, high-availability{DRY_RUN_TITLE}")
         self.plans = {f"20{part}-1": self.plan(part) for part in (1, 2)}
 
     @staticmethod
@@ -81,11 +81,24 @@ def test_a_report_that_a_soak_could_not_use_is_named(dry_run, plans, problem):
     assert dry_run.problems() == problem
 
 
-def test_a_part_that_went_on_to_its_install_is_named():
+@pytest.mark.parametrize("facts", [
+    {"steps": []}, {"steps": [("Set up job", "success")]}, {"steps": STOPPED[:2]}, {"steps": RAN},
+    {"steps": [], "status": "in_progress", "conclusion": None}, {"steps": STOPPED, "status": "in_progress"}])
+@pytest.mark.parametrize("image", [IMAGE, ServerImage(DIGEST, "2" * 40)])
+def test_no_dry_run_is_ever_an_attempt_of_any_server_however_it_ended(facts, image):
     subject = DryRun()
-    subject.add_part(RUN, 1, steps=STOPPED)
-    subject.add_part(RUN, 2, steps=RAN)
-    assert "the verdict counts the dry run as a soak: 202-1" in subject.problems()
+    subject.add_part(RUN, 1, image=image, **facts)
+    found = subject.found()
+    assert not found.attempts and not found.of_other_servers
+    assert [item.part for item in found.not_counted] == ([1] if image == IMAGE else [])
+
+
+def test_a_part_that_did_not_stop_or_was_counted_is_named(dry_run):
+    dry_run.jobs[RUN].pop()
+    dry_run.add_part(RUN, 2, steps=RAN)
+    assert "part 2 did not end where a dry run stops: it is part of a dry run, but" in dry_run.problems()
+    counted = {**dry_run.verdict(), "attempts": [{"runId": RUN, "attempt": "202-1"}]}
+    assert "the verdict counts the dry run as a soak: 202-1" in problems_of_dry_run(counted, dry_run.plans.get)
 
 
 def test_a_part_that_ended_elsewhere_and_a_run_without_parts_are_named(dry_run):
