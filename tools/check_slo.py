@@ -419,19 +419,79 @@ def evaluate_gate(error_before: float | None, error_after: float | None,
     return status, f"{why} [candidate identity: {identity_why}]"
 
 
-def _opt_float(v: str | None) -> float | None:
-    if v is None or v == "":
-        return None
+_FLOAT_FLAGS = (
+    ("error_before", "--error-before"),
+    ("error_after", "--error-after"),
+    ("request_before", "--request-before"),
+    ("request_after", "--request-after"),
+    ("unrated_errors", "--unrated-errors"),
+    ("max_error_rate", "--max-error-rate"),
+)
+
+_NUMERIC_VALUE_FLAGS = frozenset({flag for _, flag in _FLOAT_FLAGS} | {"--probe-requests"})
+
+
+def _normalize_numeric_flag_values(argv: list[str]) -> list[str]:
+    normalized: list[str] = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--":
+            normalized.extend(argv[index:])
+            break
+        has_neg_value = (
+            token in _NUMERIC_VALUE_FLAGS
+            and index + 1 < len(argv)
+            and argv[index + 1].startswith("-")
+            and not argv[index + 1].startswith("--")
+            and argv[index + 1] != "-h"
+        )
+        if has_neg_value:
+            normalized.append(f"{token}={argv[index + 1]}")
+            index += 2
+        else:
+            normalized.append(token)
+            index += 1
+    return normalized
+
+
+def _parse_optional_float(value: str | None, flag: str) -> tuple[float | None, str | None]:
+    if value is None or value == "":
+        return None, None
     try:
-        parsed = float(v)
+        parsed = float(value)
     except ValueError:
-        return None
-    return parsed if math.isfinite(parsed) else None
+        return None, f"{flag} is not a valid number ({value!r})"
+    if not math.isfinite(parsed):
+        return None, f"{flag} must be finite ({value!r})"
+    return parsed, None
 
 
-def _opt_int(v: str | None) -> int:
-    parsed = _opt_float(v)
-    return int(parsed) if parsed is not None else 0
+def _parse_probe_requests(value: str | None) -> tuple[int, str | None]:
+    if value is None or value == "":
+        return 0, None
+    try:
+        parsed = int(value)
+    except ValueError:
+        return 0, f"--probe-requests is not a valid integer ({value!r})"
+    return parsed, None
+
+
+def _parse_cli_numbers(args: argparse.Namespace) -> tuple[dict[str, float | int | None], list[str]]:
+    errors: list[str] = []
+    values: dict[str, float | int | None] = {}
+    for attr, flag in _FLOAT_FLAGS:
+        parsed, error = _parse_optional_float(getattr(args, attr), flag)
+        if error is not None:
+            errors.append(error)
+        elif attr == "max_error_rate" and parsed is None:
+            errors.append("--max-error-rate must not be empty")
+        values[attr] = parsed
+    probe_requests, probe_error = _parse_probe_requests(args.probe_requests)
+    if probe_error is not None:
+        errors.append(probe_error)
+    values["probe_requests"] = probe_requests
+    return values, errors
 
 
 def parse_continuity(value: str | None) -> tuple[str, str]:
@@ -449,10 +509,8 @@ def parse_continuity(value: str | None) -> tuple[str, str]:
     return "blocked", text
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    # The window: two scrapes of each cumulative series, bracketing a bounded probe burst. Empty
-    # means the series was ABSENT from that scrape, which counter_delta distinguishes from zero.
     ap.add_argument("--error-before", default=None, help="honua_geoservices_error_total before the window")
     ap.add_argument("--error-after", default=None, help="honua_geoservices_error_total after the window")
     ap.add_argument("--request-before", default=None, help="scoped request counter before the window")
@@ -465,10 +523,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--unrated-errors", default="0",
                     help="errors in the window on GeoServices surfaces the denominator emits no "
                          "request series for — reported in the verdict, never rated")
-    ap.add_argument("--max-error-rate", type=float, default=0.01)
-    # Candidate identity binding. Both default to empty rather than being `required`, because an
-    # empty value is a MEANINGFUL input here — it is exactly the "nothing deployed / nothing readable"
-    # case, and it blocks. Omitting them cannot produce a pass.
+    ap.add_argument("--max-error-rate", default="0.01")
     ap.add_argument("--pinned-sha", default="",
                     help="components.honua-server.sha from platform-manifest.yaml (empty = unreadable)")
     ap.add_argument("--instance-revision", default="",
@@ -476,16 +531,26 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--revision-source", default="",
                     help="deploymentRevisionSource advertised by the scraped instance")
     ap.add_argument("--require-real", action="store_true", help="promote BLOCKED to FAIL")
-    args = ap.parse_args(argv)
+    return ap
 
-    status, why = evaluate_gate(_opt_float(args.error_before), _opt_float(args.error_after),
-                                _opt_float(args.request_before), _opt_float(args.request_after),
-                                _opt_int(args.probe_requests), args.max_error_rate,
-                                continuity=parse_continuity(args.continuity),
-                                unrated_errors=_opt_float(args.unrated_errors),
-                                instance_revision=args.instance_revision,
-                                pinned_sha=args.pinned_sha,
-                                revision_source=args.revision_source)
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = _build_arg_parser().parse_args(_normalize_numeric_flag_values(raw_argv))
+    numbers, cli_errors = _parse_cli_numbers(args)
+    if cli_errors:
+        status, why = "blocked", f"invalid CLI input: {'; '.join(cli_errors)}"
+    else:
+        status, why = evaluate_gate(
+            numbers["error_before"], numbers["error_after"],
+            numbers["request_before"], numbers["request_after"],
+            numbers["probe_requests"], numbers["max_error_rate"],
+            continuity=parse_continuity(args.continuity),
+            unrated_errors=numbers["unrated_errors"],
+            instance_revision=args.instance_revision,
+            pinned_sha=args.pinned_sha,
+            revision_source=args.revision_source,
+        )
     print(f"status={status}")
     print(f"why={why}")
     if status == "fail":
