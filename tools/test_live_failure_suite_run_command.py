@@ -21,6 +21,7 @@ from tools.live_failure_suite import cli
 from tools.live_failure_suite.cases import CASE_SETS
 from tools.live_failure_suite.cause_catalogue import issues_behind
 from tools.live_failure_suite.cause_evidence import IssueStates
+from tools.live_failure_suite.image_inputs import IMAGE_INPUTS
 from tools.live_failure_suite.issue_states import write_issue_states
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/live-failure-suite.yml"
@@ -29,11 +30,12 @@ CHOSEN = {"good_image_uri": GOOD_IMAGE, "bad_image_uri": BAD_IMAGE}
 
 
 def workflow_variables(workflow: dict) -> dict[str, str]:
-    """The job's own variables, for a run started with nothing but the images filled in."""
+    """The job's own variables and those its first step hands on, for a run started with only the images filled in."""
     inputs = {name: CHOSEN.get(name) or item.get("default", "")
               for name, item in workflow[True]["workflow_dispatch"]["inputs"].items()}
-    return {name: re.sub(r"\$\{\{ inputs\.(\w+) \}\}", lambda found: inputs[found[1]], value)
-            for name, value in workflow["jobs"]["live-failure-suite"]["env"].items()}
+    images = {variable: inputs[name] for name, variable in IMAGE_INPUTS.items()}
+    return images | {name: re.sub(r"\$\{\{ inputs\.(\w+) \}\}", lambda found: inputs[found[1]], value)
+                     for name, value in workflow["jobs"]["live-failure-suite"]["env"].items()}
 
 
 def run_arguments(workflow: dict) -> list[str]:
@@ -46,7 +48,7 @@ def run_arguments(workflow: dict) -> list[str]:
 def arguments(monkeypatch, tmp_path):
     subject = lab(HA)
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    for name, value in {**workflow_variables(workflow), "GITHUB_RUN_ID": RUN_ID, "GITHUB_RUN_ATTEMPT": "1",
+    for name, value in {**workflow_variables(workflow), "INSTALL_ID": RUN_ID, "GITHUB_RUN_ATTEMPT": "1",
                         "RUNNER_TEMP": str(tmp_path), "GITHUB_STEP_SUMMARY": str(tmp_path / "step-summary.md"),
                         cli.API_KEY_VARIABLE: OPERATOR_KEY}.items():
         monkeypatch.setenv(name, value)

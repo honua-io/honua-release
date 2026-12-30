@@ -84,7 +84,43 @@ red, and so is an image that refused to start.
 
 Dispatch from trunk only. A run on a branch is red, and a branch that edits the driver proves nothing whatever it shows.
 
-Do not re-run a driver run, whole or in part. A second attempt is always red; dispatch a new run.
+Do not re-run a driver run, whole or in part. A second attempt is always red.
+
+### One retry, only for a proven fault
+
+A case that failed once stays red, whatever ran after it. The failure follows the server: a new candidate with
+the same image digest or the same server source commit inherits it, so a rebuild does not start clean. `tools/attempt_rule.py` holds the rule.
+
+Name the cause first. A fault of the product, the installer included, needs a new server source commit. A fault of the rig or of
+AWS allows one new full run of the case, and the verdict then lists both runs, the fault and its evidence.
+
+A record must prove the fault, and must explain everything that went wrong. What anyone says about it does not count.
+Two records do:
+
+- GitHub's step record shows that no job of the attempt ran a single step. Nothing was tested.
+- The case result carries its `problems` and the `refusedCalls` that caused them: AWS calls refused to the test's own
+  role, each with `called`, `code`, `at`, `refusal` and, if there is one, the `error`. Together they must explain
+  `detail` and every problem word for word.
+A second failure, a failure without such a record and a run cancelled after it began stay red for good. So does every live
+case of a driver run that left no complete verdict. `full-ci` and the `commit-evidence` cases allow no retry at all.
+
+A run that never began its work is not an attempt. Only GitHub's step record decides that: the run was cancelled before
+any step ran, or its input check failed. A run that names no candidate says nothing either, and cannot prove anything.
+The verdict lists each of these runs with who started it and the reason.
+
+A fault in our own gate code has no such record yet, so it needs a new server source commit like a fault of the product.
+
+Do not delete a run. A missing run number is red, because its result is unknown. One case cannot be seen: if someone
+deletes the newest run of a workflow, nothing shows it until that workflow runs again. The verdict repeats this limit.
+
+Some workflows test the server image without a gate run that records their failure: honua-server's
+`rc2-rigor-producers.yml` and `release-bundle.yml`, and the release train inside `nightly-certification.yml`. Until the
+verdict reads them it prints each as a blocking limit and cannot be `proven`. Start no nightly for a candidate until then.
+
+Dispatch the driver only when none of its runs is active. A second dispatch is refused at once; it does not wait. Never
+re-run it, in full or in part: a re-run starts no live job and its verdict is refused. Dispatch it again instead.
+
+If GitHub refuses a read, the verdict is red and says which address could not be read.
 
 ## Read the verdict
 
@@ -129,27 +165,29 @@ missing or violates template rules, `preflight` fails closed before creating any
 | `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_WRAPPING_KMS_KEY_ARNS` | Two comma-separated KMS key ARNs in `us-east-1` (Data Protection key, saved-connection key) |
 | `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_CONNECTION_DESTINATION` | AWS managed or customer prefix list ID (`pl-...`) in `us-east-1` |
 | `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_COPY_TO_VAULT_ARN` | Existing AWS Backup vault ARN in another account (exercises `CrossAccountBackupCopy`) |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OPS_EMAIL` | Operations notification email address |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_EXISTING_VPC_ID` | Standing VPC ID in `us-west-2` with NAT / private egress |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_EXISTING_SUBNET_IDS` | Two comma-separated private subnet IDs in that `us-west-2` VPC |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_WEB_ACL_ARN` | Existing CloudFront (`CLOUDFRONT`, `us-east-1`) WAFv2 Web ACL ARN |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_DOMAIN_NAMES` | Custom hostname covered by the ACM certificate (no `HostedZoneId`; `/healthz/ready` probed via `CloudFrontDomain` with TLS SNI and `Host`) |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_ACM_CERT_ARN` | Issued ACM certificate ARN in `us-east-1` covering `HONUA_GATE_PP_WEST_DOMAIN_NAMES` |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OIDC_AUTHORITY` | External OIDC HTTPS authority URL for `us-west-2` |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OIDC_CLIENT_ID` | External OIDC client ID |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OIDC_CLIENT_SECRET_ARN` | Secrets Manager secret ARN in `us-west-2` holding the OIDC client secret |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_CONSOLE_BUNDLE_VERSION` | Published Console bundle version token (`ConsoleDeploy=false` path) |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_SERVER_IMAGE_URI` | Standing private ECR repository (`<account>.dkr.ecr.us-west-2.amazonaws.com/<repo>`, pinned to the locked candidate digest automatically) or exact digest-pinned ECR URI |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_COPY_TO_VAULT_ARN` | Existing same-account AWS Backup vault ARN (exercises same-account `BackupCopy`) |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_OPS_EMAIL` | Operations notification email address |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_EXISTING_VPC_ID` | Standing VPC ID in `us-east-1` with NAT / private egress |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_EXISTING_SUBNET_IDS` | Two comma-separated private subnet IDs in that `us-east-1` VPC |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_WEB_ACL_ARN` | Existing CloudFront (`CLOUDFRONT`, `us-east-1`) WAFv2 Web ACL ARN |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_DOMAIN_NAMES` | Custom hostname covered by the ACM certificate (no `HostedZoneId`; `/healthz/ready` probed via `CloudFrontDomain` with TLS SNI and `Host`) |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_ACM_CERT_ARN` | Issued ACM certificate ARN in `us-east-1` covering `HONUA_GATE_PP_EXTERNAL_DOMAIN_NAMES` |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_OIDC_AUTHORITY` | External OIDC HTTPS authority URL for `us-east-1` |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_OIDC_CLIENT_ID` | External OIDC client ID |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_OIDC_CLIENT_SECRET_ARN` | Secrets Manager secret ARN in `us-east-1` holding the OIDC client secret |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_CONSOLE_BUNDLE_VERSION` | Published Console bundle version token (`ConsoleDeploy=false` path) |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_SERVER_IMAGE_URI` | Standing private ECR repository (`<account>.dkr.ecr.us-east-1.amazonaws.com/<repo>`, pinned to the locked candidate digest automatically) or exact digest-pinned ECR URI |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_COPY_TO_VAULT_ARN` | Existing same-account AWS Backup vault ARN (exercises same-account `BackupCopy`) |
 | `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_OPS_EMAIL` | Operations notification email address |
 | `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_WRAPPING_KMS_KEY_ARNS` | Two comma-separated KMS key ARNs in `us-east-1` matching the restore snapshot |
 | `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_SNAPSHOT_ID` | Standing RDS PostgreSQL snapshot identifier in `us-east-1` to restore from |
 | `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_SECRET_ARNS` | Two comma-separated Secrets Manager ARNs in `us-east-1` (database owner credentials, audit-chain key) |
 
-### Parameter-packages cleanup: multi-region stacks and 7-day Vault Lock window
+### Parameter-packages cleanup and the 7-day Vault Lock window
 
-- **Multi-region stack reaper and leftovers:** `reap-gate-stacks.yml` sweeps both `us-east-1` and `us-west-2` hourly,
-  and `clean-gate-leftovers.yml` accepts a `region` input (`us-east-1` or `us-west-2`) for retained leftover cleanup.
+- **One region:** every package installs in `us-east-1`, the only region the gate account roles allow. The reaper and
+  `clean-gate-leftovers.yml` work there too. No gate tests an install in another region (#2099). Preflight
+  therefore accepts `OpsEast` without its false branch and says so in its result. `UNTESTED_BRANCHES` in
+  `tools/parameter_package_coverage.py` lists that one exception; any other branch no package reaches fails preflight.
 - **Compliance-locked backup vault (`EnableVaultLock=true`):** `production-strict-ha` creates a retained AWS Backup
   vault with a 7-day `ChangeableForDays` compliance lock. `clean-gate-leftovers.yml` refuses locked vaults, and the
   lock becomes irreversible after 7 days. Within 7 days of each live `production-strict-ha` run, an operator must
@@ -165,7 +203,7 @@ high security findings, which are not gates here.
 produces it. A `planned` producer says what is missing and is never counted, whatever evidence it leaves. To build one:
 
 1. Add a job to `release-gates.yml` with the producer's name and add it to the verdict job's `needs`. A producer that
-   uses live AWS runs only `if: inputs.live_aws`, in the `gate` environment.
+   uses live AWS runs only `if: inputs.live_aws && github.run_attempt == 1`, in the `gate` environment.
 2. Have it upload `case-results.json`, and download that file to `evidence/<producer>/` in the verdict job:
 
    ```json
