@@ -165,27 +165,29 @@ missing or violates template rules, `preflight` fails closed before creating any
 | `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_WRAPPING_KMS_KEY_ARNS` | Two comma-separated KMS key ARNs in `us-east-1` (Data Protection key, saved-connection key) |
 | `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_CONNECTION_DESTINATION` | AWS managed or customer prefix list ID (`pl-...`) in `us-east-1` |
 | `production-strict-ha` (`us-east-1`) | `HONUA_GATE_PP_STRICT_COPY_TO_VAULT_ARN` | Existing AWS Backup vault ARN in another account (exercises `CrossAccountBackupCopy`) |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OPS_EMAIL` | Operations notification email address |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_EXISTING_VPC_ID` | Standing VPC ID in `us-west-2` with NAT / private egress |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_EXISTING_SUBNET_IDS` | Two comma-separated private subnet IDs in that `us-west-2` VPC |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_WEB_ACL_ARN` | Existing CloudFront (`CLOUDFRONT`, `us-east-1`) WAFv2 Web ACL ARN |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_DOMAIN_NAMES` | Custom hostname covered by the ACM certificate (no `HostedZoneId`; `/healthz/ready` probed via `CloudFrontDomain` with TLS SNI and `Host`) |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_ACM_CERT_ARN` | Issued ACM certificate ARN in `us-east-1` covering `HONUA_GATE_PP_WEST_DOMAIN_NAMES` |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OIDC_AUTHORITY` | External OIDC HTTPS authority URL for `us-west-2` |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OIDC_CLIENT_ID` | External OIDC client ID |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_OIDC_CLIENT_SECRET_ARN` | Secrets Manager secret ARN in `us-west-2` holding the OIDC client secret |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_CONSOLE_BUNDLE_VERSION` | Published Console bundle version token (`ConsoleDeploy=false` path) |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_SERVER_IMAGE_URI` | Standing private ECR repository (`<account>.dkr.ecr.us-west-2.amazonaws.com/<repo>`, pinned to the locked candidate digest automatically) or exact digest-pinned ECR URI |
-| `existing-vpc-oidc-waf` (`us-west-2`) | `HONUA_GATE_PP_WEST_COPY_TO_VAULT_ARN` | Existing same-account AWS Backup vault ARN (exercises same-account `BackupCopy`) |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_OPS_EMAIL` | Operations notification email address |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_EXISTING_VPC_ID` | Standing VPC ID in `us-east-1` with NAT / private egress |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_EXISTING_SUBNET_IDS` | Two comma-separated private subnet IDs in that `us-east-1` VPC |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_WEB_ACL_ARN` | Existing CloudFront (`CLOUDFRONT`, `us-east-1`) WAFv2 Web ACL ARN |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_DOMAIN_NAMES` | Custom hostname covered by the ACM certificate (no `HostedZoneId`; `/healthz/ready` probed via `CloudFrontDomain` with TLS SNI and `Host`) |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_ACM_CERT_ARN` | Issued ACM certificate ARN in `us-east-1` covering `HONUA_GATE_PP_EXTERNAL_DOMAIN_NAMES` |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_OIDC_AUTHORITY` | External OIDC HTTPS authority URL for `us-east-1` |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_OIDC_CLIENT_ID` | External OIDC client ID |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_OIDC_CLIENT_SECRET_ARN` | Secrets Manager secret ARN in `us-east-1` holding the OIDC client secret |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_CONSOLE_BUNDLE_VERSION` | Published Console bundle version token (`ConsoleDeploy=false` path) |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_SERVER_IMAGE_URI` | Standing private ECR repository (`<account>.dkr.ecr.us-east-1.amazonaws.com/<repo>`, pinned to the locked candidate digest automatically) or exact digest-pinned ECR URI |
+| `existing-vpc-oidc-waf` (`us-east-1`) | `HONUA_GATE_PP_EXTERNAL_COPY_TO_VAULT_ARN` | Existing same-account AWS Backup vault ARN (exercises same-account `BackupCopy`) |
 | `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_OPS_EMAIL` | Operations notification email address |
 | `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_WRAPPING_KMS_KEY_ARNS` | Two comma-separated KMS key ARNs in `us-east-1` matching the restore snapshot |
 | `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_SNAPSHOT_ID` | Standing RDS PostgreSQL snapshot identifier in `us-east-1` to restore from |
 | `restore-maintenance` (`us-east-1`) | `HONUA_GATE_PP_RESTORE_SECRET_ARNS` | Two comma-separated Secrets Manager ARNs in `us-east-1` (database owner credentials, audit-chain key) |
 
-### Parameter-packages cleanup: multi-region stacks and 7-day Vault Lock window
+### Parameter-packages cleanup and the 7-day Vault Lock window
 
-- **Multi-region stack reaper and leftovers:** `reap-gate-stacks.yml` sweeps both `us-east-1` and `us-west-2` hourly,
-  and `clean-gate-leftovers.yml` accepts a `region` input (`us-east-1` or `us-west-2`) for retained leftover cleanup.
+- **One region:** every package installs in `us-east-1`, the only region the gate account roles allow. The reaper and
+  `clean-gate-leftovers.yml` work there too. No gate tests an install in another region (#2099). Preflight
+  therefore accepts `OpsEast` without its false branch and says so in its result. `UNTESTED_BRANCHES` in
+  `tools/parameter_package_coverage.py` lists that one exception; any other branch no package reaches fails preflight.
 - **Compliance-locked backup vault (`EnableVaultLock=true`):** `production-strict-ha` creates a retained AWS Backup
   vault with a 7-day `ChangeableForDays` compliance lock. `clean-gate-leftovers.yml` refuses locked vaults, and the
   lock becomes irreversible after 7 days. Within 7 days of each live `production-strict-ha` run, an operator must

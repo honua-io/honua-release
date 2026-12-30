@@ -99,7 +99,8 @@ def merge_package_results(lock_bytes: bytes, run_url: str, merge_input: MergeInp
         return case_result(lock_bytes, run_url, (FAILED, '; '.join(problems)))
     count = merge_input.preflight_doc['requiredConditionCount']
     detail = (f'{len(expected_names)} parameter packages installed, verified, and deleted covering '
-              f'{count} parameter-driven conditions (including default Cognito sign-in)')
+              f'{count} parameter-driven conditions (including default Cognito sign-in); '
+              f'preflight: {merge_input.preflight_doc["detail"]}')
     return case_result(lock_bytes, run_url, (PASSED, detail))
 
 

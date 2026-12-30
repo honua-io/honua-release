@@ -207,6 +207,7 @@ def test_the_workflow_lists_by_default_and_never_uploads_a_readable_file():
     assert steps['Refuse a deletion without an approved list']['if'] == "inputs.mode != 'list'"
     assert 'vars.HONUA_GATE_LEFTOVER_APPROVED_SHA256' in str(steps['Refuse a deletion without an approved list']['env'])
     assert steps['Upload the encrypted files']['with']['path'].endswith('*.gpg')
-    assert inputs['region']['default'] == 'us-east-1'
+    regions = {step['with']['aws-region'] for step in workflow['jobs']['leftovers']['steps']
+               if 'configure-aws-credentials' in step.get('uses', '')}
     catalog = yaml.safe_load((WORKFLOW.parents[2] / 'certification/parameter-packages.v1.json').read_text(encoding='utf-8'))
-    assert {pkg['region'] for pkg in catalog['packages']} <= set(inputs['region']['options'])
+    assert {pkg['region'] for pkg in catalog['packages']} == regions == {tool.DEFAULT_REGION}

@@ -301,9 +301,9 @@ def test_workflow_uses_the_gate_environment_and_chained_lane_role():
     assert assumed[1]['role-chaining'] is True
     reap_step = next(step for step in job['steps'] if 'reap_gate_stacks.py' in step.get('run', ''))
     assert reap_step['env']['HONUA_GATE_CFN_ROLE_ARN'] == '${{ vars.HONUA_GATE_CFN_ROLE_ARN }}'
-    regions = set(job['strategy']['matrix']['region'])
+    regions = {step['aws-region'] for step in assumed}
     catalog = json.loads((ROOT / 'certification/parameter-packages.v1.json').read_text(encoding='utf-8'))
-    assert {pkg['region'] for pkg in catalog['packages']} <= regions
+    assert {pkg['region'] for pkg in catalog['packages']} == regions == {reaper.DEFAULT_REGION}
 
 
 TRAIL_STACK_ID = 'arn:aws:cloudformation:us-east-1:000000000000:stack/honua-gate-20/5f2c'
