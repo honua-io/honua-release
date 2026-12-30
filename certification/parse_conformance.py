@@ -16,12 +16,13 @@ and exits 1 if any manifest is FAIL, 2 on a setup error (missing index / no mani
 without jsonschema), 0 otherwise. Verdict rules here:
 
   fail   — checker setup error (rc==2); any manifest FAIL; NO verdict line parsed at all
-           (vacuous / no evidence — the anti-false-pass guard); or, when require_reference_full,
+           (vacuous / no evidence — the anti-false-pass guard); when require_reference_full,
            the reference-implementation manifest is absent or not FULL (this is exactly the
-           overstated-FULL class geospatial-mcp#25 was about); or the reference manifest names a
-           tool that the pinned honua-server does not serve, or the two cannot be compared.
-  pass   — at least one verdict parsed, none FAIL, (if required) the reference impl is FULL, and
-           the server's tool roster contains every tool the reference manifest names.
+           overstated-FULL class geospatial-mcp#25 was about); any other nonzero exit code
+           (rc!=0); or the reference manifest names a tool that the pinned honua-server does
+           not serve, or the two cannot be compared.
+  pass   — exit code 0, at least one verdict parsed, none FAIL, (if required) the reference impl
+           is FULL, and the server's tool roster contains every tool the reference manifest names.
 
 Usage:
   python certification/parse_conformance.py --rc <int> --producer-root DIR [--output FILE]
@@ -85,6 +86,9 @@ def evaluate(output: str, rc: int, require_reference_full: bool = True) -> tuple
         if not_full:
             levels = ", ".join(f"{v['path']}={v['level']}" for v in not_full)
             return "fail", f"reference implementation not FULL ({levels}) — overstated conformance (geospatial-mcp#25)"
+
+    if rc != 0:
+        return "fail", f"mcp conformance checker exited nonzero (rc={rc}) despite no FAIL verdict line"
 
     summary = ", ".join(f"{v['level']}" for v in verdicts)
     return "pass", f"{len(verdicts)} manifest(s) conformant ({summary}); no FAIL, reference=FULL"

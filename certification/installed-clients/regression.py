@@ -352,7 +352,8 @@ def build_plan(fixture: dict[str, Any], published: dict[str, Any], slug: str, sc
                   "delete": edits["delete"], "attachment": edits["attachment"]},
         "lifecycle": {"connectionName": lifecycle["connectionPrefix"] + slug, "database": lifecycle["database"],
                       "table": lifecycle["tablePrefix"] + slug, "service": lifecycle["servicePrefix"] + slug,
-                      "layerName": lifecycle["layerName"], "geometryType": lifecycle["geometryType"]},
+                      "layerName": lifecycle["layerName"], "geometryType": lifecycle["geometryType"],
+                      "raster": lifecycle["raster"]},
         "processes": {key: processes[key] for key in ("processId", "point", "srid", "distance", "pollTimeoutSeconds")},
         "proposal": {"schema": "honua_data", "table": proposal["tablePrefix"] + slug, "service": proposal["servicePrefix"] + slug,
                      "layerName": proposal["layerName"], "geometryType": proposal["geometryType"]},
@@ -461,6 +462,8 @@ ORACLES: dict[str, Callable[..., tuple[bool, str]]] = {
     "datasource-healthy": lambda o, f, p, obs, s: (o.get("success") is True, f"datasource test success={o.get('success')!r}"),
     "layer-published": _layer_published,
     "layer-listed": _layer_listed,
+    "raster-imported": lambda o, f, p, obs, s: oracles.oracle_raster_imported(
+        o, p["lifecycle"]["raster"], _context_layer_id(obs, s)),
     "layer-disabled": _layer_disabled,
     "features": lambda o, f, p, obs, s: oracles._compare_features(o, oracles.filtered_sites(f), ["gid", "name", "rank"], "filtered query"),
     "object-ids": lambda o, f, p, obs, s: oracles.oracle_object_ids(o, [row["gid"] for row in oracles.filtered_sites(f)]),

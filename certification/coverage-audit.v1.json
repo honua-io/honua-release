@@ -1357,6 +1357,10 @@
       {
         "path": "certification/coverage-inputs/tier-alignment.v1.json",
         "sha256": "db0d152fc0b8fece95933df89b5c8ab161660c3ca212adb1d778eead8495cbb7"
+      },
+      {
+        "path": "certification/coverage-inputs/protocol-data-supplement.v1.json",
+        "sha256": "5e0ba49d238f50378d9ca9cf5821551058d6d778f0bbca3186b651c0cc0d571d"
       }
     ],
     "new_findings": "NC-13 through NC-22; NC-01 through NC-12 retained without modification.",

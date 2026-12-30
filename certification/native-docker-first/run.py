@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -1752,7 +1753,14 @@ def phase_agent_map_finish(args, state, binding, attempt):
         raise
 
 
-def phase_agent_map_share_request(args, state, binding, attempt):
+PRE_SEND_FAILURE_EXIT = 75
+
+
+class PreSendBlocked(Blocked):
+    pass
+
+
+def _validate_share_request_context(args, state, binding, attempt):
     if (state.get('conversationMode') != 'external-agent' or
             state['stages'].get('agentMapApproval') != 'awaiting-separate-human-approval' or
             state['stages'].get('agentMapShareRequest')):
@@ -1767,6 +1775,11 @@ def phase_agent_map_share_request(args, state, binding, attempt):
     if (sha256(attempt / 'agent-map-visual.json') != state.get('agentMapVisualReceiptSha256') or
             sha256(attempt / 'mcp.json') != state.get('mcpConfigSha256')):
         raise Blocked('map visual evidence or external registration changed before sharing request')
+    return target
+
+
+def _prepare_share_request(args, state, binding, attempt):
+    target = _validate_share_request_context(args, state, binding, attempt)
     final, first = state['agentMapFinish'], state['agentMap']
     require_private_source(target['origins']['server'], first['service'])
     handoff = attempt / 'agent-map-final-handoff.json'
@@ -1775,15 +1788,16 @@ def phase_agent_map_share_request(args, state, binding, attempt):
             raise Blocked('final map handoff changed before sharing request')
     else:
         private_json(handoff, final, new=True)
-    script = ROOT / 'certification/native-docker-first/agent-map-share-request.mjs'
     receipt = attempt / 'agent-map-share-request.json'
     if receipt.exists():
         raise Blocked('existing human sharing turn needs read-only reconciliation')
-    state['stages']['agentMapShareRequest'] = 'started'
-    private_json(attempt / 'receipt.json', state)
     values = dict(line.split('=', 1) for line in
                   (Path(state['installDirectory']) / '.env').read_text().splitlines()
                   if '=' in line and not line.startswith('#'))
+    if 'HONUA_AGENT_API_KEY' not in values:
+        raise Blocked('HONUA_AGENT_API_KEY missing before sharing request')
+    if shutil.which('node') is None:
+        raise Blocked('node executable is required for sharing request')
     env = {**os.environ, 'HONUA_AGENT_MAP_CONSOLE_ROOT': str(args.console_root),
            'HONUA_AGENT_MAP_FINAL_HANDOFF': str(handoff),
            'HONUA_AGENT_MAP_INITIAL_HANDOFF': str(attempt / 'agent-map-handoff.json'),
@@ -1795,40 +1809,61 @@ def phase_agent_map_share_request(args, state, binding, attempt):
            'HONUA_AGENT_MAP_SERVICE_NAME': first['service']['serviceName'],
            'HONUA_AGENT_MAP_SHARE_PROMPT': map_share_prompt(first['service'], final),
            'HONUA_AGENT_MAP_SHARE_REQUEST_RECEIPT': str(receipt)}
+    return ROOT / 'certification/native-docker-first/agent-map-share-request.mjs', receipt, env
+
+
+def _verify_share_request_receipt(value, state, first, final):
+    require_agent_map_approver({'requestedBy': value.get('mapRequestedBy'),
+                              'resolvedBy': value.get('mapApproverId')},
+                             state['agentImportTask'], final, state['agentMapVisual'].get('principalId'))
+    if (value.get('status') != 'human-sharing-turn-observed' or
+            value.get('workspaceId') != first['workspaceId'] or
+            value.get('prompt') != map_share_prompt(first['service'], final) or
+            value.get('principalId') != state['agentMapVisual']['principalId'] or
+            value.get('environmentId') != state['agentMapVisual']['environmentId'] or
+            value.get('turnId') in (first['turnId'], final['turnId'],
+                                    state['agentMapVisual']['turnId']) or
+            any(value.get(key) != first['service'][source] for key, source in
+                (('serviceId', 'serviceId'), ('serviceName', 'serviceName'), ('layerId', 'layerId'))) or
+            any(value.get(key) != final[source] for key, source in
+                (('mapProposalId', 'proposalId'), ('mapOperationInstanceId', 'operationInstanceId'),
+                 ('mapItemId', 'itemId'), ('mapVersionId', 'versionId'),
+                 ('mapContentHash', 'contentHash'))) or
+            value.get('task', {}).get('id') != final['reopenedDraftId']):
+        raise Blocked('human sharing turn is not bound to the approved map and original service')
+
+
+def phase_agent_map_share_request(args, state, binding, attempt):
+    script, receipt, env = _prepare_share_request(args, state, binding, attempt)
+    state['stages']['agentMapShareRequest'] = 'started'
+    private_json(attempt / 'receipt.json', state)
     try:
         result = subprocess.run(['node', str(script)], cwd=attempt, env=env,
                                 capture_output=True, text=True, timeout=600, check=False)
         log = attempt / 'agent-map-share-request.log'
         log.write_text(result.stdout + '\n' + result.stderr)
         log.chmod(0o600)
+        if result.returncode == PRE_SEND_FAILURE_EXIT and not receipt.exists():
+            raise PreSendBlocked('map approval pending or pre-send check failed; inspect private browser log')
         if result.returncode:
             raise Blocked('map approval or actual human service-sharing turn absent; inspect private browser log')
         value = read_json(receipt)
-        require_agent_map_approver({'requestedBy': value.get('mapRequestedBy'),
-                                  'resolvedBy': value.get('mapApproverId')},
-                                 state['agentImportTask'], final, state['agentMapVisual'].get('principalId'))
-        if (value.get('status') != 'human-sharing-turn-observed' or
-                value.get('workspaceId') != first['workspaceId'] or
-                value.get('prompt') != map_share_prompt(first['service'], final) or
-                value.get('principalId') != state['agentMapVisual']['principalId'] or
-                value.get('environmentId') != state['agentMapVisual']['environmentId'] or
-                value.get('turnId') in (first['turnId'], final['turnId'],
-                                        state['agentMapVisual']['turnId']) or
-                any(value.get(key) != first['service'][source] for key, source in
-                    (('serviceId', 'serviceId'), ('serviceName', 'serviceName'), ('layerId', 'layerId'))) or
-                any(value.get(key) != final[source] for key, source in
-                    (('mapProposalId', 'proposalId'), ('mapOperationInstanceId', 'operationInstanceId'),
-                     ('mapItemId', 'itemId'), ('mapVersionId', 'versionId'),
-                     ('mapContentHash', 'contentHash'))) or
-                value.get('task', {}).get('id') != final['reopenedDraftId']):
-            raise Blocked('human sharing turn is not bound to the approved map and original service')
+        _verify_share_request_receipt(value, state, state['agentMap'], state['agentMapFinish'])
         state['agentMapShareRequest'] = value
         state['agentMapShareRequestReceiptSha256'] = sha256(receipt)
         state['agentMapShareRequestScriptSha256'] = sha256(script)
         state['stages']['agentMapApproval'] = 'pass'
         state['stages']['agentMapShareRequest'] = 'pass'
+        state.pop('blocker', None)
+        state.pop('lastAgentMapShareRequest', None)
         private_json(attempt / 'receipt.json', state)
         print('Separate map approval and new human service-sharing turn observed; original agent must act.')
+    except PreSendBlocked as exc:
+        state['stages'].pop('agentMapShareRequest', None)
+        state['lastAgentMapShareRequest'] = 'pending-or-pre-send-failure'
+        state['blocker'] = str(exc)
+        private_json(attempt / 'receipt.json', state)
+        raise
     except Exception as exc:
         state['stages']['agentMapShareRequest'] = 'blocked'
         state['blocker'] = str(exc)

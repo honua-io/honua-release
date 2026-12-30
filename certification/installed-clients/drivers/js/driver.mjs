@@ -25,6 +25,7 @@ const API = {
     publish: "HonuaAdminClient.call(publishLayer)",
     list: "HonuaAdminClient.call(getPublishedLayers)",
     served: "HonuaClient.featureLayer().queryFeatures",
+    import: "HonuaAdminClient.call(importRasterFile)",
     unpublish: "HonuaAdminClient.call(setLayerEnabled)",
     "unpublished-refused": "HonuaClient.featureLayer().queryFeatures",
   },
@@ -122,6 +123,20 @@ const rowCount = async (layer) => ({ count: (await layer.queryFeatures({ where: 
 
 const geojsonPoint = (feature) => ({ x: feature?.geometry?.coordinates?.[0] ?? null, y: feature?.geometry?.coordinates?.[1] ?? null });
 
+async function importRaster(admin, raster, layerId) {
+  const stem = raster.fileName.replace(/\.[^.]+$/, "");
+  const form = new FormData();
+  form.append("file", new Blob([Buffer.from(raster.pngBase64, "base64")], { type: raster.contentType }), raster.fileName);
+  form.append("worldFile", new Blob([raster.worldFileContent], { type: "text/plain" }), `${stem}.wld`);
+  form.append("layerId", String(layerId));
+  form.append("name", raster.name);
+  form.append("srid", String(raster.srid));
+  const imported = unwrap(await admin.call("importRasterFile", { body: form }));
+  return Object.fromEntries(
+    ["success", "rasterId", "layerId", "name", "srid", "width", "height", "bandCount"].map((k) => [k, imported?.[k] ?? null]),
+  );
+}
+
 async function runAuth(state) {
   const { sites } = plan;
   const scenario = "sdk-auth";
@@ -174,6 +189,7 @@ async function runAdmin(state) {
     return { layers: layers.map((layer) => ({ layerId: layer.layerId, enabled: layer.enabled, layerName: layer.layerName })) };
   }, ["layer"]);
   await step(state, scenario, "served", async () => rowCount(dataClient({ apiKey }).featureLayer(life.service, state.featureLayer)), ["featureLayer"]);
+  await step(state, scenario, "import", async () => importRaster(admin, life.raster, state.layer), ["layer"]);
   await step(state, scenario, "unpublish", async () => {
     const summary = unwrap(await admin.call("setLayerEnabled", {
       path: { id: state.connection, storageLayerId: state.layer }, query: { serviceName: life.service }, body: { enabled: false },
