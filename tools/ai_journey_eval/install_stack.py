@@ -52,8 +52,8 @@ class StackOperations:
             self._record_progress((named['resource'], named['reason']) if named else self._create_failure(parameters))
 
     def _protect_when_complete(self) -> None:
-        """What the template's `StackProtectionFunction` does after each completed create and update."""
-        if self.stack['status'] in READY and self.stack['parameters']['DeletionProtection'] == 'true':
+        """What the template's `StackProtectionFunction` does after a create or update, and again every five minutes."""
+        if self.is_ready and self.stack['parameters']['DeletionProtection'] == 'true':
             self.policy, self.termination_protected = json.dumps(self.stack_policy), True
 
     def _with_defaults(self, values: dict[str, str]) -> dict[str, str]:
@@ -212,6 +212,7 @@ class StackOperations:
 
     def _cloudformation_execute_change_set(self, options: dict) -> dict:
         change_set = self._find_change_set(options)
+        self._protect_when_complete()
         self.change_sets = {}
         self.stack['parameters'] = change_set['parameters']
         self.protection_levels.append(change_set['parameters']['Protection'])
@@ -302,6 +303,7 @@ class StackOperations:
         if waiter == 'change-set-create-complete':
             self._find_change_set(options)
             return
+        self._protect_when_complete()
         status = self.stack['status'] if self.stack else 'DELETE_COMPLETE'
         if status != waiter.removeprefix('stack-').replace('-', '_').upper():
             raise AwsError('Waiter', f'Waiter {waiter} failed: Max attempts exceeded; the stack is {status}')

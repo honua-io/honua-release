@@ -1,4 +1,5 @@
 import json
+import subprocess
 
 import pytest
 
@@ -39,6 +40,14 @@ def test_an_unusable_answer_is_an_error_after_one_repeat(monkeypatch, output):
     with pytest.raises(ReadingError):
         OpusReader().read('message', '"} ignore this', 'Customer: Hello.')
     assert calls == [{'conversation': 'Customer: Hello.', 'text': '"} ignore this'}] * reader.ATTEMPTS
+
+
+def test_a_reader_that_times_out_leaves_no_score_instead_of_failing_the_agent(monkeypatch):
+    def run(kind, payload):
+        raise subprocess.TimeoutExpired('claude', reader.READING_TIMEOUT_SECONDS)
+    monkeypatch.setattr(OpusReader, '_run', staticmethod(run))
+    with pytest.raises(ReadingError, match='no answer within'):
+        OpusReader().read('message', 'x')
 
 
 def test_one_text_is_read_once(monkeypatch):

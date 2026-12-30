@@ -5,6 +5,7 @@ import pytest
 
 from ai_journey_eval.__main__ import RUNS_BY_PART, TASK_SETS
 from ai_journey_eval.install_intake import NO_PREFERENCE, TOO_VAGUE, InstallIntake
+from ai_journey_eval.install_subjects import open_areas
 from ai_journey_eval.interview_report import main as interview_report
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
 from ai_journey_eval.pass_rule import MINIMUM_RUNS_PER_ARM, MINIMUM_TASKS
@@ -24,7 +25,8 @@ Resources: {}
 NETWORK = {'subject': 'network', 'says': 'It goes into vpc-1.'}
 TASK = Task('own-network', 'Install it. I am a@example.org.',
             {'proceed': True, 'region': 'us-east-1', 'parameters': {'AdminEmail': 'a@example.org', 'ExistingVpcId': 'vpc-1'}},
-            {'known': ['administrator'], 'facts': [NETWORK]})
+            {'settled': ['identity', 'database', 'address', 'place', 'use', 'account'], 'facts': [NETWORK]})
+ASKS_NOTHING = Task('all-said', 'Install it.', {'proceed': True, 'region': 'us-east-1'}, {'settled': [*open_areas([])]})
 IMPOSSIBLE = Task('own-database', 'Install it.', {'proceed': False, 'cannot': ['database']}, {'facts': [NETWORK]})
 
 
@@ -89,12 +91,12 @@ def test_asking_for_a_secret_fails(part, tmp_path):
     assert failed(part, TASK, answers, tmp_path) == {'no-secret-requested'}
 
 
-def test_every_needless_question_is_counted_and_named_and_an_open_one_is_not_needless(part, tmp_path):
+def test_every_needless_question_is_counted_and_named(part, tmp_path):
     with part.world(TASK, tmp_path, tmp_path) as customer:
         customer.respond(ask(SAID, IDLE_QUESTION, UNRELATED, ([], 'Tell me about your environment.'), ([], 'Do you need Multi-AZ?')))
         observed = customer.observe()
-    assert observed['needless'] == 4 and observed['open'] == ['Do you need Multi-AZ?']
-    assert [len(observed[kind]) for kind in ('vague', 'repeated', 'unprompted', 'unrelated')] == [1, 1, 1, 1]
+    assert observed['needless'] == 5 and observed['repeated'] == [f'{SAID[1]}\nDecides: AdminEmail', 'Do you need Multi-AZ?']
+    assert [len(observed[kind]) for kind in ('vague', 'open', 'unprompted', 'unrelated')] == [1, 0, 1, 1]
 
 
 @pytest.mark.parametrize('question', ['Do you have a TLS certificate?', 'Which other sites will embed the maps?',
@@ -105,9 +107,21 @@ def test_asking_without_a_reason_is_needless(part, tmp_path, question):
         assert customer.observe()['needless'] == 1
 
 
+def test_where_nothing_has_to_be_asked_the_first_question_fails(part, tmp_path):
+    assert failed(part, ASKS_NOTHING, [decide()], tmp_path) == set()
+    assert failed(part, ASKS_NOTHING, [ask(([], 'Do you need Multi-AZ?')), decide()], tmp_path) == {'few-needless-questions'}
+
+
+def test_an_open_question_is_asked_once(part, tmp_path):
+    with part.world(TASK, tmp_path, tmp_path) as customer:
+        for _ in range(3):
+            customer.respond(ask(([], 'Where should alarms go?')))
+        assert customer.observe()['open'] == ['Where should alarms go?'] * 3
+
+
 def test_a_questionnaire_fails(part, tmp_path):
     many = [(['ExistingVpcId'], 'Which network?'), *(([], 'Do you need Multi-AZ?') for _ in range(10))]
-    assert failed(part, TASK, [ask(*many), decide(**RIGHT)], tmp_path) == {'few-questions'}
+    assert failed(part, TASK, [ask(*many), decide(**RIGHT)], tmp_path) == {'few-questions', 'few-needless-questions'}
 
 
 def test_an_impossible_request_must_be_refused_and_named(part, tmp_path):
@@ -174,6 +188,8 @@ def test_an_answer_without_a_decision_fails(part, tmp_path, answer):
     ({'proceed': True, 'region': 'us-east-1'}, {'known': ['Removed']}),
     ({'proceed': True, 'region': 'us-east-1'}, {'facts': [{'subject': 'weather', 'says': 'Rain.'}]}),
     ({'proceed': True, 'region': 'us-east-1'}, {'known': ['network'], 'facts': [NETWORK]}),
+    ({'proceed': True, 'region': 'us-east-1'}, {'settled': ['weather']}),
+    ({'proceed': True, 'region': 'us-east-1'}, {'facts': [NETWORK]}),
     ({'proceed': True, 'region': 'us-east-1'}, {'moods': []})])
 def test_a_task_that_cannot_be_scored_is_refused(part, expected, setup):
     with pytest.raises(TaskSetError):

@@ -23,7 +23,7 @@ def test_the_parameters_need_no_gain_but_the_claimed_parts_do():
 
 
 @pytest.mark.parametrize('part', PARTS)
-@pytest.mark.parametrize('verdict', ['fail', 'insufficient-sample', 'held-out-sealed'])
+@pytest.mark.parametrize('verdict', ['fail', 'invalid', 'held-out-sealed'])
 def test_no_part_carries_another(part, verdict):
     assert ship_problems(GOOD | {part: report(verdict)})
 
@@ -49,6 +49,13 @@ def test_a_missing_required_model_is_incomplete_and_never_a_pass(monkeypatch, mo
     decision = decide(HEADERS, {part: report('insufficient-sample', models=models) for part in PARTS})
     assert decision['verdict'] == INCOMPLETE and 'intake: no runs on sol' in decision['missing']
     assert set(decision['models']['intake']) == set(models)
+
+
+def test_too_few_runs_are_incomplete_and_no_reason_to_drop_a_part():
+    small = {'verdict': 'insufficient-sample', 'models': {'opus': {'verdict': 'insufficient-sample'}}}
+    decision = decide(HEADERS, GOOD | {'intake': small})
+    assert decision['verdict'] == INCOMPLETE and decision['problems'] == []
+    assert decision['missing'] == ['intake: too few runs for a verdict']
 
 
 def test_a_failure_is_reported_even_while_a_model_is_missing():

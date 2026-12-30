@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from collections.abc import Iterable
 import hashlib
 from itertools import product
@@ -203,11 +204,12 @@ def _revealed_report(planned: list[dict], trials: list[dict], held_out: set[str]
         'heldOut': split_summary([trial for trial in trials if trial['task'] in held_out])}
 
 
-def _reader_failures(directories: list[Path]) -> int:
-    """Attempts without a score because the reader gave no usable reading. None of them can count as a pass."""
+def _reader_failures(directories: list[Path]) -> Counter:
+    """Attempts of each arm without a score because the reader gave no usable reading. None of them can count as a pass."""
     records = [path for directory in directories
                for path in (*directory.glob('trials/*/trial.json'), *directory.glob(f'{CRASHED}/*/*/trial.json'))]
-    return sum(str(json.loads(path.read_bytes()).get('error')).startswith(ReadingError.__name__) for path in records)
+    return Counter(record['arm'] for record in map(json.loads, map(Path.read_bytes, records))
+                   if str(record.get('error')).startswith(ReadingError.__name__))
 
 
 def report(arguments: argparse.Namespace) -> int:
@@ -220,7 +222,8 @@ def report(arguments: argparse.Namespace) -> int:
         result = _sealed_report(trials, held_out)
     result['crashedAttempts'] = sum(1 for directory in arguments.directories for _ in directory.glob(f'{CRASHED}/*/*'))
     if failures := _reader_failures(arguments.directories):
-        result['readerFailures'] = (f'{failures} attempts have no score because the reader gave no usable reading; '
+        by_arm = ', '.join(f'{count} {arm}' for arm, count in sorted(failures.items()))
+        result['readerFailures'] = (f'{failures.total()} attempts ({by_arm}) have no score because the reader gave no usable reading; '
                                     'they are never passes, and the verdict stays invalid until they are run again')
     result |= {'modelIds': json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())['models'],
                'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS}

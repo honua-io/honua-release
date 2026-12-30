@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 from ai_journey_eval.campaign import first_judgement
-from ai_journey_eval.install_intake import NEEDLESS_KINDS, OPEN
+from ai_journey_eval.install_intake import NEEDLESS_KINDS
 from ai_journey_eval.journey import ARMS
 from ai_journey_eval.pass_rule import SCORED
 
@@ -25,11 +25,10 @@ def _interviews(campaign: Path, arm: str) -> list[dict]:
 
 def summarize_interviews(interviews: list[dict]) -> dict:
     """`texts` holds every question that brought nothing new, to be read by a person."""
-    kinds = (*NEEDLESS_KINDS, OPEN)
     return {'interviews': len(interviews), 'questions': sum(item['questions'] for item in interviews),
             'needless': sum(item['needless'] for item in interviews),
             'secretsRequested': sum(len(item['secretsRequested']) for item in interviews),
-            'texts': {kind: [text for item in interviews for text in item[kind]] for kind in kinds}}
+            'texts': {kind: [text for item in interviews for text in item[kind]] for kind in NEEDLESS_KINDS}}
 
 
 def main(argv: list[str]) -> int:

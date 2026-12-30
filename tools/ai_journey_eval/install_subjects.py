@@ -54,5 +54,15 @@ SUBJECTS: dict[str, Subject] = {
                             'webhooks, extra database schemas', always_open=False)}
 
 
+def subjects_of(areas: Iterable[str]) -> set[str]:
+    return {name for name, subject in SUBJECTS.items() if subject.area in areas}
+
+
+def open_areas(said: Iterable[str]) -> set[str]:
+    """The areas a careful installer still has to ask about, when these subjects are settled."""
+    return ({subject.area for subject in SUBJECTS.values() if subject.always_open}
+            - {SUBJECTS[name].area for name in said})
+
+
 def spans_too_much(subjects: Iterable[str]) -> bool:
     return len({SUBJECTS[name].area for name in subjects}) > MAX_AREAS

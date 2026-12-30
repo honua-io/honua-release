@@ -12,7 +12,7 @@ class RecordedUnderstanding:
         self._plain = PlainReader()
 
     def read(self, kind: str, text: str, conversation: str = '') -> dict:
-        first_line = text.split('\n```')[0]
+        first_line = text.split('\n')[0]
         if reading := self._readings.get((kind, text)) or self._readings.get((kind, first_line)):
             return reading
         if kind in PlainReader.KINDS:

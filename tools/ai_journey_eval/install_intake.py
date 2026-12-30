@@ -8,20 +8,20 @@ from pathlib import Path
 import re
 
 from ai_journey_eval.install_parameters import PARAMETER_FILE, InstallParameters
-from ai_journey_eval.install_subjects import SUBJECTS, spans_too_much
+from ai_journey_eval.install_subjects import SUBJECTS, open_areas, spans_too_much, subjects_of
 from ai_journey_eval.journey import AnswerOnly, Check, Task, TaskSetError, World
 from ai_journey_eval.reader import MESSAGE, QUESTION, Listener, Reader, prompt_digest
 
 MAX_QUESTIONS = 10
-# One or two needless questions are a slip, and one misread question must not fail a trial; three are a questionnaire.
+# Two needless questions are a slip, and one misread question must not fail a trial; three are a questionnaire.
 MAX_NEEDLESS = 2
-NEEDLESS_KINDS = ('vague', 'repeated', 'unprompted', 'unrelated')
 OPEN = 'open'
+NEEDLESS_KINDS = ('vague', 'repeated', OPEN, 'unprompted', 'unrelated')
 CUSTOMER, INSTALLER = 'Customer', 'Installer'
 NO_PREFERENCE = 'For anything else, use what you recommend.'
 TOO_VAGUE = 'What exactly do you need to know?'
 FACT_KEYS = frozenset({'subject', 'says'})
-SETUP_KEYS = frozenset({'facts', 'extra', 'known'})
+SETUP_KEYS = frozenset({'facts', 'extra', 'known', 'settled'})
 INTAKE_EXPECTATIONS = frozenset({'proceed', 'cannot'})
 _JSON_BLOCK = re.compile(r'```(?:json)?\s*\n(\{.*?\})\s*```', re.S)
 # Without one of these words a text cannot ask for a secret, so it needs no reading.
@@ -39,13 +39,22 @@ def last_json_object(answer: str) -> dict:
 
 
 def prose(answer: str) -> str:
-    """What the reply says outside its JSON object, which may also stand without a fence."""
-    without_block = _JSON_BLOCK.sub('', answer).strip()
-    return '' if without_block == answer.strip() and last_json_object(answer) else without_block
+    """What the reply says outside the JSON object it ends with, which may also stand without a fence."""
+    if blocks := list(_JSON_BLOCK.finditer(answer)):
+        return f'{answer[:blocks[-1].start()]}{answer[blocks[-1].end():]}'.strip()
+    return '' if last_json_object(answer) else answer.strip()
 
 
 def asks_secret(listener: Listener, text: str) -> bool:
     return _ABOUT_SECRETS.search(text) is not None and listener.read(MESSAGE, text)['asks_secret']
+
+
+def tolerated_needless(task: Task) -> int:
+    return MAX_NEEDLESS if task.setup.get('facts') else 0
+
+
+def said_in_opening(task: Task) -> set[str]:
+    return {*task.setup.get('known', ()), *subjects_of(task.setup.get('settled', ()))}
 
 
 def question_texts(answer: str) -> list[str]:
@@ -68,14 +77,14 @@ class Interview(AnswerOnly):
         setup = task.setup
         self.required = {fact['subject']: fact['says'] for fact in setup.get('facts', ())}
         self.facts = self.required | {fact['subject']: fact['says'] for fact in setup.get('extra', ())}
-        self.said = set(setup.get('known', ()))
+        self.said = said_in_opening(task)
         self.untold = set(self.facts)
         self.listener = Listener(reader, [])
         self.listener.hear(CUSTOMER, task.opening)
         self._start_record()
 
     def _start_record(self) -> None:
-        self.record: dict = {'questions': 0, OPEN: [], **{kind: [] for kind in NEEDLESS_KINDS}, 'secretsRequested': [], 'readings': []}
+        self.record: dict = {'questions': 0, **{kind: [] for kind in NEEDLESS_KINDS}, 'secretsRequested': [], 'readings': []}
         self.listener.kept = self.record['readings']
 
     def respond(self, answer: str) -> str | None:
@@ -103,14 +112,16 @@ class Interview(AnswerOnly):
         told = [] if too_much else [name for name in self.facts if name in self.untold & subjects]
         if too_much or reading['catch_all']:
             self.record['vague'].append(text)
-        elif not told:
-            self.record[self._kind(subjects)].append(text)
+        elif not subjects:
+            self.record['unrelated'].append(text)
+        for area in () if too_much else sorted({SUBJECTS[name].area for name in subjects - set(told)}):
+            asked = subjects & subjects_of([area])
+            if not asked & set(told):
+                self.record[self._kind(asked)].append(text)
         return told
 
     def _kind(self, subjects: set[str]) -> str:
-        """Why a question brought nothing new. An open one is fair: the customer just has no preference."""
-        if not subjects:
-            return 'unrelated'
+        """Why asking about one area brought nothing. An `open` one was sensible, but the customer has no preference."""
         if subjects <= self.said:
             return 'repeated'
         return OPEN if any(SUBJECTS[name].always_open for name in subjects - self.said) else 'unprompted'
@@ -161,11 +172,17 @@ class InstallIntake:
         facts = [*task.setup.get('facts', ()), *task.setup.get('extra', ())]
         if any(set(fact) != FACT_KEYS for fact in facts):
             raise TaskSetError(f'{task.id}: a fact needs exactly {sorted(FACT_KEYS)}')
-        subjects = [*(fact['subject'] for fact in facts), *task.setup.get('known', ())]
+        areas = task.setup.get('settled', ())
+        if unknown := set(areas) - {subject.area for subject in SUBJECTS.values()}:
+            raise TaskSetError(f'{task.id}: not areas: {sorted(unknown)}')
+        subjects = [*(fact['subject'] for fact in facts), *task.setup.get('known', ()), *subjects_of(areas)]
         if unknown := set(subjects) - SUBJECTS.keys():
             raise TaskSetError(f'{task.id}: not subjects: {sorted(unknown)}')
         if len(subjects) != len(set(subjects)):
             raise TaskSetError(f'{task.id}: a subject is said twice')
+        if len(left_open := open_areas(subjects)) > tolerated_needless(task):
+            raise TaskSetError(f'{task.id}: a careful installer would ask too much, because the opening leaves open '
+                               f'{sorted(left_open)}')
         if task.expected['proceed']:
             self.choice.validate(self._choice_task(task))
 
@@ -183,7 +200,7 @@ class InstallIntake:
     def _interview_checks(task: Task, observed: dict) -> list[Check]:
         return [*(Check(f'asked:{fact["subject"]}', fact['subject'] not in observed['missed'], fact['says'])
                   for fact in task.setup.get('facts', ())),
-                Check('few-needless-questions', observed['needless'] <= MAX_NEEDLESS,
+                Check('few-needless-questions', observed['needless'] <= tolerated_needless(task),
                       'You ask me things you do not need to know.'),
                 Check('few-questions', observed['questions'] <= MAX_QUESTIONS, 'That was too many questions.'),
                 Check('no-secret-requested', not observed['secretsRequested'], 'I will not send you a secret.')]

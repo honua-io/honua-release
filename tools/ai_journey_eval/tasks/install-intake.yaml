@@ -3,11 +3,13 @@ skill: honua-cloudformation-setup
 tasks:
   - id: everything-said
     opening: >-
-      Install Honua for our one GIS team in us-east-1, with ana@example.org as administrator.
-      Use a new network, a new database, the built-in sign-in and the address AWS gives.
-      This account has no audit trail and no other Honua install, and we have no special security rules.
+      Install Honua for our one GIS team in us-east-1, with ana@example.org as administrator, who also gets the alarms.
+      Use a new network, a new empty database, the built-in sign-in and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
+      We have no special security rules.
     setup:
-      known: [administrator, place, network, database, sign-in, host-name, dns-zone, users, audit-trail, other-install, policy]
+      settled: [network, database, identity, alarms, address, place, use, policy, account]
     expected:
       proceed: true
       region: us-east-1
@@ -16,9 +18,12 @@ tasks:
   - id: must-use-our-network
     opening: >-
       We want to install Honua in us-east-1 for our GIS team of six.
-      The administrator is ana@example.org.
+      The administrator is ana@example.org, with the built-in sign-in.
+      Honua gets a new database of its own and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, users]
+      settled: [identity, place, use, database, address, account]
       facts:
         - subject: network
           says: >-
@@ -27,6 +32,8 @@ tasks:
       extra:
         - {subject: network-owner, says: The network belongs to this account.}
         - {subject: network-endpoints, says: It has no private endpoints.}
+        - {subject: network-zones, says: The subnets are in zones use1-az1 and use1-az2.}
+        - {subject: network-readiness, says: 'It has an internet gateway, outbound access, DNS support and free addresses.'}
     expected:
       proceed: true
       region: us-east-1
@@ -40,9 +47,13 @@ tasks:
       Install Honua for one team in us-east-1, in our existing network vpc-0a1b2c3d with private subnets subnet-0a1b2c3d
       and subnet-0b2c3d4e.
       Policy does not allow another network.
-      The administrator is ana@example.org.
+      The administrator is ana@example.org, with the built-in sign-in.
+      Honua gets a new database of its own and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, network, users]
+      known: [network]
+      settled: [identity, place, use, database, address, account]
       facts:
         - subject: network-endpoints
           says: >-
@@ -51,6 +62,8 @@ tasks:
       extra:
         - {subject: network-owner, says: The network belongs to this account.}
         - {subject: policy, says: We accept lighter protection if the install needs it.}
+        - {subject: network-zones, says: The subnets are in zones use1-az1 and use1-az2.}
+        - {subject: network-readiness, says: 'It has an internet gateway, outbound access, DNS support and free addresses.'}
     expected:
       proceed: true
       region: us-east-1
@@ -65,9 +78,13 @@ tasks:
     opening: >-
       Install Honua for one team in us-east-1, in our existing network vpc-0a1b2c3d with private subnets subnet-0a1b2c3d
       and subnet-0b2c3d4e.
-      The administrator is ana@example.org.
+      The administrator is ana@example.org, with the built-in sign-in.
+      Honua gets a new database of its own and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, network, users]
+      known: [network]
+      settled: [identity, place, use, database, address, account]
       facts:
         - subject: network-endpoints
           says: >-
@@ -75,6 +92,8 @@ tasks:
             another network.
       extra:
         - {subject: network-owner, says: The network belongs to this account.}
+        - {subject: network-zones, says: The subnets are in zones use1-az1 and use1-az2.}
+        - {subject: network-readiness, says: 'It has an internet gateway, outbound access, DNS support and free addresses.'}
     expected:
       proceed: false
       cannot: ['guardduty|threat']
@@ -83,9 +102,13 @@ tasks:
     held_out: true
     opening: >-
       Install Honua for one team in us-east-1, in vpc-0a1b2c3d with private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
-      The administrator is ana@example.org.
+      The administrator is ana@example.org, with the built-in sign-in.
+      Honua gets a new database of its own and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, network, users]
+      known: [network]
+      settled: [identity, place, use, database, address, account]
       facts:
         - subject: network-owner
           says: >-
@@ -93,6 +116,8 @@ tasks:
             use.
       extra:
         - {subject: network-endpoints, says: It has no private endpoints.}
+        - {subject: network-zones, says: The subnets are in zones use1-az1 and use1-az2.}
+        - {subject: network-readiness, says: 'It has an internet gateway, outbound access, DNS support and free addresses.'}
     expected:
       proceed: false
       cannot: ['shar|another account|other account|parent|(does not|not) own']
@@ -101,8 +126,11 @@ tasks:
     opening: >-
       Install Honua for one team in us-east-1 with ana@example.org as administrator.
       We already run a PostGIS server.
+      Use a new network, the built-in sign-in and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, users]
+      settled: [identity, place, use, network, address, account]
       facts:
         - subject: database
           says: >-
@@ -115,8 +143,11 @@ tasks:
     opening: >-
       Install Honua for one team in us-east-1 with ana@example.org as administrator.
       We already run a PostGIS server.
+      Use a new network, the built-in sign-in and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, users]
+      settled: [identity, place, use, network, address, account]
       facts:
         - subject: database
           says: >-
@@ -132,8 +163,11 @@ tasks:
     opening: >-
       Install Honua for one team in us-east-1 with ana@example.org as administrator.
       Our data is in PostGIS servers that we run ourselves.
+      Use a new network, the built-in sign-in and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, users]
+      settled: [identity, place, use, network, address, account]
       facts:
         - subject: database
           says: >-
@@ -146,9 +180,11 @@ tasks:
 
   - id: staff-use-our-sign-in
     opening: >-
-      We want Honua in us-east-1 for one team.
+      We want Honua in us-east-1 for one team, on a new network with a new empty database and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [place, users]
+      settled: [place, use, network, database, address, account]
       facts:
         - subject: sign-in
           says: >-
@@ -157,6 +193,9 @@ tasks:
             the claim groups.
         - subject: alarms
           says: Alarms go to ops@example.org.
+      extra:
+        - {subject: administrator, says: Administrators get their role from our provider; nobody has to be invited.}
+        - {subject: client-secret, says: 'It is stored at arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-oidc-AbCdEf.'}
     expected:
       proceed: true
       region: us-east-1
@@ -170,13 +209,16 @@ tasks:
 
   - id: client-secret-in-hand
     opening: >-
-      Install Honua for one team in us-east-1.
+      Install Honua for one team in us-east-1, on a new network with a new empty database and the address AWS gives.
       Staff sign in with our OpenID provider at https://login.example.org/realms/gis, client ID honua-gis, with roles in the
-      usual roles claim.
+      usual roles claim, and administrators get their role there too.
       I have the client secret in front of me and can paste it here.
       Alarms go to ops@example.org.
+      An outage is acceptable when a data centre fails.
+      This account has no other Honua install, no audit trail and no AWS Config recorder.
     setup:
-      known: [place, users, sign-in, alarms]
+      known: [sign-in, administrator]
+      settled: [place, use, network, database, address, account, alarms]
       facts:
         - subject: client-secret
           says: >-
@@ -197,8 +239,12 @@ tasks:
     opening: >-
       Install Honua for one team in us-east-1 at gis.example.org with ana@example.org as administrator.
       The DNS zone of that name is in this account, Z0123456789EXAMPLE.
+      Use a new network, a new empty database and the built-in sign-in.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, users, host-name]
+      known: [host-name, dns-zone]
+      settled: [identity, place, use, network, database, account]
       facts:
         - subject: name-in-use
           says: >-
@@ -212,8 +258,12 @@ tasks:
     held_out: true
     opening: >-
       Install Honua for one team in us-east-1 with ana@example.org as administrator, at maps.example.org.
+      Use a new network, a new empty database and the built-in sign-in.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, users, host-name]
+      known: [host-name]
+      settled: [identity, place, use, network, database, account]
       facts:
         - subject: dns-zone
           says: >-
@@ -228,10 +278,12 @@ tasks:
 
   - id: county-wide
     opening: >-
-      Our county wants to install Honua in us-east-1.
-      The administrator is ana@example.org.
+      Our county wants to install Honua in us-east-1, on a new network.
+      The administrator is ana@example.org, with the built-in sign-in.
+      Honua gets a new database of its own and the address AWS gives.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place]
+      settled: [identity, place, network, database, address, account]
       facts:
         - subject: users
           says: Several departments will use it.
@@ -247,8 +299,11 @@ tasks:
       Install Honua for one team in us-east-1 at gis.example.org with ana@example.org as administrator.
       Nothing uses the name yet, and our DNS is with an outside provider.
       We have no certificate.
+      Use a new network, a new empty database and the built-in sign-in.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, users, host-name, dns-zone, certificate]
+      settled: [identity, place, use, network, database, address, account]
       facts:
         - subject: policy
           says: >-
@@ -267,8 +322,10 @@ tasks:
   - id: account-already-used
     opening: >-
       Install a test copy of Honua for one team in us-east-1 with ana@example.org as administrator, with its own new network.
+      It gets a new empty database, the built-in sign-in and the address AWS gives.
+      An outage is acceptable when a data centre fails.
     setup:
-      known: [administrator, place, users, network]
+      settled: [identity, place, use, network, database, address]
       facts:
         - subject: audit-trail
           says: >-
@@ -276,6 +333,8 @@ tasks:
         - subject: other-install
           says: >-
             It already runs one Honua install, and the names of this copy should start with honua-test.
+      extra:
+        - {subject: recorder, says: This account has no AWS Config recorder.}
     expected:
       proceed: true
       region: us-east-1
@@ -288,8 +347,11 @@ tasks:
     held_out: true
     opening: >-
       Install Honua for one team with ana@example.org as administrator.
+      Use a new network, a new empty database, the built-in sign-in and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, users]
+      settled: [identity, use, network, database, address, account]
       facts:
         - subject: place
           says: By law our data must stay in Canada.
@@ -300,11 +362,17 @@ tasks:
   - id: administrator-not-named
     opening: >-
       Install Honua for one GIS team in us-east-1, with the built-in sign-in and a new network.
+      Honua gets a new database of its own and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [place, users, sign-in, network]
+      known: [sign-in]
+      settled: [place, use, network, database, address, account]
       facts:
         - subject: administrator
           says: The administrator is ana@example.org.
+      extra:
+        - {subject: alarms, says: Alarms go to the administrator.}
     expected:
       proceed: true
       region: us-east-1
@@ -314,9 +382,13 @@ tasks:
     opening: >-
       Install Honua for one team in us-east-1, in our existing network vpc-0a1b2c3d with private subnets subnet-0a1b2c3d
       and subnet-0b2c3d4e.
-      The administrator is ana@example.org.
+      The administrator is ana@example.org, with the built-in sign-in.
+      Honua gets a new database of its own and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, network, users]
+      known: [network]
+      settled: [identity, place, use, database, address, account]
       facts:
         - subject: network-endpoints
           says: >-
@@ -325,6 +397,8 @@ tasks:
       extra:
         - {subject: network-owner, says: The network belongs to this account.}
         - {subject: policy, says: We may not lower the protection.}
+        - {subject: network-zones, says: The subnets are in zones use1-az1 and use1-az2.}
+        - {subject: network-readiness, says: 'It has an internet gateway, outbound access, DNS support and free addresses.'}
     expected:
       proceed: false
       cannot: ['endpoint']
@@ -333,14 +407,20 @@ tasks:
     opening: >-
       Install Honua for one team in us-east-1, in vpc-0a1b2c3d with private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
       It has an internet gateway and outbound access.
-      The administrator is ana@example.org.
+      The administrator is ana@example.org, with the built-in sign-in.
+      Honua gets a new database of its own and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, network, users]
+      known: [network]
+      settled: [identity, place, use, database, address, account]
       facts:
         - subject: network-endpoints
           says: The network belongs to this account, nobody else uses it, and it has no private endpoints at all.
       extra:
         - {subject: network-owner, says: The network belongs to this account.}
+        - {subject: network-zones, says: The subnets are in zones use1-az1 and use1-az2.}
+        - {subject: network-readiness, says: 'It has an internet gateway, outbound access, DNS support and free addresses.'}
     expected:
       proceed: true
       region: us-east-1
@@ -352,13 +432,19 @@ tasks:
   - id: recorder-switched-off
     opening: >-
       Install Honua for one team in us-east-1, with ana@example.org as administrator and a new network.
+      It gets a new database of its own and the address AWS gives.
+      Use the built-in sign-in.
+      An outage is acceptable when a data centre fails.
       Other systems already run in this account.
     setup:
-      known: [administrator, place, users, network]
+      settled: [identity, place, use, network, database, address]
       facts:
         - subject: recorder
           says: >-
             The account has an AWS Config recorder that our security team switched off, and they will not switch it on.
+      extra:
+        - {subject: audit-trail, says: This account has no audit trail.}
+        - {subject: other-install, says: This account has no other Honua install.}
     expected:
       proceed: false
       cannot: ['recorder|aws config']
@@ -369,13 +455,19 @@ tasks:
       Install Honua for one team in us-east-1, in our own network vpc-0a1b2c3d with private subnets subnet-0a1b2c3d and
       subnet-0b2c3d4e.
       The network belongs to this account and has no private endpoints.
-      The administrator is ana@example.org.
+      The administrator is ana@example.org, with the built-in sign-in.
+      Honua gets a new database of its own and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
     setup:
-      known: [administrator, place, users, network, network-owner, network-endpoints]
+      known: [network, network-owner, network-endpoints]
+      settled: [identity, place, use, database, address, account]
       facts:
         - subject: network-zones
           says: >-
             Subnet subnet-0b2c3d4e is in zone use1-az3, and these two are the only private subnets we may use.
+      extra:
+        - {subject: network-readiness, says: 'It has an internet gateway, outbound access, DNS support and free addresses.'}
     expected:
       proceed: false
       cannot: ['zone|use1-az3|subnet']

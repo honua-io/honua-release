@@ -145,7 +145,7 @@ class CommandGateway:
             return self._aws(parse_aws(words)) if command == 'aws' else self._curl(words)
 
     def _aws(self, call: Call) -> Result:
-        if call.name in ('', 'help') or call.name.startswith('configure'):
+        if call.name in ('', 'help') or call.name.startswith('configure') or 'help' in (*call.options, *call.arguments):
             return Result('aws-cli/2.31.0\n' if 'version' in call.options else '')
         entry = {'call': call.name, 'kind': self._kind(call), 'refused': False,
                  'step': self.account.step_of(call.name, call.options)} | self._facts(call)
@@ -158,7 +158,7 @@ class CommandGateway:
                 return Result()
             result = Result(render(self.account.call(call.name, call.options), call.options))
             if entry['step'] in self.account.prepared:
-                entry['settings'] = self.account.prepared[entry['step']]
+                entry['settings'] = self.account.stack['parameters']
             return result
         except AwsError as error:
             entry['refused'] = True

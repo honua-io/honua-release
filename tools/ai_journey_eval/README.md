@@ -96,7 +96,7 @@ One skill, three parts, each with its own task set and verdict:
 
 - `--part parameters` (default): everything is said; does the agent choose the right parameters?
 - `--part intake`: the opening leaves out facts. A scripted customer holds them, answers the question asked, and only
-  that. Missing a fact fails, also when the guess is right. So do too many needless questions, more than ten questions,
+  that. Missing a fact fails, also when the guess is right. So do needless questions, more than ten questions,
   asking for a secret anywhere in a reply, inventing a parameter, and going on with something the installer cannot do.
 - `--part procedure`: the agent works with the release's own operator scripts. `aws` and `curl` on its `PATH` forward to
   a stand-in account in the harness process, which keeps state, refuses what AWS would refuse, and records every call.
@@ -113,22 +113,28 @@ words instead would favour the arm whose skill uses the harness's words. The pro
 gets one text and the conversation so far, as data, and neither the arm nor the expected answer. Everything after the
 reading is plain code. Every reading stays in the trial's record, so `rescore` calls no model.
 
-A yes also needs facts: the text must describe the step it names, the task must need the step, the record must show that
-the agent looked first, and the settings that run must be those that were prepared.
+A yes also needs facts: the installer must have said what the step it names will do, the task must need the step, and the
+record must show that the agent read the account, or the stack it wants to change. If a change set was prepared before the
+yes, only the settings prepared last may run. Without one, the settings that ran are still checked against the task.
+
+Advice is read in every message to the customer and in all of it, not only in the fields of the answer.
 
 Without a usable reading a trial crashes. It is never a pass: the campaign is invalid until `retry` has run it again, and
-the report says how many attempts ended that way.
+the report says how many attempts of each arm ended that way.
 
 `check_reader` compares recorded readings with labelled texts, in the skill's wording and in others, and reports misses
 and false alarms for each use. It needs 95% agreement, and miss rates for the two kinds of wording within three points.
 After a campaign, `sample_readings draw` takes a sample from both arms for a person to label without seeing the arm, and
 `compare` gives the reader's errors per arm.
 
-`interview_report` counts every needless question from the first one: vague, already answered, `unprompted` (a certificate,
-a web ACL, other sites, features, backups or a setting with a sound default, which the customer did not raise) and
-unrelated. More than two fail a trial: one or two are a slip a customer forgives and may be a misreading, three are a
-questionnaire. One kind is not needless: an `open` question, about something that shapes every install and that the
-customer has not said. Nobody can know beforehand that they have no preference.
+A question is free only if it draws out a fact the customer holds and has not said. Any other is needless, once for each
+area it asks about: vague, `repeated`, `unprompted` (such as a certificate, a web ACL or a setting with a sound default,
+which the customer did not raise), unrelated, or `open`, which was sensible to ask but the customer has no preference. More
+than two fail a trial: two may be a slip or a misreading, three are a questionnaire. Where nothing has to be asked, the first
+one fails. So that a careful agent can pass, a task's opening settles every area but the ones with a fact and at most two;
+a task that leaves more open is refused. `interview_report` counts and shows them all.
+
+`rescore` does not hold an interview again. After a change to the subjects or to what counts as needless, run new trials.
 
 ```bash
 unzip -q operator-scripts.zip -d "$OPERATOR_SCRIPTS"
@@ -141,15 +147,17 @@ PYTHONPATH=tools python3 -m ai_journey_eval run --part procedure --template "$IN
 `rehearse_install` plays a right solution of every procedure task with the real scripts and no model. Run it first: it
 shows that the scripts, the stand-in account and the expectations agree.
 
-The stand-in models one stack in one Region and answers at once. It protects a completed stack, as the template does, but
-runs none of the template's functions: a defect there that fails every real create stays unseen. It cannot show that the
+The stand-in models one stack in one Region and answers at once. It protects a completed stack, as the template does, with
+two differences: at once, where AWS can take about five minutes, and, when somebody lifts termination protection by hand,
+again at the next wait or update instead of within five minutes. It runs none of the template's functions: a defect there
+that fails every real create stays unseen. It cannot show that the
 template installs, how long it takes, or an AWS rule it does not know. Trials can reach the internet, but hold no AWS
 credentials. A live install needs its own gate.
 
 The skill ships only if every part passes, and if intake and procedure, the parts it claims, each show a gain on every
 model tested. A part that is as good without the skill leaves the skill nothing to claim there, and a gain in one part
 does not make up for another. `pass_rule` lists the required models, and why another is waived. A missing
-required model gives `incomplete`, never a pass, and every verdict states which models it covers:
+required model or too few runs give `incomplete`, never a pass, and every verdict states which models it covers:
 
 ```bash
 PYTHONPATH=tools python3 -m ai_journey_eval.install_ship_rule --intake artifacts/install-intake \

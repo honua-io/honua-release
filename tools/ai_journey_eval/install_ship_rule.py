@@ -1,5 +1,5 @@
 """The setup skill ships only as a whole: each part it claims must gain by itself on every required model, and no part
-may get worse. Without a required model the answer is `incomplete`, never `pass`.
+may get worse. Without a required model, or with too few runs, the answer is `incomplete`, never `pass`.
 `pass_rule` says which models are required and why another is not.
 
   PYTHONPATH=tools python3 -m ai_journey_eval.install_ship_rule --intake DIR --procedure DIR --parameters DIR
@@ -23,23 +23,19 @@ SAME_INPUTS = ('skillSha256', 'templateSha256', 'models')
 def ship_problems(reports: dict[str, dict]) -> list[str]:
     """`reports` are revealed reports by part. A part that is good without the skill gives the skill nothing to claim."""
     problems = [f'{part}: the verdict is {reports[part]["verdict"]}, not {PASS}'
-                for part in PARTS if reports[part]['verdict'] not in _acceptable_verdicts(reports[part])]
+                for part in PARTS if reports[part]['verdict'] not in (PASS, INSUFFICIENT)]
     for part in CLAIMED_PARTS:
         for model, result in reports[part].get('models', {}).items():
             comparison = result.get('comparison', {})
-            if not comparison.get('moreSuccess') and not comparison.get('fewerSentences'):
+            if result.get('verdict') != INSUFFICIENT and not comparison.get('moreSuccess') and not comparison.get('fewerSentences'):
                 problems.append(f'{part}: no gain on {model}; drop that part from the skill or improve it')
     return problems
 
 
-def _acceptable_verdicts(report: dict) -> tuple[str, ...]:
-    """A report without a required model has too small a sample by definition; `missing_models` names that gap."""
-    return (PASS,) if set(REQUIRED_MODELS) <= set(report.get('models', {})) else (PASS, INSUFFICIENT)
-
-
-def missing_models(reports: dict[str, dict]) -> list[str]:
-    return [f'{part}: no runs on {model}' for part in PARTS for model in REQUIRED_MODELS
-            if model not in reports[part].get('models', {})]
+def missing_runs(reports: dict[str, dict]) -> list[str]:
+    missing = [f'{part}: no runs on {model}' for part in PARTS for model in REQUIRED_MODELS
+               if model not in reports[part].get('models', {})]
+    return missing + [f'{part}: too few runs for a verdict' for part in PARTS if reports[part]['verdict'] == INSUFFICIENT]
 
 
 def scope() -> str:
@@ -48,7 +44,7 @@ def scope() -> str:
 
 
 def decide(headers: dict[str, dict], reports: dict[str, dict]) -> dict:
-    problems, missing = [*input_problems(headers), *ship_problems(reports)], missing_models(reports)
+    problems, missing = [*input_problems(headers), *ship_problems(reports)], missing_runs(reports)
     return {'verdict': FAIL if problems else INCOMPLETE if missing else PASS, 'scope': scope(), 'problems': problems,
             'missing': missing,
             'models': {part: reports[part].get('models', {}) for part in PARTS}}
