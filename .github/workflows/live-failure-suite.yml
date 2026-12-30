@@ -1,6 +1,6 @@
 name: live-failure-suite
 run-name: >-
-  ${{ inputs.case_set == 'soak' && format('Soak, {0}', inputs.stack_variant)
+  ${{ inputs.case_set == 'soak' && format('Soak, {0}{1}', inputs.stack_variant, inputs.soak_dry_run && ', dry run' || '')
   || inputs.case_set == 'soak-verdict' && format('Soak verdict on run {0}', inputs.soak_run)
   || format('Live failure suite ({0} / {1})', inputs.case_set, inputs.stack_variant) }}
 
@@ -63,6 +63,11 @@ on:
         required: false
         type: string
         default: "3"
+      soak_dry_run:
+        description: Plan every part on GitHub and stop before AWS; the run ends red, and no verdict counts it as a soak
+        required: false
+        type: boolean
+        default: false
       soak_run:
         description: For soak-verdict, the id of the soak run whose parts are to prove the image
         required: false
@@ -253,6 +258,12 @@ jobs:
           ln -s "$RUNNER_TEMP/cfn-tools/bin/cfn-lint" "$RUNNER_TEMP/cfn-bin/cfn-lint"
           python harness/aws/scripts/install-cfn-guard.py "$RUNNER_TEMP/cfn-bin/cfn-guard"
           echo "$RUNNER_TEMP/cfn-bin" >> "$GITHUB_PATH"
+
+      - name: Stop a dry run before AWS
+        if: inputs.soak_dry_run
+        run: |
+          echo "::notice::This is a dry run. It ends here, before any AWS role is assumed."
+          exit 1
 
       - name: Assume release gate OIDC role
         if: inputs.case_set == 'soak'
@@ -541,6 +552,15 @@ jobs:
             --claims "$SOAK_CLAIMS" \
             --rig-faults "$SOAK_RIG_FAULTS" \
             --explanations "$SOAK_EXPLANATIONS" \
+            --out "$RUNNER_TEMP/soak-verdict" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check that the dry run went as a soak would, up to AWS
+        if: always() && inputs.soak_dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/live_failure_suite/soak/command.py check-dry-run \
             --out "$RUNNER_TEMP/soak-verdict" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the verdict

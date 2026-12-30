@@ -39,7 +39,8 @@ def attempt(part: int, run_id: int = 20, number: int = 1, **facts) -> PartAttemp
     token = f"{install_id(run_id, part)}-{number}"
     summary = {**empty, "reasons": [], "injections": OF_PART.get(part, []), "overall": "incomplete",
                "exitCode": 2, "ledger": {"acknowledgedWrites": 9}, "runToken": token, "serverDigest": DIGEST,
-               "stackName": f"honua-gate-{install_id(run_id, part)}", "teardown": DELETED, **facts}
+               "stackName": f"honua-gate-{install_id(run_id, part)}", "teardown": DELETED,
+               "endedAt": "2026-12-30T08:00:00+00:00", **facts}
     return PartAttempt(run_id, "c1", part, number, IMAGE, True, (), summary)
 
 
@@ -62,8 +63,10 @@ def why_not(verdict: dict) -> str:
 @pytest.mark.parametrize("ended, observed", [
     ("2026-12-29T08:00:00.5+00:00", "2026-12-29T08:00:00Z"), ("", None)])
 def test_a_verdict_is_as_old_as_its_oldest_part(ended, observed):
-    parts = [attempt(1, endedAt=ended), attempt(2, endedAt="2026-12-30T08:00:00+00:00")]
-    assert verdict_on(*parts)["observedAt"] == observed
+    verdict = verdict_on(attempt(1, endedAt=ended), attempt(2))
+    assert verdict["observedAt"] == observed
+    assert verdict["overall"] == ("pass" if observed else "incomplete")
+    assert ("the time of every part, so how old this proof is" in verdict["missingProof"]) is (observed is None)
 
 
 def test_all_parts_of_a_run_pass_together_and_every_attempt_is_listed():
