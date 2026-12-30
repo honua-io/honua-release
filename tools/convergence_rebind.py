@@ -50,6 +50,9 @@ from protocol_preview import active_preview_producers, preview_owner
 from normalize_capability_matrix_snapshot import normalize_vendored as normalize_capability_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "certification") not in sys.path:
+    sys.path.insert(0, str(ROOT / "certification"))
+from capability_status import capability_is_implemented  # noqa: E402
 REVISIONS = Path("certification/sources/source-revisions.v1.json")
 CATALOG = Path("certification/protocol-certification-requirements.v1.json")
 MANIFEST = Path("platform-manifest.yaml")
@@ -392,15 +395,16 @@ def project_official_protocol_assignments(root: Path) -> tuple[str, bytes]:
     assignments = load_json(root, Path(path))
     original = copy.deepcopy(assignments)
     matrix = load_json(root, Path("certification/sources/server/capability-matrix.v1.json"))
+    # Execute only the checked-out canonical generator, never vendored source code.
+    # Reuse its exact capability/identity/version validation after the pinned data is fetched.
+    declarations = runpy.run_path(str(root / "certification/generate-protocol-requirements.py"))
+    is_implemented = declarations["capability_is_implemented"]
     prefixes = ("serve.", "process.", "editing.", "routing.", "geocoding.", "styling.")
     implemented = sorted(row["key"] for row in matrix["capabilities"]
-                         if row["key"].startswith(prefixes) and row.get("maturity", {}).get("implemented"))
+                         if row["key"].startswith(prefixes) and is_implemented(row))
     if len(implemented) != len(set(implemented)):
         raise Finding("candidate matrix repeats an implemented protocol capability")
     assignments["capabilities"] = implemented
-    # Execute only the checked-out canonical generator, never vendored source code.
-    # Reuse its exact identity/version validation after the pinned data is fetched.
-    declarations = runpy.run_path(str(root / "certification/generate-protocol-requirements.py"))
     identities = {"sdk-js": "@honua/sdk-js", "sdk-python": "Honua SDK Python", "sdk-dotnet": "Honua SDK .NET"}
     seen = set()
     manifest = load_manifest(root)
@@ -463,7 +467,7 @@ def project_canonical_client_applicability(root: Path) -> tuple[str, bytes]:
             return path, original
         policy["decisions"].remove(expected)
         return path, (json.dumps(policy, indent=2) + "\n").encode()
-    if existing or not capabilities[0].get("maturity", {}).get("implemented"):
+    if existing or not capability_is_implemented(capabilities[0]):
         return path, original
     position = next((i for i, row in enumerate(policy["decisions"])
                      if row["capability_key"] > "analytics.h3"), len(policy["decisions"]))
@@ -480,8 +484,7 @@ def _project_reviewed_http_gap(root: Path, capability: str, expected: dict[str, 
     capabilities = [row for row in matrix["capabilities"] if row["key"] == capability]
     if len(capabilities) > 1:
         raise Finding(f"candidate matrix repeats {capability}")
-    if (not capabilities or not capabilities[0].get("maturity", {}).get("implemented")
-            or capabilities[0].get("status") in {"preview", "roadmap", "experimental", "internal"}):
+    if not capabilities or not capability_is_implemented(capabilities[0]):
         return path, original
     if capabilities[0].get("status") not in {None, "supported", "implemented", "deprecated"}:
         raise Finding(f"{label} source maturity has no reviewed production disposition")
