@@ -286,9 +286,10 @@ CONSOLE_ZIP = _console_zip_bytes()
 CONSOLE_HEX = hashlib.sha256(CONSOLE_ZIP).hexdigest()
 
 
-def _served_console(url: str, *, follow_redirects: bool, headers: dict | None = None) -> dict:
-    assert follow_redirects is False and headers and 'User-Agent' in headers
+def _served_console(url: str, **options) -> dict:
+    assert options.get('follow_redirects') is False and options.get('headers') and 'User-Agent' in options['headers']
     rel = url.removeprefix(INSTALL['stackUrl'] + '/console/') or 'index.html'
+    assert options.get('max_bytes') == len(CONSOLE_FILES[rel])
     return {'url': url, 'status': 200, 'redirected': False, 'headers': [], 'body': CONSOLE_FILES[rel]}
 
 

@@ -345,9 +345,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    transport = _StrictHttpsTransport()
     clients = DriftClients(
         aws=AwsJsonTransport(args.region),
-        request=_StrictHttpsTransport(),
+        request=transport,
         wait=DriftWait(timeout_s=args.drift_timeout_seconds),
     )
     try:
@@ -355,6 +356,10 @@ def main(argv: list[str] | None = None) -> int:
     except (ObservationError, ValueError, OSError) as error:
         print(f'Launch Stack security drift check failed: {error}', file=sys.stderr)
         return 1
+    finally:
+        close = getattr(transport, 'close', None)
+        if callable(close):
+            close()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(f"Launch Stack security drift: {report['status']} ({args.out})")

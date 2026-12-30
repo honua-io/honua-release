@@ -588,3 +588,39 @@ def test_structural_readiness_mismatch_fails_without_driver_retries(tmp_path):
     assert sum(op == 'describe-alarms' for _, op, _ in aws.calls) == 1
     assert aws.delete_count == 1
     assert not (config.output_dir / 'launch-stack-proof.json').exists()
+
+
+def test_strict_https_transport_reuses_connections_and_caps_reads(monkeypatch):
+    created: list[object] = []
+
+    class FakeResponse:
+        def __init__(self, payload: bytes) -> None:
+            self.status, self.headers, self.will_close, self._payload = 200, {}, False, payload
+
+        def read(self, amt: int | None = None) -> bytes:
+            return self._payload if amt is None else self._payload[:amt]
+
+    responses = [FakeResponse(b'abcd'), FakeResponse(b'1234567890'), FakeResponse(b'ok')]
+
+    class FakeHttpsConnection:
+        def __init__(self, host, port, **kwargs) -> None:
+            self.host, self.port, self.closed, self.requests = host, port, False, []
+            created.append(self)
+
+        def request(self, method, path, headers=None) -> None:
+            self.requests.append((method, path, dict(headers or {})))
+
+        def getresponse(self) -> FakeResponse:
+            return responses.pop(0)
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(driver.http.client, 'HTTPSConnection', FakeHttpsConnection)
+    with driver._StrictHttpsTransport() as transport:
+        first = transport('https://console.example.test/console/', follow_redirects=False, max_bytes=4)
+        second = transport('https://console.example.test/console/big.js', follow_redirects=False, max_bytes=4)
+        third = transport('https://console.example.test/console/ok.js', follow_redirects=False, max_bytes=2)
+    assert (first['body'], second['body'], third['body']) == (b'abcd', b'12345', b'ok')
+    assert len(created) == 2 and len(created[0].requests) == 2 and created[0].closed
+    assert len(created[1].requests) == 1 and created[1].closed

@@ -94,19 +94,67 @@ def load_bound_console_bundle(component: dict, *, github=None) -> bytes:
     return raw
 
 
-def _safe_zip_member(info: zipfile.ZipInfo, root: Path) -> Path:
+def _safe_zip_member_parts(info: zipfile.ZipInfo) -> list[str]:
     name = info.filename
-    if not name or name.startswith(('/', '\\')) or '\\' in name or '\x00' in name:
+    if info.flag_bits & 1:
+        raise ValueError(f'static bundle must not contain encrypted entries: {name!r}')
+    if not name or not name.isprintable() or name.startswith(('/', '\\')) or '\\' in name or '\x00' in name:
         raise ValueError(f'unsafe static bundle entry: {name!r}')
     if stat.S_ISLNK(info.external_attr >> 16):
         raise ValueError(f'static bundle must not contain symlinks: {name!r}')
     parts = posixpath.normpath(name).split('/')
     if any(part in ('', '.', '..') for part in parts):
         raise ValueError(f'unsafe static bundle path: {name!r}')
+    return parts
+
+
+def _safe_zip_member(info: zipfile.ZipInfo, root: Path) -> Path:
+    parts = _safe_zip_member_parts(info)
     target = (root / Path(*parts)).resolve()
     if root != target and root not in target.parents:
-        raise ValueError(f'static bundle entry escapes root: {name!r}')
+        raise ValueError(f'static bundle entry escapes root: {info.filename!r}')
     return target
+
+
+def _read_bounded_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, remaining: int) -> bytes:
+    if info.file_size > remaining:
+        raise ValueError('Console bundle exceeds uncompressed size limit')
+    with archive.open(info, 'r') as src:
+        data = src.read(remaining + 1)
+    if len(data) > remaining:
+        raise ValueError('Console bundle exceeds uncompressed size limit')
+    return data
+
+
+def _read_archive_entries(archive: zipfile.ZipFile) -> dict[str, bytes]:
+    infos = archive.infolist()
+    if len(infos) > MAX_BUNDLE_FILES:
+        raise ValueError('Console bundle exceeds entry count limit')
+    members: dict[str, bytes] = {}
+    total = 0
+    for info in infos:
+        if info.is_dir():
+            continue
+        name = '/'.join(_safe_zip_member_parts(info))
+        if name in members:
+            raise ValueError(f'duplicate static bundle entry: {name!r}')
+        data = _read_bounded_member(archive, info, MAX_BUNDLE_UNCOMPRESSED - total)
+        members[name] = data
+        total += len(data)
+    return members
+
+
+def read_console_bundle_members(bundle_bytes: bytes) -> dict[str, bytes]:
+    """Read every file in a static Console zip archive while enforcing entry and size limits."""
+    if not isinstance(bundle_bytes, (bytes, bytearray)) or not bundle_bytes:
+        raise ValueError('Console bundle bytes must be non-empty bytes')
+    if len(bundle_bytes) > MAX_BUNDLE_UNCOMPRESSED:
+        raise ValueError('Console bundle exceeds maximum archive size')
+    try:
+        with zipfile.ZipFile(io.BytesIO(bundle_bytes)) as archive:
+            return _read_archive_entries(archive)
+    except zipfile.BadZipFile as exc:
+        raise ValueError('Console bundle is not a valid zip archive') from exc
 
 
 def _verify_extracted_bundle(root: Path) -> None:

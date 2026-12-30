@@ -1,29 +1,33 @@
-"""Observe the Launch Stack's effective Console and API HSTS responses.
+"""Observe the Launch Stack's HTTPS security headers and served Console bundle assets.
 
 The producer injects a TLS-verifying transport; this module opens no connections.
 Header compliance does not establish browser preload-list membership.
 """
 import hashlib
-import inspect
-import io
+import http.client
 import re
-import stat
-import zipfile
 from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit
+
+from agent_console_bundle_archive import MAX_BUNDLE_UNCOMPRESSED, read_console_bundle_members
 
 
 CONSOLE_PATH = '/console/'
 READINESS_PATH = '/healthz/ready'
 HTTP_OK = 200
+ASSET_FETCH_ATTEMPTS = 3
 HEADER_CONTROL_RE = re.compile(r'[\x00-\x08\x0a-\x1f\x7f]')
 CONSOLE_ENTRY_FILES = ('index.html', 'config.json')
-MAX_BUNDLE_FILES = 10000
-MAX_BUNDLE_FILE_BYTES = 100 << 20
-MAX_BUNDLE_TOTAL_BYTES = 500 << 20
+CONSOLE_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0'
 CONSOLE_CLIENT_HEADERS = (
-    ('User-Agent', 'Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0'),
+    ('User-Agent', CONSOLE_USER_AGENT),
     ('Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'),
+    ('Accept-Language', 'en-US,en;q=0.9'),
+    ('Accept-Encoding', 'identity'),
+)
+CONSOLE_ASSET_HEADERS = (
+    ('User-Agent', CONSOLE_USER_AGENT),
+    ('Accept', '*/*'),
     ('Accept-Language', 'en-US,en;q=0.9'),
     ('Accept-Encoding', 'identity'),
 )
@@ -94,18 +98,8 @@ def hsts_age(headers):
     return _hsts_age_from_map(_collect_headers(headers))
 
 
-def _accepts_headers(request):
-    try:
-        params = inspect.signature(request).parameters
-    except (TypeError, ValueError):
-        return False
-    return 'headers' in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-
-
 def call_console_request(request, url):
-    if _accepts_headers(request):
-        return request(url, follow_redirects=False, headers=dict(CONSOLE_CLIENT_HEADERS))
-    return request(url, follow_redirects=False)
+    return request(url, follow_redirects=False, headers=dict(CONSOLE_CLIENT_HEADERS))
 
 
 def _verify_console_security_headers(header_map):
@@ -152,32 +146,11 @@ def _observe_console_hardened_route(request, origin):
     return {'path': CONSOLE_PATH, 'status': status, 'hstsMaxAge': age}
 
 
-def _read_zip_members(archive):
-    members = {}
-    total_bytes = 0
-    for info in archive.infolist():
-        if info.is_dir():
-            continue
-        name = info.filename
-        require(len(members) < MAX_BUNDLE_FILES, 'Console bundle exceeds file count limit')
-        require(not (info.flag_bits & 1) and not stat.S_ISLNK(info.external_attr >> 16),
-                f'Unsupported Console bundle entry: {name!r}')
-        require(info.file_size <= MAX_BUNDLE_FILE_BYTES and total_bytes + info.file_size <= MAX_BUNDLE_TOTAL_BYTES,
-                f'Console bundle exceeds size limit at {name!r}')
-        require(bool(name) and name.isprintable() and '\\' not in name
-                and not ({'', '.', '..'} & set(name.split('/'))) and name not in members,
-                f'Unexpected Console bundle member: {name!r}')
-        members[name] = archive.read(info)
-        total_bytes += len(members[name])
-    return members
-
-
 def _safe_bundle_members(bundle_bytes):
     try:
-        with zipfile.ZipFile(io.BytesIO(bundle_bytes)) as archive:
-            members = _read_zip_members(archive)
-    except zipfile.BadZipFile:
-        raise HttpsObservationError('Console bundle is not a valid zip archive') from None
+        members = read_console_bundle_members(bundle_bytes)
+    except ValueError as error:
+        raise HttpsObservationError(str(error)) from None
     require(set(CONSOLE_ENTRY_FILES) <= set(members),
             'Console bundle must contain index.html and config.json')
     return members
@@ -205,8 +178,18 @@ def default_https_transport():
 def load_console_bundle(package_dir, package_template, fetch_package):
     archive = package_dir / 'console.zip'
     if archive.is_file():
+        require(archive.stat().st_size <= MAX_BUNDLE_UNCOMPRESSED,
+                'Local Console bundle exceeds maximum archive size')
         return archive.read_bytes()
-    return fetch_package(console_bundle_url(package_template))
+    data = fetch_package(console_bundle_url(package_template))
+    require(isinstance(data, bytes) and len(data) <= MAX_BUNDLE_UNCOMPRESSED,
+            'Fetched Console bundle exceeds maximum archive size')
+    return data
+
+
+def _is_served_by_name(member):
+    """CloudFront rewrites extensionless /console/* paths to /console/index.html."""
+    return '.' in member.rsplit('/', 1)[-1]
 
 
 def _console_asset_url(origin, member):
@@ -215,8 +198,28 @@ def _console_asset_url(origin, member):
     return origin + CONSOLE_PATH + quote(member, safe='/')
 
 
-def _verify_served_asset(request, url, expected_bytes):
-    response = call_console_request(request, url)
+def _try_fetch_asset(request, url, request_spec):
+    headers, max_bytes = request_spec
+    try:
+        return request(url, follow_redirects=False, headers=headers, max_bytes=max_bytes), None
+    except (OSError, http.client.HTTPException) as error:
+        return None, error
+
+
+def _fetch_served_asset(request, url, request_spec):
+    last_error = None
+    for _ in range(ASSET_FETCH_ATTEMPTS):
+        response, last_error = _try_fetch_asset(request, url, request_spec)
+        if last_error is None:
+            return response
+    raise last_error
+
+
+def _verify_served_asset(request, origin, entry):
+    member, expected_bytes = entry
+    url = _console_asset_url(origin, member)
+    headers = dict(CONSOLE_CLIENT_HEADERS if member == 'index.html' else CONSOLE_ASSET_HEADERS)
+    response = _fetch_served_asset(request, url, (headers, len(expected_bytes)))
     require(response.get('url') == url and response.get('redirected') is False,
             'Console asset response was redirected or belongs to another URL')
     status = response.get('status')
@@ -224,28 +227,39 @@ def _verify_served_asset(request, url, expected_bytes):
             f'Console asset response must be HTTP 200, got HTTP {status}')
     body = response.get('body')
     require(isinstance(body, bytes), 'Console asset response must include raw bytes body')
-    actual = hashlib.sha256(body).hexdigest()
-    expected = hashlib.sha256(expected_bytes).hexdigest()
-    require(actual == expected, f'Served Console asset digest mismatch for {url}')
+    require(len(body) == len(expected_bytes)
+            and hashlib.sha256(body).hexdigest() == hashlib.sha256(expected_bytes).hexdigest(),
+            f'Served Console asset digest mismatch for {url}')
+
+
+def _bundle_digest(bundle_bytes):
+    require(isinstance(bundle_bytes, bytes) and bool(bundle_bytes), 'Console bundle bytes are required')
+    return 'sha256:' + hashlib.sha256(bundle_bytes).hexdigest()
+
+
+def _verify_served_bundle(request, origin, bundle_bytes):
+    origin = checked_origin(origin)
+    members = _safe_bundle_members(bundle_bytes)
+    for name in sorted(members):
+        if not _is_served_by_name(name):
+            continue
+        _verify_served_asset(request, origin, (name, members[name]))
 
 
 def observe_console_bundle(request, origin, bundle_bytes):
     """Fetch every served Console asset with WAF-allowed headers, hash its bytes, and return bundle sha256."""
-    origin = checked_origin(origin)
-    require(isinstance(bundle_bytes, bytes) and bool(bundle_bytes), 'Console bundle bytes are required')
-    members = _safe_bundle_members(bundle_bytes)
-    for name in sorted(members):
-        _verify_served_asset(request, _console_asset_url(origin, name), members[name])
-    return 'sha256:' + hashlib.sha256(bundle_bytes).hexdigest()
+    digest = _bundle_digest(bundle_bytes)
+    _verify_served_bundle(request, origin, bundle_bytes)
+    return digest
 
 
 def verify_console_bundle(request, origin, bundle_and_expected):
     """Verify `bundle_bytes` matches `expected` and every served Console asset matches its bytes."""
     bundle_bytes, expected = bundle_and_expected
-    require(isinstance(bundle_bytes, bytes) and bool(bundle_bytes), 'Console bundle bytes are required')
-    digest = 'sha256:' + hashlib.sha256(bundle_bytes).hexdigest()
+    digest = _bundle_digest(bundle_bytes)
     require(digest == expected, f'Served Console bundle digest {digest} differs from package manifest {expected}')
-    return observe_console_bundle(request, origin, bundle_bytes)
+    _verify_served_bundle(request, origin, bundle_bytes)
+    return digest
 
 
 def _observe_routes(request, origin, observe_console):
@@ -274,7 +288,10 @@ def observe_https(request, origin):
 def observe_hardened_https(request, origin):
     """Request Console/API on a hardened stack using WAF-allowed browser headers on /console/.
 
-    Requires HTTP 200 and Console security headers (HSTS, X-Frame-Options, X-Content-Type-Options,
-    and Content-Security-Policy) on /console/, and HTTP 200 with hardened HSTS on /healthz/ready.
+    request(url, follow_redirects=False, headers=...) must verify certificates and hostname,
+    forward request headers, preserve duplicate response header pairs and return
+    url/status/headers/redirected. Requires HTTP 200 and Console security headers
+    (HSTS, X-Frame-Options, X-Content-Type-Options, and Content-Security-Policy) on /console/,
+    and HTTP 200 with hardened HSTS on /healthz/ready.
     """
     return _observe_routes(request, origin, _observe_console_hardened_route)

@@ -1,6 +1,7 @@
 """Fault tests for effective frontend HSTS and served Console observations; no network access."""
 import copy
 import hashlib
+import http.client
 import io
 import json
 import zipfile
@@ -168,9 +169,10 @@ def _console_zip(files: dict[str, bytes]) -> bytes:
 def _console_bundle_transport(served: dict[str, tuple[int, bytes]]):
     sent = []
 
-    def request(url, *, follow_redirects, headers=None):
-        assert follow_redirects is False
-        sent.append((url, dict(headers) if headers is not None else None))
+    def request(url, **options):
+        assert options.get('follow_redirects') is False
+        headers = options.get('headers')
+        sent.append((url, dict(headers) if headers is not None else None, options.get('max_bytes')))
         path = url.removeprefix(ORIGIN)
         status, body = served[path]
         return {
@@ -250,30 +252,99 @@ def test_hardened_mode_rejects_non_200_statuses_on_console(status):
         observe_hardened_https(request, ORIGIN)
 
 
-def test_observe_console_bundle_verifies_served_bytes_and_rejects_403_or_mismatch():
+def test_hardened_mode_requires_headers_support_on_transport():
+    request, _ = transport(CONSOLE_SECURITY_HEADERS)
+    with pytest.raises(TypeError):
+        observe_hardened_https(request, ORIGIN)
+
+
+def test_observe_console_bundle_models_cloudfront_router_and_asset_headers():
     files = {
         'index.html': b'<!doctype html><base href="/console/"><h1>Honua</h1>',
         'config.json': b'{"apiBaseUrl":"/"}\n',
         'assets/app.js': b'console.log("ok");\n',
+        'LICENSE': b'Apache-2.0\n',
+        'licenses/polly/LICENSE': b'BSD-3-Clause\n',
     }
     bundle = _console_zip(files)
-    expected_digest = 'sha256:' + hashlib.sha256(bundle).hexdigest()
-    served = {
-        '/console/': (200, files['index.html']),
-        '/console/config.json': (200, files['config.json']),
-        '/console/assets/app.js': (200, files['assets/app.js']),
-    }
-    request, sent = _console_bundle_transport(served)
-    assert https_probe.observe_console_bundle(request, ORIGIN, bundle) == expected_digest
-    assert all(hdrs == dict(https_probe.CONSOLE_CLIENT_HEADERS) for _, hdrs in sent)
+    sent = []
 
+    def cloudfront_router(url, **options):
+        assert options.get('follow_redirects') is False
+        headers = options.get('headers')
+        sent.append((url, dict(headers) if headers is not None else None, options.get('max_bytes')))
+        rel = url.removeprefix(ORIGIN + '/console/')
+        body = files['index.html'] if not rel or '.' not in rel.rsplit('/', 1)[-1] else files[rel]
+        return {'url': url, 'status': 200, 'redirected': False,
+                'headers': copy.deepcopy(CONSOLE_SECURITY_HEADERS), 'body': body}
+
+    assert https_probe.observe_console_bundle(cloudfront_router, ORIGIN, bundle) == 'sha256:' + hashlib.sha256(bundle).hexdigest()
+    by_url = {url: (hdrs, limit) for url, hdrs, limit in sent}
+    assert set(by_url) == {ORIGIN + '/console/', ORIGIN + '/console/config.json', ORIGIN + '/console/assets/app.js'}
+    assert by_url[ORIGIN + '/console/'] == (dict(https_probe.CONSOLE_CLIENT_HEADERS), len(files['index.html']))
+    for asset_path, member in (('/console/config.json', 'config.json'), ('/console/assets/app.js', 'assets/app.js')):
+        hdrs, limit = by_url[ORIGIN + asset_path]
+        assert hdrs == dict(https_probe.CONSOLE_ASSET_HEADERS) and 'text/html' not in hdrs['Accept']
+        assert limit == len(files[member])
+
+
+def test_observe_console_bundle_rejects_403_and_tampered_asset():
+    files = {'index.html': b'<!doctype html>', 'config.json': b'{}\n', 'assets/app.js': b'ok;\n'}
+    bundle = _console_zip(files)
+    served = {'/console/': (200, files['index.html']), '/console/config.json': (200, files['config.json']),
+              '/console/assets/app.js': (200, files['assets/app.js'])}
     forbidden_request, _ = _console_bundle_transport({**served, '/console/': (403, b'blocked')})
     with pytest.raises(HttpsObservationError, match='HTTP 403'):
         https_probe.observe_console_bundle(forbidden_request, ORIGIN, bundle)
-
     tampered_request, _ = _console_bundle_transport({**served, '/console/assets/app.js': (200, b'corrupted')})
     with pytest.raises(HttpsObservationError, match='digest mismatch'):
         https_probe.observe_console_bundle(tampered_request, ORIGIN, bundle)
+
+
+def test_observe_console_bundle_retries_transient_transport_errors_only():
+    files = {'index.html': b'<!doctype html><base href="/console/">', 'config.json': b'{"apiBaseUrl":"/"}\n'}
+    bundle = _console_zip(files)
+    attempts = {'/console/': 0, '/console/config.json': 0}
+
+    def flaky(url, **options):
+        path = url.removeprefix(ORIGIN)
+        attempts[path] += 1
+        if path == '/console/' and attempts[path] == 1:
+            raise OSError('connection reset')
+        if path == '/console/config.json' and attempts[path] == 1:
+            raise http.client.RemoteDisconnected('closed')
+        member = 'index.html' if path == '/console/' else 'config.json'
+        return {'url': url, 'status': 200, 'redirected': False, 'headers': [], 'body': files[member]}
+
+    assert https_probe.observe_console_bundle(flaky, ORIGIN, bundle) == 'sha256:' + hashlib.sha256(bundle).hexdigest()
+    assert attempts == {'/console/': 2, '/console/config.json': 2}
+
+    calls = []
+
+    def always_403(url, **options):
+        calls.append(url)
+        return {'url': url, 'status': 403, 'redirected': False, 'headers': [], 'body': b'waf'}
+
+    with pytest.raises(HttpsObservationError, match='HTTP 403'):
+        https_probe.observe_console_bundle(always_403, ORIGIN, bundle)
+    assert len(calls) == 1
+
+    calls.clear()
+
+    def always_reset(url, **options):
+        calls.append(url)
+        raise OSError('persistent reset')
+
+    with pytest.raises(OSError, match='persistent reset'):
+        https_probe.observe_console_bundle(always_reset, ORIGIN, bundle)
+    assert len(calls) == https_probe.ASSET_FETCH_ATTEMPTS
+
+
+def test_load_console_bundle_rejects_oversized_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(https_probe, 'MAX_BUNDLE_UNCOMPRESSED', 16)
+    (tmp_path / 'console.zip').write_bytes(b'x' * 17)
+    with pytest.raises(HttpsObservationError, match='maximum archive size'):
+        https_probe.load_console_bundle(tmp_path, b'', lambda _u: b'')
 
 
 def test_observed_identities_hashes_served_console_assets_and_rejects_403_or_mismatch(tmp_path):

@@ -133,7 +133,15 @@ def _observed_console_sha256(install: dict, source: InstalledFrom, package_files
         raise ValueError('install observation lacks stackUrl to verify served Console assets')
     bundle = load_console_bundle(source.package, package_template,
                                  source.fetch_package or installer_package.anonymous_https_get)
-    return verify_console_bundle(source.https_request or default_https_transport(), origin, (bundle, expected))
+    if source.https_request is not None:
+        return verify_console_bundle(source.https_request, origin, (bundle, expected))
+    transport = default_https_transport()
+    try:
+        return verify_console_bundle(transport, origin, (bundle, expected))
+    finally:
+        close = getattr(transport, 'close', None)
+        if callable(close):
+            close()
 
 
 def observed_identities(install: dict, deployed_template: dict, source: InstalledFrom) -> dict:

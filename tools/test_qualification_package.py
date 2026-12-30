@@ -207,9 +207,10 @@ def test_observed_identities_record_both_distinct_templates_and_matching_console
     console_hex = hashlib.sha256(console_zip).hexdigest()
     origin = "https://d111.cloudfront.example"
 
-    def served_console(url: str, *, follow_redirects: bool, headers: dict | None = None) -> dict:
-        assert follow_redirects is False and headers and "User-Agent" in headers
+    def served_console(url: str, **options) -> dict:
+        assert options.get("follow_redirects") is False and options.get("headers") and "User-Agent" in options["headers"]
         rel = url.removeprefix(origin + "/console/") or "index.html"
+        assert options.get("max_bytes") == len(files[rel])
         return {"url": url, "status": 200, "redirected": False, "headers": [], "body": files[rel]}
 
     customer_dir = _package_directory(tmp_path / "customer", CUSTOMER_TEMPLATE, console_zip)

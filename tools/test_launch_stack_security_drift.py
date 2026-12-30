@@ -160,13 +160,17 @@ def _https_response(url: str, extra_console_headers: tuple[tuple[str, str], ...]
     }
 
 
-def _fake_https(url: str, *, follow_redirects: bool = True) -> dict:
+def _fake_https(url: str, *, follow_redirects: bool = True, headers: dict | None = None) -> dict:
     assert follow_redirects is False
+    if url.endswith('/console/'):
+        assert headers and 'User-Agent' in headers
     return _https_response(url, (('Content-Security-Policy', "default-src 'self'; object-src 'none'"),))
 
 
-def _fake_https_no_csp(url: str, *, follow_redirects: bool = True) -> dict:
+def _fake_https_no_csp(url: str, *, follow_redirects: bool = True, headers: dict | None = None) -> dict:
     assert follow_redirects is False
+    if url.endswith('/console/'):
+        assert headers and 'User-Agent' in headers
     return _https_response(url, ())
 
 
