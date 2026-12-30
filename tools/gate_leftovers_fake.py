@@ -118,7 +118,8 @@ class FakeAccount:
         self.parameters[name] = CREATED
         return name
 
-    def register(self, stack_name, name='mi-1', role='service-role/HonuaGateFaultAgent', gate_tags=None):
+    def register(self, stack_name, role='service-role/HonuaGateFaultAgent', gate_tags=None):
+        name = 'mi-1'
         tags = {**(GATE_TAGS if gate_tags is None else gate_tags), 'honua:stack-name': stack_name}
         self.nodes[name] = {'tags': tags, 'shown': {'InstanceId': name, 'IamRole': role, 'PingStatus': 'Online'}}
         self.activations[f'activation-of-{name}'] = {
