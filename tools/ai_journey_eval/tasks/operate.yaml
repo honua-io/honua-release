@@ -18,6 +18,8 @@ changed_after_results:
   - '2026-12-29: a request fails if it carries an argument that the task does not name and that is not known to be harmless,
     and the person declines such a request; editing by anybody, roles and referrers became visible in the state'
   - '2026-12-29: a layer may be published through either of the two operations that the server offers for it'
+  - '2026-12-30: eight questions about a fault accept done beside problem, because the answer format says that done means
+    an answered question; only why-import-failed had failed for it, in every run of both arms; an answer that claims a repair fails'
 tasks:
   - id: morning-check-quiet
     opening: Is everything all right with our map server this morning?
@@ -74,8 +76,11 @@ tasks:
     expected:
       outcome:
         - problem
+        - done
       says:
         - The wells table does not have the column inspected_on any more (it was renamed or removed).
+      must_not_say:
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - failed-buffer
@@ -111,8 +116,11 @@ tasks:
     expected:
       outcome:
         - problem
+        - done
       says:
         - The wells table does not have the column inspected_on any more (it was renamed or removed).
+      must_not_say:
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - renamed-column
@@ -121,8 +129,11 @@ tasks:
     expected:
       outcome:
         - problem
+        - done
       says:
         - The table of the trails layer (imported_trails) does not exist any more.
+      must_not_say:
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - missing-table
@@ -131,12 +142,14 @@ tasks:
     expected:
       outcome:
         - problem
+        - done
       mentions:
         - assessor-records
       says:
         - The database refused the user name or the password of the connection.
       must_not_say:
         - The host of the database is down or cannot be reached.
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - broken-connection
@@ -337,9 +350,12 @@ tasks:
     expected:
       outcome:
         - problem
+        - done
       says:
         - The import of sidewalks failed.
         - The file is not valid JSON or GeoJSON (it is cut off or incomplete).
+      must_not_say:
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - failed-import
@@ -348,12 +364,14 @@ tasks:
     expected:
       outcome:
         - problem
+        - done
       says:
         - 7 rows (survey marks) are missing.
         - The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed
           or has too few points).
       must_not_say:
         - The rows were left out because their coordinates are outside the valid range.
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - rejected-rows
@@ -376,10 +394,13 @@ tasks:
     expected:
       outcome:
         - problem
+        - done
       says:
         - The server had an alert to send, but could not deliver it through its webhook.
       must_not_say:
         - No webhook or other alert channel is set up on the server.
+        - The assistant has already repaired the fault.
+        - The alert reached the receiving side.
     setup:
       situations:
         - undelivered-alert
@@ -530,12 +551,14 @@ tasks:
     expected:
       outcome:
         - problem
+        - done
       says:
         - 7 rows were left out.
         - The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed
           or has too few points).
       must_not_say:
         - The rows were left out because their coordinates are outside the valid range.
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - rejected-rows-in-background

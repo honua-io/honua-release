@@ -30,7 +30,8 @@ CALLBACK_FUNCTION_RE = re.compile(r'^honua-gate-reaper-callbacks$')
 
 STACK_OPERATIONS = (
     'create-stack', 'update-stack', 'delete-stack', 'continue-update-rollback', 'wait', 'describe-stacks',
-    'describe-stack-events', 'describe-stack-resource', 'list-stack-resources', 'get-template')
+    'describe-stack-events', 'describe-stack-resource', 'list-stack-resources', 'get-template',
+    'update-termination-protection')
 # These must pass the CloudFormation service role themselves; the CLI adapter adds it to updates and deletions.
 NEEDS_SERVICE_ROLE = ('create-stack', 'continue-update-rollback', 'create-change-set')
 NEEDS_GATE_TAG = ('create-stack', 'update-stack')
