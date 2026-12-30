@@ -1,3 +1,4 @@
+import ast
 import json
 from pathlib import Path
 import re
@@ -84,6 +85,13 @@ def test_live_round_workflow_keeps_dispatch_and_call_without_schedule():
     triggers = workflow.get("on") or workflow.get(True)
     assert "schedule" not in triggers
     assert {"workflow_call", "workflow_dispatch"} <= set(triggers)
+
+
+def test_open_start_datetime_interval_probe_is_not_marked_xfail():
+    tree = ast.parse((ROOT / "e2e/live-round/test_errors.py").read_text(encoding="utf-8"))
+    funcs = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    target = funcs["test_open_start_datetime_intervals_pass_the_waf"]
+    assert not any("xfail" in ast.unparse(decorator) for decorator in target.decorator_list)
 
 
 def test_the_round_compiles_the_protos_of_the_lock_and_never_a_typed_in_commit():
