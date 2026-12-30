@@ -22,7 +22,7 @@ from typing import Callable
 from candidate_lock_file import GATE_PLAN, LOCK_NAME, PLATFORM_LOCK_NAME, RELEASE_PROMISE, ROOT, sha256
 from commit_evidence import CASE_RESULTS_SCHEMA, NO_EARLIER_RELEASE, NOT_RUN, PREVIOUS_IMAGE_CASE
 import release_promise_v2 as promise
-from attempt_rule import HISTORY_LIMIT, Attempt, outcome, refused_call_fault
+from attempt_rule import HISTORY_LIMITS, Attempt, outcome, refused_call_fault
 
 PLAN_SCHEMA = 'honua.release-gate-plan/v1'
 RESULT_SCHEMA = 'honua.gate-result/v1'
@@ -309,18 +309,26 @@ def judge_gate(gate: dict, plan: dict, released: Round) -> dict:
             'proven': sum(case['status'] == PROVEN for case in cases), 'cases': cases, 'receipt': None}
 
 
+def _blocking_limits(released: Round) -> list[str]:
+    """What the release promise report says nobody has checked. Without a readable report nothing was."""
+    try:
+        return list(released.document('image-evidence', 'release-promise-report.json')['blockingLimits'])
+    except (EvidenceError, KeyError, TypeError):
+        return [promise.UNCHECKED_TESTERS]
+
+
 def judge(plan: dict, released: Round) -> dict:
     gates = [judge_gate(gate, plan, released) for gate in plan['gates']]
     lock = json.loads(released.lock)
     problems = [f'an earlier driver run may be missing: {gap}' for gap in released.history.gaps]
-    status = RED if problems else _combined([gate['status'] for gate in gates])
-    if status == PROVEN and promise.UNREAD_FAILURES:
+    status, blocking = RED if problems else _combined([gate['status'] for gate in gates]), _blocking_limits(released)
+    if status == PROVEN and blocking:
         status, gates = NOT_PROVEN, [gate | {'status': NOT_PROVEN} for gate in gates]
     return {'schema': VERDICT_SCHEMA, 'verdict': status,
             'candidateLockSha256': released.lock_sha256, 'platformRelease': lock['platformRelease'],
             'liveAws': released.live_aws, 'run': released.run_url, 'problems': problems,
-            'notCounted': [*released.history.not_counted, *_tested_nothing(plan, released.history)], 'limits': [HISTORY_LIMIT],
-            'blockingLimits': list(promise.UNREAD_FAILURES),
+            'notCounted': [*released.history.not_counted, *_tested_nothing(plan, released.history)], 'limits': list(HISTORY_LIMITS),
+            'blockingLimits': blocking,
             'gates': gates}
 
 
@@ -335,7 +343,6 @@ def refused(problem: str) -> dict:
 def render_markdown(verdict: dict) -> str:
     lines = [f'# Release gates: {verdict["verdict"]}', '', f'Candidate lock `{verdict["candidateLockSha256"]}`', '']
     lines += [f'- {problem}' for problem in verdict['problems']]
-    lines += [f'- Blocking limit, no verdict can be green: {limit}.' for limit in verdict['blockingLimits']]
     lines += ['', '| Gate | Status | Proven | Planned |', '|---|---|---|---|']
     lines += [f'| {gate["gate"]} | {gate["status"]} | {gate["proven"]} | {gate["planned"]} |'
               for gate in verdict['gates']]
@@ -354,6 +361,7 @@ def render_markdown(verdict: dict) -> str:
     if ignored:
         lines += ['', '| Run that does not count | Started by | Reason |', '|---|---|---|']
         lines += [f'| {run["run"]} | {_cell(str(run["actor"]))} | {_cell(run["reason"])} |' for run in ignored.values()]
+    lines += [f'\nBlocking limit, no verdict can be green: {limit}.' for limit in verdict['blockingLimits']]
     lines += [f'\nLimit: {limit}' for limit in verdict['limits']]
     return '\n'.join(lines) + '\n'
 

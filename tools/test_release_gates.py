@@ -92,6 +92,7 @@ class DriverRun:
     def _pass_promise_report(self, producer: str) -> None:
         self.write(producer, 'release-promise-report.json', {
             'schema': promise.REPORT_SCHEMA, 'candidateId': sha256(LOCK_BYTES),
+            'blockingLimits': [],
             'rows': [{'id': case, 'status': 'PASS', 'runs': [RUN_URL]} for case in planned_cases(producer)]})
 
     def _pass_case_results(self, producer: str) -> None:
@@ -125,11 +126,6 @@ class DriverRun:
             entry = next(entry for entry in document['cases'] if entry['id'] == case)
             entry.update(status='no-earlier-release', evidence=None, detail='no earlier release to upgrade from')
         self.edit('commit-evidence', 'case-results.json', report)
-
-
-@pytest.fixture(autouse=True)
-def every_failure_is_read(monkeypatch):
-    monkeypatch.setattr(promise, 'UNREAD_FAILURES', ())
 
 
 @pytest.fixture
@@ -395,12 +391,14 @@ def test_a_run_that_fails_and_cannot_read_its_history_is_not_forgotten(command, 
     assert refused['verdict'] == gates.RED and run.verdict()['verdict'] == gates.RED
 
 
-def test_a_verdict_is_not_green_while_a_failure_can_stay_unread(run, monkeypatch):
-    monkeypatch.setattr(promise, 'UNREAD_FAILURES', ('soak: nobody reads its proofs',))
+@pytest.mark.parametrize('spoil', [
+    lambda report: report.update(blockingLimits=[promise.UNCHECKED_TESTERS]), lambda report: report.pop('blockingLimits')])
+def test_no_verdict_is_green_until_the_list_of_testers_is_checked(run, spoil):
+    run.edit('image-evidence', 'release-promise-report.json', spoil)
     verdict = run.verdict()
-    assert verdict['verdict'] == gates.NOT_PROVEN and verdict['blockingLimits'] == ['soak: nobody reads its proofs']
+    assert verdict['verdict'] == gates.NOT_PROVEN and verdict['blockingLimits'] == [promise.UNCHECKED_TESTERS]
     assert {item['status'] for item in verdict['gates']} == {gates.NOT_PROVEN}
-    assert 'no verdict can be green: soak: nobody reads its proofs' in gates.render_markdown(verdict)
+    assert promise.UNCHECKED_TESTERS in gates.render_markdown(verdict)
     fail_first_case(run)
     assert run.verdict()['verdict'] == gates.RED
 
@@ -416,7 +414,7 @@ def test_a_gap_in_the_drivers_history_is_red(run):
     run.history['gaps'].append('runs are missing on GitHub')
     verdict = run.verdict()
     assert verdict['verdict'] == gates.RED and 'runs are missing on GitHub' in gates.render_markdown(verdict)
-    assert gates.HISTORY_LIMIT in gates.render_markdown(verdict)
+    assert all(limit in gates.render_markdown(verdict) for limit in gates.HISTORY_LIMITS)
 
 
 def test_a_retry_of_an_image_row_is_shown_in_the_verdict(run):

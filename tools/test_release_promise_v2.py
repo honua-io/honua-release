@@ -36,7 +36,7 @@ LOCK = {
 }
 LOCK_BYTES = json.dumps(LOCK, sort_keys=True).encode()
 CANDIDATE = promise.Candidate.from_lock(LOCK_BYTES)
-ADMISSION = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7))
+ADMISSION = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7), blocking_limits=())
 CONTRACT = promise.load_contract()
 ROWS = {row["id"]: row for row in CONTRACT["rows"]}
 OBSERVED = {"serverDigest": SERVER_DIGEST, "installerSha": INSTALLER_SHA, "templateSha256": TEMPLATE_SHA,
@@ -331,7 +331,7 @@ def waiver(row_id: str, candidate: str = CANDIDATE.id) -> dict:
 
 def report(waivers: list[dict]) -> dict:
     admission = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7),
-                                  {"schema": promise.RULINGS_SCHEMA, "waivers": waivers})
+                                  {"schema": promise.RULINGS_SCHEMA, "waivers": waivers}, ())
     return promise.evaluate(CONTRACT, {}, admission)
 
 
@@ -511,14 +511,3 @@ def test_security_summary_v2_row_is_reusable_by_admitted_report_check():
     assert v1._admitted_security_row_valid(run_rec, v1_candidate, NOW) == sec
     mismatched = {**v2_report, "candidateId": "sha256:" + "0" * 64}
     assert v1._admitted_security_row_valid({"actor": "mikemcdougall", "reports": [mismatched]}, v1_candidate, NOW) is None
-
-
-def test_no_candidate_is_admitted_while_a_failure_can_stay_unread(monkeypatch):
-    unread = " ".join(promise.UNREAD_FAILURES)
-    assert all(name in unread for name in ("rc2-rigor-producers.yml", "nightly-certification.yml", "release-bundle.yml"))
-    monkeypatch.setattr(promise, "evaluate_row", lambda row, record, admission: {"id": row["id"], "status": "PASS"})
-    result = promise.evaluate(CONTRACT, {}, ADMISSION)
-    assert result["red"] == [] and result["admissible"] is False
-    assert "Blocking limit, no candidate can be admitted: aot-soak" in promise.render_markdown(result)
-    monkeypatch.setattr(promise, "UNREAD_FAILURES", ())
-    assert promise.evaluate(CONTRACT, {}, ADMISSION)["admissible"] is True

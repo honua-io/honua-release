@@ -15,6 +15,7 @@ import re
 import sys
 
 from attempt_rule import TRUNK, digests_in, every_run, gaps, not_counted, read_attempts
+import producer_history
 import rc_gate_window as window
 import release_promise_v2 as promise
 
@@ -31,6 +32,9 @@ def require_alone(run_id: int, token: str) -> None:
     own = next((run for run in listed if run['id'] == run_id), None)
     if own is None:
         raise ValueError('GitHub does not list this run yet, so other active runs may be missing too')
+    before = own['run_number'] - 1
+    if before and all(run['run_number'] != before for run in listed):
+        raise ValueError(f'GitHub does not list run number {before}, so nobody can tell whether it is active')
     active = [run['html_url'] for run in listed if run['id'] != run_id and run['status'] != 'completed'
               and (run['run_number'] < own['run_number'] or own['run_attempt'] > 1)]
     if active:
@@ -70,7 +74,8 @@ def earlier_runs(candidate: promise.Candidate, asking: tuple[int, int], token: s
         ignored += not_counted(attempts)
         if any(not attempt['neverBegan'] for attempt in attempts):
             found.append(_begun_run(run, attempts, token))
-    return {'runs': found, 'notCounted': ignored, 'gaps': gaps(listed, [run_number, *(run['run_number'] for run in live)], run_number)}
+    return {'runs': found, 'notCounted': ignored, 'gaps': gaps(
+        listed, producer_history.history_start(lambda url: window._get(url, token), candidate.server_sha), run_number)}
 
 
 def _parser() -> argparse.ArgumentParser:

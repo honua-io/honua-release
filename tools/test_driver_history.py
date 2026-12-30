@@ -18,12 +18,15 @@ WORKED = {'name': 'lock', 'conclusion': 'success', 'steps': [{'name': 'Set up jo
 
 def driver_run(run_id: int, **changes) -> dict:
     return {'id': run_id, 'run_number': run_id, 'html_url': f'run-{run_id}', 'head_sha': f'commit-{run_id}', 'run_attempt': 1,
-            'head_branch': 'trunk', 'status': 'completed', 'conclusion': 'failure', 'triggering_actor': {'login': 'someone'},
+            'head_branch': 'trunk', 'status': 'completed', 'conclusion': 'failure', 'triggering_actor': {'login': 'someone'}, 'created_at': f'2026-12-{run_id:02}T00:00:00Z',
             'display_title': f'Release gates {CANDIDATE.id} image {DIGEST} source {CANDIDATE.server_sha} (with live AWS)'} | changes
 
 
 def titled(run_id: int, title: str, **changes) -> dict:
     return driver_run(run_id, display_title=title, **changes)
+
+
+OLDER = titled(7, 'Release gates (without live AWS)', created_at='2026-12-01T00:00:00Z')
 
 
 @pytest.fixture
@@ -32,6 +35,8 @@ def github(monkeypatch):
     answers = {'runs': [], 'jobs': [WORKED], 'missing': 0}
 
     def get(url, token):
+        if '/commits/' in url:
+            return {'commit': {'committer': {'date': '2027-01-05T00:00:00Z'}}}
         if '/jobs?' in url:
             return {'jobs': answers['jobs'], 'total_count': len(answers['jobs'])}
         if '/attempts/' in url:
@@ -57,7 +62,7 @@ def test_every_other_live_run_of_the_server_is_read_oldest_first(github):
 
 
 def test_a_run_repeated_in_place_has_no_readable_verdict(github):
-    github['runs'] = [driver_run(8, run_attempt=2)]
+    github['runs'] = [OLDER, driver_run(8, run_attempt=2)]
     assert [run['verdict'] for run in earlier()['runs']] == [None]
 
 
@@ -75,7 +80,7 @@ REFUSED = {'name': 'lock', 'conclusion': 'failure', 'steps': [
 @pytest.mark.parametrize(('jobs', 'reason'), [
     ([], 'cancelled before any step ran'), ([REFUSED, WORKED | {'name': 'verdict'}], 'its inputs were refused')])
 def test_a_dispatch_that_never_began_is_listed_apart(github, jobs, reason):
-    github.update(runs=[titled(7, 'Release gates (without live AWS)'), driver_run(8, conclusion='cancelled')], jobs=jobs)
+    github.update(runs=[OLDER, driver_run(8, conclusion='cancelled')], jobs=jobs)
     assert earlier() == {'runs': [], 'gaps': [], 'notCounted': [{'run': 'run-8', 'actor': 'someone', 'reason': reason}]}
 
 
@@ -90,7 +95,7 @@ def test_the_command_writes_what_it_read_or_what_it_could_not_read(github, lock,
     out = tmp_path / 'earlier.json'
     command = ['earlier', '--platform-lock', str(lock), '--run-id', str(OWN_RUN), '--run-number', str(OWN_RUN), '--out', str(out)]
     monkeypatch.setenv('GH_TOKEN', 'token')
-    github['runs'] = [driver_run(8)]
+    github['runs'] = [OLDER, driver_run(8)]
     assert history.main(command) == 0 and len(json.loads(out.read_text())['runs']) == 1
 
     def refuse(url, token):
@@ -108,8 +113,17 @@ def test_the_command_writes_what_it_read_or_what_it_could_not_read(github, lock,
     ids=['another run ended', 'one runs', 'one is queued', 'one waits for approval', 'a later one yields itself', 'a re-run yields'])
 def test_a_dispatch_while_another_driver_run_is_active_is_refused(github, monkeypatch, others, attempt, code):
     monkeypatch.setenv('GH_TOKEN', 'token')
-    github['runs'] = [driver_run(OWN_RUN, status='in_progress', run_attempt=attempt), *others]
+    listed = {run['id']: run for run in [driver_run(8), driver_run(OWN_RUN, status='in_progress', run_attempt=attempt), *others]}
+    github['runs'] = list(listed.values())
     assert history.main(['alone', '--run-id', str(OWN_RUN)]) == code
+
+
+def test_a_dispatch_is_refused_when_the_run_before_it_is_not_listed(github, monkeypatch):
+    monkeypatch.setenv('GH_TOKEN', 'token')
+    github['runs'] = [driver_run(7), driver_run(OWN_RUN, status='in_progress')]
+    assert history.main(['alone', '--run-id', str(OWN_RUN)]) == 1
+    github['runs'] = [driver_run(1, status='in_progress')]
+    assert history.main(['alone', '--run-id', '1']) == 0
 
 
 def test_a_run_that_github_does_not_list_yet_is_refused(github, monkeypatch):

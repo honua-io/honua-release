@@ -41,8 +41,10 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, contenders, instant  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
+import other_testers  # noqa: E402
 import producer_history  # noqa: E402
 import run_history  # noqa: E402
+import tester_check  # noqa: E402
 
 API = "https://api.github.com"
 SHA_RE_TEXT = r"[0-9a-f]{40}"
@@ -858,8 +860,17 @@ def _row_runs(row: dict, token: str, admission: promise.Admission) -> dict:
     reader = producer_history.Reader(
         lambda url: _get(url, token),
         lambda asked, run_id: _promise_receipt(ReceiptSource(asked.repo, asked.workflow, row["receipt"]), run_id, token))
-    return {workflow: producer_history.history(producer_history.Producer(row["id"], producer["repo"], workflow), reader,
-                                               admission.candidate) for workflow in producer["workflows"]}
+    return {workflow: _history(producer_history.Producer(row["id"], producer["repo"], workflow), row, (reader, admission.candidate))
+            for workflow in producer["workflows"]}
+
+
+def _history(producer: producer_history.Producer, row: dict, asked: tuple) -> dict:
+    """The producer's runs with the failures that other workflows found, and why any of them may be missing."""
+    reader, candidate = asked
+    found = [producer_history.history(producer, reader, candidate)]
+    found += [other_testers.failures(tester, reader, candidate)
+              for tester in other_testers.testers_of(producer, row["producer"].get("alsoTestedBy", {}))]
+    return {part: [item for history in found for item in history.get(part, ())] for part in ("runs", "gaps", "notCounted")}
 
 
 def fetch_promise_records(contract: dict, token: str, admission: promise.Admission) -> dict:
@@ -896,7 +907,7 @@ def _admission_report(args: argparse.Namespace, token: str) -> dict:
     candidate = promise.Candidate.from_lock(Path(args.platform_lock_file).read_bytes())
     now = dt.datetime.now(dt.timezone.utc)
     admission = promise.Admission(candidate, now, dt.timedelta(days=args.window_days or contract["windowDays"]),
-                                  rulings)
+                                  rulings, tester_check.blocking_limits(lambda url: _get(url, token), Path(args.promise).read_bytes(), now))
     records = fetch_promise_records(contract, token, admission)
     records[promise.SECURITY_SUMMARY_ROW] = _manifest_input(args.security_summary, args.security_summary_actor)
     report = promise.evaluate(contract, records, admission)
@@ -935,7 +946,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.markdown).write_text(md, encoding="utf-8")
     print(md)
     if args.enforce and not report["admissible"]:
-        print(f"rc gate window: not admissible; red: {', '.join(report['red']) or 'a blocking limit or a refused waiver'}", file=sys.stderr)
+        print(f"rc gate window: not admissible; red: {', '.join(report['red']) or 'refused waiver'}", file=sys.stderr)
         return 1
     return 0
 

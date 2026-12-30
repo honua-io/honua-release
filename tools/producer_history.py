@@ -2,21 +2,23 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import datetime as dt
 import functools
-from pathlib import Path
 import subprocess
 from typing import Callable
 import urllib.parse
 
-import yaml
-
 from attempt_rule import (
-    OTHER, ReadJson, SAME, TRUNK, Server, clean_attempt, compared, counts_against, digests_in, every_run, gaps, read_attempts)
-from candidate_lock_file import MANIFEST, LockError, ReleaseRepository, platform_lock_at
+    ReadJson, Server, clean_attempt, compared, counts_against, digests_in, every_run, gaps, read_attempts)
+from candidate_lock_file import LockError, ReleaseRepository, platform_lock_at
 import release_promise_v2 as promise
 
 API = 'https://api.github.com'
-REPOSITORY, TRAIN = 'honua-io/honua-release', 'release-train.yml'
+REPOSITORY, SERVER_REPOSITORY = 'honua-io/honua-release', 'honua-io/honua-server'
+NIGHTLY_TAG = 'nightly-candidate/'
+
+# GitHub runs a workflow run again only within 30 days of its creation.
+RERUN_HORIZON = dt.timedelta(days=30)
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,19 @@ class Reader:
     repository: ReleaseRepository = ReleaseRepository()
 
 
-def _server(candidate: promise.Candidate) -> Server:
+@functools.lru_cache(maxsize=None)
+def source_date(read: ReadJson, source: str | None) -> str:
+    """When the source commit came to exist. No attempt that began before that can have tested it."""
+    return read(f'{API}/repos/{SERVER_REPOSITORY}/commits/{source}')['commit']['committer']['date'] if source else ''
+
+
+def history_start(read: ReadJson, source: str | None) -> str:
+    """The oldest creation time of a run that can have tested the source commit, counting one that was run again later."""
+    existed = promise.instant(source_date(read, source))
+    return (existed - RERUN_HORIZON).strftime('%Y-%m-%dT%H:%M:%SZ') if existed else ''
+
+
+def server_of(candidate: promise.Candidate) -> Server:
     return Server(candidate.identities['serverDigest'], candidate.server_sha)
 
 
@@ -53,26 +67,27 @@ def _locked_at(repository: ReleaseRepository, commit: str) -> tuple[str, Server]
         candidate = promise.Candidate.from_lock(platform_lock_at(repository, commit))
     except (LockError, KeyError, TypeError, ValueError, SystemExit, OSError, subprocess.CalledProcessError):
         return None
-    return candidate.id, _server(candidate)
+    return candidate.id, server_of(candidate)
 
 
-def _pinned_server(repository: ReleaseRepository, commit: str) -> Server:
-    try:
-        pin = yaml.safe_load(repository.file(commit, MANIFEST))['components']['honua-server']
-        return Server(pin['digest'], pin['sha'])
-    except (LockError, KeyError, TypeError, yaml.YAMLError):
-        return Server()
+def built_server(run: dict) -> Server | None:
+    """The server that a run in the server's own repository tested by its commit: a scheduled or pushed run builds it, and
+    the nightly tags the commit that it asks a workflow to test."""
+    if (run.get('repository') or {}).get('full_name') != SERVER_REPOSITORY:
+        return None
+    tests_its_commit = run.get('event') in ('schedule', 'push') or str(run.get('head_branch')).startswith(NIGHTLY_TAG)
+    return Server(None, run['head_sha']) if tests_its_commit else None
 
 
 def _named_server(run: dict, candidate: promise.Candidate, repository: ReleaseRepository) -> Server | None:
-    """The server of the candidate that a run's title names, or None when it names none."""
+    """The server of the candidate that a run's title names, or None when it tested none that anybody can name."""
     title = str(run.get('display_title') or '')
     named = digests_in(title)
     if {candidate.id, candidate.identities['serverDigest']} & set(named) \
             or (candidate.server_sha and candidate.server_sha in title.lower()):
-        return _server(candidate)
+        return server_of(candidate)
     if not named:
-        return None
+        return built_server(run)
     locked = _locked_at(repository, run['head_sha'])
     return locked[1] if locked and locked[0] in named else Server()
 
@@ -84,7 +99,7 @@ def _tested_server(run: dict, candidate: promise.Candidate, repository: ReleaseR
     return Server(observed, named.source if named else None) if isinstance(observed, str) else named
 
 
-def _is_clean(run: dict) -> bool:
+def is_clean(run: dict) -> bool:
     return run.get('conclusion') == 'success' and run.get('run_attempt') == 1
 
 
@@ -93,45 +108,15 @@ def _own_runs(producer: Producer, runs: list[dict], reader: Reader, candidate: p
     for run in runs:
         receipt = reader.receipt(producer, run['id']) if digests_in(run.get('display_title')) else None
         run = run | {'receipt': receipt}
-        run['server'] = compared(_server(candidate), _tested_server(run, candidate, reader.repository))
+        run['server'] = compared(server_of(candidate), _tested_server(run, candidate, reader.repository))
         if counts_against(run['server']):
-            run['attempts'] = [clean_attempt(run)] if _is_clean(run) else read_attempts(run, producer.run_url(run), reader.read)
+            run['attempts'] = [clean_attempt(run)] if is_clean(run) else read_attempts(run, producer.run_url(run), reader.read)
         described.append(run)
     return described
 
 
-def producer_runs(producer: Producer, reader: Reader, candidate: promise.Candidate) -> dict:
+def history(producer: Producer, reader: Reader, candidate: promise.Candidate) -> dict:
     """The producer's runs, and why results of the candidate's server may be missing from them."""
     listed = every_run(producer.url, reader.read)
     runs = _own_runs(producer, listed[0], reader, candidate)
-    own = [run['run_number'] for run in runs if run['server'] == SAME]
-    return {'runs': runs, 'gaps': gaps(listed, own)}
-
-
-def _called_as(workflow: str, root: Path = promise.ROOT) -> str | None:
-    """The train's job that calls this workflow."""
-    jobs = yaml.safe_load((root / '.github' / 'workflows' / TRAIN).read_text(encoding='utf-8'))['jobs']
-    return next((name for name, job in jobs.items() if job.get('uses') == f'./.github/workflows/{workflow}'), None)
-
-
-def train_failures(producer: Producer, reader: Reader, candidate: promise.Candidate) -> dict:
-    """The release-train runs in which this workflow failed on the candidate's server. A train writes no receipt."""
-    job = _called_as(producer.workflow) if producer.repo == REPOSITORY else None
-    if job is None:
-        return {'runs': [], 'gaps': []}
-    train = Producer(producer.row, REPOSITORY, TRAIN)
-    listed = every_run(train.url, reader.read)
-    runs = [run | {'receipt': None, 'server': compared(_server(candidate), _pinned_server(reader.repository, run['head_sha']))}
-            for run in listed[0] if run.get('head_branch') == TRUNK]
-    own = [run for run in runs if run['server'] != OTHER]
-    failed = []
-    for run in own:
-        attempts = [] if _is_clean(run) else read_attempts(run, train.run_url(run), reader.read, lambda name: name.startswith(f'{job} / '))
-        failed += [run | {'attempts': attempts}] if any(attempt['unsuccessful'] for attempt in attempts) else []
-    return {'runs': failed, 'gaps': [f'{TRAIN}: {gap}' for gap in gaps(listed, [run['run_number'] for run in own])]}
-
-
-def history(producer: Producer, reader: Reader, candidate: promise.Candidate) -> dict:
-    """The producer's own runs and the trains that called it, with every reason why one may be missing."""
-    own, called = producer_runs(producer, reader, candidate), train_failures(producer, reader, candidate)
-    return {'runs': own['runs'] + called['runs'], 'gaps': own['gaps'] + called['gaps']}
+    return {'runs': runs, 'gaps': gaps(listed, history_start(reader.read, candidate.server_sha))}

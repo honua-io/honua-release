@@ -23,8 +23,12 @@ INPUT_CHECKS = {'Use the immutable candidate inputs': 'its inputs were refused',
                 'Refuse a dispatch while another run is active': 'another run was active'}
 REFUSED_CALL_FIELDS = ('called', 'at', 'refusal')
 HEX_DIGEST = re.compile(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
-HISTORY_LIMIT = ('If someone deletes the newest run of a workflow, nothing shows it until that workflow runs again. '
-                 'Runs deleted before that are found and are red.')
+HISTORY_LIMITS = (
+    'If someone deletes the newest run of a workflow, nothing shows it until that workflow runs again. Any other run deleted '
+    'since 30 days before the source commit of the candidate is found and is red. One deleted run therefore blocks every '
+    'candidate whose source commit is up to 30 days newer than the run. Only a candidate with a later source commit clears it.',
+    'A failed run that names no server counts against every candidate, unless its latest attempt began before the source '
+    'commit of the candidate existed.')
 _PAGE_RUNS = 100
 _LISTED_RUNS = 1000     # GitHub serves no more of one listing, so a longer one continues at the oldest run read
 
@@ -85,8 +89,11 @@ def counts_against(comparison: str | None) -> bool:
     return comparison in (SAME, UNKNOWN)
 
 
-def every_run(workflow_url: str, read: ReadJson) -> tuple[list[dict], int]:
-    """Every run of a workflow on every branch, and how many GitHub counts."""
+def every_run(workflow_url: str, read: ReadJson, since: str = '') -> tuple[list[dict], int]:
+    """Every run of a workflow on every branch, and how many GitHub counts.
+
+    With `since`, reading ends with the first page that reaches a run from before that time, and only the runs that were
+    read are counted."""
     runs: dict[int, dict] = {}
     total, older = 0, ''
     while True:
@@ -97,28 +104,30 @@ def every_run(workflow_url: str, read: ReadJson) -> tuple[list[dict], int]:
             total = max(total, answer['total_count'])
             if len(answer['workflow_runs']) < _PAGE_RUNS:
                 return list(runs.values()), total
+            if min(run['created_at'] for run in answer['workflow_runs']) < since:
+                return list(runs.values()), len(runs)
         if len(runs) == before:
             return list(runs.values()), total
         older = '&created=' + urllib.parse.quote(f'<={min(run["created_at"] for run in runs.values())}')
 
 
-def gaps(listed: tuple[list[dict], int], own: Iterable[int], asking: int = 0) -> list[str]:
-    """Why results of the server may be missing: GitHub numbers the runs of a workflow without a gap.
+def gaps(listed: tuple[list[dict], int], since: str, asking: int = 0) -> list[str]:
+    """Why results may be missing: GitHub numbers the runs of a workflow without a gap.
 
-    `own` numbers the runs of the server. Runs older than the first of them say nothing about it. `asking` is the number
-    of the run that asks, when it belongs to the same workflow."""
+    Every number missing after the last run from before `since` counts, because nobody can tell which server a deleted run
+    tested. `asking` is the number of the run that asks, when it belongs to the same workflow."""
     runs, total = listed
     found = [f'GitHub counts {total} runs, but {len(runs)} were read'] if len(runs) < total else []
     numbers = {run['run_number'] for run in runs}
-    if first := min(own, default=0):
-        before = max((number for number in numbers if number < first), default=0)
-        missing = [number for number in range(before + 1, max([*numbers, asking])) if number not in numbers]
-        found += [f'runs are missing on GitHub, so their results are unknown: numbers {", ".join(map(str, missing))}'] \
-            if missing else []
+    before = max((run['run_number'] for run in runs if run['created_at'] < since), default=0)
+    missing = [number for number in range(before + 1, max([*numbers, asking])) if number not in numbers]
+    found += [f'runs are missing on GitHub, so their results are unknown: numbers {", ".join(map(str, missing))}'] \
+        if missing else []
     return found
 
 
-def _jobs(attempt_url: str, read: ReadJson) -> list[dict]:
+def jobs_of(attempt_url: str, read: ReadJson) -> list[dict]:
+    """Every job of one attempt."""
     jobs: list[dict] = []
     page = 1
     while True:
@@ -170,14 +179,15 @@ def read_attempts(run: dict, run_url: str, read: ReadJson, is_judged: Callable[[
 
 
 def _read_attempt(attempt: dict, attempt_url: str, read: ReadJson, is_judged: Callable[[str], bool]) -> dict:
-    jobs = [job for job in _jobs(attempt_url, read) if is_judged(str(job.get('name')))]
+    jobs = [job for job in jobs_of(attempt_url, read) if is_judged(str(job.get('name')))]
     finished = attempt.get('status', 'completed') == 'completed'
     actor = (attempt.get('triggering_actor') or attempt.get('actor') or {}).get('login')
     return {'run': attempt['html_url'], 'actor': actor, 'conclusion': attempt.get('conclusion'),
             'neverBegan': never_began(attempt.get('conclusion'), jobs) if finished else None,
             'fault': unstarted_fault(jobs) if finished else None,
             'started': [job['name'] for job in jobs if _ran_a_step(job)],
-            'unsuccessful': [job['name'] for job in jobs if job.get('conclusion') not in ('success', 'skipped')]}
+            'unsuccessful': [job['name'] for job in jobs if job.get('conclusion') not in ('success', 'skipped')],
+            'failed': [job['name'] for job in jobs if job.get('conclusion') not in ('success', 'skipped', None)]}
 
 
 def clean_attempt(run: dict) -> dict:

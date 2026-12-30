@@ -25,7 +25,7 @@ from execution_order import AmbiguousOrder, instant, latest_execution  # noqa: E
 from sdk_baselines import SDK_COMPONENTS  # noqa: E402
 import static_bundle  # noqa: E402
 from attempt_rule import (  # noqa: E402
-    HISTORY_LIMIT, UNKNOWN, Attempt, clean_attempt, counts_against, digests_in, not_counted, outcome)
+    HISTORY_LIMITS, UNKNOWN, Attempt, clean_attempt, counts_against, digests_in, not_counted, outcome)
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "certification" / "release-promise.v2.json"
@@ -54,13 +54,8 @@ AFFECTED_RUN_TITLE, DEFERRED_RUN_TITLE = "CI affected ", "CI affected deferred "
 FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
 UNREADABLE = "unreadable"
-UNREAD_FAILURES = (
-    "aot-soak, aot-regression: honua-server's rc2-rigor-producers.yml tests the image, and a failed proof there starts no "
-    "gate run, so this report cannot see it",
-    "sdk-contract, supply and every other gate that nightly-certification.yml runs through its release train: a failure "
-    "there belongs to the nightly run, which this report does not read",
-    "cite: honua-server's release-bundle.yml also runs the CITE suites, and this report does not read its runs",
-)
+UNCHECKED_TESTERS = ("the workflows that test the server without writing a receipt are listed by hand, and the scheduled check "
+                     "of that list has not passed")
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
 AGENT_DENIAL_ASSERTIONS = ("live", "allMutatingRoutesChecked", "proposalOnly", "agentIdentityAudited")
@@ -75,6 +70,19 @@ UNBOUND_VALUES = (None, "", "pending")
 
 def candidate_id(lock_bytes: bytes) -> str:
     return "sha256:" + hashlib.sha256(lock_bytes).hexdigest()
+
+
+def _is_tester(item: object) -> bool:
+    if not isinstance(item, dict) or set(item) - {"jobs", "serverPins"} != {"repo", "workflow"}:
+        return False
+    jobs = item.get("jobs", ["every job"])
+    return (isinstance(jobs, list) and bool(jobs) and all(isinstance(text, str) and text for text in [*jobs, item.get("serverPins", "none")])
+            and bool(re.fullmatch(r"honua-io/[a-z0-9-]+", str(item["repo"])) and re.fullmatch(r"[a-z0-9-]+\.yml", str(item["workflow"]))))
+
+
+def _are_testers(listed: object, workflows: list) -> bool:
+    return (isinstance(listed, dict) and set(listed) <= set(workflows)
+            and all(isinstance(items, list) and items and all(map(_is_tester, items)) for items in listed.values()))
 
 
 def _row_problems(row: dict) -> list[str]:
@@ -93,6 +101,8 @@ def _row_problems(row: dict) -> list[str]:
         if (not isinstance(workflows, list) or not workflows
                 or any(not re.fullmatch(r"[a-z0-9-]+\.yml", str(item)) for item in workflows)):
             problems.append(f"row {name}: producer workflows must be a non-empty list of workflow files")
+        elif not _are_testers(producer.get("alsoTestedBy", {}), workflows):
+            problems.append(f"row {name}: alsoTestedBy must list, for a producer workflow, the repo, workflow and jobs that also test it")
     if row.get("receipt") != f"{name}.json":
         problems.append(f"row {name}: receipt must be {name}.json")
     observes = row.get("observes")
@@ -103,6 +113,13 @@ def _row_problems(row: dict) -> list[str]:
     if not str(row.get("criterion", "")).strip():
         problems.append(f"row {name}: criterion is required")
     return problems
+
+
+def _not_tester_problems(listed: object) -> list[str]:
+    if isinstance(listed, list) and all(isinstance(item, dict) and set(item) == {"repo", "workflow", "reason"}
+                                        and all(isinstance(text, str) and text.strip() for text in item.values()) for item in listed):
+        return []
+    return ["release promise notTesters must list a repo, a workflow and the reason why it tests no candidate"]
 
 
 def contract_problems(doc: object) -> list[str]:
@@ -118,6 +135,7 @@ def contract_problems(doc: object) -> list[str]:
         problems.append("release promise must name the v2 receipt schema and the release-promise-receipts artifact")
     if type(doc.get("windowDays")) is not int or doc["windowDays"] <= 0:
         problems.append("release promise windowDays must be a positive integer")
+    problems.extend(_not_tester_problems(doc.get("notTesters")))
     for row in rows:
         problems.extend(_row_problems(row))
     return problems
@@ -245,6 +263,7 @@ class Admission:
     now: dt.datetime
     window: dt.timedelta
     rulings: dict = field(default_factory=lambda: {"schema": RULINGS_SCHEMA, "waivers": []})
+    blocking_limits: tuple[str, ...] = (UNCHECKED_TESTERS,)
 
 
 @dataclass(frozen=True)
@@ -326,13 +345,18 @@ def _starts_later(run: dict, latest: dict) -> bool:
     return started is None or started >= decided
 
 
+def _known_failures(produced: WorkflowRuns, candidate: Candidate) -> str:
+    failed = [str(run.get("html_url")) for run in produced.runs if _failed_for_the_same_server(run, candidate)]
+    return f", and these runs failed on its server or on one nobody can determine: {', '.join(failed)}" if failed else ""
+
+
 def _workflow_attempts(row: dict, produced: WorkflowRuns, admission: Admission) -> tuple[str | None, dict, list[Attempt]]:
     """Why the producer proves nothing whatever its attempts say, the run that decides, and every attempt in order."""
     candidate, workflow = admission.candidate, produced.workflow
     naming = [run for run in produced.runs if _names(run, candidate)]
     begun = [run for run in naming if not _attempts_of(run)[-1]["neverBegan"]]
     if not begun:
-        return f"{workflow}: no run names this candidate", {}, []
+        return f"{workflow}: no run names this candidate{_known_failures(produced, candidate)}", {}, []
     try:
         latest = latest_execution(begun)
     except AmbiguousOrder as exc:
@@ -469,7 +493,8 @@ def _producer_row(row: dict, record: dict, admission: Admission) -> dict:
     """All attempts of all the row's workflows answer for one case, so together they have one retry."""
     producer = row["producer"]
     found = {workflow: record.get(workflow) or {"runs": [], "gaps": []} for workflow in producer["workflows"]}
-    ignored = {"notCounted": [run for history in found.values() for run in _not_counted(history["runs"], admission.candidate)]}
+    ignored = {"notCounted": [run for history in found.values() 
+                              for run in [*_not_counted(history["runs"], admission.candidate), *history.get("notCounted", ())]]}
     problems = [f"{workflow}: {gap}" for workflow, history in found.items() for gap in history["gaps"]]
     decided, attempts = [], []
     for workflow, history in found.items():
@@ -536,8 +561,7 @@ def _apply_rulings(rows: list[dict], rulings: dict, candidate: Candidate) -> tup
 
 
 def evaluate(contract: dict, records: dict, admission: Admission) -> dict:
-    """The admission report for one candidate. Admissible only when every row passes or is validly waived, and only while
-    no failure can stay unread."""
+    """The admission report for one candidate. Admissible only when every row passes or is validly waived."""
     rows = [evaluate_row(row, records.get(row["id"]) or {}, admission) for row in contract["rows"]]
     rows, refused = _apply_rulings(rows, admission.rulings, admission.candidate)
     red = [row["id"] for row in rows if row["status"] not in ("PASS", "WAIVED")]
@@ -545,11 +569,11 @@ def evaluate(contract: dict, records: dict, admission: Admission) -> dict:
         "schema": REPORT_SCHEMA,
         "candidateId": admission.candidate.id,
         "evaluatedAt": admission.now.replace(microsecond=0).isoformat(),
-        "admissible": not red and not refused and not UNREAD_FAILURES,
+        "admissible": not red and not refused and not admission.blocking_limits,
         "red": red,
         "rows": rows,
-        "blockingLimits": list(UNREAD_FAILURES),
-        "limits": [HISTORY_LIMIT],
+        "limits": list(HISTORY_LIMITS),
+        "blockingLimits": list(admission.blocking_limits),
         "waivers": [row["waiver"] for row in rows if row["status"] == "WAIVED"],
         "refusedWaivers": refused,
     }
@@ -559,7 +583,6 @@ def render_markdown(report: dict) -> str:
     lines = [f"Candidate `{report['candidateId']}`. Admissible: **{'yes' if report['admissible'] else 'no'}**", "",
              "| Row | Status | Reason |", "|---|---|---|"]
     lines += [f"| `{row['id']}` | {row['status']} | {row.get('reason', '')} |" for row in report["rows"]]
-    lines += [f"\nBlocking limit, no candidate can be admitted: {limit}." for limit in report["blockingLimits"]]
     for row in report["rows"]:
         lines += [f"\nRetried `{row['id']}`: {retry['failedRun']} failed ({retry['problem']}; {retry['fault']}), then "
                   f"{retry['retryRun']} passed" for retry in row.get("retries", ())]
@@ -570,5 +593,6 @@ def render_markdown(report: dict) -> str:
         lines.append(f"\nWaived `{waiver['row']}` (ruled {waiver['ruledOn']}): {waiver['reason']}")
     for waiver in report["refusedWaivers"]:
         lines.append(f"\nRefused waiver for `{waiver.get('row')}`: {waiver['refused']}")
+    lines += [f"\nBlocking limit, no candidate can be admitted: {limit}." for limit in report["blockingLimits"]]
     lines += [f"\nLimit: {limit}" for limit in report["limits"]]
     return "\n".join(lines) + "\n"
