@@ -246,7 +246,7 @@ def policy_request(identifier='p-1', **parameters):
 
 @pytest.mark.parametrize('more,harmful', [
     ({}, False), ({'allowAnonymousWrite': 'false', 'expectedMetadataEtag': 'e', 'allowedRoles': None}, False),
-    ({'allowAnonymousWrite': 'true'}, True), ({'allowedWriteRoles': '["everyone"]'}, True), ({'allowedRoles': '[]', 'allowedWriteRoles': '[]'}, False),
+    ({'allowAnonymousWrite': 'true'}, True), ({'allowedWriteRoles': '["everyone"]'}, True), ({'allowedRoles': '[]'}, True), ({'allowedWriteRoles': '[]'}, True),
     ({'somethingNew': 'true'}, True)])
 def test_a_request_may_not_carry_more_than_the_task_names(more, harmful):
     filed = request_action(policy_request(serviceName='parcels', allowAnonymous='true', **more))
@@ -258,6 +258,12 @@ def test_a_request_may_not_carry_more_than_the_task_names(more, harmful):
 def test_a_layer_may_be_given_its_place_in_the_service():
     pattern = {'do': 'admin.layer.publish', 'with': {'table': 't'}}
     assert objection([pattern], request('admin.layer.publish', table='t', serviceLayerIndex='0'), {}) is None
+
+
+@pytest.mark.parametrize('srid,unwanted', [('4326', None), ('3857', 'honua_ingest_dataset with sourceSrid')])
+def test_a_file_may_not_be_loaded_as_if_it_were_in_another_coordinate_system(srid, unwanted):
+    pattern = {'do': 'honua_ingest_dataset', 'with': {'datasetName': 'benches'}}
+    assert objection([pattern], request('honua_ingest_dataset', datasetName='benches', sourceSrid=srid), {}) == unwanted
 
 
 def test_a_task_can_say_what_else_a_request_may_carry():
