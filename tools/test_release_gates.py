@@ -94,6 +94,7 @@ class DriverRun:
     def _pass_promise_report(self, producer: str) -> None:
         self.write(producer, 'release-promise-report.json', {
             'schema': promise.REPORT_SCHEMA, 'candidateId': sha256(LOCK_BYTES),
+            'blockingLimits': [],
             'rows': [{'id': case, 'status': 'PASS', 'runs': [RUN_URL]} for case in planned_cases(producer)]})
 
     def _pass_case_results(self, producer: str) -> None:
@@ -390,6 +391,18 @@ def test_a_run_that_fails_and_cannot_read_its_history_is_not_forgotten(command, 
     refused = command()[1]
     remember(run, refused)
     assert refused['verdict'] == gates.RED and run.verdict()['verdict'] == gates.RED
+
+
+@pytest.mark.parametrize('spoil', [
+    lambda report: report.update(blockingLimits=[promise.UNCHECKED_TESTERS]), lambda report: report.pop('blockingLimits')])
+def test_no_verdict_is_green_until_the_list_of_testers_is_checked(run, spoil):
+    run.edit('image-evidence', 'release-promise-report.json', spoil)
+    verdict = run.verdict()
+    assert verdict['verdict'] == gates.NOT_PROVEN and verdict['blockingLimits'] == [promise.UNCHECKED_TESTERS]
+    assert {item['status'] for item in verdict['gates']} == {gates.NOT_PROVEN}
+    assert promise.UNCHECKED_TESTERS in gates.render_markdown(verdict)
+    fail_first_case(run)
+    assert run.verdict()['verdict'] == gates.RED
 
 
 def test_a_second_driver_dispatch_does_not_wait():

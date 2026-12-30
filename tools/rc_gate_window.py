@@ -40,9 +40,10 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, contenders, instant  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
-import other_testers
+import other_testers  # noqa: E402
 import producer_history  # noqa: E402
 import run_history  # noqa: E402
+import tester_check  # noqa: E402
 
 API = "https://api.github.com"
 SHA_RE_TEXT = r"[0-9a-f]{40}"
@@ -868,7 +869,7 @@ def _history(producer: producer_history.Producer, row: dict, asked: tuple) -> di
     found = [producer_history.history(producer, reader, candidate)]
     found += [other_testers.failures(tester, reader, candidate)
               for tester in other_testers.testers_of(producer, row["producer"].get("alsoTestedBy", {}))]
-    return {part: [item for history in found for item in history[part]] for part in ("runs", "gaps")}
+    return {part: [item for history in found for item in history.get(part, ())] for part in ("runs", "gaps", "notCounted")}
 
 
 def fetch_promise_records(contract: dict, token: str, admission: promise.Admission) -> dict:
@@ -903,7 +904,8 @@ def _admission_report(args: argparse.Namespace, token: str) -> dict:
         raise ValueError(f"the release promise counts no evidence older than {contract['windowDays']} days")
     candidate = promise.Candidate.from_lock(Path(args.platform_lock_file).read_bytes())
     now = dt.datetime.now(dt.timezone.utc)
-    admission = promise.Admission(candidate, now, dt.timedelta(days=window_days))
+    admission = promise.Admission(candidate, now, dt.timedelta(days=window_days),
+                                  tester_check.blocking_limits(lambda url: _get(url, token), Path(args.promise).read_bytes(), now))
     records = fetch_promise_records(contract, token, admission)
     records[promise.SECURITY_SUMMARY_ROW] = _manifest_input(args.security_summary, args.security_summary_actor)
     report = promise.evaluate(contract, records, admission)

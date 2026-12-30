@@ -116,7 +116,7 @@ def unlisted_testers(contract: dict, root: Path = REPO_ROOT) -> list[str]:
     for row in contract["rows"]:
         producer = row["producer"]
         for gate in producer.get("workflows", ()) if producer["state"] == "built" and producer.get("repo") == "honua-io/honua-release" else ():
-            listed = {(other["workflow"], job) for other in producer.get("alsoTestedBy", {}).get(gate, ()) for job in other["jobs"]}
+            listed = {(other["workflow"], job) for other in producer.get("alsoTestedBy", {}).get(gate, ()) for job in other.get("jobs", ())}
             problems += [f"row {row['id']}: {caller} runs {gate} as job {job!r}, but alsoTestedBy does not list it"
                          for caller, gates in called.items() for job in gates.get(gate, ()) if (caller, job) not in listed]
     return problems

@@ -16,7 +16,8 @@ WORKED = {'name': 'report', 'conclusion': 'failure', 'steps': [{'name': 'Enforce
 
 def run(number: int, title: str, **changes) -> dict:
     return {'id': number, 'run_number': number, 'run_attempt': 1, 'html_url': f'run-{number}', 'display_title': title,
-            'conclusion': 'failure', 'status': 'completed', 'head_branch': 'trunk', 'head_sha': f'commit-{number}'} | changes
+            'conclusion': 'failure', 'status': 'completed', 'head_branch': 'trunk', 'created_at': '2026-10-02T00:00:00Z',
+            'head_sha': f'commit-{number}'} | changes
 
 
 class GitHub:
@@ -28,6 +29,8 @@ class GitHub:
         self.receipts = {}
 
     def read(self, url: str) -> dict:
+        if '/commits/' in url:
+            return {'commit': {'committer': {'date': '2026-11-01T00:00:00Z'}}}
         if '/jobs?' in url:
             return {'jobs': self.jobs, 'total_count': len(self.jobs)}
         runs = self.runs[url.split('/workflows/')[1].split('/')[0]]
@@ -82,9 +85,11 @@ def test_a_run_that_passed_on_a_second_attempt_shows_its_first(github):
     assert [attempt['conclusion'] for attempt in read(github)['runs'][0]['attempts']] == ['failure', 'success']
 
 
-def test_a_deleted_run_after_the_first_of_the_image_is_a_gap(github):
-    github.runs['gate-security.yml'] = [run(1, f'gate {OTHER}'), run(3, f'gate {CANDIDATE.id}')]
-    assert read(github)['gaps'] == ['runs are missing on GitHub, so their results are unknown: numbers 2']
+@pytest.mark.parametrize(('created', 'missing'), [('2026-10-02T00:00:01Z', True), ('2026-10-01T23:59:59Z', False)])
+def test_a_deleted_run_that_can_have_tested_the_source_is_a_gap_whatever_ran_after_it(github, created, missing):
+    github.runs['gate-security.yml'] = [run(1, f'gate {OTHER}', created_at='2026-10-01T00:00:00Z'), run(3, 'gate dev-local', created_at=created),
+                                        run(4, f'gate {CANDIDATE.id}', created_at='2026-12-01T00:00:00Z')]
+    assert read(github)['gaps'] == (['runs are missing on GitHub, so their results are unknown: numbers 2'] if missing else [])
 
 
 def test_the_pins_of_a_commit_derive_the_candidate_its_producers_name():

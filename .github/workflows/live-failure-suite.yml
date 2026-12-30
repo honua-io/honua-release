@@ -1,5 +1,8 @@
 name: live-failure-suite
-run-name: Live failure suite (${{ inputs.case_set }} / ${{ inputs.stack_variant }})
+run-name: >-
+  ${{ inputs.case_set == 'soak' && format('Soak, {0}', inputs.stack_variant)
+  || inputs.case_set == 'soak-verdict' && format('Soak verdict on run {0}', inputs.soak_run)
+  || format('Live failure suite ({0} / {1})', inputs.case_set, inputs.stack_variant) }}
 
 on:
   workflow_dispatch:
@@ -26,6 +29,8 @@ on:
           - bake_probe
           - upgrade
           - load
+          - soak
+          - soak-verdict
           - custom
         default: core
       cases:
@@ -43,6 +48,41 @@ on:
         required: false
         type: string
         default: ""
+      soak_minutes:
+        description: How long the soak injects faults, 120 to 170 minutes
+        required: false
+        type: string
+        default: "170"
+      soak_seed:
+        description: Whole number that draws the soak's faults; a recorded one repeats that soak, none draws a new one
+        required: false
+        type: string
+        default: ""
+      soak_parallel:
+        description: How many parts of the soak run side by side, each on an install of its own
+        required: false
+        type: string
+        default: "3"
+      soak_run:
+        description: For soak-verdict, the id of the soak run whose parts are to prove the image
+        required: false
+        type: string
+        default: ""
+      soak_claims:
+        description: The faults the soak's verdict is used to prove, separated by commas
+        required: false
+        type: string
+        default: ""
+      soak_rig_faults:
+        description: For soak-verdict, ATTEMPT=EVIDENCE for each red attempt that a refused AWS call of the suite caused, one a line
+        required: false
+        type: string
+        default: ""
+      soak_explanations:
+        description: For soak-verdict, ATTEMPT=TEXT to show why an attempt of this or an earlier server was red, one a line
+        required: false
+        type: string
+        default: ""
       harness_commit:
         description: Installer harness commit; defaults to its trunk
         required: false
@@ -50,26 +90,27 @@ on:
         default: ""
 
 permissions:
+  actions: read
   contents: read
   id-token: write
 
 concurrency:
-  group: live-failure-suite
+  # A verdict only reads, so it neither waits for a soak nor takes the place of one that waits.
+  group: ${{ inputs.case_set == 'soak-verdict' && 'soak-verdict' || 'live-failure-suite' }}
   cancel-in-progress: false
 
 jobs:
-  live-failure-suite:
-    if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
-    environment: gate
+  matrix:
+    if: >-
+      github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+      && inputs.case_set != 'soak-verdict'
     runs-on: ubuntu-latest
-    timeout-minutes: 355
-    env:
-      SERVER_IMAGE: ${{ inputs.server_image }}
-      STACK_VARIANT: ${{ inputs.stack_variant }}
-      CASE_SET: ${{ inputs.case_set }}
-      CASES: ${{ inputs.cases }}
-      GOOD_IMAGE_URI: ${{ inputs.good_image_uri }}
-      BAD_IMAGE_URI: ${{ inputs.bad_image_uri }}
+    timeout-minutes: 10
+    outputs:
+      entries: ${{ steps.matrix.outputs.entries }}
+      parts: ${{ steps.matrix.outputs.parts }}
+      digest: ${{ steps.matrix.outputs.digest }}
+      source: ${{ steps.matrix.outputs.source }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,6 +119,67 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
+      - name: Read the images and keep their registry out of the log
+        run: python3 tools/live_failure_suite/image_inputs.py
+
+      - name: Install Python dependencies
+        run: python -m pip install -r tools/requirements-validation.txt "pyyaml>=6.0" "requests>=2.31"
+
+      - name: Plan one job for each install
+        id: matrix
+        env:
+          STACK_VARIANT: ${{ inputs.stack_variant }}
+          CASE_SET: ${{ inputs.case_set }}
+          SOAK_MINUTES: ${{ inputs.soak_minutes }}
+          SOAK_SEED: ${{ inputs.soak_seed || github.run_id }}
+          SOAK_PARALLEL: ${{ inputs.soak_parallel }}
+        run: |
+          set -euo pipefail
+          python3 tools/live_failure_suite/soak/command.py matrix \
+            --run-id "$GITHUB_RUN_ID" \
+            --case-set "$CASE_SET" \
+            --stack-variant "$STACK_VARIANT" \
+            --server-image "$SERVER_IMAGE" \
+            --seed "$SOAK_SEED" \
+            --minutes "$SOAK_MINUTES" \
+            --parallel "$SOAK_PARALLEL" | tee -a "$GITHUB_OUTPUT"
+
+  live-failure-suite:
+    needs: matrix
+    # The verdict on a soak finds the parts of an image by this name.
+    name: >-
+      ${{ inputs.case_set == 'soak'
+      && format('soak part {0} of {1}, {2}, source {3}', matrix.entry.part, needs.matrix.outputs.parts,
+      needs.matrix.outputs.digest, needs.matrix.outputs.source)
+      || 'live-failure-suite' }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.soak_parallel) }}
+      matrix:
+        entry: ${{ fromJSON(needs.matrix.outputs.entries) }}
+    environment: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      INSTALL_ID: ${{ matrix.entry.install }}
+      STACK_VARIANT: ${{ inputs.stack_variant }}
+      CASE_SET: ${{ inputs.case_set }}
+      CASES: ${{ inputs.cases }}
+      SOAK_MINUTES: ${{ inputs.soak_minutes }}
+      SOAK_SEED: ${{ inputs.soak_seed || github.run_id }}
+      SOAK_PART: ${{ matrix.entry.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Read the images and keep their registry out of the log
+        run: python3 tools/live_failure_suite/image_inputs.py
 
       - name: Install Python dependencies
         run: python -m pip install -r tools/requirements-validation.txt "pyyaml>=6.0" "requests>=2.31"
@@ -106,22 +208,21 @@ jobs:
                       HONUA_GATE_OIDC_CLIENT_ID HONUA_GATE_OIDC_CLIENT_SECRET_ARN HONUA_GATE_HARNESS_REPOSITORY; do
             [[ -n "${!name:-}" ]] || { echo "::error::Missing required $name variable"; exit 1; }
           done
-          [[ "$SERVER_IMAGE" =~ ^[a-z0-9./-]+@sha256:[0-9a-f]{64}$ ]] \
-            || { echo "::error::server_image must be pinned by digest"; exit 1; }
           [[ -z "$HARNESS_COMMIT" || "$HARNESS_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
             || { echo "::error::harness_commit must be 40 lowercase hex characters"; exit 1; }
-          python3 tools/live_failure_suite/cli.py plan \
-            --stack-name "honua-gate-$GITHUB_RUN_ID" \
-            --stack-variant "$STACK_VARIANT" \
-            --good-image-uri "$GOOD_IMAGE_URI" \
-            --bad-image-uri "$BAD_IMAGE_URI" \
-            --case-set "$CASE_SET" \
-            --cases "$CASES" \
-            --out "$RUNNER_TEMP/live-failure-suite"
-          python3 tools/live_failure_suite/cli.py read-issue-states \
-            --case-set "$CASE_SET" \
-            --cases "$CASES" \
-            --out "$RUNNER_TEMP/live-failure-suite"
+          target=(--stack-name "honua-gate-$INSTALL_ID" --stack-variant "$STACK_VARIANT"
+                  --good-image-uri "$GOOD_IMAGE_URI" --bad-image-uri "$BAD_IMAGE_URI"
+                  --out "$RUNNER_TEMP/live-failure-suite")
+          if [[ "$CASE_SET" == soak ]]; then
+            python3 tools/live_failure_suite/soak/command.py plan "${target[@]}" \
+              --seed "$SOAK_SEED" --part "$SOAK_PART" --minutes "$SOAK_MINUTES"
+          else
+            python3 tools/live_failure_suite/cli.py plan "${target[@]}" --case-set "$CASE_SET" --cases "$CASES"
+            python3 tools/live_failure_suite/cli.py read-issue-states \
+              --case-set "$CASE_SET" \
+              --cases "$CASES" \
+              --out "$RUNNER_TEMP/live-failure-suite"
+          fi
           echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout the installer harness
@@ -153,6 +254,32 @@ jobs:
           python harness/aws/scripts/install-cfn-guard.py "$RUNNER_TEMP/cfn-bin/cfn-guard"
           echo "$RUNNER_TEMP/cfn-bin" >> "$GITHUB_PATH"
 
+      - name: Assume release gate OIDC role
+        if: inputs.case_set == 'soak'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-release-${{ matrix.entry.install }}
+
+      - name: Assume the role that may read what the account's installs share
+        if: inputs.case_set == 'soak'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.HONUA_GATE_LEFTOVER_LIST_ROLE_ARN }}
+          role-chaining: true
+          role-skip-session-tagging: true
+          aws-region: us-east-1
+          mask-aws-account-id: true
+          role-session-name: honua-gate-reserve-${{ matrix.entry.install }}
+
+      - name: Reserve the account for the soak
+        if: inputs.case_set == 'soak'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/gate_reservation.py reserve-for-soak
+
       - name: Assume the gate lane role for the install
         uses: ./.github/actions/gate-roles
         with:
@@ -171,11 +298,13 @@ jobs:
           set -euo pipefail
           umask 077
           python3 tools/live_failure_stack.py create-install \
-            --run-id "$GITHUB_RUN_ID" \
+            --run-id "$INSTALL_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" \
             --image "$SERVER_IMAGE" \
             --variant "$STACK_VARIANT" \
             --harness harness \
+            --evidence-dir "$RUNNER_TEMP/live-failure-suite" \
+            --soak-run "${{ inputs.case_set == 'soak' && github.run_id || '' }}" \
             --journal-dir "$RUNNER_TEMP/gate-stack"
 
       - name: Renew the gate lane role for the experiments
@@ -192,11 +321,12 @@ jobs:
           set -euo pipefail
           umask 077
           python3 tools/live_failure_stack.py create-experiments \
-            --run-id "$GITHUB_RUN_ID" \
+            --run-id "$INSTALL_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" \
             --image "$SERVER_IMAGE" \
             --variant "$STACK_VARIANT" \
             --harness harness \
+            --evidence-dir "$RUNNER_TEMP/live-failure-suite" \
             --journal-dir "$RUNNER_TEMP/gate-stack"
 
       - name: Register the install's sign-in callback
@@ -209,7 +339,7 @@ jobs:
           lane_role: ${{ vars.HONUA_GATE_LANE_ROLE_ARN }}
           stack_url: ${{ steps.install.outputs.stack_url }}
           oidc_authority: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
-          key_name: gate-${{ github.run_id }}-live-failure
+          key_name: gate-${{ matrix.entry.install }}-live-failure
           answers_file: ${{ runner.temp }}/live-failure-suite/sign-in-answers.json
 
       - name: Assume the fault injection role
@@ -219,22 +349,42 @@ jobs:
           role-duration-seconds: 14400
           aws-region: us-east-1
           mask-aws-account-id: true
-          role-session-name: honua-live-failure-${{ github.run_id }}
+          role-session-name: honua-live-failure-${{ matrix.entry.install }}
 
       - name: Run live failure suite cases
-        id: execute
+        if: inputs.case_set != 'soak'
         run: |
           set -euo pipefail
           umask 077
           python3 tools/live_failure_suite/cli.py run \
-            --stack-name "honua-gate-$GITHUB_RUN_ID" \
+            --stack-name "honua-gate-$INSTALL_ID" \
             --stack-variant "$STACK_VARIANT" \
             --harness harness --install-journal "$RUNNER_TEMP/gate-stack/stacks.json" \
             --case-set "$CASE_SET" \
             --cases "$CASES" \
             --good-image-uri "$GOOD_IMAGE_URI" \
             --bad-image-uri "$BAD_IMAGE_URI" \
-            --run-token "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-token "$INSTALL_ID-$GITHUB_RUN_ATTEMPT" \
+            --max-minutes 214 \
+            --out "$RUNNER_TEMP/live-failure-suite" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --execute
+
+      - name: Soak the install in random faults
+        if: inputs.case_set == 'soak'
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 tools/live_failure_suite/soak/command.py run \
+            --stack-name "honua-gate-$INSTALL_ID" \
+            --stack-variant "$STACK_VARIANT" \
+            --harness harness --install-journal "$RUNNER_TEMP/gate-stack/stacks.json" \
+            --seed "$SOAK_SEED" \
+            --part "$SOAK_PART" \
+            --minutes "$SOAK_MINUTES" \
+            --good-image-uri "$GOOD_IMAGE_URI" \
+            --bad-image-uri "$BAD_IMAGE_URI" \
+            --run-token "$INSTALL_ID-$GITHUB_RUN_ATTEMPT" \
             --max-minutes 214 \
             --out "$RUNNER_TEMP/live-failure-suite" \
             --summary "$GITHUB_STEP_SUMMARY" \
@@ -258,7 +408,7 @@ jobs:
           set -euo pipefail
           umask 077
           python3 tools/live_failure_stack.py collect-evidence \
-            --run-id "$GITHUB_RUN_ID" \
+            --run-id "$INSTALL_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" \
             --image "$SERVER_IMAGE" \
             --variant "$STACK_VARIANT" \
@@ -282,13 +432,18 @@ jobs:
           set -euo pipefail
           umask 077
           python3 tools/live_failure_stack.py tear-down \
-            --run-id "$GITHUB_RUN_ID" \
+            --run-id "$INSTALL_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" \
             --image "$SERVER_IMAGE" \
             --variant "$STACK_VARIANT" \
             --harness harness \
             --journal-dir "$RUNNER_TEMP/gate-stack" \
             --report "$RUNNER_TEMP/live-failure-suite/teardown.json"
+
+      - name: Add the deletion to the soak's summary
+        if: always() && inputs.case_set == 'soak' && steps.install.outcome != 'skipped'
+        run: |
+          python3 tools/live_failure_suite/soak/command.py record-teardown --out "$RUNNER_TEMP/live-failure-suite"
 
       - name: Drop the deleted install's sign-in callback
         if: always() && steps.install.outcome != 'skipped'
@@ -298,13 +453,18 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: live-failure-suite-${{ github.run_id }}-${{ github.run_attempt }}
+          name: live-failure-suite-${{ matrix.entry.install }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/live-failure-suite
           if-no-files-found: error
-          retention-days: 30
+          # As long as the verdicts that rest on it.
+          retention-days: 90
+
+      - name: Enforce the verdict on this part
+        if: always() && inputs.case_set == 'soak'
+        run: python3 tools/live_failure_suite/soak/command.py check --out "$RUNNER_TEMP/live-failure-suite"
 
       - name: Enforce fail-closed suite verdict
-        if: always()
+        if: always() && inputs.case_set != 'soak'
         run: |
           set -euo pipefail
           SUMMARY_FILE="$RUNNER_TEMP/live-failure-suite/summary.json"
@@ -339,3 +499,55 @@ jobs:
             echo "::error::Live failure suite did not pass (overall=$OVERALL)"
             exit 1
           fi
+
+  soak-verdict:
+    needs: live-failure-suite
+    # After a soak also when one of its parts failed. It alone knows no excuse, because a run keeps its inputs.
+    if: >-
+      always() && github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
+      && (inputs.case_set == 'soak' || inputs.case_set == 'soak-verdict')
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Read the images and keep their registry out of the log
+        run: python3 tools/live_failure_suite/image_inputs.py
+
+      - name: Install Python dependencies
+        run: python -m pip install -r tools/requirements-validation.txt "pyyaml>=6.0" "requests>=2.31"
+
+      - name: Judge every soak of the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOAK_RUN: ${{ inputs.case_set == 'soak' && github.run_id || inputs.soak_run }}
+          SOAK_CLAIMS: ${{ inputs.soak_claims }}
+          SOAK_RIG_FAULTS: ${{ inputs.soak_rig_faults }}
+          SOAK_EXPLANATIONS: ${{ inputs.soak_explanations }}
+        run: |
+          set -euo pipefail
+          python3 tools/live_failure_suite/soak/command.py combine \
+            --server-image "$SERVER_IMAGE" \
+            --run-id "$SOAK_RUN" \
+            --claims "$SOAK_CLAIMS" \
+            --rig-faults "$SOAK_RIG_FAULTS" \
+            --explanations "$SOAK_EXPLANATIONS" \
+            --out "$RUNNER_TEMP/soak-verdict" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-verdict-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/soak-verdict
+          if-no-files-found: error
+          retention-days: 90

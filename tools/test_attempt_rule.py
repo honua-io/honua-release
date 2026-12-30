@@ -124,18 +124,20 @@ def test_jobs_that_github_does_not_list_in_full_are_no_answer():
         read_attempts({'html_url': 'run-7', 'run_attempt': 1}, RUN_URL, lambda url: {'jobs': [], 'total_count': 1})
 
 
-@pytest.mark.parametrize(('numbers', 'own', 'asking', 'missing'), [
-    ([1, 2, 3], [2], 0, None), ([1, 3], [3], 0, '2'), ([1, 3, 4], [4], 0, None), ([1, 2], [1], 4, '3'), ([2, 5], [5], 0, '3, 4'),
-    ([1, 3], [], 0, None), ([], [1], 1, None)],
-    ids=['none', 'just before its first run', 'older than its first run', 'after its last run', 'several', 'it never ran', 'the first run asks before it is listed'])
-def test_a_deleted_run_leaves_a_gap(numbers, own, asking, missing):
-    found = gaps(([{'run_number': number} for number in numbers], len(numbers)), own, asking)
+@pytest.mark.parametrize(('numbers', 'since', 'asking', 'missing'), [
+    ([1, 2, 3], 2, 0, None), ([1, 3], 2, 0, '2'), ([1, 3, 4], 4, 0, None), ([1, 2], 1, 4, '3'), ([2, 5], 5, 0, '3, 4'),
+    ([3, 5], 0, 0, '1, 2, 4'), ([1, 3, 5], 2, 0, '2, 4'), ([], 1, 1, None)],
+    ids=['none', 'just after the last older run', 'before the last older run', 'before the run that asks', 'several',
+         'a server without a date', 'between runs of any server', 'the first run asks before it is listed'])
+def test_a_deleted_run_leaves_a_gap(numbers, since, asking, missing):
+    listed = [{'run_number': number, 'created_at': f'2026-12-0{number}'} for number in numbers]
+    found = gaps((listed, len(numbers)), f'2026-12-0{since}' if since else '', asking)
     assert found == ([f'runs are missing on GitHub, so their results are unknown: numbers {missing}'] if missing else [])
 
 
 def test_runs_github_counts_but_does_not_list_are_a_gap():
-    listed = every_run('https://api/workflows/x.yml', lambda url: {'workflow_runs': [{'id': 1, 'run_number': 1}], 'total_count': 2})
-    assert gaps(listed, []) == ['GitHub counts 2 runs, but 1 were read']
+    listed = every_run('https://api/workflows/x.yml', lambda url: {'workflow_runs': [{'id': 1, 'run_number': 1, 'created_at': ''}], 'total_count': 2})
+    assert gaps(listed, '') == ['GitHub counts 2 runs, but 1 were read']
 
 
 @pytest.mark.parametrize('typed', ['sha256:' + 'ab' * 32, 'AB' * 32, 'SHA256:' + 'Ab' * 32])
@@ -189,5 +191,5 @@ def test_a_long_history_is_read_back_to_the_asked_time_and_still_shows_its_gaps(
         return {'workflow_runs': runs[(page - 1) * 100:page * 100], 'total_count': len(runs)}
     listed = every_run('workflow', read, runs[150]['created_at'])
     assert pages == [1, 2] and [run['id'] for run in listed[0]] == numbers[:200]
-    assert gaps(listed, [820]) == ['runs are missing on GitHub, so their results are unknown: numbers 850']
-    assert gaps(listed, [860]) == [] and len(every_run('workflow', read)[0]) == len(runs)
+    assert gaps(listed, runs[80]['created_at']) == ['runs are missing on GitHub, so their results are unknown: numbers 850']
+    assert gaps(listed, runs[40]['created_at']) == [] and len(every_run('workflow', read)[0]) == len(runs)
