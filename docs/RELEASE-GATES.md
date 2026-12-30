@@ -216,11 +216,14 @@ produces it. A `planned` producer says what is missing and is never counted, wha
      "schema": "honua.gate-case-results/v1",
      "producer": "live-failure-suite",
      "candidateLockSha256": "sha256:<the lock job's candidate_lock_sha256>",
-     "cases": [{"id": "ecs_task_kill", "status": "passed", "detail": "", "evidence": "https://github.com/honua-io/<repository>/actions/runs/<id>"}]
+     "cases": [{"id": "ecs_task_kill", "status": "passed", "detail": "",
+               "evidence": "https://github.com/honua-io/<repository>/actions/runs/<id>", "observedAt": "2026-12-29T10:00:00Z"}]
    }
    ```
 
-   Report exactly the planned cases, each with the link of the workflow run that measured it. A producer that only
+   Report exactly the planned cases, each with the link of the workflow run that measured it. `observedAt` says when.
+   A live result that is older than seven days, dated in the future or not dated is red, and so is a field not shown
+   here or under the retry rule. A producer that only
    reads earlier runs may report `not-run`, which is not proven; from a live producer it is red. `passed` is the only
    passing status: a live failure case that ends in `expected_fail` has not kept the promise. The verdict does not open
    the link, so the producer answers for it. It must also check that the installed stack runs the locked server image

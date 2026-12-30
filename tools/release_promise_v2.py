@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release promise v2: admit a candidate from row receipts and recorded rulings only.
+"""Release promise v2: admit a candidate from row receipts only. Nothing can excuse a row.
 
 The candidate ID is the sha256 of the platform-lock.json bytes. A row passes only on a receipt that
 names that ID, records an executed check set with zero failures, and reports observed identities equal
@@ -7,8 +7,7 @@ to the lock. Every trunk run that names the candidate counts for its producer wo
 run of another candidate with the same server image or source: a failed one fails the row, unless attempt_rule.py allows the
 one retry that followed it. A run that never began its work is listed and counts for nothing. A run whose receipt is missing, stubbed or
 bound to another candidate satisfies nothing. A row in COMMIT_BOUND_ROWS is judged by the runs on the
-candidate's own source commit, and by all of them. A waiver in the rulings
-file can excuse one row for one candidate, never a row in NON_WAIVABLE.
+candidate's own source commit, and by all of them.
 """
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ import hashlib
 import json
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
@@ -29,19 +28,14 @@ from attempt_rule import (  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "certification" / "release-promise.v2.json"
-RULINGS = ROOT / "certification" / "rulings.v1.json"
 CONTRACT_SCHEMA = "honua.release-promise-contract/v2"
 RECEIPT_SCHEMA = "honua.release-promise-receipt/v2"
 REPORT_SCHEMA = "honua.release-promise-report/v2"
-RULINGS_SCHEMA = "honua.release-rulings/v1"
 ROW_IDS = (
     "install", "journey-installed", "clients-through-waf", "runs-itself", "live-regression", "exploratory",
     "full-ci", "cite", "aot-regression", "aot-soak", "security-regression", "agent-default-deny",
     "sdk-contract", "supply", "security-open-high",
 )
-NON_WAIVABLE = frozenset({
-    "install", "journey-installed", "clients-through-waf", "live-regression", "exploratory", "security-open-high",
-})
 IDENTITIES = (
     "serverDigest", "installerSha", "templateSha256", "qualificationTemplateSha256",
     "consoleBundleSha256", "sdkVersions",
@@ -53,6 +47,10 @@ PARTIAL_RUN_TITLES = ("CI affected ", "CI routed ")
 AFFECTED_RUN_TITLE, DEFERRED_RUN_TITLE = "CI affected ", "CI affected deferred "
 FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
+CONTRACT_FIELDS = frozenset({"schema", "authority", "candidateId", "receiptSchema", "artifact", "windowDays",
+                             "producerPolicy", "rows"})
+ROW_FIELDS = frozenset({"id", "group", "required", "producer", "receipt", "observes", "criterion"})
+PRODUCER_FIELDS = frozenset({"source", "state", "repo", "workflows", "alsoTestedBy"})
 UNREADABLE = "unreadable"
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
@@ -89,6 +87,8 @@ def _row_problems(row: dict) -> list[str]:
     problems = []
     if not isinstance(producer, dict) or producer.get("state") not in PRODUCER_STATES:
         return [f"row {name}: producer state must be one of {list(PRODUCER_STATES)}"]
+    if unknown := (set(row) - ROW_FIELDS) | (set(producer) - PRODUCER_FIELDS):
+        problems.append(f"row {name}: unknown fields {sorted(unknown)}")
     if name == SECURITY_SUMMARY_ROW:
         if producer.get("source") != MANIFEST_INPUT or "workflows" in producer:
             problems.append(f"row {name}: must be a manifest input, not a workflow")
@@ -119,7 +119,7 @@ def contract_problems(doc: object) -> list[str]:
     rows = doc.get("rows")
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         return ["release promise rows must be a list of objects"]
-    problems = []
+    problems = [f"release promise has unknown fields {sorted(unknown)}"] if (unknown := set(doc) - CONTRACT_FIELDS) else []
     if tuple(row.get("id") for row in rows) != ROW_IDS:
         problems.append(f"release promise rows must be exactly {list(ROW_IDS)} in order")
     if doc.get("receiptSchema") != RECEIPT_SCHEMA or doc.get("artifact") != "release-promise-receipts":
@@ -248,11 +248,10 @@ def receipt_problem(doc: object, row: dict, candidate: Candidate) -> str | None:
 
 @dataclass(frozen=True)
 class Admission:
-    """What every row is judged against: the candidate, the window ending now, and the recorded rulings."""
+    """What every row is judged against: the candidate and the window ending now."""
     candidate: Candidate
     now: dt.datetime
     window: dt.timedelta
-    rulings: dict = field(default_factory=lambda: {"schema": RULINGS_SCHEMA, "waivers": []})
 
 
 @dataclass(frozen=True)
@@ -501,68 +500,18 @@ def _producer_row(row: dict, record: dict, admission: Admission) -> dict:
             "retries": [{"workflow": workflow, **retry} for workflow, _, retry in decided if retry], **ignored}
 
 
-def _waiver_problems(index: int, waiver: object, row_ids: set) -> list[str]:
-    where = f"rulings waivers[{index}]"
-    if not isinstance(waiver, dict) or set(waiver) != {"row", "candidateId", "reason", "ruledOn"}:
-        return [f"{where}: must have exactly row, candidateId, reason and ruledOn"]
-    problems = []
-    if waiver["row"] not in row_ids:
-        problems.append(f"{where}: row {waiver['row']!r} is not a release promise row")
-    elif waiver["row"] in NON_WAIVABLE:
-        problems.append(f"{where}: row {waiver['row']} cannot be waived")
-    if not isinstance(waiver["candidateId"], str) or not DIGEST_RE.fullmatch(waiver["candidateId"]):
-        problems.append(f"{where}: candidateId must be sha256:<64 hex>")
-    if not isinstance(waiver["reason"], str) or not waiver["reason"].strip():
-        problems.append(f"{where}: reason is required")
-    try:
-        dt.date.fromisoformat(str(waiver["ruledOn"]))
-    except ValueError:
-        problems.append(f"{where}: ruledOn must be an ISO date")
-    return problems
-
-
-def rulings_problems(doc: object, row_ids: tuple = ROW_IDS) -> list[str]:
-    if not isinstance(doc, dict) or doc.get("schema") != RULINGS_SCHEMA or not isinstance(doc.get("waivers"), list):
-        return [f"rulings must declare schema {RULINGS_SCHEMA} and a waivers list"]
-    problems = [problem for index, waiver in enumerate(doc["waivers"])
-                for problem in _waiver_problems(index, waiver, set(row_ids))]
-    keys = [(w.get("row"), w.get("candidateId")) for w in doc["waivers"] if isinstance(w, dict)]
-    if len(keys) != len(set(keys)):
-        problems.append("rulings: a row and candidate may be waived only once")
-    return problems
-
-
-def _apply_rulings(rows: list[dict], rulings: dict, candidate: Candidate) -> tuple[list[dict], list[dict]]:
-    """Rows with valid waivers for this candidate marked WAIVED, and the waivers refused for it."""
-    waivers = [w for w in rulings.get("waivers") or [] if isinstance(w, dict) and w.get("candidateId") == candidate.id]
-    refused = []
-    by_row = {}
-    for index, waiver in enumerate(waivers):
-        problems = _waiver_problems(index, waiver, set(ROW_IDS))
-        if problems:
-            refused.append({**waiver, "refused": "; ".join(problems)})
-        else:
-            by_row[waiver["row"]] = waiver
-    marked = [{**row, "status": "WAIVED", "waiver": by_row[row["id"]]}
-              if row["status"] != "PASS" and row["id"] in by_row else row for row in rows]
-    return marked, refused
-
-
 def evaluate(contract: dict, records: dict, admission: Admission) -> dict:
-    """The admission report for one candidate. Admissible only when every row passes or is validly waived."""
+    """The admission report for one candidate. Admissible only when every row passes."""
     rows = [evaluate_row(row, records.get(row["id"]) or {}, admission) for row in contract["rows"]]
-    rows, refused = _apply_rulings(rows, admission.rulings, admission.candidate)
-    red = [row["id"] for row in rows if row["status"] not in ("PASS", "WAIVED")]
+    red = [row["id"] for row in rows if row["status"] != "PASS"]
     return {
         "schema": REPORT_SCHEMA,
         "candidateId": admission.candidate.id,
         "evaluatedAt": admission.now.replace(microsecond=0).isoformat(),
-        "admissible": not red and not refused,
+        "admissible": not red,
         "red": red,
         "rows": rows,
         "limits": list(HISTORY_LIMITS),
-        "waivers": [row["waiver"] for row in rows if row["status"] == "WAIVED"],
-        "refusedWaivers": refused,
     }
 
 
@@ -576,9 +525,5 @@ def render_markdown(report: dict) -> str:
     for row in report["rows"]:
         lines += [f"\nNot counted for `{row['id']}`: {run['run']} by {run['actor']}, {run['reason']}"
                   for run in row.get("notCounted", ())]
-    for waiver in report["waivers"]:
-        lines.append(f"\nWaived `{waiver['row']}` (ruled {waiver['ruledOn']}): {waiver['reason']}")
-    for waiver in report["refusedWaivers"]:
-        lines.append(f"\nRefused waiver for `{waiver.get('row')}`: {waiver['refused']}")
     lines += [f"\nLimit: {limit}" for limit in report["limits"]]
     return "\n".join(lines) + "\n"

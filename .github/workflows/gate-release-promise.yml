@@ -1,5 +1,5 @@
 # Release promise v2 gate: evaluates certification/release-promise.v2.json for one candidate from
-# authenticated producer receipts and recorded rulings (tools/rc_gate_window.py).
+# authenticated producer receipts only (tools/rc_gate_window.py).
 name: gate-release-promise
 run-name: Release promise ${{ inputs.platform_lock_digest }}
 on:

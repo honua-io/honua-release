@@ -4,8 +4,7 @@
 # .github/actions/candidate-lock, then tools/rc_gate_window.py reads every built row's producer runs on
 # trunk. A row passes only on a receipt that names the candidate ID, records executed: true with a
 # non-zero check count and no failures, and observes identities equal to the lock. Rows whose producer is
-# not built fail closed. The only override is a waiver in certification/rulings.v1.json, and six rows
-# cannot be waived. This workflow does not run producers. Dry run by default.
+# not built fail closed, and nothing can excuse a row. This workflow does not run producers. Dry run by default.
 name: rc-release
 
 on:
@@ -19,7 +18,7 @@ on:
         description: honua-server image tag the candidate ships (e.g. nightly-6302c5e)
         required: true
       window_days:
-        description: Rolling window (days) a gate's candidate-bound run must fall inside
+        description: Narrow the 7-day window (days) that a gate's newest candidate-bound run must fall inside
         required: false
         default: "7"
       server_sha:

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -30,7 +31,12 @@ VERDICT_SCHEMA = 'honua.release-gates-verdict/v1'
 GATE_IDS = ('installs', 'serves', 'runs-itself', 'safe-to-change', 'agent-operates', 'agent-builds')
 PROVEN, RED, NOT_PROVEN = 'proven', 'red', 'not-proven'
 BUILT, PLANNED = 'built', 'planned'
-CASE_RESULT_FIELDS = frozenset({'id', 'status', 'detail', 'evidence', 'problems', 'refusedCalls'})
+PLAN_FIELDS = frozenset({'schema', 'producers', 'gates'})
+PRODUCER_FIELDS = frozenset({'state', 'evidence', 'liveAws', 'missing'})
+GATE_FIELDS = frozenset({'id', 'promise', 'cases'})
+CASE_FIELDS = frozenset({'id', 'producer'})
+CASE_RESULTS_FIELDS = frozenset({'schema', 'producer', 'candidateLockSha256', 'cases'})
+CASE_RESULT_FIELDS = frozenset({'id', 'status', 'detail', 'evidence', 'observedAt', 'problems', 'refusedCalls'})
 RUN_LINK = re.compile(r'https://github\.com/honua-io/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]*')
 
 
@@ -65,6 +71,7 @@ class Round:
     live_aws: bool
     run_url: str
     history: History = History()
+    now: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.timezone.utc))
 
     @property
     def lock_sha256(self) -> str:
@@ -91,10 +98,12 @@ class Round:
 
 @dataclass(frozen=True)
 class Question:
-    """One planned case, and every case planned for the same producer."""
+    """One planned case, every case planned for the same producer, and whether its result goes stale. A result bound to
+    the exact server commit does not."""
     case: str
     producer: str
     planned: frozenset
+    is_dated: bool
 
 
 @dataclass(frozen=True)
@@ -112,12 +121,23 @@ def _promise_row(case: str, released: Round) -> dict:
     return next(row for row in released.release_promise['rows'] if row['id'] == case)
 
 
+def _age_problem(observed_at: object, released: Round) -> str | None:
+    """Why evidence of this moment is too old, or not dated, to say anything about the candidate now."""
+    observed, days = promise.instant(observed_at), released.release_promise['windowDays']
+    if observed is None:
+        return 'the evidence does not say when it was observed'
+    if not released.now - dt.timedelta(days=days) <= observed <= released.now:
+        return f'the evidence was observed at {observed_at}, not in the last {days} days'
+    return None
+
+
 def _promise_receipt(question: Question, released: Round) -> CaseEvidence:
     receipt = released.document(question.producer, f'{question.case}.json')
     candidate = promise.Candidate.from_lock(released.platform_lock)
     row = _promise_row(question.case, released)
     counted = row['producer']['state'] == BUILT
-    return CaseEvidence(promise.receipt_problem(receipt, row, candidate), [released.run_url],
+    problem = promise.receipt_problem(receipt, row, candidate) or _age_problem(receipt.get('observedAt'), released)
+    return CaseEvidence(problem, [released.run_url],
                         None if counted else 'passed, but the release promise does not count this row until it is built')
 
 
@@ -151,7 +171,7 @@ def _promise_report(question: Question, released: Round) -> CaseEvidence:
 def _recorded_fault(entry: dict) -> str | None:
     """The refused AWS calls that explain everything the failed case says went wrong."""
     problems = entry.get('problems')
-    if set(entry) - CASE_RESULT_FIELDS or not isinstance(problems, list) or not problems:
+    if not isinstance(problems, list) or not problems:
         return None
     return refused_call_fault([entry.get('detail'), *problems], entry.get('refusedCalls'))
 
@@ -163,6 +183,8 @@ def _case_results(question: Question, released: Round) -> CaseEvidence:
     if results.get('candidateLockSha256') != released.lock_sha256:
         raise EvidenceError('the case results name another candidate')
     entry = _only_entry(results.get('cases'), question.case)
+    if unknown := (set(results) - CASE_RESULTS_FIELDS) | (set(entry) - CASE_RESULT_FIELDS):
+        raise EvidenceError(f'case-results.json has unknown fields {sorted(unknown)}')
     if unplanned := {str(item.get('id')) for item in results['cases'] if isinstance(item, dict)} - question.planned:
         raise EvidenceError(f'results for cases no gate plans: {sorted(unplanned)}')
     if entry.get('status') == NOT_RUN:
@@ -173,6 +195,10 @@ def _case_results(question: Question, released: Round) -> CaseEvidence:
     if entry.get('status') != 'passed':
         return CaseEvidence(f'{entry.get("status")}: {entry.get("detail") or "no detail given"}',
                             fault=_recorded_fault(entry))
+    if contradiction := entry.get('problems') or entry.get('refusedCalls'):
+        return CaseEvidence(f'the passing case reports {contradiction}')
+    if question.is_dated and (problem := _age_problem(entry.get('observedAt'), released)):
+        return CaseEvidence(problem)
     if not RUN_LINK.fullmatch(str(entry.get('evidence'))):
         return CaseEvidence('the passing case links no workflow run as its evidence')
     return CaseEvidence(None, [entry['evidence']])
@@ -182,8 +208,13 @@ READERS: dict[str, Callable[[Question, Round], CaseEvidence]] = {
     'promise-receipts': _promise_receipt, 'promise-report': _promise_report, 'case-results': _case_results}
 
 
+def _unknown_fields(where: str, document: dict, known: frozenset) -> list[str]:
+    unknown = sorted(set(document) - known)
+    return [f'{where} has unknown fields {unknown}'] if unknown else []
+
+
 def _producer_problems(name: str, producer: dict) -> list[str]:
-    problems = []
+    problems = _unknown_fields(f'producer {name}', producer, PRODUCER_FIELDS)
     if producer.get('state') not in (BUILT, PLANNED) or producer.get('evidence') not in READERS \
             or type(producer.get('liveAws')) is not bool:
         problems.append(f'producer {name}: state, evidence and liveAws are required')
@@ -197,6 +228,10 @@ def plan_problems(plan: dict) -> list[str]:
         return [f'the gate plan must declare schema {PLAN_SCHEMA}']
     producers, gates = plan['producers'], plan['gates']
     problems = [problem for name, producer in producers.items() for problem in _producer_problems(name, producer)]
+    problems += _unknown_fields('the plan', plan, PLAN_FIELDS)
+    for gate in gates:
+        problems += _unknown_fields(f'gate {gate["id"]}', gate, GATE_FIELDS)
+        problems += [problem for case in gate['cases'] for problem in _unknown_fields(f'case {case["id"]}', case, CASE_FIELDS)]
     if tuple(gate['id'] for gate in gates) != GATE_IDS:
         problems.append(f'the gates must be exactly {list(GATE_IDS)}')
     problems += [f'gate {gate["id"]} plans no case' for gate in gates if not gate['cases']]
@@ -296,7 +331,7 @@ def _planned_for(producer: str, plan: dict) -> frozenset:
 
 def _judge_planned(case: dict, plan: dict, released: Round) -> dict:
     producer = plan['producers'][case['producer']]
-    question = Question(case['id'], case['producer'], _planned_for(case['producer'], plan))
+    question = Question(case['id'], case['producer'], _planned_for(case['producer'], plan), producer['liveAws'])
     judged = _judge_case(question, producer, released)
     return _with_earlier_attempts(question, judged, released) if producer['liveAws'] else judged
 

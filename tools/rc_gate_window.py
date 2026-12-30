@@ -5,8 +5,7 @@ The candidate is its platform-lock.json; the file's sha256 is the candidate ID. 
 workflows are read from their whole history. Every attempt that says something about the candidate's server image
 counts (tools/attempt_rule.py), and the newest run that names the candidate, inside the window, passes only with a
 receipt that carries the candidate ID, executed: true, a non-zero check count with no
-failures, and observed identities equal to the lock (tools/release_promise_v2.py). A waiver recorded in
-certification/rulings.v1.json can excuse one waivable row for one candidate.
+failures, and observed identities equal to the lock (tools/release_promise_v2.py).
 
 The train-gate evaluation below (evaluate, matches_candidate and their helpers) serves the tools that
 import its helpers; main() does not call it.
@@ -899,14 +898,12 @@ def _manifest_input(path: str, actor: str) -> dict:
 
 def _admission_report(args: argparse.Namespace, token: str) -> dict:
     contract = promise.load_contract(Path(args.promise))
-    rulings = json.loads(Path(args.rulings).read_text(encoding="utf-8"))
-    problems = promise.rulings_problems(rulings)
-    if problems:
-        raise ValueError("; ".join(problems))
+    window_days = contract["windowDays"] if args.window_days is None else args.window_days
+    if window_days > contract["windowDays"]:
+        raise ValueError(f"the release promise counts no evidence older than {contract['windowDays']} days")
     candidate = promise.Candidate.from_lock(Path(args.platform_lock_file).read_bytes())
     now = dt.datetime.now(dt.timezone.utc)
-    admission = promise.Admission(candidate, now, dt.timedelta(days=args.window_days or contract["windowDays"]),
-                                  rulings)
+    admission = promise.Admission(candidate, now, dt.timedelta(days=window_days))
     records = fetch_promise_records(contract, token, admission)
     records[promise.SECURITY_SUMMARY_ROW] = _manifest_input(args.security_summary, args.security_summary_actor)
     report = promise.evaluate(contract, records, admission)
@@ -920,8 +917,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--platform-lock-file", required=True, help="candidate platform-lock.json; its sha256 is the candidate ID")
     ap.add_argument("--promise", default=str(promise.CONTRACT))
-    ap.add_argument("--rulings", default=str(promise.RULINGS))
-    ap.add_argument("--window-days", type=float, default=None, help="default: the promise's windowDays")
+    ap.add_argument("--window-days", type=float, default=None, help="narrower than the promise's windowDays, which is the default")
     ap.add_argument("--security-summary", default="", help="security-open-high receipt supplied by a trusted operator")
     ap.add_argument("--security-summary-actor", default="", help="authenticated actor supplying that receipt")
     ap.add_argument("--out", default="gate-window.json")
@@ -945,7 +941,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.markdown).write_text(md, encoding="utf-8")
     print(md)
     if args.enforce and not report["admissible"]:
-        print(f"rc gate window: not admissible; red: {', '.join(report['red']) or 'refused waiver'}", file=sys.stderr)
+        print(f"rc gate window: not admissible; red: {', '.join(report['red'])}", file=sys.stderr)
         return 1
     return 0
 

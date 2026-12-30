@@ -59,7 +59,7 @@ def _distinct(items: list) -> list:
 
 
 class AdmittedRows:
-    """Proves a control's promise rows from an admission report; a waived row is not evidence."""
+    """Proves a control's promise rows from an admission report; only a passing row is evidence."""
 
     def __init__(self, report: dict[str, Any], candidate: w.Candidate, now: dt.datetime) -> None:
         self._rows = _candidate_rows(report, candidate)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import datetime as dt
 import json
 from pathlib import Path
 
@@ -47,7 +48,8 @@ def case_result(lock_bytes: bytes, run_url: str, outcome: tuple[str, str]) -> di
     status, detail = outcome
     return {
         'schema': CASE_RESULTS_SCHEMA, 'producer': PRODUCER, 'candidateLockSha256': sha256(lock_bytes),
-        'cases': [{'id': CASE_ID, 'status': status, 'detail': detail, 'evidence': run_url}],
+        'cases': [{'id': CASE_ID, 'status': status, 'detail': detail, 'evidence': run_url,
+                   'observedAt': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}],
     }
 
 
