@@ -1,6 +1,8 @@
 """Coverage, catalog, image pin, and fail-closed merge tests for parameter-packages."""
 from __future__ import annotations
 
+import dataclasses
+
 from candidate_lock_file import sha256
 from launch_stack_aws import DEFAULT_IDENTITY_PROVIDER, EXTERNAL_IDENTITY_PROVIDER
 import parameter_packages as pp
@@ -42,12 +44,34 @@ def test_new_uncovered_template_condition_and_rule_violation_fail_closed(tmp_pat
     assert res2['cases'][0]['status'] == pp.FAILED and 'CognitoAdmin' in res2['cases'][0]['detail'] and created2 == []
 
 
-def test_a_condition_on_the_region_alone_is_not_required_but_one_with_a_parameter_is():
-    region_is_east = {'Fn::Equals': [{'Ref': 'AWS::Region'}, 'us-east-1']}
-    no_web_acl = {'Fn::Equals': [{'Ref': 'WebAclArn'}, '']}
-    template = {'Conditions': {'East': region_is_east, 'NotEast': {'Fn::Not': [{'Condition': 'East'}]},
-                               'LocalWaf': {'Fn::And': [{'Condition': 'East'}, no_web_acl]}}}
-    assert pp.parameter_driven_conditions(template) == {'LocalWaf'}
+def _preflight_in(tmp_path, regions: tuple[str, str], extra_conditions: dict | None = None) -> dict:
+    template = make_template_dict()
+    template['Conditions'].update(extra_conditions or {})
+    bundle = make_lock_and_template(template)
+    deps, _ = make_fake_deps(bundle[1])
+    packages = tuple(dataclasses.replace(pkg, region=region) for pkg, region in zip(make_mini_packages(), regions))
+    secret = f'arn:aws:secretsmanager:{regions[1]}:123456789012:secret:oidc-AbCdEf'
+    env = make_env(HONUA_GATE_PP_EXTERNAL_OIDC_CLIENT_SECRET_ARN=secret)
+    return pp.run_preflight(make_run_spec(tmp_path, bundle, env), deps, packages)
+
+
+def test_preflight_names_the_one_branch_no_package_can_reach(tmp_path):
+    one_region = _preflight_in(tmp_path / 'one', ('us-east-1', 'us-east-1'))
+    assert one_region['status'] == pp.PASSED
+    assert 'not tested: OpsEast=false (no gate installs outside us-east-1' in one_region['detail']
+
+    two_regions = _preflight_in(tmp_path / 'two', ('us-east-1', 'us-west-2'))
+    assert two_regions['status'] == pp.PASSED and 'not tested' not in two_regions['detail']
+
+
+def test_preflight_still_fails_on_any_other_unseen_region_branch(tmp_path):
+    new_condition = {'NewRegionOnly': {'Fn::Equals': [{'Ref': 'AWS::Region'}, 'us-east-1']}}
+    unlisted = _preflight_in(tmp_path / 'new', ('us-east-1', 'us-east-1'), new_condition)
+    assert unlisted['status'] == pp.FAILED
+    assert 'NewRegionOnly' in unlisted['detail'] and 'OpsEast' not in unlisted['detail']
+
+    never_east = _preflight_in(tmp_path / 'west', ('us-west-2', 'us-west-2'))
+    assert never_east['status'] == pp.FAILED and 'OpsEast' in never_east['detail']
 
 
 def test_broken_cognito_sign_in_output_fails_closed(tmp_path):
@@ -99,14 +123,14 @@ def test_merge_package_results_fails_closed_on_missing_failed_or_foreign_results
     lock_sha = sha256(lock_bytes)
     catalog = make_mini_packages()
     good_pre = {'schema': pp.PREFLIGHT_SCHEMA, 'candidateLockSha256': lock_sha, 'status': pp.PASSED,
-                'detail': 'ok', 'requiredConditionCount': 12, 'packages': [p.name for p in catalog]}
+                'detail': 'not tested: OpsEast=false', 'requiredConditionCount': 12, 'packages': [p.name for p in catalog]}
     good_pkgs = {
         p.name: {'schema': pp.PACKAGE_RESULT_SCHEMA, 'candidateLockSha256': lock_sha,
                  'package': p.name, 'status': pp.PASSED, 'detail': 'ok', 'evidence': RUN_URL}
         for p in catalog
     }
     ok = pp.merge_package_results(lock_bytes, RUN_URL, pp.MergeInput('success', 'success', good_pre, good_pkgs, catalog))
-    assert ok['cases'][0]['status'] == pp.PASSED
+    assert ok['cases'][0]['status'] == pp.PASSED and 'not tested: OpsEast=false' in ok['cases'][0]['detail']
 
     cases = [
         pp.MergeInput('failure', 'skipped', {**good_pre, 'status': pp.FAILED, 'detail': 'missing var'}, {}, catalog),

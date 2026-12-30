@@ -185,8 +185,9 @@ missing or violates template rules, `preflight` fails closed before creating any
 ### Parameter-packages cleanup and the 7-day Vault Lock window
 
 - **One region:** every package installs in `us-east-1`, the only region the gate account roles allow. The reaper and
-  `clean-gate-leftovers.yml` work there too. No gate tests an install in another region, so preflight does not ask for
-  the other branch of a condition that depends only on the region.
+  `clean-gate-leftovers.yml` work there too. No gate tests an install in another region (#2099). Preflight
+  therefore accepts `OpsEast` without its false branch and says so in its result. `UNTESTED_BRANCHES` in
+  `tools/parameter_package_coverage.py` lists that one exception; any other branch no package reaches fails preflight.
 - **Compliance-locked backup vault (`EnableVaultLock=true`):** `production-strict-ha` creates a retained AWS Backup
   vault with a 7-day `ChangeableForDays` compliance lock. `clean-gate-leftovers.yml` refuses locked vaults, and the
   lock becomes irreversible after 7 days. Within 7 days of each live `production-strict-ha` run, an operator must
