@@ -292,3 +292,79 @@ def test_current_contract_wins_when_both_layouts_exist(tmp_path):
     legacy.write_text("{}", encoding="utf-8")
 
     assert mc.resolve_contract_path(str(tmp_path)) == str(current)
+
+
+def _eval_step_script(enforcement: str) -> str:
+    from pathlib import Path
+    import yaml
+
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/gate-observability.yml"
+    steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["slo"]["steps"]
+    run = next(step["run"] for step in steps if step.get("name") == "Evaluate the error budget")
+    return run.replace("${{ inputs.enforcement }}", enforcement)
+
+
+def _run_eval_step(tmp_path, stub_body: str, *, enforcement: str = "bootstrap",
+                   contract_status: str = "pass", contract_why: str = "ok"):
+    import subprocess
+
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools/check_slo.py").write_text(stub_body, encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python").symlink_to(sys.executable)
+    output = tmp_path / "github-output"
+    summary = tmp_path / "github-summary"
+    output.write_text("", encoding="utf-8")
+    summary.write_text("", encoding="utf-8")
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "CONTRACT_STATUS": contract_status,
+        "CONTRACT_WHY": contract_why,
+        "MAX_ERROR_RATE": "0.01",
+    }
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _eval_step_script(enforcement)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return result, output.read_text(encoding="utf-8"), summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="workflow shells require POSIX bash")
+def test_gate_observability_eval_logs_reason_and_summary_on_slo_breach(tmp_path):
+    stub = (
+        "import sys\n"
+        "print('status=fail')\n"
+        "print('why=error rate 0.0500 exceeds budget 0.0100')\n"
+        "sys.exit(1)\n"
+    )
+    result, output, summary = _run_eval_step(tmp_path, stub, enforcement="strict")
+    assert result.returncode == 1
+    assert "status=fail" in output.splitlines()
+    assert "Observability / SLO — fail" in summary
+    assert "error rate 0.0500 exceeds budget 0.0100" in summary
+    assert "SLO: fail — error rate 0.0500 exceeds budget 0.0100" in result.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="workflow shells require POSIX bash")
+def test_gate_observability_eval_fails_closed_when_check_slo_crashes(tmp_path):
+    stub = "import sys\nprint('boom', file=sys.stderr)\nsys.exit(2)\n"
+    result, output, summary = _run_eval_step(tmp_path, stub, enforcement="bootstrap")
+    assert result.returncode == 1
+    assert "status=fail" in output.splitlines()
+    assert "Observability / SLO — fail" in summary
+
+
+@pytest.mark.skipif(os.name == "nt", reason="workflow shells require POSIX bash")
+def test_gate_observability_eval_records_pass_when_slo_and_contract_pass(tmp_path):
+    stub = "print('status=pass')\nprint('why=within budget')\n"
+    result, output, summary = _run_eval_step(tmp_path, stub, enforcement="strict")
+    assert result.returncode == 0
+    assert "status=pass" in output.splitlines()
+    assert "within budget" in summary

@@ -380,6 +380,7 @@ jobs:
           # Identity is a PRECONDITION inside check_slo.evaluate_gate: an unconfirmed instance
           # short-circuits to blocked and the error budget is never consulted, so no combination of
           # scraped numbers can green this gate off an instance that is not the pinned candidate.
+          SLO_RC=0
           OUT="$(python tools/check_slo.py \
                    --error-before "${PROBE_ERR_BEFORE:-}" --error-after "${PROBE_ERR_AFTER:-}" \
                    --request-before "${PROBE_REQ_BEFORE:-}" --request-after "${PROBE_REQ_AFTER:-}" \
@@ -389,13 +390,17 @@ jobs:
                    --max-error-rate "$MAX_ERROR_RATE" \
                    --pinned-sha "${PINNED_SHA:-}" \
                    --instance-revision "${INSTANCE_REVISION:-}" \
-                   --revision-source "${INSTANCE_REVISION_SOURCE:-}")"
+                   --revision-source "${INSTANCE_REVISION_SOURCE:-}")" || SLO_RC=$?
           RAW="$(printf '%s\n' "$OUT" | sed -n 's/^status=//p')"
           RAW_WHY="$(printf '%s\n' "$OUT" | sed -n 's/^why=//p')"
           case "$RAW" in
             pass)
-              # Within budget on a real, scrapeable candidate — green.
-              STATUS=pass;  WHY="$RAW_WHY"; RC=0 ;;
+              if [ "$SLO_RC" -ne 0 ]; then
+                STATUS=fail; WHY="check_slo.py exited $SLO_RC despite status=pass (${RAW_WHY:-see log})"; RC=1
+              else
+                # Within budget on a real, scrapeable candidate — green.
+                STATUS=pass;  WHY="$RAW_WHY"; RC=0
+              fi ;;
             fail)
               # A genuine error-budget breach is RED in both modes (this is the gate's whole point).
               STATUS=fail;  WHY="$RAW_WHY"; RC=1 ;;
@@ -410,7 +415,9 @@ jobs:
               # In a dry-run bootstrap cut there is genuinely no candidate deploy, so this is an honest
               # SKIP (does not fake green, does not redden the train). A real cut (strict) MUST have a
               # live SLO source that proved it is the candidate, so there it stays a hard FAIL.
-              if [ "$ENF" = "strict" ]; then
+              if [ "$SLO_RC" -ne 0 ]; then
+                STATUS=fail;    WHY="check_slo.py exited $SLO_RC without a verdict (${RAW_WHY:-see log})"; RC=1
+              elif [ "$ENF" = "strict" ]; then
                 STATUS=fail;    WHY="no confirmed SLO source on a real cut — $RAW_WHY"; RC=1
               else
                 STATUS=skipped; WHY="no confirmed staging SLO source — dry run: $RAW_WHY"; RC=0
