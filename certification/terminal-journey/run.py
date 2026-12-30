@@ -14,8 +14,8 @@ Two modes, one receipt schema:
 
 A stage that cannot run yet is `blocked` and names its missing dependency. There
 is no skip state, and a failure names the numbered stage (or `control-plane-roster`)
-plus the command or tool that broke it. No model is consulted anywhere in this driver;
-the genuine-model canary is honua-release#161 and is linked, never embedded.
+plus the command or tool that broke it. No model is consulted anywhere in this
+driver; the genuine-model canary is linked separately, never embedded.
 """
 from __future__ import annotations
 
