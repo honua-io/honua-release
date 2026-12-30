@@ -16,7 +16,7 @@ from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.pass_rule import (FAIL, INSUFFICIENT, NO_GAIN, PART_RULES, PASS, REQUIRED_MODELS, SEALED, SHARED_RULE,
                                        WAIVED_MODELS, judge)
 from ai_journey_eval.recorded_campaigns import load_campaigns, treated_plans
-from ai_journey_eval.trial_seal import REPORT, require_unchanged
+from ai_journey_eval.trial_seal import PLAN, REPORT, require_unchanged
 
 CLAIMED_PARTS = ('intake', 'procedure')
 PARTS = (*CLAIMED_PARTS, 'parameters')
@@ -76,6 +76,8 @@ def judged_again(campaigns: list[Path]) -> dict:
     for campaign in campaigns:
         if require_unchanged(campaign) is None:
             raise SystemExit(f'{campaign}: has no digest list, so its trials never finished or were not run by the harness')
+        if json.loads((campaign / PLAN).read_bytes()).get('rescoredFrom'):
+            raise SystemExit(f'{campaign}: was scored again after its trials, so it cannot decide a release')
     if json.loads((campaigns[-1] / REPORT).read_bytes())['verdict'] == SEALED:
         return {'verdict': SEALED}
     return judge(*load_campaigns(campaigns))

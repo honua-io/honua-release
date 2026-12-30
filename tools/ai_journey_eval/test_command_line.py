@@ -204,6 +204,15 @@ def test_rescoring_keeps_the_record_of_crashed_attempts(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)['crashedAttempts'] == 1
 
 
+def test_the_report_names_every_joined_campaign_that_was_scored_again(finished_run, capsys):
+    baseline = finished_run('baseline', [WITHOUT_SKILL], rescoredFrom='artifacts/first')
+    fresh = finished_run('fresh', [WITH_SKILL])
+    main(['report', baseline, fresh])
+    assert json.loads(capsys.readouterr().out)['rescoredFrom'] == {baseline: 'artifacts/first'}
+    main(['report', finished_run('alone', ARMS)])
+    assert json.loads(capsys.readouterr().out)['rescoredFrom'] == {}
+
+
 def test_a_task_blocked_from_the_start_is_listed(finished_run, capsys):
     main(['report', finished_run('blocked', ARMS, blocked={'broken': 'honua-server#1'}, changedAfterResults=['plain is new'])])
     report = json.loads(capsys.readouterr().out)
@@ -226,4 +235,3 @@ def test_no_task_of_an_install_part_can_be_blocked(tmp_path):
                                          'blocked_by: honua-server#1}]'))
     with pytest.raises(SystemExit, match='no server fault can block broken'):
         main(['rescore', str(tmp_path), '--template', str(template), '--tasks', str(tasks), '--output', str(tmp_path / 'second')])
-

@@ -221,6 +221,12 @@ def _reader_failures(directories: list[Path]) -> Counter:
                    if str(record.get('error')).startswith(ReadingError.__name__))
 
 
+def _rescored_from(directories: list[Path]) -> dict[str, str]:
+    """Which of the joined campaigns were scored again after their trials, and from which records."""
+    plans = {str(directory): json.loads((directory / 'campaign.json').read_bytes()) for directory in directories}
+    return {name: plan['rescoredFrom'] for name, plan in plans.items() if plan.get('rescoredFrom')}
+
+
 def report(arguments: argparse.Namespace) -> int:
     seals = {str(directory): require_unchanged(directory) for directory in arguments.directories}
     planned, trials, terms = load_campaigns(arguments.directories)
@@ -238,7 +244,7 @@ def report(arguments: argparse.Namespace) -> int:
     header = json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())
     result |= {'trialDigestsSha256': seals, 'modelIds': header['models'], 'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS,
                'passRuleCode': 'as declared' if terms.same_code else OTHER_CODE, 'taughtTasks': sorted(terms.taught),
-               'rescoredFrom': header.get('rescoredFrom'),
+               'rescoredFrom': _rescored_from(arguments.directories),
                'tasksBlockedByAServerFault': header.get('blocked', {}),
                'scoringChangedAfterResults': header.get('changedAfterResults', [])}
     text = json.dumps(result, indent=2) + '\n'

@@ -124,6 +124,15 @@ def test_a_part_may_be_judged_by_several_campaigns(campaigns, capsys):
         decision_on(campaigns, capsys, names)
 
 
+def test_a_campaign_that_was_scored_again_decides_no_release(campaigns, capsys):
+    together = split_by_arm(campaigns, 'intake')
+    baseline = campaigns / together.split()[0]
+    plan = json.loads((baseline / 'campaign.json').read_text())
+    write(baseline, 'campaign.json', plan | {'rescoredFrom': 'artifacts/first'})
+    with pytest.raises(SystemExit, match='was scored again after its trials, so it cannot decide a release'):
+        decision_on(campaigns, capsys, (('intake', together), CLAIMED[1]))
+
+
 def test_a_part_without_a_run_of_the_skill_is_refused(campaigns, capsys):
     baseline, _ = split_by_arm(campaigns, 'intake').split()
     with pytest.raises(SystemExit, match='ran the skill'):

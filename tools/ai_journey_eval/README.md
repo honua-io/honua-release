@@ -93,7 +93,8 @@ other code, or without that digest, a campaign is `invalid` where it would have 
 
 A task marked `taught: true` was written to match what the skill teaches. It counts for success and for the rate of each
 task, but the gain must also hold without such tasks (`comparisonWithoutTaughtTasks`). `rescore` refuses a task set that
-marks other tasks as `held_out`, `taught` or `blocked_by` than when the trials ran.
+marks other tasks as `held_out`, `taught` or `blocked_by` than when the trials ran. Each report names the campaigns that were
+scored again (`rescoredFrom`), and `install_ship_rule` accepts none of them.
 
 The intake part has its own (`PART_RULES`):
 
