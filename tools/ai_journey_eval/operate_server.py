@@ -21,7 +21,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
 import uuid
 
-from ai_journey_eval.mcp_gateway import response_messages
+from ai_journey_eval.mcp_gateway import USER_AGENT, response_messages
 
 RELEASE_HOST = 'api.github.com'
 RELEASE_PATH = 'repos/honua-io/honua-server/releases/latest'
@@ -92,7 +92,7 @@ class Client:
                  headers: dict[str, str] | None = None) -> tuple[Mapping[str, str], bytes]:
         content = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
         request = Request(self.base + path, data=content, method=method,
-                          headers={'Content-Type': 'application/json', **self.headers, **(headers or {})})
+                          headers={'Content-Type': 'application/json', 'User-Agent': USER_AGENT, **self.headers, **(headers or {})})
         try:
             with self._opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                 return response.headers, response.read()

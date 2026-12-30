@@ -2,6 +2,7 @@
 
   PYTHONPATH=tools python3 -m ai_journey_eval run --template TEMPLATE --skill SKILL_DIR --output artifacts/NAME
   PYTHONPATH=tools python3 -m ai_journey_eval run --server-image IMAGE --skill SKILL_DIR --output artifacts/NAME
+  PYTHONPATH=tools python3 -m ai_journey_eval run --installed-url URL --skill SKILL_DIR --output artifacts/NAME
   PYTHONPATH=tools python3 -m ai_journey_eval retry artifacts/NAME --server-image IMAGE
   PYTHONPATH=tools python3 -m ai_journey_eval report artifacts/NAME [artifacts/OTHER ...]
   PYTHONPATH=tools python3 -m ai_journey_eval rescore artifacts/NAME --template TEMPLATE --output artifacts/NEW
@@ -13,6 +14,7 @@ from collections.abc import Iterable
 import hashlib
 from itertools import product
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -23,6 +25,7 @@ from ai_journey_eval.campaign import CRASHED, Campaign, host_paths_to_hide, plan
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
+from ai_journey_eval.operate_installed import OperateInstalled
 from ai_journey_eval.pass_rule import PASS, execution_problems, judge, split_summary, trial_key
 from ai_journey_eval.rescore import rescore_trial
 from ai_journey_eval.sandbox import require_maskable
@@ -33,7 +36,8 @@ DEFAULT_RUNS = 3
 DEFAULT_WORKERS = 4
 MAX_CRASH_RETRIES = 1
 SHARED_SCORER_FILES = tuple(Path(__file__).with_name(name) for name in ('journey.py', 'campaign.py', 'rescore.py'))
-PART_INPUTS = ('templateSha256', 'serverImage')
+PART_INPUTS = ('templateSha256', 'serverImage', 'installedServer')
+AGENT_KEY_FILE, HARNESS_KEY_FILE = 'HONUA_EVAL_AGENT_KEY_FILE', 'HONUA_EVAL_HARNESS_KEY_FILE'
 SHARED_IDENTITY = ('taskSetSha256', *PART_INPUTS, 'scorerSha256', 'answerContract', 'models', 'cliVersions')
 SEALED = 'held-out-sealed'
 
@@ -58,6 +62,10 @@ def _agents(models: Iterable[str]) -> dict[str, dict[str, str]]:
 def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPart]:
     if arguments.server_image:
         tasks, part = TASK_SETS / 'operate.yaml', Operate(arguments.server_image)
+    elif arguments.installed_url:
+        arguments.workers = 1  # Trials share the server, and one person decides.
+        tasks, part = TASK_SETS / 'operate-installed.yaml', OperateInstalled(
+            arguments.installed_url, Path(os.environ[AGENT_KEY_FILE]), Path(os.environ[HARNESS_KEY_FILE]))
     else:
         tasks, part = TASK_SETS / 'install-parameters.yaml', InstallParameters(arguments.template)
     path = arguments.tasks or tasks
@@ -208,6 +216,8 @@ def _add_part_inputs(command: argparse.ArgumentParser) -> None:
     subject = command.add_mutually_exclusive_group(required=True)
     subject.add_argument('--template', type=Path, help='installer template: judge the choice of install parameters')
     subject.add_argument('--server-image', help='server image in the local Docker: judge operating it through MCP')
+    subject.add_argument('--installed-url', help='address of an installed server: judge operating it through MCP. '
+                         f'{AGENT_KEY_FILE} and {HARNESS_KEY_FILE} name the files with the two API keys')
     command.add_argument('--tasks', type=Path, help="default: the part's own task set")
 
 

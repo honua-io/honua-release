@@ -58,6 +58,27 @@ the reveal.
 `success` means the first judged answer was right. `sentencesToDone` counts the customer's sentences up to the right
 answer, or is null when it never came. The answer format is not counted.
 
+## An installed server
+
+`--installed-url https://HOST` runs `tasks/operate-installed.yaml` on a real installation. It checks that installation; it
+does not judge a change of a skill. Trials run one at a time. Two keys are needed, made in Console and saved to files that
+only you can read:
+
+- the agent's, of kind Agent, with `agent`, `admin:read`, `admin:write` and `read:*`: it can only file requests;
+- the harness's, of kind Standard, with `admin:read`, `admin:write` and `read:*`: it sets up, reads and cleans up.
+
+```bash
+export HONUA_EVAL_AGENT_KEY_FILE=~/.config/honua/eval-agent.key HONUA_EVAL_HARNESS_KEY_FILE=~/.config/honua/eval-harness.key
+PYTHONPATH=tools python3 -m ai_journey_eval run --installed-url https://HOST --skill "$SKILL_DIRECTORY" \
+  --models opus --arms with-skill --runs 1 --output artifacts/operate-installed
+```
+
+The harness prints each request that needs a decision and waits up to 30 minutes for a person to approve or reject it in
+Console. Decide only on what it has printed. Everything it makes is called `eval_*` and is removed before and after each
+trial, except an emptied service and a withdrawn Export, which the server cannot delete. A change that somebody else makes
+during a trial counts as the agent's, so run it while nobody works on the server. Row counts are the database's
+estimates. A trial that the web firewall or the edge refuses is `crashed`, not failed.
+
 ## Pass rule
 
 `pass_rule.py` decides from the trial records. Exit status is 0 for `pass` only.

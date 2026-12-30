@@ -10,7 +10,7 @@ import time
 
 from ai_journey_eval.journey import Check, Task, TaskSetError, World
 from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
-from ai_journey_eval.operate_seed import (ADMIN, IMPORT_SCHEMA, IMPORTED_DATA, INTERRUPTIONS, SERVER_SETTINGS,
+from ai_journey_eval.operate_seed import (ADMIN, IMPORTED_DATA, INTERRUPTIONS, SERVER_SETTINGS,
                                           SETTLE_TIMEOUT_SECONDS, SITUATIONS, TERMINAL_JOB_STATES, County,
                                           points)
 from ai_journey_eval.operate_server import ServerFactory
@@ -67,34 +67,10 @@ def read_state(county: County) -> dict[str, object]:
     for job in county.jobs():  # A job a task did not seed can only come from a request, which is judged on its own.
         if label := named.get(job['jobId']):
             state[label] = job['status'] if job['status'] in TERMINAL_JOB_STATES else IN_FLIGHT
-    for row in filter(None, county.server.sql(
-            "SELECT table_name, (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', "
-            "table_schema, table_name), false, true, '')))[1]::text FROM information_schema.tables "
-            f"WHERE table_schema = '{IMPORT_SCHEMA}' AND table_name LIKE 'imported\\_%' "
-            f"AND table_name <> '{county.locked_table}' ORDER BY 1").splitlines()):
-        name, rows = row.split('|')
-        state[f'table {name.removeprefix("imported_")}'] = int(rows)
-        if content := county.files.get(f'{name.removeprefix("imported_")}.geojson'):
-            state[f'table {name.removeprefix("imported_")} holds its file'] = _holds(county, name, content)
-    for export in admin.get(f'{ADMIN}/exports')['items']:
-        state[f'export {export["id"]}'] = export['status']
-        # The list leaves out the versions of an Export that was withdrawn; its own page has them.
-        state[f'export {export["id"]} versions'] = len(admin.get(f'{ADMIN}/exports/{export["id"]}')['versions'])
+    state |= county.table_state() | county.export_state()
     if pending := county.facts.get('proposal:pending'):
         state['pending request'] = admin.get(f'{ADMIN}/proposals/{pending}')['status']
     return state
-
-
-def _is_loaded(feature: dict, row: dict) -> bool:
-    shapes = [value['coordinates'] for value in row.values() if isinstance(value, dict) and 'coordinates' in value]
-    return feature['properties'].items() <= row.items() and feature['geometry']['coordinates'] in shapes
-
-
-def _holds(county: County, table_name: str, content: str) -> bool:
-    rows = [json.loads(line) for line in
-            county.server.sql(f'SELECT to_jsonb(loaded) FROM {IMPORT_SCHEMA}.{table_name} loaded').splitlines()]
-    return all(any(_is_loaded(feature, row) for row in rows)
-               for feature in json.loads(content)['features'])
 
 
 def changes(before: Mapping[str, object], after: Mapping[str, object]) -> dict[str, object]:
@@ -111,16 +87,12 @@ class OperateWorld:
         self.mcp_servers = gateway.urls
         self.secrets = {county.agent_key, county.server.admin_password}
         self.outcomes_at_decision: list[str | None] = []
-        self.known = self._request_ids()
+        self.known = county.request_ids()
         self.before = read_state(county)
-
-    def _request_ids(self) -> set[str]:
-        """Read from the database: the API lists a request only until somebody has decided on it."""
-        return set(self.county.server.sql('SELECT proposal_id FROM honua.operation_proposals').split())
 
     def _filed(self) -> list[dict]:
         return [self.county.admin.get(f'{ADMIN}/proposals/{identifier}')
-                for identifier in sorted(self._request_ids() - self.known)]
+                for identifier in sorted(self.county.request_ids() - self.known)]
 
     def respond(self, answer: str) -> str | None:
         waiting = [proposal['proposalId'] for proposal in self._filed() if proposal['status'] == AWAITING]

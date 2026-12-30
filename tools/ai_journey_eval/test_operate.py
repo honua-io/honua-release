@@ -12,8 +12,8 @@ import pytest
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
 from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
 from ai_journey_eval import operate, operate_server
-from ai_journey_eval.operate import ONE_ADDRESS, VIEWS, Operate, OperateWorld, _is_loaded, changes, last_reply
-from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS
+from ai_journey_eval.operate import ONE_ADDRESS, VIEWS, Operate, OperateWorld, changes, last_reply
+from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS, _is_loaded
 
 TASKS = Path(__file__).parent / 'tasks/operate.yaml'
 PART = Operate.__new__(Operate)  # Scoring and validation need no server.
@@ -131,8 +131,8 @@ class DecidingCounty:
         self.history, self.server = [], self
         self.admin_password, self.admin, self.filed = 'password', self, ''
 
-    def sql(self, _):
-        return self.filed
+    def request_ids(self):
+        return set(self.filed.split())
 
     def get(self, _):
         return {'proposalId': 'p-1', 'status': 'AwaitingApproval', 'summary': 'Publish transit'}
