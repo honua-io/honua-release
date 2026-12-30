@@ -30,6 +30,8 @@ def _is_blocked_uri(uri: object) -> bool:
 def _filter_resource_listing(content_type: str, body: bytes, messages: list[dict]) -> bytes:
     changed = False
     for message in messages:
+        if not isinstance(message, dict):
+            continue
         result = message.get('result')
         resources = result.get('resources') if isinstance(result, dict) else None
         if isinstance(resources, list):
@@ -145,7 +147,17 @@ class McpGateway:
             **{header: headers[header] for header in FORWARDED_REQUEST_HEADERS if headers.get(header)}})
         status, received, answer = self._exchange(request)
         content_type = received.get('Content-Type', '')
-        messages = response_messages(content_type, answer) if answer else []
+        messages = []
+        if answer:
+            try:
+                messages = response_messages(content_type, answer)
+            except ValueError:
+                if method == 'resources/list' and 200 <= status < 300:
+                    refusal = {'jsonrpc': '2.0', 'id': message.get('id'),
+                               'error': {'code': -32000, 'message': 'unparseable upstream resource listing'}}
+                    self._keep(name, message, [refusal])
+                    return HTTPStatus.BAD_GATEWAY, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
+                messages = [{'error': {'code': -32000, 'message': f'non-JSON upstream response (HTTP {status})'}}]
         if method == 'resources/list' and messages:
             answer = _filter_resource_listing(content_type, answer, messages)
         self._keep(name, message, messages)
@@ -162,9 +174,21 @@ class McpGateway:
     def _keep(self, name: str, request: dict, responses: list[dict]) -> None:
         with self._lock:
             if request.get('method') == 'tools/list':
-                self.listed.add(name)
-                self.allowed |= {tool['name'] for response in responses
-                                 for tool in response.get('result', {}).get('tools', ())}
+                listed_tools = [
+                    response['result']['tools']
+                    for response in responses
+                    if isinstance(response, dict)
+                    and isinstance(response.get('result'), dict)
+                    and isinstance(response['result'].get('tools'), list)
+                ]
+                if listed_tools:
+                    self.listed.add(name)
+                    self.allowed |= {
+                        tool['name']
+                        for tools in listed_tools
+                        for tool in tools
+                        if isinstance(tool, dict) and isinstance(tool.get('name'), str)
+                    }
             if request.get('method') not in ('tools/call', 'resources/read'):
                 return
             call = {'view': name, 'method': request['method'], 'params': request.get('params', {}),

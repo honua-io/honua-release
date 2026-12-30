@@ -22,6 +22,10 @@ FORWARDED = {'initialize', 'notifications/initialized', 'tools/list', 'tools/cal
 MAX_BODY = 512 * 1024
 
 
+class UpstreamResponseTooLarge(Exception):
+    """Raised when the upstream MCP response exceeds MAX_BODY bytes."""
+
+
 class RecordingMcpProxy:
     def __init__(self, upstream, credential_env, action_log, tool_names, injector=None):
         self.upstream, self.credential_env, self.injector = upstream, credential_env, injector
@@ -54,7 +58,10 @@ class RecordingMcpProxy:
             def do_DELETE(self):
                 if not self.authorized():
                     return self.send(401)
-                status, raw, ctype, session = proxy.forward(None, self.headers, method='DELETE')
+                try:
+                    status, raw, ctype, session = proxy.forward(None, self.headers, method='DELETE')
+                except UpstreamResponseTooLarge:
+                    return self.send(502, proxy.rpc_error(None, -32000, 'upstream response exceeds size limit'))
                 self.send(status, raw, ctype, session)
 
             def do_GET(self):
@@ -76,7 +83,10 @@ class RecordingMcpProxy:
                 method = message.get('method')
                 if method in ('tools/call', 'resources/read'):
                     return self.send(*proxy.recorded(message, self.headers))
-                status, raw, ctype, session = proxy.forward(body, self.headers)
+                try:
+                    status, raw, ctype, session = proxy.forward(body, self.headers)
+                except UpstreamResponseTooLarge:
+                    return self.send(502, proxy.rpc_error(message, -32000, 'upstream response exceeds size limit'))
                 self.send(status, raw, ctype, session)
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -108,6 +118,8 @@ class RecordingMcpProxy:
             response = error
         with response:
             raw = response.read(MAX_BODY + 1)
+            if len(raw) > MAX_BODY:
+                raise UpstreamResponseTooLarge('upstream response exceeds size limit')
             return (response.status if hasattr(response, 'status') else response.code, raw,
                     response.headers.get('Content-Type', 'application/json'), response.headers.get('Mcp-Session-Id'))
 
@@ -138,6 +150,8 @@ class RecordingMcpProxy:
                 return {'status': 'fail', 'httpStatus': 503}
             try:
                 status, raw, ctype, session = self.forward(json.dumps(message).encode(), headers)
+            except UpstreamResponseTooLarge as exc:
+                raise ActionOutcomeUnknown('upstream response exceeds size limit') from exc
             except OSError as exc:
                 raise ActionOutcomeUnknown('proxy upstream ' + type(exc).__name__) from exc
             reply.update(status=status, raw=raw, ctype=ctype, session=session)

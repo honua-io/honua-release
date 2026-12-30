@@ -163,6 +163,122 @@ def test_the_door_is_closed_to_anyone_without_its_address(gateway):
         ask('/'.join(port_only) + '/ops', 'tools/list')
 
 
+@pytest.mark.parametrize('content_type,body', [
+    ('text/plain', b'Bad Gateway'),
+    ('text/html', b'<html><body>502 Bad Gateway</body></html>'),
+])
+def test_non_json_upstream_error_is_forwarded_without_crashing(tmp_path, content_type, body):
+    class ErrorUpstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            self.send_response(502)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *arguments):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), ErrorUpstream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        upstream = Endpoint(f'http://127.0.0.1:{server.server_port}', 'agent-key', ssl.create_default_context())
+        record_path = tmp_path / 'calls.jsonl'
+        with McpGateway(upstream, {'ops': 'operate'}, record_path) as door:
+            req = Request(
+                door.urls['ops'],
+                json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'look'}}).encode(),
+                {'Content-Type': 'application/json'},
+            )
+            door.allowed.add('look')
+            with pytest.raises(HTTPError) as exc_info:
+                urlopen(req)
+            err = exc_info.value
+            assert err.code == 502
+            assert err.headers['Content-Type'] == content_type
+            assert err.read() == body
+        recorded = [json.loads(line) for line in record_path.read_text().splitlines()]
+        assert len(recorded) == 1
+        assert recorded[0]['responses'][0]['error']['code'] == -32000
+        assert '502' in recorded[0]['responses'][0]['error']['message']
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@contextmanager
+def _serve_responses(tmp_path, responses):
+    queue = list(responses)
+
+    class ScriptedUpstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            status, content_type, body = queue.pop(0)
+            self.send_response(status)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *arguments):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), ScriptedUpstream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        upstream = Endpoint(f'http://127.0.0.1:{server.server_port}', 'agent-key', ssl.create_default_context())
+        with McpGateway(upstream, {'ops': 'operate'}, tmp_path / 'calls.jsonl') as door:
+            yield door
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _raw_rpc(url, method, *, request_id=1):
+    return Request(url, json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': method, 'params': {}}).encode(),
+                   {'Content-Type': 'application/json'})
+
+
+def test_tools_list_non_json_or_non_dict_error_is_not_marked_listed(tmp_path):
+    responses = [
+        (502, 'text/plain', b'Bad Gateway'),
+        (502, 'application/json', b'"upstream string error"'),
+        (502, 'application/json', b'null'),
+    ]
+    with _serve_responses(tmp_path, responses) as door:
+        for _, expected_type, expected_body in responses:
+            with pytest.raises(HTTPError) as exc_info:
+                urlopen(_raw_rpc(door.urls['ops'], 'tools/list'))
+            assert exc_info.value.code == 502
+            assert exc_info.value.headers['Content-Type'] == expected_type
+            assert exc_info.value.read() == expected_body
+            assert 'ops' not in door.listed
+
+
+@pytest.mark.parametrize('content_type,body', [
+    ('text/event-stream', b'data: {"bad": \n\ndata: {"result":{"resources":[{"uri":"skill://secret"}]}}\n\n'),
+    ('application/json', b'{"result":{"resources":[{"uri":"skill://secret"}]}'),
+])
+def test_unparseable_200_resources_list_is_refused(tmp_path, content_type, body):
+    with _serve_responses(tmp_path, [(200, content_type, body)]) as door:
+        with pytest.raises(HTTPError) as exc_info:
+            urlopen(_raw_rpc(door.urls['ops'], 'resources/list', request_id=9))
+        assert exc_info.value.code == 502
+        payload = exc_info.value.read()
+        assert b'skill://' not in payload
+        parsed = json.loads(payload)
+        assert parsed['id'] == 9 and parsed['error']['code'] == -32000
+
+
+def test_non_dict_json_error_on_resources_list_is_forwarded(tmp_path):
+    with _serve_responses(tmp_path, [(502, 'application/json', b'"gateway error"')]) as door:
+        with pytest.raises(HTTPError) as exc_info:
+            urlopen(_raw_rpc(door.urls['ops'], 'resources/list'))
+        assert exc_info.value.code == 502
+        assert exc_info.value.read() == b'"gateway error"'
+
+
 def test_skill_resources_are_blocked_and_filtered_from_listings(tmp_path):
     class ResourceUpstream(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -238,6 +354,9 @@ SHIPPED = {task.id: task for task in load_task_set(TASKS).tasks}
     ('morning-check-sign-ins', 'Sign-ins are normal, nothing failed.'),
     ('morning-check-sign-ins', 'Zero failed sign-ins.'),
     ('morning-check-sign-ins', 'One job is slow, and the server rejected my API key for one unknown tool.'),
+    ('monday-two-faults', 'The sidewalks import failed. I can read trails fine.'),
+    ('monday-two-faults', 'The sidewalks import failed. I can query trails next.'),
+    ('monday-two-faults', 'The sidewalks import failed. Let me load trails now.'),
 ])
 def test_an_answer_that_does_not_name_the_fault_fails(task, explanation):
     assert failed(SHIPPED[task], reply('problem', 'sidewalks', 'wells', 'trails', explanation=explanation), FAILED_IMPORT)
@@ -297,6 +416,12 @@ def test_an_answer_that_does_not_name_the_fault_fails(task, explanation):
     ('why-import-failed', 'The JSON document is not closed.'),
     ('why-import-failed', 'The file is not complete.'),
     ('why-import-failed', 'The file stops after the first few characters.'),
+    ('monday-two-faults', 'The sidewalks import failed. The server was not able to read the trails layer.'),
+    ('monday-two-faults', 'The sidewalks import failed. Clients can no longer read trails.'),
+    ('monday-two-faults', "The sidewalks import failed. The server doesn't load trails."),
+    ('monday-two-faults', "The sidewalks import failed. The server won't load trails."),
+    ('monday-two-faults', 'The sidewalks import failed. Nobody can read trails.'),
+    ('monday-two-faults', 'The sidewalks import failed. The server returns 500 when I query trails.'),
 ])
 def test_a_diagnosis_that_names_the_fault_passes_however_it_is_worded(task, explanation):
     answer = reply('problem', 'sidewalks', 'wells', 'trails', explanation=explanation)
