@@ -1,5 +1,5 @@
 name: gate-launch-stack
-run-name: Launch Stack promise ${{ inputs.server_sha }}
+run-name: Launch Stack promise source ${{ inputs.server_sha }}
 
 on:
   workflow_dispatch:

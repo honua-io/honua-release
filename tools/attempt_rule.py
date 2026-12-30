@@ -28,7 +28,8 @@ HISTORY_LIMITS = (
     'since 30 days before the source commit of the candidate is found and is red. One deleted run therefore blocks every '
     'candidate whose source commit is up to 30 days newer than the run. Only a candidate with a later source commit clears it.',
     'A failed run that names no server counts against every candidate, unless its latest attempt began before the source '
-    'commit of the candidate existed.')
+    'commit of the candidate existed. Only a candidate with a later source commit clears it.',
+    'Runs for a pull request are not read. They test the change of the pull request, not the candidate.')
 _PAGE_RUNS = 100
 _LISTED_RUNS = 1000     # GitHub serves no more of one listing, so a longer one continues at the oldest run read
 

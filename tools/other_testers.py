@@ -101,10 +101,10 @@ def _tested(tester: Tester, run: dict, candidate: promise.Candidate, reader: Rea
         found = compared(own, built) if found == UNKNOWN and built else found
     if found != UNKNOWN:
         return str(found)
+    if tester.runs.workflow == NIGHTLY and (named := _names_in_jobs(tester, run, candidate, reader)) != UNKNOWN:
+        return named
     if str(run.get('run_started_at')) < source_date(reader.read, candidate.server_sha):
         return OTHER
-    if tester.runs.workflow == NIGHTLY:
-        return _names_in_jobs(tester, run, candidate, reader)
     if tester.server_pins and run.get('event') != 'workflow_dispatch':
         return _names_pinned(tester, run, candidate, reader)
     return UNKNOWN

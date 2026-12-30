@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 from pathlib import Path
 
+import planned_testers
 import release_promise_v2 as promise
+from candidate_lock_file import GATE_PLAN
 from candidate_prefix import is_candidate_prefix, package_collisions
 import semver
 import yaml
@@ -131,7 +134,8 @@ def check_release_promise(f, last_trunk_success=None, now: dt.datetime | None = 
     except (OSError, ValueError) as exc:
         f.error(f"release promise: {exc}")
         return
-    for problem in unlisted_testers(contract):
+    plan = json.loads((REPO_ROOT / GATE_PLAN).read_text(encoding="utf-8"))
+    for problem in unlisted_testers(contract) + planned_testers.case_problems(contract, plan) + planned_testers.named_twice(contract):
         f.error(f"release promise: {problem}")
     moment = now or dt.datetime.now(dt.timezone.utc)
     if last_trunk_success is None:

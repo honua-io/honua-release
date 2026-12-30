@@ -6,7 +6,7 @@
 A workflow can test a server when it names a server or a candidate in an input, a variable or a parameter, names the
 server image, uses an action of honua-server, runs a CITE suite or scans an image, itself or through a workflow of its
 repository that it calls. Spelling does not matter: `server-image`, `SERVER_IMAGE` and `serverImage` are the same name. The release promise names it as the
-producer of a row, in `alsoTestedBy`, or in `notTesters` with a reason."""
+producer of a row, in `alsoTestedBy`, in `testersOfPlannedCases`, or in `notTesters` with a reason."""
 from __future__ import annotations
 
 import base64
@@ -18,17 +18,20 @@ from typing import Callable
 
 import yaml
 
+import planned_testers
 import rc_gate_window as window
 import release_promise_v2 as promise
 
 THIS_REPOSITORY = 'honua-io/honua-release'
 OTHER_REPOSITORIES = ('honua-io/honua-server', 'honua-io/honua-sdk-js', 'honua-io/honua-sdk-dotnet', 'honua-io/honua-sdk-python')
-SERVER_NAME = re.compile(r'(^|_)(server|candidate)_(\w+_)?(image|digest|ref|id|lock|sha|source|commit|revision)(_|$)|platform_lock')
+SERVER_NAME = re.compile(r'(^|_)(server|candidate)(_(\w+_)?)?(image|digest|ref|id|lock|sha|source|commit|revision|tag|version)(_|$)|platform_lock')
 IMAGE_INPUT = re.compile(r'(^|_)image(_|$)')
 SIGNS = {'runs a CITE suite': re.compile(r'(^|_)cite(_|$)|team_?engine'),
          'scans an image': re.compile(r'(^|_)(trivy|grype|docker_scout)(_|$)')}
-REFERENCES = {'names the server image': re.compile(r'ghcr\.io/[^\n\'"]{0,80}?/honua[-_]server|honua-io/honua[-_]server[:@]', re.I),
+REFERENCES = {'names the server image': re.compile(r'ghcr\.io/[^\n\'"]{0,80}?/honua[-_]server|honua-io/honua[-_]server[:@]'
+                                                      r'|image\w*:\s*[\'"]?honua-io/honua-server', re.I),
               'uses an action of honua-server': re.compile(r'honua-io/honua-server/\.github/', re.I)}
+OWN_REPOSITORY = re.compile(r'\$\{\{\s*github\.repository\s*\}\}')
 CALLED = re.compile(r'uses:\s*[\'"]?\./\.github/workflows/([\w.-]+)')
 Sources = dict[str, str]
 
@@ -73,7 +76,7 @@ def signs(name: str, sources: Sources, seen: frozenset = frozenset()) -> set[str
 
 
 def named_workflows(contract: dict) -> set[tuple[str, str]]:
-    found = {(item['repo'], item['workflow']) for item in contract['notTesters']}
+    found = {(item['repo'], item['workflow']) for name in ('notTesters', planned_testers.FIELD) for item in contract[name]}
     for producer in (row['producer'] for row in contract['rows']):
         found |= {(producer['repo'], workflow) for workflow in producer.get('workflows', ())}
         found |= {(item['repo'], item['workflow']) for listed in producer.get('alsoTestedBy', {}).values() for item in listed}
@@ -94,7 +97,7 @@ def _local_sources() -> Sources:
 def remote_sources(repository: str, read: Callable[[str], object]) -> Sources:
     """The workflow files on the trunk of a repository."""
     listed = read(f'{window.API}/repos/{repository}/contents/.github/workflows?ref=trunk')
-    found = {item['name']: base64.b64decode(read(item['url'])['content']).decode()
+    found = {item['name']: OWN_REPOSITORY.sub(repository, base64.b64decode(read(item['url'])['content']).decode())
              for item in listed if Path(item['name']).suffix in ('.yml', '.yaml')}
     if not found:
         raise ValueError(f'{repository} lists no workflow')

@@ -156,8 +156,15 @@ listed as not counted.
 This list is kept by hand, so `server-testers.yml` checks it every day and after each change
 (`tools/tester_scan.py`). It reads the workflows of this repository, honua-server and the SDKs, and fails while one that can
 test a server is not named. It judges whole workflows, so check every job when you name one. It does not look into scripts,
-composite actions or workflows of other repositories. After a rename, keep both file names listed for 30 days. Add such a workflow to `alsoTestedBy`, or to `notTesters` with the reason why its failure says
-nothing about a candidate. **No verdict is green and nothing is promoted** until the latest check on trunk passed, within two
+composite actions or workflows of other repositories. After a rename, keep both file names listed for 30 days. Put each workflow in one of three lists:
+
+- `alsoTestedBy` of the row it answers for, with the jobs that test the server. Its run name or a job name must say
+  `source <commit>`. Without that, a failed run on any branch counts against every candidate that is not newer.
+- `testersOfPlannedCases`, with the case of the gate plan that will answer for it. The gate is not proven until then. The change
+  that builds the case must move the entry, or `validate` fails.
+- `notTesters`, with the reason why its failure says nothing about a candidate. Someone must be able to check the reason in the file.
+
+**No verdict is green and nothing is promoted** until the latest check on trunk passed, within two
 days and on the same release promise. The verdict shows this as a blocking limit.
 
 The same holds while an entry in `.trivyignore.yaml` or `.trivyignore`, or an ignore comment in a file of this repository,
