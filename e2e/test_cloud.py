@@ -5722,3 +5722,29 @@ class _CustodyTarget:
 def test_a_postgresql_cell_requires_a_managed_custody_root(target_name, managed, ok):
     availability, topology_valid = run_cloud._provision_availability(_CustodyTarget(managed), target_name)
     assert (availability.ok, topology_valid) == (ok, ok)
+
+
+def test_run_preserves_teardown_and_both_secret_cleanup_failure_reasons(monkeypatch):
+    monkeypatch.setenv("HONUA_CLOUD_TENANT_FIXTURE", "true")
+    monkeypatch.delenv("HONUA_UPDATE_ROLLBACK_ENABLED", raising=False)
+    target = _StubTarget()
+    monkeypatch.setattr(run_cloud, "REGISTRY", {"aws-ecs": lambda **kw: target})
+    state = {"cell": "aws-ecs/postgresql", "provisionAttempted": True, "transcriptSigner": "configured"}
+    monkeypatch.setattr(run_cloud, "provision_phase", lambda *a, **k: state)
+    monkeypatch.setattr(run_cloud, "journey_phase", lambda *a, **k: {"status": "pass"})
+    monkeypatch.setattr(run_cloud, "teardown_phase", lambda *a, **k: {
+        "status": "fail", "why": "teardown failed: destroy exit 1"})
+    monkeypatch.setattr(run_cloud, "_historical_transcript_signer_cleanup", lambda *a: True)
+    monkeypatch.setattr(run_cloud, "transcript_signer_secret_name", lambda *a: "signer-secret")
+    monkeypatch.setattr(run_cloud, "tenant_secret_name", lambda *a: "tenant-secret")
+
+    def fail_secret(name):
+        raise ValueError("signer boom") if name == "signer-secret" else OSError("tenant boom")
+
+    monkeypatch.setattr(run_cloud, "forget_secret", fail_secret)
+    report = run_cloud.run("aws-ecs", True, None)
+    assert report["status"] == "fail"
+    assert "teardown failed: destroy exit 1" in report["why"]
+    assert "run-owned transcript signer cleanup failed: ValueError" in report["why"]
+    assert "run-owned tenant secret cleanup failed: OSError" in report["why"]
+    assert report["cleanupFailures"] == ["owned-secret-delete-failed", "tenant-secret-delete-failed"]
