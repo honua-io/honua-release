@@ -127,8 +127,9 @@ class FakeAws:
         return [call[1] for call in self.calls]
 
 
-def run(fake, dry_run=False, clock=None):
-    return reaper.reap(fake, (CONFIG, dry_run), clock or reaper.Clock(now=lambda: NOW, monotonic=lambda: 0.0))
+def run(fake, dry_run=False, clock=None, run_status=lambda _run_id: 'completed'):
+    return reaper.reap(
+        fake, (CONFIG, dry_run), clock or reaper.Clock(now=lambda: NOW, monotonic=lambda: 0.0), run_status)
 
 
 def test_only_old_tagged_unkept_stacks_are_deleted():
@@ -187,14 +188,12 @@ def test_no_deletion_path_changes_a_stack_that_is_not_a_gate_runs_own(name, tags
     fake = FakeAws([stack(name, tags=tags, protected=protected, params=DEFAULT_INSTALL)])
     run(fake)
     # Without the lane role's own limits, so that only the tool's checks stand between it and the stack.
+    fake._as_lane = fake._answer
     with pytest.raises(ObservationError):
-        reaper.delete_stack(fake._answer, fake._by_ref(name), CONFIG.cfn_role_arn)
-    try:
+        reaper.delete_stack(fake, fake._by_ref(name), CONFIG.cfn_role_arn)
+    with pytest.raises(ObservationError):
         reaper.tear_down(fake, (name, '1'), CONFIG)
-    except (AwsCommandError, ObservationError):
-        pass
-    else:
-        pytest.fail('the teardown of a run accepted the stack')
+    assert not any(call[0] == 'rds' for call in fake.calls)
     assert not MUTATING.intersection(fake.operations())
     assert fake._by_ref(name)['StackStatus'] == 'CREATE_COMPLETE'
     assert fake._by_ref(name)['EnableTerminationProtection'] is protected
@@ -202,6 +201,7 @@ def test_no_deletion_path_changes_a_stack_that_is_not_a_gate_runs_own(name, tags
 
 @pytest.mark.parametrize('changes, fails', [
     ({'Tags': OWNED[:1]}, True), ({'Tags': []}, True), ({'StackStatus': 'UPDATE_IN_PROGRESS'}, True),
+    ({'StackStatus': 'UPDATE_FAILED'}, True), ({'StackStatus': 'IMPORT_COMPLETE'}, True),
     ({'Tags': [*OWNED, {'Key': 'keep', 'Value': 'x'}]}, False), ({'ParentId': 'parent'}, False),
     ({'CreationTime': YOUNG}, False),
 ])
@@ -211,6 +211,30 @@ def test_an_old_protected_stack_that_stays_fails_the_run_unless_it_is_kept_on_pu
     report = run(fake, dry_run=dry_run)
     assert [item['stack'] for item in report.skipped] == ['honua-gate-1']
     assert [item['stack'] for item in report.failed] == (['honua-gate-1'] if fails else [])
+    assert not MUTATING.intersection(fake.operations())
+
+
+OLDER_THAN_ANY_RUN = (NOW - dt.timedelta(hours=25)).isoformat()
+
+
+@pytest.mark.parametrize('created, fails', [(OLD, False), (OLDER_THAN_ANY_RUN, True)])
+def test_a_stack_whose_run_is_still_going_stays_and_the_report_says_so(created, fails):
+    fake = FakeAws([stack('honua-gate-1', created=created, protected=True), stack('honua-gate-2', tags=[
+        OWNED[0], {'Key': 'HonuaGateAttempt', 'Value': 'run-200-attempt-1'}])])
+    report = run(fake, run_status=lambda run_id: 'in_progress' if run_id == '1' else 'completed')
+    assert report.skipped == [{'stack': 'honua-gate-1', 'reason': 'its run is still in progress'}]
+    assert [item['stack'] for item in report.reaped] == ['honua-gate-2']
+    assert [item['stack'] for item in report.failed] == (['honua-gate-1'] if fails else [])
+    assert '| honua-gate-1 | skipped | its run is still in progress |' in reaper.step_summary(report)
+
+
+def test_a_stack_whose_run_cannot_be_read_stays_and_fails_the_sweep():
+    def unreadable(_run_id):
+        raise ObservationError('run 1 could not be read from GitHub')
+
+    fake = FakeAws([stack('honua-gate-1')])
+    assert run(fake, run_status=unreadable).failed == [
+        {'stack': 'honua-gate-1', 'reason': 'not deleted: run 1 could not be read from GitHub'}]
     assert not MUTATING.intersection(fake.operations())
 
 
@@ -348,7 +372,7 @@ def test_workflow_uses_the_gate_environment_and_chained_lane_role():
     job = workflow['jobs']['reap']
     assert job['environment'] == 'gate'
     assert "github.ref == 'refs/heads/trunk'" in job['if']
-    assert workflow['permissions'] == {'contents': 'read', 'id-token': 'write'}
+    assert workflow['permissions'] == {'actions': 'read', 'contents': 'read', 'id-token': 'write'}
     assumed = [step['with'] for step in job['steps'] if 'configure-aws-credentials' in step.get('uses', '')]
     assert assumed[0]['role-to-assume'] == '${{ vars.HONUA_GATE_RELEASE_ROLE_ARN }}'
     assert assumed[1]['role-to-assume'] == '${{ vars.HONUA_GATE_LANE_ROLE_ARN }}'

@@ -7,7 +7,7 @@ A stack from the customer installer package keeps its CloudTrail trail and the t
 The gate removes both after each delete; everything else a deleted stack left is reported, not deleted. What its
 template does not document as kept, and anything that could not be read, fails the run.
 An install with the default parameters turns on its own termination protection. It is turned off only for a disposable
-gate stack in the gate account; any other protected gate stack past the age limit fails the run, unless tagged keep.
+gate stack in the gate account, and only once its run is over; any other protected gate stack past the age limit fails the run, unless tagged keep.
 A drill that restores a database next to its stack tags the stack, and the restored copy is removed with it.
 """
 from __future__ import annotations
@@ -28,15 +28,19 @@ if str(TOOLS_DIR) not in sys.path:
 
 from gate_buckets import answer_unless, delete_bucket
 from gate_restored_databases import remove_restored_copy, restore_names, restores_database
+from gate_run_status import read_run_status, run_is_in_progress
 from gate_stack_protection import require_disposable_gate_stack, turn_off_termination_protection
 from gate_stacks import listed_gate_stacks
 from launch_stack_aws import AwsCliAdapter, AwsCommandError, disable_deletion_protection
 from launch_stack_observations import ObservationError, resource_summaries
 from leftover_reads import BUCKET, manual_snapshots, parse_time
+from native_ecs_attempt import describe_with_retry
 from stack_leftovers import describe_leftover, remaining_resources, template_resources, undocumented
 
 DEFAULT_REGION = 'us-east-1'
 MAX_AGE = dt.timedelta(hours=6)
+# No run of one install takes this long, so a run that still counts as going needs a person.
+MAX_RUN_AGE = dt.timedelta(hours=24)
 # A trail removal that failed after its stack was deleted is retried while the stack is this recent.
 RECENT_DELETION = dt.timedelta(hours=24)
 DELETION_BUDGET_SECONDS = 45 * 60
@@ -53,10 +57,14 @@ REAPABLE_STATUSES = frozenset({
     'CREATE_FAILED', 'ROLLBACK_FAILED', 'UPDATE_ROLLBACK_FAILED', 'DELETE_FAILED',
 })
 LISTED_STATUSES = sorted(REAPABLE_STATUSES | {
-    'CREATE_IN_PROGRESS', 'UPDATE_IN_PROGRESS', 'UPDATE_COMPLETE_CLEANUP_IN_PROGRESS',
+    'UPDATE_FAILED', 'IMPORT_COMPLETE', 'IMPORT_ROLLBACK_COMPLETE', 'IMPORT_ROLLBACK_FAILED',
+    'IMPORT_IN_PROGRESS', 'IMPORT_ROLLBACK_IN_PROGRESS', 'CREATE_IN_PROGRESS', 'UPDATE_IN_PROGRESS', 'UPDATE_COMPLETE_CLEANUP_IN_PROGRESS',
     'UPDATE_ROLLBACK_IN_PROGRESS', 'UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS',
     'ROLLBACK_IN_PROGRESS', 'DELETE_IN_PROGRESS', 'REVIEW_IN_PROGRESS',
 })
+
+
+RunStatus = Callable[[str], str | None]
 
 
 @dataclass(frozen=True)
@@ -117,7 +125,7 @@ def _outlived_its_run_protected(stack: dict, now: dt.datetime, reason: str) -> b
 
 
 def _describe(aws: Any, stack_ref: str) -> dict:
-    stacks = aws('cloudformation', 'describe-stacks', '--stack-name', stack_ref).get('Stacks', [])
+    stacks = describe_with_retry(aws, stack_ref).get('Stacks', [])
     if len(stacks) != 1:
         raise ObservationError('Missing or ambiguous gate stack')
     return stacks[0]
@@ -346,7 +354,23 @@ def _finish_recent_deletions(aws: Any, now: dt.datetime, report: ReapReport) -> 
         _finish_deleted(aws, stack, report)
 
 
-def reap(aws: Any, options: tuple[ReaperConfig, bool], clock: Clock = Clock()) -> ReapReport:
+def _belongs_to_a_live_run(stack: dict, now: dt.datetime, report: ReapReport, run_status: RunStatus) -> bool:
+    """A long round can outlast the age limit. A run that cannot be read may still be going, so its stack stays."""
+    name = stack['StackName']
+    try:
+        if not run_is_in_progress(_attempt_tag(stack) or '', run_status):
+            return False
+    except ObservationError as error:
+        report.failed.append({'stack': name, 'reason': f'not deleted: {error}'})
+        return True
+    report.skipped.append({'stack': name, 'reason': 'its run is still in progress'})
+    if now - parse_time(stack['CreationTime']) > MAX_RUN_AGE:
+        report.failed.append({'stack': name, 'reason': 'not deleted: its run is still in progress after 24 hours'})
+    return True
+
+
+def reap(aws: Any, options: tuple[ReaperConfig, bool], clock: Clock = Clock(),
+         run_status: RunStatus = read_run_status) -> ReapReport:
     report = ReapReport()
     started, now = clock.monotonic(), clock.now()
     if not options[1]:
@@ -358,6 +382,8 @@ def reap(aws: Any, options: tuple[ReaperConfig, bool], clock: Clock = Clock()) -
             report.skipped.append({'stack': stack['StackName'], 'reason': reason})
             if _outlived_its_run_protected(stack, now, reason):
                 report.failed.append({'stack': stack['StackName'], 'reason': f'protected, and not deleted: {reason}'})
+        elif _belongs_to_a_live_run(stack, now, report, run_status):
+            continue
         elif clock.monotonic() - started > DELETION_BUDGET_SECONDS:
             report.failed.append({'stack': stack['StackName'], 'reason': 'deletion time budget spent; next run'})
         else:
@@ -375,6 +401,7 @@ def owned_run_stack(aws: Any, name: str, attempt_id: str) -> dict | None:
         raise
     if _attempt_tag(stack) != attempt_id:
         raise ObservationError(f'{name} is not a gate stack of attempt {attempt_id}')
+    require_disposable_gate_stack(stack)
     return stack
 
 

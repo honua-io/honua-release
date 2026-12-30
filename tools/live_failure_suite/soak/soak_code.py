@@ -10,7 +10,7 @@ from typing import Callable
 CODE_PATHS = (
     ".github/actions/gate-operator", ".github/actions/gate-roles", ".github/workflows/live-failure-suite.yml",
     "tools/live_failure_suite", "tools/live_failure_stack.py", "tools/live_failure_evidence.py",
-    "tools/aws_refusals.py", "tools/gate_reservation.py", "tools/gate_stack_evidence.py", "tools/gate_stack_protection.py",
+    "tools/aws_refusals.py", "tools/gate_reservation.py", "tools/gate_run_status.py", "tools/gate_stack_evidence.py", "tools/gate_stack_protection.py",
     "tools/gate_stack_session.py", "tools/gate_stacks.py", "tools/image_platforms.py", "tools/launch_stack_aws.py",
     "tools/launch_stack_observations.py", "tools/native_ecs_attempt.py", "tools/reap_gate_stacks.py",
     "tools/runs_itself_install.py")

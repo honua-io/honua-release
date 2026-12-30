@@ -364,6 +364,33 @@ def test_prepare_delete_updates_stack_via_cfn_role_and_polls_until_complete(tmp_
     assert all('elbv2' not in cmd and 'rds' not in cmd for cmd in captured)
 
 
+def test_prepare_delete_leaves_a_protected_install_that_aws_agrees_to_delete(tmp_path, monkeypatch):
+    monkeypatch.setattr('launch_stack_aws.time.sleep', lambda _seconds: None)
+    live = {'status': 'CREATE_COMPLETE', 'protected': True}
+    changes: list[str] = []
+
+    def fake_runner(argv, **_kwargs):
+        if 'describe-stacks' in argv:
+            answer = _stack_doc(live['status'])
+            answer['Stacks'][0]['EnableTerminationProtection'] = live['protected']
+            return subprocess.CompletedProcess(argv, 0, json.dumps(answer), '')
+        operation = argv[argv.index('cloudformation') + 1]
+        changes.append(operation)
+        if operation == 'update-stack':
+            live['status'] = 'UPDATE_COMPLETE'
+        if operation == 'update-termination-protection':
+            assert '--no-enable-termination-protection' in argv and STACK_ID in argv
+            live['protected'] = False
+        if operation == 'delete-stack' and live['protected']:
+            return subprocess.CompletedProcess(argv, 254, '', 'An error occurred (ValidationError) when calling the DeleteStack operation: protected')
+        return subprocess.CompletedProcess(argv, 0, '{}', '')
+
+    aws = AwsCliAdapter(_config(tmp_path), runner=fake_runner)
+    aws.prepare_delete(STACK_ID)
+    aws('cloudformation', 'delete-stack', '--stack-name', STACK_ID)
+    assert changes == ['update-stack', 'update-termination-protection', 'delete-stack']
+
+
 @pytest.mark.parametrize('status', ['ROLLBACK_COMPLETE', 'CREATE_FAILED', 'DELETE_IN_PROGRESS', 'DELETE_COMPLETE'])
 def test_disable_deletion_protection_skips_non_updatable_stacks(status):
     calls: list[str] = []
