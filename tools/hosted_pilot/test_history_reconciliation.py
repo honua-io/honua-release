@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 HOSTED = Path(__file__).resolve().parent
 sys.path.insert(0, str(HOSTED))
@@ -73,12 +74,8 @@ class PinnedHistoryAuthentication(unittest.TestCase):
                 seen_contents.append(argv[-1].split('/contents/', 1)[1].split('?ref=', 1)[0])
             return self._call(argv)
 
-        original_env = history.ENV_ORIGINAL
-        history.ENV_ORIGINAL = expected_hashes
-        try:
+        with patch.object(history, 'ENV_ORIGINAL', expected_hashes):
             run, jobs, receipt, execution_sha = history.authenticate(self.record, call=call)
-        finally:
-            history.ENV_ORIGINAL = original_env
 
         self.assertEqual(run['id'], self.producer['runId'])
         self.assertEqual(len(jobs['jobs']), 1)

@@ -1,8 +1,10 @@
 """Pagination tests for custody completion recovery observation."""
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HOSTED = Path(__file__).resolve().parent
 sys.path.insert(0, str(HOSTED))
@@ -10,6 +12,7 @@ sys.path.insert(0, str(HOSTED.parent))
 
 import custody_completion
 import deploy
+import history_reconciliation
 
 
 class CustodyCompletionPagination(unittest.TestCase):
@@ -88,21 +91,38 @@ class CustodyCompletionPagination(unittest.TestCase):
 
         def call(argv):
             path = argv[-1]
+            if '/artifacts?' in path:
+                return json.dumps({
+                    'total_count': 2,
+                    'artifacts': [
+                        {'id': 1, 'name': 'hosted-pilot-custody-applied-102-1', 'digest': 'sha256:' + 'b' * 64},
+                        {'id': 2, 'name': 'hosted-pilot-phase-review-102-1-custody-only', 'digest': 'sha256:' + 'c' * 64},
+                    ],
+                }).encode()
             run_id = int(path.split('/runs/')[1].split('/')[0])
-            return (
-                '{"id":%d,"run_attempt":1,"head_sha":"%s",'
-                '"path":".github/workflows/hosted-pilot-bootstrap.yml",'
-                '"event":"workflow_dispatch","head_branch":"trunk",'
-                '"status":"completed","conclusion":"failure"}'
-            % (run_id, 'a' * 40)).encode()
+            conclusion = 'failure' if run_id == 101 else 'success'
+            return json.dumps({
+                'id': run_id,
+                'run_attempt': 1,
+                'head_sha': 'a' * 40,
+                'path': '.github/workflows/hosted-pilot-bootstrap.yml',
+                'event': 'workflow_dispatch',
+                'head_branch': 'trunk',
+                'status': 'completed',
+                'conclusion': conclusion,
+            }).encode()
 
-        with self.assertRaisesRegex(ValueError, 'authenticated successful custody recovery required'):
-            custody_completion.observe_successful_recovery(
+        with patch.object(history_reconciliation, 'native_artifact', return_value=json.loads(payloads[keys[1]])), \
+                patch.object(history_reconciliation, 'authenticate', return_value=({}, {}, {}, None)):
+            result = custody_completion.observe_successful_recovery(
                 self.configuration, self.binding, self.original, self.work, aws=aws, call=call,
             )
         self.assertEqual(len(list_calls), 2)
         self.assertTrue(all('--no-paginate' in args for args in list_calls))
         self.assertEqual(head_keys, keys)
+        self.assertEqual(result['successful_recovery']['producer']['runId'], 102)
+        self.assertEqual([item['producer']['runId'] for item in result['retained_unsuccessful_completions']], [101])
+        self.assertTrue((self.work / 'original-successful-custody.json').exists())
 
     def test_missing_is_truncated_remains_incomplete(self):
         with self.assertRaisesRegex(ValueError, 'custody completion inventory incomplete'):

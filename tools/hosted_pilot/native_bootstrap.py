@@ -179,7 +179,8 @@ def sql_identities(connection, config, credentials, *, guard):
             privilege = 'UPDATE' if table in StudioFixtureDatabase.PROTECTED else 'DELETE, UPDATE'
             connection.execute(sql.SQL('GRANT '+privilege+' ON TABLE {} TO {}').format(sql.Identifier('honua', table), sql.Identifier(config['cleanupRole'])))
         connection.execute(sql.SQL('GRANT CREATE ON SCHEMA honua_data TO {}').format(sql.Identifier(config['cleanupRole'])))
-        connection.execute(sql.SQL('GRANT {} TO {} WITH SET TRUE, INHERIT FALSE').format(
+        # Plain grant supports PostgreSQL 15 as well as 16+, since WITH SET/INHERIT requires 16+.
+        connection.execute(sql.SQL('GRANT {} TO {}').format(
             sql.Identifier(config['cleanupRole']), sql.Identifier(config['appRole'])))
         connection.execute(sql.SQL('ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA honua_data GRANT SELECT ON TABLES TO {}').format(
             sql.Identifier(config['appRole']), sql.Identifier(config['observerRole'])))
