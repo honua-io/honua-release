@@ -99,6 +99,28 @@ def candidate(tmp_path) -> Path:
 
 
 
+def _readme_signer_errors(readme: str, policy: dict) -> list[str]:
+    lower = " ".join(readme.lower().split())
+    errors = []
+    for stale in ("nominates a signer only for honua-release", "names no signer", "nominates no signer"):
+        if stale in lower:
+            errors.append(f"README contains stale claim: {stale!r}")
+    for repo, entry in (policy.get("repositories") or {}).items():
+        if entry.get("signers") and repo.lower() not in lower:
+            errors.append(f"README omits nominated repository {repo}")
+        for signer_id in entry.get("signers") or []:
+            if signer_id.lower() not in lower:
+                errors.append(f"README omits nominated signer {signer_id}")
+    return errors
+
+
+def test_release_controls_readme_matches_nominated_signers():
+    readme = (ROOT / "certification/release-controls/README.md").read_text(encoding="utf-8")
+    policy = load_policy()
+    assert _readme_signer_errors(readme, policy) == []
+    assert _readme_signer_errors("The policy names no signer.", policy)
+
+
 def test_committed_policy_binds_publication_tags_to_the_promote_workflow_identity():
     committed = load_policy()
     signers = {signer["id"]: signer for signer in committed["signers"]}
