@@ -19,6 +19,7 @@ def built(rule: dict) -> dict:
     """The rule once a live run has measured its limits."""
     rule = copy.deepcopy(rule)
     rule.pop('provisional', None)
+    rule.pop('unconfirmed', None)
     rule['recovery'].setdefault('maxSeconds', 950)
     if 'repair' in rule:
         rule['repair'].setdefault('maxSeconds', 900)
@@ -30,13 +31,18 @@ def installed(rule: dict, stack: str = STACK, created: str = '2026-12-10T00:10:0
     return {'stackId': stack, 'createdAt': created, 'parameters': parameters, 'databaseMultiAz': parameters['Availability'] == 'High'}
 
 
+BEFORE = -310
+
+
 def sampled(start: dt.datetime, times: range, bad: range = range(0)) -> list[dict]:
     return [{'at': moment(start, at), 'requests': 5, 'failures': 5 if at in bad else 0} for at in times]
 
 
 def _seen(effect: dict) -> dict:
     """The planned effect: the first allowed value, one zone for `same` and another one for `not`."""
-    return {field: expected[0] if isinstance(expected, list) else expected.get('min', 'zone-a' if 'same' in expected else 'zone-b')
+    examples = {'same': lambda _: 'zone-a', 'not': lambda _: 'zone-b', 'min': int, 'atLeast': lambda _: 1, 'without': lambda _: '',
+                'startsWith': lambda text: text + '1'}
+    return {field: expected[0] if isinstance(expected, list) else next(examples[name](value) for name, value in expected.items())
             for field, expected in effect.items()}
 
 
@@ -71,7 +77,7 @@ def _service(rule: dict, start: dt.datetime, back: int, over: int) -> dict:
     if 'onNewInstall' in rule['recovery']:
         return {'service': sampled(start, range(35, over + 320, 10)),
                 'newInstall': installed(rule, STACK.replace('lab', 'lab-restored'), moment(start, 25))}
-    return {'service': sampled(start, range(-20, over + 310, 10), range(0) if 'neverFails' in rule['recovery'] else range(10, back, 10))}
+    return {'service': sampled(start, range(BEFORE, over + 310, 10), range(0) if 'neverFails' in rule['recovery'] else range(10, back, 10))}
 
 
 def _loss(rule: dict, name: str, number: int) -> dict:
@@ -84,8 +90,10 @@ def _loss(rule: dict, name: str, number: int) -> dict:
             'inbox': {'from': moment(start, -10), 'until': moment(start, over + 300), 'count': len(messages), 'messages': messages},
             'manualSteps': [], 'checks': {check['what']: _check(check, start, length, over) for check in rule['checks']}} | _writes(start, over)
     loss |= _job(rule, start, number) if 'jobMustFinish' in rule else _service(rule, start, back, over)
+    if 'before' in planned:
+        loss['fault']['before'] = {'at': moment(start, -60), 'seen': _seen(planned['before'])}
     if 'maxReadOutageSeconds' in rule:
-        loss['reads'] = sampled(start, range(-20, over + 310, 10), range(10, 20, 10))
+        loss['reads'] = sampled(start, range(BEFORE, over + 310, 10), range(10, 20, 10))
     return loss | (_repair(rule['repair'], start) if 'repair' in rule else {})
 
 

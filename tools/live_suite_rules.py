@@ -6,6 +6,7 @@ from live_failure_suite import CASES, StackVariant
 AVAILABILITY = {None: None, StackVariant.STANDARD: 'Standard', StackVariant.HIGH_AVAILABILITY: 'High'}
 NEEDS_FAULT_RULE = frozenset({'worker_killed_mid_job', 'storage_outage', 'storage_throttled', 'database_connections_exhausted', 'zone_loss',
                               'origin_unreachable', 'restore_boots_product', 'failed_rollback_repaired'})
+WRITES_STOP = frozenset({'database_connections_exhausted', 'origin_unreachable', 'restore_boots_product'})
 
 
 def suite_rule(case: str) -> dict:
@@ -37,6 +38,8 @@ def case_problems(case: dict) -> list[str]:
     name = case['id']
     if name in NEEDS_FAULT_RULE and 'fault' not in case:
         return ['this case needs a fault rule']
+    if 'fault' in case and ('writesStop' in case['fault']) != (name in WRITES_STOP):
+        return [f'writesStop holds for {sorted(WRITES_STOP)} and for no other case']
     if name in NEEDS_FAULT_RULE and name not in CASES and 'missing' not in case:
         return ['the live suite has no such case, so something is still missing']
     if name not in CASES:
