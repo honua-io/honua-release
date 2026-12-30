@@ -60,6 +60,14 @@ def test_nothing_is_killed_before_every_agent_has_registered(subject):
     assert not subject.aws.did("fis", "start-experiment")
 
 
+@pytest.mark.parametrize("activation", [
+    {"RegistrationLimit": 2}, {"ExpirationDate": "2027-01-20T00:00:00+00:00"}, {"ExpirationDate": None}, {"Tags": []}])
+def test_nothing_is_killed_while_an_activation_could_register_more(subject, activation):
+    subject.aws.activation = activation
+    red(subject.run(CASE), "allows more than one node or more than 10 minutes")
+    assert not subject.aws.did("fis", "start-experiment")
+
+
 @pytest.mark.parametrize("server, stop_code, problem", [
     ({"exitCode": 0}, "EssentialContainerExited", "exit code 0, not 137"),
     ({"exitCode": 143}, "EssentialContainerExited", "exit code 143, not 137"),

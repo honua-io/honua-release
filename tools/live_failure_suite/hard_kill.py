@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import json
 from typing import Any
 
+from .assertions import parse_utc
 from .aws_calls import AwsCall, all_pages
 from .fault_agent import SERVER_CONTAINER
 from .procedures import check
@@ -20,6 +21,9 @@ KILL_JOB_ROWS = int(round(MEASURED_ROWS_PER_SECOND * EXPERIMENT_START_SECONDS * 
 AGENT_READY_LIMIT_SECONDS = 900.0
 STOP_FACTS_LIMIT_SECONDS = 300.0
 REMOVAL_LIMIT_SECONDS = 300.0
+ACTIVATION_LIFE_SECONDS = 600
+# The task sets the end of the activation by its own clock, AWS the start.
+CLOCK_SLACK_SECONDS = 60
 KILLED_STOP_CODE = "EssentialContainerExited"
 KILLED_EXIT_CODE = 137
 TASK_TAG = "ECS_TASK_ARN"
@@ -37,14 +41,29 @@ class Registrations:
 
     def left(self, task: str) -> list[str]:
         """The registration and the activation of a task that has stopped."""
-        found = all_pages(self.aws, ("ssm", "describe-activations"), "ActivationList")
         return [f"managed node {node['InstanceId']}" for node in self._nodes(task)] + [
-            f"activation {item['ActivationId']}" for item in found
-            if {"Key": TASK_TAG, "Value": task} in (item.get("Tags") or [])]
+            f"activation {item['ActivationId']}" for item in self._activations(task)]
+
+    def too_wide(self, task: str) -> list[str]:
+        """Why an activation could register more than its own task; no permission can limit this."""
+        activations = self._activations(task)
+        return [] if activations and all(map(_registers_one_node_soon, activations)) else [
+            f"the activation of task {task} is missing, or allows more than one node or more than "
+            f"{ACTIVATION_LIFE_SECONDS // 60} minutes"]
+
+    def _activations(self, task: str) -> list[dict[str, Any]]:
+        return [item for item in all_pages(self.aws, ("ssm", "describe-activations"), "ActivationList")
+                if {"Key": TASK_TAG, "Value": task} in (item.get("Tags") or [])]
 
     def _nodes(self, task: str) -> list[dict[str, Any]]:
         filters = json.dumps([{"Key": f"tag:{TASK_TAG}", "Values": [task]}])
         return all_pages(self.aws, ("ssm", "describe-instance-information", "--filters", filters), "InstanceInformationList")
+
+
+def _registers_one_node_soon(activation: dict[str, Any]) -> bool:
+    created, expires = (parse_utc(str(activation.get(name))) for name in ("CreatedDate", "ExpirationDate"))
+    return bool(activation.get("RegistrationLimit") == 1 and created and expires
+                and (expires - created).total_seconds() <= ACTIVATION_LIFE_SECONDS + CLOCK_SLACK_SECONDS)
 
 
 def kill_problems(task: dict[str, Any]) -> list[str]:
@@ -80,6 +99,9 @@ class WorkerKilledWithoutWarning(WorkerKilledMidJob):
     def prepare(self) -> None:
         self.harness.deadline.wait_until(
             self._every_agent_is_ready, (AGENT_READY_LIMIT_SECONDS, "the agent of every task to register"))
+        problems = [text for task in self.harness.stack.running_task_arns() for text in self.registrations.too_wide(task)]
+        if problems:
+            raise RuntimeError("; ".join(problems))
         super().prepare()
 
     def _every_agent_is_ready(self) -> bool:

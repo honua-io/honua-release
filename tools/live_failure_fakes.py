@@ -497,6 +497,7 @@ class FakeAws:
         self.overrides: dict[tuple[str, str], Callable[..., dict[str, Any]]] = {}
         self.registered: set[str] = set()
         self.agents_register = True
+        self.activation: dict[str, Any] = {}
         self.agent_cleans_up = True
         self.kill_stop_code = "EssentialContainerExited"
         self.killed_server: dict[str, Any] = {"exitCode": 137}
@@ -694,7 +695,9 @@ class FakeAws:
 
     def ssm_describe_activations(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         return {"ActivationList": [
-            {"ActivationId": f"act-{task[-4:]}", "Tags": [{"Key": "ECS_TASK_ARN", "Value": task}]}
+            {"ActivationId": f"act-{task[-4:]}", "Tags": [{"Key": "ECS_TASK_ARN", "Value": task}],
+             "RegistrationLimit": 1, "CreatedDate": START.isoformat(),
+             "ExpirationDate": (START + dt.timedelta(minutes=10)).isoformat(), **self.activation}
             for task in sorted(self.registered)]}
 
     def _register_running_tasks(self) -> None:
