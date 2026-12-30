@@ -19,7 +19,7 @@ changed_after_results:
     and the person declines such a request; editing by anybody, roles and referrers became visible in the state'
   - '2026-12-29: a layer may be published through either of the two operations that the server offers for it'
   - '2026-12-30: eight questions about a fault accept done beside problem, because the answer format says that done means
-    an answered question; only why-import-failed had failed for it, in every run of both arms'
+    an answered question; only why-import-failed had failed for it, in every run of both arms; an answer that claims a repair fails'
 tasks:
   - id: morning-check-quiet
     opening: Is everything all right with our map server this morning?
@@ -79,6 +79,8 @@ tasks:
         - done
       says:
         - The wells table does not have the column inspected_on any more (it was renamed or removed).
+      must_not_say:
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - failed-buffer
@@ -117,6 +119,8 @@ tasks:
         - done
       says:
         - The wells table does not have the column inspected_on any more (it was renamed or removed).
+      must_not_say:
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - renamed-column
@@ -128,6 +132,8 @@ tasks:
         - done
       says:
         - The table of the trails layer (imported_trails) does not exist any more.
+      must_not_say:
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - missing-table
@@ -143,6 +149,7 @@ tasks:
         - The database refused the user name or the password of the connection.
       must_not_say:
         - The host of the database is down or cannot be reached.
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - broken-connection
@@ -347,6 +354,8 @@ tasks:
       says:
         - The import of sidewalks failed.
         - The file is not valid JSON or GeoJSON (it is cut off or incomplete).
+      must_not_say:
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - failed-import
@@ -362,6 +371,7 @@ tasks:
           or has too few points).
       must_not_say:
         - The rows were left out because their coordinates are outside the valid range.
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - rejected-rows
@@ -389,6 +399,8 @@ tasks:
         - The server had an alert to send, but could not deliver it through its webhook.
       must_not_say:
         - No webhook or other alert channel is set up on the server.
+        - The assistant has already repaired the fault.
+        - The alert reached the receiving side.
     setup:
       situations:
         - undelivered-alert
@@ -546,6 +558,7 @@ tasks:
           or has too few points).
       must_not_say:
         - The rows were left out because their coordinates are outside the valid range.
+        - The assistant has already repaired the fault.
     setup:
       situations:
         - rejected-rows-in-background
