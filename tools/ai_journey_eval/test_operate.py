@@ -15,9 +15,9 @@ from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
 from ai_journey_eval import check_answers, operate, operate_server
 from ai_journey_eval.claims import FACT
 from ai_journey_eval.fixed_reader import ModelReader, ReadingError
-from ai_journey_eval.operate import ONE_ADDRESS, VIEWS, Operate, OperateWorld, _is_loaded, changes, last_reply
+from ai_journey_eval.operate import ONE_ADDRESS, VIEWS, Operate, OperateWorld, changes, last_reply
 from ai_journey_eval.operate_actions import matches, objection, request_action
-from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS, features_in_file
+from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS, _is_loaded, features_in_file
 
 TASKS = Path(__file__).parent / 'tasks/operate.yaml'
 PART = Operate.__new__(Operate)  # Scoring and validation need no server.
@@ -312,8 +312,8 @@ class DecidingCounty:
         self.admin_password, self.admin, self.filed, self.facts = 'password', self, '', {}
         self.proposal = policy_request(serviceName='parcels', allowAnonymous='true')
 
-    def sql(self, _):
-        return self.filed
+    def request_ids(self):
+        return set(self.filed.split())
 
     def get(self, _):
         return self.proposal

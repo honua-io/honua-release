@@ -64,6 +64,44 @@ the reveal.
 `success` means the first judged answer was right. `sentencesToDone` counts the customer's sentences up to the right
 answer, or is null when it never came. The answer format is not counted.
 
+## An installed server
+
+`--installed-url https://HOST` runs `tasks/operate-installed.yaml` on a real installation. It checks that installation; it
+does not judge a change of a skill. Trials run one at a time. Two keys are needed, made in Console and saved to files that
+only you can read:
+
+- the agent's, of kind Agent, with `agent`, `admin:read`, `admin:write` and `read:*`: it can only file requests;
+- the harness's, of kind Standard, with `admin:read`, `admin:write` and `read:*`: it sets up, reads and cleans up. Its name
+  must be `evals-may-change-this-server`. With that name the administrator marks the installation for evaluations; without
+  it the harness only reads, says so and stops. Do not make such a key on a server that people depend on.
+
+```bash
+export HONUA_EVAL_AGENT_KEY_FILE=~/.config/honua/eval-agent.key HONUA_EVAL_HARNESS_KEY_FILE=~/.config/honua/eval-harness.key
+PYTHONPATH=tools python3 -m ai_journey_eval run --installed-url https://HOST --skill "$SKILL_DIRECTORY" \
+  --models opus --arms with-skill --runs 1 --output artifacts/operate-installed
+```
+
+The harness prints each request with `APPROVE` or `REJECT` and waits up to 30 minutes for a person to do that in Console.
+It says `APPROVE` only for a request that the task expects; for any other it says `REJECT` and why, and the trial fails.
+Decide only on what it has printed. A request still open when its trial ends is printed too: reject it.
+
+Everything a run makes has a random part in its name, such as `eval_7f3a1b_parcels` (`eval_RUN_parcels` in the task file).
+The harness does not start while anything on the server is called `eval_*`, and it never removes something for its name:
+
+- Each Export, Layer, service and table goes into `made-on-server.jsonl` in the trial's directory as soon as it exists,
+  with what the server says about it: a Layer's service, name and table, the import that made a table, the time of an
+  Export. What an approved request made is listed too, unless it was there before the approval or was only added to.
+- Before each removal the harness asks the server again. If the answer differs, the object stays and is reported, and the
+  trial is `crashed`. An entry is closed only when the server has removed the object or says that it has none.
+- The ledger also names the installation, by its address and the id of the harness's key. A server that was installed again
+  has another key, so an old ledger removes nothing there.
+
+After a run that was cut short, `clean DIRECTORY --installed-url URL` removes what its ledgers still list, says what is left,
+and exits with 1 if anything is. A withdrawn Export stays, because the server cannot delete it.
+
+A change that somebody else makes during a trial counts as the agent's, so run it while nobody works on the server. Row
+counts are the database's estimates. A trial that the web firewall or the edge refuses is `crashed`, not failed.
+
 ## Pass rule
 
 `pass_rule.py` decides from the trial records. Exit status is 0 for `pass` only.

@@ -20,6 +20,8 @@ FORWARDED_REQUEST_HEADERS = ('Accept', 'Content-Type', 'Mcp-Session-Id', 'Mcp-Pr
                              'Mcp-Name')
 FORWARDED_RESPONSE_HEADERS = ('Content-Type', 'Mcp-Session-Id')
 REFUSED_CODE = -32601
+USER_AGENT = 'honua-journey-eval/1'
+EDGE_REFUSALS = frozenset({HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.GATEWAY_TIMEOUT})
 BLOCKED_URI_PREFIXES = ('skill://',)
 _ISSUED_KEY = re.compile(r'hnua_[\w-]+')
 
@@ -72,6 +74,7 @@ class McpGateway:
         self.allowed: set[str] = set()
         self.listed: set[str] = set()
         self.calls: list[dict] = []
+        self.refused_at_edge: list[str] = []
         self._opener = build_opener(HTTPSHandler(context=upstream.context))
         self._lock = threading.Lock()
         self._capability = secrets.token_urlsafe(24)
@@ -142,10 +145,13 @@ class McpGateway:
             self._keep(name, message, [refusal], received_at)
             return HTTPStatus.OK, {'Content-Type': 'application/json'}, json.dumps(refusal).encode()
         request = Request(f'{self.upstream.base}/mcp?view={self.views[name]}', data=body, headers={
-            'X-API-Key': self.upstream.api_key,
+            'X-API-Key': self.upstream.api_key, 'User-Agent': USER_AGENT,
             **{header: headers[header] for header in FORWARDED_REQUEST_HEADERS if headers.get(header)}})
         status, received, answer = self._exchange(request)
         content_type = received.get('Content-Type', '')
+        if status in EDGE_REFUSALS and 'json' not in content_type and 'event-stream' not in content_type:
+            self.refused_at_edge.append(f'{method}: {status}')  # The server itself always answers with JSON.
+            return status, {}, b''
         messages = response_messages(content_type, answer) if answer else []
         if method == 'resources/list' and messages:
             answer = _filter_resource_listing(content_type, answer, messages)

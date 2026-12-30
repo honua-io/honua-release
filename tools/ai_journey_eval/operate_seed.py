@@ -35,6 +35,11 @@ def table(name: str) -> str:
     return f'{IMPORT_SCHEMA}.imported_{name}'
 
 
+def _is_loaded(feature: dict, row: dict) -> bool:
+    shapes = [value['coordinates'] for value in row.values() if isinstance(value, dict) and 'coordinates' in value]
+    return feature['properties'].items() <= row.items() and feature['geometry']['coordinates'] in shapes
+
+
 def points(count: int, latitude: float) -> bytes:
     features = [{'type': 'Feature', 'properties': {'name': f'site {index}', LOST_COLUMN: '2026-05-04'},
                  'geometry': {'type': 'Point', 'coordinates': [-157.8 - index * 1e-3, latitude]}}
@@ -106,6 +111,38 @@ class County:
         for bring_about in situations:
             bring_about(self)
 
+    def request_ids(self) -> set[str]:
+        """Read from the database: the API lists a request only until somebody has decided on it."""
+        return set(self.server.sql('SELECT proposal_id FROM honua.operation_proposals').split())
+
+    def table_state(self) -> dict[str, object]:
+        state: dict[str, object] = {}
+        for row in filter(None, self.server.sql(
+                "SELECT table_name, (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', "
+                "table_schema, table_name), false, true, '')))[1]::text FROM information_schema.tables "
+                f"WHERE table_schema = '{IMPORT_SCHEMA}' AND table_name LIKE 'imported\\_%' "
+                f"AND table_name <> '{self.locked_table}' ORDER BY 1").splitlines()):
+            name, rows = row.split('|')
+            dataset = name.removeprefix('imported_')
+            state[f'table {dataset}'] = int(rows)
+            if features := features_in_file(self.files, dataset):
+                state[f'table {dataset} holds its file'] = self._holds(name, features)
+        return state
+
+    def export_state(self) -> dict[str, object]:
+        """The list leaves out the versions of an Export that was withdrawn; its own page has them."""
+        state: dict[str, object] = {}
+        for export in self.admin.every_item_by_offset(f'{ADMIN}/exports'):
+            state[f'export {export["id"]}'] = export['status']
+            state[f'export {export["id"]} versions'] = len(
+                self.admin.get(f'{ADMIN}/exports/{export["id"]}')['versions'])
+        return state
+
+    def _holds(self, table_name: str, features: list[dict]) -> bool:
+        rows = [json.loads(line) for line in
+                self.server.sql(f'SELECT to_jsonb(loaded) FROM {IMPORT_SCHEMA}.{table_name} loaded').splitlines()]
+        return all(any(_is_loaded(feature, row) for row in rows) for feature in features)
+
     def create_key(self, name: str, permissions: list[str], kind: str = 'standard') -> dict:
         return self.admin.send('POST', f'{ADMIN}/api-keys', {'name': name, 'kind': kind, 'permissions': permissions,
                                                              'expiresAt': None})
@@ -117,7 +154,7 @@ class County:
         return self.admin.get(f'{ADMIN}/jobs')['items']
 
     def job_state(self, identifier: str) -> str:
-        return next(item['status'] for item in self.jobs() if item['jobId'] == identifier)
+        return self.admin.get(f'{ADMIN}/jobs/{identifier}')['status']
 
     def wait_for_job(self, identifier: str, meanwhile: Callable[[str], object] = lambda _: None) -> None:
         deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
