@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       stack_variant:
-        description: Install variant (database_failover, part of the core, failure and all sets, needs high-availability)
+        description: Install variant (core and failure need high-availability for database_failover; load needs standard for mixed_load_rolling_update)
         required: true
         type: choice
         options:

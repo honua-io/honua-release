@@ -11,23 +11,30 @@ from types import SimpleNamespace
 import pytest
 
 from tools.live_failure_fake_service import Answer
-from tools.live_failure_fakes import INSTALL_RESOURCES
-from tools.live_failure_lab import HA, lab
+from tools.live_failure_fakes import INSTALL_RESOURCES, Timeline, World
+from tools.live_failure_lab import HA, STANDARD, lab
 from tools.live_failure_suite import get_case
-from tools.live_failure_suite.injectors import TargetContext, change_set_overrides
+from tools.live_failure_suite.injectors import (
+    InjectionGuardError,
+    TargetContext,
+    change_set_overrides,
+    validate_case_variant,
+)
 from tools.live_failure_suite.load_driver import LoadTarget, MixedLoadConfig, MixedLoadDriver
 from tools.live_failure_suite.service_api import http_sender
 from tools.live_failure_suite.waiting import Clock
 
 
-def test_mixed_load_rolling_update_scales_out_and_in_on_high_availability_install():
-    summary = lab(HA).run("mixed_load_rolling_update")
-    assert summary.overall == "pass", [item.error for item in summary.results]
-    [result] = summary.results
-    by_name = {item.name: item for item in result.assertions}
-    assert by_name["scaled_out_under_load"].measured == {"baseline": 2, "peak": 3}
-    assert by_name["scaled_in_after_load"].passed is True
-    assert by_name["load_error_rate_bounded"].measured["targetRequestsPerMinute"] == 2400.0
+def test_mixed_load_rolling_update_is_rejected_on_high_availability_install():
+    ha_world, standard_world = World(variant=HA), World(variant=STANDARD)
+    assert (ha_world.min_tasks, ha_world.max_tasks) == (2, 2)
+    assert (standard_world.min_tasks, standard_world.max_tasks) == (1, 2)
+    with pytest.raises(InjectionGuardError):
+        validate_case_variant(get_case("mixed_load_rolling_update"), HA)
+    subject = lab(HA)
+    with pytest.raises(InjectionGuardError, match="requires stack variant 'standard'"):
+        subject.run("mixed_load_rolling_update")
+    assert subject.aws.did("cloudformation", "execute-change-set") == 0
 
 
 def test_mixed_load_rolling_update_fails_when_rate_stays_below_scale_out_threshold(monkeypatch):
@@ -64,26 +71,76 @@ def test_mixed_load_rolling_update_fails_when_scale_in_does_not_happen(monkeypat
     assert "scale back in" in summary.results[0].error
 
 
-def test_mixed_load_rolling_update_fails_when_one_burst_drops_during_update():
+def test_mixed_load_rolling_update_fails_when_small_burst_drops_during_ecs_deployment():
     subject = lab()
     original_features = subject.service._features
-    dropped = {"remaining": 25}
+    dropped = {"remaining": 5}
 
-    def drop_burst_during_update(method, path, options):
-        if (subject.world.status == "UPDATE_IN_PROGRESS"
-                and method == "GET" and options.get("params") == {"limit": 1}
+    def drop_burst_during_deployment(method, path, options):
+        deploying = any(item.get("status") == "IN_PROGRESS" for item in subject.world.deployments)
+        if (deploying and method == "GET" and options.get("params") == {"limit": 1}
                 and dropped["remaining"] > 0):
             dropped["remaining"] -= 1
             subject.world.note_request()
             return Answer(502)
         return original_features(method, path, options)
 
-    subject.service._features = drop_burst_during_update
+    subject.service._features = drop_burst_during_deployment
+    summary = subject.run("mixed_load_rolling_update")
+    assert summary.overall == "fail"
+    by_name = {item.name: item for item in summary.results[0].assertions}
+    measured = by_name["load_error_rate_bounded"].measured
+    assert by_name["load_error_rate_bounded"].passed is False
+    assert measured["updateFailed"] == 5
+    assert measured["updateSent"] < 4000
+
+
+def test_mixed_load_rolling_update_fails_when_requests_drop_during_scale_in():
+    subject = lab()
+    original_features = subject.service._features
+    original_scale_in = subject.world.scale_in
+    draining = {"remaining": 0}
+
+    def drain_then_retire():
+        draining["remaining"] = 10
+        subject.world.time.after(3, original_scale_in)
+
+    def drop_while_draining(method, path, options):
+        if draining["remaining"] > 0 and method == "GET" and options.get("params") == {"limit": 1}:
+            draining["remaining"] -= 1
+            subject.world.note_request()
+            return Answer(502)
+        return original_features(method, path, options)
+
+    subject.world.scale_in = drain_then_retire
+    subject.service._features = drop_while_draining
+    summary = subject.run("mixed_load_rolling_update")
+    assert summary.overall == "fail"
+    by_name = {item.name: item for item in summary.results[0].assertions}
+    measured = by_name["load_error_rate_bounded"].measured
+    assert by_name["load_error_rate_bounded"].passed is False
+    assert measured["scaleInSent"] > 0
+    assert measured["scaleInFailed"] == 10
+    assert measured["scaleInErrorRate"] > 0.001
+
+
+def test_mixed_load_rolling_update_fails_when_scale_in_writes_are_lost():
+    subject = lab()
+    original_create = subject.service._create_feature
+
+    def drop_scale_in_writes(feature):
+        answer = original_create(feature)
+        probe_id = str((feature.get("properties") or {}).get("probe_id") or "")
+        if subject.world.status == "UPDATE_COMPLETE" and "-load-" in probe_id:
+            subject.service.features[str(answer.body["id"])] = {}
+        return answer
+
+    subject.service._create_feature = drop_scale_in_writes
     summary = subject.run("mixed_load_rolling_update")
     assert summary.overall == "fail"
     by_name = {item.name: item for item in summary.results[0].assertions}
     assert by_name["load_error_rate_bounded"].passed is False
-    assert by_name["load_error_rate_bounded"].measured["updateFailed"] == 25
+    assert by_name["load_error_rate_bounded"].measured["lostWrites"] > 0
 
 
 def test_mixed_load_rolling_update_fails_when_acknowledged_load_writes_are_lost():
@@ -143,18 +200,65 @@ def test_mixed_load_driver_overlaps_requests_and_paces_independently_of_polling(
                 counter["id"] += 1
                 return str(counter["id"])
 
+    rate_per_second = 100.0
     config = MixedLoadConfig(
-        concurrency=4, reads_per_write=4, requests_per_target_per_minute=6000.0, max_error_rate=0.001)
+        concurrency=4,
+        reads_per_write=4,
+        requests_per_target_per_minute=rate_per_second * 60.0,
+        scale_in_requests_per_target_per_minute=1500.0,
+        max_error_rate=0.001,
+    )
     driver = MixedLoadDriver(LoadTarget(BlockingLayer(), "probe-real", 1), config, Clock())
+    started = time.monotonic()
     driver.start()
     try:
         assert overlapping_seen.wait(timeout=2.0), "requests did not overlap concurrently"
-        time.sleep(0.1)
+        post_barrier_started = time.monotonic()
+        time.sleep(0.25)
     finally:
         driver.stop()
+    stopped = time.monotonic()
     snapshot = driver.snapshot()
     assert snapshot.peak_in_flight >= 2
     assert snapshot.overall.reads_sent > 0 and snapshot.overall.writes_sent > 0
+    lower_bound = max(4, int((stopped - post_barrier_started) * rate_per_second * 0.35))
+    upper_bound = int((stopped - started) * rate_per_second) + 12
+    assert lower_bound <= snapshot.overall.total_sent <= upper_bound
+
+
+def test_mixed_load_driver_paces_scale_out_and_reduced_scale_in_rates():
+    timeline = Timeline()
+    counter = {"id": 0}
+    counter_lock = threading.Lock()
+
+    class CountingLayer:
+        def read_items(self):
+            return {"numberMatched": 1}
+
+        def write_load_feature(self, _probe_id, _written_at):
+            with counter_lock:
+                counter["id"] += 1
+                return str(counter["id"])
+
+    config = MixedLoadConfig(
+        concurrency=4,
+        reads_per_write=9,
+        requests_per_target_per_minute=1200.0,
+        scale_in_requests_per_target_per_minute=300.0,
+        max_error_rate=0.001,
+    )
+    driver = MixedLoadDriver(LoadTarget(CountingLayer(), "probe-paced", 1), config, timeline.clock())
+    driver.start()
+    try:
+        timeline.advance(60.0)
+        steady_sent = driver.snapshot().overall.total_sent
+        driver.enter_scale_in()
+        timeline.advance(60.0)
+    finally:
+        driver.stop()
+    snapshot = driver.snapshot()
+    assert 1150 <= steady_sent <= 1250
+    assert 280 <= snapshot.during_scale_in.total_sent <= 320
 
 
 def test_http_sender_uses_one_session_per_worker_thread(monkeypatch):
@@ -185,17 +289,25 @@ def test_http_sender_uses_one_session_per_worker_thread(monkeypatch):
 
 
 def test_mixed_load_config_rejects_unbounded_or_invalid_values():
-    for bad in (
-        {"concurrency": 0, "reads_per_write": 9, "requests_per_target_per_minute": 1200, "max_error_rate": 0.001},
-        {"concurrency": 4, "reads_per_write": 0, "requests_per_target_per_minute": 1200, "max_error_rate": 0.001},
-        {"concurrency": 4, "reads_per_write": 9, "requests_per_target_per_minute": 0, "max_error_rate": 0.001},
-        {"concurrency": 4, "reads_per_write": 9, "requests_per_target_per_minute": 1200, "max_error_rate": -0.01},
-        {"concurrency": 4, "reads_per_write": 9, "requests_per_target_per_minute": 1200, "max_error_rate": 1.5},
-        {"concurrency": 4, "reads_per_write": 9, "requests_per_target_per_minute": 1200, "max_error_rate": 0.001,
-         "verify_write_sample": 0},
+    base = {
+        "concurrency": 4,
+        "reads_per_write": 9,
+        "requests_per_target_per_minute": 1200,
+        "scale_in_requests_per_target_per_minute": 300,
+        "max_error_rate": 0.001,
+    }
+    for overrides in (
+        {"concurrency": 0},
+        {"reads_per_write": 0},
+        {"requests_per_target_per_minute": 0},
+        {"scale_in_requests_per_target_per_minute": 0},
+        {"scale_in_requests_per_target_per_minute": 1200},
+        {"max_error_rate": -0.01},
+        {"max_error_rate": 1.5},
+        {"verify_write_sample": 0},
     ):
         with pytest.raises(ValueError):
-            MixedLoadConfig(**bad)
+            MixedLoadConfig(**{**base, **overrides})
 
 
 def test_mixed_load_rolling_update_toggles_watchdog_mode_for_consecutive_runs():

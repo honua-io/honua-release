@@ -213,12 +213,16 @@ def test_mixed_load_rolling_update_is_registered_with_bounded_load_and_scaling_a
     spec = get_case("mixed_load_rolling_update")
     assert spec.kind is CaseKind.UPGRADE
     assert spec.expectation is Expectation.PASS
+    assert spec.required_stack_variant is StackVariant.STANDARD
+    assert spec.injection.target_scope[STACK_VARIANT_TAG_KEY] == StackVariant.STANDARD.value
     assert CASE_SETS["load"] == ("mixed_load_rolling_update",)
+    assert "mixed_load_rolling_update" not in CASE_SETS["upgrade"]
     params = spec.injection.parameters
     assert params["changeKind"] == "rolling_load_config"
     assert params["concurrency"] > 1
     assert params["readsPerWrite"] >= 1
     assert params["requestsPerTargetPerMinute"] > 600
+    assert 0 < params["scaleInRequestsPerTargetPerMinute"] < 540
     assert 0.0 <= params["maxErrorRate"] <= 0.001
     assert set(spec.pass_rule.extra_assertions) == {
         "scaled_out_under_load",
@@ -258,6 +262,7 @@ def test_mixed_load_rolling_update_scales_out_updates_under_load_and_scales_in()
     measured = by_name["load_error_rate_bounded"].measured
     assert measured["reads"] > 0 and measured["writes"] > 0 and measured["errorRate"] == 0.0
     assert measured["updateSent"] > 0 and measured["updateErrorRate"] == 0.0
+    assert measured["scaleInSent"] > 0 and measured["scaleInErrorRate"] == 0.0
     assert measured["verifiedWrites"] > 0 and measured["lostWrites"] == 0 and measured["peakInFlight"] >= 2
     assert by_name["database_connections_healthy"].passed is True
     assert result.recovery_seconds is not None and result.recovery_seconds < 180.0

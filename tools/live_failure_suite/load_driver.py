@@ -19,18 +19,20 @@ PACER_SLICE_SECONDS = 0.05
 MAX_CATCHUP_SECONDS = 6.0
 READ = "read"
 WRITE = "write"
-PHASE_PRE_UPDATE = "pre_update"
+PHASE_STEADY = "steady"
 PHASE_UPDATING = "updating"
 PHASE_POST_UPDATE = "post_update"
+PHASE_SCALING_IN = "scaling_in"
 
 
 @dataclass(frozen=True)
 class MixedLoadConfig:
-    """Bounded concurrency, read/write mix, per-target request rate, and error-rate ceiling."""
+    """Bounded concurrency, read/write mix, per-target request rates, and error-rate ceiling."""
 
     concurrency: int
     reads_per_write: int
     requests_per_target_per_minute: float
+    scale_in_requests_per_target_per_minute: float
     max_error_rate: float
     verify_write_sample: int = 50
 
@@ -41,6 +43,10 @@ class MixedLoadConfig:
             raise ValueError("reads_per_write must be at least 1")
         if self.requests_per_target_per_minute <= 0:
             raise ValueError("requests_per_target_per_minute must be positive")
+        if self.scale_in_requests_per_target_per_minute <= 0:
+            raise ValueError("scale_in_requests_per_target_per_minute must be positive")
+        if self.scale_in_requests_per_target_per_minute >= self.requests_per_target_per_minute:
+            raise ValueError("scale_in_requests_per_target_per_minute must be below requests_per_target_per_minute")
         if not (0.0 <= self.max_error_rate <= 1.0):
             raise ValueError("max_error_rate must be between 0.0 and 1.0")
         if self.verify_write_sample < 1:
@@ -137,8 +143,10 @@ class MixedLoadTally:
 class LoadSnapshot:
     overall: MixedLoadTally
     during_update: MixedLoadTally
+    during_scale_in: MixedLoadTally
     peak_in_flight: int
     target_rpm: float
+    scale_in_rpm: float
 
 
 class MixedLoadDriver:
@@ -151,6 +159,7 @@ class MixedLoadDriver:
         targets = max(target.target_count, 1)
         self._concurrency = min(config.concurrency * targets, MAX_CONCURRENCY)
         self._target_rpm = config.requests_per_target_per_minute * targets
+        self._scale_in_rpm = config.scale_in_requests_per_target_per_minute * targets
         self._interval = 60.0 / self._target_rpm
         self._stop = threading.Event()
         self._condition = threading.Condition()
@@ -163,13 +172,18 @@ class MixedLoadDriver:
         self._pending = 0
         self._active = 0
         self._peak_in_flight = 0
-        self._phase = PHASE_PRE_UPDATE
+        self._phase = PHASE_STEADY
         self._overall = MixedLoadTally()
         self._during_update = MixedLoadTally()
+        self._during_scale_in = MixedLoadTally()
         self._rng = random.Random(0)
-        half = config.verify_write_sample // 2
-        self._pre_update_writes = _WriteReservoir(max(half, 1))
-        self._update_writes = _WriteReservoir(config.verify_write_sample - half)
+        update_quota = max(config.verify_write_sample // 2, 1)
+        remaining = max(config.verify_write_sample - update_quota, 2)
+        scale_in_quota = max(remaining // 2, 1)
+        steady_quota = max(remaining - scale_in_quota, 1)
+        self._steady_writes = _WriteReservoir(steady_quota)
+        self._update_writes = _WriteReservoir(update_quota)
+        self._scale_in_writes = _WriteReservoir(scale_in_quota)
 
     def start(self) -> None:
         if self._pacer is not None:
@@ -190,6 +204,13 @@ class MixedLoadDriver:
         with self._condition:
             self._phase = PHASE_POST_UPDATE
 
+    def enter_scale_in(self) -> None:
+        with self._condition:
+            self._phase = PHASE_SCALING_IN
+            self._interval = 60.0 / self._scale_in_rpm
+            self._next_due = max(self._next_due, self._clock.monotonic())
+            self._condition.notify_all()
+
     def stop(self) -> None:
         unsubscribe, self._unsubscribe = self._unsubscribe, None
         if unsubscribe is not None:
@@ -208,13 +229,16 @@ class MixedLoadDriver:
         with self._condition:
             overall = self._overall.copy()
             during_update = self._during_update.copy()
-            overall.peak_in_flight = self._peak_in_flight
-            during_update.peak_in_flight = self._peak_in_flight
-            return LoadSnapshot(overall, during_update, self._peak_in_flight, self._target_rpm)
+            during_scale_in = self._during_scale_in.copy()
+            for tally in (overall, during_update, during_scale_in):
+                tally.peak_in_flight = self._peak_in_flight
+            return LoadSnapshot(
+                overall, during_update, during_scale_in, self._peak_in_flight, self._target_rpm, self._scale_in_rpm
+            )
 
     def sampled_writes(self) -> tuple[SampledLoadWrite, ...]:
         with self._condition:
-            return tuple([*self._pre_update_writes.items, *self._update_writes.items])
+            return tuple([*self._steady_writes.items, *self._update_writes.items, *self._scale_in_writes.items])
 
     def _sync_virtual_clock(self) -> None:
         target = self._clock.monotonic()
@@ -227,8 +251,10 @@ class MixedLoadDriver:
     def _pace(self) -> None:
         while not self._stop.is_set():
             now = self._clock.monotonic()
-            if now < self._next_due:
-                self._wait_for_due(now)
+            with self._condition:
+                next_due = self._next_due
+            if now < next_due:
+                self._wait_for_due(now, next_due)
                 continue
             if not self._acquire_slot():
                 continue
@@ -236,8 +262,8 @@ class MixedLoadDriver:
         with self._condition:
             self._condition.notify_all()
 
-    def _wait_for_due(self, now: float) -> None:
-        delay = min(self._next_due - now, PACER_SLICE_SECONDS)
+    def _wait_for_due(self, now: float, next_due: float) -> None:
+        delay = min(next_due - now, PACER_SLICE_SECONDS)
         with self._condition:
             self._condition.notify_all()
             self._condition.wait(timeout=delay)
@@ -291,6 +317,8 @@ class MixedLoadDriver:
             self._record_tally(self._overall, outcome)
             if outcome.phase == PHASE_UPDATING or self._phase == PHASE_UPDATING:
                 self._record_tally(self._during_update, outcome)
+            if outcome.phase == PHASE_SCALING_IN or self._phase == PHASE_SCALING_IN:
+                self._record_tally(self._during_scale_in, outcome)
             if outcome.sample is not None:
                 self._record_sample(outcome.phase, outcome.sample)
             self._slots.release()
@@ -304,5 +332,10 @@ class MixedLoadDriver:
             tally.record_read(outcome.error)
 
     def _record_sample(self, phase: str, sample: SampledLoadWrite) -> None:
-        reservoir = self._update_writes if phase == PHASE_UPDATING else self._pre_update_writes
+        if phase == PHASE_UPDATING:
+            reservoir = self._update_writes
+        elif phase == PHASE_SCALING_IN:
+            reservoir = self._scale_in_writes
+        else:
+            reservoir = self._steady_writes
         reservoir.add(sample, self._rng)

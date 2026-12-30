@@ -207,7 +207,7 @@ class World:
     def __post_init__(self) -> None:
         count = 2 if self.variant is StackVariant.HIGH_AVAILABILITY else 1
         self.min_tasks = count
-        self.max_tasks = count + 1
+        self.max_tasks = 2
         self.desired = count
         self.tasks = [task_arn(number) for number in range(1, count + 1)]
         self.created = dict.fromkeys(self.tasks, (START - dt.timedelta(hours=1)).isoformat())
