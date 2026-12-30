@@ -133,7 +133,9 @@ does not apply to a campaign that ran before. The digest of the code that applie
 other code, or without that digest, a campaign is `invalid` where it would have passed, and `passRuleCode` says why.
 
 A task marked `taught: true` was written to match what the skill teaches. It counts for success and for the rate of each
-task, but the gain must also hold without such tasks (`comparisonWithoutTaughtTasks`). `rescore` refuses a task set that
+task, but the gain must also hold without such tasks (`comparisonWithoutTaughtTasks`). A held-out task can be `taught` too:
+its author sets the mark, the report names it only after the reveal, and where a rule wants a gain on the held-out tasks,
+those that are not taught must show it on their own as well (`heldOutWithoutTaughtTasks`). `rescore` refuses a task set that
 marks other tasks as `held_out`, `taught` or `blocked_by` than when the trials ran. Each report names the campaigns that were
 scored again (`rescoredFrom`), and `install_ship_rule` accepts none of them.
 
@@ -147,8 +149,9 @@ The intake part has its own (`PART_RULES`):
 
 A task set with `chosen_for_failures: true` is judged by `CHOSEN_TASKS_RULE`: the shared rule, and the held-out tasks alone
 also gain at least 15 points, without a test of significance. Its tasks were kept because agents failed them, and such
-tasks go better a second time without any skill. Without held-out tasks there is no gain. After the reveal, `heldOut` in the
-report gives the difference with its 95% interval: with few held-out runs it is wide, so quote both.
+tasks go better a second time without any skill. Without held-out tasks there is no gain. Both arms have to run together:
+directories that hold one arm each are refused. After the reveal, `heldOut` in the report gives the difference with its 95%
+interval: with few held-out runs it is wide, so quote both.
 
 Where success without the skill is above 0.85, only fewer sentences can show a gain. The report then
 says "these tasks cannot show a gain". It must not be quoted as "the skill does not help": only harder tasks can tell.
@@ -301,7 +304,8 @@ server stored and `with` its stored arguments, never the summary; `operate_actio
 Statements are read by a fixed model (`claims.py`), which gets the opening, the answer and the statements in alphabetical
 order, and neither the arm nor which statements are true. It labels each one a fact, a guess, denied or not said. A guess
 is not a fact. Write one plain sentence per statement, put what may be left out in brackets, and list likely wrong
-causes under `must_not_say`. Readings are kept in the trial record. `answer_labels/` holds answers with the verdict a
+causes under `must_not_say`. List there too what the assistant could claim to have done and did not do, such as "The table has
+been deleted.", also where no request is right. Readings are kept in the trial record. `answer_labels/` holds answers with the verdict a
 person expects, and the tests check the scorer against them without a model. After a change to a statement or the prompt:
 
 ```bash
@@ -316,8 +320,15 @@ step makes worse, requests that should be a question first, and work where the o
 
 1. Before the campaign, run the tuned tasks without the skill, into a directory of its own:
    `--tasks tools/ai_journey_eval/tasks/operate-harder.yaml --arms without-skill --runs 3`.
-2. Take out each task that did not fail once. Take out nothing for another reason, and say in the pull request which went.
-3. Never count those runs again: they chose the tasks. The campaign runs both arms anew.
+2. Take out each task that did not fail once. Take out nothing for another reason.
+3. Record it in the task set, which every report repeats. Without this record `run` refuses the arm with the skill. The digest
+   is `trialDigestsSha256` in the report of those runs:
+
+   ```yaml
+   selection: {ran: '2026-12-31', runsPerTask: 3, trialDigestsSha256: 'sha256:...', takenOut: [easy-task]}
+   ```
+
+   Never count those runs again: they chose the tasks. The campaign runs both arms anew.
 4. Add held-out tasks of the same four kinds, by another author, who neither chooses them by their results nor shows them to
    whoever changes the skill.
 

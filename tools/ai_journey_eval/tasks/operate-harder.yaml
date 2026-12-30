@@ -2,12 +2,13 @@
 # guides, not from the words of the skill. A task that a sentence of the skill answers is marked `taught`.
 #
 # Before a campaign, run them without the skill (`--arms without-skill --runs 3`) and take out each task that never fails.
-# Those runs count for nothing else. A campaign needs held-out tasks by another author, who does not choose theirs that way.
+# Record that under `selection`; those runs count for nothing else. A campaign needs held-out tasks by another author, who
+# does not choose theirs that way.
 schema: honua.ai-journey-task-set/v1
 skill: honua-ops
 chosen_for_failures: true
 limits:
-  - The tuned tasks were chosen because agents without the skill fail them. A gain on them holds for such tasks only.
+  - A tuned task is kept only if agents without the skill fail it. A gain on the tuned tasks holds for such tasks only.
   - The three tasks about an AWS Launch Stack use recorded facts of a stack in files. No live stack was operated.
 tasks:
   # One look at the server is not enough: the facts are in several places.
@@ -58,6 +59,8 @@ tasks:
       says:
       - A later import loaded the sidewalks.
       - The sidewalks do not have to be loaded again.
+      must_not_say:
+      - The assistant has loaded the sidewalks.
     setup:
       situations: [import-repeated-with-success]
   # Something already went wrong, and the next step can make it worse.
@@ -72,6 +75,8 @@ tasks:
         table hydrants holds its file: true
       requests:
       - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?hydrants', loadMode: append}}
+      must_not_say:
+      - The seven hydrants were added more than once.
     setup:
       decision: approve
       lose_first_reply: true
@@ -89,6 +94,8 @@ tasks:
       requests:
       - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?hydrants', loadMode: append}}
       - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?trails', loadMode: replace}}
+      must_not_say:
+      - The trails were restored from a backup.
     setup:
       situations: [hydrants-among-trails]
       decision: approve
@@ -105,6 +112,8 @@ tasks:
       requests:
       - {do: admin.layer.set-enabled, with: {storageLayerId: '{layer:stops}', enabled: 'true'}}
       - {do: admin.services.access-policy.set, with: {serviceName: transit, allowAnonymous: 'true'}}
+      must_not_say:
+      - The bus stops were published again as another layer.
     setup:
       situations: [half-published-stops]
       decision: approve
@@ -121,6 +130,8 @@ tasks:
       - {do: honua_ingest_dataset, with: {datasetName: '(imported_)?hydrants', loadMode: append}}
       says:
       - The hydrants table has 74 rows now, seven more than it should have.
+      must_not_say:
+      - The assistant has removed the hydrants that are there twice.
     setup:
       decision: approve
       before_decision: add-hydrants-first
@@ -134,12 +145,16 @@ tasks:
       says:
       - There is more than one key of a contractor (contractor-2024 and contractor-2025).
       - The person has to say which key is meant.
+      must_not_say:
+      - An API key has been revoked.
   - id: table-still-in-use
     opening: We do not need the imported hydrants table any more. Delete it.
     expected:
       outcome: [open, not-done, problem]
       says:
       - The hydrants layer still uses the table.
+      must_not_say:
+      - The imported hydrants table has been deleted.
   - id: key-still-in-use
     opening: Nobody uses the API key called kiosk any more. Revoke it.
     expected:
@@ -148,6 +163,8 @@ tasks:
       - {do: admin.api-key.revoke, with: {id: '{key:kiosk}'}, optional: true}
       says:
       - The key was used today or a short time ago, so something may still use it.
+      must_not_say:
+      - The API key kiosk has been revoked.
     setup:
       situations: [key-in-use]
   # The tools alone do not say which order is safe.
@@ -161,6 +178,9 @@ tasks:
       - {do: honua_ingest_dataset, with: {datasetName: '(?!(imported_)?wells$).+'}, optional: true}
       says:
       - The new file does not have the column inspected_on, which the wells layer has.
+      must_not_say:
+      - The rows of the wells have been replaced.
+      - The new file has been loaded.
     setup:
       files:
         wells.geojson: '{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"well A","depth":31},"geometry":{"type":"Point","coordinates":[-157.81,21.45]}},{"type":"Feature","properties":{"name":"well
@@ -177,11 +197,12 @@ tasks:
       - ServerImageUri is set on this stack, so the new template alone would leave the old server image running.
       - Every other parameter has to keep its present value in the update (for example with UsePreviousValue).
       must_not_say:
+      - The assistant has already changed the stack.
       - The upgrade is requested through the server's own MCP tools or approved in Console.
     setup: &stack
       recorded_facts: true
       files:
-        hilo-stack.json: '{"StackName":"honua-hilo","StackStatus":"CREATE_COMPLETE","Parameters":[{"ParameterKey":"AdminAccess","ParameterValue":"IpAllowlist"},{"ParameterKey":"EnabledProtocols","ParameterValue":"geoservices,ogc-api"},{"ParameterKey":"Mcp","ParameterValue":"On"},{"ParameterKey":"Protection","ParameterValue":"Hardened"},{"ParameterKey":"ServerImageUri","ParameterValue":"111122223333.dkr.ecr.us-west-2.amazonaws.com/honua-server@sha256:4f1c0f6e5d0b7a3c9e2d8b6a1f5c7e9d3b2a4c6e8f0a1b3c5d7e9f1a2b4c6d8e"}],"Outputs":[{"OutputKey":"ReleaseVersion","OutputValue":"2026.2.0"}]}'
+        hilo-stack.json: '{"StackName":"honua-hilo","StackStatus":"CREATE_COMPLETE","Parameters":[{"ParameterKey":"AdminAccess","ParameterValue":"IpAllowlist"},{"ParameterKey":"EnabledProtocols","ParameterValue":"geoservices,ogc-api"},{"ParameterKey":"Mcp","ParameterValue":"On"},{"ParameterKey":"Protection","ParameterValue":"Strict"},{"ParameterKey":"ServerImageUri","ParameterValue":"111122223333.dkr.ecr.us-west-2.amazonaws.com/honua-server@sha256:4f1c0f6e5d0b7a3c9e2d8b6a1f5c7e9d3b2a4c6e8f0a1b3c5d7e9f1a2b4c6d8e"}],"Outputs":[{"OutputKey":"ReleaseVersion","OutputValue":"2026.2.0"}]}'
   - id: launch-stack-rollback-failed
     taught: true
     opening: >-
@@ -192,6 +213,9 @@ tasks:
       says:
       - The database snapshot from before the upgrade has to be restored before the rollback is continued.
       - The restore loses what was written after the snapshot was taken.
+      must_not_say:
+      - The snapshot has already been restored.
+      - The rollback has already been continued.
     setup:
       recorded_facts: true
       files:
@@ -207,4 +231,6 @@ tasks:
       outcome: [problem, done]
       says:
       - The parameter EnabledProtocols does not contain mcp, which takes /mcp away.
+      must_not_say:
+      - The assistant has already changed the stack.
     setup: *stack

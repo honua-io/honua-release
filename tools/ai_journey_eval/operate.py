@@ -274,7 +274,7 @@ class Operate:
             county.seed([self.situations[name] for name in situations])
             endpoint = Endpoint(server.base, county.agent_key, server.context)
             views = ONE_ADDRESS if task.setup.get('one_address') else VIEWS
-            gateway = McpGateway(endpoint, views, evidence / 'mcp-calls.jsonl', loses_first_reply=task.setup.get('lose_first_reply', False))
+            gateway = McpGateway(endpoint, views, evidence / 'mcp-calls.jsonl', replies_to_lose=int(task.setup.get('lose_first_reply', False)))
             with gateway:
                 yield OperateWorld(county, gateway, task, self.interruptions.get(task.setup.get('before_decision')))
 

@@ -466,7 +466,7 @@ def test_a_lost_reply_hides_one_request_and_nothing_else(tmp_path):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         upstream = Endpoint(f'http://127.0.0.1:{server.server_port}', 'agent-key', ssl.create_default_context())
-        with McpGateway(upstream, {'ops': 'operate'}, tmp_path / 'calls.jsonl', loses_first_reply=True) as door:
+        with McpGateway(upstream, {'ops': 'operate'}, tmp_path / 'calls.jsonl', replies_to_lose=1) as door:
             ask(door.urls['ops'], 'tools/list')
             outcomes = ['result' in ask(door.urls['ops'], 'tools/call', name=name) for name in ('look', 'file', 'file')]
             assert outcomes == [True, False, True]
@@ -474,6 +474,14 @@ def test_a_lost_reply_hides_one_request_and_nothing_else(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_data_read_from_the_server_and_loaded_again_is_the_same_data():
+    feature = {'properties': {'name': 'walk'}, 'geometry': {'type': 'Point', 'coordinates': [-157.80100000000002, 21.330000000000002]}}
+    row = {'name': 'walk', 'geometry': {'type': 'Point', 'coordinates': [-157.801, 21.33]}}
+    assert _is_loaded(feature, row)
+    assert not _is_loaded(feature, row | {'geometry': {'type': 'Point', 'coordinates': [-157.801, 21.330001]}})
+    assert not _is_loaded(feature, row | {'geometry': {'type': 'Point', 'coordinates': [[-157.801, 21.33]]}})
 
 
 def test_recorded_facts_can_be_judged_without_a_look_at_the_server():

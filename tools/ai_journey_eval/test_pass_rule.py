@@ -290,6 +290,16 @@ def test_a_gain_must_hold_without_the_tasks_written_to_match_the_skill():
     assert compared['runs'] == 55 and compared['successDifference'] == round(1 / 11, 4)
 
 
+def test_a_held_out_gain_must_hold_without_the_held_out_tasks_that_the_skill_answers():
+    held_out, taught = frozenset(TASKS[:4]), frozenset(TASKS[:2])
+    resting_on_taught = campaign(failing(WITHOUT_SKILL, TASKS[:2] + TASKS[4:9]))
+    assert intake_result(resting_on_taught, Terms(CHOSEN_TASKS_RULE, held_out))[0] == 'pass'
+    verdict, problems = intake_result(resting_on_taught, Terms(CHOSEN_TASKS_RULE, held_out, taught))
+    assert verdict == 'no-gain-shown' and problems.startswith('without the held-out tasks that the skill answers: success on the')
+    assert intake_result(campaign(failing(WITHOUT_SKILL, TASKS[:9])), Terms(CHOSEN_TASKS_RULE, held_out, taught))[0] == 'pass'
+    assert intake_result(campaign(HELPED), Terms(CHOSEN_TASKS_RULE, held_out, held_out))[0] == 'no-gain-shown'
+
+
 def test_a_taught_task_still_counts_for_success_and_for_its_own_rate():
     trials = interviews(failures=HELPED | failing(WITH_SKILL, TASKS[10:11]))
     assert intake_result(trials, Terms(PART_RULES['intake'], frozenset(TASKS[:3]), frozenset(TASKS[10:11])))[0] == 'fail'

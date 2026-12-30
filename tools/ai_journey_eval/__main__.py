@@ -112,13 +112,20 @@ def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPar
 def _about_tasks(task_set: TaskSet) -> dict:
     return {'heldOut': [task.id for task in task_set.tasks if task.held_out],
             'taught': [task.id for task in task_set.tasks if task.taught], 'blocked': dict(task_set.blocked),
-            'changedAfterResults': list(task_set.changed_after_results), 'limits': list(task_set.limits)}
+            'changedAfterResults': list(task_set.changed_after_results), 'limits': list(task_set.limits),
+            'selection': task_set.selection}
 
 
 def _rule(arguments: argparse.Namespace, task_set: TaskSet) -> PassRule:
     if task_set.chosen_for_failures:
         return CHOSEN_TASKS_RULE
     return SHARED_RULE if arguments.server_image else PART_RULES.get(arguments.part, SHARED_RULE)
+
+
+def _require_selection(task_set: TaskSet, arms: list[str]) -> None:
+    if task_set.chosen_for_failures and not task_set.selection and set(arms) != {WITHOUT_SKILL}:
+        raise SystemExit('these tasks have not been chosen yet: run them with --arms without-skill, take out those that never '
+                         'fail, and record that under `selection` in the task set')
 
 
 def _paths_to_hide(*inputs: Path | None) -> tuple[Path, ...]:
@@ -131,6 +138,7 @@ def run(arguments: argparse.Namespace) -> int:
     tasks, task_set, part = _load_part(arguments)
     if not (arguments.skill / 'SKILL.md').is_file():
         raise SystemExit(f'{arguments.skill} holds no SKILL.md')
+    _require_selection(task_set, arguments.arms)
     count = arguments.runs or RUNS_BY_PART.get(arguments.part, DEFAULT_RUNS)
     runs = range(arguments.first_run, arguments.first_run + count)
     planned = plan_trials(task_set, list(product(arguments.models, arguments.arms)), runs)
@@ -240,10 +248,14 @@ def _with_difference(arms: dict[str, dict]) -> dict:
 
 
 def _revealed_report(planned: list[dict], trials: list[dict], terms: Terms) -> dict:
+    def on(tasks: frozenset[str]) -> dict:
+        return {model: _with_difference(arms) for model, arms in
+                split_summary([trial for trial in trials if trial['task'] in tasks]).items()}
+
+    without_taught = {'heldOutWithoutTaughtTasks': on(terms.held_out - terms.taught)} if terms.held_out & terms.taught else {}
     return judge(planned, trials, terms) | {
         'tuned': split_summary([trial for trial in trials if trial['task'] not in terms.held_out]),
-        'heldOut': {model: _with_difference(arms) for model, arms in
-                    split_summary([trial for trial in trials if trial['task'] in terms.held_out]).items()}}
+        'heldOut': on(terms.held_out)} | without_taught
 
 
 def _reader_failures(directories: list[Path]) -> Counter:
@@ -276,10 +288,12 @@ def report(arguments: argparse.Namespace) -> int:
                                     'they are never passes, and the verdict stays invalid until they are run again')
     header = json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())
     result |= {'trialDigestsSha256': seals, 'modelIds': header['models'], 'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS,
-               'passRuleCode': 'as declared' if terms.same_code else OTHER_CODE, 'taughtTasks': sorted(terms.taught),
+               'passRuleCode': 'as declared' if terms.same_code else OTHER_CODE, 'taughtTasks': sorted(
+                   terms.taught if arguments.reveal_held_out else terms.taught - terms.held_out),
                'rescoredFrom': _rescored_from(arguments.directories),
                'tasksBlockedByAServerFault': header.get('blocked', {}),
-               'scoringChangedAfterResults': header.get('changedAfterResults', []), 'limits': header.get('limits', [])}
+               'scoringChangedAfterResults': header.get('changedAfterResults', []), 'limits': header.get('limits', []),
+               'selection': header.get('selection')}
     text = json.dumps(result, indent=2) + '\n'
     last = arguments.directories[-1]
     (last / 'report.json').write_text(text, encoding='utf-8')

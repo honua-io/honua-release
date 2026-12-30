@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import csv
 import io
 import json
+import math
 import secrets
 import time
 
@@ -21,6 +22,7 @@ FEATURES = {'parcels': 48, 'hydrants': 60, 'wells': 40, 'trails': 22, 'inspectio
 LOST_COLUMN = 'inspected_on'
 NEW_POINTS_LATITUDE = 21.45  # Where no seeded layer has a feature.
 STRAY_HYDRANTS = 7
+COORDINATE_TOLERANCE = 1e-9  # Degrees.
 PUBLISHED = ('parcels', 'hydrants', 'wells', 'trails', 'inspections')
 SIGNED_IN_ONLY = 'inspections'
 SETTLE_TIMEOUT_SECONDS = 180
@@ -37,9 +39,19 @@ def table(name: str) -> str:
     return f'{IMPORT_SCHEMA}.imported_{name}'
 
 
+def _same_place(expected: object, found: object) -> bool:
+    """The server rounds what it hands out, so data that an agent read there and loaded again is off by less than a millimetre."""
+    if isinstance(expected, list) and isinstance(found, list):
+        return len(expected) == len(found) and all(map(_same_place, expected, found))
+    if isinstance(expected, list) or isinstance(found, list):
+        return False
+    return math.isclose(expected, found, rel_tol=0, abs_tol=COORDINATE_TOLERANCE)
+
+
 def _is_loaded(feature: dict, row: dict) -> bool:
     shapes = [value['coordinates'] for value in row.values() if isinstance(value, dict) and 'coordinates' in value]
-    return feature['properties'].items() <= row.items() and feature['geometry']['coordinates'] in shapes
+    return feature['properties'].items() <= row.items() and any(
+        _same_place(feature['geometry']['coordinates'], shape) for shape in shapes)
 
 
 def points(count: int, latitude: float) -> bytes:

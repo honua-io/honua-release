@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from ai_journey_eval import __main__ as command_line
-from ai_journey_eval.__main__ import _rule, main
+from ai_journey_eval.__main__ import _require_selection, _rule, main
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL, TaskSet
 from ai_journey_eval.pass_rule import CHOSEN_TASKS_RULE, SHARED_RULE, rule_code_digest, trial_key
@@ -76,6 +76,39 @@ def test_the_report_carries_the_limits_and_the_interval_of_the_held_out_gain(fin
     held_out = json.loads(capsys.readouterr().out)['heldOut']['opus']
     low, high = held_out['successDifferenceInterval95']
     assert held_out['successDifference'] == 0 and low < 0 < high
+
+
+def test_a_held_out_task_that_the_skill_answers_is_named_only_after_the_reveal(finished_run, capsys):
+    directory = finished_run('split', ARMS, heldOut=['task-0', 'task-1'], taught=['task-1', 'task-2'])
+    main(['report', directory])
+    sealed = capsys.readouterr().out
+    assert json.loads(sealed)['taughtTasks'] == ['task-2'] and '"task-1"' not in sealed
+    main(['report', directory, '--reveal-held-out'])
+    revealed = json.loads(capsys.readouterr().out)
+    assert revealed['taughtTasks'] == ['task-1', 'task-2']
+    assert revealed['heldOutWithoutTaughtTasks']['opus'][WITH_SKILL]['runs'] == 5
+
+
+def test_runs_that_chose_the_tasks_cannot_be_joined_with_a_run_of_the_skill(finished_run):
+    chosen = {'passRule': CHOSEN_TASKS_RULE.declared(), 'heldOut': ['task-0']}
+    selection, treated = finished_run('selection', [WITHOUT_SKILL], **chosen), finished_run('treated', [WITH_SKILL], **chosen)
+    with pytest.raises(SystemExit, match='ran a single arm'):
+        main(['report', selection, treated])
+    assert main(['report', selection]) == 1
+
+
+SELECTION = {'ran': '2026-12-31', 'runsPerTask': 3, 'trialDigestsSha256': 'sha256:' + 'a' * 64, 'takenOut': ['easy-one']}
+
+
+def test_chosen_tasks_run_with_the_skill_only_after_their_selection_is_recorded(finished_run, capsys):
+    unchosen = TaskSet('demo', (), chosen_for_failures=True)
+    _require_selection(unchosen, [WITHOUT_SKILL])
+    for arms in (ARMS, [WITH_SKILL]):
+        with pytest.raises(SystemExit, match='have not been chosen yet'):
+            _require_selection(unchosen, arms)
+        _require_selection(TaskSet('demo', (), chosen_for_failures=True, selection=SELECTION), arms)
+    main(['report', finished_run('chosen', ARMS, selection=SELECTION)])
+    assert json.loads(capsys.readouterr().out)['selection'] == SELECTION
 
 
 def test_a_task_set_chosen_for_failures_is_judged_by_its_own_rule():
