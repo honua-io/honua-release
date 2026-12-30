@@ -126,6 +126,13 @@ class FakeService:
         # The jobs a durable runner keeps, whose attempts the diagnostics list.
         self.lost_attempts: dict[str, dict[str, Any]] = {}
         self.rows_per_second = USUAL_IMPORT_ROWS / JOB_SECONDS
+        self.upload_sessions: dict[str, dict[str, Any]] = {}
+        self.pending_s3_cleanup: set[str] = set()
+        self.s3_outage_answer: Answer | None = None
+        self.s3_retry_always_fails = False
+        self.s3_fault_seen = False
+        self.leak_s3_orphan_object = False
+        self.leak_s3_multipart_upload = False
 
     def send(self, method: str, url: str, **options: Any) -> Answer:
         self.world.time.advance(REQUEST_SECONDS)
@@ -157,7 +164,15 @@ class FakeService:
             ("GET", r"/api/v1/admin/import/jobs/([^/]+)", lambda found: self._job(found[1])),
             ("GET", r"/api/v1/admin/jobs/([^/]+)/diagnostics", lambda found: self._diagnostics(found[1])),
             ("GET", r"/api/v1/admin/connections", lambda _: self._list_connections()),
+            ("POST", r"/api/v1/admin/upload-sessions", lambda _: self._create_upload_session(options)),
+            ("PUT", r"/api/v1/admin/upload-sessions/([^/]+)/parts/(\d+)",
+             lambda found: self._upload_part(found[1], int(found[2]), options)),
+            ("POST", r"/api/v1/admin/upload-sessions/([^/]+)/complete",
+             lambda found: self._complete_upload_session(found[1])),
+            ("DELETE", r"/api/v1/admin/upload-sessions/([^/]+)",
+             lambda found: self._abort_upload_session(found[1])),
         )
+        self._sweep_staged_cleanup()
         if self.failed_job_reads and method == "GET" and path.startswith("/api/v1/admin/import/jobs/"):
             return self._fail_job_read()
         for verb, pattern, answer in routes:
@@ -371,3 +386,77 @@ class FakeService:
             "timestamp": self.world.time.utc().isoformat(), "level": "Warning", "phase": "worker-lost",
             "message": "Attempt 1 of 3 lost: the worker stopped heartbeating (no heartbeat for 60 s).",
             "metadata": {"worker.id": job.worker}}
+
+    def _create_upload_session(self, options: dict[str, Any]) -> Answer:
+        session_id = guid("d", len(self.upload_sessions) + 1)
+        self.upload_sessions[session_id] = {"sessionId": session_id, "state": "Uploading", "parts": []}
+        return Answer(201, {"sessionId": session_id, "state": "Uploading"})
+
+    def _upload_part(self, session_id: str, part_number: int, options: dict[str, Any]) -> Answer:
+        session = self.upload_sessions.get(session_id)
+        if session is None:
+            return Answer(404, problem(404))
+        if self.world.s3_denied:
+            self.s3_fault_seen = True
+        if self.world.s3_denied or (self.s3_retry_always_fails and self.s3_fault_seen):
+            self.world.write_log(**{
+                "@l": "Warning",
+                "@mt": "Staged upload storage failed for session {SessionId}: {FailureType} (status {StatusCode}).",
+                "SessionId": session_id,
+                "FailureType": "AccessDenied",
+                "StatusCode": 403,
+                "EventId": {"Id": 5660},
+            })
+            if self.s3_outage_answer is not None:
+                return self.s3_outage_answer
+            return Answer(
+                503,
+                {"title": "Upload storage unavailable", "code": "upload.storage_unavailable",
+                 "detail": "Staged upload storage is unavailable."},
+                {"Retry-After": "5"},
+            )
+        key = f"staged-uploads/{session_id.replace('-', '')}/part-{part_number}"
+        self.world.s3_objects[key] = options.get("data", b"")
+        session["parts"].append(part_number)
+        return Answer(200, {"partNumber": part_number})
+
+    def _complete_upload_session(self, session_id: str) -> Answer:
+        session = self.upload_sessions.get(session_id)
+        if session is None:
+            return Answer(404, problem(404))
+        if self.world.s3_denied or (self.s3_retry_always_fails and self.s3_fault_seen):
+            return Answer(503, {"code": "upload.storage_unavailable"}, {"Retry-After": "5"})
+        prefix = f"staged-uploads/{session_id.replace('-', '')}/"
+        self.world.s3_objects[f"{prefix}content-1"] = b"assembled"
+        if self.leak_s3_multipart_upload:
+            self.world.s3_multipart_uploads[f"{prefix}content-1"] = "upload-leaked-1"
+        session["state"] = "Completed"
+        self.pending_s3_cleanup.add(session_id)
+        self._sweep_staged_cleanup()
+        return Answer(200, {"sessionId": session_id, "state": "Completed"})
+
+    def _abort_upload_session(self, session_id: str) -> Answer:
+        session = self.upload_sessions.get(session_id)
+        if session is None:
+            return Answer(404, problem(404))
+        if session["state"] == "Completed":
+            return Answer(409, problem(409))
+        session["state"] = "Aborted"
+        self.pending_s3_cleanup.add(session_id)
+        self._sweep_staged_cleanup()
+        return Answer(204)
+
+    def _sweep_staged_cleanup(self) -> None:
+        if self.world.s3_denied or not self.pending_s3_cleanup:
+            return
+        for session_id in list(self.pending_s3_cleanup):
+            prefix = f"staged-uploads/{session_id.replace('-', '')}/"
+            completed = self.upload_sessions.get(session_id, {}).get("state") == "Completed"
+            if not self.leak_s3_orphan_object:
+                for key in [item for item in self.world.s3_objects if item.startswith(prefix)]:
+                    if not (completed and key.removeprefix(prefix).startswith("content")):
+                        del self.world.s3_objects[key]
+            if not self.leak_s3_multipart_upload:
+                for key in [item for item in self.world.s3_multipart_uploads if item.startswith(prefix)]:
+                    del self.world.s3_multipart_uploads[key]
+            self.pending_s3_cleanup.discard(session_id)

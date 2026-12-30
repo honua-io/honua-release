@@ -99,7 +99,8 @@
         {"id": "worker_killed_mid_job", "producer": "live-failure-suite"},
         {"id": "bad_config_push", "producer": "live-failure-suite"},
         {"id": "bad_image_deploy", "producer": "live-failure-suite"},
-        {"id": "expired_credential", "producer": "live-failure-suite"}
+        {"id": "expired_credential", "producer": "live-failure-suite"},
+        {"id": "s3_access_denied", "producer": "live-failure-suite"}
       ]
     },
     {

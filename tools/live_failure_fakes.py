@@ -24,6 +24,8 @@ CLUSTER = f"{INSTALL_NAME}-Cluster-C1"
 SERVICE_ARN = f"arn:aws:ecs:us-east-1:{ACCOUNT}:service/{CLUSTER}/server"
 DATABASE = f"{STACK_NAME}-db"
 DATABASE_ARN = f"arn:aws:rds:us-east-1:{ACCOUNT}:db:{DATABASE}"
+STORAGE_BUCKET = f"{STACK_NAME}-storage"
+TASK_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{STACK_NAME}-task-role"
 LOG_GROUP = f"/honua/{STACK_NAME}"
 STOP_ALARM = f"{STACK_NAME}-fis-runaway-stop"
 GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
@@ -36,6 +38,7 @@ INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
     "Targets": f"arn:aws:elasticloadbalancing:us-east-1:{ACCOUNT}:targetgroup/t/1",
     "ApplicationDatabaseCredentials": f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:ApplicationDatabaseCredenti-a1B2c3D4e5F6-g7H8i9",
+    "StorageBucket": STORAGE_BUCKET,
     "ApplicationLogs": LOG_GROUP, **ALARMS,
 }
 START = dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc)
@@ -134,6 +137,10 @@ class World:
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
     database_password: str = ""
+    bucket_policy: dict[str, Any] | None = None
+    s3_objects: dict[str, bytes] = field(default_factory=dict)
+    s3_multipart_uploads: dict[str, str] = field(default_factory=dict)
+    detect_s3_outage: bool = True
     failed_check: dict[str, str] = field(default_factory=lambda: {"workloadId": "sign-in-providers"})
     fault: str = ""
     reachable: bool = True
@@ -155,6 +162,35 @@ class World:
     @property
     def task_definition(self) -> str:
         return f"arn:aws:ecs:us-east-1:{ACCOUNT}:task-definition/server:{self.release}"
+
+    @property
+    def s3_denied(self) -> bool:
+        if not isinstance(self.bucket_policy, dict):
+            return False
+        for stmt in self.bucket_policy.get("Statement") or []:
+            if isinstance(stmt, dict) and stmt.get("Effect") == "Deny" and stmt.get("Principal") == {"AWS": TASK_ROLE_ARN}:
+                return True
+        return False
+
+    def set_bucket_policy(self, policy: dict[str, Any] | None) -> None:
+        self.bucket_policy = policy
+        if self.s3_denied and self.detect_s3_outage:
+            self.time.after(60, self._report_s3_unreachable)
+        elif not self.s3_denied:
+            self.time.after(60, self._clear_s3_unreachable)
+
+    def _report_s3_unreachable(self) -> None:
+        if self.s3_denied and self.detect_s3_outage:
+            self.find(
+                "object-storage-unreachable",
+                severity="critical",
+                title="Honua cannot reach its object storage",
+                subject={"workloadId": "output-object-store"},
+            )
+
+    def _clear_s3_unreachable(self) -> None:
+        if not self.s3_denied:
+            self.findings = [item for item in self.findings if item["rule"] != "object-storage-unreachable"]
 
     def stop_task(self) -> str:
         stopped = self.tasks.pop(0)
@@ -463,6 +499,47 @@ class FakeAws:
         prefix = self.world.task_definition.rsplit(":", 1)[0]
         return {"serviceRevisions": [
             {"serviceRevisionArn": arn, "taskDefinition": f"{prefix}:{arn.rsplit('-', 1)[1]}"} for arn in args[1:]]}
+
+    def ecs_describe_task_definition(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        return {"taskDefinition": {
+            "taskDefinitionArn": self.world.task_definition,
+            "taskRoleArn": TASK_ROLE_ARN,
+            "containerDefinitions": [{
+                "name": "honua",
+                "image": self.world.image,
+                "environment": [{"name": "FileStorage__AwsS3__BucketName", "value": STORAGE_BUCKET}],
+            }],
+        }}
+
+    def s3api_get_bucket_policy(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        assert options["--bucket"] == STORAGE_BUCKET
+        if self.world.bucket_policy is None:
+            raise AwsCommandError("aws s3api get-bucket-policy failed (NoSuchBucketPolicy)", "NoSuchBucketPolicy")
+        return {"Policy": json.dumps(self.world.bucket_policy)}
+
+    def s3api_put_bucket_policy(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        assert options["--bucket"] == STORAGE_BUCKET
+        self.world.set_bucket_policy(json.loads(options["--policy"]))
+        return {}
+
+    def s3api_delete_bucket_policy(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        assert options["--bucket"] == STORAGE_BUCKET
+        self.world.set_bucket_policy(None)
+        return {}
+
+    def s3api_list_objects_v2(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        assert options["--bucket"] == STORAGE_BUCKET
+        prefix = options.get("--prefix", "")
+        return {"Contents": [{"Key": key} for key in sorted(self.world.s3_objects) if key.startswith(prefix)]}
+
+    def s3api_list_multipart_uploads(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
+        assert options["--bucket"] == STORAGE_BUCKET
+        prefix = options.get("--prefix", "")
+        return {"Uploads": [
+            {"Key": key, "UploadId": upload_id}
+            for key, upload_id in sorted(self.world.s3_multipart_uploads.items())
+            if key.startswith(prefix)
+        ]}
 
     def elbv2_describe_target_health(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         return {"TargetHealthDescriptions": [

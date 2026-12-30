@@ -33,7 +33,7 @@ PLANNED_CASES = {
     'runs-itself': {'runs-itself': 'candidate-round', 'ecs_task_kill': 'live-failure-suite',
                     'database_failover': 'live-failure-suite', 'worker_killed_mid_job': 'live-failure-suite',
                     'bad_config_push': 'live-failure-suite', 'bad_image_deploy': 'live-failure-suite',
-                    'expired_credential': 'live-failure-suite'},
+                    'expired_credential': 'live-failure-suite', 's3_access_denied': 'live-failure-suite'},
     'safe-to-change': {'bake_time_synthetic_probe': 'live-failure-suite', 'upgrade_good_image': 'live-failure-suite',
                        'upgrade_bad_image': 'live-failure-suite', 'upgrade_good_config': 'live-failure-suite',
                        'upgrade_bad_config': 'live-failure-suite', 'upgrade-good-template': 'stack-changes',

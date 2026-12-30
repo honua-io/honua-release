@@ -15,6 +15,7 @@ FINDINGS_PATH = "/api/v1/admin/observability/findings"
 API_KEYS_PATH = "/api/v1/admin/api-keys"
 IMPORT_UPLOAD_PATH = "/api/v1/admin/import/upload"
 IMPORT_JOBS_PATH = "/api/v1/admin/import/jobs"
+UPLOAD_SESSIONS_PATH = "/api/v1/admin/upload-sessions"
 CONNECTIONS_PATH = "/api/v1/admin/connections"
 COLLECTIONS_PATH = "/ogc/features/collections"
 JOBS_PATH = "/api/v1/admin/jobs"
@@ -37,9 +38,12 @@ class ServiceError(RuntimeError):
 
     def __init__(self, message: str, status: int = NO_ANSWER, headers: Mapping[str, str] | None = None) -> None:
         super().__init__(message)
+        lowered = {str(key).lower(): str(value) for key, value in (headers or {}).items()}
         self.status = status
-        self.fault = (headers or {}).get(FAULT_HEADER, "")
-        self.correlation_id = (headers or {}).get(CORRELATION_HEADER, "")
+        self.fault = lowered.get(FAULT_HEADER.lower(), "")
+        self.correlation_id = lowered.get(CORRELATION_HEADER.lower(), "")
+        self.retry_after = lowered.get("retry-after", "")
+        self.body = ""
 
     @property
     def is_transient(self) -> bool:
@@ -72,9 +76,9 @@ class ServiceApi:
         except OSError as error:
             raise ServiceError(f"{method} {path} got no answer: {type(error).__name__}") from error
         if not HTTPStatus.OK <= response.status_code < HTTPStatus.MULTIPLE_CHOICES:
-            raise ServiceError(
-                f"{method} {path} answered {response.status_code}",
-                response.status_code, response.headers)
+            error = ServiceError(f"{method} {path} answered {response.status_code}", response.status_code, response.headers)
+            error.body = getattr(response, "text", "")
+            raise error
         if not response.content:
             return {}
         try:

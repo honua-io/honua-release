@@ -35,9 +35,9 @@ def test_baseline_fixture_passes_all_cases():
     summary = evaluate_suite(resolve_cases("all"), observations)
     assert summary.overall == "pass"
     assert summary.exit_code == 0
-    assert summary.planned_count == 11
-    assert summary.executed_count == 11
-    assert summary.counts["pass"] == 11
+    assert summary.planned_count == 12
+    assert summary.executed_count == 12
+    assert summary.counts["pass"] == 12
     assert summary.counts["expected_fail"] == 0
     assert summary.counts["unexpected_fail"] == 0
     assert summary.counts["unexpected_pass"] == 0
@@ -162,7 +162,7 @@ def test_cli_plan_enforces_ha_variant_and_emits_ephemeral_metadata(tmp_path):
     ]) == 0
     ha_plan = json.loads((tmp_path / "ha" / "plan.json").read_text(encoding="utf-8"))
     assert ha_plan["stackVariant"] == "high-availability"
-    assert ha_plan["plannedCount"] == 11
+    assert ha_plan["plannedCount"] == 12
 
 
 def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):
@@ -174,7 +174,7 @@ def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):
     ]) == 0
     payload = json.loads((out_ok / "summary.json").read_text(encoding="utf-8"))
     assert payload["overall"] == "pass"
-    assert payload["counts"]["pass"] == 11
+    assert payload["counts"]["pass"] == 12
     assert payload["counts"]["expected_fail"] == 0
 
     out_fail = tmp_path / "fail"

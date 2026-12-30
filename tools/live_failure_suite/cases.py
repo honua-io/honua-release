@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .assertions import titled_kind
 from .cause_catalogue import CAUSE_EVIDENCE
+from .s3_policy import S3_DENY_STATEMENT_SID
 from .models import (
     CHAOS_TARGET_TAG_KEY,
     CHAOS_TARGET_TAG_VALUE,
@@ -195,6 +196,32 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
         ),
     ),
     CaseSpec(
+        case_id="s3_access_denied",
+        title="S3 object-storage denial is detected, returns retryable errors, recovers and leaves no orphans",
+        kind=CaseKind.FAILURE,
+        expectation=Expectation.PASS,
+        injection=InjectionSpec(
+            kind=InjectionKind.S3_BUCKET_POLICY,
+            action_id="s3:PutBucketPolicy",
+            target_scope=TAG_SCOPE,
+            parameters={"faultMode": "access_denied", "denySid": S3_DENY_STATEMENT_SID},
+            description=(
+                "Deny the install task role access to its stack-owned object storage bucket via a scoped bucket "
+                "policy, verify retryable 503 mapping and ops-inbox detection, restore the policy, and verify "
+                "staged-upload retry recovery and zero leaked orphans."),
+        ),
+        pass_rule=PassRule(
+            cause_evidence=CAUSE_EVIDENCE["s3_access_denied"],
+            max_recovery_seconds=300.0,
+            limit_is_provisional=True,
+            require_data_probe=True,
+            require_zero_operator_action=True,
+            expected_ops_inbox_kind="object-storage-unreachable",
+            tolerated_ops_inbox_kinds=("cloudwatch-alarm",),
+            extra_assertions=("storage_error_retryable", "retry_upload_succeeded", "no_storage_orphans"),
+        ),
+    ),
+    CaseSpec(
         case_id="bake_time_synthetic_probe",
         title="A release that serves errors is detected and undone in its bake window",
         kind=CaseKind.BAKE_PROBE,
@@ -329,6 +356,7 @@ CORE_CASES = (
     "database_failover",
     "worker_killed_mid_job",
     "expired_credential",
+    "s3_access_denied",
     "bake_time_synthetic_probe",
     "upgrade_good_image",
     "upgrade_good_config",

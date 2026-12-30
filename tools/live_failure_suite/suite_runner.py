@@ -30,6 +30,7 @@ from .phase_times import (
     PhaseLog,
 )
 from .procedures import BakeWindowRelease, DatabaseFailover, GoodUpgrade, Procedure, RolledBackRelease, TaskKill
+from .s3_fault import S3AccessDenied
 from .server_log import LOG_GROUP_RESOURCE, REFUSED_ACTIONS, ServerLog, refused_actions, repeated_write_refusals
 from .service_api import ServiceError
 from .waiting import Clock, Deadline, StepTimeout
@@ -51,6 +52,7 @@ PROCEDURES: dict[str, type[Procedure]] = {
     "bad_config_push": RolledBackRelease,
     "bad_image_deploy": RolledBackRelease,
     "expired_credential": CredentialRotation,
+    "s3_access_denied": S3AccessDenied,
     "bake_time_synthetic_probe": BakeWindowRelease,
     "upgrade_good_image": GoodUpgrade,
     "upgrade_bad_image": RolledBackRelease,

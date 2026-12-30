@@ -32,6 +32,7 @@ EXPECTED_FAILURE_IDS = {
     "bad_config_push",
     "bad_image_deploy",
     "expired_credential",
+    "s3_access_denied",
 }
 EXPECTED_BAKE_PROBE_IDS = {"bake_time_synthetic_probe"}
 EXPECTED_UPGRADE_IDS = {
@@ -50,7 +51,7 @@ BAD_RELEASE_ROLLBACK_IDS = {
 # Rules the server gives the AWS events an install routes to its ops inbox.
 SERVER_OPS_FINDING_RULES = {
     "background-job-failed", "cloudwatch-alarm", "ecs-deployment-failed", "ecs-task-crash-loop", "ecs-task-stopped",
-    "image-pull-failed", "rds-availability", "rds-failover"}
+    "image-pull-failed", "object-storage-unreachable", "rds-availability", "rds-failover"}
 # The notices the installer's watchdog sends about an outage it did not have to act on.
 OUTAGE_NOTICES = {
     "watchdog-incident: Watchdog incident: diagnosed:tasks_unhealthy",
@@ -71,7 +72,7 @@ FORBIDDEN_TERMS_RE = re.compile(
 )
 
 
-def test_catalogue_contains_six_failure_bake_probe_and_four_upgrade_cases():
+def test_catalogue_contains_seven_failure_bake_probe_and_four_upgrade_cases():
     failure_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.FAILURE}
     bake_probe_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.BAKE_PROBE}
     upgrade_ids = {cid for cid, spec in CASES.items() if spec.kind is CaseKind.UPGRADE}
@@ -200,7 +201,7 @@ def test_a_limit_is_a_quarter_to_a_half_above_the_time_a_live_run_measured(case_
 def test_the_limits_set_without_a_measurement_are_provisional():
     provisional = {cid: spec.pass_rule.max_recovery_seconds
                    for cid, spec in CASES.items() if spec.pass_rule.limit_is_provisional}
-    assert provisional == {"expired_credential": 600.0, "upgrade_good_image": 720.0}
+    assert provisional == {"expired_credential": 600.0, "s3_access_denied": 300.0, "upgrade_good_image": 720.0}
 
 
 def test_resolve_cases_custom_and_invalid():
