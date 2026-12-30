@@ -115,7 +115,7 @@ def _jobs_of_latest_run(repo: str, workflow: str, read: ReadJson) -> list[str]:
 
 
 def renamed_jobs(contract: dict, workflows: dict[str, Sources], read: ReadJson) -> list[str]:
-    """The listed jobs that neither the latest run nor the file of their workflow has. Their failures would no longer count.
+    """The listed jobs that neither the latest run nor the file of their workflow has. Nobody would see their failures.
 
     A run can leave a job out, so the file decides about a job that the run does not list."""
     listed = {(other['repo'], other['workflow'], job) for row in contract['rows'] for others in row['producer'].get('alsoTestedBy', {}).values()
