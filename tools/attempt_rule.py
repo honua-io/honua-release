@@ -92,7 +92,7 @@ def gaps(listed: tuple[list[dict], int], own: Iterable[int], asking: int = 0) ->
     numbers = {run['run_number'] for run in runs}
     if first := min(own, default=0):
         before = max((number for number in numbers if number < first), default=0)
-        missing = [number for number in range(before + 1, max(*numbers, asking)) if number not in numbers]
+        missing = [number for number in range(before + 1, max([*numbers, asking])) if number not in numbers]
         found += [f'runs are missing on GitHub, so their results are unknown: numbers {", ".join(map(str, missing))}'] \
             if missing else []
     return found

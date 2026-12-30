@@ -126,8 +126,8 @@ def test_jobs_that_github_does_not_list_in_full_are_no_answer():
 
 @pytest.mark.parametrize(('numbers', 'own', 'asking', 'missing'), [
     ([1, 2, 3], [2], 0, None), ([1, 3], [3], 0, '2'), ([1, 3, 4], [4], 0, None), ([1, 2], [1], 4, '3'), ([2, 5], [5], 0, '3, 4'),
-    ([1, 3], [], 0, None)],
-    ids=['none', 'just before its first run', 'older than its first run', 'after its last run', 'several', 'it never ran'])
+    ([1, 3], [], 0, None), ([], [1], 1, None)],
+    ids=['none', 'just before its first run', 'older than its first run', 'after its last run', 'several', 'it never ran', 'the first run asks before it is listed'])
 def test_a_deleted_run_leaves_a_gap(numbers, own, asking, missing):
     found = gaps(([{'run_number': number} for number in numbers], len(numbers)), own, asking)
     assert found == ([f'runs are missing on GitHub, so their results are unknown: numbers {missing}'] if missing else [])
