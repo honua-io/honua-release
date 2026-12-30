@@ -53,12 +53,14 @@ class SoakPlan:
     parts: int = 1
     # The commit of this repository that drew the plan.
     commit: str = ""
+    code_digest: str = ""
 
     @property
     def identity(self) -> dict[str, Any]:
         """What the parts of one soak have in common."""
         return {"seed": self.request.seed, "minutes": self.request.minutes, "stackVariant": self.request.variant.value,
-                "parts": self.parts, "catalogue": catalogue_digest(), "commit": self.commit}
+                "parts": self.parts, "catalogue": catalogue_digest(), "commit": self.commit,
+                "codeDigest": self.code_digest}
 
     def to_dict(self) -> dict[str, Any]:
         return {"schema": PLAN_SCHEMA, **self.identity, "part": self.request.part,

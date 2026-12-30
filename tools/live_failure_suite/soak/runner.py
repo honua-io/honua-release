@@ -16,6 +16,8 @@ from ..phase_times import PhaseLog
 from ..procedures import Procedure
 from ..suite_runner import CaseRunner, SuiteRun, SuiteRunner, describe
 from ..waiting import POLL_SECONDS, StepTimeout
+from .attribution import LOAD_STOOD_STILL, NO_TIME_LEFT, UNEXPLAINED_ALARM
+from .candidate_runs import digest_of
 from .faults import Fault
 from .plan import PlannedInjection, SoakPlan
 from .report import InjectionVerdict, SoakRun
@@ -74,12 +76,14 @@ class SoakRunner(SuiteRunner):
     def _run_cases(self, cases: Sequence[CaseSpec], run: SuiteRun) -> None:
         self._usual_alarms = self._harness.stack.active_alarms()
         self._soak.alarms_on_before = sorted(self._usual_alarms)
-        self._soak.server_image = next(str(item.get("ParameterValue")) for item in self._harness.stack.parameters()
-                                       if item["ParameterKey"] == SERVER_IMAGE_PARAMETER)
+        self._soak.server_digest = digest_of(next(
+            str(item.get("ParameterValue")) for item in self._harness.stack.parameters()
+            if item["ParameterKey"] == SERVER_IMAGE_PARAMETER))
         self._load.start()
         try:
             for item in self._soak.plan.injections:
                 if self._harness.deadline.remaining() < item.fault.seconds:
+                    run.problems.append(f"{NO_TIME_LEFT} to start injection {item.number}")
                     break
                 run.problems += self._wait_until_healthy()
                 self._soak.verdicts.append(self._inject(item))
@@ -107,7 +111,7 @@ class SoakRunner(SuiteRunner):
             seconds, problems = None, [f"nobody knows whether the install came back to normal: {describe(error)}"]
         explained = item.fault.explained_alarms(self._context.stack_variant)
         problems += self._load_problems(started) + [
-            f"an alarm this fault does not explain: {title}"
+            f"{UNEXPLAINED_ALARM}{title}"
             for title in unexplained_alarms(explained, observation.ops_inbox_records)]
         verdict = InjectionVerdict(item, result, seconds, tuple(problems), failed_requests)
         self._report(f"{name}: {verdict.outcome.value} {verdict.detail}")
@@ -115,7 +119,7 @@ class SoakRunner(SuiteRunner):
 
     def _load_problems(self, started: float) -> list[str]:
         silence = self._load.tally.longest_silence(started, self._harness.clock.monotonic())
-        return [f"the load stood still for {silence:.0f} s, so it cannot tell what a user met"] if (
+        return [f"{LOAD_STOOD_STILL} for {silence:.0f} s, so it cannot tell what a user met"] if (
             silence > LONGEST_SILENCE_SECONDS) else []
 
     def _settle(self) -> tuple[float, list[str]]:

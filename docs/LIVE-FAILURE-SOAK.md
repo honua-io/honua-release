@@ -13,8 +13,9 @@ disposable install again and again, in an order nobody chose, while people keep 
 5. At the end every acknowledged write and every import the server confirmed is accounted for, and the install is
    deleted. An import whose confirmation was lost is only listed, in `importsWithoutAnswer`.
 
-No single run has time for every fault. The seed therefore deals the whole catalogue into parts, each of which runs on
-an install of its own and ends with at least one overlap.
+No single install has time for every fault. The seed therefore deals the whole catalogue into parts. One run of the
+workflow runs them all, `soak_parallel` of them side by side, each on an install of its own that it deletes itself. Each
+part ends with at least one overlap.
 
 ## What each injection must show
 
@@ -45,41 +46,52 @@ not acknowledge, when an import did not complete or lacks a row, or when an alar
 | `incomplete` | 2 | nothing failed, but not every fault of the variant or fewer than three overlaps were proven |
 | `pass` | 0 | every fault of the variant and at least three overlaps were proven, and nothing failed |
 
-One part is therefore at best `incomplete`, and its job is red. The parts pass together, in a run of the same workflow:
+A part alone is therefore at best `incomplete`; its job is green when nothing failed. The last job of the run,
+`soak-verdict`, judges all parts together.
 
-```bash
-gh workflow run live-failure-suite.yml --ref trunk -f case_set=soak-verdict -f server_image=<repository>@sha256:<digest> \
-  -f soak_campaign=<name> -f soak_commit=<commit the parts ran at>
-```
+**What a verdict is about.** One server image, by its digest. The verdict reads from GitHub every attempt of every part
+that ever soaked the image, in any run and at any commit of this repository. The parts of one run prove the image; a red
+attempt of any run counts against it. Each part's job has the digest in its name, so nobody chooses what counts.
 
-Only that run gives a verdict. `command.py combine` prints the same anywhere else, but as `not_a_verdict`.
-
-**What a verdict is about.** The candidate: one server image, by its digest, tested by one commit of this repository.
-The verdict reads every soak attempt of the candidate from GitHub, under any campaign name. One campaign's good parts
-prove the candidate; a red attempt of any campaign counts against it. Another commit is another candidate and starts
-clean. The verdict says so, and lists the attempts of the same image at other commits with their problems.
-
-The verdict is a `fail` when any attempt of the candidate:
+The verdict is a `fail` when any attempt:
 
 - has not finished, left no summary, or failed a step other than its verdict;
 - found a problem of its own, or did not verify its acknowledged writes;
 - left an install that was not proven to be deleted.
 
-It is a `fail` as well when a run is missing on GitHub, which shows as a gap in the run numbers or in GitHub's own count,
-or when a good part ran again in the same campaign. A run that never began to create its install is no attempt.
+It is a `fail` as well when a run or a job is missing on GitHub, which shows as a gap in the run numbers or in GitHub's
+own count, or when a part of the run ran again although an attempt of it was good.
 
-**Repeating a red part.** A part may have one red attempt in all campaigns together, and only when a refused AWS call is
-all that went wrong. The soak records every refusal with its error code and time, and lists in `rigReasons` the reasons
-that these refusals explain word for word. Every other reason is the product's: a late recovery, an inbox entry nobody
-can explain, lost work, an unhealed fault, a check that could not be made. One such reason, or a missing summary, makes
-the attempt impossible to excuse. Whoever asks for the verdict excuses an attempt with
-`-f soak_rig_faults="<run id>-<attempt>=<evidence>"`; the verdict keeps the evidence and who gave it.
+A run or a part that, by GitHub's record of its steps, never began to create its install tested nothing. It does not
+count, but the verdict lists each one with its reason and who started it.
+
+**Setting a red attempt aside.** An attempt is named by its install and its attempt, as in the name of its report:
+`<run id><two digits of the part>-<attempt>`. There are two grounds, and the tool checks both:
+
+| Ground | Input of the verdict | Accepted when |
+| --- | --- | --- |
+| AWS refused the suite's own role a call | `soak_rig_faults`: `ATTEMPT=EVIDENCE` | the attempt's own `rigReasons` explain all that went wrong; once for each part in all runs together |
+| The soak itself was wrong | `soak_corrections`: `ATTEMPT=COMMIT` | that commit changed the soak's code, after the red attempt and in the run that is to prove the image, and nothing in the record may be the image's |
+
+`rigReasons` holds the reasons that a recorded refusal explains word for word. `soakReasons` holds those that rest on a
+list or a wording in this repository: an alarm or inbox entry the catalogue does not explain, or a plan that ran out of
+time. Everything else is the image's: lost work, an unhealed fault, a late recovery, a check that could not be made, a
+missing summary. No ground sets these aside, and only a new image starts clean.
+
+After a refused call, repeat only the red part with GitHub's "Re-run failed jobs". A run keeps its inputs, so its own
+verdict then still fails; ask for one that knows the ground:
+
+```bash
+gh workflow run live-failure-suite.yml --ref trunk -f case_set=soak-verdict -f server_image=<repository>@sha256:<digest> \
+  -f soak_run=<run id> -f soak_rig_faults="<attempt>=<evidence>"
+```
+
+The verdict keeps each ground and who gave it. Only this workflow on trunk gives a verdict. `command.py combine` prints
+the same anywhere else, but as `not_a_verdict`.
 
 Whoever relies on the verdict for a certain fault names it in `soak_claims`; the verdict is then a `fail` when no part
 proved that fault. **Hard worker death is not covered**: ECS asks every worker to stop before it kills it, so no soak
 shows yet that a job finishes when its worker dies without warning. Every verdict says so in its `notices`.
-
-Parts are added up only when seed, minutes, variant, catalogue, commit and server image are the same.
 
 `summary.json` has one verdict for each injection, with the requests that failed and what the inbox said, the mean and
 worst recovery, `missingProof`, and `notCovered`: the faults no soak can inject yet, each with what it needs. While a
@@ -87,17 +99,32 @@ soak runs, `soak-progress.json` holds the same for the injections so far.
 
 ## Run one
 
-Dispatch `live-failure-suite.yml` with `case_set: soak`, a `server_image`, a `bad_image_uri`, a `soak_campaign`, a
-`soak_seed` and a `soak_part`. A plan can be read without AWS, and says how many parts there are:
+Dispatch `live-failure-suite.yml` with `case_set: soak`, a `server_image`, a `bad_image_uri` and, to repeat a soak, its
+`soak_seed`. A plan can be read without AWS, and says how many parts there are:
 
 ```bash
 python3 tools/live_failure_suite/soak/command.py plan --stack-name honua-gate-1 --stack-variant high-availability \
-  --campaign example --seed 7 --part 1 --minutes 170 \
-  --bad-image-uri <repository>@sha256:<digest> --out /tmp/soak
+  --seed 7 --part 1 --minutes 170 --bad-image-uri <repository>@sha256:<digest> --out /tmp/soak
 ```
 
-To repeat a soak, use the seed, part, minutes and variant of its `soak-plan.json` at the `commit` it names. Another
-catalogue of faults, which `catalogue` identifies, draws other faults from the same seed.
+The same seed, minutes and variant draw the same faults only from the same catalogue, which `catalogue` identifies.
+
+## One soak at a time
+
+A soak has the account for itself, because its installs share the account's threat detector, configuration recorder and
+limits. `tools/gate_reservation.py` keeps the two sides apart:
+
+- Before each of its installs the soak refuses if a run of another installing workflow is under way, if a gate stack
+  that is not one of its own parts is live, or if the detector or the recorder does not exist yet. The first install
+  would otherwise own it, and take it away from the others when it is deleted.
+- Before its first role, every other workflow that installs refuses while a soak is under way.
+- Runs of this workflow wait for each other.
+
+GitHub shows a run from its dispatch on, so when both start at once at least one of them sees the other.
+
+The account allows five NAT gateways in a zone. An install in high availability uses one in each of its zones, and other
+installs hold some, so three parts side by side are the most that fit today. More than four never fit: a region allows five trails, one is
+standing, and each install creates one.
 
 ## Why it cannot reach another install
 

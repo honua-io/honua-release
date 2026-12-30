@@ -1,4 +1,4 @@
-"""Every soak attempt of a candidate is found on GitHub, and one that is missing there is noticed."""
+"""Every attempt of every part that soaked an image is found on GitHub, and what is missing or did not count is named."""
 
 from __future__ import annotations
 
@@ -9,41 +9,56 @@ import zipfile
 import pytest
 
 from tools.live_failure_suite.soak.candidate_runs import (
-    INSTALL_STEP, SOAK_STEP, VERDICT_STEPS, Candidate, CandidateRuns, RunSource, read_candidate)
+    INSTALL_STEP, SOAK_STEP, VERDICT_STEPS, ImageRuns, RunSource, install_id, read_image_runs)
 
 DIGEST = "sha256:" + "a" * 64
-IMAGE = f"registry.example.invalid/honua@{DIGEST}"
-CANDIDATE = Candidate(IMAGE, "new")
+OTHER_DIGEST = "sha256:" + "b" * 64
 DELETION = "Delete the install"
 RAN = [(INSTALL_STEP, "success"), *((name, "failure") for name in VERDICT_STEPS)]
+REFUSED = [("Reserve the account", "failure"), (INSTALL_STEP, "skipped"), (SOAK_STEP, "skipped")]
 
 
 class FakeGitHub:
     def __init__(self) -> None:
-        self.runs: list[dict] = [self.run(1, "Live failure suite (core / standard)", head_sha="old")]
-        self.steps: dict[str, list[tuple[str, str]]] = {}
+        self.runs: list[dict] = []
+        self.jobs: dict[int, list[dict]] = {}
         self.expired: set[str] = set()
-        self.missing_from_list = 0
+        self.uncounted_runs = self.uncounted_jobs = 0
+        self.add_run(1, "Live failure suite (core / standard)")
 
-    @staticmethod
-    def run(number: int, title: str, **facts) -> dict:
-        return {"id": number, "run_number": number, "display_title": title, "run_attempt": 1, "head_sha": "new",
-                "head_branch": "trunk", "status": "completed", **facts}
+    def add_run(self, number: int, title: str = "Soak, standard", **facts) -> None:
+        self.runs.append({
+            "id": number, "run_number": number, "display_title": title, "run_attempt": 1, "head_sha": f"c{number}",
+            "head_branch": "trunk", "status": "completed", "conclusion": "failure", **facts})
+        self.jobs[number] = [self.job("matrix", 1, [])]
 
-    def soak(self, number: int, campaign: str = "rc3", image: str = IMAGE, **facts) -> None:
-        self.runs.append(self.run(number, f"Soak {campaign}, part 1 of {image}", **facts))
+    def job(self, name: str, attempt: int, steps: list[tuple[str, str]], **facts) -> dict:
+        number = sum(map(len, self.jobs.values())) + 1
+        return {"id": number, "name": name, "run_attempt": attempt, "started_at": f"t{number}", "status": "completed",
+                "conclusion": "failure", "steps": [{"name": step, "conclusion": end} for step, end in steps], **facts}
+
+    def add_part(self, run: int, part: int, attempt: int = 1, **facts) -> dict:
+        digest, steps = facts.pop("digest", DIGEST), facts.pop("steps", RAN)
+        job = self.job(f"soak part {part} of 2, {digest}", attempt, steps, **facts)
+        self.jobs[run].append(job)
+        return job
 
     def read(self, path: str) -> dict:
         if "/workflows/" in path:
-            page = int(path.rsplit("page=", 1)[1])
-            return {"workflow_runs": self.runs[::-1][(page - 1) * 100:page * 100],
-                    "total_count": len(self.runs) + self.missing_from_list}
-        if "/jobs" in path:
-            steps = self.steps.get(path.split("/runs/")[1].removesuffix("/jobs").replace("/attempts/", "-"), RAN)
-            return {"jobs": [{"status": "completed", "conclusion": "failure" if steps else "cancelled", "steps": [
-                {"name": name, "conclusion": conclusion} for name, conclusion in steps]}]}
+            return self.page(path, "workflow_runs", (self.runs[::-1], self.uncounted_runs))
+        if "/jobs?" in path:
+            assert "filter=all" in path
+            return self.page(path, "jobs", (self.jobs[int(path.split("/")[5])], self.uncounted_jobs))
+        if "/attempts/" in path:
+            return {"actor": {"login": "someone"}, "triggering_actor": {"login": f"asker-{path.rsplit('/', 1)[1]}"}}
         token = path.rsplit("live-failure-suite-", 1)[1]
         return {"artifacts": [{"id": token, "expired": token in self.expired}]}
+
+    @staticmethod
+    def page(path: str, key: str, found: tuple[list[dict], int]) -> dict:
+        items, uncounted = found
+        number = int(path.rsplit("page=", 1)[1])
+        return {key: items[(number - 1) * 100:number * 100], "total_count": len(items) + uncounted}
 
     @staticmethod
     def download(path: str) -> bytes:
@@ -52,90 +67,118 @@ class FakeGitHub:
             archive.writestr("summary.json", json.dumps({"runToken": path.split("/")[-2]}))
         return content.getvalue()
 
-    def found(self, asking: int | None = None) -> CandidateRuns:
-        return read_candidate(CANDIDATE, RunSource("owner/repo", self.read, self.download, asking))
+    def found(self, asking: int | None = None) -> ImageRuns:
+        return read_image_runs(DIGEST, RunSource("owner/repo", self.read, self.download, asking))
 
 
 @pytest.fixture
 def github() -> FakeGitHub:
-    return FakeGitHub()
+    subject = FakeGitHub()
+    subject.add_run(2)
+    return subject
 
 
-def tokens(attempts) -> list[str]:
-    return sorted(item.token for item in attempts)
+def tokens(found: ImageRuns) -> list[str]:
+    return sorted(item.token for item in found.attempts)
 
 
-def test_every_attempt_counts_under_any_campaign_and_registry_name(github):
-    github.soak(2, run_attempt=2)
-    github.soak(3, "renamed")
-    github.soak(4, image=f"another.example.invalid/copy@{DIGEST}")
-    github.soak(5, image=IMAGE.replace("a" * 64, "b" * 64))
+def test_every_attempt_of_every_part_counts_at_every_commit(github):
+    github.add_part(2, 1)
+    github.add_part(2, 2)
+    github.add_part(2, 2, 2)
+    github.add_run(3, head_sha="another")
+    github.add_part(3, 1)
     found = github.found()
-    assert tokens(found.attempts) == ["2-1", "2-2", "3-1", "4-1"] and not found.gaps
+    assert tokens(found) == ["201-1", "202-1", "202-2", "301-1"] and not found.gaps and not found.not_counted
+    assert {item.commit for item in found.attempts} == {"c2", "another"}
     assert found.attempts[0].summary["runToken"] == found.attempts[0].token
-    assert {item.campaign for item in found.attempts} == {"rc3", "renamed"}
 
 
-def test_attempts_at_another_commit_are_kept_apart(github):
-    github.soak(2, head_sha="old")
-    github.soak(3)
+def test_a_job_that_github_copies_into_a_later_attempt_counts_once(github):
+    good = github.add_part(2, 1)
+    github.add_part(2, 2)
+    github.jobs[2] += [{**good, "id": 90, "run_attempt": 2}]
+    github.add_part(2, 2, 2)
+    assert tokens(github.found()) == ["201-1", "202-1", "202-2"]
+
+
+def test_another_image_and_a_branch_are_left_out(github):
+    github.add_part(2, 1, digest=OTHER_DIGEST)
+    github.add_part(2, 2, digest=OTHER_DIGEST, steps=REFUSED)
+    github.add_run(3, head_branch="a-branch")
+    github.add_part(3, 1)
     found = github.found()
-    assert (tokens(found.attempts), tokens(found.of_other_commits)) == (["3-1"], ["2-1"])
-
-
-def test_only_trunk_can_have_run_a_soak(github):
-    github.soak(2, head_branch="a-branch")
-    assert not github.found().attempts
+    assert not found.attempts and not found.not_counted
 
 
 def test_a_failed_step_and_an_expired_report_are_noted(github):
-    github.soak(2)
-    github.steps["2-1"] = [*RAN, (DELETION, "failure")]
-    github.expired.add("2-1")
+    github.add_part(2, 1, steps=[*RAN, (DELETION, "failure")])
+    github.expired.add("201-1")
     [found] = github.found().attempts
-    assert (found.failed_steps, found.summary, found.is_finished) == ((DELETION,), None, True)
+    assert (found.failed_steps, found.summary, found.is_finished, found.never_soaked) == ((DELETION,), None, True, False)
 
 
-@pytest.mark.parametrize("steps", [
-    [], [("Validate inputs", "failure"), (INSTALL_STEP, "skipped"), (SOAK_STEP, "skipped")]])
-def test_a_run_that_never_created_its_install_is_no_attempt(github, steps):
-    github.soak(2)
-    github.steps["2-1"] = steps
-    assert not github.found().attempts
-    github.runs[-1]["status"] = "in_progress"
-    assert tokens(github.found().attempts) == ["2-1"]
-
-
-def test_a_run_whose_install_failed_is_an_attempt(github):
-    github.soak(2)
-    github.steps["2-1"] = [(INSTALL_STEP, "failure"), (SOAK_STEP, "skipped")]
-    [found] = github.found().attempts
-    assert found.failed_steps == (INSTALL_STEP,)
-
-
-def test_more_runs_than_one_page_are_read(github):
-    github.soak(2)
-    github.runs += [github.run(number, "Live failure suite (core / standard)") for number in range(3, 210)]
+@pytest.mark.parametrize("facts, reason", [
+    ({"steps": REFUSED}, "it ended before it began to create its install, at: Reserve the account"),
+    ({"steps": [], "conclusion": "cancelled"}, "it ended before its first step")])
+def test_a_part_that_never_began_to_create_its_install_is_listed_with_its_reason_and_actor(github, facts, reason):
+    github.add_part(2, 1, 3, **facts)
     found = github.found()
-    assert tokens(found.attempts) == ["2-1"] and not found.gaps
+    assert not found.attempts
+    assert [item.to_dict() for item in found.not_counted] == [{
+        "runId": 2, "attempt": 3, "part": 1, "commit": "c2", "actor": "asker-3",
+        "conclusion": facts.get("conclusion", "failure"), "reason": reason}]
+
+
+@pytest.mark.parametrize("facts", [
+    {"steps": []}, {"steps": REFUSED, "status": "in_progress"}, {"steps": REFUSED[:2]},
+    {"steps": [(INSTALL_STEP, "failure"), (SOAK_STEP, "skipped")]}])
+def test_a_part_that_may_have_begun_to_create_its_install_is_an_attempt(github, facts):
+    github.add_part(2, 1, **facts)
+    found = github.found()
+    assert tokens(found) == ["201-1"] and not found.not_counted
+    assert found.attempts[0].is_finished is ("status" not in facts)
+
+
+def test_a_run_that_ended_before_any_part_is_listed(github):
+    [found] = github.found().not_counted
+    assert (found.run_id, found.part, found.actor, found.reason) == (2, None, "asker-1", "it ended before any part had a job")
+
+
+def test_more_than_one_page_is_read(github):
+    for part in range(1, 131):
+        github.add_part(2, part)
+    for number in range(3, 210):
+        github.add_run(number, "Live failure suite (core / standard)")
+    found = github.found()
+    assert len(found.attempts) == 130 and not found.gaps
 
 
 def test_a_list_shorter_than_githubs_own_count_is_a_gap(github):
-    github.soak(2)
-    github.missing_from_list = 1
-    assert "GitHub counts 3 runs, but 2 were read" in github.found().gaps
+    github.add_part(2, 1)
+    github.uncounted_runs = github.uncounted_jobs = 1
+    assert github.found().gaps == [
+        "GitHub counts 3 runs, but 2 were read", "GitHub counts 3 jobs of run 2, but 2 were read"]
 
 
 @pytest.mark.parametrize("numbers, asking, missing", [
     ((3, 5), None, "2, 4"), ((2, 3), 6, "4, 5"), ((2, 3), 4, ""), ((2, 3), None, "")])
-def test_a_deleted_run_leaves_a_gap_in_the_numbers(github, numbers, asking, missing):
+def test_a_deleted_run_leaves_a_gap_in_the_numbers(numbers, asking, missing):
+    github = FakeGitHub()
     for number in numbers:
-        github.soak(number)
+        github.add_run(number)
+        github.add_part(number, 1)
     gaps = github.found(asking).gaps
     assert (gaps[0].endswith(f"numbers {missing}") if missing else not gaps), gaps
 
 
-def test_a_run_deleted_before_the_candidate_existed_does_not_matter(github):
-    github.runs.append(github.run(3, "Live failure suite (core / standard)", head_sha="old"))
-    github.soak(4)
+def test_a_run_deleted_before_the_images_first_soak_does_not_matter():
+    github = FakeGitHub()
+    github.add_run(3, "Live failure suite (core / standard)")
+    github.add_run(4)
+    github.add_part(4, 1)
     assert not github.found().gaps
+
+
+def test_the_number_of_an_install_is_never_taken_for_an_account():
+    assert len(install_id("5" * 11, 3)) == 13

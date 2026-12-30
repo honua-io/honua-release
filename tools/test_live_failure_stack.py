@@ -286,7 +286,7 @@ def test_the_install_is_created_from_the_template_url_its_updates_will_use(confi
         calls.append((service, operation, *args))
         return {"StackId": STACK_ID, "Stacks": [{}]}
 
-    for step in ("validate_config", "require_no_other_install", "build_disposable_template", "publish_bound_template"):
+    for step in ("validate_config", "build_disposable_template", "publish_bound_template"):
         monkeypatch.setattr(live_failure_stack, step, lambda *_: None)
     monkeypatch.setattr(live_failure_stack, "discover_installation", lambda *_: SimpleNamespace(origin="https://x"))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)

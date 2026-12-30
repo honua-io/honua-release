@@ -13,6 +13,7 @@ import subprocess
 import sys
 from typing import Any, Callable, Sequence
 
+from gate_reservation import is_of_soak
 from gate_stacks import DELETED, listed_gate_stacks, live_gate_stack_names
 from launch_stack_aws import GATE_ROLE_CLAIM, STACK_CAPABILITIES, AwsCliAdapter, AwsCommandError
 from launch_stack_observations import ObservationError, require
@@ -127,10 +128,11 @@ def build_disposable_template(config: InstallConfig, run: Callable[..., Any] = s
     return built
 
 
-def require_no_other_install(aws: Any) -> None:
+def require_no_other_install(aws: Any, soak_run: str = "") -> None:
     """Concurrent installs share the account's threat detector and configuration recorder, and deleting one
-    install removes them from the other. Any gate stack may hold them, whoever made it and whatever it is called."""
-    live = live_gate_stack_names(aws)
+    install removes them from the other. Any gate stack may hold them, whoever made it and whatever it is called.
+    Only the parts of one soak live side by side, after gate_reservation found that no install owns the two."""
+    live = {name for name in live_gate_stack_names(aws) if not (soak_run and is_of_soak(name, soak_run))}
     require(not live, f"another gate stack is live: {', '.join(sorted(live))}; run again when it is gone")
 
 
@@ -176,7 +178,6 @@ def create_install(config: InstallConfig, aws: Any, variant: StackVariant) -> No
     validate_config(config)
     config.journal_dir.mkdir(parents=True, exist_ok=True)
     journal = Journal(config.journal_dir / "stacks.json")
-    require_no_other_install(aws)
     publish_bound_template(config, build_disposable_template(config))
     publish_install_template(config, aws)
     request = install_request(config, variant, dict(os.environ))
@@ -375,6 +376,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--variant", choices=[item.value for item in StackVariant], default=StackVariant.STANDARD.value)
     parser.add_argument("--harness", type=Path, required=True, help="Installer harness checkout")
     parser.add_argument("--journal-dir", type=Path, required=True)
+    parser.add_argument("--soak-run", default="", help="create-install: the soak whose other parts may be live beside it")
     parser.add_argument("--report", type=Path, help="tear-down: write what was left behind here")
     parser.add_argument("--evidence-dir", type=Path, help="collect-evidence: write what the install said here")
     return parser.parse_args(argv)
@@ -389,6 +391,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         aws = AwsCliAdapter(config)
         if args.command == "create-install":
+            require_no_other_install(aws, args.soak_run)
             create_install(config, aws, StackVariant(args.variant))
         elif args.command == "create-experiments":
             create_experiments(config, aws)

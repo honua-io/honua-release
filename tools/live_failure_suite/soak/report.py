@@ -12,6 +12,7 @@ from ..aws_calls import RefusedCall
 from ..evaluator import COUNT_KEYS
 from ..models import CaseResult, OutcomeStatus
 from ..ops_inbox import distinct_kinds
+from .attribution import NO_TIME_LEFT, Origin, origin_of_case, origin_of_problem
 from .coverage import faults_for, missing_proof, notices, overlap_counts
 from .faults import FAULTS, NOT_COVERED, ExpectedOutcome
 from .ledger import LedgerVerdict
@@ -35,6 +36,7 @@ class InjectionOutcome(str, Enum):
 
 
 ACCEPTED = (InjectionOutcome.HEALED, InjectionOutcome.ESCALATED, InjectionOutcome.NOT_OVERLAPPING)
+NOT_DELETED = "its install was not proven to be deleted"
 UNVERIFIED_WRITES = "the acknowledged writes were not verified"
 EXIT_CODES = {"pass": 0, "fail": 1, "incomplete": 2}
 
@@ -94,7 +96,7 @@ class SoakRun:
     ended_at: str = ""
     ledger: LedgerVerdict | None = None
     load: dict[str, Any] = field(default_factory=dict)
-    server_image: str = ""
+    server_digest: str = ""
     alarms_on_before: list[str] = field(default_factory=list)
 
     @property
@@ -107,21 +109,19 @@ class SoakRun:
     def reasons(self) -> list[str]:
         return [text for text, _ in self._judged_reasons()]
 
-    @property
-    def rig_reasons(self) -> list[str]:
-        """The reasons that a refused AWS call explains. The others are the product's, also when nobody knows."""
-        return [text for text, is_rig in self._judged_reasons() if is_rig]
+    def reasons_of(self, origin: Origin) -> list[str]:
+        return [text for text, found in self._judged_reasons() if found is origin]
 
-    def _judged_reasons(self) -> list[tuple[str, bool]]:
+    def _judged_reasons(self) -> list[tuple[str, Origin]]:
         evidence = RigEvidence(self.refused_calls)
-        was_broken_off = evidence.ended(self.problems)
-        reasons = [(self._reason(item), was_broken_off if item.result is None else (
-            not item.problems and evidence.explains_case(item.result)))
-            for item in self.every_verdict if item.outcome not in ACCEPTED]
+        ran_out_of_time = any(text.startswith(NO_TIME_LEFT) for text in self.problems)
+        is_broken_off = evidence.ended(self.problems) and not ran_out_of_time
+        reasons = [(self._reason(item), Origin.RIG if is_broken_off and item.result is None else origin_of_case(
+            item.result, item.problems, evidence)) for item in self.every_verdict if item.outcome not in ACCEPTED]
         if self.ledger is None:
-            reasons.append((UNVERIFIED_WRITES, was_broken_off and not self.load))
-        return [*reasons, *((text, evidence.explains(text)) for text in self.problems),
-                *((text, False) for text in self.sweep_problems)]
+            reasons.append((UNVERIFIED_WRITES, Origin.RIG if is_broken_off and not self.load else Origin.IMAGE))
+        return [*reasons, *((text, origin_of_problem(text, evidence)) for text in self.problems),
+                *((text, Origin.IMAGE) for text in self.sweep_problems)]
 
     @staticmethod
     def _reason(item: InjectionVerdict) -> str:
@@ -138,9 +138,10 @@ class SoakRun:
         outcomes = Counter(item.outcome.value for item in verdicts)
         return {
             "schema": SUMMARY_SCHEMA, "overall": overall, "exitCode": EXIT_CODES[overall],
-            **self.plan.identity, "part": self.plan.request.part, "serverImage": self.server_image,
+            **self.plan.identity, "part": self.plan.request.part, "serverDigest": self.server_digest,
             "startedAt": self.started_at, "endedAt": self.ended_at, "overlaps": overlap_counts(injections),
-            "sweepProblems": self.sweep_problems, "rigReasons": self.rig_reasons,
+            "sweepProblems": self.sweep_problems, "rigReasons": self.reasons_of(Origin.RIG),
+            "soakReasons": self.reasons_of(Origin.SOAK),
             "refusedCalls": [call.to_dict() for call in self.refused_calls],
             "plannedCount": len(verdicts), "executedCount": sum(result.executed for result in results),
             "counts": {name: statuses[name] for name in COUNT_KEYS},
@@ -158,7 +159,7 @@ def with_teardown(summary: dict[str, Any], teardown: dict[str, Any] | None) -> d
         return {**summary, "teardown": teardown}
     left = "; ".join((teardown or {}).get("left") or []) or "the deletion left no report"
     return {**summary, "teardown": teardown, "overall": "fail", "exitCode": EXIT_CODES["fail"],
-            "reasons": [*summary["reasons"], f"the install was not proven to be deleted: {left}"]}
+            "reasons": [*summary["reasons"], NOT_DELETED], "leftBehind": left}
 
 
 def overall_of(reasons: list[str], missing: list[str]) -> str:

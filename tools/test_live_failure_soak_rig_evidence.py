@@ -11,6 +11,7 @@ from tools.live_failure_suite.gate_stack import GateStack
 from tools.live_failure_suite.models import CaseKind, CaseResult, Expectation, OutcomeStatus, StackVariant
 from tools.live_failure_suite.phase_times import RECOVERING
 from tools.live_failure_suite.soak import steady_load
+from tools.live_failure_suite.soak.attribution import Origin
 from tools.live_failure_suite.soak.plan import SoakPlan, SoakRequest
 from tools.live_failure_suite.soak.report import UNVERIFIED_WRITES, SoakRun
 from tools.live_failure_suite.soak.rig_evidence import RigEvidence
@@ -122,9 +123,9 @@ def test_an_install_that_does_not_come_back_to_normal_stays_the_products():
 def test_writes_that_a_load_sent_and_nobody_verified_stay_the_products():
     plan = SoakPlan(SoakRequest(1, 120, StackVariant.STANDARD), ())
     broken_off = SoakRun(plan, problems=[ERROR], refused_calls=list(EVIDENCE.calls))
-    assert broken_off.rig_reasons == [UNVERIFIED_WRITES, ERROR]
+    assert broken_off.reasons_of(Origin.RIG) == [UNVERIFIED_WRITES, ERROR]
     broken_off.load = {"attempts": 9}
-    assert broken_off.rig_reasons == [ERROR]
+    assert broken_off.reasons_of(Origin.RIG) == [ERROR]
 
 
 def test_a_case_is_not_lost_when_the_wait_after_it_is_refused(monkeypatch):

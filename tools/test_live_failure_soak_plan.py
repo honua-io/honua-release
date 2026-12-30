@@ -92,19 +92,13 @@ def test_the_overlaps_that_were_tried_are_counted_beside_those_that_were_proven(
 
 
 def test_the_command_refuses_a_stack_that_is_not_a_gate_stack(tmp_path, capsys):
-    code = main(["plan", "--stack-name", "honua-dogfood", "--seed", "1", "--minutes", "120", "--campaign", "test-soak",
+    code = main(["plan", "--stack-name", "honua-dogfood", "--seed", "1", "--minutes", "120",
                  "--out", str(tmp_path)])
     assert code == 1 and "non-gate stack" in capsys.readouterr().err
 
 
-def test_a_soak_without_a_campaign_is_refused(tmp_path, capsys):
-    code = main(["plan", "--stack-name", "honua-gate-1", "--seed", "1", "--minutes", "120", "--campaign", "",
-                 "--out", str(tmp_path)])
-    assert code == 1 and "name of its campaign" in capsys.readouterr().err
-
-
 def test_the_command_runs_nothing_without_execute(tmp_path):
-    code = main(["run", "--stack-name", "honua-gate-1", "--seed", "1", "--minutes", "120", "--campaign", "test-soak",
+    code = main(["run", "--stack-name", "honua-gate-1", "--seed", "1", "--minutes", "120",
                  "--out", str(tmp_path),
                  "--bad-image-uri", "registry.example.invalid/honua@sha256:" + "b" * 64,
                  "--run-token", "1-1", "--harness", "harness", "--install-journal", "stacks.json"])

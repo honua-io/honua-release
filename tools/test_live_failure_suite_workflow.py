@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
 import yaml
@@ -11,7 +12,9 @@ from tools.live_failure_suite import StackVariant, resolve_cases
 from tools.live_failure_suite.cases import CASE_SETS
 from tools.live_failure_suite.injectors import validate_case_variant
 from tools.live_failure_suite.issue_states import ACCESS
-from tools.live_failure_suite.soak.candidate_runs import INSTALL_STEP, RUN_TITLE_RE, VERDICT_STEPS
+from tools.live_failure_suite.soak import command
+from tools.live_failure_suite.soak.candidate_runs import (
+    CHECK_STEP, INSTALL_STEP, PART_JOB_RE, SOAK_TITLE, VERDICT_STEPS, install_id)
 from tools.live_failure_suite.soak.command import LONGEST_SOAK_MINUTES, SHORTEST_SOAK_MINUTES
 from tools.live_failure_suite.soak.steady_load import IMPORTS_END_LIMIT_SECONDS
 from tools.live_failure_suite.suite_runner import CLEAN_UP_RESERVE_SECONDS, INBOX_SETTLE_SECONDS, PROCEDURES
@@ -172,29 +175,97 @@ def test_a_soak_ends_before_the_fault_role_does_and_its_choices_are_in_range():
     assert SHORTEST_SOAK_MINUTES <= default <= LONGEST_SOAK_MINUTES
 
 
-def test_a_soak_can_be_found_by_its_image_and_carries_its_deletion():
-    _, doc = _load_workflow()
+def test_a_soak_is_found_by_the_digest_in_the_name_of_its_jobs_and_by_nothing_that_names_a_registry():
+    text, doc = _load_workflow()
+    job = doc["jobs"]["live-failure-suite"]
+    form = "soak part {0} of {1}, {2}"
+    assert f"format('{form}', matrix.entry.part, needs.matrix.outputs.parts, needs.matrix.outputs.digest)" in job["name"]
+    digest = "sha256:" + "a" * 64
+    found = PART_JOB_RE.fullmatch(form.format(2, 5, digest))
+    assert (found["part"], found["parts"], found["digest"]) == ("2", "5", digest)
     title = doc["run-name"]
-    form = "Soak {0}, part {1} of {2}"
-    assert f"format('{form}', inputs.soak_campaign, inputs.soak_part, inputs.server_image)" in title
-    image = "registry.example.invalid/honua@sha256:" + "a" * 64
-    found = RUN_TITLE_RE.fullmatch(form.format("rc3-first", 2, image))
-    assert (found["campaign"], found["part"], found["image"]) == ("rc3-first", "2", image)
-    assert "format('Soak verdict on {0}'" in title and not RUN_TITLE_RE.fullmatch(f"Soak verdict on {image}")
-    names = [step.get("name") for step in doc["jobs"]["live-failure-suite"]["steps"]]
+    assert f"format('{SOAK_TITLE}{{0}}', inputs.stack_variant)" in title
+    assert not "Soak verdict on run".startswith(SOAK_TITLE) and "image" not in title
+    assert not re.search(r"\$\{\{[^}]*(server_image|good_image_uri|bad_image_uri)", text)
+
+
+def test_every_job_masks_the_registry_before_anything_can_print_it():
+    _, doc = _load_workflow()
+    for job in doc["jobs"].values():
+        commands = [str(step.get("run", "")) for step in job["steps"]]
+        masked = commands.index("python3 tools/live_failure_suite/image_inputs.py")
+        assert not any(commands[:masked])
+
+
+def test_each_part_of_a_soak_has_an_install_a_report_and_a_token_of_its_own():
+    text, doc = _load_workflow()
+    job = doc["jobs"]["live-failure-suite"]
+    assert job["strategy"] == {
+        "fail-fast": False, "max-parallel": "${{ fromJSON(inputs.soak_parallel) }}",
+        "matrix": {"entry": "${{ fromJSON(needs.matrix.outputs.entries) }}"}}
+    assert doc.get("on", doc.get(True))["workflow_dispatch"]["inputs"]["soak_parallel"]["default"] == "3"
+    assert (job["env"]["INSTALL_ID"], job["env"]["SOAK_PART"]) == (
+        "${{ matrix.entry.install }}", "${{ matrix.entry.part }}")
+    steps = str(job["steps"])
+    assert "GITHUB_RUN_ID" not in steps and steps.count('--run-id "$INSTALL_ID"') == 4
+    assert steps.count('--run-token "$INSTALL_ID-$GITHUB_RUN_ATTEMPT"') == 2
+    [upload] = [step["with"] for step in job["steps"] if "upload-artifact" in str(step.get("uses"))]
+    assert upload["name"] == "live-failure-suite-${{ matrix.entry.install }}-${{ github.run_attempt }}"
+
+
+def test_the_plan_gives_a_soak_one_job_a_part_and_the_suite_one_job(capsys):
+    asked = ["matrix", "--run-id", "52", "--stack-variant", "high-availability", "--server-image", "a.b/c@sha256:d"]
+    assert command.main([*asked, "--case-set", "core"]) == 0
+    assert capsys.readouterr().out == 'entries=[{"part": 0, "install": "52"}]\nparts=1\ndigest=sha256:d\n'
+    soak = [*asked, "--case-set", "soak", "--seed", "7", "--minutes", "170"]
+    assert command.main([*soak, "--parallel", "3"]) == 0
+    outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    entries = json.loads(outputs["entries"])
+    assert len(entries) == int(outputs["parts"]) > 1
+    assert entries[1] == {"part": 2, "install": install_id(52, 2)}
+    for parallel in ("0", "5", "", "many"):
+        assert command.main([*soak, "--parallel", parallel]) == 1
+
+
+def test_a_soak_reserves_the_account_before_its_first_install():
+    _, doc = _load_workflow()
+    steps = doc["jobs"]["live-failure-suite"]["steps"]
+    names = [step.get("name") for step in steps]
+    reserve = names.index("Reserve the account for the soak")
+    assert reserve < names.index(INSTALL_STEP) and "LEFTOVER_LIST_ROLE" in steps[reserve - 1]["with"]["role-to-assume"]
+    assert {step["if"] for step in steps[reserve - 2:reserve + 1]} == {"inputs.case_set == 'soak'"}
+    create = steps[names.index(INSTALL_STEP)]["run"]
+    assert "--soak-run \"${{ inputs.case_set == 'soak' && github.run_id || '' }}\"" in create
+
+
+def test_the_deletion_is_part_of_the_record_that_the_soak_is_judged_by():
+    _, doc = _load_workflow()
+    steps = doc["jobs"]["live-failure-suite"]["steps"]
+    names = [step.get("name") for step in steps]
     assert {*VERDICT_STEPS, INSTALL_STEP} <= set(names)
     added = names.index("Add the deletion to the soak's summary")
     deleted = names.index("Delete the install and prove nothing billable is left")
-    assert deleted < added < names.index("Upload live failure suite report")
+    assert deleted < added < names.index("Upload live failure suite report") < names.index(CHECK_STEP)
+    assert steps[names.index(CHECK_STEP)]["if"] == "always() && inputs.case_set == 'soak'"
 
 
-def test_a_verdict_only_reads_and_never_displaces_a_waiting_soak():
+def test_a_verdict_only_reads_all_of_history_and_never_displaces_a_waiting_soak():
     _, doc = _load_workflow()
     verdict, suite = doc["jobs"]["soak-verdict"], doc["jobs"]["live-failure-suite"]
     assert verdict["permissions"] == {"actions": "read", "contents": "read"} and "environment" not in verdict
-    for job in (verdict, suite):
-        assert "github.ref == 'refs/heads/trunk'" in job["if"]
-    assert "inputs.case_set == 'soak-verdict'" in verdict["if"] and "inputs.case_set != 'soak-verdict'" in suite["if"]
+    assert "github.ref == 'refs/heads/trunk'" in verdict["if"] and suite["needs"] == "matrix"
+    assert "github.ref == 'refs/heads/trunk'" in doc["jobs"]["matrix"]["if"]
+    assert "inputs.case_set != 'soak-verdict'" in doc["jobs"]["matrix"]["if"]
+    assert verdict["if"].startswith("always() && ") and verdict["needs"] == "live-failure-suite"
+    assert "(inputs.case_set == 'soak' || inputs.case_set == 'soak-verdict')" in verdict["if"]
     assert "inputs.case_set == 'soak-verdict' && 'soak-verdict'" in doc["concurrency"]["group"]
     [judge] = [step for step in verdict["steps"] if "soak/command.py combine" in str(step.get("run", ""))]
     assert "pipefail" in judge["run"] and "${{" not in judge["run"]
+    assert verdict["steps"][0]["with"]["fetch-depth"] == 0
+
+
+def test_a_verdict_and_the_reports_it_rests_on_are_kept_equally_long():
+    _, doc = _load_workflow()
+    kept = [step["with"]["retention-days"] for job in doc["jobs"].values() for step in job["steps"]
+            if "upload-artifact" in str(step.get("uses"))]
+    assert kept == [90, 90]

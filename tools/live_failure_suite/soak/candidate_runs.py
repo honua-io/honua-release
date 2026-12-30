@@ -1,8 +1,8 @@
-"""Reads every soak attempt of a candidate from GitHub, so that nobody chooses which ones count."""
+"""Reads every soak attempt of a server image from GitHub, so that nobody chooses which ones count."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import io
 import json
 import re
@@ -13,31 +13,25 @@ import zipfile
 
 WORKFLOW = "live-failure-suite.yml"
 TRUNK = "trunk"
-# The workflow's run-name for a soak. A run with a malformed campaign or part ends before it creates an install.
-RUN_TITLE_RE = re.compile(r"Soak (?P<campaign>\S+), part (?P<part>\d+) of (?P<image>\S+)")
-SOAK_STEP = "Soak the install in random faults"
-# Red whenever the soak does not pass, which a single part never does.
-VERDICT_STEPS = (SOAK_STEP, "Enforce fail-closed suite verdict")
+SOAK_TITLE = "Soak, "
+# The digest is known only once the plan has run, so it is in the name of each part's job and not in the run's title.
+PART_JOB_RE = re.compile(r"soak part (?P<part>\d+) of (?P<parts>\d+), (?P<digest>sha256:[0-9a-f]{64})")
 INSTALL_STEP = "Create the install this run will break"
-CAMPAIGN_RE = re.compile(r"[a-z0-9][a-z0-9-]{2,39}")
-PAGE_RUNS = 100
-
-
-def require_campaign(name: str) -> None:
-    if not CAMPAIGN_RE.fullmatch(name):
-        raise ValueError("a soak needs the name of its campaign: 3 to 40 lowercase letters, digits and hyphens")
+SOAK_STEP = "Soak the install in random faults"
+CHECK_STEP = "Enforce the verdict on this part"
+# Red whenever the soak's own summary is, which says why.
+VERDICT_STEPS = (SOAK_STEP, CHECK_STEP)
+PAGE_ITEMS = 100
 
 
 def digest_of(image: str) -> str:
+    """The rest of an image's address may name an account and is never shown."""
     return image.rpartition("@")[2]
 
 
-@dataclass(frozen=True)
-class Candidate:
-    """What a verdict is about. The commit is that of this repository, which holds the faults and the checks."""
-
-    image: str
-    commit: str
+def install_id(run_id: int | str, part: int) -> str:
+    """Two digits for the part, so that the number never has the twelve digits that are redacted as an account's."""
+    return f"{run_id}{part:02d}"
 
 
 @dataclass(frozen=True)
@@ -48,31 +42,60 @@ class RunSource:
     # The number of the run that asks; a deleted run before it leaves a gap. None outside the workflow.
     asking_run_number: int | None = None
 
+    def every_page(self, path: str, key: str) -> tuple[list[dict[str, Any]], int]:
+        """Each item once, and how many GitHub says there are."""
+        items: dict[int, dict[str, Any]] = {}
+        number = 0
+        while True:
+            number += 1
+            page = self.read(f"repos/{self.repository}/actions/{path}per_page={PAGE_ITEMS}&page={number}")
+            items.update((item["id"], item) for item in page[key])
+            if len(page[key]) < PAGE_ITEMS:
+                return list(items.values()), page["total_count"]
+
 
 @dataclass(frozen=True)
 class PartAttempt:
     run_id: int
-    attempt: int
-    campaign: str
+    commit: str
     part: int
-    candidate: Candidate
+    attempt: int
+    digest: str
     is_finished: bool
+    # By GitHub's own record of the steps: no fault can have been injected.
+    never_soaked: bool
     # Steps that failed for another reason than the verdict of the soak.
     failed_steps: tuple[str, ...]
     summary: dict[str, Any] | None
 
     @property
     def token(self) -> str:
-        return f"{self.run_id}-{self.attempt}"
+        return f"{install_id(self.run_id, self.part)}-{self.attempt}"
 
 
 @dataclass(frozen=True)
-class CandidateRuns:
-    attempts: tuple[PartAttempt, ...]
-    # Of the same server image at another commit, which is another candidate.
-    of_other_commits: tuple[PartAttempt, ...] = ()
+class NotCounted:
+    """A run, or a part of one, that by GitHub's own record created no install and so tested nothing."""
+
+    run_id: int
+    attempt: int
+    part: int | None
+    commit: str
+    actor: str
+    conclusion: str
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"runId": self.run_id, "attempt": self.attempt, "part": self.part, "commit": self.commit,
+                "actor": self.actor, "conclusion": self.conclusion, "reason": self.reason}
+
+
+@dataclass
+class ImageRuns:
+    attempts: list[PartAttempt] = field(default_factory=list)
+    not_counted: list[NotCounted] = field(default_factory=list)
     # Why runs may be missing here.
-    gaps: tuple[str, ...] = ()
+    gaps: list[str] = field(default_factory=list)
 
 
 def gh_json(path: str) -> Any:
@@ -83,72 +106,97 @@ def gh_bytes(path: str) -> bytes:
     return subprocess.run(["gh", "api", path], check=True, capture_output=True, stdin=subprocess.DEVNULL).stdout
 
 
-def read_candidate(candidate: Candidate, source: RunSource) -> CandidateRuns:
-    """Whatever the campaign was called. A branch cannot assume the role that injects faults, so only trunk counts."""
-    runs, total = _every_run(source)
-    attempts = [
-        attempt for run in runs if run["head_branch"] == TRUNK
-        and (title := RUN_TITLE_RE.fullmatch(run["display_title"]))
-        and digest_of(title["image"]) == digest_of(candidate.image)
-        for attempt in _attempts(source, run, title)]
-    gaps = [f"GitHub counts {total} runs, but {len(runs)} were read"] if total != len(runs) else []
-    if deleted := _deleted_runs(runs, candidate.commit, source.asking_run_number):
-        gaps.append(f"runs are missing on GitHub, so their results are unknown: numbers {', '.join(map(str, deleted))}")
-    return CandidateRuns(
-        tuple(item for item in attempts if item.candidate.commit == candidate.commit),
-        tuple(item for item in attempts if item.candidate.commit != candidate.commit), tuple(gaps))
-
-
-def _every_run(source: RunSource) -> tuple[list[dict[str, Any]], int]:
-    """Each run once, and how many there should be."""
-    runs: dict[int, dict[str, Any]] = {}
-    number = 0
-    while True:
-        number += 1
-        page = source.read(f"repos/{source.repository}/actions/workflows/{WORKFLOW}/runs"
-                           f"?per_page={PAGE_RUNS}&page={number}")
-        runs.update((run["id"], run) for run in page["workflow_runs"])
-        if len(page["workflow_runs"]) < PAGE_RUNS:
-            return list(runs.values()), page["total_count"]
-
-
-def _deleted_runs(runs: Iterable[dict[str, Any]], commit: str, asking: int | None) -> list[int]:
-    """GitHub numbers the runs of a workflow without a gap. Runs older than the candidate say nothing about it."""
-    commit_of = {run["run_number"]: run["head_sha"] for run in runs}
-    own = [number for number, sha in commit_of.items() if sha == commit]
-    if not own:
-        return []
-    before = max((number for number in commit_of if number < min(own)), default=0)
-    newest = max(*commit_of, asking or 0)
-    return [number for number in range(before + 1, newest) if number not in commit_of]
-
-
-def _attempts(source: RunSource, run: dict[str, Any], title: re.Match[str]) -> list[PartAttempt]:
-    found = []
-    for number in range(1, run["run_attempt"] + 1):
-        jobs = source.read(f"repos/{source.repository}/actions/runs/{run['id']}/attempts/{number}/jobs")["jobs"]
-        if run["status"] == "completed" and _never_installed(jobs):
-            continue
-        failed = [step["name"] for job in jobs for step in job.get("steps") or []
-                  if step["conclusion"] not in ("success", "skipped") and step["name"] not in VERDICT_STEPS]
-        found.append(PartAttempt(
-            run["id"], number, title["campaign"], int(title["part"]), Candidate(title["image"], run["head_sha"]),
-            bool(jobs) and all(job["status"] == "completed" for job in jobs), tuple(failed),
-            _summary(source, f"{run['id']}-{number}")))
+def read_image_runs(digest: str, source: RunSource) -> ImageRuns:
+    """At every commit. A branch cannot assume the role that injects faults, so only trunk's runs can have soaked."""
+    runs, total = source.every_page(f"workflows/{WORKFLOW}/runs?", "workflow_runs")
+    found = ImageRuns()
+    if total != len(runs):
+        found.gaps.append(f"GitHub counts {total} runs, but {len(runs)} were read")
+    for run in runs:
+        if run["head_branch"] == TRUNK and run["display_title"].startswith(SOAK_TITLE):
+            _read_run(source, run, (digest, found))
+    if deleted := _deleted_runs(runs, {item.run_id for item in found.attempts}, source.asking_run_number):
+        numbers = ", ".join(map(str, deleted))
+        found.gaps.append(f"runs are missing on GitHub, so their results are unknown: numbers {numbers}")
     return found
 
 
-def _never_installed(jobs: list[dict[str, Any]]) -> bool:
-    """A run that was cancelled while it waited, or refused its inputs, has tested nothing."""
-    steps = {step["name"]: step["conclusion"] for job in jobs for step in job.get("steps") or []}
-    return all(job["status"] == "completed" for job in jobs) and (
-        (not steps and all(job["conclusion"] in ("cancelled", "skipped") for job in jobs))
-        or (steps.get(INSTALL_STEP), steps.get(SOAK_STEP)) == ("skipped", "skipped"))
+def _deleted_runs(runs: Iterable[dict[str, Any]], own_ids: set[int], asking: int | None) -> list[int]:
+    """GitHub numbers the runs of a workflow without a gap. Runs before the image's first soak say nothing about it,
+    except one deleted right before that."""
+    numbers = {run["run_number"] for run in runs}
+    own = [run["run_number"] for run in runs if run["id"] in own_ids]
+    if not own:
+        return []
+    before = max((number for number in numbers if number < min(own)), default=0)
+    return [number for number in range(before + 1, max(*numbers, asking or 0)) if number not in numbers]
 
 
-def _summary(source: RunSource, token: str) -> dict[str, Any] | None:
+def _read_run(source: RunSource, run: dict[str, Any], wanted: tuple[str, ImageRuns]) -> None:
+    digest, found = wanted
+    jobs, total = source.every_page(f"runs/{run['id']}/jobs?filter=all&", "jobs")
+    if total != len(jobs):
+        found.gaps.append(f"GitHub counts {total} jobs of run {run['id']}, but {len(jobs)} were read")
+    parts = [(job, name) for job in _executed(jobs) if (name := PART_JOB_RE.fullmatch(job["name"]))]
+    if not parts:
+        reason = "it ended before any part had a job" if run["status"] == "completed" else "no part has a job yet"
+        found.not_counted.append(_not_counted(source, run, (run["run_attempt"], None, run["conclusion"], reason)))
+    for job, name in parts:
+        if name["digest"] != digest:
+            continue
+        if reason := _why_it_tested_nothing(job):
+            facts = job["run_attempt"], int(name["part"]), job["conclusion"], reason
+            found.not_counted.append(_not_counted(source, run, facts))
+        else:
+            found.attempts.append(_attempt(source, run, (job, int(name["part"]))))
+
+
+def _executed(jobs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """When one job runs again, GitHub lists a copy of each other job for the new attempt, with its old start time."""
+    first: dict[tuple[str, str | None], dict[str, Any]] = {}
+    for job in sorted(jobs, key=lambda item: item["run_attempt"]):
+        first.setdefault((job["name"], job["started_at"]), job)
+    return list(first.values())
+
+
+def _why_it_tested_nothing(job: dict[str, Any]) -> str:
+    if job["status"] != "completed":
+        return ""
+    steps = _conclusions(job)
+    if not steps and job["conclusion"] in ("cancelled", "skipped"):
+        return "it ended before its first step"
+    if (steps.get(INSTALL_STEP), steps.get(SOAK_STEP)) == ("skipped", "skipped"):
+        failed = ", ".join(name for name, conclusion in steps.items() if conclusion not in ("success", "skipped"))
+        return f"it ended before it began to create its install, at: {failed or 'no step'}"
+    return ""
+
+
+def _conclusions(job: dict[str, Any]) -> dict[str, str | None]:
+    return {step["name"]: step["conclusion"] for step in job.get("steps") or []}
+
+
+def _not_counted(source: RunSource, run: dict[str, Any], facts: tuple[int, int | None, str | None, str]) -> NotCounted:
+    attempt, part, conclusion, reason = facts
+    record = source.read(f"repos/{source.repository}/actions/runs/{run['id']}/attempts/{attempt}")
+    actor = (record.get("triggering_actor") or record["actor"])["login"]
+    return NotCounted(run["id"], attempt, part, run["head_sha"], actor, conclusion or "none yet", reason)
+
+
+def _attempt(source: RunSource, run: dict[str, Any], facts: tuple[dict[str, Any], int]) -> PartAttempt:
+    job, part = facts
+    steps = _conclusions(job)
+    failed = tuple(name for name, conclusion in steps.items()
+                   if conclusion not in ("success", "skipped") and name not in VERDICT_STEPS)
+    number = job["run_attempt"]
+    return PartAttempt(
+        run["id"], run["head_sha"], part, number, PART_JOB_RE.fullmatch(job["name"])["digest"],
+        job["status"] == "completed", steps.get(SOAK_STEP) == "skipped", failed,
+        _summary(source, run["id"], f"{install_id(run['id'], part)}-{number}"))
+
+
+def _summary(source: RunSource, run_id: int, token: str) -> dict[str, Any] | None:
     """None when the attempt ended before its soak, or its report has expired or was deleted."""
-    run_id, name = token.split("-")[0], quote(f"live-failure-suite-{token}")
+    name = quote(f"live-failure-suite-{token}")
     found = source.read(f"repos/{source.repository}/actions/runs/{run_id}/artifacts?name={name}")["artifacts"]
     kept = [item for item in found if not item["expired"]]
     if not kept:
