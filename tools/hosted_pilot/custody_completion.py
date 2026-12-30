@@ -42,7 +42,7 @@ def observe_successful_recovery(configuration, binding, original, work, *, aws, 
     base = prefix(configuration, original)
     token = None; seen_tokens = set(); objects = []
     for _ in range(10):
-        args = ['s3api', 'list-objects-v2', '--bucket', binding['bucket'], '--prefix', base]
+        args = ['s3api', 'list-objects-v2', '--bucket', binding['bucket'], '--prefix', base, '--no-paginate']
         if token is not None: args += ['--continuation-token', token]
         page = aws(*args)
         objects += page.get('Contents', [])
