@@ -33,6 +33,7 @@ class Tester:
     runs: Producer
     jobs: tuple[str, ...] = ()
     server_pins: str = ''
+    server_in_jobs: bool = False
 
     def is_judged(self, job: str) -> bool:
         return not self.jobs or any(job == name or job.startswith((f'{name} / ', f'{name} (')) for name in self.jobs)
@@ -40,7 +41,7 @@ class Tester:
 
 def testers_of(producer: Producer, listed: dict) -> list[Tester]:
     return [Tester(Producer(producer.row, other['repo'], other['workflow']), tuple(other.get('jobs', ())),
-                   other.get('serverPins', ''))
+                   other.get('serverPins', ''), other.get('serverInJobs', other['workflow'] == NIGHTLY))
             for other in listed.get(producer.workflow, ())]
 
 
@@ -97,14 +98,14 @@ def _tested(tester: Tester, run: dict, candidate: promise.Candidate, reader: Rea
         found = compared(own, _pinned_server(reader.repository, run['head_sha']))
     else:
         found = compared(own, server_in(str(run.get('display_title')), candidate))
-        built = built_server(run)
+        built = None if tester.server_in_jobs else built_server(run)
         found = compared(own, built) if found == UNKNOWN and built else found
     if found != UNKNOWN:
         return str(found)
+    if tester.server_in_jobs and (named := _names_in_jobs(tester, run, candidate, reader)) != UNKNOWN:
+        return named
     if str(run.get('run_started_at')) < source_date(reader.read, candidate.server_sha):
         return OTHER
-    if tester.runs.workflow == NIGHTLY:
-        return _names_in_jobs(tester, run, candidate, reader)
     if tester.server_pins and run.get('event') != 'workflow_dispatch':
         return _names_pinned(tester, run, candidate, reader)
     return UNKNOWN
