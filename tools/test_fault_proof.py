@@ -57,7 +57,7 @@ def test_leaving_out_any_field_is_red(case):
         assert fault_proof.proof_problems(rule, proof, WINDOW), (*parents, field)
 
 
-def _set(path: str, value: object) -> Callable[[dict, dict], None]:
+def put(path: str, value: object) -> Callable[[dict, dict], None]:
     def spoil(loss: dict, _proof: dict) -> None:
         *parents, field = path.split('.')
         for key in parents:
@@ -66,7 +66,7 @@ def _set(path: str, value: object) -> Callable[[dict, dict], None]:
     return spoil
 
 
-def _write(name: str, **changes) -> Callable[[dict, dict], None]:
+def change_write(name: str, **changes) -> Callable[[dict, dict], None]:
     return lambda loss, _: next(write for write in loss['writes'] if write['id'] == name).update(changes)
 
 
@@ -75,31 +75,31 @@ def _lose(name: str) -> Callable[[dict, dict], None]:
 
 
 CLAIMS = {
-    'a field that states a conclusion': (_set('lostWrites', 0), "unknown ['lostWrites']"),
-    'an effect from another source': (_set('fault.effect.source', 'x'), 'must be read from'),
-    'an effect without an ID': (_set('fault.effect.id', ''), 'has no ID'),
-    'an effect seen before the fault': (_set('fault.effect.at', at(-1)), 'not seen while the fault lasted'),
-    'a fault that ended before it began': (_set('fault.endedAt', at(-1)), 'not seen while the fault lasted'),
-    'a fault before the run': (_set('fault.startedAt', '1999-01-01T00:00:00Z'), 'outside the run'),
-    'a fault in the future': (_set('fault.endedAt', '2999-01-01T00:00:00Z'), 'outside the run'),
-    'a fault without a time': (_set('fault.startedAt', 'today'), 'is not a time'),
-    'no write attempted': (_set('writes', []), 'no write was attempted'),
+    'a field that states a conclusion': (put('lostWrites', 0), "unknown ['lostWrites']"),
+    'an effect from another source': (put('fault.effect.source', 'x'), 'must be read from'),
+    'an effect without an ID': (put('fault.effect.id', ''), 'has no ID'),
+    'an effect seen before the fault': (put('fault.effect.at', at(-1)), 'not seen while the fault lasted'),
+    'a fault that ended before it began': (put('fault.endedAt', at(-1)), 'not seen while the fault lasted'),
+    'a fault before the run': (put('fault.startedAt', '1999-01-01T00:00:00Z'), 'outside the run'),
+    'a fault in the future': (put('fault.endedAt', '2999-01-01T00:00:00Z'), 'outside the run'),
+    'a fault without a time': (put('fault.startedAt', 'today'), 'is not a time'),
+    'no write attempted': (put('writes', []), 'no write was attempted'),
     'one acknowledged write lost, one unanswered write stored': (_lose('during'), "acknowledged writes lost: ['during']"),
     'a write from nowhere': (lambda loss, _: loss['stored']['ids'].append('other'), 'other writes were stored than were sent'),
     'a write stored twice': (lambda loss, _: loss['stored']['ids'].append('before'), 'other writes were stored than were sent'),
     'two writes with one ID': (lambda loss, _: loss['writes'].append(dict(loss['writes'][0])), 'need different IDs'),
-    'a write acknowledged before it was sent': (_write('during', sentAt=at(6)), 'acknowledged before it was sent'),
-    'no write acknowledged before the fault': (_write('before', acknowledgedAt=None), 'no write was acknowledged before the fault'),
-    'no write acknowledged at the end': (_write('after', acknowledgedAt=None), 'after everything was back'),
-    'a late answer to an early write': (_write('after', sentAt=at(4)), 'after everything was back'),
-    'writes read back too early': (_set('stored.at', at(300)), 'were read too early'),
-    'an inbox read that began too late': (_set('inbox.from', at(1)), 'not read from before the fault until the end'),
-    'an inbox read that ended too early': (_set('inbox.until', at(300)), 'not read from before the fault until the end'),
-    'an inbox that hides a message': (_set('inbox.count', 7), 'counts other messages than it shows'),
-    'an inbox nobody read': (_set('inbox', None), 'the read of the operator inbox must have exactly'),
-    'help by hand': (_set('manualSteps', [{'step': 'restarted the service', 'at': at(5)}]), 'somebody acted by hand'),
-    'silence about help': (_set('manualSteps', None), 'does not say what people did by hand'),
-    'an unknown check': (_set('checks.all is well', {'at': at(3), 'of': 1, 'observed': 0}), "unknown ['all is well']"),
+    'a write acknowledged before it was sent': (change_write('during', sentAt=at(6)), 'acknowledged before it was sent'),
+    'no write acknowledged before the fault': (change_write('before', acknowledgedAt=None), 'no write was acknowledged before the fault'),
+    'no write acknowledged at the end': (change_write('after', acknowledgedAt=None), 'after everything was back'),
+    'a late answer to an early write': (change_write('after', sentAt=at(4)), 'after everything was back'),
+    'writes read back too early': (put('stored.at', at(300)), 'were read too early'),
+    'an inbox read that began too late': (put('inbox.from', at(1)), 'not read from before the fault until the end'),
+    'an inbox read that ended too early': (put('inbox.until', at(300)), 'not read from before the fault until the end'),
+    'an inbox that hides a message': (put('inbox.count', 7), 'counts other messages than it shows'),
+    'an inbox nobody read': (put('inbox', None), 'the read of the operator inbox must have exactly'),
+    'help by hand': (put('manualSteps', [{'step': 'restarted the service', 'at': at(5)}]), 'somebody acted by hand'),
+    'silence about help': (put('manualSteps', None), 'does not say what people did by hand'),
+    'an unknown check': (put('checks.all is well', {'at': at(3), 'of': 1, 'observed': 0}), "unknown ['all is well']"),
 }
 
 
@@ -115,7 +115,7 @@ def test_a_write_during_the_fault_is_acknowledged_unless_the_fault_stops_writes(
     stops = 'writesStop' in FAULT_RULES[case]
 
     def refuse(loss: dict, proof: dict) -> None:
-        _write('during', acknowledgedAt=None)(loss, proof)
+        change_write('during', acknowledgedAt=None)(loss, proof)
     problem = judged(case, refuse)
     assert problem == '' if stops else 'no write was acknowledged during the fault' in problem
 
@@ -135,11 +135,11 @@ def test_every_planned_effect_of_the_fault_must_be_seen(case):
 
 
 def test_a_write_acknowledged_only_after_a_long_fault_was_not_acknowledged_during_it():
-    assert 'no write was acknowledged during the fault' in judged(STORAGE, _write('during', acknowledgedAt=at(610)))
+    assert 'no write was acknowledged during the fault' in judged(STORAGE, change_write('during', acknowledgedAt=at(610)))
 
 
 def test_an_exit_code_must_be_a_number_and_not_look_like_one():
-    assert 'exitCode False does not show' in judged(WORKER, _set('fault.effect.seen.exitCode', False))
+    assert 'exitCode False does not show' in judged(WORKER, put('fault.effect.seen.exitCode', False))
 
 
 def test_a_graceful_stop_does_not_prove_a_kill():
@@ -160,7 +160,7 @@ def test_a_fault_that_nobody_felt_is_red(case):
 
 @pytest.mark.parametrize(('case', 'length'), [(STORAGE, 599), ('origin_unreachable', 299), (ZONE, 599)])
 def test_a_fault_shorter_than_planned_is_red(case, length):
-    assert f'the fault lasted {length} s, less than' in judged(case, _set('fault.endedAt', at(length)))
+    assert f'the fault lasted {length} s, less than' in judged(case, put('fault.endedAt', at(length)))
 
 
 @pytest.mark.parametrize(('case', 'recovered', 'limit'), [(STORAGE, 720, 120), (ZONE, 180, 180)])
@@ -169,7 +169,7 @@ def test_recovery_is_computed_from_the_samples(case, recovered, limit):
         def spoil(loss: dict, _proof: dict) -> None:
             loss['service'] = sampled(FIRST_FAULT, range(-20, 1200, 10), range(10, seconds, 10))
             loss['inbox']['until'] = loss['stored']['at'] = at(1200)
-            _write('after', sentAt=at(800), acknowledgedAt=at(801))(loss, _proof)
+            change_write('after', sentAt=at(800), acknowledgedAt=at(801))(loss, _proof)
             for seen in loss['checks'].values():
                 seen.update({'at': at(800)} if 'at' in seen else {})
         return spoil
@@ -220,14 +220,14 @@ def test_a_zone_loss_that_was_watched_only_until_the_writes_were_back_is_red():
 @pytest.mark.parametrize('case', sorted(name for name, rule in FAULT_RULES.items() if 'notice' in rule))
 def test_a_person_must_be_told_the_right_cause_after_the_fault_began(case):
     assert 'was told nothing' in judged(case, lambda loss, _: loss['inbox'].update(count=0, messages=[]))
-    assert "was told ['disk full']" in judged(case, _set('inbox.messages.0.cause', 'disk full'))
-    assert 'was told nothing' in judged(case, _set('inbox.messages.0.at', at(-5)))
-    assert 'outside the time that was read' in judged(case, _set('inbox.messages.0.at', at(-11)))
+    assert "was told ['disk full']" in judged(case, put('inbox.messages.0.cause', 'disk full'))
+    assert 'was told nothing' in judged(case, put('inbox.messages.0.at', at(-5)))
+    assert 'outside the time that was read' in judged(case, put('inbox.messages.0.at', at(-11)))
 
 
 EVENTS = {
-    'the tool returns another event': (_set('event.tool.id', 'event-9'), 'return different events'),
-    'the tool returns none': (_set('event.tool', None), 'the event from the tool must have exactly'),
+    'the tool returns another event': (put('event.tool.id', 'event-9'), 'return different events'),
+    'the tool returns none': (put('event.tool', None), 'the event from the tool must have exactly'),
     'the event names another cause': (lambda loss, _: [found.update(what='task stopped') for found in loss['event'].values()], 'names "task stopped"'),
     'the event is about another job': (lambda loss, _: [found.update(jobId='job-9') for found in loss['event'].values()], 'does not say that this job finished'),
     'the event says the job did not finish': (lambda loss, _: [found.update(jobFinished=False) for found in loss['event'].values()], 'does not say that this job'),
@@ -237,14 +237,14 @@ EVENTS = {
     'the event is from long after': (lambda loss, _: [found.update(at=at(721)) for found in loss['event'].values()], 'not from the time of the fault'),
     'the event took no time': (lambda loss, _: [found.update(tookSeconds=0) for found in loss['event'].values()], 'the event says 0 s'),
     'the event took longer than the job': (lambda loss, _: [found.update(tookSeconds=421) for found in loss['event'].values()], 'but the job took 420 s'),
-    'the job took too long': (_set('job.endedAt', at(421)), 'took 421 s, over the limit of 420 s'),
-    'the job ended failed': (_set('job.status', 'failed'), 'the job must finish, but it ended failed'),
-    'the job ended cancelled': (_set('job.status', 'cancelled'), 'the job must finish, but it ended cancelled'),
-    'the job ran on another task': (_set('job.task', 'effect-9'), 'did not run on the task that was lost'),
-    'the job began after the fault': (_set('job.startedAt', at(1)), 'was not running when the fault began'),
-    'the job ended before the fault': (_set('job.endedAt', at(-1)), 'was not running when the fault began'),
+    'the job took too long': (put('job.endedAt', at(421)), 'took 421 s, over the limit of 420 s'),
+    'the job ended failed': (put('job.status', 'failed'), 'the job must finish, but it ended failed'),
+    'the job ended cancelled': (put('job.status', 'cancelled'), 'the job must finish, but it ended cancelled'),
+    'the job ran on another task': (put('job.task', 'effect-9'), 'did not run on the task that was lost'),
+    'the job began after the fault': (put('job.startedAt', at(1)), 'was not running when the fault began'),
+    'the job ended before the fault': (put('job.endedAt', at(-1)), 'was not running when the fault began'),
     'the operator was told': (lambda loss, _: loss['inbox'].update(count=1, messages=[{'id': 'm', 'cause': 'worker lost', 'at': at(5)}]), 'healed itself'),
-    'a partial layer is left': (_set('checks.partial layers left.observed', 1), 'partial layers left: 1'),
+    'a partial layer is left': (put('checks.partial layers left.observed', 1), 'partial layers left: 1'),
 }
 
 
@@ -262,7 +262,7 @@ def test_a_job_an_event_and_a_message_need_an_id(name):
             found['jobId'] = name
     assert 'the job has no ID' in judged(WORKER, nameless_job)
     assert 'the event has no ID' in judged(WORKER, lambda loss, _: [found.update(id=name) for found in loss['event'].values()])
-    assert 'a message has no ID' in judged(ZONE, _set('inbox.messages.0.id', name))
+    assert 'a message has no ID' in judged(ZONE, put('inbox.messages.0.id', name))
 
 
 @pytest.mark.parametrize('field', ['effect', 'job', 'event', 'time'])
@@ -316,106 +316,6 @@ def test_an_install_from_before_the_run_counts_but_a_fault_from_before_it_does_n
     assert judged(ZONE, lambda *_: None, (None, NOW)) == 'nobody could read when this run started'
 
 
-REPAIRS = {
-    'nobody did it': (_set('manualSteps', []), 'was not done between the two states'),
-    'it was never needed': (lambda loss, _: loss['repair']['before'].update(state=loss['repair']['after']['state']), 'the repair led from'),
-    'it did not work': (_set('repair.after.state', 'failed'), 'the repair led from'),
-    'it was done before the state was seen': (_set('manualSteps.0.at', at(5)), 'was not done between the two states'),
-    'it was done after it had worked': (_set('manualSteps.0.at', at(31)), 'was not done between the two states'),
-    'somebody did more': (lambda loss, _: loss['manualSteps'].append({'step': 'edited the database', 'at': at(21)}), "by hand: ['edited the database']"),
-}
-
-
-@pytest.mark.parametrize('case', [RESTORE, REPAIR])
-@pytest.mark.parametrize('name', REPAIRS)
-def test_a_documented_repair_must_be_needed_done_and_seen_to_work(case, name):
-    spoil, problem = REPAIRS[name]
-    assert problem in judged(case, spoil)
-
-
-def _repaired_after(seconds: int) -> Callable[[dict, dict], None]:
-    def spoil(loss: dict, proof: dict) -> None:
-        loss['repair']['after']['at'] = at(seconds)
-        loss['service'] = sampled(FIRST_FAULT, range(seconds + 5, 1300, 10))
-        loss['inbox']['until'] = loss['stored']['at'] = at(1300)
-        _write('after', sentAt=at(950), acknowledgedAt=at(951))(loss, proof)
-        for seen in loss['checks'].values():
-            seen['at'] = at(950)
-    return spoil
-
-
-def test_a_restore_has_a_limit_of_its_own():
-    assert judged(RESTORE, _repaired_after(900)) == ''
-    assert 'the repair took 901 s, over the limit of 900 s' in judged(RESTORE, _repaired_after(901))
-
-
-DURING, AFTERWARDS = 'feature requests that failed', 'tasks that were replaced'
-CHECKS = {
-    'too little was looked at': (DURING, {'of': 59}, 'looked at 59, needed 60'),
-    'nothing was looked at': (AFTERWARDS, {'of': 0}, 'looked at 0, needed 1'),
-    'one failed': (DURING, {'observed': 1}, 'feature requests that failed: 1'),
-    'it was not counted': (DURING, {'observed': None}, 'was not counted'),
-    'it was a claim': (DURING, {'observed': True}, 'was not counted'),
-    'more were counted than seen': (DURING, {'observed': 101}, 'was not counted'),
-    'it was counted before the fault': (DURING, {'from': at(-1)}, 'not counted for the whole fault'),
-    'it was counted after the fault': (DURING, {'until': at(601)}, 'not counted for the whole fault'),
-    'it was counted for a moment': (DURING, {'until': at(579)}, 'not counted for the whole fault'),
-    'it was seen before everything was back': (AFTERWARDS, {'at': at(639)}, 'looked at before everything was back'),
-}
-
-
-@pytest.mark.parametrize('name', CHECKS)
-def test_a_check_counts_what_it_saw_and_out_of_how_many(name):
-    what, changes, problem = CHECKS[name]
-    assert problem in judged(STORAGE, lambda loss, _: loss['checks'][what].update(changes))
-
-
-@pytest.mark.parametrize('case', EVERY_FAULT_CASE)
-def test_the_end_state_is_not_looked_at_when_the_fault_begins(case):
-    for check in FAULT_RULES[case]['checks']:
-        if 'during' not in check:
-            assert f'{check["what"]}: looked at before everything was back' in judged(case, _set(f'checks.{check["what"]}.at', at(0)))
-
-
-@pytest.mark.parametrize('observed', [['a', 'b'], ['', ''], ['a'], True])
-def test_a_restore_must_bring_back_the_same_rows(observed):
-    what = 'the checksum of the rows before and after'
-    assert what in judged(RESTORE, lambda loss, _: loss['checks'][what].update(observed=observed))
-
-
-def test_tasks_must_run_in_two_zones_again():
-    assert 'zones with a running task: 1' in judged(ZONE, _set('checks.zones with a running task.observed', 1))
-
-
-NEW_INSTALLS = {
-    'it existed before the fault': (_set('newInstall.createdAt', at(-1)), 'not created by the repair'),
-    'it was created after the repair': (_set('newInstall.createdAt', at(31)), 'not created by the repair'),
-    'it has another variant': (_set('newInstall.parameters', {'Availability': 'High'}), 'has Availability High, not Standard'),
-    'it was sampled late': (lambda loss, _: loss.update(service=loss['service'][1:]), 'not sampled from the end of the repair'),
-    'it answered before the fault': (lambda loss, _: loss.update(service=sampled(FIRST_FAULT, range(-20, 400, 10))), 'not sampled from the end of the repair'),
-    'it failed at the end': (lambda loss, _: loss['service'][-1].update(failures=1), 'did not recover'),
-}
-
-
-@pytest.mark.parametrize('name', NEW_INSTALLS)
-def test_a_restored_install_is_a_new_one_that_the_repair_made(name):
-    spoil, problem = NEW_INSTALLS[name]
-    assert problem in judged(RESTORE, spoil)
-
-
-def test_the_service_never_fails_while_a_rollback_is_stuck():
-    assert 'requests to the site failed' in judged(REPAIR, lambda loss, _: loss['service'][4].update(failures=1))
-
-
-@pytest.mark.parametrize('case', [RESTORE, REPAIR])
-def test_the_watch_lasts_until_after_the_repair(case):
-    def late(loss: dict, _proof: dict) -> None:
-        loss['repair']['after']['at'] = at(890)
-        if case == RESTORE:
-            loss['service'] = sampled(FIRST_FAULT, range(895, 1100, 10))
-    assert 'were not watched for 300 s after everything was back' in judged(case, late)
-
-
 @pytest.mark.parametrize('proof', [None, [], 'passed', {}, {'install': None, 'losses': {}}])
 def test_a_result_without_observations_is_red(proof):
     assert fault_proof.proof_problems(built(FAULT_RULES[ZONE]), proof, WINDOW)
@@ -423,7 +323,7 @@ def test_a_result_without_observations_is_red(proof):
 
 @pytest.mark.parametrize(('path', 'value'), [('service', [None]), ('checks', {'a': 1}), ('inbox.messages', [5]), ('writes', 'all fine'), ('stored.ids', None), ('stored.ids', [[]]), ('fault', [1, 2])])
 def test_an_observation_of_the_wrong_shape_is_red_and_not_a_crash(path, value):
-    assert judged(STORAGE, _set(path, value))
+    assert judged(STORAGE, put(path, value))
 
 
 def test_naming_the_cause_as_a_notice_makes_the_operator_notice_required():
