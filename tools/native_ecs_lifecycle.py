@@ -35,6 +35,7 @@ class QualificationRun:
     readiness_wait: ReadinessWait = field(default_factory=ReadinessWait)
     # A kept stack outlives this call: a separate teardown deletes it after the round that uses it.
     keep_ready_stack: bool = False
+    observe_installed: Callable[[str], dict] | None = None
 
 
 def resource_identities(resources):
@@ -138,8 +139,20 @@ def observe_ready_stack(aws, stack_ref, wait=None):
     raise last_pending
 
 
+def teardown_owned_attempt(aws, owned):
+    """Delete an owned attempt's stack if it was created, returning NOT_CREATED when CreateStack never landed."""
+    retained = owned.retained_arn()
+    try:
+        stack = owned.observe(aws, stack_id=retained)
+        return cleanup_stack(aws, owned, stack)
+    except AwsCommandError as error:
+        if retained is None and error.error_code == 'ValidationError':
+            return {'stackStatus': 'NOT_CREATED'}
+        raise
+
+
 def qualify_installation(aws, candidate, run):
-    """Create an owned Redis-off stack and return its installation and deletion evidence.
+    """Create an owned stack and return its installation and deletion evidence.
 
     The creator uses the owned attempt's name, tags and token, plus the approved template,
     parameters and gate tag. The AWS adapter owns creation, reads and deletion using one
@@ -170,12 +183,15 @@ def qualify_installation(aws, candidate, run):
         ready = False
         try:
             aws('cloudformation', 'wait', 'stack-create-complete', '--stack-name', stack_id)
-            observation = observe_ready_stack(aws, (owned.stack_name, stack_id), readiness_wait)
-            installation = verify_installation(observation, image, platform_digests)
+            if run.observe_installed is None:
+                observation = observe_ready_stack(aws, (owned.stack_name, stack_id), readiness_wait)
+                installation = verify_installation(observation, image, platform_digests)
+            else:
+                installation = run.observe_installed(stack_id)
             run.run_journey(stack_id)
             ready = True
         finally:
             cleanup = None if ready and run.keep_ready_stack else cleanup_stack(
                 aws, owned, owned.observe(aws, stack_id=stack_id))
-    return {'stackId': stack_id, 'installedAt': installation['completedAt'],
+    return {'stackId': stack_id, 'installedAt': installation.get('completedAt'),
             'installation': installation, 'cleanup': cleanup}

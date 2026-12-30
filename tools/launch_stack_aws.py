@@ -57,12 +57,15 @@ class IdentityProviderConfig:
     oidc_authority: str = ''
     oidc_client_id: str = ''
     oidc_client_secret_arn: str = ''
+    oidc_role_claim_type: str | None = None
 
 
 def identity_provider_from_env(
     environ: Mapping[str, str], overrides: IdentityProviderConfig | None = None,
 ) -> IdentityProviderConfig:
     base = overrides or IdentityProviderConfig()
+    if base.provider == DEFAULT_IDENTITY_PROVIDER:
+        return base
     return IdentityProviderConfig(
         provider=base.provider or environ.get('HONUA_GATE_IDENTITY_PROVIDER', ''),
         oidc_authority=base.oidc_authority or environ.get('HONUA_GATE_OIDC_AUTHORITY', ''),
@@ -70,6 +73,7 @@ def identity_provider_from_env(
         oidc_client_secret_arn=(
             base.oidc_client_secret_arn or environ.get('HONUA_GATE_OIDC_CLIENT_SECRET_ARN', '')
         ),
+        oidc_role_claim_type=base.oidc_role_claim_type,
     )
 
 
@@ -147,29 +151,46 @@ def public_text(text: str) -> str:
     return text if len(text) <= AWS_ERROR_TEXT_CHARACTERS else f'{text[:AWS_ERROR_TEXT_CHARACTERS]}...'
 
 
-def _oidc_stack_parameters(config: Any) -> list[str]:
+def _oidc_stack_parameters(config: Any) -> dict[str, str]:
     idp = getattr(config, 'identity_provider', IdentityProviderConfig())
     if resolve_identity_provider(idp, config.region) != EXTERNAL_IDENTITY_PROVIDER:
-        return []
-    return [
-        f'ParameterKey=OidcAuthority,ParameterValue={idp.oidc_authority}',
-        f'ParameterKey=OidcClientId,ParameterValue={idp.oidc_client_id}',
-        f'ParameterKey=OidcClientSecretArn,ParameterValue={idp.oidc_client_secret_arn}',
-        f'ParameterKey=OidcRoleClaimType,ParameterValue={GATE_ROLE_CLAIM}',
-    ]
-
-
-def stack_parameters(config: Any, image: str) -> list[str]:
-    params = [
-        f'ParameterKey=Protection,ParameterValue={REQUIRED_PROTECTION}',
-        f'ParameterKey=NamePrefix,ParameterValue={REQUIRED_GATE_PREFIX}',
-        f'ParameterKey=ServerImageUri,ParameterValue={image}',
-        f'ParameterKey=AdminEmail,ParameterValue={config.admin_email}',
-    ]
-    if config.console_bundle_version:
-        params.append(f'ParameterKey=ConsoleBundleVersion,ParameterValue={config.console_bundle_version}')
-    params.extend(_oidc_stack_parameters(config))
+        return {}
+    params = {
+        'OidcAuthority': idp.oidc_authority,
+        'OidcClientId': idp.oidc_client_id,
+        'OidcClientSecretArn': idp.oidc_client_secret_arn,
+    }
+    claim = GATE_ROLE_CLAIM if idp.oidc_role_claim_type is None else idp.oidc_role_claim_type
+    if claim:
+        params['OidcRoleClaimType'] = claim
     return params
+
+
+def _merge_extra_parameters(params: dict[str, str], extra: Mapping[str, str]) -> None:
+    for key, value in extra.items():
+        require(isinstance(key, str) and bool(key) and isinstance(value, str),
+                'Extra stack parameters must map non-empty string keys to string values')
+        require(not key.startswith('Oidc') and key != 'IdentityProvider',
+                'Oidc and IdentityProvider parameters must be configured via identity_provider')
+        require(not any(char in value for char in ('\r', '\n', '\x00')),
+                f'Stack parameter {key} contains unsupported control characters')
+        if value == '':
+            params.pop(key, None)
+        else:
+            params[key] = value
+
+
+def stack_parameters(config: Any, image: str) -> list[dict[str, str]]:
+    params: dict[str, str] = {
+        'Protection': REQUIRED_PROTECTION, 'NamePrefix': REQUIRED_GATE_PREFIX,
+        'ServerImageUri': image, 'AdminEmail': config.admin_email,
+    }
+    if config.console_bundle_version:
+        params['ConsoleBundleVersion'] = config.console_bundle_version
+    params.update(_oidc_stack_parameters(config))
+    if extra := getattr(config, 'extra_parameters', None):
+        _merge_extra_parameters(params, extra)
+    return [{'ParameterKey': key, 'ParameterValue': value} for key, value in params.items()]
 
 
 def _raise_aws_error(service: str, operation: str, stderr: str) -> None:
@@ -248,7 +269,7 @@ class AwsCliAdapter:
                 '--capabilities', *STACK_CAPABILITIES,
                 '--client-request-token', owned.token,
                 '--tags', *tag_args,
-                '--parameters', *stack_parameters(self._config, image),
+                '--parameters', json.dumps(stack_parameters(self._config, image)),
             )
         except TimeoutError as error:
             raise AmbiguousStackCreate('CreateStack acknowledgement timed out') from error
