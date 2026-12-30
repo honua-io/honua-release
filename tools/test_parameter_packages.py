@@ -117,7 +117,7 @@ def make_mini_packages() -> tuple[pp.ParameterPackage, ...]:
                             use_template_image=True),
         pp.ParameterPackage(
             name='watch-large-west', region='us-west-2', sign_in=EXTERNAL_IDENTITY_PROVIDER,
-            oidc_env_prefix='HONUA_GATE_PP_WEST_', oidc_role_claim_type='groups',
+            oidc_env_prefix='HONUA_GATE_PP_EXTERNAL_', oidc_role_claim_type='groups',
             parameters={'Protection': 'Watch', 'DeletionProtection': 'false', 'ConsoleBundleVersion': 'off',
                         'Size': 'Large', 'MinTasks': '0', 'OptionalFeatures': 'batch,public-data',
                         'EnableVaultLock': 'true', 'OpsNotificationEmail': 'ops@honua.io'},
@@ -130,8 +130,8 @@ def make_env(**overrides: str) -> dict[str, str]:
         'HONUA_GATE_ADMIN_EMAIL': 'launch-stack-gate@honua.io',
         'HONUA_GATE_OIDC_AUTHORITY': OIDC_AUTHORITY, 'HONUA_GATE_OIDC_CLIENT_ID': OIDC_CLIENT_ID,
         'HONUA_GATE_OIDC_CLIENT_SECRET_ARN': OIDC_SECRET_ARN,
-        'HONUA_GATE_PP_WEST_OIDC_AUTHORITY': OIDC_AUTHORITY, 'HONUA_GATE_PP_WEST_OIDC_CLIENT_ID': OIDC_CLIENT_ID,
-        'HONUA_GATE_PP_WEST_OIDC_CLIENT_SECRET_ARN': OIDC_SECRET_ARN.replace('us-east-1', 'us-west-2'),
+        'HONUA_GATE_PP_EXTERNAL_OIDC_AUTHORITY': OIDC_AUTHORITY, 'HONUA_GATE_PP_EXTERNAL_OIDC_CLIENT_ID': OIDC_CLIENT_ID,
+        'HONUA_GATE_PP_EXTERNAL_OIDC_CLIENT_SECRET_ARN': OIDC_SECRET_ARN.replace('us-east-1', 'us-west-2'),
     }
     return base | overrides
 
@@ -284,7 +284,7 @@ def test_https_probe_retries_routes_custom_domain_and_skips_zero_task_maintenanc
 
     no_dns_pkg = pp.ParameterPackage(
         name='custom-no-dns', region='us-west-2', sign_in=EXTERNAL_IDENTITY_PROVIDER,
-        oidc_env_prefix='HONUA_GATE_PP_WEST_',
+        oidc_env_prefix='HONUA_GATE_PP_EXTERNAL_',
         parameters={'Protection': 'Contain', 'DomainNames': 'west.example.test', 'ConsoleBundleVersion': '2026.1-rc.4'},
     )
     with_dns_pkg = pp.ParameterPackage(

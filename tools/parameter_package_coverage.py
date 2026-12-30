@@ -18,7 +18,8 @@ from run_launch_stack_qualification import DEFAULT_ADMIN_EMAIL
 
 CATALOG_SCHEMA = 'honua.parameter-packages/v1'
 CATALOG_PATH = ROOT / 'certification/parameter-packages.v1.json'
-FIXED_PSEUDO_REFS = frozenset({'AWS::NoValue', 'AWS::StackName', 'AWS::StackId'})
+# The gate account runs in one region, so a condition that depends only on the region has one reachable branch.
+FIXED_PSEUDO_REFS = frozenset({'AWS::NoValue', 'AWS::StackName', 'AWS::StackId', 'AWS::Region'})
 IMAGE_REPO_RE = re.compile(r'^[a-z0-9][a-z0-9._/-]*[a-z0-9]$')
 REF_RE = re.compile(r'"Ref": "([^"]+)"')
 CONDITION_RE = re.compile(r'"Condition": "([^"]+)"')
