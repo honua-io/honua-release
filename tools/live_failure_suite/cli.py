@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -162,7 +163,7 @@ def live_inputs(args: argparse.Namespace, answers: AnswerLog, issues: Sequence[s
         api_key=os.environ.get(API_KEY_VARIABLE, ""),
         minutes=args.max_minutes,
         evidence=EvidenceSettings(load_issue_states(args.out, issues), args.out),
-        installer_update=InstallerUpdateScript(args.harness, args.region, _stack_template_url(args.install_journal)),
+        installer_update=InstallerUpdateScript(args.harness, args.region, _installed(args.install_journal)["templateUrl"]),
     )
 
 
@@ -176,7 +177,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("Refusing live execution without --execute; failing closed.", file=sys.stderr)
         return 1
     answers = AnswerLog(args.out / SERVICE_ANSWERS)
-    run = _run_or_report(cases, target_context(args), live_inputs(args, answers, issues_behind_cases(cases)))
+    context = replace(target_context(args), fault_agent=_installed(args.install_journal).get("faultAgent"))
+    run = _run_or_report(cases, context, live_inputs(args, answers, issues_behind_cases(cases)))
     summary = evaluate_suite(cases, run.observations, run.problems)
     subject = {"stackName": args.stack_name, "stackVariant": args.stack_variant,
                "goodImage": args.good_image_uri, "badImage": args.bad_image_uri}
@@ -192,9 +194,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return summary.exit_code
 
 
-def _stack_template_url(journal: Path) -> str:
-    """Where create-install published the template it created the test stack from."""
-    return json.loads(journal.read_text(encoding="utf-8"))["install"]["templateUrl"]
+def _installed(journal: Path) -> dict:
+    """What create-install recorded about the test stack, such as where it published the template."""
+    return json.loads(journal.read_text(encoding="utf-8"))["install"]
 
 
 def recorded_before(out_dir: Path, name: str) -> dict | None:

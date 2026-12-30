@@ -200,6 +200,8 @@ class CaseObservation:
     started_at: str = ""
     ended_at: str = ""
     recovery_clock: dict[str, Any] = field(default_factory=dict)
+    # How the server's task differs from a customer's, as create-install recorded it; none for an ordinary install.
+    fault_agent: dict[str, Any] | None = None
     # Why the fault proved nothing; empty when it did what the case needs.
     inconclusive: str = ""
     # What the summary records beside the verdict. No verdict rests on it.

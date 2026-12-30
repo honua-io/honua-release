@@ -7,6 +7,7 @@ import re
 from typing import Any, Callable
 
 from .aws_calls import all_pages
+from .fault_agent import VARIANT_TAG
 from .installer_update import UpdateRequest
 from .models import (
     CHAOS_CASE_TAG_KEY,
@@ -48,13 +49,17 @@ class TargetContext:
     client_token: str = ""
     stack_id: str = ""
     attempt: int = 1
+    fault_agent: dict[str, Any] | None = None
 
     def for_attempt(self, number: int) -> TargetContext:
         """A repeated fault needs a token of its own: AWS answers a used one with the experiment it started before."""
         return self if number == 1 else replace(self, attempt=number, client_token=f"{self.client_token}-a{number}")
 
-    def required_stack_tags(self) -> dict[str, str]:
+    def required_stack_tags(self) -> dict[str, str | None]:
+        """A tag that the stack must not have is None. The hard-kill install looks like a standard one but for its tag."""
+        hard_kill = self.stack_variant is StackVariant.HARD_KILL
         return {
+            **{key: value if hard_kill else None for key, value in VARIANT_TAG.items()},
             GATE_TAG_KEY: GATE_TAG_VALUE,
             QUALIFICATION_TAG_KEY: QUALIFICATION_TAG_VALUE,
             CHAOS_TARGET_TAG_KEY: CHAOS_TARGET_TAG_VALUE,
@@ -110,7 +115,7 @@ def validate_stack_name(stack_name: str) -> None:
         )
 
 
-def validate_stack_tags(stack: dict[str, Any], required_tags: dict[str, str] | None = None) -> None:
+def validate_stack_tags(stack: dict[str, Any], required_tags: dict[str, str | None] | None = None) -> None:
     tags = {
         str(item.get("Key", "")): str(item.get("Value", ""))
         for item in (stack.get("Tags") or [])
@@ -122,7 +127,8 @@ def validate_stack_tags(stack: dict[str, Any], required_tags: dict[str, str] | N
     }
     for key, value in expected.items():
         if tags.get(key) != value:
-            raise InjectionGuardError(f"Target stack missing required tag {key}={value}")
+            problem = f"missing required tag {key}={value}" if value else f"must not have tag {key}={tags[key]}"
+            raise InjectionGuardError(f"Target stack {problem}")
 
 
 def validate_fis_template_scope(template: dict[str, Any], required_tags: dict[str, str]) -> None:

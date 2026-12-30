@@ -189,6 +189,7 @@ class World:
     stopped_tasks: dict[str, dict[str, Any]] = field(default_factory=dict)
     created: dict[str, str] = field(default_factory=dict)
     log: list[dict[str, Any]] = field(default_factory=list)
+    extra_stack_tags: dict[str, str] = field(default_factory=dict)
     work_ends: dict[str, float] = field(default_factory=dict)
     database_events: list[dict[str, Any]] = field(default_factory=list)
     stack_events: list[dict[str, Any]] = field(default_factory=list)
@@ -517,7 +518,7 @@ class FakeAws:
             "HonuaGate": "true", "honua:qualification": "true", "honua:chaos-target": "true",
             "honua:stack-name": STACK_NAME, "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral",
             "honua:stack-variant": world.variant.value, "HonuaStack": STACK_NAME,
-            "aws:cloudformation:stack-name": STACK_NAME}
+            "aws:cloudformation:stack-name": STACK_NAME, **world.extra_stack_tags}
         nested = options["--stack-name"] == INSTALL_ID
         return {"Stacks": [{
             "StackId": INSTALL_ID if nested else STACK_ID, "StackName": INSTALL_NAME if nested else STACK_NAME,

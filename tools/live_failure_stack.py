@@ -191,11 +191,11 @@ def publish_hard_kill_template(config: InstallConfig, aws: Any) -> dict[str, Any
     published, changed = config.journal_dir / "published.yaml", config.journal_dir / "hard-kill.yaml"
     aws("s3api", "get-object", "--bucket", config.template_bucket,
         "--key", f"templates/{config.template_version}/{CUSTOMER_TEMPLATE.name}", str(published))
-    template = fault_agent.add_fault_agent(
-        parse_template_body(published.read_text(encoding="utf-8")), stack_names(config)["install"])
+    customer = parse_template_body(published.read_text(encoding="utf-8"))
+    template = fault_agent.add_fault_agent(customer, stack_names(config)["install"])
     changed.write_text(json.dumps(template), encoding="utf-8")
     upload_template(config, aws, (hard_kill_template_key(config), changed))
-    return fault_agent.evidence(template)
+    return fault_agent.evidence(customer, template)
 
 
 def owner_tags(config: InstallConfig) -> dict[str, str]:
