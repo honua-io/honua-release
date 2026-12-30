@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from live_failure_suite import CASES, StackVariant
 
-AVAILABILITY = {None: None, StackVariant.STANDARD: 'Standard', StackVariant.HIGH_AVAILABILITY: 'High'}
+AVAILABILITY = {None: None, StackVariant.STANDARD: 'Standard', StackVariant.HARD_KILL: 'Standard', StackVariant.HIGH_AVAILABILITY: 'High'}
 NEEDS_FAULT_RULE = frozenset({'worker_killed_mid_job', 'storage_outage', 'storage_throttled', 'database_connections_exhausted', 'zone_loss',
                               'origin_unreachable', 'restore_boots_product', 'failed_rollback_repaired'})
 WRITES_STOP = frozenset({'database_connections_exhausted', 'origin_unreachable', 'restore_boots_product'})

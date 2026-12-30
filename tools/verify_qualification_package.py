@@ -16,6 +16,7 @@ from types import ModuleType
 from candidate_prefix import QUALIFICATION_SUFFIX
 from cfn_template import parse_template_body
 from installer_package import ENTRY_TEMPLATE, PACKAGE_MANIFEST, PackageError, require_same_files
+from live_failure_suite.fault_agent import kill_access
 
 SCRIPTS = Path('aws/scripts')
 # The values under Mappings.Published that name the package's own prefix.
@@ -77,7 +78,11 @@ def verify(customer: Path, qualification: Path, harness: Path) -> None:
     if qualification_version != version + QUALIFICATION_SUFFIX:
         raise PackageError(f'the qualification package is version {qualification_version}, '
                            f'not {version}{QUALIFICATION_SUFFIX}')
-    expected = derived_template((customer / ENTRY_TEMPLATE).read_text(encoding='utf-8'), version, harness)
+    customer_template = (customer / ENTRY_TEMPLATE).read_text(encoding='utf-8')
+    access = kill_access(parse_template_body(customer_template))
+    if access:
+        raise PackageError(f'the customer template carries what only a gate install may have: {"; ".join(access)}')
+    expected = derived_template(customer_template, version, harness)
     published = parse_template_body((qualification / ENTRY_TEMPLATE).read_text(encoding='utf-8'))
     found = differences(expected, published)
     if found:

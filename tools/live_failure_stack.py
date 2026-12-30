@@ -13,12 +13,14 @@ import subprocess
 import sys
 from typing import Any, Callable, Sequence
 
+from cfn_template import parse_template_body
 from gate_reservation import is_of_soak
 from gate_stack_protection import require_disposable_gate_stack, turn_off_termination_protection
 from gate_stacks import DELETED, listed_gate_stacks, live_gate_stack_names
 from launch_stack_aws import GATE_ROLE_CLAIM, STACK_CAPABILITIES, AwsCliAdapter, AwsCommandError
 from launch_stack_observations import ObservationError, require
 from live_failure_evidence import collect
+from live_failure_suite import fault_agent
 from live_failure_suite.assertions import redact_value
 from live_failure_suite.aws_calls import REFUSAL_FILE, RecordedAws, RefusedCall, all_pages
 from live_failure_suite.gate_stack import discover_installation
@@ -144,30 +146,57 @@ def sign_in_parameters(environ: dict[str, str]) -> dict[str, str]:
 
 def install_request(config: InstallConfig, variant: StackVariant, environ: dict[str, str]) -> StackRequest:
     name = stack_names(config)["install"]
+    hard_kill = variant is StackVariant.HARD_KILL
     parameters = {
-        "TemplateUrl": config.template_url, "ServerImageUri": config.image, "StackVariant": variant.value,
+        "TemplateUrl": template_url(config, hard_kill_template_key(config)) if hard_kill else config.template_url,
+        "ServerImageUri": config.image, "StackVariant": variant.template_value,
         "MaxTtlHours": "6", "RunId": config.run_id, "AdminEmail": config.admin_email,
         "OpsNotificationEmail": config.admin_email,
-        **sign_in_parameters(environ)}
+        **({} if hard_kill else sign_in_parameters(environ))}
+    if hard_kill:
+        fault_agent.refuse_outside_secrets(parameters)
     # The installer's update script adds HonuaStack to an update that lacks it, which would then change every resource.
-    return StackRequest(name, install_template_url(config), config.cfn_role_arn, parameters, {
+    return StackRequest(name, template_url(config, install_template_key(config)), config.cfn_role_arn, parameters, {
         **owner_tags(config), "HonuaStack": name, "honua:qualification": "true", "honua:chaos-target": "true",
         "honua:stack-role": "ephemeral-test", "honua:lifecycle": "ephemeral",
-        "honua:stack-variant": variant.value, "honua:stack-name": name})
+        "honua:stack-variant": variant.template_value, "honua:stack-name": name,
+        **(fault_agent.VARIANT_TAG if hard_kill else {})})
 
 
 def install_template_key(config: InstallConfig) -> str:
     return f"templates/{config.template_version}/{INSTALL_TEMPLATE.name}"
 
 
-def install_template_url(config: InstallConfig) -> str:
-    return f"https://{config.template_bucket}.s3.{config.region}.amazonaws.com/{install_template_key(config)}"
+def hard_kill_template_key(config: InstallConfig) -> str:
+    return f"templates/{config.template_version}/hard-kill.yaml"
+
+
+def template_url(config: InstallConfig, key: str) -> str:
+    return f"https://{config.template_bucket}.s3.{config.region}.amazonaws.com/{key}"
+
+
+def upload_template(config: InstallConfig, aws: Any, template: tuple[str, Path]) -> None:
+    key, path = template
+    aws("s3api", "put-object", "--bucket", config.template_bucket, "--key", key,
+        "--body", str(path), "--content-type", "application/yaml")
 
 
 def publish_install_template(config: InstallConfig, aws: Any) -> None:
     """The installer's update script takes a template by its URL only."""
-    aws("s3api", "put-object", "--bucket", config.template_bucket, "--key", install_template_key(config),
-        "--body", str(config.harness_dir / INSTALL_TEMPLATE), "--content-type", "application/yaml")
+    upload_template(config, aws, (install_template_key(config), config.harness_dir / INSTALL_TEMPLATE))
+
+
+def publish_hard_kill_template(config: InstallConfig, aws: Any) -> dict[str, Any]:
+    """Made from the gate copy that the installer has checked and published, so everything else in it is the same.
+    Returns how it differs from a customer's."""
+    published, changed = config.journal_dir / "published.yaml", config.journal_dir / "hard-kill.yaml"
+    aws("s3api", "get-object", "--bucket", config.template_bucket,
+        "--key", f"templates/{config.template_version}/{CUSTOMER_TEMPLATE.name}", str(published))
+    customer = parse_template_body(published.read_text(encoding="utf-8"))
+    template = fault_agent.add_fault_agent(customer, stack_names(config)["install"])
+    changed.write_text(json.dumps(template), encoding="utf-8")
+    upload_template(config, aws, (hard_kill_template_key(config), changed))
+    return fault_agent.evidence(customer, template)
 
 
 def owner_tags(config: InstallConfig) -> dict[str, str]:
@@ -181,6 +210,8 @@ def create_install(config: InstallConfig, aws: Any, variant: StackVariant) -> No
     journal = Journal(config.journal_dir / "stacks.json")
     publish_bound_template(config, build_disposable_template(config))
     publish_install_template(config, aws)
+    if variant is StackVariant.HARD_KILL:
+        journal.record("install", faultAgent=publish_hard_kill_template(config, aws))
     request = install_request(config, variant, dict(os.environ))
     require(GATE_STACK_NAME_RE.fullmatch(request.name) is not None, "the stack name is not a gate stack name")
     stack = create(aws, request, lambda **facts: journal.record(
@@ -203,7 +234,7 @@ def experiments_request(config: InstallConfig, aws: Any, install: dict[str, Any]
     alarm = prefix.format(service="cloudwatch") + "alarm:"
     database = installation.resources["Database"]
     parameters = {
-        "TargetStackName": install["name"], "TargetStackVariant": install["variant"],
+        "TargetStackName": install["name"], "TargetStackVariant": StackVariant(install["variant"]).template_value,
         "TargetClusterArn": prefix.format(service="ecs") + f"cluster/{installation.cluster_name}",
         "TargetServiceName": installation.service_name,
         "TargetDatabaseArn": prefix.format(service="rds") + f"db:{database}",
