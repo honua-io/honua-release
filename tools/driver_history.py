@@ -64,6 +64,10 @@ def _source_committed_at(candidate: promise.Candidate, token: str) -> str | None
     return producer_history.source_date(lambda url: window._get(url, token), candidate.server_sha) or None
 
 
+def _run_started_at(run_id: int, token: str) -> str | None:
+    return window._get(f'{window.API}/repos/{REPOSITORY}/actions/runs/{run_id}', token).get('run_started_at')
+
+
 def earlier_runs(candidate: promise.Candidate, asking: tuple[int, int], token: str) -> dict:
     """The live `runs` of the server that began, oldest first, those `notCounted`, and the `gaps` in the history.
     `asking` is the ID and the number of the run that asks."""
@@ -119,7 +123,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             candidate, token = _candidate(arguments), os.environ['GH_TOKEN']
             found = earlier_runs(candidate, (arguments.run_id, arguments.run_number), token) | {
-                'sourceCommittedAt': _source_committed_at(candidate, token)}
+                'sourceCommittedAt': _source_committed_at(candidate, token),
+                'runStartedAt': _run_started_at(arguments.run_id, token)}
     except (OSError, ValueError, KeyError, TypeError, HTTPException) as error:
         problem = f"{type(error).__name__}: {error} {getattr(error, 'url', '')}".strip()
         found['gaps'].append(f'the history could not be read: {problem}')

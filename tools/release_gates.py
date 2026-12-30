@@ -22,7 +22,9 @@ from typing import Callable
 
 from candidate_lock_file import GATE_PLAN, LOCK_NAME, PLATFORM_LOCK_NAME, RELEASE_PROMISE, ROOT, sha256
 from commit_evidence import CASE_RESULTS_SCHEMA, NO_EARLIER_RELEASE, NOT_RUN, PREVIOUS_IMAGE_CASE
-from fault_proof import proof_problems, rule_problems
+from fault_proof import proof_problems
+from fault_rule import rule_problems, unready_problems
+import live_suite_rules
 import release_promise_v2 as promise
 from ai_journey_eval.pass_rule import REQUIRED_MODELS, WAIVED_MODELS
 import evidence_age
@@ -37,7 +39,7 @@ BUILT, PLANNED = 'built', 'planned'
 PLAN_FIELDS = frozenset({'schema', 'producers', 'gates'})
 PRODUCER_FIELDS = frozenset({'state', 'evidence', 'liveAws', 'missing'}) | evidence_age.AGE_FIELDS
 GATE_FIELDS = frozenset({'id', 'promise', 'cases'})
-CASE_FIELDS = frozenset({'id', 'producer', 'missing', 'fault', 'limitation'})
+CASE_FIELDS = frozenset({'id', 'producer', 'missing', 'fault', 'limitation', 'suite'})
 CASE_RESULTS_FIELDS = frozenset({'schema', 'producer', 'candidateLockSha256', 'cases'})
 CASE_RESULT_FIELDS = frozenset({'id', 'status', 'detail', 'evidence', 'observedAt', 'problems', 'refusedCalls', 'proof', 'tested'})
 RUN_LINK = re.compile(r'https://github\.com/honua-io/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]*')
@@ -62,6 +64,7 @@ class History:
     not_counted: tuple = ()
     gaps: tuple = ()
     source_committed_at: str | None = None
+    run_started_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -199,13 +202,25 @@ def _recorded_fault(entry: dict) -> str | None:
 
 def _tested_problem(tested: object, question: Question, released: Round) -> str | None:
     """Why the result does not show that it tested the candidate's server. A bound result must name that server."""
-    if tested is None and evidence_age.BOUND not in question.age:
+    needed = evidence_age.SERVER_DIGEST if question.fault_rule else question.age.get(evidence_age.BOUND)
+    if tested is None and needed is None:
         return None
-    needed = question.age.get(evidence_age.BOUND)
     if not isinstance(tested, dict) or not tested or needed and needed not in tested:
         return f'the result does not name the {needed or "server"} it tested'
     others = {name: value for name, value in tested.items() if not value or value != released.server.get(name)}
     return f"the result tested {others}, which is not the candidate's server" if others else None
+
+
+def _observation_problem(entry: dict, question: Question, released: Round) -> str | None:
+    """Why what the passing case observed does not bear out that it passed."""
+    if contradiction := entry.get('problems') or entry.get('refusedCalls'):
+        return f'the passing case reports {contradiction}'
+    if problem := _age_problem(entry.get('observedAt'), question, released) or _tested_problem(entry.get('tested'), question, released):
+        return problem
+    if not question.fault_rule:
+        return 'the case has a proof, but the plan has no fault rule to judge it by' if 'proof' in entry else None
+    window = promise.instant(released.history.run_started_at), released.now
+    return '; '.join(proof_problems(question.fault_rule, entry.get('proof'), window)) or None
 
 
 def _case_results(question: Question, released: Round) -> CaseEvidence:
@@ -227,14 +242,8 @@ def _case_results(question: Question, released: Round) -> CaseEvidence:
     if entry.get('status') != 'passed':
         return CaseEvidence(f'{entry.get("status")}: {entry.get("detail") or "no detail given"}',
                             fault=_recorded_fault(entry))
-    if contradiction := entry.get('problems') or entry.get('refusedCalls'):
-        return CaseEvidence(f'the passing case reports {contradiction}')
-    if problem := _age_problem(entry.get('observedAt'), question, released):
+    if problem := _observation_problem(entry, question, released):
         return CaseEvidence(problem)
-    if problem := _tested_problem(entry.get('tested'), question, released):
-        return CaseEvidence(problem)
-    if question.fault_rule and (problems := proof_problems(question.fault_rule, entry.get('proof'))):
-        return CaseEvidence('; '.join(problems))
     if not RUN_LINK.fullmatch(str(entry.get('evidence'))):
         return CaseEvidence('the passing case links no workflow run as its evidence')
     return CaseEvidence(None, [entry['evidence']])
@@ -276,12 +285,12 @@ def _case_problems(case: dict, producers: dict) -> list[str]:
     problems += [f'{name} must be a text' for name in ('missing', 'limitation')
                  if name in case and not (isinstance(case[name], str) and case[name])]
     if 'fault' in case:
-        problems += rule_problems(case['fault'])
+        if malformed := rule_problems(case['fault']):
+            return problems + malformed
         if producers[case['producer']].get('evidence') != 'case-results':
             problems.append('only case results carry the proof a fault rule needs')
-        if 'missing' not in case and 'maxRecoverySeconds' not in case['fault']:
-            problems.append('a fault case without a recovery limit is not ready to be judged')
-    return problems
+        problems += [] if 'missing' in case else unready_problems(case['fault'])
+    return problems + live_suite_rules.case_problems(case)
 
 
 def plan_problems(plan: dict) -> list[str]:
@@ -479,7 +488,8 @@ def _cell(text: str) -> str:
 
 def _history(path: Path) -> History:
     found = json.loads(path.read_bytes())
-    return History(tuple(found['runs']), tuple(found['notCounted']), tuple(found['gaps']), found.get('sourceCommittedAt'))
+    return History(tuple(found['runs']), tuple(found['notCounted']), tuple(found['gaps']), found.get('sourceCommittedAt'),
+                   found.get('runStartedAt'))
 
 
 def _round(arguments: argparse.Namespace) -> Round:

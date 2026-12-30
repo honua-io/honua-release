@@ -87,30 +87,39 @@ Dispatch from trunk only. A run on a branch is red, and a branch that edits the 
 
 Do not re-run a driver run, whole or in part. A second attempt is always red.
 
-### A fault case must prove the fault and the recovery
+### A fault case must show what it observed
 
-A live fault case with a `fault` rule in the gate plan counts only if its result carries a `proof` that meets the rule
-(`tools/fault_proof.py`). Anything the proof leaves out is red. The rule names the limits, the proof the measurements:
+A live fault case with a `fault` rule in the gate plan counts only if its result carries a `proof`. The proof holds observations
+with their times. `tools/fault_proof.py` computes every conclusion from them, so a field such as "no write was lost" does not
+exist and is refused. Every field below is required, and a missing one is red.
 
-| In the rule | In the proof | Red when |
+| Observation | What is computed | Red when |
 |---|---|---|
-| always | `faultConfirmed` | nothing confirms that the fault happened |
-| always | `lostWrites` | an acknowledged write was lost, or nobody counted |
-| always | `manualSteps` | somebody acted by hand, except for the rule's `documentedSteps` |
-| `setting` | `setting` | the case ran on another install setting |
-| `notice` | `notice` | the operator was told nothing, or another cause |
-| `event` | `events` | a loss that healed itself left no event with what was lost, when, that the job finished and how long it took, or the operator was told about it |
-| `holds` | `holds` | one of the named checks is not `true` |
-| `maxRecoverySeconds` | `recoverySeconds` | recovery was slower, or not measured |
-| `maxReadOutageSeconds` | `readOutageSeconds` | reads stopped for longer, or it was not measured |
-| `jobsFinishAfter` | `jobs` | a job did not end `completed` after that loss; a clean failure does not count |
+| `install`: stack ID, creation time, parameters, and whether the database has a standby | The variant and size, read from the install and not from what the suite was asked to run | It is not the install that the rule names, or the parameters and the database disagree |
+| `fault`: start, end, and who confirmed it when | How long it lasted | It was not confirmed while it lasted, was shorter than `minFaultSeconds`, or lies outside this driver run or before the install existed |
+| `service`: good and bad answers over time | When the service was back for good | Recovery was slower than `recovery.maxSeconds`, or there is a gap of over 30 s, or less than 60 s of watching afterwards |
+| `reads`: the same for reads | The longest time without a good read | It is over `maxReadOutageSeconds` |
+| `job`: ID, start, end, status | Whether the job finished, and how long after the loss | It ended in any other way than `completed`. A clean failure does not count |
+| `writes`: attempted, acknowledged and found again, with times | How many acknowledged writes were lost | One was lost, none was acknowledged, or they do not span the fault |
+| `inbox`: the period that was read, the count and the messages | What the operator was told | The right cause is missing, or nobody read the inbox from before the fault until recovery |
+| `event`: as the read-only route and as the agent tool return it | Whether both give the same event for this job | They differ, or the event does not say that the job finished |
+| `manualSteps` and `repair`: each step, and the state before and after | Whether somebody helped, and whether the documented repair was needed and worked | Any other step was done, or the documented one was not |
+| `checks`: what was counted, out of how many, and when | Each check of the rule | The count is over or under its limit, or nothing was looked at |
 
 A rule has either `notice` or `event`. `event` is for a loss after which the job still finished in time and nothing was lost: the
-operator is not disturbed, but a person or agent who asks can read the event. In every other outcome the case is red.
+operator is not disturbed, but a person or agent who asks can read the event. Every entry in `losses` needs its own observations.
+
+**The limit of this check:** the verdict has no access to AWS. It can find a contradiction, but not an invented record that is
+consistent throughout. The suite must therefore copy observations from the service that made them, and never fill them in.
 
 A case with `missing` is not proven, whatever its result says, although its producer is built. Remove `missing` in the change
-that builds the case. A case without `maxRecoverySeconds` needs a measured limit first. The verdict repeats every
-`limitation` of a case, such as that only the High setting survives the loss of a zone.
+that builds the case. A case needs a measured recovery limit first, and no limit that is still listed as `provisional`.
+
+**Zone loss is required of the High variant and blocks the release until it is proven.** One release ships both variants, so there
+is one verdict. A Standard install cannot prove the case. The verdict repeats this and every other `limitation`.
+
+The plan also repeats the pass rule of each case of the live failure suite, in `suite`. If the plan and the suite differ in any
+part, the plan is refused, so change both in the same pull request.
 
 ### One retry, only for a proven fault
 
