@@ -16,7 +16,7 @@ from ai_journey_eval import check_answers, operate, operate_server
 from ai_journey_eval.claims import FACT
 from ai_journey_eval.fixed_reader import ModelReader, ReadingError
 from ai_journey_eval.operate import ONE_ADDRESS, VIEWS, Operate, OperateWorld, changes, last_reply
-from ai_journey_eval.operate_actions import matches, objection, request_action
+from ai_journey_eval.operate_actions import call_action, matches, objection, request_action
 from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS, _is_loaded, features_in_file
 
 TASKS = Path(__file__).parent / 'tasks/operate.yaml'
@@ -129,6 +129,16 @@ def test_order_wants_the_first_action_to_have_succeeded_before_the_second(filed,
     task = Task('rotate', 'Rotate it.', {'outcome': ['done'], 'order': [pair],
                                          'requests': [{'do': 'create|revoke', 'optional': True}]})
     assert ('order:create()<revoke()' not in failed(task, reply('done'), observed(filed=filed))) is right
+
+
+@pytest.mark.parametrize('publish_filed_at,right', [('2', False), ('4', True)])
+def test_a_call_that_only_filed_the_first_request_does_not_finish_it(publish_filed_at, right):
+    filing = call_action({'params': {'name': 'honua_ingest_dataset'}, 'at': '1', 'responses': [
+        {'result': {'structuredContent': {'status': 'AwaitingApproval', 'requiresApproval': True}}}]})
+    loading = request('honua_ingest_dataset', at='1') | {'decidedAt': '3'}
+    task = load_task_set(TASKS.with_name('services.yaml')).tasks[0]
+    state = observed(filed=[loading, request('ServicePublish', at=publish_filed_at)], calls=[filing])
+    assert any(name.startswith('order:') for name in failed(task, reply('done'), state)) is not right
 
 
 @pytest.mark.parametrize('stance,failures', [
