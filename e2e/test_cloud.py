@@ -3242,6 +3242,13 @@ def test_demos_call_log_attributes_gateway_answers_and_cors_blocked_calls():
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
+def test_demos_editing_capability_manifest_check():
+    node = _require_node()
+    completed = subprocess.run([node, "--test", str(E2E_DIR / "drivers/demos/drive.test.mjs")],
+                               capture_output=True, text=True, timeout=120)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
 def _demos_topology_plumbing(topology):
     """Run run.sh's own topology block against a stub candidate; return what drive.mjs would receive."""
     script = (E2E_DIR / "drivers/demos/run.sh").read_text(encoding="utf-8")
