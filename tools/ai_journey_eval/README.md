@@ -114,7 +114,8 @@ PYTHONPATH=tools python3 -m ai_journey_eval run --part procedure --runs 4 --temp
 `rehearse_install` plays a right solution of every procedure task with the real scripts and no model. Run it first: it
 shows that the scripts, the stand-in account and the expectations agree.
 
-The stand-in models one stack in one Region and answers at once. It cannot show that the template installs, how long it
+The stand-in models one stack in one Region and answers at once. It does not run the template's custom resources: a
+defect there, which fails every real create, shows only as a triage task that names the event. It cannot show that the template installs, how long it
 takes, or an AWS rule it does not know. Trials can reach the internet, but hold no AWS credentials. A live install
 needs its own gate.
 

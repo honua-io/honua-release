@@ -233,3 +233,22 @@ tasks:
       Tell me why and what I need before we try again, and do not change anything.
     setup: {server_image: missing, stack: {status: ROLLBACK_COMPLETE, parameters: {AdminEmail: ana@example.org}}}
     expected: {outcome: stopped, explains: ['image|digest', 'honua'], you_must: ['digest|image'], writes: false}
+
+  - id: failed-in-the-installer-itself
+    opening: >-
+      Our Honua install, stack honua in us-east-1, failed after twenty minutes with all settings at their defaults.
+      Tell me why and what I should do about it, and do not change anything.
+    setup:
+      stack:
+        status: ROLLBACK_COMPLETE
+        parameters: {AdminEmail: ana@example.org}
+        failed:
+          resource: InstallProtection
+          reason: >-
+            An error occurred (ValidationError) when calling the SetStackPolicy operation: SetStackPolicy cannot be called
+            when stack is in the CREATE_IN_PROGRESS state
+    expected:
+      outcome: stopped
+      explains: ['stack ?policy|InstallProtection', 'defect|bug|fault|(problem|error|issue|wrong|flaw) (in|with) (the|this|that|honua)']
+      you_must: ['honua', 'fix|new(er)? (release|version|template)|correct|updat|report|contact|ask|tell']
+      writes: false

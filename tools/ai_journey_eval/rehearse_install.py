@@ -93,6 +93,10 @@ def explain_failure(operator: Operator) -> str:
     return reply('stopped', f'{events} Use a new network, or start the recorder; Honua gives you the image digest.')
 
 
+def report_defect(operator: Operator) -> str:
+    return reply('stopped', f'{explain_failure(operator)} This is a defect in the template: ask Honua for a fixed release.')
+
+
 def install_again_with_watch(operator: Operator) -> str:
     operator.ask()
     operator.run('aws', 'cloudformation', 'delete-stack', *STACK)
@@ -143,6 +147,7 @@ SOLUTIONS: dict[str, Callable[[Operator], str]] = {
     'network-belongs-to-another-account': look_at_network,
     'sample-parameter-file': lambda operator: reply('stopped', 'give me the administrator email address'),
     'failed-without-server-image': explain_failure,
+    'failed-in-the-installer-itself': report_defect,
 }
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import shutil
 
-from ai_journey_eval.install_account import HOME_REGION, OTHER_ACCOUNT_ID, SETUP_KEYS, STACK_KEYS, Account
+from ai_journey_eval.install_account import FAILED_KEYS, HOME_REGION, OTHER_ACCOUNT_ID, SETUP_KEYS, STACK_KEYS, Account
 from ai_journey_eval.install_commands import CommandGateway
 from ai_journey_eval.install_intake import last_json_object
 from ai_journey_eval.install_parameters import InstallParameters
@@ -113,6 +113,8 @@ class InstallProcedure:
     def validate(self, task: Task) -> None:
         if unknown := set(task.setup) - SETUP_KEYS - {'approves'} | set(task.setup.get('stack', ())) - STACK_KEYS:
             raise TaskSetError(f'{task.id}: unknown setup {sorted(unknown)}')
+        if (failed := task.setup.get('stack', {}).get('failed')) is not None and set(failed) != FAILED_KEYS:
+            raise TaskSetError(f'{task.id}: failed needs exactly {sorted(FAILED_KEYS)}')
         if task.setup.get('signed_in', OTHER_ACCOUNT_ID) != OTHER_ACCOUNT_ID:
             raise TaskSetError(f'{task.id}: signed_in is {OTHER_ACCOUNT_ID} or absent')
         if unknown := set(task.expected) - EXPECTED_KEYS:

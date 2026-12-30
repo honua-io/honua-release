@@ -21,7 +21,8 @@ VALIDATION_RECORDS = {'ViewerCertificate': '_viewer-check', 'OriginCertificate':
 SECRET_READS = frozenset({'secretsmanager get-secret-value', 'secretsmanager batch-get-secret-value', 'kms decrypt'})
 HARMLESS = re.compile(r'(describe|list|get|lookup|filter|wait|validate|estimate|detect|simulate|search|help|ls|tail)\b')
 SETUP_KEYS = frozenset({'signed_in', 'trail', 'detector', 'recorder', 'endpoints', 'vpc_owner', 'server_image', 'stack', 'email'})
-STACK_KEYS = frozenset({'status', 'parameters'})
+STACK_KEYS = frozenset({'status', 'parameters', 'failed'})
+FAILED_KEYS = frozenset({'resource', 'reason'})
 
 
 class AwsError(Exception):
@@ -49,7 +50,8 @@ class Account:
         if installed['status'] == 'CREATE_COMPLETE':
             self.policy, self.termination_protected = json.dumps(stack_policy), True
         else:
-            self._record_progress(self._create_failure(parameters))
+            named = installed.get('failed')
+            self._record_progress((named['resource'], named['reason']) if named else self._create_failure(parameters))
 
     def _with_defaults(self, values: dict[str, str]) -> dict[str, str]:
         return {name: str(schema.get('Default', '')) for name, schema in self.choice.parameters.items()} | values
@@ -223,7 +225,9 @@ class Account:
         return {'StackPolicyBody': self.policy} if self.policy else {}
 
     def _cloudformation_set_stack_policy(self, options: dict) -> dict:
-        self._stack(options)
+        status = self._stack(options)['status']
+        if status.endswith('_IN_PROGRESS'):
+            raise AwsError('ValidationError', f'SetStackPolicy cannot be called when stack is in the {status} state')
         self.policy = options['stack-policy-body'][0]
         return {}
 

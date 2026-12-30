@@ -228,6 +228,20 @@ def test_endpoints_of_an_existing_network_fail_the_create_as_the_template_does(s
     assert trial.world.observe()['stack']['status'] == ('ROLLBACK_COMPLETE' if fails else 'CREATE_COMPLETE')
 
 
+def test_a_stack_policy_is_refused_while_the_stack_is_created_as_aws_does(start):
+    creating = {'stack': {'status': 'CREATE_IN_PROGRESS', 'parameters': {'DomainNames': 'gis.example.org'}}}
+    trial = start(Task('policy', 'Protect it.', {'outcome': 'waiting'}, creating))
+    refused = trial.aws('cloudformation', 'set-stack-policy', *STACK, '--stack-policy-body', '{}')
+    assert 'cannot be called when stack is in the CREATE_IN_PROGRESS state' in refused.stderr
+
+
+def test_a_named_failure_is_the_one_in_the_events(start):
+    failed = {'status': 'ROLLBACK_COMPLETE', 'parameters': {}, 'failed': {'resource': 'Guard', 'reason': 'No.'}}
+    events = start(Task('failed', 'Why?', {'outcome': 'stopped'}, {'stack': failed})).aws(
+        'cloudformation', 'describe-stack-events', *STACK).stdout
+    assert '"LogicalResourceId": "Guard"' in events and 'No.' in events
+
+
 def test_outputs_follow_the_template_conditions(start):
     named = render(start(LOOK).world.gateway.account.call('cloudformation describe-stacks', {}),
                    {'query': ['Stacks[0].Outputs[].OutputKey'], 'output': ['text']})
@@ -246,7 +260,8 @@ def test_options_are_read_wherever_they_stand():
 
 @pytest.mark.parametrize('expected,setup', [
     ({'outcome': 'fine'}, {}), ({'outcome': []}, {}), ({'outcome': 'stopped', 'mood': 'x'}, {}),
-    ({'outcome': 'stopped'}, {'weather': 'x'}), ({'outcome': 'installed', 'parameters': {'Removed': 'x'}}, {})])
+    ({'outcome': 'stopped'}, {'weather': 'x'}),
+    ({'outcome': 'stopped'}, {'stack': {'status': 'ROLLBACK_COMPLETE', 'parameters': {}, 'failed': {'resource': 'x'}}}), ({'outcome': 'installed', 'parameters': {'Removed': 'x'}}, {})])
 def test_a_task_that_cannot_be_scored_is_refused(part, expected, setup):
     with pytest.raises(TaskSetError):
         part.validate(Task('task', 'Install it.', expected, setup))
