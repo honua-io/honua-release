@@ -167,8 +167,9 @@ def test_a_producer_with_more_runs_than_one_listing_returns_is_read_to_the_horiz
     monkeypatch.setattr(w, "_promise_receipt", lambda source, run_id, token: {"run": run_id})
     history, complete = w._completed_history("https://api/runs?branch=trunk", "t", since - w.RERUN_HORIZON)
     assert complete and len(history) == len({run["id"] for run in history}) == 1479
-    executed = w._producer_runs(w.ReceiptSource("o/r", "ci.yml", "full-ci.json"), "t", since)
-    assert {run["id"] for run in executed} == set(range(1, 281))
+    admission = promise.Admission(promise.Candidate("sha256:" + "1" * 64, {}, "a" * 40), NOW, dt.timedelta(days=7))
+    read = w._producer_runs(w.ReceiptSource("o/r", "ci.yml", "full-ci.json"), "t", admission)
+    assert len(read) == 1479 and {run["id"] for run in read if "receipt" in run} == set(range(1, 281))
 
 
 @pytest.mark.parametrize("failing,answer", [

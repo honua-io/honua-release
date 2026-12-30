@@ -3,9 +3,10 @@
 
 The candidate ID is the sha256 of the platform-lock.json bytes. A row passes only on a receipt that
 names that ID, records an executed check set with zero failures, and reports observed identities equal
-to the lock. The newest trunk run that names the candidate decides each producer workflow; a run whose
-receipt is missing, stubbed or bound to another candidate satisfies nothing. A row in COMMIT_BOUND_ROWS is
-judged by the runs on the candidate's own source commit, and by all of them. A waiver in the rulings
+to the lock. Every trunk run that names the candidate counts for its producer workflow: a failed one fails the
+row, unless retry_rule.py allows the one retry that followed it. A run whose receipt is missing, stubbed or
+bound to another candidate satisfies nothing. A row in COMMIT_BOUND_ROWS is judged by the runs on the
+candidate's own source commit, and by all of them. A waiver in the rulings
 file can excuse one row for one candidate, never a row in NON_WAIVABLE.
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, instant, latest_execution  # noqa: E402
 from sdk_baselines import SDK_COMPONENTS  # noqa: E402
 import static_bundle  # noqa: E402
+from retry_rule import Attempt, outcome  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "certification" / "release-promise.v2.json"
@@ -258,7 +260,7 @@ def _failed_retry(run: dict) -> bool:
 
 
 def _candidate_runs(runs: list[dict], candidate: Candidate) -> list[dict]:
-    """Runs that name the candidate, plus every later failed retry, so an older pass never outlives it."""
+    """Runs that name the candidate, plus every later failed retry, so none of its failures is left out."""
     naming = [run for run in runs if candidate.id in _named_candidates(run)]
     starts = [instant(run.get("run_started_at")) for run in naming]
     if not naming or None in starts:
@@ -273,21 +275,28 @@ def is_trusted_trunk_run(run: dict, repo: str, workflow: str) -> bool:
             and run.get("event") in TRUSTED_EVENTS and run.get("path") == f".github/workflows/{workflow}")
 
 
-def _run_problem(run: dict, produced: WorkflowRuns, admission: Admission) -> str | None:
+def _attempt_problem(run: dict, row: dict, produced: WorkflowRuns, candidate: Candidate) -> str | None:
+    """Why this run did not pass the row for the candidate, however long ago it ran."""
     started, ended = instant(run.get("run_started_at")), instant(run.get("updated_at"))
     if run.get("status") != "completed" or not is_trusted_trunk_run(run, produced.repo, produced.workflow):
         return "run is not a completed trusted trunk run of the producer"
     if run.get("conclusion") != "success":
         return f"run conclusion {run.get('conclusion')}"
-    if started is None or ended is None or ended < admission.now - admission.window:
-        return "run is outside the admission window"
+    if any(end != "success" for end in run.get("earlier_conclusions", ())):
+        return "an earlier attempt of the run did not succeed, and only a new run is a full retry"
     observed = instant((run.get("receipt") or {}).get("observedAt"))
-    if observed is None or not started <= observed <= ended:
+    if started is None or ended is None or observed is None or not started <= observed <= ended:
         return "receipt observedAt is not inside its run"
-    return None
+    return receipt_problem(run.get("receipt"), row, candidate)
+
+
+def _is_fresh(run: dict, admission: Admission) -> bool:
+    ended = instant(run.get("updated_at"))
+    return ended is not None and ended >= admission.now - admission.window
 
 
 def _workflow_verdict(row: dict, produced: WorkflowRuns, admission: Admission) -> tuple[str | None, dict]:
+    """Why the producer does not prove the row, and the run that decides, with the retry that led to it if any."""
     workflow = produced.workflow
     if produced.runs is None:
         return f"{workflow}: run history is incomplete", {}
@@ -295,12 +304,14 @@ def _workflow_verdict(row: dict, produced: WorkflowRuns, admission: Admission) -
     if not related:
         return f"{workflow}: no run names this candidate", {}
     try:
-        run = latest_execution(related)
+        latest = latest_execution(related)
     except AmbiguousOrder as exc:
         return f"{workflow}: {exc}", {}
-    problem = (_run_problem(run, produced, admission)
-               or receipt_problem(run.get("receipt"), row, admission.candidate))
-    return (f"{workflow}: {problem}" if problem else None), run
+    attempts = [Attempt(str(run.get("html_url")), _attempt_problem(run, row, produced, admission.candidate),
+                        run.get("fault")) for run in [*(run for run in related if run is not latest), latest]]
+    judged = outcome(attempts)
+    problem = judged.problem or (None if _is_fresh(latest, admission) else "run is outside the admission window")
+    return (f"{workflow}: {problem}" if problem else None), latest | {"retry": judged.retry}
 
 
 def is_partial(run: dict) -> bool:
@@ -385,16 +396,18 @@ def evaluate_row(row: dict, record: dict, admission: Admission) -> dict:
     if row["id"] in COMMIT_BOUND_ROWS:
         [workflow] = producer["workflows"]
         return result | _commit_row(row, WorkflowRuns(producer["repo"], workflow, record.get(workflow, [])), admission)
-    runs, receipts = [], []
+    runs, receipts, retries = [], [], []
     for workflow in producer["workflows"]:
         produced = WorkflowRuns(producer["repo"], workflow, record.get(workflow, []))
         problem, run = _workflow_verdict(row, produced, admission)
         if problem:
             return {**result, "reason": problem}
         runs.append(run.get("html_url"))
+        retries += [{"workflow": workflow, **run["retry"]}] if run["retry"] else []
         receipts.append({"workflow": workflow, "runId": run.get("id"), "observedAt": run["receipt"]["observedAt"],
                          "receiptSha256": f"sha256:{_receipt_sha256(run['receipt'])}"})
-    return {**result, "status": "PASS", "reason": "pass", "runs": runs, "receipts": receipts}
+    return {**result, "status": "PASS", "reason": "pass", "runs": runs, "receipts": receipts,
+            "retries": retries}
 
 
 def _waiver_problems(index: int, waiver: object, row_ids: set) -> list[str]:
@@ -465,6 +478,9 @@ def render_markdown(report: dict) -> str:
     lines = [f"Candidate `{report['candidateId']}`. Admissible: **{'yes' if report['admissible'] else 'no'}**", "",
              "| Row | Status | Reason |", "|---|---|---|"]
     lines += [f"| `{row['id']}` | {row['status']} | {row.get('reason', '')} |" for row in report["rows"]]
+    for row in report["rows"]:
+        lines += [f"\nRetried `{row['id']}`: {retry['failedRun']} failed ({retry['problem']}; {retry['fault']}), then "
+                  f"{retry['retryRun']} passed" for retry in row.get("retries", ())]
     for waiver in report["waivers"]:
         lines.append(f"\nWaived `{waiver['row']}` (ruled {waiver['ruledOn']}): {waiver['reason']}")
     for waiver in report["refusedWaivers"]:

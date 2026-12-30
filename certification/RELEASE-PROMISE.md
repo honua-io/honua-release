@@ -86,11 +86,12 @@ per row at its root, named by `receipt` in the contract:
 
 A row passes only when:
 
-- the newest completed trunk run, in the producer's own repository, of each producer workflow that
-  names the candidate (by receipt or run name) concluded success inside the window. A later run that
-  names no candidate and was dispatched but did not succeed (a retry that failed before writing its
-  receipt) also supersedes it, so an older pass never outranks a newer failure. Routine scheduled runs
-  do not. The `full-ci` row is judged by commit instead, see below;
+- every trunk run, in the producer's own repository, of each producer workflow that names the candidate (by receipt or
+  run name) passed, and the newest one ended inside the window. A later run that names no candidate and was dispatched
+  but did not succeed (a retry that failed before writing its receipt) counts as one of them. Routine scheduled runs do
+  not. One failed run may be followed by one retry, only for a proven fault of the rig; the report lists both
+  ([the rule](../docs/RELEASE-GATES.md#one-retry-only-for-a-proven-fault)). The `full-ci` row is judged by commit
+  instead, see below;
 - its receipt names this candidate ID, records `executed: true`, a check total above zero and zero
   failed checks, and `status: "pass"`;
 - `observedAt` falls inside that run;

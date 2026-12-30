@@ -10,6 +10,7 @@ import pytest
 from candidate_lock_file import GATE_PLAN, RELEASE_PROMISE, ROOT, canonical_bytes, sha256
 from live_failure_suite import CASES
 from commit_evidence import NOT_RUN
+import driver_history
 import release_gates as gates
 import release_promise_v2 as promise
 from test_release_promise_v2 import LOCK_BYTES, receipt
@@ -78,6 +79,7 @@ class DriverRun:
         self.jobs = {name: {'result': 'success'} for name in self.plan['producers']}
         self.live_aws = True
         self.lock = LOCK
+        self.earlier = []
         for name, producer in self.plan['producers'].items():
             (directory / name).mkdir()
             getattr(self, '_pass_' + producer['evidence'].replace('-', '_'))(name)
@@ -106,7 +108,7 @@ class DriverRun:
 
     def verdict(self) -> dict:
         return gates.judge(self.plan, gates.Round(
-            self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL))
+            self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL, tuple(self.earlier)))
 
 
     def judge_first_release(self) -> None:
@@ -309,6 +311,66 @@ def test_red_outranks_not_proven(run):
     assert run.verdict()['verdict'] == gates.RED
 
 
+FAILED_RUN = 'https://github.com/honua-io/honua-release/actions/runs/0'
+REFUSED = 'AWS refused the alarms'
+CALL = {'called': 'DescribeAlarms', 'code': 'AccessDenied', 'at': '2026-12-29T10:00:00Z', 'refusal': REFUSED}
+
+
+def fail_first_case(run: DriverRun, **record) -> None:
+    run.edit(SUITE, 'case-results.json',
+             lambda document: document['cases'][0].update({'status': 'failed', 'detail': REFUSED, 'evidence': None} | record))
+
+
+def become_earlier(run: DriverRun, **record) -> None:
+    """Judge a run in which the suite's first case failed, and keep its verdict beside the all-passing run."""
+    passing = json.loads((run.directory / SUITE / 'case-results.json').read_text(encoding='utf-8'))
+    fail_first_case(run, **record)
+    run.earlier.append({'run': FAILED_RUN, 'verdict': json.loads(json.dumps(run.verdict()))})
+    run.write(SUITE, 'case-results.json', passing)
+
+
+@pytest.mark.parametrize('record', [{}, {'problems': [REFUSED]}, {'problems': [REFUSED, 'a write was lost'], 'refusedCalls': [CALL]},
+                                    {'excuse': 'the role lacked a grant'}])
+def test_a_live_case_that_failed_before_stays_red_without_a_proven_fault(run, record):
+    become_earlier(run, **record)
+    runs_itself = gate(run.verdict(), 'runs-itself')
+    assert runs_itself['status'] == gates.RED and FAILED_RUN in next(
+        case['reason'] for case in runs_itself['cases'] if case['status'] == gates.RED)
+
+
+def test_a_live_case_lost_to_aws_is_retried_once_and_both_runs_are_shown(run):
+    become_earlier(run, problems=[REFUSED], refusedCalls=[CALL])
+    verdict = run.verdict()
+    [retried] = [case for item in verdict['gates'] for case in item['cases'] if case['retries']]
+    assert verdict['verdict'] == gates.PROVEN and retried['sources'] == [RUN_URL, FAILED_RUN]
+    assert retried['retries'][0]['failedRun'] == FAILED_RUN and 'AccessDenied' in retried['retries'][0]['fault']
+    assert f'{FAILED_RUN}: failed: {REFUSED}' in gates.render_markdown(verdict)
+    become_earlier(run, problems=[REFUSED], refusedCalls=[CALL])
+    assert run.verdict()['verdict'] == gates.RED
+
+
+def test_an_earlier_run_that_did_not_ask_for_live_cases_says_nothing(run):
+    run.live_aws = False
+    earlier = run.verdict()
+    run.live_aws = True
+    run.earlier.append({'run': FAILED_RUN, 'verdict': earlier})
+    assert run.verdict()['verdict'] == gates.PROVEN
+
+
+def test_an_earlier_run_without_a_verdict_is_red(run):
+    run.earlier.append({'run': FAILED_RUN, 'verdict': None})
+    verdict = run.verdict()
+    assert verdict['verdict'] == gates.RED and FAILED_RUN in gates.render_markdown(verdict)
+
+
+def test_a_retry_of_an_image_row_is_shown_in_the_verdict(run):
+    retry = {'workflow': 'x.yml', 'failedRun': FAILED_RUN, 'problem': 'run conclusion failure', 'fault': 'no step', 'retryRun': RUN_URL}
+    run.edit('image-evidence', 'release-promise-report.json', lambda report: report['rows'][0].update(retries=[retry]))
+    verdict = run.verdict()
+    [retried] = [case for case in gate(verdict, 'serves')['cases'] if case['retries']]
+    assert retried['sources'] == [RUN_URL, FAILED_RUN] and FAILED_RUN in gates.render_markdown(verdict)
+
+
 PLAN_SPOILERS = {
     'a gate is gone': lambda plan: plan['gates'].pop(),
     'a gate plans nothing': lambda plan: plan['gates'][0].update(cases=[]),
@@ -346,12 +408,15 @@ def command(run, tmp_path, monkeypatch):
     monkeypatch.setenv('LIVE_AWS', 'true')
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
     monkeypatch.setenv('RUN_URL', RUN_URL)
+    earlier = tmp_path / 'earlier-verdicts.json'
+    earlier.write_text('[]', encoding='utf-8')
 
     def judge(lock_sha256: str = sha256(lock)) -> tuple[int, dict]:
         code = gates.main(['--locks', str(locks), '--lock-sha256', lock_sha256, '--evidence', str(run.directory),
-                           '--plan', str(plan), '--promise', str(contract), '--out', str(out)])
+                           '--plan', str(plan), '--promise', str(contract), '--earlier', str(earlier), '--out', str(out)])
         return code, json.loads(out.read_text(encoding='utf-8'))
 
+    judge.earlier = earlier
     judge.locks, judge.rules = locks, {'plan': plan, 'promise': contract}
     return judge
 
@@ -386,6 +451,12 @@ def test_a_missing_or_replaced_lock_is_red(command, name, spoil):
 @pytest.mark.parametrize(('rules', 'swapped'), [('plan', PLAN), ('promise', PROMISE)])
 def test_rules_swapped_after_the_lock_are_red(command, rules, swapped):
     command.rules[rules].write_text(json.dumps(swapped), encoding='utf-8')
+    assert command()[1]['verdict'] == gates.RED
+
+
+@pytest.mark.parametrize('content', [None, '', '{}', 'null', '[{"run": "x"}]'])
+def test_an_unknown_history_of_the_candidate_is_red(command, content):
+    command.earlier.unlink() if content is None else command.earlier.write_text(content, encoding='utf-8')
     assert command()[1]['verdict'] == gates.RED
 
 
@@ -428,6 +499,15 @@ def test_the_verdict_cannot_be_masked():
     judging = next(step for step in artifacts.load(DRIVER)['jobs']['verdict']['steps']
                    if 'release_gates.py' in step.get('run', ''))
     assert 'continue-on-error' not in judging and 'if' not in judging and '||' not in judging['run']
+
+
+def test_the_driver_names_the_candidate_and_reads_its_earlier_runs_before_it_judges():
+    driver = artifacts.load(DRIVER)
+    assert 'platformLockSha256' in driver['run-name'] and driver_history.LIVE_TITLE in driver['run-name']
+    commands = [step.get('run', '') for step in driver['jobs']['verdict']['steps']]
+    [reads], [judges] = ([index for index, command in enumerate(commands) if tool in command]
+                         for tool in ('driver_history.py', 'release_gates.py'))
+    assert reads < judges and '--earlier earlier-verdicts.json' in commands[judges]
 
 
 def test_only_a_dispatch_starts_the_driver_and_live_aws_is_off_by_default():

@@ -2,8 +2,8 @@
 """rc admission: evaluate release promise v2 for one candidate from row receipts only.
 
 The candidate is its platform-lock.json; the file's sha256 is the candidate ID. Each built row's producer
-workflows are read from trunk history inside the window. The newest run that names the candidate decides,
-and passes only with a receipt that carries the candidate ID, executed: true, a non-zero check count with no
+workflows are read from trunk history. Every run that names the candidate counts, and the newest, inside the
+window, passes only with a receipt that carries the candidate ID, executed: true, a non-zero check count with no
 failures, and observed identities equal to the lock (tools/release_promise_v2.py). A waiver recorded in
 certification/rulings.v1.json can excuse one waivable row for one candidate.
 
@@ -40,6 +40,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, contenders, instant  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
+from retry_rule import unstarted_job_fault  # noqa: E402
 import run_history  # noqa: E402
 
 API = "https://api.github.com"
@@ -848,8 +849,23 @@ def _runs_with_receipts(source: ReceiptSource, token: str) -> list[dict] | None:
     return runs if runs is None else [run | {"receipt": _promise_receipt(source, run["id"], token)} for run in runs]
 
 
-def _producer_runs(source: ReceiptSource, token: str, since: dt.datetime) -> list[dict] | None:
-    """The producer's runs that executed inside the window, or None when its history could not be read in full."""
+def _with_failure_record(run: dict, repo: str, token: str) -> dict:
+    """The run with how its earlier attempts ended and, when its only attempt failed, the rig fault GitHub recorded."""
+    run_url = f"{API}/repos/{repo}/actions/runs/{run['id']}"
+
+    def read(url: str) -> dict:
+        return _get(url, token)
+
+    known = run_history.with_history(run, run_url, read)
+    left_nothing_to_judge = run.get("conclusion") == "failure" and run.get("run_attempt") == 1 and run["receipt"] is None
+    return known | ({"fault": unstarted_job_fault(run_history.run_jobs(run_url, read))} if left_nothing_to_judge else {})
+
+
+def _producer_runs(source: ReceiptSource, token: str, admission: promise.Admission) -> list[dict] | None:
+    """The producer's runs back to the re-run horizon, or None when that history could not be read in full.
+
+    A run that ended before the window proves nothing, but a failure of the candidate in it still counts."""
+    since = admission.now - admission.window
     listing = (f"{API}/repos/{source.repo}/actions/workflows/{urllib.parse.quote(source.workflow)}/runs?"
                + urllib.parse.urlencode({"branch": "trunk"}))
     raws, complete = _completed_history(listing, token, since - RERUN_HORIZON)
@@ -857,9 +873,10 @@ def _producer_runs(source: ReceiptSource, token: str, since: dt.datetime) -> lis
         return None
     runs = []
     for run in map(_slim, raws):
-        if (instant(run.get("updated_at")) or since) >= since:
+        if (instant(run.get("updated_at")) or since) >= since or admission.candidate.id in str(run.get("display_title")):
             run["receipt"] = _promise_receipt(source, run["id"], token)
-            runs.append(run)
+            run = _with_failure_record(run, source.repo, token)
+        runs.append(run)
     return runs
 
 
@@ -868,8 +885,7 @@ def _row_runs(row: dict, token: str, admission: promise.Admission) -> dict:
     if row["id"] in promise.COMMIT_BOUND_ROWS:
         return {workflow: _runs_with_receipts(ReceiptSource(producer["repo"], workflow, row["receipt"], commit=commit), token)
                 for workflow in producer["workflows"]} if commit else {}
-    return {workflow: _producer_runs(ReceiptSource(producer["repo"], workflow, row["receipt"]), token,
-                                     admission.now - admission.window)
+    return {workflow: _producer_runs(ReceiptSource(producer["repo"], workflow, row["receipt"]), token, admission)
             for workflow in producer["workflows"]}
 
 

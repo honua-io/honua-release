@@ -445,7 +445,7 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
     source = w.ReceiptSource("honua-io/honua-server", "cite-evidence-report.yml", "cite.json")
 
     def status():
-        runs = w._producer_runs(source, "token", now - admission.window)
+        runs = w._producer_runs(source, "token", admission)
         return promise.evaluate_row(row, {"cite-evidence-report.yml": runs}, admission)["status"]
 
     assert status() == "PASS"
@@ -453,6 +453,44 @@ def test_a_producer_run_that_is_running_again_outranks_an_older_pass(monkeypatch
     assert status() == "PASS"
     history.append(listed(2, 1, 0, "in_progress", None))
     assert status() == "FAIL"
+
+
+@pytest.mark.parametrize(("changes", "steps", "receipts", "status"), [
+    ({}, [], {2}, "PASS"), ({}, [{"name": "Run the suite"}], {2}, "FAIL"), ({}, [], {1, 2}, "FAIL"),
+    ({"run_attempt": 2}, [], {2}, "FAIL"), ({"run_attempt": 2, "conclusion": "success"}, [], {1, 2}, "FAIL")],
+    ids=["no step ran", "a step ran", "it left a receipt", "re-run in place", "re-run in place until it passed"])
+@pytest.mark.parametrize("days", [1, 9], ids=["in the window", "before the window"])
+def test_a_failed_run_of_the_candidate_is_read_with_what_github_recorded_of_it(monkeypatch, changes, steps, receipts, status, days):
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    row = next(row for row in promise.load_contract()["rows"] if row["id"] == "aot-soak")
+    [workflow] = row["producer"]["workflows"]
+
+    def run(run_id, day, **changes):
+        ended = (now - dt.timedelta(days=day)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"id": run_id, "created_at": ended, "run_started_at": ended, "updated_at": ended, "status": "completed",
+                "conclusion": "success", "event": "workflow_dispatch", "head_branch": "trunk", "run_attempt": 1,
+                "head_repository": {"full_name": "honua-io/honua-release"}, "path": f".github/workflows/{workflow}",
+                "display_title": f"AOT soak {LOCK}", "html_url": f"https://github.com/run/{run_id}"} | changes
+
+    failed, passed = run(1, days, **{"conclusion": "failure"} | changes), run(2, 0.1)
+    receipt = {"schema": promise.RECEIPT_SCHEMA, "row": "aot-soak", "candidateId": LOCK, "executed": True,
+               "checks": {"total": 3, "failed": 0}, "status": "pass",
+               "observed": {"serverDigest": DIGEST}}
+    ended = {1: failed["updated_at"], 2: passed["updated_at"]}
+    jobs = [{"name": "verify", "conclusion": "failure", "steps": steps}]
+
+    def github(url, token):
+        if "/attempts/" in url:
+            return {"conclusion": "failure"}
+        return {"jobs": jobs, "total_count": 1} if "/jobs?" in url else {"workflow_runs": [passed, failed], "total_count": 2}
+
+    monkeypatch.setattr(w, "_get", github)
+    monkeypatch.setattr(w, "_promise_receipt", lambda source, run_id, token:
+                        receipt | {"observedAt": ended[run_id]} if run_id in receipts else None)
+    admission = promise.Admission(promise.Candidate(LOCK, {"serverDigest": DIGEST}, SHA), now, dt.timedelta(days=7))
+    result = promise.evaluate_row(row, w._row_runs(row, "token", admission), admission)
+    assert result["status"] == status
+    assert [retry["failedRun"] for retry in result.get("retries", [])] == (["https://github.com/run/1"] if status == "PASS" else [])
 
 
 COMMIT_LISTING = f"/actions/workflows/ci.yml/runs?head_sha={SHA}"

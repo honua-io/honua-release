@@ -84,7 +84,25 @@ red, and so is an image that refused to start.
 
 Dispatch from trunk only. A run on a branch is red, and a branch that edits the driver proves nothing whatever it shows.
 
-Do not re-run a driver run, whole or in part. A second attempt is always red; dispatch a new run.
+Do not re-run a driver run, whole or in part. A second attempt is always red.
+
+### One retry, only for a proven fault
+
+A case that failed once for a candidate stays red, whatever ran after it. Name the cause first. A fault of the product
+needs a new candidate. A fault of the rig or of AWS allows one new full run, and the verdict then lists both runs, the
+fault and its evidence.
+
+The failed run's own record must prove the fault, and must explain every problem it reported word for word. What anyone
+says about it does not count. Two records do:
+
+- GitHub shows that every job that failed never started a step, and the run left no receipt. Nothing was tested.
+- The case result carries its `problems` and the `refusedCalls` that caused them: AWS calls refused to the test's own
+  role, each with `called`, `code`, `at`, `refusal` and, if there is one, the `error`.
+
+A second failure, a failed run without such a record, a cancelled run and a run repeated in place are red for good. So is a live
+driver run that left no verdict. `full-ci` and the `commit-evidence` cases allow no retry at all.
+
+The driver finds earlier runs by the candidate ID in their name. The image producers' runs are read back 37 days.
 
 ## Read the verdict
 

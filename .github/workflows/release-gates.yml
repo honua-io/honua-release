@@ -1,5 +1,5 @@
 name: release-gates
-run-name: Release gates (${{ inputs.live_aws && 'with live AWS' || 'without live AWS' }})
+run-name: Release gates ${{ fromJSON(inputs.candidate_lock).platformLockSha256 }} (${{ inputs.live_aws && 'with live AWS' || 'without live AWS' }})
 # Takes one candidate lock through the six release gates and gives one verdict (docs/RELEASE-GATES.md).
 # Only a dispatch starts it, only trunk's copy may use the cloud role, and the verdict job always runs:
 # a job that was skipped, cancelled or timed out reaches it as such and is red.
@@ -145,6 +145,9 @@ jobs:
   verdict:
     needs: [lock, candidate-round, parameter-packages, image-evidence, commit-evidence]
     if: always()
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -181,6 +184,15 @@ jobs:
         with:
           name: commit-evidence
           path: evidence/commit-evidence
+      # Without this file the candidate cannot be judged, so a history that could not be read is red.
+      - name: Read the candidate's earlier driver runs
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 tools/driver_history.py --platform-lock candidate-lock/platform-lock.json --run-id "$RUN_ID" \
+            --out earlier-verdicts.json
       - name: Judge the candidate
         env:
           JOBS: ${{ toJSON(needs) }}
@@ -189,7 +201,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 tools/release_gates.py --locks candidate-lock --lock-sha256 "$LOCK_SHA256" \
-            --evidence evidence --out release-gates-verdict.json --summary "$GITHUB_STEP_SUMMARY"
+            --evidence evidence --earlier earlier-verdicts.json --out release-gates-verdict.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

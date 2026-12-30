@@ -136,14 +136,14 @@ def test_a_newer_failed_run_for_the_candidate_supersedes_an_older_pass():
     workflow = "candidate-round.yml"
     older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-09T11:00:00Z")
     newer = run("install", workflow, 2, conclusion="failure", receipt=None)
-    assert verdict("install", [older, newer])["reason"] == f"{workflow}: run conclusion failure"
+    assert verdict("install", [older, newer])["reason"].endswith(": run conclusion failure")
 
 
 def test_a_newer_run_that_names_no_candidate_supersedes_an_older_pass():
     workflow = "candidate-round.yml"
     older = run("install", workflow, 1, run_started_at="2026-12-09T10:00:00Z", updated_at="2026-12-09T11:00:00Z")
     rerun = run("install", workflow, 2, conclusion="failure", receipt=None, display_title="install retry")
-    assert verdict("install", [older, rerun])["reason"] == f"{workflow}: run conclusion failure"
+    assert verdict("install", [older, rerun])["reason"].endswith(": run conclusion failure")
 
 
 def test_routine_runs_without_a_candidate_do_not_supersede_a_pass():
@@ -165,7 +165,46 @@ def test_a_newer_run_for_another_candidate_does_not_supersede():
 
 def test_a_green_run_without_a_receipt_fails():
     green = run("install", "candidate-round.yml", receipt=None)
-    assert verdict("install", [green])["reason"] == "candidate-round.yml: receipt observedAt is not inside its run"
+    assert verdict("install", [green])["reason"].endswith(": receipt observedAt is not inside its run")
+
+
+FAULT = "GitHub started no step of verify"
+FAILED_CHECKS = receipt("aot-soak", status="fail", checks={"total": 12, "failed": 3}, observedAt="2026-12-09T10:30:00Z")
+
+
+def soak(run_id: int, day: int, **changes) -> dict:
+    times = {"run_started_at": f"2026-12-{day:02}T10:00:00Z", "updated_at": f"2026-12-{day:02}T11:00:00Z",
+             "receipt": receipt("aot-soak", observedAt=f"2026-12-{day:02}T10:30:00Z")}
+    return run("aot-soak", "gate-rc2-aot-soak.yml", run_id, **times | changes)
+
+
+@pytest.mark.parametrize("failed", [
+    {"conclusion": "failure", "receipt": FAILED_CHECKS}, {"receipt": FAILED_CHECKS}, {"receipt": None},
+    {"conclusion": "failure", "receipt": None}, {"conclusion": "cancelled", "receipt": None},
+    {"earlier_conclusions": ["failure"]}],
+    ids=["failed checks", "a green run with failed checks", "no receipt", "no record", "cancelled", "a failed attempt"])
+@pytest.mark.parametrize("day", [1, 9], ids=["before the window", "in the window"])
+def test_a_later_pass_does_not_hide_a_failed_run_of_the_candidate(failed, day):
+    result = verdict("aot-soak", [soak(1, day, **failed), soak(2, 10)])
+    assert result["status"] == "FAIL" and "/actions/runs/1 did not pass" in result["reason"]
+
+
+def test_one_run_lost_to_the_rig_is_retried_once_and_both_runs_are_shown():
+    lost = soak(1, 9, conclusion="failure", receipt=None, fault=FAULT)
+    result = verdict("aot-soak", [lost, soak(2, 10)])
+    assert result["status"] == "PASS" and result["retries"] == [{
+        "workflow": "gate-rc2-aot-soak.yml", "failedRun": lost["html_url"], "problem": "run conclusion failure",
+        "fault": FAULT, "retryRun": soak(2, 10)["html_url"]}]
+    report = promise.render_markdown({"candidateId": "x", "admissible": True, "rows": [result], "waivers": [],
+                                      "refusedWaivers": []})
+    assert lost["html_url"] in report and FAULT in report
+    assert "one full retry is allowed" in verdict("aot-soak", [lost])["reason"]
+    again = soak(3, 8, conclusion="failure", receipt=None, fault=FAULT)
+    assert verdict("aot-soak", [again, lost, soak(2, 10)])["status"] == "FAIL"
+
+
+def test_a_pass_older_than_the_window_does_not_count():
+    assert "outside the admission window" in verdict("aot-soak", [soak(1, 1)])["reason"]
 
 
 def test_a_run_outside_trunk_or_the_window_fails():
