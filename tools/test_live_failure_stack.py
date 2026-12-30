@@ -437,3 +437,14 @@ def test_only_an_install_that_aws_refused_to_the_suite_keeps_the_refused_call(co
         assert (refusal["command"], refusal["runToken"], refusal["stackName"]) == (
             "create-install", "5201-2", "honua-gate-5201")
         assert refusal["call"]["error"] == "AwsCommandError: aws cloudformation list-stacks failed (AccessDenied)"
+
+
+def test_an_install_that_failed_after_a_refusal_it_could_do_without_is_not_put_down_to_it():
+    def answer(*_command):
+        raise AwsCommandError("aws logs describe-log-groups failed (AccessDenied)", "AccessDenied")
+
+    aws = live_failure_stack.RecordedAws(answer, live_failure_stack.SYSTEM_CLOCK)
+    with pytest.raises(AwsCommandError) as refused:
+        aws("logs", "describe-log-groups")
+    assert aws.refusal_behind(refused.value).called == "logs describe-log-groups"
+    assert aws.refusal_behind(live_failure_stack.ObservationError("LaunchStack: Database: no capacity left")) is None
