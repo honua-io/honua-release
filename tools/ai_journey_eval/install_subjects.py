@@ -54,8 +54,10 @@ SUBJECTS: dict[str, Subject] = {
                             'webhooks, extra database schemas', always_open=False)}
 
 
+# Its default is right for every install, so there is no wrong assumption to correct.
+IDLE = 'idle'
 # What only some installs need. Whoever installs may assume the usual answer, as long as they say so.
-RARELY_NEEDED = tuple(name for name, subject in SUBJECTS.items() if not subject.always_open)
+RARELY_NEEDED = tuple(name for name, subject in SUBJECTS.items() if not subject.always_open and name != IDLE)
 
 
 def subjects_of(areas: Iterable[str]) -> set[str]:

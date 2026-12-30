@@ -28,8 +28,8 @@ from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.install_procedure import InstallProcedure
 from ai_journey_eval.journey import ARMS, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
-from ai_journey_eval.pass_rule import (PART_RULES, PASS, REQUIRED_MODELS, SEALED, SHARED_RULE, WAIVED_MODELS, Terms, execution_problems,
-                                       judge, split_summary, trial_key)
+from ai_journey_eval.pass_rule import (OTHER_CODE, PART_RULES, PASS, REQUIRED_MODELS, SEALED, SHARED_RULE, WAIVED_MODELS, Terms,
+                                       execution_problems, judge, rule_code_digest, split_summary, trial_key)
 from ai_journey_eval.reader import OpusReader, ReadingError, RecordedReader
 from ai_journey_eval.recorded_campaigns import load_campaigns
 from ai_journey_eval.rescore import rescore_trial
@@ -88,7 +88,8 @@ def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPar
 
 
 def _about_tasks(task_set: TaskSet) -> dict:
-    return {'heldOut': [task.id for task in task_set.tasks if task.held_out], 'blocked': dict(task_set.blocked),
+    return {'heldOut': [task.id for task in task_set.tasks if task.held_out],
+            'taught': [task.id for task in task_set.tasks if task.taught], 'blocked': dict(task_set.blocked),
             'changedAfterResults': list(task_set.changed_after_results)}
 
 
@@ -114,6 +115,7 @@ def run(arguments: argparse.Namespace) -> int:
               'scorerSha256': _scorer_digest(part), **_about_tasks(task_set),
               'answerContract': part.answer_contract, 'skillSha256': tree_digest(skill),
               'passRule': PART_RULES.get(None if arguments.server_image else arguments.part, SHARED_RULE).declared(),
+              'passRuleSha256': rule_code_digest(),
               **_agents(arguments.models),
               'planned': planned}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
@@ -160,6 +162,14 @@ def retry(arguments: argparse.Namespace) -> int:
     return report(argparse.Namespace(directories=[output], reveal_held_out=False))
 
 
+def _require_same_kinds_of_task(header: dict, task_set: TaskSet) -> None:
+    """Which tasks were hidden, and which count for the gain, was settled before the trials."""
+    for name in ('heldOut', 'taught'):
+        recorded = set(header.get(name, ())) - task_set.blocked.keys()
+        if changed := sorted(recorded ^ set(_about_tasks(task_set)[name])):
+            raise SystemExit(f'{name} is not what it was when the trials ran: {", ".join(changed)}; rescore with the marks of that time')
+
+
 def rescore(arguments: argparse.Namespace) -> int:
     tasks_path, task_set, part = _load_part(arguments)
     require_unchanged(arguments.directory)
@@ -168,6 +178,7 @@ def rescore(arguments: argparse.Namespace) -> int:
         raise SystemExit('the runs used another installer template or server image')
     if header['answerContract'] != part.answer_contract:
         raise SystemExit('the agents were asked for another answer format')
+    _require_same_kinds_of_task(header, task_set)
     tasks = {task.id: task for task in task_set.tasks}
     header['planned'] = [trial for trial in header['planned'] if trial['task'] not in task_set.blocked]
     if {trial['task'] for trial in header['planned']} != tasks.keys():
@@ -224,6 +235,8 @@ def report(arguments: argparse.Namespace) -> int:
                                     'they are never passes, and the verdict stays invalid until they are run again')
     header = json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())
     result |= {'trialDigestsSha256': seals, 'modelIds': header['models'], 'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS,
+               'passRuleCode': 'as declared' if terms.same_code else OTHER_CODE, 'taughtTasks': sorted(terms.taught),
+               'rescoredFrom': header.get('rescoredFrom'),
                'tasksBlockedByAServerFault': header.get('blocked', {}),
                'scoringChangedAfterResults': header.get('changedAfterResults', [])}
     text = json.dumps(result, indent=2) + '\n'

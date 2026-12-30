@@ -7,7 +7,7 @@ from ai_journey_eval import install_ship_rule
 from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.install_ship_rule import FAIL, INCOMPLETE, PARTS, REQUIRED_MODELS, WAIVED_MODELS, decide, main, ship_problems
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
-from ai_journey_eval.pass_rule import NO_GAIN, PART_RULES, SHARED_RULE
+from ai_journey_eval.pass_rule import NO_GAIN, PART_RULES, SHARED_RULE, rule_code_digest
 from ai_journey_eval.trial_seal import SEAL, seal_campaign
 
 
@@ -48,7 +48,7 @@ def campaigns(tmp_path):
                 trial | {'status': 'scored', 'success': helped, 'sentencesToDone': 3 if helped else None, 'seconds': 1.0,
                          'turns': [{'observed': {'needless': 0, 'rounds': 1}}]}))
         write(tmp_path / part, 'campaign.json', {'skillSha256': 's', 'templateSha256': 't', 'models': {'opus': 'x'}, 'planned': planned,
-                                               'heldOut': ['task-0'], 'passRule': rule_of(part)})
+                                               'heldOut': ['task-0'], 'passRule': rule_of(part), 'passRuleSha256': rule_code_digest()})
         write(tmp_path / part, 'report.json', {'verdict': 'pass'})
     return tmp_path
 
@@ -142,6 +142,13 @@ def test_a_part_must_have_declared_its_own_rule_before_it_ran(campaigns, capsys)
     write(campaigns / 'intake', 'campaign.json', plan | {'passRule': SHARED_RULE.declared()})
     decision = decision_on(campaigns, capsys)
     assert decision['problems'] == ['intake: the campaign did not declare the pass rule of this part before it ran']
+
+
+@pytest.mark.parametrize('part', PARTS)
+def test_changed_rule_code_ships_nothing(campaigns, capsys, part):
+    plan = json.loads((campaigns / part / 'campaign.json').read_text())
+    write(campaigns / part, 'campaign.json', plan | {'passRuleSha256': 'other code'})
+    assert verdict(campaigns, capsys) == 'fail'
 
 
 def test_the_trials_decide_and_not_the_report(campaigns, capsys):

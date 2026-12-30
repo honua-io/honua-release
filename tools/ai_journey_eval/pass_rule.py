@@ -4,7 +4,9 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from fractions import Fraction
+import hashlib
 import math
+from pathlib import Path
 import statistics
 
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
@@ -55,7 +57,8 @@ class PassRule:
         return {'requiredSuccess': float(REQUIRED_SUCCESS), 'requiredTaskSuccess': round(float(REQUIRED_TASK_SUCCESS), 4),
                 'requiredSuccessGain': float(REQUIRED_SUCCESS_GAIN), 'requiredSentenceRatio': float(REQUIRED_SENTENCE_RATIO),
                 'toleratedSuccessLoss': float(TOLERATED_SUCCESS_LOSS), 'significance': SIGNIFICANCE,
-                'minimumRunsPerArm': MINIMUM_RUNS_PER_ARM, **asdict(self), 'gains': list(self.gains)}
+                'minimumRunsPerArm': MINIMUM_RUNS_PER_ARM, 'minimumRunsPerTask': MINIMUM_RUNS_PER_TASK,
+                'minimumTasks': MINIMUM_TASKS, 'requiredModels': list(REQUIRED_MODELS), **asdict(self), 'gains': list(self.gains)}
 
 
 SHARED_RULE = PassRule()
@@ -63,11 +66,23 @@ SHARED_RULE = PassRule()
 PART_RULES = {'intake': PassRule((MORE_SUCCESS,), held_out_gain=True, interview=InterviewLimits())}
 
 
+RULE_CODE = tuple(Path(__file__).with_name(name) for name in ('pass_rule.py', 'sample_statistics.py'))
+OTHER_CODE = ('campaign.json does not hold the digest of the pass-rule code in use, so the rule may have changed after the trials; '
+              'judge the campaign with the code that ran it')
+
+
+def rule_code_digest() -> str:
+    return 'sha256:' + hashlib.sha256(b'\0'.join(path.read_bytes() for path in RULE_CODE)).hexdigest()
+
+
 @dataclass(frozen=True)
 class Terms:
-    """How a campaign is judged, as it declared before its first trial."""
+    """How a campaign is judged, as it declared before its first trial. `taught` tasks were written to match what the skill
+    teaches: they show that it works, and not that it is better."""
     rule: PassRule = SHARED_RULE
     held_out: frozenset[str] = frozenset()
+    taught: frozenset[str] = frozenset()
+    same_code: bool = True
 
     @classmethod
     def of(cls, plan: dict) -> Terms:
@@ -76,7 +91,8 @@ class Terms:
         rule = next((rule for rule in (SHARED_RULE, *PART_RULES.values()) if rule.declared() == declared), None)
         if rule is None:
             raise SystemExit('the campaign declared another pass rule than the ones in use; judge it with the code that ran it')
-        return cls(rule, frozenset(plan.get('heldOut', ())))
+        return cls(rule, frozenset(plan.get('heldOut', ())), frozenset(plan.get('taught', ())),
+                   plan.get('passRuleSha256') == rule_code_digest())
 
 
 def trial_key(trial: dict) -> tuple[str, str, str, int]:
@@ -235,10 +251,27 @@ def interview_problems(costs: dict[str, dict], limits: InterviewLimits) -> list[
     return problems
 
 
+def gains(baseline: list[dict], treated: list[dict], terms: Terms) -> dict[str, dict]:
+    """The comparison on all tasks and, if some are taught, on the others alone. A gain has to show in each."""
+    compared = {'comparison': (baseline, treated)}
+    if terms.taught:
+        compared['comparisonWithoutTaughtTasks'] = tuple(
+            [trial for trial in arm if trial['task'] not in terms.taught] for arm in (baseline, treated))
+    return {name: _compared(*arms) for name, arms in compared.items()}
+
+
+def _compared(baseline: list[dict], treated: list[dict]) -> dict:
+    if not baseline or not treated:
+        return {'runs': 0, MORE_SUCCESS: False, FEWER_SENTENCES: False}
+    return {'runs': len(treated), 'successDifference': round((_successes(treated) - _successes(baseline)) / len(treated), 4)
+            } | compare(baseline, treated)
+
+
 def _gain_problems(baseline: list[dict], treated: list[dict], terms: Terms) -> list[str]:
-    comparison = compare(baseline, treated)
-    shown = any(comparison[name] for name in terms.rule.gains)
-    return [*([] if shown else [_no_gain(baseline, terms.rule)]),
+    all_tasks, *others = [any(compared[name] for name in terms.rule.gains) for compared in gains(baseline, treated, terms).values()]
+    return [*([] if all_tasks else [_no_gain(baseline, terms.rule)]),
+            *(['the gain does not hold without the tasks written to match the skill: ' + ', '.join(sorted(terms.taught))]
+              if all_tasks and not all(others) else []),
             *(held_out_gain_problems(baseline, treated, terms.held_out) if terms.rule.held_out_gain else [])]
 
 
@@ -255,7 +288,7 @@ def judge_model(baseline: list[dict], treated: list[dict], terms: Terms) -> dict
         result['interviews'] = {arm: interview_costs(trials, limits) for arm, trials in ((WITHOUT_SKILL, baseline), (WITH_SKILL, treated))}
         problems += interview_problems(result['interviews'], limits)
     without_gain = _gain_problems(baseline, treated, terms)
-    return result | {'comparison': compare(baseline, treated), 'problems': problems + without_gain,
+    return result | gains(baseline, treated, terms) | {'problems': problems + without_gain,
                      'verdict': FAIL if problems else NO_GAIN if without_gain else PASS}
 
 
@@ -278,4 +311,7 @@ def judge(planned: list[dict], trials: list[dict], terms: Terms = Terms()) -> di
     verdicts = {model['verdict'] for model in models.values()}
     missing = [f'the required model {name} did not run' for name in REQUIRED_MODELS if name not in models]
     verdict = INSUFFICIENT if missing else next((name for name in (INSUFFICIENT, FAIL, NO_GAIN) if name in verdicts), PASS)
-    return {'verdict': verdict, 'problems': missing, 'passRule': terms.rule.declared(), 'models': models}
+    problems = [*missing, *([] if terms.same_code else [OTHER_CODE])]
+    if not terms.same_code and verdict in (PASS, NO_GAIN):
+        verdict = INVALID
+    return {'verdict': verdict, 'problems': problems, 'passRule': terms.rule.declared(), 'models': models}

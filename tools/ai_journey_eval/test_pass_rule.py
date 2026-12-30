@@ -3,7 +3,7 @@ from itertools import product
 import pytest
 
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
-from ai_journey_eval.pass_rule import PART_RULES, SHARED_RULE, Terms, judge
+from ai_journey_eval.pass_rule import PART_RULES, SHARED_RULE, Terms, judge, rule_code_digest
 from ai_journey_eval.sample_statistics import (difference_interval, lower_with_treatment_p, median_interval,
                                                wilson_interval)
 
@@ -240,9 +240,42 @@ def test_the_gain_must_carry_over_to_the_held_out_tasks():
     assert 'no held-out task ran' in intake_result(interviews(), Terms(PART_RULES['intake']))[1]
 
 
+def test_a_gain_must_hold_without_the_tasks_written_to_match_the_skill():
+    held_out, taught = frozenset(TASKS[:2]), frozenset(TASKS[2:6])
+    trials = interviews(failures=failing(WITHOUT_SKILL, TASKS[:6]))
+    assert intake_result(trials, Terms(PART_RULES['intake'], held_out))[0] == 'pass'
+    terms = Terms(PART_RULES['intake'], held_out, taught)
+    verdict, problems = intake_result(trials, terms)
+    assert verdict == 'pass' and problems == ''
+    fewer = interviews(failures=failing(WITHOUT_SKILL, TASKS[1:6]))
+    verdict, problems = intake_result(fewer, terms)
+    assert verdict == 'no-gain-shown' and problems.startswith('the gain does not hold without the tasks written to match')
+    compared = judge(fewer, fewer, terms)['models']['opus']['comparisonWithoutTaughtTasks']
+    assert compared['runs'] == 55 and compared['successDifference'] == round(1 / 11, 4)
+
+
+def test_a_taught_task_still_counts_for_success_and_for_its_own_rate():
+    trials = interviews(failures=HELPED | failing(WITH_SKILL, TASKS[10:11]))
+    assert intake_result(trials, Terms(PART_RULES['intake'], frozenset(TASKS[:3]), frozenset(TASKS[10:11])))[0] == 'fail'
+
+
+@pytest.mark.parametrize('failures,verdict', [(HELPED, 'invalid'), (failing(WITH_SKILL, TASKS[:1]), 'fail'), ((), 'invalid')])
+def test_changed_rule_code_never_leads_to_a_verdict_that_could_ship(failures, verdict):
+    trials = campaign(failures)
+    result = judge(trials, trials, Terms(same_code=False))
+    assert result['verdict'] == verdict and 'may have changed after the trials' in result['problems'][0]
+
+
+def test_every_number_and_the_code_of_the_rule_are_declared():
+    assert {'minimumTasks', 'minimumRunsPerTask', 'minimumRunsPerArm', 'requiredModels'} <= SHARED_RULE.declared().keys()
+    assert not Terms.of({}).same_code and Terms.of({'passRuleSha256': rule_code_digest()}).same_code
+
+
 def test_a_campaign_is_judged_by_the_rule_it_declared():
     assert Terms.of({}).rule == SHARED_RULE
     declared = PART_RULES['intake'].declared()
-    assert Terms.of({'passRule': declared, 'heldOut': ['a']}) == Terms(PART_RULES['intake'], frozenset({'a'}))
-    with pytest.raises(SystemExit, match='another pass rule'):
-        Terms.of({'passRule': declared | {'requiredSuccess': 0.5}})
+    assert Terms.of({'passRule': declared, 'heldOut': ['a']}) == Terms(
+        PART_RULES['intake'], frozenset({'a'}), same_code=False)
+    for change in ({'requiredSuccess': 0.5}, {'minimumTasks': 1}, {'requiredModels': []}):
+        with pytest.raises(SystemExit, match='another pass rule'):
+            Terms.of({'passRule': declared | change})

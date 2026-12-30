@@ -8,11 +8,11 @@ from ai_journey_eval import __main__ as command_line
 from ai_journey_eval.__main__ import main
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
-from ai_journey_eval.pass_rule import trial_key
+from ai_journey_eval.pass_rule import SHARED_RULE, rule_code_digest, trial_key
 from ai_journey_eval.trial_seal import break_seal
 
 IDENTITY = {'taskSetSha256': 't', 'templateSha256': 'i', 'scorerSha256': 'c', 'answerContract': 'a',
-            'serverImage': 'v', 'models': {'opus': 'm'}, 'cliVersions': {'claude': '1'}}
+            'serverImage': 'v', 'passRule': SHARED_RULE.declared(), 'passRuleSha256': rule_code_digest(), 'models': {'opus': 'm'}, 'cliVersions': {'claude': '1'}}
 
 
 @pytest.fixture
@@ -65,6 +65,30 @@ def test_held_out_tasks_show_in_no_number_until_revealed(finished_run, capsys):
     revealed = json.loads(capsys.readouterr().out)
     assert revealed['heldOut']['opus'][WITH_SKILL]['runs'] == 10
     assert revealed['models']['opus'][WITH_SKILL]['runs'] == 75
+
+
+def test_a_campaign_judged_by_other_code_than_it_declared_cannot_pass(finished_run, capsys):
+    for number, header in enumerate(({'passRuleSha256': 'other code'}, {'passRuleSha256': None})):
+        assert main(['report', finished_run(f'run-{number}', ARMS, **header)]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result['verdict'] == 'invalid' and result['problems'] == [result['passRuleCode']]
+    assert main(['report', finished_run('unchanged', ARMS)]) == 0
+    assert json.loads(capsys.readouterr().out)['passRuleCode'] == 'as declared'
+
+
+@pytest.mark.parametrize('mark', ['held_out', 'taught'])
+def test_a_rescore_cannot_change_which_tasks_were_hidden_or_count_for_the_gain(tmp_path, mark):
+    template, tasks, first = tmp_path / 'template.yaml', tmp_path / 'tasks.yaml', tmp_path / 'first'
+    template.write_text(TEMPLATE)
+    tasks.write_text(TASKS)
+    first.mkdir()
+    part = InstallParameters(template)
+    name = {'held_out': 'heldOut', 'taught': 'taught'}[mark]
+    (first / 'campaign.json').write_text(json.dumps(part.identity() | {
+        'answerContract': part.answer_contract, 'models': {'opus': 'm'}, 'planned': [], name: ['plain']}))
+    with pytest.raises(SystemExit, match=f'{name} is not what it was when the trials ran: plain'):
+        main(['rescore', str(first), '--template', str(template), '--tasks', str(tasks), '--output', str(tmp_path / 'second')])
+    assert not (tmp_path / 'second').exists()
 
 
 def test_only_unscored_trials_run_again_and_the_crash_stays_on_record(tmp_path, monkeypatch, capsys):

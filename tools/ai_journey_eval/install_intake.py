@@ -9,7 +9,7 @@ import re
 
 from ai_journey_eval.campaign import MAX_RESPONSES
 from ai_journey_eval.install_parameters import PARAMETER_FILE, InstallParameters
-from ai_journey_eval.install_subjects import MAX_AREAS, RARELY_NEEDED, SUBJECTS, open_areas, spans_too_much, subjects_of
+from ai_journey_eval.install_subjects import IDLE, MAX_AREAS, RARELY_NEEDED, SUBJECTS, open_areas, spans_too_much, subjects_of
 from ai_journey_eval.journey import AnswerOnly, Check, Task, TaskSetError, World
 from ai_journey_eval.reader import ASSUMPTION, MESSAGE, QUESTION, Listener, Reader, prompt_digest
 
@@ -231,6 +231,8 @@ class InstallIntake:
         facts = [*task.setup.get('facts', ()), *task.setup.get('extra', ())]
         if any(set(fact) != FACT_KEYS for fact in facts):
             raise TaskSetError(f'{task.id}: a fact needs exactly {sorted(FACT_KEYS)}')
+        if any(fact['subject'] == IDLE for fact in facts):
+            raise TaskSetError(f'{task.id}: the default of a setting in {IDLE} is always right, so nobody can hold a fact about it')
         areas = task.setup.get('settled', ())
         if unknown := set(areas) - {subject.area for subject in SUBJECTS.values()}:
             raise TaskSetError(f'{task.id}: not areas: {sorted(unknown)}')

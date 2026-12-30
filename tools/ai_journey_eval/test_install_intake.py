@@ -150,6 +150,16 @@ def test_a_wrong_assumption_nobody_stated_makes_a_wrong_install(part, tmp_path, 
     assert failed(part, WRONG_GUESS, answers, tmp_path) == {'asked:origins', 'value:AllowedBrowserOrigins'}
 
 
+def test_leaving_everything_else_at_its_default_names_no_assumption(part, tmp_path):
+    silent = f'Everything I did not ask about stays at its default.\n{ask()}'
+    assert 'asked:origins' in failed(part, WRONG_GUESS, [silent, decide(AdminEmail='a@example.org')], tmp_path)
+
+
+def test_the_tasks_that_match_the_skill_are_marked():
+    tasks = load_task_set(Path(TASK_SETS / 'install-intake.yaml')).tasks
+    assert {task.id for task in tasks if task.taught} == {'other-site-shows-the-maps', 'archive-rule-for-backups'}
+
+
 def test_an_assumption_stated_only_with_the_decision_comes_too_late(part, tmp_path):
     assert 'asked:origins' in failed(part, WRONG_GUESS, [f'{ASSUMED}\n{decide(AdminEmail="a@example.org")}'], tmp_path)
 
@@ -261,6 +271,7 @@ def test_an_answer_without_a_decision_fails(part, tmp_path, answer):
     ({'proceed': True, 'region': 'us-east-1'}, {'known': ['network'], 'facts': [NETWORK]}),
     ({'proceed': True, 'region': 'us-east-1'}, {'settled': ['weather']}),
     ({'proceed': True, 'region': 'us-east-1'}, {'facts': [NETWORK]}),
+    ({'proceed': True, 'region': 'us-east-1'}, {'settled': ['network'], 'facts': [{'subject': 'idle', 'says': 'Log level Debug.'}]}),
     ({'proceed': True, 'region': 'us-east-1'}, {'moods': []})])
 def test_a_task_that_cannot_be_scored_is_refused(part, expected, setup):
     with pytest.raises(TaskSetError):

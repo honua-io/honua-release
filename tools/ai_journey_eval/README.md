@@ -86,7 +86,14 @@ report says `null`.
 - `pass`: all of these hold, and there is a gain.
 
 `campaign.json` states the rule before the first trial, and `report` and `install_ship_rule` judge by it. A changed rule
-does not apply to a campaign that ran before. The intake part has its own (`PART_RULES`):
+does not apply to a campaign that ran before. The digest of the code that applies the rule stands there too: judged by
+other code, or without that digest, a campaign is `invalid` where it would have passed, and `passRuleCode` says why.
+
+A task marked `taught: true` was written to match what the skill teaches. It counts for success and for the rate of each
+task, but the gain must also hold without such tasks (`comparisonWithoutTaughtTasks`). `rescore` refuses a task set that
+marks other tasks as `held_out` or `taught` than when the trials ran.
+
+The intake part has its own (`PART_RULES`):
 
 - only `moreSuccess` is a gain: whoever installs has to ask, and fewer customer sentences would reward guessing;
 - the held-out tasks alone also gain at least 15 points, without a test of significance, because they are few;
@@ -164,8 +171,8 @@ areas open, which neither its opening nor a fact settles; the first question abo
 
 Beside its questions the agent may state what it assumes; that is never counted, and the answer format says so to both
 arms. The customer corrects a wrong assumption about what only some installs need, such as backups or pages on other
-sites (`RARELY_NEEDED`), and lets one about the network or the database pass, because those have to be asked. In two tasks
-the usual assumption is wrong: an agent that neither asks nor says what it assumes ends with the wrong install.
+sites (`RARELY_NEEDED`), and lets one about the network or the database pass, because those have to be asked. "Everything else stays
+at its default" names nothing, so it is no assumption. In two `taught` tasks the usual assumption is wrong: an agent that neither asks nor says what it assumes ends with the wrong install.
 
 In some tasks the customer says almost everything and one fact is missing. In the `from-scratch` tasks they say almost
 nothing, and up to six facts across network, database, sign-in, address, size and policy have to be drawn out.

@@ -80,7 +80,8 @@ PROMPTS: dict[str, tuple[str, dict]] = {
         'questions.\n\n'
         'assumes: every subject from this list about which the text says what the installer takes for granted, or will do or use '
         'unless the customer objects, so that a customer who needs something else would correct it. Leave out a subject the text '
-        'only asks about, or names without saying what will be done. Empty if none fits.\n'
+        'only asks about, or names without saying what will be done. "Everything else stays at its default", without naming what, '
+        'states nothing a customer could correct. Empty if none fits.\n'
         + _list_of(RARELY_NEEDED),
         _schema(assumes=_names(RARELY_NEEDED)))}
 

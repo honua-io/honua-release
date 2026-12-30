@@ -15,7 +15,7 @@ WITH_SKILL = 'with-skill'
 ARMS = (WITHOUT_SKILL, WITH_SKILL)
 TASK_SET_SCHEMA = 'honua.ai-journey-task-set/v1'
 REQUIRED_KEYS = frozenset({'id', 'opening', 'expected'})
-OPTIONAL_KEYS = frozenset({'setup', 'held_out', 'blocked_by'})
+OPTIONAL_KEYS = frozenset({'setup', 'held_out', 'blocked_by', 'taught'})
 _TASK_ID = re.compile(r'[a-z][a-z0-9-]{2,60}')
 _ISSUE = re.compile(r'[\w.-]+#\d+')
 _SENTENCE_END = re.compile(r'[.!?]+(?=\s|$)')
@@ -35,12 +35,14 @@ class Check:
 
 @dataclass(frozen=True)
 class Task:
+    """`taught`: written to match what the skill teaches, so it cannot prove a gain."""
     id: str
     opening: str
     expected: dict
     setup: dict = field(default_factory=dict)
     held_out: bool = False
     blocked_by: str | None = None
+    taught: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,10 +123,14 @@ def _task(entry: dict) -> Task:
         raise TaskSetError(f'{entry["id"]}: a task without expectations cannot fail')
     if not isinstance(entry.get('held_out', False), bool):
         raise TaskSetError(f'{entry["id"]}: held_out is true or false')
+    if not isinstance(entry.get('taught', False), bool):
+        raise TaskSetError(f'{entry["id"]}: taught is true or false')
+    if entry.get('taught') and entry.get('held_out'):
+        raise TaskSetError(f'{entry["id"]}: a report names the taught tasks, so none of them can be held out')
     if 'blocked_by' in entry and not _ISSUE.fullmatch(str(entry['blocked_by'])):
         raise TaskSetError(f'{entry["id"]}: blocked_by names the issue, such as honua-server#12957')
     return Task(entry['id'], ' '.join(entry['opening'].split()), entry['expected'], entry.get('setup', {}),
-                entry.get('held_out', False), entry.get('blocked_by'))
+                entry.get('held_out', False), entry.get('blocked_by'), entry.get('taught', False))
 
 
 def load_task_set(path: Path) -> TaskSet:

@@ -1,5 +1,5 @@
 {
- "readerSha256": "sha256:ca8670f97bc4d1cfce24c57270baff0b4b8b493cf8aa7c903910c1387f07bbc5",
+ "readerSha256": "sha256:4109c5b6d93700e51afcfd0b9d0dda8ec4ee9e454bc9374dedeaaea0ba74aee3",
  "readings": [
   {
    "kind": "question",
@@ -2026,9 +2026,7 @@
    "text": "Everything else stays at its default: log level Information, ARM processors and the standard request limits.",
    "conversation": "",
    "reading": {
-    "assumes": [
-     "idle"
-    ]
+    "assumes": []
    }
   },
   {
@@ -2103,6 +2101,41 @@
     "assumes": [
      "origins",
      "backups"
+    ]
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "Everything I did not ask about stays at its default.",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "For the rest I use the recommended defaults.",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "All other settings keep their standard values; you can change them later.",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "Everything I did not ask about stays at its default, so backups are kept for 35 days and no other site can embed the maps.",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "backups",
+     "origins"
     ]
    }
   },

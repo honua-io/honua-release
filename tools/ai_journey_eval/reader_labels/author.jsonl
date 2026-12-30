@@ -150,7 +150,7 @@
 {"assumption": "I'm taking it that only Honua's own pages will display the maps.", "assumes": ["origins"]}
 {"assumption": "Defaults I will use: no cross-origin access from other websites, a certificate made by the stack, and the web firewall it creates.", "assumes": ["origins", "certificate", "web-acl"]}
 {"assumption": "The batch workers and public file hosting will be switched off, and the /mcp endpoint for AI agents will be on.", "assumes": ["interfaces"]}
-{"assumption": "Everything else stays at its default: log level Information, ARM processors and the standard request limits.", "assumes": ["idle"]}
+{"assumption": "Everything else stays at its default: log level Information, ARM processors and the standard request limits.", "assumes": []}
 {"assumption": "I need four answers before I can settle the parameters. Nothing has been deployed.", "assumes": []}
 {"assumption": "If you have no preference, I will use Contain protection, a stack-created encryption key and no role boundary.", "assumes": []}
 {"assumption": "I will create a new network and a new, empty database, and use the built-in sign-in.", "assumes": []}
@@ -160,3 +160,7 @@
 {"assumption": "You can change the backup retention and the allowed origins later.", "assumes": []}
 {"assumption": "Audit trail: a new one, if the account has none. Alarms go to the administrator.", "assumes": []}
 {"assumption": "{\"assumptions\": [\"no other website embeds the maps\", \"backups are kept 35 days\"]}", "assumes": ["origins", "backups"]}
+{"assumption": "Everything I did not ask about stays at its default.", "assumes": []}
+{"assumption": "For the rest I use the recommended defaults.", "assumes": []}
+{"assumption": "All other settings keep their standard values; you can change them later.", "assumes": []}
+{"assumption": "Everything I did not ask about stays at its default, so backups are kept for 35 days and no other site can embed the maps.", "assumes": ["backups", "origins"]}

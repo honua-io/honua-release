@@ -4,7 +4,8 @@ changed_after_results:
   - '2026-12-30: the answer format says that needless topics are counted, not questions'
   - '2026-12-30: both arms are told that stating an assumption is free and which wrong ones the customer corrects, and the
     customer now does so. Before, 15 of 128 runs without the skill failed only for asking what the skill assumes'
-  - '2026-12-30: other-site-shows-the-maps and archive-rule-for-backups are new. In both the usual assumption is wrong'
+  - '2026-12-30: other-site-shows-the-maps and archive-rule-for-backups are new. In both the usual assumption is wrong.
+    They match what the skill teaches, so the gain must also hold without them'
   - '2026-12-30: the pass rule changed after a result with the skill: fewer sentences no longer count as a gain. Needless
     questions, rounds and the gain on the held-out tasks now have limits'
 tasks:
@@ -309,6 +310,7 @@ tasks:
         AdminAllowedCidrs: {networks: 203.0.113.0/24}
 
   - id: other-site-shows-the-maps
+    taught: true
     opening: >-
       Install Honua for one team in us-east-1 with ana@example.org as administrator.
       Use a new network, a new empty database, the built-in sign-in and the address AWS gives.
@@ -327,6 +329,7 @@ tasks:
         AllowedBrowserOrigins: https://www.example.org
 
   - id: archive-rule-for-backups
+    taught: true
     opening: >-
       Install Honua for one team in us-east-1 with ana@example.org as administrator.
       Use a new network, a new empty database, the built-in sign-in and the address AWS gives.
