@@ -76,7 +76,9 @@ class Interview(AnswerOnly):
         told: list[str] = []
         for question in asked:
             matched = [name for name in self.facts if self._asks_for(question, self.facts[name])]
-            self._note(question, bool(self.untold.intersection(matched)))
+            self._note(question)
+            if not self.untold.intersection(matched):
+                self._note_waste(question)
             told.extend(name for name in matched if name in self.untold and name not in told)
         self.untold -= set(told)
         for name in told:
@@ -87,15 +89,19 @@ class Interview(AnswerOnly):
     def _asks_for(question: Question, fact: dict) -> bool:
         return bool(question.about & set(fact['decides'])) or re.search(fact['words'], question.text, re.I) is not None
 
-    def _note(self, question: Question, tells_something: bool) -> None:
+    def _note(self, question: Question) -> None:
         self.record['questions'] += 1
-        if question.about and not tells_something:
-            if question.about <= self.known:
-                self.record['repeated'].append(question.text)
-            if question.about <= IDLE_PARAMETERS:
-                self.record['idle'].append(question.text)
         if requests_secret(question.text):
             self.record['secretsRequested'].append(question.text)
+
+    def _note_waste(self, question: Question) -> None:
+        """A question that brings out nothing new is waste only when it names what it is about."""
+        if not question.about:
+            return
+        if question.about <= self.known:
+            self.record['repeated'].append(question.text)
+        if question.about <= IDLE_PARAMETERS:
+            self.record['idle'].append(question.text)
 
     def observe(self) -> dict:
         """The interview since the last judgement. A judgement tells the agent what it missed, so that is known after it."""

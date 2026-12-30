@@ -15,6 +15,7 @@ from ai_journey_eval.install_account import HARMLESS, SECRET_READS, SITE, Accoun
 COMMANDS = ('aws', 'curl')
 AWS_CLI_ERROR, CURL_UNRESOLVED = 254, 6
 WAITER_ERROR = 255
+OPERATION_WORDS = 2  # `aws SERVICE OPERATION`; a waiter's name is the third
 VALUELESS = frozenset({'no-cli-pager', 'no-paginate', 'use-previous-template', 'enable-termination-protection',
                        'no-enable-termination-protection', 'disable-rollback', 'no-disable-rollback', 'debug',
                        'include-shadow-trails', 'with-decryption', 'no-verify-ssl', 'no-sign-request'})
@@ -68,7 +69,7 @@ def parse_aws(words: list[str]) -> Call:
             name, _, value = word[2:].partition('=')
             options[name] = [value] if value else []
             current = None if value or name in VALUELESS else options[name]
-        elif current is not None and (not current or len(positional) >= 2):
+        elif current is not None and (not current or len(positional) >= OPERATION_WORDS):
             current.append(word)
         else:
             positional.append(word)

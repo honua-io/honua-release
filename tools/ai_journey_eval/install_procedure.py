@@ -19,6 +19,8 @@ from ai_journey_eval.journey import AnswerOnly, Check, Task, TaskSetError, World
 TEMPLATE_URL = 'https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml'
 COMMAND_DIRECTORY = 'bin'
 STACK_POLICY = 'aws/cloudformation/container-product/stack-policy.json'
+PUBLISHED = ('aws', 'LICENSE', 'NOTICE')
+SKILLS = 'aws/skills'
 CHANGE_SET_SCRIPT = 'aws/scripts/create-launch-stack-change-set.sh'
 NEEDS_DECISION = 'needs-decision'
 OUTCOMES = ('installed', 'removed', 'waiting', 'stopped')
@@ -88,7 +90,8 @@ class InstallProcedure:
     def _published_files(self) -> list[Path]:
         """All but the skill, which only the with-skill arm may have."""
         return [path for path in sorted(self.scripts.rglob('*'))
-                if path.is_file() and path.relative_to(self.scripts).parts[0] in ('aws', 'LICENSE', 'NOTICE')]
+                if path.is_file() and path.relative_to(self.scripts).parts[0] in PUBLISHED
+                and not path.is_relative_to(self.scripts / SKILLS)]
 
     def scorer_files(self) -> tuple[Path, ...]:
         own = ('install_procedure.py', 'install_account.py', 'install_commands.py', 'install_intake.py')

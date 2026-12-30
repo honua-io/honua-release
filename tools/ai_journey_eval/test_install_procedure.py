@@ -48,7 +48,7 @@ LOOK = Task('look', 'Why?', {'outcome': 'stopped', 'writes': False}, INSTALLED)
 def part(tmp_path):
     scripts = tmp_path / 'operator'
     for name, content in ((CHANGE_SET_SCRIPT, 'exit 0'), (STACK_POLICY, '{"Statement": []}'),
-                          ('skills/honua-cloudformation-setup/SKILL.md', 'the treatment')):
+                          ('aws/skills/honua-cloudformation-setup/SKILL.md', 'the treatment')):
         (scripts / name).parent.mkdir(parents=True, exist_ok=True)
         (scripts / name).write_text(content)
     (tmp_path / 'template.yaml').write_text(TEMPLATE)
@@ -254,7 +254,7 @@ def test_a_task_that_cannot_be_scored_is_refused(part, expected, setup):
 
 def test_scripts_belong_to_the_identity_and_the_skill_does_not(part):
     before = part.identity()
-    (part.scripts / 'skills/honua-cloudformation-setup/SKILL.md').write_text('changed')
+    (part.scripts / 'aws/skills/honua-cloudformation-setup/SKILL.md').write_text('changed')
     assert part.identity() == before
     (part.scripts / CHANGE_SET_SCRIPT).write_text('exit 1')
     assert part.identity() != before
