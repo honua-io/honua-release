@@ -268,6 +268,54 @@ def validate_harness_postures(catalog: dict, contract: dict) -> None:
             raise ValueError(f"Server protocol harness posture differs from the governed catalog: {key}.")
 
 
+def _weakened_assignment_rows(item: dict, rows: list[dict]) -> list[tuple]:
+    weakened = []
+    for row in rows:
+        missing_facets = [
+            facet for facet in item["scenario_facets"] if facet not in row["scenario_facets"]
+        ]
+        if missing_facets or row["auth_policy_revision"] != item["auth_policy_revision"]:
+            weakened.append((
+                item["capability_key"], item["surface"], item["client_name"],
+                item["client_version"], missing_facets, row["auth_policy_revision"],
+            ))
+    return weakened
+
+
+def _validate_canonical_assignments(catalog: dict, expectations: list[dict]) -> None:
+    by_key: dict[tuple[str, str, str, str, str], list[dict]] = {}
+    for row in catalog["requirements"]:
+        key = (
+            row["capability_key"], row["surface"], row["operation"],
+            row["canonical_client"], row["client_version"],
+        )
+        by_key.setdefault(key, []).append(row)
+    missing = []
+    weakened = []
+    for item in expectations:
+        key = (
+            item["capability_key"], item["surface"], item["capability_key"],
+            item["client_name"], item["client_version"],
+        )
+        rows = by_key.get(key)
+        if not rows:
+            missing.append((
+                item["capability_key"], item["surface"], item["client_name"], item["client_version"],
+            ))
+            continue
+        weakened.extend(_weakened_assignment_rows(item, rows))
+    if missing:
+        raise ValueError(
+            "Protocol certification denominator is missing governed canonical-client assignments: "
+            f"{sorted(missing)}"
+        )
+    if weakened:
+        raise ValueError(
+            "Protocol certification denominator weakens governed canonical-client assignments "
+            f"(facets or auth policy): {sorted(weakened)}"
+        )
+
+
 def main() -> None:
     catalog = json.loads((ROOT / "protocol-certification-requirements.v1.json").read_text(encoding="utf-8"))
     schema = json.loads((ROOT / "protocol-certification-requirements.v1.schema.json").read_text(encoding="utf-8"))
@@ -386,16 +434,6 @@ def main() -> None:
             "Protocol certification denominator is missing SDK operation lanes: "
             f"{sorted(missing_sdk_lanes)}"
         )
-    present_assignments = {
-        (
-            row["capability_key"],
-            row["surface"],
-            row["canonical_client"],
-            row["client_version"],
-        )
-        for row in catalog["requirements"]
-    }
-    expected_assignments = set()
     implemented_keys = {
         capability["key"]
         for capability in server["capabilities"]
@@ -405,26 +443,13 @@ def main() -> None:
         (cell["canonical_client"], cell["surface"], cell["operation"])
         for cell in bounded_roster["preview_cells"]
     }
-    canonical_keys = advertised_keys
-    for assignment in assignments["assignments"]:
-        if assignment["capability_key"] not in canonical_keys:
-            continue
-        for client_id in assignment["clients"]:
-            client = assignments["clients"][client_id]
-            if (client["name"], assignment["surface"], assignment["capability_key"]) in roster_preview_cells:
-                continue
-            expected_assignments.add((
-                assignment["capability_key"],
-                assignment["surface"],
-                client["name"],
-                client["version"].replace("{server_sha}", revisions["server"]["commit"]),
-            ))
-    missing_assignments = expected_assignments - present_assignments
-    if missing_assignments:
-        raise ValueError(
-            "Protocol certification denominator is missing governed canonical-client assignments: "
-            f"{sorted(missing_assignments)}"
+    canonical_expectations = [
+        item for item in generator.resolve_canonical_assignments(
+            assignments, advertised_keys, revisions["server"]["commit"],
         )
+        if (item["client_name"], item["surface"], item["capability_key"]) not in roster_preview_cells
+    ]
+    _validate_canonical_assignments(catalog, canonical_expectations)
     harness_source_sha = revisions["server-certification"]["commit"]
     harness_contract = (
         f"server-protocol-harness@{protocol_harness['revision']}+{harness_source_sha}"

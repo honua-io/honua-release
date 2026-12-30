@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import json
 import math
 import re
+import threading
 from typing import Any
 
 from server_answer_shapes import PROTOCOL_PROBLEM, failure, problem
@@ -126,19 +127,22 @@ class FakeService:
         # The jobs a durable runner keeps, whose attempts the diagnostics list.
         self.lost_attempts: dict[str, dict[str, Any]] = {}
         self.rows_per_second = USUAL_IMPORT_ROWS / JOB_SECONDS
+        self._lock = threading.Lock()
 
     def send(self, method: str, url: str, **options: Any) -> Answer:
-        self.world.time.advance(REQUEST_SECONDS)
-        assert url.startswith(ORIGIN) and options["allow_redirects"] is False and options["timeout"] > 0
-        if url == f"{ORIGIN}/healthz/live":
-            return self.liveness()
-        if not self.world.reachable:
-            raise ConnectionError("connection refused")
-        if self.world.fault:
-            return Answer(500, headers={"X-Honua-Qualification-Fault": self.world.fault})
-        if not self.keys.get(options["headers"]["X-API-Key"]):
-            return self._refuse(method, url.removeprefix(ORIGIN))
-        return self._route(method, url.removeprefix(ORIGIN), options)
+        with self._lock:
+            if not self.world.time.has_listeners:
+                self.world.time.advance(REQUEST_SECONDS)
+            assert url.startswith(ORIGIN) and options["allow_redirects"] is False and options["timeout"] > 0
+            if url == f"{ORIGIN}/healthz/live":
+                return self.liveness()
+            if not self.world.reachable:
+                raise ConnectionError("connection refused")
+            if self.world.fault:
+                return Answer(500, headers={"X-Honua-Qualification-Fault": self.world.fault})
+            if not self.keys.get(options["headers"]["X-API-Key"]):
+                return self._refuse(method, url.removeprefix(ORIGIN))
+            return self._route(method, url.removeprefix(ORIGIN), options)
 
     def _refuse(self, method: str, path: str) -> Answer:
         self.refusals += 1
@@ -268,6 +272,7 @@ class FakeService:
     def _features(self, method: str, path: str, options: dict[str, Any]) -> Answer:
         found = re.fullmatch(r"/ogc/features/collections/([^/]+)/items(?:/(.+))?", path)
         assert found, f"the suite made an unexpected request: {method} {path}"
+        self.world.note_request()
         if int(found[1]) not in self.collections:
             return Answer(404, problem(404, kind=PROTOCOL_PROBLEM))
         if method == "POST":

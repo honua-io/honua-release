@@ -22,12 +22,16 @@ from tools.live_failure_suite.waiting import Clock, Deadline, StepTimeout
 
 
 def test_every_case_runs_and_the_suite_passes_on_an_install_that_recovers():
-    subject = lab(HA)
-    summary = subject.run(*CASES)
-    assert summary.reasons == (), [(item.case_id, item.error) for item in summary.results if item.error]
-    assert summary.executed_count == summary.planned_count == len(CASES) == 11
-    assert summary.counts["pass"] == len(CASES) == 11
-    assert summary.counts["expected_fail"] == 0
+    ha_cases = [cid for cid, spec in CASES.items() if spec.required_stack_variant is not STANDARD]
+    standard_only = [cid for cid, spec in CASES.items() if spec.required_stack_variant is STANDARD]
+    ha_summary = lab(HA).run(*ha_cases)
+    standard_summary = lab(STANDARD).run(*standard_only)
+    for summary, expected in ((ha_summary, ha_cases), (standard_summary, standard_only)):
+        assert summary.reasons == (), [(item.case_id, item.error) for item in summary.results if item.error]
+        assert summary.executed_count == summary.planned_count == len(expected)
+        assert summary.counts["pass"] == len(expected)
+        assert summary.counts["expected_fail"] == 0
+    assert len(ha_cases) + len(standard_only) == len(CASES) == 12
 
 
 @pytest.mark.parametrize("case_id", sorted(set(CASES) - {"database_failover"}))

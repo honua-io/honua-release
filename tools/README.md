@@ -38,16 +38,33 @@ Offline fault tests: `python -m pytest tools/test_launch_stack_observations.py -
 
 ## Launch Stack HTTPS observations
 
-`launch_stack_https.observe_https(request, origin)` checks the effective HTTPS
-responses at `/console/` and `/healthz/ready` on one frontend origin. Inject the
-producer's certificate- and hostname-verifying HTTP transport. Its signature is
-`request(url, follow_redirects=False)`; it must preserve repeated header pairs and
-return `url`, integer `status`, boolean `redirected` and a `headers` list.
-Certificate failures and unavailable responses must raise exceptions. Do not use
-a transport that disables TLS verification, follows redirects or collapses headers.
+`launch_stack_https` checks the effective HTTPS responses and served Console bundle
+on one frontend origin:
 
-Both responses must be direct HTTP 200 responses with exactly one HSTS policy.
-The hardened profile requires `max-age` of at least 31536000 seconds,
+- `observe_https(request, origin)` checks `/console/` and `/healthz/ready` with
+  `request(url, follow_redirects=False)`.
+- `observe_hardened_https(request, origin)` sends WAF-allowed browser headers on
+  `/console/` via `request(url, follow_redirects=False, headers=...)` and requires
+  HTTP 200 plus HSTS, `X-Frame-Options: SAMEORIGIN`,
+  `X-Content-Type-Options: nosniff` and `Content-Security-Policy` on `/console/`,
+  plus HTTP 200 and HSTS on `/healthz/ready`.
+- `observe_console_bundle(request, origin, bundle_bytes)` and
+  `verify_console_bundle(request, origin, (bundle_bytes, expected_sha256))` verify
+  every Console archive member the CloudFront router serves by name (members whose
+  last path segment contains `.`; extensionless SPA routes rewrite to
+  `/console/index.html`) using `request(url, follow_redirects=False, headers=...,
+  max_bytes=...)`. Subresource assets send `Accept: */*` rather than `text/html`
+  so the sweep stays clear of the stack's browser rate-limit rule.
+
+Inject the producer's certificate- and hostname-verifying HTTP transport. It must
+preserve repeated header pairs and return `url`, integer `status`, boolean
+`redirected`, a `headers` list and raw `body` bytes (bounded by `max_bytes` when
+given). Certificate failures and unavailable responses must raise exceptions. Do
+not use a transport that disables TLS verification, follows redirects or collapses
+headers.
+
+Both readiness responses must be direct HTTP 200 responses with exactly one HSTS
+policy. The hardened profile requires `max-age` of at least 31536000 seconds,
 `includeSubDomains` and `preload`. The checker deliberately rejects duplicate,
 malformed and additional directives rather than interpreting ambiguous policies.
 See [RFC 6797](https://www.rfc-editor.org/rfc/rfc6797) and the
@@ -56,10 +73,11 @@ These observations check the requested header policy; they do not establish
 browser preload-list membership or prove certificate verification independently
 of the injected transport. No connection is opened by this module itself.
 
-The output contains observation times, fixed route paths, status and HSTS lifetime;
-it omits bodies, URLs, cookies and raw headers. The authenticated producer must bind
-the transport and output to the installed candidate. This is one component of the
-Hardened profile and never emits a security certification or gate receipt.
+The header observation output contains observation times, fixed route paths,
+status and HSTS lifetime; it omits bodies, URLs, cookies and raw headers. The
+authenticated producer must bind the transport and output to the installed
+candidate. This is one component of the Hardened profile and never emits a
+security certification or gate receipt.
 
 Offline fault tests: `python -m pytest tools/test_launch_stack_https.py -q`.
 

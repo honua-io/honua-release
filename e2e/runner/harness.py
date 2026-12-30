@@ -179,34 +179,48 @@ def parse_metric_total(body: str, name: str,
     return total
 
 
-def scrape_metrics_body(metrics_url: str, timeout: int = 15) -> str | None:
-    """Fetch a Prometheus exposition. Returns None when it cannot be read.
+class MetricsScrapeError(RuntimeError):
+    """Raised when scraping a Prometheus metrics endpoint fails at the HTTP or transport layer."""
+
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def scrape_metrics_body(metrics_url: str, timeout: int = 15) -> str:
+    """Fetch a Prometheus exposition. Raises MetricsScrapeError on HTTP or transport errors.
 
     The X-API-Key header is required, not optional: honua-server maps its scraping endpoint with
     `.RequireAuthorization("Admin")` (Honua.ServiceDefaults/Extensions.cs), so an unauthenticated
-    GET returns 401. A caller that swallows that into "metric absent" reports a missing metric when
-    the real problem is a missing credential.
+    GET returns 401. Raising here keeps auth and server failures distinct from an absent metric.
     """
+    request = urllib.request.Request(metrics_url)
+    request.add_header("X-API-Key", os.environ.get("HONUA_ADMIN_PASSWORD", "honua-console-dev-key"))
     try:
-        request = urllib.request.Request(metrics_url)
-        request.add_header("X-API-Key", os.environ.get("HONUA_ADMIN_PASSWORD", "honua-console-dev-key"))
         with urllib.request.urlopen(request, timeout=timeout) as r:
             return r.read().decode("utf-8", "replace")
-    except (urllib.error.URLError, OSError):
-        return None
+    except urllib.error.HTTPError as exc:
+        reason = f" {exc.reason}" if exc.reason else ""
+        raise MetricsScrapeError(
+            f"metrics endpoint returned HTTP {exc.code}{reason}",
+            status_code=exc.code,
+        ) from exc
+    except (urllib.error.URLError, OSError) as exc:
+        detail = getattr(exc, "reason", None) or str(exc)
+        raise MetricsScrapeError(
+            f"metrics endpoint unreachable ({type(exc).__name__}: {detail})",
+        ) from exc
 
 
 def scrape_metric(metrics_url: str, name: str,
                   label_filters: dict[str, str] | None = None) -> float | None:
     """Sum matching samples of a Prometheus counter. Returns None if nothing matches.
 
-    None is meaningful: if honua_geoservices_error_total is missing entirely, the in-band error metric
-    isn't wired (the very blindness server#2243 is about) — the scenario treats that as a failure when
-    real, BLOCKED while placeholder.
+    None is meaningful: if honua_geoservices_error_total is missing entirely from a valid
+    exposition, the in-band error metric isn't wired. HTTP/transport failures raise
+    MetricsScrapeError instead of collapsing to None.
     """
     body = scrape_metrics_body(metrics_url, timeout=5)
-    if body is None:
-        return None
     return parse_metric_total(body, name, label_filters)
 
 

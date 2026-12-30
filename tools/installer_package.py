@@ -34,6 +34,8 @@ ENTRY_TEMPLATE = 'deploy.yaml'
 PACKAGE_MANIFEST = 'manifest.json'
 CONSOLE_ARCHIVE = 'console.zip'
 FETCH_TIMEOUT_SECONDS = 60
+MAX_PACKAGE_BYTES = 256 * 1024 * 1024
+DOWNLOAD_CHUNK_BYTES = 65536
 DIGEST_RE = re.compile(r'sha256:[0-9a-f]{64}')
 HEX_DIGEST_RE = re.compile(r'[0-9a-f]{64}')
 SERVER_IMAGE_PIN = 'Mappings.Published.Server.Image'
@@ -168,18 +170,40 @@ def require_server_image(template: bytes, server_digest: str, label: str) -> Non
                            f'but the candidate server is {server_digest}')
 
 
-def anonymous_https_get(url: str) -> bytes:
+def _read_bounded_response(response, url: str, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_BYTES):
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise PackageError(f'{url} exceeds maximum download size of {max_bytes} bytes')
+        chunks.append(chunk)
+    return b''.join(chunks)
+
+
+def _read_ok_response(response, url: str, max_bytes: int) -> bytes:
+    try:
+        if response.status_code != HTTPStatus.OK:
+            raise PackageError(f'{url} answered HTTP {response.status_code}')
+        return _read_bounded_response(response, url, max_bytes)
+    finally:
+        close = getattr(response, 'close', None)
+        if callable(close):
+            close()
+
+
+def anonymous_https_get(url: str, max_bytes: int = MAX_PACKAGE_BYTES) -> bytes:
     """GET without credentials: no netrc, no proxy or CA settings from the environment, no redirects."""
     import requests
     with requests.Session() as session:
         session.trust_env = False
         try:
-            response = session.get(url, timeout=FETCH_TIMEOUT_SECONDS, allow_redirects=False)
+            response = session.get(url, timeout=FETCH_TIMEOUT_SECONDS, allow_redirects=False, stream=True)
+            return _read_ok_response(response, url, max_bytes)
         except requests.RequestException as error:
             raise PackageError(f'{url} is unreachable: {type(error).__name__}') from None
-    if response.status_code != HTTPStatus.OK:
-        raise PackageError(f'{url} answered HTTP {response.status_code}')
-    return response.content
 
 
 def _write_files(files: dict[str, bytes], out: Path) -> None:

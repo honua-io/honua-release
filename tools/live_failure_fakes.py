@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import datetime as dt
 from itertools import takewhile
 import json
+import threading
 from typing import Any, Callable
 
 from launch_stack_aws import AwsCommandError
@@ -30,7 +31,7 @@ GOOD_IMAGE = "registry.example.invalid/honua@sha256:" + "a" * 64
 BAD_IMAGE = "registry.example.invalid/honua@sha256:" + "b" * 64
 FIRST_IMAGE = "registry.example.invalid/honua@sha256:" + "0" * 64
 ALARMS = {f"OpsAlarm{name}": f"{INSTALL_NAME}-ops-{name}"
-          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown")}
+          for name in ("Target5xx", "TargetLatency", "NoHealthyTargets", "Edge5xx", "SiteDown", "DatabaseConnections")}
 COMPOSITE_ALARMS = {ALARMS["OpsAlarmSiteDown"]}
 INSTALL_RESOURCES = {
     "Cluster": CLUSTER, "Service": SERVICE_ARN, "Database": DATABASE,
@@ -52,6 +53,14 @@ TASK_REPLACEMENT_SECONDS = 60
 SHUTDOWN_SECONDS = 30 + 120
 # An old task loses new database connections once a new task has changed the password.
 PASSWORD_CHANGE_SECONDS = 20
+SCALE_OUT_DELAY_SECONDS = 15
+SCALE_IN_DELAY_SECONDS = 20
+SCALE_WINDOW_SECONDS = 60.0
+SCALE_OUT_REQUESTS_PER_TASK = 600
+SCALE_OUT_PERIODS = 3
+SCALE_IN_REQUESTS_PER_TASK = 540
+SCALE_IN_PERIODS = 15
+TIMELINE_STEP_SECONDS = 1.0
 WATCHDOG_RULE = "watchdog-incident"
 MISSING_SECRET_REASON = (
     "ResourceInitializationError: unable to pull secrets or registry auth: unable to retrieve secret from asm: "
@@ -90,23 +99,72 @@ class Timeline:
     def __init__(self) -> None:
         self.now = 0.0
         self._events: list[tuple[float, Callable[[], None]]] = []
+        self._lock = threading.RLock()
+        self._listeners: list[Callable[[], None]] = []
+        self._notifying = False
+
+    @property
+    def has_listeners(self) -> bool:
+        with self._lock:
+            return bool(self._listeners)
+
+    def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
+        with self._lock:
+            self._listeners.append(listener)
+
+        def unsubscribe() -> None:
+            with self._lock:
+                if listener in self._listeners:
+                    self._listeners.remove(listener)
+
+        return unsubscribe
 
     def after(self, seconds: float, event: Callable[[], None]) -> None:
-        self._events.append((self.now + seconds, event))
+        with self._lock:
+            self._events.append((self.now + seconds, event))
 
     def advance(self, seconds: float) -> None:
-        target = self.now + seconds
-        while due := sorted((item for item in self._events if item[0] <= target), key=lambda item: item[0]):
-            self._events.remove(due[0])
-            self.now = max(self.now, due[0][0])
-            due[0][1]()
-        self.now = target
+        if seconds >= TIMELINE_STEP_SECONDS and self._should_step():
+            remaining = seconds
+            while remaining > 0:
+                step = min(remaining, TIMELINE_STEP_SECONDS)
+                self._advance_once(step)
+                self._notify_listeners()
+                remaining -= step
+            return
+        self._advance_once(seconds)
+
+    def _should_step(self) -> bool:
+        with self._lock:
+            return bool(self._listeners) and not self._notifying
+
+    def _advance_once(self, seconds: float) -> None:
+        with self._lock:
+            target = self.now + seconds
+            while due := sorted((item for item in self._events if item[0] <= target), key=lambda item: item[0]):
+                self._events.remove(due[0])
+                self.now = max(self.now, due[0][0])
+                due[0][1]()
+            self.now = target
+
+    def _notify_listeners(self) -> None:
+        with self._lock:
+            if self._notifying or not self._listeners:
+                return
+            self._notifying = True
+            listeners = tuple(self._listeners)
+        try:
+            for listener in listeners:
+                listener()
+        finally:
+            with self._lock:
+                self._notifying = False
 
     def utc(self) -> dt.datetime:
         return START + dt.timedelta(seconds=self.now)
 
     def clock(self) -> Clock:
-        return Clock(monotonic=lambda: self.now, sleep=self.advance, utc_now=self.utc)
+        return Clock(monotonic=lambda: self.now, sleep=self.advance, utc_now=self.utc, subscribe=self.subscribe)
 
 
 @dataclass
@@ -138,10 +196,18 @@ class World:
     fault: str = ""
     reachable: bool = True
     recovers: bool = True
+    scaling_enabled: bool = True
+    scale_in_enabled: bool = True
+    requests_by_minute: dict[int, int] = field(default_factory=dict)
+    _scale_out_pending: bool = False
+    _scale_in_pending: bool = False
+    _last_scaled_minute: int = -1
     calls: list[tuple[str, ...]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         count = 2 if self.variant is StackVariant.HIGH_AVAILABILITY else 1
+        self.min_tasks = count
+        self.max_tasks = 2
         self.desired = count
         self.tasks = [task_arn(number) for number in range(1, count + 1)]
         self.created = dict.fromkeys(self.tasks, (START - dt.timedelta(hours=1)).isoformat())
@@ -151,6 +217,57 @@ class World:
             "StackVariant": self.variant.value, "WatchdogMode": "Act", "ServerImageUri": FIRST_IMAGE,
             "QualificationFault": "", "FeatureChangeWebhookSecretArn": "", "ApplicationDatabasePasswordGeneration": "",
             **self.parameters}
+
+    def note_request(self) -> None:
+        minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+        self.requests_by_minute[minute] = self.requests_by_minute.get(minute, 0) + 1
+        self.evaluate_scaling()
+
+    def evaluate_scaling(self) -> None:
+        current_minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+        if self._should_scale_out(current_minute):
+            self._scale_out_pending = True
+            self.time.after(SCALE_OUT_DELAY_SECONDS, self.scale_out)
+        if self._should_scale_in(current_minute):
+            self._scale_in_pending = True
+            self.time.after(SCALE_IN_DELAY_SECONDS, self.scale_in)
+
+    def _should_scale_out(self, current_minute: int) -> bool:
+        if not self.scaling_enabled or self._scale_out_pending or self.desired >= self.max_tasks:
+            return False
+        window = range(current_minute - SCALE_OUT_PERIODS, current_minute)
+        if window.start <= self._last_scaled_minute or window.start < 0:
+            return False
+        threshold = SCALE_OUT_REQUESTS_PER_TASK * self.desired
+        return all(self.requests_by_minute.get(minute, 0) >= threshold for minute in window)
+
+    def _should_scale_in(self, current_minute: int) -> bool:
+        if not self.scale_in_enabled or self._scale_in_pending or self.desired <= self.min_tasks:
+            return False
+        window = range(current_minute - SCALE_IN_PERIODS, current_minute)
+        if window.start <= self._last_scaled_minute or window.start < 0:
+            return False
+        threshold = SCALE_IN_REQUESTS_PER_TASK * self.desired
+        return all(self.requests_by_minute.get(minute, 0) < threshold for minute in window)
+
+    def scale_out(self) -> None:
+        self._scale_out_pending = False
+        if self.desired < self.max_tasks:
+            self.desired += 1
+            self._last_scaled_minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+            self.start_task()
+
+    def scale_in(self) -> None:
+        self._scale_in_pending = False
+        current_minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+        if not self._should_scale_in(current_minute):
+            return
+        if self.desired > self.min_tasks and len(self.tasks) > self.min_tasks:
+            self.desired -= 1
+            self._last_scaled_minute = current_minute
+            removed = self.tasks.pop()
+            self.retire(removed, ("ServiceSchedulerInitiated", "Scaling activity initiated by autoscaling"),
+                        {"exitCode": 0})
 
     @property
     def task_definition(self) -> str:
@@ -430,6 +547,7 @@ class FakeAws:
 
     def ecs_describe_services(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         world = self.world
+        world.evaluate_scaling()
         return {"services": [{
             "serviceArn": SERVICE_ARN, "taskDefinition": world.task_definition, "desiredCount": world.desired,
             "runningCount": len(world.tasks), "events": [

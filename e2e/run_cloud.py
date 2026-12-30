@@ -758,6 +758,12 @@ def teardown_phase(state: dict, journey: dict, target, *, reference_endpoint: st
     return report
 
 
+def _record_cleanup_failure(report: dict, message: str, failure_code: str) -> None:
+    report["status"] = "fail"
+    report["why"] = "; ".join(filter(None, [report.get("why"), message]))
+    report.setdefault("cleanupFailures", []).append(failure_code)
+
+
 def run(target_name: str, require_real: bool, reference_endpoint: str | None,
         *, max_attempts: int = 2,
         cost_ceiling_usd: str = "20", cost_report: Path | None = None) -> dict:
@@ -800,18 +806,22 @@ def run(target_name: str, require_real: bool, reference_endpoint: str | None,
             except Exception as error:
                 if report is None:
                     raise RuntimeError("run-owned transcript signer cleanup failed") from None
-                report["status"] = "fail"
-                report["why"] = f"run-owned transcript signer cleanup failed: {type(error).__name__}"
-                report.setdefault("cleanupFailures", []).append("owned-secret-delete-failed")
+                _record_cleanup_failure(
+                    report,
+                    f"run-owned transcript signer cleanup failed: {type(error).__name__}",
+                    "owned-secret-delete-failed",
+                )
         if os.environ.get("HONUA_CLOUD_TENANT_FIXTURE") == "true":
             try:
                 forget_secret(tenant_secret_name(state["cell"]))
             except Exception as error:
                 if report is None:
                     raise RuntimeError("run-owned tenant secret cleanup failed") from None
-                report["status"] = "fail"
-                report["why"] = f"run-owned tenant secret cleanup failed: {type(error).__name__}"
-                report.setdefault("cleanupFailures", []).append("tenant-secret-delete-failed")
+                _record_cleanup_failure(
+                    report,
+                    f"run-owned tenant secret cleanup failed: {type(error).__name__}",
+                    "tenant-secret-delete-failed",
+                )
     return report
 
 

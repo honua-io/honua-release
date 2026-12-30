@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url";
 import { geoprocessingExpectation, processDetailFailure } from "./gp-topology.mjs";
 import { GpExecutionTrace, gpExecutionSettled } from "./gp-execution.mjs";
 import { CallLog, describeCall, editingFallbackReason, workbenchReach } from "./backend-calls.mjs";
+import { verifyEditingWriteLane } from "./editing-capabilities.mjs";
 
 // Playwright lives in a cache dir outside the repo (run.sh installs it there and passes the entry
 // point in E2E_PW_MODULE); a normally-installed copy is used when one is on the resolution path.
@@ -591,19 +592,12 @@ async function checkEditing(context) {
     // AND the row must actually change server-side; if it does not, the page must say so and keep
     // the edit local. Either way the page has to tell the truth about the server it is talking to.
     const capsRes = await fetch(`${BASE}/api/v1/capabilities/manifest`); // anonymous, exactly as the page asks
-    const caps = (await capsRes.json().catch(() => ({}))).capabilities || [];
-    const editCap = caps.find((c) => c.id === "edit.features") || null;
-    const advertised = editCap?.available === true;
-    const claimsLive = /live/i.test(writesChip);
-    if (advertised !== claimsLive) {
-      record(
-        "editing",
-        "fail",
-        `the page's write lane ("${writesChip}") contradicts the candidate's capability manifest (edit.features available=${advertised})`,
-        diag(page, { writesChip, editCap })
-      );
+    const writeLane = await verifyEditingWriteLane(capsRes, writesChip);
+    if (!writeLane.ok) {
+      record("editing", "fail", writeLane.why, diag(page, writeLane.evidence));
       return;
     }
+    const { editCap, advertised } = writeLane;
     let serverEcho = null;
     if (advertised) {
       const objectId = /objectid\s+(\d+)/i.exec(kicker)[1];

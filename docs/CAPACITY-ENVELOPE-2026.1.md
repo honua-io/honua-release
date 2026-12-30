@@ -31,8 +31,10 @@ it must recover every worker fault within 19 seconds and every Postgres fault wi
 
 The qualified scope is **local-docker**: a single-tenant Docker install with PostGIS
 and local file storage, resolved by the candidate manifest's `disasterRecovery` block.
-ECS, Lambda, and other cloud shapes are outside this capacity and recovery envelope. A local
-receipt cannot qualify them. Local full-platform disaster recovery uses
+AWS ECS Fargate capacity and recovery targets (throughput, RPO, and RTO) are **unmeasured
+and unqualified in 2026.1**; Lambda and other cloud shapes are also outside this capacity
+and recovery envelope. A local Docker receipt cannot qualify or establish targets for AWS
+ECS Fargate. Local full-platform disaster recovery uses
 [`e2e/dr-drill/full_platform.py`](../e2e/dr-drill/README.md) and
 `tools/validate_dr_receipt.py`; capacity soak and full-platform disaster recovery require their
 own evidence and cannot substitute for each other.

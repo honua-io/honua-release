@@ -55,6 +55,11 @@ def test_workflow_checks_ephemeral_inputs():
     default_plan = resolve_cases(inputs["case_set"]["default"])
     for spec in default_plan:
         validate_case_variant(spec, StackVariant(inputs["stack_variant"]["default"]))
+    for name in ("core", "failure", "bake_probe", "upgrade"):
+        for spec in resolve_cases(name):
+            validate_case_variant(spec, StackVariant.HIGH_AVAILABILITY)
+    for spec in resolve_cases("load"):
+        validate_case_variant(spec, StackVariant.STANDARD)
     assert "bake_probe" in inputs["case_set"]["options"]
     assert "bake_window_minutes" not in inputs
     assert "good_image_uri" in inputs
@@ -129,6 +134,8 @@ def test_the_suite_updates_its_install_with_the_checked_out_installers_script():
 
 def test_the_suite_ends_before_the_fault_role_and_the_job_do():
     _, doc = _load_workflow()
+    inputs = doc.get("on", doc.get(True))["workflow_dispatch"]["inputs"]
+    dispatchable_sets = [name for name in inputs["case_set"]["options"] if name != "custom"]
     job = doc["jobs"]["live-failure-suite"]
     [run] = [step["run"] for step in job["steps"] if "cli.py run" in str(step.get("run", ""))]
     [fault_role] = [step["with"] for step in job["steps"] if "role-duration-seconds" in step.get("with", {})]
@@ -137,7 +144,9 @@ def test_the_suite_ends_before_the_fault_role_and_the_job_do():
     time_for_cases = minutes * 60 - CLEAN_UP_RESERVE_SECONDS - INBOX_SETTLE_SECONDS
     core = [PROCEDURES[case_id] for case_id in CASE_SETS["core"]]
     assert sum(max(case.minimum_seconds, case.retry_seconds) for case in core) <= time_for_cases
-    assert sum(PROCEDURES[case_id].minimum_seconds for case_id in CASE_SETS["all"]) <= time_for_cases
+    for name in dispatchable_sets:
+        assert sum(PROCEDURES[case_id].minimum_seconds for case_id in CASE_SETS[name]) <= time_for_cases, name
+    assert set().union(*(CASE_SETS[name] for name in dispatchable_sets)) == set(CASE_SETS["all"])
     install_and_teardown_minutes = 140
     assert minutes + install_and_teardown_minutes < job["timeout-minutes"]
 

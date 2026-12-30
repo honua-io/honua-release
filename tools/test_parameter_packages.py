@@ -332,10 +332,11 @@ def test_direct_origin_https_transport_and_readiness_probe(monkeypatch):
 
     class FakeResponse:
         status = 200
+        will_close = False
         headers = Message()
         headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains; preload'
 
-        def read(self):
+        def read(self, _amt=None):
             return b''
 
     def fake_http_connect(conn):
@@ -352,13 +353,12 @@ def test_direct_origin_https_transport_and_readiness_probe(monkeypatch):
     monkeypatch.setattr(qual.http.client.HTTPSConnection, 'getresponse', lambda _c: FakeResponse())
     monkeypatch.setattr(qual.http.client.HTTPSConnection, 'close', lambda _c: None)
 
-    result = observe_readiness_https(
-        qual._StrictHttpsTransport(connect_host=CLOUDFRONT_DOMAIN), 'https://west.example.test',
-    )
+    with qual._StrictHttpsTransport(connect_host=CLOUDFRONT_DOMAIN) as transport:
+        result = observe_readiness_https(transport, 'https://west.example.test')
     assert result['responses'] == [{'path': '/healthz/ready', 'status': 200, 'hstsMaxAge': 31536000}]
     assert recorded == {
         'tcp_host': CLOUDFRONT_DOMAIN, 'sni': 'west.example.test',
-        'request': ('GET', '/healthz/ready', {'Host': 'west.example.test'}),
+        'request': ('GET', '/healthz/ready', {'Accept-Encoding': 'identity', 'Host': 'west.example.test'}),
     }
 
 
