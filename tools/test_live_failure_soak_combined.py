@@ -173,6 +173,13 @@ def test_only_the_same_part_of_the_same_soak_repeats_a_red_attempt(name, red, sa
         verdict_on(attempt(1, 10, **red), GOOD[1], **said("1001-1")))
 
 
+def test_a_red_attempt_is_not_its_own_repetition():
+    red, again = attempt(1, **RED), attempt(1, 20, 2)
+    assert "run 20 has no good part 1" in why_not(verdict_on(red, GOOD[1], **excusing("2001-1")))
+    for attempts in ((red, again), (again, red)):
+        assert verdict_on(*attempts, GOOD[1], **excusing("2001-1"))["overall"] == "pass"
+
+
 def test_an_image_built_again_inherits_the_red_attempts_and_not_the_good_ones():
     built_before = ServerImage("sha256:" + "b" * 64, IMAGE.source)
     red = replace(attempt(1, 10, reasons=[LOST], serverDigest=built_before.digest), image=built_before)

@@ -63,6 +63,12 @@ def test_the_digest_follows_the_soaks_code_and_nothing_else(history):
         code.digest("0" * 40)
 
 
+def test_a_change_of_one_module_of_the_failed_check_is_enough(history):
+    code, commits = history
+    tested = commits["red"], commits["proving"]
+    assert not code.why_no_correction(commits["fix"], tested, ("tools/live_failure_suite/b.py", FAILED))
+
+
 def test_a_check_whose_code_is_gone_cannot_have_been_corrected(history):
     code, commits = history
     with pytest.raises(ValueError, match="cannot be read"):

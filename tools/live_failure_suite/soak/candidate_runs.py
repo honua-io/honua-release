@@ -45,7 +45,7 @@ class ServerImage:
     source: str
 
     def is_same_product(self, other: "ServerImage") -> bool:
-        return self.digest == other.digest or self.source == other.source
+        return self.source == other.source
 
 
 def read_server_image(address: str) -> ServerImage:
