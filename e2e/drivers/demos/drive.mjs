@@ -14,26 +14,12 @@
  * Writes $E2E_OUT/demos-results.json: [{ id, status, why, evidence }]; run.sh turns that into
  * emit_scenario rows. A thrown/timed-out check is a FAIL, never a silent pass.
  */
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { geoprocessingExpectation, processDetailFailure } from "./gp-topology.mjs";
 import { GpExecutionTrace, gpExecutionSettled } from "./gp-execution.mjs";
 import { CallLog, describeCall, editingFallbackReason, workbenchReach } from "./backend-calls.mjs";
-
-// Playwright lives in a cache dir outside the repo (run.sh installs it there and passes the entry
-// point in E2E_PW_MODULE); a normally-installed copy is used when one is on the resolution path.
-const playwright = await (async () => {
-  try {
-    return await import("playwright");
-  } catch (error) {
-    if (!process.env.E2E_PW_MODULE) throw error;
-    return await import(pathToFileURL(process.env.E2E_PW_MODULE).href);
-  }
-})();
-// playwright is CJS: an out-of-tree dynamic import lands the exports on `default`.
-const chromium = playwright.chromium ?? playwright.default?.chromium;
-if (!chromium) throw new Error("playwright loaded but exposes no chromium launcher");
 
 const SITE = process.env.E2E_SITE_URL;
 const BASE = process.env.E2E_BASE;
@@ -42,7 +28,6 @@ const OUT = process.env.E2E_OUT;
 const HEADLESS = process.env.E2E_DEMOS_HEADED !== "1";
 const STEP = Number(process.env.E2E_DEMOS_TIMEOUT_MS || 45000);
 
-const manifest = JSON.parse(readFileSync(join(OUT, "seed-manifest.json"), "utf8"));
 // run.sh resolves the cell topology exactly as S3/S5 do (harness/lib/common.sh resolve_topology) and
 // hands it over with the manifest's jobs.runner entry; unparseable input never relaxes an expectation.
 const parseEnvJson = (name) => {
@@ -50,7 +35,58 @@ const parseEnvJson = (name) => {
 };
 const TOPOLOGY = parseEnvJson("E2E_TOPOLOGY_JSON");
 const JOBS_RUNNER = parseEnvJson("E2E_JOBS_RUNNER_JSON");
-const demoLayers = manifest.demo || {};
+let demoLayers = {};
+
+export async function readEditCapabilityManifest(response) {
+  const raw = await response.text();
+  const snippet = raw.replace(/\s+/g, " ").trim().slice(0, 200);
+  if (!response.ok) {
+    const detail = snippet ? `: ${snippet}` : "";
+    return { ok: false, status: response.status, snippet, why: `capability manifest returned HTTP ${response.status}${detail}` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {
+      ok: false,
+      status: response.status,
+      snippet,
+      why: `capability manifest returned invalid JSON (HTTP ${response.status}): ${snippet || "<empty>"}`,
+    };
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.capabilities)) {
+    return {
+      ok: false,
+      status: response.status,
+      snippet,
+      why: `capability manifest JSON is missing a capabilities array (HTTP ${response.status}): ${snippet || "<empty>"}`,
+    };
+  }
+  const editCap = parsed.capabilities.find((c) => c && typeof c === "object" && c.id === "edit.features") || null;
+  return { ok: true, status: response.status, advertised: editCap?.available === true, editCap };
+}
+
+export async function verifyEditingWriteLane(response, writesChip) {
+  const manifestCheck = await readEditCapabilityManifest(response);
+  if (!manifestCheck.ok) {
+    return {
+      ok: false,
+      why: `candidate capability manifest check failed: ${manifestCheck.why}`,
+      evidence: { writesChip, manifestStatus: manifestCheck.status, manifestSnippet: manifestCheck.snippet },
+    };
+  }
+  const { editCap, advertised } = manifestCheck;
+  const claimsLive = /live/i.test(writesChip);
+  if (advertised !== claimsLive) {
+    return {
+      ok: false,
+      why: `the page's write lane ("${writesChip}") contradicts the candidate's capability manifest (edit.features available=${advertised})`,
+      evidence: { writesChip, editCap },
+    };
+  }
+  return { ok: true, advertised, editCap };
+}
 
 const results = [];
 function record(id, status, why, evidence) {
@@ -591,19 +627,12 @@ async function checkEditing(context) {
     // AND the row must actually change server-side; if it does not, the page must say so and keep
     // the edit local. Either way the page has to tell the truth about the server it is talking to.
     const capsRes = await fetch(`${BASE}/api/v1/capabilities/manifest`); // anonymous, exactly as the page asks
-    const caps = (await capsRes.json().catch(() => ({}))).capabilities || [];
-    const editCap = caps.find((c) => c.id === "edit.features") || null;
-    const advertised = editCap?.available === true;
-    const claimsLive = /live/i.test(writesChip);
-    if (advertised !== claimsLive) {
-      record(
-        "editing",
-        "fail",
-        `the page's write lane ("${writesChip}") contradicts the candidate's capability manifest (edit.features available=${advertised})`,
-        diag(page, { writesChip, editCap })
-      );
+    const writeLane = await verifyEditingWriteLane(capsRes, writesChip);
+    if (!writeLane.ok) {
+      record("editing", "fail", writeLane.why, diag(page, writeLane.evidence));
       return;
     }
+    const { editCap, advertised } = writeLane;
     let serverEcho = null;
     if (advertised) {
       const objectId = /objectid\s+(\d+)/i.exec(kicker)[1];
@@ -759,17 +788,51 @@ async function checkAnalystWorkbench(context) {
 
 /* ── main ──────────────────────────────────────────────────────────────────── */
 
-const browser = await chromium.launch({ headless: HEADLESS });
-const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-try {
-  await checkShimSecurity(context);
-  await checkTwoProtocols(context);
-  await checkEsriLeaflet(context);
-  await checkGeoprocessing(context);
-  await checkEditing(context);
-  await checkAnalystWorkbench(context);
-} finally {
-  await context.close();
-  await browser.close();
+async function loadChromium() {
+  // Playwright lives in a cache dir outside the repo (run.sh installs it there and passes the entry
+  // point in E2E_PW_MODULE); a normally-installed copy is used when one is on the resolution path.
+  let playwright;
+  try {
+    playwright = await import("playwright");
+  } catch (error) {
+    if (!process.env.E2E_PW_MODULE) throw error;
+    playwright = await import(pathToFileURL(process.env.E2E_PW_MODULE).href);
+  }
+  const chromium = playwright.chromium ?? playwright.default?.chromium;
+  if (!chromium) throw new Error("playwright loaded but exposes no chromium launcher");
+  return chromium;
 }
-writeFileSync(join(OUT, "demos-results.json"), JSON.stringify(results, null, 2));
+
+async function main() {
+  const chromium = await loadChromium();
+  const manifest = JSON.parse(readFileSync(join(OUT, "seed-manifest.json"), "utf8"));
+  demoLayers = manifest.demo || {};
+  const browser = await chromium.launch({ headless: HEADLESS });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  try {
+    await checkShimSecurity(context);
+    await checkTwoProtocols(context);
+    await checkEsriLeaflet(context);
+    await checkGeoprocessing(context);
+    await checkEditing(context);
+    await checkAnalystWorkbench(context);
+  } finally {
+    await context.close();
+    await browser.close();
+  }
+  writeFileSync(join(OUT, "demos-results.json"), JSON.stringify(results, null, 2));
+}
+
+export function isEntrypointScript(argv1, moduleUrl) {
+  if (!argv1) return false;
+  const modulePath = fileURLToPath(moduleUrl);
+  try {
+    return realpathSync(argv1) === realpathSync(modulePath);
+  } catch {
+    return resolve(argv1) === modulePath;
+  }
+}
+
+if (isEntrypointScript(process.argv[1], import.meta.url)) {
+  await main();
+}
