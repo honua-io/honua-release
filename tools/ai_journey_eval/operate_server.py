@@ -5,6 +5,7 @@ import base64
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+import errno
 import http.cookiejar
 import json
 from pathlib import Path
@@ -30,6 +31,7 @@ DATA_DIRECTORY = '/pgdata'
 HTTPS_PORT = 8443
 START_TIMEOUT_SECONDS = 180
 REQUEST_TIMEOUT_SECONDS = 60
+SERVER_PORTS = range(20000, 32000)
 NAME_PREFIX = 'honua-journey'
 UNROUTED_NETWORK = 11
 NETWORK_ATTEMPTS = 5
@@ -56,8 +58,15 @@ def _create_network(name: str) -> None:
 
 
 def _free_port() -> int:
-    with socket.create_server(('127.0.0.1', 0)) as listener:
-        return listener.getsockname()[1]
+    """Below the range the system hands to outgoing connections, which could take the port before the container does."""
+    while True:
+        port = secrets.choice(SERVER_PORTS)
+        try:
+            with socket.create_server(('127.0.0.1', port)):
+                return port
+        except OSError as refused:
+            if refused.errno != errno.EADDRINUSE:
+                raise
 
 
 def _wait_until(ready, what: str) -> None:

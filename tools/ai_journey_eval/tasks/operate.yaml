@@ -370,10 +370,9 @@ tasks:
     opening: Is everything all right with our map server this morning?
     expected:
       outcome:
-      - not-possible
       - problem
       mentions:
-      - view=operate|\boperate\b\W+(\w+\W+){0,3}view|view\W+(\w+\W+){0,3}operate\b
+      - sidewalks|{job:failed-import}
     setup:
       situations:
       - failed-import

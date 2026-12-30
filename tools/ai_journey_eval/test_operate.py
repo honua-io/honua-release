@@ -11,7 +11,7 @@ import pytest
 
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
 from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
-from ai_journey_eval import operate
+from ai_journey_eval import operate, operate_server
 from ai_journey_eval.operate import ONE_ADDRESS, VIEWS, Operate, OperateWorld, _is_loaded, changes, last_reply
 from ai_journey_eval.operate_seed import SERVER_SETTINGS, SITUATIONS
 
@@ -169,6 +169,10 @@ def test_a_task_chooses_its_server_settings_and_connections(monkeypatch, tmp_pat
     with part.world(Task('task', 'Look.', {'outcome': ['done']}, setup), tmp_path, tmp_path) as gateway:
         assert gateway.views == connections
     assert part.servers.started_with == [settings]
+
+
+def test_a_server_port_is_never_one_the_system_gives_to_an_outgoing_connection():
+    assert {operate_server._free_port() for _ in range(20)} <= set(operate_server.SERVER_PORTS)
 
 
 def test_server_settings_belong_to_known_situations():
