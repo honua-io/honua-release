@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from launch_stack_aws import AwsCommandError
-from tools.live_failure_fake_service import Answer
+from tools.live_failure_fake_service import COMPLETED, Answer
 from tools.live_failure_fakes import ACCOUNT, ALARMS, GOOD_IMAGE, STOP_ALARM, World, fis_template, task_arn
 from tools.live_failure_lab import HA, HARD_KILL, STANDARD, Lab, lab, outage, red, small_import  # noqa: F401
 from tools.live_failure_suite import CASES
@@ -28,7 +28,9 @@ def test_every_case_runs_and_the_suite_passes_on_an_install_that_recovers():
     hard_kill_only = list(CASE_SETS["hard-kill"])
     ha_summary = lab(HA).run(*ha_cases)
     standard_summary = lab(STANDARD).run(*standard_only)
-    hard_kill_summary = lab(HARD_KILL).run(*hard_kill_only)
+    hard_kill = lab(HARD_KILL)
+    hard_kill.service.interrupted_outcome = COMPLETED
+    hard_kill_summary = hard_kill.run(*hard_kill_only)
     for summary, expected in ((ha_summary, ha_cases), (standard_summary, standard_only), (hard_kill_summary, hard_kill_only)):
         assert summary.reasons == (), [(item.case_id, item.error) for item in summary.results if item.error]
         assert summary.executed_count == summary.planned_count == len(expected)

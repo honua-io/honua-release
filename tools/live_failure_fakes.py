@@ -500,7 +500,8 @@ class FakeAws:
         self.registered: set[str] = set()
         self.agents_register = True
         self.activation: dict[str, Any] = {}
-        self.agent_cleans_up = True
+        self.activated: set[str] = set()
+        self.agent_cleans_up = [self.registered, self.activated]
         self.kill_stop_code = "EssentialContainerExited"
         self.killed_server: dict[str, Any] = {"exitCode": 137}
 
@@ -686,8 +687,8 @@ class FakeAws:
         self.world.work_ends[killed.rsplit("/", 1)[-1]] = self.world.time.now
         self.world.experiment.update(status="completed", target=killed, ended=self.world.time.utc().isoformat())
         self.world.retire(killed, (self.kill_stop_code, "Essential container in task exited"), self.killed_server)
-        if self.agent_cleans_up:
-            self.world.time.after(20, lambda: self.registered.discard(killed))
+        for held in self.agent_cleans_up:
+            self.world.time.after(20, lambda held=held: held.discard(killed))
 
     def ssm_describe_instance_information(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         [asked] = json.loads(options["--filters"])
@@ -701,11 +702,12 @@ class FakeAws:
             {"ActivationId": f"act-{task[-4:]}", "Tags": [{"Key": "ECS_TASK_ARN", "Value": task}],
              "RegistrationLimit": 1, "CreatedDate": START.isoformat(),
              "ExpirationDate": (START + dt.timedelta(minutes=10)).isoformat(), **self.activation}
-            for task in sorted(self.registered)]}
+            for task in sorted(self.activated)]}
 
     def _register_running_tasks(self) -> None:
         if self.agents_register and self.world.variant is StackVariant.HARD_KILL:
             self.registered |= set(self.world.tasks)
+            self.activated |= set(self.world.tasks)
 
     def fis_get_experiment(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         state = self.world.experiment

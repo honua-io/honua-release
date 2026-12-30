@@ -12,7 +12,7 @@ import pytest
 from cfn_template import parse_template_body
 import live_failure_stack
 from runs_itself_install import InstallConfig
-from tools.live_failure_fake_service import CANCELLED, COMPLETED, FAILED
+from tools.live_failure_fake_service import CANCELLED, COMPLETED, FAILED, USUAL_IMPORT_ROWS
 from tools.live_failure_fakes import RUN_ID, STACK_ID, STACK_NAME, FakeAws, World, fis_template
 from tools.live_failure_lab import HARD_KILL, STANDARD, Lab, lab, red, small_import  # noqa: F401
 from tools.live_failure_suite import resolve_cases
@@ -53,9 +53,22 @@ def test_an_import_that_finishes_too_late_is_red(subject):
     assert subject.run(CASE).overall == "fail"
 
 
+def test_an_import_that_finishes_after_the_time_limit_is_red(subject):
+    """Another task takes the import over in time, but that is not yet the end of the loss."""
+    subject.service.rows_per_second = USUAL_IMPORT_ROWS / (CASES[CASE].pass_rule.max_recovery_seconds * 1.5)
+    summary = subject.run(CASE)
+    red(summary, "RTO exceeded")
+    assert "0 of 2 interrupted imports finished" not in " ".join(summary.reasons)
+
+
 def test_a_registration_that_stays_is_red(subject):
-    subject.aws.agent_cleans_up = False
+    subject.aws.agent_cleans_up = [subject.aws.activated]
     red(subject.run(CASE), "left behind: managed node mi-")
+
+
+def test_an_activation_that_stays_is_red(subject):
+    subject.aws.agent_cleans_up = [subject.aws.registered]
+    red(subject.run(CASE), "left behind: activation act-")
 
 
 def test_a_run_without_the_record_of_its_install_is_red(subject):
@@ -103,8 +116,8 @@ def test_what_aws_refuses_the_agent_is_not_counted_as_the_servers():
 
 
 def test_the_experiment_gets_exactly_the_parameters_it_declares(tmp_path):
-    config = InstallConfig(run_id=RUN_ID, attempt="1", image="x", cfn_role_arn="arn:aws:iam::000000000000:role/HonuaGateCfn", admin_email="a@example.invalid",
-                           harness_dir=tmp_path, journal_dir=tmp_path)
+    config = InstallConfig(run_id=RUN_ID, attempt="1", image="x", cfn_role_arn="arn:aws:iam::000000000000:role/HonuaGateCfn",
+                           admin_email="a@example.invalid", harness_dir=tmp_path, journal_dir=tmp_path)
     install = {"id": STACK_ID, "name": STACK_NAME, "variant": HARD_KILL.value}
     request = live_failure_stack.experiments_request(config, FakeAws(World(variant=HARD_KILL)), install)
     declared = parse_template_body(EXPERIMENT.read_text(encoding="utf-8"))["Parameters"]
