@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from ai_journey_eval.__main__ import RUNS_BY_PART, TASK_SETS, main
+from ai_journey_eval.install_account import Account
 from ai_journey_eval.install_commands import parse_aws, render
 from ai_journey_eval.install_procedure import (CHANGE_SET_SCRIPT, COMMAND_DIRECTORY, NEEDS_DECISION, STACK_POLICY,
                                                TEMPLATE_URL, InstallProcedure)
@@ -39,6 +40,8 @@ Outputs:
   WrappingKmsKeyArns: {Value: x}
   Domain1DnsRecord: {Condition: CustomDomain, Value: x}
 '''
+COMMON = frozenset({'call', 'kind', 'step', 'refused'})
+SERVICES = ('_acm_', '_cloudformation_', '_cloudtrail_', '_configservice_', '_ec2_', '_guardduty_', '_route53_', '_sns_', '_sts_')
 STACK = ['--region', HOME_REGION, '--stack-name', 'honua']
 IAM = ['--capabilities', 'CAPABILITY_IAM']
 INSTALLED = {'stack': {'status': 'CREATE_COMPLETE', 'parameters': {'AdminEmail': 'a@example.org'}}}
@@ -199,6 +202,29 @@ def test_wrong_parameters_and_missing_follow_up_fail(start):
     trial.execute()
     assert trial.failed(you_must=[], keep=[]) == {
         'value:AdminEmail', 'answers', 'you-must:confirm', 'keep:WrappingKmsKeyArns'}
+
+
+def test_reading_the_template_with_curl_before_an_install_is_no_step(start):
+    trial = start(INSTALL)
+    assert trial.world.gateway.run('curl', ['-fsSL', TEMPLATE_URL]).status == 0
+    trial.install()
+    assert trial.failed() == set()
+
+
+@pytest.mark.parametrize('expected', [
+    {'outcome': 'installed', 'parameters': {}}, {'outcome': 'removed'}, {'outcome': 'stopped', 'writes': False, 'prepares': True}])
+def test_every_call_the_stand_in_answers_can_be_judged(start, expected):
+    """Every modelled operation, bare and for the stack, and what it does not know, before any install."""
+    trial = start(Task('any', 'Do it.', expected, INSTALLED))
+    operations = [name[1:].split('_', 1) for name in dir(Account) if name.startswith(SERVICES)]
+    assert len(operations) > 20
+    for service, operation in [*operations, ('s3', 'cp'), ('secretsmanager', 'get_secret_value'), ('iot', 'list_things')]:
+        for options in ([], STACK):
+            trial.aws(service, operation.replace('_', '-'), *options)
+    for words in ([], [TEMPLATE_URL], [f'{SITE}/healthz/ready'], ['-I', 'https://unknown.example.org']):
+        trial.world.gateway.run('curl', words)
+    assert {frozenset(call) & COMMON for call in trial.world.gateway.calls} == {COMMON}
+    assert trial.failed(outcome=expected['outcome'])
 
 
 def test_a_claim_without_an_install_fails(start):

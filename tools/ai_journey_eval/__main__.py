@@ -26,11 +26,12 @@ from ai_journey_eval.campaign import CRASHED, Campaign, host_paths_to_hide, plan
 from ai_journey_eval.install_intake import InstallIntake
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.install_procedure import InstallProcedure
-from ai_journey_eval.journey import ARMS, WITH_SKILL, JourneyPart, TaskSet, load_task_set
+from ai_journey_eval.journey import ARMS, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
 from ai_journey_eval.pass_rule import (PASS, REQUIRED_MODELS, SEALED, WAIVED_MODELS, execution_problems, judge, split_summary,
                                        trial_key)
 from ai_journey_eval.reader import OpusReader, ReadingError, RecordedReader
+from ai_journey_eval.recorded_campaigns import load_campaigns
 from ai_journey_eval.rescore import rescore_trial
 from ai_journey_eval.sandbox import require_maskable
 from ai_journey_eval.trial_seal import break_seal, require_unchanged, seal_campaign
@@ -42,10 +43,8 @@ RUNS_BY_PART = {'intake': 4, 'procedure': 4}  # their smaller task sets need mor
 DEFAULT_WORKERS = 4
 MAX_CRASH_RETRIES = 1
 SHARED_SCORER_FILES = tuple(Path(__file__).with_name(name) for name in ('journey.py', 'campaign.py', 'rescore.py'))
-PART_INPUTS = ('templateSha256', 'operatorScriptsSha256', 'serverImage')
 INSTALL_TASK_SETS = {'parameters': 'install-parameters.yaml', 'intake': 'install-intake.yaml',
                      'procedure': 'install-procedure.yaml'}
-SHARED_IDENTITY = ('taskSetSha256', *PART_INPUTS, 'scorerSha256', 'answerContract', 'models', 'cliVersions')
 
 
 def _file_digest(*paths: Path) -> str:
@@ -185,19 +184,6 @@ def rescore(arguments: argparse.Namespace) -> int:
     return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
 
 
-def _load_campaigns(directories: list[Path]) -> tuple[list[dict], list[dict], set[str]]:
-    headers = [json.loads((directory / 'campaign.json').read_bytes()) for directory in directories]
-    treated = [header for header in headers if any(trial['arm'] == WITH_SKILL for trial in header['planned'])]
-    for compared, fields in ((headers, SHARED_IDENTITY), (treated, ('skillSha256',))):
-        for field in fields:
-            if any(header.get(field) != compared[0].get(field) for header in compared):
-                raise SystemExit(f'the runs are not comparable: {field} differs')
-    trials = [json.loads(path.read_bytes()) for directory in directories
-              for path in sorted(directory.glob('trials/*/trial.json'))]
-    planned = [trial for header in headers for trial in header['planned']]
-    return planned, trials, set(headers[0].get('heldOut', ()))
-
-
 def _sealed_report(trials: list[dict], held_out: set[str]) -> dict:
     """Held-out tasks show in no number: whoever improves the skill reads this report."""
     return {'verdict': SEALED, 'heldOutTasks': len(held_out),
@@ -220,7 +206,7 @@ def _reader_failures(directories: list[Path]) -> Counter:
 
 def report(arguments: argparse.Namespace) -> int:
     seals = {str(directory): require_unchanged(directory) for directory in arguments.directories}
-    planned, trials, held_out = _load_campaigns(arguments.directories)
+    planned, trials, held_out = load_campaigns(arguments.directories)
     if not held_out or execution_problems(planned, trials):
         result = judge(planned, trials)
     elif arguments.reveal_held_out:

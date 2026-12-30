@@ -6,7 +6,7 @@ import pytest
 from ai_journey_eval import install_ship_rule
 from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.install_ship_rule import FAIL, INCOMPLETE, PARTS, REQUIRED_MODELS, WAIVED_MODELS, decide, main, ship_problems
-from ai_journey_eval.journey import ARMS, WITH_SKILL
+from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
 from ai_journey_eval.trial_seal import SEAL, seal_campaign
 
 
@@ -52,11 +52,76 @@ def write(campaign, name, content):
     seal_campaign(campaign)
 
 
-def verdict(campaigns, capsys):
-    status = main([word for part in PARTS for word in (f'--{part}', str(campaigns / part))])
+def decision_on(campaigns, capsys, names=tuple((part, part) for part in PARTS)):
+    """`names` pairs each part with the campaign directories it is judged by, separated by spaces."""
+    status = main([word for part, directories in names
+                   for word in (f'--{part}', *(str(campaigns / name) for name in directories.split()))])
     decision = json.loads(capsys.readouterr().out)
     assert (status == 0) == (decision['verdict'] == 'pass')
-    return decision['verdict']
+    return decision
+
+
+def verdict(campaigns, capsys):
+    return decision_on(campaigns, capsys)['verdict']
+
+
+CLAIMED = (('intake', 'intake'), ('procedure', 'procedure'))
+
+
+def test_the_parameters_count_only_when_they_ran(campaigns, capsys):
+    decision = decision_on(campaigns, capsys, CLAIMED)
+    assert (decision['verdict'], decision['partsNotRun']) == ('pass', ['parameters'])
+    lose_every_trial(campaigns / 'parameters')
+    assert decision_on(campaigns, capsys)['verdict'] == 'fail'
+
+
+@pytest.mark.parametrize('part', ['intake', 'procedure'])
+def test_a_claimed_part_cannot_be_left_out(campaigns, capsys, part):
+    with pytest.raises(SystemExit):
+        decision_on(campaigns, capsys, [name for name in CLAIMED if name[0] != part])
+
+
+def lose_every_trial(campaign):
+    for path in campaign.glob('trials/*/trial.json'):
+        path.write_text(json.dumps(json.loads(path.read_text()) | {'success': False, 'sentencesToDone': None}))
+    seal_campaign(campaign)
+
+
+def split_by_arm(campaigns, part):
+    """The same trials as two campaigns, the arm without the skill apart, as when only the skill changed since."""
+    plan = json.loads((campaigns / part / 'campaign.json').read_text())
+    for arm in ARMS:
+        apart = campaigns / f'{part}-{arm}'
+        shutil.copytree(campaigns / part, apart)
+        for path in list(apart.glob('trials/*/trial.json')):
+            if json.loads(path.read_text())['arm'] != arm:
+                shutil.rmtree(path.parent)
+        write(apart, 'campaign.json', plan | {'planned': [trial for trial in plan['planned'] if trial['arm'] == arm]})
+    return f'{part}-{WITHOUT_SKILL} {part}-{WITH_SKILL}'
+
+
+def test_a_part_may_be_judged_by_several_campaigns(campaigns, capsys):
+    together = split_by_arm(campaigns, 'intake')
+    baseline, treated = (campaigns / name for name in together.split())
+    write(baseline, 'report.json', {'verdict': 'held-out-sealed'})
+    plan = json.loads((baseline / 'campaign.json').read_text())
+    write(baseline, 'campaign.json', plan | {'skillSha256': 'an earlier skill'})
+    names = (('intake', together), CLAIMED[1])
+    assert decision_on(campaigns, capsys, names)['verdict'] == 'pass'
+    write(baseline, 'campaign.json', plan | {'taskSetSha256': 'other tasks'})
+    with pytest.raises(SystemExit, match='taskSetSha256 differs'):
+        decision_on(campaigns, capsys, names)
+    write(baseline, 'campaign.json', plan)
+    (baseline / 'trials/extra').mkdir()
+    (baseline / 'trials/extra/trial.json').write_text('{}')
+    with pytest.raises(SystemExit, match='changed after the trials ended'):
+        decision_on(campaigns, capsys, names)
+
+
+def test_a_part_without_a_run_of_the_skill_is_refused(campaigns, capsys):
+    baseline, _ = split_by_arm(campaigns, 'intake').split()
+    with pytest.raises(SystemExit, match='ran the skill'):
+        decision_on(campaigns, capsys, (('intake', baseline), CLAIMED[1]))
 
 
 def test_the_parts_must_have_tested_one_skill(campaigns, capsys):

@@ -126,7 +126,7 @@ def test_the_first_question_about_an_area_the_task_leaves_open_is_free(part, tmp
 
 
 def test_both_arms_are_told_every_limit(part):
-    for limit in (f'up to {MAX_RESPONSES} rounds', f'more than {MAX_AREAS} different topics', f'more than {MAX_NEEDLESS} such',
+    for limit in (f'up to {MAX_RESPONSES} rounds', f'more than {MAX_AREAS} different topics', f'more than {MAX_NEEDLESS} such topics',
                   f'more than {MAX_NEEDLESS_WITHOUT_FACTS} when'):
         assert limit in part.answer_contract
 

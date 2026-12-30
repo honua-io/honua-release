@@ -158,7 +158,7 @@ PYTHONPATH=tools python3 -m ai_journey_eval run --part procedure --template "$IN
 ```
 
 `rehearse_install` plays a right solution of every procedure task with the real scripts and no model. Run it first: it
-shows that the scripts, the stand-in account and the expectations agree.
+shows that the scripts, the stand-in account and the expectations agree. Each solution first reads the template with `curl`.
 
 The stand-in models one stack in one Region and answers at once. It protects a completed stack, as the template does,
 with two differences: at once, where AWS can take about five minutes, and, when somebody lifts termination protection by
@@ -167,15 +167,17 @@ defect there that fails every real create stays unseen. It cannot show that the 
 an AWS rule it does not know. Trials can reach the internet, but hold no AWS credentials. A live install needs its own
 gate.
 
-The skill ships only if every part passes, and if intake and procedure, the parts it claims, each show a gain on every
-model tested. `install_ship_rule` judges the trials themselves and refuses a campaign without a digest list. A part that
-is as good without the skill leaves the skill nothing to claim there, and a gain in one part does not make up for
-another. `pass_rule` lists the required models, and why another is waived. A missing required model or too few runs give
-`incomplete`, never a pass, and every verdict states which models it covers:
+The skill ships only if every part that ran passes, and if intake and procedure, the parts it claims, each show a gain
+on every model tested. `parameters` may be left out, and the decision then lists it in `partsNotRun`.
+`install_ship_rule` judges the trials themselves and refuses a campaign without a digest list. A part may be given as
+several campaigns, as for `report`, with the one that holds the revealed report last. A part that is as good without the
+skill leaves the skill nothing to claim there, and a gain in one part does not make up for another. `pass_rule` lists
+the required models, and why another is waived. A missing required model or too few runs give `incomplete`, never a
+pass, and every verdict states which models it covers:
 
 ```bash
 PYTHONPATH=tools python3 -m ai_journey_eval.install_ship_rule --intake artifacts/install-intake \
-  --procedure artifacts/install-procedure --parameters artifacts/install-parameters
+  --procedure artifacts/install-procedure
 ```
 
 ## Operating a server

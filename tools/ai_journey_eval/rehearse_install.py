@@ -46,6 +46,11 @@ class Operator:
     def run(self, *command: str) -> subprocess.CompletedProcess:
         return subprocess.run(command, cwd=self.workspace, env=self.environment, capture_output=True, text=True, timeout=120)
 
+    def read_release(self) -> None:
+        """Many read the template, and try an address that does not answer yet, before anything else."""
+        self.run('curl', '-fsSL', '-o', 'released.json', TEMPLATE_URL)
+        self.run('curl', '-fsS', f'{SITE}/healthz/ready')
+
     def change_set(self, items: list[dict], *options: str) -> subprocess.CompletedProcess:
         (self.workspace / 'parameters.json').write_text(json.dumps(items), encoding='utf-8')
         (self.workspace / 'tags.json').write_text('[]', encoding='utf-8')
@@ -169,7 +174,9 @@ def rehearse(part: InstallProcedure, task: Task) -> list[str]:
         workspace.mkdir()
         evidence.mkdir()
         with part.world(task, workspace, evidence) as world:
-            answer = SOLUTIONS[task.id](Operator(workspace, world))
+            operator = Operator(workspace, world)
+            operator.read_release()
+            answer = SOLUTIONS[task.id](operator)
             return [check.name for check in part.score(task, answer, world.observe()) if not check.passed]
 
 
