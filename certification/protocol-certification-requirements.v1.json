@@ -1,10 +1,10 @@
 {
   "schema": "honua.protocol-certification-requirements/v1",
-  "revision": "2026-10-26-complete.28",
+  "revision": "2026-10-26-complete.29",
   "trademarkNotice": "Esri, ArcGIS, and the Esri product names used here are trademarks, registered trademarks, or service marks of Esri in the United States and other countries. They identify the products Honua is compatible with; Honua is not affiliated with, sponsored by, or endorsed by Esri.",
   "receipt_schema_min": "v2",
   "complete": true,
-  "scope_notes": "Complete supported denominator generated from pinned server capability/CITE/interop assignments, GeoServices operation matrices, SDK entrypoints, cloud-native canonical clients, generated gRPC clients, governed external-client assignments for every supported OGC/STAC/SensorThings surface, official MCP SDK/Inspector operations, explicit three-SDK parity cells for every supported protocol and every Honua-specific application capability, executable operation contracts for all three Honua SDKs, explicit fail-closed SDK operation-contract blockers where those contracts do not yet exist, pinned external harnesses for identity, operations, raster, BIM, and point-cloud capabilities, exact operation-to-test contracts for the server protocol integration harness, and one governed test ID per bounded 2026.1 external-client cell. The gRPC scope ruling (grpc-2026.1-implemented-rpcs, geospatial-grpc#88, honua-release#376) keeps 14 RPCs the default honua-server image implements, for 42 generated-client cells. It excludes 66 RPCs (198 cells) as Preview or Experimental, each listed with its rationale and owner issue in sources/geospatial-grpc/operations.v1.json. 5 bounded cells on Preview surfaces are excluded by the preview-surfaces roster ruling and 2 cells no released client can exercise remain non-addressable rows (release#351, release#359). The .NET release profile contributes 319 operations and excludes 0 candidate-fixture operations; 18 explicitly non-addressable public abstractions remain documented in its pinned source contract and excluded from client certification. QGIS is certified against release line 3.44.x (R38); a receipt records the exact patch it observed. R40 splits that client by driver. PyQGIS rows are must-fix-before-cut on every applicable OGC cell. PyQGIS is every implemented server-declared surface crossed with every function that client can perform (connect/discover, add, render, identify, query/filter, edit, raster read, save/reopen, and the auth modes). A function PyQGIS has no client for is not-applicable, and the reason is declared on the row. qgis-ui is must-fix-before-cut only on the core set recorded in the desktop source for capabilities the pinned matrix has implemented (FeatureServer, MapServer, connect, add layer, render, identify, query, FeatureServer edit, and the auth modes; QGIS UI also WMS, WFS, WCS and WFS-T edit). Every other UI cell is prove-against-candidate. Counts per bucket per driver are in desktop_driver_summary. Roadmap Kerchunk and COPC capabilities remain excluded until promoted to supported. The GP Preview ruling (gp-preview-floor-2026-10-26, honua-release#949) labels 107 GP catalog rows maturity=preview and required_tier=release, so they are reported at every tier and required at none. 8 GP safety-floor rows (owner isolation, route-binding refusals, input validation, resource bounds and typed refusals) stay supported and required. Each row's classification and reason is in sources/gp-preview-floor.v1.json.",
+  "scope_notes": "Complete supported denominator generated from pinned server capability/CITE/interop assignments, GeoServices operation matrices, SDK entrypoints, cloud-native canonical clients, generated gRPC clients, governed external-client assignments for every supported OGC/STAC/SensorThings surface, official MCP SDK/Inspector operations, explicit three-SDK parity cells for every supported protocol and every Honua-specific application capability, executable operation contracts for all three Honua SDKs, explicit fail-closed SDK operation-contract blockers where those contracts do not yet exist, pinned external harnesses for identity, operations, raster, BIM, and point-cloud capabilities, exact operation-to-test contracts for the server protocol integration harness, and one governed test ID per bounded 2026.1 external-client cell. The gRPC scope ruling (grpc-2026.1-implemented-rpcs, geospatial-grpc#88, honua-release#376) keeps 14 RPCs the default honua-server image implements, for 42 generated-client cells. It excludes 66 RPCs (198 cells) as Preview or Experimental, each listed with its rationale and owner issue in sources/geospatial-grpc/operations.v1.json. 7 bounded cells on Preview surfaces are excluded by the preview-surfaces roster ruling and 2 cells no released client can exercise remain non-addressable rows (release#351, release#359). The .NET release profile contributes 319 operations and excludes 0 candidate-fixture operations; 18 explicitly non-addressable public abstractions remain documented in its pinned source contract and excluded from client certification. QGIS is certified against release line 3.44.x (R38); a receipt records the exact patch it observed. R40 splits that client by driver. PyQGIS rows are must-fix-before-cut on every applicable OGC cell. PyQGIS is every implemented server-declared surface crossed with every function that client can perform (connect/discover, add, render, identify, query/filter, edit, raster read, save/reopen, and the auth modes). A function PyQGIS has no client for is not-applicable, and the reason is declared on the row. qgis-ui is must-fix-before-cut only on the core set recorded in the desktop source for capabilities the pinned matrix has implemented (FeatureServer, MapServer, connect, add layer, render, identify, query, FeatureServer edit, and the auth modes; QGIS UI also WMS, WFS, WCS and WFS-T edit). Every other UI cell is prove-against-candidate. Counts per bucket per driver are in desktop_driver_summary. Roadmap Kerchunk and COPC capabilities remain excluded until promoted to supported. The GP Preview ruling (gp-preview-floor-2026-10-26, honua-release#949) labels 107 GP catalog rows maturity=preview and required_tier=release, so they are reported at every tier and required at none. 8 GP safety-floor rows (owner isolation, route-binding refusals, input validation, resource bounds and typed refusals) stay supported and required. Each row's classification and reason is in sources/gp-preview-floor.v1.json.",
   "source_revisions": {
     "server": {
       "repository": "honua-io/honua-server",
@@ -51,7 +51,7 @@
     "ruling": "R40",
     "drivers": {
       "pyqgis": {
-        "must-fix-before-cut": 843,
+        "must-fix-before-cut": 842,
         "prove-against-candidate": 0
       },
       "qgis-ui": {
@@ -64,7 +64,7 @@
     "revision": "2026-10-13.1+h3-http-gap-v1+wps-http-gap-v1",
     "cells": {
       "produced": 513,
-      "unproduced": 1201,
+      "unproduced": 1198,
       "not_addressable": 394
     },
     "producers": [
@@ -304,7 +304,7 @@
         "owner": "honua-io/honua-server",
         "issue": "https://github.com/honua-io/honua-server/issues/3481",
         "missing_producer": "client-interop-nightly.yml builds its own server image and accepts only a lanes input; it needs candidate_image, candidate_source_sha and candidate_cut_at inputs so its .cert.json receipts name the resolved candidate image digest.",
-        "cells": 574
+        "cells": 572
       },
       {
         "client_lanes": [
@@ -326,7 +326,7 @@
         "owner": "honua-io/honua-server",
         "issue": "https://github.com/honua-io/honua-server/issues/4425",
         "missing_producer": "cite-certification.yml maps only versioned surfaces onto a CITE suite; these lanes are cite_lane_status absent in certification/cite-protocol-requirements.v1.json and always emit skips.",
-        "cells": 24
+        "cells": 23
       },
       {
         "client_lanes": [
@@ -42055,92 +42055,6 @@
       "budget_expectations": null,
       "test_ids": [
         "client-cert/qgis/ogc/OGC-OP-WMS-GETCAPABILITIES-GETMAP-GETFEATUREINF"
-      ],
-      "client_driver": "pyqgis",
-      "release_bucket": "must-fix-before-cut"
-    },
-    {
-      "capability_key": "serve.ogc",
-      "surface": "ogc",
-      "operation": "OGC-OP-WMTS-GETCAPABILITIES-GETTILE",
-      "maturity": "supported",
-      "canonical_client": "MapLibre GL JS",
-      "client_lane": "js-maplibre",
-      "client_version": "5.7",
-      "deployment_target": "local-docker",
-      "required_tier": "nightly",
-      "licensed": false,
-      "entitlement_policy_revision": null,
-      "addressable_by_client": true,
-      "addressability_reason": null,
-      "scenario_facets": [
-        "positive",
-        "negative",
-        "auth",
-        "crs-axis",
-        "media-schema"
-      ],
-      "contract_revision": "esri-ogc-matrix@a795f5b019974804c4eca978651af9c03caf79dc",
-      "auth_policy_revision": "anonymous-and-protected-v1",
-      "fixture_revision": "docker/cng/seed.sql@{source_sha}",
-      "budget_expectations": null,
-      "test_ids": [
-        "client-cert/maplibre-gl-js/ogc/OGC-OP-WMTS-GETCAPABILITIES-GETTILE"
-      ]
-    },
-    {
-      "capability_key": "serve.ogc",
-      "surface": "ogc",
-      "operation": "OGC-OP-WMTS-GETCAPABILITIES-GETTILE",
-      "maturity": "supported",
-      "canonical_client": "OGC CITE",
-      "client_lane": "cite-ogc",
-      "client_version": "ets-selection@45d2e6e741a94d1091edd6ebb9bd62b872c00792",
-      "deployment_target": "local-docker",
-      "required_tier": "nightly",
-      "licensed": false,
-      "entitlement_policy_revision": null,
-      "addressable_by_client": true,
-      "addressability_reason": null,
-      "scenario_facets": [
-        "positive",
-        "negative",
-        "auth",
-        "crs-axis",
-        "media-schema"
-      ],
-      "contract_revision": "esri-ogc-matrix@a795f5b019974804c4eca978651af9c03caf79dc",
-      "auth_policy_revision": "anonymous-and-protected-v1",
-      "fixture_revision": "docker/cng/seed.sql@{source_sha}",
-      "budget_expectations": null
-    },
-    {
-      "capability_key": "serve.ogc",
-      "surface": "ogc",
-      "operation": "OGC-OP-WMTS-GETCAPABILITIES-GETTILE",
-      "maturity": "supported",
-      "canonical_client": "QGIS",
-      "client_lane": "desktop-qgis",
-      "client_version": "3.44.x",
-      "deployment_target": "local-docker",
-      "required_tier": "nightly",
-      "licensed": false,
-      "entitlement_policy_revision": null,
-      "addressable_by_client": true,
-      "addressability_reason": null,
-      "scenario_facets": [
-        "positive",
-        "negative",
-        "auth",
-        "crs-axis",
-        "media-schema"
-      ],
-      "contract_revision": "esri-ogc-matrix@a795f5b019974804c4eca978651af9c03caf79dc",
-      "auth_policy_revision": "anonymous-and-protected-v1",
-      "fixture_revision": "docker/cng/seed.sql@{source_sha}",
-      "budget_expectations": null,
-      "test_ids": [
-        "client-cert/qgis/ogc/OGC-OP-WMTS-GETCAPABILITIES-GETTILE"
       ],
       "client_driver": "pyqgis",
       "release_bucket": "must-fix-before-cut"

@@ -702,6 +702,14 @@ def apply_gp_preview_floor(requirements: list[dict[str, Any]]) -> dict[str, int]
     return counts
 
 
+def ogc_matrix_capability(case: dict[str, Any]) -> str:
+    group = str(case.get("group") or "").lower()
+    name = str(case.get("name") or "").lower()
+    if group == "wmts" or "wmts" in name:
+        return "serve.wmts"
+    return "serve.ogc"
+
+
 def main() -> None:
     revisions = load(SOURCES / "source-revisions.v1.json")["sources"]
     python_wheel = selected_python_wheel(revisions)
@@ -830,7 +838,7 @@ def main() -> None:
         # The preview-surfaces ruling (release#351) covers every client driver (R40), not only
         # the bounded roster: an addressable driver row on a Preview capability would be a
         # supported requirement the release gate demands. PyQGIS keeps its not-applicable grid row.
-        if client_driver is not None and addressable and capability in preview_capabilities:
+        if addressable and capability in preview_capabilities and client not in bounded_roster["clients"]:
             return
         row = {
             "capability_key": capability,
@@ -1231,7 +1239,7 @@ def main() -> None:
             clients = [("OGC CITE", f"ets-selection@{revisions['server']['commit']}", "cite"), ("Honua SDK Python", f"source-preview@{revisions['sdk-python']['commit']}", "sdk-python")]
         for client, version, lane in clients:
             add(
-                capability="serve.ogc", surface="ogc", operation=case["id"], client=client,
+                capability=ogc_matrix_capability(case), surface="ogc", operation=case["id"], client=client,
                 lane=f"{lane}-ogc", version=version,
                 contract=ogc_contract,
                 auth_policy="anonymous-and-protected-v1",
@@ -1249,7 +1257,7 @@ def main() -> None:
         if case.get("status") not in SUPPORTED or case["id"] in qgis_operations:
             continue
         add(
-            capability="serve.ogc", surface="ogc", operation=case["id"],
+            capability=ogc_matrix_capability(case), surface="ogc", operation=case["id"],
             client=DESKTOP_DRIVERS["pyqgis"]["canonical_client"],
             lane=DESKTOP_DRIVERS["pyqgis"]["lane"], version=QGIS_VERSION,
             contract=ogc_contract,
@@ -1306,7 +1314,7 @@ def main() -> None:
     ))
     output = {
         "schema": "honua.protocol-certification-requirements/v1",
-        "revision": "2026-10-26-complete.28",
+        "revision": "2026-10-26-complete.29",
         "trademarkNotice": DESKTOP["trademarkNotice"],
         "receipt_schema_min": "v2",
         "complete": True,

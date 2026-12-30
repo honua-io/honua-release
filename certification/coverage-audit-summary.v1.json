@@ -1,33 +1,33 @@
 {
   "schema": "honua.coverage-audit-summary/v1",
   "meaning": "Inventory and source-review status only; never an executed pass rate or release verdict.",
-  "requirements_revision": "2026-10-26-complete.28",
-  "requirements_digest": "sha256:0196d1b00e4e738d5742643a35a1187f9abb67b2733f611062219788ca3162ce",
+  "requirements_revision": "2026-10-26-complete.29",
+  "requirements_digest": "sha256:8ea1b0335054b46739be251767cd5a0c715bb79d7790befc37b798e0f9332221",
   "production_digest": "sha256:8eb8b6de76f4c70a3cbb467871ea55ec1ccc05690fbeca12b6b663d07286d412",
   "audit_digest": "sha256:87dbcabdb48bdec2baae298eb6cbfb83d2aca0630c6c740ebc742331247eb9df",
-  "rows_digest": "sha256:d0ee5f4a59f75a924ac8eb883f181e7133b1dda7cadf654376e92a0bca22584c",
-  "rows": 2108,
-  "non_licensed_rows": 2108,
+  "rows_digest": "sha256:74e13fe72546b52ed6620a17c161daeebc15565870b210f287ff2c2cacc336f2",
+  "rows": 2105,
+  "non_licensed_rows": 2105,
   "external_licensed_rows": 0,
   "non_licensed_registration": {
     "not-addressable": 394,
     "registered": 513,
-    "unproduced": 1201
+    "unproduced": 1198
   },
   "non_licensed_assertion_review": {
     "findings-recorded": 324,
-    "not-reviewed": 1784
+    "not-reviewed": 1781
   },
   "finding_matches": {
     "NC-01": 70,
     "NC-02": 1,
     "NC-04": 389,
-    "NC-05": 2108,
+    "NC-05": 2105,
     "NC-06": 83,
     "NC-07": 45,
     "NC-08": 1,
-    "NC-09": 2108,
-    "NC-10": 2108,
+    "NC-09": 2105,
+    "NC-10": 2105,
     "NC-11": 70,
     "NC-12": 16,
     "NC-17": 119,
