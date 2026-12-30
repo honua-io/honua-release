@@ -1,5 +1,5 @@
 name: produce-launch-stack-proof
-run-name: Produce Launch Stack proof ${{ inputs.server_sha }}
+run-name: Produce Launch Stack proof source ${{ inputs.server_sha }}
 
 on:
   workflow_dispatch:

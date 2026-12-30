@@ -24,8 +24,11 @@ from execution_order import AmbiguousOrder, instant, latest_execution  # noqa: E
 from sdk_baselines import SDK_COMPONENTS  # noqa: E402
 import static_bundle  # noqa: E402
 import evidence_age  # noqa: E402
+import planned_testers
 from attempt_rule import (  # noqa: E402
     HISTORY_LIMITS, UNKNOWN, Attempt, clean_attempt, counts_against, digests_in, not_counted, outcome)
+
+GATE_PLAN = 'certification/release-gates.v1.json'
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "certification" / "release-promise.v2.json"
@@ -49,7 +52,7 @@ AFFECTED_RUN_TITLE, DEFERRED_RUN_TITLE = "CI affected ", "CI affected deferred "
 FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
 CONTRACT_FIELDS = frozenset({"schema", "authority", "candidateId", "receiptSchema", "artifact",
-                             "producerPolicy", "notTesters", "rows"})
+                             "producerPolicy", "notTesters", planned_testers.FIELD, "rows"})
 ROW_FIELDS = frozenset({"id", "group", "required", "producer", "receipt", "observes", "criterion"})
 PRODUCER_FIELDS = frozenset({"source", "state", "repo", "workflows", "alsoTestedBy"}) | evidence_age.AGE_FIELDS
 UNREADABLE = "unreadable"
@@ -72,7 +75,8 @@ def candidate_id(lock_bytes: bytes) -> str:
 
 
 def _is_tester(item: object) -> bool:
-    if not isinstance(item, dict) or set(item) - {"jobs", "serverPins"} != {"repo", "workflow"}:
+    if not isinstance(item, dict) or set(item) - {"jobs", "serverPins", "serverInJobs"} != {"repo", "workflow"} \
+            or item.get("serverInJobs", True) is not True:
         return False
     jobs = item.get("jobs", ["every job"])
     return (isinstance(jobs, list) and bool(jobs) and all(isinstance(text, str) and text for text in [*jobs, item.get("serverPins", "none")])
@@ -136,6 +140,7 @@ def contract_problems(doc: object) -> list[str]:
     if doc.get("receiptSchema") != RECEIPT_SCHEMA or doc.get("artifact") != "release-promise-receipts":
         problems.append("release promise must name the v2 receipt schema and the release-promise-receipts artifact")
     problems.extend(_not_tester_problems(doc.get("notTesters")))
+    problems.extend(planned_testers.shape_problems(doc.get(planned_testers.FIELD)))
     for row in rows:
         problems.extend(_row_problems(row))
     return problems

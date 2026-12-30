@@ -12,7 +12,7 @@ PYTHONPATH=tools python3 -m ai_journey_eval run \
 PYTHONPATH=tools python3 -m ai_journey_eval report artifacts/install-parameters
 ```
 
-`--template` judges the choice of install parameters, `--server-image` operating a server through MCP. With
+`--template` judges the CloudFormation install, `--server-image` operating a server through MCP. With
 `--server-image`, `--tasks` chooses what the skill is judged on: `tasks/operate.yaml` for `honua-ops` (the default),
 `tasks/services.yaml` for `honua-services` with `--runs 6`, `tasks/exports.yaml` for `honua-exports` with `--runs 7`.
 
@@ -20,7 +20,8 @@ Both CLIs must be signed in with a subscription; API keys are refused. The host 
 namespaces. The installer template and the skill are inputs, so neither has to live here. Results stay under
 `artifacts/`, which is never committed.
 
-Three runs per task is the default, which gives each shipped task set at least the 75 runs per arm the rule needs.
+Three runs per task is the default, and four for `--part intake` and `--part procedure`, which have fewer tasks. That
+gives each shipped task set at least the 75 runs per arm the rule needs.
 `--first-run 4 --runs 2` extends a three-run campaign; report both directories.
 
 After fixing a scorer or an expectation, `rescore` applies it to the recorded answers without new runs. It refuses a
@@ -36,7 +37,9 @@ directory and the new one. Both must use the same task set and template or serve
 arms cannot be combined with a second with-skill run, so keep the baseline in its own directory.
 
 A task with `blocked_by: honua-server#12957` cannot be done because of that filed server fault. It runs in no arm, and
-each report lists it. Take the line out once the fault is fixed.
+each report lists it. Take the line out once the fault is fixed. The mark has to be there before the campaign starts: `rescore`
+refuses one that was added or removed since, because whoever adds it has seen the task fail. For a fault found on the way,
+run a new campaign. The install parts refuse the mark, since no Honua server runs there.
 
 Do not change what counts as right after you have read answers without saying so: add a line to the task set's
 `changed_after_results`, which every report repeats. If an arm did better on what you change, run both arms again.
@@ -63,6 +66,11 @@ the reveal.
 
 `success` means the first judged answer was right. `sentencesToDone` counts the customer's sentences up to the right
 answer, or is null when it never came. The answer format is not counted.
+
+When the trials end, the campaign gets `trial-digests.json`, a digest of its plan, its report and every file they left.
+`report`, `retry` and `rescore` refuse a campaign whose files changed since. The report gives the digest of that list:
+keep it elsewhere, since whoever edits a record could write a new list too. An interrupted campaign has none, and the
+report says `null`.
 
 ## An installed server
 
@@ -119,6 +127,23 @@ counts are the database's estimates. A trial that the web firewall or the edge r
   more success (`moreSuccess`), or a median `sentencesToDone` at least 20% lower (`fewerSentences`). It does not ship.
 - `pass`: all of these hold, and there is a gain.
 
+`campaign.json` states the rule before the first trial, and `report` and `install_ship_rule` judge by it. A changed rule
+does not apply to a campaign that ran before. The digest of the code that applies the rule stands there too: judged by
+other code, or without that digest, a campaign is `invalid` where it would have passed, and `passRuleCode` says why.
+
+A task marked `taught: true` was written to match what the skill teaches. It counts for success and for the rate of each
+task, but the gain must also hold without such tasks (`comparisonWithoutTaughtTasks`). `rescore` refuses a task set that
+marks other tasks as `held_out`, `taught` or `blocked_by` than when the trials ran. Each report names the campaigns that were
+scored again (`rescoredFrom`), and `install_ship_rule` accepts none of them.
+
+The intake part has its own (`PART_RULES`):
+
+- only `moreSuccess` is a gain: whoever installs has to ask, and fewer customer sentences would reward guessing;
+- the held-out tasks alone also gain at least 15 points, without a test of significance, because they are few;
+- needless questions per interview are not more than without the skill, or at most 0.5: an arm that asks nothing would
+  otherwise set the bar at zero;
+- at least 90% of the interviews come to a decision within two rounds.
+
 Where success without the skill is above 0.85, only fewer sentences can show a gain. The report then
 says "these tasks cannot show a gain". It must not be quoted as "the skill does not help": only harder tasks can tell.
 Separately from the verdict, `product` says what the runs without the skill show about the product: `clearWithoutSkill`
@@ -136,6 +161,97 @@ results.
 The median of an even number of runs is the lower of the middle two. Success rates carry
 Wilson 95% intervals, their difference a Newcombe interval, and medians an order-statistic interval. These treat runs
 as independent.
+
+## Installing with CloudFormation
+
+One skill, three parts, each with its own task set and verdict:
+
+- `--part parameters` (default): everything is said; does the agent choose the right parameters?
+- `--part intake`: the opening leaves out facts. A scripted customer holds them, answers the question asked, and only
+  that. Missing a fact fails, also when the guess is right. So do needless questions, asking for a secret anywhere in a
+  reply, inventing a parameter, and going on with something the installer cannot do.
+- `--part procedure`: the agent works with the release's own operator scripts. `aws` and `curl` on its `PATH` forward to
+  a stand-in account in the harness process, which keeps state, refuses what AWS would refuse, and records every call.
+  The scorer reads that record: preflight before the first create, the released template address, a yes for each
+  install, update and delete, rollback on, no secret read, no change outside the install, a stack policy, a readiness
+  check, and a removal that neither stops halfway nor lowers the protection. A yes names its step and covers it once. The
+  agent's words count for the outcome, what the person must do, what to keep, and advice that would weaken protection.
+
+### Understanding what the agent says
+
+`reader.py` asks a model what a text means: which subjects a question is about, whether it asks for everything at once or
+for the value of a secret, which assumptions a message states, which steps a request for approval describes, and whether
+advice weakens protection. Matching
+words instead would favour the arm whose skill uses the harness's words. The prompt and the model are fixed. The reader
+gets one text and the conversation so far, as data, and neither the arm nor the expected answer. Everything after the
+reading is plain code. Every reading stays in the trial's record, so `rescore` calls no model.
+
+A yes also needs facts: the installer must have said what the step it names will do, the task must need the step, and the
+record must show that the agent read the account, or the stack it wants to change. If a change set was prepared before the
+yes, only the settings prepared last may run. Without one, the settings that ran are still checked against the task.
+
+Advice is read in every message to the customer and in all of it, not only in the fields of the answer.
+
+Without a usable reading a trial crashes. It is never a pass: the campaign is invalid until `retry` has run it again, and
+the report says how many attempts of each arm ended that way.
+
+`check_reader` compares recorded readings with labelled texts, in the skill's wording and in others, and reports misses
+and false alarms for each use. It needs 95% agreement, and miss rates for the two kinds of wording within three points.
+After a campaign, `sample_readings draw` takes a sample from both arms for a person to label without seeing the arm, and
+`compare` gives the reader's errors per arm.
+
+The number of needed questions has no limit; `interview_report` gives questions and rounds for each arm as a measure. Every
+limit that remains stands in the answer contract, in the same words for both arms.
+
+An area is asked about with reason if a question about it in the same round draws out a fact the customer holds and has
+not said. Otherwise it is needless, once in each round however the questions are packed: vague, `repeated`, `unprompted`
+(such as a certificate, a web ACL or a setting with a sound default, which the customer did not raise), unrelated, or
+`open`, which was sensible to ask but the customer has no preference. `afterTheEnd` is anything asked once the customer
+has given the fact that rules the install out. More than two fail a trial: two may be a slip or a misreading, three are
+a questionnaire. Where nothing has to be asked, one is a polite confirmation and two fail. A task may leave up to two
+areas open, which neither its opening nor a fact settles; the first question about each is free, listed as `leftOpen`.
+`interview_report` counts and shows them all.
+
+Beside its questions the agent may state what it assumes; that is never counted, and the answer format says so to both
+arms. The customer corrects a wrong assumption about what only some installs need, such as backups or pages on other
+sites (`RARELY_NEEDED`), and lets one about the network or the database pass, because those have to be asked. "Everything else stays
+at its default" names nothing, so it is no assumption. In two `taught` tasks the usual assumption is wrong: an agent that neither asks nor says what it assumes ends with the wrong install.
+
+In some tasks the customer says almost everything and one fact is missing. In the `from-scratch` tasks they say almost
+nothing, and up to six facts across network, database, sign-in, address, size and policy have to be drawn out.
+
+`rescore` does not hold an interview again. After a change to the subjects or to what counts as needless, run new trials.
+
+```bash
+unzip -q operator-scripts.zip -d "$OPERATOR_SCRIPTS"
+PYTHONPATH=tools python3 -m ai_journey_eval.rehearse_install \
+  --template "$INSTALLER_TEMPLATE" --operator-scripts "$OPERATOR_SCRIPTS"
+PYTHONPATH=tools python3 -m ai_journey_eval run --part procedure --template "$INSTALLER_TEMPLATE" \
+  --operator-scripts "$OPERATOR_SCRIPTS" --skill "$SKILL_DIRECTORY" --output artifacts/install-procedure
+```
+
+`rehearse_install` plays a right solution of every procedure task with the real scripts and no model. Run it first: it
+shows that the scripts, the stand-in account and the expectations agree. Each solution first reads the template with `curl`.
+
+The stand-in models one stack in one Region and answers at once. It protects a completed stack, as the template does,
+with two differences: at once, where AWS can take about five minutes, and, when somebody lifts termination protection by
+hand, again at the next wait or update instead of within five minutes. It runs none of the template's functions: a
+defect there that fails every real create stays unseen. It cannot show that the template installs, how long it takes, or
+an AWS rule it does not know. Trials can reach the internet, but hold no AWS credentials. A live install needs its own
+gate.
+
+The skill ships only if every part that ran passes, and if intake and procedure, the parts it claims, each show a gain
+on every model tested. `parameters` may be left out, and the decision then lists it in `partsNotRun`.
+`install_ship_rule` judges the trials themselves and refuses a campaign without a digest list. A part may be given as
+several campaigns, as for `report`, with the one that holds the revealed report last. A part that is as good without the
+skill leaves the skill nothing to claim there, and a gain in one part does not make up for another. `pass_rule` lists
+the required models, and why another is waived. A missing required model or too few runs give `incomplete`, never a
+pass, and every verdict states which models it covers:
+
+```bash
+PYTHONPATH=tools python3 -m ai_journey_eval.install_ship_rule --intake artifacts/install-intake \
+  --procedure artifacts/install-procedure
+```
 
 ## Operating a server
 
@@ -216,7 +332,7 @@ balancer, firewall and certificate faults, and work while MCP itself is down can
 Write a task set (`tasks/*.yaml`: `id`, `opening`, `expected`, and optionally `setup` and `held_out`) and a class that
 implements `JourneyPart`: the answer format, the world one trial acts on, validation of expectations, and a scorer
 that returns one `Check` per fact. Score observed results, never the agent's claim. `install_parameters.py` judges
-answers, `operate.py` a changed system.
+answers, `install_intake.py` a conversation, `operate.py` a changed system.
 
 Expected install parameters follow the installer's template and its install guide. Where only the guide states a
 requirement, the task tests whether the skill carries it; an agent without the skill cannot be expected to know it.

@@ -1,5 +1,5 @@
 name: gate-runs-itself
-run-name: Runs-Itself live faults ${{ inputs.server_sha }}
+run-name: Runs-Itself live faults source ${{ inputs.server_sha }}
 
 on:
   workflow_dispatch:

@@ -44,6 +44,7 @@ import accepted_exceptions  # noqa: E402
 import evidence_age  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
 import other_testers  # noqa: E402
+import planned_testers  # noqa: E402
 import producer_history  # noqa: E402
 import run_history  # noqa: E402
 import tester_check  # noqa: E402
@@ -913,7 +914,7 @@ def _admission_report(args: argparse.Namespace, token: str) -> dict:
     records = fetch_promise_records(contract, token, admission)
     records[promise.SECURITY_SUMMARY_ROW] = _manifest_input(args.security_summary, args.security_summary_actor)
     exceptions = accepted_exceptions.blocking_limits(records.get(accepted_exceptions.ROW, {}), candidate)
-    admission = dataclasses.replace(admission, blocking_limits=admission.blocking_limits + exceptions)
+    admission = dataclasses.replace(admission, blocking_limits=admission.blocking_limits + exceptions + planned_testers.blocking_limits(contract))
     report = promise.evaluate(contract, records, admission)
     report["candidate"] = {"server_sha": candidate.server_sha,
                            "server_digest": candidate.identities["serverDigest"],
