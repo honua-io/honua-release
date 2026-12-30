@@ -605,31 +605,44 @@ def test_nightly_bom_and_rollback_verify_the_exact_qualification_draft():
     assert 'gh attestation verify _candidate/compatibility-matrix.yaml' in verification['run']
 
 
-def test_bind_keeps_a_ruled_preview_chart_out_of_the_lock_and_its_ledger(tmp_path):
+def test_bind_keeps_a_ruled_preview_chart_out_of_the_lock_and_its_ledger(candidate, tmp_path, monkeypatch):
     from test_platform_lock import _helm_inputs, HELM_RULING
     import generate_platform_lock
-    manifest, matrix, overrides = _helm_inputs(tmp_path)
-    original = generate_platform_lock.decision_overrides_path
-    try:
-        generate_platform_lock.decision_overrides_path = lambda release: overrides
-        draft = generate_platform_lock.generate(manifest, matrix)
-        helm = draft.lock["components"]["honua-helm"]
-        assert helm["artifactIdentityModel"] == "preview-out-of-lock"
-        ledger = bundle.build_ledger(draft.lock)
-        assert {"component": "honua-helm", "reason": f"Preview, out of the lock under ruling {HELM_RULING}"} in [
-            {key: item[key] for key in ("component", "reason")} for item in ledger["experimentalExclusions"]]
-        assert all(edge["component"] != "honua-helm" for edge in
-                   next(iter(ledger["platformLocks"].values()))["releaseArtifacts"])
-        assert all(entry["name"] != "honua-helm" for entry in bundle.build_bom(draft.lock)["components"])
-        # A lock that drops the ruling or claims the chart as published differs from its inputs.
-        tampered = copy.deepcopy(draft.lock)
-        tampered["components"]["honua-helm"]["artifactIdentityModel"] = "published"
-        tampered["components"]["honua-helm"].pop("outOfLock")
-        with pytest.raises(ValueError):
-            bundle._declared({k: v for k, v in helm.items() if k != "artifacts"},
-                             tampered["components"]["honua-helm"], "components.honua-helm")
-    finally:
-        generate_platform_lock.decision_overrides_path = original
+    _, paths, _ = candidate
+    helm_dir = tmp_path / "helm"
+    helm_dir.mkdir()
+    helm_manifest, helm_matrix, overrides = _helm_inputs(helm_dir)
+    manifest = yaml.safe_load(paths[0].read_text())
+    manifest["disasterRecovery"] = {
+        "topology": "local-docker-single-tenant",
+        "objectives": {"rpoMs": 300000, "rtoMs": 900000},
+        "substrates": {"postgresql": True, "object-storage": True,
+                       "job-queue": True, "transactional-outbox": True, "workflow-cursors": True},
+    }
+    manifest["components"]["honua-helm"] = yaml.safe_load(helm_manifest.read_text())["components"]["honua-helm"]
+    paths[0].write_text(yaml.safe_dump(manifest))
+    paths[1].write_text(helm_matrix.read_text())
+    monkeypatch.setattr(generate_platform_lock, "decision_overrides_path", lambda release: overrides)
+    draft = generate_platform_lock.generate(*paths)
+    assert draft.unresolved == []
+    helm = draft.lock["components"]["honua-helm"]
+    assert helm["artifactIdentityModel"] == "preview-out-of-lock"
+    bundle.bind(copy.deepcopy(draft.lock), *paths, "2026.1-rc.1")
+    ledger = bundle.build_ledger(draft.lock)
+    assert {"component": "honua-helm", "reason": f"Preview, out of the lock under ruling {HELM_RULING}"} in [
+        {key: item[key] for key in ("component", "reason")} for item in ledger["experimentalExclusions"]]
+    assert all(edge["component"] != "honua-helm" for edge in
+               next(iter(ledger["platformLocks"].values()))["releaseArtifacts"])
+    assert all(entry["name"] != "honua-helm" for entry in bundle.build_bom(draft.lock)["components"])
+    tampered_model = copy.deepcopy(draft.lock)
+    tampered_model["components"]["honua-helm"]["artifactIdentityModel"] = "published"
+    tampered_model["components"]["honua-helm"].pop("outOfLock")
+    with pytest.raises(ValueError):
+        bundle.bind(tampered_model, *paths, "2026.1-rc.1")
+    tampered_ruling = copy.deepcopy(draft.lock)
+    tampered_ruling["components"]["honua-helm"]["outOfLock"] = {"ruling": "different-ruling"}
+    with pytest.raises(ValueError, match="components.honua-helm.outOfLock.ruling"):
+        bundle.bind(tampered_ruling, *paths, "2026.1-rc.1")
 
 
 def test_bind_refuses_a_lock_whose_installer_package_differs_from_the_frozen_input(candidate):
