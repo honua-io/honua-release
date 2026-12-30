@@ -14,12 +14,12 @@
     "commit-evidence": {
       "state": "built",
       "evidence": "case-results",
-      "liveAws": false
+      "liveAws": false, "boundTo": "sourceCommit"
     },
     "other-conformance-suites": {
       "state": "planned",
       "evidence": "case-results",
-      "liveAws": false,
+      "liveAws": false, "boundTo": "serverDigest",
       "missing": "the EDR, CoverageJSON, GeoTIFF and cloud-native format suites record the image they tested, each in its own shape, but nothing runs them for a locked candidate and no result names the lock; the OGC API building block and OGC API Maps suites run only from honua-server's release-bundle.yml"
     },
     "pinned-console-journey": {
@@ -31,30 +31,30 @@
     "parameter-packages": {
       "state": "built",
       "evidence": "case-results",
-      "liveAws": true
+      "liveAws": true, "expiresAfterDays": 7
     },
     "live-failure-suite": {
       "state": "planned",
       "evidence": "case-results",
-      "liveAws": true,
+      "liveAws": true, "expiresAfterDays": 7,
       "missing": "live-failure-suite.yml cannot be called by the driver, its summary names no candidate, and its standard and high-availability runs must be combined to cover all planned cases"
     },
     "stack-changes": {
       "state": "planned",
       "evidence": "case-results",
-      "liveAws": true,
+      "liveAws": true, "expiresAfterDays": 7,
       "missing": "no live case changes the template or the database schema of an installed stack"
     },
     "agent-evals": {
       "state": "planned",
       "evidence": "case-results",
-      "liveAws": false,
+      "liveAws": false, "expiresAfterDays": 7,
       "missing": "tools/ai_journey_eval runs on a signed-in host and its report names no candidate"
     },
     "sdk-eval": {
       "state": "planned",
       "evidence": "case-results",
-      "liveAws": false,
+      "liveAws": false, "expiresAfterDays": 7,
       "missing": "no SDK build evaluation exists"
     }
   },

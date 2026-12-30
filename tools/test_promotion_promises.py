@@ -160,7 +160,7 @@ def test_a_later_re_run_of_an_earlier_dispatch_replaces_the_newer_dispatch(bundl
 
 
 def test_a_dispatch_before_the_window_counts_when_it_was_re_run_inside_it(bundle):
-    days = promise.load_contract()['windowDays'] + 1
+    days = window.evidence_age.longest_days(promise.load_contract()) + 1
     bundle.history = [gate_run(1, minutes=days * 24 * 60, run_started_at=ago(10), updated_at=ago(9))]
     assert bundle.enforce() == 0
     bundle.history = [gate_run(1, minutes=days * 24 * 60)]

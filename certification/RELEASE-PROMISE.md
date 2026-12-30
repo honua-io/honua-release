@@ -90,8 +90,8 @@ A row passes only when:
   producer workflow that name the candidate, failed runs of other candidates with the same server image or source commit (or
   with a server nobody can determine), and failed jobs of the
   workflows in the row's `alsoTestedBy`. No candidate is admitted until the daily check of that list
-  passes ([the rule](../docs/RELEASE-GATES.md#one-retry-only-for-a-proven-fault)). The newest run that names the candidate ended inside the
-  window. One failed attempt of the row may be followed by one retry, only for a proven fault of the rig; the report lists
+  passes ([the rule](../docs/RELEASE-GATES.md#one-retry-only-for-a-proven-fault)). The newest run that names the candidate is
+  not older than the row's producer declares ([the rule](../docs/RELEASE-GATES.md#how-long-evidence-counts)). One failed attempt of the row may be followed by one retry, only for a proven fault of the rig; the report lists
   both, and every run that does not count ([the rule](../docs/RELEASE-GATES.md#one-retry-only-for-a-proven-fault)). The
   `full-ci` row is judged by commit instead, see below;
 - its receipt names this candidate ID, records `executed: true`, a check total above zero and zero
@@ -375,7 +375,7 @@ are retired. RC admission (`rc-release.yml` / `tools/rc_gate_window.py`) evaluat
 The AI guardrails pack of an rc is proven from the report that admitted it (`gate-window.json`):
 `tools/ai_compliance_admission.py` maps each promise row the compliance matrix names to the v2 row
 whose receipt covers it and the assertions that receipt proves. A receipt older than
-`windowDays` and an assertion the v2 row does not prove are not evidence.
+its row allows and an assertion the v2 row does not prove are not evidence.
 `security-whitehat` has no v2 row, so control `HONUA-AI-014` fails and `rc-release.yml` stays red
 until a ruling gives the white-hat review a v2 row or changes what that control claims.
 

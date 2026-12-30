@@ -18,7 +18,7 @@ on:
         description: honua-server image tag the candidate ships (e.g. nightly-6302c5e)
         required: true
       window_days:
-        description: Narrow the 7-day window (days) that a gate's newest candidate-bound run must fall inside
+        description: Shorten the age in days that each expiring row of the release promise allows; it cannot lengthen it
         required: false
         default: "7"
       server_sha:

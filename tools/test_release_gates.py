@@ -440,24 +440,70 @@ def test_every_run_that_does_not_count_is_listed_and_costs_nothing(run):
     assert f'| {waited["run"]} | someone | cancelled before any step ran |' in listed and refused['run'] in listed
 
 
-AGES = {'eight days old': '2026-12-02T10:30:00Z', 'in the future': '2026-12-20T10:30:00Z', 'not dated': None, 'not a time': 'today',
-        'before the source commit': '2026-12-08T23:59:59Z'}
 EVIDENCE_FILES = {name: 'case-results.json' if producer['evidence'] == 'case-results' else 'release-promise-report.json'
                   for name, producer in PLAN['producers'].items() if producer['evidence'] != 'promise-receipts'}
+PLAN_AGES = {'commit-evidence': 'sourceCommit', 'other-conformance-suites': 'serverDigest', 'parameter-packages': 7,
+             'live-failure-suite': 7, 'stack-changes': 7, 'agent-evals': 7, 'sdk-eval': 7}
+UNDATED = {'in the future': '2026-12-20T10:30:00Z', 'not dated': None, 'not a time': 'today',
+           'before the source commit': '2026-10-08T23:59:59Z'}
+EVERY_CASE = [(case, producer) for cases in PLANNED_CASES.values() for case, producer in cases.items()]
 
 
-@pytest.mark.parametrize('observed_at', AGES.values(), ids=AGES.keys())
-@pytest.mark.parametrize('producer', PLAN['producers'])
-def test_no_kind_of_evidence_counts_without_a_date_after_the_source_commit_and_in_the_last_seven_days(run, producer, observed_at):
-    run.source_committed_at = '2026-12-09T00:00:00Z'
-    case = planned_cases(producer)[0]
+def declared_age(case: str, producer: str) -> dict:
+    return next((row['producer'] for row in PROMISE['rows'] if row['id'] == case), PLAN['producers'][producer])
+
+
+def date_case(run, case: str, observed_at: object) -> None:
+    producer = dict(EVERY_CASE)[case]
     if producer in EVIDENCE_FILES:
         run.edit(producer, EVIDENCE_FILES[producer], lambda document: next(
             entry for entry in document.get('cases') or document['rows'] if entry['id'] == case).update(observedAt=observed_at))
     else:
         run.edit(producer, f'{case}.json', lambda document: document.update(observedAt=observed_at))
+
+
+def test_every_producer_of_case_results_declares_how_long_they_count():
+    assert {name: producer.get('expiresAfterDays') or producer.get('boundTo') for name, producer in PLAN['producers'].items()
+            if producer['evidence'] == 'case-results'} == PLAN_AGES
+
+
+@pytest.mark.parametrize('observed_at', UNDATED.values(), ids=UNDATED.keys())
+@pytest.mark.parametrize('case', dict(EVERY_CASE))
+def test_no_case_counts_without_a_date_between_the_source_commit_and_now(run, case, observed_at):
+    run.source_committed_at = '2026-10-09T00:00:00Z'
+    date_case(run, case, observed_at)
     red = reasons_of_red_cases(run.verdict())
     assert set(red) == {case} and 'observed' in red[case]
+
+
+@pytest.mark.parametrize(('case', 'producer'), EVERY_CASE)
+def test_a_case_expires_exactly_when_its_producer_says_so(run, case, producer):
+    run.source_committed_at = '2026-10-09T00:00:00Z'
+    age = declared_age(case, producer)
+    limit = NOW - dt.timedelta(days=age.get('expiresAfterDays', 60))
+    date_case(run, case, f'{limit:%Y-%m-%dT%H:%M:%SZ}')
+    assert run.verdict()['verdict'] == gates.PROVEN
+    date_case(run, case, f'{limit - dt.timedelta(seconds=1):%Y-%m-%dT%H:%M:%SZ}')
+    red = reasons_of_red_cases(run.verdict())
+    assert red == {} if 'boundTo' in age else f'not in the last {age["expiresAfterDays"]} days' in red[case]
+
+
+@pytest.mark.parametrize(('producer', 'change', 'problem'), [
+    ('sdk-eval', {'expiresAfterDays': None}, 'positive number'), ('sdk-eval', {'boundTo': 'serverDigest'}, 'exactly one'),
+    ('commit-evidence', {'boundTo': 'forever'}, 'must be one of'), ('candidate-round', {'expiresAfterDays': 30}, 'release promise say'),
+    ('image-evidence', {'boundTo': 'serverDigest'}, 'release promise say')])
+def test_a_plan_that_does_not_say_how_long_evidence_counts_is_refused(producer, change, problem):
+    plan = copy.deepcopy(PLAN)
+    plan['producers'][producer].update(change)
+    assert any(producer in found and problem in found for found in gates.plan_problems(plan))
+
+
+def test_a_producer_without_an_age_and_a_live_one_that_never_expires_are_refused():
+    plan = copy.deepcopy(PLAN)
+    del plan['producers']['agent-evals']['expiresAfterDays'], plan['producers']['stack-changes']['expiresAfterDays']
+    plan['producers']['stack-changes']['boundTo'] = 'serverDigest'
+    assert gates.plan_problems(plan) == ['producer stack-changes: a live result expires',
+                                         'producer agent-evals: exactly one of expiresAfterDays and boundTo is required']
 
 
 def test_evidence_from_the_moment_of_the_source_commit_counts_and_nothing_does_without_that_moment(run):
@@ -677,7 +723,7 @@ def test_parameter_packages_producer_is_built_and_wired_into_verdict():
     import parameter_packages as pp
 
     producer = PLAN['producers']['parameter-packages']
-    assert producer == {'state': gates.BUILT, 'evidence': 'case-results', 'liveAws': True}
+    assert producer == {'state': gates.BUILT, 'evidence': 'case-results', 'liveAws': True, 'expiresAfterDays': 7}
     verdict_steps = artifacts.load(DRIVER)['jobs']['verdict']['steps']
     downloads = [step['with'] for step in verdict_steps
                  if str(step.get('uses', '')).startswith('actions/download-artifact@')]

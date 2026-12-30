@@ -20,7 +20,7 @@ on:
         type: string
         default: candidate-manifest
       window_days:
-        description: Narrow the 7-day window (days) that a gate's newest candidate-bound run must fall inside
+        description: Shorten the age in days that each expiring row of the release promise allows; it cannot lengthen it
         required: false
         type: string
         default: '7'

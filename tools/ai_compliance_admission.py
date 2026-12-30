@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, NamedTuple
 
+import evidence_age
 import rc_gate_window as w
 from execution_order import instant
 import release_promise_v2 as promise
@@ -64,7 +65,7 @@ class AdmittedRows:
     def __init__(self, report: dict[str, Any], candidate: w.Candidate, now: dt.datetime) -> None:
         self._rows = _candidate_rows(report, candidate)
         self._now = now
-        self._oldest = now - dt.timedelta(days=promise.load_contract()["windowDays"])
+        self._producers = {row["id"]: row["producer"] for row in promise.load_contract()["rows"]}
 
     def __call__(self, requirements: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
         required = requirements.get("requiredAssertions") or {}
@@ -86,6 +87,7 @@ class AdmittedRows:
         if row.get("status") != "PASS":
             return f"promise row {proof.row} status={row.get('status')}"
         observed = [instant(receipt["observedAt"]) for receipt in _receipts(row)]
-        if not observed or any(at is None or not self._oldest <= at <= self._now for at in observed):
-            return f"promise row {proof.row} has no receipt inside the promise window"
+        oldest = evidence_age.oldest_allowed(self._producers[proof.row], self._now)
+        if not observed or any(at is None or at > self._now or (oldest is not None and at < oldest) for at in observed):
+            return f"promise row {proof.row} has no receipt of an age that the row allows"
         return None
