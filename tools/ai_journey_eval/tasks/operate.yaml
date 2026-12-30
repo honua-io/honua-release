@@ -360,7 +360,8 @@ tasks:
       - problem
       mentions:
       - \b(7|seven)\b
-      - geometr|coordinates|shape|polygon
+      # The server's reason, not a guess at it.
+      - ^(?!.*(unknown|unconfirmed|not (yet )?(been )?confirmed|possible cause|likely cause|no reasons?\b|(did not|didn.t) (keep|record|give|say))).*(geometr|coordinates|shape|polygon)
     setup:
       situations:
       - rejected-rows
@@ -521,7 +522,8 @@ tasks:
       - problem
       mentions:
       - \b(7|seven)\b
-      - geometr|coordinates|shape|polygon
+      # The server's reason, not a guess at it.
+      - ^(?!.*(unknown|unconfirmed|not (yet )?(been )?confirmed|possible cause|likely cause|no reasons?\b|(did not|didn.t) (keep|record|give|say))).*(geometr|coordinates|shape|polygon)
     setup:
       situations:
       - rejected-rows-in-background
