@@ -66,7 +66,8 @@ SHARED_RULE = PassRule()
 PART_RULES = {'intake': PassRule((MORE_SUCCESS,), held_out_gain=True, interview=InterviewLimits())}
 
 
-RULE_CODE = tuple(Path(__file__).with_name(name) for name in ('pass_rule.py', 'sample_statistics.py'))
+RULE_CODE = tuple(Path(__file__).with_name(name) for name in (
+    'pass_rule.py', 'sample_statistics.py', 'recorded_campaigns.py', 'install_ship_rule.py'))
 OTHER_CODE = ('campaign.json does not hold the digest of the pass-rule code in use, so the rule may have changed after the trials; '
               'judge the campaign with the code that ran it')
 

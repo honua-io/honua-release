@@ -35,7 +35,9 @@ directory and the new one. Both must use the same task set and template or serve
 arms cannot be combined with a second with-skill run, so keep the baseline in its own directory.
 
 A task with `blocked_by: honua-server#12957` cannot be done because of that filed server fault. It runs in no arm, and
-each report lists it. Take the line out once the fault is fixed.
+each report lists it. Take the line out once the fault is fixed. The mark has to be there before the campaign starts: `rescore`
+refuses one that was added or removed since, because whoever adds it has seen the task fail. For a fault found on the way,
+run a new campaign. The install parts refuse the mark, since no Honua server runs there.
 
 Do not change what counts as right after you have read answers without saying so: add a line to the task set's
 `changed_after_results`, which every report repeats. If an arm did better on what you change, run both arms again.
@@ -91,7 +93,7 @@ other code, or without that digest, a campaign is `invalid` where it would have 
 
 A task marked `taught: true` was written to match what the skill teaches. It counts for success and for the rate of each
 task, but the gain must also hold without such tasks (`comparisonWithoutTaughtTasks`). `rescore` refuses a task set that
-marks other tasks as `held_out` or `taught` than when the trials ran.
+marks other tasks as `held_out`, `taught` or `blocked_by` than when the trials ran.
 
 The intake part has its own (`PART_RULES`):
 

@@ -151,6 +151,12 @@ def test_changed_rule_code_ships_nothing(campaigns, capsys, part):
     assert verdict(campaigns, capsys) == 'fail'
 
 
+def test_a_part_that_left_a_task_out_as_blocked_does_not_ship(campaigns, capsys):
+    plan = json.loads((campaigns / 'intake/campaign.json').read_text())
+    write(campaigns / 'intake', 'campaign.json', plan | {'blocked': {'task-99': 'honua-server#1'}})
+    assert decision_on(campaigns, capsys)['problems'] == ['intake: left out task-99 as blocked']
+
+
 def test_the_trials_decide_and_not_the_report(campaigns, capsys):
     shutil.rmtree(campaigns / 'intake/trials')
     with pytest.raises(SystemExit, match='changed after the trials ended'):

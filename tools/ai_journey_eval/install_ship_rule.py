@@ -35,6 +35,11 @@ def ship_problems(reports: dict[str, dict]) -> list[str]:
     return problems
 
 
+def blocked_problems(plans: dict[str, dict]) -> list[str]:
+    """No Honua server runs in these parts, so no server fault can excuse a task."""
+    return [f'{part}: left out {", ".join(sorted(plan["blocked"]))} as blocked' for part, plan in plans.items() if plan.get('blocked')]
+
+
 def rule_problems(plans: dict[str, dict]) -> list[str]:
     """A rule counts only if the campaign declared it before its first trial."""
     return [f'{part}: the campaign did not declare the pass rule of this part before it ran' for part, plan in plans.items()
@@ -53,7 +58,8 @@ def scope() -> str:
 
 
 def decide(plans: dict[str, dict], reports: dict[str, dict]) -> dict:
-    problems, missing = [*input_problems(plans), *rule_problems(plans), *ship_problems(reports)], missing_runs(reports)
+    problems, missing = [*input_problems(plans), *rule_problems(plans), *blocked_problems(plans),
+                         *ship_problems(reports)], missing_runs(reports)
     return {'verdict': FAIL if problems else INCOMPLETE if missing else PASS, 'scope': scope(), 'problems': problems,
             'missing': missing, 'partsNotRun': [part for part in PARTS if part not in reports],
             'models': {part: result.get('models', {}) for part, result in reports.items()}}

@@ -82,6 +82,8 @@ def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPar
     else:
         path = arguments.tasks or TASK_SETS / INSTALL_TASK_SETS[arguments.part]
         task_set, part = load_task_set(path), _install_part(arguments)
+        if task_set.blocked:
+            raise SystemExit(f'no Honua server runs in this part, so no server fault can block {", ".join(sorted(task_set.blocked))}')
     for task in task_set.tasks:
         part.validate(task)
     return path, task_set, part
@@ -163,11 +165,12 @@ def retry(arguments: argparse.Namespace) -> int:
 
 
 def _require_same_kinds_of_task(header: dict, task_set: TaskSet) -> None:
-    """Which tasks were hidden, and which count for the gain, was settled before the trials."""
-    for name in ('heldOut', 'taught'):
-        recorded = set(header.get(name, ())) - task_set.blocked.keys()
-        if changed := sorted(recorded ^ set(_about_tasks(task_set)[name])):
-            raise SystemExit(f'{name} is not what it was when the trials ran: {", ".join(changed)}; rescore with the marks of that time')
+    """Which tasks were hidden, count for the gain or could not be done was settled before the trials. Whoever marks a task
+    afterwards has seen how it ended."""
+    for name in ('heldOut', 'taught', 'blocked'):
+        if changed := sorted(set(header.get(name, ())) ^ set(_about_tasks(task_set)[name])):
+            raise SystemExit(f'{name} is not what it was when the trials ran: {", ".join(changed)}; rescore with the marks '
+                             'of that time, or run a new campaign')
 
 
 def rescore(arguments: argparse.Namespace) -> int:
@@ -180,11 +183,10 @@ def rescore(arguments: argparse.Namespace) -> int:
         raise SystemExit('the agents were asked for another answer format')
     _require_same_kinds_of_task(header, task_set)
     tasks = {task.id: task for task in task_set.tasks}
-    header['planned'] = [trial for trial in header['planned'] if trial['task'] not in task_set.blocked]
     if {trial['task'] for trial in header['planned']} != tasks.keys():
         raise SystemExit('the runs do not cover exactly the tasks of this task set')
     recorded = (json.loads(path.read_bytes()) for path in sorted(arguments.directory.glob('trials/*/trial.json')))
-    records = [rescore_trial(record, tasks, part) for record in recorded if record['task'] in tasks]
+    records = [rescore_trial(record, tasks, part) for record in recorded]
     arguments.output.mkdir(parents=True)
     for record in records:
         directory = arguments.output / 'trials' / '-'.join(map(str, trial_key(record)))
