@@ -55,6 +55,9 @@ any run and at any commit of this repository. Building the same commit again the
 parts of one run prove the image they ran on; a red attempt of any run counts against it. Each part's job has the digest
 and the source commit in its name, so nobody chooses what counts.
 
+The source commit is read from the registry without signing in. An image in a registry that needs a sign-in stops the soak
+before it creates anything.
+
 The verdict is a `fail` when any attempt:
 
 - has not finished, left no summary, or failed a step other than its verdict;
@@ -67,38 +70,34 @@ own count, or when a part of the run ran again although an attempt of it was goo
 A run or a part that, by GitHub's record of its steps, never began to create its install tested nothing. It does not
 count, but the verdict lists each one with its reason and who started it.
 
-**Setting a red attempt aside.** An attempt is named by its install and its attempt, as in the name of its report:
-`<run id><two digits of the part>-<attempt>`. There are two grounds, and the tool checks both. A part may
-have one attempt set aside in all runs together, on either ground:
+**The only excuse.** A red attempt is excused only when AWS refused the suite's own role a call while the suite created the
+install, so nothing was injected yet. The verdict accepts it when all of these hold:
 
-| Ground | Input of the verdict | Accepted when |
-| --- | --- | --- |
-| AWS refused the suite's own role a call | `soak_rig_faults`: `ATTEMPT=EVIDENCE` | the attempt's own `rigReasons` explain all that went wrong |
-| The suite itself changed something on AWS while it waited for the recovery | `soak_corrections`: `ATTEMPT=COMMIT` | `soakReasons` holds all that went wrong, and that commit changed code that makes, notes or judges such changes, after the red attempt and in the proving run. A comment is no change |
+- the attempt's record names that call and the step it ended, and no other step failed;
+- its install was proven to be deleted;
+- the proving run has a good attempt of the same part with the same seed, minutes, variant and catalogue;
+- no other attempt of that part is excused, in all runs together.
 
-On either ground the proving run must have a good attempt of the same part with the same seed, minutes, variant and
-catalogue. Another soak injects other faults, so it says nothing about the red one.
-
-`rigReasons` holds the reasons that a recorded refusal explains word for word. If AWS refused the suite a call while it
-created the install, the record of that call is kept as well. **Everything else is the server's**, and no ground sets it
-aside: lost work, an unhealed fault, a late recovery, an alarm, an inbox entry or a wording the catalogue does not
-expect, load that stood still, time that ran out, a check that could not be made, an install that could not be created,
-signed in to or deleted. If the catalogue is what has to change, the next run is another soak, and the red attempt stays.
-Only a new commit of the server starts clean.
+**Everything else stays with the server commit**: lost work, an unhealed fault, a late recovery, an alarm, an inbox entry
+or a wording the catalogue does not expect, load that stood still, time that ran out, a call that AWS refused during the
+soak, an install that could not be created, signed in to or deleted. It is the same when the suite itself was wrong: if it
+changed something on AWS before the recovery, nobody knows whether the server would have healed. Only a new commit of the
+server starts clean.
 
 **The history stays visible.** The verdict of a later server lists every red attempt of the earlier ones with what it
 found. `soak_explanations`, `ATTEMPT=TEXT`, adds the cause someone found; without it the verdict says that none was given.
 Neither changes a result.
 
-After a refused call, repeat only the red part with GitHub's "Re-run failed jobs". A run keeps its inputs, so its own
-verdict then still fails; ask for one that knows the ground:
+After a refused creation, repeat only the red part with GitHub's "Re-run failed jobs". A run keeps its inputs, so its own
+verdict then still fails; ask for one that knows the excuse. An attempt is named as in the name of its report,
+`<run id><two digits of the part>-<attempt>`:
 
 ```bash
 gh workflow run live-failure-suite.yml --ref trunk -f case_set=soak-verdict -f server_image=<repository>@sha256:<digest> \
   -f soak_run=<run id> -f soak_rig_faults="<attempt>=<evidence>"
 ```
 
-The verdict shows each ground, who gave it, the run of the red attempt and the run that is to prove the image. Only this workflow on trunk gives a verdict. `command.py combine` prints
+The verdict shows each excuse, who gave it, what the attempt found, its run and the run that is to prove the image. Only this workflow on trunk gives a verdict. `command.py combine` prints
 the same anywhere else, but as `not_a_verdict`.
 
 Whoever relies on the verdict for a certain fault names it in `soak_claims`; the verdict is then a `fail` when no part

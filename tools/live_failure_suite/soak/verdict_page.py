@@ -9,7 +9,7 @@ def render_verdict(verdict: dict[str, Any]) -> str:
     return "\n".join([
         f"## Soak verdict: **{verdict['overall'].upper().replace('_', ' ')}**", "",
         *[f"- {text}" for text in (*verdict["reasons"], *verdict["missingProof"])], "",
-        *_attempts(verdict), *_grounds(verdict), *_red_of_earlier_servers(verdict), *_not_counted(verdict["notCounted"]),
+        *_attempts(verdict), *_excuses(verdict), *_red_of_earlier_servers(verdict), *_not_counted(verdict["notCounted"]),
         *[f"{text}\n" for text in verdict["notices"]]])
 
 
@@ -20,13 +20,13 @@ def _attempts(verdict: dict[str, Any]) -> list[str]:
             "| --- | --- | --- | --- | --- |", *rows, ""]
 
 
-def _grounds(verdict: dict[str, Any]) -> list[str]:
+def _excuses(verdict: dict[str, Any]) -> list[str]:
     actor = (verdict.get("decision") or {}).get("triggeringActor", "nobody the tool can name")
-    said = [*((token, f"AWS refused a call: {text}") for token, text in verdict["excuses"].items()),
-            *((token, f"the soak was corrected by {text}") for token, text in verdict["corrections"].items())]
-    runs = {item["attempt"]: item["runId"] for item in verdict["attempts"]}
-    return [*[f"- Attempt {token} of run {runs[token]}, to be proven by run {verdict['provingRun']}, "
-              f"according to {actor}: {text}" for token, text in said], ""] if said else []
+    items = {item["attempt"]: item for item in verdict["attempts"]}
+    lines = [f"- Attempt {token} of run {items[token]['runId']}, to be proven by run {verdict['provingRun']}, according to "
+             f"{actor}: AWS refused a call: {text}. It found: {'; '.join(items[token]['problems']) or 'nothing'}"
+             for token, text in verdict["excuses"].items()]
+    return [*lines, ""] if lines else []
 
 
 def _red_of_earlier_servers(verdict: dict[str, Any]) -> list[str]:

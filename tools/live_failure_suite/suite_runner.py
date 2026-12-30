@@ -83,6 +83,7 @@ class CaseRunner:
         probe = DataProbe(f"{spec.case_id}-{context.client_token}", harness.layer.transport())
         self._session = CaseSession(harness, spec, probe)
         self._procedure = self.procedure_type(spec)(harness, self._session, context)
+        self._changes_before_recovery: list[str] = []
 
     def procedure_type(self, spec: CaseSpec) -> type[Procedure]:
         return PROCEDURES[spec.case_id]
@@ -123,7 +124,7 @@ class CaseRunner:
         phases = self._harness.phases
         phases.enter(RECOVERING)
         recovery = self._session.wait_for_recovery(self._procedure.restored, self._procedure.monitoring_seconds)
-        actions = self._session.operator_actions(recovery)
+        self._changes_before_recovery = self._session.operator_actions(recovery)
         phases.enter(GATHERING_EVIDENCE)
         self._procedure.gather_evidence()
         phases.enter(WATCHING_INBOX)
@@ -138,7 +139,7 @@ class CaseRunner:
             recovery_seconds=judged_seconds,
             recovery_clock=clock,
             data_probe=probe,
-            operator_actions=len(actions),
+            operator_actions=len(self._changes_before_recovery),
             ops_inbox_entries=distinct_kinds(entries),
             ops_inbox_records=tuple(self._harness.redacted([inbox_record(entry) for entry in entries])),
             extra_checks=self._procedure.checks(),
@@ -157,10 +158,12 @@ class CaseRunner:
         )
 
     def _notes(self) -> dict[str, Any]:
+        changes = self._changes_before_recovery
+        own = {"changesBeforeRecovery": changes} if changes else {}
         try:
-            return self._procedure.notes()
+            return {**self._procedure.notes(), **own}
         except Exception as error:  # noqa: BLE001
-            return {"notCollected": describe(error)}
+            return {"notCollected": describe(error), **own}
 
     def _cause_evidence(self) -> tuple[list[dict[str, Any]] | None, list[str]]:
         """Read before the clean-up and also for a failed case, because ECS soon forgets its stopped tasks."""

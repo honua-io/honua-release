@@ -49,7 +49,7 @@ from live_failure_suite.soak.faults import FAULTS
 from live_failure_suite.soak.plan import SoakPlan, SoakRequest, draw_plan
 from live_failure_suite.soak.report import EXIT_CODES, SoakRun, render_markdown, with_teardown
 from live_failure_suite.soak.runner import SoakRunner, require_disposable_install
-from live_failure_suite.soak.soak_code import SoakCode
+from live_failure_suite.soak.soak_code import digest_of_code
 from live_failure_suite.soak.verdict_page import render_verdict
 from live_failure_suite.suite_runner import describe
 
@@ -95,7 +95,7 @@ def _planned(args: argparse.Namespace) -> SoakPlan:
     validate_stack_name(args.stack_name)
     request = SoakRequest(args.seed, args.minutes, StackVariant(args.stack_variant), args.part)
     plan = replace(draw_plan(request), commit=os.environ.get("GITHUB_SHA", ""),
-                   code_digest=SoakCode().digest(os.environ.get("GITHUB_SHA", "HEAD")))
+                   code_digest=digest_of_code(os.environ.get("GITHUB_SHA", "HEAD")))
     for item in plan.injections:
         validate_case_images(item.fault.spec, args.good_image_uri, args.bad_image_uri)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -159,10 +159,9 @@ def _cmd_combine(args: argparse.Namespace) -> int:
     runs = read_image_runs(image, RunSource(args.repository, gh_json, gh_bytes, asking))
     question = Question(
         args.run_id, image.digest, parse_grounds(args.rig_faults, "the evidence that AWS refused a call"),
-        parse_grounds(args.corrections, "the commit that corrected the soak"),
         parse_grounds(args.explanations, "the cause that was found"),
         [name.strip() for name in args.claims.split(",") if name.strip()])
-    verdict = {**ImageVerdict(question, runs, SoakCode()).to_dict(), "decision": decision,
+    verdict = {**ImageVerdict(question, runs).to_dict(), "decision": decision,
                "serverDigest": image.digest, "serverSource": image.source}
     if decision is None:
         verdict |= {"overall": NOT_A_VERDICT, "wouldBe": verdict["overall"], "exitCode": EXIT_CODES["incomplete"]}
@@ -204,12 +203,14 @@ def _record_refused_install(out: Path) -> None:
     if not (refusal_file.exists() and plan_file.exists()):
         return
     refusal, planned = (json.loads(path.read_text(encoding="utf-8")) for path in (refusal_file, plan_file))
+    if refusal["command"] not in STEPS_OF_STACKS:
+        return
     request = SoakRequest(planned["seed"], planned["minutes"], StackVariant(planned["stackVariant"]), planned["part"])
     plan = replace(draw_plan(request), commit=planned["commit"], code_digest=planned["codeDigest"])
     call = RefusedCall(**refusal["call"])
     run = SoakRun(plan, problems=[call.error], refused_calls=[call])
     summary = {**run.summary(), "runToken": refusal["runToken"], "stackName": refusal["stackName"],
-               "refusedStep": STEPS_OF_STACKS.get(refusal["command"]), "teardown": None}
+               "refusedStep": STEPS_OF_STACKS[refusal["command"]], "teardown": None}
     write_outputs((summary, render_markdown(summary)), out, None)
 
 
@@ -253,9 +254,7 @@ def _add_combine_parser(commands: Any) -> None:
     combine.add_argument("--run-id", type=int, required=True, help="The run whose parts are to prove the image.")
     combine.add_argument("--repository", default="honua-io/honua-release")
     combine.add_argument("--rig-faults", default="", metavar="ATTEMPT=EVIDENCE",
-                         help="One line for each red attempt that a refused AWS call caused.")
-    combine.add_argument("--corrections", default="", metavar="ATTEMPT=COMMIT",
-                         help="One line for each red attempt that the soak's own code caused, with what corrected it.")
+                         help="One line for each red attempt whose install AWS refused to let the suite create.")
     combine.add_argument("--explanations", default="", metavar="ATTEMPT=TEXT",
                          help="One line for each red attempt of any server, with its cause. It changes no result.")
     combine.add_argument("--claims", default="", metavar="FAULT,...",

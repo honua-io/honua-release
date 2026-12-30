@@ -74,12 +74,7 @@ on:
         type: string
         default: ""
       soak_rig_faults:
-        description: For soak-verdict, ATTEMPT=EVIDENCE for each red attempt that a refused AWS call caused, one a line
-        required: false
-        type: string
-        default: ""
-      soak_corrections:
-        description: For soak-verdict, ATTEMPT=COMMIT for each red attempt that the soak's own code caused, one a line
+        description: For soak-verdict, ATTEMPT=EVIDENCE for each attempt whose install AWS refused to let the suite create, one a line
         required: false
         type: string
         default: ""
@@ -538,7 +533,6 @@ jobs:
           SOAK_RUN: ${{ inputs.case_set == 'soak' && github.run_id || inputs.soak_run }}
           SOAK_CLAIMS: ${{ inputs.soak_claims }}
           SOAK_RIG_FAULTS: ${{ inputs.soak_rig_faults }}
-          SOAK_CORRECTIONS: ${{ inputs.soak_corrections }}
           SOAK_EXPLANATIONS: ${{ inputs.soak_explanations }}
         run: |
           set -euo pipefail
@@ -547,7 +541,6 @@ jobs:
             --run-id "$SOAK_RUN" \
             --claims "$SOAK_CLAIMS" \
             --rig-faults "$SOAK_RIG_FAULTS" \
-            --corrections "$SOAK_CORRECTIONS" \
             --explanations "$SOAK_EXPLANATIONS" \
             --out "$RUNNER_TEMP/soak-verdict" | tee -a "$GITHUB_STEP_SUMMARY"
 

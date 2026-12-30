@@ -7,13 +7,11 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
 from ..models import StackVariant
-from .attribution import OWN_ACTIONS_CODE
-from .candidate_runs import ImageRuns, PartAttempt
+from .candidate_runs import CREATION_STEPS, ImageRuns, PartAttempt
 from .coverage import missing_proof, notices, overlap_counts, unproven_claims
 from .report import EXIT_CODES, NOT_DELETED, SUMMARY_SCHEMA, UNVERIFIED_WRITES, overall_of
-from .soak_code import SoakCode
 
-COMBINED_SCHEMA = "honua.live-failure-soak-combined/v3"
+COMBINED_SCHEMA = "honua.live-failure-soak-combined/v4"
 # Parts that differ in one of these did not test the same thing.
 SHARED_FACTS = ("schema", "seed", "minutes", "stackVariant", "parts", "catalogue", "codeDigest", "serverDigest")
 # A part repeats another only when it injects the same faults into the same kind of install.
@@ -39,10 +37,8 @@ class Question:
 
     proving_run: int
     digest: str
-    # The evidence that AWS refused the suite a call, by attempt.
+    # The evidence that AWS refused the suite a call while it created the install, by attempt.
     excuses: dict[str, str] = field(default_factory=dict)
-    # The commit that corrected the soak's own code, by attempt.
-    corrections: dict[str, str] = field(default_factory=dict)
     # Why an attempt was red, by attempt. It is shown and changes no result.
     explanations: dict[str, str] = field(default_factory=dict)
     # The faults that whoever relies on the verdict says it proves.
@@ -53,14 +49,13 @@ class Question:
 class JudgedAttempt:
     attempt: PartAttempt
     problems: list[str]
-    # Why a red attempt does not count against the image; empty when it does, or is good.
-    set_aside: str = ""
+    is_excused: bool = False
     # What keeps it from being set aside.
     objection: str = ""
 
     @property
     def result(self) -> str:
-        return "good" if not self.problems else self.set_aside or "red"
+        return "good" if not self.problems else "excused" if self.is_excused else "red"
 
     def to_dict(self) -> dict[str, Any]:
         item, summary = self.attempt, self.attempt.summary or {}
@@ -72,16 +67,14 @@ class JudgedAttempt:
 
 
 class ImageVerdict:
-    def __init__(self, question: Question, runs: ImageRuns, code: SoakCode) -> None:
-        self._question, self._runs, self._code = question, runs, code
-        named = {*question.excuses, *question.corrections}
-        if unknown := named - {item.token for item in runs.attempts}:
+    def __init__(self, question: Question, runs: ImageRuns) -> None:
+        self._question, self._runs = question, runs
+        if unknown := question.excuses.keys() - {item.token for item in runs.attempts}:
             raise ValueError(f"no soak attempt of this server is {', '.join(sorted(unknown))}")
         known = {item.token for item in (*runs.attempts, *runs.of_other_servers)}
         if unknown := question.explanations.keys() - known:
             raise ValueError(f"no soak attempt is {', '.join(sorted(unknown))}")
         own = [item for item in runs.attempts if self._is_own(item)]
-        self._proving_commit = own[0].commit if own else ""
         self._good = {item.part: item.summary for item in own if not problems_of(item)}
         self._judged = [self._judge(item) for item in runs.attempts]
 
@@ -90,8 +83,7 @@ class ImageVerdict:
         reasons = [*self._runs.gaps, *self._attempt_reasons(), *_differences(own)]
         return {"schema": COMBINED_SCHEMA, "provingRun": self._question.proving_run,
                 "claims": list(self._question.claims), **self._proof(reasons), "notices": notices(),
-                "excuses": self._question.excuses, "corrections": self._question.corrections,
-                "explanations": self._question.explanations,
+                "excuses": self._question.excuses, "explanations": self._question.explanations,
                 "attempts": [item.to_dict() for item in self._judged],
                 "earlierServers": [item.to_dict() for item in self._red_of_earlier_servers()],
                 "notCounted": [item.to_dict() for item in self._runs.not_counted]}
@@ -105,16 +97,13 @@ class ImageVerdict:
         return (item.run_id, item.image.digest) == (self._question.proving_run, self._question.digest)
 
     def _judge(self, item: PartAttempt) -> JudgedAttempt:
-        problems, token = problems_of(item), item.token
-        if not problems or token not in {*self._question.excuses, *self._question.corrections}:
+        problems = problems_of(item)
+        if not problems or item.token not in self._question.excuses:
             return JudgedAttempt(item, problems)
-        if token in self._question.excuses:
-            unexplained = "; ".join(unexplained_problems(item))
-            result, objection = "excused", unexplained and f"no refusal of AWS explains this: {unexplained}"
-        else:
-            result, objection = "corrected", self._objection_to_correction(item)
-        objection = objection or self._why_not_repeated(item)
-        return JudgedAttempt(item, problems, "" if objection else result, objection)
+        unexplained = "; ".join(unexplained_problems(item))
+        objection = (f"no refused call explains this: {unexplained}" if unexplained
+                     else self._why_not_repeated(item))
+        return JudgedAttempt(item, problems, not objection, objection)
 
     def _why_not_repeated(self, item: PartAttempt) -> str:
         """Another variant or seed injects other faults, so its success says nothing about the red attempt."""
@@ -124,24 +113,18 @@ class ImageVerdict:
         return (f"run {self._question.proving_run} has no good part {item.part} "
                 f"with the same {', '.join(REPEATED_FACTS)}")
 
-    def _objection_to_correction(self, item: PartAttempt) -> str:
-        if of_image := image_problems(item):
-            return f"this may be the server, so only a corrected server can answer it: {'; '.join(of_image)}"
-        return self._code.why_no_correction(
-            self._question.corrections[item.token], (item.commit, self._proving_commit), OWN_ACTIONS_CODE)
-
     def _attempt_reasons(self) -> list[str]:
-        """Each part may have one attempt set aside, on either ground, in all runs together."""
+        """Each part may have one attempt excused in all runs together."""
         reasons = [f"attempt {item.attempt.token}: {item.objection or '; '.join(item.problems)}"
                    for item in self._judged if item.result == "red"]
-        set_aside, good = defaultdict(list), defaultdict(list)
+        excused, good = defaultdict(list), defaultdict(list)
         for item in self._judged:
-            if item.set_aside:
-                set_aside[item.attempt.part].append(item)
+            if item.is_excused:
+                excused[item.attempt.part].append(item)
             elif item.result == "good":
                 good[item.attempt.run_id, item.attempt.part].append(item)
-        reasons += [f"part {part} has {len(items)} attempts set aside; one is allowed"
-                    for part, items in sorted(set_aside.items()) if len(items) > 1]
+        reasons += [f"part {part} has {len(items)} excused attempts; one is allowed"
+                    for part, items in sorted(excused.items()) if len(items) > 1]
         return reasons + [f"part {part} of run {run_id} ran again although an attempt of it was good"
                           for (run_id, part), items in sorted(good.items()) if len(items) > 1]
 
@@ -191,20 +174,14 @@ def _is_own_summary(item: PartAttempt, summary: dict[str, Any]) -> bool:
 
 
 def unexplained_problems(item: PartAttempt) -> list[str]:
-    """What the attempt's own record does not put down to a refused AWS call."""
-    record = item.summary or {}
-    explained = set(record.get("rigReasons") or []) if record.get("refusedCalls") else set()
-    if not explained:
-        return problems_of(item)
-    # The step that a refused call ended is red because of it.
-    explained |= {OWN_VERDICT, f"{FAILED_STEPS}{record.get('refusedStep')}"}
-    return [problem for problem in problems_of(item) if problem not in explained]
-
-
-def image_problems(item: PartAttempt) -> list[str]:
-    """What no correction of the soak's code can answer: everything but what the record shows the soak itself did."""
-    own_doing = {*((item.summary or {}).get("soakReasons") or []), OWN_VERDICT}
-    return [problem for problem in problems_of(item) if problem not in own_doing]
+    """What a refused call does not explain. It explains an attempt only when it ended the creation of the install:
+    nothing was injected yet, so the server has not failed anything."""
+    problems, record = problems_of(item), item.summary or {}
+    step = record.get("refusedStep")
+    if step not in CREATION_STEPS or not record.get("refusedCalls"):
+        return problems
+    explained = {*record["reasons"], UNVERIFIED_WRITES, OWN_VERDICT, FAILED_STEPS + step} - {NOT_DELETED}
+    return [problem for problem in problems if problem not in explained]
 
 
 def _differences(own: Sequence[JudgedAttempt]) -> list[str]:

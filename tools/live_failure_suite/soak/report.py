@@ -12,15 +12,13 @@ from ..aws_calls import RefusedCall
 from ..evaluator import COUNT_KEYS
 from ..models import CaseResult, OutcomeStatus
 from ..ops_inbox import distinct_kinds
-from .attribution import Origin, origin_of_case, origin_of_problem
 from .coverage import faults_for, missing_proof, notices, overlap_counts
 from .faults import FAULTS, NOT_COVERED, ExpectedOutcome
 from .ledger import LedgerVerdict
 from .plan import PlannedInjection, SoakPlan
 from .procedures import OVERLAP_NOTE
-from .rig_evidence import RigEvidence
 
-SUMMARY_SCHEMA = "honua.live-failure-soak/v2"
+SUMMARY_SCHEMA = "honua.live-failure-soak/v3"
 MAX_CELL_CHARACTERS = 400
 
 
@@ -90,7 +88,7 @@ class SoakRun:
     plan: SoakPlan
     verdicts: list[InjectionVerdict] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
-    # Lost or unfinished work, which no fault of the rig excuses.
+    # Lost or unfinished work.
     sweep_problems: list[str] = field(default_factory=list)
     refused_calls: list[RefusedCall] = field(default_factory=list)
     started_at: str = ""
@@ -108,21 +106,8 @@ class SoakRun:
 
     @property
     def reasons(self) -> list[str]:
-        return [text for text, _ in self._judged_reasons()]
-
-    def reasons_of(self, origin: Origin) -> list[str]:
-        return [text for text, found in self._judged_reasons() if found is origin]
-
-    def _judged_reasons(self) -> list[tuple[str, Origin]]:
-        evidence = RigEvidence(self.refused_calls)
-        ran_out_of_time = any(text.startswith(NO_TIME_LEFT) for text in self.problems)
-        is_broken_off = evidence.ended(self.problems) and not ran_out_of_time
-        reasons = [(self._reason(item), Origin.RIG if is_broken_off and item.result is None else origin_of_case(
-            item.result, item.problems, evidence)) for item in self.every_verdict if item.outcome not in ACCEPTED]
-        if self.ledger is None:
-            reasons.append((UNVERIFIED_WRITES, Origin.RIG if is_broken_off and not self.load else Origin.IMAGE))
-        return [*reasons, *((text, origin_of_problem(text, evidence)) for text in self.problems),
-                *((text, Origin.IMAGE) for text in self.sweep_problems)]
+        return [*(self._reason(item) for item in self.every_verdict if item.outcome not in ACCEPTED),
+                *([UNVERIFIED_WRITES] if self.ledger is None else []), *self.problems, *self.sweep_problems]
 
     @staticmethod
     def _reason(item: InjectionVerdict) -> str:
@@ -141,8 +126,7 @@ class SoakRun:
             "schema": SUMMARY_SCHEMA, "overall": overall, "exitCode": EXIT_CODES[overall],
             **self.plan.identity, "part": self.plan.request.part, "serverDigest": self.server_digest,
             "startedAt": self.started_at, "endedAt": self.ended_at, "overlaps": overlap_counts(injections),
-            "sweepProblems": self.sweep_problems, "rigReasons": self.reasons_of(Origin.RIG),
-            "soakReasons": self.reasons_of(Origin.SOAK),
+            "sweepProblems": self.sweep_problems,
             "refusedCalls": [call.to_dict() for call in self.refused_calls],
             "plannedCount": len(verdicts), "executedCount": sum(result.executed for result in results),
             "counts": {name: statuses[name] for name in COUNT_KEYS},

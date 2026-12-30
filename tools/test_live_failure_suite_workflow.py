@@ -265,7 +265,7 @@ def test_a_verdict_only_reads_all_of_history_and_never_displaces_a_waiting_soak(
     [judge] = [step for step in verdict["steps"] if "soak/command.py combine" in str(step.get("run", ""))]
     assert "pipefail" in judge["run"] and "${{" not in judge["run"]
     assert verdict["steps"][0]["with"]["fetch-depth"] == 0
-    for name in ("claims", "rig_faults", "corrections", "explanations"):
+    for name in ("claims", "rig_faults", "explanations"):
         assert judge["env"][f"SOAK_{name.upper()}"] == f"${{{{ inputs.soak_{name} }}}}"
         assert f'--{name.replace("_", "-")} "$SOAK_{name.upper()}"' in judge["run"]
 
