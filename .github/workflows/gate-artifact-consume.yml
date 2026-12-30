@@ -34,8 +34,9 @@
 #                 CRITICAL: a `skipped` is only ever recorded when the ROOT CAUSE is genuinely
 #                 not-published / unresolvable-external-dep. A malformed artifact (build fails, import
 #                 throws, tarball won't init, chart renders nothing) still FAILS even in bootstrap.
-#   strict (Phase 2 / real cut) — any non-pass (blocked OR skipped) and any LOCAL source fallback
-#                 fails the gate. Only exact published bytes can satisfy a real release cell.
+#   strict (Phase 2 / real cut) — any non-pass (blocked OR skipped) and any non-published
+#                 (local or staging) source fallback fails the gate. Only exact published bytes can
+#                 satisfy a real release cell.
 #
 # Emits gate-report.json (schema: {platform_label, generatedAt, enforcement, overallStatus,
 # gates:[{gate,status,why,source,evidence_url}]}) as an artifact for the release train / AI to
@@ -763,6 +764,7 @@ jobs:
             else
               # A partial download must not be mistaken for a tarball by a later source.
               rm -f "$WORK/pinned-archive.tgz"
+              STATUS=fail; WHY="pinned honua-iac archive download failed ($IAC_ARCHIVE_URL)"
               echo "pinned archive download failed:"; tail -n 5 /tmp/tf-staging.log || true
             fi
             echo "::endgroup::"
@@ -1029,7 +1031,7 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u honua --password-stdin >/tmp/docker-login.log 2>&1 || true
           # Both tag and digest come from the candidate manifest; never substitute a floating tag.
           if docker pull "${PINNED_SERVER_IMAGE}@${PINNED_SERVER_DIGEST}" >/tmp/docker-pull.log 2>&1; then
-            IMG="${PINNED_SERVER_IMAGE}@${PINNED_SERVER_DIGEST}"; SOURCE=staging; STATUS=have-image
+            IMG="${PINNED_SERVER_IMAGE}@${PINNED_SERVER_DIGEST}"; SOURCE=published; STATUS=have-image
           fi
           [ "$STATUS" = "have-image" ] || { echo "staging pull miss (expected until publish lands):"; tail -n 5 /tmp/docker-pull.log || true; }
           echo "::endgroup::"
@@ -1174,10 +1176,12 @@ jobs:
           if [ -n "$GRPC_NUPKG_ID" ]; then
             echo "::group::Try PUBLISHED (manifest-pinned ${GRPC_NUPKG_ID} ${GRPC_VERSION} from nuget.org)"
             ID_LOWER="$(printf '%s' "$GRPC_NUPKG_ID" | tr '[:upper:]' '[:lower:]')"
-            URL="https://api.nuget.org/v3-flatcontainer/${ID_LOWER}/${GRPC_VERSION}/${ID_LOWER}.${GRPC_VERSION}.nupkg"
+            VER_LOWER="$(printf '%s' "$GRPC_VERSION" | tr '[:upper:]' '[:lower:]')"
+            URL="https://api.nuget.org/v3-flatcontainer/${ID_LOWER}/${VER_LOWER}/${ID_LOWER}.${VER_LOWER}.nupkg"
             if curl -fsSL --retry 3 -o "$WORK/grpc.nupkg" "$URL" >/tmp/grpc-staging.log 2>&1; then
               ACTUAL="sha256:$(sha256sum "$WORK/grpc.nupkg" | cut -d' ' -f1)"
               if [ "$ACTUAL" != "$GRPC_NUPKG_SHA256" ]; then
+                rm -f "$WORK/grpc.nupkg"
                 STATUS=fail; WHY="pinned ${GRPC_NUPKG_ID} ${GRPC_VERSION} digest $ACTUAL is not the manifest's $GRPC_NUPKG_SHA256"
               elif mkdir -p "$WORK/pkg" && unzip -q "$WORK/grpc.nupkg" 'proto/*' -d "$WORK/pkg" >/tmp/grpc-unzip.log 2>&1 \
                    && [ -n "$(find "$WORK/pkg/proto" -name '*.proto' | head -n1)" ]; then
@@ -1186,6 +1190,8 @@ jobs:
                 STATUS=fail; WHY="pinned ${GRPC_NUPKG_ID} ${GRPC_VERSION} ships no proto/ sources"; tail -n 5 /tmp/grpc-unzip.log || true
               fi
             else
+              rm -f "$WORK/grpc.nupkg"
+              STATUS=fail; WHY="pinned ${GRPC_NUPKG_ID} ${GRPC_VERSION} download failed ($URL)"
               echo "pinned package download failed:"; tail -n 5 /tmp/grpc-staging.log || true
             fi
             echo "::endgroup::"
@@ -1305,7 +1311,7 @@ jobs:
             --arg ts "$(date -u +%FT%TZ)" \
             --arg run "$RUN_URL" '
             def decided(enf):
-              if .status=="pass" and enf=="strict" and .source=="local" then "fail"
+              if .status=="pass" and enf=="strict" and (.source=="local" or .source!="published") then "fail"
               elif .status=="pass" then "pass"
               # skipped = a publish-dependent consume that honestly cannot run in a no-publish dry-run
               # cut. Tolerated under bootstrap (does not reduce the gate); a real cut strict forbids it.
