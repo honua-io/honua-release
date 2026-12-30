@@ -8,6 +8,7 @@ from gate_leftovers.kinds import (
     BUCKET, KEPT, KINDS, LOG_GROUP, PARAMETER, RECORDED_TYPES, ROLE, SECRET, VAULT, Leftover,
 )
 from gate_leftovers.records import Candidate
+from gate_leftovers.registrations import REMOVE_REASON, read_registrations
 from gate_leftovers.rules import NO_OWNER_REASON, UNREADABLE_REASON, Judge, Kept, Protected
 from gate_leftovers.usage import User
 from gate_stacks import GATE_PREFIX
@@ -28,6 +29,10 @@ class Listing:
     @property
     def unreadable(self) -> int:
         return sum(item.reason == UNREADABLE_REASON for item in self.kept)
+
+    @property
+    def to_remove(self) -> int:
+        return sum(item.reason == REMOVE_REASON for item in self.kept)
 
 
 def protected_stack_states(account: Account, protected: Protected) -> list[dict]:
@@ -91,6 +96,12 @@ def list_leftovers(account: Account, protected: Protected) -> Listing:
         except READ_ERRORS as error:
             listing.kept.append(_unread(name, error))
     listing.kept += _unhandled(account)
+    try:
+        registrations = read_registrations(account)
+        listing.kept += registrations.left
+        listing.judged |= registrations.known
+    except READ_ERRORS as error:
+        listing.kept.append(_unread('registrations with Systems Manager', error))
     try:
         listing.kept += _unproven(account, listing.judged)
     except READ_ERRORS as error:

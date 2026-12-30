@@ -41,6 +41,7 @@ class FakeAccount:
         self.pools, self.secrets, self.keys, self.roles = {}, {}, {}, {}
         self.trails, self.recorders, self.channels, self.aliases, self.tagged = [], [], [], {}, []
         self.objects, self.locked_buckets, self.failing, self.calls = {}, set(), {}, []
+        self.nodes, self.activations = {}, {}
         self.add_stack('long-lived', serial='b0', status='CREATE_COMPLETE')
 
     def add_stack(self, name, serial='a1', status='DELETE_COMPLETE', **fields):
@@ -116,6 +117,22 @@ class FakeAccount:
         self.record(stack, ('WatchdogState', 'AWS::SSM::Parameter', name))
         self.parameters[name] = CREATED
         return name
+
+    def register(self, stack_name, name='mi-1', role='service-role/HonuaGateFaultAgent', gate_tags=None):
+        tags = {**(GATE_TAGS if gate_tags is None else gate_tags), 'honua:stack-name': stack_name}
+        self.nodes[name] = {'tags': tags, 'shown': {'InstanceId': name, 'IamRole': role, 'PingStatus': 'Online'}}
+        self.activations[f'activation-of-{name}'] = {
+            'ActivationId': f'activation-of-{name}', 'IamRole': role, 'Tags': pairs(tags)}
+        return name
+
+    def _describe_instance_information(self, args):
+        kind, *by_tag = json.loads(option(args, '--filters'))
+        assert kind == {'Key': 'ResourceType', 'Values': ['ManagedInstance']}
+        return {'InstanceInformationList': [node['shown'] for node in self.nodes.values() if all(
+            node['tags'].get(item['Key'].removeprefix('tag:')) in item['Values'] for item in by_tag)]}
+
+    def _describe_activations(self, _args):
+        return {'ActivationList': list(self.activations.values())}
 
     def writes(self):
         return [command for command in self.calls if command[1].startswith(WRITES)]

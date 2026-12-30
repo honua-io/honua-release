@@ -65,7 +65,9 @@ def run_list(aws: Any, args: argparse.Namespace, protected: Protected) -> int:
               *_count_lines('Kept', Counter(f'{item.resource_type}, {item.reason}' for item in listing.kept))])
     if listing.unreadable:
         print(f'::error::{listing.unreadable} reads failed; what they concern is kept and the list is incomplete')
-    return 1 if listing.unreadable else 0
+    if listing.to_remove:
+        print(f'::error::{listing.to_remove} registrations with Systems Manager are left; an operator has to remove them')
+    return 1 if listing.unreadable or listing.to_remove else 0
 
 
 def run_delete(aws: Any, args: argparse.Namespace, protected: Protected) -> int:
