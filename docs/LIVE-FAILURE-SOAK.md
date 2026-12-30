@@ -104,8 +104,8 @@ Neither changes a result.
 4. Ask for a verdict that knows the excuse, as below. The run's own verdict still fails, because a run keeps its inputs.
 
 A fix that needs a change in this repository cannot be repeated this way, because the re-run does not contain it. Then,
-and after a refusal during a fault, the server commit stays red. An empty server commit does not clear that: the later
-verdict lists the red attempts of the earlier commit. So find missing permissions with a short run before a long soak.
+and after a refusal during a fault, the server commit stays red. Any new server commit starts clean, also an empty one;
+its verdict lists the red attempts of the earlier commits. So find missing permissions with a short run before a long soak.
 
 An attempt is named as in the name of its report, `<run id><two digits of the part>-<attempt>`:
 
@@ -122,7 +122,7 @@ proved that fault. **Hard worker death is not covered**: ECS asks every worker t
 shows yet that a job finishes when its worker dies without warning. Every verdict says so in its `notices`.
 
 A verdict is as old as its oldest good part: `observedAt` is the time that part ended, and not the time of the verdict.
-Each case has its own `observedAt`.
+Each case has its own `observedAt`. A verdict with a part that has no time is `incomplete`.
 
 `summary.json` has one verdict for each injection, with the requests that failed and what the inbox said, the mean and
 worst recovery, `missingProof`, and `notCovered`: the faults no soak can inject yet, each with what it needs. While a
@@ -137,6 +137,11 @@ Dispatch `live-failure-suite.yml` with `case_set: soak`, a `server_image`, a `ba
 python3 tools/live_failure_suite/soak/command.py plan --stack-name honua-gate-1 --stack-variant high-availability \
   --seed 7 --part 1 --minutes 170 --bad-image-uri <repository>@sha256:<digest> --out /tmp/soak
 ```
+
+**Try a run without AWS first.** With `soak_dry_run: true` the same workflow draws the matrix, plans every part, uploads
+the reports and asks for the verdict, but each part stops before it assumes a role. The run always ends red: its verdict
+is a `fail`, and later verdicts list its parts as never begun. What counts is the step "Check that the dry run went as a
+soak would, up to AWS". It says nothing about the roles, the reservation of the account or the server.
 
 The same seed, minutes and variant draw the same faults only from the same catalogue, which `catalogue` identifies.
 

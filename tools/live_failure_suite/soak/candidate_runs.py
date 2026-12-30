@@ -219,11 +219,12 @@ def _attempt(source: RunSource, run: dict[str, Any], facts: tuple[dict[str, Any]
     return PartAttempt(
         run["id"], run["head_sha"], part, number, ServerImage(name["digest"], name["source"]),
         job["status"] == "completed", failed,
-        _summary(source, run["id"], f"{install_id(run['id'], part)}-{number}"))
+        read_report(source, run["id"], (f"{install_id(run['id'], part)}-{number}", "summary.json")))
 
 
-def _summary(source: RunSource, run_id: int, token: str) -> dict[str, Any] | None:
-    """None when the attempt ended before its soak, or its report has expired or was deleted."""
+def read_report(source: RunSource, run_id: int, wanted: tuple[str, str]) -> dict[str, Any] | None:
+    """One file of an attempt's report. None when the attempt did not write it, or its report expired or was deleted."""
+    token, file_name = wanted
     name = quote(f"live-failure-suite-{token}")
     found = source.read(f"repos/{source.repository}/actions/runs/{run_id}/artifacts?name={name}")["artifacts"]
     kept = [item for item in found if not item["expired"]]
@@ -231,4 +232,4 @@ def _summary(source: RunSource, run_id: int, token: str) -> dict[str, Any] | Non
         return None
     content = source.download(f"repos/{source.repository}/actions/artifacts/{kept[0]['id']}/zip")
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        return json.loads(archive.read("summary.json")) if "summary.json" in archive.namelist() else None
+        return json.loads(archive.read(file_name)) if file_name in archive.namelist() else None

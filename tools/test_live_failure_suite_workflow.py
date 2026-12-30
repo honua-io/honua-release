@@ -185,7 +185,7 @@ def test_a_soak_is_found_by_the_digest_in_the_name_of_its_jobs_and_by_nothing_th
     found = PART_JOB_RE.fullmatch(form.format(2, 5, digest, "1" * 40))
     assert (found["part"], found["parts"], found["digest"], found["source"]) == ("2", "5", digest, "1" * 40)
     title = doc["run-name"]
-    assert f"format('{SOAK_TITLE}{{0}}', inputs.stack_variant)" in title
+    assert f"format('{SOAK_TITLE}{{0}}{{1}}', inputs.stack_variant, inputs.soak_dry_run && ', dry run' || '')" in title
     assert not "Soak verdict on run".startswith(SOAK_TITLE) and "image" not in title
     assert not re.search(r"\$\{\{[^}]*(server_image|good_image_uri|bad_image_uri)", text)
 

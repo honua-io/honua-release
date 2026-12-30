@@ -137,11 +137,13 @@ class ImageVerdict:
         first = next(iter(good.values()))
         injections = [injection for summary in good.values() for injection in summary["injections"]]
         absent = [str(part) for part in range(1, first["parts"] + 1) if part not in good]
+        observed = _oldest([observed_at(summary["endedAt"]) for summary in good.values()])
         missing = [*([f"parts not proven: {', '.join(absent)}"] if absent else []),
+                   *(["the time of every part, so how old this proof is"] if observed is None else []),
                    *missing_proof(StackVariant(first["stackVariant"]), injections)]
         return {**{name: first[name] for name in SHARED_FACTS if name != "schema"},
                 **_verdict(missing, [*reasons, *unproven_claims(self._question.claims, injections)]),
-                "observedAt": _oldest([observed_at(summary["endedAt"]) for summary in good.values()]),
+                "observedAt": observed,
                 "overlaps": overlap_counts(injections), "injectionCount": len(injections),
                 "needsAnotherVariant": first["needsAnotherVariant"], "notCovered": first["notCovered"]}
 

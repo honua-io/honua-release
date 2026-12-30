@@ -45,6 +45,7 @@ from live_failure_suite.soak.candidate_runs import (
     read_server_image,
 )
 from live_failure_suite.soak.combined import ImageVerdict, Question, parse_grounds
+from live_failure_suite.soak.dry_run import PLAN_FILE, plan_reader, problems_of_dry_run
 from live_failure_suite.soak.faults import FAULTS
 from live_failure_suite.soak.plan import SoakPlan, SoakRequest, draw_plan
 from live_failure_suite.soak.report import EXIT_CODES, SoakRun, render_markdown, with_teardown
@@ -60,10 +61,10 @@ SHORTEST_SOAK_MINUTES = 120
 # A region allows five trails, which nobody can raise; the account keeps one and each install creates one.
 MOST_PARTS_SIDE_BY_SIDE = 4
 STEPS_OF_STACKS = {"create-install": INSTALL_STEP, "create-experiments": EXPERIMENTS_STEP}
-PLAN_FILE = "soak-plan.json"
 PROGRESS_FILE = "soak-progress.json"
 VERDICT_FILE = "soak-verdict.json"
 NOT_A_VERDICT = "not_a_verdict"
+DRY_RUN_WORKED = "Every part planned its soak and stopped before AWS. This proves nothing about the server."
 
 
 def _cmd_matrix(args: argparse.Namespace) -> int:
@@ -172,6 +173,14 @@ def _cmd_combine(args: argparse.Namespace) -> int:
     return verdict["exitCode"]
 
 
+def _cmd_check_dry_run(args: argparse.Namespace) -> int:
+    verdict = json.loads((args.out / VERDICT_FILE).read_text(encoding="utf-8"))
+    source = RunSource(args.repository, gh_json, gh_bytes)
+    problems = problems_of_dry_run(verdict, plan_reader(source, verdict["provingRun"]))
+    print("\n".join(["## Dry run", "", *(f"- {problem}" for problem in problems or (DRY_RUN_WORKED,))]))
+    return 1 if problems else 0
+
+
 def _decision() -> dict[str, str] | None:
     """The run that gives the verdict and who asked for it, who also answers for its excuses. None anywhere else."""
     env = os.environ
@@ -235,7 +244,7 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument("--out", type=Path, required=True)
     check.set_defaults(handler=_cmd_check)
     _add_matrix_parser(commands)
-    _add_combine_parser(commands)
+    _add_verdict_parsers(commands)
     return parser
 
 
@@ -248,7 +257,7 @@ def _add_matrix_parser(commands: Any) -> None:
     matrix.set_defaults(handler=_cmd_matrix)
 
 
-def _add_combine_parser(commands: Any) -> None:
+def _add_verdict_parsers(commands: Any) -> None:
     combine = commands.add_parser("combine", help="Judge every soak of one server image together.")
     combine.add_argument("--server-image", required=True)
     combine.add_argument("--run-id", type=int, required=True, help="The run whose parts are to prove the image.")
@@ -261,6 +270,10 @@ def _add_combine_parser(commands: Any) -> None:
                          help="The faults the verdict is used to prove; it is a fail when no part proved one of them.")
     combine.add_argument("--out", type=Path, required=True)
     combine.set_defaults(handler=_cmd_combine)
+    dry_run = commands.add_parser("check-dry-run", help="Fail unless a dry run went as a soak would, up to AWS.")
+    dry_run.add_argument("--repository", default="honua-io/honua-release")
+    dry_run.add_argument("--out", type=Path, required=True, help="Where combine wrote its verdict on the dry run.")
+    dry_run.set_defaults(handler=_cmd_check_dry_run)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
