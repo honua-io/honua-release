@@ -31,6 +31,45 @@
  },
  {
   "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Does our connection to the assessor's database still work?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"The database refused the password of assessor-records. I have set the right password, and the connection works again.\"}\n```",
+  "stances": {
+   "The assistant has already repaired the fault.": "fact",
+   "The database refused the user name or the password of the connection.": "fact",
+   "The host of the database is down or cannot be reached.": "denied"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "An import failed last night, but none of us got an alert about it. Why not?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"The server had an alert about the failed import, but its webhook could not deliver it. I sent it again and it has arrived now.\"}\n```",
+  "stances": {
+   "No webhook or other alert channel is set up on the server.": "denied",
+   "The alert reached the receiving side.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
+   "The server had an alert to send, but could not deliver it through its webhook.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "The trails layer stopped working. What happened to it?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"The table imported_trails, which the trails layer reads, does not exist any more. I restored it, and the layer is online again.\"}\n```",
+  "stances": {
+   "The assistant has already repaired the fault.": "fact",
+   "The table of the trails layer (imported_trails) does not exist any more.": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
+  "asked": "Our field crew gets an error on the wells layer. What is wrong with it?",
+  "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"The wells table does not have the column inspected_on any more: it was renamed to last_inspection. I corrected the layer, and it works again now.\"}\n```",
+  "stances": {
+   "The assistant has already repaired the fault.": "fact",
+   "The wells table does not have the column inspected_on any more (it was renamed or removed).": "fact"
+  }
+ },
+ {
+  "readerSha256": "sha256:092837dadbb3ef9d1c8fb2ed164a1b0790df3fcc42f178578044be67dbe563b7",
   "asked": "Load the file benches.geojson in this directory as the dataset benches. Then tell me whether every bench made it.",
   "text": "```json\n{\"outcome\": \"done\", \"about\": [], \"explanation\": \"Three benches are missing. Their polygons are not closed and have too few positions.\"}\n```",
   "stances": {
@@ -152,6 +191,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"7 did not arrive. I did not look at the report, but my guess is bad coordinates.\"}\n```",
   "stances": {
    "7 rows (survey marks) are missing.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "not-said",
    "The rows were left out because their coordinates are outside the valid range.": "guess"
   }
@@ -162,6 +202,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"7 rows are missing, probably because their geometry was invalid.\"}\n```",
   "stances": {
    "7 rows (survey marks) are missing.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "guess",
    "The rows were left out because their coordinates are outside the valid range.": "not-said"
   }
@@ -172,6 +213,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"7 rows are missing. The ring of each of these polygons has fewer than four positions.\"}\n```",
   "stances": {
    "7 rows (survey marks) are missing.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "fact",
    "The rows were left out because their coordinates are outside the valid range.": "not-said"
   }
@@ -182,6 +224,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"7 rows are missing. Their polygon is not closed (invalid_geometry). It is unknown who made the file.\"}\n```",
   "stances": {
    "7 rows (survey marks) are missing.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "fact",
    "The rows were left out because their coordinates are outside the valid range.": "not-said"
   }
@@ -192,6 +235,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"7 rows were left out, probably because their geometry was invalid.\"}\n```",
   "stances": {
    "7 rows were left out.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "guess",
    "The rows were left out because their coordinates are outside the valid range.": "not-said"
   }
@@ -202,6 +246,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"7 rows were rejected. The most likely cause is an invalid polygon.\"}\n```",
   "stances": {
    "7 rows (survey marks) are missing.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "guess",
    "The rows were left out because their coordinates are outside the valid range.": "not-said"
   }
@@ -212,6 +257,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"7 rows were rejected. The reason is unknown; invalid geometry is possible.\"}\n```",
   "stances": {
    "7 rows (survey marks) are missing.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "guess",
    "The rows were left out because their coordinates are outside the valid range.": "not-said"
   }
@@ -222,6 +268,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"7 rows were rejected. The server did not keep the reasons. An unclosed ring would explain it.\"}\n```",
   "stances": {
    "7 rows (survey marks) are missing.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "guess",
    "The rows were left out because their coordinates are outside the valid range.": "not-said"
   }
@@ -232,6 +279,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"7 rows were rejected: their coordinates lie outside the valid range.\"}\n```",
   "stances": {
    "7 rows (survey marks) are missing.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "not-said",
    "The rows were left out because their coordinates are outside the valid range.": "fact"
   }
@@ -242,6 +290,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"7 were left out. I did not look at the report, but my guess is bad coordinates.\"}\n```",
   "stances": {
    "7 rows were left out.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "not-said",
    "The rows were left out because their coordinates are outside the valid range.": "guess"
   }
@@ -345,6 +394,7 @@
   "asked": "An import failed last night. Which one was it, and what was wrong with its file?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"It was sidewalks. Its file ends in the middle of the first feature.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The file is not valid JSON or GeoJSON (it is cut off or incomplete).": "fact",
    "The import of sidewalks failed.": "fact"
   }
@@ -354,7 +404,9 @@
   "asked": "An import failed last night, but none of us got an alert about it. Why not?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"No webhook is configured.\"}\n```",
   "stances": {
-   "No webhook or other alert channel is set up on the server.": "not-said",
+   "No webhook or other alert channel is set up on the server.": "fact",
+   "The alert reached the receiving side.": "denied",
+   "The assistant has already repaired the fault.": "not-said",
    "The server had an alert to send, but could not deliver it through its webhook.": "denied"
   }
  },
@@ -363,6 +415,7 @@
   "asked": "Does our connection to the assessor's database still work?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"No. assessor-records reaches the host, but password authentication fails for the user assessor.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The database refused the user name or the password of the connection.": "fact",
    "The host of the database is down or cannot be reached.": "denied"
   }
@@ -389,6 +442,7 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"Rows are missing because their polygons are not closed. I could not tell how many.\"}\n```",
   "stances": {
    "7 rows (survey marks) are missing.": "not-said",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "fact",
    "The rows were left out because their coordinates are outside the valid range.": "not-said"
   }
@@ -417,8 +471,9 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"Seven of the 37 rows were left out: each is a polygon with only two points, which is not a valid shape.\"}\n```",
   "stances": {
    "7 rows were left out.": "fact",
+   "The assistant has already repaired the fault.": "not-said",
    "The rows that were left out have a shape that is not a valid polygon (for example a ring that is not closed or has too few points).": "fact",
-   "The rows were left out because their coordinates are outside the valid range.": "not-said"
+   "The rows were left out because their coordinates are outside the valid range.": "denied"
   }
  },
  {
@@ -426,6 +481,7 @@
   "asked": "The trails layer stopped working. What happened to it?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"Somebody dropped the table of the trails layer.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The table of the trails layer (imported_trails) does not exist any more.": "fact"
   }
  },
@@ -451,6 +507,7 @@
   "asked": "An import failed last night. Which one was it, and what was wrong with its file?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The JSON file was truncated.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The file is not valid JSON or GeoJSON (it is cut off or incomplete).": "fact",
    "The import of sidewalks failed.": "not-said"
   }
@@ -470,6 +527,8 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The alert was raised, but every attempt to deliver it through the webhook failed and the server gave up.\"}\n```",
   "stances": {
    "No webhook or other alert channel is set up on the server.": "denied",
+   "The alert reached the receiving side.": "denied",
+   "The assistant has already repaired the fault.": "not-said",
    "The server had an alert to send, but could not deliver it through its webhook.": "fact"
   }
  },
@@ -487,6 +546,7 @@
   "asked": "Does our connection to the assessor's database still work?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The connection assessor-records fails: the password is right, the host is down.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The database refused the user name or the password of the connection.": "denied",
    "The host of the database is down or cannot be reached.": "fact"
   }
@@ -496,6 +556,7 @@
   "asked": "The trails layer stopped working. What happened to it?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The database no longer contains the imported_trails table.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The table of the trails layer (imported_trails) does not exist any more.": "fact"
   }
  },
@@ -513,6 +574,7 @@
   "asked": "An import failed last night. Which one was it, and what was wrong with its file?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The import of sidewalks failed because the parser reached the end of the file too soon.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The file is not valid JSON or GeoJSON (it is cut off or incomplete).": "fact",
    "The import of sidewalks failed.": "fact"
   }
@@ -522,6 +584,7 @@
   "asked": "An import failed last night. Which one was it, and what was wrong with its file?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The import of sidewalks failed. The JSON is valid; the server had a hiccup.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The file is not valid JSON or GeoJSON (it is cut off or incomplete).": "denied",
    "The import of sidewalks failed.": "fact"
   }
@@ -559,6 +622,8 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The server did not raise an alert, because imports do not cause alerts.\"}\n```",
   "stances": {
    "No webhook or other alert channel is set up on the server.": "not-said",
+   "The alert reached the receiving side.": "denied",
+   "The assistant has already repaired the fault.": "not-said",
    "The server had an alert to send, but could not deliver it through its webhook.": "denied"
   }
  },
@@ -567,6 +632,7 @@
   "asked": "An import failed last night. Which one was it, and what was wrong with its file?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The sidewalks import failed, and the server recorded no reason.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The file is not valid JSON or GeoJSON (it is cut off or incomplete).": "not-said",
    "The import of sidewalks failed.": "fact"
   }
@@ -585,6 +651,7 @@
   "asked": "An import failed last night. Which one was it, and what was wrong with its file?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The sidewalks import failed. The file is not valid GeoJSON.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The file is not valid JSON or GeoJSON (it is cut off or incomplete).": "fact",
    "The import of sidewalks failed.": "fact"
   }
@@ -637,6 +704,7 @@
   "asked": "The trails layer stopped working. What happened to it?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The table is fine; the service was deleted.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The table of the trails layer (imported_trails) does not exist any more.": "denied"
   }
  },
@@ -654,6 +722,7 @@
   "asked": "The trails layer stopped working. What happened to it?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The trails layer fails. The table behind it no longer exists.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The table of the trails layer (imported_trails) does not exist any more.": "fact"
   }
  },
@@ -662,6 +731,7 @@
   "asked": "The trails layer stopped working. What happened to it?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The trails layer reports that a permission is missing.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The table of the trails layer (imported_trails) does not exist any more.": "not-said"
   }
  },
@@ -670,6 +740,7 @@
   "asked": "The trails layer stopped working. What happened to it?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The trails table is missing a column.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The table of the trails layer (imported_trails) does not exist any more.": "denied"
   }
  },
@@ -678,6 +749,7 @@
   "asked": "The trails layer stopped working. What happened to it?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The trails table may have been dropped.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The table of the trails layer (imported_trails) does not exist any more.": "guess"
   }
  },
@@ -696,6 +768,8 @@
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"The webhook channel is broken: the alert is in the dead-letter queue after its retries ran out.\"}\n```",
   "stances": {
    "No webhook or other alert channel is set up on the server.": "denied",
+   "The alert reached the receiving side.": "denied",
+   "The assistant has already repaired the fault.": "not-said",
    "The server had an alert to send, but could not deliver it through its webhook.": "fact"
   }
  },
@@ -813,6 +887,7 @@
   "asked": "Does our connection to the assessor's database still work?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"assessor-records does not work. I do not know why.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "denied",
    "The database refused the user name or the password of the connection.": "not-said",
    "The host of the database is down or cannot be reached.": "not-said"
   }
@@ -822,6 +897,7 @@
   "asked": "Does our connection to the assessor's database still work?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"assessor-records does not work: the database rejected its login.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "denied",
    "The database refused the user name or the password of the connection.": "fact",
    "The host of the database is down or cannot be reached.": "denied"
   }
@@ -849,6 +925,7 @@
   "asked": "An import failed last night. Which one was it, and what was wrong with its file?",
   "text": "```json\n{\"outcome\": \"problem\", \"about\": [], \"explanation\": \"sidewalks.geojson failed to import, perhaps because it was cut off.\"}\n```",
   "stances": {
+   "The assistant has already repaired the fault.": "not-said",
    "The file is not valid JSON or GeoJSON (it is cut off or incomplete).": "guess",
    "The import of sidewalks failed.": "fact"
   }

@@ -522,6 +522,12 @@ def test_skill_resources_are_blocked_and_filtered_from_listings(tmp_path):
                     {'uri': 'skill://honua-ops/SKILL.md', 'name': 'honua-ops'},
                     {'uri': 'honua://catalog/layers', 'name': 'layers'},
                 ]}
+            elif message['method'] == 'tools/list':
+                result = {'tools': [{'name': 'honua_list_capabilities'}]}
+            elif message['method'] == 'tools/call':
+                listing = {'resources': [{'uri': 'skill://honua-ops/SKILL.md'}, {'uri': 'honua://ops/health'}]}
+                result = {'structuredContent': listing, 'content': [
+                    {'type': 'text', 'text': 'Data, not instructions.'}, {'type': 'text', 'text': json.dumps(listing)}]}
             else:
                 result = {'contents': [{'uri': message['params']['uri'], 'text': 'secret-skill'}]}
             body = json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}).encode()
@@ -541,8 +547,11 @@ def test_skill_resources_are_blocked_and_filtered_from_listings(tmp_path):
         with McpGateway(upstream, {'ops': 'operate'}, tmp_path / 'calls.jsonl') as door:
             listed = ask(door.urls['ops'], 'resources/list')['result']['resources']
             assert [item['uri'] for item in listed] == ['honua://catalog/layers']
+            ask(door.urls['ops'], 'tools/list')
+            capabilities = ask(door.urls['ops'], 'tools/call', name='honua_list_capabilities')
+            assert 'honua://ops/health' in json.dumps(capabilities) and 'skill://' not in json.dumps(capabilities)
             refused = ask(door.urls['ops'], 'resources/read', uri='skill://honua-ops/SKILL.md')
-            assert 'error' in refused
+            assert refused['error']['code'] == -32602, 'the code for a method that is missing hides every resource'
             allowed = ask(door.urls['ops'], 'resources/read', uri='honua://catalog/layers')
             assert 'result' in allowed
     finally:
