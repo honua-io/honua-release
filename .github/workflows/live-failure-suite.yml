@@ -26,6 +26,7 @@ on:
           - bake_probe
           - upgrade
           - load
+          - soak
           - custom
         default: core
       cases:
@@ -40,6 +41,16 @@ on:
         default: ""
       bad_image_uri:
         description: An image that cannot start, pinned by digest, for the bad-image cases
+        required: false
+        type: string
+        default: ""
+      soak_minutes:
+        description: How long the soak injects faults, 30 to 170 minutes
+        required: false
+        type: string
+        default: "120"
+      soak_seed:
+        description: Whole number that draws the soak's faults; a recorded one repeats that soak, none draws a new one
         required: false
         type: string
         default: ""
@@ -70,6 +81,8 @@ jobs:
       CASES: ${{ inputs.cases }}
       GOOD_IMAGE_URI: ${{ inputs.good_image_uri }}
       BAD_IMAGE_URI: ${{ inputs.bad_image_uri }}
+      SOAK_MINUTES: ${{ inputs.soak_minutes }}
+      SOAK_SEED: ${{ inputs.soak_seed || github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,18 +123,19 @@ jobs:
             || { echo "::error::server_image must be pinned by digest"; exit 1; }
           [[ -z "$HARNESS_COMMIT" || "$HARNESS_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
             || { echo "::error::harness_commit must be 40 lowercase hex characters"; exit 1; }
-          python3 tools/live_failure_suite/cli.py plan \
-            --stack-name "honua-gate-$GITHUB_RUN_ID" \
-            --stack-variant "$STACK_VARIANT" \
-            --good-image-uri "$GOOD_IMAGE_URI" \
-            --bad-image-uri "$BAD_IMAGE_URI" \
-            --case-set "$CASE_SET" \
-            --cases "$CASES" \
-            --out "$RUNNER_TEMP/live-failure-suite"
-          python3 tools/live_failure_suite/cli.py read-issue-states \
-            --case-set "$CASE_SET" \
-            --cases "$CASES" \
-            --out "$RUNNER_TEMP/live-failure-suite"
+          target=(--stack-name "honua-gate-$GITHUB_RUN_ID" --stack-variant "$STACK_VARIANT"
+                  --good-image-uri "$GOOD_IMAGE_URI" --bad-image-uri "$BAD_IMAGE_URI"
+                  --out "$RUNNER_TEMP/live-failure-suite")
+          if [[ "$CASE_SET" == soak ]]; then
+            python3 tools/live_failure_suite/soak/command.py plan "${target[@]}" \
+              --seed "$SOAK_SEED" --minutes "$SOAK_MINUTES"
+          else
+            python3 tools/live_failure_suite/cli.py plan "${target[@]}" --case-set "$CASE_SET" --cases "$CASES"
+            python3 tools/live_failure_suite/cli.py read-issue-states \
+              --case-set "$CASE_SET" \
+              --cases "$CASES" \
+              --out "$RUNNER_TEMP/live-failure-suite"
+          fi
           echo "harness_ref=${HARNESS_COMMIT:-trunk}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout the installer harness
@@ -222,7 +236,7 @@ jobs:
           role-session-name: honua-live-failure-${{ github.run_id }}
 
       - name: Run live failure suite cases
-        id: execute
+        if: inputs.case_set != 'soak'
         run: |
           set -euo pipefail
           umask 077
@@ -232,6 +246,25 @@ jobs:
             --harness harness --install-journal "$RUNNER_TEMP/gate-stack/stacks.json" \
             --case-set "$CASE_SET" \
             --cases "$CASES" \
+            --good-image-uri "$GOOD_IMAGE_URI" \
+            --bad-image-uri "$BAD_IMAGE_URI" \
+            --run-token "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --max-minutes 214 \
+            --out "$RUNNER_TEMP/live-failure-suite" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --execute
+
+      - name: Soak the install in random faults
+        if: inputs.case_set == 'soak'
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 tools/live_failure_suite/soak/command.py run \
+            --stack-name "honua-gate-$GITHUB_RUN_ID" \
+            --stack-variant "$STACK_VARIANT" \
+            --harness harness --install-journal "$RUNNER_TEMP/gate-stack/stacks.json" \
+            --seed "$SOAK_SEED" \
+            --minutes "$SOAK_MINUTES" \
             --good-image-uri "$GOOD_IMAGE_URI" \
             --bad-image-uri "$BAD_IMAGE_URI" \
             --run-token "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \

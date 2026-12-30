@@ -170,6 +170,13 @@ class GateStack:
         """The logical id of each of the install's alarms, by the alarm's name."""
         return {name: logical_id for logical_id, name in self.installation.resources.items() if "Alarm" in logical_id}
 
+    def active_alarms(self) -> frozenset[str]:
+        """The logical id of each of the install's alarms that is in ALARM now."""
+        ids = self.alarm_ids()
+        found = self._aws("cloudwatch", "describe-alarms", *EVERY_ALARM_TYPE, "--alarm-names", *ids)
+        return frozenset(ids[alarm["AlarmName"]] for kind in ("MetricAlarms", "CompositeAlarms")
+                         for alarm in found.get(kind) or [] if alarm["StateValue"] == "ALARM")
+
     def fired_alarms(self, since: str) -> list[dict[str, Any]]:
         """Every time one of the install's metric alarms entered ALARM, and the composite alarms still in ALARM: AWS
         shows a composite alarm's history only to a role that may read every alarm of the account."""

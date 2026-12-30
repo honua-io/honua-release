@@ -11,6 +11,8 @@ from tools.live_failure_suite import StackVariant, resolve_cases
 from tools.live_failure_suite.cases import CASE_SETS
 from tools.live_failure_suite.injectors import validate_case_variant
 from tools.live_failure_suite.issue_states import ACCESS
+from tools.live_failure_suite.soak.command import LONGEST_SOAK_MINUTES, SHORTEST_SOAK_MINUTES
+from tools.live_failure_suite.soak.steady_load import IMPORTS_END_LIMIT_SECONDS
 from tools.live_failure_suite.suite_runner import CLEAN_UP_RESERVE_SECONDS, INBOX_SETTLE_SECONDS, PROCEDURES
 
 WORKFLOW_PATH = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "live-failure-suite.yml"
@@ -127,7 +129,7 @@ def test_the_suite_updates_its_install_with_the_checked_out_installers_script():
 def test_the_suite_ends_before_the_fault_role_and_the_job_do():
     _, doc = _load_workflow()
     inputs = doc.get("on", doc.get(True))["workflow_dispatch"]["inputs"]
-    dispatchable_sets = [name for name in inputs["case_set"]["options"] if name != "custom"]
+    dispatchable_sets = [name for name in inputs["case_set"]["options"] if name not in ("custom", "soak")]
     job = doc["jobs"]["live-failure-suite"]
     [run] = [step["run"] for step in job["steps"] if "cli.py run" in str(step.get("run", ""))]
     [fault_role] = [step["with"] for step in job["steps"] if "role-duration-seconds" in step.get("with", {})]
@@ -154,3 +156,16 @@ def test_the_validators_the_publisher_requires_are_installed_before_any_role_is_
     assert "-r harness/aws/cloudformation/container-product/requirements-dev.txt" in script
     assert 'harness/aws/scripts/install-cfn-guard.py "$RUNNER_TEMP/cfn-bin/cfn-guard"' in script
     assert 'echo "$RUNNER_TEMP/cfn-bin" >> "$GITHUB_PATH"' in script
+
+
+def test_a_soak_ends_before_the_fault_role_does_and_its_choices_are_in_range():
+    _, doc = _load_workflow()
+    job = doc["jobs"]["live-failure-suite"]
+    [soak] = [step for step in job["steps"] if "soak/command.py run" in str(step.get("run", ""))]
+    [suite] = [step for step in job["steps"] if "/cli.py run" in str(step.get("run", ""))]
+    assert (soak["if"], suite["if"]) == ("inputs.case_set == 'soak'", "inputs.case_set != 'soak'")
+    minutes = int(re.search(r"--max-minutes (\d+)", soak["run"])[1])
+    reserved = CLEAN_UP_RESERVE_SECONDS + INBOX_SETTLE_SECONDS + IMPORTS_END_LIMIT_SECONDS
+    assert LONGEST_SOAK_MINUTES * 60 + reserved <= minutes * 60
+    default = int(doc.get("on", doc.get(True))["workflow_dispatch"]["inputs"]["soak_minutes"]["default"])
+    assert SHORTEST_SOAK_MINUTES <= default <= LONGEST_SOAK_MINUTES

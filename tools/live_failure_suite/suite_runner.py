@@ -82,7 +82,10 @@ class CaseRunner:
         self._context = context
         probe = DataProbe(f"{spec.case_id}-{context.client_token}", harness.layer.transport())
         self._session = CaseSession(harness, spec, probe)
-        self._procedure = PROCEDURES[spec.case_id](harness, self._session, context)
+        self._procedure = self.procedure_type(spec)(harness, self._session, context)
+
+    def procedure_type(self, spec: CaseSpec) -> type[Procedure]:
+        return PROCEDURES[spec.case_id]
 
     def run(self) -> CaseObservation:
         """Observe the case; anything that goes wrong, clean-up included, becomes the observation's error."""

@@ -68,6 +68,8 @@ class InjectionKind(str, Enum):
     WORKER_MID_JOB = "worker_mid_job"
     CREDENTIAL_ROTATION = "credential_rotation"
     BAKE_TIME_PROBE = "bake_time_probe"
+    DIRECT_CALL = "direct_call"
+    HELD_ALARM = "held_alarm"
 
 
 class OutcomeStatus(str, Enum):

@@ -30,6 +30,8 @@ PROBE_LOCATION = {"type": "Point", "coordinates": [-157.8583, 21.3069]}
 # Plain words, so that the import types both columns as text.
 SEED_PROPERTIES = {"probe_id": "seed", "written_at": "seed"}
 EDIT_CAPABILITIES = ["Query", "Create", "Update", "Delete"]
+FEATURE_HEADERS = {"Content-Type": "application/geo+json"}
+PAGE_FEATURES = 1000
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,11 @@ def published_collection(publication: BackgroundJob) -> str:
     return str(publication.state["storageLayerId"])
 
 
+def _probe_feature(probe_id: str, written_at: str) -> str:
+    return json.dumps({"type": "Feature", "geometry": PROBE_LOCATION,
+                       "properties": {"probe_id": probe_id, "written_at": written_at}})
+
+
 class ProbeLayer:
     def __init__(self, api: ServiceApi, name: str) -> None:
         self._api = api
@@ -192,11 +199,23 @@ class ProbeLayer:
         properties = feature.get("properties") or {}
         return {"probeId": properties.get("probe_id"), "writtenAt": properties.get("written_at")}
 
+    def replace_feature(self, feature_id: str, probe_id: str, written_at: str) -> None:
+        self._api.request("PUT", f"{self._items()}/{quote(feature_id)}", data=_probe_feature(probe_id, written_at),
+                          headers=FEATURE_HEADERS)
+
+    def stored_features(self) -> list[tuple[str, str]]:
+        """The probe id and time of every feature in the collection, read page by page."""
+        stored: list[tuple[str, str]] = []
+        while True:
+            page = self._api.request("GET", self._items(), params={"limit": PAGE_FEATURES, "offset": len(stored)})
+            features = page.get("features") or []
+            if not features:
+                return stored
+            stored += [(str(item["properties"]["probe_id"]), str(item["properties"]["written_at"])) for item in features]
+
     def _create_feature(self, probe_id: str, written_at: str) -> str:
-        feature = {"type": "Feature", "geometry": PROBE_LOCATION,
-                   "properties": {"probe_id": probe_id, "written_at": written_at}}
         created = self._api.request(
-            "POST", self._items(), data=json.dumps(feature), headers={"Content-Type": "application/geo+json"})
+            "POST", self._items(), data=_probe_feature(probe_id, written_at), headers=FEATURE_HEADERS)
         feature_id = str(created.get("id") or "")
         if not feature_id:
             raise ServiceError("the service accepted a probe write without naming the feature", CREATED)
