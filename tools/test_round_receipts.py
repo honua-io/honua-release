@@ -3,9 +3,11 @@ from __future__ import annotations
 import hashlib
 
 import datetime as dt
+import io
 import json
 import os
 import subprocess
+import zipfile
 
 import pytest
 
@@ -269,14 +271,34 @@ PACKAGED_IMAGE = f"ghcr.io/honua-io/honua-server@{INSTALL['imageDigest']}"
 PACKAGE_YAML = published_template(PACKAGED_IMAGE)
 PACKAGE_BODY = {'Mappings': {'Published': {'Server': {'Image': PACKAGED_IMAGE}}}, 'Resources': {'A': {'Type': 'x'}}, '\u00e9': 1}
 PACKAGE_JSON = json.dumps(PACKAGE_BODY, indent=2, ensure_ascii=False).encode() + b'\n'
-CONSOLE_HEX = '5' * 64
+CONSOLE_FILES = {'index.html': b'<!doctype html><base href="/console/">', 'config.json': b'{"apiBaseUrl":"/"}\n'}
+
+
+def _console_zip_bytes() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as archive:
+        for name, data in CONSOLE_FILES.items():
+            archive.writestr(name, data)
+    return buf.getvalue()
+
+
+CONSOLE_ZIP = _console_zip_bytes()
+CONSOLE_HEX = hashlib.sha256(CONSOLE_ZIP).hexdigest()
+
+
+def _served_console(url: str, **options) -> dict:
+    assert options.get('follow_redirects') is False and options.get('headers') and 'User-Agent' in options['headers']
+    rel = url.removeprefix(INSTALL['stackUrl'] + '/console/') or 'index.html'
+    assert options.get('max_bytes') == len(CONSOLE_FILES[rel])
+    return {'url': url, 'status': 200, 'redirected': False, 'headers': [], 'body': CONSOLE_FILES[rel]}
 
 
 def _package(tmp_path, template: bytes, digests: dict | None = None) -> rounds.InstalledFrom:
     (tmp_path / 'deploy.yaml').write_bytes(template)
+    (tmp_path / 'console.zip').write_bytes(CONSOLE_ZIP)
     manifest = {'version': 'rc', 'sha256': {'console.zip': CONSOLE_HEX} if digests is None else digests}
     (tmp_path / 'manifest.json').write_text(json.dumps(manifest))
-    return rounds.InstalledFrom(tmp_path, '4' * 40)
+    return rounds.InstalledFrom(tmp_path, '4' * 40, https_request=_served_console)
 
 
 def test_deployed_template_hash_is_the_body_or_its_canonical_json():
@@ -326,7 +348,8 @@ def test_no_body_or_no_packaged_console_is_refused(tmp_path):
                                    _package(tmp_path, PACKAGE_YAML, {'deploy.yaml': '6' * 64}))
 
 
-def test_observed_command_writes_the_package_identities_or_fails_closed(tmp_path, capsys):
+def test_observed_command_writes_the_package_identities_or_fails_closed(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(rounds, 'default_https_transport', lambda: _served_console)
     source = _package(tmp_path, PACKAGE_YAML)
     (tmp_path / 'install.json').write_text(json.dumps(INSTALL))
     (tmp_path / 'deployed.json').write_text(json.dumps({'TemplateBody': PACKAGE_YAML.decode()}))
