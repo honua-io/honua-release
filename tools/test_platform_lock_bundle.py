@@ -637,7 +637,7 @@ def test_bind_keeps_a_ruled_preview_chart_out_of_the_lock_and_its_ledger(candida
     tampered_model = copy.deepcopy(draft.lock)
     tampered_model["components"]["honua-helm"]["artifactIdentityModel"] = "published"
     tampered_model["components"]["honua-helm"].pop("outOfLock")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="must contain at least one released artifact"):
         bundle.bind(tampered_model, *paths, "2026.1-rc.1")
     tampered_ruling = copy.deepcopy(draft.lock)
     tampered_ruling["components"]["honua-helm"]["outOfLock"] = {"ruling": "different-ruling"}
@@ -671,5 +671,5 @@ def test_bom_readme_documents_lock_derived_released_bom():
                      "honua:coordinate", "honua:artifactSourceRevision", "promote.yml"):
         assert required in released
     assert "generate_bom.py" not in released
-    assert "test_generate_bom.py" not in released
+    assert "manifest-derived aggregate" not in readme
     assert "generate_bom.py" in gate_section and "bootstrap mode" in gate_section

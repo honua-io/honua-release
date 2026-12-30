@@ -1431,3 +1431,6 @@ def test_bom_verification_pins_exact_promote_trunk_identity():
         assert "promote.yml@.*" not in text, rel_path
         assert "--certificate-identity" in text, rel_path
         assert "promote.yml@refs/heads/trunk" in text, rel_path
+    for path in [REPO_ROOT / "tools/ai_compliance_render.py", *sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))]:
+        text = path.read_text(encoding="utf-8")
+        assert "--certificate-identity-regexp" not in text, path.relative_to(REPO_ROOT)

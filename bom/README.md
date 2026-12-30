@@ -35,4 +35,4 @@ genuinely fail (empty/failed SBOM, malformed manifest).
 
 **Still a stub:** ingesting each SDK/chart/iac component's *own* per-artifact SBOM so the platform BOM
 nests transitive deps (today only the server image is Syft-scanned per-artifact; the rest are covered by
-the manifest-derived aggregate), and SLSA provenance attestations beyond the keyless blob signatures.
+the lock-derived aggregate), and SLSA provenance attestations beyond the keyless blob signatures.
