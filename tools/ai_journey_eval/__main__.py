@@ -1,6 +1,8 @@
 """Run an AI-journey evaluation, or judge finished runs.
 
   PYTHONPATH=tools python3 -m ai_journey_eval run --template TEMPLATE --skill SKILL_DIR --output artifacts/NAME
+  PYTHONPATH=tools python3 -m ai_journey_eval run --part intake --template TEMPLATE --skill SKILL_DIR --output artifacts/NAME
+  PYTHONPATH=tools python3 -m ai_journey_eval run --part procedure --template TEMPLATE --operator-scripts DIR ...
   PYTHONPATH=tools python3 -m ai_journey_eval run --server-image IMAGE --skill SKILL_DIR --output artifacts/NAME
   PYTHONPATH=tools python3 -m ai_journey_eval retry artifacts/NAME --server-image IMAGE
   PYTHONPATH=tools python3 -m ai_journey_eval report artifacts/NAME [artifacts/OTHER ...]
@@ -20,7 +22,9 @@ import sys
 
 from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.campaign import CRASHED, Campaign, host_paths_to_hide, plan_trials, run_trials, tree_digest
+from ai_journey_eval.install_intake import InstallIntake
 from ai_journey_eval.install_parameters import InstallParameters
+from ai_journey_eval.install_procedure import InstallProcedure
 from ai_journey_eval.journey import ARMS, WITH_SKILL, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
 from ai_journey_eval.pass_rule import PASS, execution_problems, judge, split_summary, trial_key
@@ -33,7 +37,9 @@ DEFAULT_RUNS = 3
 DEFAULT_WORKERS = 4
 MAX_CRASH_RETRIES = 1
 SHARED_SCORER_FILES = tuple(Path(__file__).with_name(name) for name in ('journey.py', 'campaign.py', 'rescore.py'))
-PART_INPUTS = ('templateSha256', 'serverImage')
+PART_INPUTS = ('templateSha256', 'operatorScriptsSha256', 'serverImage')
+INSTALL_TASK_SETS = {'parameters': 'install-parameters.yaml', 'intake': 'install-intake.yaml',
+                     'procedure': 'install-procedure.yaml'}
 SHARED_IDENTITY = ('taskSetSha256', *PART_INPUTS, 'scorerSha256', 'answerContract', 'models', 'cliVersions')
 SEALED = 'held-out-sealed'
 
@@ -55,11 +61,19 @@ def _agents(models: Iterable[str]) -> dict[str, dict[str, str]]:
             'cliVersions': {'claude': _cli_version('claude'), 'codex': _cli_version('codex')}}
 
 
+def _install_part(arguments: argparse.Namespace) -> JourneyPart:
+    if (arguments.part == 'procedure') != (arguments.operator_scripts is not None):
+        raise SystemExit('--operator-scripts belongs to --part procedure')
+    if arguments.part == 'procedure':
+        return InstallProcedure(arguments.template, arguments.operator_scripts)
+    return InstallIntake(arguments.template) if arguments.part == 'intake' else InstallParameters(arguments.template)
+
+
 def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPart]:
     if arguments.server_image:
         tasks, part = TASK_SETS / 'operate.yaml', Operate(arguments.server_image)
     else:
-        tasks, part = TASK_SETS / 'install-parameters.yaml', InstallParameters(arguments.template)
+        tasks, part = TASK_SETS / INSTALL_TASK_SETS[arguments.part], _install_part(arguments)
     path = arguments.tasks or tasks
     task_set = load_task_set(path)
     for task in task_set.tasks:
@@ -83,7 +97,7 @@ def run(arguments: argparse.Namespace) -> int:
         raise SystemExit(f'{arguments.skill} holds no SKILL.md')
     runs = range(arguments.first_run, arguments.first_run + arguments.runs)
     planned = plan_trials(task_set, list(product(arguments.models, arguments.arms)), runs)
-    hidden = _paths_to_hide(arguments.template, arguments.skill, arguments.output)
+    hidden = _paths_to_hide(arguments.template, arguments.operator_scripts, arguments.skill, arguments.output)
     arguments.output.mkdir(parents=True)
     skill = arguments.output / 'skill'
     shutil.copytree(arguments.skill, skill)
@@ -116,7 +130,7 @@ def retry(arguments: argparse.Namespace) -> int:
         if header.get(name) != value:
             raise SystemExit(f'the trials cannot be repeated: {name} differs')
     records = [json.loads(path.read_bytes()) for path in sorted(output.glob('trials/*/trial.json'))]
-    hidden = _paths_to_hide(arguments.template, output)
+    hidden = _paths_to_hide(arguments.template, arguments.operator_scripts, output)
     by_key = {trial_key(trial): trial for trial in records}
     scored = {key for key, trial in by_key.items() if trial['status'] != CRASHED}
     unscored = [trial for trial in header['planned'] if trial_key(trial) not in scored]
@@ -206,8 +220,10 @@ def _positive(text: str) -> int:
 
 def _add_part_inputs(command: argparse.ArgumentParser) -> None:
     subject = command.add_mutually_exclusive_group(required=True)
-    subject.add_argument('--template', type=Path, help='installer template: judge the choice of install parameters')
+    subject.add_argument('--template', type=Path, help='installer template: judge the part of the install named by --part')
     subject.add_argument('--server-image', help='server image in the local Docker: judge operating it through MCP')
+    command.add_argument('--part', choices=sorted(INSTALL_TASK_SETS), default='parameters', help='with --template')
+    command.add_argument('--operator-scripts', type=Path, help='unpacked operator-scripts archive, for --part procedure')
     command.add_argument('--tasks', type=Path, help="default: the part's own task set")
 
 

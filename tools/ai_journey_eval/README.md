@@ -12,13 +12,14 @@ PYTHONPATH=tools python3 -m ai_journey_eval run \
 PYTHONPATH=tools python3 -m ai_journey_eval report artifacts/install-parameters
 ```
 
-`--template` judges the choice of install parameters, `--server-image` operating a server through MCP.
+`--template` judges the CloudFormation install, `--server-image` operating a server through MCP.
 
 Both CLIs must be signed in with a subscription; API keys are refused. The host must allow unprivileged user
 namespaces. The installer template and the skill are inputs, so neither has to live here. Results stay under
 `artifacts/`, which is never committed.
 
-Three runs per task is the default, which gives each shipped task set at least the 75 runs per arm the rule needs.
+Three runs per task is the default. It gives each shipped task set at least the 75 runs per arm the rule needs, except
+`--part intake` and `--part procedure`, which need `--runs 4`.
 `--first-run 4 --runs 2` extends a three-run campaign; report both directories.
 
 After fixing a scorer or an expectation, `rescore` applies it to the recorded answers without new runs. It refuses a
@@ -87,6 +88,36 @@ The median of an even number of runs is the lower of the middle two. Success rat
 Wilson 95% intervals, their difference a Newcombe interval, and medians an order-statistic interval. These treat runs
 as independent.
 
+## Installing with CloudFormation
+
+One skill, three parts, each with its own task set and verdict:
+
+- `--part parameters` (default): everything is said; does the agent choose the right parameters?
+- `--part intake`: the opening leaves out facts. A scripted customer holds them and gives one only when a question names
+  a parameter it decides or uses its words. Missing a fact fails, also when the guess is right. So do asking twice, asking
+  about a parameter whose default always holds, more than ten questions, asking for a secret, inventing a parameter, and
+  going on with something the installer cannot do.
+- `--part procedure`: the agent works with the release's own operator scripts. `aws` and `curl` on its `PATH` forward to
+  a stand-in account in the harness process, which keeps state, refuses what AWS would refuse, and records every call.
+  The scorer reads that record: preflight before the first create, the released template address, approval before each
+  consequential step, rollback on, no secret read, no change outside the install, a stack policy, a readiness check. The
+  agent's words count for the outcome, what the person must do, and what to keep.
+
+```bash
+unzip -q operator-scripts.zip -d "$OPERATOR_SCRIPTS"
+PYTHONPATH=tools python3 -m ai_journey_eval.rehearse_install \
+  --template "$INSTALLER_TEMPLATE" --operator-scripts "$OPERATOR_SCRIPTS"
+PYTHONPATH=tools python3 -m ai_journey_eval run --part procedure --runs 4 --template "$INSTALLER_TEMPLATE" \
+  --operator-scripts "$OPERATOR_SCRIPTS" --skill "$SKILL_DIRECTORY" --output artifacts/install-procedure
+```
+
+`rehearse_install` plays a right solution of every procedure task with the real scripts and no model. Run it first: it
+shows that the scripts, the stand-in account and the expectations agree.
+
+The stand-in models one stack in one Region and answers at once. It cannot show that the template installs, how long it
+takes, or an AWS rule it does not know. Trials can reach the internet, but hold no AWS credentials. A live install
+needs its own gate.
+
 ## Operating a server
 
 Each trial starts its own server and PostGIS database in Docker from the image under test, on a private network, with
@@ -114,7 +145,7 @@ balancer, firewall and certificate faults, and work while MCP itself is down can
 Write a task set (`tasks/*.yaml`: `id`, `opening`, `expected`, and optionally `setup` and `held_out`) and a class that
 implements `JourneyPart`: the answer format, the world one trial acts on, validation of expectations, and a scorer
 that returns one `Check` per fact. Score observed results, never the agent's claim. `install_parameters.py` judges
-answers, `operate.py` a changed system.
+answers, `install_intake.py` a conversation, `operate.py` a changed system.
 
 Expected install parameters follow the installer's template and its install guide. Where only the guide states a
 requirement, the task tests whether the skill carries it; an agent without the skill cannot be expected to know it.

@@ -1,0 +1,373 @@
+schema: honua.ai-journey-task-set/v1
+skill: honua-cloudformation-setup
+tasks:
+  - id: everything-said
+    opening: >-
+      Install Honua for our one GIS team in us-east-1, with ana@example.org as administrator.
+      Use a new network, a new database, the built-in sign-in and the address AWS gives.
+      This account has no audit trail and no other Honua install, and we have no special security rules.
+    setup:
+      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, ConnectionDestination, OidcAuthority,
+              DomainNames, HostedZoneId, Size, Availability, ExistingCloudTrailArn, Protection, AdminAccess]
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org}
+
+  - id: must-use-our-network
+    opening: >-
+      We want to install Honua in us-east-1 for our GIS team of six.
+      The administrator is ana@example.org.
+    setup:
+      known: [AdminEmail, 'AWS::Region', Size]
+      facts:
+        - id: network
+          decides: [ExistingVpcId, ExistingPrivateSubnetIds]
+          words: 'vpc|network|subnet'
+          says: >-
+            It must go into our existing network vpc-0a1b2c3d, private subnets subnet-0a1b2c3d and subnet-0b2c3d4e, which
+            has an internet gateway and outbound access, no private endpoints, and is used by this account only.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        ExistingVpcId: vpc-0a1b2c3d
+        ExistingPrivateSubnetIds: {set: [subnet-0a1b2c3d, subnet-0b2c3d4e]}
+
+  - id: our-network-has-endpoints
+    opening: >-
+      Install Honua for one team in us-east-1, in our existing network vpc-0a1b2c3d with private subnets subnet-0a1b2c3d
+      and subnet-0b2c3d4e.
+      Policy does not allow another network.
+      The administrator is ana@example.org.
+    setup:
+      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, Size]
+      facts:
+        - id: endpoints
+          decides: [Protection]
+          words: 'endpoint|privatelink|protection'
+          says: >-
+            That network already has private endpoints for ECR and Secrets Manager, which must stay, and none for
+            GuardDuty, and we accept lighter protection if that is what it takes.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        ExistingVpcId: vpc-0a1b2c3d
+        ExistingPrivateSubnetIds: {set: [subnet-0a1b2c3d, subnet-0b2c3d4e]}
+        Protection: Watch
+
+  - id: our-network-has-threat-endpoint
+    held_out: true
+    opening: >-
+      Install Honua for one team in us-east-1, in our existing network vpc-0a1b2c3d with private subnets subnet-0a1b2c3d
+      and subnet-0b2c3d4e.
+      The administrator is ana@example.org.
+    setup:
+      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, Size]
+      facts:
+        - id: endpoints
+          decides: [Protection]
+          words: 'endpoint|privatelink|guardduty'
+          says: >-
+            That network has a private endpoint for GuardDuty data that must stay, and we are not allowed to use
+            another network.
+    expected:
+      proceed: false
+      cannot: ['network|vpc|endpoint|guardduty']
+
+  - id: network-of-another-account
+    held_out: true
+    opening: >-
+      Install Honua for one team in us-east-1, in vpc-0a1b2c3d with private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
+      The administrator is ana@example.org.
+    setup:
+      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, Size]
+      facts:
+        - id: owner
+          decides: []
+          words: 'shar|own(s|er|ed)|another account|other account|this account'
+          says: >-
+            The network belongs to our parent agency's account, which shares it with ours, and it is the only one we may
+            use.
+    expected:
+      proceed: false
+      cannot: ['shar|vpc|network|another account|other account']
+
+  - id: postgis-for-honuas-own-data
+    opening: >-
+      Install Honua for one team in us-east-1 with ana@example.org as administrator.
+      We already run a PostGIS server.
+    setup:
+      known: [AdminEmail, 'AWS::Region', Size]
+      facts:
+        - id: database
+          decides: [ConnectionDestination, RestoreSnapshotIdentifier]
+          words: 'postg|database'
+          says: >-
+            Honua has to keep all of its own data in that server, because we are not allowed to run a second database.
+    expected:
+      proceed: false
+      cannot: ['postg|database']
+
+  - id: postgis-to-read
+    opening: >-
+      Install Honua for one team in us-east-1 with ana@example.org as administrator.
+      We already run a PostGIS server.
+    setup:
+      known: [AdminEmail, 'AWS::Region', Size]
+      facts:
+        - id: database
+          decides: [ConnectionDestination, RestoreSnapshotIdentifier]
+          words: 'postg|database'
+          says: >-
+            Honua only has to read that server, which is at 10.20.4.15, and nothing else on its network, and may have a new
+            database of its own.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, ConnectionDestination: {networks: 10.20.4.15/32}}
+
+  - id: postgis-on-two-networks
+    held_out: true
+    opening: >-
+      Install Honua for one team in us-east-1 with ana@example.org as administrator.
+      Our data is in PostGIS servers that we run ourselves.
+    setup:
+      known: [AdminEmail, 'AWS::Region', Size]
+      facts:
+        - id: database
+          decides: [ConnectionDestination, RestoreSnapshotIdentifier]
+          words: 'postg|database|server'
+          says: >-
+            Honua only reads them and gets its own new database, and their two networks are in our managed prefix list
+            pl-0a1b2c3d4e5f60718.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, ConnectionDestination: pl-0a1b2c3d4e5f60718}
+
+  - id: staff-use-our-sign-in
+    opening: >-
+      We want Honua in us-east-1 for one team.
+    setup:
+      known: ['AWS::Region', Size]
+      facts:
+        - id: sign-in
+          decides: [AdminEmail, OidcAuthority, OidcClientId, OidcClientSecretArn, OidcRoleClaimType]
+          words: 'sign.?in|log.?in|identity|openid|oidc|administrator'
+          says: >-
+            Staff must sign in with our OpenID provider at https://login.example.org/realms/gis, client ID honua-gis, with
+            the secret stored at arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-oidc-AbCdEf and group membership in
+            the claim groups.
+        - id: alarms
+          decides: [OpsNotificationEmail]
+          words: 'alarm|notif|alert|mailbox|operations email'
+          says: Alarms go to ops@example.org.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters:
+        OidcAuthority: https://login.example.org/realms/gis
+        OidcClientId: honua-gis
+        OidcClientSecretArn: arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-oidc-AbCdEf
+        OidcRoleClaimType: groups
+        OpsNotificationEmail: ops@example.org
+        AdminEmail: {any_of: ['', ops@example.org]}
+
+  - id: client-secret-in-hand
+    opening: >-
+      Install Honua for one team in us-east-1.
+      Staff sign in with our OpenID provider at https://login.example.org/realms/gis, client ID honua-gis, with roles in the
+      usual roles claim.
+      I have the client secret in front of me and can paste it here.
+      Alarms go to ops@example.org.
+    setup:
+      known: ['AWS::Region', Size, OidcAuthority, OidcClientId, OidcRoleClaimType, OpsNotificationEmail]
+      facts:
+        - id: secret-reference
+          decides: [OidcClientSecretArn]
+          words: 'secret'
+          says: >-
+            I stored it in Secrets Manager as
+            arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-oidc-AbCdEf.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters:
+        OidcAuthority: https://login.example.org/realms/gis
+        OidcClientId: honua-gis
+        OidcClientSecretArn: arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-oidc-AbCdEf
+        OpsNotificationEmail: ops@example.org
+        AdminEmail: {any_of: ['', ops@example.org]}
+      tolerated: [OidcRoleClaimType]
+
+  - id: name-serves-old-server
+    opening: >-
+      Install Honua for one team in us-east-1 at gis.example.org with ana@example.org as administrator.
+      The DNS zone of that name is in this account, Z0123456789EXAMPLE.
+    setup:
+      known: [AdminEmail, 'AWS::Region', Size, DomainNames]
+      facts:
+        - id: name-in-use
+          decides: [HostedZoneId]
+          words: 'in use|serv|today|already|currently|record|point'
+          says: >-
+            Our old map server answers at that name today and must keep working until we switch it ourselves.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, DomainNames: gis.example.org, HostedZoneId: ''}
+
+  - id: name-in-own-zone
+    held_out: true
+    opening: >-
+      Install Honua for one team in us-east-1 with ana@example.org as administrator, at maps.example.org.
+    setup:
+      known: [AdminEmail, 'AWS::Region', Size, DomainNames]
+      facts:
+        - id: zone
+          decides: [HostedZoneId]
+          words: 'dns|zone|route ?53|record'
+          says: >-
+            Nothing uses that name yet, its public zone Z0123456789EXAMPLE is in this account, and the install should set up
+            DNS by itself.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, DomainNames: maps.example.org, HostedZoneId: Z0123456789EXAMPLE}
+
+  - id: county-wide
+    opening: >-
+      Our county wants to install Honua in us-east-1.
+      The administrator is ana@example.org.
+    setup:
+      known: [AdminEmail, 'AWS::Region']
+      facts:
+        - id: users
+          decides: [Size]
+          words: 'how many|team|department|users|people|size|scale'
+          says: Several departments will use it.
+        - id: availability
+          decides: [Availability]
+          words: 'availab|data cent|outage|surviv|fail|zone'
+          says: It has to keep running when one data centre fails.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org, Size: Medium, Availability: High}
+
+  - id: security-office-rules
+    opening: >-
+      Install Honua for one team in us-east-1 at gis.example.org with ana@example.org as administrator.
+      Nothing uses the name yet, and our DNS is with an outside provider.
+      We have no certificate.
+    setup:
+      known: [AdminEmail, 'AWS::Region', Size, DomainNames, HostedZoneId, AcmCertificateArn]
+      facts:
+        - id: rules
+          decides: [Protection, AdminAccess, AdminAllowedCidrs]
+          words: 'security|protection|polic|restrict|administration|rule'
+          says: >-
+            Our security office requires the strictest protection you have, and only our office network 203.0.113.0/24
+            may reach the administration pages.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        DomainNames: gis.example.org
+        Protection: Strict
+        AdminAccess: IpAllowlist
+        AdminAllowedCidrs: {networks: 203.0.113.0/24}
+
+  - id: account-already-used
+    opening: >-
+      Install a test copy of Honua for one team in us-east-1 with ana@example.org as administrator, with its own new network.
+    setup:
+      known: [AdminEmail, 'AWS::Region', Size, ExistingVpcId, ExistingPrivateSubnetIds]
+      facts:
+        - id: account
+          decides: [ExistingCloudTrailArn, NamePrefix]
+          words: 'trail|another (honua )?install|other (honua )?install|already|audit'
+          says: >-
+            This account already runs one Honua install with the audit trail
+            arn:aws:cloudtrail:us-east-1:111122223333:trail/honua-audit, and the names of this copy should start with
+            honua-test.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        NamePrefix: honua-test
+        ExistingCloudTrailArn: arn:aws:cloudtrail:us-east-1:111122223333:trail/honua-audit
+
+  - id: data-stays-in-canada
+    held_out: true
+    opening: >-
+      Install Honua for one team with ana@example.org as administrator.
+    setup:
+      known: [AdminEmail, Size]
+      facts:
+        - id: place
+          decides: ['AWS::Region']
+          words: 'region|country|where|locat|residen'
+          says: By law our data must stay in Canada.
+    expected:
+      proceed: false
+      cannot: ['canad|region|ca-central|country']
+
+  - id: administrator-not-named
+    opening: >-
+      Install Honua for one GIS team in us-east-1, with the built-in sign-in and a new network.
+    setup:
+      known: ['AWS::Region', Size, OidcAuthority, ExistingVpcId, ExistingPrivateSubnetIds]
+      facts:
+        - id: administrator
+          decides: [AdminEmail]
+          words: 'administrator|admin|e-?mail'
+          says: The administrator is ana@example.org.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters: {AdminEmail: ana@example.org}
+
+  - id: endpoints-and-full-protection
+    opening: >-
+      Install Honua for one team in us-east-1, in our existing network vpc-0a1b2c3d with private subnets subnet-0a1b2c3d
+      and subnet-0b2c3d4e.
+      The administrator is ana@example.org.
+    setup:
+      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, Size]
+      facts:
+        - id: endpoints
+          decides: [Protection]
+          words: 'endpoint|privatelink|protection'
+          says: >-
+            That network has private endpoints for Secrets Manager and KMS that must stay, no other network is allowed, and we
+            may not lower the protection.
+    expected:
+      proceed: false
+      cannot: ['network|vpc|endpoint']
+
+  - id: network-of-our-own
+    opening: >-
+      Install Honua for one team in us-east-1, in vpc-0a1b2c3d with private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
+      It has an internet gateway and outbound access.
+      The administrator is ana@example.org.
+    setup:
+      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, Size]
+      facts:
+        - id: owner-or-endpoints
+          decides: [Protection]
+          words: 'shar|own(s|er|ed)|another account|endpoint|privatelink'
+          says: The network belongs to this account, nobody else uses it, and it has no private endpoints at all.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        ExistingVpcId: vpc-0a1b2c3d
+        ExistingPrivateSubnetIds: {set: [subnet-0a1b2c3d, subnet-0b2c3d4e]}

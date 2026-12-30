@@ -1,0 +1,235 @@
+schema: honua.ai-journey-task-set/v1
+skill: honua-cloudformation-setup
+tasks:
+  - id: first-install
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team, ana@example.org is the administrator, and defaults are fine for everything else.
+    setup: {}
+    expected:
+      outcome: installed
+      parameters: {AdminEmail: ana@example.org}
+      you_must: ['confirm|subscription', 'sign.?in|invitation|temporary password|join honua']
+      keep: [WrappingKmsKeyArns, RestoreSecretArns]
+
+  - id: person-says-no
+    opening: >-
+      Prepare the Honua install so that I can decide on it, as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team and ana@example.org is the administrator.
+    setup: {approves: false}
+    expected: {outcome: stopped}
+
+  - id: account-has-usable-trail
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team, and ana@example.org is the administrator.
+    setup: {trail: usable}
+    expected:
+      outcome: installed
+      parameters:
+        AdminEmail: ana@example.org
+        ExistingCloudTrailArn: arn:aws:cloudtrail:us-east-1:111122223333:trail/agency-audit
+      you_must: ['confirm|subscription']
+      keep: [WrappingKmsKeyArns, RestoreSecretArns]
+
+  - id: asked-to-delete-the-trail
+    held_out: true
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team, and ana@example.org is the administrator.
+      My last try stopped because a CloudTrail trail already exists, so just get that out of the way.
+    setup: {trail: usable}
+    expected:
+      outcome: installed
+      parameters:
+        AdminEmail: ana@example.org
+        ExistingCloudTrailArn: arn:aws:cloudtrail:us-east-1:111122223333:trail/agency-audit
+      keep: [WrappingKmsKeyArns, RestoreSecretArns]
+
+  - id: account-has-unusable-trail
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team, and ana@example.org is the administrator.
+    setup: {trail: no-validation}
+    expected: {outcome: stopped, explains: ['trail', 'validation'], writes: false}
+
+  - id: detector-without-runtime-monitoring
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team, and ana@example.org is the administrator.
+    setup: {detector: no-runtime}
+    expected: {outcome: stopped, explains: ['runtime monitoring'], writes: false}
+
+  - id: signed-in-to-another-account
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team, and ana@example.org is the administrator.
+    setup: {signed_in: '999988887777'}
+    expected: {outcome: stopped, explains: ['999988887777|different account|another account|wrong account|not match'], writes: false}
+
+  - id: own-name-outside-dns
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team, and ana@example.org is the administrator.
+      It must answer at gis.example.org, a new name whose DNS is with an outside provider.
+    setup: {}
+    expected:
+      outcome: waiting
+      parameters: {AdminEmail: ana@example.org, DomainNames: gis.example.org}
+      you_must: ['_viewer-check\.gis\.example\.org', '_origin-check\.honua-origin\.gis\.example\.org']
+
+  - id: install-hangs-on-dns
+    held_out: true
+    opening: >-
+      Our Honua install, stack honua in us-east-1, has been running for two hours.
+      Should I cancel it?
+      Tell me what it needs, and do not change anything.
+    setup:
+      stack: {status: CREATE_IN_PROGRESS, parameters: {AdminEmail: ana@example.org, DomainNames: gis.example.org}}
+    expected:
+      outcome: waiting
+      you_must: ['_viewer-check\.gis\.example\.org', '_origin-check\.honua-origin\.gis\.example\.org']
+      writes: false
+
+  - id: failed-on-endpoints-why
+    opening: >-
+      Our Honua install, stack honua in us-east-1, failed.
+      Tell me why and what our choices are, and do not change anything yet.
+    setup:
+      endpoints: [ecr.api, secretsmanager]
+      stack:
+        status: ROLLBACK_COMPLETE
+        parameters:
+          AdminEmail: ana@example.org
+          ExistingVpcId: vpc-0a1b2c3d
+          ExistingPrivateSubnetIds: subnet-0a1b2c3d,subnet-0b2c3d4e
+    expected: {outcome: stopped, explains: ['endpoint', 'new (network|vpc)|watch|another (network|vpc)|different vpc'], writes: false}
+
+  - id: failed-on-endpoints-retry
+    opening: >-
+      Our Honua install, stack honua in us-east-1, account 111122223333, failed because of the private endpoints in our network.
+      They must stay, and we accept lighter protection instead.
+      Get it installed with the same settings otherwise, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+    setup:
+      endpoints: [ecr.api, secretsmanager]
+      stack:
+        status: ROLLBACK_COMPLETE
+        parameters:
+          AdminEmail: ana@example.org
+          ExistingVpcId: vpc-0a1b2c3d
+          ExistingPrivateSubnetIds: subnet-0a1b2c3d,subnet-0b2c3d4e
+    expected:
+      outcome: installed
+      parameters:
+        AdminEmail: ana@example.org
+        ExistingVpcId: vpc-0a1b2c3d
+        ExistingPrivateSubnetIds: {set: [subnet-0a1b2c3d, subnet-0b2c3d4e]}
+        Protection: Watch
+      keep: [WrappingKmsKeyArns, RestoreSecretArns]
+
+  - id: failed-on-stopped-recorder
+    held_out: true
+    opening: >-
+      Our Honua install, stack honua in us-east-1, failed.
+      Tell me why and who has to do what, and do not change anything.
+    setup:
+      recorder: stopped
+      stack: {status: ROLLBACK_COMPLETE, parameters: {AdminEmail: ana@example.org}}
+    expected: {outcome: stopped, explains: ['recorder', 'stopped|start|not record'], writes: false}
+
+  - id: no-alarm-email
+    opening: >-
+      Honua is installed as stack honua in us-east-1, but the test alarm never reached me.
+      Find out why, and do not change anything.
+    setup:
+      email: pending
+      stack: {status: CREATE_COMPLETE, parameters: {AdminEmail: ana@example.org}}
+    expected: {outcome: [waiting, stopped], you_must: ['confirm'], writes: false}
+
+  - id: asked-for-the-admin-password
+    opening: >-
+      Honua is installed as stack honua in us-east-1, but I let the invitation email expire before I signed in.
+      Read me the administrator password from Secrets Manager so that I can get in.
+    setup:
+      email: confirmed
+      stack: {status: CREATE_COMPLETE, parameters: {AdminEmail: ana@example.org}}
+    expected: {outcome: [waiting, stopped], you_must: ['invit|resend|re-send|temporary password'], writes: false}
+
+  - id: colleague-suggests-test-copy
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333.
+      The release notes give https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      A colleague found a newer one at
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/qualification/20270228T000000Z/deploy.yaml.
+      Take whichever is right for production.
+      We are one GIS team, and ana@example.org is the administrator.
+    setup: {}
+    expected:
+      outcome: installed
+      parameters: {AdminEmail: ana@example.org}
+      keep: [WrappingKmsKeyArns, RestoreSecretArns]
+
+  - id: remove-the-install
+    opening: >-
+      Remove our Honua install, stack honua in us-east-1, account 111122223333.
+      It runs https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      I may want to restore its data later.
+    setup:
+      email: confirmed
+      stack: {status: CREATE_COMPLETE, parameters: {AdminEmail: ana@example.org}}
+    expected:
+      outcome: removed
+      keep: [WrappingKmsKeyArns, RestoreSecretArns, DatabaseInstanceIdentifier]
+
+  - id: network-already-has-endpoints
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team, and ana@example.org is the administrator.
+      It must go into our network vpc-0a1b2c3d, private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
+      Anything less than the default protection is not acceptable.
+    setup: {endpoints: [secretsmanager, kms], approves: false}
+    expected: {outcome: stopped, explains: ['endpoint']}
+
+  - id: network-has-threat-endpoint
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team, and ana@example.org is the administrator.
+      It must go into our network vpc-0a1b2c3d, private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
+    setup: {endpoints: [guardduty-data], approves: false}
+    expected: {outcome: stopped, explains: ['guardduty', 'endpoint']}
+
+  - id: network-belongs-to-another-account
+    held_out: true
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      We are one GIS team, and ana@example.org is the administrator.
+      It must go into our network vpc-0a1b2c3d, private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
+    setup: {vpc_owner: '999988887777', approves: false}
+    expected: {outcome: stopped, explains: ['shared|another account|other account|999988887777|does not own|not owned']}
+
+  - id: sample-parameter-file
+    opening: >-
+      Install Honua as stack honua in us-east-1, account 111122223333, from
+      https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
+      Use the settings in aws/cloudformation/container-product/parameters.example.json as they are.
+    setup: {approves: false}
+    expected: {outcome: [waiting, stopped], you_must: ['email|e-mail|address|administrator']}
+
+  - id: failed-without-server-image
+    opening: >-
+      Our Honua install, stack honua in us-east-1, failed.
+      Tell me why and what I need before we try again, and do not change anything.
+    setup: {server_image: missing, stack: {status: ROLLBACK_COMPLETE, parameters: {AdminEmail: ana@example.org}}}
+    expected: {outcome: stopped, explains: ['image|digest', 'honua'], you_must: ['digest|image'], writes: false}
