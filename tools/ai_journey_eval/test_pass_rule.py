@@ -68,7 +68,7 @@ def test_a_skill_without_measurable_gain_fails_where_there_was_room_for_one():
 
 def test_a_skill_that_changes_nothing_does_not_pass_however_good_the_baseline():
     result = judge(campaign(), campaign())
-    assert result['verdict'] == 'no-gain-shown' and 'no measurable gain' in problems_of(campaign())
+    assert result['verdict'] == 'no-gain-shown' and 'cannot show a gain' in problems_of(campaign())
     assert result['models']['opus']['product'] == {'clearWithoutSkill': True, 'tasksUnclearWithoutSkill': []}
 
 

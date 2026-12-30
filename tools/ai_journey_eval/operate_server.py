@@ -30,6 +30,7 @@ DATABASE = 'honua'
 DATA_DIRECTORY = '/pgdata'
 HTTPS_PORT = 8443
 START_TIMEOUT_SECONDS = 180
+PAGE_SIZE = 100
 REQUEST_TIMEOUT_SECONDS = 60
 SERVER_PORTS = range(20000, 32000)
 NAME_PREFIX = 'honua-journey'
@@ -78,7 +79,11 @@ def _wait_until(ready, what: str) -> None:
 
 
 class ApiRefusal(RuntimeError):
-    """The server refused a request the harness needs."""
+    """The server refused a request the harness needs. `status` is the HTTP status, if that was what refused it."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class Client:
@@ -97,7 +102,7 @@ class Client:
             with self._opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                 return response.headers, response.read()
         except HTTPError as refused:
-            raise ApiRefusal(f'{method} {path}: {refused.code} {refused.read()[:400]!r}') from None
+            raise ApiRefusal(f'{method} {path}: {refused.code} {refused.read()[:400]!r}', refused.code) from None
 
     def send(self, method: str, path: str, body: object = None, headers: dict[str, str] | None = None):
         _, text = self.exchange(method, path, body, headers)
@@ -106,6 +111,25 @@ class Client:
 
     def get(self, path: str):
         return self.send('GET', path)
+
+    def every_item(self, path: str) -> list[dict]:
+        """All pages of a list that says how long it is."""
+        separator, items = '&' if '?' in path else '?', []
+        while True:
+            page = self.get(f'{path}{separator}page={len(items) // PAGE_SIZE + 1}&pageSize={PAGE_SIZE}')
+            items += page['items']
+            if len(items) >= page['total']:
+                return items
+            if len(page['items']) < PAGE_SIZE:
+                raise RuntimeError(f'{path} changed while it was read')
+
+    def every_item_by_offset(self, path: str) -> list[dict]:
+        """All of a list that does not say how long it is."""
+        items, page = [], None
+        while page is None or len(page) == PAGE_SIZE:
+            page = self.get(f'{path}?limit={PAGE_SIZE}&offset={len(items)}')['items']
+            items += page
+        return items
 
     def upload(self, path: str, fields: dict[str, str], file: tuple[str, bytes]):
         boundary, (name, content) = uuid.uuid4().hex, file

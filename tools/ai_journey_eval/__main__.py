@@ -26,7 +26,8 @@ from ai_journey_eval.campaign import CRASHED, Campaign, host_paths_to_hide, plan
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
-from ai_journey_eval.operate_installed import OperateInstalled, connect, remove_leftovers
+from ai_journey_eval.operate_installed import (KeyFiles, OperateInstalled, connect, name_for_a_run, remove_leftovers,
+                                               tasks_of_run)
 from ai_journey_eval.pass_rule import (PASS, REQUIRED_MODELS, WAIVED_MODELS, execution_problems, judge, split_summary,
                                        trial_key)
 from ai_journey_eval.rescore import rescore_trial
@@ -61,6 +62,12 @@ def _agents(models: Iterable[str]) -> dict[str, dict[str, str]]:
             'cliVersions': {'claude': _cli_version('claude'), 'codex': _cli_version('codex')}}
 
 
+def _recorded_run_name(arguments: argparse.Namespace) -> str | None:
+    """`retry` and `rescore` go on with the names that the agents were given."""
+    directory = getattr(arguments, 'directory', None)
+    return json.loads((directory / 'campaign.json').read_bytes())['nameOfRun'] if directory else None
+
+
 def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPart]:
     if arguments.server_image:
         path = arguments.tasks or TASK_SETS / 'operate.yaml'
@@ -69,8 +76,9 @@ def _load_part(arguments: argparse.Namespace) -> tuple[Path, TaskSet, JourneyPar
     elif arguments.installed_url:
         arguments.workers = 1  # Trials share the server, and one person decides.
         path = arguments.tasks or TASK_SETS / 'operate-installed.yaml'
-        task_set, part = load_task_set(path), OperateInstalled(
-            arguments.installed_url, Path(os.environ[AGENT_KEY_FILE]), Path(os.environ[HARNESS_KEY_FILE]))
+        run_name = _recorded_run_name(arguments) or name_for_a_run()
+        keys = KeyFiles(Path(os.environ[AGENT_KEY_FILE]), Path(os.environ[HARNESS_KEY_FILE]))
+        task_set, part = tasks_of_run(load_task_set(path), run_name), OperateInstalled(arguments.installed_url, keys, run_name)
     else:
         path = arguments.tasks or TASK_SETS / 'install-parameters.yaml'
         task_set, part = load_task_set(path), InstallParameters(arguments.template)
@@ -217,8 +225,9 @@ def report(arguments: argparse.Namespace) -> int:
 
 
 def clean(arguments: argparse.Namespace) -> int:
-    remove_leftovers(connect(arguments.installed_url, Path(os.environ[HARNESS_KEY_FILE])), arguments.directory)
-    return 0
+    left = remove_leftovers(connect(arguments.installed_url, Path(os.environ[HARNESS_KEY_FILE])), arguments.directory)
+    print('\n'.join(('still on the server:', *left)) if left else 'nothing is left')
+    return 1 if left else 0
 
 
 def _positive(text: str) -> int:

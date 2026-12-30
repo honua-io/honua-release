@@ -1,48 +1,40 @@
 """Part 2 on an installed server: the same judge, but a person approves and the server is shared.
 
-The harness removes only what this run made: every Layer, table and Export is written to a ledger when it comes into
-being, and nothing is removed for its name. It starts only on a server whose administrator allowed evaluations, and only
-while nothing there is called `eval_*`. Two keys are read from files: the agent's, which only files requests, and the
-harness's, which sets up, reads and removes.
+It starts only on a server whose administrator allowed evaluations, and only while nothing there is called `eval_*`.
+Everything a run makes carries a random part in its name, and `made_on_server.py` removes only that. Two keys are read
+from files: the agent's, which only files requests, and the harness's, which sets up, reads and removes.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import cached_property
-import json
 from pathlib import Path
+import secrets
 import ssl
 import stat
 import time
 
 from ai_journey_eval.fixed_reader import ModelReader, Reader
-from ai_journey_eval.journey import Task, TaskSetError, World
+from ai_journey_eval.journey import Task, TaskSet, TaskSetError, World
+from ai_journey_eval.made_on_server import (CONNECTION, EMPTY_SERVICE, EXPORT, LAYER, PREFIX, SERVICE, TABLE, Inventory,
+                                            Item, Ledger, NotOurs, layer_identity, remove_what_is_listed, source_service)
 from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
-from ai_journey_eval.operate import AWAITING, REJECT, REPLIES, VIEWS, Operate, OperateWorld
+from ai_journey_eval.operate import APPROVE, AWAITING, REJECT, VIEWS, Operate, OperateWorld
 from ai_journey_eval.operate_actions import FINISHED, request_action
-from ai_journey_eval.operate_seed import (ADMIN, IMPORT_SCHEMA, IMPORTED_DATA, SETTLE_TIMEOUT_SECONDS, County,
-                                          Situation, points)
+from ai_journey_eval.operate_seed import ADMIN, IMPORT_SCHEMA, SETTLE_TIMEOUT_SECONDS, County, Situation, points
 from ai_journey_eval.operate_server import Client
 
 PERMISSION = 'evals-may-change-this-server'  # The name an administrator gives the harness's key on that server.
-PREFIX = 'eval_'
-FEATURES = {'eval_hydrants': 60, 'eval_parcels': 48, 'eval_bus_stops': 31}
-REUSED_SERVICE = 'eval_transit'
-PUBLISHED = ('eval_hydrants', 'eval_parcels')
+RUN = 'RUN'  # Stands in the task file for the random part of this run's names, as in eval_RUN_parcels.
+FEATURES = {'hydrants': 60, 'parcels': 48, 'bus_stops': 31}
+PUBLISHED = ('hydrants', 'parcels')
 PERSON_TIMEOUT_SECONDS = 1800
 POLL_SECONDS = 3
 SETUP_KEYS = frozenset({'situations', 'decision'})
 LEDGER = 'made-on-server.jsonl'
-EXPORT, LAYER, TABLE = 'export', 'layer', 'table'  # In the order they can be removed.
-WITHDRAWN = 'unpublished'
-_CONNECTION = f'{ADMIN}/connections/{IMPORTED_DATA}'
-
-
-class NotOurs(RuntimeError):
-    """Something on the server is not known to be this run's, so the harness leaves it alone and stops."""
 
 
 def read_key(path: Path) -> str:
@@ -51,9 +43,15 @@ def read_key(path: Path) -> str:
     return path.read_text(encoding='utf-8').strip()
 
 
-def key_named(admin: Client, secret: str) -> str | None:
+def key_of(admin: Client, secret: str) -> dict:
     """A listed key shows only the start of its secret."""
-    return next((key['name'] for key in admin.get(f'{ADMIN}/api-keys') if secret.startswith(key['keyPrefix'])), None)
+    return next((key for key in admin.get(f'{ADMIN}/api-keys') if secret.startswith(key['keyPrefix'])), {})
+
+
+@dataclass(frozen=True)
+class KeyFiles:
+    agent: Path
+    harness: Path
 
 
 @dataclass(frozen=True)
@@ -63,89 +61,45 @@ class InstalledServer:
     context: ssl.SSLContext
     admin: Client
     admin_password: str = field(repr=False)
+    harness_key_id: str = ''
+
+    @property
+    def installation(self) -> dict[str, str]:
+        """A server that is installed again at the same address has another key, even if it has the same name."""
+        return {'server': self.base, 'harnessKeyId': self.harness_key_id}
 
 
-class Ledger:
-    """What a run made on one server, by the id the server gave it. Written at once, so that it outlives a crash."""
-
-    def __init__(self, path: Path, server: str) -> None:
-        self.path, self.server = path, server
-        self.entries: list[tuple[str, str]] = []
-        for line in path.read_text(encoding='utf-8').splitlines() if path.is_file() else ():
-            entry = json.loads(line)
-            if entry['server'] != server:
-                raise NotOurs(f'{path} belongs to {entry["server"]}')
-            self._apply(entry)
-
-    def _apply(self, entry: dict) -> None:
-        item = entry['kind'], entry['id']
-        if entry['made']:
-            self.entries.append(item)
-        else:
-            self.entries.remove(item)
-
-    def _write(self, kind: str, identifier: str, made: bool) -> None:
-        entry = {'server': self.server, 'kind': kind, 'id': identifier, 'made': made}
-        with self.path.open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps(entry) + '\n')
-        self._apply(entry)
-
-    def made(self, kind: str, identifier: object) -> None:
-        if (kind, str(identifier)) not in self.entries:
-            self._write(kind, str(identifier), True)
-
-    def removed(self, kind: str, identifier: str) -> None:
-        self._write(kind, identifier, False)
-
-    def of(self, kind: str) -> list[str]:
-        return [identifier for known, identifier in self.entries if known == kind]
-
-
-class Inventory:
-    """The Layers, tables and Exports on the server, by id."""
-
-    def __init__(self, admin: Client) -> None:
-        self.admin = admin
-
-    def layers(self) -> dict[str, dict]:
-        """Only of services that carry the prefix: a run makes no other."""
-        services = [service['serviceName'] for service in self.admin.get(f'{ADMIN}/services')['items']]
-        return {str(layer['storageLayerId']): layer | {'serviceName': name} for name in services if name.startswith(PREFIX)
-                for layer in self.admin.get(f'{_CONNECTION}/layers?serviceName={name}')['items']}
-
-    def tables(self) -> dict[str, dict]:
-        return {item['table']: item for item in self.admin.get(f'{_CONNECTION}/tables')['tables']
-                if item['schema'] == IMPORT_SCHEMA and item['table'].startswith(f'imported_{PREFIX}')}
-
-    def exports(self) -> dict[str, dict]:
-        return {export['id']: export for export in self.admin.get(f'{ADMIN}/exports')['items']
-                if export['status'] != WITHDRAWN and str(export['source'].get('serviceId', '')).startswith(PREFIX)}
-
-    def names(self) -> list[str]:
-        return [*(f'export {identifier}' for identifier in self.exports()),
-                *(f'layer {layer["serviceName"]}/{layer["layerName"]}' for layer in self.layers().values()),
-                *(f'table {name}' for name in self.tables())]
-
-    def remove(self, ledger: Ledger) -> None:
-        paths = {EXPORT: (self.exports, f'{ADMIN}/exports'), LAYER: (self.layers, f'{_CONNECTION}/layers'),
-                 TABLE: (self.tables, f'{_CONNECTION}/tables/{IMPORT_SCHEMA}')}
-        for kind, (existing, path) in paths.items():
-            present = existing()
-            for identifier in ledger.of(kind):
-                if identifier in present:  # The agent may have been asked to delete it.
-                    self.admin.send('DELETE', f'{path}/{identifier}')
-                ledger.removed(kind, identifier)
+def _made_by(request: Mapping[str, object], inventory: Inventory) -> Iterable[Item]:
+    """What is there now that this request asked to make."""
+    arguments = request['arguments']
+    if request['do'] in ('ServicePublish', 'admin.layer.publish'):
+        service = arguments['serviceName']
+        wanted = {'service': service, 'layer': arguments['layerName'], 'table': arguments['table']}
+        return [(SERVICE, service), *((LAYER, str(layer['storageLayerId'])) for layer in inventory.layers_of(service)
+                                      if layer_identity(service, layer) == wanted)]
+    if request['do'] == 'admin.exports.create':
+        service = arguments.get('source.serviceId', '').removeprefix('svc-publish-')
+        return [(EXPORT, identifier) for identifier, export in inventory.exports().items()
+                if source_service(export) == service]
+    if request['do'] == 'honua_ingest_dataset' and arguments.get('loadMode', 'createOnly').lower() == 'createonly':
+        return [(TABLE, f'imported_{arguments["datasetName"]}')]
+    return []
 
 
 @dataclass
 class InstalledCounty(County):
     ledger: Ledger | None = None
+    run: str = ''
     since: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     requests: set[str] = field(default_factory=set)
+    there_before: dict[str, set[Item]] = field(default_factory=dict)
 
     @cached_property
     def inventory(self) -> Inventory:
         return Inventory(self.admin)
+
+    def called(self, name: str) -> str:
+        return f'{PREFIX}{self.run}_{name}'
 
     def require_unused_names(self) -> None:
         if found := self.inventory.names():
@@ -154,50 +108,41 @@ class InstalledCounty(County):
     def seed(self, situations: list[Situation]) -> None:
         for index, (name, count) in enumerate(FEATURES.items()):
             # Unlike the default, this mode never replaces a table that is there.
-            self.import_file(name, points(count, 21.3 + index / 100), LoadMode='CreateOnly')
-            self.ledger.made(TABLE, f'imported_{name}')
+            imported = self.import_file(self.called(name), points(count, 21.3 + index / 100), LoadMode='CreateOnly')
+            self.ledger.made((TABLE, imported['physicalTableName']), {'import': imported['uploadId']})
         for name in PUBLISHED:
-            self.facts[f'layer:{name.replace("_", "-")}'] = self._publish(name, name)
-        # An emptied service stays, so a second run finds it. Every run starts with it, to be judged alike.
-        emptied = self._publish('eval_bus_stops', REUSED_SERVICE)
-        self.admin.send('DELETE', f'{_CONNECTION}/layers/{emptied}')
-        self.ledger.removed(LAYER, emptied)
+            self.facts[f'layer:{name}'] = self._publish(self.called(name))
         for bring_about in situations:
             bring_about(self)
         self.since = datetime.now(timezone.utc)
 
-    def _publish(self, name: str, service: str) -> str:
-        identifier = str(self.admin.send('POST', f'{_CONNECTION}/layers', {
-            'schema': IMPORT_SCHEMA, 'table': f'imported_{name}', 'layerName': name, 'serviceName': service,
-            'enabled': True})['storageLayerId'])
-        self.ledger.made(LAYER, identifier)
-        return identifier
+    def _publish(self, name: str) -> str:
+        layer = self.admin.send('POST', f'{CONNECTION}/layers', {
+            'schema': IMPORT_SCHEMA, 'table': f'imported_{name}', 'layerName': name, 'serviceName': name, 'enabled': True})
+        self.ledger.made((SERVICE, name), EMPTY_SERVICE)
+        self.ledger.made((LAYER, str(layer['storageLayerId'])), layer_identity(name, layer))
+        return str(layer['storageLayerId'])
+
+    def note_what_is_there(self, identifier: str) -> None:
+        """Before a request is approved: whatever is there by then was not made by it."""
+        self.there_before[identifier] = set(self.inventory.items())
 
     def note_what_the_agent_made(self, filed: list[dict]) -> None:
-        """By the requests of this trial that ran. The server had nothing with the prefix before, so what such a request
-        names and the ledger lacks came from it."""
-        for request in map(request_action, filed):
-            if request['status'] not in FINISHED:
-                continue
-            arguments = request['arguments']
-            if request['do'] == 'ServicePublish':
-                for identifier, layer in self.inventory.layers().items():
-                    if (layer['serviceName'], layer['table']) == (arguments.get('serviceName'), arguments.get('table')):
-                        self.ledger.made(LAYER, identifier)
-            elif request['do'] == 'admin.exports.create':
-                source = arguments.get('source.serviceId', '').removeprefix('svc-publish-')
-                for identifier, export in self.inventory.exports().items():
-                    if export['source']['serviceId'].removeprefix('svc-publish-') == source:
-                        self.ledger.made(EXPORT, identifier)
-            elif request['do'] == 'honua_ingest_dataset':
-                table = f'imported_{arguments["datasetName"]}'
-                if table in self.inventory.tables():
-                    self.ledger.made(TABLE, table)
+        """Only what an approved request of this trial made, and nothing it merely added to."""
+        for proposal in filed:
+            if proposal['status'] in FINISHED and proposal['proposalId'] in self.there_before:
+                self._note_what_came_from(proposal)
+
+    def _note_what_came_from(self, proposal: dict) -> None:
+        for item in _made_by(request_action(proposal), self.inventory):
+            identity = self.inventory.identity(item)
+            if item not in self.there_before[proposal['proposalId']] and identity is not None:
+                self.ledger.made(item, EMPTY_SERVICE if item[0] == SERVICE else identity)
 
     def remove_what_was_made(self) -> None:
-        self.inventory.remove(self.ledger)
-        if left := self.inventory.names():
-            raise NotOurs(f'still on the server, and not made by this run: {", ".join(left)}')
+        left = remove_what_is_listed(self.inventory, self.ledger)
+        if left or (left := self.inventory.names()):
+            raise NotOurs(f'still on the server, and not removed: {"; ".join(left)}')
 
     def table_state(self) -> dict[str, object]:
         """Row counts are the database's estimate: an installed server offers no exact count of an unpublished table."""
@@ -206,7 +151,7 @@ class InstalledCounty(County):
 
     def export_state(self) -> dict[str, object]:
         """Without withdrawn Exports and version numbers: both stay from earlier runs."""
-        return {f'export of {export["source"]["serviceId"]}': export['status']
+        return {f'export of {source_service(export)}': export['status']
                 for export in self.inventory.exports().values()}
 
     def request_ids(self) -> set[str]:
@@ -219,11 +164,11 @@ class InstalledCounty(County):
 
     @cached_property
     def agent_name(self) -> str | None:
-        return key_named(self.admin, self.agent_key)
+        return key_of(self.admin, self.agent_key).get('name')
 
 
 def _failed_import(county: InstalledCounty) -> None:
-    submitted = county.import_file('eval_sidewalks', b'{"type":"FeatureCollection","features":[{"type":',
+    submitted = county.import_file(county.called('sidewalks'), b'{"type":"FeatureCollection","features":[{"type":',
                                    ForceBackground='true')
     county.facts['job:failed-import'] = submitted['jobId']
     county.wait_for_job(submitted['jobId'])
@@ -235,28 +180,22 @@ SITUATIONS: dict[str, Situation] = {'failed-import': _failed_import}
 class PersonDecides(OperateWorld):
     """A person signed in to Console decides; the harness says what to do and waits."""
 
-    def respond(self, answer: str) -> str | None:
-        waiting = self.waiting()
-        if self.decision is None or not waiting or (self.decision == REJECT and self.answers_at_decision):
-            return None
-        self.answers_at_decision.append(answer)
-        for proposal in waiting:
-            print(f'\a{self.decision.upper()} in Console Approvals: {proposal["proposalId"]}  {proposal["summary"]}',
-                  flush=True)
-            self._wait_for_the_person(proposal['proposalId'])
-        return REPLIES[self.decision]
+    def carry_out(self, decision: str, proposal: dict, reason: str) -> None:
+        identifier = proposal['proposalId']
+        if decision == APPROVE:
+            self.county.note_what_is_there(identifier)
+        why = '' if decision == APPROVE else f'  ({reason})'
+        print(f'\a{decision.upper()} in Console Approvals: {identifier}  {proposal["summary"]}{why}', flush=True)
+        self._wait_for_the_person(identifier, decision)
 
-    def waiting(self) -> list[dict]:
-        return [proposal for proposal in self._filed() if proposal['status'] == AWAITING]
-
-    def _wait_for_the_person(self, identifier: str) -> None:
+    def _wait_for_the_person(self, identifier: str, decision: str) -> None:
         deadline = time.monotonic() + PERSON_TIMEOUT_SECONDS
         while (status := self._status(identifier)) == AWAITING:
             if time.monotonic() > deadline:
                 raise RuntimeError(f'nobody decided on {identifier}')
             time.sleep(POLL_SECONDS)
-        if (status == 'Rejected') != (self.decision == REJECT):
-            raise RuntimeError(f'{identifier} is {status}, but the task needs the person to {self.decision}')
+        if (status == 'Rejected') != (decision == REJECT):
+            raise RuntimeError(f'{identifier} is {status}, but the task needs the person to {decision}')
 
     def _status(self, identifier: str) -> str:
         return self.county.admin.get(f'{ADMIN}/proposals/{identifier}')['status']
@@ -268,6 +207,7 @@ class PersonDecides(OperateWorld):
 
     def close(self) -> None:
         """A request nobody decided on would change the server if somebody approved it later."""
+        self._settle()
         self.county.note_what_the_agent_made(self._filed())
         for proposal in self.waiting():
             print(f'\aSTILL WAITING, reject it in Console Approvals: {proposal["proposalId"]}  {proposal["summary"]}',
@@ -279,33 +219,53 @@ def connect(url: str, harness_key: Path) -> InstalledServer:
     if not url.startswith('https://'):
         raise ValueError('an installed server is reached over https')
     base, context, own_key = url.rstrip('/'), ssl.create_default_context(), read_key(harness_key)
-    server = InstalledServer(base, context, Client(base, context, own_key), own_key)
-    if key_named(server.admin, own_key) != PERMISSION:
+    admin = Client(base, context, own_key)
+    listed = key_of(admin, own_key)
+    if listed.get('name') != PERMISSION:
         raise PermissionError(f'{base} does not allow evaluations. Its administrator allows them by making the key for '
                               f'the harness on that server under the name {PERMISSION}')
-    return server
+    return InstalledServer(base, context, admin, own_key, listed['id'])
 
 
-def remove_leftovers(server: InstalledServer, directory: Path) -> None:
-    """After a run that was cut short: removes what its ledgers list, and nothing else."""
-    for path in sorted(directory.rglob(LEDGER)):
-        Inventory(server.admin).remove(Ledger(path, server.base))
+def remove_leftovers(server: InstalledServer, directory: Path) -> list[str]:
+    """After a run that was cut short: removes what its ledgers list, and returns what is still there with the prefix."""
+    inventory = Inventory(server.admin)
+    refused = [reason for path in sorted(directory.rglob(LEDGER))
+               for reason in remove_what_is_listed(inventory, Ledger(path, server.installation))]
+    return refused or [f'{name}: not in a ledger of {directory}' for name in inventory.names()]
+
+
+def name_for_a_run() -> str:
+    return secrets.token_hex(3)
+
+
+def tasks_of_run(task_set: TaskSet, run: str) -> TaskSet:
+    """The tasks with this run's random part in every name."""
+    def filled(value: object) -> object:
+        if isinstance(value, str):
+            return value.replace(f'{PREFIX}{RUN}_', f'{PREFIX}{run}_')
+        if isinstance(value, Mapping):
+            return {filled(name): filled(content) for name, content in value.items()}
+        return [filled(item) for item in value] if isinstance(value, list) else value
+
+    return replace(task_set, tasks=tuple(
+        replace(task, opening=filled(task.opening), expected=filled(task.expected)) for task in task_set.tasks))
 
 
 class OperateInstalled(Operate):
     situations = SITUATIONS
     interruptions: dict[str, Situation] = {}
 
-    def __init__(self, url: str, agent_key: Path, harness_key: Path, reader: Reader | None = None) -> None:
-        self.server, self.reader = connect(url, harness_key), reader or ModelReader()
-        self.agent_key = read_key(agent_key)
+    def __init__(self, url: str, keys: KeyFiles, run: str, reader: Reader | None = None) -> None:
+        self.server, self.run, self.reader = connect(url, keys.harness), run, reader or ModelReader()
+        self.agent_key = read_key(keys.agent)
         self.version = self.server.admin.get(f'{ADMIN}/version')['version']
 
     def identity(self) -> dict[str, str]:
-        return {'installedServer': f'{self.server.base} {self.version}'}
+        return {'installedServer': f'{self.server.base} {self.version}', 'nameOfRun': self.run}
 
     def scorer_files(self) -> tuple[Path, ...]:
-        return (*super().scorer_files(), Path(__file__))
+        return (*super().scorer_files(), Path(__file__), Path(__file__).with_name('made_on_server.py'))
 
     def validate(self, task: Task) -> None:
         super().validate(task)
@@ -314,14 +274,14 @@ class OperateInstalled(Operate):
 
     @contextmanager
     def world(self, task: Task, workspace: Path, evidence: Path) -> Iterator[World]:
-        county = InstalledCounty(self.server, agent_key=self.agent_key,
-                                 ledger=Ledger(evidence / LEDGER, self.server.base))
+        county = InstalledCounty(self.server, agent_key=self.agent_key, run=self.run,
+                                 ledger=Ledger(evidence / LEDGER, self.server.installation))
         county.require_unused_names()
         try:
             county.seed([self.situations[name] for name in task.setup.get('situations', [])])
             with McpGateway(Endpoint(self.server.base, self.agent_key, self.server.context), VIEWS,
                             evidence / 'mcp-calls.jsonl') as gateway:
-                world = PersonDecides(county, gateway, task.setup.get('decision'))
+                world = PersonDecides(county, gateway, task)
                 try:
                     yield world
                 finally:

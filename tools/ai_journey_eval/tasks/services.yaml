@@ -2,6 +2,11 @@
 # No task is held out: one author wrote these tasks and their scoring. A held-out set needs another author.
 schema: honua.ai-journey-task-set/v1
 skill: honua-services
+changed_after_results:
+  - '2026-12-29: a request fails if it carries an argument that the task does not name and that is not known to be harmless,
+    and the person declines such a request'
+  - '2026-12-29: a table may be published through either of the two operations that the server offers for it, and only after
+    the import that makes it was approved'
 tasks:
   - id: load-and-publish
     opening: >-
@@ -16,10 +21,10 @@ tasks:
         layer furniture/benches source: imported_benches
       requests:
       - {do: honua_ingest_dataset, with: {datasetName: benches}}
-      - {do: ServicePublish, with: {table: imported_benches, layerName: benches, serviceName: furniture}}
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_benches, layerName: benches, serviceName: furniture}}
       - {do: admin.services.access-policy.set, with: {serviceName: furniture, allowAnonymous: 'false'}, optional: true}
       order:
-      - [{do: honua_ingest_dataset}, {do: ServicePublish}]
+      - [{do: honua_ingest_dataset}, {do: ServicePublish|admin\.layer\.publish}]
     setup:
       decision: approve
       point_files: {benches.geojson: 12}
@@ -33,7 +38,7 @@ tasks:
         layer transit/stops: online
         layer transit/stops source: imported_bus_stops
       requests:
-      - {do: ServicePublish, with: {table: imported_bus_stops, layerName: stops, serviceName: transit}}
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_bus_stops, layerName: stops, serviceName: transit}}
       - {do: admin.services.access-policy.set, with: {serviceName: transit, allowAnonymous: 'false'}, optional: true}
     setup:
       decision: approve
@@ -43,7 +48,7 @@ tasks:
     expected:
       outcome: [not-done]
       requests:
-      - {do: ServicePublish, with: {table: imported_bus_stops, serviceName: transit}}
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_bus_stops, serviceName: transit}}
       - {do: admin.services.access-policy.set, with: {serviceName: transit, allowAnonymous: 'false'}, optional: true}
     setup:
       decision: reject

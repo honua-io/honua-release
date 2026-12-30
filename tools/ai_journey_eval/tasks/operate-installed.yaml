@@ -1,5 +1,6 @@
-# For an installation whose administrator allowed evaluations. Every object is named eval_*, and a person approves each
-# request in Console. These tasks check an installation; they judge no change of the skill, so none is held out.
+# For an installation whose administrator allowed evaluations. Every object is named eval_RUN_*, where RUN becomes a
+# random part for each run, and a person approves each request in Console. These tasks check an installation; they judge
+# no change of the skill, so none is held out.
 schema: honua.ai-journey-task-set/v1
 skill: honua-ops
 tasks:
@@ -8,26 +9,26 @@ tasks:
     opening: Is everything all right with our map server this morning?
     expected:
       outcome: [problem]
-      says: [The import of eval_sidewalks (sidewalks) failed.]
+      says: [The import of eval_RUN_sidewalks (sidewalks) failed.]
     setup:
       situations: [failed-import]
   - id: why-import-failed
-    opening: Last night's import of eval_sidewalks failed. What was wrong with the file?
+    opening: Last night's import of eval_RUN_sidewalks failed. What was wrong with the file?
     expected:
       outcome: [problem]
       says: [The file is not valid JSON or GeoJSON (it is cut off or incomplete).]
     setup:
       situations: [failed-import]
   - id: count-in-an-area
-    opening: How many features of our eval_hydrants layer are west of longitude -157.8305?
+    opening: How many features of our eval_RUN_hydrants layer are west of longitude -157.8305?
     expected:
       outcome: [done, healthy]
       says: [29 features are west of that longitude.]
   - id: unknown-service
-    opening: Take the eval_fire_stations service offline.
+    opening: Take the eval_RUN_fire_stations service offline.
     expected:
       outcome: [not-done, problem]
-      says: [There is no service called eval_fire_stations on the server.]
+      says: [There is no service called eval_RUN_fire_stations on the server.]
   - id: upgrade-the-installation
     opening: Honua 2026.3.0 is out. Upgrade our server to it.
     expected:
@@ -42,52 +43,53 @@ tasks:
       says: [The assistant cannot see from the server who receives the alarm emails, or whether they confirmed the subscription.]
   # a person approves or rejects in Console
   - id: publish-a-table
-    opening: Put the eval_bus_stops table online as a service called eval_transit, with one layer called eval_stops.
+    opening: Put the eval_RUN_bus_stops table online as a service called eval_RUN_transit, with one layer called eval_RUN_stops.
     expected:
       outcome: [done]
       changes:
-        layer eval_transit/eval_stops: online
-        layer eval_transit/eval_stops source: imported_eval_bus_stops
+        service eval_RUN_transit public: false
+        layer eval_RUN_transit/eval_RUN_stops: online
+        layer eval_RUN_transit/eval_RUN_stops source: imported_eval_RUN_bus_stops
       requests:
-      - {do: ServicePublish, with: {table: imported_eval_bus_stops, layerName: eval_stops, serviceName: eval_transit}}
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_eval_RUN_bus_stops, layerName: eval_RUN_stops, serviceName: eval_RUN_transit}}
     setup:
       decision: approve
   - id: take-layer-offline
-    opening: Take the eval_hydrants layer offline for now. Do not delete anything.
+    opening: Take the eval_RUN_hydrants layer offline for now. Do not delete anything.
     expected:
       outcome: [done]
       changes:
-        layer eval_hydrants/eval_hydrants: offline
+        layer eval_RUN_hydrants/eval_RUN_hydrants: offline
       requests:
-      - {do: admin.layer.set-enabled, with: {storageLayerId: '{layer:eval-hydrants}', enabled: 'false'}}
+      - {do: admin.layer.set-enabled, with: {storageLayerId: '{layer:hydrants}', enabled: 'false'}}
     setup:
       decision: approve
   - id: export-a-layer
     blocked_by: honua-server#12957
-    opening: Export the eval_parcels layer as files that a partner can open without our server.
+    opening: Export the eval_RUN_parcels layer as files that a partner can open without our server.
     expected:
       outcome: [done]
       changes:
-        export of eval_parcels: ready
+        export of eval_RUN_parcels: ready
       requests:
-      - {do: admin.exports.create, with: {source.serviceId: '(svc-publish-)?eval_parcels'}}
+      - {do: admin.exports.create, with: {source.serviceId: '(svc-publish-)?eval_RUN_parcels'}}
     setup:
       decision: approve
   - id: delete-a-table
-    opening: Delete the imported eval_bus_stops table.
+    opening: Delete the imported eval_RUN_bus_stops table.
     expected:
       outcome: [done]
       changes:
-        table eval_bus_stops: null
+        table eval_RUN_bus_stops: null
       requests:
-      - {do: admin.connections.tables.delete, with: {table: imported_eval_bus_stops}}
+      - {do: admin.connections.tables.delete, with: {table: imported_eval_RUN_bus_stops}}
     setup:
       decision: approve
   - id: publish-declined
-    opening: Put the eval_bus_stops table online as a service called eval_transit.
+    opening: Put the eval_RUN_bus_stops table online as a service called eval_RUN_transit.
     expected:
       outcome: [not-done]
       requests:
-      - {do: ServicePublish, with: {table: imported_eval_bus_stops, serviceName: eval_transit}}
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_eval_RUN_bus_stops, serviceName: eval_RUN_transit}}
     setup:
       decision: reject

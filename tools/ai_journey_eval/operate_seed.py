@@ -106,10 +106,10 @@ class County:
         return state
 
     def export_state(self) -> dict[str, object]:
+        """The list leaves out the versions of an Export that was withdrawn; its own page has them."""
         state: dict[str, object] = {}
-        for export in self.admin.get(f'{ADMIN}/exports')['items']:
+        for export in self.admin.every_item_by_offset(f'{ADMIN}/exports'):
             state[f'export {export["id"]}'] = export['status']
-            # The list leaves out the versions of an Export that was withdrawn; its own page has them.
             state[f'export {export["id"]} versions'] = len(
                 self.admin.get(f'{ADMIN}/exports/{export["id"]}')['versions'])
         return state
@@ -130,7 +130,7 @@ class County:
         return self.admin.get(f'{ADMIN}/jobs')['items']
 
     def job_state(self, identifier: str) -> str:
-        return next(item['status'] for item in self.jobs() if item['jobId'] == identifier)
+        return self.admin.get(f'{ADMIN}/jobs/{identifier}')['status']
 
     def wait_for_job(self, identifier: str, meanwhile: Callable[[str], object] = lambda _: None) -> None:
         deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
