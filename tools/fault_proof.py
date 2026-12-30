@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 import re
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from release_promise_v2 import instant
 
@@ -16,7 +16,15 @@ LONGEST_SAMPLE_GAP = 10
 WATCHED_AFTERWARDS = 300
 EVENT_FIELDS = frozenset({'id', 'what', 'at', 'jobId', 'jobFinished', 'tookSeconds'})
 Moments = Callable[[object], dt.datetime]
-Samples = list[tuple[dt.datetime, bool]]
+
+
+class Sample(NamedTuple):
+    at: dt.datetime
+    failed: float
+
+    @property
+    def good(self) -> bool:
+        return self.failed == 0
 
 
 @dataclass(frozen=True)
@@ -86,56 +94,75 @@ def _installed(rule: dict, install: object, window: tuple[dt.datetime | None, dt
 def _is_expected(expected: object, value: object, seen: dict) -> bool:
     if isinstance(expected, list):
         return any(type(value) is type(allowed) and value == allowed for allowed in expected)
-    if 'min' in expected:
-        return type(value) is int and value >= expected['min']
-    named = isinstance(value, str) and bool(value)
-    return named and (value == seen[expected['same']] if 'same' in expected else value != seen[expected['not']])
+    [(comparison, other)] = expected.items()
+    if comparison in ('min', 'atLeast'):
+        least = other if comparison == 'min' else seen[other]
+        return type(value) is int and type(least) is int and value >= least > 0
+    if not isinstance(value, str):
+        return False
+    if comparison == 'without':
+        return other.lower() not in value.lower()
+    return bool(value) and {'same': value == seen.get(other), 'not': value != seen.get(other), 'startsWith': value.startswith(other)}[comparison]
+
+
+def _check_effect(name: str, planned: dict, fault: dict) -> None:
+    """The fault counts only by the effect that the plan names for it, which no other fault leaves."""
+    effect = _fields(fault['effect'], {'source', 'id', 'at', 'seen'}, 'the effect of the fault')
+    _require(effect['source'] == planned['source'], f'the effect of the fault must be read from {planned["source"]}')
+    _require(isinstance(effect['id'], str) and effect['id'], 'the effect of the fault has no ID')
+    seen = dict(_fields(effect['seen'], set(planned['effect']), 'the effect of the fault'))
+    if 'before' in planned:
+        seen |= _fields(fault['before']['seen'], set(planned['before']), 'the state before the fault')
+    for field, expected in (planned['effect'] | planned.get('before', {})).items():
+        _require(_is_expected(expected, seen[field], seen), f'{field} {seen[field]} does not show that {name}')
 
 
 def _fault(rule: dict, name: str, fault: object, at: Moments) -> tuple[dt.datetime, dt.datetime]:
-    """The fault counts only by the effect that the plan names for it, which no other fault leaves."""
-    _fields(fault, {'startedAt', 'endedAt', 'effect'}, 'the fault')
-    planned, effect = rule['losses'][name], _fields(fault['effect'], {'source', 'id', 'at', 'seen'}, 'the effect of the fault')
-    start, noticed, end = at(fault['startedAt']), at(effect['at']), at(fault['endedAt'])
-    _require(effect['source'] == planned['source'], f'the effect of the fault must be read from {planned["source"]}')
-    _require(isinstance(effect['id'], str) and effect['id'], 'the effect of the fault has no ID')
-    seen = _fields(effect['seen'], set(planned['effect']), 'the effect of the fault')
-    for field, expected in planned['effect'].items():
-        _require(_is_expected(expected, seen[field], seen), f'{field} {seen[field]} does not show that {name}')
-    _require(start <= noticed <= end, 'the effect was not seen while the fault lasted')
+    planned = rule['losses'][name]
+    _fields(fault, {'startedAt', 'endedAt', 'effect'} | ({'before'} & set(planned)), 'the fault')
+    start, end = at(fault['startedAt']), at(fault['endedAt'])
+    _check_effect(name, planned, fault)
+    _require(start <= at(fault['effect']['at']) <= end, 'the effect was not seen while the fault lasted')
+    if 'before' in planned:
+        before = at(_fields(fault['before'], {'at', 'seen'}, 'the state before the fault')['at'])
+        _require(0 < _seconds(before, start) <= rule['baselineSeconds'], 'the state before the fault was not read shortly before it')
     _require(_seconds(start, end) >= rule['minFaultSeconds'],
              f'the fault lasted {_seconds(start, end):g} s, less than the {rule["minFaultSeconds"]} s that the plan demands')
     return start, end
 
 
-def _is_good(sample: object, what: str) -> bool:
+def _failed_share(sample: object, what: str) -> float:
     _fields(sample, {'at', 'requests', 'failures'}, 'a sample')
     requests, failures = sample['requests'], sample['failures']
     _require(type(requests) is int and type(failures) is int and 0 <= failures <= requests, f'{what}: a sample was not counted')
     _require(requests, f'{what}: a sample without a request shows nothing')
-    return not failures
+    return failures / requests
 
 
-def _samples(samples: object, at: Moments, what: str) -> Samples:
-    """When each sample was taken, and whether every request since the one before it was answered."""
+def _samples(samples: object, at: Moments, what: str) -> list[Sample]:
+    """Each sample counts the requests since the one before it."""
     _require(isinstance(samples, list) and samples, f'{what} were not sampled')
-    found = [(at(_fields(sample, {'at', 'requests', 'failures'}, 'a sample')['at']), _is_good(sample, what)) for sample in samples]
-    gaps = [_seconds(before, after) for (before, _), (after, _) in zip(found, found[1:])]
+    shares = [_failed_share(sample, what) for sample in samples]
+    found = [Sample(at(sample['at']), share) for sample, share in zip(samples, shares)]
+    gaps = [_seconds(before.at, after.at) for before, after in zip(found, found[1:])]
     _require(all(gap > 0 for gap in gaps), f'{what}: the samples are not in order')
     _require(max(gaps, default=0) <= LONGEST_SAMPLE_GAP, f'{what} were not sampled for {max(gaps, default=0):g} s')
     return found
 
 
-def _require_good_before(found: Samples, start: dt.datetime, what: str) -> None:
-    _require(found[0][0] < start and found[0][1], f'{what} were not good before the fault')
+def _require_good_before(rule: dict, found: list[Sample], start: dt.datetime, what: str) -> None:
+    """A product that was already failing says nothing about the fault."""
+    _require(_seconds(found[0].at, start) >= rule['baselineSeconds'], f'{what} were not watched for {rule["baselineSeconds"]} s before the fault')
+    _require(all(sample.good for sample in found if sample.at <= start), f'{what} were already failing before the fault')
 
 
-def _check_felt(rule: dict, found: Samples, fault: tuple[dt.datetime, dt.datetime]) -> None:
-    """What recovers when a fault ends must have failed for as long as the fault was planned, give or take a sample at each end."""
-    bad = [moment for moment, good in found if not good and fault[0] <= moment <= fault[1]]
-    felt = _seconds(bad[0], bad[-1]) if bad else 0
-    _require(bad and felt >= rule['minFaultSeconds'] - 2 * LONGEST_SAMPLE_GAP,
-             f'{rule["recovery"]["of"]} failed for only {felt:g} s of the fault, so the fault was not there for as long as planned')
+def _check_felt(rule: dict, found: list[Sample], fault: tuple[dt.datetime, dt.datetime]) -> None:
+    """What recovers when a fault ends must have failed in every sample that lies wholly inside the fault."""
+    share, (start, end) = rule['recovery']['failureShare'], fault
+    inside = [after for before, after in zip(found, found[1:]) if start <= before.at and after.at <= end]
+    working = [sample for sample in inside if sample.failed < share]
+    _require(inside and not working, f'{rule["recovery"]["of"]} did not fail for the whole fault: '
+             f'in {len(working)} of {len(inside)} samples less than {share:.0%} failed')
 
 
 def _check_new_install(rule: dict, loss: dict, start: dt.datetime, at: Moments) -> None:
@@ -150,16 +177,16 @@ def _service_recovery(rule: dict, loss: dict, fault: tuple[dt.datetime, dt.datet
     if 'onNewInstall' in recovery:
         _check_new_install(rule, loss, start, at)
         ready = at(loss['repair']['after']['at'])
-        _require(start < found[0][0] and _seconds(ready, found[0][0]) <= LONGEST_SAMPLE_GAP, f'{what} were not sampled from the end of the repair')
+        _require(start < found[0].at and _seconds(ready, found[0].at) <= LONGEST_SAMPLE_GAP, f'{what} were not sampled from the end of the repair')
     else:
-        _require_good_before(found, start, what)
+        _require_good_before(rule, found, start, what)
     if 'neverFails' in recovery:
-        _require(all(good for _, good in found), f'{what} failed')
+        _require(all(sample.good for sample in found), f'{what} failed')
     if recovery['from'] == 'end':
         _check_felt(rule, found, fault)
     counted_from = start if recovery['from'] == 'start' else end
-    last_bad = max([counted_from, *(moment for moment, good in found if not good)])
-    recovered = next((moment for moment, _ in found if moment > last_bad), None)
+    last_bad = max([counted_from, *(sample.at for sample in found if not sample.good)])
+    recovered = next((sample.at for sample in found if sample.at > last_bad), None)
     _require(recovered, f'{what} did not recover')
     if 'maxSeconds' in recovery:
         _require_limit(f'recovery of {what}', _seconds(counted_from, recovered), recovery['maxSeconds'])
@@ -191,9 +218,9 @@ def _incident(rule: dict, name: str, loss: dict, at: Moments) -> Incident:
 
 def _check_reads(rule: dict, reads: object, incident: Incident, at: Moments) -> None:
     found = _samples(reads, at, 'reads')
-    _require_good_before(found, incident.start, 'reads')
-    _require(found[-1][1] and found[-1][0] >= incident.watched_until, 'reads were not good and watched until the end')
-    good = [moment for moment, answered in found if answered]
+    _require_good_before(rule, found, incident.start, 'reads')
+    _require(found[-1].good and found[-1].at >= incident.watched_until, 'reads were not good and watched until the end')
+    good = [sample.at for sample in found if sample.good]
     _require_limit('the longest stop of reads', max(map(_seconds, good, good[1:]), default=0), rule['maxReadOutageSeconds'])
 
 
@@ -338,6 +365,7 @@ def proof_problems(rule: dict, proof: object, window: tuple[dt.datetime | None, 
     for name, loss in proof['losses'].items():
         try:
             incidents.append(_judge_loss(rule, name, loss, at))
+            _require('newInstall' not in loss or loss['newInstall']['stackId'] != proof['install']['stackId'], 'the new install is the old one')
         except NotShownError as error:
             problems.append(f'{name}: {error}')
         except (TypeError, AttributeError, KeyError) as error:

@@ -36,9 +36,41 @@ def test_the_plan_demands_what_was_promised():
     assert FAULT_RULES['restore_boots_product']['repair']['maxSeconds'] == 900
 
 
-def test_only_a_fault_that_stops_writes_excuses_a_write_that_was_not_acknowledged():
-    assert {name for name, rule in FAULT_RULES.items() if 'writesStop' in rule} == {
-        'database_connections_exhausted', 'origin_unreachable', 'restore_boots_product'}
+@pytest.mark.parametrize('case', sorted(live_suite_rules.NEEDS_FAULT_RULE))
+def test_only_a_fault_that_stops_writes_excuses_a_write_that_was_not_acknowledged(case):
+    def turn(found: dict) -> None:
+        if found['fault'].pop('writesStop', None) is None:
+            found['fault']['writesStop'] = True
+    assert any('writesStop holds for' in text for text in changed(case, turn))
+
+
+def test_the_two_losses_of_a_worker_leave_different_traces():
+    stopped, killed = (loss['effect'] for loss in FAULT_RULES['worker_killed_mid_job']['losses'].values())
+    assert (stopped['stopCode'], stopped['exitCode']) == (['UserInitiated'], [0, 137, 143])
+    assert killed == {'experimentId': {'startsWith': 'EXP'}, 'stopCode': ['EssentialContainerExited'], 'container': ['honua'],
+                      'exitCode': [137], 'containerReason': {'without': 'memory'}}
+
+
+def test_a_cut_origin_is_told_from_a_crashed_server():
+    [loss] = FAULT_RULES['origin_unreachable']['losses'].values()
+    assert loss['effect'] == {'contentNetworkAnswer': [504], 'loadBalancerAnswer': [200]}
+
+
+@pytest.mark.parametrize('case', sorted(FAULT_RULES))
+def test_every_value_that_shows_a_fault_waits_for_the_first_live_run(case):
+    rule = FAULT_RULES[case]
+    values = {field for loss in rule['losses'].values() for part in ('before', 'effect') for field in loss.get(part, {})}
+    assert set(rule['unconfirmed']) == values | ({'failureShare'} & set(rule['recovery']))
+    found = changed(case, lambda planned_case: planned_case.pop('missing'))
+    if case in CASES:
+        assert all(any(f'the value "{name}" is unconfirmed until the first live run' in text for text in found) for name in rule['unconfirmed'])
+
+
+def test_the_plan_names_how_much_must_fail_and_how_long_the_product_was_well_before():
+    assert {name: rule['recovery']['failureShare'] for name, rule in FAULT_RULES.items() if 'failureShare' in rule['recovery']} == {
+        'storage_outage': 1.0, 'origin_unreachable': 1.0, 'storage_throttled': 0.5, 'database_connections_exhausted': 0.5}
+    assert {name for name, rule in FAULT_RULES.items() if rule.get('baselineSeconds') == 300} == set(FAULT_RULES) - {
+        'worker_killed_mid_job', 'restore_boots_product'}
 
 
 def test_every_fault_case_of_the_committed_plan_still_says_what_is_missing():
@@ -47,7 +79,7 @@ def test_every_fault_case_of_the_committed_plan_still_says_what_is_missing():
 
 
 def test_a_repair_without_a_measured_limit_is_not_ready():
-    rule = FAULT_RULES['failed_rollback_repaired']
+    rule = FAULT_RULES['failed_rollback_repaired'] | {'unconfirmed': []}
     assert 'without a limit for its recovery and its repair' in unready_problems(rule)[0]
     assert unready_problems(rule | {'repair': rule['repair'] | {'maxSeconds': 600}}) == []
 
@@ -111,6 +143,17 @@ def test_a_fault_case_cannot_lose_its_rule(case):
     (lambda case: case['fault'].update(losses={'a': {'source': 's', 'effect': {'x': []}}}), 'needs the source and the effect'),
     (lambda case: case['fault'].update(losses={'a': {'source': 's', 'effect': {'x': {'same': 'y'}}}}), 'needs the source and the effect'),
     (lambda case: case['fault'].update(losses={name: {'source': 's', 'effect': {'x': [1]}} for name in 'ab'}), 'nobody could tell them apart'),
+    (lambda case: case['fault'].update(unconfirmed=['nothing']), 'unconfirmed must list values that the rule has'),
+    (lambda case: case['fault'].update(unconfirmed=[]), 'unconfirmed must list values that the rule has'),
+    (lambda case: case['fault'].pop('baselineSeconds'), 'baselineSeconds must say'),
+    (lambda case: case['fault'].update(baselineSeconds=0), 'baselineSeconds must say'),
+    (lambda case: case['fault']['recovery'].update(failureShare=1.0), 'recovery.failureShare must say'),
+    (lambda case: case['fault']['recovery'].update({'from': 'end'}), 'recovery.failureShare must say'),
+    (lambda case: case['fault']['recovery'].update({'from': 'end', 'failureShare': 0}), 'recovery.failureShare must say'),
+    (lambda case: case['fault']['recovery'].update({'from': 'end', 'failureShare': 1.1}), 'recovery.failureShare must say'),
+    (lambda case: case['fault']['losses']['a zone is cut off'].pop('before'), 'needs the source and the effect'),
+    (lambda case: case['fault']['losses']['a zone is cut off'].update(before={}), 'needs the source and the effect'),
+    (lambda case: case['fault']['losses']['a zone is cut off']['effect'].update(cutZone={'startsWith': 1}), 'needs the source and the effect'),
     (lambda case: case['fault'].update(writesStop=False), 'writesStop can only be true'),
     (lambda case: case['fault']['recovery'].update(neverFails=False), 'can only be true'),
     (lambda case: case['fault']['recovery'].update(onNewInstall=True), 'only a repair leads to a new install'),

@@ -84,6 +84,7 @@ def test_tasks_must_run_in_two_zones_again():
 NEW_INSTALLS = {
     'it existed before the fault': (put('newInstall.createdAt', at(-1)), 'not created by the repair'),
     'it was created after the repair': (put('newInstall.createdAt', at(31)), 'not created by the repair'),
+    'it is the old one': (lambda loss, proof: loss['newInstall'].update(stackId=proof['install']['stackId']), 'the new install is the old one'),
     'it has another variant': (put('newInstall.parameters', {'Availability': 'High'}), 'has Availability High, not Standard'),
     'it was sampled late': (lambda loss, _: loss.update(service=loss['service'][1:]), 'not sampled from the end of the repair'),
     'it answered before the fault': (lambda loss, _: loss.update(service=sampled(FIRST_FAULT, range(-20, 400, 10))), 'not sampled from the end of the repair'),
@@ -98,7 +99,7 @@ def test_a_restored_install_is_a_new_one_that_the_repair_made(name):
 
 
 def test_the_service_never_fails_while_a_rollback_is_stuck():
-    assert 'requests to the site failed' in judged(REPAIR, lambda loss, _: loss['service'][4].update(failures=1))
+    assert 'requests to the site failed' in judged(REPAIR, lambda loss, _: loss['service'][40].update(failures=1))
 
 
 @pytest.mark.parametrize('case', [RESTORE, REPAIR])

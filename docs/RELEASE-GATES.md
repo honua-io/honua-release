@@ -96,8 +96,8 @@ exist and is refused. Every field below is required, and a missing one is red.
 | Observation | What is computed | Red when |
 |---|---|---|
 | `install`: stack ID, creation time, parameters, and whether the database has a standby | The variant and size, read from the install and not from what the suite was asked to run | It is not the install that the rule names, or the parameters and the database disagree |
-| `fault`: start, end, and its effect with source, ID and time | How long it lasted, and that it was the planned fault | The effect is not the one that `losses` names for it, such as the stop code and exit code of a killed task. It was shorter than `minFaultSeconds`, or outside this driver run |
-| `service`: samples at most 10 s apart, each with its requests and failures | When the service was back for good, and whether it failed during the fault | Recovery was slower than `recovery.maxSeconds`. Any later failure moves the recovery. If recovery counts from the end of the fault, the service must also have failed for its whole planned length |
+| `fault`: start, end, and its effect with source, ID and time. For some faults also the state shortly before it | How long it lasted, and that it was the planned fault | The effect is not the one that `losses` names for it, such as the stop code and exit code of a killed task. It was shorter than `minFaultSeconds`, or outside this driver run |
+| `service`: samples at most 10 s apart, each with its requests and failures | Whether the product was well before, whether it failed during the fault, and when it was back for good | A request failed in the `baselineSeconds` before the fault: it was already failing. Recovery was slower than `recovery.maxSeconds`; any later failure moves the recovery. If recovery counts from the end of the fault, less than `failureShare` of the requests failed in any sample inside the fault |
 | `reads`: the same for reads | The longest time without a good read | It is over `maxReadOutageSeconds`, or reads are not good at the end |
 | `job`: ID, task, start, end, status | Whether the job on the lost task finished, and how long after the loss | It ended in any other way than `completed`. A clean failure does not count |
 | `writes` and `stored`: each write with its ID, when it was sent and acknowledged, and the IDs found at the end | Which acknowledged writes were lost | One is missing. There must be an acknowledged write before, during and after the fault. With `writesStop`, an attempt during the fault is enough |
@@ -109,6 +109,9 @@ exist and is refused. Every field below is required, and a missing one is red.
 
 "Everything is back" is the latest of the end of the fault, the recovery and the end of the repair. The service, the reads and the
 inbox are watched for 300 s after it.
+
+The values under `unconfirmed` in a rule come from the documentation of AWS and the database. They are unconfirmed until the first
+live run has shown them. `validate` refuses a case that has no `missing` but still lists one.
 
 A rule has either `notice` or `event`. `event` is for a loss after which the job still finished in time and nothing was lost: the
 operator is not disturbed, but a person or agent who asks can read the event. Every entry in `losses` needs its own observations.
