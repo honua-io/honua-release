@@ -6,6 +6,7 @@
   "artifact": "release-promise-receipts",
   "windowDays": 7,
   "producerPolicy": "A row whose producer state is planned fails closed until that producer is built. A built row names workflows that exist and passed on trunk in the last 30 days. Only receipts count: a green run without a valid receipt satisfies nothing.",
+  "notTesters": [],
   "rows": [
     {
       "id": "install",
@@ -155,7 +156,11 @@
             {"repo": "honua-io/honua-release", "workflow": "nightly-certification.yml", "jobs": ["train / gate_contract"]}],
           "gate-contract-live.yml": [
             {"repo": "honua-io/honua-release", "workflow": "release-train.yml", "jobs": ["gate_contract_live"]},
-            {"repo": "honua-io/honua-release", "workflow": "nightly-certification.yml", "jobs": ["train / gate_contract_live"]}]}},
+            {"repo": "honua-io/honua-release", "workflow": "nightly-certification.yml", "jobs": ["train / gate_contract_live"]},
+            {"repo": "honua-io/honua-sdk-dotnet", "workflow": "sdk-certification.yml", "serverPins": "certification/candidate-pins.json"},
+            {"repo": "honua-io/honua-sdk-python", "workflow": "conformance.yml", "serverPins": "conformance/server-pin.json"},
+            {"repo": "honua-io/honua-sdk-python", "workflow": "conformance-candidate.yml"},
+            {"repo": "honua-io/honua-server", "workflow": "sdk-conformance-candidate.yml"}]}},
       "receipt": "sdk-contract.json",
       "observes": ["serverDigest", "sdkVersions"],
       "criterion": "The .NET, Python and JS SDK versions pinned in the lock import, publish and query against the candidate image."
@@ -171,7 +176,10 @@
             {"repo": "honua-io/honua-release", "workflow": "nightly-certification.yml", "jobs": ["train / gate_sbom"]}],
           "gate-security.yml": [
             {"repo": "honua-io/honua-release", "workflow": "release-train.yml", "jobs": ["gate_security"]},
-            {"repo": "honua-io/honua-release", "workflow": "nightly-certification.yml", "jobs": ["train / gate_security"]}]}},
+            {"repo": "honua-io/honua-release", "workflow": "nightly-certification.yml", "jobs": ["train / gate_security"]},
+            {"repo": "honua-io/honua-release", "workflow": "release-bundle.yml", "jobs": ["Build or reuse one immutable candidate"]},
+            {"repo": "honua-io/honua-server", "workflow": "security-nightly.yml", "jobs": ["Container Security Scan", "Scan existing immutable image"]},
+            {"repo": "honua-io/honua-server", "workflow": "sbom-cve-monitor.yml", "jobs": ["Shipped SBOM CVE Scan"]}]}},
       "receipt": "supply.json",
       "observes": ["serverDigest"],
       "criterion": "The SBOM is bound to the lock's server digest and the image scan passes."

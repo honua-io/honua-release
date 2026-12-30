@@ -1,21 +1,22 @@
 """Failures of a candidate's server in workflows that test it but write no receipt, as the release promise lists them.
 
 A run names its server in its title, or in the name of one of its jobs when it learns the server only while it runs. A
-release train tests the pins of its own commit. A run that names no server counts for every candidate, unless it started
-before the candidate's source commit existed.
+release train tests the pins of its own commit. A run that names no server counts for every candidate, unless its
+latest attempt began before the candidate's source commit existed.
 """
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
-import functools
 import re
 import subprocess
 
 import yaml
 
-from attempt_rule import OTHER, TRUNK, UNKNOWN, Server, compared, counts_against, digests_in, every_run, gaps, jobs_of, read_attempts
+from attempt_rule import OTHER, SAME, TRUNK, UNKNOWN, Server, compared, counts_against, digests_in, every_run, gaps, jobs_of, read_attempts
 from candidate_lock_file import MANIFEST, LockError, ReleaseRepository
-from producer_history import API, REPOSITORY, SERVER_REPOSITORY, Producer, Reader, built_server, server_of
+from producer_history import (
+    API, NIGHTLY_TAG, REPOSITORY, Producer, Reader, built_server, history_start, is_clean, server_of, source_date)
 import release_promise_v2 as promise
 
 TRAIN, NIGHTLY = 'release-train.yml', 'nightly-certification.yml'
@@ -27,13 +28,15 @@ class Tester:
     """A workflow and those of its jobs that test the server for one row. Without named jobs, all of them do."""
     runs: Producer
     jobs: tuple[str, ...] = ()
+    server_pins: str = ''
 
     def is_judged(self, job: str) -> bool:
         return not self.jobs or any(job == name or job.startswith((f'{name} / ', f'{name} (')) for name in self.jobs)
 
 
 def testers_of(producer: Producer, listed: dict) -> list[Tester]:
-    return [Tester(Producer(producer.row, other['repo'], other['workflow']), tuple(other.get('jobs', ())))
+    return [Tester(Producer(producer.row, other['repo'], other['workflow']), tuple(other.get('jobs', ())),
+                   other.get('serverPins', ''))
             for other in listed.get(producer.workflow, ())]
 
 
@@ -53,10 +56,20 @@ def server_in(text: str, candidate: promise.Candidate) -> Server:
     return Server(None, source[1] if source else None)
 
 
-@functools.lru_cache(maxsize=None)
-def _source_date(read, source: str | None) -> str:
-    """When the source commit came to exist. No run from before that can have tested it."""
-    return read(f'{API}/repos/{SERVER_REPOSITORY}/commits/{source}')['commit']['committer']['date'] if source else ''
+def _names_in_jobs(tester: Tester, run: dict, candidate: promise.Candidate, reader: Reader) -> str:
+    """The server that the jobs of a run name. Each attempt may have tested another one, so one that counts is enough."""
+    found = set()
+    for number in range(1, run['run_attempt'] + 1):
+        jobs = jobs_of(f'{tester.runs.run_url(run)}/attempts/{number}', reader.read)
+        found.add(compared(server_of(candidate), server_in(' '.join(str(job.get('name')) for job in jobs), candidate)))
+    return next(comparison for comparison in (SAME, UNKNOWN, OTHER) if comparison in found)
+
+
+def _names_pinned(tester: Tester, run: dict, candidate: promise.Candidate, reader: Reader) -> str:
+    """The server that the repository of a scheduled or pushed run pins at the commit it ran at."""
+    answer = reader.read(f'{API}/repos/{tester.runs.repo}/contents/{tester.server_pins}?ref={run["head_sha"]}')
+    pins, own = base64.b64decode(answer['content']).decode(), server_of(candidate)
+    return SAME if any(name and name in pins for name in (own.digest, own.source)) else OTHER
 
 
 def _tested(tester: Tester, run: dict, candidate: promise.Candidate, reader: Reader) -> str:
@@ -68,34 +81,52 @@ def _tested(tester: Tester, run: dict, candidate: promise.Candidate, reader: Rea
         found = compared(own, server_in(str(run.get('display_title')), candidate))
         built = built_server(run)
         found = compared(own, built) if found == UNKNOWN and built else found
-    if found == UNKNOWN and run['created_at'] < _source_date(reader.read, candidate.server_sha):
+    if found != UNKNOWN:
+        return str(found)
+    if str(run.get('run_started_at')) < source_date(reader.read, candidate.server_sha):
         return OTHER
-    if found == UNKNOWN and tester.runs.workflow == NIGHTLY:
-        names = ' '.join(str(job.get('name')) for job in jobs_of(f'{tester.runs.run_url(run)}/attempts/{run["run_attempt"]}', reader.read))
-        return str(compared(own, server_in(names, candidate)))
-    return str(found)
+    if tester.runs.workflow == NIGHTLY:
+        return _names_in_jobs(tester, run, candidate, reader)
+    if tester.server_pins and run.get('event') != 'workflow_dispatch':
+        return _names_pinned(tester, run, candidate, reader)
+    return UNKNOWN
 
 
 def _failed_attempts(tester: Tester, run: dict, reader: Reader) -> list[dict]:
-    """Every attempt, judged by the tester's own jobs, or none when they failed in no attempt."""
-    if run.get('conclusion') == 'success' and run.get('run_attempt') == 1:
-        return []
-    attempts = [attempt | {'conclusion': 'failure' if attempt['unsuccessful'] else 'success'}
-                for attempt in read_attempts(run, tester.runs.run_url(run), reader.read, tester.is_judged)]
+    """Every attempt, judged by the tester's own jobs, or none when they failed in no attempt. A job that still runs has
+    not failed."""
+    attempts = read_attempts(run, tester.runs.run_url(run), reader.read, tester.is_judged)
+    if run['status'] != 'completed':
+        attempts[-1]['unsuccessful'] = attempts[-1]['failed']
+    attempts = [attempt | {'conclusion': 'failure' if attempt['unsuccessful'] else 'success'} for attempt in attempts]
     return attempts if any(attempt['unsuccessful'] for attempt in attempts) else []
 
 
+def _is_trusted_ref(run: dict) -> bool:
+    return run.get('head_branch') == TRUNK or str(run.get('head_branch')).startswith(NIGHTLY_TAG)
+
+
+def _left_out(run: dict, reason: str) -> dict:
+    return {'run': run['html_url'], 'actor': (run.get('triggering_actor') or {}).get('login'), 'reason': reason}
+
+
 def failures(tester: Tester, reader: Reader, candidate: promise.Candidate) -> dict:
-    """The tester's finished `runs` in which its jobs failed on the candidate's server, and the `gaps` in its history."""
-    listed = every_run(tester.runs.url, reader.read, _source_date(reader.read, candidate.server_sha))
-    own, failed = [], []
+    """The `runs` in which the tester's jobs failed on the candidate's server, those `notCounted`, and the `gaps`."""
+    since = history_start(reader.read, candidate.server_sha)
+    listed = every_run(tester.runs.url, reader.read, since)
+    failed, ignored = [], []
     for run in listed[0]:
-        if run.get('head_branch') != TRUNK or run.get('status') != 'completed':
+        if run.get('event') == 'pull_request' or is_clean(run):
             continue
         server = _tested(tester, run, candidate, reader)
         if not counts_against(server):
             continue
-        own.append(run['run_number'])
-        if attempts := _failed_attempts(tester, run, reader):
-            failed.append(run | {'receipt': None, 'server': server, 'attempts': attempts, 'conclusion': attempts[-1]['conclusion']})
-    return {'runs': failed, 'gaps': [f'{tester.runs.workflow}: {gap}' for gap in gaps(listed, own)]}
+        attempts = _failed_attempts(tester, run, reader)
+        if attempts and (server == SAME or _is_trusted_ref(run)):
+            failed.append(run | {'receipt': None, 'server': server, 'attempts': attempts, 'status': 'completed',
+                                 'head_branch': TRUNK, 'conclusion': attempts[-1]['conclusion']})
+        elif attempts:
+            ignored.append(_left_out(run, f'it ran on the branch {run["head_branch"]} and names no server'))
+        elif run['status'] != 'completed':
+            ignored.append(_left_out(run, 'it is still running'))
+    return {'runs': failed, 'notCounted': ignored, 'gaps': [f'{tester.runs.workflow}: {gap}' for gap in gaps(listed, since)]}

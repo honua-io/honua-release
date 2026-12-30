@@ -110,7 +110,8 @@ The verdict lists each of these runs with who started it and the reason.
 
 A fault in our own gate code has no such record yet, so it needs a new server source commit like a fault of the product.
 
-Do not delete a run. A missing run number is red, because its result is unknown. One case cannot be seen: if someone
+Do not delete a run. A run number that is missing since 30 days before the candidate's source commit is red, because its
+result is unknown. (GitHub lets a run be repeated for 30 days.) One case cannot be seen: if someone
 deletes the newest run of a workflow, nothing shows it until that workflow runs again. The verdict repeats this limit.
 
 Other workflows test the server too, without a receipt of their own: honua-server's `rc2-rigor-producers.yml` and
@@ -118,9 +119,16 @@ Other workflows test the server too, without a receipt of their own: honua-serve
 [the release promise](../certification/release-promise.v2.json) lists them for each producer workflow, with the jobs that
 answer for the row (all of them if none is named). A failed job there fails the row (`tools/other_testers.py`). Each of these workflows must state
 the server as `source <commit>`, with the image digest if it is known, in its run name or in a job name. A failed run that
-names no server counts, unless it started before the candidate's source commit existed. A scheduled run in
-honua-server tested the commit it ran at. A check fails when a workflow of this repository runs a gate and is not listed;
-nothing checks the list for honua-server's workflows, so add a new one there by hand.
+names no server counts, unless its latest attempt began before the candidate's source commit existed. A scheduled or pushed
+run in honua-server, and one on a `nightly-candidate/<sha>` tag there, tested the commit it ran at. `serverPins` names the
+file in which an SDK repository pins the server that its own scheduled and pushed runs test. A failed run on another branch
+that names no server, and a run that has not finished, are listed as not counted.
+
+This list is kept by hand, so `server-testers.yml` checks it every day and after each change
+(`tools/tester_scan.py`). It reads the workflows of this repository, honua-server and the SDKs, and fails while one that can
+test a server is not named. Add such a workflow to `alsoTestedBy`, or to `notTesters` with the reason why its failure says
+nothing about a candidate. **No verdict is green and nothing is promoted** until the latest check on trunk passed, within two
+days and on the same release promise. The verdict shows this as a blocking limit.
 
 Dispatch the driver only when none of its runs is active. A second dispatch is refused at once; it does not wait. Never
 re-run it, in full or in part: a re-run starts no live job and its verdict is refused. Dispatch it again instead.

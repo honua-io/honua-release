@@ -36,7 +36,7 @@ LOCK = {
 }
 LOCK_BYTES = json.dumps(LOCK, sort_keys=True).encode()
 CANDIDATE = promise.Candidate.from_lock(LOCK_BYTES)
-ADMISSION = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7))
+ADMISSION = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7), blocking_limits=())
 CONTRACT = promise.load_contract()
 ROWS = {row["id"]: row for row in CONTRACT["rows"]}
 OBSERVED = {"serverDigest": SERVER_DIGEST, "installerSha": INSTALLER_SHA, "templateSha256": TEMPLATE_SHA,
@@ -213,7 +213,7 @@ def test_one_run_lost_to_the_rig_is_retried_once_and_both_runs_are_shown():
     assert result["status"] == "PASS" and result["retries"] == [{
         "workflow": "gate-rc2-aot-soak.yml", "failedRun": "https://github.com/run/1", "problem": "run conclusion failure",
         "fault": FAULT, "retryRun": soak(2, 10)["html_url"]}]
-    report = promise.render_markdown({"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "waivers": [],
+    report = promise.render_markdown({"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "blockingLimits": [], "waivers": [],
                                       "refusedWaivers": []})
     assert "https://github.com/run/1" in report and FAULT in report
     assert "one full retry is allowed" in verdict("aot-soak", [lost_soak(1, 9)])["reason"]
@@ -272,7 +272,7 @@ def test_a_run_that_never_began_is_listed_but_is_no_attempt():
     result = verdict("aot-soak", [idle, lost_soak(1, 8), soak(2, 10)])
     assert result["status"] == "PASS" and result["notCounted"] == listed
     assert "https://github.com/run/3 by someone, its inputs were refused" in promise.render_markdown(
-        {"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "waivers": [], "refusedWaivers": []})
+        {"candidateId": "x", "admissible": True, "rows": [result], "limits": [], "blockingLimits": [], "waivers": [], "refusedWaivers": []})
     alone = verdict("aot-soak", [idle])
     assert alone["status"] == "FAIL" and alone["notCounted"] == listed
 
@@ -331,7 +331,7 @@ def waiver(row_id: str, candidate: str = CANDIDATE.id) -> dict:
 
 def report(waivers: list[dict]) -> dict:
     admission = promise.Admission(CANDIDATE, NOW, dt.timedelta(days=7),
-                                  {"schema": promise.RULINGS_SCHEMA, "waivers": waivers})
+                                  {"schema": promise.RULINGS_SCHEMA, "waivers": waivers}, ())
     return promise.evaluate(CONTRACT, {}, admission)
 
 

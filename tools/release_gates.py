@@ -309,21 +309,33 @@ def judge_gate(gate: dict, plan: dict, released: Round) -> dict:
             'proven': sum(case['status'] == PROVEN for case in cases), 'cases': cases, 'receipt': None}
 
 
+def _blocking_limits(released: Round) -> list[str]:
+    """What the release promise report says nobody has checked. Without a readable report nothing was."""
+    try:
+        return list(released.document('image-evidence', 'release-promise-report.json')['blockingLimits'])
+    except (EvidenceError, KeyError, TypeError):
+        return [promise.UNCHECKED_TESTERS]
+
+
 def judge(plan: dict, released: Round) -> dict:
     gates = [judge_gate(gate, plan, released) for gate in plan['gates']]
     lock = json.loads(released.lock)
     problems = [f'an earlier driver run may be missing: {gap}' for gap in released.history.gaps]
-    return {'schema': VERDICT_SCHEMA, 'verdict': RED if problems else _combined([gate['status'] for gate in gates]),
+    status, blocking = RED if problems else _combined([gate['status'] for gate in gates]), _blocking_limits(released)
+    if status == PROVEN and blocking:
+        status, gates = NOT_PROVEN, [gate | {'status': NOT_PROVEN} for gate in gates]
+    return {'schema': VERDICT_SCHEMA, 'verdict': status,
             'candidateLockSha256': released.lock_sha256, 'platformRelease': lock['platformRelease'],
             'liveAws': released.live_aws, 'run': released.run_url, 'problems': problems,
             'notCounted': [*released.history.not_counted, *_tested_nothing(plan, released.history)], 'limits': list(HISTORY_LIMITS),
+            'blockingLimits': blocking,
             'gates': gates}
 
 
 def refused(problem: str) -> dict:
     """The verdict of a run that has no candidate to judge."""
     return {'schema': VERDICT_SCHEMA, 'verdict': RED, 'candidateLockSha256': None, 'platformRelease': None,
-            'liveAws': False, 'run': None, 'problems': [problem], 'notCounted': [], 'limits': [],
+            'liveAws': False, 'run': None, 'problems': [problem], 'notCounted': [], 'limits': [], 'blockingLimits': [],
             'gates': [{'schema': RESULT_SCHEMA, 'gate': gate, 'status': RED, 'planned': 0, 'executed': 0, 'proven': 0,
                        'cases': [], 'receipt': None} for gate in GATE_IDS]}
 
@@ -349,6 +361,7 @@ def render_markdown(verdict: dict) -> str:
     if ignored:
         lines += ['', '| Run that does not count | Started by | Reason |', '|---|---|---|']
         lines += [f'| {run["run"]} | {_cell(str(run["actor"]))} | {_cell(run["reason"])} |' for run in ignored.values()]
+    lines += [f'\nBlocking limit, no verdict can be green: {limit}.' for limit in verdict['blockingLimits']]
     lines += [f'\nLimit: {limit}' for limit in verdict['limits']]
     return '\n'.join(lines) + '\n'
 
