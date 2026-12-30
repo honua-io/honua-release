@@ -12,7 +12,7 @@ from ..aws_calls import RefusedCall
 from ..evaluator import COUNT_KEYS
 from ..models import CaseResult, OutcomeStatus
 from ..ops_inbox import distinct_kinds
-from .attribution import NO_TIME_LEFT, Origin, origin_of_case, origin_of_problem
+from .attribution import Origin, origin_of_case, origin_of_problem
 from .coverage import faults_for, missing_proof, notices, overlap_counts
 from .faults import FAULTS, NOT_COVERED, ExpectedOutcome
 from .ledger import LedgerVerdict
@@ -20,7 +20,7 @@ from .plan import PlannedInjection, SoakPlan
 from .procedures import OVERLAP_NOTE
 from .rig_evidence import RigEvidence
 
-SUMMARY_SCHEMA = "honua.live-failure-soak/v1"
+SUMMARY_SCHEMA = "honua.live-failure-soak/v2"
 MAX_CELL_CHARACTERS = 400
 
 
@@ -37,6 +37,7 @@ class InjectionOutcome(str, Enum):
 
 ACCEPTED = (InjectionOutcome.HEALED, InjectionOutcome.ESCALATED, InjectionOutcome.NOT_OVERLAPPING)
 NOT_DELETED = "its install was not proven to be deleted"
+NO_TIME_LEFT = "no time was left"
 UNVERIFIED_WRITES = "the acknowledged writes were not verified"
 EXIT_CODES = {"pass": 0, "fail": 1, "incomplete": 2}
 

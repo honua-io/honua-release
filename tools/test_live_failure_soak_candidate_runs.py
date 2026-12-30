@@ -8,11 +8,14 @@ import zipfile
 
 import pytest
 
+from tools.live_failure_suite.soak import candidate_runs
 from tools.live_failure_suite.soak.candidate_runs import (
-    INSTALL_STEP, SOAK_STEP, VERDICT_STEPS, ImageRuns, RunSource, install_id, read_image_runs)
+    INSTALL_STEP, SOAK_STEP, VERDICT_STEPS, ImageRuns, RunSource, ServerImage, install_id, read_image_runs,
+    read_server_image)
 
 DIGEST = "sha256:" + "a" * 64
 OTHER_DIGEST = "sha256:" + "b" * 64
+IMAGE = ServerImage(DIGEST, "1" * 40)
 DELETION = "Delete the install"
 RAN = [(INSTALL_STEP, "success"), *((name, "failure") for name in VERDICT_STEPS)]
 REFUSED = [("Reserve the account", "failure"), (INSTALL_STEP, "skipped"), (SOAK_STEP, "skipped")]
@@ -38,8 +41,8 @@ class FakeGitHub:
                 "conclusion": "failure", "steps": [{"name": step, "conclusion": end} for step, end in steps], **facts}
 
     def add_part(self, run: int, part: int, attempt: int = 1, **facts) -> dict:
-        digest, steps = facts.pop("digest", DIGEST), facts.pop("steps", RAN)
-        job = self.job(f"soak part {part} of 2, {digest}", attempt, steps, **facts)
+        image, steps = facts.pop("image", IMAGE), facts.pop("steps", RAN)
+        job = self.job(f"soak part {part} of 2, {image.digest}, source {image.source}", attempt, steps, **facts)
         self.jobs[run].append(job)
         return job
 
@@ -68,7 +71,7 @@ class FakeGitHub:
         return content.getvalue()
 
     def found(self, asking: int | None = None) -> ImageRuns:
-        return read_image_runs(DIGEST, RunSource("owner/repo", self.read, self.download, asking))
+        return read_image_runs(IMAGE, RunSource("owner/repo", self.read, self.download, asking))
 
 
 @pytest.fixture
@@ -102,9 +105,32 @@ def test_a_job_that_github_copies_into_a_later_attempt_counts_once(github):
     assert tokens(github.found()) == ["201-1", "202-1", "202-2"]
 
 
-def test_another_image_and_a_branch_are_left_out(github):
-    github.add_part(2, 1, digest=OTHER_DIGEST)
-    github.add_part(2, 2, digest=OTHER_DIGEST, steps=REFUSED)
+def test_an_image_built_again_from_the_same_source_keeps_its_attempts(github):
+    github.add_part(2, 1, image=ServerImage(OTHER_DIGEST, IMAGE.source))
+    github.add_part(2, 2, image=ServerImage(OTHER_DIGEST, IMAGE.source), steps=REFUSED)
+    found = github.found()
+    assert [item.image.digest for item in found.attempts] == [OTHER_DIGEST] and len(found.not_counted) == 1
+
+
+@pytest.mark.parametrize("sources, is_known", [
+    ({"amd64": "1" * 40, "arm64": "1" * 40}, True), ({"amd64": "1" * 40, "arm64": "2" * 40}, False),
+    ({"amd64": None}, False), ({"amd64": "main"}, False), ({}, False)])
+def test_the_source_of_an_image_is_read_from_its_registry(sources, is_known, monkeypatch):
+    asked = []
+    monkeypatch.setattr(
+        candidate_runs, "registry_image_revisions", lambda *image: asked.append(image) or sources)
+    address = f"registry.example.invalid/honua@{DIGEST}"
+    if is_known:
+        assert read_server_image(address) == IMAGE and asked == [("registry.example.invalid/honua", DIGEST)]
+        return
+    with pytest.raises(ValueError, match="does not name the one commit"):
+        read_server_image(address)
+
+
+def test_another_server_and_a_branch_are_left_out(github):
+    other = ServerImage(OTHER_DIGEST, "2" * 40)
+    github.add_part(2, 1, image=other)
+    github.add_part(2, 2, image=other, steps=REFUSED)
     github.add_run(3, head_branch="a-branch")
     github.add_part(3, 1)
     found = github.found()
@@ -115,7 +141,7 @@ def test_a_failed_step_and_an_expired_report_are_noted(github):
     github.add_part(2, 1, steps=[*RAN, (DELETION, "failure")])
     github.expired.add("201-1")
     [found] = github.found().attempts
-    assert (found.failed_steps, found.summary, found.is_finished, found.never_soaked) == ((DELETION,), None, True, False)
+    assert (found.failed_steps, found.summary, found.is_finished) == ((DELETION,), None, True)
 
 
 @pytest.mark.parametrize("facts, reason", [

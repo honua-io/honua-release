@@ -11,10 +11,10 @@ from tools.live_failure_suite.gate_stack import GateStack
 from tools.live_failure_suite.models import CaseKind, CaseResult, Expectation, OutcomeStatus, StackVariant
 from tools.live_failure_suite.phase_times import RECOVERING
 from tools.live_failure_suite.soak import steady_load
-from tools.live_failure_suite.soak.attribution import NO_TIME_LEFT, Origin
+from tools.live_failure_suite.soak.attribution import Origin
 from tools.live_failure_suite.soak.faults import FAULTS
 from tools.live_failure_suite.soak.plan import PlannedInjection, SoakPlan, SoakRequest
-from tools.live_failure_suite.soak.report import UNVERIFIED_WRITES, SoakRun
+from tools.live_failure_suite.soak.report import NO_TIME_LEFT, UNVERIFIED_WRITES, SoakRun
 from tools.live_failure_suite.soak.rig_evidence import RigEvidence
 from tools.live_failure_suite.soak.runner import SoakRunner
 

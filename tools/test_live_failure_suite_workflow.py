@@ -14,7 +14,7 @@ from tools.live_failure_suite.injectors import validate_case_variant
 from tools.live_failure_suite.issue_states import ACCESS
 from tools.live_failure_suite.soak import command
 from tools.live_failure_suite.soak.candidate_runs import (
-    CHECK_STEP, INSTALL_STEP, PART_JOB_RE, SOAK_TITLE, VERDICT_STEPS, install_id)
+    CHECK_STEP, EXPERIMENTS_STEP, INSTALL_STEP, PART_JOB_RE, SOAK_TITLE, VERDICT_STEPS, ServerImage, install_id)
 from tools.live_failure_suite.soak.command import LONGEST_SOAK_MINUTES, SHORTEST_SOAK_MINUTES
 from tools.live_failure_suite.soak.steady_load import IMPORTS_END_LIMIT_SECONDS
 from tools.live_failure_suite.suite_runner import CLEAN_UP_RESERVE_SECONDS, INBOX_SETTLE_SECONDS, PROCEDURES
@@ -178,11 +178,12 @@ def test_a_soak_ends_before_the_fault_role_does_and_its_choices_are_in_range():
 def test_a_soak_is_found_by_the_digest_in_the_name_of_its_jobs_and_by_nothing_that_names_a_registry():
     text, doc = _load_workflow()
     job = doc["jobs"]["live-failure-suite"]
-    form = "soak part {0} of {1}, {2}"
-    assert f"format('{form}', matrix.entry.part, needs.matrix.outputs.parts, needs.matrix.outputs.digest)" in job["name"]
+    form = "soak part {0} of {1}, {2}, source {3}"
+    assert (f"format('{form}', matrix.entry.part, needs.matrix.outputs.parts, "
+            "needs.matrix.outputs.digest, needs.matrix.outputs.source)") in " ".join(job["name"].split())
     digest = "sha256:" + "a" * 64
-    found = PART_JOB_RE.fullmatch(form.format(2, 5, digest))
-    assert (found["part"], found["parts"], found["digest"]) == ("2", "5", digest)
+    found = PART_JOB_RE.fullmatch(form.format(2, 5, digest, "1" * 40))
+    assert (found["part"], found["parts"], found["digest"], found["source"]) == ("2", "5", digest, "1" * 40)
     title = doc["run-name"]
     assert f"format('{SOAK_TITLE}{{0}}', inputs.stack_variant)" in title
     assert not "Soak verdict on run".startswith(SOAK_TITLE) and "image" not in title
@@ -213,15 +214,17 @@ def test_each_part_of_a_soak_has_an_install_a_report_and_a_token_of_its_own():
     assert upload["name"] == "live-failure-suite-${{ matrix.entry.install }}-${{ github.run_attempt }}"
 
 
-def test_the_plan_gives_a_soak_one_job_a_part_and_the_suite_one_job(capsys):
+def test_the_plan_gives_a_soak_one_job_a_part_and_the_suite_one_job(capsys, monkeypatch):
+    monkeypatch.setattr(command, "read_server_image", lambda _address: ServerImage("sha256:d", "1" * 40))
     asked = ["matrix", "--run-id", "52", "--stack-variant", "high-availability", "--server-image", "a.b/c@sha256:d"]
     assert command.main([*asked, "--case-set", "core"]) == 0
-    assert capsys.readouterr().out == 'entries=[{"part": 0, "install": "52"}]\nparts=1\ndigest=sha256:d\n'
+    assert capsys.readouterr().out == 'entries=[{"part": 0, "install": "52"}]\nparts=1\n'
     soak = [*asked, "--case-set", "soak", "--seed", "7", "--minutes", "170"]
     assert command.main([*soak, "--parallel", "3"]) == 0
     outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
     entries = json.loads(outputs["entries"])
     assert len(entries) == int(outputs["parts"]) > 1
+    assert (outputs["digest"], outputs["source"]) == ("sha256:d", "1" * 40)
     assert entries[1] == {"part": 2, "install": install_id(52, 2)}
     for parallel in ("0", "5", "", "many"):
         assert command.main([*soak, "--parallel", parallel]) == 1
@@ -242,7 +245,7 @@ def test_the_deletion_is_part_of_the_record_that_the_soak_is_judged_by():
     _, doc = _load_workflow()
     steps = doc["jobs"]["live-failure-suite"]["steps"]
     names = [step.get("name") for step in steps]
-    assert {*VERDICT_STEPS, INSTALL_STEP} <= set(names)
+    assert {*VERDICT_STEPS, INSTALL_STEP, EXPERIMENTS_STEP} <= set(names)
     added = names.index("Add the deletion to the soak's summary")
     deleted = names.index("Delete the install and prove nothing billable is left")
     assert deleted < added < names.index("Upload live failure suite report") < names.index(CHECK_STEP)

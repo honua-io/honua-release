@@ -181,7 +181,7 @@ def test_only_the_other_parts_of_its_own_soak_may_be_live_beside_an_install():
 def test_an_install_is_created_only_after_the_look_for_others(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(live_failure_stack, "AwsCliAdapter", lambda _config: "aws")
-    monkeypatch.setattr(live_failure_stack, "require_no_other_install", lambda *asked: seen.append(asked))
+    monkeypatch.setattr(live_failure_stack, "require_no_other_install", lambda aws, run: seen.append((aws.aws, run)))
     monkeypatch.setattr(live_failure_stack, "create_install", lambda *_unused: seen.append("created"))
     assert live_failure_stack.main([
         "create-install", "--run-id", "5201", "--soak-run", "52", "--image", "x", "--harness", "h",
@@ -419,3 +419,21 @@ def test_teardown_never_cancels_an_update_of_another_run(config, account, hangin
     account.tags = [{"Key": "HonuaGate", "Value": "true"}, {"Key": "HonuaGateAttempt", "Value": "7-1"}]
     assert live_failure_stack.tear_down(config, account)
     assert (hanging_update, account.deleted) == ([], [])
+
+
+@pytest.mark.parametrize("code, is_kept", [("AccessDenied", True), ("LimitExceeded", False)])
+def test_only_an_install_that_aws_refused_to_the_suite_keeps_the_refused_call(code, is_kept, monkeypatch, tmp_path):
+    def answer(*_command):
+        raise live_failure_stack.AwsCommandError(f"aws cloudformation list-stacks failed ({code})", code)
+
+    monkeypatch.setattr(live_failure_stack, "AwsCliAdapter", lambda _config: answer)
+    assert live_failure_stack.main([
+        "create-install", "--run-id", "5201", "--attempt", "2", "--image", "x", "--harness", "h",
+        "--journal-dir", str(tmp_path), "--evidence-dir", str(tmp_path / "report")]) == 1
+    kept = tmp_path / "report/refused-call.json"
+    assert kept.exists() is is_kept
+    if is_kept:
+        refusal = json.loads(kept.read_text(encoding="utf-8"))
+        assert (refusal["command"], refusal["runToken"], refusal["stackName"]) == (
+            "create-install", "5201-2", "honua-gate-5201")
+        assert refusal["call"]["error"] == "AwsCommandError: aws cloudformation list-stacks failed (AccessDenied)"

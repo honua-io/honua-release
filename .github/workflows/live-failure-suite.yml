@@ -110,6 +110,7 @@ jobs:
       entries: ${{ steps.matrix.outputs.entries }}
       parts: ${{ steps.matrix.outputs.parts }}
       digest: ${{ steps.matrix.outputs.digest }}
+      source: ${{ steps.matrix.outputs.source }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,7 +150,8 @@ jobs:
     # The verdict on a soak finds the parts of an image by this name.
     name: >-
       ${{ inputs.case_set == 'soak'
-      && format('soak part {0} of {1}, {2}', matrix.entry.part, needs.matrix.outputs.parts, needs.matrix.outputs.digest)
+      && format('soak part {0} of {1}, {2}, source {3}', matrix.entry.part, needs.matrix.outputs.parts,
+      needs.matrix.outputs.digest, needs.matrix.outputs.source)
       || 'live-failure-suite' }}
     strategy:
       fail-fast: false
@@ -301,6 +303,7 @@ jobs:
             --image "$SERVER_IMAGE" \
             --variant "$STACK_VARIANT" \
             --harness harness \
+            --evidence-dir "$RUNNER_TEMP/live-failure-suite" \
             --soak-run "${{ inputs.case_set == 'soak' && github.run_id || '' }}" \
             --journal-dir "$RUNNER_TEMP/gate-stack"
 
@@ -323,6 +326,7 @@ jobs:
             --image "$SERVER_IMAGE" \
             --variant "$STACK_VARIANT" \
             --harness harness \
+            --evidence-dir "$RUNNER_TEMP/live-failure-suite" \
             --journal-dir "$RUNNER_TEMP/gate-stack"
 
       - name: Register the install's sign-in callback

@@ -1,4 +1,4 @@
-"""Reads every soak attempt of a server image from GitHub, so that nobody chooses which ones count."""
+"""Reads every soak attempt of a server from GitHub, so that nobody chooses which ones count."""
 
 from __future__ import annotations
 
@@ -11,12 +11,16 @@ from typing import Any, Callable, Iterable
 from urllib.parse import quote
 import zipfile
 
+from image_platforms import registry_image_revisions
+
 WORKFLOW = "live-failure-suite.yml"
 TRUNK = "trunk"
 SOAK_TITLE = "Soak, "
-# The digest is known only once the plan has run, so it is in the name of each part's job and not in the run's title.
-PART_JOB_RE = re.compile(r"soak part (?P<part>\d+) of (?P<parts>\d+), (?P<digest>sha256:[0-9a-f]{64})")
+# The image is known only once the plan has run, so it is in the name of each part's job and not in the run's title.
+PART_JOB_RE = re.compile(r"soak part (?P<part>\d+) of (?P<parts>\d+), (?P<digest>sha256:[0-9a-f]{64}), "
+                         r"source (?P<source>[0-9a-f]{40})")
 INSTALL_STEP = "Create the install this run will break"
+EXPERIMENTS_STEP = "Create the experiments scoped to that install"
 SOAK_STEP = "Soak the install in random faults"
 CHECK_STEP = "Enforce the verdict on this part"
 # Red whenever the soak's own summary is, which says why.
@@ -32,6 +36,26 @@ def digest_of(image: str) -> str:
 def install_id(run_id: int | str, part: int) -> str:
     """Two digits for the part, so that the number never has the twelve digits that are redacted as an account's."""
     return f"{run_id}{part:02d}"
+
+
+@dataclass(frozen=True)
+class ServerImage:
+    digest: str
+    # The commit of the server it was built from. Building it again gives another digest but the same product.
+    source: str
+
+    def is_same_product(self, other: "ServerImage") -> bool:
+        return self.digest == other.digest or self.source == other.source
+
+
+def read_server_image(address: str) -> ServerImage:
+    """From the registry, so that nobody chooses which source an image is said to have."""
+    coordinate, _, digest = address.rpartition("@")
+    sources = set(registry_image_revisions(coordinate, digest).values())
+    [source] = sources if len(sources) == 1 else [None]
+    if not re.fullmatch(r"[0-9a-f]{40}", source or ""):
+        raise ValueError(f"image {digest} does not name the one commit of the server it was built from")
+    return ServerImage(digest, source)
 
 
 @dataclass(frozen=True)
@@ -60,10 +84,8 @@ class PartAttempt:
     commit: str
     part: int
     attempt: int
-    digest: str
+    image: ServerImage
     is_finished: bool
-    # By GitHub's own record of the steps: no fault can have been injected.
-    never_soaked: bool
     # Steps that failed for another reason than the verdict of the soak.
     failed_steps: tuple[str, ...]
     summary: dict[str, Any] | None
@@ -106,7 +128,7 @@ def gh_bytes(path: str) -> bytes:
     return subprocess.run(["gh", "api", path], check=True, capture_output=True, stdin=subprocess.DEVNULL).stdout
 
 
-def read_image_runs(digest: str, source: RunSource) -> ImageRuns:
+def read_image_runs(image: ServerImage, source: RunSource) -> ImageRuns:
     """At every commit. A branch cannot assume the role that injects faults, so only trunk's runs can have soaked."""
     runs, total = source.every_page(f"workflows/{WORKFLOW}/runs?", "workflow_runs")
     found = ImageRuns()
@@ -114,7 +136,7 @@ def read_image_runs(digest: str, source: RunSource) -> ImageRuns:
         found.gaps.append(f"GitHub counts {total} runs, but {len(runs)} were read")
     for run in runs:
         if run["head_branch"] == TRUNK and run["display_title"].startswith(SOAK_TITLE):
-            _read_run(source, run, (digest, found))
+            _read_run(source, run, (image, found))
     if deleted := _deleted_runs(runs, {item.run_id for item in found.attempts}, source.asking_run_number):
         numbers = ", ".join(map(str, deleted))
         found.gaps.append(f"runs are missing on GitHub, so their results are unknown: numbers {numbers}")
@@ -132,8 +154,8 @@ def _deleted_runs(runs: Iterable[dict[str, Any]], own_ids: set[int], asking: int
     return [number for number in range(before + 1, max(*numbers, asking or 0)) if number not in numbers]
 
 
-def _read_run(source: RunSource, run: dict[str, Any], wanted: tuple[str, ImageRuns]) -> None:
-    digest, found = wanted
+def _read_run(source: RunSource, run: dict[str, Any], wanted: tuple[ServerImage, ImageRuns]) -> None:
+    image, found = wanted
     jobs, total = source.every_page(f"runs/{run['id']}/jobs?filter=all&", "jobs")
     if total != len(jobs):
         found.gaps.append(f"GitHub counts {total} jobs of run {run['id']}, but {len(jobs)} were read")
@@ -142,7 +164,7 @@ def _read_run(source: RunSource, run: dict[str, Any], wanted: tuple[str, ImageRu
         reason = "it ended before any part had a job" if run["status"] == "completed" else "no part has a job yet"
         found.not_counted.append(_not_counted(source, run, (run["run_attempt"], None, run["conclusion"], reason)))
     for job, name in parts:
-        if name["digest"] != digest:
+        if not image.is_same_product(ServerImage(name["digest"], name["source"])):
             continue
         if reason := _why_it_tested_nothing(job):
             facts = job["run_attempt"], int(name["part"]), job["conclusion"], reason
@@ -184,13 +206,14 @@ def _not_counted(source: RunSource, run: dict[str, Any], facts: tuple[int, int |
 
 def _attempt(source: RunSource, run: dict[str, Any], facts: tuple[dict[str, Any], int]) -> PartAttempt:
     job, part = facts
+    name = PART_JOB_RE.fullmatch(job["name"])
     steps = _conclusions(job)
     failed = tuple(name for name, conclusion in steps.items()
                    if conclusion not in ("success", "skipped") and name not in VERDICT_STEPS)
     number = job["run_attempt"]
     return PartAttempt(
-        run["id"], run["head_sha"], part, number, PART_JOB_RE.fullmatch(job["name"])["digest"],
-        job["status"] == "completed", steps.get(SOAK_STEP) == "skipped", failed,
+        run["id"], run["head_sha"], part, number, ServerImage(name["digest"], name["source"]),
+        job["status"] == "completed", failed,
         _summary(source, run["id"], f"{install_id(run['id'], part)}-{number}"))
 
 

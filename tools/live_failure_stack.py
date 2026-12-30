@@ -19,7 +19,7 @@ from launch_stack_aws import GATE_ROLE_CLAIM, STACK_CAPABILITIES, AwsCliAdapter,
 from launch_stack_observations import ObservationError, require
 from live_failure_evidence import collect
 from live_failure_suite.assertions import redact_value
-from live_failure_suite.aws_calls import all_pages
+from live_failure_suite.aws_calls import REFUSAL_FILE, RecordedAws, RefusedCall, all_pages
 from live_failure_suite.gate_stack import discover_installation
 from live_failure_suite.models import GATE_STACK_NAME_RE, StackVariant
 from live_failure_suite.waiting import Clock, Deadline, StepTimeout
@@ -367,6 +367,15 @@ def write_teardown_report(path: Path | None, problems: list[str]) -> None:
         path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
+def record_refusal(args: argparse.Namespace, call: RefusedCall | None) -> None:
+    """Tell an install that AWS refused to the suite from one that the product did not survive."""
+    if call is not None and args.evidence_dir is not None:
+        args.evidence_dir.mkdir(parents=True, exist_ok=True)
+        (args.evidence_dir / REFUSAL_FILE).write_text(json.dumps(redact_value({
+            "command": args.command, "runToken": f"{args.run_id}-{args.attempt}",
+            "stackName": f"honua-gate-{args.run_id}", "call": call.record})), encoding="utf-8")
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("create-install", "create-experiments", "collect-evidence", "tear-down"))
@@ -378,7 +387,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--journal-dir", type=Path, required=True)
     parser.add_argument("--soak-run", default="", help="create-install: the soak whose other parts may be live beside it")
     parser.add_argument("--report", type=Path, help="tear-down: write what was left behind here")
-    parser.add_argument("--evidence-dir", type=Path, help="collect-evidence: write what the install said here")
+    parser.add_argument("--evidence-dir", type=Path, help="Write what the install said, or the call AWS refused, here")
     return parser.parse_args(argv)
 
 
@@ -388,8 +397,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         run_id=args.run_id, attempt=args.attempt, image=args.image, harness_dir=args.harness,
         journal_dir=args.journal_dir, cfn_role_arn=os.environ.get("HONUA_GATE_CFN_ROLE_ARN", ""),
         admin_email=os.environ.get("HONUA_GATE_ADMIN_EMAIL", ""))
+    aws = RecordedAws(AwsCliAdapter(config), SYSTEM_CLOCK)
     try:
-        aws = AwsCliAdapter(config)
         if args.command == "create-install":
             require_no_other_install(aws, args.soak_run)
             create_install(config, aws, StackVariant(args.variant))
@@ -404,6 +413,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             require(not problems, "left behind: " + "; ".join(problems))
     except (ObservationError, RetryableStackRead, RuntimeError, ValueError, OSError, KeyError) as error:
         print(f"::error::live failure stack {args.command}: {redact_value(str(error))}", file=sys.stderr)
+        record_refusal(args, aws.refusal_behind(error))
         return 1
     print(f"live failure stack {args.command}: done")
     return 0

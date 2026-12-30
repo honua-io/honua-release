@@ -24,12 +24,14 @@ INSTALLING_WORKFLOWS = (
     'release-gates.yml', 'candidate-round.yml', 'produce-launch-stack-proof.yml', 'produce-runs-itself-proof.yml',
     'produce-cfn-upgrade-dr-proof.yml')
 RECENT_RUNS = 100
+# A run that is pending waits for another one of its own workflow and makes its own check after that.
+OVER_OR_BEHIND_ANOTHER = ('completed', 'pending')
 MOST_PARTS = 99
 
 
 def runs_under_way(workflow: str, read: Callable[[str], Any]) -> list[dict[str, Any]]:
     answer = read(f'repos/{REPOSITORY}/actions/workflows/{workflow}/runs?per_page={RECENT_RUNS}')
-    return [run for run in answer['workflow_runs'] if run['status'] != 'completed']
+    return [run for run in answer['workflow_runs'] if run['status'] not in OVER_OR_BEHIND_ANOTHER]
 
 
 def refuse_during_a_soak(read: Callable[[str], Any] = gh_json) -> None:

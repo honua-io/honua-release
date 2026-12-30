@@ -9,34 +9,38 @@ import pytest
 
 from tools.live_failure_suite.models import StackVariant
 from tools.live_failure_suite.soak import command
-from tools.live_failure_suite.soak.candidate_runs import ImageRuns, NotCounted, PartAttempt, install_id
+from tools.live_failure_suite.soak.attribution import OWN_ACTIONS_CODE
+from tools.live_failure_suite.soak.candidate_runs import (
+    INSTALL_STEP, ImageRuns, NotCounted, PartAttempt, ServerImage, install_id)
 from tools.live_failure_suite.soak.combined import SHARED_FACTS, ImageVerdict, Question, parse_grounds
 from tools.live_failure_suite.soak.coverage import LEAST_PROVEN_OVERLAPS, faults_for
 from tools.live_failure_suite.soak.faults import HARD_WORKER_DEATH
-from tools.live_failure_suite.soak.plan import SoakPlan, SoakRequest
-from tools.live_failure_suite.soak.report import SoakRun, render_markdown, with_teardown
+from tools.live_failure_suite.soak.plan import SoakPlan, SoakRequest, draw_plan
+from tools.live_failure_suite.soak.report import NOT_DELETED, SoakRun, render_markdown, with_teardown
 from tools.live_failure_suite.soak.verdict_page import render_verdict
 
 HA = StackVariant.HIGH_AVAILABILITY
 DIGEST = "sha256:" + "a" * 64
+IMAGE = ServerImage(DIGEST, "1" * 40)
 FIX = "f" * 40
 DELETED = {"nothingLeft": True, "left": []}
 INJECTIONS = [{"fault": name, "outcome": "healed", "overlapping": False} for name in faults_for(HA)] + [
     {"fault": "bad_config_push", "outcome": "healed", "overlapping": True}] * LEAST_PROVEN_OVERLAPS
 OF_PART = {1: INJECTIONS[:5], 2: INJECTIONS[5:]}
 REFUSED = "injection 1 (ecs_task_kill) rig_fault: AWS refused the suite's own role a call"
-FALSE_ALARM = "injection 2 (bad_config_push) failed: an alarm this fault does not explain: x"
+OWN_CHANGE = "injection 2 (bad_config_push) unexpected_fail: operator action detected: 1"
 LOST = "3 acknowledged writes are missing"
 # What a run records when a refused call is all that went wrong.
 RED = {"overall": "fail", "exitCode": 1, "reasons": [REFUSED], "rigReasons": [REFUSED],
        "refusedCalls": [{"called": "logs filter-log-events", "code": "AccessDenied", "at": "t", "refusal": "r"}]}
-# What a run records when the soak itself may have been wrong.
-MISJUDGED = {"overall": "fail", "exitCode": 1, "reasons": [FALSE_ALARM], "soakReasons": [FALSE_ALARM]}
+# What a run records when the soak itself changed something while it waited.
+MISJUDGED = {"overall": "fail", "exitCode": 1, "reasons": [OWN_CHANGE], "soakReasons": [OWN_CHANGE]}
 
 
 class FakeCode:
     @staticmethod
-    def why_no_correction(commit: str, tested: tuple[str, str]) -> str:
+    def why_no_correction(commit: str, tested: tuple[str, str], failed_code: tuple[str, ...]) -> str:
+        assert failed_code == OWN_ACTIONS_CODE
         return "" if (commit, *tested) == (FIX, "c1", "c2") else "it corrected nothing"
 
 
@@ -47,14 +51,14 @@ def attempt(part: int, run_id: int = 20, number: int = 1, **facts) -> PartAttemp
     summary = {**empty, "reasons": [], "soakReasons": [], "injections": OF_PART.get(part, []), "overall": "incomplete",
                "exitCode": 2, "ledger": {"acknowledgedWrites": 9}, "runToken": token, "serverDigest": DIGEST,
                "stackName": f"honua-gate-{install_id(run_id, part)}", "teardown": DELETED, **facts}
-    return PartAttempt(run_id, commit, part, number, DIGEST, True, False, (), summary)
+    return PartAttempt(run_id, commit, part, number, IMAGE, True, (), summary)
 
 
 GOOD = [attempt(1), attempt(2)]
 
 
 def verdict_on(*attempts: PartAttempt, runs: dict | None = None, **said) -> dict:
-    return ImageVerdict(Question(20, **said), ImageRuns(list(attempts), **(runs or {})), FakeCode()).to_dict()
+    return ImageVerdict(Question(20, DIGEST, **said), ImageRuns(list(attempts), **(runs or {})), FakeCode()).to_dict()
 
 
 def excusing(*tokens: str) -> dict[str, dict[str, str]]:
@@ -144,21 +148,72 @@ def test_an_attempt_the_soak_misjudged_is_set_aside_only_by_the_commit_that_corr
 
 
 @pytest.mark.parametrize("facts", [
-    {"reasons": [FALSE_ALARM, LOST]}, {"soakReasons": []}, {"ledger": None}, {"runToken": "99-1"}])
+    {"reasons": [OWN_CHANGE, LOST]}, {"soakReasons": []}, {"ledger": None}, {"runToken": "99-1"},
+    {"reasons": [OWN_CHANGE, REFUSED], "rigReasons": [REFUSED]}, {"teardown": {"nothingLeft": False}}])
 def test_no_correction_of_the_soak_answers_for_the_image(facts):
     verdict = verdict_on(attempt(1, 10, **{**MISJUDGED, **facts}), *GOOD, **correcting("1001-1"))
-    assert "only a new image can answer it" in why_not(verdict)
+    assert "only a corrected server can answer it" in why_not(verdict)
 
 
-@pytest.mark.parametrize("facts, is_answered", [
-    ({"summary": None, "never_soaked": True, "failed_steps": ("Create the install",)}, True),
-    ({"failed_steps": ("Create the experiments",)}, True),
-    ({"summary": None}, False),
-    ({"is_finished": False}, False),
-    ({"summary": None, "never_soaked": True, "is_finished": False}, False)])
-def test_a_soak_without_a_record_is_corrected_only_when_it_never_injected_a_fault(facts, is_answered):
-    verdict = verdict_on(replace(attempt(1, 10, **MISJUDGED), **facts), *GOOD, **correcting("1001-1"))
-    assert (verdict["overall"] == "pass") is is_answered, verdict["reasons"]
+@pytest.mark.parametrize("changed", [
+    {"summary": None, "failed_steps": (INSTALL_STEP,)},
+    {"summary": None, "failed_steps": ("Mint the operator key the suite uses",)},
+    {"failed_steps": ("Create the experiments",)}, {"summary": None}, {"is_finished": False}])
+def test_a_server_that_cannot_be_installed_or_signed_in_to_is_never_the_soaks_fault(changed):
+    red = replace(attempt(1, 10, **MISJUDGED), **changed)
+    assert "only a corrected server can answer it" in why_not(verdict_on(red, *GOOD, **correcting("1001-1")))
+
+
+@pytest.mark.parametrize("name", ["seed", "minutes", "stackVariant", "catalogue"])
+@pytest.mark.parametrize("red, said", [(RED, excusing), (MISJUDGED, correcting)])
+def test_only_the_same_part_of_the_same_soak_repeats_a_red_attempt(name, red, said):
+    other_kind = attempt(1, 10, **{**red, name: "another"})
+    assert "run 20 has no good part 1 with the same" in why_not(verdict_on(other_kind, *GOOD, **said("1001-1")))
+    assert "run 20 has no good part 1 with the same" in why_not(
+        verdict_on(attempt(1, 10, **red), GOOD[1], **said("1001-1")))
+
+
+def test_an_image_built_again_inherits_the_red_attempts_and_not_the_good_ones():
+    built_before = ServerImage("sha256:" + "b" * 64, IMAGE.source)
+    red = replace(attempt(1, 10, reasons=[LOST], serverDigest=built_before.digest), image=built_before)
+    verdict = verdict_on(red, *GOOD)
+    assert LOST in why_not(verdict) and verdict["attempts"][0]["serverSource"] == IMAGE.source
+    good = [replace(item, image=built_before, summary={**item.summary, "serverDigest": built_before.digest})
+            for item in GOOD]
+    assert "no part of run 20" in why_not(verdict_on(*good))
+
+
+@pytest.mark.parametrize("command_, step", [
+    ("create-install", INSTALL_STEP), ("create-experiments", "Create the experiments scoped to that install")])
+def test_an_install_that_aws_refused_to_the_suite_is_excused_by_the_record_of_that_call(command_, step, tmp_path):
+    record = refused_install(tmp_path, command_)
+    red = replace(attempt(1, 10), summary={**record, "teardown": DELETED}, failed_steps=(step,))
+    proof = [attempt(part, **{name: record[name] for name in ("seed", "minutes", "stackVariant", "catalogue")})
+             for part in (1, 2)]
+    assert verdict_on(red, *proof, **excusing("1001-1"))["attempts"][0]["result"] == "excused"
+    also_signed_in = replace(red, failed_steps=(step, "Mint the operator key the suite uses"))
+    assert "Mint the operator key" in why_not(verdict_on(also_signed_in, *proof, **excusing("1001-1")))
+
+
+def refused_install(out, stack_command: str) -> dict:
+    """The record a run leaves when AWS refused to create its stack, as its own steps write it."""
+    plan = replace(draw_plan(SoakRequest(1, 170, HA)), commit="c1", code_digest="code")
+    call = {"called": "cloudformation create-stack", "code": "AccessDenied", "at": "t", "refusal": "r",
+            "error": "AwsCommandError: aws cloudformation create-stack failed (AccessDenied)"}
+    (out / "soak-plan.json").write_text(json.dumps(plan.to_dict()), encoding="utf-8")
+    (out / "refused-call.json").write_text(json.dumps({
+        "command": stack_command, "runToken": "1001-1", "stackName": "honua-gate-1001",
+        "call": call}), encoding="utf-8")
+    assert command.main(["record-teardown", "--out", str(out)]) == 0
+    record = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert record["reasons"] == [*record["rigReasons"], NOT_DELETED] and record["refusedCalls"]
+    return {**record, "reasons": record["rigReasons"]}
+
+
+def test_an_install_that_failed_without_a_refusal_leaves_no_summary(tmp_path, capsys):
+    (tmp_path / "soak-plan.json").write_text("{}", encoding="utf-8")
+    assert command.main(["record-teardown", "--out", str(tmp_path)]) == 0
+    assert not (tmp_path / "summary.json").exists() and "no summary" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("facts, problem", [
@@ -240,7 +295,7 @@ def test_a_ground_belongs_to_an_attempt_of_this_image():
     with pytest.raises(ValueError, match="10-1 needs evidence"):
         parse_grounds("10-1=", "evidence")
     for said in (excusing("99-1"), correcting("99-1")):
-        with pytest.raises(ValueError, match="no soak attempt of this image is 99-1"):
+        with pytest.raises(ValueError, match="no soak attempt of this server is 99-1"):
             verdict_on(*GOOD, **said)
 
 
@@ -279,14 +334,15 @@ def test_only_the_workflow_on_trunk_gives_a_verdict_and_records_who_asked(
     for name, value in {**WORKFLOW_RUN, "GITHUB_WORKFLOW_REF": reference}.items():
         monkeypatch.setenv(name, value)
     asked, red = [], attempt(1, 10, **RED)
-    monkeypatch.setattr(command, "read_image_runs", lambda digest, source: (
-        asked.append((digest, source.asking_run_number)) or ImageRuns([red, *GOOD])))
+    monkeypatch.setattr(command, "read_image_runs", lambda image, source: (
+        asked.append((image, source.asking_run_number)) or ImageRuns([red, *GOOD])))
+    monkeypatch.setattr(command, "read_server_image", lambda _address: IMAGE)
     asked_for = ["--server-image", f"registry.example.invalid/honua@{DIGEST}", "--run-id", "20"]
     said = ["--rig-faults", "1001-1=the role lacked a grant\n"]
     assert command.main(["combine", *asked_for, *said, "--out", str(tmp_path)]) == code
     text = (tmp_path / "soak-verdict.json").read_text(encoding="utf-8")
     verdict, is_verdict = json.loads(text), overall == "pass"
     assert verdict["overall"] == overall and verdict["excuses"] == {"1001-1": "the role lacked a grant"}
-    assert asked == [(DIGEST, 20 if is_verdict else None)] and "registry.example" not in text
+    assert asked == [(IMAGE, 20 if is_verdict else None)] and "registry.example" not in text
     assert (verdict["decision"] or {}).get("triggeringActor") == ("someone-else" if is_verdict else None)
     assert is_verdict or verdict["wouldBe"] == "pass"

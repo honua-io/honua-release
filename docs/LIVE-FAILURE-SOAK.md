@@ -49,9 +49,11 @@ not acknowledge, when an import did not complete or lacks a row, or when an alar
 A part alone is therefore at best `incomplete`; its job is green when nothing failed. The last job of the run,
 `soak-verdict`, judges all parts together.
 
-**What a verdict is about.** One server image, by its digest. The verdict reads from GitHub every attempt of every part
-that ever soaked the image, in any run and at any commit of this repository. The parts of one run prove the image; a red
-attempt of any run counts against it. Each part's job has the digest in its name, so nobody chooses what counts.
+**What a verdict is about.** One server image, by its digest and by the commit of the server it was built from, which the
+registry states. The verdict reads from GitHub every attempt of every part that ever soaked an image of that commit, in
+any run and at any commit of this repository. Building the same commit again therefore inherits its red attempts. The
+parts of one run prove the image they ran on; a red attempt of any run counts against it. Each part's job has the digest
+and the source commit in its name, so nobody chooses what counts.
 
 The verdict is a `fail` when any attempt:
 
@@ -72,12 +74,17 @@ have one attempt set aside in all runs together, on either ground:
 | Ground | Input of the verdict | Accepted when |
 | --- | --- | --- |
 | AWS refused the suite's own role a call | `soak_rig_faults`: `ATTEMPT=EVIDENCE` | the attempt's own `rigReasons` explain all that went wrong |
-| The soak itself was wrong | `soak_corrections`: `ATTEMPT=COMMIT` | that commit changed the soak's code, after the red attempt and in the run that is to prove the image, and nothing in the record may be the image's |
+| The suite itself changed something on AWS while it waited for the recovery | `soak_corrections`: `ATTEMPT=COMMIT` | `soakReasons` holds all that went wrong, and that commit changed code that makes, notes or judges such changes, after the red attempt and in the proving run. A comment is no change |
 
-`rigReasons` holds the reasons that a recorded refusal explains word for word. `soakReasons` holds those that rest on a
-list or a wording in this repository: an alarm or inbox entry the catalogue does not explain, or a plan that ran out of
-time. Everything else is the image's: lost work, an unhealed fault, a late recovery, a check that could not be made, a
-missing summary. No ground sets these aside, and only a new image starts clean.
+On either ground the proving run must have a good attempt of the same part with the same seed, minutes, variant and
+catalogue. Another soak injects other faults, so it says nothing about the red one.
+
+`rigReasons` holds the reasons that a recorded refusal explains word for word. If AWS refused the suite a call while it
+created the install, the record of that call is kept as well. **Everything else is the server's**, and no ground sets it
+aside: lost work, an unhealed fault, a late recovery, an alarm, an inbox entry or a wording the catalogue does not
+expect, load that stood still, time that ran out, a check that could not be made, an install that could not be created,
+signed in to or deleted. If the catalogue is what has to change, the next run is another soak, and the red attempt stays.
+Only a corrected server starts clean.
 
 After a refused call, repeat only the red part with GitHub's "Re-run failed jobs". A run keeps its inputs, so its own
 verdict then still fails; ask for one that knows the ground:

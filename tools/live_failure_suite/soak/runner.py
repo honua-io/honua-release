@@ -16,11 +16,10 @@ from ..phase_times import PhaseLog
 from ..procedures import Procedure
 from ..suite_runner import CaseRunner, SuiteRun, SuiteRunner, describe
 from ..waiting import POLL_SECONDS, StepTimeout
-from .attribution import LOAD_STOOD_STILL, NO_TIME_LEFT, UNEXPLAINED_ALARM
 from .candidate_runs import digest_of
 from .faults import Fault
 from .plan import PlannedInjection, SoakPlan
-from .report import InjectionVerdict, SoakRun
+from .report import NO_TIME_LEFT, InjectionVerdict, SoakRun
 from .steady_load import LONGEST_SILENCE_SECONDS, QUIET_SECONDS, LoadIdentity, SteadyLoad
 
 ATTEMPT_TAG_KEY = "HonuaGateAttempt"
@@ -111,7 +110,7 @@ class SoakRunner(SuiteRunner):
             seconds, problems = None, [f"nobody knows whether the install came back to normal: {describe(error)}"]
         explained = item.fault.explained_alarms(self._context.stack_variant)
         problems += self._load_problems(started) + [
-            f"{UNEXPLAINED_ALARM}{title}"
+            f"an alarm this fault does not explain: {title}"
             for title in unexplained_alarms(explained, observation.ops_inbox_records)]
         verdict = InjectionVerdict(item, result, seconds, tuple(problems), failed_requests)
         self._report(f"{name}: {verdict.outcome.value} {verdict.detail}")
@@ -119,7 +118,7 @@ class SoakRunner(SuiteRunner):
 
     def _load_problems(self, started: float) -> list[str]:
         silence = self._load.tally.longest_silence(started, self._harness.clock.monotonic())
-        return [f"{LOAD_STOOD_STILL} for {silence:.0f} s, so it cannot tell what a user met"] if (
+        return [f"the load stood still for {silence:.0f} s, so it cannot tell what a user met"] if (
             silence > LONGEST_SILENCE_SECONDS) else []
 
     def _settle(self) -> tuple[float, list[str]]:

@@ -17,6 +17,7 @@ if __package__ in (None, ""):
 
 from gate_stack_evidence import AnswerLog
 from live_failure_suite.assertions import redact_value
+from live_failure_suite.aws_calls import REFUSAL_FILE, RefusedCall
 from live_failure_suite.cause_catalogue import CAUSE_EVIDENCE, issues_behind
 from live_failure_suite.cli import (
     SERVICE_ANSWERS,
@@ -34,12 +35,14 @@ from live_failure_suite.service_api import http_sender
 from live_failure_suite.soak.candidate_runs import (
     TRUNK,
     WORKFLOW,
+    EXPERIMENTS_STEP,
+    INSTALL_STEP,
     RunSource,
-    digest_of,
     gh_bytes,
     gh_json,
     install_id,
     read_image_runs,
+    read_server_image,
 )
 from live_failure_suite.soak.combined import ImageVerdict, Question, parse_grounds
 from live_failure_suite.soak.faults import FAULTS
@@ -56,6 +59,7 @@ LONGEST_SOAK_MINUTES = 170
 SHORTEST_SOAK_MINUTES = 120
 # A region allows five trails, which nobody can raise; the account keeps one and each install creates one.
 MOST_PARTS_SIDE_BY_SIDE = 4
+STEPS_OF_STACKS = {"create-install": INSTALL_STEP, "create-experiments": EXPERIMENTS_STEP}
 PLAN_FILE = "soak-plan.json"
 PROGRESS_FILE = "soak-progress.json"
 VERDICT_FILE = "soak-verdict.json"
@@ -69,7 +73,10 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
         entries = [{"part": part, "install": install_id(args.run_id, part)} for part in range(1, parts + 1)]
     else:
         entries = [{"part": 0, "install": args.run_id}]
-    outputs = {"entries": json.dumps(entries), "parts": len(entries), "digest": digest_of(args.server_image)}
+    outputs = {"entries": json.dumps(entries), "parts": len(entries)}
+    if args.case_set == "soak":
+        image = read_server_image(args.server_image)
+        outputs |= {"digest": image.digest, "source": image.source}
     print("\n".join(f"{name}={value}" for name, value in outputs.items()))
     return 0
 
@@ -147,14 +154,15 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_combine(args: argparse.Namespace) -> int:
-    decision, digest = _decision(), digest_of(args.server_image)
+    decision, image = _decision(), read_server_image(args.server_image)
     asking = int(decision["runNumber"]) if decision else None
-    runs = read_image_runs(digest, RunSource(args.repository, gh_json, gh_bytes, asking))
+    runs = read_image_runs(image, RunSource(args.repository, gh_json, gh_bytes, asking))
     question = Question(
-        args.run_id, parse_grounds(args.rig_faults, "the evidence that AWS refused a call"),
+        args.run_id, image.digest, parse_grounds(args.rig_faults, "the evidence that AWS refused a call"),
         parse_grounds(args.corrections, "the commit that corrected the soak"),
         [name.strip() for name in args.claims.split(",") if name.strip()])
-    verdict = {**ImageVerdict(question, runs, SoakCode()).to_dict(), "decision": decision, "serverDigest": digest}
+    verdict = {**ImageVerdict(question, runs, SoakCode()).to_dict(), "decision": decision,
+               "serverDigest": image.digest, "serverSource": image.source}
     if decision is None:
         verdict |= {"overall": NOT_A_VERDICT, "wouldBe": verdict["overall"], "exitCode": EXIT_CODES["incomplete"]}
         print("This is not a verdict: only the workflow on trunk gives one.", file=sys.stderr)
@@ -178,6 +186,8 @@ def _cmd_record_teardown(args: argparse.Namespace) -> int:
     """The install is deleted after the soak has written its summary."""
     summary_file = args.out / "summary.json"
     if not summary_file.exists():
+        _record_refused_install(args.out)
+    if not summary_file.exists():
         print("The soak left no summary, so there is nothing to add the deletion to.", file=sys.stderr)
         return 0
     teardown_file = args.out / "teardown.json"
@@ -185,6 +195,21 @@ def _cmd_record_teardown(args: argparse.Namespace) -> int:
     summary = json.loads(summary_file.read_text(encoding="utf-8"))
     _write_json(summary_file, with_teardown(summary, teardown))
     return 0
+
+
+def _record_refused_install(out: Path) -> None:
+    """An install that AWS refused to create leaves the summary of a soak that a refused call broke off."""
+    refusal_file, plan_file = out / REFUSAL_FILE, out / PLAN_FILE
+    if not (refusal_file.exists() and plan_file.exists()):
+        return
+    refusal, planned = (json.loads(path.read_text(encoding="utf-8")) for path in (refusal_file, plan_file))
+    request = SoakRequest(planned["seed"], planned["minutes"], StackVariant(planned["stackVariant"]), planned["part"])
+    plan = replace(draw_plan(request), commit=planned["commit"], code_digest=planned["codeDigest"])
+    call = RefusedCall(**refusal["call"])
+    run = SoakRun(plan, problems=[call.error], refused_calls=[call])
+    summary = {**run.summary(), "runToken": refusal["runToken"], "stackName": refusal["stackName"],
+               "refusedStep": STEPS_OF_STACKS.get(refusal["command"]), "teardown": None}
+    write_outputs((summary, render_markdown(summary)), out, None)
 
 
 def _build_parser() -> argparse.ArgumentParser:

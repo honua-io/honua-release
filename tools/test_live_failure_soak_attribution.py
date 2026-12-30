@@ -1,4 +1,4 @@
-"""A red reason is put down to the soak only when another list or wording in this repository could turn it green."""
+"""A red reason is put down to the soak only when the record itself shows that the soak did it."""
 
 from __future__ import annotations
 
@@ -7,10 +7,11 @@ import pytest
 from tools.live_failure_lab import small_import  # noqa: F401
 from tools.live_failure_soak_lab import soak_lab
 from tools.live_failure_suite.evaluator import CAUSE_EVIDENCE_ASSERTION
-from tools.live_failure_suite.models import AssertionResult, CaseKind, CaseResult, Expectation, OutcomeStatus
+from tools.live_failure_suite.models import (
+    AssertionResult, CaseKind, CaseResult, Expectation, OutcomeStatus, StackVariant)
 from tools.live_failure_suite.soak import steady_load
-from tools.live_failure_suite.soak.attribution import (
-    INBOX_ENTRIES, LOAD_STOOD_STILL, NO_TIME_LEFT, UNEXPLAINED_ALARM, Origin, origin_of_case, origin_of_problem)
+from tools.live_failure_suite.soak.attribution import OWN_ACTIONS_CHECK, Origin, origin_of_case, origin_of_problem
+from tools.live_failure_suite.soak.report import NO_TIME_LEFT
 from tools.live_failure_suite.soak.rig_evidence import RigEvidence
 
 FIRST_CASE_ENDS = 316.0
@@ -29,41 +30,59 @@ def failed_case(*failed: str, **facts) -> CaseResult:
                       {"seconds": 180}, **{"recovery_seconds": 60.0, **facts})
 
 
-@pytest.mark.parametrize("failed, problems, origin", [
-    (("ops_inbox_entry",), (), Origin.SOAK),
-    (("told_in_plain_words", "no_operator_action", CAUSE_EVIDENCE_ASSERTION), (), Origin.SOAK),
-    ((), (f"{UNEXPLAINED_ALARM}x",), Origin.SOAK),
-    ((), (f"{LOAD_STOOD_STILL} for 90 s",), Origin.SOAK),
-    (("ops_inbox_entry", "data_integrity_probe"), (), Origin.IMAGE),
-    (("recovery_time",), (), Origin.IMAGE),
-    (("ops_inbox_entry",), ("not back to normal",), Origin.IMAGE)])
-def test_only_what_the_soak_judges_by_its_own_lists_is_the_soaks(failed, problems, origin):
-    assert origin_of_case(failed_case(*failed), problems, NOTHING_REFUSED) is origin
+def test_what_the_suite_changed_itself_is_the_soaks():
+    assert origin_of_case(failed_case(OWN_ACTIONS_CHECK), (), NOTHING_REFUSED) is Origin.SOAK
+
+
+@pytest.mark.parametrize("failed, problems", [
+    (("ops_inbox_entry",), ()), (("told_in_plain_words",), ()), ((CAUSE_EVIDENCE_ASSERTION,), ()),
+    ((OWN_ACTIONS_CHECK, "ops_inbox_entry"), ()), ((OWN_ACTIONS_CHECK, "recovery_time"), ()),
+    ((OWN_ACTIONS_CHECK,), ("an alarm this fault does not explain: x",)), ((), ("the load stood still for 90 s",))])
+def test_everything_else_a_case_finds_is_the_images(failed, problems):
+    assert origin_of_case(failed_case(*failed), problems, NOTHING_REFUSED) is Origin.IMAGE
 
 
 @pytest.mark.parametrize("facts", [{"recovery_seconds": None}, {"missing_assertions": ("rto",)}])
 def test_a_case_that_measured_no_recovery_is_the_images(facts):
-    assert origin_of_case(failed_case("ops_inbox_entry", **facts), (), NOTHING_REFUSED) is Origin.IMAGE
+    assert origin_of_case(failed_case(OWN_ACTIONS_CHECK, **facts), (), NOTHING_REFUSED) is Origin.IMAGE
 
 
-@pytest.mark.parametrize("text, origin", [
-    (f"{INBOX_ENTRIES}appeared outside every case: x", Origin.SOAK), (f"{NO_TIME_LEFT} to start", Origin.SOAK),
-    ("StepTimeout: the install did not heal", Origin.IMAGE)])
-def test_a_problem_outside_every_case_nobody_can_tell_is_the_images(text, origin):
-    assert origin_of_problem(text, NOTHING_REFUSED) is origin
+def test_what_was_not_reached_or_happened_outside_every_case_is_the_images():
+    assert origin_of_case(None, (), NOTHING_REFUSED) is Origin.IMAGE
+    assert origin_of_problem("ops-inbox entries appeared outside every case: x", NOTHING_REFUSED) is Origin.IMAGE
 
 
-def test_an_inbox_entry_outside_every_case_is_put_down_to_the_soak():
-    subject = soak_lab()
-    subject.world.time.after(FIRST_CASE_ENDS + 100, lambda: subject.world.find("licence-expired"))
+def assert_is_the_images(summary: dict) -> None:
+    assert summary["reasons"] and not summary["soakReasons"] and not summary["rigReasons"], summary["soakReasons"]
+
+
+def test_an_alarm_that_says_nobody_is_served_while_one_of_two_tasks_is_lost_is_the_images():
+    subject = soak_lab(StackVariant.HIGH_AVAILABILITY)
+    subject.world.time.after(200, subject.aws._report_site_down)
     summary = subject.soak("ecs_task_kill").summary()
-    assert summary["reasons"] == summary["soakReasons"] and "licence-expired" in summary["soakReasons"][0]
+    assert_is_the_images(summary)
+    assert "OpsAlarmSiteDown" in "; ".join(summary["reasons"])
 
 
-def test_a_soak_that_runs_out_of_time_says_so_and_puts_it_down_to_itself():
+@pytest.mark.parametrize("at", [FIRST_CASE_ENDS - 100, FIRST_CASE_ENDS + 100])
+def test_an_inbox_entry_nobody_expected_is_the_images_in_and_outside_a_case(at):
+    subject = soak_lab()
+    subject.world.time.after(at, lambda: subject.world.find("import-data-lost"))
+    summary = subject.soak("ecs_task_kill").summary()
+    assert_is_the_images(summary)
+    assert "import-data-lost" in "; ".join(summary["reasons"])
+
+
+def test_a_stopped_watchdog_explained_as_fine_is_the_images():
+    subject = soak_lab()
+    subject.aws.watchdog_explanation = "Everything is fine."
+    assert_is_the_images(subject.soak("watchdog_stopped").summary())
+
+
+def test_a_soak_that_runs_out_of_time_says_so_and_it_is_the_images():
     subject = soak_lab()
     subject.minutes = 60
     summary = subject.soak("ecs_task_kill", "whole_service_stop", "database_stopped").summary()
     unreached = [item["number"] for item in summary["injections"] if item["outcome"] == "not_reached"]
     assert unreached and f"{NO_TIME_LEFT} to start injection {unreached[0]}" in summary["reasons"]
-    assert set(summary["reasons"]) == set(summary["soakReasons"]) and not summary["rigReasons"]
+    assert_is_the_images(summary)

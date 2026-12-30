@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, TypeVar
 
 from aws_refusals import REFUSAL_CODES, Refusal
@@ -12,6 +12,7 @@ from .waiting import Clock
 
 READ_OPERATION_PREFIXES = ("describe-", "filter-", "get-", "list-")
 MAX_PAGES = 50
+REFUSAL_FILE = "refused-call.json"
 
 AwsCall = Callable[..., dict[str, Any]]
 Result = TypeVar("Result")
@@ -25,6 +26,11 @@ class RefusedCall:
     # What the suite says of the refusal, and what the error itself says.
     refusal: str
     error: str
+
+    @property
+    def record(self) -> dict[str, str]:
+        """All of it, for another step of the run to read back."""
+        return asdict(self)
 
     def to_dict(self) -> dict[str, str]:
         return {"called": self.called, "code": self.code, "at": self.at, "refusal": self.refusal}
@@ -59,6 +65,11 @@ class RecordedAws:
                 self.refused_calls.append(
                     RefusedCall(called, error.error_code, self.clock.moment().utc, str(refusal), said))
             raise
+
+    def refusal_behind(self, error: Exception) -> RefusedCall | None:
+        """The refused call that this very error came from; an error that only followed one has another cause."""
+        said = f"{type(error).__name__}: {error}"
+        return next((call for call in self.refused_calls if call.error == said), None)
 
     def take_refusals(self) -> list[tuple[str, Refusal]]:
         """The refusals nobody has answered for yet."""
