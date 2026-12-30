@@ -262,6 +262,17 @@ def test_manifest_validate_binds_server_and_dotnet_snapshots_to_pinned_sources()
     assert revision in commands
     assert "honua-sdk-dotnet/contents/contracts/sdk-coverage.v1.json?ref=$sdk_dotnet_sha" in text
     assert "cmp certification/sources/sdk-dotnet/sdk-coverage.v1.json" in text
+    manifest_tmp = '"$RUNNER_TEMP/sdk-dotnet-release-please-manifest.json"'
+    manifest_fetch = next(
+        (cmd for cmd in commands
+         if "honua-sdk-dotnet/contents/.release-please-manifest.json?ref=$sdk_dotnet_sha" in cmd
+         and f"-o {manifest_tmp}" in cmd),
+        None,
+    )
+    assert manifest_fetch is not None
+    manifest_compare = f"cmp certification/sources/sdk-dotnet/release-please-manifest.json {manifest_tmp}"
+    assert commands.index(revision) < commands.index(manifest_fetch)
+    assert commands[commands.index(manifest_fetch) + 1] == manifest_compare
     ledger = '"$RUNNER_TEMP/sdk-dotnet-sdk-certification.v1.json"'
     fetch = f'python tools/dotnet_ledger.py "$sdk_dotnet_sha" > {ledger}'
     compare = f"cmp certification/sources/sdk-dotnet/sdk-certification.v1.json {ledger}"
