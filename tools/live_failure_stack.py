@@ -51,6 +51,11 @@ OIDC_PARAMETERS = {
     "OidcClientId": "HONUA_GATE_OIDC_CLIENT_ID",
     "OidcClientSecretArn": "HONUA_GATE_OIDC_CLIENT_SECRET_ARN",
 }
+HARD_KILL_OIDC_PARAMETERS = {
+    "OidcAuthority": "HONUA_GATE_OIDC_AUTHORITY",
+    "OidcClientId": "HONUA_GATE_HARD_KILL_OIDC_CLIENT_ID",
+    "OidcClientSecretArn": "HONUA_GATE_HARD_KILL_OIDC_CLIENT_SECRET_ARN",
+}
 
 
 @dataclass(frozen=True)
@@ -147,6 +152,15 @@ def sign_in_parameters(environ: dict[str, str]) -> dict[str, str]:
     return {**given, "OidcRoleClaimType": GATE_ROLE_CLAIM} if given else {}
 
 
+def hard_kill_sign_in_parameters(environ: dict[str, str]) -> dict[str, str]:
+    """All of them, because an install without them makes its own user pool, in which the suite has no user."""
+    missing = [variable for variable in HARD_KILL_OIDC_PARAMETERS.values() if not environ.get(variable)]
+    if missing:
+        raise ValueError(f"the hard-kill install needs {', '.join(missing)}")
+    given = {parameter: environ[variable] for parameter, variable in HARD_KILL_OIDC_PARAMETERS.items()}
+    return {**given, "OidcRoleClaimType": GATE_ROLE_CLAIM}
+
+
 def install_request(config: InstallConfig, variant: StackVariant, environ: dict[str, str]) -> StackRequest:
     name = stack_names(config)["install"]
     hard_kill = variant is StackVariant.HARD_KILL
@@ -155,7 +169,7 @@ def install_request(config: InstallConfig, variant: StackVariant, environ: dict[
         "ServerImageUri": config.image, "StackVariant": variant.template_value,
         "MaxTtlHours": "6", "RunId": config.run_id, "AdminEmail": config.admin_email,
         "OpsNotificationEmail": config.admin_email,
-        **({} if hard_kill else sign_in_parameters(environ))}
+        **(hard_kill_sign_in_parameters(environ) if hard_kill else sign_in_parameters(environ))}
     if hard_kill:
         fault_agent.refuse_outside_secrets(parameters)
     # The installer's update script adds HonuaStack to an update that lacks it, which would then change every resource.

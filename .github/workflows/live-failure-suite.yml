@@ -208,6 +208,8 @@ jobs:
           HONUA_GATE_OIDC_AUTHORITY: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
           HONUA_GATE_OIDC_CLIENT_ID: ${{ vars.HONUA_GATE_OIDC_CLIENT_ID }}
           HONUA_GATE_OIDC_CLIENT_SECRET_ARN: ${{ vars.HONUA_GATE_OIDC_CLIENT_SECRET_ARN }}
+          HONUA_GATE_HARD_KILL_OIDC_CLIENT_ID: ${{ vars.HONUA_GATE_HARD_KILL_OIDC_CLIENT_ID }}
+          HONUA_GATE_HARD_KILL_OIDC_CLIENT_SECRET_ARN: ${{ vars.HONUA_GATE_HARD_KILL_OIDC_CLIENT_SECRET_ARN }}
           HONUA_GATE_HARNESS_REPOSITORY: ${{ vars.HONUA_GATE_HARNESS_REPOSITORY }}
           HARNESS_COMMIT: ${{ inputs.harness_commit }}
           HONUA_SERVER_REPOSITORY: ${{ github.repository_owner }}/honua-server
@@ -216,9 +218,13 @@ jobs:
           INSTALLER_ISSUES_TOKEN: ${{ secrets.HONUA_MARKETPLACE_READ_TOKEN || secrets.RELEASE_GH_TOKEN }}
         run: |
           set -euo pipefail
+          hard_kill_only=()
+          [[ "$STACK_VARIANT" != hard-kill ]] \
+            || hard_kill_only=(HONUA_GATE_HARD_KILL_OIDC_CLIENT_ID HONUA_GATE_HARD_KILL_OIDC_CLIENT_SECRET_ARN)
           for name in HONUA_GATE_RUNS_ITSELF_ROLE_ARN HONUA_GATE_RELEASE_ROLE_ARN HONUA_GATE_LANE_ROLE_ARN \
                       HONUA_GATE_CFN_ROLE_ARN HONUA_GATE_ADMIN_EMAIL HONUA_GATE_OIDC_AUTHORITY \
-                      HONUA_GATE_OIDC_CLIENT_ID HONUA_GATE_OIDC_CLIENT_SECRET_ARN HONUA_GATE_HARNESS_REPOSITORY; do
+                      HONUA_GATE_OIDC_CLIENT_ID HONUA_GATE_OIDC_CLIENT_SECRET_ARN HONUA_GATE_HARNESS_REPOSITORY \
+                      "${hard_kill_only[@]}"; do
             [[ -n "${!name:-}" ]] || { echo "::error::Missing required $name variable"; exit 1; }
           done
           [[ -z "$HARNESS_COMMIT" || "$HARNESS_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
@@ -313,6 +319,8 @@ jobs:
           HONUA_GATE_OIDC_AUTHORITY: ${{ vars.HONUA_GATE_OIDC_AUTHORITY }}
           HONUA_GATE_OIDC_CLIENT_ID: ${{ vars.HONUA_GATE_OIDC_CLIENT_ID }}
           HONUA_GATE_OIDC_CLIENT_SECRET_ARN: ${{ vars.HONUA_GATE_OIDC_CLIENT_SECRET_ARN }}
+          HONUA_GATE_HARD_KILL_OIDC_CLIENT_ID: ${{ vars.HONUA_GATE_HARD_KILL_OIDC_CLIENT_ID }}
+          HONUA_GATE_HARD_KILL_OIDC_CLIENT_SECRET_ARN: ${{ vars.HONUA_GATE_HARD_KILL_OIDC_CLIENT_SECRET_ARN }}
         run: |
           set -euo pipefail
           umask 077
