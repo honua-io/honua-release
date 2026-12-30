@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import http.client
 import ipaddress
 import json
@@ -21,6 +21,7 @@ from .client import (
     check_readiness,
     featureserver_layer_path,
     find_error_leaks,
+    geoservices_error_object,
     send_http,
 )
 from .session_csrf import run_cross_site_session_checks
@@ -105,23 +106,12 @@ def _json_post(path: str, payload: dict[str, object], headers: dict[str, str] | 
     return RequestSpec(method="POST", path=path, headers=merged, body=json.dumps(payload).encode("utf-8"))
 
 
-def _geoservices_error_object(result: HttpResult) -> dict[str, object] | None:
-    if result.status != HTTP_OK:
-        return None
-    try:
-        payload = json.loads(result.text)
-    except ValueError:
-        return None
-    err = payload.get("error") if isinstance(payload, dict) else None
-    return err if isinstance(err, dict) else None
-
-
 def _is_geoservices_error(result: HttpResult) -> bool:
-    return _geoservices_error_object(result) is not None
+    return geoservices_error_object(result) is not None
 
 
 def _is_geoservices_validation_rejection(result: HttpResult) -> bool:
-    err = _geoservices_error_object(result)
+    err = geoservices_error_object(result)
     code = err.get("code") if err is not None else None
     return isinstance(code, int) and not isinstance(code, bool) and code in PARSER_REJECT_STATUSES
 
@@ -153,12 +143,14 @@ def _is_jsonrpc_auth_rejection(result: HttpResult) -> bool:
     return isinstance(err, dict) and _has_mcp_auth_error_fields(err.get("data"))
 
 
+def _scan_body_leaks(result: HttpResult, secrets: tuple[str, ...]) -> list[str]:
+    target = result if result.status >= HTTP_BAD_REQUEST else replace(result, status=HTTP_BAD_REQUEST)
+    return find_error_leaks(target, secrets=secrets)
+
+
 def _leaks_for_result(result: HttpResult, secrets: tuple[str, ...]) -> list[str]:
-    if result.status >= HTTP_BAD_REQUEST:
-        return find_error_leaks(result, secrets=secrets)
-    if _is_geoservices_error(result) or _is_jsonrpc_auth_rejection(result):
-        synthetic = HttpResult(HTTP_BAD_REQUEST, result.headers, result.body, result.elapsed_ms)
-        return find_error_leaks(synthetic, secrets=secrets)
+    if result.status >= HTTP_BAD_REQUEST or _is_geoservices_error(result) or _is_jsonrpc_auth_rejection(result):
+        return _scan_body_leaks(result, secrets)
     return []
 
 
@@ -355,7 +347,8 @@ def _filter_xml_outcome(target: TargetConfig, check: _FilterXmlCheck) -> CheckOu
     result, error = _send_safe(target.base_url, check.spec, target.timeout_s)
     if result is None:
         return _fail_outcome("parser-bounds", check.name, error)
-    leaks = _leaks_for_result(result, target.secrets)
+    scan = result.status >= HTTP_BAD_REQUEST or not result.body.startswith(PNG_SIGNATURE)
+    leaks = _scan_body_leaks(result, target.secrets) if scan else []
     rejected = check.is_rejected(result)
     named = FILTER_XML_REFUSAL in result.text
     detail = _format_refusal_detail(result, leaks, FILTER_XML_REFUSAL)

@@ -187,6 +187,16 @@ def oracle_attachments(observed: dict[str, Any], fixture: dict[str, Any]) -> tup
     return got == [want], f"attachments {got}, fixture expects {[want]}"
 
 
+def oracle_raster_imported(observed: dict[str, Any], expected: dict[str, Any], layer_id: int | None) -> tuple[bool, str]:
+    raster_id = observed.get("rasterId")
+    got = (observed.get("success"), observed.get("layerId"), observed.get("name"),
+           observed.get("srid"), observed.get("width"), observed.get("height"), observed.get("bandCount"))
+    want = (True, layer_id, expected["name"], expected["srid"], expected["width"], expected["height"], expected["bandCount"])
+    has_id = type(raster_id) is int and raster_id > 0
+    ok = layer_id is not None and has_id and got == want
+    return ok, f"imported raster {got} (positive integer id: {has_id}), fixture expects {want}"
+
+
 def oracle_items(observed: dict[str, Any], expected: list[dict[str, Any]], label: str) -> tuple[bool, str]:
     rows = _rows(observed)
     if rows is None:

@@ -26,8 +26,8 @@ def test_every_case_runs_and_the_suite_passes_on_an_install_that_recovers():
     summary = subject.run(*CASES)
     assert summary.reasons == (), [(item.case_id, item.error) for item in summary.results if item.error]
     assert summary.executed_count == summary.planned_count == len(CASES) == 11
-    assert {item.case_id for item in summary.results if item.status is OutcomeStatus.EXPECTED_FAIL} == {
-        "bad_config_push", "bad_image_deploy", "upgrade_bad_image", "upgrade_bad_config"}
+    assert summary.counts["pass"] == len(CASES) == 11
+    assert summary.counts["expected_fail"] == 0
 
 
 @pytest.mark.parametrize("case_id", sorted(set(CASES) - {"database_failover"}))

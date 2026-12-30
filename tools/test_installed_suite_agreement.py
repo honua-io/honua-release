@@ -8,11 +8,10 @@ import pytest
 import yaml
 
 import image_row_receipt as rows
+import kept_gate_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / 'certification/installed-clients'
-# No SDK class runs an import in the suite yet: the only import step is the `honua` command line.
-MISSING_SDK_OPERATIONS = {(package, 'import') for package in rows.SDK_PACKAGES}
 
 
 def _load_suite():
@@ -59,13 +58,31 @@ def suite_receipt():
         return manifest, suite.execute(manifest, matrix, 'https://example.invalid/run')
 
 
-def test_every_sdk_operation_but_the_owed_imports_is_credited(suite_receipt):
+def test_every_sdk_operation_is_credited(suite_receipt):
     manifest, receipt = suite_receipt
     versions = {pin['package']: pin['version'] for pin in manifest['clientArtifacts'].values()}
     credited = {(package, operation) for package in rows.SDK_PACKAGES for operation in rows.SDK_OPERATIONS
                 if rows._operation_passed(receipt, f'{package} {versions[package]}', operation)}
     wanted = {(package, operation) for package in rows.SDK_PACKAGES for operation in rows.SDK_OPERATIONS}
-    assert wanted - credited == MISSING_SDK_OPERATIONS
+    assert wanted - credited == set()
+
+
+def test_live_sdk_contract_receipt_passes_all_checks(suite_receipt, tmp_path):
+    manifest, receipt = suite_receipt
+    lock_path = tmp_path / 'platform-lock.json'
+    kept_gate_receipt.ensure_lock(lock_path, ROOT / 'platform-manifest.yaml')
+    lock_bytes = lock_path.read_bytes()
+    lock = json.loads(lock_bytes)
+    server_digest = manifest['components']['honua-server']['digest']
+    schema_sha = lock['components']['geospatial-mcp']['artifacts'][0]['sha256']
+    registries = rows.Registries(document_sha256=lambda _url: schema_sha)
+    evidence = rows.Evidence(
+        lock_bytes, manifest, {'live': {'status': 'pass'}, 'clients': receipt},
+        {rows.INDEX: server_digest}, registries,
+    )
+    document = rows.build_receipt('gate-contract-live', evidence)
+    assert document['status'] == 'pass'
+    assert document['checks'] == {'total': 13, 'failed': 0}
 
 
 def test_every_suite_driver_is_classified(suite_receipt):

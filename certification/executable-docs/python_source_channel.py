@@ -86,7 +86,7 @@ class WorkerChannel:
 
 
 class ReaderSocket(socketserver.UnixStreamServer):
-    """One live context, one serialized handler; caller closes after actual reader exit."""
+    """One live context, one serialized handler; caller stops and closes in finally."""
 
     allow_reuse_address = False
 

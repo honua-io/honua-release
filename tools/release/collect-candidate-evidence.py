@@ -97,7 +97,16 @@ def _protocol_certificate_errors(certificate: dict[str, Any]) -> list[str]:
 def _realtime_evidence_errors(evidence: dict[str, Any]) -> list[str]:
     summary = evidence.get("summary")
     status = summary.get("status") if isinstance(summary, dict) else None
-    return [] if status == "executed" else [f"receipt summary.status is not executed: {status!r}"]
+    if status != "executed":
+        return [f"receipt summary.status is not executed: {status!r}"]
+    errors: list[str] = []
+    executed = summary.get("executed")
+    if type(executed) is not int or executed <= 0:
+        errors.append(f"receipt summary.executed must be a positive integer: {executed!r}")
+    failed = summary.get("failed")
+    if type(failed) is not int or failed != 0:
+        errors.append(f"receipt summary.failed must be 0: {failed!r}")
+    return errors
 
 
 PROTOCOL_VERDICT = VerdictForm(

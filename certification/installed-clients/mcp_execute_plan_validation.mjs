@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { observeCandidateRequest, observedResponse, resourceJson, toolOutput } from "./mcp_candidate_wire.mjs";
 
 const required = ["mcp_execute_plan_validation.py", "mcp_execute_plan_state.py", "mcp_plan_validation.py", "mcp_style_validation.py", "mcp_style_state.py", "mcp_ingest_publish_validation.py",
-  "mcp_map_package_validation.py", "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs",
+  "mcp_ingest_publish_state.py", "mcp_map_package_validation.py", "mcp_render_validation.py", "render_png.py", "fixture.v1.json", "mcp_candidate_wire.mjs",
   "mcp_fixed_client_launcher.mjs", "mcp_fixed_sdk_runner.mjs", "mcp_fixed_client_manifest.v1.json", "mcp_result_frame.py", "mcp_result_frame.mjs"];
 const operation = "tools/call:execute_plan";
 const immutable = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);

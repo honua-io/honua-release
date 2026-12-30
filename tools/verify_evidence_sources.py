@@ -98,7 +98,14 @@ def _event_allows_branch(event: str, config: object, branch: str) -> bool:
             if candidate and fnmatch.fnmatchcase(branch, candidate):
                 allowed = not negated
         return allowed
-    return not any(fnmatch.fnmatchcase(branch, pattern) for pattern in ignored)
+    if ignored:
+        return not any(fnmatch.fnmatchcase(branch, pattern) for pattern in ignored)
+    if event == "push":
+        tags = _patterns(config.get("tags"), event=event, field="tags")
+        tags_ignore = _patterns(config.get("tags-ignore"), event=event, field="tags-ignore")
+        if tags or tags_ignore:
+            return False
+    return True
 
 
 def verify_source(name: str, source: dict, client: GitHubClient) -> str:

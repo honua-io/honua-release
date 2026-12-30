@@ -143,6 +143,39 @@ def test_stale_snapshot_fails_rather_than_blocking():
     assert _status(rows, "cite:freshness") == "fail"
 
 
+def test_future_review_date_fails():
+    future = CITE_STATUS_MD.replace("Last reviewed: 2026-08-12", "Last reviewed: 2099-01-01")
+    rows, overall = evaluate_conformance(ConformanceInputs(
+        CANDIDATE, parse_cite_status(future), "ancestor", GOOD_STAC, CONFIG), now=NOW
+    )
+    assert overall == "fail"
+    assert _status(rows, "cite:freshness") == "fail"
+
+
+def test_zero_total_suite_fails_and_is_excluded_from_coverage():
+    empty = CITE_STATUS_MD.replace("| OGC API Features 1.0 | `default` | 137 / 137 |",
+                                   "| OGC API Features 1.0 | `default` | 0 / 0 |")
+    rows, overall = evaluate_conformance(ConformanceInputs(
+        CANDIDATE, parse_cite_status(empty), "ancestor", GOOD_STAC, CONFIG), now=NOW
+    )
+    assert overall == "fail"
+    assert _status(rows, "cite:suites") == "fail"
+    assert "OGC API Features 1.0 0/0" in next(r["why"] for r in rows if r["check"] == "cite:suites")
+    assert _status(rows, "cite:coverage") == "fail"
+    assert "OGC API Features 1.0" in next(r["why"] for r in rows if r["check"] == "cite:coverage")
+
+
+def test_passed_exceeding_total_fails():
+    inflated = CITE_STATUS_MD.replace("| OGC API Features 1.0 | `default` | 137 / 137 |",
+                                      "| OGC API Features 1.0 | `default` | 138 / 137 |")
+    rows, overall = evaluate_conformance(ConformanceInputs(
+        CANDIDATE, parse_cite_status(inflated), "ancestor", GOOD_STAC, CONFIG), now=NOW
+    )
+    assert overall == "fail"
+    assert _status(rows, "cite:suites") == "fail"
+    assert "OGC API Features 1.0 138/137" in next(r["why"] for r in rows if r["check"] == "cite:suites")
+
+
 def test_a_regressed_suite_fails():
     regressed = CITE_STATUS_MD.replace("| WFS 2.0 | `basic` | 167 / 167 |", "| WFS 2.0 | `basic` | 160 / 167 |")
     rows, overall = evaluate_conformance(ConformanceInputs(

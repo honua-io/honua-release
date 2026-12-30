@@ -8,7 +8,10 @@ from launch_stack_aws import AwsCommandError
 from launch_stack_observations import ObservationError, ReadinessPendingError
 from leftover_account_fake import LeftoverAccount
 from native_ecs_attempt import StackAttempt, open_attempt
-from native_ecs_lifecycle import QualificationRun, ReadinessWait, cleanup_stack, qualify_installation, verify_installation
+from native_ecs_lifecycle import (
+    QualificationRun, ReadinessWait, cleanup_stack, qualify_installation,
+    teardown_owned_attempt, verify_installation,
+)
 from test_launch_stack_observations import DIGEST, IMAGE, STACK, FakeAws
 
 STACK_ID = f'arn:aws:cloudformation:us-east-1:000000000000:stack/{STACK}/00000000-0000-0000-0000-000000000001'
@@ -626,3 +629,28 @@ def test_invalid_readiness_wait_fails_before_stack_create(attempt, wait):
     with pytest.raises(ObservationError, match='Readiness wait'):
         qualify_installation(aws, CANDIDATE, _run(attempt, readiness_wait=wait))
     assert aws.creates == 0 and not aws.calls
+
+
+def test_observe_installed_callback_supports_zero_task_stacks_with_shared_cleanup(attempt):
+    aws = LifecycleAws()
+    observed = []
+    run = QualificationRun(
+        attempt=attempt, run_journey=lambda sid: observed.append(('journey', sid)),
+        observe_installed=lambda sid: (observed.append(('observe', sid)) or {'declaredImage': IMAGE, 'completedAt': '2026-12-28T00:00:00Z'}),
+    )
+    result = qualify_installation(aws, CANDIDATE, run)
+    assert observed == [('observe', STACK_ID), ('journey', STACK_ID)]
+    assert result['installedAt'] == '2026-12-28T00:00:00Z' and aws.delete_count == 1
+    assert not any(op == 'list-tasks' for _, op, _ in aws.calls)
+
+
+def test_teardown_owned_attempt_returns_not_created_when_stack_never_landed(attempt):
+    class MissingStackAws(LifecycleAws):
+        def __call__(self, service, operation, *args):
+            if operation == 'describe-stacks':
+                raise AwsCommandError('missing', error_code='ValidationError')
+            return super().__call__(service, operation, *args)
+
+    with open_attempt(attempt, IMAGE) as owned:
+        owned.begin_create()
+        assert teardown_owned_attempt(MissingStackAws(), owned) == {'stackStatus': 'NOT_CREATED'}

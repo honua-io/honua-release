@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import http.client
 import random
 import time
 
 from .client import (
+    HTTP_BAD_REQUEST,
     HTTP_SERVER_ERROR,
     HttpResult,
     RequestSpec,
     TargetConfig,
     check_readiness,
     find_error_leaks,
+    geoservices_error_object,
     send_http,
 )
 from .parser_fuzz_payloads import SURFACE_REQUEST_BUILDERS
@@ -118,6 +120,31 @@ def _failure_record(case: FuzzCase, seed: int, detail: tuple[int | None, float, 
     )
 
 
+def _geoservices_error_reason(geo_error: dict[str, object]) -> str | None:
+    code = geo_error.get("code")
+    if not isinstance(code, int) or isinstance(code, bool):
+        return f"invalid GeoServices error code {code!r}"
+    if code >= HTTP_SERVER_ERROR:
+        return f"unhandled GeoServices server error {code}"
+    return None
+
+
+def _response_failure_reason(target: TargetConfig, case: FuzzCase, result: HttpResult) -> str | None:
+    if result.status >= HTTP_SERVER_ERROR:
+        return f"unhandled server error HTTP {result.status}"
+    geo_error = geoservices_error_object(result)
+    leak_target = replace(result, status=HTTP_BAD_REQUEST) if geo_error is not None else result
+    leaks = find_error_leaks(leak_target, secrets=target.secrets)
+    geo_reason = _geoservices_error_reason(geo_error) if geo_error is not None else None
+    if geo_reason is not None:
+        return f"{geo_reason}; error detail leak: {leaks}" if leaks else geo_reason
+    if leaks:
+        return f"error detail leak: {leaks}"
+    if case.spec.path == SOAP_PATH and SOAP_READER_REFUSAL not in result.text:
+        return f"malformed XML not refused as such: HTTP {result.status}"
+    return None
+
+
 def _evaluate_case(
     target: TargetConfig, case: FuzzCase, config: FuzzConfig
 ) -> tuple[float, FuzzFailure | None]:
@@ -128,24 +155,12 @@ def _evaluate_case(
         elapsed_ms = (time.perf_counter() - started) * MS_PER_SECOND
         reason = f"transport/timeout failure: {type(exc).__name__}: {exc}"
         return elapsed_ms, _failure_record(case, config.seed, (None, elapsed_ms, reason))
-    leaks = find_error_leaks(result, secrets=target.secrets)
+    reason = _response_failure_reason(target, case, result)
     budget_ms = config.per_case_timeout_s * MS_PER_SECOND
-    if result.status >= HTTP_SERVER_ERROR:
-        return result.elapsed_ms, _failure_record(
-            case, config.seed, (result.status, result.elapsed_ms, f"unhandled server error HTTP {result.status}"),
-        )
-    if leaks:
-        return result.elapsed_ms, _failure_record(
-            case, config.seed, (result.status, result.elapsed_ms, f"error detail leak: {leaks}"),
-        )
-    if case.spec.path == SOAP_PATH and SOAP_READER_REFUSAL not in result.text:
-        return result.elapsed_ms, _failure_record(
-            case, config.seed, (result.status, result.elapsed_ms, f"malformed XML not refused as such: HTTP {result.status}"),
-        )
-    if result.elapsed_ms > budget_ms:
-        return result.elapsed_ms, _failure_record(
-            case, config.seed, (result.status, result.elapsed_ms, f"latency blowup {result.elapsed_ms:.1f}ms > {budget_ms:.0f}ms"),
-        )
+    if reason is None and result.elapsed_ms > budget_ms:
+        reason = f"latency blowup {result.elapsed_ms:.1f}ms > {budget_ms:.0f}ms"
+    if reason is not None:
+        return result.elapsed_ms, _failure_record(case, config.seed, (result.status, result.elapsed_ms, reason))
     return result.elapsed_ms, None
 
 

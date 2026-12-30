@@ -143,7 +143,16 @@ def _artifact_seed(component: dict[str, Any]) -> dict[str, Any] | None:
         "npm": "npm", "nuget": "nuget", "pypi": "wheel", "oci-chart": "oci-chart",
         "terraform-registry": "terraform", "spec": "spec", "archive": "archive",
     }
-    return {"kind": kinds.get(prefix, "other"), "coordinate": name or str(coordinate)}
+    if prefix not in kinds:
+        raise ValueError(f"unsupported artifact coordinate prefix {prefix!r}: {coordinate!r}")
+    return {"kind": kinds[prefix], "coordinate": name or str(coordinate)}
+
+
+def _matches_artifact_seed(component: dict[str, Any], kind: str | None, coordinate: Any) -> bool:
+    try:
+        return _artifact_seed(component) == {"kind": kind, "coordinate": coordinate}
+    except ValueError:
+        return False
 
 
 def _compose_executor(component: dict[str, Any], server: dict[str, Any] | None, path: str, refuse,
@@ -263,7 +272,7 @@ def generate(manifest_path: Path, matrix_path: Path, *, image_inspector=None,
             refuse(f"{path}: incomplete published identity", "PUBLISH")
             continue
         owners = [name for name, component in combined
-                  if _artifact_seed(component) == {"kind": kind, "coordinate": identity["coordinate"]}]
+                  if _matches_artifact_seed(component, kind, identity["coordinate"])]
         repository = published.get("repository")
         if repository:
             repository = repository.removeprefix("https://github.com/")
@@ -311,7 +320,13 @@ def generate(manifest_path: Path, matrix_path: Path, *, image_inspector=None,
                 entry["migrationJournalSha256"] = component["migrationJournalSha256"]
             else:
                 refuse(f"{cpath}.migrationJournalSha256: exact declared migration set is not bound", "AT-CUT")
-        seed = _artifact_seed(component)
+        artifact_rejected = False
+        try:
+            seed = _artifact_seed(component)
+        except ValueError as exc:
+            refuse(f"{cpath}.artifact: {exc}", "DECISION")
+            seed = None
+            artifact_rejected = True
         out_of_lock = _out_of_lock(name, component, matrix, rulings, refuse)
         if out_of_lock:
             # Recorded, not frozen: the lock names the Preview component, its tested source and the
@@ -342,7 +357,7 @@ def generate(manifest_path: Path, matrix_path: Path, *, image_inspector=None,
             refuse(f"{cpath}.contractVersions: not declared", resolution)
         if not entry["schemaVersions"] and not (source_pinned and "schemaVersions" in component):
             refuse(f"{cpath}.schemaVersions: not declared", "AT-CUT")
-        if not seed and not source_pinned and not out_of_lock and not published_by_component[name]:
+        if not seed and not artifact_rejected and not source_pinned and not out_of_lock and not published_by_component[name]:
             refuse(f"{cpath}.artifacts: no artifact coordinate is declared", "DECISION")
         elif seed:
             apath = f"{cpath}.artifacts[0]"

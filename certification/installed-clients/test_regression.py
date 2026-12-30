@@ -10,6 +10,7 @@ import math
 import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -112,7 +113,7 @@ class PythonTileDriverTests(unittest.TestCase):
         # Only import placeholders: the SDK client boundary below records the calls. These
         # controls do not substitute for the installed-wheel/candidate pixel proof.
         modules = {name: mock.Mock() for name in
-                   ("honua_admin", "honua_admin._models", "honua_sdk", "honua_sdk.auth")}
+                   ("honua_admin", "honua_admin._models", "honua_admin.raw", "honua_sdk", "honua_sdk.auth")}
         env = {"SDKREG_API_KEY": "test-key", "SDKREG_BEARER": "test-bearer", "SDKREG_DB_PASSWORD": "test-db"}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, env):
             path = Path(tmp) / "plan.json"
@@ -515,6 +516,34 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual(results["npm-sdk-stac"][0], "fail")
             with mock.patch.object(regression, "run_driver", return_value=(0, stdout, "")):
                 self.assertEqual(run.run_suite(manifest, matrix, Path("/nonexistent"))["npm-sdk-stac"][0], "pass")
+
+    def test_driver_timeout_decodes_bytes_stdout_for_observation_parsing(self):
+        line = json.dumps(passing_observations()[("sdk-stac", "search")])
+        expired = subprocess.TimeoutExpired(["driver"], 5, output=line.encode("utf-8") + b"\n\xff\n")
+        with mock.patch.object(regression.subprocess, "run", side_effect=expired):
+            code, stdout, stderr = regression.run_driver(["driver"], Path("."), {}, timeout=5)
+        self.assertEqual(code, 124)
+        self.assertIsInstance(stdout, str)
+        self.assertIn("timed out after 5s", stderr)
+        parsed = regression.parse_observations(stdout)
+        self.assertIn(("sdk-stac", "search"), parsed)
+
+        empty = subprocess.TimeoutExpired(["driver"], 5, output=None)
+        with mock.patch.object(regression.subprocess, "run", side_effect=empty):
+            code, stdout, _ = regression.run_driver(["driver"], Path("."), {}, timeout=5)
+        self.assertEqual((code, stdout), (124, ""))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            code, stdout, stderr = regression.run_driver(
+                [sys.executable, "-S", "-c", f"import time; print({line!r}, flush=True); time.sleep(10)"],
+                Path(tmp),
+                {},
+                timeout=1,
+            )
+        self.assertEqual(code, 124)
+        self.assertIsInstance(stdout, str)
+        self.assertIn("timed out", stderr)
+        self.assertIn(("sdk-stac", "search"), regression.parse_observations(stdout))
 
     def test_verify_receipt_rejects_undeclared_blocked_steps_and_extra_fields(self):
         cells = [c for c in MATRIX["cells"] if c["id"] == "npm-sdk-stac"]

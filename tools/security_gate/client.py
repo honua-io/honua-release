@@ -142,6 +142,18 @@ def _secret_leaked(body_text: str, secrets: tuple[str, ...]) -> bool:
     return False
 
 
+def geoservices_error_object(result: HttpResult) -> dict[str, object] | None:
+    """Return the GeoServices error object from an HTTP 200 JSON error envelope, or None."""
+    if result.status != HTTP_OK:
+        return None
+    try:
+        payload = json.loads(result.text)
+    except ValueError:
+        return None
+    err = payload.get("error") if isinstance(payload, dict) else None
+    return err if isinstance(err, dict) else None
+
+
 def find_error_leaks(result: HttpResult, secrets: tuple[str, ...] = ()) -> list[str]:
     """Inspect 4xx/5xx bodies for internal driver, stack trace, path, or secret leaks."""
     if result.status < HTTP_BAD_REQUEST:

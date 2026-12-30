@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import pytest
 
-from tools.live_failure_suite import OutcomeStatus, evaluate_case, evaluate_suite, get_case, resolve_cases
+from tools.live_failure_suite import Expectation, OutcomeStatus, evaluate_case, evaluate_suite, get_case, resolve_cases
 from tools.live_failure_suite.assertions import load_observations_file, observation_from_dict
 from tools.live_failure_lab import shown
 from tools.live_failure_suite.cli import main as cli_main
@@ -22,15 +23,22 @@ def _fail_fixture(name: str):
     return observation_from_dict(data[name])
 
 
-def test_baseline_fixture_separates_pass_and_expected_fail():
+def _expected_fail_spec():
+    base = get_case("bad_image_deploy")
+    rule = replace(base.pass_rule, expected_failure_assertions=("rollback_completed",),
+                   required_failure_assertions=("rollback_completed",))
+    return replace(base, expectation=Expectation.EXPECTED_FAIL, pass_rule=rule)
+
+
+def test_baseline_fixture_passes_all_cases():
     observations = load_observations_file(FIXTURES / "all_cases_expected_baseline.json")
     summary = evaluate_suite(resolve_cases("all"), observations)
     assert summary.overall == "pass"
     assert summary.exit_code == 0
     assert summary.planned_count == 11
     assert summary.executed_count == 11
-    assert summary.counts["pass"] == 7
-    assert summary.counts["expected_fail"] == 4
+    assert summary.counts["pass"] == 11
+    assert summary.counts["expected_fail"] == 0
     assert summary.counts["unexpected_fail"] == 0
     assert summary.counts["unexpected_pass"] == 0
     assert summary.counts["skipped"] == 0
@@ -62,7 +70,7 @@ def test_skipped_case_fails_closed():
 
 def test_missing_assertion_on_expected_fail_still_fails_closed():
     obs = _fail_fixture("missing_assertion_expected_fail")
-    summary = evaluate_suite((get_case("bad_image_deploy"),), {"bad_image_deploy": obs})
+    summary = evaluate_suite((_expected_fail_spec(),), {"bad_image_deploy": obs})
     assert summary.overall == "fail"
     assert summary.exit_code == 1
     assert summary.counts["missing_assertion"] == 1
@@ -110,7 +118,7 @@ def test_non_finite_recovery_time_fails_assertion():
 
 def test_expected_fail_passing_becomes_unexpected_pass_and_fails_closed():
     obs = _fail_fixture("unexpected_pass_bad_image")
-    summary = evaluate_suite((get_case("bad_image_deploy"),), {"bad_image_deploy": obs})
+    summary = evaluate_suite((_expected_fail_spec(),), {"bad_image_deploy": obs})
     assert summary.overall == "fail"
     assert summary.exit_code == 1
     assert summary.counts["unexpected_pass"] == 1
@@ -166,7 +174,8 @@ def test_cli_evaluate_writes_summary_and_enforces_exit_code(tmp_path):
     ]) == 0
     payload = json.loads((out_ok / "summary.json").read_text(encoding="utf-8"))
     assert payload["overall"] == "pass"
-    assert payload["counts"]["expected_fail"] == 4
+    assert payload["counts"]["pass"] == 11
+    assert payload["counts"]["expected_fail"] == 0
 
     out_fail = tmp_path / "fail"
     assert cli_main([
@@ -205,7 +214,7 @@ def test_unrelated_failure_on_expected_fail_case_is_unexpected_fail():
             "prior_version_restored": {"executed": True, "passed": True},
         },
     })
-    result = evaluate_case(get_case("bad_image_deploy"), obs)
+    result = evaluate_case(_expected_fail_spec(), obs)
     assert result.status is OutcomeStatus.UNEXPECTED_FAIL
 
 
@@ -348,18 +357,31 @@ def test_unexpected_inbox_entry_fails_a_case_that_should_stay_quiet():
     assert _status(raw) is OutcomeStatus.UNEXPECTED_FAIL
 
 
-def test_expected_fail_covers_only_the_missing_ecs_rollback():
+def test_expected_fail_covers_only_declared_failure_assertions():
+    spec = _expected_fail_spec()
     raw = _baseline_observation("bad_image_deploy")
-    assert _status(raw) is OutcomeStatus.EXPECTED_FAIL
+    raw["extraChecks"]["rollback_completed"]["passed"] = False
+    assert evaluate_case(spec, observation_from_dict(raw)).status is OutcomeStatus.EXPECTED_FAIL
     raw["extraChecks"]["prior_version_restored"]["passed"] = False
-    assert _status(raw) is OutcomeStatus.UNEXPECTED_FAIL
+    assert evaluate_case(spec, observation_from_dict(raw)).status is OutcomeStatus.UNEXPECTED_FAIL
 
-    slow_rollback = _baseline_observation("bad_image_deploy")
-    slow_rollback["extraChecks"]["rollback_completed"]["passed"] = True
-    slow_rollback["recoverySeconds"] = 900.0
-    slow_rollback["dataProbe"]["verifiedAt"] = "2026-12-22T02:00:00Z"
-    slow_rollback["endedAt"] = "2026-12-22T02:00:00Z"
-    assert _status(slow_rollback) is OutcomeStatus.UNEXPECTED_FAIL
+
+@pytest.mark.parametrize("case_id", ["bad_config_push", "bad_image_deploy", "upgrade_bad_image", "upgrade_bad_config"])
+def test_bad_release_stack_rollback_passes_within_limit_and_fails_when_slow(case_id):
+    spec = get_case(case_id)
+    within = _baseline_observation(case_id)
+    within["recoverySeconds"] = spec.pass_rule.max_recovery_seconds
+    passed = evaluate_suite((spec,), {case_id: observation_from_dict(within)})
+    assert passed.overall == "pass" and passed.results[0].status is OutcomeStatus.PASS
+
+    for rollback_ok in (True, False):
+        slow = _baseline_observation(case_id)
+        slow["extraChecks"]["rollback_completed"]["passed"] = rollback_ok
+        slow["recoverySeconds"] = spec.pass_rule.max_recovery_seconds + 60.0
+        slow["dataProbe"]["verifiedAt"] = slow["endedAt"] = "2026-12-22T02:00:00Z"
+        failed = evaluate_suite((spec,), {case_id: observation_from_dict(slow)})
+        assert failed.overall == "fail" and failed.results[0].status is OutcomeStatus.UNEXPECTED_FAIL
+        assert {item.name: item.passed for item in failed.results[0].assertions}["recovery_time"] is False
 
 
 @pytest.mark.parametrize("recovery", [-1, 0, float("nan"), float("inf"), "420", True])
