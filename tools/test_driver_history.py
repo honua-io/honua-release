@@ -41,6 +41,8 @@ def github(monkeypatch):
             return {'jobs': answers['jobs'], 'total_count': len(answers['jobs'])}
         if '/attempts/' in url:
             return driver_run(2)
+        if url.endswith(f'/runs/{OWN_RUN}'):
+            return {'run_started_at': '2027-01-06T00:00:00Z'}
         return {'workflow_runs': answers['runs'], 'total_count': len(answers['runs']) + answers['missing']}
 
     monkeypatch.setattr(history.window, '_get', get)
@@ -99,6 +101,7 @@ def test_the_command_writes_what_it_read_or_what_it_could_not_read(github, lock,
     assert history.main(command) == 0
     written = json.loads(out.read_text())
     assert len(written['runs']) == 1 and written['sourceCommittedAt'] == '2027-01-05T00:00:00Z'
+    assert written['runStartedAt'] == '2027-01-06T00:00:00Z'
 
     def refuse(url, token):
         raise HTTPError(url, 403, 'rate limit exceeded', None, None)

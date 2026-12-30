@@ -9,17 +9,23 @@ import datetime as dt
 
 EXPIRES, BOUND = 'expiresAfterDays', 'boundTo'
 AGE_FIELDS = frozenset({EXPIRES, BOUND})
-BINDINGS = ('serverDigest', 'sourceCommit')
+SERVER_DIGEST, SOURCE_COMMIT = 'serverDigest', 'sourceCommit'
+MAY_BE_BOUND = {'full-ci': SOURCE_COMMIT, 'commit-evidence': SOURCE_COMMIT, 'cite': SERVER_DIGEST, 'aot-regression': SERVER_DIGEST,
+                'aot-soak': SERVER_DIGEST, 'security-regression': SERVER_DIGEST, 'agent-default-deny': SERVER_DIGEST,
+                'other-conformance-suites': SERVER_DIGEST}
 
 
-def declaration_problems(where: str, producer: dict) -> list[str]:
-    """Why the producer does not say, in exactly one way, how long its evidence counts."""
+def declaration_problems(kind: str, name: str, producer: dict) -> list[str]:
+    """Why the producer does not say, in exactly one way, how long its evidence counts, or why it must expire. `kind` is `row` or `producer`."""
+    where = f'{kind} {name}'
     if len(AGE_FIELDS & set(producer)) != 1:
         return [f'{where}: exactly one of {EXPIRES} and {BOUND} is required']
     if EXPIRES in producer and (type(producer[EXPIRES]) is not int or producer[EXPIRES] <= 0):
         return [f'{where}: {EXPIRES} must be a positive number of days']
-    if BOUND in producer and producer[BOUND] not in BINDINGS:
-        return [f'{where}: {BOUND} must be one of {list(BINDINGS)}']
+    if BOUND in producer and name not in MAY_BE_BOUND:
+        return [f'{where}: its evidence can go stale, so it must declare {EXPIRES}']
+    if BOUND in producer and producer[BOUND] != MAY_BE_BOUND[name]:
+        return [f'{where}: {BOUND} must be {MAY_BE_BOUND[name]}']
     return []
 
 

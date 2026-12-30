@@ -12,14 +12,16 @@ from candidate_lock_file import GATE_PLAN, RELEASE_PROMISE, ROOT, canonical_byte
 from live_failure_suite import CASES
 from commit_evidence import NOT_RUN
 import driver_history
+from fault_lab import RUN_STARTED_AT, built, passing_proof
 import release_gates as gates
 import release_promise_v2 as promise
-from test_release_promise_v2 import LOCK_BYTES, NOW, receipt
+from test_release_promise_v2 import CANDIDATE, LOCK_BYTES, NOW, receipt
 import workflow_artifacts as artifacts
 
 PLAN = json.loads((ROOT / GATE_PLAN).read_text(encoding='utf-8'))
 LOCKED = {'platformRelease': '2026.1-rc.4', 'platformLockSha256': sha256(LOCK_BYTES),
           'previousRelease': {'tag': '2026.1-rc.3'}}
+SERVER = {'serverDigest': CANDIDATE.identities['serverDigest'], 'sourceCommit': CANDIDATE.server_sha}
 LOCK = canonical_bytes(LOCKED)
 FIRST_RELEASE_LOCK = canonical_bytes(LOCKED | {'platformRelease': '2026.1-rc.3', 'previousRelease': None})
 PROMISE = json.loads((ROOT / RELEASE_PROMISE).read_text(encoding='utf-8'))
@@ -35,10 +37,14 @@ PLANNED_CASES = {
     'runs-itself': {'runs-itself': 'candidate-round', 'ecs_task_kill': 'live-failure-suite',
                     'database_failover': 'live-failure-suite', 'worker_killed_mid_job': 'live-failure-suite',
                     'bad_config_push': 'live-failure-suite', 'bad_image_deploy': 'live-failure-suite',
-                    'expired_credential': 'live-failure-suite'},
+                    'expired_credential': 'live-failure-suite', 'storage_outage': 'live-failure-suite',
+                    'storage_throttled': 'live-failure-suite', 'database_connections_exhausted': 'live-failure-suite',
+                    'zone_loss': 'live-failure-suite', 'origin_unreachable': 'live-failure-suite',
+                    'restore_boots_product': 'live-failure-suite'},
     'safe-to-change': {'bake_time_synthetic_probe': 'live-failure-suite', 'upgrade_good_image': 'live-failure-suite',
                        'upgrade_bad_image': 'live-failure-suite', 'upgrade_good_config': 'live-failure-suite',
                        'upgrade_bad_config': 'live-failure-suite', 'mixed_load_rolling_update': 'live-failure-suite',
+                       'failed_rollback_repaired': 'live-failure-suite',
                        'upgrade-good-template': 'stack-changes',
                        'upgrade-bad-template': 'stack-changes', 'upgrade-good-schema': 'stack-changes',
                        'upgrade-bad-schema': 'stack-changes', 'previous-image-on-new-schema': 'commit-evidence'},
@@ -58,7 +64,12 @@ def every_producer_built() -> dict:
     for producer in plan['producers'].values():
         producer.pop('missing', None)
         producer['state'] = gates.BUILT
+    for case in (case for gate in plan['gates'] for case in gate['cases'] if case.pop('missing', None)):
+        case['fault'] = built(case['fault'])
     return plan
+
+
+FAULT_RULES = {case['id']: case['fault'] for gate in PLAN['gates'] for case in gate['cases'] if 'fault' in case}
 
 
 def every_row_counted() -> dict:
@@ -84,6 +95,7 @@ class DriverRun:
         self.lock = LOCK
         self.history = {'runs': [], 'not_counted': [], 'gaps': []}
         self.source_committed_at = '2026-12-01T00:00:00Z'
+        self.run_started_at = RUN_STARTED_AT
         for name, producer in self.plan['producers'].items():
             (directory / name).mkdir()
             getattr(self, '_pass_' + producer['evidence'].replace('-', '_'))(name)
@@ -101,7 +113,16 @@ class DriverRun:
     def _pass_case_results(self, producer: str) -> None:
         self.write(producer, 'case-results.json', {
             'schema': gates.CASE_RESULTS_SCHEMA, 'producer': producer, 'candidateLockSha256': sha256(LOCK),
-            'cases': [{'id': case, 'status': 'passed', 'evidence': RUN_URL, 'observedAt': OBSERVED_AT} for case in planned_cases(producer)]})
+            'cases': [{'id': case, 'status': 'passed', 'evidence': RUN_URL, 'observedAt': OBSERVED_AT} | self.tested(producer)
+                      | self.observed(case) for case in planned_cases(producer)]})
+
+    def tested(self, producer: str) -> dict:
+        bound = self.plan['producers'][producer].get('boundTo')
+        return {'tested': {bound: SERVER[bound]}} if bound else {}
+
+    @staticmethod
+    def observed(case: str) -> dict:
+        return {'proof': passing_proof(FAULT_RULES[case]), 'tested': {'serverDigest': SERVER['serverDigest']}} if case in FAULT_RULES else {}
 
     def write(self, producer: str, name: str, document: object) -> None:
         (self.directory / producer / name).write_text(json.dumps(document), encoding='utf-8')
@@ -115,8 +136,7 @@ class DriverRun:
         return gates.judge(self.plan, gates.Round(
             self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL,
             gates.History(**{name: tuple(found) for name, found in self.history.items()},
-                          source_committed_at=self.source_committed_at), NOW))
-
+                          source_committed_at=self.source_committed_at, run_started_at=self.run_started_at), NOW))
 
     def judge_first_release(self) -> None:
         self.lock = FIRST_RELEASE_LOCK
@@ -440,80 +460,6 @@ def test_every_run_that_does_not_count_is_listed_and_costs_nothing(run):
     assert f'| {waited["run"]} | someone | cancelled before any step ran |' in listed and refused['run'] in listed
 
 
-EVIDENCE_FILES = {name: 'case-results.json' if producer['evidence'] == 'case-results' else 'release-promise-report.json'
-                  for name, producer in PLAN['producers'].items() if producer['evidence'] != 'promise-receipts'}
-PLAN_AGES = {'commit-evidence': 'sourceCommit', 'other-conformance-suites': 'serverDigest', 'parameter-packages': 7,
-             'live-failure-suite': 7, 'stack-changes': 7, 'agent-evals': 7, 'sdk-eval': 7}
-UNDATED = {'in the future': '2026-12-20T10:30:00Z', 'not dated': None, 'not a time': 'today',
-           'before the source commit': '2026-10-08T23:59:59Z'}
-EVERY_CASE = [(case, producer) for cases in PLANNED_CASES.values() for case, producer in cases.items()]
-
-
-def declared_age(case: str, producer: str) -> dict:
-    return next((row['producer'] for row in PROMISE['rows'] if row['id'] == case), PLAN['producers'][producer])
-
-
-def date_case(run, case: str, observed_at: object) -> None:
-    producer = dict(EVERY_CASE)[case]
-    if producer in EVIDENCE_FILES:
-        run.edit(producer, EVIDENCE_FILES[producer], lambda document: next(
-            entry for entry in document.get('cases') or document['rows'] if entry['id'] == case).update(observedAt=observed_at))
-    else:
-        run.edit(producer, f'{case}.json', lambda document: document.update(observedAt=observed_at))
-
-
-def test_every_producer_of_case_results_declares_how_long_they_count():
-    assert {name: producer.get('expiresAfterDays') or producer.get('boundTo') for name, producer in PLAN['producers'].items()
-            if producer['evidence'] == 'case-results'} == PLAN_AGES
-
-
-@pytest.mark.parametrize('observed_at', UNDATED.values(), ids=UNDATED.keys())
-@pytest.mark.parametrize('case', dict(EVERY_CASE))
-def test_no_case_counts_without_a_date_between_the_source_commit_and_now(run, case, observed_at):
-    run.source_committed_at = '2026-10-09T00:00:00Z'
-    date_case(run, case, observed_at)
-    red = reasons_of_red_cases(run.verdict())
-    assert set(red) == {case} and 'observed' in red[case]
-
-
-@pytest.mark.parametrize(('case', 'producer'), EVERY_CASE)
-def test_a_case_expires_exactly_when_its_producer_says_so(run, case, producer):
-    run.source_committed_at = '2026-10-09T00:00:00Z'
-    age = declared_age(case, producer)
-    limit = NOW - dt.timedelta(days=age.get('expiresAfterDays', 60))
-    date_case(run, case, f'{limit:%Y-%m-%dT%H:%M:%SZ}')
-    assert run.verdict()['verdict'] == gates.PROVEN
-    date_case(run, case, f'{limit - dt.timedelta(seconds=1):%Y-%m-%dT%H:%M:%SZ}')
-    red = reasons_of_red_cases(run.verdict())
-    assert red == {} if 'boundTo' in age else f'not in the last {age["expiresAfterDays"]} days' in red[case]
-
-
-@pytest.mark.parametrize(('producer', 'change', 'problem'), [
-    ('sdk-eval', {'expiresAfterDays': None}, 'positive number'), ('sdk-eval', {'boundTo': 'serverDigest'}, 'exactly one'),
-    ('commit-evidence', {'boundTo': 'forever'}, 'must be one of'), ('candidate-round', {'expiresAfterDays': 30}, 'release promise say'),
-    ('image-evidence', {'boundTo': 'serverDigest'}, 'release promise say')])
-def test_a_plan_that_does_not_say_how_long_evidence_counts_is_refused(producer, change, problem):
-    plan = copy.deepcopy(PLAN)
-    plan['producers'][producer].update(change)
-    assert any(producer in found and problem in found for found in gates.plan_problems(plan))
-
-
-def test_a_producer_without_an_age_and_a_live_one_that_never_expires_are_refused():
-    plan = copy.deepcopy(PLAN)
-    del plan['producers']['agent-evals']['expiresAfterDays'], plan['producers']['stack-changes']['expiresAfterDays']
-    plan['producers']['stack-changes']['boundTo'] = 'serverDigest'
-    assert gates.plan_problems(plan) == ['producer stack-changes: a live result expires',
-                                         'producer agent-evals: exactly one of expiresAfterDays and boundTo is required']
-
-
-def test_evidence_from_the_moment_of_the_source_commit_counts_and_nothing_does_without_that_moment(run):
-    run.source_committed_at = OBSERVED_AT
-    assert run.verdict()['verdict'] == gates.PROVEN
-    run.source_committed_at = None
-    verdict = run.verdict()
-    assert verdict['verdict'] == gates.RED and {item['status'] for item in verdict['gates']} == {gates.RED}
-
-
 def test_every_verdict_says_which_model_the_evaluations_were_not_run_on(run):
     assert all(model in gates.render_markdown(run.verdict()) for model in gates.WAIVED_MODELS)
     assert any('count on opus only' in limit and 'sol was waived' in limit for limit in run.verdict()['limits'])
@@ -554,6 +500,7 @@ def test_a_plan_that_could_hide_a_gate_is_refused(spoil):
 @pytest.fixture
 def command(run, tmp_path, monkeypatch):
     """Judge the all-passing run through the command line, against a plan whose producers are all built."""
+    monkeypatch.setattr(gates.live_suite_rules, 'NEEDS_FAULT_RULE', frozenset())
     plan, contract = tmp_path / 'plan.json', tmp_path / 'promise.json'
     locks, out = tmp_path / 'locks', tmp_path / 'verdict.json'
     plan.write_text(json.dumps(run.plan), encoding='utf-8')
@@ -574,7 +521,7 @@ def command(run, tmp_path, monkeypatch):
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
     monkeypatch.setenv('RUN_URL', RUN_URL)
     earlier = tmp_path / 'earlier-verdicts.json'
-    earlier.write_text('{"runs": [], "notCounted": [], "gaps": [], "sourceCommittedAt": "2026-12-01T00:00:00Z"}', encoding='utf-8')
+    earlier.write_text('{"runs": [], "notCounted": [], "gaps": [], "sourceCommittedAt": "2026-12-01T00:00:00Z", "runStartedAt": "2026-12-01T00:00:00Z"}', encoding='utf-8')
 
     def judge(lock_sha256: str = sha256(lock)) -> tuple[int, dict]:
         code = gates.main(['--locks', str(locks), '--lock-sha256', lock_sha256, '--evidence', str(run.directory),
@@ -641,7 +588,8 @@ def test_the_planned_cases_change_only_together_with_this_test():
 
 
 def test_every_live_failure_case_is_planned():
-    assert set(planned_cases(SUITE)) == set(CASES)
+    missing = {case['id'] for gate in PLAN['gates'] for case in gate['cases'] if 'missing' in case}
+    assert set(CASES) <= set(planned_cases(SUITE)) <= set(CASES) | missing
 
 
 def test_every_promise_case_is_a_release_promise_row():

@@ -87,6 +87,50 @@ Dispatch from trunk only. A run on a branch is red, and a branch that edits the 
 
 Do not re-run a driver run, whole or in part. A second attempt is always red.
 
+### A fault case must show what it observed
+
+A live fault case with a `fault` rule in the gate plan counts only if its result carries a `proof`. The proof holds observations
+with their times. `tools/fault_proof.py` computes every conclusion from them, so a field such as "no write was lost" does not
+exist and is refused. Every field below is required, and a missing one is red.
+
+| Observation | What is computed | Red when |
+|---|---|---|
+| `install`: stack ID, creation time, parameters, and whether the database has a standby | The variant and size, read from the install and not from what the suite was asked to run | It is not the install that the rule names, or the parameters and the database disagree |
+| `fault`: start, end, and its effect with source, ID and time. For some faults also the state shortly before it | How long it lasted, and that it was the planned fault | The effect is not the one that `losses` names for it, such as the stop code and exit code of a killed task. It was shorter than `minFaultSeconds`, or outside this driver run |
+| `service`: samples at most 10 s apart, each with its requests and failures | Whether the product was well before, whether it failed during the fault, and when it was back for good | A request failed in the `baselineSeconds` before the fault: it was already failing. Recovery was slower than `recovery.maxSeconds`; any later failure moves the recovery. If recovery counts from the end of the fault, less than `failureShare` of the requests failed in any sample inside the fault |
+| `reads`: the same for reads | The longest time without a good read | It is over `maxReadOutageSeconds`, or reads are not good at the end |
+| `job`: ID, task, start, end, status | Whether the job on the lost task finished, and how long after the loss | It ended in any other way than `completed`. A clean failure does not count |
+| `writes` and `stored`: each write with its ID, when it was sent and acknowledged, and the IDs found at the end | Which acknowledged writes were lost | One is missing. There must be an acknowledged write before, during and after the fault. With `writesStop`, an attempt during the fault is enough |
+| `inbox`: the period that was read, the count and the messages | What the operator was told | The right cause is missing. There is no limit yet for how soon it must arrive |
+| `event`: as the read-only route and as the agent tool return it | Whether both give the same event for this job | They differ, or the event does not say that the job finished |
+| `manualSteps` and `repair`: each step, and the state before and after | Whether somebody helped, and whether the documented repair was needed and worked | Any other step was done, or the documented one was not |
+| `newInstall`, after a restore: the same as `install` | Whether the repair made the install that answers now | It existed before the fault, or it is another variant |
+| `checks`: what was counted, out of how many, and when | Each check of the rule | The count is over or under its limit, or too little was looked at. A check with `during` counts for the whole fault. Any other is taken when everything is back |
+
+"Everything is back" is the latest of the end of the fault, the recovery and the end of the repair. The service, the reads and the
+inbox are watched for 300 s after it.
+
+The values under `unconfirmed` in a rule come from the documentation of AWS and the database. They are unconfirmed until the first
+live run has shown them. `validate` refuses a case that has no `missing` but still lists one.
+
+A rule has either `notice` or `event`. `event` is for a loss after which the job still finished in time and nothing was lost: the
+operator is not disturbed, but a person or agent who asks can read the event. Every entry in `losses` needs its own observations.
+
+**The limit of this check:** the verdict has no access to AWS. It can find a contradiction, but not an invented record that is
+consistent throughout. Before the first `missing` of a fault case is removed, the verdict must read each value from the raw
+responses of AWS and the server. A separate step with a read-only role collects them in the same driver run. A hash of
+such a file is not enough, because it does not show that the value came from it.
+
+A case with `missing` is not proven, whatever its result says, although its producer is built. Remove `missing` in the change
+that builds the case. A case needs a measured recovery limit first, and no limit that is still listed as `provisional`.
+
+**Zone loss is required of the High variant and blocks the release until it is proven.** One release ships both variants, so there
+is one verdict. A Standard install cannot prove the case. The verdict repeats this and every other `limitation`.
+
+The plan also repeats the pass rule of each case of the live failure suite, in `suite`. If the plan and the suite differ in any
+part, the plan is refused, so change both in the same pull request. The injection and the evidence of the cause
+are not repeated here. The tests of the suite hold them.
+
 ### One retry, only for a proven fault
 
 A case that failed once stays red, whatever ran after it. The failure follows the server: a new candidate with
@@ -155,6 +199,9 @@ both, is refused, and no verdict is green.
 | `"expiresAfterDays": 2` | Counts for two days | The rows `supply` and `security-open-high`: new vulnerabilities appear while the image stays the same |
 | `"expiresAfterDays": 7` | Counts for seven days | Live AWS cases, `sdk-contract`, `exploratory` and the agent and SDK evaluations |
 | `"boundTo": "serverDigest"` or `"sourceCommit"` | Does not expire, because it tested the exact image or commit | `cite`, `aot-regression`, `aot-soak`, `security-regression`, `agent-default-deny`, `other-conformance`, `full-ci` and all `commit-evidence` cases |
+
+Only the producers in the last line may use `boundTo` (`MAY_BE_BOUND` in `tools/evidence_age.py`). A row in the release promise
+stays valid only as long as GitHub keeps its receipt, which is 90 days at most.
 
 Rows of the release promise declare it in `certification/release-promise.v2.json`, all other producers in
 `certification/release-gates.v1.json`. The age counts for the whole `supply` row, so its SBOM is made again with the scan.
@@ -252,11 +299,14 @@ produces it. A `planned` producer says what is missing and is never counted, wha
      "producer": "live-failure-suite",
      "candidateLockSha256": "sha256:<the lock job's candidate_lock_sha256>",
      "cases": [{"id": "ecs_task_kill", "status": "passed", "detail": "",
-               "evidence": "https://github.com/honua-io/<repository>/actions/runs/<id>", "observedAt": "2026-12-29T10:00:00Z"}]
+               "evidence": "https://github.com/honua-io/<repository>/actions/runs/<id>", "observedAt": "2026-12-29T10:00:00Z",
+               "tested": {"serverDigest": "sha256:<the server image that ran>"}}]
    }
    ```
 
    Report exactly the planned cases, each with the link of the workflow run that measured it. `observedAt` says when.
+   `tested` names the server that was measured, not the one that was asked for. A producer with `boundTo` must name that
+   field, and a result that names another server than the lock is red.
    This holds for every producer: a result that is not dated, in the future, or from before the candidate's server source
    commit was made is red. So is one that expired, see [How long evidence counts](#how-long-evidence-counts). So is a field not shown here or under the retry rule. A producer that only
    reads earlier runs may report `not-run`, which is not proven; from a live producer it is red. `passed` is the only

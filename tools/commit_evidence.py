@@ -111,7 +111,8 @@ def _not_run(case: str, detail: str) -> dict:
 
 
 def _judged(case: str, tested: CommitRun, problem: str | None) -> dict:
-    return {'id': case, 'status': FAILED if problem else PASSED, 'detail': problem or '', 'evidence': tested.run['html_url']}
+    return {'id': case, 'status': FAILED if problem else PASSED, 'detail': problem or '', 'evidence': tested.run['html_url'],
+            'tested': {'sourceCommit': tested.run['head_sha']}}
 
 
 def _passed(case: str, tested: CommitRun, patterns: tuple[str, ...]) -> dict:
