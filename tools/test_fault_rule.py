@@ -5,6 +5,7 @@ import copy
 
 import pytest
 
+from fault_rule import unready_problems
 import live_suite_rules
 from live_failure_suite import CASES
 import release_gates as gates
@@ -35,9 +36,20 @@ def test_the_plan_demands_what_was_promised():
     assert FAULT_RULES['restore_boots_product']['repair']['maxSeconds'] == 900
 
 
+def test_only_a_fault_that_stops_writes_excuses_a_write_that_was_not_acknowledged():
+    assert {name for name, rule in FAULT_RULES.items() if 'writesStop' in rule} == {
+        'database_connections_exhausted', 'origin_unreachable', 'restore_boots_product'}
+
+
 def test_every_fault_case_of_the_committed_plan_still_says_what_is_missing():
     assert set(FAULT_RULES) == live_suite_rules.NEEDS_FAULT_RULE and gates.plan_problems(PLAN) == []
     assert all(planned(PLAN, case)['missing'] for case in FAULT_RULES)
+
+
+def test_a_repair_without_a_measured_limit_is_not_ready():
+    rule = FAULT_RULES['failed_rollback_repaired']
+    assert 'without a limit for its recovery and its repair' in unready_problems(rule)[0]
+    assert unready_problems(rule | {'repair': rule['repair'] | {'maxSeconds': 600}}) == []
 
 
 @pytest.mark.parametrize('case', sorted(CASES))
@@ -76,8 +88,8 @@ def test_a_fault_case_cannot_lose_its_rule(case):
 
 
 @pytest.mark.parametrize(('change', 'problem'), [
-    (lambda case: case.pop('missing'), None),
-    (lambda case: (case.pop('missing'), case['fault']['recovery'].pop('maxSeconds')), 'without a recovery limit'),
+    (lambda case: case.pop('missing'), 'the live suite has no such case, so something is still missing'),
+    (lambda case: (case.pop('missing'), case['fault']['recovery'].pop('maxSeconds')), 'without a limit for its recovery and its repair'),
     (lambda case: (case.pop('missing'), case['fault'].update(provisional=['recovery'])), 'is an estimate until'),
     (lambda case: case.update(missing=''), 'missing must be a text'),
     (lambda case: case.update(limitation=''), 'limitation must be a text'),
@@ -92,14 +104,23 @@ def test_a_fault_case_cannot_lose_its_rule(case):
     (lambda case: case['fault'].update(event=case['fault'].pop('notice')), 'only a job that must finish'),
     (lambda case: case['fault'].update(install={}), 'install must name the parameters'),
     (lambda case: case['fault'].update(install={'Availability': 'high-availability'}), 'install must name the parameters'),
-    (lambda case: case['fault'].update(losses=[]), 'losses must be a list'),
-    (lambda case: case['fault'].update(losses=['a', 'a']), 'losses must be a list'),
+    (lambda case: case['fault'].update(losses={}), 'losses must name each fault'),
+    (lambda case: case['fault'].update(losses=['a']), 'losses must name each fault'),
+    (lambda case: case['fault'].update(losses={'a': {'source': '', 'effect': {'x': [1]}}}), 'needs the source and the effect'),
+    (lambda case: case['fault'].update(losses={'a': {'source': 's', 'effect': {}}}), 'needs the source and the effect'),
+    (lambda case: case['fault'].update(losses={'a': {'source': 's', 'effect': {'x': []}}}), 'needs the source and the effect'),
+    (lambda case: case['fault'].update(losses={'a': {'source': 's', 'effect': {'x': {'same': 'y'}}}}), 'needs the source and the effect'),
+    (lambda case: case['fault'].update(losses={name: {'source': 's', 'effect': {'x': [1]}} for name in 'ab'}), 'nobody could tell them apart'),
+    (lambda case: case['fault'].update(writesStop=False), 'writesStop can only be true'),
+    (lambda case: case['fault']['recovery'].update(neverFails=False), 'can only be true'),
+    (lambda case: case['fault']['recovery'].update(onNewInstall=True), 'only a repair leads to a new install'),
+    (lambda case: case['fault'].update(provisional=[]), 'provisional must be a list'),
     (lambda case: case['fault'].update(minFaultSeconds=None), 'minFaultSeconds must be a number of seconds'),
     (lambda case: case['fault'].update(maxReadOutageSeconds=True), 'maxReadOutageSeconds must be a number of seconds'),
     (lambda case: case['fault']['recovery'].update(maxSeconds=float('inf')), 'recovery.maxSeconds must be a number'),
     (lambda case: case['fault']['recovery'].update({'from': 'later'}), 'recovery must say what recovers'),
     (lambda case: case['fault'].update(jobMustFinish=True), 'recovers as "the job"'),
-    (lambda case: case['fault'].update(checks=[]), 'checks must be a list'),
+    (lambda case: case['fault'].update(checks=None), 'checks must be a list'),
     (lambda case: case['fault'].update(checks=[{'what': 'x'}]), 'exactly one of'),
     (lambda case: case['fault'].update(checks=[{'what': 'x', 'max': 0, 'min': 0}]), 'exactly one of'),
     (lambda case: case['fault'].update(checks=[{'what': 'x', 'max': -1}]), 'cannot be compared'),
@@ -108,4 +129,4 @@ def test_a_fault_case_cannot_lose_its_rule(case):
     (lambda case: case['fault'].update(repair={'step': 'x', 'before': 'a', 'after': 'b', 'maxSeconds': None}), 'repair.maxSeconds')])
 def test_a_rule_that_cannot_be_judged_is_refused(change, problem):
     found = changed('zone_loss', change)
-    assert found == [] if problem is None else any(text.startswith('case zone_loss: ') and problem in text for text in found)
+    assert any(text.startswith('case zone_loss: ') and problem in text for text in found)

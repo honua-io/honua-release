@@ -96,21 +96,27 @@ exist and is refused. Every field below is required, and a missing one is red.
 | Observation | What is computed | Red when |
 |---|---|---|
 | `install`: stack ID, creation time, parameters, and whether the database has a standby | The variant and size, read from the install and not from what the suite was asked to run | It is not the install that the rule names, or the parameters and the database disagree |
-| `fault`: start, end, and who confirmed it when | How long it lasted | It was not confirmed while it lasted, was shorter than `minFaultSeconds`, or lies outside this driver run or before the install existed |
-| `service`: good and bad answers over time | When the service was back for good | Recovery was slower than `recovery.maxSeconds`, or there is a gap of over 30 s, or less than 60 s of watching afterwards |
-| `reads`: the same for reads | The longest time without a good read | It is over `maxReadOutageSeconds` |
-| `job`: ID, start, end, status | Whether the job finished, and how long after the loss | It ended in any other way than `completed`. A clean failure does not count |
-| `writes`: attempted, acknowledged and found again, with times | How many acknowledged writes were lost | One was lost, none was acknowledged, or they do not span the fault |
-| `inbox`: the period that was read, the count and the messages | What the operator was told | The right cause is missing, or nobody read the inbox from before the fault until recovery |
+| `fault`: start, end, and its effect with source, ID and time | How long it lasted, and that it was the planned fault | The effect is not the one that `losses` names for it, such as the stop code and exit code of a killed task. It was shorter than `minFaultSeconds`, or outside this driver run |
+| `service`: samples at most 10 s apart, each with its requests and failures | When the service was back for good, and whether it failed during the fault | Recovery was slower than `recovery.maxSeconds`. Any later failure moves the recovery. If recovery counts from the end of the fault, the service must also have failed for its whole planned length |
+| `reads`: the same for reads | The longest time without a good read | It is over `maxReadOutageSeconds`, or reads are not good at the end |
+| `job`: ID, task, start, end, status | Whether the job on the lost task finished, and how long after the loss | It ended in any other way than `completed`. A clean failure does not count |
+| `writes` and `stored`: each write with its ID, when it was sent and acknowledged, and the IDs found at the end | Which acknowledged writes were lost | One is missing. There must be an acknowledged write before, during and after the fault. With `writesStop`, an attempt during the fault is enough |
+| `inbox`: the period that was read, the count and the messages | What the operator was told | The right cause is missing. There is no limit yet for how soon it must arrive |
 | `event`: as the read-only route and as the agent tool return it | Whether both give the same event for this job | They differ, or the event does not say that the job finished |
 | `manualSteps` and `repair`: each step, and the state before and after | Whether somebody helped, and whether the documented repair was needed and worked | Any other step was done, or the documented one was not |
-| `checks`: what was counted, out of how many, and when | Each check of the rule | The count is over or under its limit, or nothing was looked at |
+| `newInstall`, after a restore: the same as `install` | Whether the repair made the install that answers now | It existed before the fault, or it is another variant |
+| `checks`: what was counted, out of how many, and when | Each check of the rule | The count is over or under its limit, or too little was looked at. A check with `during` counts for the whole fault. Any other is taken when everything is back |
+
+"Everything is back" is the latest of the end of the fault, the recovery and the end of the repair. The service, the reads and the
+inbox are watched for 300 s after it.
 
 A rule has either `notice` or `event`. `event` is for a loss after which the job still finished in time and nothing was lost: the
 operator is not disturbed, but a person or agent who asks can read the event. Every entry in `losses` needs its own observations.
 
 **The limit of this check:** the verdict has no access to AWS. It can find a contradiction, but not an invented record that is
-consistent throughout. The suite must therefore copy observations from the service that made them, and never fill them in.
+consistent throughout. Before the first `missing` of a fault case is removed, the verdict must read each value from the raw
+responses of AWS and the server. A separate step with a read-only role collects them in the same driver run. A hash of
+such a file is not enough, because it does not show that the value came from it.
 
 A case with `missing` is not proven, whatever its result says, although its producer is built. Remove `missing` in the change
 that builds the case. A case needs a measured recovery limit first, and no limit that is still listed as `provisional`.
@@ -119,7 +125,8 @@ that builds the case. A case needs a measured recovery limit first, and no limit
 is one verdict. A Standard install cannot prove the case. The verdict repeats this and every other `limitation`.
 
 The plan also repeats the pass rule of each case of the live failure suite, in `suite`. If the plan and the suite differ in any
-part, the plan is refused, so change both in the same pull request.
+part, the plan is refused, so change both in the same pull request. The injection and the evidence of the cause
+are not repeated here. The tests of the suite hold them.
 
 ### One retry, only for a proven fault
 
