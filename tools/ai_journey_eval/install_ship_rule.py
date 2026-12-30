@@ -1,5 +1,6 @@
 """The setup skill ships only as a whole: each part it claims must gain by itself on every required model, and no part
 may get worse. Without a required model the answer is `incomplete`, never `pass`.
+`install-ship-rule.yaml` says which models are required and why another is not.
 
   PYTHONPATH=tools python3 -m ai_journey_eval.install_ship_rule --intake DIR --procedure DIR --parameters DIR
 """
@@ -10,12 +11,15 @@ import json
 from pathlib import Path
 import sys
 
+import yaml
+
 from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.pass_rule import FAIL, PASS
 
 CLAIMED_PARTS = ('intake', 'procedure')
 PARTS = (*CLAIMED_PARTS, 'parameters')
-REQUIRED_MODELS = tuple(AGENTS)
+MODELS = yaml.safe_load(Path(__file__).with_name('install-ship-rule.yaml').read_text(encoding='utf-8'))
+REQUIRED_MODELS, WAIVED_MODELS = tuple(MODELS['required']), MODELS['waived']
 INCOMPLETE = 'incomplete'
 SAME_INPUTS = ('skillSha256', 'templateSha256', 'models')
 
@@ -37,9 +41,15 @@ def missing_models(reports: dict[str, dict]) -> list[str]:
             if model not in reports[part].get('models', {})]
 
 
+def scope() -> str:
+    waived = ' '.join(f'{AGENTS[name].model} was not required: {reason}' for name, reason in WAIVED_MODELS.items())
+    return f'Required models: {", ".join(AGENTS[name].model for name in REQUIRED_MODELS)}. {waived}'.strip()
+
+
 def decide(headers: dict[str, dict], reports: dict[str, dict]) -> dict:
     problems, missing = [*input_problems(headers), *ship_problems(reports)], missing_models(reports)
-    return {'verdict': FAIL if problems else INCOMPLETE if missing else PASS, 'problems': problems, 'missing': missing,
+    return {'verdict': FAIL if problems else INCOMPLETE if missing else PASS, 'scope': scope(), 'problems': problems,
+            'missing': missing,
             'models': {part: reports[part].get('models', {}) for part in PARTS}}
 
 

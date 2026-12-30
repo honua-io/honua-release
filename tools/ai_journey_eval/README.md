@@ -146,7 +146,8 @@ credentials. A live install needs its own gate.
 
 The skill ships only if every part passes, and if intake and procedure, the parts it claims, each show a gain on every
 model tested. A part that is as good without the skill leaves the skill nothing to claim there, and a gain in one part
-does not make up for another:
+does not make up for another. `install-ship-rule.yaml` lists the required models, and why another is waived. A missing
+required model gives `incomplete`, never a pass, and every verdict states which models it covers:
 
 ```bash
 PYTHONPATH=tools python3 -m ai_journey_eval.install_ship_rule --intake artifacts/install-intake \
