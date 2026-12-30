@@ -20,9 +20,10 @@ WORKFLOW_PATH = ROOT / '.github/workflows/reap-gate-stacks.yml'
 NOW = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
 OLD = (NOW - dt.timedelta(hours=7)).isoformat()
 YOUNG = (NOW - dt.timedelta(hours=1)).isoformat()
-CONFIG = reaper.ReaperConfig(region='us-east-1', cfn_role_arn='cfn-role')
+CONFIG = reaper.ReaperConfig(region='us-east-1', cfn_role_arn='arn:aws:iam::000000000000:role/cfn-role')
 STACK_ARN = 'arn:aws:cloudformation:us-east-1:000000000000:stack/{}/1'
-MUTATING = {'delete-stack', 'update-stack', 'continue-update-rollback'}
+MUTATING = {'delete-stack', 'update-stack', 'continue-update-rollback', 'update-termination-protection'}
+DEFAULT_INSTALL = [{'ParameterKey': 'DeletionProtection', 'ParameterValue': 'true'}]
 
 
 OWNED = [{'Key': 'HonuaGate', 'Value': 'true'}, {'Key': 'HonuaGateAttempt', 'Value': '1'}]
@@ -95,8 +96,15 @@ class FakeAws:
 
     def _delete_stack(self, args):
         item = self._by_ref(args[args.index('--stack-name') + 1])
+        if item['EnableTerminationProtection']:
+            raise AwsCommandError('aws cloudformation delete-stack failed (ValidationError)', 'ValidationError')
         outcomes = self.delete_outcomes.get(item['StackName'], ['DELETE_COMPLETE'])
         item['StackStatus'] = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
+        return {}
+
+    def _update_termination_protection(self, args):
+        assert '--no-enable-termination-protection' in args
+        self._by_ref(args[args.index('--stack-name') + 1])['EnableTerminationProtection'] = False
         return {}
 
     def _update_stack(self, args):
@@ -123,14 +131,14 @@ def run(fake, dry_run=False, clock=None):
     return reaper.reap(fake, (CONFIG, dry_run), clock or reaper.Clock(now=lambda: NOW, monotonic=lambda: 0.0))
 
 
-def test_only_old_tagged_unkept_unprotected_stacks_are_deleted():
+def test_only_old_tagged_unkept_stacks_are_deleted():
     fake = FakeAws([
         stack('honua-gate-1'),
         stack('honua-gate-2', created=YOUNG),
         stack('honua-gate-3', tags=[]),
         stack('honua-gate-4', tags=[*OWNED, {'Key': 'keep', 'Value': 'x'}]),
         stack('honua-gate-shared', tags=[{'Key': 'HonuaGate', 'Value': 'true'}]),
-        stack('honua-gate-5', protected=True),
+        stack('honua-gate-5', protected=True, created=YOUNG),
         stack('honua-gate-6', status='UPDATE_IN_PROGRESS'),
         stack('honua-r11'),
     ])
@@ -139,10 +147,11 @@ def test_only_old_tagged_unkept_unprotected_stacks_are_deleted():
     reasons = {item['stack']: item['reason'] for item in report.skipped}
     assert reasons == {
         'honua-gate-2': 'younger than 6 hours', 'honua-gate-3': 'not tagged HonuaGate=true',
-        'honua-gate-4': 'tagged keep', 'honua-gate-5': 'termination protection on',
+        'honua-gate-4': 'tagged keep', 'honua-gate-5': 'younger than 6 hours',
         'honua-gate-6': 'status UPDATE_IN_PROGRESS',
         'honua-gate-shared': 'not a disposable run stack (no HonuaGateAttempt tag)',
     }
+    assert report.failed == []
     deleted = [call for call in fake.calls if call[1] == 'delete-stack']
     assert deleted == [('cloudformation', 'delete-stack', '--stack-name', STACK_ARN.format('honua-gate-1'))]
 
@@ -158,6 +167,51 @@ def test_deletion_protection_is_lowered_before_delete():
     update = next(call for call in fake.calls if call[1] == 'update-stack')
     assert 'ParameterKey=Protection,ParameterValue=Watch' in update
     assert report.reaped == [{'stack': 'honua-gate-7', 'status': 'DELETE_COMPLETE'}]
+
+
+@pytest.mark.parametrize('deleted_by', ['the sweep', 'its own run'])
+def test_a_default_install_loses_its_termination_protection_and_is_deleted(deleted_by):
+    fake = FakeAws([stack('honua-gate-7', protected=True, params=DEFAULT_INSTALL)])
+    report = run(fake) if deleted_by == 'the sweep' else reaper.tear_down(fake, ('honua-gate-7', '1'), CONFIG)
+    assert [call[1] for call in fake.calls if call[1] in MUTATING] == [
+        'update-stack', 'update-termination-protection', 'delete-stack']
+    assert report.reaped == [{'stack': 'honua-gate-7', 'status': 'DELETE_COMPLETE'}] and report.failed == []
+
+
+@pytest.mark.parametrize('name, tags', [
+    ('honua-dogfood', []), ('honua-dogfood', OWNED), ('honua-r11', []), ('honua-r11', OWNED),
+    ('honua-gate-1', []), ('honua-gate-1', OWNED[:1]), ('honua-gate-1', OWNED[1:]),
+])
+@pytest.mark.parametrize('protected', [True, False])
+def test_no_deletion_path_changes_a_stack_that_is_not_a_gate_runs_own(name, tags, protected):
+    fake = FakeAws([stack(name, tags=tags, protected=protected, params=DEFAULT_INSTALL)])
+    run(fake)
+    # Without the lane role's own limits, so that only the tool's checks stand between it and the stack.
+    with pytest.raises(ObservationError):
+        reaper.delete_stack(fake._answer, fake._by_ref(name), CONFIG.cfn_role_arn)
+    try:
+        reaper.tear_down(fake, (name, '1'), CONFIG)
+    except (AwsCommandError, ObservationError):
+        pass
+    else:
+        pytest.fail('the teardown of a run accepted the stack')
+    assert not MUTATING.intersection(fake.operations())
+    assert fake._by_ref(name)['StackStatus'] == 'CREATE_COMPLETE'
+    assert fake._by_ref(name)['EnableTerminationProtection'] is protected
+
+
+@pytest.mark.parametrize('changes, fails', [
+    ({'Tags': OWNED[:1]}, True), ({'Tags': []}, True), ({'StackStatus': 'UPDATE_IN_PROGRESS'}, True),
+    ({'Tags': [*OWNED, {'Key': 'keep', 'Value': 'x'}]}, False), ({'ParentId': 'parent'}, False),
+    ({'CreationTime': YOUNG}, False),
+])
+@pytest.mark.parametrize('dry_run', [True, False])
+def test_an_old_protected_stack_that_stays_fails_the_run_unless_it_is_kept_on_purpose(changes, fails, dry_run):
+    fake = FakeAws([{**stack('honua-gate-1', protected=True), **changes}])
+    report = run(fake, dry_run=dry_run)
+    assert [item['stack'] for item in report.skipped] == ['honua-gate-1']
+    assert [item['stack'] for item in report.failed] == (['honua-gate-1'] if fails else [])
+    assert not MUTATING.intersection(fake.operations())
 
 
 def test_delete_failed_is_retried_once_then_reported_with_failed_resources():
@@ -179,7 +233,7 @@ def test_failed_rollback_is_continued_before_delete():
     operations = fake.operations()
     assert operations.index('continue-update-rollback') < operations.index('delete-stack')
     rollback = next(call for call in fake.calls if call[1] == 'continue-update-rollback')
-    assert '--role-arn' in rollback and 'cfn-role' in rollback
+    assert '--role-arn' in rollback and CONFIG.cfn_role_arn in rollback
 
 
 def test_dry_run_makes_no_mutating_call():

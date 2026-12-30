@@ -335,7 +335,7 @@ def _stack_doc(
 def test_prepare_delete_updates_stack_via_cfn_role_and_polls_until_complete(tmp_path, monkeypatch):
     captured: list[list[str]] = []
     sleeps: list[float] = []
-    statuses = iter(['CREATE_COMPLETE', 'UPDATE_IN_PROGRESS', 'UPDATE_COMPLETE'])
+    statuses = iter(['CREATE_COMPLETE', 'UPDATE_IN_PROGRESS', 'UPDATE_COMPLETE', 'UPDATE_COMPLETE'])
     monkeypatch.setattr('launch_stack_aws.time.sleep', sleeps.append)
 
     def fake_runner(argv, **_kwargs):

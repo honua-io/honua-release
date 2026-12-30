@@ -14,6 +14,7 @@ import sys
 from typing import Any, Callable, Sequence
 
 from gate_reservation import is_of_soak
+from gate_stack_protection import turn_off_termination_protection
 from gate_stacks import DELETED, listed_gate_stacks, live_gate_stack_names
 from launch_stack_aws import GATE_ROLE_CLAIM, STACK_CAPABILITIES, AwsCliAdapter, AwsCommandError
 from launch_stack_observations import ObservationError, require
@@ -316,6 +317,7 @@ def request_deletion(config: InstallConfig, aws: Any, facts: dict[str, Any]) -> 
     require(own or stack["StackStatus"] == DELETED, "it does not belong to this run")
     facts.update(id=stack["StackId"], own=own)
     if stack["StackStatus"] != DELETED:
+        turn_off_termination_protection(aws, stack, config.cfn_role_arn)
         aws("cloudformation", "delete-stack", "--stack-name", stack["StackId"])
 
 

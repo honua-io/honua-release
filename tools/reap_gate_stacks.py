@@ -6,6 +6,8 @@ With --stack and --attempt-id it is the teardown of one run's own stack, at any 
 A stack from the customer installer package keeps its CloudTrail trail and the trail's bucket when it is deleted.
 The gate removes both after each delete; everything else a deleted stack left is reported, not deleted. What its
 template does not document as kept, and anything that could not be read, fails the run.
+An install with the default parameters turns on its own termination protection. It is turned off only for a disposable
+gate stack in the gate account; any other protected gate stack past the age limit fails the run, unless tagged keep.
 A drill that restores a database next to its stack tags the stack, and the restored copy is removed with it.
 """
 from __future__ import annotations
@@ -26,6 +28,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 from gate_buckets import answer_unless, delete_bucket
 from gate_restored_databases import remove_restored_copy, restore_names, restores_database
+from gate_stack_protection import require_disposable_gate_stack, turn_off_termination_protection
 from gate_stacks import listed_gate_stacks
 from launch_stack_aws import AwsCliAdapter, AwsCommandError, disable_deletion_protection
 from launch_stack_observations import ObservationError, resource_summaries
@@ -42,6 +45,8 @@ TRAIL_TYPE = 'AWS::CloudTrail::Trail'
 BUCKET_POLICY_TYPE = 'AWS::S3::BucketPolicy'
 DATABASE_TYPE = 'AWS::RDS::DBInstance'
 NESTED_STACK_TYPE = 'AWS::CloudFormation::Stack'
+KEEP_TAG = 'tagged keep'
+NESTED_AND_PROTECTED = 'nested: its parent holds the termination protection'
 NO_TRAIL = frozenset({'TrailNotFoundException'})
 REAPABLE_STATUSES = frozenset({
     'CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE', 'ROLLBACK_COMPLETE',
@@ -97,12 +102,18 @@ def skip_reason(stack: dict, now: dt.datetime) -> str | None:
     if not tags.get('HonuaGateAttempt'):
         return 'not a disposable run stack (no HonuaGateAttempt tag)'
     if 'keep' in tags:
-        return 'tagged keep'
-    if stack.get('EnableTerminationProtection'):
-        return 'termination protection on'
+        return KEEP_TAG
+    if stack.get('ParentId') and stack.get('EnableTerminationProtection'):
+        return NESTED_AND_PROTECTED
     if status not in REAPABLE_STATUSES:
         return f'status {status}'
     return None
+
+
+def _outlived_its_run_protected(stack: dict, now: dt.datetime, reason: str) -> bool:
+    """A person asked for a stack tagged keep, and a nested stack is judged with its parent."""
+    return bool(stack.get('EnableTerminationProtection') and now - parse_time(stack['CreationTime']) > MAX_AGE
+                and reason not in (KEEP_TAG, NESTED_AND_PROTECTED))
 
 
 def _describe(aws: Any, stack_ref: str) -> dict:
@@ -141,10 +152,12 @@ def _failed_resources(aws: Any, stack_id: str) -> list[str]:
 
 
 def delete_stack(aws: Any, stack: dict, role_arn: str) -> dict:
+    require_disposable_gate_stack(stack)
     stack_id = stack['StackId']
     _recover_failed_rollback(aws, stack, role_arn)
     if _describe(aws, stack_id).get('StackStatus') != 'DELETE_FAILED':
         disable_deletion_protection(aws, stack_id)
+    turn_off_termination_protection(aws, _describe(aws, stack_id), role_arn)
     status = _delete_once(aws, stack_id)
     if status == 'DELETE_FAILED':
         status = _delete_once(aws, stack_id)
@@ -343,6 +356,8 @@ def reap(aws: Any, options: tuple[ReaperConfig, bool], clock: Clock = Clock()) -
         reason = skip_reason(stack, now)
         if reason:
             report.skipped.append({'stack': stack['StackName'], 'reason': reason})
+            if _outlived_its_run_protected(stack, now, reason):
+                report.failed.append({'stack': stack['StackName'], 'reason': f'protected, and not deleted: {reason}'})
         elif clock.monotonic() - started > DELETION_BUDGET_SECONDS:
             report.failed.append({'stack': stack['StackName'], 'reason': 'deletion time budget spent; next run'})
         else:
