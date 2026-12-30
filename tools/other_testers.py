@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from http import HTTPStatus
 import re
 import subprocess
+import urllib.error
 
 import yaml
 
@@ -66,8 +68,13 @@ def _names_in_jobs(tester: Tester, run: dict, candidate: promise.Candidate, read
 
 
 def _names_pinned(tester: Tester, run: dict, candidate: promise.Candidate, reader: Reader) -> str:
-    """The server that the repository of a scheduled or pushed run pins at the commit it ran at."""
-    answer = reader.read(f'{API}/repos/{tester.runs.repo}/contents/{tester.server_pins}?ref={run["head_sha"]}')
+    """The server that the repository of a scheduled or pushed run pins at the commit it ran at, if it pinned one then."""
+    try:
+        answer = reader.read(f'{API}/repos/{tester.runs.repo}/contents/{tester.server_pins}?ref={run["head_sha"]}')
+    except urllib.error.HTTPError as error:
+        if error.code != HTTPStatus.NOT_FOUND:
+            raise
+        return UNKNOWN
     pins, own = base64.b64decode(answer['content']).decode(), server_of(candidate)
     return SAME if any(name and name in pins for name in (own.digest, own.source)) else OTHER
 

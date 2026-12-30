@@ -5,6 +5,7 @@ import base64
 import copy
 import datetime as dt
 import json
+import urllib.error
 
 import pytest
 
@@ -208,6 +209,19 @@ def test_a_scheduled_sdk_run_tested_the_server_its_repository_pins(github, monke
     github.jobs[1], github.pins = [job('certify', 'failure')], pins
     result = verdict(github, monkeypatch, 'sdk-contract')
     assert result['status'] == status and is_red_for(result, 1) == (status == 'FAIL')
+
+
+@pytest.mark.parametrize('code', [404, 403])
+def test_a_scheduled_sdk_run_from_before_its_repository_pinned_a_server_counts(github, code):
+    def refuse(url):
+        raise urllib.error.HTTPError(url, code, 'refused', None, None)
+    tester = others.Tester(producer_history.Producer('sdk-contract', 'honua-io/honua-sdk-dotnet', 'sdk-certification.yml'), server_pins='pins.json')
+    reader = producer_history.Reader(refuse, lambda *_: None)
+    if code == 404:
+        assert others._names_pinned(tester, {'head_sha': OTHER_SOURCE}, CANDIDATE, reader) == UNKNOWN
+        return
+    with pytest.raises(urllib.error.HTTPError):
+        others._names_pinned(tester, {'head_sha': OTHER_SOURCE}, CANDIDATE, reader)
 
 
 def test_a_failure_on_another_branch_that_names_no_server_is_listed_and_one_that_names_it_counts(github, monkeypatch):
