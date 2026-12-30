@@ -42,6 +42,12 @@ def test_envelope_states_two_step_migration_rule_without_retired_n1_disclaimer()
     assert "previous-image-on-new-schema" in normalized
     assert "additive migration" in lowered or "additive migrations" in lowered
     assert "n-1 reader" in lowered
+    assert "reader-incompatible" in lowered
+    assert "UPGRADE-RUNBOOK.md#5-roll-back-the-boundary" in normalized
+    row = next(line for line in ENVELOPE.read_text(encoding="utf-8").splitlines()
+               if line.startswith("| Schema migration and recovery |"))
+    assert "reader-incompatible" in row.lower()
+    assert "UPGRADE-RUNBOOK.md#5-roll-back-the-boundary" in row
 
 
 def test_release_notes_states_six_ga_dimensions_and_eight_slo_signals():
