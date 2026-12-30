@@ -1,8 +1,8 @@
-"""What the runs of a release gate say together about one server image, whichever gate asks.
+"""What the runs of a release gate say together about one server, whichever gate asks.
 
 - Every attempt counts. A run missing from GitHub's numbering is a gap, and a gap is red.
 - An attempt that never began its work is no attempt. It is listed with who started it and why it did not begin.
-- A failure follows the server image to every later candidate that carries it.
+- A failure follows the server to every later candidate with the same image or the same source commit.
 - One failed attempt of a case may be repeated, only when a record proves a fault of the rig or of AWS that explains
   everything that went wrong. Both attempts are shown. Nobody's word excuses an attempt.
 """
@@ -17,10 +17,12 @@ from aws_refusals import REFUSAL_CODES
 
 ReadJson = Callable[[str], dict]
 TRUNK = 'trunk'
-UNKNOWN_IMAGE = 'unknown'
+SAME, UNKNOWN, OTHER = 'same', 'unknown', 'other'
 INPUT_CHECKS = frozenset({'Use the immutable candidate inputs', 'Refuse a lock its source commit does not derive'})
 REFUSED_CALL_FIELDS = ('called', 'at', 'refusal')
 HEX_DIGEST = re.compile(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
+HISTORY_LIMIT = ('If someone deletes the newest run of a workflow, nothing shows it until that workflow runs again. '
+                 'Runs deleted before that are found and are red.')
 _PAGE_RUNS = 100
 _LISTED_RUNS = 1000     # GitHub serves no more of one listing, so a longer one continues at the oldest run read
 
@@ -31,6 +33,13 @@ class Attempt:
     run: str
     problem: str | None = None
     fault: str | None = None
+
+
+@dataclass(frozen=True)
+class Server:
+    """The server a run tested. None stands for what nobody can determine."""
+    digest: str | None = None
+    source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,9 +69,18 @@ def digests_in(title: object) -> list[str]:
     return [f'sha256:{digest}' for digest in HEX_DIGEST.findall(str(title or '').lower())]
 
 
-def counts_against(image: str | None, image_of_run: str | None) -> bool:
-    """A failure counts for its own image, and for every image while its own cannot be determined."""
-    return image_of_run is not None and image_of_run in (image, UNKNOWN_IMAGE)
+def compared(server: Server, tested: Server | None) -> str | None:
+    """What a run says about a server: a rebuild of the same source is the same server. None when it names no server."""
+    if tested is None:
+        return None
+    if (tested.digest and tested.digest == server.digest) or (tested.source and tested.source == server.source):
+        return SAME
+    return OTHER if tested.source and server.source else UNKNOWN
+
+
+def counts_against(comparison: str | None) -> bool:
+    """A failure counts for its own server, and for every server while its own cannot be determined."""
+    return comparison in (SAME, UNKNOWN)
 
 
 def every_run(workflow_url: str, read: ReadJson) -> tuple[list[dict], int]:
@@ -83,9 +101,9 @@ def every_run(workflow_url: str, read: ReadJson) -> tuple[list[dict], int]:
 
 
 def gaps(listed: tuple[list[dict], int], own: Iterable[int], asking: int = 0) -> list[str]:
-    """Why results of the image may be missing: GitHub numbers the runs of a workflow without a gap.
+    """Why results of the server may be missing: GitHub numbers the runs of a workflow without a gap.
 
-    `own` numbers the runs of the image. Runs older than the first of them say nothing about it. `asking` is the number
+    `own` numbers the runs of the server. Runs older than the first of them say nothing about it. `asking` is the number
     of the run that asks, when it belongs to the same workflow."""
     runs, total = listed
     found = [f'GitHub counts {total} runs, but {len(runs)} were read'] if len(runs) < total else []
@@ -137,23 +155,26 @@ def unstarted_fault(jobs: Sequence[dict]) -> str | None:
     return 'GitHub ran no step of any job and failed ' + ', '.join(failed)
 
 
-def read_attempts(run: dict, run_url: str, read: ReadJson, reporting: Iterable[str] = ()) -> list[dict]:
-    """Every attempt of a run, oldest first. `reporting` names the jobs that run whatever happened to the others."""
+def _every_job(name: str) -> bool:
+    return True
+
+
+def read_attempts(run: dict, run_url: str, read: ReadJson, is_judged: Callable[[str], bool] = _every_job) -> list[dict]:
+    """Every attempt of a run, oldest first. `is_judged` picks the jobs by name whose work answers the question."""
     latest = run.get('run_attempt') or 1
     return [_read_attempt(run if number == latest else read(f'{run_url}/attempts/{number}'),
-                          f'{run_url}/attempts/{number}', read, frozenset(reporting)) for number in range(1, latest + 1)]
+                          f'{run_url}/attempts/{number}', read, is_judged) for number in range(1, latest + 1)]
 
 
-def _read_attempt(attempt: dict, attempt_url: str, read: ReadJson, reporting: frozenset) -> dict:
-    jobs = [job for job in _jobs(attempt_url, read) if job.get('name') not in reporting]
+def _read_attempt(attempt: dict, attempt_url: str, read: ReadJson, is_judged: Callable[[str], bool]) -> dict:
+    jobs = [job for job in _jobs(attempt_url, read) if is_judged(str(job.get('name')))]
     finished = attempt.get('status', 'completed') == 'completed'
     actor = (attempt.get('triggering_actor') or attempt.get('actor') or {}).get('login')
     return {'run': attempt['html_url'], 'actor': actor, 'conclusion': attempt.get('conclusion'),
             'neverBegan': never_began(attempt.get('conclusion'), jobs) if finished else None,
             'fault': unstarted_fault(jobs) if finished else None,
             'started': [job['name'] for job in jobs if _ran_a_step(job)],
-            'unsuccessful': [job['name'] for job in jobs if _ran_a_step(job)
-                             and job.get('conclusion') not in ('success', 'skipped')]}
+            'unsuccessful': [job['name'] for job in jobs if job.get('conclusion') not in ('success', 'skipped')]}
 
 
 def clean_attempt(run: dict) -> dict:

@@ -5,7 +5,7 @@ The plan (certification/release-gates.v1.json) names every case; evidence only a
 proven by passing evidence that names this candidate from a job that succeeded. A case nobody can run yet, that
 nobody ran for this candidate, or whose live run was not requested, is not proven. Everything else is red. Only a
 release with every case proven is green; the previous-image case may instead say `no-earlier-release` when the
-candidate lock names no previous release. A case that failed in an earlier run for the server image stays red, unless
+candidate lock names no previous release. A case that failed in an earlier run for the server stays red, unless
 attempt_rule.py allows the one retry that followed it.
 """
 from __future__ import annotations
@@ -19,13 +19,10 @@ import re
 import sys
 from typing import Callable
 
-import yaml
-
 from candidate_lock_file import GATE_PLAN, LOCK_NAME, PLATFORM_LOCK_NAME, RELEASE_PROMISE, ROOT, sha256
 from commit_evidence import CASE_RESULTS_SCHEMA, NO_EARLIER_RELEASE, NOT_RUN, PREVIOUS_IMAGE_CASE
 import release_promise_v2 as promise
-import rig_fixes
-from attempt_rule import Attempt, outcome, refused_call_fault
+from attempt_rule import HISTORY_LIMIT, Attempt, outcome, refused_call_fault
 
 PLAN_SCHEMA = 'honua.release-gate-plan/v1'
 RESULT_SCHEMA = 'honua.gate-result/v1'
@@ -34,7 +31,6 @@ GATE_IDS = ('installs', 'serves', 'runs-itself', 'safe-to-change', 'agent-operat
 PROVEN, RED, NOT_PROVEN = 'proven', 'red', 'not-proven'
 BUILT, PLANNED = 'built', 'planned'
 CASE_RESULT_FIELDS = frozenset({'id', 'status', 'detail', 'evidence', 'problems', 'refusedCalls'})
-DRIVER = '.github/workflows/release-gates.yml'
 RUN_LINK = re.compile(r'https://github\.com/honua-io/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]*')
 
 
@@ -52,12 +48,10 @@ class NoEarlierReleaseError(EvidenceError):
 
 @dataclass(frozen=True)
 class History:
-    """What driver_history.py read of the earlier live driver runs for the server image, oldest first."""
+    """What driver_history.py read of the earlier live driver runs for the server, oldest first."""
     runs: tuple = ()
     not_counted: tuple = ()
     gaps: tuple = ()
-    fixes: rig_fixes.RigFixes = rig_fixes.RigFixes({})
-    commit: str = 'HEAD'
 
 
 @dataclass(frozen=True)
@@ -250,19 +244,6 @@ def _judge_case(question: Question, producer: dict, released: Round) -> dict:
     return {**judged, 'status': PROVEN, 'reason': 'passed'}
 
 
-def _producer_workflow(producer: str) -> str | None:
-    """The workflow the driver's job for this producer calls."""
-    jobs = yaml.safe_load((ROOT / DRIVER).read_text(encoding='utf-8'))['jobs']
-    called = str((jobs.get(producer) or {}).get('uses') or '')
-    return called.removeprefix('./') if called.startswith('./') else None
-
-
-def _gate_code_fault(question: Question, earlier: dict, history: History) -> str | None:
-    workflow = _producer_workflow(question.producer)
-    return history.fixes.fault(rig_fixes.Failure(question.case, earlier['run'], earlier['commit'], workflow),
-                               [history.commit]) if workflow else None
-
-
 def _is_complete(verdict: dict | None) -> bool:
     return verdict is not None and not verdict['problems'] and all(gate['cases'] for gate in verdict['gates'])
 
@@ -271,16 +252,22 @@ def _started(producer: str, earlier: dict) -> bool:
     return any(job == producer or job.startswith(f'{producer} / ') for job in earlier['started'])
 
 
+def _tested_nothing(plan: dict, history: History) -> list[dict]:
+    """The earlier runs that began but reached no live producer, for a reader to check."""
+    live = [name for name, producer in plan['producers'].items() if producer['liveAws']]
+    return [{'run': earlier['run'], 'actor': earlier['actor'], 'reason': 'it ended before any live case started'}
+            for earlier in history.runs if not _is_complete(earlier['verdict']) and not any(_started(name, earlier) for name in live)]
+
+
 def _earlier_attempts(question: Question, history: History) -> list[Attempt]:
     """Every earlier live run that started the case's producer. A run without a complete verdict failed every such case."""
     attempts = []
     for earlier in history.runs:
         if not _is_complete(earlier['verdict']):
-            attempts += [Attempt(earlier['run'], 'the run left no complete verdict',
-                                 _gate_code_fault(question, earlier, history))] if _started(question.producer, earlier) else []
+            attempts += [Attempt(earlier['run'], 'the run left no complete verdict')] if _started(question.producer, earlier) else []
             continue
         attempts += [Attempt(earlier['run'], case['reason'] if case['status'] == RED else None,
-                             case['fault'] or (_gate_code_fault(question, earlier, history) if case['status'] == RED else None))
+                             case['fault'])
                      for gate in earlier['verdict']['gates'] for case in gate['cases']
                      if case['id'] == question.case and case['status'] in (PROVEN, RED)]
     return attempts
@@ -328,14 +315,15 @@ def judge(plan: dict, released: Round) -> dict:
     problems = [f'an earlier driver run may be missing: {gap}' for gap in released.history.gaps]
     return {'schema': VERDICT_SCHEMA, 'verdict': RED if problems else _combined([gate['status'] for gate in gates]),
             'candidateLockSha256': released.lock_sha256, 'platformRelease': lock['platformRelease'],
-            'liveAws': released.live_aws, 'run': released.run_url, 'problems': problems, 'notCounted': list(released.history.not_counted),
+            'liveAws': released.live_aws, 'run': released.run_url, 'problems': problems,
+            'notCounted': [*released.history.not_counted, *_tested_nothing(plan, released.history)], 'limits': [HISTORY_LIMIT],
             'gates': gates}
 
 
 def refused(problem: str) -> dict:
     """The verdict of a run that has no candidate to judge."""
     return {'schema': VERDICT_SCHEMA, 'verdict': RED, 'candidateLockSha256': None, 'platformRelease': None,
-            'liveAws': False, 'run': None, 'problems': [problem], 'notCounted': [],
+            'liveAws': False, 'run': None, 'problems': [problem], 'notCounted': [], 'limits': [],
             'gates': [{'schema': RESULT_SCHEMA, 'gate': gate, 'status': RED, 'planned': 0, 'executed': 0, 'proven': 0,
                        'cases': [], 'receipt': None} for gate in GATE_IDS]}
 
@@ -361,6 +349,7 @@ def render_markdown(verdict: dict) -> str:
     if ignored:
         lines += ['', '| Run that does not count | Started by | Reason |', '|---|---|---|']
         lines += [f'| {run["run"]} | {_cell(str(run["actor"]))} | {_cell(run["reason"])} |' for run in ignored.values()]
+    lines += [f'\nLimit: {limit}' for limit in verdict['limits']]
     return '\n'.join(lines) + '\n'
 
 
@@ -370,8 +359,7 @@ def _cell(text: str) -> str:
 
 def _history(path: Path) -> History:
     found = json.loads(path.read_bytes())
-    return History(tuple(found['runs']), tuple(found['notCounted']), tuple(found['gaps']), rig_fixes.load(),
-                   os.environ['GITHUB_SHA'])
+    return History(tuple(found['runs']), tuple(found['notCounted']), tuple(found['gaps']))
 
 
 def _round(arguments: argparse.Namespace) -> Round:

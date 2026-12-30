@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import pytest
 
+from attempt_rule import OTHER as ELSE, SAME, UNKNOWN, Server
 import producer_history as history
 import release_promise_v2 as promise
-from rig_fixes import RigFixes
 
 IMAGE, OTHER_IMAGE, OTHER = ('sha256:' + digit * 64 for digit in 'def')
-CANDIDATE = promise.Candidate('sha256:' + 'c' * 64, {'serverDigest': IMAGE}, 'a' * 40)
+SOURCE, OTHER_SOURCE = 'a' * 40, 'b' * 40
+CANDIDATE = promise.Candidate('sha256:' + 'c' * 64, {'serverDigest': IMAGE}, SOURCE)
 PRODUCER = history.Producer('supply', 'honua-io/honua-release', 'gate-security.yml')
 WORKED = {'name': 'report', 'conclusion': 'failure', 'steps': [{'name': 'Enforce', 'conclusion': 'failure'}]}
 
@@ -35,31 +36,32 @@ class GitHub:
 
 @pytest.fixture
 def github(monkeypatch) -> GitHub:
-    monkeypatch.setattr(history, '_locked_at', lambda repository, commit: {'commit-1': (OTHER, IMAGE), 'commit-2': (OTHER, OTHER_IMAGE)}.get(commit))
-    monkeypatch.setattr(history, '_pinned_image', lambda repository, commit: IMAGE if commit == 'commit-1' else OTHER_IMAGE)
+    servers = {'commit-1': Server(IMAGE, SOURCE), 'commit-2': Server(OTHER_IMAGE, OTHER_SOURCE), 'commit-3': Server(OTHER_IMAGE, SOURCE)}
+    monkeypatch.setattr(history, '_locked_at', lambda repository, commit: (OTHER, servers[commit]) if commit in servers else None)
+    monkeypatch.setattr(history, '_pinned_server', lambda repository, commit: servers[commit])
     return GitHub()
 
 
-def read(github: GitHub, fixes: RigFixes = RigFixes({})) -> dict:
-    return history.history(PRODUCER, history.Reader(github.read, lambda producer, run_id: github.receipts.get(run_id), fixes), CANDIDATE)
+def read(github: GitHub) -> dict:
+    return history.history(PRODUCER, history.Reader(github.read, lambda producer, run_id: github.receipts.get(run_id)), CANDIDATE)
 
 
-@pytest.mark.parametrize(('number', 'title', 'image'), [
-    (9, f'gate {CANDIDATE.id}', IMAGE), (9, f'gate {CANDIDATE.id.upper()}', IMAGE), (9, f'gate {IMAGE}', IMAGE),
-    (9, f'gate {"a" * 40}', IMAGE), (1, f'gate {OTHER}', IMAGE), (2, f'gate {OTHER}', OTHER_IMAGE),
-    (9, f'gate {OTHER}', 'unknown'), (1, f'gate {"0" * 64}', 'unknown'), (9, 'gate dev-local', None)],
-    ids=['the candidate', 'in capitals', 'the image', 'the server commit', 'a lock with the image', 'a lock with another image',
-         'a lock nobody can derive', 'a lock its commit does not derive', 'nothing'])
-def test_the_image_of_a_run_is_what_its_title_leads_to(github, number, title, image):
+@pytest.mark.parametrize(('number', 'title', 'server'), [
+    (9, f'gate {CANDIDATE.id}', SAME), (9, f'gate {CANDIDATE.id.upper()}', SAME), (9, f'gate {IMAGE}', SAME),
+    (9, f'gate {SOURCE}', SAME), (1, f'gate {OTHER}', SAME), (3, f'gate {OTHER}', SAME), (2, f'gate {OTHER}', ELSE),
+    (9, f'gate {OTHER}', UNKNOWN), (1, f'gate {"0" * 64}', UNKNOWN), (9, 'gate dev-local', None)],
+    ids=['the candidate', 'in capitals', 'the image', 'the source commit', 'a lock with the image', 'a lock with a rebuild',
+         'a lock with another server', 'a lock nobody can derive', 'a lock its commit does not derive', 'nothing'])
+def test_the_server_of_a_run_is_what_its_title_leads_to(github, number, title, server):
     github.runs['gate-security.yml'] = [run(number, title)]
     [found] = read(github)['runs']
-    assert found['server_digest'] == image and ('attempts' in found) == (image in (IMAGE, 'unknown'))
+    assert found['server'] == server and ('attempts' in found) == (server in (SAME, UNKNOWN))
 
 
-def test_the_image_a_receipt_observed_decides(github):
-    github.runs['gate-security.yml'] = [run(1, f'gate {OTHER}')]
-    github.receipts[1] = {'observed': {'serverDigest': OTHER_IMAGE}}
-    assert read(github)['runs'][0]['server_digest'] == OTHER_IMAGE
+def test_the_image_a_receipt_observed_replaces_the_named_one(github):
+    github.runs['gate-security.yml'] = [run(2, f'gate {OTHER}')]
+    github.receipts[2] = {'observed': {'serverDigest': IMAGE}}
+    assert read(github)['runs'][0]['server'] == SAME
 
 
 def test_a_run_that_passed_on_a_second_attempt_shows_its_first(github):
@@ -77,11 +79,29 @@ def test_a_deleted_run_after_the_first_of_the_image_is_a_gap(github):
 
 
 def test_a_train_that_failed_this_gate_on_the_image_is_read(github):
-    github.runs['release-train.yml'] = [run(1, 'release-train 2026.1'), run(2, 'release-train 2026.1')]
+    github.runs['release-train.yml'] = [run(number, 'release-train 2026.1') for number in (1, 2, 3)]
     github.jobs = [WORKED | {'name': 'gate_security / report'}]
-    assert [found['html_url'] for found in read(github)['runs']] == ['run-1']
+    assert [found['html_url'] for found in read(github)['runs']] == ['run-1', 'run-3']
     github.jobs = [WORKED | {'name': 'gate_contract / report'}]
     assert read(github)['runs'] == []
+
+
+def test_a_failed_train_whose_pins_nobody_can_read_counts(github, monkeypatch):
+    monkeypatch.setattr(history, '_pinned_server', lambda repository, commit: Server())
+    github.runs['release-train.yml'] = [run(1, 'release-train 2026.1')]
+    github.jobs = [WORKED | {'name': 'gate_security / report'}]
+    assert [found['server'] for found in read(github)['runs']] == [UNKNOWN]
+
+
+def test_a_train_whose_gate_did_not_start_its_report_failed_it(github):
+    github.runs['release-train.yml'] = [run(1, 'release-train 2026.1')]
+    report = {'name': 'gate_security / report', 'conclusion': 'failure', 'steps': []}
+    scan = WORKED | {'name': 'gate_security / scan', 'conclusion': 'success'}
+    github.jobs = [scan, report, WORKED | {'name': 'publish'}]
+    [found] = read(github)['runs']
+    assert found['attempts'][0]['fault'] is None and found['attempts'][0]['neverBegan'] is None
+    github.jobs = [report, WORKED | {'name': 'publish'}]
+    assert read(github)['runs'][0]['attempts'][0]['fault'] == 'GitHub ran no step of any job and failed gate_security / report'
 
 
 def test_every_gate_the_train_calls_is_known_by_its_job():
@@ -91,18 +111,9 @@ def test_every_gate_the_train_calls_is_known_by_its_job():
                       'aot-soak': [None]}
 
 
-def test_a_failure_with_a_recorded_gate_fix_carries_it(github):
-    class Fixes:
-        def fault(self, failure, repeated_at):
-            return f'{failure.case} {failure.run} {failure.commit} {failure.workflow} {repeated_at}'
-    github.runs['gate-security.yml'] = [run(1, f'gate {OTHER}'), run(2, f'gate {CANDIDATE.id}')]
-    first = read(github, Fixes())['runs'][0]['attempts'][0]
-    assert first['fault'] == "supply run-1 commit-1 .github/workflows/gate-security.yml ['commit-2']"
-
-
 def test_the_pins_of_a_commit_derive_the_candidate_its_producers_name():
     repository = history.ReleaseRepository()
     head = repository.commit('HEAD')
     derived = history._locked_at(repository, head)
-    assert derived and derived[1] == history._pinned_image(repository, head)
-    assert history._locked_at(repository, '0' * 40) is None and history._pinned_image(repository, '0' * 40) == 'unknown'
+    assert derived and derived[1] == history._pinned_server(repository, head) and all(vars(derived[1]).values())
+    assert history._locked_at(repository, '0' * 40) is None and history._pinned_server(repository, '0' * 40) == Server()

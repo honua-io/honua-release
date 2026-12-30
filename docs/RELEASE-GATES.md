@@ -88,28 +88,19 @@ Do not re-run a driver run, whole or in part. A second attempt is always red.
 
 ### One retry, only for a proven fault
 
-A case that failed once stays red, whatever ran after it. The failure follows the server image: a new candidate with the
-same image digest inherits it, whatever commit of this repository it was locked at. `tools/attempt_rule.py` holds the rule.
+A case that failed once stays red, whatever ran after it. The failure follows the server: a new candidate with
+the same image digest or the same server source commit inherits it, so a rebuild does not start clean. `tools/attempt_rule.py` holds the rule.
 
-Name the cause first. A fault of the product, the installer included, needs a new server image. A fault of the rig or of
+Name the cause first. A fault of the product, the installer included, needs a new server source commit. A fault of the rig or of
 AWS allows one new full run of the case, and the verdict then lists both runs, the fault and its evidence.
 
 A record must prove the fault, and must explain everything that went wrong. What anyone says about it does not count.
-Three records do:
+Two records do:
 
 - GitHub's step record shows that no job of the attempt ran a single step. Nothing was tested.
 - The case result carries its `problems` and the `refusedCalls` that caused them: AWS calls refused to the test's own
   role, each with `called`, `code`, `at`, `refusal` and, if there is one, the `error`. Together they must explain
   `detail` and every problem word for word.
-- `certification/rig-fixes.v1.json` names the case, the failed run and the commit that repaired our own gate code:
-
-  ```json
-  {"case": "cite", "failedRun": "https://github.com/honua-io/honua-release/actions/runs/<id>", "fixCommit": "<commit>"}
-  ```
-
-  It counts only if the commit came after the failed run, changed a file that the producer's workflow runs, and is part
-  of every run that repeats the case. The verdict shows the commit, its author and the changed files.
-
 A second failure, a failure without such a record and a run cancelled after it began stay red for good. So does every live
 case of a driver run that left no complete verdict. `full-ci` and the `commit-evidence` cases allow no retry at all.
 
@@ -117,7 +108,12 @@ A run that never began its work is not an attempt. Only GitHub's step record dec
 any step ran, or its input check failed. A run that names no candidate says nothing either, and cannot prove anything.
 The verdict lists each of these runs with who started it and the reason.
 
-Do not delete a run. A missing run number is red, because its result is unknown.
+A fault in our own gate code has no such record yet, so it needs a new server source commit like a fault of the product.
+
+Do not delete a run. A missing run number is red, because its result is unknown. One case cannot be seen: if someone
+deletes the newest run of a workflow, nothing shows it until that workflow runs again. The verdict repeats this limit.
+
+If GitHub refuses a read, the verdict is red and says which address could not be read.
 
 ## Read the verdict
 

@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from attempt_rule import (
-    INPUT_CHECKS, Attempt, counts_against, digests_in, every_run, gaps, never_began, not_counted, outcome, read_attempts,
+    INPUT_CHECKS, OTHER, SAME, UNKNOWN, Attempt, Server, compared, counts_against, digests_in, every_run, gaps, never_began, not_counted, outcome, read_attempts,
     refused_call_fault, unstarted_fault)
 import release_promise_v2 as promise
 
@@ -108,7 +108,7 @@ def test_every_attempt_of_a_run_is_read_with_who_started_it():
                f'{RUN_URL}/attempts/1/jobs?per_page=100&page=1': {'jobs': [], 'total_count': 0},
                f'{RUN_URL}/attempts/2/jobs?per_page=100&page=1': {'jobs': [SCANNED], 'total_count': 2},
                f'{RUN_URL}/attempts/2/jobs?per_page=100&page=2': {'jobs': [job(('Judge', 'failure'), name='verdict')], 'total_count': 2}}
-    first, second = read_attempts(run, RUN_URL, answers.__getitem__, ('verdict',))
+    first, second = read_attempts(run, RUN_URL, answers.__getitem__, lambda name: name != 'verdict')
     assert not_counted([first, second]) == [{'run': 'run-7/attempts/1', 'actor': 'first', 'reason': 'cancelled before any step ran'}]
     assert (second['actor'], second['started'], second['unsuccessful']) == ('second', ['image-scan'], [])
 
@@ -144,9 +144,21 @@ def test_a_digest_is_found_however_it_was_typed(typed):
     assert digests_in('Soak ' + 'ab' * 33) == [] and digests_in(None) == []
 
 
-def test_a_failure_counts_for_its_own_image_and_while_its_image_is_unknown():
-    assert counts_against('image', 'image') and counts_against('image', 'unknown')
-    assert not counts_against('image', 'other') and not counts_against('image', None) and not counts_against(None, None)
+@pytest.mark.parametrize(('tested', 'comparison'), [
+    (Server('image', 'source'), SAME), (Server('rebuilt', 'source'), SAME), (Server('image', 'other'), SAME),
+    (Server(None, 'source'), SAME), (Server('other', 'other'), OTHER), (Server(None, 'other'), OTHER),
+    (Server('other', None), UNKNOWN), (Server(), UNKNOWN), (None, None)])
+def test_a_rebuild_of_the_same_source_is_the_same_server(tested, comparison):
+    assert compared(Server('image', 'source'), tested) == comparison
+    assert counts_against(comparison) == (comparison in (SAME, UNKNOWN))
+
+
+def test_a_candidate_without_an_image_matches_no_run_by_that():
+    assert compared(Server(None, 'source'), Server(None, 'other')) == OTHER
+    assert compared(Server(None, None), Server(None, None)) == UNKNOWN
+
+
+SHARED_QUEUES = {'gate-contract.yml', 'gate-contract-live.yml', 'gate-sbom.yml', 'gate-security.yml', 'release-gates.yml'}
 
 
 def test_every_producer_here_checks_its_inputs_before_it_works():
@@ -157,3 +169,4 @@ def test_every_producer_here_checks_its_inputs_before_it_works():
         workflow = yaml.safe_load((workflows / name).read_text(encoding='utf-8'))
         assert INPUT_CHECKS & {step.get('name') for job in workflow['jobs'].values() for step in job.get('steps', [])}, name
         assert workflow['concurrency']['cancel-in-progress'] is False, f'{name}: a second dispatch would cancel a running one'
+        assert name not in SHARED_QUEUES or workflow['concurrency']['queue'] == 'max', f'{name}: a third dispatch would replace a waiting one'

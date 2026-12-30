@@ -4,7 +4,7 @@
 The candidate ID is the sha256 of the platform-lock.json bytes. A row passes only on a receipt that
 names that ID, records an executed check set with zero failures, and reports observed identities equal
 to the lock. Every trunk run that names the candidate counts for its producer workflow, and so does every failed
-run of another candidate with the same server image: a failed one fails the row, unless attempt_rule.py allows the
+run of another candidate with the same server image or source: a failed one fails the row, unless attempt_rule.py allows the
 one retry that followed it. A run that never began its work is listed and counts for nothing. A run whose receipt is missing, stubbed or
 bound to another candidate satisfies nothing. A row in COMMIT_BOUND_ROWS is judged by the runs on the
 candidate's own source commit, and by all of them. A waiver in the rulings
@@ -25,7 +25,7 @@ from execution_order import AmbiguousOrder, instant, latest_execution  # noqa: E
 from sdk_baselines import SDK_COMPONENTS  # noqa: E402
 import static_bundle  # noqa: E402
 from attempt_rule import (  # noqa: E402
-    UNKNOWN_IMAGE, Attempt, clean_attempt, counts_against, digests_in, not_counted, outcome)
+    HISTORY_LIMIT, UNKNOWN, Attempt, clean_attempt, counts_against, digests_in, not_counted, outcome)
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "certification" / "release-promise.v2.json"
@@ -53,6 +53,7 @@ PARTIAL_RUN_TITLES = ("CI affected ", "CI routed ")
 AFFECTED_RUN_TITLE, DEFERRED_RUN_TITLE = "CI affected ", "CI affected deferred "
 FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
+UNREADABLE = "unreadable"
 MANIFEST_INPUT = "manifest-input"
 SECURITY_SUMMARY_ROW = "security-open-high"
 AGENT_DENIAL_ASSERTIONS = ("live", "allMutatingRoutesChecked", "proposalOnly", "agentIdentityAudited")
@@ -297,19 +298,19 @@ def _names(run: dict, candidate: Candidate) -> bool:
     return run.get("head_branch") == "trunk" and candidate.id in digests_in(run.get("display_title"))
 
 
-def _failed_for_the_same_image(run: dict, candidate: Candidate) -> bool:
-    """Whether a finished run that does not name the candidate failed on its server image, or on one nobody can name."""
+def _failed_for_the_same_server(run: dict, candidate: Candidate) -> bool:
+    """Whether a finished run that does not name the candidate failed on its server, or on one nobody can name."""
     if _names(run, candidate) or run.get("head_branch") != "trunk" or run.get("status") != "completed":
         return False
     failed = run.get("conclusion") != "success" or (run.get("receipt") or {}).get("status", "pass") != "pass"
-    return (failed or len(_attempts_of(run)) > 1) and counts_against(candidate.identities["serverDigest"], run.get("server_digest"))
+    return (failed or len(_attempts_of(run)) > 1) and counts_against(run.get("server"))
 
 
 def _elsewhere(run: dict, candidate: Candidate) -> list[Attempt]:
     ended, received = run.get("conclusion"), (run.get("receipt") or {}).get("status", "pass")
-    image = "a server image nobody can determine" if run["server_digest"] == UNKNOWN_IMAGE else "the same server image"
+    server = "a server nobody can determine" if run["server"] == UNKNOWN else "the same server image or source"
     failed = f"run conclusion {ended}" if ended != "success" else f"receipt status {received}" if received != "pass" else None
-    problem = failed and f"{run.get('display_title')} failed with {image}: {failed}"
+    problem = failed and f"{run.get('display_title')} failed with {server}: {failed}"
     return _judged_attempts(run, problem)
 
 
@@ -331,7 +332,7 @@ def _workflow_attempts(row: dict, produced: WorkflowRuns, admission: Admission) 
         return f"{workflow}: {exc}", {}, []
     others = [(run, _judged_attempts(run, _attempt_problem(run, row, produced, candidate)))
               for run in naming if run is not latest]
-    others += [(run, _elsewhere(run, candidate)) for run in produced.runs if _failed_for_the_same_image(run, candidate)]
+    others += [(run, _elsewhere(run, candidate)) for run in produced.runs if _failed_for_the_same_server(run, candidate)]
     before = [attempt for run, attempts in others if not _starts_later(run, latest) for attempt in attempts]
     after = [attempt for run, attempts in others if _starts_later(run, latest) for attempt in attempts if attempt.problem]
     own = _judged_attempts(latest, _attempt_problem(latest, row, produced, candidate))
@@ -354,15 +355,15 @@ def _why_not_counted(run: dict, candidate: Candidate, first: dt.datetime | None)
     if run.get("status") != "completed" or run.get("conclusion") == "success":
         return None
     if run.get("head_branch") != "trunk":
-        return f"it ran on {run.get('head_branch')}, not trunk" if run.get("server_digest") else None
+        return f"it ran on {run.get('head_branch')}, not trunk" if run.get("server") else None
     started = instant(run.get("run_started_at"))
     is_later_dispatch = run.get("event") == "workflow_dispatch" and first is not None and started is not None and started > first
-    named = run.get("server_digest") or digests_in(run.get("display_title"))
+    named = run.get("server") or digests_in(run.get("display_title"))
     return "it names no candidate" if is_later_dispatch and not named else None
 
 
 def _not_counted(runs: list[dict], candidate: Candidate) -> list[dict]:
-    """The runs that say nothing about the candidate's image although a reader might expect it, each with the reason."""
+    """The runs that say nothing about the candidate's server although a reader might expect it, each with the reason."""
     starts = [instant(run.get("run_started_at")) for run in runs if _names(run, candidate)]
     first = min(filter(None, starts), default=None)
     ignored = [_attempts_of(run)[-1] | {"neverBegan": reason} for run in runs
@@ -449,6 +450,8 @@ def evaluate_row(row: dict, record: dict, admission: Admission) -> dict:
         return {**result, "status": "PASS", "reason": "pass", "observedAt": receipt["observedAt"],
                 "actor": supplied["actor"], "summarySha256": _receipt_sha256(receipt),
                 "receipt": {name: receipt[name] for name in SECURITY_SUMMARY_FIELDS if name in receipt}}
+    if UNREADABLE in record:
+        return {**result, "reason": f"its runs could not be read: {record[UNREADABLE]}"}
     if row["id"] in COMMIT_BOUND_ROWS:
         [workflow] = producer["workflows"]
         return result | _commit_row(row, WorkflowRuns(producer["repo"], workflow, record.get(workflow, [])), admission)
@@ -537,6 +540,7 @@ def evaluate(contract: dict, records: dict, admission: Admission) -> dict:
         "admissible": not red and not refused,
         "red": red,
         "rows": rows,
+        "limits": [HISTORY_LIMIT],
         "waivers": [row["waiver"] for row in rows if row["status"] == "WAIVED"],
         "refusedWaivers": refused,
     }
@@ -556,4 +560,5 @@ def render_markdown(report: dict) -> str:
         lines.append(f"\nWaived `{waiver['row']}` (ruled {waiver['ruledOn']}): {waiver['reason']}")
     for waiver in report["refusedWaivers"]:
         lines.append(f"\nRefused waiver for `{waiver.get('row')}`: {waiver['refused']}")
+    lines += [f"\nLimit: {limit}" for limit in report["limits"]]
     return "\n".join(lines) + "\n"

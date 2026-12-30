@@ -1,5 +1,5 @@
 name: release-gates
-run-name: Release gates ${{ fromJSON(inputs.candidate_lock).platformLockSha256 }} image ${{ join(fromJSON(inputs.candidate_lock).components['honua-server'].artifacts.*.digest, ' ') }} (${{ inputs.live_aws && 'with live AWS' || 'without live AWS' }})
+run-name: Release gates ${{ inputs.live_aws && 'with live AWS' || 'without live AWS' }} ${{ fromJSON(inputs.candidate_lock).platformLockSha256 }} image ${{ join(fromJSON(inputs.candidate_lock).components['honua-server'].artifacts.*.digest, ' ') }} source ${{ fromJSON(inputs.candidate_lock).components['honua-server'].sourceRevision }}
 # Takes one candidate lock through the six release gates and gives one verdict (docs/RELEASE-GATES.md).
 # Only a dispatch starts it, only trunk's copy may use the cloud role, and the verdict job always runs:
 # a job that was skipped, cancelled or timed out reaches it as such and is red.
@@ -22,6 +22,7 @@ permissions:
 concurrency:
   group: release-gates
   cancel-in-progress: false
+  queue: max
 
 jobs:
   lock:
@@ -165,7 +166,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

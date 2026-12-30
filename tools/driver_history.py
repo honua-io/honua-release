@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The verdicts of every earlier live driver run for one server image, so that a new run cannot hide a failed one.
+"""The verdicts of every earlier live driver run for one server, so that a new run cannot hide a failed one.
 
   GH_TOKEN=... python3 tools/driver_history.py earlier --platform-lock candidate-lock/platform-lock.json --run-id 42 \\
       --run-number 7 --out earlier-verdicts.json
@@ -11,6 +11,7 @@ from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 from attempt_rule import TRUNK, digests_in, every_run, gaps, not_counted, read_attempts
@@ -24,21 +25,27 @@ REPORTING_JOBS = ('verdict',)
 SOURCE = window.ReceiptSource(REPOSITORY, DRIVER, f'{VERDICT_ARTIFACT}.json', VERDICT_ARTIFACT)
 
 
+def _names(candidate: promise.Candidate) -> tuple:
+    """What the title of a driver run carries, so that a run of the same image or source is found."""
+    return candidate.id, candidate.identities['serverDigest'], candidate.server_sha
+
+
 def _is_live_run_of(run: dict, candidate: promise.Candidate) -> bool:
     title = str(run.get('display_title'))
-    named = {candidate.id, candidate.identities['serverDigest']}
-    return run.get('head_branch') == TRUNK and LIVE_TITLE in title and not named.isdisjoint(digests_in(title))
+    return run.get('head_branch') == TRUNK and LIVE_TITLE in title \
+        and any(name and name in title.lower() for name in _names(candidate))
 
 
 def _begun_run(run: dict, attempts: list[dict], token: str) -> dict:
     """What a live run says. A re-run replaces the verdict of the first attempt, so it leaves none to read."""
     verdict = window._promise_receipt(SOURCE, run['id'], token) if len(attempts) == 1 else None
-    return {'run': run['html_url'], 'commit': run['head_sha'], 'verdict': verdict,
+    return {'run': run['html_url'], 'verdict': verdict,
+            'actor': attempts[-1]['actor'],
             'started': sorted({job for attempt in attempts for job in attempt['started']})}
 
 
 def earlier_runs(candidate: promise.Candidate, asking: tuple[int, int], token: str) -> dict:
-    """The live `runs` of the server image that began, oldest first, those `notCounted`, and the `gaps` in the history.
+    """The live `runs` of the server that began, oldest first, those `notCounted`, and the `gaps` in the history.
     `asking` is the ID and the number of the run that asks."""
     run_id, run_number = asking
     listed = every_run(f'{window.API}/repos/{REPOSITORY}/actions/workflows/{DRIVER}', lambda url: window._get(url, token))
@@ -47,7 +54,7 @@ def earlier_runs(candidate: promise.Candidate, asking: tuple[int, int], token: s
     found, ignored = [], []
     for run in live:
         attempts = read_attempts(run, f'{window.API}/repos/{REPOSITORY}/actions/runs/{run["id"]}',
-                                 lambda url: window._get(url, token), REPORTING_JOBS)
+                                 lambda url: window._get(url, token), lambda job: job not in REPORTING_JOBS)
         ignored += not_counted(attempts)
         if any(not attempt['neverBegan'] for attempt in attempts):
             found.append(_begun_run(run, attempts, token))
@@ -68,21 +75,28 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _require_named(candidate: promise.Candidate, title: str) -> None:
+    missing = [name for name in _names(candidate) if not name or name not in title]
+    if missing or not re.search('with(out)? live AWS', title):
+        raise ValueError(f'the run is named {title!r}, without {", ".join(map(str, missing)) or LIVE_TITLE}')
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
+    problem, found = None, {'runs': [], 'notCounted': [], 'gaps': []}
     try:
         candidate = promise.Candidate.from_lock(arguments.platform_lock.read_bytes())
         if arguments.command == 'named':
-            missing = {candidate.id, candidate.identities['serverDigest']} - set(digests_in(arguments.title))
-            if missing:
-                raise ValueError(f'the run is named {arguments.title!r}, without {", ".join(map(str, missing))}')
-            return 0
-        found = earlier_runs(candidate, (arguments.run_id, arguments.run_number), os.environ['GH_TOKEN'])
+            _require_named(candidate, arguments.title)
+        else:
+            found = earlier_runs(candidate, (arguments.run_id, arguments.run_number), os.environ['GH_TOKEN'])
     except (OSError, ValueError, KeyError, TypeError, HTTPException) as error:
-        print(f'driver history: {type(error).__name__}: {error}', file=sys.stderr)
-        return 1
-    arguments.out.write_text(json.dumps(found, indent=2) + '\n', encoding='utf-8')
-    return 0
+        problem = f"{type(error).__name__}: {error} {getattr(error, 'url', '')}".strip()
+        found['gaps'].append(f'the history could not be read: {problem}')
+        print(f'driver history: {problem}', file=sys.stderr)
+    if arguments.command == 'earlier':
+        arguments.out.write_text(json.dumps(found, indent=2) + '\n', encoding='utf-8')
+    return 1 if problem else 0
 
 
 if __name__ == '__main__':

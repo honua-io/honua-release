@@ -64,6 +64,7 @@ permissions:
 concurrency:
   group: gate-security-${{ github.ref }}-${{ inputs.platform_label }}
   cancel-in-progress: false
+  queue: max
 
 env:
   SEVERITY: ${{ inputs.severity || 'CRITICAL' }}

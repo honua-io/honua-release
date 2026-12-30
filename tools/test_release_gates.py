@@ -11,7 +11,6 @@ from candidate_lock_file import GATE_PLAN, RELEASE_PROMISE, ROOT, canonical_byte
 from live_failure_suite import CASES
 from commit_evidence import NOT_RUN
 import driver_history
-import rig_fixes
 import release_gates as gates
 import release_promise_v2 as promise
 from test_release_promise_v2 import LOCK_BYTES, receipt
@@ -81,7 +80,6 @@ class DriverRun:
         self.live_aws = True
         self.lock = LOCK
         self.history = {'runs': [], 'not_counted': [], 'gaps': []}
-        self.fixes = rig_fixes.RigFixes({})
         for name, producer in self.plan['producers'].items():
             (directory / name).mkdir()
             getattr(self, '_pass_' + producer['evidence'].replace('-', '_'))(name)
@@ -111,7 +109,7 @@ class DriverRun:
     def verdict(self) -> dict:
         return gates.judge(self.plan, gates.Round(
             self.lock, LOCK_BYTES, self.release_promise, self.jobs, self.directory, self.live_aws, RUN_URL,
-            gates.History(**{name: tuple(found) for name, found in self.history.items()}, fixes=self.fixes)))
+            gates.History(**{name: tuple(found) for name, found in self.history.items()})))
 
 
     def judge_first_release(self) -> None:
@@ -325,7 +323,7 @@ def fail_first_case(run: DriverRun, **record) -> None:
 
 
 def remember(run: DriverRun, verdict: dict | None, started: tuple = (f'{SUITE} / run',)) -> None:
-    run.history['runs'].append({'run': FAILED_RUN, 'commit': 'b' * 40, 'verdict': verdict, 'started': list(started)})
+    run.history['runs'].append({'run': FAILED_RUN, 'actor': 'someone', 'verdict': verdict, 'started': list(started)})
 
 
 def become_earlier(run: DriverRun, **record) -> None:
@@ -362,22 +360,6 @@ def test_a_live_case_lost_to_aws_is_retried_once_and_both_runs_are_shown(run):
     assert run.verdict()['verdict'] == gates.RED
 
 
-def test_a_live_case_that_failed_on_a_repaired_gate_is_retried_once(run, monkeypatch):
-    class Fixes:
-        def fault(self, failure, repeated_at):
-            return f'{failure.case} {failure.commit} {failure.workflow} {repeated_at}'
-    monkeypatch.setattr(gates, '_producer_workflow', lambda producer: f'{producer}.yml')
-    become_earlier(run)
-    run.fixes = Fixes()
-    [case] = [case for item in run.verdict()['gates'] for case in item['cases'] if case['retries']]
-    assert case['retries'][0]['fault'] == f"{case['id']} {'b' * 40} {SUITE}.yml ['HEAD']"
-
-
-def test_the_workflow_behind_a_live_producer_is_read_from_the_driver():
-    assert gates._producer_workflow('candidate-round') == '.github/workflows/candidate-round.yml'
-    assert gates._producer_workflow('image-evidence') is None and gates._producer_workflow('unknown') is None
-
-
 def test_an_earlier_run_that_did_not_ask_for_live_cases_says_nothing(run):
     run.live_aws = False
     earlier = run.verdict()
@@ -394,7 +376,9 @@ def test_a_run_without_a_complete_verdict_is_red_for_every_live_case_it_started(
     assert set(reasons) == set(planned_cases(SUITE)) and all(FAILED_RUN in reason for reason in reasons.values())
     run.history['runs'] = []
     remember(run, verdict, started=('lock',))
-    assert run.verdict()['verdict'] == gates.PROVEN
+    after = run.verdict()
+    assert after['verdict'] == gates.PROVEN
+    assert after['notCounted'] == [{'run': FAILED_RUN, 'actor': 'someone', 'reason': 'it ended before any live case started'}]
 
 
 def test_a_run_that_fails_and_cannot_read_its_history_is_not_forgotten(command, run):
@@ -409,6 +393,7 @@ def test_a_gap_in_the_drivers_history_is_red(run):
     run.history['gaps'].append('runs are missing on GitHub')
     verdict = run.verdict()
     assert verdict['verdict'] == gates.RED and 'runs are missing on GitHub' in gates.render_markdown(verdict)
+    assert gates.HISTORY_LIMIT in gates.render_markdown(verdict)
 
 
 def test_a_retry_of_an_image_row_is_shown_in_the_verdict(run):
@@ -467,7 +452,6 @@ def command(run, tmp_path, monkeypatch):
     monkeypatch.setenv('LIVE_AWS', 'true')
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
     monkeypatch.setenv('RUN_URL', RUN_URL)
-    monkeypatch.setenv('GITHUB_SHA', 'a' * 40)
     earlier = tmp_path / 'earlier-verdicts.json'
     earlier.write_text('{"runs": [], "notCounted": [], "gaps": []}', encoding='utf-8')
 
@@ -571,7 +555,8 @@ def test_the_driver_names_the_candidate_and_reads_its_earlier_runs_before_it_jud
     driver = artifacts.load(DRIVER)
     assert '${{ fromJSON(inputs.candidate_lock).platformLockSha256 }}' in driver['run-name']
     assert "fromJSON(inputs.candidate_lock).components['honua-server'].artifacts.*.digest" in driver['run-name']
-    assert driver_history.LIVE_TITLE in driver['run-name']
+    assert "source ${{ fromJSON(inputs.candidate_lock).components['honua-server'].sourceRevision }}" in driver['run-name']
+    assert driver['run-name'].startswith("Release gates ${{ inputs.live_aws && 'with live AWS' || 'without live AWS' }} ")
     assert 'driver_history.py named' in driver['jobs']['lock']['steps'][-2]['run']
     commands = [step.get('run', '') for step in driver['jobs']['verdict']['steps']]
     [reads], [judges] = ([index for index, command in enumerate(commands) if tool in command]

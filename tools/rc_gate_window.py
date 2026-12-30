@@ -42,7 +42,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, contenders, instant  # noqa: E402
 import release_promise_v2 as promise  # noqa: E402
 import producer_history  # noqa: E402
-import rig_fixes  # noqa: E402
 import run_history  # noqa: E402
 
 API = "https://api.github.com"
@@ -858,21 +857,23 @@ def _row_runs(row: dict, token: str, admission: promise.Admission) -> dict:
                 for workflow in producer["workflows"]} if commit else {}
     reader = producer_history.Reader(
         lambda url: _get(url, token),
-        lambda asked, run_id: _promise_receipt(ReceiptSource(asked.repo, asked.workflow, row["receipt"]), run_id, token),
-        rig_fixes.load())
+        lambda asked, run_id: _promise_receipt(ReceiptSource(asked.repo, asked.workflow, row["receipt"]), run_id, token))
     return {workflow: producer_history.history(producer_history.Producer(row["id"], producer["repo"], workflow), reader,
                                                admission.candidate) for workflow in producer["workflows"]}
 
 
 def fetch_promise_records(contract: dict, token: str, admission: promise.Admission) -> dict:
     """Runs of every built producer workflow, each with its row receipt: those on the candidate commit for a
-    commit-bound row, and every run there ever was for each other row."""
+    commit-bound row, and every run there ever was for each other row. A row that cannot be read says so."""
     records = {}
     for row in contract["rows"]:
         producer = row["producer"]
         if producer["state"] != "built" or producer.get("source") == promise.MANIFEST_INPUT:
             continue
-        records[row["id"]] = _row_runs(row, token, admission)
+        try:
+            records[row["id"]] = _row_runs(row, token, admission)
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+            records[row["id"]] = {promise.UNREADABLE: f"{type(error).__name__}: {error} {getattr(error, 'url', '')}".strip()}
     return records
 
 

@@ -58,6 +58,7 @@ permissions:
 concurrency:
   group: gate-contract-${{ github.ref }}-${{ inputs.platform_label }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   # ───────────────────────────────────────────────────────────────────────────

@@ -86,9 +86,9 @@ per row at its root, named by `receipt` in the contract:
 
 A row passes only when:
 
-- every attempt that says something about the candidate's server image passed, however long ago it ran: trunk runs of each
-  producer workflow that name the candidate, failed runs of other candidates with the same image (or with an image nobody
-  can determine), and release trains in which the workflow failed. The newest run that names the candidate ended inside the
+- every attempt that says something about the candidate's server passed, however long ago it ran: trunk runs of each
+  producer workflow that name the candidate, failed runs of other candidates with the same server image or source commit (or
+  with a server nobody can determine), and release trains in which the workflow failed. The newest run that names the candidate ended inside the
   window. One failed attempt of the row may be followed by one retry, only for a proven fault of the rig; the report lists
   both, and every run that does not count ([the rule](../docs/RELEASE-GATES.md#one-retry-only-for-a-proven-fault)). The
   `full-ci` row is judged by commit instead, see below;

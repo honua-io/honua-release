@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from urllib.error import HTTPError
 
 import pytest
 
@@ -9,7 +10,7 @@ import driver_history as history
 import release_promise_v2 as promise
 
 DIGEST, OTHER_LOCK = 'sha256:' + 'd' * 64, 'sha256:' + '0' * 64
-LOCK = json.dumps({'components': {'honua-server': {'artifacts': [{'kind': 'image', 'digest': DIGEST}]}}}).encode()
+LOCK = json.dumps({'components': {'honua-server': {'source': {'revision': 'a' * 40}, 'artifacts': [{'kind': 'image', 'digest': DIGEST}]}}}).encode()
 CANDIDATE = promise.Candidate.from_lock(LOCK)
 OWN_RUN = 9
 WORKED = {'name': 'lock', 'conclusion': 'success', 'steps': [{'name': 'Set up job', 'conclusion': 'success'}]}
@@ -18,7 +19,7 @@ WORKED = {'name': 'lock', 'conclusion': 'success', 'steps': [{'name': 'Set up jo
 def driver_run(run_id: int, **changes) -> dict:
     return {'id': run_id, 'run_number': run_id, 'html_url': f'run-{run_id}', 'head_sha': f'commit-{run_id}', 'run_attempt': 1,
             'head_branch': 'trunk', 'status': 'completed', 'conclusion': 'failure', 'triggering_actor': {'login': 'someone'},
-            'display_title': f'Release gates {CANDIDATE.id} image {DIGEST} (with live AWS)'} | changes
+            'display_title': f'Release gates {CANDIDATE.id} image {DIGEST} source {CANDIDATE.server_sha} (with live AWS)'} | changes
 
 
 def titled(run_id: int, title: str, **changes) -> dict:
@@ -46,13 +47,13 @@ def earlier() -> dict:
     return history.earlier_runs(CANDIDATE, (OWN_RUN, OWN_RUN), 'token')
 
 
-def test_every_other_live_run_of_the_server_image_is_read_oldest_first(github):
+def test_every_other_live_run_of_the_server_is_read_oldest_first(github):
     github['runs'] = [driver_run(OWN_RUN), titled(8, f'Release gates {OTHER_LOCK} image {DIGEST} (with live AWS)'), driver_run(7),
                       titled(6, f'Release gates {CANDIDATE.id} (without live AWS)'), driver_run(5, head_branch='feature'),
-                      titled(4, f'Release gates {OTHER_LOCK} image {OTHER_LOCK} (with live AWS)')]
+                      titled(4, f'Release gates {OTHER_LOCK} image {OTHER_LOCK} (with live AWS)'),
+                      titled(10, f'Release gates {OTHER_LOCK} image {OTHER_LOCK} source {CANDIDATE.server_sha} (with live AWS)')]
     assert earlier() == {'notCounted': [], 'gaps': [], 'runs': [
-        {'run': f'run-{number}', 'commit': f'commit-{number}', 'verdict': {'verdict': number}, 'started': ['lock']}
-        for number in (7, 8)]}
+        {'run': f'run-{number}', 'verdict': {'verdict': number}, 'started': ['lock'], 'actor': 'someone'} for number in (7, 8, 10)]}
 
 
 def test_a_run_repeated_in_place_has_no_readable_verdict(github):
@@ -85,19 +86,25 @@ def lock(tmp_path):
     return path
 
 
-def test_the_command_writes_what_it_read_or_nothing(github, lock, tmp_path, monkeypatch):
+def test_the_command_writes_what_it_read_or_what_it_could_not_read(github, lock, tmp_path, monkeypatch):
     out = tmp_path / 'earlier.json'
     command = ['earlier', '--platform-lock', str(lock), '--run-id', str(OWN_RUN), '--run-number', str(OWN_RUN), '--out', str(out)]
     monkeypatch.setenv('GH_TOKEN', 'token')
     github['runs'] = [driver_run(8)]
     assert history.main(command) == 0 and len(json.loads(out.read_text())['runs']) == 1
-    out.unlink()
-    monkeypatch.delenv('GH_TOKEN')
-    assert history.main(command) == 1 and not out.exists()
+
+    def refuse(url, token):
+        raise HTTPError(url, 403, 'rate limit exceeded', None, None)
+    monkeypatch.setattr(history.window, '_get', refuse)
+    assert history.main(command) == 1
+    [gap] = json.loads(out.read_text())['gaps']
+    assert '403: rate limit exceeded' in gap and f'/{history.DRIVER}/runs' in gap
 
 
 @pytest.mark.parametrize(('title', 'code'), [
-    (f'Release gates {CANDIDATE.id} image {DIGEST} (with live AWS)', 0), (f'Release gates {CANDIDATE.id} (with live AWS)', 1),
+    (f'Release gates {CANDIDATE.id} image {DIGEST} source {CANDIDATE.server_sha} (with live AWS)', 0),
+    (f'Release gates {CANDIDATE.id} image {DIGEST} source {CANDIDATE.server_sha}', 1),
+    (f'Release gates {CANDIDATE.id} image {DIGEST} (with live AWS)', 1), (f'Release gates {CANDIDATE.id} (with live AWS)', 1),
     (f'Release gates  image {DIGEST} (with live AWS)', 1), ('Release gates  image  (with live AWS)', 1)])
 def test_a_run_that_later_runs_could_not_find_is_refused(lock, title, code):
     assert history.main(['named', '--platform-lock', str(lock), '--title', title]) == code

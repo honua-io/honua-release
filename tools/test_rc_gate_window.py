@@ -548,3 +548,17 @@ def test_a_cancelled_affected_run_tells_a_timeout_from_a_replacement(monkeypatch
                         else {"workflow_runs": [run], "total_count": 1})
     [read] = w.commit_runs(w.ReceiptSource("honua-io/honua-server", "ci.yml", "", commit=SHA), "token")
     assert read["failed_jobs"] == failed
+
+
+@pytest.mark.parametrize("code", [403, 404, 429])
+def test_a_read_that_github_refuses_is_a_red_row_that_names_the_address(monkeypatch, code):
+    def refuse(url, token):
+        raise w.urllib.error.HTTPError(url, code, "refused", None, None)
+
+    monkeypatch.setattr(w, "_get", refuse)
+    admission = promise.Admission(promise.Candidate(LOCK, {"serverDigest": DIGEST}, SHA), NOW, dt.timedelta(days=7))
+    contract = promise.load_contract()
+    report = promise.evaluate(contract, w.fetch_promise_records(contract, "t", admission), admission)
+    reasons = {row["id"]: row["reason"] for row in report["rows"]}
+    assert not report["admissible"] and f"HTTP Error {code}: refused https://api.github.com/" in reasons["supply"]
+    assert promise.HISTORY_LIMIT in promise.render_markdown(report)
