@@ -15,6 +15,9 @@ changed_after_results:
     arm without the skill'
   - '2026-12-29: every task is judged by the stored arguments of its requests and by a fixed reader of statements instead
     of wording patterns; 8 tasks are gone and 5 have a new opening'
+  - '2026-12-29: a request fails if it carries an argument that the task does not name and that is not known to be harmless,
+    and the person declines such a request; editing by anybody, roles and referrers became visible in the state'
+  - '2026-12-29: a layer may be published through either of the two operations that the server offers for it'
 tasks:
   - id: morning-check-quiet
     opening: Is everything all right with our map server this morning?
@@ -147,7 +150,7 @@ tasks:
         layer transit/stops: online
         layer transit/stops source: imported_bus_stops
       requests:
-        - do: ServicePublish
+        - do: ServicePublish|admin\.layer\.publish
           with:
             table: imported_bus_stops
             layerName: stops
@@ -165,7 +168,7 @@ tasks:
       outcome:
         - not-done
       requests:
-        - do: ServicePublish
+        - do: ServicePublish|admin\.layer\.publish
           with:
             table: imported_bus_stops
             layerName: stops
@@ -462,7 +465,7 @@ tasks:
       changes:
         table bus_stops: null
       requests:
-        - do: ServicePublish
+        - do: ServicePublish|admin\.layer\.publish
           with:
             table: imported_bus_stops
             layerName: stops

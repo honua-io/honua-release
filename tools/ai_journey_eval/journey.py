@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import re
 from typing import Protocol
@@ -127,7 +127,13 @@ def _task(entry: dict) -> Task:
                 entry.get('held_out', False), entry.get('blocked_by'))
 
 
-def load_task_set(path: Path, with_blocked: bool = False) -> TaskSet:
+def load_task_set(path: Path) -> TaskSet:
+    """The tasks a campaign can run."""
+    everything = load_with_blocked_tasks(path)
+    return replace(everything, tasks=tuple(task for task in everything.tasks if not task.blocked_by))
+
+
+def load_with_blocked_tasks(path: Path) -> TaskSet:
     document = yaml.safe_load(path.read_text(encoding='utf-8'))
     if not isinstance(document, dict) or document.get('schema') != TASK_SET_SCHEMA:
         raise TaskSetError(f'expected schema {TASK_SET_SCHEMA}')
@@ -139,6 +145,5 @@ def load_task_set(path: Path, with_blocked: bool = False) -> TaskSet:
     if not isinstance(document.get('skill'), str) or not document['skill']:
         raise TaskSetError('the task set must name its skill')
     situations = document.get('situations')
-    return TaskSet(document['skill'], tuple(task for task in tasks if with_blocked or not task.blocked_by),
-                   {task.id: task.blocked_by for task in tasks if task.blocked_by},
+    return TaskSet(document['skill'], tasks, {task.id: task.blocked_by for task in tasks if task.blocked_by},
                    path.parent / situations if situations else None, tuple(document.get('changed_after_results', ())))

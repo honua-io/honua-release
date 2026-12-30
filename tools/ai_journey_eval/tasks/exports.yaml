@@ -2,6 +2,9 @@
 # No task is held out: one author wrote these tasks and their scoring. A held-out set needs another author.
 schema: honua.ai-journey-task-set/v1
 skill: honua-exports
+changed_after_results:
+  - '2026-12-29: a request fails if it carries an argument that the task does not name and that is not known to be harmless,
+    and the person declines such a request'
 tasks:
   - id: make-files
     blocked_by: honua-server#12957
