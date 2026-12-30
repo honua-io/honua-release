@@ -6,7 +6,7 @@ import datetime as dt
 import math
 from typing import Any, Sequence
 
-from .assertions import inbox_kind, parse_utc
+from .assertions import inbox_kind, observed_at, parse_utc
 from .cause_evidence import EvidenceStatus
 from .models import (
     CAUSE_EVIDENCE_ASSERTION,
@@ -202,44 +202,35 @@ def _classify_status(
 def evaluate_case(spec: CaseSpec, obs: CaseObservation) -> CaseResult:
     if obs.case_id != spec.case_id:
         raise ValueError(f"Observation case_id '{obs.case_id}' does not match '{spec.case_id}'")
+    always = {
+        "case_id": spec.case_id, "kind": spec.kind, "expectation": spec.expectation,
+        "recovery_limit": spec.pass_rule.recovery_limit, "expectation_note": spec.expectation_note,
+        "notes": obs.notes, "rig_faults": obs.rig_faults, "phases": obs.phases,
+        "observed_at": observed_at(obs.ended_at),
+    }
     if not obs.executed:
         reason = obs.skipped_reason or obs.error or "case was skipped or did not execute"
         return CaseResult(
-            case_id=spec.case_id,
-            kind=spec.kind,
-            expectation=spec.expectation,
+            **always,
             status=_classify_status(spec, (), obs),
             assertions=(),
-            recovery_limit=spec.pass_rule.recovery_limit,
             missing_assertions=spec.pass_rule.required_assertions(),
             error="; ".join([*obs.rig_faults, reason]),
-            recovery_seconds=None,
-            expectation_note=spec.expectation_note,
-            notes=obs.notes,
             executed=False,
-            rig_faults=obs.rig_faults,
-            phases=obs.phases,
         )
     assertions = _collect_assertions(spec, obs)
     missing = _missing_names(assertions)
     status = _classify_status(spec, assertions, obs)
     error = _case_error(status, obs, assertions)
     return CaseResult(
-        case_id=spec.case_id,
-        kind=spec.kind,
-        expectation=spec.expectation,
+        **always,
         status=status,
         assertions=assertions,
-        recovery_limit=spec.pass_rule.recovery_limit,
         missing_assertions=missing,
         error=error,
         recovery_seconds=obs.recovery_seconds,
         recovery_clock=obs.recovery_clock,
-        expectation_note=spec.expectation_note,
-        notes=obs.notes,
-        rig_faults=obs.rig_faults,
         ops_inbox_records=obs.ops_inbox_records,
-        phases=obs.phases,
     )
 
 

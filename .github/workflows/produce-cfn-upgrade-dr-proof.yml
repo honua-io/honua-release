@@ -151,6 +151,11 @@ jobs:
           python harness/aws/scripts/install-cfn-guard.py "$RUNNER_TEMP/cfn-bin/cfn-guard"
           echo "$RUNNER_TEMP/cfn-bin" >> "$GITHUB_PATH"
 
+      - name: Refuse while a soak has the account for itself
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/gate_reservation.py refuse-during-a-soak
+
       - name: Assume the gate lane role for the install
         uses: ./.github/actions/gate-roles
         with:
