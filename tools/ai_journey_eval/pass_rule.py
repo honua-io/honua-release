@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from fractions import Fraction
 import math
 import statistics
@@ -163,8 +164,23 @@ def split_summary(trials: list[dict]) -> dict:
     return {model: dict(zip(ARMS, map(summarize, arms))) for model, arms in _arms_by_model(trials).items()}
 
 
-def judge(planned: list[dict], trials: list[dict]) -> dict:
-    problems = execution_problems(planned, trials)
+def model_problems(planned: list[dict], required_models: Iterable[str] | None) -> list[str]:
+    if required_models is None:
+        return []
+    expected = set(required_models)
+    present = {trial['model'] for trial in planned}
+    missing = sorted(expected - present)
+    extra = sorted(present - expected)
+    problems = []
+    if missing:
+        problems.append(f'missing required models: {", ".join(missing)}')
+    if extra:
+        problems.append(f'unexpected models: {", ".join(extra)}')
+    return problems
+
+
+def judge(planned: list[dict], trials: list[dict], required_models: Iterable[str] | None = None) -> dict:
+    problems = execution_problems(planned, trials) + model_problems(planned, required_models)
     if problems:
         return {'verdict': INVALID, 'problems': problems, 'models': {}}
     models = {model: judge_model(*arms) for model, arms in _arms_by_model(trials).items()}

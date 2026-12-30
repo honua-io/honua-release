@@ -14,6 +14,7 @@ import hashlib
 from itertools import product
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -23,12 +24,17 @@ from ai_journey_eval.campaign import CRASHED, Campaign, host_paths_to_hide, plan
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
-from ai_journey_eval.pass_rule import PASS, execution_problems, judge, split_summary, trial_key
+from ai_journey_eval.pass_rule import INVALID, PASS, execution_problems, judge, split_summary, trial_key
 from ai_journey_eval.rescore import rescore_trial
 from ai_journey_eval.sandbox import require_maskable
+from release_gates import RUN_LINK
 
 TASK_SETS = Path(__file__).parent / 'tasks'
 CAMPAIGN_SCHEMA = 'honua.ai-journey-campaign/v1'
+CASE_RESULTS_SCHEMA = 'honua.gate-case-results/v1'
+CASE_RESULTS_FILE = 'case-results.json'
+PRODUCER = 'agent-evals'
+DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 DEFAULT_RUNS = 3
 DEFAULT_WORKERS = 4
 MAX_CRASH_RETRIES = 1
@@ -77,6 +83,11 @@ def _paths_to_hide(*inputs: Path | None) -> tuple[Path, ...]:
     return hidden
 
 
+def _report_arguments(directories: list[Path]) -> argparse.Namespace:
+    return argparse.Namespace(directories=directories, reveal_held_out=False, lock=None,
+                              skill_sha256=None, evidence_url=None)
+
+
 def run(arguments: argparse.Namespace) -> int:
     tasks, task_set, part = _load_part(arguments)
     if not (arguments.skill / 'SKILL.md').is_file():
@@ -95,7 +106,7 @@ def run(arguments: argparse.Namespace) -> int:
               'planned': planned}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     run_trials(campaign, planned, arguments.workers)
-    return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
+    return report(_report_arguments([arguments.output]))
 
 
 def _keep_crash(output: Path, name: str) -> None:
@@ -130,7 +141,7 @@ def retry(arguments: argparse.Namespace) -> int:
     for trial in unscored:
         _keep_crash(output, '-'.join(map(str, trial_key(trial))))
     run_trials(Campaign(part, task_set, output / 'skill', hidden, output), unscored, arguments.workers)
-    return report(argparse.Namespace(directories=[output], reveal_held_out=False))
+    return report(_report_arguments([output]))
 
 
 def rescore(arguments: argparse.Namespace) -> int:
@@ -155,11 +166,15 @@ def rescore(arguments: argparse.Namespace) -> int:
     header |= {'taskSetSha256': _file_digest(tasks_path), 'scorerSha256': _scorer_digest(part),
                'heldOut': _held_out(task_set), 'rescoredFrom': str(arguments.directory)}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
-    return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
+    return report(_report_arguments([arguments.output]))
+
+
+def _read_headers(directories: list[Path]) -> list[dict]:
+    return [json.loads((directory / 'campaign.json').read_bytes()) for directory in directories]
 
 
 def _load_campaigns(directories: list[Path]) -> tuple[list[dict], list[dict], set[str]]:
-    headers = [json.loads((directory / 'campaign.json').read_bytes()) for directory in directories]
+    headers = _read_headers(directories)
     treated = [header for header in headers if any(trial['arm'] == WITH_SKILL for trial in header['planned'])]
     for compared, fields in ((headers, SHARED_IDENTITY), (treated, ('skillSha256',))):
         for field in fields:
@@ -171,29 +186,126 @@ def _load_campaigns(directories: list[Path]) -> tuple[list[dict], list[dict], se
     return planned, trials, set(headers[0].get('heldOut', ()))
 
 
+def _expected_part(header: dict) -> tuple[str, Path]:
+    if header.get('serverImage'):
+        return 'operate-eval', TASK_SETS / 'operate.yaml'
+    return 'install-parameters-eval', TASK_SETS / 'install-parameters.yaml'
+
+
+def _artifact_images(artifact: dict) -> set[str]:
+    coordinate = artifact.get('coordinate', '')
+    digests = [digest for digest in (artifact.get('digest'), *(artifact.get('platformDigests') or {}).values()) if digest]
+    refs = {f'{coordinate}@{digest}' for digest in digests} if coordinate else set()
+    return set(digests) | refs
+
+
+def _matches_server_image(image: str, lock: dict) -> bool:
+    artifacts = lock.get('components', {}).get('honua-server', {}).get('artifacts', [])
+    allowed = set().union(*(_artifact_images(item) for item in artifacts if item.get('kind') == 'image'))
+    return image in allowed
+
+
+def _input_problems(headers: list[dict], arguments: argparse.Namespace) -> list[str]:
+    problems = []
+    skill_sha = arguments.skill_sha256
+    treated = [item for item in headers if any(trial['arm'] == WITH_SKILL for trial in item['planned'])]
+    if not skill_sha or not DIGEST.fullmatch(skill_sha):
+        problems.append('skillSha256 is required with --lock as a sha256:<64 hex> digest')
+    elif any(item.get('skillSha256') != skill_sha for item in treated):
+        problems.append('skillSha256 does not match the expected skill digest')
+    if not arguments.evidence_url or not RUN_LINK.fullmatch(arguments.evidence_url):
+        problems.append('evidenceUrl is required with --lock and must be a honua-io Actions run URL')
+    return problems
+
+
+def _lock_problems(headers: list[dict], lock: dict, arguments: argparse.Namespace) -> list[str]:
+    header = headers[0]
+    expected_models = {name: AGENTS[name].model for name in sorted(AGENTS)}
+    problems = []
+    if header.get('models') != expected_models:
+        problems.append('models do not match the approved plan')
+    case_id, tasks_path = _expected_part(header)
+    if header.get('taskSetSha256') != _file_digest(tasks_path):
+        problems.append('taskSetSha256 does not match the shipped task set')
+    if case_id == 'operate-eval':
+        if not _matches_server_image(str(header.get('serverImage', '')), lock):
+            problems.append('serverImage does not match the candidate lock')
+    else:
+        locked_template = lock.get('installer', {}).get('package', {}).get('templateSha256')
+        if not locked_template or header.get('templateSha256') != locked_template:
+            problems.append('templateSha256 does not match the candidate lock')
+    return problems + _input_problems(headers, arguments)
+
+
+def _case_detail(result: dict) -> str:
+    if result['verdict'] == SEALED:
+        return 'held-out tasks are still sealed'
+    if result.get('problems'):
+        return '; '.join(result['problems'])
+    return '; '.join(
+        f"{model}: {'; '.join(entry['problems'])}"
+        for model, entry in (result.get('models') or {}).items()
+        if entry.get('problems')
+    )
+
+
+def _write_case_results(directory: Path, lock_bytes: bytes, case: dict) -> dict:
+    document = {
+        'schema': CASE_RESULTS_SCHEMA,
+        'producer': PRODUCER,
+        'candidateLockSha256': 'sha256:' + hashlib.sha256(lock_bytes).hexdigest(),
+        'cases': [case],
+    }
+    (directory / CASE_RESULTS_FILE).write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
+    return document
+
+
 def _sealed_report(trials: list[dict], held_out: set[str]) -> dict:
     """Held-out tasks show in no number: whoever improves the skill reads this report."""
     return {'verdict': SEALED, 'heldOutTasks': len(held_out),
             'tuned': split_summary([trial for trial in trials if trial['task'] not in held_out])}
 
 
-def _revealed_report(planned: list[dict], trials: list[dict], held_out: set[str]) -> dict:
-    return judge(planned, trials) | {
+def _revealed_report(judged: dict, trials: list[dict], held_out: set[str]) -> dict:
+    return judged | {
         'tuned': split_summary([trial for trial in trials if trial['task'] not in held_out]),
         'heldOut': split_summary([trial for trial in trials if trial['task'] in held_out])}
 
 
-def report(arguments: argparse.Namespace) -> int:
+def _evaluate_report(arguments: argparse.Namespace, lock_issues: list[str], required_models: list[str] | None) -> dict:
     planned, trials, held_out = _load_campaigns(arguments.directories)
+    if lock_issues:
+        return {'verdict': INVALID, 'problems': lock_issues, 'models': {}}
     if not held_out or execution_problems(planned, trials):
-        result = judge(planned, trials)
-    elif arguments.reveal_held_out:
-        result = _revealed_report(planned, trials, held_out)
-    else:
-        result = _sealed_report(trials, held_out)
+        return judge(planned, trials, required_models=required_models)
+    if arguments.reveal_held_out:
+        return _revealed_report(judge(planned, trials, required_models=required_models), trials, held_out)
+    return _sealed_report(trials, held_out)
+
+
+def report(arguments: argparse.Namespace) -> int:
+    output_directory = arguments.directories[-1]
+    (output_directory / CASE_RESULTS_FILE).unlink(missing_ok=True)
+    lock_path = arguments.lock
+    required_models = sorted(AGENTS) if lock_path else None
+    lock_bytes, lock_issues, case_id = None, [], None
+    if lock_path:
+        headers = _read_headers(arguments.directories)
+        lock_bytes = lock_path.read_bytes()
+        case_id, _ = _expected_part(headers[0])
+        lock_issues = _lock_problems(headers, json.loads(lock_bytes), arguments)
+    result = _evaluate_report(arguments, lock_issues, required_models)
     result['crashedAttempts'] = sum(1 for directory in arguments.directories for _ in directory.glob(f'{CRASHED}/*/*'))
     text = json.dumps(result, indent=2) + '\n'
-    (arguments.directories[-1] / 'report.json').write_text(text, encoding='utf-8')
+    (output_directory / 'report.json').write_text(text, encoding='utf-8')
+    if lock_bytes is not None and case_id is not None:
+        passed = result['verdict'] == PASS
+        _write_case_results(output_directory, lock_bytes, {
+            'id': case_id,
+            'status': 'passed' if passed else 'failed',
+            'detail': _case_detail(result),
+            'evidence': arguments.evidence_url if passed else (arguments.evidence_url or None),
+        })
     print(text, end='')
     return 0 if result['verdict'] == PASS else 1
 
@@ -237,6 +349,9 @@ def main(argv: list[str] | None = None) -> int:
     judge_runs = commands.add_parser('report', help='judge one or more finished runs of the same task set')
     judge_runs.add_argument('directories', type=Path, nargs='+')
     judge_runs.add_argument('--reveal-held-out', action='store_true', help='only when the skill is final')
+    judge_runs.add_argument('--lock', type=Path, help='candidate-lock.json to bind case-results.json to')
+    judge_runs.add_argument('--skill-sha256', help='expected skill tree digest (required with --lock)')
+    judge_runs.add_argument('--evidence-url', help='honua-io Actions run URL for this evaluation (required with --lock)')
     judge_runs.set_defaults(action=report)
     arguments = parser.parse_args(argv)
     return arguments.action(arguments)

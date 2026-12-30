@@ -82,16 +82,39 @@ def _instance(headers):
     return value if isinstance(value, str) and _INSTANCE.match(value) else None
 
 
+def _valid_layer_index(value):
+    return not isinstance(value, bool) and isinstance(value, int) and value >= 0
+
+
+def _service_layer_index(service, published, request):
+    index = published.get("serviceLayerIndex")
+    if index is not None:
+        if not _valid_layer_index(index):
+            raise ValueError(f"publish {service} returned invalid serviceLayerIndex")
+        return index
+    listing = request("GET", f"/rest/services/{service}/FeatureServer?f=json")
+    layers = listing.get("layers") if isinstance(listing, dict) else None
+    if not isinstance(layers, list):
+        raise ValueError(f"service {service} FeatureServer listing has no layers")
+    matches = [entry for entry in layers if isinstance(entry, dict) and entry.get("name") == service]
+    if len(matches) != 1 or not _valid_layer_index(matches[0].get("id")):
+        raise ValueError(f"service {service} lists no unique FeatureServer layer named {service}")
+    return matches[0]["id"]
+
+
 def seed(endpoint, key, target, out):
     # Keep one fixture source: the SQL is exactly what the composed-server harness applies.
     sql = SEED.read_text(encoding="utf-8").split("psql_apply <<'SQL'\n", 1)[1].split("\nSQL\n", 1)[0]
     connection = target.seed_database(sql)
     answered = []
 
-    def request(method, path, body):
+    def request(method, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        headers = {"X-API-Key": key}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
         req = urllib.request.Request(endpoint.rstrip("/") + path,
-            data=json.dumps(body).encode(), method=method,
-            headers={"Content-Type": "application/json", "X-API-Key": key})
+            data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=60) as response:
                 answered.append(_instance(response.headers))
@@ -140,7 +163,8 @@ def seed(endpoint, key, target, out):
         if service != "e2e":
             policy = {"allowAnonymous": True, "allowAnonymousWrite": write}
             request("PUT", f"/api/v1/admin/services/{service}/access-policy", policy)
-            request("PUT", f"/api/v1/admin/services/{service}/layers/{layer}/metadata",
+            layer_index = _service_layer_index(service, result["data"], request)
+            request("PUT", f"/api/v1/admin/services/{service}/layers/{layer_index}/metadata",
                     {"accessPolicy": policy})
             demo["workbench-assets" if table == "workbench_assets" else service] = {
                 "service": service, "layerId": layer}
