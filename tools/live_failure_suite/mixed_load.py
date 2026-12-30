@@ -1,11 +1,12 @@
-"""Exercises autoscaling scale-out, rolling update, and scale-in under bounded concurrent traffic."""
+"""Exercises autoscaling scale-out, rolling update, and scale-in under independent paced traffic."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
-from .case_session import MixedLoadConfig
+from .case_session import Recovery
+from .load_driver import LoadSnapshot, LoadTarget, MixedLoadConfig, MixedLoadDriver, SampledLoadWrite
 from .phase_times import AWAITING_SCALE_IN
 from .procedures import UPDATED, CompletedUpdate, check
 
@@ -13,14 +14,16 @@ DATABASE_CONNECTIONS_ALARM = "OpsAlarmDatabaseConnections"
 SCALE_OUT_LIMIT_SECONDS = 600.0
 SCALE_IN_LIMIT_SECONDS = 1200.0
 ROLLING_RELEASE_LIMIT_SECONDS = 1200.0
-MAX_BURST_REQUESTS = 320
+MAX_LOST_WRITE_SAMPLES = 5
+# ~180 s scale-out + ~527 s config update + ~600 s alarm monitoring + ~900 s scale-in + ~180 s quiet inbox.
+MIXED_LOAD_MINIMUM_SECONDS = 2700.0
 
 
 def load_config_from_spec(parameters: dict[str, Any]) -> MixedLoadConfig:
     return MixedLoadConfig(
         concurrency=int(parameters["concurrency"]),
         reads_per_write=int(parameters["readsPerWrite"]),
-        burst_requests=int(parameters["burstRequests"]),
+        requests_per_target_per_minute=float(parameters["requestsPerTargetPerMinute"]),
         max_error_rate=float(parameters["maxErrorRate"]),
     )
 
@@ -29,33 +32,37 @@ def load_config_from_spec(parameters: dict[str, Any]) -> MixedLoadConfig:
 class MixedLoadRollingUpdate(CompletedUpdate):
     """Drives scale-out with mixed reads and writes, deploys a rolling update under load, and awaits scale-in."""
 
+    minimum_seconds: ClassVar[float] = MIXED_LOAD_MINIMUM_SECONDS
     baseline_desired: int = 0
     peak_desired: int = 0
     scaled_out: bool = False
     scaled_in: bool = False
-    load_active: bool = False
     target_watchdog_mode: str = ""
-    requests_before_update: int = 0
-    requests_at_recovery: int = 0
+    driver: MixedLoadDriver | None = None
+    verified_writes: int = 0
+    lost_writes: int = 0
+    lost_write_samples: list[str] = field(default_factory=list)
     connection_alarm_fired: bool = False
     connection_problems: list[str] = field(default_factory=list)
 
     def prepare(self) -> None:
-        self._load_config()
+        config = load_config_from_spec(self.spec.injection.parameters)
         current_mode = self._watchdog_mode()
         self.target_watchdog_mode = "Act" if current_mode == "NotifyOnly" else "NotifyOnly"
         self.baseline_desired = self.harness.stack.service()["desiredCount"]
         self.peak_desired = self.baseline_desired
+        target = LoadTarget(self.harness.layer, self.session.probe.probe_id, self.baseline_desired)
+        self.driver = MixedLoadDriver(target, config, self.harness.clock)
         super().prepare()
-        self.session.observers.append(self._observe_round)
 
     def inject(self) -> None:
-        self.load_active = True
         self.session.mark_fault()
+        self._require_driver().start()
         self.session.watch_until(
             self._has_scaled_out, (SCALE_OUT_LIMIT_SECONDS, "the service to scale out under mixed load"))
         self.scaled_out = True
-        self.requests_before_update = self.session.mixed_load.total_sent
+        self.timeline.note_prior_tasks()
+        self._require_driver().mark_update_started()
         self.changes.execute(self.update)
 
     def confirm_fault(self) -> None:
@@ -69,31 +76,32 @@ class MixedLoadRollingUpdate(CompletedUpdate):
     def restored(self) -> bool:
         if not super().restored():
             return False
-        self.requests_at_recovery = self.session.mixed_load.total_sent
+        self._require_driver().mark_update_recovered()
         return True
 
+    def judged_recovery(self, recovery: Recovery) -> tuple[float, dict[str, Any]]:
+        """Measure rolling-update recovery from change-set execution, excluding scale-out time."""
+        if self.changes.executed is None:
+            raise RuntimeError("the rolling update has not started")
+        return super().judged_recovery(Recovery(self.changes.executed, recovery.recovered))
+
     def gather_evidence(self) -> None:
-        self.load_active = False
+        self._stop_driver()
         self.harness.phases.enter(AWAITING_SCALE_IN)
         self.session.watch_until(
             self._has_scaled_in, (SCALE_IN_LIMIT_SECONDS, "the service to scale back in after load"))
         self.scaled_in = True
+        self._verify_sampled_writes()
         self._check_connection_health()
 
     def checks(self) -> dict[str, dict[str, Any]]:
-        config = self._load_config()
+        config = load_config_from_spec(self.spec.injection.parameters)
         service = self.harness.stack.service()
         current_desired, running = service["desiredCount"], service["runningCount"]
         released = bool(self.released_task()) and service["taskDefinition"] == self.released_task()
         on_target = self._watchdog_mode() == self.target_watchdog_mode
-        update_requests = max(self.requests_at_recovery - self.requests_before_update, 0)
-        load = self.session.mixed_load
-        error_ok = (
-            load.total_sent > 0 and load.reads_sent > 0 and load.writes_sent > 0
-            and load.error_rate <= config.max_error_rate
-            and self.session.outage_tally.failed == 0
-            and self.session.tally.failed == 0
-        )
+        snapshot = self._snapshot()
+        update_requests = snapshot.during_update.total_sent
         self._check_connection_health()
         db_status = self.harness.stack.database().get("DBInstanceStatus", "")
         connections_ok = not self.connection_alarm_fired and not self.connection_problems and db_status == "available"
@@ -113,33 +121,35 @@ class MixedLoadRollingUpdate(CompletedUpdate):
                 f"service scaled in to {running} of {current_desired} tasks (baseline {self.baseline_desired})",
             ),
             "load_error_rate_bounded": {
-                **check(error_ok, self._load_detail(config)),
-                "measured": self._load_summary(update_requests),
+                **check(self._load_is_bounded(snapshot, config), self._load_detail(snapshot, config)),
+                "measured": self._load_summary(snapshot),
             },
             "database_connections_healthy": check(
                 connections_ok, self._connection_detail(db_status)),
         }
 
     def notes(self) -> dict[str, Any]:
-        update_requests = max(self.requests_at_recovery - self.requests_before_update, 0)
-        return {**super().notes(), "load": self._load_summary(update_requests)}
+        return {**super().notes(), "load": self._load_summary(self._snapshot())}
 
     def clean_up(self) -> None:
-        self.load_active = False
+        self._stop_driver()
         super().clean_up()
 
-    def _load_config(self) -> MixedLoadConfig:
-        base = load_config_from_spec(self.spec.injection.parameters)
-        scaled_burst = min(base.burst_requests * max(self.baseline_desired, 1), MAX_BURST_REQUESTS)
-        return MixedLoadConfig(base.concurrency, base.reads_per_write, scaled_burst, base.max_error_rate)
+    def _require_driver(self) -> MixedLoadDriver:
+        if self.driver is None:
+            raise RuntimeError("mixed load driver was not prepared")
+        return self.driver
+
+    def _stop_driver(self) -> None:
+        if self.driver is not None:
+            self.driver.stop()
+
+    def _snapshot(self) -> LoadSnapshot:
+        return self._require_driver().snapshot()
 
     def _watchdog_mode(self) -> str:
         params = {item["ParameterKey"]: item.get("ParameterValue") for item in self.harness.stack.parameters()}
         return str(params.get("WatchdogMode") or "")
-
-    def _observe_round(self) -> None:
-        if self.load_active:
-            self.session.run_mixed_load_burst(self._load_config())
 
     def _has_scaled_out(self) -> bool:
         stack = self.harness.stack
@@ -153,6 +163,38 @@ class MixedLoadRollingUpdate(CompletedUpdate):
         service = stack.service()
         desired, running = service["desiredCount"], service["runningCount"]
         return desired == self.baseline_desired and running == self.baseline_desired and not stack.health_problems()
+
+    def _verify_sampled_writes(self) -> None:
+        samples = self._require_driver().sampled_writes()
+        for sample in samples:
+            self.harness.deadline.require_time("verifying sampled load writes")
+            self._verify_one_write(sample)
+
+    def _verify_one_write(self, sample: SampledLoadWrite) -> None:
+        observed = self.harness.layer.read_feature(sample.feature_id)
+        matches = (
+            observed is not None
+            and observed.get("probeId") == sample.probe_id
+            and observed.get("writtenAt") == sample.written_at
+        )
+        if matches:
+            self.verified_writes += 1
+            return
+        self.lost_writes += 1
+        if len(self.lost_write_samples) < MAX_LOST_WRITE_SAMPLES:
+            self.lost_write_samples.append(f"feature {sample.feature_id} missing or mismatched")
+
+    def _load_is_bounded(self, snapshot: LoadSnapshot, config: MixedLoadConfig) -> bool:
+        overall, during_update = snapshot.overall, snapshot.during_update
+        return (
+            overall.total_sent > 0 and overall.reads_sent > 0 and overall.writes_sent > 0
+            and overall.error_rate <= config.max_error_rate
+            and during_update.total_sent > 0 and during_update.reads_sent > 0 and during_update.writes_sent > 0
+            and during_update.error_rate <= config.max_error_rate
+            and self.verified_writes > 0 and self.lost_writes == 0
+            and self.session.outage_tally.failed == 0
+            and self.session.tally.failed == 0
+        )
 
     def _check_connection_health(self) -> None:
         stack = self.harness.stack
@@ -172,30 +214,40 @@ class MixedLoadRollingUpdate(CompletedUpdate):
         if detail not in self.connection_problems:
             self.connection_problems.append(detail)
 
-    def _load_summary(self, update_requests: int) -> dict[str, Any]:
-        load = self.session.mixed_load
+    def _load_summary(self, snapshot: LoadSnapshot) -> dict[str, Any]:
+        overall, during_update = snapshot.overall, snapshot.during_update
         return {
             "baselineDesired": self.baseline_desired,
             "peakDesired": self.peak_desired,
-            "sent": load.total_sent,
-            "failed": load.total_failed,
-            "reads": load.reads_sent,
-            "writes": load.writes_sent,
-            "errorRate": round(load.error_rate, 4),
-            "peakInFlight": load.peak_in_flight,
-            "updateRequests": update_requests,
+            "targetRequestsPerMinute": round(snapshot.target_rpm, 1),
+            "sent": overall.total_sent,
+            "failed": overall.total_failed,
+            "reads": overall.reads_sent,
+            "writes": overall.writes_sent,
+            "errorRate": round(overall.error_rate, 6),
+            "updateSent": during_update.total_sent,
+            "updateFailed": during_update.total_failed,
+            "updateErrorRate": round(during_update.error_rate, 6),
+            "peakInFlight": snapshot.peak_in_flight,
+            "verifiedWrites": self.verified_writes,
+            "lostWrites": self.lost_writes,
         }
 
-    def _load_detail(self, config: MixedLoadConfig) -> str:
-        load = self.session.mixed_load
+    def _load_detail(self, snapshot: LoadSnapshot, config: MixedLoadConfig) -> str:
+        overall, during_update = snapshot.overall, snapshot.during_update
         outage = self.session.outage_tally
         detail = (
-            f"{load.total_failed} of {load.total_sent} mixed requests failed "
-            f"({load.error_rate:.2%} <= {config.max_error_rate:.2%}); "
+            f"{overall.total_failed} of {overall.total_sent} mixed requests failed "
+            f"({overall.error_rate:.3%} <= {config.max_error_rate:.3%}); "
+            f"update window: {during_update.total_failed} of {during_update.total_sent} failed "
+            f"({during_update.error_rate:.3%} <= {config.max_error_rate:.3%}); "
+            f"{self.verified_writes} sampled load writes verified, {self.lost_writes} lost; "
             f"{outage.failed} of {outage.sent} probe writes failed"
         )
-        if load.error_samples:
-            detail += f"; samples: {'; '.join(load.error_samples)}"
+        samples = [*during_update.error_samples, *overall.error_samples, *self.lost_write_samples]
+        unique = list(dict.fromkeys(samples))[:MAX_LOST_WRITE_SAMPLES]
+        if unique:
+            detail += f"; samples: {'; '.join(unique)}"
         return detail
 
     def _connection_detail(self, db_status: str) -> str:

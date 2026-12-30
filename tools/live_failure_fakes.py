@@ -56,9 +56,11 @@ PASSWORD_CHANGE_SECONDS = 20
 SCALE_OUT_DELAY_SECONDS = 15
 SCALE_IN_DELAY_SECONDS = 20
 SCALE_WINDOW_SECONDS = 60.0
-SCALE_QUIET_SECONDS = 30.0
-SCALE_OUT_REQUESTS_PER_TASK = 250
-SCALE_IN_REQUESTS_PER_TASK = 60
+SCALE_OUT_REQUESTS_PER_TASK = 600
+SCALE_OUT_PERIODS = 3
+SCALE_IN_REQUESTS_PER_TASK = 540
+SCALE_IN_PERIODS = 15
+TIMELINE_STEP_SECONDS = 1.0
 WATCHDOG_RULE = "watchdog-incident"
 MISSING_SECRET_REASON = (
     "ResourceInitializationError: unable to pull secrets or registry auth: unable to retrieve secret from asm: "
@@ -98,12 +100,45 @@ class Timeline:
         self.now = 0.0
         self._events: list[tuple[float, Callable[[], None]]] = []
         self._lock = threading.RLock()
+        self._listeners: list[Callable[[], None]] = []
+        self._notifying = False
+
+    @property
+    def has_listeners(self) -> bool:
+        with self._lock:
+            return bool(self._listeners)
+
+    def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
+        with self._lock:
+            self._listeners.append(listener)
+
+        def unsubscribe() -> None:
+            with self._lock:
+                if listener in self._listeners:
+                    self._listeners.remove(listener)
+
+        return unsubscribe
 
     def after(self, seconds: float, event: Callable[[], None]) -> None:
         with self._lock:
             self._events.append((self.now + seconds, event))
 
     def advance(self, seconds: float) -> None:
+        if seconds >= TIMELINE_STEP_SECONDS and self._should_step():
+            remaining = seconds
+            while remaining > 0:
+                step = min(remaining, TIMELINE_STEP_SECONDS)
+                self._advance_once(step)
+                self._notify_listeners()
+                remaining -= step
+            return
+        self._advance_once(seconds)
+
+    def _should_step(self) -> bool:
+        with self._lock:
+            return bool(self._listeners) and not self._notifying
+
+    def _advance_once(self, seconds: float) -> None:
         with self._lock:
             target = self.now + seconds
             while due := sorted((item for item in self._events if item[0] <= target), key=lambda item: item[0]):
@@ -112,11 +147,24 @@ class Timeline:
                 due[0][1]()
             self.now = target
 
+    def _notify_listeners(self) -> None:
+        with self._lock:
+            if self._notifying or not self._listeners:
+                return
+            self._notifying = True
+            listeners = tuple(self._listeners)
+        try:
+            for listener in listeners:
+                listener()
+        finally:
+            with self._lock:
+                self._notifying = False
+
     def utc(self) -> dt.datetime:
         return START + dt.timedelta(seconds=self.now)
 
     def clock(self) -> Clock:
-        return Clock(monotonic=lambda: self.now, sleep=self.advance, utc_now=self.utc)
+        return Clock(monotonic=lambda: self.now, sleep=self.advance, utc_now=self.utc, subscribe=self.subscribe)
 
 
 @dataclass
@@ -150,9 +198,10 @@ class World:
     recovers: bool = True
     scaling_enabled: bool = True
     scale_in_enabled: bool = True
-    request_times: list[float] = field(default_factory=list)
+    requests_by_minute: dict[int, int] = field(default_factory=dict)
     _scale_out_pending: bool = False
     _scale_in_pending: bool = False
+    _last_scaled_minute: int = -1
     calls: list[tuple[str, ...]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -170,40 +219,52 @@ class World:
             **self.parameters}
 
     def note_request(self) -> None:
-        now = self.time.now
-        self.request_times.append(now)
-        cutoff = now - SCALE_WINDOW_SECONDS
-        self.request_times = [at for at in self.request_times if at >= cutoff]
-        if (self.scaling_enabled and not self._scale_out_pending
-                and self.desired < self.max_tasks
-                and len(self.request_times) >= SCALE_OUT_REQUESTS_PER_TASK * self.desired):
+        minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+        self.requests_by_minute[minute] = self.requests_by_minute.get(minute, 0) + 1
+        self.evaluate_scaling()
+
+    def evaluate_scaling(self) -> None:
+        current_minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+        if self._should_scale_out(current_minute):
             self._scale_out_pending = True
             self.time.after(SCALE_OUT_DELAY_SECONDS, self.scale_out)
-        self.maybe_schedule_scale_in()
-
-    def maybe_schedule_scale_in(self) -> None:
-        if (not self.scale_in_enabled or self._scale_in_pending or self.desired <= self.min_tasks):
-            return
-        quiet_cutoff = self.time.now - SCALE_QUIET_SECONDS
-        recent = sum(1 for at in self.request_times if at >= quiet_cutoff)
-        if recent < SCALE_IN_REQUESTS_PER_TASK * self.desired:
+        if self._should_scale_in(current_minute):
             self._scale_in_pending = True
             self.time.after(SCALE_IN_DELAY_SECONDS, self.scale_in)
+
+    def _should_scale_out(self, current_minute: int) -> bool:
+        if not self.scaling_enabled or self._scale_out_pending or self.desired >= self.max_tasks:
+            return False
+        window = range(current_minute - SCALE_OUT_PERIODS, current_minute)
+        if window.start <= self._last_scaled_minute or window.start < 0:
+            return False
+        threshold = SCALE_OUT_REQUESTS_PER_TASK * self.desired
+        return all(self.requests_by_minute.get(minute, 0) >= threshold for minute in window)
+
+    def _should_scale_in(self, current_minute: int) -> bool:
+        if not self.scale_in_enabled or self._scale_in_pending or self.desired <= self.min_tasks:
+            return False
+        window = range(current_minute - SCALE_IN_PERIODS, current_minute)
+        if window.start <= self._last_scaled_minute or window.start < 0:
+            return False
+        threshold = SCALE_IN_REQUESTS_PER_TASK * self.desired
+        return all(self.requests_by_minute.get(minute, 0) < threshold for minute in window)
 
     def scale_out(self) -> None:
         self._scale_out_pending = False
         if self.desired < self.max_tasks:
             self.desired += 1
+            self._last_scaled_minute = int(self.time.now // SCALE_WINDOW_SECONDS)
             self.start_task()
 
     def scale_in(self) -> None:
         self._scale_in_pending = False
-        quiet_cutoff = self.time.now - SCALE_QUIET_SECONDS
-        recent = sum(1 for at in self.request_times if at >= quiet_cutoff)
-        if recent >= SCALE_IN_REQUESTS_PER_TASK * self.desired:
+        current_minute = int(self.time.now // SCALE_WINDOW_SECONDS)
+        if not self._should_scale_in(current_minute):
             return
         if self.desired > self.min_tasks and len(self.tasks) > self.min_tasks:
             self.desired -= 1
+            self._last_scaled_minute = current_minute
             removed = self.tasks.pop()
             self.retire(removed, ("ServiceSchedulerInitiated", "Scaling activity initiated by autoscaling"),
                         {"exitCode": 0})
@@ -486,7 +547,7 @@ class FakeAws:
 
     def ecs_describe_services(self, _options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         world = self.world
-        world.maybe_schedule_scale_in()
+        world.evaluate_scaling()
         return {"services": [{
             "serviceArn": SERVICE_ARN, "taskDefinition": world.task_definition, "desiredCount": world.desired,
             "runningCount": len(world.tasks), "events": [

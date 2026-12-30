@@ -327,7 +327,8 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
             action_id="cloudformation:ExecuteChangeSet",
             target_scope=TAG_SCOPE,
             parameters={"onStackFailure": "ROLLBACK", "changeKind": "rolling_load_config",
-                        "concurrency": 8, "readsPerWrite": 4, "burstRequests": 80, "maxErrorRate": 0.01},
+                        "concurrency": 8, "readsPerWrite": 9, "requestsPerTargetPerMinute": 1200,
+                        "maxErrorRate": 0.001},
             description=(
                 "Drive bounded concurrent read/write traffic to trigger scale-out, execute a rolling update under "
                 "load, and wait for scale-in while verifying error-rate, database-connection, and recovery bounds."
@@ -335,7 +336,7 @@ _CASE_LIST: tuple[CaseSpec, ...] = (
         ),
         pass_rule=PassRule(
             cause_evidence=CAUSE_EVIDENCE["mixed_load_rolling_update"],
-            max_recovery_seconds=1200.0,
+            max_recovery_seconds=720.0,
             limit_is_provisional=True,
             require_data_probe=True,
             require_zero_operator_action=True,
@@ -351,6 +352,7 @@ CASES: dict[str, CaseSpec] = {spec.case_id: spec for spec in _CASE_LIST}
 FAILURE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.FAILURE)
 BAKE_PROBE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.BAKE_PROBE)
 UPGRADE_CASES = tuple(spec.case_id for spec in _CASE_LIST if spec.kind is CaseKind.UPGRADE)
+LOAD_CASES = ("mixed_load_rolling_update",)
 CORE_CASES = (
     "ecs_task_kill",
     "database_failover",
@@ -365,6 +367,7 @@ CASE_SETS: dict[str, tuple[str, ...]] = {
     "failure": FAILURE_CASES,
     "bake_probe": BAKE_PROBE_CASES,
     "upgrade": UPGRADE_CASES,
+    "load": LOAD_CASES,
     "core": CORE_CASES,
     "all": tuple(spec.case_id for spec in _CASE_LIST),
 }

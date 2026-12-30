@@ -178,8 +178,19 @@ class ProbeLayer:
         return self._api.request("GET", self._items(), params={"limit": 1})
 
     def write_load_feature(self, probe_id: str, written_at: str) -> str:
-        """Write one feature into the probe collection without tracking it for end-of-case readback."""
+        """Write one feature into the probe collection and return its assigned feature id."""
         return self._create_feature(probe_id, written_at)
+
+    def read_feature(self, feature_id: str) -> dict[str, Any] | None:
+        """Read one feature back by id, returning None when the service reports 404."""
+        try:
+            feature = self._api.request("GET", f"{self._items()}/{quote(feature_id)}")
+        except ServiceError as error:
+            if error.status == NOT_FOUND:
+                return None
+            raise
+        properties = feature.get("properties") or {}
+        return {"probeId": properties.get("probe_id"), "writtenAt": properties.get("written_at")}
 
     def _create_feature(self, probe_id: str, written_at: str) -> str:
         feature = {"type": "Feature", "geometry": PROBE_LOCATION,
@@ -195,11 +206,4 @@ class ProbeLayer:
         self._feature_ids[record_id] = self._create_feature(record["probeId"], record["writtenAt"])
 
     def _read(self, record_id: str) -> dict[str, Any] | None:
-        try:
-            feature = self._api.request("GET", f"{self._items()}/{quote(self._feature_ids[record_id])}")
-        except ServiceError as error:
-            if error.status == NOT_FOUND:
-                return None
-            raise
-        properties = feature.get("properties") or {}
-        return {"probeId": properties.get("probe_id"), "writtenAt": properties.get("written_at")}
+        return self.read_feature(self._feature_ids[record_id])

@@ -131,7 +131,8 @@ class FakeService:
 
     def send(self, method: str, url: str, **options: Any) -> Answer:
         with self._lock:
-            self.world.time.advance(REQUEST_SECONDS)
+            if not self.world.time.has_listeners:
+                self.world.time.advance(REQUEST_SECONDS)
             assert url.startswith(ORIGIN) and options["allow_redirects"] is False and options["timeout"] > 0
             if url == f"{ORIGIN}/healthz/live":
                 return self.liveness()

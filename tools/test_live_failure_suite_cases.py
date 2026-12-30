@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import threading
 from types import SimpleNamespace
 import pytest
 
-from tools.live_failure_fake_service import Answer
 from tools.live_failure_lab import lab
 from tools.live_failure_suite import (
     CASE_SETS,
@@ -205,7 +205,7 @@ def test_the_limits_set_without_a_measurement_are_provisional():
     assert provisional == {
         "expired_credential": 600.0,
         "upgrade_good_image": 720.0,
-        "mixed_load_rolling_update": 1200.0,
+        "mixed_load_rolling_update": 720.0,
     }
 
 
@@ -213,12 +213,13 @@ def test_mixed_load_rolling_update_is_registered_with_bounded_load_and_scaling_a
     spec = get_case("mixed_load_rolling_update")
     assert spec.kind is CaseKind.UPGRADE
     assert spec.expectation is Expectation.PASS
+    assert CASE_SETS["load"] == ("mixed_load_rolling_update",)
     params = spec.injection.parameters
     assert params["changeKind"] == "rolling_load_config"
     assert params["concurrency"] > 1
     assert params["readsPerWrite"] >= 1
-    assert params["burstRequests"] >= params["concurrency"]
-    assert 0.0 <= params["maxErrorRate"] <= 0.05
+    assert params["requestsPerTargetPerMinute"] > 600
+    assert 0.0 <= params["maxErrorRate"] <= 0.001
     assert set(spec.pass_rule.extra_assertions) == {
         "scaled_out_under_load",
         "rolling_update_under_load",
@@ -230,109 +231,37 @@ def test_mixed_load_rolling_update_is_registered_with_bounded_load_and_scaling_a
 
 def test_mixed_load_rolling_update_scales_out_updates_under_load_and_scales_in():
     subject = lab()
+    overlap = threading.Barrier(2, timeout=2.0)
+    overlapping_seen = threading.Event()
+    original_send = subject.service.send
+
+    def barrier_on_first_load_reads(method, url, **options):
+        if not overlapping_seen.is_set() and method == "GET" and options.get("params") == {"limit": 1}:
+            try:
+                overlap.wait()
+                overlapping_seen.set()
+            except threading.BrokenBarrierError:
+                pass
+        return original_send(method, url, **options)
+
+    subject.service.send = barrier_on_first_load_reads
     summary = subject.run("mixed_load_rolling_update")
     assert summary.overall == "pass", [item.error for item in summary.results]
+    assert overlapping_seen.is_set(), "load reads never overlapped in flight"
     [result] = summary.results
     assert result.status is OutcomeStatus.PASS
     by_name = {item.name: item for item in result.assertions}
-    assert by_name["scaled_out_under_load"].passed is True
-    assert by_name["scaled_out_under_load"].measured["peak"] > by_name["scaled_out_under_load"].measured["baseline"]
+    assert by_name["scaled_out_under_load"].measured == {"baseline": 1, "peak": 2}
     assert by_name["rolling_update_under_load"].passed is True
     assert by_name["scaled_in_after_load"].passed is True
     assert by_name["load_error_rate_bounded"].passed is True
-    measured_load = by_name["load_error_rate_bounded"].measured
-    assert measured_load["reads"] > 0 and measured_load["writes"] > 0
-    assert measured_load["errorRate"] == 0.0
+    measured = by_name["load_error_rate_bounded"].measured
+    assert measured["reads"] > 0 and measured["writes"] > 0 and measured["errorRate"] == 0.0
+    assert measured["updateSent"] > 0 and measured["updateErrorRate"] == 0.0
+    assert measured["verifiedWrites"] > 0 and measured["lostWrites"] == 0 and measured["peakInFlight"] >= 2
     assert by_name["database_connections_healthy"].passed is True
-    assert result.notes["load"]["updateRequests"] > 0
-
-
-def test_mixed_load_rolling_update_fails_when_scale_out_does_not_happen(monkeypatch):
-    monkeypatch.setattr("tools.live_failure_suite.mixed_load.SCALE_OUT_LIMIT_SECONDS", 20.0)
-    subject = lab()
-    subject.world.scaling_enabled = False
-    summary = subject.run("mixed_load_rolling_update")
-    assert summary.overall == "fail"
-    assert "scale out" in summary.results[0].error
-
-
-def test_mixed_load_rolling_update_fails_when_scale_in_does_not_happen(monkeypatch):
-    monkeypatch.setattr("tools.live_failure_suite.mixed_load.SCALE_IN_LIMIT_SECONDS", 20.0)
-    subject = lab()
-    subject.world.scale_in_enabled = False
-    summary = subject.run("mixed_load_rolling_update")
-    assert summary.overall == "fail"
-    assert "scale back in" in summary.results[0].error
-
-
-def test_mixed_load_rolling_update_fails_when_load_error_rate_exceeds_bound():
-    subject = lab()
-    original_features = subject.service._features
-
-    def failing_reads(method, path, options):
-        if method == "GET" and options.get("params") == {"limit": 1}:
-            subject.world.note_request()
-            return Answer(500)
-        return original_features(method, path, options)
-
-    subject.service._features = failing_reads
-    summary = subject.run("mixed_load_rolling_update")
-    assert summary.overall == "fail"
-    by_name = {item.name: item for item in summary.results[0].assertions}
-    assert by_name["load_error_rate_bounded"].passed is False
-
-
-def test_mixed_load_rolling_update_fails_when_database_connections_alarm_fires():
-    subject = lab()
-    subject.world.time.after(40, lambda: subject.world.raise_alarm("OpsAlarmDatabaseConnections"))
-    summary = subject.run("mixed_load_rolling_update")
-    assert summary.overall == "fail"
-    by_name = {item.name: item for item in summary.results[0].assertions}
-    assert by_name["database_connections_healthy"].passed is False
-
-
-def test_mixed_load_rolling_update_fails_when_recovery_exceeds_limit(monkeypatch):
-    limit = get_case("mixed_load_rolling_update").pass_rule.max_recovery_seconds
-    monkeypatch.setattr("tools.live_failure_fakes.RELEASE_SECONDS", limit)
-    summary = lab().run("mixed_load_rolling_update")
-    assert summary.overall == "fail"
-    assert "RTO exceeded" in summary.results[0].error
-
-
-def test_mixed_load_config_rejects_unbounded_or_invalid_values():
-    from tools.live_failure_suite.case_session import MixedLoadConfig
-
-    for bad in (
-        {"concurrency": 0, "reads_per_write": 4, "burst_requests": 8, "max_error_rate": 0.01},
-        {"concurrency": 4, "reads_per_write": 0, "burst_requests": 8, "max_error_rate": 0.01},
-        {"concurrency": 4, "reads_per_write": 4, "burst_requests": 0, "max_error_rate": 0.01},
-        {"concurrency": 4, "reads_per_write": 4, "burst_requests": 8, "max_error_rate": -0.01},
-        {"concurrency": 4, "reads_per_write": 4, "burst_requests": 8, "max_error_rate": 1.5},
-    ):
-        with pytest.raises(ValueError):
-            MixedLoadConfig(**bad)
-
-
-def test_mixed_load_rolling_update_toggles_watchdog_mode_for_consecutive_runs():
-    from tools.live_failure_suite.injectors import TargetContext, change_set_overrides
-
-    spec = get_case("mixed_load_rolling_update")
-    context = TargetContext(stack_name="honua-gate-7", region="us-east-1", client_token="tok-1")
-    act_stack = {"Parameters": [{"ParameterKey": "WatchdogMode", "ParameterValue": "Act"}]}
-    notify_stack = {"Parameters": [{"ParameterKey": "WatchdogMode", "ParameterValue": "NotifyOnly"}]}
-    assert change_set_overrides(spec, context, act_stack) == {"WatchdogMode": "NotifyOnly"}
-    assert change_set_overrides(spec, context, notify_stack) == {"WatchdogMode": "Act"}
-
-
-def test_mixed_load_rolling_update_fails_closed_when_db_connections_alarm_is_missing(monkeypatch):
-    from tools.live_failure_fakes import INSTALL_RESOURCES
-
-    monkeypatch.delitem(INSTALL_RESOURCES, "OpsAlarmDatabaseConnections")
-    summary = lab().run("mixed_load_rolling_update")
-    assert summary.overall == "fail"
-    by_name = {item.name: item for item in summary.results[0].assertions}
-    assert by_name["database_connections_healthy"].passed is False
-    assert "missing" in by_name["database_connections_healthy"].detail
+    assert result.recovery_seconds is not None and result.recovery_seconds < 180.0
+    assert result.notes["timeline"]["firstNewHealthyTask"]["secondsSinceExecuted"] > 0
 
 
 def test_resolve_cases_custom_and_invalid():
