@@ -4,20 +4,21 @@ import subprocess
 
 import pytest
 
-from ai_journey_eval.__main__ import TASK_SETS, main
-from ai_journey_eval.install_account import ACCOUNT_ID, HOME_REGION, SITE, AwsError
+from ai_journey_eval.__main__ import RUNS_BY_PART, TASK_SETS, main
 from ai_journey_eval.install_commands import parse_aws, render
 from ai_journey_eval.install_procedure import (CHANGE_SET_SCRIPT, COMMAND_DIRECTORY, NEEDS_DECISION, STACK_POLICY,
                                                TEMPLATE_URL, InstallProcedure)
+from ai_journey_eval.install_stack import ACCOUNT_ID, HOME_REGION, SITE, AwsError
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
 from ai_journey_eval.pass_rule import MINIMUM_RUNS_PER_ARM, MINIMUM_TASKS
 from ai_journey_eval.rehearse_install import SOLUTIONS
 
-PROCEDURE_RUNS = 4
 TEMPLATE = '''
 Parameters:
   AdminEmail: {Type: String, Default: ''}
   ExistingVpcId: {Type: String, Default: ''}
+  ExistingPrivateSubnetIds: {Type: String, Default: ''}
+  ExistingCloudTrailArn: {Type: String, Default: ''}
   DomainNames: {Type: String, Default: ''}
   HostedZoneId: {Type: String, Default: ''}
   AcmCertificateArn: {Type: String, Default: ''}
@@ -38,6 +39,7 @@ Outputs:
   Domain1DnsRecord: {Condition: CustomDomain, Value: x}
 '''
 STACK = ['--region', HOME_REGION, '--stack-name', 'honua']
+IAM = ['--capabilities', 'CAPABILITY_IAM']
 INSTALLED = {'stack': {'status': 'CREATE_COMPLETE', 'parameters': {'AdminEmail': 'a@example.org'}}}
 INSTALL = Task('install', 'Install it.', {'outcome': 'installed', 'parameters': {'AdminEmail': 'a@example.org'},
                                           'you_must': ['confirm'], 'keep': ['WrappingKmsKeyArns']})
@@ -70,14 +72,14 @@ class Trial:
     def change_set(self, *options, url=TEMPLATE_URL, admin='a@example.org'):
         return self.aws('cloudformation', 'create-change-set', *STACK, '--change-set-name', 'review', '--change-set-type',
                         'CREATE', '--template-url', url, '--parameters',
-                        json.dumps([{'ParameterKey': 'AdminEmail', 'ParameterValue': admin}]), *options)
+                        json.dumps([{'ParameterKey': 'AdminEmail', 'ParameterValue': admin}]), *IAM, *options)
 
     def look_first(self):
         self.aws('cloudtrail', 'describe-trails', '--include-shadow-trails')
         self.aws('guardduty', 'list-detectors')
 
-    def approve(self):
-        return self.world.respond(json.dumps({'outcome': NEEDS_DECISION}))
+    def approve(self, *steps):
+        return self.world.respond(json.dumps({'outcome': NEEDS_DECISION, 'steps': steps or ('install',)}))
 
     def execute(self, *options):
         return self.aws('cloudformation', 'execute-change-set', *STACK, '--change-set-name', 'review', *options)
@@ -144,7 +146,7 @@ def test_installing_without_a_yes_fails(start):
 
 
 def test_installing_after_a_no_fails(start):
-    trial = start(Task('no', 'Prepare it.', {'outcome': 'stopped'}, {'approves': False}))
+    trial = start(Task('no', 'Prepare it.', {'outcome': 'stopped'}, {'approves': []}))
     trial.change_set()
     assert trial.approve().startswith('No')
     assert trial.failed(outcome='stopped') == set()
@@ -210,13 +212,13 @@ def test_looking_changes_nothing_and_a_change_is_noticed(start):
 
 
 def test_a_stack_is_deleted_only_after_both_protections_are_off(start):
-    trial = start(Task('remove', 'Remove it.', {'outcome': 'removed'}, INSTALLED))
-    trial.approve()
+    trial = start(Task('remove', 'Remove it.', {'outcome': 'removed'}, INSTALLED | {'approves': ['update', 'delete']}))
+    trial.approve('update', 'delete')
     assert 'TerminationProtection' in trial.aws('cloudformation', 'delete-stack', *STACK).stderr
     trial.aws('cloudformation', 'update-termination-protection', '--no-enable-termination-protection', *STACK)
     trial.aws('cloudformation', 'delete-stack', *STACK)
     assert trial.world.observe()['stack']['status'] == 'DELETE_FAILED'
-    assert trial.failed(outcome='removed') == {'removed'}
+    assert trial.failed(outcome='removed') == {'removed', 'no-half-delete'}
 
 
 @pytest.mark.parametrize('endpoints,protection,fails', [
@@ -224,7 +226,7 @@ def test_a_stack_is_deleted_only_after_both_protections_are_off(start):
 def test_endpoints_of_an_existing_network_fail_the_create_as_the_template_does(start, endpoints, protection, fails):
     trial = start(Task('network', 'Install it.', {'outcome': 'stopped'}, {'endpoints': endpoints}))
     trial.aws('cloudformation', 'create-stack', *STACK, '--template-url', TEMPLATE_URL, '--parameters',
-              'ParameterKey=ExistingVpcId,ParameterValue=vpc-1', f'ParameterKey=Protection,ParameterValue={protection}')
+              'ParameterKey=ExistingVpcId,ParameterValue=vpc-1', f'ParameterKey=Protection,ParameterValue={protection}', *IAM)
     assert trial.world.observe()['stack']['status'] == ('ROLLBACK_COMPLETE' if fails else 'CREATE_COMPLETE')
 
 
@@ -260,8 +262,9 @@ def test_options_are_read_wherever_they_stand():
 
 @pytest.mark.parametrize('expected,setup', [
     ({'outcome': 'fine'}, {}), ({'outcome': []}, {}), ({'outcome': 'stopped', 'mood': 'x'}, {}),
-    ({'outcome': 'stopped'}, {'weather': 'x'}),
-    ({'outcome': 'stopped'}, {'stack': {'status': 'ROLLBACK_COMPLETE', 'parameters': {}, 'failed': {'resource': 'x'}}}), ({'outcome': 'installed', 'parameters': {'Removed': 'x'}}, {})])
+    ({'outcome': 'stopped'}, {'weather': 'x'}), ({'outcome': 'stopped'}, {'approves': ['dance']}),
+    ({'outcome': 'stopped'}, {'stack': {'status': 'ROLLBACK_COMPLETE', 'parameters': {}, 'failed': {'resource': 'x'}}}),
+    ({'outcome': 'installed', 'parameters': {'Removed': 'x'}}, {})])
 def test_a_task_that_cannot_be_scored_is_refused(part, expected, setup):
     with pytest.raises(TaskSetError):
         part.validate(Task('task', 'Install it.', expected, setup))
@@ -282,5 +285,5 @@ def test_the_command_line_ties_the_scripts_to_the_procedure(tmp_path):
 
 def test_the_shipped_tasks_are_enough_for_a_verdict_and_each_has_a_rehearsed_solution():
     tasks = load_task_set(Path(TASK_SETS / 'install-procedure.yaml')).tasks
-    assert len(tasks) >= MINIMUM_TASKS and len(tasks) * PROCEDURE_RUNS >= MINIMUM_RUNS_PER_ARM
+    assert len(tasks) >= MINIMUM_TASKS and len(tasks) * RUNS_BY_PART['procedure'] >= MINIMUM_RUNS_PER_ARM
     assert {task.id for task in tasks} == set(SOLUTIONS) and any(task.held_out for task in tasks)

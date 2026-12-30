@@ -34,6 +34,7 @@ from ai_journey_eval.sandbox import require_maskable
 TASK_SETS = Path(__file__).parent / 'tasks'
 CAMPAIGN_SCHEMA = 'honua.ai-journey-campaign/v1'
 DEFAULT_RUNS = 3
+RUNS_BY_PART = {'intake': 4, 'procedure': 4}  # their smaller task sets need more runs for a verdict
 DEFAULT_WORKERS = 4
 MAX_CRASH_RETRIES = 1
 SHARED_SCORER_FILES = tuple(Path(__file__).with_name(name) for name in ('journey.py', 'campaign.py', 'rescore.py'))
@@ -95,7 +96,8 @@ def run(arguments: argparse.Namespace) -> int:
     tasks, task_set, part = _load_part(arguments)
     if not (arguments.skill / 'SKILL.md').is_file():
         raise SystemExit(f'{arguments.skill} holds no SKILL.md')
-    runs = range(arguments.first_run, arguments.first_run + arguments.runs)
+    count = arguments.runs or RUNS_BY_PART.get(arguments.part, DEFAULT_RUNS)
+    runs = range(arguments.first_run, arguments.first_run + count)
     planned = plan_trials(task_set, list(product(arguments.models, arguments.arms)), runs)
     hidden = _paths_to_hide(arguments.template, arguments.operator_scripts, arguments.skill, arguments.output)
     arguments.output.mkdir(parents=True)
@@ -236,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument('--output', type=Path, required=True, help='new directory under artifacts/')
     runner.add_argument('--models', nargs='+', choices=sorted(AGENTS), default=sorted(AGENTS))
     runner.add_argument('--arms', nargs='+', choices=ARMS, default=list(ARMS))
-    runner.add_argument('--runs', type=_positive, default=DEFAULT_RUNS)
+    runner.add_argument('--runs', type=_positive, help='per task and arm; default: enough for a verdict')
     runner.add_argument('--first-run', type=_positive, default=1, help='number of the first run, to extend a campaign')
     runner.add_argument('--workers', type=_positive, default=DEFAULT_WORKERS)
     runner.set_defaults(action=run)

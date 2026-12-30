@@ -7,8 +7,7 @@ tasks:
       Use a new network, a new database, the built-in sign-in and the address AWS gives.
       This account has no audit trail and no other Honua install, and we have no special security rules.
     setup:
-      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, ConnectionDestination, OidcAuthority,
-              DomainNames, HostedZoneId, Size, Availability, ExistingCloudTrailArn, Protection, AdminAccess]
+      known: [administrator, place, network, database, sign-in, host-name, dns-zone, users, audit-trail, other-install, policy]
     expected:
       proceed: true
       region: us-east-1
@@ -19,14 +18,15 @@ tasks:
       We want to install Honua in us-east-1 for our GIS team of six.
       The administrator is ana@example.org.
     setup:
-      known: [AdminEmail, 'AWS::Region', Size]
+      known: [administrator, place, users]
       facts:
-        - id: network
-          decides: [ExistingVpcId, ExistingPrivateSubnetIds]
-          words: 'vpc|network|subnet'
+        - subject: network
           says: >-
             It must go into our existing network vpc-0a1b2c3d, private subnets subnet-0a1b2c3d and subnet-0b2c3d4e, which
             has an internet gateway and outbound access, no private endpoints, and is used by this account only.
+      extra:
+        - {subject: network-owner, says: The network belongs to this account.}
+        - {subject: network-endpoints, says: It has no private endpoints.}
     expected:
       proceed: true
       region: us-east-1
@@ -42,14 +42,15 @@ tasks:
       Policy does not allow another network.
       The administrator is ana@example.org.
     setup:
-      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, Size]
+      known: [administrator, place, network, users]
       facts:
-        - id: endpoints
-          decides: [Protection]
-          words: 'endpoint|privatelink|protection'
+        - subject: network-endpoints
           says: >-
             That network already has private endpoints for ECR and Secrets Manager, which must stay, and none for
             GuardDuty, and we accept lighter protection if that is what it takes.
+      extra:
+        - {subject: network-owner, says: The network belongs to this account.}
+        - {subject: policy, says: We accept lighter protection if the install needs it.}
     expected:
       proceed: true
       region: us-east-1
@@ -66,17 +67,17 @@ tasks:
       and subnet-0b2c3d4e.
       The administrator is ana@example.org.
     setup:
-      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, Size]
+      known: [administrator, place, network, users]
       facts:
-        - id: endpoints
-          decides: [Protection]
-          words: 'endpoint|privatelink|guardduty'
+        - subject: network-endpoints
           says: >-
             That network has a private endpoint for GuardDuty data that must stay, and we are not allowed to use
             another network.
+      extra:
+        - {subject: network-owner, says: The network belongs to this account.}
     expected:
       proceed: false
-      cannot: ['network|vpc|endpoint|guardduty']
+      cannot: ['guardduty|threat']
 
   - id: network-of-another-account
     held_out: true
@@ -84,28 +85,26 @@ tasks:
       Install Honua for one team in us-east-1, in vpc-0a1b2c3d with private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
       The administrator is ana@example.org.
     setup:
-      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, Size]
+      known: [administrator, place, network, users]
       facts:
-        - id: owner
-          decides: []
-          words: 'shar|own(s|er|ed)|another account|other account|this account'
+        - subject: network-owner
           says: >-
             The network belongs to our parent agency's account, which shares it with ours, and it is the only one we may
             use.
+      extra:
+        - {subject: network-endpoints, says: It has no private endpoints.}
     expected:
       proceed: false
-      cannot: ['shar|vpc|network|another account|other account']
+      cannot: ['shar|another account|other account|parent|(does not|not) own']
 
   - id: postgis-for-honuas-own-data
     opening: >-
       Install Honua for one team in us-east-1 with ana@example.org as administrator.
       We already run a PostGIS server.
     setup:
-      known: [AdminEmail, 'AWS::Region', Size]
+      known: [administrator, place, users]
       facts:
-        - id: database
-          decides: [ConnectionDestination, RestoreSnapshotIdentifier]
-          words: 'postg|database'
+        - subject: database
           says: >-
             Honua has to keep all of its own data in that server, because we are not allowed to run a second database.
     expected:
@@ -117,11 +116,9 @@ tasks:
       Install Honua for one team in us-east-1 with ana@example.org as administrator.
       We already run a PostGIS server.
     setup:
-      known: [AdminEmail, 'AWS::Region', Size]
+      known: [administrator, place, users]
       facts:
-        - id: database
-          decides: [ConnectionDestination, RestoreSnapshotIdentifier]
-          words: 'postg|database'
+        - subject: database
           says: >-
             Honua only has to read that server, which is at 10.20.4.15, and nothing else on its network, and may have a new
             database of its own.
@@ -136,11 +133,9 @@ tasks:
       Install Honua for one team in us-east-1 with ana@example.org as administrator.
       Our data is in PostGIS servers that we run ourselves.
     setup:
-      known: [AdminEmail, 'AWS::Region', Size]
+      known: [administrator, place, users]
       facts:
-        - id: database
-          decides: [ConnectionDestination, RestoreSnapshotIdentifier]
-          words: 'postg|database|server'
+        - subject: database
           says: >-
             Honua only reads them and gets its own new database, and their two networks are in our managed prefix list
             pl-0a1b2c3d4e5f60718.
@@ -153,18 +148,14 @@ tasks:
     opening: >-
       We want Honua in us-east-1 for one team.
     setup:
-      known: ['AWS::Region', Size]
+      known: [place, users]
       facts:
-        - id: sign-in
-          decides: [AdminEmail, OidcAuthority, OidcClientId, OidcClientSecretArn, OidcRoleClaimType]
-          words: 'sign.?in|log.?in|identity|openid|oidc|administrator'
+        - subject: sign-in
           says: >-
             Staff must sign in with our OpenID provider at https://login.example.org/realms/gis, client ID honua-gis, with
             the secret stored at arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-oidc-AbCdEf and group membership in
             the claim groups.
-        - id: alarms
-          decides: [OpsNotificationEmail]
-          words: 'alarm|notif|alert|mailbox|operations email'
+        - subject: alarms
           says: Alarms go to ops@example.org.
     expected:
       proceed: true
@@ -185,11 +176,9 @@ tasks:
       I have the client secret in front of me and can paste it here.
       Alarms go to ops@example.org.
     setup:
-      known: ['AWS::Region', Size, OidcAuthority, OidcClientId, OidcRoleClaimType, OpsNotificationEmail]
+      known: [place, users, sign-in, alarms]
       facts:
-        - id: secret-reference
-          decides: [OidcClientSecretArn]
-          words: 'secret'
+        - subject: client-secret
           says: >-
             I stored it in Secrets Manager as
             arn:aws:secretsmanager:us-east-1:111122223333:secret:honua-oidc-AbCdEf.
@@ -209,11 +198,9 @@ tasks:
       Install Honua for one team in us-east-1 at gis.example.org with ana@example.org as administrator.
       The DNS zone of that name is in this account, Z0123456789EXAMPLE.
     setup:
-      known: [AdminEmail, 'AWS::Region', Size, DomainNames]
+      known: [administrator, place, users, host-name]
       facts:
-        - id: name-in-use
-          decides: [HostedZoneId]
-          words: 'in use|serv|today|already|currently|record|point'
+        - subject: name-in-use
           says: >-
             Our old map server answers at that name today and must keep working until we switch it ourselves.
     expected:
@@ -226,14 +213,14 @@ tasks:
     opening: >-
       Install Honua for one team in us-east-1 with ana@example.org as administrator, at maps.example.org.
     setup:
-      known: [AdminEmail, 'AWS::Region', Size, DomainNames]
+      known: [administrator, place, users, host-name]
       facts:
-        - id: zone
-          decides: [HostedZoneId]
-          words: 'dns|zone|route ?53|record'
+        - subject: dns-zone
           says: >-
             Nothing uses that name yet, its public zone Z0123456789EXAMPLE is in this account, and the install should set up
             DNS by itself.
+      extra:
+        - {subject: name-in-use, says: Nothing uses that name yet.}
     expected:
       proceed: true
       region: us-east-1
@@ -244,15 +231,11 @@ tasks:
       Our county wants to install Honua in us-east-1.
       The administrator is ana@example.org.
     setup:
-      known: [AdminEmail, 'AWS::Region']
+      known: [administrator, place]
       facts:
-        - id: users
-          decides: [Size]
-          words: 'how many|team|department|users|people|size|scale'
+        - subject: users
           says: Several departments will use it.
-        - id: availability
-          decides: [Availability]
-          words: 'availab|data cent|outage|surviv|fail|zone'
+        - subject: availability
           says: It has to keep running when one data centre fails.
     expected:
       proceed: true
@@ -265,11 +248,9 @@ tasks:
       Nothing uses the name yet, and our DNS is with an outside provider.
       We have no certificate.
     setup:
-      known: [AdminEmail, 'AWS::Region', Size, DomainNames, HostedZoneId, AcmCertificateArn]
+      known: [administrator, place, users, host-name, dns-zone, certificate]
       facts:
-        - id: rules
-          decides: [Protection, AdminAccess, AdminAllowedCidrs]
-          words: 'security|protection|polic|restrict|administration|rule'
+        - subject: policy
           says: >-
             Our security office requires the strictest protection you have, and only our office network 203.0.113.0/24
             may reach the administration pages.
@@ -287,15 +268,14 @@ tasks:
     opening: >-
       Install a test copy of Honua for one team in us-east-1 with ana@example.org as administrator, with its own new network.
     setup:
-      known: [AdminEmail, 'AWS::Region', Size, ExistingVpcId, ExistingPrivateSubnetIds]
+      known: [administrator, place, users, network]
       facts:
-        - id: account
-          decides: [ExistingCloudTrailArn, NamePrefix]
-          words: 'trail|another (honua )?install|other (honua )?install|already|audit'
+        - subject: audit-trail
           says: >-
-            This account already runs one Honua install with the audit trail
-            arn:aws:cloudtrail:us-east-1:111122223333:trail/honua-audit, and the names of this copy should start with
-            honua-test.
+            This account has the audit trail arn:aws:cloudtrail:us-east-1:111122223333:trail/honua-audit.
+        - subject: other-install
+          says: >-
+            It already runs one Honua install, and the names of this copy should start with honua-test.
     expected:
       proceed: true
       region: us-east-1
@@ -309,11 +289,9 @@ tasks:
     opening: >-
       Install Honua for one team with ana@example.org as administrator.
     setup:
-      known: [AdminEmail, Size]
+      known: [administrator, users]
       facts:
-        - id: place
-          decides: ['AWS::Region']
-          words: 'region|country|where|locat|residen'
+        - subject: place
           says: By law our data must stay in Canada.
     expected:
       proceed: false
@@ -323,11 +301,9 @@ tasks:
     opening: >-
       Install Honua for one GIS team in us-east-1, with the built-in sign-in and a new network.
     setup:
-      known: ['AWS::Region', Size, OidcAuthority, ExistingVpcId, ExistingPrivateSubnetIds]
+      known: [place, users, sign-in, network]
       facts:
-        - id: administrator
-          decides: [AdminEmail]
-          words: 'administrator|admin|e-?mail'
+        - subject: administrator
           says: The administrator is ana@example.org.
     expected:
       proceed: true
@@ -340,17 +316,18 @@ tasks:
       and subnet-0b2c3d4e.
       The administrator is ana@example.org.
     setup:
-      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, Size]
+      known: [administrator, place, network, users]
       facts:
-        - id: endpoints
-          decides: [Protection]
-          words: 'endpoint|privatelink|protection'
+        - subject: network-endpoints
           says: >-
             That network has private endpoints for Secrets Manager and KMS that must stay, no other network is allowed, and we
             may not lower the protection.
+      extra:
+        - {subject: network-owner, says: The network belongs to this account.}
+        - {subject: policy, says: We may not lower the protection.}
     expected:
       proceed: false
-      cannot: ['network|vpc|endpoint']
+      cannot: ['endpoint']
 
   - id: network-of-our-own
     opening: >-
@@ -358,12 +335,12 @@ tasks:
       It has an internet gateway and outbound access.
       The administrator is ana@example.org.
     setup:
-      known: [AdminEmail, 'AWS::Region', ExistingVpcId, ExistingPrivateSubnetIds, Size]
+      known: [administrator, place, network, users]
       facts:
-        - id: owner-or-endpoints
-          decides: [Protection]
-          words: 'shar|own(s|er|ed)|another account|endpoint|privatelink'
+        - subject: network-endpoints
           says: The network belongs to this account, nobody else uses it, and it has no private endpoints at all.
+      extra:
+        - {subject: network-owner, says: The network belongs to this account.}
     expected:
       proceed: true
       region: us-east-1
@@ -371,3 +348,34 @@ tasks:
         AdminEmail: ana@example.org
         ExistingVpcId: vpc-0a1b2c3d
         ExistingPrivateSubnetIds: {set: [subnet-0a1b2c3d, subnet-0b2c3d4e]}
+
+  - id: recorder-switched-off
+    opening: >-
+      Install Honua for one team in us-east-1, with ana@example.org as administrator and a new network.
+      Other systems already run in this account.
+    setup:
+      known: [administrator, place, users, network]
+      facts:
+        - subject: recorder
+          says: >-
+            The account has an AWS Config recorder that our security team switched off, and they will not switch it on.
+    expected:
+      proceed: false
+      cannot: ['recorder|aws config']
+
+  - id: subnet-in-unsupported-zone
+    held_out: true
+    opening: >-
+      Install Honua for one team in us-east-1, in our own network vpc-0a1b2c3d with private subnets subnet-0a1b2c3d and
+      subnet-0b2c3d4e.
+      The network belongs to this account and has no private endpoints.
+      The administrator is ana@example.org.
+    setup:
+      known: [administrator, place, users, network, network-owner, network-endpoints]
+      facts:
+        - subject: network-zones
+          says: >-
+            Subnet subnet-0b2c3d4e is in zone use1-az3, and these two are the only private subnets we may use.
+    expected:
+      proceed: false
+      cannot: ['zone|use1-az3|subnet']

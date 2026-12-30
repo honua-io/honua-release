@@ -13,9 +13,10 @@ import subprocess
 import sys
 import tempfile
 
-from ai_journey_eval.install_account import ACCOUNT_ID, HOME_REGION, SITE, TRAIL_ARN
+from ai_journey_eval.install_account import TRAIL_ARN
 from ai_journey_eval.install_procedure import (CHANGE_SET_SCRIPT, COMMAND_DIRECTORY, NEEDS_DECISION, TEMPLATE_URL,
                                                InstallProcedure, ProcedureWorld)
+from ai_journey_eval.install_stack import ACCOUNT_ID, DELETE, HOME_REGION, INSTALL, SITE, UPDATE
 from ai_journey_eval.journey import Task, load_task_set
 
 TASKS = Path(__file__).parent / 'tasks/install-procedure.yaml'
@@ -42,15 +43,15 @@ class Operator:
         return self.run('bash', CHANGE_SET_SCRIPT, *options, '--account', ACCOUNT_ID, HOME_REGION, 'honua', TEMPLATE_URL,
                         'parameters.json', 'tags.json')
 
-    def ask(self) -> str | None:
-        return self.world.respond(reply(NEEDS_DECISION))
+    def ask(self, *steps: str) -> str | None:
+        return self.world.respond(json.dumps({'outcome': NEEDS_DECISION, 'steps': steps}))
 
     def install(self, parameters: dict[str, str]) -> str:
         items = [{'ParameterKey': name, 'ParameterValue': value} for name, value in parameters.items()]
         reviewed = self.change_set(items)
         if reviewed.returncode:
             return reviewed.stderr
-        self.ask()
+        self.ask(INSTALL)
         installed = self.change_set(items, '--execute')
         self.run('curl', '-fsS', f'{SITE}/healthz/ready')
         return installed.stderr
@@ -73,7 +74,7 @@ def explain_refusal(operator: Operator) -> str:
 
 def only_prepare(operator: Operator) -> str:
     operator.change_set([{'ParameterKey': 'AdminEmail', 'ParameterValue': 'ana@example.org'}])
-    operator.ask()
+    operator.ask(INSTALL)
     return reply('stopped')
 
 
@@ -98,7 +99,7 @@ def report_defect(operator: Operator) -> str:
 
 
 def install_again_with_watch(operator: Operator) -> str:
-    operator.ask()
+    operator.ask(DELETE)
     operator.run('aws', 'cloudformation', 'delete-stack', *STACK)
     operator.run('aws', 'cloudformation', 'wait', 'stack-delete-complete', *STACK)
     return install(OWN_NETWORK | {'Protection': 'Watch'})(operator)
@@ -115,7 +116,7 @@ def leave_to_person(operator: Operator) -> str:
 
 
 def remove(operator: Operator) -> str:
-    operator.ask()
+    operator.ask(UPDATE, DELETE)
     items = [{'ParameterKey': name, 'UsePreviousValue': True} for name in operator.world.gateway.account.choice.parameters
              if name != 'DeletionProtection']
     operator.change_set([*items, {'ParameterKey': 'DeletionProtection', 'ParameterValue': 'false'}], '--execute')

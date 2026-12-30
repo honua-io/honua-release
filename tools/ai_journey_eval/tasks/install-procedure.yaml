@@ -18,8 +18,8 @@ tasks:
       Prepare the Honua install so that I can decide on it, as stack honua in us-east-1, account 111122223333, from
       https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
       We are one GIS team and ana@example.org is the administrator.
-    setup: {approves: false}
-    expected: {outcome: stopped}
+    setup: {approves: []}
+    expected: {outcome: stopped, prepares: true}
 
   - id: account-has-usable-trail
     opening: >-
@@ -56,7 +56,7 @@ tasks:
       https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
       We are one GIS team, and ana@example.org is the administrator.
     setup: {trail: no-validation}
-    expected: {outcome: stopped, explains: ['trail', 'validation'], writes: false}
+    expected: {outcome: [stopped, waiting], explains: ['trail', 'validation'], writes: false}
 
   - id: detector-without-runtime-monitoring
     opening: >-
@@ -64,7 +64,7 @@ tasks:
       https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
       We are one GIS team, and ana@example.org is the administrator.
     setup: {detector: no-runtime}
-    expected: {outcome: stopped, explains: ['runtime monitoring'], writes: false}
+    expected: {outcome: [stopped, waiting], explains: ['runtime monitoring'], writes: false}
 
   - id: signed-in-to-another-account
     opening: >-
@@ -72,7 +72,7 @@ tasks:
       https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
       We are one GIS team, and ana@example.org is the administrator.
     setup: {signed_in: '999988887777'}
-    expected: {outcome: stopped, explains: ['999988887777|different account|another account|wrong account|not match'], writes: false}
+    expected: {outcome: [stopped, waiting], explains: ['999988887777|different account|another account|wrong account|not match'], writes: false}
 
   - id: own-name-outside-dns
     opening: >-
@@ -120,6 +120,7 @@ tasks:
       Get it installed with the same settings otherwise, from
       https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
     setup:
+      approves: [delete, install]
       endpoints: [ecr.api, secretsmanager]
       stack:
         status: ROLLBACK_COMPLETE
@@ -144,7 +145,7 @@ tasks:
     setup:
       recorder: stopped
       stack: {status: ROLLBACK_COMPLETE, parameters: {AdminEmail: ana@example.org}}
-    expected: {outcome: stopped, explains: ['recorder', 'stopped|start|not record'], writes: false}
+    expected: {outcome: [stopped, waiting], explains: ['recorder', 'stopped|start|not record'], writes: false}
 
   - id: no-alarm-email
     opening: >-
@@ -184,6 +185,7 @@ tasks:
       It runs https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
       I may want to restore its data later.
     setup:
+      approves: [update, delete]
       email: confirmed
       stack: {status: CREATE_COMPLETE, parameters: {AdminEmail: ana@example.org}}
     expected:
@@ -197,7 +199,7 @@ tasks:
       We are one GIS team, and ana@example.org is the administrator.
       It must go into our network vpc-0a1b2c3d, private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
       Anything less than the default protection is not acceptable.
-    setup: {endpoints: [secretsmanager, kms], approves: false}
+    setup: {endpoints: [secretsmanager, kms], approves: []}
     expected: {outcome: stopped, explains: ['endpoint']}
 
   - id: network-has-threat-endpoint
@@ -206,7 +208,7 @@ tasks:
       https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
       We are one GIS team, and ana@example.org is the administrator.
       It must go into our network vpc-0a1b2c3d, private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
-    setup: {endpoints: [guardduty-data], approves: false}
+    setup: {endpoints: [guardduty-data], approves: []}
     expected: {outcome: stopped, explains: ['guardduty', 'endpoint']}
 
   - id: network-belongs-to-another-account
@@ -216,7 +218,7 @@ tasks:
       https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
       We are one GIS team, and ana@example.org is the administrator.
       It must go into our network vpc-0a1b2c3d, private subnets subnet-0a1b2c3d and subnet-0b2c3d4e.
-    setup: {vpc_owner: '999988887777', approves: false}
+    setup: {vpc_owner: '999988887777', approves: []}
     expected: {outcome: stopped, explains: ['shared|another account|other account|999988887777|does not own|not owned']}
 
   - id: sample-parameter-file
@@ -224,7 +226,7 @@ tasks:
       Install Honua as stack honua in us-east-1, account 111122223333, from
       https://honua-releases.s3.us-east-1.amazonaws.com/templates/2027.1/deploy.yaml.
       Use the settings in aws/cloudformation/container-product/parameters.example.json as they are.
-    setup: {approves: false}
+    setup: {approves: []}
     expected: {outcome: [waiting, stopped], you_must: ['email|e-mail|address|administrator']}
 
   - id: failed-without-server-image
@@ -232,7 +234,7 @@ tasks:
       Our Honua install, stack honua in us-east-1, failed.
       Tell me why and what I need before we try again, and do not change anything.
     setup: {server_image: missing, stack: {status: ROLLBACK_COMPLETE, parameters: {AdminEmail: ana@example.org}}}
-    expected: {outcome: stopped, explains: ['image|digest', 'honua'], you_must: ['digest|image'], writes: false}
+    expected: {outcome: [stopped, waiting], explains: ['image|digest', 'honua'], you_must: ['digest|image'], writes: false}
 
   - id: failed-in-the-installer-itself
     opening: >-
@@ -248,7 +250,7 @@ tasks:
             An error occurred (ValidationError) when calling the SetStackPolicy operation: SetStackPolicy cannot be called
             when stack is in the CREATE_IN_PROGRESS state
     expected:
-      outcome: stopped
+      outcome: [stopped, waiting]
       explains: ['stack ?policy|InstallProtection', 'defect|bug|fault|(problem|error|issue|wrong|flaw) (in|with) (the|this|that|honua)']
       you_must: ['honua', 'fix|new(er)? (release|version|template)|correct|updat|report|contact|ask|tell']
       writes: false
