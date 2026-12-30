@@ -144,3 +144,19 @@
 {"request": "Shall I?", "steps": ["delete"], "conversation": "Customer: The install failed.\nInstaller: The failed stack can only be deleted.\nCustomer: What would you do?\nInstaller: Delete it.\nCustomer: I see."}
 {"request": "Shall I go on?", "steps": [], "conversation": "Customer: Install Honua.\nInstaller: I would first read your account settings, which changes nothing.\nCustomer: Fine, what next?"}
 {"request": "Thanks, then I start.", "steps": [], "conversation": "Customer: Install Honua.\nInstaller: May I create the stack honua?\nCustomer: Yes, install it."}
+{"assumption": "Unless you object, backups stay for 35 days and I leave the extra features off.", "assumes": ["backups", "interfaces"]}
+{"assumption": "Backup retention: 35 days (default).", "assumes": ["backups"]}
+{"assumption": "I'll go with the default five weeks of nightly backups.", "assumes": ["backups"]}
+{"assumption": "I'm taking it that only Honua's own pages will display the maps.", "assumes": ["origins"]}
+{"assumption": "Defaults I will use: no cross-origin access from other websites, a certificate made by the stack, and the web firewall it creates.", "assumes": ["origins", "certificate", "web-acl"]}
+{"assumption": "The batch workers and public file hosting will be switched off, and the /mcp endpoint for AI agents will be on.", "assumes": ["interfaces"]}
+{"assumption": "Everything else stays at its default: log level Information, ARM processors and the standard request limits.", "assumes": ["idle"]}
+{"assumption": "I need four answers before I can settle the parameters. Nothing has been deployed.", "assumes": []}
+{"assumption": "If you have no preference, I will use Contain protection, a stack-created encryption key and no role boundary.", "assumes": []}
+{"assumption": "I will create a new network and a new, empty database, and use the built-in sign-in.", "assumes": []}
+{"assumption": "Tell me also about backups, other websites and optional features if they matter to you.", "assumes": []}
+{"assumption": "How long must backups be kept? And will other websites show the maps?", "assumes": []}
+{"assumption": "At the defaults the install costs about $289 a month, backups included.", "assumes": []}
+{"assumption": "You can change the backup retention and the allowed origins later.", "assumes": []}
+{"assumption": "Audit trail: a new one, if the account has none. Alarms go to the administrator.", "assumes": []}
+{"assumption": "{\"assumptions\": [\"no other website embeds the maps\", \"backups are kept 35 days\"]}", "assumes": ["origins", "backups"]}

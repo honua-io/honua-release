@@ -143,6 +143,10 @@ class StackOperations:
     def _cloudformation_get_template_summary(self, options: dict) -> dict:
         return {'Parameters': [{'ParameterKey': name, **schema} for name, schema in self.choice.parameters.items()]}
 
+    def _cloudformation_validate_template(self, options: dict) -> dict:
+        return {'Parameters': [{'ParameterKey': name, 'DefaultValue': str(schema.get('Default', '')), 'NoEcho': False}
+                               for name, schema in self.choice.parameters.items()], 'Capabilities': ['CAPABILITY_IAM']}
+
     def _cloudformation_create_change_set(self, options: dict) -> dict:
         return self._change_set(options, options.get('change-set-type', ['UPDATE'])[0])
 

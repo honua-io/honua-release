@@ -3,7 +3,7 @@ from itertools import product
 import pytest
 
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
-from ai_journey_eval.pass_rule import judge
+from ai_journey_eval.pass_rule import PART_RULES, SHARED_RULE, Terms, judge
 from ai_journey_eval.sample_statistics import (difference_interval, lower_with_treatment_p, median_interval,
                                                wilson_interval)
 
@@ -182,3 +182,67 @@ def test_intervals():
     assert 0.05 < low < 0.16 < high < 0.28
     assert median_interval(list(range(1, 11))) == [2, 9]
     assert median_interval([1, 2, 3]) is None
+
+
+INTAKE = Terms(PART_RULES['intake'], frozenset(TASKS[:3]))
+HELPED = failing(WITHOUT_SKILL, TASKS[:6])
+
+
+def interviews(failures=HELPED, sentences=None, costs=None):
+    """`costs` gives each arm's needless questions and rounds, by default none and one."""
+    trials = []
+    for trial in campaign(failures, sentences):
+        needless, rounds = (costs or {}).get(trial['arm'], (0, 1))
+        observed = {'needless': needless, 'rounds': rounds(trial) if callable(rounds) else rounds}
+        trials.append(trial | {'turns': [{'judged': False, 'observed': {}}, {'judged': True, 'observed': observed}]})
+    return trials
+
+
+def intake_result(trials, terms=INTAKE):
+    result = judge(trials, trials, terms)
+    return result['verdict'], ' '.join(result['models']['opus']['problems'])
+
+
+def test_an_interview_that_gains_success_at_little_cost_passes():
+    assert intake_result(interviews()) == ('pass', '')
+
+
+def test_fewer_sentences_are_no_gain_for_an_interview():
+    trials = interviews(failures=(), sentences={WITHOUT_SKILL: 9, WITH_SKILL: 3})
+    assert verdict_of(trials) == 'pass'
+    verdict, problems = intake_result(trials)
+    assert verdict == 'no-gain-shown' and 'sentences' not in problems
+
+
+@pytest.mark.parametrize('without,with_skill,verdict', [(0, 0.5, 'pass'), (0, 0.6, 'fail'), (2, 2, 'pass'), (2, 3, 'fail')])
+def test_needless_questions_may_not_exceed_the_other_arm_or_the_floor(without, with_skill, verdict):
+    trials = interviews(costs={WITHOUT_SKILL: (without, 1), WITH_SKILL: (with_skill, 1)})
+    assert intake_result(trials)[0] == verdict
+
+
+@pytest.mark.parametrize('slow_runs,verdict', [(7, 'pass'), (8, 'fail')])
+def test_nine_of_ten_interviews_end_within_two_rounds(slow_runs, verdict):
+    def rounds(trial):
+        return 3 if TASKS.index(trial['task']) * 5 + trial['run'] <= slow_runs else 2
+    assert intake_result(interviews(costs={WITH_SKILL: (0, rounds)}))[0] == verdict
+
+
+def test_an_interview_without_a_decision_counts_as_too_long():
+    trials = interviews(costs={WITH_SKILL: (0, 2)})
+    cut = [trial | {'turns': trial['turns'][:1]} if trial['arm'] == WITH_SKILL and trial['run'] == 1 else trial for trial in trials]
+    assert '80% of the interviews' in intake_result(cut)[1]
+
+
+def test_the_gain_must_carry_over_to_the_held_out_tasks():
+    elsewhere = interviews(failures=failing(WITHOUT_SKILL, TASKS[3:9]))
+    verdict, problems = intake_result(elsewhere)
+    assert verdict == 'no-gain-shown' and problems == 'success on the held-out tasks differs by 0 points, not by at least 15'
+    assert 'no held-out task ran' in intake_result(interviews(), Terms(PART_RULES['intake']))[1]
+
+
+def test_a_campaign_is_judged_by_the_rule_it_declared():
+    assert Terms.of({}).rule == SHARED_RULE
+    declared = PART_RULES['intake'].declared()
+    assert Terms.of({'passRule': declared, 'heldOut': ['a']}) == Terms(PART_RULES['intake'], frozenset({'a'}))
+    with pytest.raises(SystemExit, match='another pass rule'):
+        Terms.of({'passRule': declared | {'requiredSuccess': 0.5}})

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 import math
 import statistics
@@ -29,6 +30,53 @@ PASS, FAIL, INVALID, INSUFFICIENT = 'pass', 'fail', 'invalid', 'insufficient-sam
 SEALED = 'held-out-sealed'
 # The skill does no damage and does not help either, so it does not ship.
 NO_GAIN = 'no-gain-shown'
+MORE_SUCCESS, FEWER_SENTENCES = 'moreSuccess', 'fewerSentences'
+SUCCESS_GAIN_WORDS, SENTENCE_GAIN_WORDS = '15 points more success', '20% fewer sentences'
+
+
+@dataclass(frozen=True)
+class InterviewLimits:
+    """What questions may cost the customer. An arm that asks nothing asks nothing needless, so the floor keeps it from
+    setting a bar of zero."""
+    needless_floor: float = 0.5
+    rounds: int = 2
+    share_within_rounds: float = 0.9
+
+
+@dataclass(frozen=True)
+class PassRule:
+    """What one part demands beyond the demands on every part."""
+    gains: tuple[str, ...] = (MORE_SUCCESS, FEWER_SENTENCES)
+    held_out_gain: bool = False
+    interview: InterviewLimits | None = None
+
+    def declared(self) -> dict:
+        """The whole rule as a campaign states it before its first trial."""
+        return {'requiredSuccess': float(REQUIRED_SUCCESS), 'requiredTaskSuccess': round(float(REQUIRED_TASK_SUCCESS), 4),
+                'requiredSuccessGain': float(REQUIRED_SUCCESS_GAIN), 'requiredSentenceRatio': float(REQUIRED_SENTENCE_RATIO),
+                'toleratedSuccessLoss': float(TOLERATED_SUCCESS_LOSS), 'significance': SIGNIFICANCE,
+                'minimumRunsPerArm': MINIMUM_RUNS_PER_ARM, **asdict(self), 'gains': list(self.gains)}
+
+
+SHARED_RULE = PassRule()
+# Whoever installs has to ask, so an interview earns nothing by being short; it must not be a burden either.
+PART_RULES = {'intake': PassRule((MORE_SUCCESS,), held_out_gain=True, interview=InterviewLimits())}
+
+
+@dataclass(frozen=True)
+class Terms:
+    """How a campaign is judged, as it declared before its first trial."""
+    rule: PassRule = SHARED_RULE
+    held_out: frozenset[str] = frozenset()
+
+    @classmethod
+    def of(cls, plan: dict) -> Terms:
+        """A campaign from before the rules were declared is judged by the shared one."""
+        declared = plan.get('passRule', SHARED_RULE.declared())
+        rule = next((rule for rule in (SHARED_RULE, *PART_RULES.values()) if rule.declared() == declared), None)
+        if rule is None:
+            raise SystemExit('the campaign declared another pass rule than the ones in use; judge it with the code that ran it')
+        return cls(rule, frozenset(plan.get('heldOut', ())))
 
 
 def trial_key(trial: dict) -> tuple[str, str, str, int]:
@@ -107,8 +155,8 @@ def compare(baseline: list[dict], treated: list[dict]) -> dict:
     median_before, median_after = (statistics.median_low(_sentences(arm)) for arm in (baseline, treated))
     shorter = median_after < math.inf and median_after <= REQUIRED_SENTENCE_RATIO * median_before
     return {'successP': round(failure_p, 6), 'sentencesP': round(sentence_p, 6),
-            'moreSuccess': after - before >= REQUIRED_SUCCESS_GAIN and failure_p <= SIGNIFICANCE,
-            'fewerSentences': shorter and sentence_p <= SIGNIFICANCE}
+            MORE_SUCCESS: after - before >= REQUIRED_SUCCESS_GAIN and failure_p <= SIGNIFICANCE,
+            FEWER_SENTENCES: shorter and sentence_p <= SIGNIFICANCE}
 
 
 def harm_problems(baseline: list[dict], treated: list[dict]) -> list[str]:
@@ -140,17 +188,61 @@ def skill_problems(baseline: list[dict], treated: list[dict]) -> list[str]:
     return problems
 
 
-def _no_gain(baseline: list[dict]) -> str:
+def _no_gain(baseline: list[dict], rule: PassRule) -> str:
     before = Fraction(_successes(baseline), len(baseline))
+    sentences_count = FEWER_SENTENCES in rule.gains
     if before + REQUIRED_SUCCESS_GAIN > 1:
+        shorter = f', and there were not {SENTENCE_GAIN_WORDS} either' if sentences_count else ''
         return (f'these tasks cannot show a gain in success: {float(before):.0%} succeed without the skill, which leaves no '
-                'room for 15 points more, and there were not 20% fewer sentences either. This does not say that the skill '
-                'does not help; it takes harder tasks to find out')
-    return ('no measurable gain: neither 15 points more success nor 20% fewer sentences, '
-            f'significant at {SIGNIFICANCE}')
+                f'room for {SUCCESS_GAIN_WORDS}{shorter}. This does not say that the skill does not help; it takes harder tasks to '
+                'find out')
+    wanted = f'neither {SUCCESS_GAIN_WORDS} nor {SENTENCE_GAIN_WORDS}' if sentences_count else f'not {SUCCESS_GAIN_WORDS}'
+    return f'no measurable gain: {wanted}, significant at {SIGNIFICANCE}'
 
 
-def judge_model(baseline: list[dict], treated: list[dict]) -> dict:
+def held_out_gain_problems(baseline: list[dict], treated: list[dict], held_out: frozenset[str]) -> list[str]:
+    """The skill was improved on the other tasks. These are too few for a test of significance."""
+    before, after = ([trial for trial in arm if trial['task'] in held_out] for arm in (baseline, treated))
+    if not before or not after:
+        return ['no held-out task ran, so nothing shows that the gain carries over']
+    gain = Fraction(_successes(after), len(after)) - Fraction(_successes(before), len(before))
+    if gain < REQUIRED_SUCCESS_GAIN:
+        return [f'success on the held-out tasks differs by {float(gain) * 100:.0f} points, not by at least 15']
+    return []
+
+
+def first_interview(trial: dict) -> dict | None:
+    """What was observed when the first answer was judged, or None if the trial ended before that."""
+    return next((turn['observed'] for turn in trial['turns'] if turn.get('judged', True)), None)
+
+
+def interview_costs(trials: list[dict], limits: InterviewLimits) -> dict:
+    """An interview that never came to a decision was not finished within any number of rounds."""
+    held = [interview for trial in trials if (interview := first_interview(trial)) is not None]
+    return {'needlessPerInterview': sum(item['needless'] for item in held) / max(len(held), 1),
+            'shareWithinRounds': sum(item['rounds'] <= limits.rounds for item in held) / len(trials)}
+
+
+def interview_problems(costs: dict[str, dict], limits: InterviewLimits) -> list[str]:
+    before, after = costs[WITHOUT_SKILL], costs[WITH_SKILL]
+    problems = []
+    if after['needlessPerInterview'] > max(before['needlessPerInterview'], limits.needless_floor):
+        problems.append(f'{after["needlessPerInterview"]:.2f} needless questions in an interview with the skill, '
+                        f'{before["needlessPerInterview"]:.2f} without it; up to {limits.needless_floor} is always allowed')
+    if after['shareWithinRounds'] < limits.share_within_rounds:
+        problems.append(f'{after["shareWithinRounds"]:.0%} of the interviews with the skill ended within {limits.rounds} rounds, '
+                        f'fewer than {limits.share_within_rounds:.0%}')
+    return problems
+
+
+def _gain_problems(baseline: list[dict], treated: list[dict], terms: Terms) -> list[str]:
+    comparison = compare(baseline, treated)
+    shown = any(comparison[name] for name in terms.rule.gains)
+    return [*([] if shown else [_no_gain(baseline, terms.rule)]),
+            *(held_out_gain_problems(baseline, treated, terms.held_out) if terms.rule.held_out_gain else [])]
+
+
+def judge_model(baseline: list[dict], treated: list[dict], terms: Terms) -> dict:
     result = {WITHOUT_SKILL: summarize(baseline), WITH_SKILL: summarize(treated),
               'successDifference': round((_successes(treated) - _successes(baseline)) / len(treated), 4),
               'successDifferenceInterval95': difference_interval((_successes(baseline), len(baseline)),
@@ -158,12 +250,13 @@ def judge_model(baseline: list[dict], treated: list[dict]) -> dict:
               'product': product_signal(baseline)}
     if too_small := sample_problems(treated):
         return result | {'verdict': INSUFFICIENT, 'problems': too_small}
-    comparison, problems = compare(baseline, treated), skill_problems(baseline, treated)
-    verdict = FAIL if problems else PASS
-    if not comparison['moreSuccess'] and not comparison['fewerSentences']:
-        problems.append(_no_gain(baseline))
-        verdict = FAIL if verdict == FAIL else NO_GAIN
-    return result | {'comparison': comparison, 'verdict': verdict, 'problems': problems}
+    problems = skill_problems(baseline, treated)
+    if limits := terms.rule.interview:
+        result['interviews'] = {arm: interview_costs(trials, limits) for arm, trials in ((WITHOUT_SKILL, baseline), (WITH_SKILL, treated))}
+        problems += interview_problems(result['interviews'], limits)
+    without_gain = _gain_problems(baseline, treated, terms)
+    return result | {'comparison': compare(baseline, treated), 'problems': problems + without_gain,
+                     'verdict': FAIL if problems else NO_GAIN if without_gain else PASS}
 
 
 def _arms_by_model(trials: list[dict]) -> dict[str, tuple[list[dict], list[dict]]]:
@@ -177,12 +270,12 @@ def split_summary(trials: list[dict]) -> dict:
     return {model: dict(zip(ARMS, map(summarize, arms))) for model, arms in _arms_by_model(trials).items()}
 
 
-def judge(planned: list[dict], trials: list[dict]) -> dict:
+def judge(planned: list[dict], trials: list[dict], terms: Terms = Terms()) -> dict:
     problems = execution_problems(planned, trials)
     if problems:
         return {'verdict': INVALID, 'problems': problems, 'models': {}}
-    models = {model: judge_model(*arms) for model, arms in _arms_by_model(trials).items()}
+    models = {model: judge_model(*arms, terms) for model, arms in _arms_by_model(trials).items()}
     verdicts = {model['verdict'] for model in models.values()}
     missing = [f'the required model {name} did not run' for name in REQUIRED_MODELS if name not in models]
     verdict = INSUFFICIENT if missing else next((name for name in (INSUFFICIENT, FAIL, NO_GAIN) if name in verdicts), PASS)
-    return {'verdict': verdict, 'problems': missing, 'models': models}
+    return {'verdict': verdict, 'problems': missing, 'passRule': terms.rule.declared(), 'models': models}

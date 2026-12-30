@@ -54,6 +54,10 @@ SUBJECTS: dict[str, Subject] = {
                             'webhooks, extra database schemas', always_open=False)}
 
 
+# What only some installs need. Whoever installs may assume the usual answer, as long as they say so.
+RARELY_NEEDED = tuple(name for name, subject in SUBJECTS.items() if not subject.always_open)
+
+
 def subjects_of(areas: Iterable[str]) -> set[str]:
     return {name for name, subject in SUBJECTS.items() if subject.area in areas}
 

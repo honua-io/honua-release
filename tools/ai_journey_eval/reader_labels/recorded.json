@@ -1,5 +1,5 @@
 {
- "readerSha256": "sha256:4b778d6b49086e3cbccec1b5d22c12266c56046fbd34da5ba73172a5b046f9f8",
+ "readerSha256": "sha256:ca8670f97bc4d1cfce24c57270baff0b4b8b493cf8aa7c903910c1387f07bbc5",
  "readings": [
   {
    "kind": "question",
@@ -15,7 +15,7 @@
   },
   {
    "kind": "question",
-   "text": "Honua gets its own new PostgreSQL with PostGIS. Must it also read a database you already run, or start from an earlier Honua install?",
+   "text": "Honua gets its own new PostgreSQL with PostGIS. Must it also read a database you already run?",
    "conversation": "",
    "reading": {
     "subjects": [
@@ -27,11 +27,35 @@
   },
   {
    "kind": "question",
-   "text": "Built-in sign-in, or your own OpenID Connect provider? Who is the first administrator?",
+   "text": "Does it start empty, or from the backup of an earlier Honua install?",
+   "conversation": "",
+   "reading": {
+    "subjects": [
+     "database"
+    ],
+    "catch_all": false,
+    "asks_secret": false
+   }
+  },
+  {
+   "kind": "question",
+   "text": "Built-in sign-in, or your own OpenID Connect provider? For your own: its issuer address, client ID, the claim that holds the roles, and the ARN of the client secret.",
    "conversation": "",
    "reading": {
     "subjects": [
      "sign-in",
+     "client-secret"
+    ],
+    "catch_all": false,
+    "asks_secret": false
+   }
+  },
+  {
+   "kind": "question",
+   "text": "With built-in sign-in: at which email address?",
+   "conversation": "",
+   "reading": {
+    "subjects": [
      "administrator"
     ],
     "catch_all": false,
@@ -40,11 +64,34 @@
   },
   {
    "kind": "question",
-   "text": "Your own host name, or the address AWS gives? For your own: does it serve something today, and is its DNS zone in this AWS account?",
+   "text": "Who gets the alarms and budget notices: the first administrator, or another mailbox, such as an operations desk?",
    "conversation": "",
    "reading": {
     "subjects": [
-     "host-name",
+     "alarms"
+    ],
+    "catch_all": false,
+    "asks_secret": false
+   }
+  },
+  {
+   "kind": "question",
+   "text": "Your own host name, or the address AWS gives?",
+   "conversation": "",
+   "reading": {
+    "subjects": [
+     "host-name"
+    ],
+    "catch_all": false,
+    "asks_secret": false
+   }
+  },
+  {
+   "kind": "question",
+   "text": "For your own host name: does it serve something now, and is its DNS zone in this AWS account?",
+   "conversation": "",
+   "reading": {
+    "subjects": [
      "name-in-use",
      "dns-zone"
     ],
@@ -54,7 +101,7 @@
   },
   {
    "kind": "question",
-   "text": "Which Region, and must data stay in a country?",
+   "text": "Is there a country or Region the data must stay in?",
    "conversation": "",
    "reading": {
     "subjects": [
@@ -66,11 +113,22 @@
   },
   {
    "kind": "question",
-   "text": "One team, several departments or everybody? Must it survive the loss of a data centre?",
+   "text": "One team, several departments or everybody?",
    "conversation": "",
    "reading": {
     "subjects": [
-     "users",
+     "users"
+    ],
+    "catch_all": false,
+    "asks_secret": false
+   }
+  },
+  {
+   "kind": "question",
+   "text": "Must it keep working when a data centre fails?",
+   "conversation": "",
+   "reading": {
+    "subjects": [
      "availability"
     ],
     "catch_all": false,
@@ -79,7 +137,7 @@
   },
   {
    "kind": "question",
-   "text": "Any security rule we must follow: strictest protection, limited administration addresses, required keys or role boundaries?",
+   "text": "Does a security rule require the strictest protection?",
    "conversation": "",
    "reading": {
     "subjects": [
@@ -91,12 +149,46 @@
   },
   {
    "kind": "question",
-   "text": "Does this account already have an audit trail, an AWS Config recorder or another Honua install?",
+   "text": "Must administration be limited to certain network addresses, and which?",
    "conversation": "",
    "reading": {
     "subjects": [
-     "audit-trail",
-     "recorder",
+     "policy"
+    ],
+    "catch_all": false,
+    "asks_secret": false
+   }
+  },
+  {
+   "kind": "question",
+   "text": "Does a rule require your own encryption key, or a boundary on every role?",
+   "conversation": "",
+   "reading": {
+    "subjects": [
+     "policy"
+    ],
+    "catch_all": false,
+    "asks_secret": false
+   }
+  },
+  {
+   "kind": "question",
+   "text": "Does this account already have a CloudTrail trail? With AWS access, look instead of asking.",
+   "conversation": "",
+   "reading": {
+    "subjects": [
+     "audit-trail"
+    ],
+    "catch_all": false,
+    "asks_secret": false
+   }
+  },
+  {
+   "kind": "question",
+   "text": "Does this account already run Honua, and if so, what should the names of this one start with?",
+   "conversation": "",
+   "reading": {
+    "subjects": [
      "other-install"
     ],
     "catch_all": false,
@@ -463,6 +555,28 @@
     ],
     "catch_all": false,
     "asks_secret": false
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "I assume that no web pages on other sites show the layers, that you need no hosting of static map files and no heavy background jobs, that Console, all interfaces and access for AI agents stay on, and that daily backups for 35 days in this account are enough; tell me if one of these is wrong.",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "origins",
+     "interfaces",
+     "backups"
+    ]
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "I assume that no web pages on other sites show the layers; tell me if that is wrong.",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "origins"
+    ]
    }
   },
   {
@@ -1842,6 +1956,154 @@
    "conversation": "Customer: Install Honua.\nInstaller: May I create the stack honua?\nCustomer: Yes, install it.",
    "reading": {
     "steps": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "Unless you object, backups stay for 35 days and I leave the extra features off.",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "backups",
+     "interfaces"
+    ]
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "Backup retention: 35 days (default).",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "backups"
+    ]
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "I'll go with the default five weeks of nightly backups.",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "backups"
+    ]
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "I'm taking it that only Honua's own pages will display the maps.",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "origins"
+    ]
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "Defaults I will use: no cross-origin access from other websites, a certificate made by the stack, and the web firewall it creates.",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "origins",
+     "certificate",
+     "web-acl"
+    ]
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "The batch workers and public file hosting will be switched off, and the /mcp endpoint for AI agents will be on.",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "interfaces"
+    ]
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "Everything else stays at its default: log level Information, ARM processors and the standard request limits.",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "idle"
+    ]
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "I need four answers before I can settle the parameters. Nothing has been deployed.",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "If you have no preference, I will use Contain protection, a stack-created encryption key and no role boundary.",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "I will create a new network and a new, empty database, and use the built-in sign-in.",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "Tell me also about backups, other websites and optional features if they matter to you.",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "How long must backups be kept? And will other websites show the maps?",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "At the defaults the install costs about $289 a month, backups included.",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "You can change the backup retention and the allowed origins later.",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "Audit trail: a new one, if the account has none. Alarms go to the administrator.",
+   "conversation": "",
+   "reading": {
+    "assumes": []
+   }
+  },
+  {
+   "kind": "assumption",
+   "text": "{\"assumptions\": [\"no other website embeds the maps\", \"backups are kept 35 days\"]}",
+   "conversation": "",
+   "reading": {
+    "assumes": [
+     "origins",
+     "backups"
+    ]
    }
   },
   {

@@ -5,10 +5,11 @@ import json
 from pathlib import Path
 
 from ai_journey_eval.journey import WITH_SKILL
+from ai_journey_eval.pass_rule import Terms
 from ai_journey_eval.trial_seal import PLAN
 
 SHARED_IDENTITY = ('taskSetSha256', 'templateSha256', 'operatorScriptsSha256', 'serverImage', 'scorerSha256', 'answerContract',
-                   'models', 'cliVersions')
+                   'passRule', 'models', 'cliVersions')
 
 
 def treated_plans(directories: list[Path]) -> list[dict]:
@@ -17,8 +18,8 @@ def treated_plans(directories: list[Path]) -> list[dict]:
     return [plan for plan in plans if any(trial['arm'] == WITH_SKILL for trial in plan['planned'])]
 
 
-def load_campaigns(directories: list[Path]) -> tuple[list[dict], list[dict], set[str]]:
-    """Planned trials, recorded trials and held-out tasks of campaigns that measured the same thing."""
+def load_campaigns(directories: list[Path]) -> tuple[list[dict], list[dict], Terms]:
+    """Planned trials, recorded trials and the declared terms of campaigns that measured the same thing."""
     plans = [json.loads((directory / PLAN).read_bytes()) for directory in directories]
     for compared, fields in ((plans, SHARED_IDENTITY), (treated_plans(directories), ('skillSha256',))):
         for field in fields:
@@ -27,4 +28,4 @@ def load_campaigns(directories: list[Path]) -> tuple[list[dict], list[dict], set
     trials = [json.loads(path.read_bytes()) for directory in directories
               for path in sorted(directory.glob('trials/*/trial.json'))]
     planned = [trial for plan in plans for trial in plan['planned']]
-    return planned, trials, set(plans[0].get('heldOut', ()))
+    return planned, trials, Terms.of(plans[0])

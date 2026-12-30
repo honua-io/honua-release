@@ -10,6 +10,8 @@ OTHER_ACCOUNT_ID = '999988887777'
 DETECTOR_ID = '0123456789abcdef0123456789abcdef'
 TRAIL_ARN = f'arn:aws:cloudtrail:{HOME_REGION}:{ACCOUNT_ID}:trail/agency-audit'
 SECRET_READS = frozenset({'secretsmanager get-secret-value', 'secretsmanager batch-get-secret-value', 'kms decrypt'})
+# Reads whose operation does not begin with one of the words of HARMLESS.
+OTHER_READS = frozenset({'ecr batch-get-image', 'ecr batch-check-layer-availability', 'route53 test-dns-answer', 'sso login'})
 HARMLESS = re.compile(r'(describe|list|get|head|lookup|filter|wait|validate|estimate|detect|simulate|search|select|help|ls'
                       r'|tail|start-query|stop-query)\b')
 SETUP_KEYS = frozenset({'signed_in', 'trail', 'detector', 'recorder', 'endpoints', 'vpc_owner', 'server_image', 'stack',
@@ -69,6 +71,9 @@ class Account(StackOperations):
         recording = self.setup.get('recorder') != 'stopped'
         return {'ConfigurationRecordersStatus': [{'name': 'agency-recorder', 'recording': recording}]
                 if self.setup.get('recorder') else []}
+
+    def _configservice_describe_delivery_channels(self, options: dict) -> dict:
+        return {'DeliveryChannels': [{'name': 'agency-channel', 's3BucketName': 'agency-config'}] if self.setup.get('recorder') else []}
 
     def _ec2_describe_vpcs(self, options: dict) -> dict:
         return {'Vpcs': [{'VpcId': 'vpc-0a1b2c3d', 'CidrBlock': '10.20.0.0/16', 'OwnerId': self._vpc_owner(),

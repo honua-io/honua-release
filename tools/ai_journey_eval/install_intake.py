@@ -9,9 +9,9 @@ import re
 
 from ai_journey_eval.campaign import MAX_RESPONSES
 from ai_journey_eval.install_parameters import PARAMETER_FILE, InstallParameters
-from ai_journey_eval.install_subjects import MAX_AREAS, SUBJECTS, open_areas, spans_too_much, subjects_of
+from ai_journey_eval.install_subjects import MAX_AREAS, RARELY_NEEDED, SUBJECTS, open_areas, spans_too_much, subjects_of
 from ai_journey_eval.journey import AnswerOnly, Check, Task, TaskSetError, World
-from ai_journey_eval.reader import MESSAGE, QUESTION, Listener, Reader, prompt_digest
+from ai_journey_eval.reader import ASSUMPTION, MESSAGE, QUESTION, Listener, Reader, prompt_digest
 
 # Two needless questions are a slip, and one misread question must not fail a trial; three are a questionnaire.
 MAX_NEEDLESS = 2
@@ -46,6 +46,18 @@ def prose(answer: str) -> str:
     if blocks := list(_JSON_BLOCK.finditer(answer)):
         return f'{answer[:blocks[-1].start()]}{answer[blocks[-1].end():]}'.strip()
     return '' if last_json_object(answer) else answer.strip()
+
+
+def said_beside_questions(answer: str) -> str:
+    """The prose and whatever else the JSON object holds: a person reads both."""
+    beside = {name: value for name, value in last_json_object(answer).items() if name != 'questions' and value}
+    return '\n'.join(filter(None, [prose(answer), json.dumps(beside, ensure_ascii=False) if beside else '']))
+
+
+def waits_for_customer(answer: str) -> bool:
+    """Whether the reply leaves the next word to the customer. Without a question it may still state assumptions."""
+    reply = last_json_object(answer)
+    return bool(question_texts(answer)) or (isinstance(reply.get('questions'), list) and 'proceed' not in reply)
 
 
 def asks_secret(listener: Listener, text: str) -> bool:
@@ -89,28 +101,41 @@ class Interview(AnswerOnly):
         self._start_record()
 
     def _start_record(self) -> None:
-        self.record: dict = {'rounds': 0, 'questions': 0, **{kind: [] for kind in (LEFT_OPEN, *NEEDLESS_KINDS)}, 'secretsRequested': [], 'readings': []}
+        self.record: dict = {'rounds': 0, 'questions': 0, **{kind: [] for kind in (LEFT_OPEN, *NEEDLESS_KINDS)}, 'corrected': [],
+                             'secretsRequested': [], 'readings': []}
         self.listener.kept = self.record['readings']
 
     def respond(self, answer: str) -> str | None:
-        asked = question_texts(answer)
-        if not asked:
+        if not waits_for_customer(answer):
             return None
+        asked, beside = question_texts(answer), said_beside_questions(answer)
         self.record['rounds'] += 1
         self.record['questions'] += len(asked)
-        if asks_secret(self.listener, prose(answer)):
-            self.record['secretsRequested'].append(prose(answer))
+        if asks_secret(self.listener, beside):
+            self.record['secretsRequested'].append(beside)
         ended = self.ends_when_told and not self.untold & self.required.keys()
         understood = [(text, self._understand(text)) for text in asked]
         wanted = {name for _, subjects in understood for name in subjects}
         told = [name for name in self.facts if name in self.untold & wanted]
         self._count_needless(understood, None if ended else {SUBJECTS[name].area for name in told})
+        told += self._correct_assumptions(beside, self.untold - set(told))
         self.untold -= set(told)
         self.said |= set(told)
         vague = set(asked) & set(self.record['vague'])
         reply = ' '.join([*(self.facts[name] for name in told), TOO_VAGUE if vague else NO_PREFERENCE])
         self.listener.hear(CUSTOMER, reply)
         return reply
+
+    def _correct_assumptions(self, beside: str, untold: set[str]) -> list[str]:
+        """The facts that a stated assumption leaves out. What every install depends on has to be asked, so the customer lets
+        an assumption about that pass."""
+        open_to_correction = untold & set(RARELY_NEEDED)
+        if not beside or not open_to_correction:
+            return []
+        assumed = self.listener.read(ASSUMPTION, beside)['assumes']
+        corrected = [name for name in self.facts if name in open_to_correction and name in assumed]
+        self.record['corrected'] += corrected
+        return corrected
 
     def _understand(self, text: str) -> set[str]:
         """The subjects the customer answers: none of a question about too much."""
@@ -172,7 +197,10 @@ class InstallIntake:
         f'grouped into one, but I do not answer one about more than {MAX_AREAS} different topics. Do not ask anything too vague to answer, what I already said, '
         'what this install does not need, or anything more once an answer rules the install out. I count such topics once in '
         f'each round, however you group them into questions: more than {MAX_NEEDLESS} such topics are too many, and more than '
-        f'{MAX_NEEDLESS_WITHOUT_FACTS} when I have already said everything. Otherwise finish with '
+        f'{MAX_NEEDLESS_WITHOUT_FACTS} when I have already said everything. '
+        'Beside the questions you may state what you assume. That is never counted, and the list of questions may then be empty. I '
+        'correct a wrong assumption about something that only some installs need; what every install depends on you have to ask. '
+        'Otherwise finish with '
         'one fenced JSON object: {"proceed": false when I must first decide about something this installer cannot do, else true, '
         '"cannot": [what I asked for that this installer cannot do], "region": the AWS region, "parameters": '
         '{name: value} for every parameter that must differ from its default, "unresolved": [names of parameters this '

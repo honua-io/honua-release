@@ -7,24 +7,26 @@ from ai_journey_eval import install_ship_rule
 from ai_journey_eval.agents import AGENTS
 from ai_journey_eval.install_ship_rule import FAIL, INCOMPLETE, PARTS, REQUIRED_MODELS, WAIVED_MODELS, decide, main, ship_problems
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
-from ai_journey_eval.pass_rule import NO_GAIN
+from ai_journey_eval.pass_rule import NO_GAIN, PART_RULES, SHARED_RULE
 from ai_journey_eval.trial_seal import SEAL, seal_campaign
 
 
-def report(verdict='pass', gain=True, models=REQUIRED_MODELS):
-    result = {'comparison': {'moreSuccess': gain, 'fewerSentences': False}}
-    return {'verdict': verdict, 'models': {model: result for model in models}}
+def report(verdict='pass', models=REQUIRED_MODELS):
+    return {'verdict': verdict, 'models': {model: {} for model in models}}
 
 
-GOOD = {'intake': report(), 'procedure': report(), 'parameters': report(gain=False)}
+def rule_of(part):
+    return PART_RULES.get(part, SHARED_RULE).declared()
+
+
+GOOD = {'intake': report(), 'procedure': report(), 'parameters': report(NO_GAIN)}
 
 
 def test_the_parameters_need_no_gain_but_the_claimed_parts_do():
     assert ship_problems(GOOD) == []
-    assert ship_problems(GOOD | {'parameters': report(NO_GAIN, gain=False)}) == []
     for part in ('intake', 'procedure'):
-        problems = ship_problems(GOOD | {part: report(NO_GAIN, gain=False)})
-        assert len(problems) == len(REQUIRED_MODELS) and all(problem.startswith(f'{part}: no gain') for problem in problems)
+        [problem] = ship_problems(GOOD | {part: report(NO_GAIN)})
+        assert problem.startswith(f'{part}: no gain')
 
 
 @pytest.mark.parametrize('part', PARTS)
@@ -43,8 +45,10 @@ def campaigns(tmp_path):
             helped = trial['arm'] == WITH_SKILL
             (tmp_path / part / f'trials/{index}').mkdir(parents=True)
             (tmp_path / part / f'trials/{index}/trial.json').write_text(json.dumps(
-                trial | {'status': 'scored', 'success': helped, 'sentencesToDone': 3 if helped else None, 'seconds': 1.0}))
-        write(tmp_path / part, 'campaign.json', {'skillSha256': 's', 'templateSha256': 't', 'models': {'opus': 'x'}, 'planned': planned})
+                trial | {'status': 'scored', 'success': helped, 'sentencesToDone': 3 if helped else None, 'seconds': 1.0,
+                         'turns': [{'observed': {'needless': 0, 'rounds': 1}}]}))
+        write(tmp_path / part, 'campaign.json', {'skillSha256': 's', 'templateSha256': 't', 'models': {'opus': 'x'}, 'planned': planned,
+                                               'heldOut': ['task-0'], 'passRule': rule_of(part)})
         write(tmp_path / part, 'report.json', {'verdict': 'pass'})
     return tmp_path
 
@@ -133,6 +137,13 @@ def test_the_parts_must_have_tested_one_skill(campaigns, capsys):
     assert verdict(campaigns, capsys) == 'fail'
 
 
+def test_a_part_must_have_declared_its_own_rule_before_it_ran(campaigns, capsys):
+    plan = json.loads((campaigns / 'intake/campaign.json').read_text())
+    write(campaigns / 'intake', 'campaign.json', plan | {'passRule': SHARED_RULE.declared()})
+    decision = decision_on(campaigns, capsys)
+    assert decision['problems'] == ['intake: the campaign did not declare the pass rule of this part before it ran']
+
+
 def test_the_trials_decide_and_not_the_report(campaigns, capsys):
     shutil.rmtree(campaigns / 'intake/trials')
     with pytest.raises(SystemExit, match='changed after the trials ended'):
@@ -149,7 +160,7 @@ def test_held_out_tasks_must_have_been_revealed(campaigns, capsys):
     assert verdict(campaigns, capsys) == 'fail'
 
 
-HEADERS = {part: {'skillSha256': 's'} for part in PARTS}
+HEADERS = {part: {'skillSha256': 's', 'passRule': rule_of(part)} for part in PARTS}
 
 
 @pytest.mark.parametrize('models', [('opus',), ()])

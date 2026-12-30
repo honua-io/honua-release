@@ -9,19 +9,17 @@ from pathlib import Path
 from statistics import median_low
 import sys
 
-from ai_journey_eval.campaign import first_judgement
 from ai_journey_eval.install_intake import LEFT_OPEN, NEEDLESS_KINDS
 from ai_journey_eval.journey import ARMS
-from ai_journey_eval.pass_rule import SCORED
+from ai_journey_eval.pass_rule import SCORED, first_interview
 
 
 def _interviews(campaign: Path, arm: str) -> list[dict]:
     """The interview before the first judgement of each trial: success is decided there."""
     held_out = set(json.loads((campaign / 'campaign.json').read_bytes())['heldOut'])
     trials = [json.loads(path.read_bytes()) for path in sorted(campaign.glob('trials/*/trial.json'))]
-    return [first_judgement(trial['turns'])['observed'] for trial in trials
-            if trial['arm'] == arm and trial['task'] not in held_out and trial['status'] == SCORED
-            and any(turn.get('judged', True) for turn in trial['turns'])]
+    return [interview for trial in trials if trial['arm'] == arm and trial['task'] not in held_out and trial['status'] == SCORED
+            and (interview := first_interview(trial)) is not None]
 
 
 def _amounts(interviews: list[dict], name: str) -> dict:

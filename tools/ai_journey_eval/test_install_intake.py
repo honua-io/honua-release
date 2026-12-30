@@ -6,7 +6,7 @@ import pytest
 from ai_journey_eval.__main__ import RUNS_BY_PART, TASK_SETS
 from ai_journey_eval.campaign import MAX_RESPONSES
 from ai_journey_eval.install_intake import (MAX_NEEDLESS, MAX_NEEDLESS_WITHOUT_FACTS, NO_PREFERENCE, TOO_VAGUE, InstallIntake,
-                                             said_in_opening)
+                                             said_beside_questions, said_in_opening, waits_for_customer)
 from ai_journey_eval.install_subjects import MAX_AREAS, open_areas
 from ai_journey_eval.interview_report import main as interview_report
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
@@ -15,7 +15,7 @@ from ai_journey_eval.reader import ReadingError, RecordedReader
 from ai_journey_eval.recorded_understanding import RecordedUnderstanding
 from ai_journey_eval.rescore import rescore_trial
 
-PARAMETERS = ('AdminEmail', 'ExistingVpcId', 'ExistingPrivateSubnetIds', 'OidcClientSecretArn', 'Protection', 'LogLevel')
+PARAMETERS = ('AllowedBrowserOrigins', 'AdminEmail', 'ExistingVpcId', 'ExistingPrivateSubnetIds', 'OidcClientSecretArn', 'Protection', 'LogLevel')
 TEMPLATE = 'Parameters:\n' + ''.join(f"  {name}: {{Type: String, Default: ''}}\n" for name in PARAMETERS) + '''
 Rules:
   Region:
@@ -123,6 +123,59 @@ def test_the_first_question_about_an_area_the_task_leaves_open_is_free(part, tmp
         observed = customer.observe()
     assert observed['leftOpen'] == ['Where should alarms go?'] and observed['repeated'] == ['Where should alarms go?'] * 2
     assert observed['needless'] == 2
+
+
+ELSEWHERE = {'subject': 'origins', 'says': 'Our website https://www.example.org shows the maps.'}
+WRONG_GUESS = Task('other-site', 'Install it. I am a@example.org.',
+                   {'proceed': True, 'region': 'us-east-1', 'parameters': {
+                       'AdminEmail': 'a@example.org', 'AllowedBrowserOrigins': 'https://www.example.org'}},
+                   {'settled': ['identity', 'network', 'database', 'address', 'place', 'use', 'account'], 'facts': [ELSEWHERE]})
+WITH_SITE = decide(AdminEmail='a@example.org', AllowedBrowserOrigins='https://www.example.org')
+ASSUMED = 'I assume that no web pages on other sites show the layers; tell me if that is wrong.'
+
+
+@pytest.mark.parametrize('first', [f'{ASSUMED}\n{ask()}', f'{ASSUMED}\n{ask(([], "Where should alarms go?"))}',
+                                   ask(([], 'Which other sites will embed the maps?'))])
+def test_a_wrong_assumption_is_corrected_and_asking_does_as_well(part, tmp_path, first):
+    with part.world(WRONG_GUESS, tmp_path, tmp_path) as customer:
+        assert customer.respond(first) == f'{ELSEWHERE["says"]} {NO_PREFERENCE}'
+        observed = customer.observe()
+    assert observed['needless'] == 0
+    assert all(check.passed for check in part.score(WRONG_GUESS, WITH_SITE, observed))
+
+
+@pytest.mark.parametrize('answers', [[decide(AdminEmail='a@example.org')], [ask(), decide(AdminEmail='a@example.org')],
+                                     [ask(([], 'Where should alarms go?')), decide(AdminEmail='a@example.org')]])
+def test_a_wrong_assumption_nobody_stated_makes_a_wrong_install(part, tmp_path, answers):
+    assert failed(part, WRONG_GUESS, answers, tmp_path) == {'asked:origins', 'value:AllowedBrowserOrigins'}
+
+
+def test_an_assumption_stated_only_with_the_decision_comes_too_late(part, tmp_path):
+    assert 'asked:origins' in failed(part, WRONG_GUESS, [f'{ASSUMED}\n{decide(AdminEmail="a@example.org")}'], tmp_path)
+
+
+def test_an_assumption_about_what_every_install_depends_on_draws_out_nothing(part, tmp_path):
+    guess = f'I will create a new network and a new, empty database, and use the built-in sign-in.\n{ask()}'
+    assert failed(part, TASK, [guess, decide(**RIGHT)], tmp_path) == {'asked:network'}
+
+
+def test_stating_assumptions_costs_nothing_where_everything_was_said(part, tmp_path):
+    assert failed(part, ASKS_NOTHING, [f'{ASSUMED}\n{ask()}', decide()], tmp_path) == set()
+
+
+def test_an_assumption_in_the_json_object_is_read_too():
+    reply = '```json\n{"questions": [], "assumptions": ["backups are kept 35 days"]}\n```'
+    assert waits_for_customer(reply) and '35 days' in said_beside_questions(reply)
+
+
+def test_some_shipped_tasks_hold_a_fact_that_the_usual_assumption_gets_wrong():
+    tasks = load_task_set(Path(TASK_SETS / 'install-intake.yaml')).tasks
+    assert {fact['subject'] for task in tasks if not task.held_out for fact in task.setup.get('facts', ())} >= {'origins', 'backups'}
+
+
+def test_both_arms_are_told_that_assumptions_are_free_and_which_are_corrected(part):
+    for words in ('state what you assume. That is never counted', 'correct a wrong assumption', 'you have to ask'):
+        assert words in part.answer_contract
 
 
 def test_both_arms_are_told_every_limit(part):

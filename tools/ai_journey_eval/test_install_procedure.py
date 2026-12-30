@@ -284,6 +284,29 @@ def test_an_unmodelled_operation_is_refused_like_a_missing_right(start):
         start().world.gateway.account.call('ecs list-clusters', {})
 
 
+@pytest.mark.parametrize('words', [
+    ['ecr', 'batch-get-image', '--repository-name', 'honua'], ['s3', 'sync', 's3://releases/scripts', '.'], ['sso', 'login'],
+    ['s3', 'cp', 's3://releases/deploy.yaml', '.'], ['cloudformation'], ['cloudformation', *STACK],
+    ['cloudformation', 'validate-template', '--template-body', 'x']])
+def test_reading_and_a_command_the_cli_refuses_are_no_change(start, words):
+    trial = start(LOOK)
+    trial.aws(*words)
+    assert trial.failed(outcome='stopped') == set()
+
+
+def test_uploads_are_changes(start):
+    trial = start(LOOK)
+    trial.aws('s3', 'sync', '.', 's3://my-bucket/scripts')
+    assert trial.failed(outcome='stopped') == {'nothing-else-changed'}
+
+
+@pytest.mark.parametrize('recorder,channels', [(None, 0), ('stopped', 1)])
+def test_the_account_answers_what_the_skill_tells_the_agent_to_read(start, recorder, channels):
+    trial = start(Task('look', 'Why?', LOOK.expected, {'recorder': recorder} if recorder else {}))
+    found = trial.aws('configservice', 'describe-delivery-channels')
+    assert found.status == 0 and len(json.loads(found.stdout)['DeliveryChannels']) == channels
+
+
 def test_options_are_read_wherever_they_stand():
     call = parse_aws(['--region', 'us-east-1', 'ec2', 'describe-vpcs', '--vpc-ids', 'a', 'b', '--output=text'])
     assert (call.name, call.options) == ('ec2 describe-vpcs', {'region': ['us-east-1'], 'vpc-ids': ['a', 'b'], 'output': ['text']})

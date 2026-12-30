@@ -28,8 +28,8 @@ from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.install_procedure import InstallProcedure
 from ai_journey_eval.journey import ARMS, JourneyPart, TaskSet, load_task_set
 from ai_journey_eval.operate import Operate
-from ai_journey_eval.pass_rule import (PASS, REQUIRED_MODELS, SEALED, WAIVED_MODELS, execution_problems, judge, split_summary,
-                                       trial_key)
+from ai_journey_eval.pass_rule import (PART_RULES, PASS, REQUIRED_MODELS, SEALED, SHARED_RULE, WAIVED_MODELS, Terms, execution_problems,
+                                       judge, split_summary, trial_key)
 from ai_journey_eval.reader import OpusReader, ReadingError, RecordedReader
 from ai_journey_eval.recorded_campaigns import load_campaigns
 from ai_journey_eval.rescore import rescore_trial
@@ -113,6 +113,7 @@ def run(arguments: argparse.Namespace) -> int:
     header = {'schema': CAMPAIGN_SCHEMA, 'taskSetSha256': _file_digest(tasks), **part.identity(),
               'scorerSha256': _scorer_digest(part), **_about_tasks(task_set),
               'answerContract': part.answer_contract, 'skillSha256': tree_digest(skill),
+              'passRule': PART_RULES.get(None if arguments.server_image else arguments.part, SHARED_RULE).declared(),
               **_agents(arguments.models),
               'planned': planned}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
@@ -187,16 +188,16 @@ def rescore(arguments: argparse.Namespace) -> int:
     return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
 
 
-def _sealed_report(trials: list[dict], held_out: set[str]) -> dict:
+def _sealed_report(trials: list[dict], held_out: frozenset[str]) -> dict:
     """Held-out tasks show in no number: whoever improves the skill reads this report."""
     return {'verdict': SEALED, 'heldOutTasks': len(held_out),
             'tuned': split_summary([trial for trial in trials if trial['task'] not in held_out])}
 
 
-def _revealed_report(planned: list[dict], trials: list[dict], held_out: set[str]) -> dict:
-    return judge(planned, trials) | {
-        'tuned': split_summary([trial for trial in trials if trial['task'] not in held_out]),
-        'heldOut': split_summary([trial for trial in trials if trial['task'] in held_out])}
+def _revealed_report(planned: list[dict], trials: list[dict], terms: Terms) -> dict:
+    return judge(planned, trials, terms) | {
+        'tuned': split_summary([trial for trial in trials if trial['task'] not in terms.held_out]),
+        'heldOut': split_summary([trial for trial in trials if trial['task'] in terms.held_out])}
 
 
 def _reader_failures(directories: list[Path]) -> Counter:
@@ -209,13 +210,13 @@ def _reader_failures(directories: list[Path]) -> Counter:
 
 def report(arguments: argparse.Namespace) -> int:
     seals = {str(directory): require_unchanged(directory) for directory in arguments.directories}
-    planned, trials, held_out = load_campaigns(arguments.directories)
-    if not held_out or execution_problems(planned, trials):
-        result = judge(planned, trials)
+    planned, trials, terms = load_campaigns(arguments.directories)
+    if not terms.held_out or execution_problems(planned, trials):
+        result = judge(planned, trials, terms)
     elif arguments.reveal_held_out:
-        result = _revealed_report(planned, trials, held_out)
+        result = _revealed_report(planned, trials, terms)
     else:
-        result = _sealed_report(trials, held_out)
+        result = _sealed_report(trials, terms.held_out)
     result['crashedAttempts'] = sum(1 for directory in arguments.directories for _ in directory.glob(f'{CRASHED}/*/*'))
     if failures := _reader_failures(arguments.directories):
         by_arm = ', '.join(f'{count} {arm}' for arm, count in sorted(failures.items()))

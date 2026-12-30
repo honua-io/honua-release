@@ -13,7 +13,8 @@ from pathlib import Path
 import sys
 
 from ai_journey_eval.agents import AGENTS
-from ai_journey_eval.pass_rule import FAIL, INSUFFICIENT, NO_GAIN, PASS, REQUIRED_MODELS, SEALED, WAIVED_MODELS, judge
+from ai_journey_eval.pass_rule import (FAIL, INSUFFICIENT, NO_GAIN, PART_RULES, PASS, REQUIRED_MODELS, SEALED, SHARED_RULE,
+                                       WAIVED_MODELS, judge)
 from ai_journey_eval.recorded_campaigns import load_campaigns, treated_plans
 from ai_journey_eval.trial_seal import REPORT, require_unchanged
 
@@ -25,14 +26,19 @@ SAME_INPUTS = ('skillSha256', 'templateSha256', 'models')
 
 def ship_problems(reports: dict[str, dict]) -> list[str]:
     """`reports` are revealed reports by part. A part that is good without the skill gives the skill nothing to claim."""
-    problems = [f'{part}: the verdict is {reports[part]["verdict"]}, not {PASS}'
-                for part in reports if reports[part]['verdict'] not in (PASS, INSUFFICIENT, NO_GAIN)]
-    for part in CLAIMED_PARTS:
-        for model, result in reports[part].get('models', {}).items():
-            comparison = result.get('comparison', {})
-            if result.get('verdict') != INSUFFICIENT and not comparison.get('moreSuccess') and not comparison.get('fewerSentences'):
-                problems.append(f'{part}: no gain on {model}; drop that part from the skill or improve it')
+    problems = []
+    for part, report in reports.items():
+        if report['verdict'] == NO_GAIN and part in CLAIMED_PARTS:
+            problems.append(f'{part}: no gain; drop that part from the skill or improve it')
+        elif report['verdict'] not in (PASS, INSUFFICIENT, NO_GAIN):
+            problems.append(f'{part}: the verdict is {report["verdict"]}, not {PASS}')
     return problems
+
+
+def rule_problems(plans: dict[str, dict]) -> list[str]:
+    """A rule counts only if the campaign declared it before its first trial."""
+    return [f'{part}: the campaign did not declare the pass rule of this part before it ran' for part, plan in plans.items()
+            if plan.get('passRule') != PART_RULES.get(part, SHARED_RULE).declared()]
 
 
 def missing_runs(reports: dict[str, dict]) -> list[str]:
@@ -47,7 +53,7 @@ def scope() -> str:
 
 
 def decide(plans: dict[str, dict], reports: dict[str, dict]) -> dict:
-    problems, missing = [*input_problems(plans), *ship_problems(reports)], missing_runs(reports)
+    problems, missing = [*input_problems(plans), *rule_problems(plans), *ship_problems(reports)], missing_runs(reports)
     return {'verdict': FAIL if problems else INCOMPLETE if missing else PASS, 'scope': scope(), 'problems': problems,
             'missing': missing, 'partsNotRun': [part for part in PARTS if part not in reports],
             'models': {part: result.get('models', {}) for part, result in reports.items()}}
@@ -66,8 +72,7 @@ def judged_again(campaigns: list[Path]) -> dict:
             raise SystemExit(f'{campaign}: has no digest list, so its trials never finished or were not run by the harness')
     if json.loads((campaigns[-1] / REPORT).read_bytes())['verdict'] == SEALED:
         return {'verdict': SEALED}
-    planned, trials, _ = load_campaigns(campaigns)
-    return judge(planned, trials)
+    return judge(*load_campaigns(campaigns))
 
 
 def tested_plan(campaigns: list[Path]) -> dict:

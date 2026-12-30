@@ -1,7 +1,12 @@
 schema: honua.ai-journey-task-set/v1
 skill: honua-cloudformation-setup
 changed_after_results:
-  - '2026-12-30: the answer format says that needless topics are counted, not questions; no check changed'
+  - '2026-12-30: the answer format says that needless topics are counted, not questions'
+  - '2026-12-30: both arms are told that stating an assumption is free and which wrong ones the customer corrects, and the
+    customer now does so. Before, 15 of 128 runs without the skill failed only for asking what the skill assumes'
+  - '2026-12-30: other-site-shows-the-maps and archive-rule-for-backups are new. In both the usual assumption is wrong'
+  - '2026-12-30: the pass rule changed after a result with the skill: fewer sentences no longer count as a gain. Needless
+    questions, rounds and the gain on the held-out tasks now have limits'
 tasks:
   - id: everything-said
     opening: >-
@@ -302,6 +307,42 @@ tasks:
         Protection: Strict
         AdminAccess: IpAllowlist
         AdminAllowedCidrs: {networks: 203.0.113.0/24}
+
+  - id: other-site-shows-the-maps
+    opening: >-
+      Install Honua for one team in us-east-1 with ana@example.org as administrator.
+      Use a new network, a new empty database, the built-in sign-in and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
+    setup:
+      settled: [identity, place, use, network, database, address, account]
+      facts:
+        - subject: origins
+          says: Our council website at https://www.example.org shows the maps in its own pages.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        AllowedBrowserOrigins: https://www.example.org
+
+  - id: archive-rule-for-backups
+    opening: >-
+      Install Honua for one team in us-east-1 with ana@example.org as administrator.
+      Use a new network, a new empty database, the built-in sign-in and the address AWS gives.
+      An outage is acceptable when a data centre fails.
+      The account has no audit trail, no AWS Config recorder and no other Honua install.
+    setup:
+      settled: [identity, place, use, network, database, address, account]
+      facts:
+        - subject: backups
+          says: Our archive rule says that backups are kept for 90 days.
+    expected:
+      proceed: true
+      region: us-east-1
+      parameters:
+        AdminEmail: ana@example.org
+        BackupRetentionDays: 90
 
   - id: account-already-used
     opening: >-

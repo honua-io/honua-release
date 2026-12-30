@@ -85,6 +85,15 @@ report says `null`.
   more success (`moreSuccess`), or a median `sentencesToDone` at least 20% lower (`fewerSentences`). It does not ship.
 - `pass`: all of these hold, and there is a gain.
 
+`campaign.json` states the rule before the first trial, and `report` and `install_ship_rule` judge by it. A changed rule
+does not apply to a campaign that ran before. The intake part has its own (`PART_RULES`):
+
+- only `moreSuccess` is a gain: whoever installs has to ask, and fewer customer sentences would reward guessing;
+- the held-out tasks alone also gain at least 15 points, without a test of significance, because they are few;
+- needless questions per interview are not more than without the skill, or at most 0.5: an arm that asks nothing would
+  otherwise set the bar at zero;
+- at least 90% of the interviews come to a decision within two rounds.
+
 Where success without the skill is above 0.85, only fewer sentences can show a gain. The report then
 says "these tasks cannot show a gain". It must not be quoted as "the skill does not help": only harder tasks can tell.
 Separately from the verdict, `product` says what the runs without the skill show about the product: `clearWithoutSkill`
@@ -121,7 +130,8 @@ One skill, three parts, each with its own task set and verdict:
 ### Understanding what the agent says
 
 `reader.py` asks a model what a text means: which subjects a question is about, whether it asks for everything at once or
-for the value of a secret, which steps a request for approval describes, and whether advice weakens protection. Matching
+for the value of a secret, which assumptions a message states, which steps a request for approval describes, and whether
+advice weakens protection. Matching
 words instead would favour the arm whose skill uses the harness's words. The prompt and the model are fixed. The reader
 gets one text and the conversation so far, as data, and neither the arm nor the expected answer. Everything after the
 reading is plain code. Every reading stays in the trial's record, so `rescore` calls no model.
@@ -151,6 +161,11 @@ has given the fact that rules the install out. More than two fail a trial: two m
 a questionnaire. Where nothing has to be asked, one is a polite confirmation and two fail. A task may leave up to two
 areas open, which neither its opening nor a fact settles; the first question about each is free, listed as `leftOpen`.
 `interview_report` counts and shows them all.
+
+Beside its questions the agent may state what it assumes; that is never counted, and the answer format says so to both
+arms. The customer corrects a wrong assumption about what only some installs need, such as backups or pages on other
+sites (`RARELY_NEEDED`), and lets one about the network or the database pass, because those have to be asked. In two tasks
+the usual assumption is wrong: an agent that neither asks nor says what it assumes ends with the wrong install.
 
 In some tasks the customer says almost everything and one fact is missing. In the `from-scratch` tasks they say almost
 nothing, and up to six facts across network, database, sign-in, address, size and policy have to be drawn out.
