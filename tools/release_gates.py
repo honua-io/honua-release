@@ -24,6 +24,8 @@ from candidate_lock_file import GATE_PLAN, LOCK_NAME, PLATFORM_LOCK_NAME, RELEAS
 from commit_evidence import CASE_RESULTS_SCHEMA, NO_EARLIER_RELEASE, NOT_RUN, PREVIOUS_IMAGE_CASE
 from fault_proof import proof_problems, rule_problems
 import release_promise_v2 as promise
+from ai_journey_eval.pass_rule import REQUIRED_MODELS, WAIVED_MODELS
+import evidence_age
 from attempt_rule import HISTORY_LIMITS, Attempt, outcome, refused_call_fault
 
 PLAN_SCHEMA = 'honua.release-gate-plan/v1'
@@ -33,7 +35,7 @@ GATE_IDS = ('installs', 'serves', 'runs-itself', 'safe-to-change', 'agent-operat
 PROVEN, RED, NOT_PROVEN = 'proven', 'red', 'not-proven'
 BUILT, PLANNED = 'built', 'planned'
 PLAN_FIELDS = frozenset({'schema', 'producers', 'gates'})
-PRODUCER_FIELDS = frozenset({'state', 'evidence', 'liveAws', 'missing'})
+PRODUCER_FIELDS = frozenset({'state', 'evidence', 'liveAws', 'missing'}) | evidence_age.AGE_FIELDS
 GATE_FIELDS = frozenset({'id', 'promise', 'cases'})
 CASE_FIELDS = frozenset({'id', 'producer', 'missing', 'fault', 'limitation'})
 CASE_RESULTS_FIELDS = frozenset({'schema', 'producer', 'candidateLockSha256', 'cases'})
@@ -59,6 +61,7 @@ class History:
     runs: tuple = ()
     not_counted: tuple = ()
     gaps: tuple = ()
+    source_committed_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,12 +102,12 @@ class Round:
 
 @dataclass(frozen=True)
 class Question:
-    """One planned case, every case planned for the same producer, whether its result goes stale, and the fault rule it
-    must meet. A result bound to the exact server commit does not go stale."""
+    """One planned case, every case planned for the same producer, what declares how old its evidence may be, and the fault
+    rule it must meet."""
     case: str
     producer: str
     planned: frozenset
-    is_dated: bool
+    age: dict
     fault_rule: dict | None = None
 
 
@@ -123,13 +126,21 @@ def _promise_row(case: str, released: Round) -> dict:
     return next(row for row in released.release_promise['rows'] if row['id'] == case)
 
 
-def _age_problem(observed_at: object, released: Round) -> str | None:
-    """Why evidence of this moment is too old, or not dated, to say anything about the candidate now."""
-    observed, days = promise.instant(observed_at), released.release_promise['windowDays']
+def _age_problem(observed_at: object, question: Question, released: Round) -> str | None:
+    """Why evidence of this moment says nothing about the candidate now: it is not dated, expired, in the future, or from
+    before the server's source commit existed."""
+    observed, oldest = promise.instant(observed_at), evidence_age.oldest_allowed(question.age, released.now)
     if observed is None:
         return 'the evidence does not say when it was observed'
-    if not released.now - dt.timedelta(days=days) <= observed <= released.now:
-        return f'the evidence was observed at {observed_at}, not in the last {days} days'
+    if observed > released.now:
+        return f'the evidence was observed at {observed_at}, in the future'
+    if oldest is not None and observed < oldest:
+        return f'the evidence was observed at {observed_at}, not in the last {question.age[evidence_age.EXPIRES]} days'
+    committed = promise.instant(released.history.source_committed_at)
+    if committed is None:
+        return "nobody could read when the candidate's source commit was made"
+    if observed < committed:
+        return f"the evidence was observed at {observed_at}, before the candidate's source commit was made"
     return None
 
 
@@ -138,7 +149,7 @@ def _promise_receipt(question: Question, released: Round) -> CaseEvidence:
     candidate = promise.Candidate.from_lock(released.platform_lock)
     row = _promise_row(question.case, released)
     counted = row['producer']['state'] == BUILT
-    problem = promise.receipt_problem(receipt, row, candidate) or _age_problem(receipt.get('observedAt'), released)
+    problem = promise.receipt_problem(receipt, row, candidate) or _age_problem(receipt.get('observedAt'), question, released)
     return CaseEvidence(problem, [released.run_url],
                         None if counted else 'passed, but the release promise does not count this row until it is built')
 
@@ -165,6 +176,8 @@ def _promise_report(question: Question, released: Round) -> CaseEvidence:
         return CaseEvidence(f'{row.get("status")}: {row.get("reason", "no reason given")}', not_counted=not_counted)
     if not isinstance(runs, list) or not runs or not all(isinstance(run, str) for run in runs):
         return CaseEvidence('the passing row names no run')
+    if problem := _age_problem(row.get('observedAt'), question, released):
+        return CaseEvidence(problem)
     retries = row.get('retries') or []
     return CaseEvidence(None, runs + [retry['failedRun'] for retry in retries], retries=retries,
                         not_counted=not_counted)
@@ -199,7 +212,7 @@ def _case_results(question: Question, released: Round) -> CaseEvidence:
                             fault=_recorded_fault(entry))
     if contradiction := entry.get('problems') or entry.get('refusedCalls'):
         return CaseEvidence(f'the passing case reports {contradiction}')
-    if question.is_dated and (problem := _age_problem(entry.get('observedAt'), released)):
+    if problem := _age_problem(entry.get('observedAt'), question, released):
         return CaseEvidence(problem)
     if question.fault_rule and (problems := proof_problems(question.fault_rule, entry.get('proof'))):
         return CaseEvidence('; '.join(problems))
@@ -217,6 +230,16 @@ def _unknown_fields(where: str, document: dict, known: frozenset) -> list[str]:
     return [f'{where} has unknown fields {unknown}'] if unknown else []
 
 
+def _age_declaration_problems(name: str, producer: dict) -> list[str]:
+    """The rows of the release promise declare their own age, so a producer of such rows must not contradict them."""
+    if producer.get('evidence') != 'case-results':
+        contradicts = evidence_age.AGE_FIELDS & set(producer)
+        return [f'producer {name}: its rows in the release promise say how old its evidence may be'] if contradicts else []
+    if producer.get('liveAws') and evidence_age.BOUND in producer:
+        return [f'producer {name}: a live result expires']
+    return evidence_age.declaration_problems(f'producer {name}', producer)
+
+
 def _producer_problems(name: str, producer: dict) -> list[str]:
     problems = _unknown_fields(f'producer {name}', producer, PRODUCER_FIELDS)
     if producer.get('state') not in (BUILT, PLANNED) or producer.get('evidence') not in READERS \
@@ -224,7 +247,7 @@ def _producer_problems(name: str, producer: dict) -> list[str]:
         problems.append(f'producer {name}: state, evidence and liveAws are required')
     if (producer.get('state') == PLANNED) != bool(producer.get('missing')):
         problems.append(f'producer {name}: exactly the planned producers say what is missing')
-    return problems
+    return problems + _age_declaration_problems(name, producer)
 
 
 def _case_problems(case: dict, producers: dict) -> list[str]:
@@ -350,7 +373,8 @@ def _judge_planned(case: dict, plan: dict, released: Round) -> dict:
     producer = plan['producers'][case['producer']]
     if 'missing' in case:
         producer = producer | {'state': PLANNED, 'missing': case['missing']}
-    question = Question(case['id'], case['producer'], _planned_for(case['producer'], plan), producer['liveAws'], case.get('fault'))
+    age = producer if producer['evidence'] == 'case-results' else _promise_row(case['id'], released)['producer']
+    question = Question(case['id'], case['producer'], _planned_for(case['producer'], plan), age, case.get('fault'))
     judged = _judge_case(question, producer, released)
     return _with_earlier_attempts(question, judged, released) if producer['liveAws'] else judged
 
@@ -375,6 +399,11 @@ def _blocking_limits(released: Round) -> list[str]:
         return [promise.UNCHECKED_TESTERS]
 
 
+def _waived_models() -> list[str]:
+    counted = ', '.join(REQUIRED_MODELS)
+    return [f'The agent evaluations count on {counted} only. {model} was {reason}.' for model, reason in WAIVED_MODELS.items()]
+
+
 def judge(plan: dict, released: Round) -> dict:
     gates = [judge_gate(gate, plan, released) for gate in plan['gates']]
     lock = json.loads(released.lock)
@@ -386,7 +415,7 @@ def judge(plan: dict, released: Round) -> dict:
             'candidateLockSha256': released.lock_sha256, 'platformRelease': lock['platformRelease'],
             'liveAws': released.live_aws, 'run': released.run_url, 'problems': problems,
             'notCounted': [*released.history.not_counted, *_tested_nothing(plan, released.history)],
-            'limits': [*HISTORY_LIMITS, *_limitations(plan)],
+            'limits': [*HISTORY_LIMITS, *_waived_models(), *_limitations(plan)],
             'blockingLimits': blocking,
             'gates': gates}
 
@@ -431,7 +460,7 @@ def _cell(text: str) -> str:
 
 def _history(path: Path) -> History:
     found = json.loads(path.read_bytes())
-    return History(tuple(found['runs']), tuple(found['notCounted']), tuple(found['gaps']))
+    return History(tuple(found['runs']), tuple(found['notCounted']), tuple(found['gaps']), found.get('sourceCommittedAt'))
 
 
 def _round(arguments: argparse.Namespace) -> Round:

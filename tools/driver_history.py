@@ -60,6 +60,10 @@ def _begun_run(run: dict, attempts: list[dict], token: str) -> dict:
             'started': sorted({job for attempt in attempts for job in attempt['started']})}
 
 
+def _source_committed_at(candidate: promise.Candidate, token: str) -> str | None:
+    return producer_history.source_date(lambda url: window._get(url, token), candidate.server_sha) or None
+
+
 def earlier_runs(candidate: promise.Candidate, asking: tuple[int, int], token: str) -> dict:
     """The live `runs` of the server that began, oldest first, those `notCounted`, and the `gaps` in the history.
     `asking` is the ID and the number of the run that asks."""
@@ -113,7 +117,9 @@ def main(argv: list[str] | None = None) -> int:
         elif arguments.command == 'named':
             _require_named(_candidate(arguments), arguments.title)
         else:
-            found = earlier_runs(_candidate(arguments), (arguments.run_id, arguments.run_number), os.environ['GH_TOKEN'])
+            candidate, token = _candidate(arguments), os.environ['GH_TOKEN']
+            found = earlier_runs(candidate, (arguments.run_id, arguments.run_number), token) | {
+                'sourceCommittedAt': _source_committed_at(candidate, token)}
     except (OSError, ValueError, KeyError, TypeError, HTTPException) as error:
         problem = f"{type(error).__name__}: {error} {getattr(error, 'url', '')}".strip()
         found['gaps'].append(f'the history could not be read: {problem}')

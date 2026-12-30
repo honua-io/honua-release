@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "certification"))
 from execution_order import AmbiguousOrder, instant, latest_execution  # noqa: E402
 from sdk_baselines import SDK_COMPONENTS  # noqa: E402
 import static_bundle  # noqa: E402
+import evidence_age  # noqa: E402
 from attempt_rule import (  # noqa: E402
     HISTORY_LIMITS, UNKNOWN, Attempt, clean_attempt, counts_against, digests_in, not_counted, outcome)
 
@@ -47,10 +48,10 @@ PARTIAL_RUN_TITLES = ("CI affected ", "CI routed ")
 AFFECTED_RUN_TITLE, DEFERRED_RUN_TITLE = "CI affected ", "CI affected deferred "
 FULL_RUN_TITLE = "CI full "
 PRODUCER_STATES = ("built", "planned")
-CONTRACT_FIELDS = frozenset({"schema", "authority", "candidateId", "receiptSchema", "artifact", "windowDays",
+CONTRACT_FIELDS = frozenset({"schema", "authority", "candidateId", "receiptSchema", "artifact",
                              "producerPolicy", "notTesters", "rows"})
 ROW_FIELDS = frozenset({"id", "group", "required", "producer", "receipt", "observes", "criterion"})
-PRODUCER_FIELDS = frozenset({"source", "state", "repo", "workflows", "alsoTestedBy"})
+PRODUCER_FIELDS = frozenset({"source", "state", "repo", "workflows", "alsoTestedBy"}) | evidence_age.AGE_FIELDS
 UNREADABLE = "unreadable"
 UNCHECKED_TESTERS = ("the workflows that test the server without writing a receipt are listed by hand, and the scheduled check "
                      "of that list has not passed")
@@ -91,6 +92,7 @@ def _row_problems(row: dict) -> list[str]:
         return [f"row {name}: producer state must be one of {list(PRODUCER_STATES)}"]
     if unknown := (set(row) - ROW_FIELDS) | (set(producer) - PRODUCER_FIELDS):
         problems.append(f"row {name}: unknown fields {sorted(unknown)}")
+    problems += evidence_age.declaration_problems(f"row {name}", producer)
     if name == SECURITY_SUMMARY_ROW:
         if producer.get("source") != MANIFEST_INPUT or "workflows" in producer:
             problems.append(f"row {name}: must be a manifest input, not a workflow")
@@ -133,8 +135,6 @@ def contract_problems(doc: object) -> list[str]:
         problems.append(f"release promise rows must be exactly {list(ROW_IDS)} in order")
     if doc.get("receiptSchema") != RECEIPT_SCHEMA or doc.get("artifact") != "release-promise-receipts":
         problems.append("release promise must name the v2 receipt schema and the release-promise-receipts artifact")
-    if type(doc.get("windowDays")) is not int or doc["windowDays"] <= 0:
-        problems.append("release promise windowDays must be a positive integer")
     problems.extend(_not_tester_problems(doc.get("notTesters")))
     for row in rows:
         problems.extend(_row_problems(row))
@@ -242,6 +242,8 @@ def receipt_problem(doc: object, row: dict, candidate: Candidate) -> str | None:
         return "receipt names another candidate"
     if doc.get("executed") is not True:
         return "receipt does not record executed: true"
+    if doc.get("problems"):
+        return f"the passing receipt reports {doc['problems']}"
     problem = _checks_problem(doc.get("checks"))
     if problem:
         return problem
@@ -258,10 +260,10 @@ def receipt_problem(doc: object, row: dict, candidate: Candidate) -> str | None:
 
 @dataclass(frozen=True)
 class Admission:
-    """What every row is judged against: the candidate and the window ending now."""
+    """What every row is judged against. `narrowed` can only shorten the age that a row's producer declares."""
     candidate: Candidate
     now: dt.datetime
-    window: dt.timedelta
+    narrowed: dt.timedelta | None = None
     blocking_limits: tuple[str, ...] = (UNCHECKED_TESTERS,)
 
 
@@ -300,9 +302,10 @@ def _attempt_problem(run: dict, row: dict, produced: WorkflowRuns, candidate: Ca
     return receipt_problem(run.get("receipt"), row, candidate)
 
 
-def _is_fresh(run: dict, admission: Admission) -> bool:
+def _is_fresh(run: dict, row: dict, admission: Admission) -> bool:
     ended = instant(run.get("updated_at"))
-    return ended is not None and ended >= admission.now - admission.window
+    oldest = evidence_age.oldest_allowed(row["producer"], admission.now, admission.narrowed)
+    return ended is not None and (oldest is None or ended >= oldest)
 
 
 def _attempts_of(run: dict) -> list[dict]:
@@ -366,7 +369,7 @@ def _workflow_attempts(row: dict, produced: WorkflowRuns, admission: Admission) 
     before = [attempt for run, attempts in others if not _starts_later(run, latest) for attempt in attempts]
     after = [attempt for run, attempts in others if _starts_later(run, latest) for attempt in attempts if attempt.problem]
     own = _judged_attempts(latest, _attempt_problem(latest, row, produced, candidate))
-    stale = None if _is_fresh(latest, admission) else f"{workflow}: run is outside the admission window"
+    stale = None if _is_fresh(latest, row, admission) else f"{workflow}: run is older than the row allows"
     return stale, latest, [*before, *own, *after]
 
 
@@ -377,7 +380,7 @@ def _commit_bound_problem(row: dict, produced: WorkflowRuns, admission: Admissio
     except AmbiguousOrder as exc:
         return f"{produced.workflow}: {exc}", {}
     problem = next(filter(None, (_attempt_problem(run, row, produced, admission.candidate) for run in produced.runs)), None)
-    problem = problem or (None if _is_fresh(latest, admission) else "run is outside the admission window")
+    problem = problem or (None if _is_fresh(latest, row, admission) else "run is older than the row allows")
     return (f"{produced.workflow}: {problem}" if problem else None), latest
 
 
@@ -447,7 +450,8 @@ def _commit_row(row: dict, produced: WorkflowRuns, admission: Admission) -> dict
             else "no full run on the candidate commit"
         return {"status": NOT_RUN, "reason": f"{produced.workflow}: {seen}"}
     problem, run = _commit_bound_problem(row, WorkflowRuns(produced.repo, produced.workflow, naming), admission)
-    return {"reason": problem} if problem else {"status": "PASS", "reason": "pass", "runs": [run.get("html_url")]}
+    return {"reason": problem} if problem else {"status": "PASS", "reason": "pass", "runs": [run.get("html_url")],
+                                                "observedAt": run["receipt"]["observedAt"]}
 
 
 def _receipt_sha256(receipt: dict) -> str:
@@ -461,8 +465,9 @@ def _manifest_input_verdict(row: dict, supplied: dict | None, admission: Admissi
         return "manifest input actor is not trusted"
     receipt = supplied.get("receipt")
     observed = instant((receipt or {}).get("observedAt")) if isinstance(receipt, dict) else None
-    if observed is None or not admission.now - admission.window <= observed <= admission.now:
-        return "manifest input observedAt is outside the admission window"
+    oldest = evidence_age.oldest_allowed(row["producer"], admission.now, admission.narrowed)
+    if observed is None or observed > admission.now or (oldest is not None and observed < oldest):
+        return "manifest input observedAt is missing, in the future or older than the row allows"
     return receipt_problem(receipt, row, admission.candidate)
 
 
@@ -509,6 +514,7 @@ def _producer_row(row: dict, record: dict, admission: Admission) -> dict:
     return {"status": "PASS", "reason": "pass", "runs": [run["html_url"] for _, run, _ in decided],
             "receipts": [{"workflow": workflow, "runId": run.get("id"), "observedAt": run["receipt"]["observedAt"],
                           "receiptSha256": f"sha256:{_receipt_sha256(run['receipt'])}"} for workflow, run, _ in decided],
+            "observedAt": min((run["receipt"]["observedAt"] for _, run, _ in decided), key=instant),
             "retries": [{"workflow": workflow, **retry} for workflow, _, retry in decided if retry], **ignored}
 
 

@@ -133,8 +133,6 @@ def check_release_promise(f, last_trunk_success=None, now: dt.datetime | None = 
         return
     for problem in unlisted_testers(contract):
         f.error(f"release promise: {problem}")
-    for problem in unlisted_testers(contract):
-        f.error(f"release promise: {problem}")
     moment = now or dt.datetime.now(dt.timezone.utc)
     if last_trunk_success is None:
         def last_trunk_success(repo, workflow):
