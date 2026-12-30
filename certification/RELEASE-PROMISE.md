@@ -57,8 +57,7 @@ is built. `tools/validate_platform.py` fails the required `validate` check when 
 workflow that does not exist, or one with no successful trunk run in the last 30 days. That check
 reads no receipts, so a live row is not an admitted one: `full-ci`, `cite` and `aot-soak` are live
 there while their producers write no receipt that can pass (see
-[Producer changes owed by honua-server](#producer-changes-owed-by-honua-server)), and so is
-`sdk-contract` while the installed-clients suite has no SDK `import` step.
+[Producer changes owed by honua-server](#producer-changes-owed-by-honua-server)).
 
 ## Receipts
 
@@ -314,8 +313,8 @@ a failing receipt.
   published schema index.
 - `gate-contract-live.yml` requires a passing `import`, `publish` and `query` step run by the client
   classes of each of the .NET, Python and JS SDKs. The `honua` command line ships in the SDK packages but
-  does not count. The suite has no such `import` step for any of the three SDKs yet (its one import is
-  `honua admin import`), so the `sdk-contract` row fails until it does.
+  does not count. All three SDK drivers (`npm-sdk`, `pypi-sdk`, `nuget-sdk`) run `import` in
+  `sdk-admin-lifecycle`.
 - `gate-rc2-aot-soak.yml` reads `architecture` and `platformDigest` from the soak proof, which the
   honua-server producer does not write yet, so `aot-soak` fails for every candidate until it does.
 - `gate-rc2-aot-regression.yml` and `gate-rc2-aot-soak.yml` need a honua-server proof run.

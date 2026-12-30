@@ -55,8 +55,9 @@ A checkout build is never used.
 Docker, licensing disabled, no AWS. It uses `e2e/harness/compose.candidate.yml` plus
 `compose.sdk-regression.yml`. The overlay adds a generic OIDC issuer whose HS256 signing key is minted
 per run, so the operator-bearer scenarios have a bearer the candidate validates. It also adds a TCP
-database healthcheck so the server never boots against a database that is not accepting TCP yet.
-Finally it turns on the candidate's operation policy with one rule: `service.publish` requires
+database healthcheck so the server never boots against a database that is not accepting TCP yet,
+enables `postgis_raster` with `postgis.gdal_enabled_drivers=PNG` for the `sdk-admin-lifecycle` raster
+import step, and turns on the candidate's operation policy with one rule: `service.publish` requires
 approval. Every other operation, including the admin REST publish the SDK scenarios use, is
 unchanged. That rule is what makes the governed proposal path in `cli-workflow` observable.
 
@@ -151,7 +152,7 @@ environment and reach each runner, `honua` command and proxy session only as the
 | Scenario | Steps (oracle) | Proves |
 |---|---|---|
 | `sdk-auth` | API-key query (row count = fixture rows); bearer admin `listServices` (fixture service listed); bearer query (row count); anonymous query (SDK raises an authentication refusal: 401, 403 or 499) | The SDK authenticates with an API key and with an operator bearer, and surfaces a refused anonymous call as an error, not an empty success. |
-| `sdk-admin-lifecycle` | create datasource (id); test datasource (healthy); publish service and layer (names, enabled, id); list layers (published layer enabled); served (row count); unpublish (`enabled=false`); query unpublished (not found, 404) | An operator can publish and retire a layer entirely through the SDK's admin client. |
+| `sdk-admin-lifecycle` | create datasource (id); test datasource (healthy); publish service and layer (names, enabled, id); list layers (published layer enabled); served (row count); import raster into the published layer (positive raster id, layer id, fixture name, SRID, dimensions and band count); unpublish (`enabled=false`); query unpublished (not found, 404) | An operator can publish, import into, and retire a layer entirely through the SDK's admin client. |
 | `sdk-geoservices` | query with the fixture filter (attributes and exact ordinates); ids; count; resolve edit object ids; `applyEdits` add, attribute-only update and delete; post-edit state; add attachment; query attachments (name, type, size) | FeatureServer read, edit and attachment workflows return exactly the fixture's features, ids and ordinates. |
 | `sdk-ogc-features` | items in the fixture bbox (ids and ordinates); one item (properties and ordinates) | OGC API Features reads. |
 | `sdk-ogc-tiles` | vector tile (one polygon at the projected fixture bounds); PNG tile (sample pixels painted inside the fixture polygon, transparent outside); empty tile | OGC API Tiles in both encodings. |
