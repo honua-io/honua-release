@@ -15,7 +15,7 @@ from .evaluator import evaluate_case
 from .evidence_reads import read_source, with_one_retry
 from .injectors import TargetContext, verify_target_before_injection
 from .mixed_load import MixedLoadRollingUpdate
-from .models import CaseObservation, CaseResult, CaseSpec, OutcomeStatus
+from .models import CaseObservation, CaseResult, CaseSpec, OutcomeStatus, ProbeResult
 from .ops_inbox import described, distinct_kinds, inbox_record
 from .phase_times import (
     AWAITING_HEALTH,
@@ -84,6 +84,7 @@ class CaseRunner:
         self._session = CaseSession(harness, spec, probe)
         self._procedure = self.procedure_type(spec)(harness, self._session, context)
         self._changes_before_recovery: list[str] = []
+        self._read_back: ProbeResult | None = None
 
     def procedure_type(self, spec: CaseSpec) -> type[Procedure]:
         return PROCEDURES[spec.case_id]
@@ -97,7 +98,7 @@ class CaseRunner:
         # Any failure is a red case; the next line still has to undo what the case did.
         except Exception as error:  # noqa: BLE001
             observation = self._unmeasured()
-            problems.append(describe(error))
+            problems += [describe(error), *self._found_before_it_broke_off()]
         self._harness.phases.enter(COLLECTING_CAUSE)
         notes = self._notes()
         evidence, uncollected = self._cause_evidence()
@@ -105,6 +106,13 @@ class CaseRunner:
         problems += uncollected + self._clean_up()
         return replace(observation, error="; ".join(problems), notes=notes, cause_evidence=evidence,
                        rig_faults=self._harness.take_rig_faults())
+
+    def _found_before_it_broke_off(self) -> list[str]:
+        """What went wrong before the error, which would otherwise be lost with the measurements."""
+        changes, read_back = self._changes_before_recovery, self._read_back
+        return [*([f"the run itself changed AWS before the recovery: {', '.join(changes)}"] if changes else []),
+                *(["not every acknowledged write of the probe was read back"] if read_back and not read_back.matched
+                  else [])]
 
     def _inject(self) -> None:
         self._harness.phases.enter(PREPARING)
@@ -131,14 +139,14 @@ class CaseRunner:
         self._session.settle_inbox(self._procedure.quiet_inbox_seconds)
         phases.enter(CHECKING_OUTCOME)
         self._session.require_lasting_recovery()
-        probe = self._session.verify_probe()
+        self._read_back = self._session.verify_probe()
         judged_seconds, clock = self._procedure.judged_recovery(recovery)
         entries = self._session.judged_inbox_entries()
         return replace(
             self._unmeasured(),
             recovery_seconds=judged_seconds,
             recovery_clock=clock,
-            data_probe=probe,
+            data_probe=self._read_back,
             operator_actions=len(self._changes_before_recovery),
             ops_inbox_entries=distinct_kinds(entries),
             ops_inbox_records=tuple(self._harness.redacted([inbox_record(entry) for entry in entries])),

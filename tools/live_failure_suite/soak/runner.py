@@ -20,6 +20,7 @@ from .candidate_runs import digest_of
 from .faults import Fault
 from .plan import PlannedInjection, SoakPlan
 from .report import NO_TIME_LEFT, InjectionVerdict, SoakRun
+from .rig_evidence import NO_LASTING_QUIET_KNOWN
 from .steady_load import LONGEST_SILENCE_SECONDS, QUIET_SECONDS, LoadIdentity, SteadyLoad
 
 ATTEMPT_TAG_KEY = "HonuaGateAttempt"
@@ -107,7 +108,7 @@ class SoakRunner(SuiteRunner):
             seconds, problems = self._settle()
         except Exception as error:  # noqa: BLE001
             # The case has its result, which must not be lost with the wait after it.
-            seconds, problems = None, [f"nobody knows whether the install came back to normal: {describe(error)}"]
+            seconds, problems = None, [NO_LASTING_QUIET_KNOWN + describe(error)]
         explained = item.fault.explained_alarms(self._context.stack_variant)
         problems += self._load_problems(started) + [
             f"an alarm this fault does not explain: {title}"

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 import re
 from typing import Any, ClassVar
 
+from ..aws_calls import INSTALLER_UPDATE_SCRIPT
 from ..case_session import Recovery
 from ..change_sets import ChangeSetRunner
 from ..injectors import build_update_request
@@ -167,6 +168,6 @@ class WatchdogStopped(ToldFault, ChangeSetProcedure):
             injection, parameters={**injection.parameters, "parameterValue": self.fault_before}))
         request = build_update_request(undo, self.context, self.harness.stack.description())
         update = self.harness.aws.noting_refusal(
-            "the installer's update script", lambda: self.harness.installer_update(request))
+            INSTALLER_UPDATE_SCRIPT, lambda: self.harness.installer_update(request))
         self.repair.review(update)
         self.repair.execute(update)

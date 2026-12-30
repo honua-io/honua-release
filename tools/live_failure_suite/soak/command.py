@@ -254,7 +254,7 @@ def _add_combine_parser(commands: Any) -> None:
     combine.add_argument("--run-id", type=int, required=True, help="The run whose parts are to prove the image.")
     combine.add_argument("--repository", default="honua-io/honua-release")
     combine.add_argument("--rig-faults", default="", metavar="ATTEMPT=EVIDENCE",
-                         help="One line for each red attempt whose install AWS refused to let the suite create.")
+                         help="One line for each red attempt that a refused AWS call of the suite caused.")
     combine.add_argument("--explanations", default="", metavar="ATTEMPT=TEXT",
                          help="One line for each red attempt of any server, with its cause. It changes no result.")
     combine.add_argument("--claims", default="", metavar="FAULT,...",

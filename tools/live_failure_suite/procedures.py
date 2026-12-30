@@ -7,6 +7,7 @@ from typing import Any, Callable, ClassVar
 
 from launch_stack_aws import AwsCommandError
 
+from .aws_calls import INSTALLER_UPDATE_SCRIPT
 from .case_session import CaseSession, Harness, Recovery
 from .cause_evidence import EvidenceSource, Fact
 from .change_sets import ChangeSetRunner
@@ -252,7 +253,7 @@ class ChangeSetProcedure(Procedure):
             if "ParameterValue" in item
         }
         self.update = self.harness.aws.noting_refusal(
-            "the installer's update script", lambda: self.harness.installer_update(request))
+            INSTALLER_UPDATE_SCRIPT, lambda: self.harness.installer_update(request))
         self.changes.review(self.update)
         self.timeline.note_prior_tasks()
         self.session.observers.append(self.timeline.look_for_new_task)

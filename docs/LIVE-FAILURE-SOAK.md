@@ -70,25 +70,29 @@ own count, or when a part of the run ran again although an attempt of it was goo
 A run or a part that, by GitHub's record of its steps, never began to create its install tested nothing. It does not
 count, but the verdict lists each one with its reason and who started it.
 
-**The only excuse.** A red attempt is excused only when AWS refused the suite's own role a call while the suite created the
-install, so nothing was injected yet. The verdict accepts it when all of these hold:
+**The only excuse.** A red attempt is excused only when AWS refused a call that the suite made itself, while it created the
+install or during the soak. The verdict accepts it when all of these hold:
 
-- the attempt's record names that call and the step it ended, and no other step failed;
+- the attempt's record names the call, its code and its time, and its `rigReasons` explain word for word all that went
+  wrong; a finding about the server, before the refused call or after it, keeps the attempt red;
 - its install was proven to be deleted;
 - the proving run has a good attempt of the same part with the same seed, minutes, variant and catalogue;
 - no other attempt of that part is excused, in all runs together.
 
+A refused call of anyone else excuses nothing: neither one of the server nor one of the installer's update script. A case
+that a refused call broke off after its limit was over is late, and an inbox entry that such a case had not judged yet
+counts as a finding, also when it was the expected one.
+
 **Everything else stays with the server commit**: lost work, an unhealed fault, a late recovery, an alarm, an inbox entry
-or a wording the catalogue does not expect, load that stood still, time that ran out, a call that AWS refused during the
-soak, an install that could not be created, signed in to or deleted. It is the same when the suite itself was wrong: if it
-changed something on AWS before the recovery, nobody knows whether the server would have healed. Only a new commit of the
-server starts clean.
+or a wording the catalogue does not expect, load that stood still, time that ran out, an install that could not be
+created, signed in to or deleted. It is the same when the suite itself was wrong: if it changed something on AWS before
+the recovery, nobody knows whether the server would have healed. Only a new commit of the server starts clean.
 
 **The history stays visible.** The verdict of a later server lists every red attempt of the earlier ones with what it
 found. `soak_explanations`, `ATTEMPT=TEXT`, adds the cause someone found; without it the verdict says that none was given.
 Neither changes a result.
 
-After a refused creation, repeat only the red part with GitHub's "Re-run failed jobs". A run keeps its inputs, so its own
+After a refused call, repeat only the red part with GitHub's "Re-run failed jobs". A run keeps its inputs, so its own
 verdict then still fails; ask for one that knows the excuse. An attempt is named as in the name of its report,
 `<run id><two digits of the part>-<attempt>`:
 

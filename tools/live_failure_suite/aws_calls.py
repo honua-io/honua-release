@@ -13,6 +13,7 @@ from .waiting import Clock
 READ_OPERATION_PREFIXES = ("describe-", "filter-", "get-", "list-")
 MAX_PAGES = 50
 REFUSAL_FILE = "refused-call.json"
+INSTALLER_UPDATE_SCRIPT = "the installer's update script"
 
 AwsCall = Callable[..., dict[str, Any]]
 Result = TypeVar("Result")
@@ -28,12 +29,18 @@ class RefusedCall:
     error: str
 
     @property
+    def is_own(self) -> bool:
+        """Whether the suite made the call itself, with its own role. A script of the installer makes its own calls."""
+        return self.called != INSTALLER_UPDATE_SCRIPT
+
+    @property
     def record(self) -> dict[str, str]:
         """All of it, for another step of the run to read back."""
         return asdict(self)
 
     def to_dict(self) -> dict[str, str]:
-        return {"called": self.called, "code": self.code, "at": self.at, "refusal": self.refusal}
+        return {"called": self.called, "code": self.code, "at": self.at, "refusal": self.refusal,
+                "isOwn": self.is_own}
 
 
 @dataclass

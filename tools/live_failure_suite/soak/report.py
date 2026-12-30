@@ -17,6 +17,7 @@ from .faults import FAULTS, NOT_COVERED, ExpectedOutcome
 from .ledger import LedgerVerdict
 from .plan import PlannedInjection, SoakPlan
 from .procedures import OVERLAP_NOTE
+from .rig_evidence import RigEvidence
 
 SUMMARY_SCHEMA = "honua.live-failure-soak/v3"
 MAX_CELL_CHARACTERS = 400
@@ -106,8 +107,21 @@ class SoakRun:
 
     @property
     def reasons(self) -> list[str]:
-        return [*(self._reason(item) for item in self.every_verdict if item.outcome not in ACCEPTED),
-                *([UNVERIFIED_WRITES] if self.ledger is None else []), *self.problems, *self.sweep_problems]
+        return [text for text, _ in self._judged_reasons()]
+
+    @property
+    def rig_reasons(self) -> list[str]:
+        """Those that a refused call of the suite explains word for word."""
+        return [text for text, is_explained in self._judged_reasons() if is_explained]
+
+    def _judged_reasons(self) -> list[tuple[str, bool]]:
+        evidence = RigEvidence(self.refused_calls)
+        is_broken_off = evidence.ended(self.problems)
+        reasons = [(self._reason(item), evidence.explains_case(item.result, item.problems) if item.result
+                    else is_broken_off) for item in self.every_verdict if item.outcome not in ACCEPTED]
+        if self.ledger is None:
+            reasons.append((UNVERIFIED_WRITES, is_broken_off and not self.load))
+        return reasons + [(text, evidence.explains(text)) for text in (*self.problems, *self.sweep_problems)]
 
     @staticmethod
     def _reason(item: InjectionVerdict) -> str:
@@ -126,7 +140,7 @@ class SoakRun:
             "schema": SUMMARY_SCHEMA, "overall": overall, "exitCode": EXIT_CODES[overall],
             **self.plan.identity, "part": self.plan.request.part, "serverDigest": self.server_digest,
             "startedAt": self.started_at, "endedAt": self.ended_at, "overlaps": overlap_counts(injections),
-            "sweepProblems": self.sweep_problems,
+            "sweepProblems": self.sweep_problems, "rigReasons": self.rig_reasons,
             "refusedCalls": [call.to_dict() for call in self.refused_calls],
             "plannedCount": len(verdicts), "executedCount": sum(result.executed for result in results),
             "counts": {name: statuses[name] for name in COUNT_KEYS},

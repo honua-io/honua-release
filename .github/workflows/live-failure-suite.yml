@@ -74,7 +74,7 @@ on:
         type: string
         default: ""
       soak_rig_faults:
-        description: For soak-verdict, ATTEMPT=EVIDENCE for each attempt whose install AWS refused to let the suite create, one a line
+        description: For soak-verdict, ATTEMPT=EVIDENCE for each red attempt that a refused AWS call of the suite caused, one a line
         required: false
         type: string
         default: ""

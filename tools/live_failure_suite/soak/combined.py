@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
 from ..models import StackVariant
-from .candidate_runs import CREATION_STEPS, ImageRuns, PartAttempt
+from .candidate_runs import ImageRuns, PartAttempt
 from .coverage import missing_proof, notices, overlap_counts, unproven_claims
 from .report import EXIT_CODES, NOT_DELETED, SUMMARY_SCHEMA, UNVERIFIED_WRITES, overall_of
 
@@ -18,6 +18,7 @@ SHARED_FACTS = ("schema", "seed", "minutes", "stackVariant", "parts", "catalogue
 REPEATED_FACTS = ("seed", "minutes", "stackVariant", "catalogue")
 OWN_VERDICT = "its own verdict is fail"
 FAILED_STEPS = "failed steps: "
+NAMED_IN_A_REFUSAL = ("called", "code", "at")
 
 
 def parse_grounds(lines: str, what: str) -> dict[str, str]:
@@ -37,7 +38,7 @@ class Question:
 
     proving_run: int
     digest: str
-    # The evidence that AWS refused the suite a call while it created the install, by attempt.
+    # The evidence that AWS refused the suite a call, by attempt.
     excuses: dict[str, str] = field(default_factory=dict)
     # Why an attempt was red, by attempt. It is shown and changes no result.
     explanations: dict[str, str] = field(default_factory=dict)
@@ -174,13 +175,14 @@ def _is_own_summary(item: PartAttempt, summary: dict[str, Any]) -> bool:
 
 
 def unexplained_problems(item: PartAttempt) -> list[str]:
-    """What a refused call does not explain. It explains an attempt only when it ended the creation of the install:
-    nothing was injected yet, so the server has not failed anything."""
+    """What the attempt's own record does not put down to a refused call of the suite. A finding about the server is
+    never explained, so an attempt that has one stays red whenever it was found."""
     problems, record = problems_of(item), item.summary or {}
-    step = record.get("refusedStep")
-    if step not in CREATION_STEPS or not record.get("refusedCalls"):
+    own = [call for call in record.get("refusedCalls") or [] if call["isOwn"]]
+    if not record.get("rigReasons") or not own or not all(call[name] for call in own for name in NAMED_IN_A_REFUSAL):
         return problems
-    explained = {*record["reasons"], UNVERIFIED_WRITES, OWN_VERDICT, FAILED_STEPS + step} - {NOT_DELETED}
+    # The step that a refused call ended is red because of it.
+    explained = {*record["rigReasons"], OWN_VERDICT, f"{FAILED_STEPS}{record.get('refusedStep')}"}
     return [problem for problem in problems if problem not in explained]
 
 

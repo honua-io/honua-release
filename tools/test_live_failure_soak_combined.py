@@ -12,12 +12,12 @@ from tools.live_failure_suite.soak import command
 from tools.live_failure_suite.soak.candidate_runs import (
     INSTALL_STEP, ImageRuns, NotCounted, PartAttempt, ServerImage, install_id)
 from tools.live_failure_suite.soak.combined import (
-    FAILED_STEPS, OWN_VERDICT, SHARED_FACTS, ImageVerdict, Question, parse_grounds)
+    OWN_VERDICT, SHARED_FACTS, ImageVerdict, Question, parse_grounds)
 from tools.live_failure_suite.soak.coverage import LEAST_PROVEN_OVERLAPS, faults_for
 from tools.live_failure_suite.soak.faults import HARD_WORKER_DEATH
 from tools.live_failure_suite.soak.plan import SoakPlan, SoakRequest, draw_plan
 from tools.live_failure_suite.soak.report import (
-    NOT_DELETED, UNVERIFIED_WRITES, SoakRun, render_markdown, with_teardown)
+    NOT_DELETED, SoakRun, render_markdown, with_teardown)
 from tools.live_failure_suite.soak.verdict_page import render_verdict
 
 HA = StackVariant.HIGH_AVAILABILITY
@@ -27,12 +27,11 @@ DELETED = {"nothingLeft": True, "left": []}
 INJECTIONS = [{"fault": name, "outcome": "healed", "overlapping": False} for name in faults_for(HA)] + [
     {"fault": "bad_config_push", "outcome": "healed", "overlapping": True}] * LEAST_PROVEN_OVERLAPS
 OF_PART = {1: INJECTIONS[:5], 2: INJECTIONS[5:]}
-REFUSED = "AwsCommandError: aws cloudformation create-stack failed (AccessDenied)"
+REFUSED = "injection 1 (ecs_task_kill) rig_fault: AWS refused the suite's own role a call"
 LOST = "3 acknowledged writes are missing"
-# What a run records when AWS refused to let the suite create its install.
-RED = {"overall": "fail", "exitCode": 1, "reasons": ["injection 1 (ecs_task_kill) not_reached", REFUSED],
-       "refusedStep": INSTALL_STEP, "ledger": None,
-       "refusedCalls": [{"called": "cloudformation create-stack", "code": "AccessDenied", "at": "t", "refusal": "r"}]}
+CALL = {"called": "logs filter-log-events", "code": "AccessDenied", "at": "t", "refusal": "r", "isOwn": True}
+# What a run records when a refused call during the soak is all that went wrong.
+RED = {"overall": "fail", "exitCode": 1, "reasons": [REFUSED], "rigReasons": [REFUSED], "refusedCalls": [CALL]}
 
 
 def attempt(part: int, run_id: int = 20, number: int = 1, **facts) -> PartAttempt:
@@ -42,8 +41,7 @@ def attempt(part: int, run_id: int = 20, number: int = 1, **facts) -> PartAttemp
     summary = {**empty, "reasons": [], "injections": OF_PART.get(part, []), "overall": "incomplete",
                "exitCode": 2, "ledger": {"acknowledgedWrites": 9}, "runToken": token, "serverDigest": DIGEST,
                "stackName": f"honua-gate-{install_id(run_id, part)}", "teardown": DELETED, **facts}
-    failed = tuple(filter(None, [facts.get("refusedStep")]))
-    return PartAttempt(run_id, commit, part, number, IMAGE, True, failed, summary)
+    return PartAttempt(run_id, commit, part, number, IMAGE, True, (), summary)
 
 
 GOOD = [attempt(1), attempt(2)]
@@ -92,7 +90,7 @@ def test_a_part_that_ran_again_after_a_refused_call_passes_with_the_evidence_of_
     assert verdict["overall"] == "pass", verdict
     shown = verdict["attempts"][0]
     assert shown["result"] == "excused" and shown["refusedCalls"] == RED["refusedCalls"]
-    assert shown["problems"] == [*RED["reasons"], FAILED_STEPS + INSTALL_STEP, OWN_VERDICT, UNVERIFIED_WRITES]
+    assert shown["problems"] == [REFUSED, OWN_VERDICT]
 
 
 def test_a_second_excused_attempt_of_a_part_is_one_too_many():
@@ -106,28 +104,22 @@ def test_each_part_may_have_one_attempt_excused():
 
 
 @pytest.mark.parametrize("facts", [
-    {"refusedCalls": []}, {"refusedStep": None}, {"refusedStep": "Run the soak"}, {"runToken": "99-1"},
-    {"reasons": [REFUSED, NOT_DELETED], "teardown": {"nothingLeft": False, "left": ["a database"]}}])
-def test_nothing_excuses_a_problem_that_no_refused_creation_explains(facts):
+    {"reasons": [LOST, REFUSED]}, {"reasons": [REFUSED, LOST]}, {"rigReasons": []}, {"refusedCalls": []},
+    {"refusedCalls": [{**CALL, "isOwn": False}]}, {"refusedCalls": [{**CALL, "at": ""}]},
+    {"refusedCalls": [{**CALL, "code": ""}]}, {"refusedCalls": [{**CALL, "called": ""}]},
+    {"teardown": {"nothingLeft": False, "left": ["a database"]}}, {"ledger": None}, {"runToken": "99-1"},
+    {"reasons": [REFUSED, "injection 2 (database_stopped) unexpected_fail: operator action detected: 1"]}])
+def test_nothing_excuses_a_problem_that_no_refused_call_of_the_suite_explains(facts):
     verdict = verdict_on(attempt(1, 10, **{**RED, **facts}), *GOOD, **excusing("1001-1"))
     assert "no refused call explains this" in why_not(verdict)
 
 
 @pytest.mark.parametrize("changed", [
-    {"summary": None}, {"is_finished": False}, {"failed_steps": (INSTALL_STEP, "Mint the operator key the suite uses")},
+    {"summary": None}, {"is_finished": False}, {"failed_steps": (INSTALL_STEP,)},
     {"failed_steps": ("Mint the operator key the suite uses",)}])
 def test_a_server_that_cannot_be_installed_or_signed_in_to_is_never_excused(changed):
     red = replace(attempt(1, 10, **RED), **changed)
     assert "no refused call explains this" in why_not(verdict_on(red, *GOOD, **excusing("1001-1")))
-
-
-@pytest.mark.parametrize("reason", [
-    LOST, "injection 1 (ecs_task_kill) rig_fault: AWS refused the suite's own role a call",
-    "injection 1 (database_stopped) unexpected_fail: operator action detected: 1"])
-def test_nothing_a_soak_finds_once_it_runs_is_excused(reason):
-    found = attempt(1, 10, overall="fail", reasons=[reason], refusedCalls=RED["refusedCalls"])
-    verdict = verdict_on(found, *GOOD, **excusing("1001-1"), explanations={"1001-1": "the suite did it"})
-    assert "no refused call explains this" in why_not(verdict) and reason in why_not(verdict)
 
 
 @pytest.mark.parametrize("name", ["seed", "minutes", "stackVariant", "catalogue"])
@@ -280,7 +272,7 @@ def test_the_page_shows_what_an_excused_attempt_found_and_who_excused_it():
     verdict = verdict_on(attempt(1, 9, **RED), *GOOD, **excusing("901-1"))
     page = render_verdict({**verdict, "decision": {"triggeringActor": "someone"}})
     assert ("- Attempt 901-1 of run 9, to be proven by run 20, according to someone: AWS refused a call: "
-            "the role lacked a grant. It found: injection 1 (ecs_task_kill) not_reached; " + REFUSED) in page
+            f"the role lacked a grant. It found: {REFUSED}; {OWN_VERDICT}") in page
 
 
 def test_nothing_may_claim_a_hard_worker_death_no_soak_can_inject():

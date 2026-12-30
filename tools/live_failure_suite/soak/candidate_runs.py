@@ -21,7 +21,6 @@ PART_JOB_RE = re.compile(r"soak part (?P<part>\d+) of (?P<parts>\d+), (?P<digest
                          r"source (?P<source>[0-9a-f]{40})")
 INSTALL_STEP = "Create the install this run will break"
 EXPERIMENTS_STEP = "Create the experiments scoped to that install"
-CREATION_STEPS = (INSTALL_STEP, EXPERIMENTS_STEP)
 SOAK_STEP = "Soak the install in random faults"
 CHECK_STEP = "Enforce the verdict on this part"
 # Red whenever the soak's own summary is, which says why.
