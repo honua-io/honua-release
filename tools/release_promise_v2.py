@@ -92,7 +92,7 @@ def _row_problems(row: dict) -> list[str]:
         return [f"row {name}: producer state must be one of {list(PRODUCER_STATES)}"]
     if unknown := (set(row) - ROW_FIELDS) | (set(producer) - PRODUCER_FIELDS):
         problems.append(f"row {name}: unknown fields {sorted(unknown)}")
-    problems += evidence_age.declaration_problems(f"row {name}", producer)
+    problems += evidence_age.declaration_problems("row", name, producer)
     if name == SECURITY_SUMMARY_ROW:
         if producer.get("source") != MANIFEST_INPUT or "workflows" in producer:
             problems.append(f"row {name}: must be a manifest input, not a workflow")

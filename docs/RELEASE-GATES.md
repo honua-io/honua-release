@@ -181,6 +181,9 @@ both, is refused, and no verdict is green.
 | `"expiresAfterDays": 7` | Counts for seven days | Live AWS cases, `sdk-contract`, `exploratory` and the agent and SDK evaluations |
 | `"boundTo": "serverDigest"` or `"sourceCommit"` | Does not expire, because it tested the exact image or commit | `cite`, `aot-regression`, `aot-soak`, `security-regression`, `agent-default-deny`, `other-conformance`, `full-ci` and all `commit-evidence` cases |
 
+Only the producers in the last line may use `boundTo` (`MAY_BE_BOUND` in `tools/evidence_age.py`). A row in the release promise
+stays valid only as long as GitHub keeps its receipt, which is 90 days at most.
+
 Rows of the release promise declare it in `certification/release-promise.v2.json`, all other producers in
 `certification/release-gates.v1.json`. The age counts for the whole `supply` row, so its SBOM is made again with the scan.
 
@@ -277,11 +280,14 @@ produces it. A `planned` producer says what is missing and is never counted, wha
      "producer": "live-failure-suite",
      "candidateLockSha256": "sha256:<the lock job's candidate_lock_sha256>",
      "cases": [{"id": "ecs_task_kill", "status": "passed", "detail": "",
-               "evidence": "https://github.com/honua-io/<repository>/actions/runs/<id>", "observedAt": "2026-12-29T10:00:00Z"}]
+               "evidence": "https://github.com/honua-io/<repository>/actions/runs/<id>", "observedAt": "2026-12-29T10:00:00Z",
+               "tested": {"serverDigest": "sha256:<the server image that ran>"}}]
    }
    ```
 
    Report exactly the planned cases, each with the link of the workflow run that measured it. `observedAt` says when.
+   `tested` names the server that was measured, not the one that was asked for. A producer with `boundTo` must name that
+   field, and a result that names another server than the lock is red.
    This holds for every producer: a result that is not dated, in the future, or from before the candidate's server source
    commit was made is red. So is one that expired, see [How long evidence counts](#how-long-evidence-counts). So is a field not shown here or under the retry rule. A producer that only
    reads earlier runs may report `not-run`, which is not proven; from a live producer it is red. `passed` is the only

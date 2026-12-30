@@ -39,7 +39,7 @@ PRODUCER_FIELDS = frozenset({'state', 'evidence', 'liveAws', 'missing'}) | evide
 GATE_FIELDS = frozenset({'id', 'promise', 'cases'})
 CASE_FIELDS = frozenset({'id', 'producer', 'missing', 'fault', 'limitation'})
 CASE_RESULTS_FIELDS = frozenset({'schema', 'producer', 'candidateLockSha256', 'cases'})
-CASE_RESULT_FIELDS = frozenset({'id', 'status', 'detail', 'evidence', 'observedAt', 'problems', 'refusedCalls', 'proof'})
+CASE_RESULT_FIELDS = frozenset({'id', 'status', 'detail', 'evidence', 'observedAt', 'problems', 'refusedCalls', 'proof', 'tested'})
 RUN_LINK = re.compile(r'https://github\.com/honua-io/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]*')
 
 
@@ -80,6 +80,12 @@ class Round:
     @property
     def lock_sha256(self) -> str:
         return sha256(self.lock)
+
+    @property
+    def server(self) -> dict:
+        """The server that the lock names, under the names that `boundTo` uses."""
+        candidate = promise.Candidate.from_lock(self.platform_lock)
+        return {evidence_age.SERVER_DIGEST: candidate.identities['serverDigest'], evidence_age.SOURCE_COMMIT: candidate.server_sha}
 
     @property
     def locks_no_previous_release(self) -> bool:
@@ -191,6 +197,17 @@ def _recorded_fault(entry: dict) -> str | None:
     return refused_call_fault([entry.get('detail'), *problems], entry.get('refusedCalls'))
 
 
+def _tested_problem(tested: object, question: Question, released: Round) -> str | None:
+    """Why the result does not show that it tested the candidate's server. A bound result must name that server."""
+    if tested is None and evidence_age.BOUND not in question.age:
+        return None
+    needed = question.age.get(evidence_age.BOUND)
+    if not isinstance(tested, dict) or not tested or needed and needed not in tested:
+        return f'the result does not name the {needed or "server"} it tested'
+    others = {name: value for name, value in tested.items() if not value or value != released.server.get(name)}
+    return f"the result tested {others}, which is not the candidate's server" if others else None
+
+
 def _case_results(question: Question, released: Round) -> CaseEvidence:
     results = released.document(question.producer, 'case-results.json')
     if results.get('schema') != CASE_RESULTS_SCHEMA or results.get('producer') != question.producer:
@@ -213,6 +230,8 @@ def _case_results(question: Question, released: Round) -> CaseEvidence:
     if contradiction := entry.get('problems') or entry.get('refusedCalls'):
         return CaseEvidence(f'the passing case reports {contradiction}')
     if problem := _age_problem(entry.get('observedAt'), question, released):
+        return CaseEvidence(problem)
+    if problem := _tested_problem(entry.get('tested'), question, released):
         return CaseEvidence(problem)
     if question.fault_rule and (problems := proof_problems(question.fault_rule, entry.get('proof'))):
         return CaseEvidence('; '.join(problems))
@@ -237,7 +256,7 @@ def _age_declaration_problems(name: str, producer: dict) -> list[str]:
         return [f'producer {name}: its rows in the release promise say how old its evidence may be'] if contradicts else []
     if producer.get('liveAws') and evidence_age.BOUND in producer:
         return [f'producer {name}: a live result expires']
-    return evidence_age.declaration_problems(f'producer {name}', producer)
+    return evidence_age.declaration_problems('producer', name, producer)
 
 
 def _producer_problems(name: str, producer: dict) -> list[str]:

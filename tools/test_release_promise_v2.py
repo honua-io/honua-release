@@ -335,6 +335,17 @@ def test_a_row_that_does_not_say_how_long_its_evidence_counts_is_refused(age):
     assert any(problem.startswith("row install: ") for problem in promise.contract_problems(contract))
 
 
+@pytest.mark.parametrize(("row_id", "bound", "problem"), [
+    ("supply", "serverDigest", "can go stale"), ("install", "serverDigest", "can go stale"), ("sdk-contract", "serverDigest", "can go stale"),
+    ("full-ci", "serverDigest", "must be sourceCommit"), ("cite", "sourceCommit", "must be serverDigest")])
+def test_only_a_row_that_tests_the_exact_server_may_have_no_age(row_id, bound, problem):
+    contract = copy.deepcopy(promise.load_contract())
+    producer = next(row["producer"] for row in contract["rows"] if row["id"] == row_id)
+    producer.pop("expiresAfterDays", None)
+    producer["boundTo"] = bound
+    assert any(found.startswith(f"row {row_id}: ") and problem in found for found in promise.contract_problems(contract))
+
+
 def test_a_run_outside_trunk_or_the_window_fails():
     workflow = "candidate-round.yml"
     assert "no run names this candidate" in verdict("install", [run("install", workflow, head_branch="feature")])["reason"]

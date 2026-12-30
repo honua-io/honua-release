@@ -14,12 +14,13 @@ from commit_evidence import NOT_RUN
 import driver_history
 import release_gates as gates
 import release_promise_v2 as promise
-from test_release_promise_v2 import LOCK_BYTES, NOW, receipt
+from test_release_promise_v2 import CANDIDATE, LOCK_BYTES, NOW, receipt
 import workflow_artifacts as artifacts
 
 PLAN = json.loads((ROOT / GATE_PLAN).read_text(encoding='utf-8'))
 LOCKED = {'platformRelease': '2026.1-rc.4', 'platformLockSha256': sha256(LOCK_BYTES),
           'previousRelease': {'tag': '2026.1-rc.3'}}
+SERVER = {'serverDigest': CANDIDATE.identities['serverDigest'], 'sourceCommit': CANDIDATE.server_sha}
 LOCK = canonical_bytes(LOCKED)
 FIRST_RELEASE_LOCK = canonical_bytes(LOCKED | {'platformRelease': '2026.1-rc.3', 'previousRelease': None})
 PROMISE = json.loads((ROOT / RELEASE_PROMISE).read_text(encoding='utf-8'))
@@ -119,8 +120,11 @@ class DriverRun:
     def _pass_case_results(self, producer: str) -> None:
         self.write(producer, 'case-results.json', {
             'schema': gates.CASE_RESULTS_SCHEMA, 'producer': producer, 'candidateLockSha256': sha256(LOCK),
-            'cases': [{'id': case, 'status': 'passed', 'evidence': RUN_URL, 'observedAt': OBSERVED_AT}
-                      | ({'proof': passing_proof(FAULT_RULES[case])} if case in FAULT_RULES else {}) for case in planned_cases(producer)]})
+            'cases': [{'id': case, 'status': 'passed', 'evidence': RUN_URL, 'observedAt': OBSERVED_AT} | self.tested(producer) | ({'proof': passing_proof(FAULT_RULES[case])} if case in FAULT_RULES else {}) for case in planned_cases(producer)]})
+
+    def tested(self, producer: str) -> dict:
+        bound = self.plan['producers'][producer].get('boundTo')
+        return {'tested': {bound: SERVER[bound]}} if bound else {}
 
     def write(self, producer: str, name: str, document: object) -> None:
         (self.directory / producer / name).write_text(json.dumps(document), encoding='utf-8')
@@ -509,7 +513,7 @@ def test_a_case_expires_exactly_when_its_producer_says_so(run, case, producer):
 
 @pytest.mark.parametrize(('producer', 'change', 'problem'), [
     ('sdk-eval', {'expiresAfterDays': None}, 'positive number'), ('sdk-eval', {'boundTo': 'serverDigest'}, 'exactly one'),
-    ('commit-evidence', {'boundTo': 'forever'}, 'must be one of'), ('candidate-round', {'expiresAfterDays': 30}, 'release promise say'),
+    ('commit-evidence', {'boundTo': 'serverDigest'}, 'must be sourceCommit'), ('candidate-round', {'expiresAfterDays': 30}, 'release promise say'),
     ('image-evidence', {'boundTo': 'serverDigest'}, 'release promise say')])
 def test_a_plan_that_does_not_say_how_long_evidence_counts_is_refused(producer, change, problem):
     plan = copy.deepcopy(PLAN)
@@ -523,6 +527,40 @@ def test_a_producer_without_an_age_and_a_live_one_that_never_expires_are_refused
     plan['producers']['stack-changes']['boundTo'] = 'serverDigest'
     assert gates.plan_problems(plan) == ['producer stack-changes: a live result expires',
                                          'producer agent-evals: exactly one of expiresAfterDays and boundTo is required']
+
+
+@pytest.mark.parametrize(('tested', 'problem'), [
+    (None, 'does not name the serverDigest'), ({}, 'does not name the serverDigest'), ('the locked image', 'does not name the serverDigest'),
+    ({'sourceCommit': SERVER['sourceCommit']}, 'does not name the serverDigest'), ({'serverDigest': 'sha256:' + 'f' * 64}, "not the candidate's server"),
+    ({'serverDigest': None}, "not the candidate's server"), (SERVER | {'sourceCommit': 'f' * 40}, "not the candidate's server"),
+    ({'serverDigest': SERVER['serverDigest'], 'tag': 'nightly'}, "not the candidate's server")])
+def test_a_bound_result_counts_only_for_the_server_it_names(run, tested, problem):
+    def change(document: dict) -> None:
+        document['cases'][0]['tested'] = tested
+    run.edit('other-conformance-suites', 'case-results.json', change)
+    red = reasons_of_red_cases(run.verdict())
+    assert set(red) == {'other-conformance'} and problem in red['other-conformance']
+
+
+@pytest.mark.parametrize(('tested', 'status'), [(SERVER, gates.PROVEN), ({'serverDigest': 'sha256:' + 'f' * 64}, gates.RED), ({}, gates.RED)])
+def test_a_result_that_expires_is_red_when_it_names_another_server(run, tested, status):
+    run.edit('sdk-eval', 'case-results.json', lambda document: document['cases'][0].update(tested=tested))
+    assert run.verdict()['verdict'] == status
+
+
+@pytest.mark.parametrize('producer', sorted(name for name, listed in PLAN['producers'].items() if 'expiresAfterDays' in listed and not listed['liveAws']))
+def test_evidence_that_can_go_stale_must_expire(producer):
+    plan = copy.deepcopy(PLAN)
+    del plan['producers'][producer]['expiresAfterDays']
+    plan['producers'][producer]['boundTo'] = 'serverDigest'
+    assert gates.plan_problems(plan) == [f'producer {producer}: its evidence can go stale, so it must declare expiresAfterDays']
+
+
+@pytest.mark.parametrize('workflow', ['gate-agent-safety.yml', 'gate-security-regression.yml'])
+def test_a_receipt_that_does_not_expire_is_kept_as_long_as_github_allows(workflow):
+    steps = [step for job in artifacts.load(artifacts.WORKFLOWS / workflow)['jobs'].values() for step in job.get('steps', ())]
+    [kept] = [step['with']['retention-days'] for step in steps if step.get('with', {}).get('name') == 'release-promise-receipts']
+    assert kept == 90
 
 
 def test_evidence_from_the_moment_of_the_source_commit_counts_and_nothing_does_without_that_moment(run):
