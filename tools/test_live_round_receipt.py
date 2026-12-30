@@ -1,7 +1,11 @@
+import ast
+import importlib.util
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
+import types
 
 import pytest
 import yaml
@@ -84,6 +88,32 @@ def test_live_round_workflow_keeps_dispatch_and_call_without_schedule():
     triggers = workflow.get("on") or workflow.get(True)
     assert "schedule" not in triggers
     assert {"workflow_call", "workflow_dispatch"} <= set(triggers)
+
+
+def test_open_start_datetime_interval_probe_is_not_marked_xfail():
+    tree = ast.parse((ROOT / "e2e/live-round/test_errors.py").read_text(encoding="utf-8"))
+    funcs = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    target = funcs["test_open_start_datetime_intervals_pass_the_waf"]
+    assert not any("xfail" in ast.unparse(decorator) for decorator in target.decorator_list)
+
+
+def test_live_round_cleanup_unit_tests_run_in_ci(monkeypatch):
+    if "requests" not in sys.modules:
+        try:
+            import requests  # noqa: F401
+        except ModuleNotFoundError:
+            monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(RequestException=Exception))
+            monkeypatch.delitem(sys.modules, "live_stack", raising=False)
+    monkeypatch.syspath_prepend(str(ROOT / "e2e/live-round"))
+    spec = importlib.util.spec_from_file_location("_live_stack_ci_test", ROOT / "e2e/live-round/test_live_stack.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        module.test_remove_all_deletes_imported_table_in_its_reported_schema()
+        module.test_remove_all_defaults_missing_or_empty_schema_to_honua_data_and_reports_errors()
+    finally:
+        if isinstance(sys.modules.get("requests"), types.SimpleNamespace):
+            sys.modules.pop("live_stack", None)
 
 
 def test_the_round_compiles_the_protos_of_the_lock_and_never_a_typed_in_commit():

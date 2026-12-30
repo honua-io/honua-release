@@ -13,10 +13,15 @@ Run: python -m pytest e2e/runner/test_runner.py    (or: python e2e/runner/test_r
 from __future__ import annotations
 
 import json
+import io
 import re
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+import pytest
+import yaml
 from types import SimpleNamespace
 
 E2E_DIR = Path(__file__).resolve().parents[1]
@@ -246,6 +251,95 @@ def test_scrape_metric_uses_admin_key(monkeypatch):
     assert seen["key"] == "test-admin-key"
 
 
+@pytest.mark.parametrize("code,reason", [(401, "Unauthorized"), (403, "Forbidden"), (500, "Internal Server Error")])
+def test_scrape_metrics_surfaces_http_errors(monkeypatch, code, reason):
+    def fake_urlopen(_request: urllib.request.Request, timeout: int):
+        raise urllib.error.HTTPError("http://server/metrics", code, reason, {}, io.BytesIO(b"denied"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    with pytest.raises(harness.MetricsScrapeError) as exc_info:
+        harness.scrape_metrics_body("http://server/metrics")
+    assert exc_info.value.status_code == code
+    assert str(code) in str(exc_info.value)
+
+    with pytest.raises(harness.MetricsScrapeError) as metric_exc:
+        harness.scrape_metric("http://server/metrics", "honua_geoservices_error_total")
+    assert metric_exc.value.status_code == code
+    assert str(code) in str(metric_exc.value)
+
+
+def test_scrape_metrics_surfaces_transport_errors(monkeypatch):
+    def fake_urlopen(_request: urllib.request.Request, timeout: int):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    with pytest.raises(harness.MetricsScrapeError) as exc_info:
+        harness.scrape_metric("http://server/metrics", "honua_geoservices_error_total")
+    assert exc_info.value.status_code is None
+    assert "connection refused" in str(exc_info.value)
+
+
+def _scenario_ctx(monkeypatch) -> harness.Ctx:
+    ctx = harness.Ctx(
+        manifest=Manifest(
+            platform_release="2026.1-rc.3",
+            server=ServerPin(version="1.0.0", image="ghcr.io/honua-io/honua-server:1.0.0"),
+            sdks={"python": SdkPin("honua-sdk-python", "1.0.0", "pypi:honua-sdk"),
+                  "js": SdkPin("honua-sdk-js", "1.0.0", "npm:@honua/sdk-js"),
+                  "dotnet": SdkPin("honua-sdk-dotnet", "1.0.0", "nuget:Honua.Sdk")},
+            raw={},
+        ),
+        server_url="http://server", metrics_url="http://server/metrics",
+        probes_python=sys.executable, require_real=True,
+    )
+    monkeypatch.setattr(ctx, "sdk_available", lambda _short: True)
+    return ctx
+
+
+@pytest.mark.parametrize("code,reason", [(401, "Unauthorized"), (500, "Internal Server Error")])
+def test_geoservices_scenario_surfaces_metrics_http_error(monkeypatch, code, reason):
+    from scenarios.geoservices_error_surfacing import scenario as geo_scenario
+
+    def fake_urlopen(_request: urllib.request.Request, timeout: int):
+        raise urllib.error.HTTPError("http://server/metrics", code, reason, {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(geo_scenario, "run_probe", lambda short, _p, _c: harness.ProbeResult(short, 0, "", ""))
+    monkeypatch.setattr(geo_scenario.time, "sleep", lambda _s: None)
+
+    result = geo_scenario.run(_scenario_ctx(monkeypatch))
+    assert result.status == Status.FAIL and str(code) in result.why and "not exposed" not in result.why
+    assert result.evidence.get("metric_http_status") == code
+
+
+def test_geoservices_scenario_surfaces_mid_run_metrics_http_error(monkeypatch):
+    from scenarios.geoservices_error_surfacing import scenario as geo_scenario
+
+    calls = 0
+
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def read(self): return b"honua_geoservices_error_total 1\n"
+
+    def fake_urlopen(_request: urllib.request.Request, timeout: int):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Response()
+        raise urllib.error.HTTPError("http://server/metrics", 500, "Internal Server Error", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(geo_scenario, "run_probe", lambda short, _p, _c: harness.ProbeResult(short, 0, "", ""))
+    monkeypatch.setattr(geo_scenario.time, "sleep", lambda _s: None)
+
+    result = geo_scenario.run(_scenario_ctx(monkeypatch))
+    assert result.status == Status.FAIL and "500" in result.why and "not exposed" not in result.why
+    assert result.evidence.get("metric_http_status") == 500
+
+
 # manifest loading: what counts as a real (runnable) pin
 def test_load_real_manifest_has_real_sdk_pins():
     m = load_manifest()  # the committed platform-manifest.yaml carries real SDK versions
@@ -263,6 +357,21 @@ def test_placeholder_pins_are_not_real():
     assert ServerPin(version="1.0.0", image="ghcr.io/x:1.0.0").is_real
     assert not SdkPin(name="x", version="TBD", artifact="npm:x").is_real
     assert SdkPin(name="x", version="1.2.3", artifact="npm:@scope/x").coord == "@scope/x"
+
+
+def test_load_manifest_rejects_invalid_yaml(tmp_path):
+    broken = tmp_path / "platform-manifest.yaml"
+    broken.write_text("components:\n  honua-server: [unclosed\n", encoding="utf-8")
+    with pytest.raises(yaml.YAMLError):
+        load_manifest(broken)
+
+
+@pytest.mark.parametrize("content", ["- item1\n- item2\n", "", "# comment only\n"])
+def test_load_manifest_rejects_non_mapping_yaml(tmp_path, content):
+    non_mapping = tmp_path / "platform-manifest.yaml"
+    non_mapping.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="mapping"):
+        load_manifest(non_mapping)
 
 
 if __name__ == "__main__":

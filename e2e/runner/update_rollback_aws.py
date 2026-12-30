@@ -62,6 +62,10 @@ RESERVED_STARTUP_KEYS = ("connectionstrings__", "controlplane__", "aspnetcore_ur
                          "security__connectionencryption__masterkey", "auditlog__chainverification__key")
 
 
+class SchemaMismatchError(ProofError):
+    """Deterministic migration-set mismatch reported by a booted candidate's preflight."""
+
+
 class AwsRuntime:
     def __init__(self, target, state, *, admin_key, serving_fixture, approval_key=None, controller_env=None,
                  mirror_repository=None, vertices=65536, workload_path=None, run=subprocess.run, sleep=time.sleep):
@@ -136,11 +140,22 @@ class AwsRuntime:
         # set difference. Empty pending + extra sets, with a successful plan, proves the database
         # matches this booted immutable build's migration set without opening database ingress.
         view = (api or self.api).get("/api/v1/admin/deploy/preflight?includeDiagnostics=true")
-        migration = view.get("migration", {})
-        require(view.get("readyForCoordinatedDeploy") is True and migration.get("planAvailable") is True
-                and migration.get("upgradeRequired") is False and migration.get("pendingScripts") == []
-                and migration.get("executedButNotDiscoveredScripts") == [] and not migration.get("planError"),
-                "live database/immutable build migration-set comparison refused or incomplete")
+        migration = view.get("migration") if isinstance(view.get("migration"), dict) else {}
+        plan_error = migration.get("planError")
+        if migration.get("planAvailable") is not True or plan_error:
+            detail = f": {plan_error}" if plan_error else ""
+            raise ProofError(f"live database/immutable build migration plan unavailable{detail}")
+        pending = migration.get("pendingScripts")
+        extra = migration.get("executedButNotDiscoveredScripts")
+        upgrade_required = migration.get("upgradeRequired")
+        if upgrade_required is True or (isinstance(pending, list) and pending) or (isinstance(extra, list) and extra):
+            raise SchemaMismatchError("live database/immutable build migration-set mismatch")
+        if view.get("readyForCoordinatedDeploy") is not True:
+            reason = view.get("reason") or view.get("status")
+            detail = f": {reason}" if isinstance(reason, str) and reason else ""
+            raise ProofError(f"deploy preflight not ready for coordinated deploy{detail}")
+        if upgrade_required is not False or pending != [] or extra != []:
+            raise ProofError("live database/immutable build migration-set comparison refused or incomplete")
         return {"method": "live-bidirectional-migration-plan", "pendingScripts": 0, "extraScripts": 0,
                 "readyForCoordinatedDeploy": True}
 
@@ -203,15 +218,23 @@ class AwsRuntime:
             finally:
                 path.unlink(missing_ok=True)
             api = Api("http://127.0.0.1:%d" % SCHEMA_PROBE_PORT, self.api.credential, loopback=True)
+            last_error = ""
             for _ in range(90):
                 try:
                     view = self.schema_journal(api)
-                    require(view == self.journal, "candidate migration set differs from the actual baseline database")
+                    if view != self.journal:
+                        raise SchemaMismatchError("candidate migration set differs from the actual baseline database")
                     self.journal["candidateImageDigest"] = candidate.image.rsplit("@", 1)[1]
                     return
-                except ProofError:
+                except SchemaMismatchError as exc:
+                    raise ProofError(
+                        f"candidate schema compatibility preflight refused before deployment mutation: {exc}"
+                    ) from exc
+                except ProofError as exc:
+                    last_error = str(exc)
                     self.sleep(2)
-            raise ProofError("candidate schema compatibility preflight refused before deployment mutation")
+            detail = f": {last_error}" if last_error else ""
+            raise ProofError(f"candidate schema compatibility preflight refused before deployment mutation{detail}")
         finally:
             failures = []
             try:
@@ -479,9 +502,8 @@ class AwsRuntime:
         require(capabilities.get("contractVersions") == release.manifest["components"]["honua-server"].get("contractVersions"),
                 "booted contract versions differ from the retained input manifest")
         require(str(capabilities.get("schemaVersions", {}).get("database")) == release.schema, "booted schema declaration differs from the retained build")
-        query = urllib.parse.urlencode({"f": "geojson", "where": "1=1", "outFields": "*", "outSR": 4326, "returnGeometry": "true"})
-        path = f"/rest/services/e2e/FeatureServer/{self.fixture['layerId']}/query?{query}"
-        features = self.api.get(path).get("features")
+        layer_index = serving_layer_index(self.api, self.fixture.get("serviceId", "e2e"))
+        features = self.api.get(serving_path(self.fixture, layer_index)).get("features")
         require(isinstance(features, list) and len(features) == 2, "authored serving fixture missing")
         prove_serving_features({"features": features}, self.fixture)
         require(self.schema_journal() == {k: v for k, v in self.journal.items() if k != "candidateImageDigest"}, "schema changed unexpectedly across image switch")
@@ -654,9 +676,24 @@ def fixture_binding(path):
             "expectedFeatures": expected}
 
 
-def serving_path(fixture):
+def serving_layer_index(api, service="e2e"):
+    listing = api.get(f"/rest/services/{service}/FeatureServer?f=json")
+    layers = listing.get("layers")
+    require(isinstance(layers, list) and len(layers) >= 1,
+            "authored serving fixture FeatureServer listing has no layers")
+    named = [entry for entry in layers if isinstance(entry, dict) and entry.get("name") in ("e2e_src_fs", service)]
+    candidates = named if named else (layers if len(layers) == 1 else [])
+    require(len(candidates) == 1 and isinstance(candidates[0], dict),
+            "authored serving fixture FeatureServer layer ambiguous")
+    layer_id = candidates[0].get("id")
+    require(type(layer_id) is int and layer_id >= 0,
+            "authored serving fixture FeatureServer layer index invalid")
+    return layer_id
+
+
+def serving_path(fixture, layer_index):
     query = urllib.parse.urlencode({"f": "geojson", "where": "1=1", "outFields": "*", "outSR": 4326, "returnGeometry": "true"})
-    return f"/rest/services/e2e/FeatureServer/{fixture['layerId']}/query?{query}"
+    return f"/rest/services/{fixture.get('serviceId', 'e2e')}/FeatureServer/{layer_index}/query?{query}"
 
 
 def prove_serving_features(document, fixture):

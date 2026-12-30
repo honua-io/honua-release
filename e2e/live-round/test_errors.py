@@ -55,7 +55,6 @@ def test_every_refusal_carries_a_body(stack, projected_layer, method, path):
     assert 400 <= response.status_code < 500 and has_document(response)
 
 
-@pytest.mark.xfail(reason="the Launch Stack WAF refuses '../' in query arguments", strict=False)
 def test_open_start_datetime_intervals_pass_the_waf(stack, projected_layer):
     for path in (projected_layer.ogc_items, "/stac/search"):
         response = stack.get(path, params={"datetime": "../2026-01-10T00:00:00Z", "limit": 1,
