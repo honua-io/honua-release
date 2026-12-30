@@ -10,7 +10,7 @@ from typing import Any
 
 from server_answer_shapes import PROTOCOL_PROBLEM, problem
 from tools.live_failure_fake_service import OPERATOR_KEY, REQUEST_SECONDS, Answer, FakeService
-from tools.live_failure_fakes import BAD_IMAGE, GOOD_IMAGE, REGION, STACK_NAME, FakeAws, World
+from tools.live_failure_fakes import ALARMS, BAD_IMAGE, GOOD_IMAGE, REGION, STACK_NAME, FakeAws, World
 from tools.live_failure_installer_fake import TEMPLATE_URL, FakeInstallerScript
 from tools.live_failure_suite.cause_catalogue import CAUSE_EVIDENCE, issues_behind
 from tools.live_failure_suite.cause_evidence import EvidenceSettings, IssueStates
@@ -25,6 +25,7 @@ from tools.live_failure_suite.soak.runner import SoakRunner, require_disposable_
 
 RUN_TOKEN = "run-1"
 ALARM_CLEARS_SECONDS = 60
+HEARTBEAT_LOST_SECONDS = 200
 DATABASE_STOPS_SECONDS = 300
 WATCHDOG_STARTS_SECONDS = 600
 
@@ -36,12 +37,27 @@ class SoakAws(FakeAws):
         self.database_status = "available"
         self.watchdog_acts = True
         self.alarm_explanation = "The database is running out of storage and connections."
-        self.alarms_clear = True
+        self.watchdog_explanation = "The watchdog has stopped reporting."
 
     def cloudformation_describe_stacks(self, options: dict[str, str], args: list[str]) -> dict[str, Any]:
         answer = super().cloudformation_describe_stacks(options, args)
         answer["Stacks"][0]["Tags"].append({"Key": "HonuaGateAttempt", "Value": self.attempt_tag})
         return answer
+
+    def cloudformation_execute_change_set(self, options: dict[str, str], args: list[str]) -> dict[str, Any]:
+        """The site-down alarm follows the watchdog's heartbeat."""
+        was_stopped = self.world.parameters["QualificationFault"] == "WatchdogStopped"
+        answer = super().cloudformation_execute_change_set(options, args)
+        if self.world.parameters["QualificationFault"] == "WatchdogStopped":
+            self.world.time.after(HEARTBEAT_LOST_SECONDS, self._report_site_down)
+        elif was_stopped:
+            self.world.time.after(HEARTBEAT_LOST_SECONDS, self.world.clear_alarms)
+        return answer
+
+    def _report_site_down(self) -> None:
+        self.world.alarms[ALARMS["OpsAlarmSiteDown"]] = "ALARM"
+        self.world.find("cloudwatch-alarm", title=f"Alarm {ALARMS['OpsAlarmSiteDown']} is active",
+                        explanation=self.watchdog_explanation)
 
     def ecs_stop_task(self, options: dict[str, str], _args: list[str]) -> dict[str, Any]:
         world = self.world
@@ -76,8 +92,7 @@ class SoakAws(FakeAws):
             return {}
         self.world.alarms[name] = "ALARM"
         self.world.find("cloudwatch-alarm", title=f"Alarm {name} is active", explanation=self.alarm_explanation)
-        if self.alarms_clear:
-            self.world.time.after(ALARM_CLEARS_SECONDS, self.world.clear_alarms)
+        self.world.time.after(ALARM_CLEARS_SECONDS, self.world.clear_alarms)
         return {}
 
 

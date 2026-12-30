@@ -27,7 +27,8 @@ from ..models import (
     StackVariant,
 )
 from ..procedures import BakeWindowRelease, DatabaseFailover, Procedure, RolledBackRelease, TaskKill
-from .procedures import AlarmHeld, DatabaseStopped, TasksStopped, WorkerKilledMustFinish, overlapped
+from .procedures import DatabaseStopped, TasksStopped, WorkerKilledMustFinish, overlapped
+from .telling import AlarmHeld, WatchdogStopped
 
 SECOND_TASK_LIMIT_SECONDS = CASES["ecs_task_kill"].pass_rule.max_recovery_seconds
 WATCHDOG_START_STAGES = ("diagnosed:database_unavailable", "diagnosed:database_stopped", "action:requested")
@@ -80,10 +81,13 @@ def _healing_rule(seconds: float, told: str | None, tolerated: tuple[str, ...]) 
         require_zero_operator_action=True, expected_ops_inbox_kind=told, tolerated_ops_inbox_kinds=tolerated)
 
 
+def _telling_rule(seconds: float) -> PassRule:
+    return replace(_healing_rule(seconds, "cloudwatch-alarm", ()), extra_assertions=("told_in_plain_words",))
+
+
 def _held_alarm(case_id: str, alarm: str, plain_words: tuple[str, ...]) -> Fault:
-    rule = replace(_healing_rule(300.0, "cloudwatch-alarm", ()), extra_assertions=("told_in_plain_words",))
     return Fault(_soak_case(case_id, (InjectionKind.HELD_ALARM, "cloudwatch:SetAlarmState", {
-        "alarm": alarm, "plainWords": plain_words}), rule), AlarmHeld, 2, 1500, ExpectedOutcome.ESCALATED)
+        "alarm": alarm, "plainWords": plain_words}), _telling_rule(300.0)), AlarmHeld, 2, 1500, ExpectedOutcome.ESCALATED)
 
 
 def _worker_killed() -> CaseSpec:
@@ -114,6 +118,12 @@ def _crash_at_start() -> CaseSpec:
         "onStackFailure": "ROLLBACK", "parameterKey": "QualificationFault", "parameterValue": "CrashAtStart"}), rule)
 
 
+def _watchdog_stopped() -> CaseSpec:
+    return _soak_case("watchdog_stopped", (InjectionKind.CFN_CHANGE_SET, "cloudformation:ExecuteChangeSet", {
+        "onStackFailure": "ROLLBACK", "parameterKey": "QualificationFault", "parameterValue": "WatchdogStopped",
+        "alarm": "OpsAlarmSiteDown", "plainWords": ("watchdog",)}), _telling_rule(900.0))
+
+
 _FAULT_LIST = (
     Fault(CASES["ecs_task_kill"], TaskKill, 6, 900),
     Fault(_whole_service_stopped(), TasksStopped, 4, 1200),
@@ -126,6 +136,7 @@ _FAULT_LIST = (
     Fault(_crash_at_start(), RolledBackRelease, 3, 1500, may_overlap=True),
     Fault(CASES["bake_time_synthetic_probe"], BakeWindowRelease, 2, 1800),
     Fault(CASES["expired_credential"], CredentialRotation, 2, 1800),
+    Fault(_watchdog_stopped(), WatchdogStopped, 2, 3600, ExpectedOutcome.ESCALATED, at_most_once=True),
     _held_alarm("storage_nearly_full_alarm", "OpsAlarmDatabaseStorage", ("free space", "disk space", "storage")),
     _held_alarm("connections_nearly_exhausted_alarm", "OpsAlarmDatabaseConnections", ("connections",)),
 )
@@ -143,7 +154,7 @@ NOT_COVERED: dict[str, str] = {
     "network blackhole to the database": _NEEDS_FIS,
     "memory pressure": "a gate-only server fault that allocates memory",
     "CDN origin failure": "a gate-only origin fault, or a grant to change the disposable distribution",
-    "watchdog stopped, wedged server and blocked probe": "procedures for the installer's existing gate-only faults",
+    "wedged server and blocked probe": "procedures for the installer's existing gate-only faults",
     "certificate expiry": "a custom certificate on the disposable install; today only the release gate holds its alarm",
     "clock skew": "nothing in Fargate can change a task's clock",
     "delivery of the notification e-mail": "a second subscriber on the disposable install's alert topic",

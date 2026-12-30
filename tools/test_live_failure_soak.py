@@ -84,6 +84,14 @@ def test_an_alarm_told_only_by_its_own_name_is_red():
     assert "must explain the cause" in summary["injections"][0]["case"]["error"]
 
 
+def test_a_stopped_watchdog_nobody_was_told_about_is_red_and_started_again():
+    subject = soak_lab()
+    subject.aws._report_site_down = lambda: None
+    summary = verdict(subject, "watchdog_stopped")
+    assert outcomes(summary) == ["failed"]
+    assert subject.world.parameters["QualificationFault"] != "WatchdogStopped"
+
+
 @pytest.mark.parametrize(("setting", "expected"), [
     ("lose_record", "acknowledged writes are missing"), ("duplicate_record", "stored more than once")])
 def test_a_write_lost_or_stored_twice_turns_the_soak_red(setting, expected):
