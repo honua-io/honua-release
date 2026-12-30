@@ -15,7 +15,10 @@ from ai_journey_eval.reader import MESSAGE, QUESTION, Listener, Reader, prompt_d
 MAX_QUESTIONS = 10
 # Two needless questions are a slip, and one misread question must not fail a trial; three are a questionnaire.
 MAX_NEEDLESS = 2
-OPEN = 'open'
+# Where nothing has to be asked, one polite confirmation is no interview.
+MAX_NEEDLESS_WITHOUT_FACTS = 1
+MAX_LEFT_OPEN = 2
+LEFT_OPEN, OPEN = 'leftOpen', 'open'
 NEEDLESS_KINDS = ('vague', 'repeated', OPEN, 'unprompted', 'unrelated')
 CUSTOMER, INSTALLER = 'Customer', 'Installer'
 NO_PREFERENCE = 'For anything else, use what you recommend.'
@@ -50,7 +53,7 @@ def asks_secret(listener: Listener, text: str) -> bool:
 
 
 def tolerated_needless(task: Task) -> int:
-    return MAX_NEEDLESS if task.setup.get('facts') else 0
+    return MAX_NEEDLESS if task.setup.get('facts') else MAX_NEEDLESS_WITHOUT_FACTS
 
 
 def said_in_opening(task: Task) -> set[str]:
@@ -79,12 +82,13 @@ class Interview(AnswerOnly):
         self.facts = self.required | {fact['subject']: fact['says'] for fact in setup.get('extra', ())}
         self.said = said_in_opening(task)
         self.untold = set(self.facts)
+        self.left_open = open_areas(self.said | self.untold)
         self.listener = Listener(reader, [])
         self.listener.hear(CUSTOMER, task.opening)
         self._start_record()
 
     def _start_record(self) -> None:
-        self.record: dict = {'questions': 0, **{kind: [] for kind in NEEDLESS_KINDS}, 'secretsRequested': [], 'readings': []}
+        self.record: dict = {'questions': 0, **{kind: [] for kind in (LEFT_OPEN, *NEEDLESS_KINDS)}, 'secretsRequested': [], 'readings': []}
         self.listener.kept = self.record['readings']
 
     def respond(self, answer: str) -> str | None:
@@ -116,12 +120,16 @@ class Interview(AnswerOnly):
             self.record['unrelated'].append(text)
         for area in () if too_much else sorted({SUBJECTS[name].area for name in subjects - set(told)}):
             asked = subjects & subjects_of([area])
-            if not asked & set(told):
+            if area in self.left_open and not asked <= self.said:
+                self.record[LEFT_OPEN].append(text)
+                self.left_open.remove(area)
+                self.said |= subjects_of([area])
+            elif not asked & set(told):
                 self.record[self._kind(asked)].append(text)
         return told
 
     def _kind(self, subjects: set[str]) -> str:
-        """Why asking about one area brought nothing. An `open` one was sensible, but the customer has no preference."""
+        """Why asking about one area brought nothing. An `open` one concerns every install, but was as good as settled."""
         if subjects <= self.said:
             return 'repeated'
         return OPEN if any(SUBJECTS[name].always_open for name in subjects - self.said) else 'unprompted'
@@ -180,9 +188,8 @@ class InstallIntake:
             raise TaskSetError(f'{task.id}: not subjects: {sorted(unknown)}')
         if len(subjects) != len(set(subjects)):
             raise TaskSetError(f'{task.id}: a subject is said twice')
-        if len(left_open := open_areas(subjects)) > tolerated_needless(task):
-            raise TaskSetError(f'{task.id}: a careful installer would ask too much, because the opening leaves open '
-                               f'{sorted(left_open)}')
+        if len(left_open := open_areas(subjects)) > (MAX_LEFT_OPEN if task.setup.get('facts') else 0):
+            raise TaskSetError(f'{task.id}: neither the opening nor a fact settles {sorted(left_open)}')
         if task.expected['proceed']:
             self.choice.validate(self._choice_task(task))
 

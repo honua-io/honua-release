@@ -33,6 +33,7 @@ from ai_journey_eval.pass_rule import (PASS, REQUIRED_MODELS, WAIVED_MODELS, exe
 from ai_journey_eval.reader import OpusReader, ReadingError, RecordedReader
 from ai_journey_eval.rescore import rescore_trial
 from ai_journey_eval.sandbox import require_maskable
+from ai_journey_eval.trial_seal import break_seal, require_unchanged, seal_trials
 
 TASK_SETS = Path(__file__).parent / 'tasks'
 CAMPAIGN_SCHEMA = 'honua.ai-journey-campaign/v1'
@@ -116,6 +117,7 @@ def run(arguments: argparse.Namespace) -> int:
               'planned': planned}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
     run_trials(campaign, planned, arguments.workers)
+    seal_trials(arguments.output)
     return report(argparse.Namespace(directories=[arguments.output], reveal_held_out=False))
 
 
@@ -130,6 +132,7 @@ def retry(arguments: argparse.Namespace) -> int:
     """Run the trials that left no score again. There is nothing to choose by, and every crash stays on record."""
     tasks, task_set, part = _load_part(arguments)
     output = arguments.directory
+    require_unchanged(output)
     header = json.loads((output / 'campaign.json').read_bytes())
     unchanged = {'taskSetSha256': _file_digest(tasks), 'scorerSha256': _scorer_digest(part), **part.identity(),
                  **_agents(header['models']), 'skillSha256': tree_digest(output / 'skill')}
@@ -148,14 +151,17 @@ def retry(arguments: argparse.Namespace) -> int:
         previous = sum(1 for _ in crashes.iterdir()) if crashes.is_dir() else 0
         if by_key.get(key, {}).get('status') == CRASHED and previous >= MAX_CRASH_RETRIES:
             raise SystemExit(f'retry limit reached ({MAX_CRASH_RETRIES}) for {name}')
+    break_seal(output)
     for trial in unscored:
         _keep_crash(output, '-'.join(map(str, trial_key(trial))))
     run_trials(Campaign(part, task_set, output / 'skill', hidden, output), unscored, arguments.workers)
+    seal_trials(output)
     return report(argparse.Namespace(directories=[output], reveal_held_out=False))
 
 
 def rescore(arguments: argparse.Namespace) -> int:
     tasks_path, task_set, part = _load_part(arguments)
+    require_unchanged(arguments.directory)
     header = json.loads((arguments.directory / 'campaign.json').read_bytes())
     if any(header.get(name) != value for name, value in part.identity().items()):
         raise SystemExit('the runs used another installer template or server image')
@@ -173,6 +179,7 @@ def rescore(arguments: argparse.Namespace) -> int:
         (directory / 'trial.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     if (arguments.directory / CRASHED).is_dir():
         shutil.copytree(arguments.directory / CRASHED, arguments.output / CRASHED)
+    seal_trials(arguments.output)
     header |= {'taskSetSha256': _file_digest(tasks_path), 'scorerSha256': _scorer_digest(part),
                'heldOut': _held_out(task_set), 'rescoredFrom': str(arguments.directory)}
     (arguments.output / 'campaign.json').write_text(json.dumps(header, indent=2) + '\n', encoding='utf-8')
@@ -213,6 +220,7 @@ def _reader_failures(directories: list[Path]) -> Counter:
 
 
 def report(arguments: argparse.Namespace) -> int:
+    seals = {str(directory): require_unchanged(directory) for directory in arguments.directories}
     planned, trials, held_out = _load_campaigns(arguments.directories)
     if not held_out or execution_problems(planned, trials):
         result = judge(planned, trials)
@@ -225,7 +233,7 @@ def report(arguments: argparse.Namespace) -> int:
         by_arm = ', '.join(f'{count} {arm}' for arm, count in sorted(failures.items()))
         result['readerFailures'] = (f'{failures.total()} attempts ({by_arm}) have no score because the reader gave no usable reading; '
                                     'they are never passes, and the verdict stays invalid until they are run again')
-    result |= {'modelIds': json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())['models'],
+    result |= {'trialDigestsSha256': seals, 'modelIds': json.loads((arguments.directories[-1] / 'campaign.json').read_bytes())['models'],
                'requiredModels': REQUIRED_MODELS, 'waivedModels': WAIVED_MODELS}
     text = json.dumps(result, indent=2) + '\n'
     (arguments.directories[-1] / 'report.json').write_text(text, encoding='utf-8')

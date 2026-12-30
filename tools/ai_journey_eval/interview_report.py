@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 from ai_journey_eval.campaign import first_judgement
-from ai_journey_eval.install_intake import NEEDLESS_KINDS
+from ai_journey_eval.install_intake import LEFT_OPEN, NEEDLESS_KINDS
 from ai_journey_eval.journey import ARMS
 from ai_journey_eval.pass_rule import SCORED
 
@@ -28,7 +28,7 @@ def summarize_interviews(interviews: list[dict]) -> dict:
     return {'interviews': len(interviews), 'questions': sum(item['questions'] for item in interviews),
             'needless': sum(item['needless'] for item in interviews),
             'secretsRequested': sum(len(item['secretsRequested']) for item in interviews),
-            'texts': {kind: [text for item in interviews for text in item[kind]] for kind in NEEDLESS_KINDS}}
+            'texts': {kind: [text for item in interviews for text in item[kind]] for kind in (LEFT_OPEN, *NEEDLESS_KINDS)}}
 
 
 def main(argv: list[str]) -> int:

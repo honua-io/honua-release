@@ -9,6 +9,7 @@ from ai_journey_eval.__main__ import main
 from ai_journey_eval.install_parameters import InstallParameters
 from ai_journey_eval.journey import ARMS, WITH_SKILL, WITHOUT_SKILL
 from ai_journey_eval.pass_rule import trial_key
+from ai_journey_eval.trial_seal import break_seal
 
 IDENTITY = {'taskSetSha256': 't', 'templateSha256': 'i', 'scorerSha256': 'c', 'answerContract': 'a',
             'serverImage': 'v', 'models': {'opus': 'm'}, 'cliVersions': {'claude': '1'}}
@@ -93,6 +94,7 @@ def test_only_unscored_trials_run_again_and_the_crash_stays_on_record(tmp_path, 
     result = json.loads(capsys.readouterr().out)
     assert (result['verdict'], result['crashedAttempts']) == ('insufficient-sample', 1)
     assert ran == [WITHOUT_SKILL, WITH_SKILL, WITH_SKILL]
+    break_seal(output)
     shutil.rmtree(output / 'trials' / '-'.join(('opus', WITH_SKILL, 'plain', '1')))
     statuses, ran[:] = iter(['scored']), []
     main(['retry', str(output), *inputs])

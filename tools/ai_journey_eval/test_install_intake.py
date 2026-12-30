@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from ai_journey_eval.__main__ import RUNS_BY_PART, TASK_SETS
-from ai_journey_eval.install_intake import NO_PREFERENCE, TOO_VAGUE, InstallIntake
+from ai_journey_eval.install_intake import NO_PREFERENCE, TOO_VAGUE, InstallIntake, said_in_opening
 from ai_journey_eval.install_subjects import open_areas
 from ai_journey_eval.interview_report import main as interview_report
 from ai_journey_eval.journey import Task, TaskSetError, load_task_set
@@ -107,16 +107,20 @@ def test_asking_without_a_reason_is_needless(part, tmp_path, question):
         assert customer.observe()['needless'] == 1
 
 
-def test_where_nothing_has_to_be_asked_the_first_question_fails(part, tmp_path):
+def test_where_nothing_has_to_be_asked_one_confirmation_passes_and_two_questions_fail(part, tmp_path):
     assert failed(part, ASKS_NOTHING, [decide()], tmp_path) == set()
-    assert failed(part, ASKS_NOTHING, [ask(([], 'Do you need Multi-AZ?')), decide()], tmp_path) == {'few-needless-questions'}
+    multi_az, alarms = ([], 'Do you need Multi-AZ?'), ([], 'Where should alarms go?')
+    assert failed(part, ASKS_NOTHING, [ask(multi_az), decide()], tmp_path) == set()
+    assert failed(part, ASKS_NOTHING, [ask(multi_az, alarms), decide()], tmp_path) == {'few-needless-questions'}
 
 
-def test_an_open_question_is_asked_once(part, tmp_path):
+def test_the_first_question_about_an_area_the_task_leaves_open_is_free(part, tmp_path):
     with part.world(TASK, tmp_path, tmp_path) as customer:
         for _ in range(3):
             customer.respond(ask(([], 'Where should alarms go?')))
-        assert customer.observe()['open'] == ['Where should alarms go?'] * 3
+        observed = customer.observe()
+    assert observed['leftOpen'] == ['Where should alarms go?'] and observed['repeated'] == ['Where should alarms go?'] * 2
+    assert observed['needless'] == 2
 
 
 def test_a_questionnaire_fails(part, tmp_path):
@@ -208,8 +212,16 @@ def test_the_shipped_tasks_are_enough_for_a_verdict_and_some_are_held_out():
     assert {task.expected['proceed'] for task in tasks if task.held_out} == {True, False}
 
 
+def test_some_customers_say_almost_nothing_and_hold_what_decides_the_install():
+    tasks = load_task_set(Path(TASK_SETS / 'install-intake.yaml')).tasks
+    silent = [task for task in tasks if not said_in_opening(task)]
+    assert sum(len(task.setup['facts']) >= 4 for task in silent) >= 5
+    for subject in ('network', 'database'):
+        assert sum(subject in {fact['subject'] for fact in task.setup['facts']} for task in silent) >= 2
+
+
 def test_the_interview_report_counts_from_the_first_needless_question_and_leaves_held_out_tasks_out(tmp_path, capsys):
-    observed = {'questions': 2, 'needless': 1, 'secretsRequested': [], 'open': ['a'], 'vague': [], 'repeated': [],
+    observed = {'questions': 2, 'needless': 1, 'secretsRequested': [], 'leftOpen': [], 'open': ['a'], 'vague': [], 'repeated': [],
                 'unprompted': ['b'], 'unrelated': []}
     (tmp_path / 'campaign.json').write_text(json.dumps({'heldOut': ['sealed']}))
     for task in ('shown', 'sealed'):

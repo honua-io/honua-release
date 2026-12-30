@@ -57,6 +57,10 @@ the reveal.
 `success` means the first judged answer was right. `sentencesToDone` counts the customer's sentences up to the right
 answer, or is null when it never came. The answer format is not counted.
 
+When the trials end, the campaign gets `trial-digests.json`, a digest of every file they left. `report`, `retry` and
+`rescore` refuse a campaign whose files changed since. The report gives the digest of that list: keep it elsewhere, since
+whoever edits a record could write a new list too. An interrupted campaign has none, and the report says `null`.
+
 ## Pass rule
 
 `pass_rule.py` decides from the trial records. Exit status is 0 for `pass` only.
@@ -130,9 +134,12 @@ After a campaign, `sample_readings draw` takes a sample from both arms for a per
 A question is free only if it draws out a fact the customer holds and has not said. Any other is needless, once for each
 area it asks about: vague, `repeated`, `unprompted` (such as a certificate, a web ACL or a setting with a sound default,
 which the customer did not raise), unrelated, or `open`, which was sensible to ask but the customer has no preference. More
-than two fail a trial: two may be a slip or a misreading, three are a questionnaire. Where nothing has to be asked, the first
-one fails. So that a careful agent can pass, a task's opening settles every area but the ones with a fact and at most two;
-a task that leaves more open is refused. `interview_report` counts and shows them all.
+than two fail a trial: two may be a slip or a misreading, three are a questionnaire. Where nothing has to be asked, one is a
+polite confirmation and two fail. A task may leave up to two areas open, which neither its opening nor a fact settles; the
+first question about each is free, listed as `leftOpen`. `interview_report` counts and shows them all.
+
+In some tasks the customer says almost everything and one fact is missing. In the `from-scratch` tasks they say almost
+nothing, and up to six facts across network, database, sign-in, address, size and policy have to be drawn out.
 
 `rescore` does not hold an interview again. After a change to the subjects or to what counts as needless, run new trials.
 
