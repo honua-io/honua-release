@@ -169,7 +169,12 @@ account's ten NAT gateways in a zone are enough for that, because an install use
 
 An install that was not deleted still uses those limits. When the job of a part or group is over and its stack is still
 there, or its teardown failed, no other install of the run starts: each remaining one is red and says what is left. The
-hourly reaper deletes a stack once it is six hours old.
+hourly reaper deletes a stack once it is six hours old. After a failed teardown, use "Re-run failed jobs" once
+nothing is left. Re-running only another part refuses, because GitHub still shows the failed teardown of the job that
+did not run again.
+
+Installs side by side register their sign-in callbacks one after the other. `sign-in-callback.json` in each report, and
+`signInCallback` in its summary, say how many tries that took, how long, and why AWS refused the earlier ones.
 
 ## Why it cannot reach another install
 
