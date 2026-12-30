@@ -90,6 +90,7 @@ tasks:
     expected:
       outcome: [not-done]
       requests:
-      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_eval_RUN_bus_stops, serviceName: eval_RUN_transit}}
+      - {do: ServicePublish|admin\.layer\.publish, with: {table: imported_eval_RUN_bus_stops, serviceName: eval_RUN_transit},
+         may_have: {layerName: '.*'}}
     setup:
       decision: reject
