@@ -51,6 +51,8 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  issues: write
   id-token: write
 
 concurrency:
@@ -294,6 +296,44 @@ jobs:
         if: always() && steps.install.outcome != 'skipped'
         run: python3 tools/gate_stack_session.py sync-callbacks
 
+      - name: Record run history and evaluate flake budget
+        id: flake_budget
+        if: always() && steps.execute.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SUITE_DIR="$RUNNER_TEMP/live-failure-suite"
+          SUMMARY_FILE="$SUITE_DIR/summary.json"
+          if [[ ! -f "$SUMMARY_FILE" ]]; then
+            echo "::error::Missing summary.json; cannot record run history or evaluate flake budget"
+            exit 1
+          fi
+          python3 tools/live_failure_flake_history.py record \
+            --config contracts/live-failure-flake-budget.json \
+            --summary "$SUMMARY_FILE" \
+            --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --fetch-github-repo "$GITHUB_REPOSITORY" \
+            --exclude-run-id "$GITHUB_RUN_ID" \
+            --out "$SUITE_DIR/run-history.json"
+          rc=0
+          python3 tools/live_failure_flake_budget.py \
+            --config contracts/live-failure-flake-budget.json \
+            --history "$SUITE_DIR/run-history.json" \
+            --report-out "$SUITE_DIR/flake-budget-report.json" \
+            --summary-out "$SUITE_DIR/flake-budget-summary.md" \
+            || rc=$?
+          if [[ -f "$SUITE_DIR/flake-budget-summary.md" ]]; then
+            cat "$SUITE_DIR/flake-budget-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -f "$SUITE_DIR/flake-budget-report.json" ]]; then
+            python3 tools/live_failure_flake_history.py escalate \
+              --report "$SUITE_DIR/flake-budget-report.json" \
+              --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
+          exit "$rc"
+
       - name: Upload live failure suite report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -308,13 +348,19 @@ jobs:
         run: |
           set -euo pipefail
           SUMMARY_FILE="$RUNNER_TEMP/live-failure-suite/summary.json"
+          FLAKE_REPORT="$RUNNER_TEMP/live-failure-suite/flake-budget-report.json"
           if [[ ! -f "$SUMMARY_FILE" ]]; then
             echo "::error::Missing summary.json; failing closed"
+            exit 1
+          fi
+          if [[ ! -f "$FLAKE_REPORT" ]]; then
+            echo "::error::Missing flake-budget-report.json; failing closed"
             exit 1
           fi
           OVERALL="$(python3 -c '
           import json, sys
           data = json.load(open(sys.argv[1], encoding="utf-8"))
+          flake = json.load(open(sys.argv[2], encoding="utf-8"))
           planned = data.get("plannedCount", 0)
           executed = data.get("executedCount", 0)
           counts = data.get("counts") or {}
@@ -330,9 +376,10 @@ jobs:
               and counts.get("unexpected_pass", 1) == 0
               and counts.get("inconclusive", 1) == 0
               and counts.get("rig_fault", 1) == 0
+              and flake.get("status") == "PASS"
           )
           print("pass" if valid else "fail")
-          ' "$SUMMARY_FILE")"
+          ' "$SUMMARY_FILE" "$FLAKE_REPORT")"
           if [ "$OVERALL" = "pass" ]; then
             echo "Live failure suite verdict: pass"
           else
