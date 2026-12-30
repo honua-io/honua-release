@@ -155,6 +155,7 @@ limits. `tools/gate_reservation.py` keeps the two sides apart:
   would otherwise own it, and take it away from the others when it is deleted.
 - Before its first role, every other workflow that installs refuses while a soak is under way.
 - Runs of this workflow wait for each other.
+- A run of the suite with groups of cases (`cases: "a,b;c"`, one install for each group) follows the same rules.
 
 GitHub shows a run from its dispatch on, so when both start at once at least one of them sees the other.
 An install that someone starts by hand, outside GitHub, does not ask and is not stopped. The check before each part is

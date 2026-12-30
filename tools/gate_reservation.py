@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keeps a soak and every other gate install out of each other's way in the one account they share.
+"""Keeps installs side by side, such as a soak's, and every other gate install out of each other's way in one account.
 
 Each side reads the other's runs from GitHub, where a run shows from its dispatch on, before it creates anything. If
 both start at once, at least one of them sees the other.
@@ -24,6 +24,7 @@ INSTALLING_WORKFLOWS = (
     'release-gates.yml', 'candidate-round.yml', 'produce-launch-stack-proof.yml', 'produce-runs-itself-proof.yml',
     'produce-cfn-upgrade-dr-proof.yml')
 RECENT_RUNS = 100
+SUITE_SIDE_BY_SIDE = ', side by side'
 # A run that is pending waits for another one of its own workflow and makes its own check after that.
 OVER_OR_BEHIND_ANOTHER = ('completed', 'pending')
 MOST_PARTS = 99
@@ -35,8 +36,12 @@ def runs_under_way(workflow: str, read: Callable[[str], Any]) -> list[dict[str, 
 
 
 def refuse_during_a_soak(read: Callable[[str], Any] = gh_json) -> None:
-    soaks = [str(run['id']) for run in runs_under_way(WORKFLOW, read) if run['display_title'].startswith(SOAK_TITLE)]
-    require(not soaks, f"soak {', '.join(soaks)} has the account for itself; run again when it is over")
+    runs = [str(run['id']) for run in runs_under_way(WORKFLOW, read) if has_the_account_for_itself(run['display_title'])]
+    require(not runs, f"run {', '.join(runs)} has the account for itself; run again when it is over")
+
+
+def has_the_account_for_itself(title: str) -> bool:
+    return title.startswith(SOAK_TITLE) or title.endswith(SUITE_SIDE_BY_SIDE)
 
 
 def part_stack_names(run_id: str) -> tuple[str, ...]:

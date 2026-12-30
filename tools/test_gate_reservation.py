@@ -42,10 +42,11 @@ def account() -> Account:
     return Account()
 
 
+@pytest.mark.parametrize("title", ["Soak, standard", "Live failure suite (custom / standard), side by side"])
 @pytest.mark.parametrize("status", ["queued", "in_progress", "waiting", "requested"])
-def test_every_other_install_refuses_while_a_soak_is_under_way(account, status):
-    account.add_run(WORKFLOW, status, "Soak, standard")
-    with pytest.raises(ObservationError, match="soak 7 has the account for itself"):
+def test_every_other_install_refuses_while_a_run_has_installs_side_by_side(account, status, title):
+    account.add_run(WORKFLOW, status, title)
+    with pytest.raises(ObservationError, match="run 7 has the account for itself"):
         refuse_during_a_soak(account.read)
 
 

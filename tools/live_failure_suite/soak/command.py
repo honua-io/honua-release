@@ -60,6 +60,8 @@ LONGEST_SOAK_MINUTES = 170
 SHORTEST_SOAK_MINUTES = 120
 # A region allows five trails, which nobody can raise; the account keeps one and each install creates one.
 MOST_PARTS_SIDE_BY_SIDE = 4
+# Between the cases of one install and those of the next.
+NEXT_INSTALL = ";"
 STEPS_OF_STACKS = {"create-install": INSTALL_STEP, "create-experiments": EXPERIMENTS_STEP}
 PROGRESS_FILE = "soak-progress.json"
 VERDICT_FILE = "soak-verdict.json"
@@ -68,12 +70,12 @@ DRY_RUN_WORKED = "Every part planned its soak and stopped before AWS. This prove
 
 
 def _cmd_matrix(args: argparse.Namespace) -> int:
-    """One job for each part of the soak; a run of the suite is one job, which is no part."""
+    """One job for each part of the soak or each group of cases. A run with one install is one job, which is no part."""
     if args.case_set == "soak":
         parts = _parts_of(args)
         entries = [{"part": part, "install": install_id(args.run_id, part)} for part in range(1, parts + 1)]
     else:
-        entries = [{"part": 0, "install": args.run_id}]
+        entries = _entries_of_the_suite(args)
     outputs = {"entries": json.dumps(entries), "parts": len(entries)}
     if args.case_set == "soak":
         image = read_server_image(args.server_image)
@@ -82,11 +84,29 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
     return 0
 
 
+def _entries_of_the_suite(args: argparse.Namespace) -> list[dict[str, Any]]:
+    groups = args.cases.split(NEXT_INSTALL)
+    if len(groups) == 1:
+        return [{"part": 0, "install": args.run_id, "cases": args.cases}]
+    if args.case_set != "custom" or not all(group.strip() for group in groups):
+        raise ValueError("only custom cases run side by side, and each install needs a case")
+    names = [name.strip() for group in groups for name in group.split(",")]
+    if len(set(names)) < len(names):
+        raise ValueError("a case runs on one install only")
+    _require_parallel(args.parallel)
+    return [{"part": part, "install": install_id(args.run_id, part), "cases": group}
+            for part, group in enumerate(groups, 1)]
+
+
+def _require_parallel(parallel: str) -> None:
+    if not (parallel.isdecimal() and 1 <= int(parallel) <= MOST_PARTS_SIDE_BY_SIDE):
+        raise ValueError(f"1 to {MOST_PARTS_SIDE_BY_SIDE} installs run side by side")
+
+
 def _parts_of(args: argparse.Namespace) -> int:
     if not (args.seed.isdecimal() and args.minutes.isdecimal()):
         raise ValueError("the seed and the minutes must be whole numbers")
-    if not (args.parallel.isdecimal() and 1 <= int(args.parallel) <= MOST_PARTS_SIDE_BY_SIDE):
-        raise ValueError(f"1 to {MOST_PARTS_SIDE_BY_SIDE} parts run side by side")
+    _require_parallel(args.parallel)
     return draw_plan(SoakRequest(int(args.seed), int(args.minutes), StackVariant(args.stack_variant))).parts
 
 
@@ -252,7 +272,7 @@ def _add_matrix_parser(commands: Any) -> None:
     matrix = commands.add_parser("matrix", help="Print the jobs of a run as outputs of a step.")
     for name in ("--run-id", "--case-set", "--stack-variant", "--server-image"):
         matrix.add_argument(name, required=True)
-    for name in ("--seed", "--minutes", "--parallel"):
+    for name in ("--cases", "--seed", "--minutes", "--parallel"):
         matrix.add_argument(name, default="")
     matrix.set_defaults(handler=_cmd_matrix)
 
