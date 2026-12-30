@@ -435,3 +435,18 @@ def test_failed_log_group_check_preserves_stack_problems_and_writes_report(confi
     assert report["nothingLeft"] is False
     assert any("AccessDenied" in item for item in report["left"])
     assert any(str(error) in item for item in report["left"])
+
+
+def test_log_group_check_keeps_earlier_leftovers_when_later_prefix_fails(config, account):
+    def mixed_log_groups(options):
+        prefix = options["--log-group-name-prefix"]
+        if prefix.startswith("/aws/lambda/"):
+            return {"logGroups": [{"logGroupName": f"/aws/lambda/{STACK_NAME}-fn"}]}
+        if prefix.startswith("/honua/"):
+            raise AwsCommandError("aws logs describe-log-groups failed (Throttling)", error_code="Throttling")
+        return {"logGroups": []}
+
+    account.describe_log_groups = mixed_log_groups
+    problems = live_failure_stack.tear_down(config, account)
+    assert any(f"/aws/lambda/{STACK_NAME}-fn" in item for item in problems)
+    assert any("Throttling" in item for item in problems)

@@ -39,7 +39,11 @@ def test_workflow_fails_closed_without_masking_patterns():
     job = doc["jobs"]["live-failure-suite"]
     assert job["environment"] == "gate"
     assert doc["permissions"]["id-token"] == "write"
-    upload = next(step for step in job["steps"] if "upload-artifact" in str(step.get("uses", "")))
+    [upload] = [
+        step for step in job["steps"]
+        if "upload-artifact" in str(step.get("uses", ""))
+        and str((step.get("with") or {}).get("name", "")).startswith("live-failure-suite-")
+    ]
     assert upload["with"]["if-no-files-found"] == "error"
 
 
@@ -107,7 +111,11 @@ def test_the_plan_knows_the_repository_and_the_token_of_every_owner_of_issues():
 def test_evidence_and_sign_in_answers_land_in_the_uploaded_report():
     text, doc = _load_workflow()
     steps = doc["jobs"]["live-failure-suite"]["steps"]
-    [upload] = [step["with"] for step in steps if "upload-artifact" in str(step.get("uses", ""))]
+    [upload] = [
+        step["with"] for step in steps
+        if "upload-artifact" in str(step.get("uses", ""))
+        and str((step.get("with") or {}).get("name", "")).startswith("live-failure-suite-")
+    ]
     [mint] = [step["with"] for step in steps if "gate-operator" in str(step.get("uses", ""))]
     assert mint["answers_file"] == f"{upload['path']}/{SIGN_IN_ANSWERS}"
     assert '--evidence-dir "$RUNNER_TEMP/live-failure-suite/install"' in text

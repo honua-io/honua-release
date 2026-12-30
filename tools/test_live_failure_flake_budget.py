@@ -363,11 +363,16 @@ def _install_gh_stub(bin_dir: Path, state: dict, calls_log: Path) -> None:
         "    ep = args[1]\n"
         "    if '/workflows/' in ep: print(json.dumps({'workflow_runs': state.get('runs', [])}))\n"
         "    elif ep.endswith('/zip'):\n"
+        "        art_id = ep.split('/artifacts/')[1].split('/')[0]\n"
+        "        files = state.get('zip_files_by_artifact', {}).get(art_id, state.get('zip_files', {}))\n"
         "        buf = io.BytesIO()\n"
         "        with zipfile.ZipFile(buf, 'w') as zf:\n"
-        "            for k, v in state.get('zip_files', {}).items(): zf.writestr(k, json.dumps(v))\n"
+        "            for k, v in files.items(): zf.writestr(k, json.dumps(v))\n"
         "        sys.stdout.buffer.write(buf.getvalue())\n"
-        "    elif '/artifacts' in ep: print(json.dumps({'artifacts': state.get('artifacts', [])}))\n"
+        "    elif '/artifacts' in ep:\n"
+        "        run_id = ep.split('/runs/')[1].split('/')[0]\n"
+        "        arts = state.get('artifacts_by_run', {}).get(run_id, state.get('artifacts', []))\n"
+        "        print(json.dumps({'artifacts': arts}))\n"
         "    else: print('{}')\n"
         "elif args[:2] == ['issue', 'list']: print(json.dumps(state.get('open_issues', [])))\n"
         "elif args[:2] == ['label', 'list']: print(json.dumps([{'name': n} for n in state.get('labels', [])]))\n"
@@ -400,8 +405,8 @@ def _run_workflow_step(step: dict, run_root: Path, gh_state: dict) -> tuple[int,
     env = {
         **os.environ,
         "RUNNER_TEMP": str(run_root),
-        "GITHUB_RUN_ID": gh_state.get("current_run_id", "101"),
-        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": str(gh_state.get("current_run_id", "101")),
+        "GITHUB_RUN_ATTEMPT": str(gh_state.get("current_attempt", "1")),
         "GITHUB_REPOSITORY": "honua-io/honua-release",
         "GITHUB_SERVER_URL": "https://github.com",
         "GITHUB_STEP_SUMMARY": str(summary_md),
@@ -421,12 +426,24 @@ def test_live_failure_workflow_wires_run_history_and_flake_budget():
     steps = workflow["jobs"]["live-failure-suite"]["steps"]
     names = [step.get("name", "") for step in steps]
     flake_idx = next(i for i, step in enumerate(steps) if "tools/live_failure_flake_budget.py" in str(step.get("run", "")))
-    upload_idx = next(i for i, step in enumerate(steps) if "upload-artifact" in str(step.get("uses", "")))
+    history_upload_idx = next(
+        i for i, step in enumerate(steps)
+        if "upload-artifact" in str(step.get("uses", ""))
+        and "live-failure-flake-history-" in str((step.get("with") or {}).get("name", ""))
+    )
+    upload_idx = next(
+        i for i, step in enumerate(steps)
+        if "upload-artifact" in str(step.get("uses", ""))
+        and "live-failure-suite-" in str((step.get("with") or {}).get("name", ""))
+    )
     verdict_idx = names.index("Enforce fail-closed suite verdict")
-    assert flake_idx < upload_idx < verdict_idx
+    assert flake_idx < history_upload_idx < upload_idx < verdict_idx
+    assert steps[history_upload_idx]["with"]["retention-days"] == 90
     flake_step = steps[flake_idx]
     assert "always()" in str(flake_step.get("if", ""))
     assert "tools/live_failure_flake_history.py record" in flake_step["run"]
+    assert "--current-run-id" in flake_step["run"]
+    assert "--current-attempt" in flake_step["run"]
     assert "contracts/live-failure-flake-budget.json" in flake_step["run"]
     assert "tools/live_failure_flake_history.py escalate" in flake_step["run"]
     assert "flake-budget-report.json" in steps[verdict_idx]["run"]
@@ -448,6 +465,10 @@ def test_live_failure_workflow_flake_step_bootstraps_first_run(tmp_path):
     assert verdict_rc == 0
 
 
+def _artifact_meta(artifact_id: int, name: str, size: int = 512) -> dict:
+    return {"id": artifact_id, "name": name, "expired": False, "size_in_bytes": size, "created_at": "2026-12-10T00:00:00Z"}
+
+
 def test_live_failure_workflow_flake_step_fails_and_escalates_on_breach(tmp_path):
     import live_failure_flake_history as flake_history
 
@@ -465,8 +486,8 @@ def test_live_failure_workflow_flake_step_fails_and_escalates_on_breach(tmp_path
     (suite_dir / "summary.json").write_text(json.dumps(_suite_summary([_case_row("ecs_task_kill")])), encoding="utf-8")
     gh_state = {
         "current_run_id": "102",
-        "runs": [{"id": 100}],
-        "artifacts": [{"id": 999, "name": "live-failure-suite-100-1", "expired": False}],
+        "runs": [{"id": 100, "updated_at": "2026-12-10T00:00:00Z"}],
+        "artifacts": [_artifact_meta(999, "live-failure-suite-100-1", 1024)],
         "zip_files": {"run-history.json": prior},
         "open_issues": [],
         "labels": ["area/ci", "rc.3"],
@@ -474,8 +495,7 @@ def test_live_failure_workflow_flake_step_fails_and_escalates_on_breach(tmp_path
     rc, summary_md, calls_log = _run_workflow_step(flake_step, tmp_path, gh_state)
     assert rc == 1
     report = json.loads((suite_dir / "flake-budget-report.json").read_text(encoding="utf-8"))
-    assert report["status"] == "FAIL"
-    assert [c["caseId"] for c in report["budgetBreachingCases"]] == ["ecs_task_kill"]
+    assert report["status"] == "FAIL" and [c["caseId"] for c in report["budgetBreachingCases"]] == ["ecs_task_kill"]
     assert "Budget-Breaching Cases (1)" in summary_md.read_text(encoding="utf-8")
     gh_calls = [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines()]
     assert [c for c in gh_calls if c[:2] == ["label", "create"]] == [
@@ -483,8 +503,7 @@ def test_live_failure_workflow_flake_step_fails_and_escalates_on_breach(tmp_path
     ]
     create_calls = [c for c in gh_calls if c[:2] == ["issue", "create"]]
     assert len(create_calls) == 1 and "Flake budget breach: ecs_task_kill" in create_calls[0]
-    verdict_rc, _, _ = _run_workflow_step(verdict_step, tmp_path, gh_state)
-    assert verdict_rc == 1
+    assert _run_workflow_step(verdict_step, tmp_path, gh_state)[0] == 1
 
 
 def test_live_failure_workflow_flake_step_fails_closed_on_history_api_error(tmp_path):
@@ -550,3 +569,178 @@ def test_escalate_breaches_updates_existing_issue_without_creating_duplicate():
     assert actions == ["commented:#77"]
     assert any(call[:3] == ["issue", "comment", "77"] for call in calls)
     assert not any(call[:2] == ["issue", "create"] for call in calls)
+
+
+def test_live_failure_workflow_rerun_attempt_preserves_attempt_one_failure(tmp_path):
+    import live_failure_flake_history as flake_history
+
+    flake_step, _ = _workflow_steps()
+    sha = flake_history.case_definition_sha256("ecs_task_kill")
+    run99_history = _history([{
+        "caseId": "ecs_task_kill", "currentDefinitionSha256": sha, "admittedGating": False,
+        "runs": [_make_run(1, "pass", runId="99-1", definitionSha256=sha)],
+    }])
+    suite_dir = tmp_path / "live-failure-suite"
+    suite_dir.mkdir(parents=True)
+    art99 = {**_artifact_meta(990, "live-failure-flake-history-99-1"), "created_at": "2026-12-09T00:00:00Z"}
+    (suite_dir / "summary.json").write_text(
+        json.dumps(_suite_summary([_case_row("ecs_task_kill", status="unexpected_fail")], overall="fail")), encoding="utf-8")
+    rc1, _, _ = _run_workflow_step(flake_step, tmp_path, {
+        "current_run_id": "100", "current_attempt": "1",
+        "runs": [{"id": 99, "updated_at": "2026-12-09T00:00:00Z"}],
+        "artifacts_by_run": {"99": [art99]},
+        "zip_files_by_artifact": {"990": {"run-history.json": run99_history}},
+    })
+    assert rc1 == 0
+    attempt1_history = json.loads((suite_dir / "run-history.json").read_text(encoding="utf-8"))
+    assert [(r["runId"], r["verdict"]) for r in attempt1_history["cases"][0]["runs"]] == [("99-1", "pass"), ("100-1", "fail")]
+    (suite_dir / "summary.json").write_text(
+        json.dumps(_suite_summary([_case_row("ecs_task_kill", status="pass")], overall="pass")), encoding="utf-8")
+    rc2, _, _ = _run_workflow_step(flake_step, tmp_path, {
+        "current_run_id": "100", "current_attempt": "2",
+        "runs": [{"id": 99, "updated_at": "2026-12-09T00:00:00Z"}],
+        "artifacts_by_run": {"99": [art99], "100": [_artifact_meta(1001, "live-failure-flake-history-100-1", 640)]},
+        "zip_files_by_artifact": {"990": {"run-history.json": run99_history}, "1001": {"run-history.json": attempt1_history}},
+    })
+    assert rc2 == 0
+    attempt2_history = json.loads((suite_dir / "run-history.json").read_text(encoding="utf-8"))
+    assert [(r["runId"], r["verdict"]) for r in attempt2_history["cases"][0]["runs"]] == [
+        ("99-1", "pass"), ("100-1", "fail"), ("100-2", "pass"),
+    ]
+
+
+def test_fetch_prior_history_prefers_most_recently_updated_rerun_over_higher_run_id():
+    import io
+    import zipfile
+    import live_failure_flake_history as flake_history
+
+    def make_zip(doc: dict) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("run-history.json", json.dumps(doc))
+        return buf.getvalue()
+
+    h_old = _history([{"caseId": "ecs_task_kill", "currentDefinitionSha256": SHA_V1, "runs": [_make_run(1, runId="100-1")]}])
+    h_rerun = _history([{"caseId": "ecs_task_kill", "currentDefinitionSha256": SHA_V1, "runs": [_make_run(2, runId="95-2")]}])
+
+    def fake_gh(args: list[str]) -> bytes:
+        ep = args[1]
+        if "/workflows/" in ep:
+            return json.dumps({"workflow_runs": [
+                {"id": 100, "updated_at": "2026-12-05T00:00:00Z"},
+                {"id": 95, "updated_at": "2026-12-10T00:00:00Z"},
+            ]}).encode("utf-8")
+        if "/runs/95/artifacts" in ep:
+            return json.dumps({"artifacts": [
+                {"id": 2002, "name": "live-failure-flake-history-95-2", "expired": False,
+                 "size_in_bytes": 512, "created_at": "2026-12-10T00:00:00Z"},
+            ]}).encode("utf-8")
+        if "/runs/100/artifacts" in ep:
+            return json.dumps({"artifacts": [
+                {"id": 1001, "name": "live-failure-flake-history-100-1", "expired": False,
+                 "size_in_bytes": 512, "created_at": "2026-12-05T00:00:00Z"},
+            ]}).encode("utf-8")
+        if "/artifacts/2002/zip" in ep:
+            return make_zip(h_rerun)
+        if "/artifacts/1001/zip" in ep:
+            return make_zip(h_old)
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    found = flake_history.fetch_prior_history(flake_history.HistoryQuery("honua-io/honua-release", "101", 1), fake_gh)
+    assert found == h_rerun
+
+
+@pytest.mark.parametrize("bad_size", [None, 0, -1, 25 * 1024 * 1024 + 1])
+def test_fetch_prior_history_refuses_oversized_or_invalid_artifact_without_downloading(bad_size):
+    import live_failure_flake_history as flake_history
+
+    calls: list[list[str]] = []
+
+    def fake_gh(args: list[str]) -> bytes:
+        calls.append(args)
+        ep = args[1]
+        if "/workflows/" in ep:
+            return json.dumps({"workflow_runs": [{"id": 100, "updated_at": "2026-12-10T00:00:00Z"}]}).encode("utf-8")
+        if "/runs/100/artifacts" in ep:
+            art = {"id": 500, "name": "live-failure-suite-100-1", "expired": False, "created_at": "2026-12-10T00:00:00Z"}
+            if bad_size is not None:
+                art["size_in_bytes"] = bad_size
+            return json.dumps({"artifacts": [art]}).encode("utf-8")
+        raise AssertionError(f"/zip must not be called for invalid size: {args}")
+
+    with pytest.raises(flake_budget.FlakeBudgetError, match="size_in_bytes"):
+        flake_history.fetch_prior_history(flake_history.HistoryQuery("honua-io/honua-release", "101", 1), fake_gh)
+    assert not any(call[1].endswith("/zip") for call in calls)
+
+
+def test_fetch_prior_history_prefers_small_dedicated_history_artifact_over_large_suite_artifact():
+    import io
+    import zipfile
+    import live_failure_flake_history as flake_history
+
+    expected = _history([{"caseId": "ecs_task_kill", "currentDefinitionSha256": SHA_V1, "runs": [_make_run(1)]}])
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("run-history.json", json.dumps(expected))
+    calls: list[list[str]] = []
+
+    def fake_gh(args: list[str]) -> bytes:
+        calls.append(args)
+        ep = args[1]
+        if "/workflows/" in ep:
+            return json.dumps({"workflow_runs": [{"id": 100, "updated_at": "2026-12-10T00:00:00Z"}]}).encode("utf-8")
+        if "/runs/100/artifacts" in ep:
+            return json.dumps({"artifacts": [
+                {"id": 601, "name": "live-failure-suite-100-1", "expired": False,
+                 "size_in_bytes": 50 * 1024 * 1024, "created_at": "2026-12-10T00:00:01Z"},
+                {"id": 600, "name": "live-failure-flake-history-100-1", "expired": False,
+                 "size_in_bytes": 512, "created_at": "2026-12-10T00:00:00Z"},
+            ]}).encode("utf-8")
+        if "/artifacts/600/zip" in ep:
+            return buf.getvalue()
+        raise AssertionError(f"unexpected download: {args}")
+
+    assert flake_history.fetch_prior_history(flake_history.HistoryQuery("honua-io/honua-release", "101", 1), fake_gh) == expected
+    assert any(call[1].endswith("/artifacts/600/zip") for call in calls)
+
+
+def test_fetch_prior_history_warns_when_prior_runs_exist_without_usable_history(capsys):
+    import live_failure_flake_history as flake_history
+
+    def fake_gh(args: list[str]) -> bytes:
+        ep = args[1]
+        if "/workflows/" in ep:
+            return json.dumps({"workflow_runs": [{"id": 90, "updated_at": "2026-11-01T00:00:00Z"}]}).encode("utf-8")
+        if "/runs/90/artifacts" in ep:
+            return json.dumps({"artifacts": [
+                {"id": 400, "name": "live-failure-flake-history-90-1", "expired": True, "size_in_bytes": 512},
+            ]}).encode("utf-8")
+        raise AssertionError(f"unexpected call: {args}")
+
+    assert flake_history.fetch_prior_history(flake_history.HistoryQuery("honua-io/honua-release", "101", 1), fake_gh) is None
+    assert "starting fresh" in capsys.readouterr().err
+
+
+def test_flake_history_drops_retired_cases_so_removed_breach_does_not_stick_red():
+    import live_failure_flake_history as flake_history
+
+    config = flake_budget.load_config(_load_default_config())
+    prior = _history([
+        {
+            "caseId": "retired_removed_case",
+            "currentDefinitionSha256": SHA_V1,
+            "admittedGating": True,
+            "runs": [_make_run(1, "fail", dataLossDetected=True)],
+        },
+        {
+            "caseId": "database_failover",
+            "currentDefinitionSha256": flake_history.case_definition_sha256("database_failover"),
+            "admittedGating": True,
+            "runs": [_make_run(1, "pass", definitionSha256=flake_history.case_definition_sha256("database_failover"))],
+        },
+    ])
+    summary = _suite_summary([_case_row("ecs_task_kill")], overall="pass")
+    options = flake_history.RecordOptions(run_id="201-1", recorded_at="2026-12-21T00:00:00Z", config=config)
+    updated = flake_history.append_run_history(prior, summary, options)
+    assert {case["caseId"] for case in updated["cases"]} == {"database_failover", "ecs_task_kill"}
+    assert flake_budget.evaluate_history(_load_default_config(), updated)["status"] == "PASS"

@@ -315,7 +315,8 @@ jobs:
             --summary "$SUMMARY_FILE" \
             --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --fetch-github-repo "$GITHUB_REPOSITORY" \
-            --exclude-run-id "$GITHUB_RUN_ID" \
+            --current-run-id "$GITHUB_RUN_ID" \
+            --current-attempt "$GITHUB_RUN_ATTEMPT" \
             --out "$SUITE_DIR/run-history.json"
           rc=0
           python3 tools/live_failure_flake_budget.py \
@@ -333,6 +334,15 @@ jobs:
               --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           fi
           exit "$rc"
+
+      - name: Upload live failure flake history
+        if: always() && steps.execute.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-failure-flake-history-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/live-failure-suite/run-history.json
+          if-no-files-found: ignore
+          retention-days: 90
 
       - name: Upload live failure suite report
         if: always()

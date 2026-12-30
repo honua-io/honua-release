@@ -720,10 +720,42 @@ def test_smoke_times_out_when_transient_poll_errors_persist_past_deadline(docs):
     def fake_sleep(seconds):
         now[0] += seconds
 
-    with pytest.raises(deploy.DeploymentError, match="Smoke deadline exceeded"):
+    with pytest.raises(deploy.DeploymentError, match=r"Smoke deadline exceeded.*HTTP 503"):
         deploy.smoke(
             server, lock, {"bindingVersion": 4}, fixture, "smoke-timeout",
             timeout=2, sleep=fake_sleep, clock=lambda: now[0],
             read_artifact=lambda c, j, a, m: expected_hash,
         )
     assert server.poll_count == 2
+
+
+def test_smoke_retries_transient_diagnostics_and_artifacts_errors(docs):
+    lock, _, _, _, _ = docs
+    fixture, expected_hash, server = _smoke_fixture_and_server(lock, [{"jobId": "job-1", "status": "Completed"}])
+    original_request = server.request
+    failures = {"diagnostics": 1, "artifacts": 1}
+
+    def flaky_request(method, path, body=None, **kwargs):
+        if path.endswith("/diagnostics") and failures["diagnostics"] > 0:
+            failures["diagnostics"] -= 1
+            raise deploy.DeploymentError("Server refused GET request (HTTP 502)")
+        if "artifacts?" in path and failures["artifacts"] > 0:
+            failures["artifacts"] -= 1
+            raise deploy.DeploymentError("Server refused GET request (HTTP 502)")
+        return original_request(method, path, body, **kwargs)
+
+    server.request = flaky_request
+    sleeps = []
+    now = [0.0]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    result = deploy.smoke(
+        server, lock, {"bindingVersion": 4}, fixture, "smoke-post-poll-retry",
+        timeout=60, sleep=fake_sleep, clock=lambda: now[0],
+        read_artifact=lambda c, j, a, m: expected_hash,
+    )
+    assert result["status"] == "pass"
+    assert sleeps == [2, 2]
