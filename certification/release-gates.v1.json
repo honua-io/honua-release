@@ -20,7 +20,7 @@
       "state": "planned",
       "evidence": "case-results",
       "liveAws": false,
-      "missing": "the EDR, CoverageJSON, GeoTIFF and cloud-native format suites record the image they tested, each in its own shape, but nothing runs them for a locked candidate and no result names the lock; the OGC API building block and OGC API Maps suites run only from honua-server's release-bundle.yml"
+      "missing": "other-conformance-suites.yml runs all six suites and normalizes them into candidate-bound case-results.json, but honua-server's /api/v1/cloud-rasters/{id}/tiles/{tms}/{z}/{x}/{y}.tif returns HTTP 400 (ParsePublicFormat accepts only png, jpg, webp) while scripts/conformance/geotiff/config.json marks cloud-raster.get-tile.tiff applicable; wire into release-gates.yml and mark built once honua-server resolves that gap and a live dispatch passes"
     },
     "pinned-console-journey": {
       "state": "planned",
@@ -29,10 +29,9 @@
       "missing": "the round runs the journey of Console trunk, not of the locked Console, and that journey sets its own step count"
     },
     "parameter-packages": {
-      "state": "planned",
+      "state": "built",
       "evidence": "case-results",
-      "liveAws": true,
-      "missing": "only the template defaults are installed; the canonical parameter packages do not exist"
+      "liveAws": true
     },
     "live-failure-suite": {
       "state": "planned",

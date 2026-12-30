@@ -1,0 +1,58 @@
+name: Pull locked server image
+description: Log in to GHCR, pull the locked honua-server digest, verify its OCI revision and digest, and optionally write suite provenance.
+inputs:
+  server_image:
+    description: Digest-pinned candidate server image reference
+    required: true
+  image_digest:
+    description: Expected candidate server image digest (sha256:...)
+    required: true
+  source_sha:
+    description: Expected honua-server source commit SHA
+    required: true
+  ghcr_token:
+    description: Token for GHCR package read access
+    required: true
+  provenance_suite:
+    description: Optional conformance suite ID to record in suite-provenance.json
+    required: false
+    default: ""
+  lock_path:
+    description: Path to verified candidate-lock.json when writing provenance
+    required: false
+    default: candidate-lock/candidate-lock.json
+  provenance_out:
+    description: Output path for suite-provenance.json when writing provenance
+    required: false
+    default: suite-results/suite-provenance.json
+runs:
+  using: composite
+  steps:
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ inputs.ghcr_token }}
+    - shell: bash
+      env:
+        SERVER_IMAGE: ${{ inputs.server_image }}
+        IMAGE_DIGEST: ${{ inputs.image_digest }}
+        SOURCE_SHA: ${{ inputs.source_sha }}
+        PROVENANCE_SUITE: ${{ inputs.provenance_suite }}
+        LOCK_PATH: ${{ inputs.lock_path }}
+        PROVENANCE_OUT: ${{ inputs.provenance_out }}
+      run: |
+        set -euo pipefail
+        docker pull "$SERVER_IMAGE"
+        docker tag "$SERVER_IMAGE" honua-server:latest
+        observed_revision="$(docker image inspect "$SERVER_IMAGE" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
+        test "$observed_revision" = "$SOURCE_SHA"
+        observed_digest="$(docker image inspect "$SERVER_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | awk -F'@' -v img="$SERVER_IMAGE" '$0 == img { print $2; exit }')"
+        test "$observed_digest" = "$IMAGE_DIGEST"
+        if [ -n "$PROVENANCE_SUITE" ]; then
+          python3 -m pip install --quiet -r tools/requirements-validation.txt
+          python3 tools/other_conformance_suites.py write-provenance \
+            --lock "$LOCK_PATH" --suite "$PROVENANCE_SUITE" \
+            --image-ref "$SERVER_IMAGE" --observed-digest "$observed_digest" --observed-revision "$observed_revision" \
+            --out "$PROVENANCE_OUT"
+        fi

@@ -1,0 +1,106 @@
+{
+  "schema": "honua.parameter-packages/v1",
+  "packages": [
+    {
+      "name": "default-cognito",
+      "region": "us-east-1",
+      "signIn": "Cognito",
+      "useTemplateImage": true,
+      "parameters": {},
+      "envBindings": {}
+    },
+    {
+      "name": "minimal-watch",
+      "region": "us-east-1",
+      "signIn": "Cognito",
+      "parameters": {
+        "Protection": "Watch",
+        "DeletionProtection": "false",
+        "WatchdogMode": "NotInstalled",
+        "BackupRetentionDays": "0",
+        "ConsoleBundleVersion": "off",
+        "Mcp": "Off",
+        "AdminCredentialAccess": "BreakGlass",
+        "CpuArchitecture": "X86_64"
+      },
+      "envBindings": {}
+    },
+    {
+      "name": "production-strict-ha",
+      "region": "us-east-1",
+      "signIn": "Cognito",
+      "parameters": {
+        "Protection": "Strict",
+        "WatchdogMode": "NotifyOnly",
+        "Size": "Large",
+        "Availability": "High",
+        "MinTasks": "2",
+        "MaxTasks": "4",
+        "OptionalFeatures": "batch,public-data",
+        "AdminAccess": "IpAllowlist",
+        "AdminAllowedCidrs": "203.0.113.0/24;2001:db8::/32",
+        "EnabledProtocols": "geoservices,ogc-api",
+        "AllowedBrowserOrigins": "https://a.example.org,https://b.example.org,https://c.example.org,https://d.example.org,https://e.example.org",
+        "OperationalSchemas": "s1,s2,s3,s4,s5",
+        "ApplicationDatabasePasswordGeneration": "rot-1",
+        "EnableVaultLock": "true"
+      },
+      "envBindings": {
+        "OpsNotificationEmail": "HONUA_GATE_PP_STRICT_OPS_EMAIL",
+        "SignInEmailSender": "HONUA_GATE_PP_STRICT_SIGN_IN_EMAIL_SENDER",
+        "DomainNames": "HONUA_GATE_PP_STRICT_DOMAIN_NAMES",
+        "HostedZoneId": "HONUA_GATE_PP_STRICT_HOSTED_ZONE_ID",
+        "FeatureChangeWebhookSecretArn": "HONUA_GATE_PP_STRICT_WEBHOOK_SECRET_ARN",
+        "PermissionsBoundaryArn": "HONUA_GATE_PP_STRICT_PERMISSIONS_BOUNDARY_ARN",
+        "CustomerKmsKeyArn": "HONUA_GATE_PP_STRICT_KMS_KEY_ARN",
+        "ExistingCloudTrailArn": "HONUA_GATE_PP_STRICT_CLOUDTRAIL_ARN",
+        "WrappingKmsKeyArns": "HONUA_GATE_PP_STRICT_WRAPPING_KMS_KEY_ARNS",
+        "ConnectionDestination": "HONUA_GATE_PP_STRICT_CONNECTION_DESTINATION",
+        "CopyToVaultArn": "HONUA_GATE_PP_STRICT_COPY_TO_VAULT_ARN"
+      }
+    },
+    {
+      "name": "existing-vpc-oidc-waf",
+      "region": "us-west-2",
+      "signIn": "External",
+      "oidcEnvPrefix": "HONUA_GATE_PP_WEST_",
+      "oidcRoleClaimType": "groups",
+      "parameters": {
+        "Protection": "Contain",
+        "Size": "Medium",
+        "AdminAccess": "IpAllowlist",
+        "Mcp": "SignInForDiscovery",
+        "ConnectionDestination": "10.20.0.0/16"
+      },
+      "envBindings": {
+        "OpsNotificationEmail": "HONUA_GATE_PP_WEST_OPS_EMAIL",
+        "ExistingVpcId": "HONUA_GATE_PP_WEST_EXISTING_VPC_ID",
+        "ExistingPrivateSubnetIds": "HONUA_GATE_PP_WEST_EXISTING_SUBNET_IDS",
+        "WebAclArn": "HONUA_GATE_PP_WEST_WEB_ACL_ARN",
+        "DomainNames": "HONUA_GATE_PP_WEST_DOMAIN_NAMES",
+        "AcmCertificateArn": "HONUA_GATE_PP_WEST_ACM_CERT_ARN",
+        "ConsoleBundleVersion": "HONUA_GATE_PP_WEST_CONSOLE_BUNDLE_VERSION",
+        "ServerImageUri": "HONUA_GATE_PP_WEST_SERVER_IMAGE_URI",
+        "CopyToVaultArn": "HONUA_GATE_PP_WEST_COPY_TO_VAULT_ARN"
+      }
+    },
+    {
+      "name": "restore-maintenance",
+      "region": "us-east-1",
+      "signIn": "External",
+      "oidcEnvPrefix": "HONUA_GATE_",
+      "oidcRoleClaimType": "",
+      "parameters": {
+        "WatchdogMode": "Act",
+        "MinTasks": "0",
+        "MaxTasks": "1"
+      },
+      "envBindings": {
+        "OpsNotificationEmail": "HONUA_GATE_PP_RESTORE_OPS_EMAIL",
+        "WrappingKmsKeyArns": "HONUA_GATE_PP_RESTORE_WRAPPING_KMS_KEY_ARNS",
+        "RestoreSnapshotIdentifier": "HONUA_GATE_PP_RESTORE_SNAPSHOT_ID",
+        "RestoreSecretArns": "HONUA_GATE_PP_RESTORE_SECRET_ARNS"
+      }
+    }
+  ]
+}
