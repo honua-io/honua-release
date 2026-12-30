@@ -91,7 +91,7 @@ class RoundResources:
         self.stack = stack
         self.prefix = prefix
         self.connection_id = self._managed_connection()
-        self.tables: list[str] = []
+        self.tables: list[tuple[str, str]] = []
         self.layers: list[int] = []
         self.services: list[str] = []
         self.keys: list[str] = []
@@ -110,7 +110,8 @@ class RoundResources:
         report = self.stack.json("POST", "/api/v1/admin/import/upload", files=files,
                                  data={"TableName": self.name(suffix)})
         if report.get("physicalTableName"):
-            self.tables.append(report["physicalTableName"])
+            schema = report.get("schema") or "honua_data"
+            self.tables.append((schema, report["physicalTableName"]))
         assert report.get("success") and report.get("failedFeatureCount") == 0, report
         return report
 
@@ -148,8 +149,8 @@ class RoundResources:
             leftovers += self._delete(f"{base}/layers/{layer}", f"layer {layer}")
         for service in self.services:
             leftovers += self._delete(f"{base}/services/{service}", f"service {service}")
-        for table in self.tables:
-            leftovers += self._delete(f"{base}/tables/honua_data/{table}", f"table {table}")
+        for schema, table in self.tables:
+            leftovers += self._delete(f"{base}/tables/{schema}/{table}", f"table {schema}.{table}")
         return leftovers
 
     def _delete(self, path: str, label: str) -> list[str]:
