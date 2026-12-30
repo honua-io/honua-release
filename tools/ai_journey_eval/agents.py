@@ -10,9 +10,8 @@ import shutil
 from typing import Protocol
 
 from ai_journey_eval.sandbox import CLI_MOUNT, SessionInventory
-from outcome_eval import MODELS
 
-SOL_MODEL, OPUS_MODEL = MODELS
+SOL_MODEL, OPUS_MODEL = 'gpt-6.1-sol', 'claude-opus-5-6'
 CLAUDE_TOOLS = ('Bash', 'Read', 'Glob', 'Grep', 'Skill')
 CLAUDE_MCP_TOOLS = ('ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool')
 CODEX_SETTINGS = ('approval_policy="never"', 'forced_login_method="chatgpt"', 'skills.bundled.enabled=false',

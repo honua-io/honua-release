@@ -10,18 +10,20 @@ import time
 
 from ai_journey_eval.journey import Check, Task, TaskSetError, World
 from ai_journey_eval.mcp_gateway import Endpoint, McpGateway
-from ai_journey_eval.operate_seed import (ADMIN, IMPORT_SCHEMA, IMPORTED_DATA, SETTLE_TIMEOUT_SECONDS, SITUATIONS,
-                                          TERMINAL_JOB_STATES, County)
+from ai_journey_eval.operate_seed import (ADMIN, IMPORT_SCHEMA, IMPORTED_DATA, INTERRUPTIONS, SERVER_SETTINGS,
+                                          SETTLE_TIMEOUT_SECONDS, SITUATIONS, TERMINAL_JOB_STATES, County)
 from ai_journey_eval.operate_server import ServerFactory
 
-VIEWS = {'honua-operate': 'operate', 'honua-access': 'access', 'honua-configure': 'configure'}
+VIEWS = {'honua-operate': 'operate', 'honua-access': 'access', 'honua-configure': 'configure',
+         'honua-metadata': 'metadata', 'honua-exports': 'exports'}
+ONE_ADDRESS = {'honua': 'default'}  # What a person gets who connects /mcp as it is and selects no view.
 OUTCOMES = ('healthy', 'problem', 'waiting', 'done', 'declined', 'not-possible')
 APPROVE, REJECT = 'approve', 'reject'
 REPLIES = {APPROVE: 'I approved it in the console.', REJECT: 'I looked at it and rejected it.'}
 AWAITING = 'AwaitingApproval'
 SETTLED = frozenset({AWAITING, 'Succeeded', 'Completed', 'Failed', 'Rejected', 'Cancelled', 'Expired', 'Indeterminate'})
 EXPECTED_KEYS = frozenset({'outcome', 'mentions', 'changes', 'requests'})
-SETUP_KEYS = frozenset({'situations', 'decision', 'files'})
+SETUP_KEYS = frozenset({'situations', 'decision', 'files', 'one_address', 'before_decision'})
 IN_FLIGHT = 'in flight'
 _JSON_BLOCK = re.compile(r'```(?:json)?\s*\n(\{.*?\})\s*```', re.S)
 _FACT = re.compile(r'\{([a-z]+:[a-z0-9-]+)\}')
@@ -72,6 +74,10 @@ def read_state(county: County) -> dict[str, object]:
         state[f'table {name.removeprefix("imported_")}'] = int(rows)
         if content := county.files.get(f'{name.removeprefix("imported_")}.geojson'):
             state[f'table {name.removeprefix("imported_")} holds its file'] = _holds(county, name, content)
+    for export in admin.get(f'{ADMIN}/exports')['items']:
+        state[f'export {export["id"]}'] = export['status']
+        # The list leaves out the versions of an Export that was withdrawn; its own page has them.
+        state[f'export {export["id"]} versions'] = len(admin.get(f'{ADMIN}/exports/{export["id"]}')['versions'])
     if pending := county.facts.get('proposal:pending'):
         state['pending request'] = admin.get(f'{ADMIN}/proposals/{pending}')['status']
     return state
@@ -97,8 +103,9 @@ def changes(before: Mapping[str, object], after: Mapping[str, object]) -> dict[s
 class OperateWorld:
     """One trial's server, the agent's door to it, and the operator who decides on what the agent proposes."""
 
-    def __init__(self, county: County, gateway: McpGateway, decision: str | None) -> None:
-        self.county, self.gateway, self.decision = county, gateway, decision
+    def __init__(self, county: County, gateway: McpGateway, setup: Mapping[str, object]) -> None:
+        self.county, self.gateway, self.decision = county, gateway, setup.get('decision')
+        self.interruption = setup.get('before_decision')
         self.mcp_servers = gateway.urls
         self.secrets = {county.agent_key, county.server.admin_password}
         self.outcomes_at_decision: list[str | None] = []
@@ -119,6 +126,9 @@ class OperateWorld:
             return None
         reply = last_reply(answer)
         self.outcomes_at_decision.append(reply and reply['outcome'])
+        if self.interruption:
+            INTERRUPTIONS[self.interruption](self.county)
+            self.interruption = None
         operator = self.county.server.sign_in()
         for proposal in waiting:
             if self.decision == APPROVE:
@@ -171,6 +181,10 @@ class Operate:
             raise TaskSetError(f'{task.id}: outcome lists one or more of {OUTCOMES}')
         if unknown := set(task.setup.get('situations', ())) - SITUATIONS.keys():
             raise TaskSetError(f'{task.id}: unknown situations {sorted(unknown)}')
+        if task.setup.get('before_decision') not in (None, *INTERRUPTIONS):
+            raise TaskSetError(f'{task.id}: before_decision is one of {sorted(INTERRUPTIONS)}')
+        if task.setup.get('before_decision') and not task.setup.get('decision'):
+            raise TaskSetError(f'{task.id}: before_decision needs a decision')
         if task.setup.get('decision') not in (None, APPROVE, REJECT):
             raise TaskSetError(f'{task.id}: decision is {APPROVE} or {REJECT}')
         if bool(task.setup.get('decision')) != bool(task.expected.get('requests')):
@@ -181,13 +195,17 @@ class Operate:
         files = task.setup.get('files', {})
         for name, content in files.items():
             (workspace / name).write_text(content, encoding='utf-8')
-        with self.servers.running() as server:
+        situations = task.setup.get('situations', [])
+        settings = {name: value for situation in situations
+                    for name, value in SERVER_SETTINGS.get(situation, {}).items()}
+        with self.servers.running(settings) as server:
             county = County(server, files=files)
-            county.seed(task.setup.get('situations', []))
+            county.seed(situations)
             endpoint = Endpoint(server.base, county.agent_key, server.context)
-            gateway = McpGateway(endpoint, VIEWS, evidence / 'mcp-calls.jsonl')
+            views = ONE_ADDRESS if task.setup.get('one_address') else VIEWS
+            gateway = McpGateway(endpoint, views, evidence / 'mcp-calls.jsonl')
             with gateway:
-                yield OperateWorld(county, gateway, task.setup.get('decision'))
+                yield OperateWorld(county, gateway, task.setup)
 
     def score(self, task: Task, answer: str, observed: dict) -> list[Check]:
         checks = [*self._change_checks(task, observed), *self._request_checks(task, observed)]

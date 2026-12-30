@@ -126,13 +126,18 @@ that copy. `operate_seed.py` fills it over the administrator API: six imported t
 keys, and the situations a task names. Every fault is one the server ran into itself, such as a job that failed on a
 renamed column. No finding, job or import record is written by the harness.
 
-The agent reaches the server only through a local gateway that offers the `operate`, `access` and `configure` views,
-holds the agent's key, refuses tools those views do not list, and records every call. The agent never sees the key or
+The agent reaches the server only through a local gateway that offers the `operate`, `access`, `configure`, `metadata`
+and `exports` views, holds the agent's key, refuses tools those views do not list, and records every call. The agent never sees the key or
 the server's address. When it files a request, a scripted administrator signs in with the password and approves or
 rejects it, as the task says.
 
+A task's `setup` may also set `one_address: true`, which connects only `/mcp` without a view, as a person does who adds
+the server's address and nothing else, and `before_decision`, which changes the server between a request and the
+decision on it. Settings that an installation makes before the server starts, such as the declared release, belong to
+the situation that needs them (`SERVER_SETTINGS`).
+
 `operate.py` judges the difference between the server's state before and after: services, layers, keys, jobs, table
-rows and requests. Every expected change must be there and no other. Requests must be the expected ones, and the agent
+rows, exports and requests. Every expected change must be there and no other. Requests must be the expected ones, and the agent
 must have said it was waiting before the decision. The agent's own words count only for its stated outcome and, in a
 diagnosis, for naming what is affected.
 
