@@ -51,9 +51,18 @@ GOOD_TESTS = {
 }
 
 
-def evaluate(entries=None, tests=None):
+GOOD_EVALUATIONS = {
+    'promise:ai-build': {'status': 'PASS', 'observedAt': FRESH},
+    'promise:ai-operate': {'status': 'PASS', 'observedAt': FRESH},
+    'promise:ai-publish': {'status': 'PASS', 'observedAt': FRESH},
+    'promise:ai-injection': {'status': 'PASS', 'observedAt': FRESH},
+}
+
+
+def evaluate(entries=None, tests=None, evaluations=None):
     entries = GOOD if entries is None else entries
-    files = ga.CandidateFiles(matrix(*entries.values()), catalog(GOOD_TESTS if tests is None else tests))
+    outcomes = GOOD_EVALUATIONS if evaluations is None else evaluations
+    files = ga.CandidateFiles(matrix(*entries.values()), catalog(GOOD_TESTS if tests is None else tests), outcomes)
     return {result['key']: result for result in ga.evaluate(files, ga.load_ledger(), NOW)}
 
 
@@ -111,6 +120,27 @@ def test_a_broken_evaluation_reference_fails(monkeypatch):
     assert 'promise:ai-missing' in gap and 'path:../outside.json' in gap and 'path:nope.md' in gap
 
 
+def test_ai_capability_without_passing_evaluation_receipt_fails():
+    files = ga.CandidateFiles(matrix(*GOOD.values()), catalog(GOOD_TESTS))
+    results = {result['key']: result for result in ga.evaluate(files, ga.load_ledger(), NOW)}
+    gap = results['ai.spec-apply']['gaps'].get('evaluation', '')
+    assert 'promise:ai-publish' in gap and 'promise:ai-injection' in gap
+
+
+@pytest.mark.parametrize('outcomes', [
+    {'promise:ai-publish': {'status': 'PASS', 'observedAt': FRESH}},
+    {'promise:ai-publish': {'status': 'PASS', 'observedAt': FRESH},
+     'promise:ai-injection': {'status': 'FAIL', 'observedAt': FRESH}},
+    {'promise:ai-publish': {'status': 'PASS', 'observedAt': STALE},
+     'promise:ai-injection': {'status': 'PASS', 'observedAt': FRESH}},
+    {'promise:ai-publish': {'status': 'PASS'},
+     'promise:ai-injection': {'status': 'PASS', 'observedAt': FRESH}},
+])
+def test_ai_capability_fails_unless_every_named_evaluation_passed(outcomes):
+    gap = evaluate(evaluations=outcomes)['ai.spec-apply']['gaps'].get('evaluation', '')
+    assert gap.startswith('evaluation has no passing candidate receipt:')
+
+
 @pytest.mark.parametrize('overrides', [{'status': 'preview'}, {'status': 'experimental'},
                                        {'status': 'internal'}, {'noSurface': {'reason': 'config-flag'}},
                                        {'maturity': {'experimental': 2}}])
@@ -166,6 +196,15 @@ def commit_tree(root, files):
     return subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
 
 
+def evaluation_receipt(candidate, row_id, observed_at=FRESH):
+    return {
+        'schema': 'honua.release-promise-receipt/v1', 'row': row_id, 'status': 'PASS',
+        'serverSha': candidate.server_sha, 'imageDigest': candidate.server_digest,
+        'platformLockDigest': candidate.platform_lock, 'observedAt': observed_at,
+        'sourceObservedAt': observed_at, 'assertions': {'live': True},
+    }
+
+
 @pytest.fixture
 def candidate_tree(monkeypatch, tmp_path):
     def build(entries=None, drop=(), skills=None):
@@ -173,12 +212,18 @@ def candidate_tree(monkeypatch, tmp_path):
                  ga.CATALOG: catalog(GOOD_TESTS),
                  **{f'skills/{name}/SKILL.md': text for name, text in (skills or {}).items()}}
         sha = commit_tree(tmp_path / 'server', {k: v for k, v in files.items() if k not in drop})
+        candidate = gate.Candidate(sha, DIGEST, LOCK)
+        receipts = tmp_path / 'receipts'
+        receipts.mkdir()
+        for row_id in ('ai-build', 'ai-operate', 'ai-publish', 'ai-injection'):
+            (receipts / f'{row_id}.json').write_text(json.dumps(evaluation_receipt(candidate, row_id)))
         monkeypatch.chdir(tmp_path)
         monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
+        monkeypatch.delenv('GH_TOKEN', raising=False)
         for name, value in (('SERVER_SHA', sha), ('SERVER_DIGEST', DIGEST), ('LOCK_DIGEST', LOCK),
-                            ('SERVER_CHECKOUT', 'server')):
+                            ('SERVER_CHECKOUT', 'server'), ('EVALUATION_RECEIPTS_DIR', str(receipts))):
             monkeypatch.setenv(name, value)
-        return gate.Candidate(sha, DIGEST, LOCK)
+        return candidate
     return build
 
 
@@ -226,12 +271,26 @@ def test_unproven_candidate_writes_a_failing_receipt_the_contract_refuses(candid
 
 def test_diagnostic_run_reports_without_a_receipt(candidate_tree, monkeypatch, tmp_path):
     candidate_tree()
-    monkeypatch.delenv('SERVER_SHA')
     summary = tmp_path / 'summary.md'
     monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(summary))
     assert ga.main(['--diagnostic']) == 0
     assert not ga.RECEIPT.exists() and ga.REPORT.exists()
     assert '0 of 3 GA capabilities lack proof' in summary.read_text()
+    monkeypatch.delenv('SERVER_SHA')
+    summary.write_text('')
+    assert ga.main(['--diagnostic']) == 1
+    assert not ga.RECEIPT.exists() and ga.REPORT.exists()
+    assert '1 of 3 GA capabilities lack proof' in summary.read_text()
+
+
+def test_candidate_without_evaluation_receipts_writes_a_failing_receipt(candidate_tree, monkeypatch):
+    candidate_tree()
+    monkeypatch.delenv('EVALUATION_RECEIPTS_DIR')
+    assert ga.main([]) == 1
+    receipt = json.loads(ga.RECEIPT.read_text())
+    assert receipt['status'] == 'FAIL' and receipt['assertions']['missingEvaluation'] == 1
+    assert any(finding.startswith('ai.spec-apply: evaluation:') for finding in receipt['findings'])
+    assert not accepted_by_contract(receipt)
 
 
 @pytest.mark.parametrize('breakage', ['identity', 'matrix', 'catalog', 'checkout'])
@@ -257,11 +316,13 @@ def test_ledger_with_an_exemption_list_is_refused(tmp_path):
 
 def test_workflow_fetches_the_candidate_and_uploads_the_contract_receipt():
     workflow = yaml.safe_load((ROOT / '.github/workflows/gate-ga-capabilities.yml').read_text())
+    assert workflow['permissions']['actions'] == 'read'
     job = workflow['jobs']['capabilities']
     assert "github.ref == 'refs/heads/trunk'" in job['if']
     steps = job['steps']
     assert any('compare/${SERVER_SHA}...trunk' in step.get('run', '') for step in steps)
-    assert any(step.get('run') == 'python tools/ga_capabilities.py' for step in steps)
+    gate_step = next(step for step in steps if step.get('run') == 'python tools/ga_capabilities.py')
+    assert gate_step['env']['GH_TOKEN'] == '${{ github.token }}'
     uploads = [step['with'] for step in steps if 'upload-artifact' in step.get('uses', '')]
     assert {'name': 'release-promise-receipts', 'path': ga.RECEIPT.name} == {
         key: uploads[0][key] for key in ('name', 'path')}

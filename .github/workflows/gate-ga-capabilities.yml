@@ -8,6 +8,7 @@ on:
       platform_lock_digest: { required: true, type: string }
 permissions:
   contents: read
+  actions: read
 jobs:
   capabilities:
     if: github.repository == 'honua-io/honua-release' && github.ref == 'refs/heads/trunk'
@@ -38,6 +39,7 @@ jobs:
           git -C server -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
       - name: Check every GA capability for proving, security, interop, CITE and evaluation proof
         env:
+          GH_TOKEN: ${{ github.token }}
           SERVER_SHA: ${{ inputs.server_sha }}
           SERVER_DIGEST: ${{ inputs.server_digest }}
           LOCK_DIGEST: ${{ inputs.platform_lock_digest }}
