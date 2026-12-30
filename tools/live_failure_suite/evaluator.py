@@ -8,6 +8,7 @@ from typing import Any, Sequence
 
 from .assertions import inbox_kind, observed_at, parse_utc
 from .cause_evidence import EvidenceStatus
+from .fault_agent import record_problems
 from .models import (
     CAUSE_EVIDENCE_ASSERTION,
     AssertionResult,
@@ -16,6 +17,7 @@ from .models import (
     CaseSpec,
     Expectation,
     OutcomeStatus,
+    StackVariant,
     SuiteSummary,
     seconds_since_fault,
 )
@@ -152,6 +154,12 @@ def _check_cause_evidence(spec: CaseSpec, obs: CaseObservation) -> AssertionResu
                            "; ".join(problems) or "the evidence names the cause", list(judged.values()))
 
 
+def _check_fault_agent(obs: CaseObservation) -> AssertionResult:
+    problems = record_problems(obs.fault_agent)
+    return AssertionResult("fault_agent_recorded", True, not problems,
+                           "; ".join(problems) or "the record says how the task differs from a customer's", obs.fault_agent)
+
+
 def _collect_assertions(spec: CaseSpec, obs: CaseObservation) -> tuple[AssertionResult, ...]:
     core = {
         "recovery_time": _check_recovery_time(spec, obs),
@@ -163,6 +171,8 @@ def _collect_assertions(spec: CaseSpec, obs: CaseObservation) -> tuple[Assertion
     ordered = []
     for name in spec.pass_rule.required_assertions():
         ordered.append(core[name] if name in core else _check_extra(name, obs))
+    if spec.required_stack_variant is StackVariant.HARD_KILL:
+        ordered.append(_check_fault_agent(obs))
     return tuple(ordered)
 
 

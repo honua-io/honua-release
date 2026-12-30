@@ -14,7 +14,7 @@ from tools.live_failure_fake_service import OPERATOR_KEY, USUAL_IMPORT_ROWS, Fak
 from tools.live_failure_fakes import BAD_IMAGE, GOOD_IMAGE, REGION, STACK_NAME, FakeAws, World
 from tools.live_failure_installer_fake import TEMPLATE_URL, FakeInstallerScript
 from tools.live_failure_suite import StackVariant, evaluate_suite, render_summary_markdown, resolve_cases, worker_job
-from tools.live_failure_suite import hard_kill
+from tools.live_failure_suite import fault_agent, hard_kill
 from tools.live_failure_suite.cause_catalogue import CAUSE_EVIDENCE, issues_behind
 from tools.live_failure_suite.cases import CASES
 from tools.live_failure_suite.cause_evidence import EvidenceSettings, IssueStates
@@ -27,6 +27,9 @@ from tools.live_failure_suite.suite_runner import SuiteRun
 HA = StackVariant.HIGH_AVAILABILITY
 STANDARD = StackVariant.STANDARD
 HARD_KILL = StackVariant.HARD_KILL
+RECORDED = {"image": fault_agent.AGENT_IMAGE, "pulledFrom": "public.ecr.aws", "serverSecrets": ["HONUA_ADMIN_PASSWORD"],
+            "secretFromOutsideTheStack": fault_agent.OUTSIDE_SECRET,
+            "differencesFromCustomer": {text: ["ServerTask"] for text in fault_agent.MEANING_OF_DIFFERENCE}}
 
 
 @dataclass
@@ -39,6 +42,7 @@ class Lab:
     evidence_dir: Path | None = None
     script: FakeInstallerScript = field(init=False)
     last_run: SuiteRun = field(init=False)
+    fault_agent: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         self.script = FakeInstallerScript(self.aws)
@@ -47,7 +51,7 @@ class Lab:
         cases = resolve_cases("custom", ",".join(case_ids))
         context = TargetContext(
             stack_name=STACK_NAME, region=REGION, stack_variant=self.world.variant,
-            good_image_uri=GOOD_IMAGE, bad_image_uri=BAD_IMAGE, client_token="run-1")
+            good_image_uri=GOOD_IMAGE, bad_image_uri=BAD_IMAGE, client_token="run-1", fault_agent=self.fault_agent)
         run = run_live(cases, context, LiveInputs(
             aws=self.aws, send=self.service.send, api_key=OPERATOR_KEY, minutes=self.minutes,
             clock=self.world.time.clock(), evidence=EvidenceSettings(self._issues(), self.evidence_dir),
@@ -62,7 +66,7 @@ class Lab:
 
 def lab(variant: StackVariant = STANDARD) -> Lab:
     world = World(variant=variant)
-    return Lab(world, FakeAws(world), FakeService(world))
+    return Lab(world, FakeAws(world), FakeService(world), fault_agent=RECORDED if variant is HARD_KILL else None)
 
 
 def evidence_of(subject: Lab, case_id: str) -> dict[str, dict]:

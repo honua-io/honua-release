@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import copy
+import datetime as dt
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 from types import SimpleNamespace
@@ -14,12 +17,15 @@ import pytest
 
 from gate_lane_role_fake import as_gate_lane
 import live_failure_stack
-from live_failure_suite import fault_agent
+from live_failure_suite import cli, fault_agent
+from live_failure_suite.assertions import observation_from_dict
 from live_failure_suite.cases import CASES
-from live_failure_suite.injectors import InjectionGuardError, validate_case_variant
+from live_failure_suite.evaluator import evaluate_case
+from live_failure_suite.injectors import InjectionGuardError, TargetContext, verify_target_before_injection
 from live_failure_suite.models import StackVariant
+from live_failure_suite.suite_runner import SuiteRun
 from runs_itself_install import InstallConfig
-from tools.live_failure_fakes import RUN_ID, STACK_ID, STACK_NAME
+from tools.live_failure_fakes import RUN_ID, STACK_ID, STACK_NAME, FakeAws, World
 
 ROLE_ARN = "arn:aws:iam::000000000000:role/HonuaGateCfn"
 SHARED = {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/HonuaGateWorkloadBoundary"}
@@ -57,6 +63,7 @@ def test_only_the_task_and_the_boundaries_change(changed):
     agent = task["ContainerDefinitions"].pop()
     assert (task.pop("PidMode"), task.pop("EnableFaultInjection")) == ("task", True)
     assert task == before
+    assert re.fullmatch(r"public\.ecr\.aws/[a-z/-]+@sha256:[0-9a-f]{64}", agent["Image"]) and agent["StopTimeout"] == 120
     assert agent["Name"] == "fault-agent" and agent["Essential"] is False and agent["User"] == "0:0"
     assert agent["LogConfiguration"]["Options"]["awslogs-stream-prefix"] == "fault-agent"
     added = changed["Resources"]["TaskRole"]["Properties"]["Policies"].pop()
@@ -69,17 +76,96 @@ def test_only_the_task_and_the_boundaries_change(changed):
     assert pass_role["Resource"] == {"Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/HonuaGateFaultAgent"}
     assert pass_role["Condition"] == {"StringEquals": {"iam:PassedToService": "ssm.amazonaws.com"}}
     assert activate["Action"] == ["ssm:CreateActivation", "ssm:AddTagsToResource"]
+    assert activate["NotResource"] == {"Fn::Sub": "arn:${AWS::Partition}:*:*:*:*/*"} and "Resource" not in activate
     assert activate["Condition"] == {"StringEquals": {
         "aws:RequestTag/HonuaGate": "true", "aws:RequestTag/honua:stack-name": STACK_NAME}}
 
 
-def test_the_agent_image_is_pinned_and_recorded():
-    record = fault_agent.evidence(gate_template())
-    assert record["image"].startswith("public.ecr.aws/amazon-ssm-agent/amazon-ssm-agent@sha256:")
-    assert len(record["image"].rpartition(":")[2]) == 64 and record["pulledFrom"] == "public.ecr.aws"
-    assert len(record["differencesFromCustomer"]) == 6
+def test_the_record_says_where_the_task_differs_from_a_customers(changed):
+    record = fault_agent.evidence(gate_template(), changed)
+    agent = changed["Resources"]["ServerTask"]["Properties"]["ContainerDefinitions"][-1]
+    assert (record["image"], record["pulledFrom"]) == (agent["Image"], "public.ecr.aws")
     assert record["serverSecrets"] == ["HONUA_ADMIN_PASSWORD"]
     assert record["secretFromOutsideTheStack"] == "the hard-kill sign-in client secret"
+    places = record["differencesFromCustomer"]
+    assert set(places) == set(fault_agent.MEANING_OF_DIFFERENCE) and fault_agent.record_problems(record) == []
+    assert places["A second container runs as root in the server's task."] == ["ServerTask.Properties.ContainerDefinitions[fault-agent].User"]
+    [boundaries] = [found for text, found in places.items() if "permissions boundary" in text]
+    assert boundaries == [f"{role}.Properties.PermissionsBoundary.Fn::Sub" for role in ("TaskRole", "WatchdogRole")]
+
+
+def _task(template):
+    return template["Resources"]["ServerTask"]["Properties"]
+
+
+def _agent_statement(template):
+    return template["Resources"]["TaskRole"]["Properties"]["Policies"][-1]["PolicyDocument"]["Statement"][-1]
+
+
+@pytest.mark.parametrize("change", [
+    lambda template: _task(template).update(Cpu="4096"),
+    lambda template: _task(template)["ContainerDefinitions"][-1].update(Privileged=True),
+    lambda template: _task(template)["ContainerDefinitions"][-1].update(User="1000"),
+    lambda template: _task(template)["ContainerDefinitions"][1].update(Image="other"),
+    lambda template: _task(template)["ContainerDefinitions"].pop(0),
+    lambda template: _agent_statement(template)["Action"].append("ssm:*"),
+    lambda template: template["Resources"]["TaskRole"]["Properties"]["Policies"][0].update(PolicyDocument={}),
+    lambda template: template["Resources"].pop("Endpoint"),
+    lambda template: template["Resources"].update(Extra={})])
+def test_a_difference_that_the_record_cannot_explain_is_refused(changed, change):
+    change(changed)
+    with pytest.raises(fault_agent.FaultAgentError, match="cannot say what the change of"):
+        fault_agent.evidence(gate_template(), changed)
+
+
+def test_a_difference_that_is_gone_is_no_longer_recorded(changed):
+    del _task(changed)["PidMode"]
+    record = fault_agent.evidence(gate_template(), changed)
+    [problem] = fault_agent.record_problems(record)
+    assert "share one process list" in problem
+
+
+def _judged(record):
+    """A case of the hard-kill install, judged with this record of the install."""
+    spec = replace(CASES["ecs_task_kill"], required_stack_variant=StackVariant.HARD_KILL)
+    observation = observation_from_dict({"caseId": "ecs_task_kill", "executed": True, "faultAgent": record})
+    [found] = [item for item in evaluate_case(spec, observation).assertions if item.name == "fault_agent_recorded"]
+    return found
+
+
+@pytest.mark.parametrize("field", fault_agent.RECORD_FIELDS)
+def test_evidence_without_a_field_of_the_record_is_refused(changed, field):
+    record = fault_agent.evidence(gate_template(), changed)
+    assert _judged(record).passed
+    assert not _judged({**record, field: None}).passed and field in _judged({**record, field: None}).detail
+    del record[field]
+    assert not _judged(record).passed
+
+
+@pytest.mark.parametrize("meaning", fault_agent.MEANING_OF_DIFFERENCE)
+def test_evidence_without_one_of_the_differences_is_refused(changed, meaning):
+    record = fault_agent.evidence(gate_template(), changed)
+    del record["differencesFromCustomer"][meaning]
+    assert not _judged(record).passed and meaning in _judged(record).detail
+
+
+@pytest.mark.parametrize("record, problem", [
+    (None, "no record of its fault agent"),
+    ({"image": f"{fault_agent.AGENT_REPOSITORY}:latest"}, "not the pinned one")])
+def test_evidence_without_a_record_or_with_another_image_is_refused(record, problem):
+    assert not _judged(record).passed and problem in _judged(record).detail
+
+
+def test_a_run_judges_with_the_record_that_the_install_left(tmp_path, monkeypatch):
+    seen = []
+    journal = tmp_path / "stacks.json"
+    journal.write_text(json.dumps({"install": {"templateUrl": "https://x", "faultAgent": {"image": "a"}}}))
+    monkeypatch.setattr(cli, "live_inputs", lambda *_: None)
+    monkeypatch.setattr(cli, "run_live", lambda _cases, context, _inputs: seen.append(context.fault_agent) or SuiteRun())
+    assert cli.main(["run", "--stack-name", STACK_NAME, "--case-set", "custom", "--cases", "ecs_task_kill", "--execute",
+                     "--run-token", "a", "--harness", str(tmp_path), "--install-journal", str(journal),
+                     "--out", str(tmp_path)]) == 1
+    assert seen == [{"image": "a"}]
 
 
 def test_the_customer_template_reads_clean_and_the_changed_copy_does_not(changed):
@@ -179,14 +265,31 @@ def test_only_the_hard_kill_install_is_made_from_the_changed_copy(config, monkey
         assert set(uploaded) == {"ephemeral-test-stack.yaml"} and "faultAgent" not in recorded
     else:
         assert uploaded["hard-kill.yaml"] == fault_agent.add_fault_agent(gate_template(), STACK_NAME)
-        assert recorded["faultAgent"] == fault_agent.evidence(gate_template())
+        assert recorded["faultAgent"] == fault_agent.evidence(gate_template(), uploaded["hard-kill.yaml"])
 
 
-@pytest.mark.parametrize("case", sorted(CASES))
-def test_no_other_case_may_run_on_the_hard_kill_install(case):
-    if CASES[case].required_stack_variant is not StackVariant.HARD_KILL:
+def _verified(case, asked, tags):
+    """Checks the target of a case against an install with these extra tags, as every run does before its first fault."""
+    world = World()
+    world.extra_stack_tags = tags
+    context = TargetContext(stack_name=STACK_NAME, region="us-east-1", stack_variant=asked)
+    return verify_target_before_injection(FakeAws(world), case, context)
+
+
+@pytest.mark.parametrize("asked", [StackVariant.STANDARD, StackVariant.HARD_KILL])
+def test_an_ordinary_case_never_runs_on_the_hard_kill_install(asked):
+    with pytest.raises(InjectionGuardError):
+        _verified(CASES["ecs_task_kill"], asked, fault_agent.VARIANT_TAG)
+    assert _verified(CASES["ecs_task_kill"], StackVariant.STANDARD, {})
+
+
+@pytest.mark.parametrize("tags", [{}, {"honua:gate-variant": "other"}])
+def test_the_hard_kill_case_never_runs_on_another_install(tags):
+    case = replace(CASES["ecs_task_kill"], required_stack_variant=StackVariant.HARD_KILL)
+    for asked in (StackVariant.STANDARD, StackVariant.HARD_KILL):
         with pytest.raises(InjectionGuardError):
-            validate_case_variant(CASES[case], StackVariant.HARD_KILL)
+            _verified(case, asked, tags)
+    assert _verified(case, StackVariant.HARD_KILL, fault_agent.VARIANT_TAG)
 
 
 STUBS = {
@@ -215,8 +318,11 @@ def test_the_agent_script_registers_once_with_every_tag_and_removes_itself(tmp_p
     create, register, start, delete, deregister = calls.read_text().splitlines()
     assert create.startswith("us-east-1 ssm create-activation --iam-role HonuaGateFaultAgent --registration-limit 1 --expiration-date 2")
     for tag in ("Key=HonuaGate,Value=true", "Key=honua:chaos-target,Value=true",
-                "Key=honua:stack-name,Value=honua-gate-42", f"Key=ECS_TASK_ARN,Value={TASK_ARN}"):
+                "Key=honua:stack-name,Value=honua-gate-42", f"Key=ECS_TASK_ARN,Value={TASK_ARN}",
+                "Key=FAULT_INJECTION_SIDECAR,Value=true"):
         assert f" {tag}" in create
+    expires = dt.datetime.fromisoformat(re.search(r"--expiration-date (\S+)", create)[1])
+    assert dt.timedelta(minutes=9) < expires - dt.datetime.now(dt.UTC) <= dt.timedelta(minutes=10)
     assert register == "agent -register -id act-1 -code code-1 -region us-east-1" and start == "agent "
     assert delete == "us-east-1 ssm delete-activation --activation-id act-1"
     assert deregister == "us-east-1 ssm deregister-managed-instance --instance-id mi-1"

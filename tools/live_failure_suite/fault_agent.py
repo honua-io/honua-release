@@ -28,19 +28,29 @@ CLIENT_SECRET_PARAMETER = "OidcClientSecretArn"
 # Secrets Manager ends the ARN of a secret with a dash and six characters.
 HARD_KILL_CLIENT_SECRET = re.compile(r":secretsmanager:[a-z0-9-]+:\d{12}:secret:honua-gate/idp/hard-kill-\w{6}$")
 OUTSIDE_SECRET = "the hard-kill sign-in client secret"
+RECORD_FIELDS = ("image", "pulledFrom", "differencesFromCustomer", "serverSecrets", "secretFromOutsideTheStack")
 TASK_DEFINITION = "AWS::ECS::TaskDefinition"
 ROLE = "AWS::IAM::Role"
 POLICY_TYPES = frozenset({ROLE, "AWS::IAM::ManagedPolicy", "AWS::IAM::Policy", "AWS::IAM::RolePolicy"})
 
-DIFFERENCES_FROM_CUSTOMER = (
-    f"A second container, {AGENT_CONTAINER}, runs as root and shares the task's CPU and memory.",
+AGENT_IN_TASK = rf"^ServerTask\.Properties\.ContainerDefinitions\[{AGENT_CONTAINER}\]\."
+AGENT_RIGHTS = rf"^TaskRole\.Properties\.Policies\[{AGENT_CONTAINER}\]\."
+# Every way in which the changed copy may differ from the customer's template, as "place=value", and what it means for
+# the tested task. A difference that fits none of them is refused, so the record cannot fall behind the change.
+MEANING_OF_DIFFERENCE = {
+    "A second container runs as root in the server's task.": AGENT_IN_TASK + r"User=0:0$",
+    "The second container shares the task's CPU and memory. It registers the task with Systems Manager when it starts, "
+    "and downloads packages for that.":
+        AGENT_IN_TASK + r"(Name|Image|Essential|StopTimeout|LogConfiguration|EntryPoint|Command|Environment)\b.*=",
     "All containers of the task share one process list: the server's first process is not number 1, and the agent can "
-    "see the server's processes, their memory and their environment.",
-    "Fault injection is turned on in the task definition.",
-    f"The task's role may also create and tag an activation, and pass {AGENT_ROLE_NAME} to Systems Manager.",
-    "The roles of the install have a second permissions boundary, which allows those three rights and no Batch jobs.",
-    "The task registers with Systems Manager when it starts, and downloads packages for that.",
-)
+    "see the server's processes, their memory and their environment.": r"^ServerTask\.Properties\.PidMode=task$",
+    "Fault injection is turned on in the task definition.": r"^ServerTask\.Properties\.EnableFaultInjection=True$",
+    f"The task's role may also create and tag an activation, and pass {AGENT_ROLE_NAME} to Systems Manager.":
+        AGENT_RIGHTS + r"(PolicyName=|PolicyDocument\.(Version=|Statement\[\d+\]\.(Effect=|(Not)?Resource\b|Condition\b|"
+        r"Action(\[\d+\])?=(iam:PassRole|ssm:CreateActivation|ssm:AddTagsToResource)$)))",
+    "The roles of the install have a second permissions boundary, which allows those three rights and no Batch jobs.":
+        rf"^\w+\.Properties\.PermissionsBoundary\b.*=.*/{HARD_KILL_BOUNDARY}$",
+}
 
 
 class FaultAgentError(ValueError):
@@ -80,8 +90,10 @@ def _agent_rights(stack_name: str) -> dict[str, Any]:
         "Effect": "Allow", "Action": "iam:PassRole",
         "Resource": {"Fn::Sub": f"arn:${{AWS::Partition}}:iam::${{AWS::AccountId}}:role/{AGENT_ROLE_NAME}"},
         "Condition": {"StringEquals": {"iam:PassedToService": "ssm.amazonaws.com"}}}
+    # Creating an activation has no resource. Whatever exists and can take a tag has a type/name ARN and is left out.
     activate = {
-        "Effect": "Allow", "Action": [ACTIVATE, "ssm:AddTagsToResource"], "Resource": "*",
+        "Effect": "Allow", "Action": [ACTIVATE, "ssm:AddTagsToResource"],
+        "NotResource": {"Fn::Sub": "arn:${AWS::Partition}:*:*:*:*/*"},
         "Condition": {"StringEquals": {
             "aws:RequestTag/HonuaGate": "true", "aws:RequestTag/honua:stack-name": stack_name}}}
     return {"PolicyName": AGENT_CONTAINER,
@@ -156,8 +168,51 @@ def server_secrets(template: dict[str, Any]) -> list[str]:
     return sorted(item["Name"] for item in server.get("Secrets", []) if "Name" in item)
 
 
-def evidence(template: dict[str, Any]) -> dict[str, Any]:
+def evidence(customer: dict[str, Any], changed: dict[str, Any]) -> dict[str, Any]:
     """How the tested task differs from a customer's, for the record of the install."""
-    return {"image": AGENT_IMAGE, "pulledFrom": AGENT_REPOSITORY.split("/")[0],
-            "differencesFromCustomer": list(DIFFERENCES_FROM_CUSTOMER), "serverSecrets": server_secrets(template),
+    [agent] = [item for item in changed["Resources"]["ServerTask"]["Properties"]["ContainerDefinitions"]
+               if item["Name"] == AGENT_CONTAINER]
+    return {"image": agent["Image"], "pulledFrom": agent["Image"].split("/")[0],
+            "differencesFromCustomer": differences(customer, changed), "serverSecrets": server_secrets(changed),
             "secretFromOutsideTheStack": OUTSIDE_SECRET}
+
+
+def differences(customer: dict[str, Any], changed: dict[str, Any]) -> dict[str, list[str]]:
+    """What each difference between the two templates means, with the places where they differ."""
+    found: dict[str, list[str]] = {}
+    for place, value in _changes(customer["Resources"], changed["Resources"]):
+        meanings = [text for text, pattern in MEANING_OF_DIFFERENCE.items()
+                    if re.search(pattern, f"{place}={value}", re.DOTALL)]
+        if not meanings:
+            raise FaultAgentError(f"the record of the install cannot say what the change of {place} means")
+        for text in meanings:
+            found.setdefault(text, []).append(place)
+    return found
+
+
+def _changes(before: Any, after: Any, place: str = "") -> Iterator[tuple[str, Any]]:
+    """Each value that is new or different, and each that is gone, with its place."""
+    if after and isinstance(after, dict):
+        known = before if isinstance(before, dict) else {}
+        for key in {**known, **after}:
+            yield from _changes(known.get(key), after.get(key), f"{place}.{key}".lstrip("."))
+    elif after and isinstance(after, list):
+        known_items = before if isinstance(before, list) else []
+        for index in range(max(len(known_items), len(after))):
+            pair = [items[index] if index < len(items) else None for items in (known_items, after)]
+            named = pair[1] if isinstance(pair[1], dict) else {}
+            yield from _changes(*pair, f"{place}[{named.get('Name') or named.get('PolicyName') or index}]")
+    elif after != before:
+        yield place, after
+
+
+def record_problems(record: Any) -> list[str]:
+    """What the record of a hard-kill install lacks; without it nobody can tell how its task differs from a customer's."""
+    if not isinstance(record, dict):
+        return ["the install has no record of its fault agent"]
+    problems = [f"the record of the fault agent has no {name}" for name in RECORD_FIELDS if not record.get(name)]
+    if record.get("image") != AGENT_IMAGE:
+        problems.append("the recorded agent image is not the pinned one")
+    given = record.get("differencesFromCustomer")
+    given = given if isinstance(given, dict) else {}
+    return problems + [f"the record does not say where this holds: {text}" for text in MEANING_OF_DIFFERENCE if not given.get(text)]

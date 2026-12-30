@@ -153,7 +153,7 @@ def test_the_suite_ends_before_the_fault_role_and_the_job_do():
     assert sum(max(case.minimum_seconds, case.retry_seconds) for case in core) <= time_for_cases
     for name in dispatchable_sets:
         assert sum(PROCEDURES[case_id].minimum_seconds for case_id in CASE_SETS[name]) <= time_for_cases, name
-    assert set().union(*(CASE_SETS[name] for name in dispatchable_sets)) == set(CASE_SETS["all"])
+    assert set().union(*(CASE_SETS[name] for name in dispatchable_sets)) == set(CASE_SETS["all"]) | set(CASE_SETS["hard-kill"])
     install_and_teardown_minutes = 140
     assert minutes + install_and_teardown_minutes < job["timeout-minutes"]
 

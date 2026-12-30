@@ -9,6 +9,7 @@ import re
 from typing import Any, Iterable
 
 from .aws_calls import AwsCall
+from .fault_agent import AGENT_CONTAINER
 from .gate_stack import as_utc
 
 LOG_GROUP_RESOURCE = "ApplicationLogs"
@@ -61,8 +62,9 @@ def _utc(milliseconds: int) -> str:
 
 
 def refused_actions(lines: Iterable[dict[str, Any]]) -> dict[str, int]:
-    """How often AWS refused the server each action it names."""
-    return dict(Counter(match[1] for line in lines if (match := REFUSED_ACTION_RE.search(line.get("line", "")))))
+    """How often AWS refused the server each action it names. The agent of the hard-kill install logs to the same group."""
+    own = [line for line in lines if not line.get("stream", "").startswith(f"{AGENT_CONTAINER}/")]
+    return dict(Counter(match[1] for line in own if (match := REFUSED_ACTION_RE.search(line.get("line", "")))))
 
 
 def repeated_write_refusals(refused: dict[str, int]) -> list[str]:

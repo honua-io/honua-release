@@ -205,6 +205,7 @@ class CaseRunner:
             case_id=self._session.spec.case_id,
             executed=self._session.injected is not None,
             stack_name=self._context.stack_name,
+            fault_agent=self._context.fault_agent,
             started_at=fault.utc if fault else "",
             ended_at=self._harness.clock.moment().utc,
         )

@@ -5,17 +5,21 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+import re
 
 import pytest
 
 from cfn_template import parse_template_body
+import live_failure_stack
+from runs_itself_install import InstallConfig
 from tools.live_failure_fake_service import CANCELLED, COMPLETED, FAILED
-from tools.live_failure_fakes import fis_template
+from tools.live_failure_fakes import RUN_ID, STACK_ID, STACK_NAME, FakeAws, World, fis_template
 from tools.live_failure_lab import HARD_KILL, STANDARD, Lab, lab, red, small_import  # noqa: F401
 from tools.live_failure_suite import resolve_cases
 from tools.live_failure_suite.cases import CASES
 from tools.live_failure_suite.hard_kill import kill_problems
 from tools.live_failure_suite.injectors import InjectionGuardError
+from tools.live_failure_suite.server_log import refused_actions
 
 CASE = "worker_killed_without_warning"
 EXPERIMENT = Path(__file__).parent / "live_failure_suite/hard-kill-experiment.yaml"
@@ -54,6 +58,11 @@ def test_a_registration_that_stays_is_red(subject):
     red(subject.run(CASE), "left behind: managed node mi-")
 
 
+def test_a_run_without_the_record_of_its_install_is_red(subject):
+    subject.fault_agent = None
+    red(subject.run(CASE), "no record of its fault agent")
+
+
 def test_nothing_is_killed_before_every_agent_has_registered(subject):
     subject.aws.agents_register = False
     red(subject.run(CASE), "the agent of every task to register")
@@ -85,6 +94,22 @@ def test_the_end_of_another_container_does_not_count():
         {"name": "fault-agent", "exitCode": 137}, {"name": "honua", "exitCode": 0}]}
     assert kill_problems(other) == ["the server ended with exit code 0, not 137"]
     assert kill_problems({"stopCode": KILLED["stopCode"], "containers": other["containers"][:1]})
+
+
+def test_what_aws_refuses_the_agent_is_not_counted_as_the_servers():
+    refusal = "User: x is not authorized to perform: ssm:DeleteActivation"
+    lines = [{"stream": stream, "line": refusal} for stream in ("fault-agent/fault-agent/1", "server/honua/1")]
+    assert refused_actions(lines) == {"ssm:DeleteActivation": 1}
+
+
+def test_the_experiment_gets_exactly_the_parameters_it_declares(tmp_path):
+    config = InstallConfig(run_id=RUN_ID, attempt="1", image="x", cfn_role_arn="arn:aws:iam::000000000000:role/HonuaGateCfn", admin_email="a@example.invalid",
+                           harness_dir=tmp_path, journal_dir=tmp_path)
+    install = {"id": STACK_ID, "name": STACK_NAME, "variant": HARD_KILL.value}
+    request = live_failure_stack.experiments_request(config, FakeAws(World(variant=HARD_KILL)), install)
+    declared = parse_template_body(EXPERIMENT.read_text(encoding="utf-8"))["Parameters"]
+    assert request.template == EXPERIMENT and set(request.parameters) == set(declared)
+    assert all(re.search(declared[name]["AllowedPattern"], value) for name, value in request.parameters.items())
 
 
 def test_the_case_runs_only_when_asked_for():
