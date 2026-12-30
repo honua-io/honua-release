@@ -1,8 +1,10 @@
 """Private filesystem view for one trial, and the checks that prove it."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import subprocess
 
 TRIAL_MOUNT = Path('/srv/trial')
@@ -13,6 +15,9 @@ INSTRUCTION_FILES = ('CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.overri
 HOST_AGENT_HOMES = ('.claude', '.codex', '.agents')
 HOST_SKILL_HOMES = ('.claude/skills', '.codex/skills', '.agents/skills')
 PROBE_COMPLETE = 'probe-complete'
+_VARIABLE = re.compile(r'[A-Z][A-Z0-9_]*')
+# Which model, login, configuration or code a CLI and its shells use is the harness's to decide.
+_RESERVED_VARIABLE = re.compile(r'(ANTHROPIC|CLAUDE|OPENAI|CODEX|LD|BASH|NODE|XDG)_\w*|ENV|SHELLOPTS|HTTPS?_PROXY|ALL_PROXY')
 PROBE_TIMEOUT_SECONDS = 60
 
 _NAMESPACE = ('unshare', '--user', '--map-root-user', '--mount', '--pid', '--fork', '--kill-child', '--mount-proc')
@@ -75,6 +80,25 @@ class ExpectedSession:
     treatment_present: bool
     host_skills: frozenset[str]
     mcp_servers: frozenset[str] = frozenset()
+
+
+def _is_private_path(entry: str) -> bool:
+    path = PurePosixPath(entry)
+    return path.is_relative_to(WORKSPACE) and '..' not in path.parts
+
+
+def require_private_environment(added: Mapping[str, str], session: Mapping[str, str]) -> None:
+    """Refuse variables that would replace what the session was given or let it run programs from outside the trial."""
+    for name, value in added.items():
+        if not _VARIABLE.fullmatch(name) or _RESERVED_VARIABLE.fullmatch(name):
+            raise IsolationError(f'a world may not set {name}')
+        if name != 'PATH' and name in session:
+            raise IsolationError(f'a world may not replace {name}')
+    if 'PATH' in added:
+        given = session['PATH'].split(':')
+        foreign = [entry for entry in added['PATH'].split(':') if entry not in given and not _is_private_path(entry)]
+        if foreign:
+            raise IsolationError(f'PATH leaves the trial: {", ".join(map(repr, foreign))}')
 
 
 def host_skill_names(home: Path) -> frozenset[str]:

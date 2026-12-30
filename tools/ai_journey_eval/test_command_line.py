@@ -166,10 +166,36 @@ def test_rescoring_keeps_the_record_of_crashed_attempts(tmp_path, capsys):
     (first / 'crashed/opus-with-skill-plain-1/1/trial.json').write_text('{"status": "crashed"}')
     part = InstallParameters(template)
     (first / 'campaign.json').write_text(json.dumps(part.identity() | {
-        'answerContract': part.answer_contract,
+        'answerContract': part.answer_contract, 'models': {'opus': 'claude-opus-5-6'},
         'planned': [{'model': 'opus', 'arm': WITH_SKILL, 'task': 'plain', 'run': 1}]}))
     inputs = ['--template', str(template), '--tasks', str(tasks)]
     main(['rescore', str(first), *inputs, '--output', str(tmp_path / 'second')])
-    assert json.loads(capsys.readouterr().out)['crashedAttempts'] == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report['crashedAttempts'] == 1
+    assert report['modelIds'] == {'opus': 'claude-opus-5-6'}
+    assert report['requiredModels'] == ['opus'] and 'waived' in report['waivedModels']['sol']
     main(['rescore', str(tmp_path / 'second'), *inputs, '--output', str(tmp_path / 'third')])
     assert json.loads(capsys.readouterr().out)['crashedAttempts'] == 1
+
+
+def test_a_task_blocked_by_a_server_fault_leaves_both_arms_and_is_listed(tmp_path, capsys):
+    template, tasks, first = tmp_path / 'template.yaml', tmp_path / 'tasks.yaml', tmp_path / 'first'
+    template.write_text(TEMPLATE)
+    tasks.write_text(TASKS.replace('}]', '}, {id: broken, opening: Install it., expected: {region: us-east-1}, '
+                                         'blocked_by: honua-server#1}]') + 'changed_after_results: [plain is new]\n')
+    planned = [{'model': 'opus', 'arm': arm, 'task': task, 'run': 1} for arm in ARMS for task in ('plain', 'broken')]
+    for trial in planned:
+        directory = first / 'trials' / '-'.join(map(str, trial_key(trial)))
+        directory.mkdir(parents=True)
+        (directory / 'trial.json').write_text(json.dumps(trial | {
+            'status': 'scored', 'seconds': 1.0, 'setup': {}, 'turns': [{'message': 'Install it.', 'answer': ''}] * 3}))
+    part = InstallParameters(template)
+    (first / 'campaign.json').write_text(json.dumps(part.identity() | {
+        'answerContract': part.answer_contract, 'models': {'opus': 'm'}, 'planned': planned}))
+    main(['rescore', str(first), '--template', str(template), '--tasks', str(tasks), '--output', str(tmp_path / 'second')])
+    report = json.loads(capsys.readouterr().out)
+    assert report['tasksBlockedByAServerFault'] == {'broken': 'honua-server#1'}
+    assert report['scoringChangedAfterResults'] == ['plain is new']
+    assert [trial['task'] for trial in json.loads((tmp_path / 'second/campaign.json').read_text())['planned']] == [
+        'plain', 'plain']
+    assert len(list((tmp_path / 'second/trials').iterdir())) == 2

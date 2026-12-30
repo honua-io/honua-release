@@ -5,6 +5,7 @@ import base64
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+import errno
 import http.cookiejar
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from types import MappingProxyType
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
 import uuid
@@ -28,7 +30,9 @@ DATABASE = 'honua'
 DATA_DIRECTORY = '/pgdata'
 HTTPS_PORT = 8443
 START_TIMEOUT_SECONDS = 180
+PAGE_SIZE = 100
 REQUEST_TIMEOUT_SECONDS = 60
+SERVER_PORTS = range(20000, 32000)
 NAME_PREFIX = 'honua-journey'
 UNROUTED_NETWORK = 11
 NETWORK_ATTEMPTS = 5
@@ -55,8 +59,15 @@ def _create_network(name: str) -> None:
 
 
 def _free_port() -> int:
-    with socket.create_server(('127.0.0.1', 0)) as listener:
-        return listener.getsockname()[1]
+    """Below the range the system hands to outgoing connections, which could take the port before the container does."""
+    while True:
+        port = secrets.choice(SERVER_PORTS)
+        try:
+            with socket.create_server(('127.0.0.1', port)):
+                return port
+        except OSError as refused:
+            if refused.errno != errno.EADDRINUSE:
+                raise
 
 
 def _wait_until(ready, what: str) -> None:
@@ -96,6 +107,25 @@ class Client:
 
     def get(self, path: str):
         return self.send('GET', path)
+
+    def every_item(self, path: str) -> list[dict]:
+        """All pages of a list that says how long it is."""
+        separator, items = '&' if '?' in path else '?', []
+        while True:
+            page = self.get(f'{path}{separator}page={len(items) // PAGE_SIZE + 1}&pageSize={PAGE_SIZE}')
+            items += page['items']
+            if len(items) >= page['total']:
+                return items
+            if len(page['items']) < PAGE_SIZE:
+                raise RuntimeError(f'{path} changed while it was read')
+
+    def every_item_by_offset(self, path: str) -> list[dict]:
+        """All of a list that does not say how long it is."""
+        items, page = [], None
+        while page is None or len(page) == PAGE_SIZE:
+            page = self.get(f'{path}?limit={PAGE_SIZE}&offset={len(items)}')['items']
+            items += page
+        return items
 
     def upload(self, path: str, fields: dict[str, str], file: tuple[str, bytes]):
         boundary, (name, content) = uuid.uuid4().hex, file
@@ -213,14 +243,15 @@ class ServerFactory:
             _docker('commit', database, self.database_image)
 
     @contextmanager
-    def running(self) -> Iterator[RunningServer]:
+    def running(self, settings: Mapping[str, str] | None = None) -> Iterator[RunningServer]:
         with self._preparing:
             self._prepare()
-        with self._containers(self.database_image) as (server, _):
+        with self._containers(self.database_image, settings or {}) as (server, _):
             yield server
 
     @contextmanager
-    def _containers(self, database_image: str) -> Iterator[tuple[RunningServer, str]]:
+    def _containers(self, database_image: str,
+                    settings: Mapping[str, str] = MappingProxyType({})) -> Iterator[tuple[RunningServer, str]]:
         name = f'{NAME_PREFIX}-{secrets.token_hex(5)}'
         database, password, admin_password = f'{name}-db', secrets.token_hex(16), secrets.token_urlsafe(24)
         _create_network(name)
@@ -229,7 +260,10 @@ class ServerFactory:
             _docker('exec', '-i', database, 'psql', '-U', DATABASE, '-d', DATABASE, '-q',
                     stdin=f"ALTER USER {DATABASE} PASSWORD '{password}'")
             self._answer_release_check(name)
-            base = self._start_server(name, database, password, admin_password)
+            base = self._start_server(name, {
+                'ConnectionStrings__DefaultConnection':
+                    f'Host={database};Database={DATABASE};Username={DATABASE};Password={password}',
+                'HONUA_ADMIN_PASSWORD': admin_password, **settings})
             admin = Client(base, self.context, admin_password)
             yield RunningServer(base, self.context, admin, admin_password, name, database), database
         finally:
@@ -253,25 +287,28 @@ class ServerFactory:
         _wait_until(lambda: subprocess.run(['docker', 'exec', name, 'sh', '-c', serving],
                                            capture_output=True).returncode == 0, 'the database')
 
-    def _start_server(self, name: str, database: str, password: str, admin_password: str) -> str:
+    def _start_server(self, name: str, own_settings: Mapping[str, str]) -> str:
         base = f'https://localhost:{_free_port()}'
         settings = {
             'PUBLIC_BASE_URL': base,
             'ASPNETCORE_ENVIRONMENT': 'Development',
             'Licensing__DevGrantEdition': 'Pro',
-            'ConnectionStrings__DefaultConnection':
-                f'Host={database};Database={DATABASE};Username={DATABASE};Password={password}',
-            'HONUA_ADMIN_PASSWORD': admin_password,
             'AuditLog__ChainVerification__Key': base64.b64encode(secrets.token_bytes(32)).decode(),
             # As on a customer install: alerts are on. Nothing a task seeds is critical, so none is sent.
             'Alerts__Ops__Enabled': 'true', 'Alerts__Ops__Channels__0': 'webhook',
             'Alerts__Ops__MinSeverity': 'Critical',
+            # The policy of a customer install: administrative keys may act, every other caller is denied.
+            'Operations__Policy__Enabled': 'true', 'Operations__Policy__DefaultDecision': 'Deny',
+            **{f'Operations__Policy__Rules__{number}__{name}': value
+               for number, role in enumerate(('admin', 'scoped-admin-key'))
+               for name, value in (('OperationId', '*'), ('Role', role), ('Decision', 'Allow'))},
             'SSL_CERT_FILE': '/tls/certificate.pem',
             'FileStorage__Provider': 'Local', 'FileStorage__LocalStorage__BasePath': '/tmp/storage',
             'Kestrel__Endpoints__Https__Url': f'https://+:{HTTPS_PORT}',
             'Kestrel__Endpoints__Https__Certificate__Path': '/tls/certificate.pem',
             'Kestrel__Endpoints__Https__Certificate__KeyPath': '/tls/key.pem',
-            'HostValidation__AllowedHosts__0': 'localhost'}
+            'HostValidation__AllowedHosts__0': 'localhost',
+            **own_settings}
         port = base.rsplit(':', 1)[1]
         _docker('run', '-d', '--name', name, '--network', name, '-p', f'127.0.0.1:{port}:{HTTPS_PORT}',
                 '-v', f'{self._tls}:/tls:ro',
