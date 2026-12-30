@@ -66,14 +66,14 @@ def _events(output: str) -> list[dict]:
         raise TranscriptError('the CLI wrote output that is not JSON lines') from None
 
 
-def failure_reason(output: str) -> str:
-    """What a CLI that gave up says about it, from its last event that carries a reason."""
+def failure_reason(output: str, errors: str = '') -> str:
+    """What a CLI that gave up says about it: its last event that carries a reason, before any warning in `errors`."""
     try:
         reasons = [event.get('result') or event.get('message') or event.get('error') for event in _events(output)
                    if event.get('is_error') or event.get('type') in ('error', 'turn.failed')]
     except TranscriptError:
         reasons = []
-    return str(reasons[-1])[:500] if reasons else output.strip()[-500:]
+    return str(reasons[-1])[:500] if reasons else (errors.strip() or output.strip())[-500:]
 
 
 class ClaudeCli:

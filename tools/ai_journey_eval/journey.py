@@ -48,7 +48,11 @@ class TaskSet:
 
 
 class World(Protocol):
-    """What one trial's agent acts on, and the simulated customer's side of it."""
+    """What one trial's agent acts on, and the simulated customer's side of it.
+
+    A world may also have `environment`: variables for the agent's session. It can add variables and put directories of
+    the trial's workspace on PATH, and cannot change anything else the session was given.
+    """
     mcp_servers: Mapping[str, str]
     secrets: set[str]
 

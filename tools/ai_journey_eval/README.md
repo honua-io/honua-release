@@ -40,7 +40,8 @@ the reveal.
 ## A trial
 
 1. A private directory receives the task's input files, a copy of the subscription login and, in the with-skill arm
-   only, the skill.
+   only, the skill. A part can add environment variables and put directories of the trial's workspace on `PATH`. A
+   variable that would replace what the harness set, or a `PATH` entry outside the workspace, crashes the trial.
 2. The CLI starts in its own user, mount and process namespace. `/home`, `/root`, `/mnt`, `/opt`, `/run` and the
    temporary directories are empty there, so personal instructions, skills, settings and checkouts do not exist. The
    rest of the host is read-only.
