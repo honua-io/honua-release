@@ -25,7 +25,8 @@ REFUSED_CALL_FIELDS = ('called', 'at', 'refusal')
 HEX_DIGEST = re.compile(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
 HISTORY_LIMITS = (
     'If someone deletes the newest run of a workflow, nothing shows it until that workflow runs again. Any other run deleted '
-    'since 30 days before the source commit of the candidate is found and is red.',
+    'since 30 days before the source commit of the candidate is found and is red. One deleted run therefore blocks every '
+    'candidate whose source commit is up to 30 days newer than the run. Only a candidate with a later source commit clears it.',
     'A failed run that names no server counts against every candidate, unless its latest attempt began before the source '
     'commit of the candidate existed.')
 _PAGE_RUNS = 100

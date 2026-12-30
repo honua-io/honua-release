@@ -16,6 +16,7 @@ from producer_history import server_of
 import rc_gate_window as window
 import release_promise_v2 as promise
 from release_promise_checks import unlisted_testers
+import tester_scan
 import workflow_artifacts as artifacts
 from attempt_rule import OTHER, SAME, UNKNOWN, Server, compared
 from test_release_promise_v2 import CANDIDATE, CONTRACT, ROWS, SERVER_DIGEST, receipt
@@ -224,13 +225,43 @@ def test_a_scheduled_sdk_run_from_before_its_repository_pinned_a_server_counts(g
         others._names_pinned(tester, {'head_sha': OTHER_SOURCE}, CANDIDATE, reader)
 
 
-def test_a_failure_on_another_branch_that_names_no_server_is_listed_and_one_that_names_it_counts(github, monkeypatch):
-    github.runs[PROOF] = [run(1, 'RC2 Rigor Proof Producers', head_branch='feature')]
-    github.jobs[1] = [job(SOAK, 'failure')]
-    result = verdict(github, monkeypatch, 'aot-soak')
-    assert result['status'] == 'PASS' and [item['run'] for item in result['notCounted']] == ['https://github.com/run/1']
-    github.runs[PROOF] = [run(1, NAMED, head_branch='feature')]
-    assert is_red_for(verdict(github, monkeypatch, 'aot-soak'), 1)
+@pytest.mark.parametrize(('workflow', 'repository', 'work'), [
+    ('conformance.yml', 'honua-io/honua-sdk-js', 'Scenarios'), ('sdk-conformance.yml', 'honua-io/honua-sdk-dotnet', 'Shared SDK Scenarios')])
+@pytest.mark.parametrize(('changes', 'status'), [
+    ({}, 'FAIL'), ({'display_title': f'SDK conformance source {OTHER_SOURCE}'}, 'PASS'), ({'event': 'pull_request'}, 'PASS'),
+    ({'run_started_at': '2026-12-01T00:00:00Z'}, 'PASS')], ids=['no server', 'another server', 'a pull request', 'before the source'])
+def test_a_dispatch_on_a_release_tag_that_names_no_server_counts(github, monkeypatch, workflow, repository, work, changes, status):
+    assert (repository, workflow) in tester_scan.named_workflows(promise.load_contract())
+    github.runs[workflow] = [run(1, 'SDK conformance (candidate)', head_branch='v3.1.0', repository={'full_name': repository}) | changes]
+    github.jobs[1] = [job(work, 'failure')]
+    result = verdict(github, monkeypatch, 'sdk-contract')
+    assert result['status'] == status and is_red_for(result, 1) == (status == 'FAIL')
+
+
+CONFORMANCE = 'uses: honua-io/honua-server/.github/actions/sdk-conformance@' + '9' * 40
+CONFORMANCE_PINS = '.github/workflows/sdk-conformance.yml'
+
+
+@pytest.mark.parametrize(('workflow', 'locked', 'compares'), [
+    (CONFORMANCE, SOURCE, SAME), (CONFORMANCE, SERVER_DIGEST, SAME), (CONFORMANCE, OTHER_SOURCE, OTHER), (CONFORMANCE, None, UNKNOWN),
+    ('run: scripts/start.sh', SOURCE, UNKNOWN)],
+    ids=['its source', 'its image', 'another server', 'no lock yet', 'no conformance action'])
+def test_a_pushed_run_tested_the_server_that_its_conformance_action_locks(workflow, locked, compares):
+    def read(url):
+        text = workflow if url.endswith(f'/honua-sdk-dotnet/contents/{CONFORMANCE_PINS}?ref={OTHER_SOURCE}') else locked
+        if text is None:
+            raise urllib.error.HTTPError(url, 404, 'Not Found', None, None)
+        assert text is workflow or url.endswith(f'/honua-server/contents/{others.CONFORMANCE_LOCK}?ref={"9" * 40}')
+        return {'content': base64.b64encode(text.encode()).decode()}
+    tester = others.Tester(producer_history.Producer('sdk-contract', 'honua-io/honua-sdk-dotnet', 'sdk-conformance.yml'), server_pins=CONFORMANCE_PINS)
+    reader = producer_history.Reader(read, lambda *_: None)
+    assert others._names_pinned(tester, {'head_sha': OTHER_SOURCE}, CANDIDATE, reader) == compares
+
+
+def test_a_failed_scan_of_published_releases_says_nothing_about_the_candidate(github, monkeypatch):
+    github.runs['sbom-cve-monitor.yml'] = [run(1, 'SBOM', event='schedule', head_sha=SOURCE, repository={'full_name': 'honua-io/honua-server'})]
+    github.jobs[1] = [job('Shipped SBOM CVE Scan (1.0)', 'failure')]
+    assert verdict(github, monkeypatch, 'supply')['status'] == 'PASS'
 
 
 @pytest.mark.parametrize(('soak', 'status'), [('failure', 'FAIL'), (None, 'PASS'), ('success', 'PASS')])
@@ -279,8 +310,7 @@ def test_reading_goes_back_as_far_as_a_run_can_be_run_again(github):
 @pytest.mark.parametrize(('repository', 'workflow', 'scan'), [
     ('honua-io/honua-release', 'release-bundle.yml', 'Build or reuse one immutable candidate'),
     ('honua-io/honua-server', 'security-nightly.yml', 'Container Security Scan (full)'),
-    ('honua-io/honua-server', 'security-nightly.yml', 'Scan existing immutable image'),
-    ('honua-io/honua-server', 'sbom-cve-monitor.yml', 'Shipped SBOM CVE Scan')])
+    ('honua-io/honua-server', 'security-nightly.yml', 'Scan existing immutable image')])
 def test_a_failed_image_scan_outside_the_gate_fails_the_supply_row(github, monkeypatch, repository, workflow, scan):
     github.runs[workflow] = [run(1, NAMED, repository={'full_name': repository})]
     github.jobs[1] = [job(scan, 'failure')]

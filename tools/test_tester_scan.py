@@ -20,16 +20,35 @@ def unnamed(sources: dict, contract: dict = CONTRACT, repository: str = SERVER) 
 
 
 @pytest.mark.parametrize('name', ['server_image', 'server_digest', 'server_sha', 'candidate_image', 'candidate_ref', 'platform_lock_digest',
-                                  'image_ref', 'existing_image', 'expected_image_digest'])
+                                  'image_ref', 'existing_image', 'expected_image_digest', 'server-image', 'serverImage', 'SERVER_IMAGE',
+                                  'Candidate-Source-Commit', 'image-tag', 'platform-lock'])
 def test_a_workflow_that_takes_a_server_or_a_candidate_is_found(name):
     assert unnamed({'new.yml': DISPATCHED.format(name=name)}) == [f'{SERVER} new.yml: takes the input {name}']
 
 
 @pytest.mark.parametrize(('step', 'sign'), [
     ('uses: aquasecurity/trivy-action@v1', 'scans an image'), ('run: docker pull ghcr.io/honua-io/honua-server@sha256:1', 'names the server image'),
-    ('uses: ./.github/workflows/cite-wfs20.yml', 'runs a CITE suite')])
+    ('uses: ./.github/workflows/cite-wfs20.yml', 'runs a CITE suite'), ('run: scripts/run_CITE.sh', 'runs a CITE suite'),
+    ('run: docker run team-engine', 'runs a CITE suite'), ('run: docker run TeamEngine', 'runs a CITE suite'), ('run: Grype image', 'scans an image'),
+    ('run: docker-scout cves', 'scans an image'), ('run: docker pull GHCR.io/Honua-io/Honua-Server', 'names the server image'),
+    ('run: docker pull mirror/honua-io/honua-server:2026.1', 'names the server image'),
+    ('run: docker pull ghcr.io/${{ github.repository_owner }}/honua-server', 'names the server image'),
+    ('uses: honua-io/honua-server/.github/actions/sdk-conformance@v1', 'uses an action of honua-server')])
 def test_a_workflow_that_reaches_a_server_inline_is_found(step, sign):
     assert unnamed({'new.yml': f'on: push\njobs:\n  test:\n    steps:\n      - {step}\n'}) == [f'{SERVER} new.yml: {sign}']
+
+
+@pytest.mark.parametrize('name', ['HONUA_SERVER_IMAGE', 'server-image', 'candidateDigest', 'SERVER_AOT_DIGEST', 'PLATFORM_LOCK'])
+@pytest.mark.parametrize('source', [
+    'env: {{{name}: x}}\njobs: {{}}\n', 'jobs:\n  test:\n    env: {{{name}: x}}\n', 'jobs:\n  test:\n    steps:\n      - env: {{{name}: x}}\n',
+    'jobs:\n  test:\n    steps:\n      - with: {{{name}: x}}\n'], ids=['workflow', 'job', 'step', 'parameter'])
+def test_a_server_named_in_a_variable_or_a_parameter_is_found(name, source):
+    assert unnamed({'new.yml': 'on: push\n' + source.format(name=name)}) == [f'{SERVER} new.yml: sets {name}']
+
+
+@pytest.mark.parametrize('name', ['HONUA_SERVER_TEST_FILTER', 'geoserver_image_count', 'MSBUILD_SERVER', 'excited'])
+def test_a_name_that_only_resembles_one_is_not_found(name):
+    assert unnamed({'new.yml': f'on: push\nenv: {{{name}: x}}\njobs: {{}}\n'}) == []
 
 
 def test_a_workflow_is_found_through_the_one_it_calls_which_is_not_reported_itself():

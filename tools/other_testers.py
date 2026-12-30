@@ -18,10 +18,12 @@ import yaml
 from attempt_rule import OTHER, SAME, TRUNK, UNKNOWN, Server, compared, counts_against, digests_in, every_run, gaps, jobs_of, read_attempts
 from candidate_lock_file import MANIFEST, LockError, ReleaseRepository
 from producer_history import (
-    API, NIGHTLY_TAG, REPOSITORY, Producer, Reader, built_server, history_start, is_clean, server_of, source_date)
+    API, REPOSITORY, SERVER_REPOSITORY, Producer, Reader, built_server, history_start, is_clean, server_of, source_date)
 import release_promise_v2 as promise
 
 TRAIN, NIGHTLY = 'release-train.yml', 'nightly-certification.yml'
+CONFORMANCE_ACTION = re.compile(r'honua-io/honua-server/\.github/actions/sdk-conformance@([0-9a-f]{40})')
+CONFORMANCE_LOCK = 'tests/sdk-conformance/server.lock.json'
 NAMED_SOURCE = re.compile(r'\bsource ([0-9a-f]{40})\b')
 
 
@@ -67,15 +69,24 @@ def _names_in_jobs(tester: Tester, run: dict, candidate: promise.Candidate, read
     return next(comparison for comparison in (SAME, UNKNOWN, OTHER) if comparison in found)
 
 
+def _file(reader: Reader, repo: str, path: str, commit: str) -> str:
+    return base64.b64decode(reader.read(f'{API}/repos/{repo}/contents/{path}?ref={commit}')['content']).decode()
+
+
 def _names_pinned(tester: Tester, run: dict, candidate: promise.Candidate, reader: Reader) -> str:
-    """The server that the repository of a scheduled or pushed run pins at the commit it ran at, if it pinned one then."""
+    """The server that the repository of a scheduled or pushed run pins at the commit it ran at, if it pinned one then.
+
+    A pin file that is a workflow leaves the choice to honua-server's conformance action, which has its own lock."""
     try:
-        answer = reader.read(f'{API}/repos/{tester.runs.repo}/contents/{tester.server_pins}?ref={run["head_sha"]}')
+        pins, own = _file(reader, tester.runs.repo, tester.server_pins, run['head_sha']), server_of(candidate)
+        if tester.server_pins.startswith('.github/workflows/'):
+            pins = ' '.join(_file(reader, SERVER_REPOSITORY, CONFORMANCE_LOCK, commit) for commit in CONFORMANCE_ACTION.findall(pins))
     except urllib.error.HTTPError as error:
         if error.code != HTTPStatus.NOT_FOUND:
             raise
         return UNKNOWN
-    pins, own = base64.b64decode(answer['content']).decode(), server_of(candidate)
+    if not pins:
+        return UNKNOWN
     return SAME if any(name and name in pins for name in (own.digest, own.source)) else OTHER
 
 
@@ -109,12 +120,8 @@ def _failed_attempts(tester: Tester, run: dict, reader: Reader) -> list[dict]:
     return attempts if any(attempt['unsuccessful'] for attempt in attempts) else []
 
 
-def _is_trusted_ref(run: dict) -> bool:
-    return run.get('head_branch') == TRUNK or str(run.get('head_branch')).startswith(NIGHTLY_TAG)
-
-
-def _left_out(run: dict, reason: str) -> dict:
-    return {'run': run['html_url'], 'actor': (run.get('triggering_actor') or {}).get('login'), 'reason': reason}
+def _still_runs(run: dict) -> dict:
+    return {'run': run['html_url'], 'actor': (run.get('triggering_actor') or {}).get('login'), 'reason': 'it is still running'}
 
 
 def failures(tester: Tester, reader: Reader, candidate: promise.Candidate) -> dict:
@@ -129,11 +136,9 @@ def failures(tester: Tester, reader: Reader, candidate: promise.Candidate) -> di
         if not counts_against(server):
             continue
         attempts = _failed_attempts(tester, run, reader)
-        if attempts and (server == SAME or _is_trusted_ref(run)):
+        if attempts:
             failed.append(run | {'receipt': None, 'server': server, 'attempts': attempts, 'status': 'completed',
                                  'head_branch': TRUNK, 'conclusion': attempts[-1]['conclusion']})
-        elif attempts:
-            ignored.append(_left_out(run, f'it ran on the branch {run["head_branch"]} and names no server'))
         elif run['status'] != 'completed':
-            ignored.append(_left_out(run, 'it is still running'))
+            ignored.append(_still_runs(run))
     return {'runs': failed, 'notCounted': ignored, 'gaps': [f'{tester.runs.workflow}: {gap}' for gap in gaps(listed, since)]}

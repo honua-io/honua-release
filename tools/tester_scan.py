@@ -3,8 +3,9 @@
 
   GH_TOKEN=... python3 tools/tester_scan.py
 
-A workflow can test a server when it takes a server or a candidate as input, names the server image, runs a CITE suite or
-scans an image, itself or through a workflow of its repository that it calls. The release promise names it as the
+A workflow can test a server when it names a server or a candidate in an input, a variable or a parameter, names the
+server image, uses an action of honua-server, runs a CITE suite or scans an image, itself or through a workflow of its
+repository that it calls. Spelling does not matter: `server-image`, `SERVER_IMAGE` and `serverImage` are the same name. The release promise names it as the
 producer of a row, in `alsoTestedBy`, or in `notTesters` with a reason."""
 from __future__ import annotations
 
@@ -22,10 +23,12 @@ import release_promise_v2 as promise
 
 THIS_REPOSITORY = 'honua-io/honua-release'
 OTHER_REPOSITORIES = ('honua-io/honua-server', 'honua-io/honua-sdk-js', 'honua-io/honua-sdk-dotnet', 'honua-io/honua-sdk-python')
-SERVER_INPUT = re.compile(r'(server|candidate)_?(image|digest|ref|id|lock|sha)|platform_lock|(^|_)image(_digest|_ref|_revision)?$')
-SIGNS = {'runs a CITE suite': re.compile(r'cite-[a-z0-9]|teamengine', re.I),
-         'scans an image': re.compile(r'trivy|grype|docker scout', re.I),
-         'names the server image': re.compile(r'honua-io/honua-server[:@]')}
+SERVER_NAME = re.compile(r'(^|_)(server|candidate)_(\w+_)?(image|digest|ref|id|lock|sha|source|commit|revision)(_|$)|platform_lock')
+IMAGE_INPUT = re.compile(r'(^|_)image(_|$)')
+SIGNS = {'runs a CITE suite': re.compile(r'(^|_)cite(_|$)|team_?engine'),
+         'scans an image': re.compile(r'(^|_)(trivy|grype|docker_scout)(_|$)')}
+REFERENCES = {'names the server image': re.compile(r'ghcr\.io/[^\n\'"]{0,80}?/honua[-_]server|honua-io/honua[-_]server[:@]', re.I),
+              'uses an action of honua-server': re.compile(r'honua-io/honua-server/\.github/', re.I)}
 CALLED = re.compile(r'uses:\s*[\'"]?\./\.github/workflows/([\w.-]+)')
 Sources = dict[str, str]
 
@@ -36,10 +39,29 @@ def _triggers(source: str) -> dict:
     return found if isinstance(found, dict) else dict.fromkeys([found] if isinstance(found, str) else found)
 
 
+def _plain(text: str) -> str:
+    """The words of a text in lower case with `_` between them, so every spelling of a name reads the same."""
+    return re.sub(r'[^a-z0-9]+', '_', re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', text).lower())
+
+
+def _keys_under(node: object, parents: tuple[str, ...]) -> set[str]:
+    """The keys of every mapping that one of these keys holds, at any depth."""
+    if isinstance(node, list):
+        return set().union(*(_keys_under(item, parents) for item in node))
+    if not isinstance(node, dict):
+        return set()
+    own = {str(key) for parent in parents if isinstance(node.get(parent), dict) for key in node[parent]}
+    return own.union(*(_keys_under(value, parents) for value in node.values()))
+
+
 def _own_signs(source: str) -> set[str]:
-    inputs = {name for trigger in _triggers(source).values() if isinstance(trigger, dict) for name in trigger.get('inputs') or {}}
-    return {f'takes the input {name}' for name in inputs if SERVER_INPUT.search(name)} \
-        | {sign for sign, pattern in SIGNS.items() if pattern.search(source)}
+    inputs = _keys_under(_triggers(source), ('inputs',))
+    names = inputs | _keys_under(yaml.safe_load(source), ('env', 'with'))
+    plain = _plain(source)
+    return {f'takes the input {name}' for name in inputs if IMAGE_INPUT.search(_plain(name))} \
+        | {f'{"takes the input" if name in inputs else "sets"} {name}' for name in names if SERVER_NAME.search(_plain(name))} \
+        | {sign for sign, pattern in SIGNS.items() if pattern.search(plain)} \
+        | {sign for sign, pattern in REFERENCES.items() if pattern.search(source)}
 
 
 def signs(name: str, sources: Sources, seen: frozenset = frozenset()) -> set[str]:
