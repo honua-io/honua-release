@@ -116,6 +116,8 @@ class NotCounted:
 class ImageRuns:
     attempts: list[PartAttempt] = field(default_factory=list)
     not_counted: list[NotCounted] = field(default_factory=list)
+    # Attempts of servers built from other commits. They are shown and decide nothing.
+    of_other_servers: list[PartAttempt] = field(default_factory=list)
     # Why runs may be missing here.
     gaps: list[str] = field(default_factory=list)
 
@@ -164,9 +166,12 @@ def _read_run(source: RunSource, run: dict[str, Any], wanted: tuple[ServerImage,
         reason = "it ended before any part had a job" if run["status"] == "completed" else "no part has a job yet"
         found.not_counted.append(_not_counted(source, run, (run["run_attempt"], None, run["conclusion"], reason)))
     for job, name in parts:
-        if not image.is_same_product(ServerImage(name["digest"], name["source"])):
-            continue
-        if reason := _why_it_tested_nothing(job):
+        is_of_image = image.is_same_product(ServerImage(name["digest"], name["source"]))
+        reason = _why_it_tested_nothing(job)
+        if not is_of_image:
+            if not reason:
+                found.of_other_servers.append(_attempt(source, run, (job, int(name["part"]))))
+        elif reason:
             facts = job["run_attempt"], int(name["part"]), job["conclusion"], reason
             found.not_counted.append(_not_counted(source, run, facts))
         else:

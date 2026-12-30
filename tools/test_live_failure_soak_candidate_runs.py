@@ -127,7 +127,7 @@ def test_the_source_of_an_image_is_read_from_its_registry(sources, is_known, mon
         read_server_image(address)
 
 
-def test_another_server_and_a_branch_are_left_out(github):
+def test_another_server_is_kept_apart_and_a_branch_is_left_out(github):
     other = ServerImage(OTHER_DIGEST, "2" * 40)
     github.add_part(2, 1, image=other)
     github.add_part(2, 2, image=other, steps=REFUSED)
@@ -135,6 +135,7 @@ def test_another_server_and_a_branch_are_left_out(github):
     github.add_part(3, 1)
     found = github.found()
     assert not found.attempts and not found.not_counted
+    assert [(item.token, item.image) for item in found.of_other_servers] == [("201-1", other)]
 
 
 def test_a_failed_step_and_an_expired_report_are_noted(github):

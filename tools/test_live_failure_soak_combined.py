@@ -183,6 +183,26 @@ def test_an_image_built_again_inherits_the_red_attempts_and_not_the_good_ones():
     assert "no part of run 20" in why_not(verdict_on(*good))
 
 
+def test_a_later_server_starts_clean_and_shows_the_red_attempts_of_earlier_ones():
+    earlier = ServerImage("sha256:" + "b" * 64, "2" * 40)
+    red, good, later = (replace(item, image=earlier, summary={**item.summary, "serverDigest": earlier.digest})
+                        for item in (attempt(1, 10, reasons=[LOST]), attempt(2, 10), attempt(1, 30, reasons=[LOST])))
+    runs = {"of_other_servers": [red, good, later]}
+    verdict = verdict_on(*GOOD, runs=runs, explanations={"1001-1": "fixed in the next commit"})
+    assert verdict["overall"] == "pass" and len(verdict["attempts"]) == 2
+    assert [(item["attempt"], item["problems"]) for item in verdict["earlierServers"]] == [("1001-1", [LOST])]
+    line = f"- Attempt 1001-1 of run 10, server commit 22222222: {LOST}. Explanation: "
+    assert line + "fixed in the next commit" in render_verdict(verdict)
+    assert line + "none given" in render_verdict(verdict_on(*GOOD, runs=runs))
+
+
+def test_an_explanation_belongs_to_an_attempt_and_clears_nothing():
+    explained = verdict_on(attempt(1, 10, reasons=[LOST]), *GOOD, explanations={"1001-1": "the catalogue was wrong"})
+    assert LOST in why_not(explained) and explained["explanations"]
+    with pytest.raises(ValueError, match="no soak attempt is 99-1"):
+        verdict_on(*GOOD, explanations={"99-1": "x"})
+
+
 @pytest.mark.parametrize("command_, step", [
     ("create-install", INSTALL_STEP), ("create-experiments", "Create the experiments scoped to that install")])
 def test_an_install_that_aws_refused_to_the_suite_is_excused_by_the_record_of_that_call(command_, step, tmp_path):
@@ -338,11 +358,12 @@ def test_only_the_workflow_on_trunk_gives_a_verdict_and_records_who_asked(
         asked.append((image, source.asking_run_number)) or ImageRuns([red, *GOOD])))
     monkeypatch.setattr(command, "read_server_image", lambda _address: IMAGE)
     asked_for = ["--server-image", f"registry.example.invalid/honua@{DIGEST}", "--run-id", "20"]
-    said = ["--rig-faults", "1001-1=the role lacked a grant\n"]
+    said = ["--rig-faults", "1001-1=the role lacked a grant\n", "--explanations", "1001-1=a missing grant"]
     assert command.main(["combine", *asked_for, *said, "--out", str(tmp_path)]) == code
     text = (tmp_path / "soak-verdict.json").read_text(encoding="utf-8")
     verdict, is_verdict = json.loads(text), overall == "pass"
     assert verdict["overall"] == overall and verdict["excuses"] == {"1001-1": "the role lacked a grant"}
+    assert verdict["explanations"] == {"1001-1": "a missing grant"}
     assert asked == [(IMAGE, 20 if is_verdict else None)] and "registry.example" not in text
     assert (verdict["decision"] or {}).get("triggeringActor") == ("someone-else" if is_verdict else None)
     assert is_verdict or verdict["wouldBe"] == "pass"

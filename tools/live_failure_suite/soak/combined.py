@@ -43,6 +43,8 @@ class Question:
     excuses: dict[str, str] = field(default_factory=dict)
     # The commit that corrected the soak's own code, by attempt.
     corrections: dict[str, str] = field(default_factory=dict)
+    # Why an attempt was red, by attempt. It is shown and changes no result.
+    explanations: dict[str, str] = field(default_factory=dict)
     # The faults that whoever relies on the verdict says it proves.
     claims: Sequence[str] = ()
 
@@ -75,6 +77,9 @@ class ImageVerdict:
         named = {*question.excuses, *question.corrections}
         if unknown := named - {item.token for item in runs.attempts}:
             raise ValueError(f"no soak attempt of this server is {', '.join(sorted(unknown))}")
+        known = {item.token for item in (*runs.attempts, *runs.of_other_servers)}
+        if unknown := question.explanations.keys() - known:
+            raise ValueError(f"no soak attempt is {', '.join(sorted(unknown))}")
         own = [item for item in runs.attempts if self._is_own(item)]
         self._proving_commit = own[0].commit if own else ""
         self._good = {item.part: item.summary for item in own if not problems_of(item)}
@@ -86,8 +91,15 @@ class ImageVerdict:
         return {"schema": COMBINED_SCHEMA, "provingRun": self._question.proving_run,
                 "claims": list(self._question.claims), **self._proof(reasons), "notices": notices(),
                 "excuses": self._question.excuses, "corrections": self._question.corrections,
+                "explanations": self._question.explanations,
                 "attempts": [item.to_dict() for item in self._judged],
+                "earlierServers": [item.to_dict() for item in self._red_of_earlier_servers()],
                 "notCounted": [item.to_dict() for item in self._runs.not_counted]}
+
+    def _red_of_earlier_servers(self) -> list[JudgedAttempt]:
+        judged = [JudgedAttempt(item, problems_of(item)) for item in self._runs.of_other_servers
+                  if item.run_id < self._question.proving_run]
+        return [item for item in judged if item.problems]
 
     def _is_own(self, item: PartAttempt) -> bool:
         return (item.run_id, item.image.digest) == (self._question.proving_run, self._question.digest)

@@ -84,7 +84,11 @@ created the install, the record of that call is kept as well. **Everything else 
 aside: lost work, an unhealed fault, a late recovery, an alarm, an inbox entry or a wording the catalogue does not
 expect, load that stood still, time that ran out, a check that could not be made, an install that could not be created,
 signed in to or deleted. If the catalogue is what has to change, the next run is another soak, and the red attempt stays.
-Only a corrected server starts clean.
+Only a new commit of the server starts clean.
+
+**The history stays visible.** The verdict of a later server lists every red attempt of the earlier ones with what it
+found. `soak_explanations`, `ATTEMPT=TEXT`, adds the cause someone found; without it the verdict says that none was given.
+Neither changes a result.
 
 After a refused call, repeat only the red part with GitHub's "Re-run failed jobs". A run keeps its inputs, so its own
 verdict then still fails; ask for one that knows the ground:

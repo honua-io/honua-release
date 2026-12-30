@@ -160,6 +160,7 @@ def _cmd_combine(args: argparse.Namespace) -> int:
     question = Question(
         args.run_id, image.digest, parse_grounds(args.rig_faults, "the evidence that AWS refused a call"),
         parse_grounds(args.corrections, "the commit that corrected the soak"),
+        parse_grounds(args.explanations, "the cause that was found"),
         [name.strip() for name in args.claims.split(",") if name.strip()])
     verdict = {**ImageVerdict(question, runs, SoakCode()).to_dict(), "decision": decision,
                "serverDigest": image.digest, "serverSource": image.source}
@@ -255,6 +256,8 @@ def _add_combine_parser(commands: Any) -> None:
                          help="One line for each red attempt that a refused AWS call caused.")
     combine.add_argument("--corrections", default="", metavar="ATTEMPT=COMMIT",
                          help="One line for each red attempt that the soak's own code caused, with what corrected it.")
+    combine.add_argument("--explanations", default="", metavar="ATTEMPT=TEXT",
+                         help="One line for each red attempt of any server, with its cause. It changes no result.")
     combine.add_argument("--claims", default="", metavar="FAULT,...",
                          help="The faults the verdict is used to prove; it is a fail when no part proved one of them.")
     combine.add_argument("--out", type=Path, required=True)
