@@ -117,7 +117,8 @@ Some workflows test the server image without a gate run that records their failu
 `rc2-rigor-producers.yml` and `release-bundle.yml`, and the release train inside `nightly-certification.yml`. Until the
 verdict reads them it prints each as a blocking limit and cannot be `proven`. Start no nightly for a candidate until then.
 
-Dispatch the driver only when none of its runs is active. A second dispatch is refused at once; it does not wait.
+Dispatch the driver only when none of its runs is active. A second dispatch is refused at once; it does not wait. Never
+re-run it, in full or in part: a re-run starts no live job and its verdict is refused. Dispatch it again instead.
 
 If GitHub refuses a read, the verdict is red and says which address could not be read.
 
@@ -200,7 +201,7 @@ high security findings, which are not gates here.
 produces it. A `planned` producer says what is missing and is never counted, whatever evidence it leaves. To build one:
 
 1. Add a job to `release-gates.yml` with the producer's name and add it to the verdict job's `needs`. A producer that
-   uses live AWS runs only `if: inputs.live_aws`, in the `gate` environment.
+   uses live AWS runs only `if: inputs.live_aws && github.run_attempt == 1`, in the `gate` environment.
 2. Have it upload `case-results.json`, and download that file to `evidence/<producer>/` in the verdict job:
 
    ```json

@@ -314,8 +314,9 @@ def judge(plan: dict, released: Round) -> dict:
     lock = json.loads(released.lock)
     problems = [f'an earlier driver run may be missing: {gap}' for gap in released.history.gaps]
     status = RED if problems else _combined([gate['status'] for gate in gates])
-    blocked = status == PROVEN and promise.UNREAD_FAILURES
-    return {'schema': VERDICT_SCHEMA, 'verdict': NOT_PROVEN if blocked else status,
+    if status == PROVEN and promise.UNREAD_FAILURES:
+        status, gates = NOT_PROVEN, [gate | {'status': NOT_PROVEN} for gate in gates]
+    return {'schema': VERDICT_SCHEMA, 'verdict': status,
             'candidateLockSha256': released.lock_sha256, 'platformRelease': lock['platformRelease'],
             'liveAws': released.live_aws, 'run': released.run_url, 'problems': problems,
             'notCounted': [*released.history.not_counted, *_tested_nothing(plan, released.history)], 'limits': [HISTORY_LIMIT],

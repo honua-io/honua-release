@@ -48,6 +48,7 @@ PLANNED_CASES = {
 DRIVER = artifacts.WORKFLOWS / 'release-gates.yml'
 RUN_URL = 'https://github.com/honua-io/honua-release/actions/runs/1'
 SUITE = 'live-failure-suite'
+LIVE_ONLY_ONCE = 'inputs.live_aws && github.run_attempt == 1'
 
 
 def every_producer_built() -> dict:
@@ -398,6 +399,7 @@ def test_a_verdict_is_not_green_while_a_failure_can_stay_unread(run, monkeypatch
     monkeypatch.setattr(promise, 'UNREAD_FAILURES', ('soak: nobody reads its proofs',))
     verdict = run.verdict()
     assert verdict['verdict'] == gates.NOT_PROVEN and verdict['blockingLimits'] == ['soak: nobody reads its proofs']
+    assert {item['status'] for item in verdict['gates']} == {gates.NOT_PROVEN}
     assert 'no verdict can be green: soak: nobody reads its proofs' in gates.render_markdown(verdict)
     fail_first_case(run)
     assert run.verdict()['verdict'] == gates.RED
@@ -557,7 +559,7 @@ def test_the_driver_runs_every_built_producer_and_judges_them_all():
     assert set(jobs['verdict']['needs']) == jobs.keys() - {'verdict'}
     assert jobs['verdict']['if'] == 'always()'
     for name in built:
-        assert (jobs[name].get('if') == 'inputs.live_aws') is PLAN['producers'][name]['liveAws']
+        assert (jobs[name].get('if') == LIVE_ONLY_ONCE) is PLAN['producers'][name]['liveAws']
 
 
 @pytest.mark.parametrize('name', ['image-evidence', 'commit-evidence'])
@@ -601,7 +603,7 @@ def test_no_pull_request_reaches_a_cloud_credential_through_the_driver():
     assert driver['permissions'] == {'contents': 'read'}
     with_token = {name for name, job in driver['jobs'].items() if 'id-token' in (job.get('permissions') or {})}
     assert with_token == {'candidate-round', 'parameter-packages'}
-    assert driver['jobs']['parameter-packages'].get('if') == 'inputs.live_aws'
+    assert driver['jobs']['parameter-packages'].get('if') == LIVE_ONLY_ONCE
     assert workflows_calling('candidate-round.yml') == {'release-gates.yml'}
     assert workflows_calling('parameter-packages.yml') == {'release-gates.yml'}
 

@@ -69,7 +69,7 @@ jobs:
 
   candidate-round:
     needs: lock
-    if: inputs.live_aws
+    if: inputs.live_aws && github.run_attempt == 1
     permissions:
       contents: read
       actions: read
@@ -83,7 +83,7 @@ jobs:
 
   parameter-packages:
     needs: lock
-    if: inputs.live_aws
+    if: inputs.live_aws && github.run_attempt == 1
     permissions:
       contents: read
       id-token: write
