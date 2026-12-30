@@ -397,21 +397,25 @@ def test_artifact_reads_never_forward_admin_credentials_to_other_origins_or_jobs
         deploy.artifact_digest(client, "job-1", {"providerLink": link}, 1024)
 
 
-@pytest.mark.parametrize("binding,smoke,outcome,code", [
-    ("activated", "pass", "activated", 0),
-    ("activated", "fail", "failed", 1),
-    ("activated", "skipped", "failed", 1),
-    ("unknown", "skipped", "failed", 1),
-    ("unchanged", "pass", "failed", 1),
-    ("reference-only", "skipped", "reference-only", 0),
+@pytest.mark.parametrize("admissible,binding,smoke,outcome,code", [
+    (True, "activated", "pass", "activated", 0),
+    (True, "activated", "fail", "failed", 1),
+    (True, "activated", "skipped", "failed", 1),
+    (True, "unknown", "skipped", "failed", 1),
+    (True, "unchanged", "pass", "failed", 1),
+    (False, "unchanged", "skipped", "refused", 1),
+    (True, "reference-only", "skipped", "reference-only", 0),
 ])
-def test_executed_workflow_receipt_preserves_actual_binding_and_smoke(docs, tmp_path, binding, smoke, outcome, code):
+def test_executed_workflow_receipt_preserves_actual_binding_and_smoke(docs, tmp_path, admissible, binding, smoke, outcome, code):
     repo = Path(__file__).resolve().parents[1]
     workflow = yaml.safe_load((repo / ".github/workflows/gp-deploy-process.yml").read_text())
     step = next(s for s in workflow["jobs"]["deploy"]["steps"] if s.get("name") == "Record the deployment receipt")
     (tmp_path / "tools").symlink_to(repo / "tools", target_is_directory=True)
     lock, pin, state, index, live = docs
+    if not admissible:
+        live["bindingVersion"] = 9
     decision, _ = deploy.live_preflight(FakeServer(lock, live), lock, pin, state, index, "deploy")
+    assert decision["admissible"] is admissible
     deploy.write(tmp_path / "out/deploy/decision.json", decision)
     deploy.write(tmp_path / "out/deploy/binding.json", {"status": binding, "detail": "fixture"})
     deploy.write(tmp_path / "out/deploy/smoke.json", {"status": smoke, "evidence": "fixture"})
@@ -419,13 +423,17 @@ def test_executed_workflow_receipt_preserves_actual_binding_and_smoke(docs, tmp_
                STARTED_AT="2026-10-16T00:00:00Z", TOOLING="reference" if binding == "reference-only" else "aws-batch",
                ACTOR="test", GITHUB_REPOSITORY="honua-io/honua-release", GITHUB_RUN_ID="42", GITHUB_RUN_ATTEMPT="1",
                GITHUB_OUTPUT=str(tmp_path / "outputs"), GITHUB_STEP_SUMMARY=str(tmp_path / "summary"))
-    result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True)
+    result = subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode == code, result.stderr
     receipt = json.loads((tmp_path / "out/deploy/deployment-receipt.json").read_text())
     assert receipt["outcome"] == outcome
     assert receipt["binding"]["status"] == binding
     assert receipt["smoke"]["status"] == smoke
     assert receipt["scheduleReconciliation"] != "reconciled"
+    assert f"outcome={outcome}\n" in (tmp_path / "outputs").read_text()
+    summary = (tmp_path / "summary").read_text()
+    assert f"**{outcome}**" in summary
+    assert f'"outcome": "{outcome}"' in summary
 
 
 def test_reference_workflow_executes_its_index_script_without_claiming_resolution(tmp_path):
